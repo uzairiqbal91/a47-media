@@ -4,6 +4,7 @@
  * fall back to deterministic clipping. Nothing is posted; the operator reviews the returned text.
  */
 import { callOpenRouter } from '@/lib/ai/openrouter'
+import { CAPTION_FIT_MODEL, NO_REASONING } from '@/lib/ai/text-models'
 import {
   captionLength,
   fitCaption,
@@ -122,7 +123,18 @@ export async function rewriteCaptionToFit(params: {
     response = await callOpenRouter(
       systemPrompt(budget, platform),
       rewritable,
-      { temperature: 0.3, maxTokens: 600, timeout: 20_000, maxRetries: 1 },
+      {
+        temperature: 0.3,
+        maxTokens: 600,
+        timeout: 20_000,
+        maxRetries: 1,
+        tag: 'utility.caption-fit',
+        // ENG-571 — 11 of 12 usable against Sonnet 4.5's 2 of 12, and 17-0 on the reading. Thinking
+        // off is load-bearing: this is a 600-token budget and a reasoning model spends it thinking,
+        // which is exactly how `gemini-3.8-flash` returned 12 captions cut off mid-word here.
+        model: CAPTION_FIT_MODEL,
+        reasoning: NO_REASONING,
+      },
     )
   } catch {
     return fallback('model_unavailable')

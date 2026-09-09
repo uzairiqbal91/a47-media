@@ -38,6 +38,12 @@ vi.mock('@/lib/ai/mask-reference-faces', async (orig) => {
   return { ...actual, maskReferenceFaces: (...a: unknown[]) => maskMock(...a) }
 })
 
+const describeMock = vi.fn()
+vi.mock('@/lib/ai/describe-style-reference', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ai/describe-style-reference')>()
+  return { ...actual, describeStyleReference: (...a: unknown[]) => describeMock(...a) }
+})
+
 const safeFetchMock = vi.fn()
 vi.mock('@/lib/net/safe-fetch', async (orig) => {
   const actual = await orig<typeof import('@/lib/net/safe-fetch')>()
@@ -65,6 +71,11 @@ beforeEach(() => {
   seedreamMock.mockResolvedValue({ tempUrl: 'https://cdn.example/out.png' })
   maskMock.mockImplementation(async (bytes: Buffer, mimeType: string) =>
     ({ bytes, mimeType, facesDetected: 0, facesMasked: 0 }))
+  describeMock.mockResolvedValue({
+    summary: 'STYLE, DESCRIBED — this is what to take from the STYLE reference:\n- Palette: #E8452C',
+    palette: ['#E8452C'], typography: '', composition: '', treatment: '',
+    excludedSubjects: ['Petronas Towers'],
+  })
   safeFetchMock.mockImplementation(async () =>
     new Response(new Uint8Array(Buffer.from(PNG_B64, 'base64')) as unknown as BodyInit, {
       headers: { 'content-type': 'image/png' },
@@ -471,5 +482,74 @@ describe('ENG-422 — faces are masked out of style references only', () => {
       referenceLabels: ['style'],
     })
     expect(result.referenceTrace[0].faceScanFailed).toBe(true)
+  })
+})
+
+
+/**
+ * ENG-527 — a STYLE reference must contribute visual language, never subject matter.
+ *
+ * Reproduced 2026-09-04: a Merdeka collage attached as the style reference for a story about an
+ * American UFC fighter put Kuala Lumpur landmarks onto the slide in 5 of 6 generations. Describing
+ * the reference in words is only worth anything if the description actually reaches the model, and
+ * a wiring that silently does nothing looks identical to one that works.
+ */
+describe('ENG-527 — the style description reaches the model, and only when asked', () => {
+  const withStyleRef = {
+    prompt: 'draw a slide',
+    referenceImageUrls: ['https://cdn.example/style.png'],
+    referenceLabels: ['style'],
+  }
+
+  it('does NOT describe by default — every other caller is unchanged', async () => {
+    await generateGraphicImage(withStyleRef)
+    expect(describeMock).not.toHaveBeenCalled()
+    expect(imageGenMock.mock.calls[0][0]).toBe('draw a slide')
+  })
+
+  it('appends the description to the prompt the model receives', async () => {
+    await generateGraphicImage({ ...withStyleRef, describeStyleReferences: true })
+    const sent = imageGenMock.mock.calls[0][0] as string
+    expect(sent).toContain('draw a slide')
+    expect(sent).toContain('STYLE, DESCRIBED')
+    expect(sent).toContain('#E8452C')
+    // The caller keeps the last word on structure: the description follows, never precedes.
+    expect(sent.indexOf('draw a slide')).toBeLessThan(sent.indexOf('STYLE, DESCRIBED'))
+  })
+
+  it('describes only style/layout roles, never content or logo', async () => {
+    await generateGraphicImage({
+      prompt: 'draw a slide',
+      referenceImageUrls: ['https://cdn.example/content.png', 'https://cdn.example/logo.png'],
+      referenceLabels: ['content', 'logo'],
+      describeStyleReferences: true,
+    })
+    expect(describeMock).not.toHaveBeenCalled()
+  })
+
+  it('records on the trace that the reference was described', async () => {
+    const r = await generateGraphicImage({ ...withStyleRef, describeStyleReferences: true })
+    expect(r.referenceTrace[0]).toMatchObject({ label: 'style', styleDescribed: true })
+  })
+
+  it('carries on undescribed when the describer fails, and says so on the trace', async () => {
+    describeMock.mockResolvedValue({
+      summary: '', palette: [], typography: '', composition: '', treatment: '',
+      excludedSubjects: [], descriptionFailed: true,
+    })
+    const r = await generateGraphicImage({ ...withStyleRef, describeStyleReferences: true })
+    expect(imageGenMock.mock.calls[0][0]).toBe('draw a slide')
+    expect(r.referenceTrace[0]).toMatchObject({ styleDescribed: false, styleDescriptionFailed: true })
+  })
+
+  it('sends the SAME described prompt to a fallback rung as to the primary', async () => {
+    imageGenMock.mockRejectedValueOnce(new Error('gpt down'))
+    await generateGraphicImage({
+      ...withStyleRef,
+      model: 'gpt-image-2',
+      fallbackModels: ['nano-banana-pro'],
+      describeStyleReferences: true,
+    })
+    expect(geminiImageGenMock.mock.calls[0][0]).toContain('STYLE, DESCRIBED')
   })
 })

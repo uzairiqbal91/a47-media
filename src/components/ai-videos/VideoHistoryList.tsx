@@ -1,52 +1,46 @@
 'use client'
 
 import { useState } from 'react'
-import { Video, Loader2 } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { VideoCard } from './VideoCard'
-import { VideoLightbox } from './VideoLightbox'
+import { VideoPreviewDialog, type VideoPreviewItem } from '@/components/shared/VideoPreviewDialog'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
+import { normalizeVideo } from '@/lib/media-library/normalize'
+import { CreatorEmptyState } from '@/components/shared/CreatorEmptyState'
+import { cn } from '@/lib/utils'
 interface VideoHistoryListProps {
   videos: AiVideoGeneration[]
   onDelete: (id: string) => Promise<void>
-  onRetry: (video: AiVideoGeneration) => void
-  onRefine: (video: AiVideoGeneration) => void
-  onSubmitRefined: (video: AiVideoGeneration, prompt: string, options: Record<string, unknown>) => void
-  availableSlots: number
+  onPrefill: (video: AiVideoGeneration) => void | Promise<void>
+  onUpdateMetadata: (video: AiVideoGeneration, update: { title?: string; isFavorite?: boolean }) => Promise<void>
   hasMore?: boolean
   isLoadingMore?: boolean
   onLoadMore?: () => void
+  onCreate: () => void
+  view?: 'grid' | 'list'
 }
 
-export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmitRefined, availableSlots, hasMore, isLoadingMore, onLoadMore }: VideoHistoryListProps) {
+export function VideoHistoryList({ videos, onDelete, onPrefill, onUpdateMetadata, hasMore, isLoadingMore, onLoadMore, onCreate, view = 'grid' }: VideoHistoryListProps) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+  const visibleVideos = videos.filter(video => video.status !== 'failed')
 
-  if (videos.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center text-center max-w-[400px] mx-auto py-24">
-        <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center mb-4">
-          <Video className="h-8 w-8 text-primary" />
-        </div>
-        <h3 className="text-lg font-semibold text-foreground font-display mb-1">Create your first video</h3>
-        {/* Copy that names no panel position: on a phone the generator is a sheet behind
-            the Create button, not "the panel on the left" this conversion removed. */}
-        <p className="text-sm text-muted-foreground font-sans max-w-sm">
-          Describe a scene to generate AI videos. Your creations will appear here.
-        </p>
-      </div>
-    )
+  if (visibleVideos.length === 0) {
+    return <CreatorEmptyState kind="empty" onAction={onCreate} />
   }
 
   return (
     <>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-        {videos.map((video, i) => (
+      <div className={cn(view === 'grid' ? 'grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3' : 'grid grid-cols-1 gap-3')}>
+        {visibleVideos.map((video, i) => (
           <div
             key={video.id}
+            className="min-w-0"
             {...(['pending', 'processing', 'downloading'].includes(video.status) ? { 'data-processing': '' } : {})}
           >
             <VideoCard
               video={video}
               onClick={() => setLightboxIndex(i)}
+              view={view}
             />
           </div>
         ))}
@@ -72,24 +66,22 @@ export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmit
       )}
 
       {lightboxIndex !== null && (
-        <VideoLightbox
-          videos={videos}
-          currentIndex={lightboxIndex}
-          onClose={() => setLightboxIndex(null)}
-          onDelete={async (id) => {
-            await onDelete(id)
+        <VideoPreviewDialog
+          open
+          item={normalizeVideo(visibleVideos[lightboxIndex] as unknown as Record<string, unknown>, {
+            display_name: visibleVideos[lightboxIndex].display_name ?? null,
+            is_favorite: visibleVideos[lightboxIndex].is_favorite === true,
+          }) as VideoPreviewItem}
+          onOpenChange={(open) => { if (!open) setLightboxIndex(null) }}
+          onPrevious={lightboxIndex > 0 ? () => setLightboxIndex(lightboxIndex - 1) : undefined}
+          onNext={lightboxIndex < visibleVideos.length - 1 ? () => setLightboxIndex(lightboxIndex + 1) : undefined}
+          onUpdate={(_, update) => onUpdateMetadata(visibleVideos[lightboxIndex], update)}
+          onDelete={() => onDelete(visibleVideos[lightboxIndex].id)}
+          onCancel={() => onDelete(visibleVideos[lightboxIndex].id)}
+          onPrefill={async () => {
+            await onPrefill(visibleVideos[lightboxIndex])
             setLightboxIndex(null)
           }}
-          onRetry={(video) => {
-            setLightboxIndex(null)
-            onRetry(video)
-          }}
-          onRefine={onRefine}
-          onSubmitRefined={(video, prompt, options) => {
-            setLightboxIndex(null)
-            onSubmitRefined(video, prompt, options)
-          }}
-          availableSlots={availableSlots}
         />
       )}
     </>

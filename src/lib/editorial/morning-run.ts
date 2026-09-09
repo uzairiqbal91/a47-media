@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
+import { callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
 import type { EditorialRoutineRow } from '@/types/database'
 
 import { assessPackThinness, type MorningPack } from './morning-pack'
@@ -8,9 +8,12 @@ import { assembleMorningPack } from './morning-pack-loader'
 import {
   MORNING_MAX_TOKENS,
   MORNING_MODEL,
+  MORNING_REASONING,
   MORNING_SYSTEM_PROMPT,
   MORNING_TEMPERATURE,
+  MORNING_MODEL_ATTEMPTS,
   MORNING_TIMEOUT_MS,
+  MORNING_VENDOR_RETRIES,
   buildMorningUserPrompt,
   morningResponseSchema,
   type MorningResponse,
@@ -215,18 +218,21 @@ async function planTheDay(
     // The SENTENCE is what the client reads, but it is prose. `thin_reason` is the machine-readable
     // half, so the card can pick its screen (add a feed / we could not read them / a quiet day)
     // without matching on English.
+    // ENG-556 — `buildPlanContext`, not a second hand-written literal. The inline object this
+    // replaced recorded `candidate_count` (so the receipt rendered) but none of `feeds_read`,
+    // `unsearched_platforms` or `candidates_capped` — so on a broken-feeds morning the card said
+    // "every feed failed its last fetch" above a receipt that could not name one of them. The
+    // thin-day screens are exactly the mornings this block was built for.
     await recordThinDayContext(
       client,
       plan.id,
       {
-        weekday: pack.calendar.weekday,
-        is_weekend: pack.calendar.isWeekend,
-        holiday_note: pack.calendar.holidayNote ?? undefined,
-        scan_summaries: pack.scanSummaries,
+        ...buildPackContext(pack),
+        // No model was called on this branch, so no model is claimed on the row.
+        model: undefined,
+        // 0 by definition on this branch: `assessPackThinness` is thin only with no candidates.
         candidate_count: 0,
-        credits_charged: pack.creditsCharged,
         thin_reason: thinness.reason,
-        feed_health: pack.feedHealth,
       },
       [],
     )
@@ -238,7 +244,7 @@ async function planTheDay(
         feed_health: pack.feedHealth,
         scan_summaries: pack.scanSummaries,
       },
-      cost: { credits: pack.creditsCharged, vendor_calls: pack.scanSummaries.length },
+      cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls },
     })
     await notifyRoutine(client, {
       ownerUserId: routine.owner_user_id,
@@ -263,7 +269,7 @@ async function planTheDay(
       status: 'failed',
       error: asked.reason,
       summary: { outcome: 'failed', attempts: asked.attempts, scan_summaries: pack.scanSummaries },
-      cost: { credits: pack.creditsCharged, vendor_calls: pack.scanSummaries.length + asked.attempts },
+      cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts },
     })
     await notifyRoutine(client, {
       ownerUserId: routine.owner_user_id,
@@ -322,7 +328,7 @@ async function planTheDay(
         validator_notes: validated.notes,
         scan_summaries: pack.scanSummaries,
       },
-      cost: { credits: pack.creditsCharged, vendor_calls: pack.scanSummaries.length + asked.attempts },
+      cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts },
     })
     await notifyRoutine(client, {
       ownerUserId: routine.owner_user_id,
@@ -377,7 +383,7 @@ async function planTheDay(
       validator_notes: validated.notes,
       scan_summaries: pack.scanSummaries,
     },
-    cost: { credits: pack.creditsCharged, vendor_calls: pack.scanSummaries.length + asked.attempts },
+    cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts },
   })
 
   await notifyRoutine(client, {
@@ -413,21 +419,57 @@ type AskResult =
  * transient fault, and a third completion costs the morning without changing the answer.
  */
 async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Promise<AskResult> {
+  /**
+   * `callOpenRouterWithFinishReason`, not `callOpenRouter` — ENG-555 review.
+   *
+   * Raising `MORNING_MAX_TOKENS` to 16,000 was meant to keep a reasoning model from running out
+   * mid-answer. It does not make running out VISIBLE: `callOpenRouter` discards `finish_reason`, so
+   * an exhausted budget returns empty or truncated content, fails the schema, and is reported as
+   * "the model's answer did not match the required shape" — then RETRIED with zod path errors
+   * telling the model to fix fields it never reached, a second full-price call that cannot succeed
+   * for the same reason.
+   *
+   * That is the exact trap `grounded-judge.ts` documents twice and the reason it uses this variant.
+   * A budget exhaustion is now named as one, in the run row and in the retry.
+   */
   const call =
     deps?.callModel
-    ?? ((systemPrompt: string, userPrompt: string) =>
-      callOpenRouter(systemPrompt, userPrompt, {
+    ?? (async (systemPrompt: string, userPrompt: string) => {
+      const completion = await callOpenRouterWithFinishReason(systemPrompt, userPrompt, {
         model: MORNING_MODEL,
         temperature: MORNING_TEMPERATURE,
         maxTokens: MORNING_MAX_TOKENS,
         timeout: MORNING_TIMEOUT_MS,
         responseFormat: { type: 'json_object' },
-      }))
+        // ENG-552 follow-up — the 2026-09-08 outage. Unbounded, this model's thinking ate 15,331 of
+        // the 16,000-token budget and every routine failed all three attempts on a truncated
+        // answer. Bounding it is the whole fix; see MORNING_REASONING.
+        reasoning: MORNING_REASONING,
+        // ENG-555 review — `callOpenRouter` defaults to THREE retries and retries any error whose
+        // message does not name OpenRouter, which an `AbortSignal.timeout` TimeoutError does not.
+        // Left at the default, one morning could spend 3 x the per-fetch budget x the two attempts
+        // below, inside a 300 s route. A blind retry of a timeout is not the useful retry anyway —
+        // the loop below is, because it knows what was wrong with the answer.
+        maxRetries: MORNING_VENDOR_RETRIES,
+        // ENG-571 — the usage meter's job tag, so this call's cost and duration are attributable.
+        tag: 'editorial.morning-card',
+      })
+
+      if (completion.finishReason === 'length') {
+        // Thrown rather than returned as content: the loop below treats a throw as a vendor
+        // failure and stops, which is right. Retrying an exhausted budget with "your answer was
+        // rejected" spends a second call on the same wall.
+        throw new Error(
+          `the model ran out of its ${MORNING_MAX_TOKENS}-token budget before finishing its answer`,
+        )
+      }
+      return completion.content
+    })
 
   let retryErrors: string[] | undefined
   let lastReason = 'the model produced no usable answer'
 
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
+  for (let attempt = 1; attempt <= MORNING_MODEL_ATTEMPTS; attempt += 1) {
     let raw: string
     try {
       raw = await call(MORNING_SYSTEM_PROMPT, buildMorningUserPrompt(pack, { retryErrors }))
@@ -468,12 +510,16 @@ async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Promise<As
   return { ok: false, reason: lastReason, attempts: 2 }
 }
 
-/** What the run saw, for `daily_plans.context`. Argued with later, so it records inputs not opinions. */
-function buildPlanContext(
-  pack: MorningPack,
-  validated: ValidatedPlan,
-  modelAttempts: number,
-): PlanContext {
+/**
+ * Everything `daily_plans.context` records about the PACK — what the run looked at.
+ *
+ * ⚠ ONE producer, deliberately. The thin-day short-circuit used to build its own inline literal,
+ * and it drifted: it set `candidate_count` (so the receipt rendered) but none of `feeds_read`,
+ * `unsearched_platforms` or `candidates_capped` — so on a broken-feeds morning the card said "every
+ * feed failed its last fetch" above a "what we looked at" block that could not name one of them.
+ * Those are the exact mornings the receipt was built for. A second copy is how that happens again.
+ */
+function buildPackContext(pack: MorningPack): PlanContext {
   return {
     weekday: pack.calendar.weekday,
     is_weekend: pack.calendar.isWeekend,
@@ -481,6 +527,13 @@ function buildPlanContext(
     scan_summaries: pack.scanSummaries,
     candidate_count: pack.candidates.length,
     feed_article_count: pack.candidates.length,
+    // ENG-556 — the research receipt. Recorded on the PLAN rather than re-derived by the card,
+    // because it is a statement about one morning: the feeds may be edited an hour later and the
+    // card would then explain today's picks with tomorrow's settings. `planContextSchema` is
+    // `.loose()`, so these ride along without a schema change.
+    feeds_read: pack.feedsRead,
+    unsearched_platforms: pack.unsearchedPlatforms,
+    candidates_capped: pack.candidatesCapped,
     model: MORNING_MODEL,
     credits_charged: pack.creditsCharged,
     // `.loose()` on `planContextSchema` keeps these: they are the run's own working, not columns.
@@ -489,6 +542,17 @@ function buildPlanContext(
     feed_health: pack.feedHealth,
     video_allowed: pack.videoAllowed,
     max_pieces: pack.maxPieces,
+  }
+}
+
+/** What the run saw, for `daily_plans.context`. Argued with later, so it records inputs not opinions. */
+function buildPlanContext(
+  pack: MorningPack,
+  validated: ValidatedPlan,
+  modelAttempts: number,
+): PlanContext {
+  return {
+    ...buildPackContext(pack),
     model_attempts: modelAttempts,
     validator_notes: validated.notes,
   }

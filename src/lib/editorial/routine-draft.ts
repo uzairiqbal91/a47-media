@@ -40,6 +40,10 @@ import type { RoutineFeedSuggestionState, RoutineSetupContext } from './routine-
 export interface ClearedFootageDraft {
   handle: string
   permissionNote: string
+  /** ENG-557 — read their posts for story ideas. Needs no permission and claims none. */
+  readForIdeas: boolean
+  /** ENG-557 — we may cut their video into a reel. THIS is what `permissionNote` records. */
+  clipsAllowed: boolean
 }
 
 export interface RoutineDraft {
@@ -158,12 +162,65 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
     clearedFootage: footage.map((account) => ({
       handle: account.handle,
       permissionNote: account.permission_note ?? '',
+      // `!== false`, so an entry stored before the ticks existed opens with both ON — which is what
+      // this list meant when that entry was written.
+      readForIdeas: account.read_for_ideas !== false,
+      clipsAllowed: account.clips_allowed !== false,
     })),
     timezone: routine.timezone,
     morningTime: displayTime(routine.morning_time),
     deadlineTime: displayTime(routine.deadline_time),
     slotTimes: (routine.slot_times ?? []).map(displayTime),
     publishEnabled: routine.publish_enabled,
+  }
+}
+
+/**
+ * ENG-560 — "start setup again": the interview from the top, without destroying what a reset does
+ * not mean.
+ *
+ * ── Why this is not just `draftFromContext({ ...context, routine: null })` ──
+ *
+ * That was the obvious implementation and it is a data-loss bug. The fresh branch returns
+ * `clearedFootage: []`, and `cleared_footage_accounts` is one of the columns `upsertRoutine`
+ * replaces WHOLESALE. So the first save after a reset would silently delete every §8 permission
+ * record the workspace held — the exact failure `footage-accounts.ts` exists to prevent, arriving
+ * through the front door with a green tick. A recorded permission is a claim someone made about the
+ * real world, not a preference to be defaulted.
+ *
+ * The same reasoning covers custom feeds: a publication the client pasted by hand is not something
+ * the defaults know how to re-suggest, so a reset that dropped them would quietly narrow the
+ * newsroom's reading and nothing on the screen would say so.
+ *
+ * ── What a reset therefore means here ──
+ *
+ * Every answer the interview ASKS goes back to its default — times, pieces per day, off-limits
+ * topics, formats, which suggested publications are ticked. Two things are carried forward, and both
+ * are shown on the steps that own them, so removing them stays possible and stays deliberate:
+ *
+ *   * the cleared footage accounts, on the formats-and-footage step
+ *   * feeds the client added themselves, on the reading step
+ *
+ * The client can still empty either. The difference is that they have to mean it.
+ */
+export function draftForStartOver(context: RoutineSetupContext): RoutineDraft {
+  const fresh = draftFromContext({ ...context, routine: null })
+  const current = context.routine ? draftFromContext(context) : null
+
+  return {
+    ...fresh,
+    // ⚠ RESET EXPLICITLY. `draftFromContext` reads both of these from the CONTEXT rather than the
+    // routine, so they are identical in its fresh and edit branches and `{ ...context, routine:
+    // null }` carried them straight through. The confirm dialog says "every answer goes back to its
+    // default" and names exactly two exceptions; the beat going stale is the case the button exists
+    // for, and a client who pressed it found their old beat still typed in on step 1.
+    primaryBeats: [],
+    offLimitsExtra: '',
+    // Carried, not defaulted. See the docblock — this list is a licence record.
+    clearedFootage: current?.clearedFootage ?? [],
+    // A hand-added publication survives; the SUGGESTED ones go back to the default tick set, which
+    // is what "start again" means for a choice the interview re-asks.
+    customFeedIds: current?.customFeedIds ?? [...fresh.customFeedIds],
   }
 }
 
@@ -214,7 +271,10 @@ export function draftToReviewInput(
 }
 
 /** The PUT body. Shaped by the route's `bodySchema`, which is `.strict()` — extra keys are a 400. */
-export function draftToRequestBody(draft: RoutineDraft): Record<string, unknown> {
+export function draftToRequestBody(
+  draft: RoutineDraft,
+  options: { wasReset?: boolean } = {},
+): Record<string, unknown> {
   return {
     timezone: draft.timezone,
     morning_time: draft.morningTime,
@@ -226,17 +286,27 @@ export function draftToRequestBody(draft: RoutineDraft): Record<string, unknown>
     prefer_clip_reel: draft.preferClipReel,
     off_limits: draft.offLimits,
     off_limits_extra: normalizeOffLimitsExtra(draft.offLimitsExtra),
-    // An account with no permission note is DROPPED rather than sent and refused: the note is
-    // required by the route, and a half-filled row left behind in the form must not be able to fail
-    // a whole interview at the last screen.
     cleared_footage_accounts: draft.clearedFootage
-      .filter((account) => account.handle.trim() && account.permissionNote.trim())
+      // ENG-557 — a row is DROPPED when it claims nothing, or when it claims a clip licence with no
+      // note. Dropped here rather than refused at the last screen: a half-filled row left behind in
+      // the form must not be able to fail a whole interview.
+      .filter((account) => account.handle.trim())
+      .filter((account) => account.readForIdeas || account.clipsAllowed)
+      .filter((account) => !account.clipsAllowed || account.permissionNote.trim())
       .map((account) => ({
         handle: account.handle.trim(),
-        permission_note: account.permissionNote.trim(),
+        permission_note: account.permissionNote.trim() || undefined,
+        read_for_ideas: account.readForIdeas,
+        clips_allowed: account.clipsAllowed,
       })),
     primary_beats: draft.primaryBeats,
     suggestion_feed_urls: draft.suggestionFeedUrls,
     custom_feed_ids: draft.customFeedIds,
+    // ENG-560 — always present so the `.strict()` schema sees the same key set either way.
+    //
+    // It does NOT fail loudly when absent: the route's `z.boolean().optional().default(false)`
+    // parses a body without the key and records an ordinary edit. Said plainly because the previous
+    // wording claimed a guarantee the schema does not give.
+    was_reset: options.wasReset === true,
   }
 }

@@ -22,25 +22,28 @@ When users typed topic-specific prompts like "csgo gameplay", "F1 pit stop", or 
 
 ## Root Cause
 
-The `enhance-prompt/route.ts` had two pre-passes (vision analysis + duration scaling) but no topic research capability. The Claude Sonnet 4.5 enhancement model's training data might not cover every specific topic's visual details.
+The `enhance-prompt/route.ts` had two pre-passes (vision analysis + duration scaling) but no topic research capability. The enhancement model's training data might not cover every specific topic's visual details.
 
 ## Solution
 
-Added a **web search pre-pass** using Perplexity Sonar via OpenRouter, gated by a lightweight Haiku classifier to skip generic prompts.
+Added a **web search pre-pass** using Perplexity Sonar via OpenRouter, gated by a lightweight classifier to skip generic prompts.
+
+⚠ **Model names below are historical.** ENG-571 (PR #829, 2026-09-07) moved both models this doc names. The classifier runs on `SMALL_JOB_MODEL` and the enhancer on `VIDEO_PROMPT_MODEL`, both declared in `src/lib/ai/text-models.ts`. The architecture, the gating and the silent-degradation behaviour are unchanged.
 
 ### Architecture
 
 ```
-User prompt → Haiku classifier (YES/NO) → [if YES] Perplexity Sonar search → inject context → Claude enhancement → condense if needed
+User prompt → needs-search classifier (SMALL_JOB_MODEL, YES/NO) → [if YES] Perplexity Sonar search → inject context → enhancement (VIDEO_PROMPT_MODEL) → condense if needed
 ```
 
 ### New Files
 
-**1. `src/lib/ai/topic-classifier.ts`** — Haiku-based binary classifier
+**1. `src/lib/ai/topic-classifier.ts`** — binary classifier on `SMALL_JOB_MODEL` (was `HAIKU_MODEL` until ENG-571)
 
 - System prompt identifies real-world topics (games, sports, brands, events, people, places, cultural references)
 - Temperature 0, maxTokens 5, timeout 5s
 - Returns `false` on any error (silent degradation)
+- ⚠ `maxTokens: 5` is safe only because this model emits no reasoning tokens — measured 25 of 25 well-formed. A reasoning model at this budget spends it thinking and returns nothing, which degrades to "no research" with no error. Re-measure well-formedness before swapping the model, and note this provider **refuses** `reasoning: {effort:'none'}`, so the flag is not available as a guard. See the comment at `src/lib/ai/topic-classifier.ts:25-39`.
 
 **2. `src/lib/ai/search-topic-context.ts`** — Perplexity Sonar visual context search
 
@@ -70,7 +73,7 @@ if (shouldSearch) {
 
 Added rule 10 "Topic Awareness" to `buildEnhanceSystemPrompt()`.
 
-**5. `src/components/ai-videos/VideoGeneratorForm.tsx`** — Loading text: "Researching & enhancing..."
+**5. `src/components/ai-videos/VideoGeneratorForm.tsx`** — loading text on the Enhance button (reads "Enhancing…" today)
 
 ### Pattern
 
@@ -98,7 +101,7 @@ Both `VideoGeneratorForm.tsx` and `VideoLightbox.tsx` — Added amber warning me
 
 ## Related Documentation
 
-- Brainstorm: `docs/brainstorms/2026-03-20-context-aware-prompt-enhancement-brainstorm.md`
-- Plan: `docs/plans/2026-03-20-feat-context-aware-prompt-enhancement-plan.md`
 - Prior enhance-prompt fix: `docs/solutions/integration-issues/enhance-prompt-over-enhancement-and-vision-context.md`
+- **Supersedes this doc's route snippet and latency budget:** `docs/solutions/performance-issues/retry-amplification-timeout-enhance-prompt.md` (2026-03-23) — the pre-passes now run in `Promise.all` with the vision pass, and that doc owns the timeout budget.
+- **Supersedes both model names above:** `docs/solutions/conventions/a-model-swap-must-be-named-by-the-job-not-made-at-a-shared-site.md` (ENG-571) — and explains why each job now names its own model.
 - Queue system: `docs/solutions/integration-issues/byteplus-queue-buffer-concurrent-limit-management.md`

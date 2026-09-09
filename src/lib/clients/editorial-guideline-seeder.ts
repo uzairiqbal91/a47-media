@@ -4,6 +4,7 @@ import {
   parseAIResponse,
   wrapDocumentContent,
   wrapUserContent,
+  CLIENT_METADATA_MAX_CHARS,
   PromptDocumentBudgetError,
 } from '@/lib/ai'
 import { LENS_DOCUMENT_MAX_CHARS } from '@/lib/lens/lens-assembly'
@@ -61,7 +62,9 @@ const SEEDER_MAX_RETRIES = 1
  *  on every run (D8). */
 const SAMPLE_INPUTS_MAX_CHARS = 50_000
 const LENS_INTERVIEW_MAX_CHARS = 100_000
-const CLIENT_METADATA_MAX_CHARS = 5_000
+/* `CLIENT_METADATA_MAX_CHARS` is imported from `prompt-safety`. It used to be a module-local 5,000
+ * here while ENG-552 exported a 4,000 under the same name for the other three sites — two values,
+ * one identifier, and a docblock claiming one declaration served all four. */
 
 export type SeederResult =
   | {
@@ -184,6 +187,7 @@ Now emit the editorial guideline as a single JSON object per OUTPUT_OVERRIDE. JS
       temperature: SEEDER_TEMPERATURE,
       timeout: SEEDER_TIMEOUT_MS,
       maxRetries: SEEDER_MAX_RETRIES,
+      tag: 'onboarding.guideline-seeder',
     })
   } catch (err) {
     return { status: 'ai_error', message: (err as Error).message }

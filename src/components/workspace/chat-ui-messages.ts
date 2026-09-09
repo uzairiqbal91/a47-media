@@ -270,3 +270,52 @@ export function uiMessagesToChatMessages(
 
   return rows
 }
+
+/**
+ * ENG-491 - which streamed messages must SURVIVE the end-of-turn reconcile.
+ *
+ * The reconcile used to clear the SDK's copy of the turn outright, on the premise that every
+ * streamed row has an authoritative DB twin by the time `finish` arrives. It does not always:
+ * `agent-turn` emits the UI `finish` chunk when the model stream ends and persists AFTER it, and
+ * several of those persists are deliberately fail-soft. When the refetch lands inside that window
+ * the DB copy is a strict SUBSET, and blanking the SDK deleted agent text the operator had already
+ * read - text that then came back on reload, because it was saved a moment later. A failed carousel
+ * run and the agent's retry vanished exactly that way, so the operator watched work disappear with
+ * no reason given.
+ *
+ * A streamed message is therefore dropped only once its TEXT is accounted for in the persisted set.
+ * Matching is by content, not id: streamed rows carry client ids (`agent-*`/`user-*`) that never
+ * equal a DB uuid, so there is nothing else to match on. User text is compared as the JOIN of its
+ * parts and agent text part by part, mirroring how `uiMessagesToChatMessages` emits each as a row.
+ *
+ * A message with no text at all (tool chips alone) is always dropped: chips are cosmetic, the
+ * persisted ones are already flagged done, and keeping a streamed one alive risks a live spinner
+ * on a finished turn.
+ *
+ * Worst case here is a bubble shown twice until the next refetch - which re-runs this filter and
+ * drops it. The worst case it replaces was losing the answer.
+ */
+export function retainUnpersistedStreamedMessages(
+  streamed: readonly UIMessage[],
+  persisted: readonly ChatMessageData[],
+): UIMessage[] {
+  const persistedText = new Set(
+    persisted
+      .filter((message) => message.messageType === 'text' && message.content.trim())
+      .map((message) => `${message.role} ${message.content.trim()}`),
+  )
+
+  return streamed.filter((message) => {
+    const role = message.role === 'user'
+      ? 'user'
+      : message.role === 'assistant' ? 'agent' : 'system'
+    const parts = message.parts.filter(isTextUIPart)
+    const texts = (message.role === 'user'
+      ? [parts.map((part) => part.text).join('')]
+      : parts.map((part) => part.text)
+    ).map((text) => text.trim()).filter(Boolean)
+
+    if (texts.length === 0) return false
+    return texts.some((text) => !persistedText.has(`${role} ${text}`))
+  })
+}

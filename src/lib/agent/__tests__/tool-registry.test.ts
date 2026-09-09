@@ -12,6 +12,10 @@ import {
   offeredAgentTools,
 } from '@/lib/agent/tool-registry'
 import { AGENT_TOOL_DEFINITIONS } from '@/lib/agent/tool-definitions'
+import {
+  MAX_CLARIFYING_OPTION_CHARS,
+  MAX_CLARIFYING_QUESTION_CHARS,
+} from '@/lib/agent/clarifying-questions'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/build-storyboard'
 import {
@@ -40,6 +44,42 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     subject_source: 'operator',
     beat: 'banking, fintech — for GCC finance professionals',
     off_beat: false,
+    note: 'Leads, not sources.',
+  },
+  // ENG-577 — like the scan above, deliberately carries NO article_id and NO source_urls: a listing
+  // of somebody's posts is chatter. `likes: null` on one row is load-bearing — Instagram does not
+  // always report the count, and the contract must round-trip the absence rather than coerce a 0.
+  read_social_account: {
+    platform: 'instagram',
+    account: '@lovindubai',
+    window_hours: 24,
+    status: 'ok',
+    ranked_by: 'likes',
+    posts_returned: 2,
+    posts: [
+      {
+        rank: 1,
+        account: '@lovindubai',
+        owner_confirmed: true,
+        post_url: 'https://www.instagram.com/p/Dabc123/',
+        posted_at: '2026-09-08T04:00:00.000Z',
+        post_type: 'Sidecar',
+        likes: 4210,
+        comments: 118,
+        caption: 'Nine new openings in Dubai this week',
+      },
+      {
+        rank: 2,
+        account: '@lovindubai',
+        owner_confirmed: false,
+        post_url: 'https://www.instagram.com/p/Ddef456/',
+        posted_at: null,
+        post_type: null,
+        likes: null,
+        comments: null,
+        caption: 'A collab repost the row did not attribute',
+      },
+    ],
     note: 'Leads, not sources.',
   },
   research_topic: {
@@ -307,6 +347,23 @@ describe('production agent tool registry', () => {
     expect(new Set(names).size).toBe(EXPECTED_AGENT_TOOLS.length)
   })
 
+  /**
+   * ENG-577 — the caps have to be IN the description, not only in the schema.
+   *
+   * Observed twice in three production runs: the model wrote a 133-character question, ajv rejected
+   * it with `must NOT have more than 120 characters`, and the operator saw a red
+   * `AI_InvalidToolInputError` block. ajv names no limit the model can act on, so a bound it is not
+   * told about is one it discovers by failing in front of a human. Asserting the NUMBERS keeps the
+   * text and the schema from drifting apart — a description quoting a stale cap is worse than none.
+   */
+  it('tells the model ask_operator\u2019s length caps, with the numbers the schema enforces', () => {
+    const tool = getAgentToolRegistration('ask_operator')
+    expect(tool).toBeDefined()
+    const described = `${tool!.description} ${JSON.stringify(tool!.inputSchema)}`
+    expect(described).toContain(String(MAX_CLARIFYING_QUESTION_CHARS))
+    expect(described).toContain(String(MAX_CLARIFYING_OPTION_CHARS))
+  })
+
   it('does not register retired avatar tools', () => {
     for (const name of ['generate_avatar', 'get_avatar_status', 'list_avatars', 'delete_avatar'] as const) {
       expect(getAgentToolRegistration(name)).toBeUndefined()
@@ -323,6 +380,10 @@ describe('production agent tool registry', () => {
       // editorial routine, which superseded ENG-483) must revisit this deliberately rather than
       // inherit it by omission.
       'scan_trending',
+      // ENG-577 — an account listing is a proposal to a human for the same reason a scan is: it
+      // returns leads somebody has to choose from, and an unattended run has nobody to show them
+      // to. It would spend an Apify run to produce a list no one reads.
+      'read_social_account',
       'publish_content',
       'reframe_as_opinion',
       'remember_desk_habit',
@@ -693,6 +754,11 @@ describe('production agent tool registry', () => {
       // that the paid search ran, which is exactly what a replay must not repeat.
       scan_trending: {
         scan_social: { completed: true },
+      },
+      // ENG-577 — same reasoning: a listing persists nothing, so the checkpoint records only that
+      // the paid Apify run happened, which is exactly what a replay must not repeat.
+      read_social_account: {
+        read_account_posts: { completed: true },
       },
       read_attachment: {
         analyze_attachment: { completed: true },

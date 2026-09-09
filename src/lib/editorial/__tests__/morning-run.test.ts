@@ -4,6 +4,7 @@ import type { EditorialRoutineRow } from '@/types/database'
 
 import type { MorningPack } from '../morning-pack'
 import { runMorningPlan } from '../morning-run'
+import { MORNING_MODEL } from '../morning-prompt'
 import { FakeSupabase, fakeClient } from './fake-supabase'
 
 /**
@@ -93,10 +94,14 @@ function pack(over: Partial<MorningPack> = {}): MorningPack {
       regulated: false,
     },
     scanSummaries: [{ platform: 'x', status: 'found', topics_found: 2 }],
+    feedsRead: [],
+    unsearchedPlatforms: [],
+    candidatesCapped: false,
     maxPieces: 3,
     videoAllowed: true,
     feedHealth: { enabled: 2, failing: 0 },
     creditsCharged: 1,
+    vendorCalls: 1,
     ...over,
   }
 }
@@ -193,7 +198,15 @@ describe('runMorningPlan — the happy path', () => {
     await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps() })
 
     const context = db.rows('daily_plans')[0].context as Record<string, unknown>
-    expect(context.model).toBe('anthropic/claude-sonnet-4.5')
+    // ENG-552 item 6 — asserted against the CONSTANT, not a literal. This read
+    // `toBe('anthropic/claude-sonnet-4.5')`, so it failed on a deliberate model change and would
+    // have gone green again at any new hardcoded name, including one that disagreed with what the
+    // run actually sends. What matters is that the plan records the model that ran.
+    // Against the constant AND against the shape of a real OpenRouter slug. The literal it replaced
+    // failed on a deliberate change; the bare constant goes green at EVERY name, including a typo
+    // that only surfaces as a 400 at 08:30. This catches the typo without pinning the choice.
+    expect(context.model).toBe(MORNING_MODEL)
+    expect(MORNING_MODEL).toMatch(/^anthropic\/claude-[a-z0-9.-]+$/)
     expect(context.candidate_count).toBe(2)
     expect(context.credits_charged).toBe(1)
     expect(context.weekday).toBe('Monday')
@@ -286,6 +299,34 @@ describe('runMorningPlan — thin days', () => {
     expect(context.feed_health).toEqual({ enabled: 0, failing: 0 })
     // No model was called, so no model is claimed on the row.
     expect(context.model).toBeUndefined()
+  })
+
+  it('a thin day records the FULL receipt — these are the mornings it was built for', async () => {
+    // The short-circuit used to build its own inline context literal. It set `candidate_count`, so
+    // the receipt rendered — with nothing in it. On a broken-feeds morning the card said "every
+    // feed failed its last fetch" above a block that could not name one of them.
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: {
+        assemblePack: async () =>
+          pack({
+            candidates: [],
+            leads: [],
+            feedHealth: { enabled: 1, failing: 1 },
+            feedsRead: [{ name: 'Gulf News', slug: 'gulfnews', articles: 0, status: 'failed: 503' }],
+            unsearchedPlatforms: [
+              { platform: 'instagram', label: 'Instagram', reason: 'behind a login' },
+            ],
+          }),
+        callModel: async () => GOOD_RESPONSE,
+      },
+    })
+
+    const context = db.rows('daily_plans')[0].context as Record<string, unknown>
+    expect(context.feeds_read).toHaveLength(1)
+    expect(context.unsearched_platforms).toHaveLength(1)
+    expect(context.candidates_capped).toBe(false)
   })
 
   it('says our feeds failed, not that the news was quiet', async () => {

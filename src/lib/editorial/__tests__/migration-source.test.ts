@@ -25,17 +25,29 @@ import { EDITORIAL_NOTIFICATION_TYPES, EDITORIAL_TABLES } from '../types'
  * inverted or re-scoped policy contains all the same words. Identifiers are matched with an
  * optional-quote group and a word boundary, so `daily_plans` cannot satisfy an assertion about
  * `daily_plans_items` and a later `"quoted"` rename does not silently stop being checked.
+ *
+ * ── Why this reads SEVERAL files (ENG-560) ──
+ * It read one. That was true while every editorial table was created in one migration, and it
+ * stopped being true the moment a seventh arrived in its own file: the table would be added to
+ * `EDITORIAL_TABLES`, the walker would look for it in `20260905_01` alone, and the failure would
+ * read as "your policy is missing" when the policy was fine and the file list was wrong. Worse is
+ * the tempting fix — dropping the table from `EDITORIAL_TABLES` to make the red go away, which
+ * silently removes it from every security assertion below.
+ *
+ * So the SQL under test is every editorial migration, concatenated. A new editorial table adds its
+ * file here and stays covered.
  */
-const MIGRATION_PATH = path.resolve(
-  __dirname,
-  '../../../../supabase/migrations/20260905_01_editorial_routines.sql',
-)
-const SQL = fs.readFileSync(MIGRATION_PATH, 'utf8')
+const MIGRATION_PATHS = [
+  '20260905_01_editorial_routines.sql',
+  '20260907_01_editorial_routine_events.sql',
+].map((file) => path.resolve(__dirname, '../../../../supabase/migrations/', file))
+
+const SQL = MIGRATION_PATHS.map((file) => fs.readFileSync(file, 'utf8')).join('\n')
 
 /** `foo` or `"foo"`, and nothing that merely starts with it. */
 const ident = (name: string) => String.raw`"?${name}"?\b`
 
-describe('20260905_01_editorial_routines.sql', () => {
+describe('the editorial migrations', () => {
   it('creates every table this unit owns, re-runnably', () => {
     for (const table of EDITORIAL_TABLES) {
       expect(SQL).toMatch(new RegExp(String.raw`CREATE TABLE IF NOT EXISTS public\.${ident(table)} \(`))
@@ -96,9 +108,15 @@ describe('20260905_01_editorial_routines.sql', () => {
     }
   })
 
-  it('records that the SELECT policies are intentionally inert behind the REVOKE', () => {
+  it.each(MIGRATION_PATHS)('%s records that its SELECT policies are intentionally inert', (file) => {
     // Otherwise the next reader "fixes" the apparent contradiction by adding a grant.
-    expect(SQL).toMatch(/INTENTIONALLY INERT while `REVOKE ALL` stands/)
+    //
+    // PER FILE. Asserted against the concatenated corpus this was a tautology the moment a second
+    // migration arrived: the new file words the note differently and does not match, but the test
+    // was green because `20260905_01`'s text satisfied it. The guard the docblock says protects the
+    // seventh table protected only the first six.
+    const text = fs.readFileSync(file, 'utf8')
+    expect(text).toMatch(/INTENTIONALLY INERT|intentionally INERT/)
   })
 
   it('declares the three unique claims the crons insert against', () => {
@@ -190,13 +208,15 @@ describe('20260905_01_editorial_routines.sql', () => {
     )
     // The SQL twin of `cancelUnexecutedItems`: pick/backup only, terminal states left alone.
     //
-    // ⚠ KNOWN DIVERGENCE (ENG-534), pinned here so it is met by a reader rather than discovered.
-    // The TypeScript function now ALSO spares `publishing` — a piece already handed to Post for Me,
-    // which `runPublishSettlement` finishes — and this trigger does not. It fires only on a WORKSPACE
-    // archive, where the client is gone and there is no card left to be lied to, so the blast radius
-    // is a `cancelled` row for a post that may still land. Closing it needs a migration
-    // (`NOT IN ('published','failed','cancelled','publishing')`) and is a follow-up, not a silent
-    // edit to this assertion: changing the regex without changing the SQL is how a guard rots.
+    // ✅ DIVERGENCE CLOSED (ENG-552). This assertion used to pin the OPPOSITE — it asserted the
+    // absence of `publishing` and carried a ⚠ KNOWN DIVERGENCE note naming the migration that would
+    // fix it. `20260907_02_archive_spares_publishing.sql` is that migration, and
+    // `migration-source-archive-trigger.test.ts` asserts the replacement body.
+    //
+    // What stays here is the ORIGINAL file's text, unchanged, because this file is the record of
+    // what `20260905_01` says and that migration is applied in production. The effective definition
+    // is the later one; a reader who only gets this far is sent there by the comment rather than
+    // left believing the old predicate is live.
     expect(SQL).toMatch(
       /UPDATE public\.daily_plan_items i[\s\S]*?AND i\.kind IN \('pick', 'backup'\)\s+AND i\.execution_status NOT IN \('published', 'failed', 'cancelled'\);/,
     )

@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { VoiceStudio } from '@/components/ai-voice/VoiceStudio'
 import { LowCreditBanner } from '@/components/shared/LowCreditBanner'
+import { CreationModeNav } from '@/components/creation/CreationModeNav'
 import {
   AI_VOICE_BUCKET,
   AI_VOICE_MODELS,
@@ -43,6 +44,7 @@ export default async function AiVoicePage() {
       .from('ai_voice_generations')
       .select(AI_VOICE_SELECT_COLUMNS)
       .eq('publisher_id', user.id)
+      .neq('status', 'failed')
       .order('created_at', { ascending: false })
       .limit(50),
     // Public preview clips seeded for every enabled stock-voice provider.
@@ -129,9 +131,10 @@ export default async function AiVoicePage() {
   ))
 
   return (
-    <>
+    <div className="lg:flex lg:h-full lg:min-h-0 lg:flex-col">
+      <CreationModeNav />
       <LowCreditBanner />
       <VoiceStudio stockVoices={voices} initialClones={clones} initialGenerations={generations} />
-    </>
+    </div>
   )
 }

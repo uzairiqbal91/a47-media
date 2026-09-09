@@ -685,9 +685,15 @@ export async function setItemDecision(
  * Un-swap a backup.
  *
  * `position` is deliberately left where the swap-in put it. Restoring the backup's original ordinal
- * would need it to have been stored somewhere, and backups are a two-item list whose order is
- * cosmetic — inventing a column to preserve it would cost more than the shuffle it prevents. The
- * slot IS cleared, because a slot on an item nothing is going to fill is a lie the sweep would read.
+ * would need it to have been stored somewhere, and inventing a column to preserve it would cost
+ * more than the shuffle it prevents. The slot IS cleared, because a slot on an item nothing is
+ * going to fill is a lie the sweep would read.
+ *
+ * ⚠ The original argument was that "backups are a two-item list whose order is cosmetic". ENG-555
+ * made it FIVE, so the shuffle is more visible than it was — a client swapping twice can see the
+ * remaining backups reorder under them. Still cosmetic (nothing branches on a backup's `position`;
+ * the card renders the list and the swap sheet lists it), but no longer invisible, and worth
+ * revisiting if anyone reports it rather than being defended by a count that has changed.
  */
 async function releaseBackup(client: SupabaseClient, backupId: string): Promise<void> {
   const { error } = await client

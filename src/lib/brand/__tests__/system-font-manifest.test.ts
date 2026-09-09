@@ -18,6 +18,6 @@ describe('SYSTEM_FONT_SEED_FAMILIES', () => {
   it('includes every reusable family already bundled by the carousel renderer', () => {
     const families = new Set(SYSTEM_FONT_SEED_FAMILIES.map((font) => font.family))
     expect(families.has('Saira SemiCondensed')).toBe(true)
-    expect(families.has('Fraunces')).toBe(true)
+    expect(families.has('Newsreader')).toBe(true)
   })
 })

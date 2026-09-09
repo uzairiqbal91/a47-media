@@ -191,6 +191,7 @@ describe('runMorningSweep', () => {
     videoAllowed: true,
     feedHealth: { enabled: 0, failing: 0 },
     creditsCharged: 0,
+    vendorCalls: 1,
   }
 
   beforeEach(() => {

@@ -270,14 +270,66 @@ export function StepBeat({ draft, patch, context }: StepProps) {
 
 export interface StepReadingProps extends StepProps {
   /** Adds a publication through the existing feeds route, which probes and refuses in plain English. */
-  onAddFeed: (input: { name: string; feedUrl: string }) => Promise<{ ok: boolean; error?: string }>
+  onAddFeed: (input: {
+    name: string
+    feedUrl: string
+    tier: string
+    /** Omitted for a local publication: the server derives it from the workspace's jurisdiction. */
+    jurisdiction?: string
+  }) => Promise<{
+    ok: boolean
+    error?: string
+    /** The PAGE the client pasted, when we followed the feed it advertised. */
+    discoveredFrom?: string | null
+    /** The feed we actually stored. */
+    feedUrl?: string | null
+  }>
 }
+
+/**
+ * ENG-552 item 8 — the three kinds a client may add, and what each one MEANS downstream.
+ *
+ * `tier` decides how the morning run's G2 source-strength gate weighs a story; `jurisdiction` is a
+ * pool boundary rather than a label. The blurbs say the consequence rather than the field name,
+ * because "tier 2" means nothing to the person choosing.
+ */
+const FEED_KIND_CHOICES: {
+  value: 'tier1' | 'tier2' | 'global'
+  label: string
+  blurb: string
+}[] = [
+  { value: 'tier1', label: 'A UAE paper of record', blurb: 'Strong enough to carry a hard news story on its own.' },
+  { value: 'tier2', label: 'UAE lifestyle or listings', blurb: 'Good for colour and weekend pieces, not for a lead.' },
+  { value: 'global', label: 'An international wire', blurb: 'World news. Kept out of the UAE story pool, and used for the global slot.' },
+]
 
 export function StepReading({ draft, patch, context, onAddFeed }: StepReadingProps) {
   const [name, setName] = useState('')
+  /**
+   * ENG-552 item 8 — what KIND of publication this is.
+   *
+   * It was hardcoded to a UAE paper of record whatever the client pasted, which got both axes
+   * wrong for a wire: `tier` decides how the G2 source gate weighs it, and `jurisdiction` is a POOL
+   * BOUNDARY — an international feed stored as UAE puts world news into every UAE workspace's
+   * idea-card pool, not just this one's.
+   *
+   * The three options are the three groups the suggestion list above already uses, so a client is
+   * choosing between the same categories they just read.
+   */
+  const [feedKind, setFeedKind] = useState<'tier1' | 'tier2' | 'global'>('tier1')
   const [url, setUrl] = useState('')
   const [adding, setAdding] = useState(false)
   const [addError, setAddError] = useState<string | null>(null)
+  /**
+   * ENG-559 review — "you gave us a page, we used this feed".
+   *
+   * `discoveredFrom` was returned by `addWorkspaceFeed` and dropped by the route, so a client who
+   * pasted a homepage got a feed stored under their own chosen name with nothing saying a
+   * substitution had happened. A page can advertise a feed that is not the one they meant —
+   * economymiddleeast.com advertises only its web-stories feed — and this is the only moment they
+   * can correct it. Null when nothing was followed.
+   */
+  const [addNote, setAddNote] = useState<string | null>(null)
 
   const toggleSuggestion = (feedUrl: string) => {
     const on = draft.suggestionFeedUrls.includes(feedUrl)
@@ -298,13 +350,34 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
     if (!name.trim() || !url.trim()) return
     setAdding(true)
     setAddError(null)
-    const result = await onAddFeed({ name: name.trim(), feedUrl: url.trim() })
+    const result = await onAddFeed({
+      name: name.trim(),
+      feedUrl: url.trim(),
+      tier: feedKind,
+      // Only the GLOBAL answer names a jurisdiction. "Not global" is not the same claim as "UAE":
+      // the tag is a POOL BOUNDARY, and hardcoding `'UAE'` here would tag a non-AE client's own
+      // local paper with a jurisdiction their feed-build never selects — accepted, ingesting
+      // nightly, producing zero idea cards, silently. Left off, the server derives it from the
+      // workspace's own jurisdiction, which is the value the read side translates against.
+      //
+      // Tier and jurisdiction still co-vary for a hand-added feed because the client is answering
+      // ONE question. They are separate axes on the SHIPPED list — ENG-559 has four regional feeds
+      // that are tier1 and GLOBAL — and nothing here stops a suggestion using them independently.
+      jurisdiction: feedKind === 'global' ? 'GLOBAL' : undefined,
+    })
     setAdding(false)
     if (result.ok) {
+      setAddNote(
+        result.discoveredFrom && result.feedUrl
+          ? `That address is a web page, so we followed the feed it points at: ${result.feedUrl}`
+          : null,
+      )
       setName('')
       setUrl('')
+      setFeedKind('tier1')
       return
     }
+    setAddNote(null)
     // The feeds route answers with a sentence a client can act on ("that address is a web page, not
     // a feed"), and it is shown verbatim. Replacing it with our own wording would lose the only part
     // that tells them whether to try a different link or a different site.
@@ -392,7 +465,37 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
             onChange={(event) => setUrl(event.target.value)}
           />
         </div>
+
+        {/* ENG-552 item 8 — the same three groups the suggestion list above uses, so a client is
+            choosing between categories they have just read rather than new vocabulary. */}
+        <fieldset className="mt-3">
+          <legend className="mb-1.5 text-xs font-medium text-foreground">
+            What kind of publication is it?
+          </legend>
+          <div className="grid gap-1.5">
+            {FEED_KIND_CHOICES.map((choice) => (
+              <label
+                key={choice.value}
+                className="flex cursor-pointer items-start gap-2 text-xs text-foreground"
+              >
+                <input
+                  type="radio"
+                  name="feed-kind"
+                  className="mt-0.5"
+                  value={choice.value}
+                  checked={feedKind === choice.value}
+                  onChange={() => setFeedKind(choice.value)}
+                />
+                <span>
+                  <span className="font-medium">{choice.label}</span>{' '}
+                  <span className="text-muted-foreground">{choice.blurb}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
         {addError && <p className="mt-2 text-sm text-destructive">{addError}</p>}
+        {addNote && <p className="mt-2 text-sm text-muted-foreground">{addNote}</p>}
         <Button
           type="button"
           variant="outline"
@@ -515,7 +618,15 @@ export function StepOffLimits({ draft, patch, context }: StepProps) {
 // ─── Step 4 — Formats and footage ────────────────────────────────────────────────────────────────
 
 export function StepFormats({ draft, patch }: StepProps) {
-  const setFootage = (index: number, next: Partial<{ handle: string; permissionNote: string }>) => {
+  const setFootage = (
+    index: number,
+    next: Partial<{
+      handle: string
+      permissionNote: string
+      readForIdeas: boolean
+      clipsAllowed: boolean
+    }>,
+  ) => {
     patch({
       clearedFootage: draft.clearedFootage.map((account, i) =>
         i === index ? { ...account, ...next } : account,
@@ -559,10 +670,12 @@ export function StepFormats({ draft, patch }: StepProps) {
       />
 
       <div>
-        <p className="text-sm font-medium text-foreground">Accounts we are cleared to use footage from</p>
+        <p className="text-sm font-medium text-foreground">Instagram accounts we watch</p>
         <p className="mb-3 text-xs text-muted-foreground">
-          Instagram handles, plus how we have permission. Clips from accounts not on this list will
-          wait for a human, and those pieces are made as carousels instead.
+          Two separate permissions per account. Reading what an account posts needs no permission and
+          only steers what we write about. Using their video in a reel does, and that is what the
+          note records. Clips from accounts not ticked for it wait for a human, and those pieces are
+          made as carousels instead.
         </p>
 
         <div className="grid gap-3">
@@ -588,20 +701,60 @@ export function StepFormats({ draft, patch }: StepProps) {
                   <X className="h-4 w-4" aria-hidden="true" />
                 </Button>
               </div>
-              <Input
-                aria-label={`How do we have permission ${index + 1}`}
-                className="mt-2"
-                placeholder="How do we have permission? e.g. written agreement, 12 Aug"
-                value={account.permissionNote}
-                maxLength={2000}
-                onChange={(event) => setFootage(index, { permissionNote: event.target.value })}
-              />
-              {account.handle.trim() && !account.permissionNote.trim() && (
-                // Not saved without a note, and said here rather than at the last screen: the
-                // playbook's hard limit is never using a clip without a recorded permission, so an
-                // account with no note is the state that limit exists to prevent.
+              {/* ENG-557 — one list, two ticks. Forcing a licence note onto an account we only
+                  want to READ would make every note worthless, including the ones that matter. */}
+              <div className="mt-2 grid gap-1.5">
+                <label className="flex cursor-pointer items-start gap-2 text-xs text-foreground">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    aria-label={`Read posts for ideas ${index + 1}`}
+                    checked={account.readForIdeas}
+                    onChange={(event) => setFootage(index, { readForIdeas: event.target.checked })}
+                  />
+                  <span>
+                    <span className="font-medium">Read their posts for ideas.</span>{' '}
+                    <span className="text-muted-foreground">
+                      Steers what we cover. We never republish their pictures or video.
+                    </span>
+                  </span>
+                </label>
+                <label className="flex cursor-pointer items-start gap-2 text-xs text-foreground">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    aria-label={`We may use their clips ${index + 1}`}
+                    checked={account.clipsAllowed}
+                    onChange={(event) => setFootage(index, { clipsAllowed: event.target.checked })}
+                  />
+                  <span>
+                    <span className="font-medium">We may use their clips.</span>{' '}
+                    <span className="text-muted-foreground">Needs a note below.</span>
+                  </span>
+                </label>
+              </div>
+
+              {account.clipsAllowed && (
+                <Input
+                  aria-label={`How do we have permission ${index + 1}`}
+                  className="mt-2"
+                  placeholder="How do we have permission? e.g. written agreement, 12 Aug"
+                  value={account.permissionNote}
+                  maxLength={2000}
+                  onChange={(event) => setFootage(index, { permissionNote: event.target.value })}
+                />
+              )}
+              {account.handle.trim() && account.clipsAllowed && !account.permissionNote.trim() && (
+                // Said here rather than at the last screen: the playbook's hard limit is never using
+                // a clip without a recorded permission, so an account with no note is the state
+                // that limit exists to prevent.
                 <p className="mt-2 text-xs text-destructive">
-                  Say how we have permission, or this account will not be saved.
+                  Say how we have permission, or their clips will not be saved.
+                </p>
+              )}
+              {account.handle.trim() && !account.readForIdeas && !account.clipsAllowed && (
+                <p className="mt-2 text-xs text-destructive">
+                  Tick at least one, or remove the account.
                 </p>
               )}
             </div>
@@ -613,7 +766,14 @@ export function StepFormats({ draft, patch }: StepProps) {
           variant="outline"
           className="mt-3"
           onClick={() =>
-            patch({ clearedFootage: [...draft.clearedFootage, { handle: '', permissionNote: '' }] })
+            patch({
+              clearedFootage: [
+                ...draft.clearedFootage,
+                // A new row starts as READ-ONLY. The safer default is the one that claims nothing:
+                // a licence should be an act, not what happens when a client clicks Add.
+                { handle: '', permissionNote: '', readForIdeas: true, clipsAllowed: false },
+              ],
+            })
           }
         >
           <Plus className="mr-1 h-4 w-4" aria-hidden="true" />

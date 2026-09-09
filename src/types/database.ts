@@ -32,7 +32,7 @@ export interface UserPreferences {
  * A `social_connections` row.
  *
  * Client surfaces select only the public columns (see use-social-connections.ts
- * and IntegrationsTab.tsx), so the server-only fields are optional here rather
+ * and WorkspaceConnectors.tsx), so the server-only fields are optional here rather
  * than forcing every browser query to over-select. `postforme_account_id` in
  * particular is a provider identifier that must not reach the browser.
  */
@@ -86,6 +86,7 @@ export interface CreditTransaction {
   stripe_payment_id: string | null
   balance_after: number
   created_at: string
+  media_request_id?: string | null
 }
 
 export interface Lens {
@@ -1071,6 +1072,15 @@ export type DailyPlanItemBucketValue =
   | 'local_flavor'
 export type DailyPlanItemFormatValue = 'carousel' | 'single_card' | 'clip_reel' | 'video_brief'
 export type DailyPlanEventActorKindValue = 'human' | 'system' | 'silence'
+
+/**
+ * ENG-560 — deliberately NOT `DailyPlanEventActorKindValue`.
+ *
+ * A routine's settings are never changed by the 11:00 silence sweep, so `silence` is not a value
+ * this column can honestly hold. Reusing the plan-event union would make the impossible value
+ * type-check.
+ */
+export type EditorialRoutineEventActorKindValue = 'human' | 'system'
 export type DailyPlanConfirmationKindValue = 'human' | 'silence'
 export type EditorialRoutineRunKindValue =
   | 'morning'
@@ -1369,6 +1379,46 @@ export interface EditorialWeeklyReviewInsert {
 }
 
 export type EditorialWeeklyReviewUpdate = Partial<EditorialWeeklyReviewInsert>
+
+/**
+ * `editorial_routine_events` — ENG-560. One row per SETTING changed, not per save.
+ *
+ * `before`/`after` are `Json` because the settings they hold are a number (`max_pieces`), a string
+ * (`deadline_time`), an array (`slot_times`) and a boolean (one `off_limits` key). Parsed at the
+ * boundary by zod in `src/lib/editorial/types.ts`, per this block's rule: do not annotate jsonb.
+ */
+export interface EditorialRoutineEventRow {
+  id: string
+  routine_id: string
+  client_workspace_id: string
+  /** No CHECK on this column, deliberately. The vocabulary is ROUTINE_EVENT_TYPES. */
+  event_type: string
+  /** The setting's name, dotted for a key inside a merged jsonb column. Null for a whole-row event. */
+  field: string | null
+  before: Json | null
+  after: Json | null
+  /** No `silence`: the 11:00 sweep confirms plans, it never edits a routine. */
+  actor_kind: EditorialRoutineEventActorKindValue
+  actor_user_id: string | null
+  payload: Json
+  created_at: string
+}
+
+export interface EditorialRoutineEventInsert {
+  id?: string
+  routine_id: string
+  client_workspace_id: string
+  event_type: string
+  field?: string | null
+  before?: Json | null
+  after?: Json | null
+  actor_kind: EditorialRoutineEventActorKindValue
+  actor_user_id?: string | null
+  payload?: Json
+  created_at?: string
+}
+
+export type EditorialRoutineEventUpdate = Partial<EditorialRoutineEventInsert>
 
 
 // Generated from the migrated a47_integration_test public schema via postgres-meta.
@@ -2010,6 +2060,7 @@ export type Database = {
           id: string
           image_url: string | null
           model: string
+          media_request_id: string | null
           negative_prompt: string | null
           prompt: string
           publisher_id: string
@@ -2028,6 +2079,7 @@ export type Database = {
           id?: string
           image_url?: string | null
           model?: string
+          media_request_id?: string | null
           negative_prompt?: string | null
           prompt: string
           publisher_id: string
@@ -2046,6 +2098,7 @@ export type Database = {
           id?: string
           image_url?: string | null
           model?: string
+          media_request_id?: string | null
           negative_prompt?: string | null
           prompt?: string
           publisher_id?: string
@@ -2058,72 +2111,66 @@ export type Database = {
         }
         Relationships: []
       }
-      ai_voice_generations: {
+      media_asset_metadata: {
         Row: {
-          audio_url: string | null
-          char_count: number
-          completed_at: string | null
-          created_at: string
-          credits_charged: number
-          credits_refunded: boolean
-          duration_sec: number | null
-          error_code: string | null
-          error_message: string | null
           id: string
-          input_text: string
-          model: string
           publisher_id: string
-          request_fingerprint: string | null
-          status: string
-          storage_path: string | null
+          media_type: string
+          generation_id: string
+          display_name: string | null
+          is_favorite: boolean
+          created_at: string
           updated_at: string
-          voice_id: string
-          voice_label: string | null
-          word_count: number
         }
         Insert: {
-          audio_url?: string | null
-          char_count: number
-          completed_at?: string | null
-          created_at?: string
-          credits_charged?: number
-          credits_refunded?: boolean
-          duration_sec?: number | null
-          error_code?: string | null
-          error_message?: string | null
           id?: string
-          input_text: string
-          model: string
           publisher_id: string
-          request_fingerprint?: string | null
-          status?: string
-          storage_path?: string | null
+          media_type: string
+          generation_id: string
+          display_name?: string | null
+          is_favorite?: boolean
+          created_at?: string
           updated_at?: string
-          voice_id: string
-          voice_label?: string | null
-          word_count: number
         }
         Update: {
-          audio_url?: string | null
-          char_count?: number
-          completed_at?: string | null
-          created_at?: string
-          credits_charged?: number
-          credits_refunded?: boolean
-          duration_sec?: number | null
-          error_code?: string | null
-          error_message?: string | null
           id?: string
-          input_text?: string
-          model?: string
           publisher_id?: string
-          request_fingerprint?: string | null
-          status?: string
-          storage_path?: string | null
+          media_type?: string
+          generation_id?: string
+          display_name?: string | null
+          is_favorite?: boolean
+          created_at?: string
           updated_at?: string
-          voice_id?: string
-          voice_label?: string | null
-          word_count?: number
+        }
+        Relationships: []
+      }
+      media_generation_requests: {
+        Row: {
+          created_at: string
+          id: string
+          kind: string
+          negative_prompt: string | null
+          prompt: string
+          publisher_id: string
+          settings: Json
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          kind: string
+          negative_prompt?: string | null
+          prompt: string
+          publisher_id: string
+          settings?: Json
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          kind?: string
+          negative_prompt?: string | null
+          prompt?: string
+          publisher_id?: string
+          settings?: Json
         }
         Relationships: []
       }
@@ -2143,6 +2190,7 @@ export type Database = {
           gen_retry_count: number
           id: string
           model: string
+          media_request_id: string | null
           negative_prompt: string | null
           options: Json
           parent_video_id: string | null
@@ -2176,6 +2224,7 @@ export type Database = {
           gen_retry_count?: number
           id?: string
           model: string
+          media_request_id?: string | null
           negative_prompt?: string | null
           options?: Json
           parent_video_id?: string | null
@@ -2209,6 +2258,7 @@ export type Database = {
           gen_retry_count?: number
           id?: string
           model?: string
+          media_request_id?: string | null
           negative_prompt?: string | null
           options?: Json
           parent_video_id?: string | null
@@ -3741,6 +3791,7 @@ export type Database = {
           dedupe_id: string | null
           description: string | null
           id: string
+          media_request_id: string | null
           publisher_id: string
           related_run_id: string | null
           stripe_payment_id: string | null
@@ -3754,6 +3805,7 @@ export type Database = {
           dedupe_id?: string | null
           description?: string | null
           id?: string
+          media_request_id?: string | null
           publisher_id: string
           related_run_id?: string | null
           stripe_payment_id?: string | null
@@ -3767,6 +3819,7 @@ export type Database = {
           dedupe_id?: string | null
           description?: string | null
           id?: string
+          media_request_id?: string | null
           publisher_id?: string
           related_run_id?: string | null
           stripe_payment_id?: string | null
@@ -4752,6 +4805,7 @@ export type Database = {
           bio: string | null
           brand_synthesis: Json | null
           created_at: string | null
+          creator_onboarding_completed_at: string | null
           default_format: string | null
           default_lens_id: string | null
           display_name: string | null
@@ -4761,6 +4815,7 @@ export type Database = {
           is_staff: boolean
           name: string | null
           phone: string | null
+          preferred_creation_mode: string | null
           timezone: string | null
           updated_at: string | null
         }
@@ -4770,6 +4825,7 @@ export type Database = {
           bio?: string | null
           brand_synthesis?: Json | null
           created_at?: string | null
+          creator_onboarding_completed_at?: string | null
           default_format?: string | null
           default_lens_id?: string | null
           display_name?: string | null
@@ -4779,6 +4835,7 @@ export type Database = {
           is_staff?: boolean
           name?: string | null
           phone?: string | null
+          preferred_creation_mode?: string | null
           timezone?: string | null
           updated_at?: string | null
         }
@@ -4788,6 +4845,7 @@ export type Database = {
           bio?: string | null
           brand_synthesis?: Json | null
           created_at?: string | null
+          creator_onboarding_completed_at?: string | null
           default_format?: string | null
           default_lens_id?: string | null
           display_name?: string | null
@@ -4797,6 +4855,7 @@ export type Database = {
           is_staff?: boolean
           name?: string | null
           phone?: string | null
+          preferred_creation_mode?: string | null
           timezone?: string | null
           updated_at?: string | null
         }
@@ -6630,6 +6689,7 @@ export type Database = {
           p_amount: number
           p_dedupe_id?: string
           p_description?: string
+          p_media_request_id?: string
           p_publisher_id: string
           p_related_id?: string
         }
@@ -6896,6 +6956,7 @@ export type Database = {
         Args: {
           p_amount: number
           p_description?: string
+          p_media_request_id?: string
           p_publisher_id: string
           p_related_id?: string
           p_video_gen_id?: string

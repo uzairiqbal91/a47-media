@@ -84,6 +84,31 @@ describe('resolving', () => {
     expect(media?.imageUrl).toBe('https://scontent.cdninstagram.com/v/cover.jpg')
   })
 
+  it('drives the POSTS actor with directUrls — the call site ENG-558 should have copied', async () => {
+    // ENG-558 — this suite covers the CORRECT `apify/instagram-scraper` call site and, until now,
+    // asserted nothing whatsoever about the input it sends: the test below reads only
+    // `mock.calls[0][2]`, the options bag. So the one shape a later caller would reasonably copy
+    // was the one nothing pinned, and `instagram-account-posts.ts` copied a sibling actor's field
+    // instead — `username`, which belongs to `apify/instagram-reel-scraper`.
+    //
+    // `runActorBounded` takes `Record<string, unknown>`, so the swap typechecks. Apify accepts it,
+    // finds nothing to crawl, BILLS the run, and returns an empty dataset — no error, no alert, and
+    // an empty result indistinguishable from a post that genuinely has no media.
+    await resolveSocialPostMedia('https://www.instagram.com/p/Da2NuNXD4iD/')
+
+    const [actor, input] = runMock.mock.calls[0] as [string, Record<string, unknown>]
+    expect(actor).toBe('apify/instagram-scraper')
+    expect(input).toMatchObject({
+      directUrls: ['https://www.instagram.com/p/Da2NuNXD4iD/'],
+      resultsType: 'posts',
+      resultsLimit: 1,
+    })
+    // The paired negative, and the only assertion here that could have failed on the day the
+    // confusion was made: a positive matcher tracks whatever the code does, while this one is a
+    // standing statement about the vendor that the code has to keep satisfying.
+    expect(input).not.toHaveProperty('username')
+  })
+
   it('the run is BOUNDED and cost-capped — a chat turn cannot wait minutes', async () => {
     await resolveSocialPostMedia('https://www.instagram.com/p/Da2NuNXD4iD/')
     const opts = runMock.mock.calls[0][2] as {
@@ -123,5 +148,59 @@ describe('every failure degrades to the honest refusal', () => {
   it('a non-post url is never sent to the actor at all — no spend on a guess', async () => {
     expect(await resolveSocialPostMedia('https://reuters.com/world/story')).toBeNull()
     expect(runMock).not.toHaveBeenCalled()
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ENG-567 — every slide of a carousel, in order. Shape recorded live 2026-09-07: five carousels on
+// @a47news.ai all came back as `Sidecar` with `childPosts[]` = one entry per slide, cover first.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('carousel slides (ENG-567)', () => {
+  const child = (n: number, extra: Record<string, unknown> = {}) => ({
+    id: `c${n}`,
+    type: 'Image',
+    displayUrl: `https://scontent.cdninstagram.com/v/slide${n}.jpg`,
+    ...extra,
+  })
+
+  it('a Sidecar yields one slide per child, in order, cover first', async () => {
+    listItemsMock.mockResolvedValue([{
+      ...SIDECAR_ROW,
+      displayUrl: 'https://scontent.cdninstagram.com/v/slide1.jpg',
+      childPosts: [child(1), child(2), child(3)],
+    }])
+    const media = await resolveSocialPostMedia('https://www.instagram.com/p/Da2NuNXD4iD/')
+    expect(media?.slides.map((s) => s.index)).toEqual([1, 2, 3])
+    expect(media?.slides[0]).toEqual({ index: 1, kind: 'image', url: 'https://scontent.cdninstagram.com/v/slide1.jpg' })
+    expect(media?.slides[2]).toEqual({ index: 3, kind: 'image', url: 'https://scontent.cdninstagram.com/v/slide3.jpg' })
+    expect(media?.imageUrl).toBe('https://scontent.cdninstagram.com/v/slide1.jpg')
+  })
+
+  it('a video child is a video slide, named so the reader can say it was not read', async () => {
+    listItemsMock.mockResolvedValue([{
+      ...SIDECAR_ROW,
+      childPosts: [child(1), child(2, { type: 'Video', videoUrl: 'https://instagram.fvgo3-2.fna.fbcdn.net/o1/v/clip.mp4', videoDuration: 12.4 }), child(3)],
+    }])
+    const media = await resolveSocialPostMedia('https://www.instagram.com/p/Da2NuNXD4iD/')
+    expect(media?.slides[1]).toEqual({
+      index: 2,
+      kind: 'video',
+      posterUrl: 'https://scontent.cdninstagram.com/v/slide2.jpg',
+      durationSeconds: 12.4,
+    })
+  })
+
+  it('a single-image post is one slide; a Sidecar with no readable children falls back to the cover', async () => {
+    const { images: _i, ...single } = SIDECAR_ROW
+    listItemsMock.mockResolvedValue([{ ...single, type: 'Image' }])
+    expect((await resolveSocialPostMedia('https://www.instagram.com/p/ABC/'))?.slides).toHaveLength(1)
+    listItemsMock.mockResolvedValue([{ ...SIDECAR_ROW, childPosts: [{ junk: true }, null] }])
+    expect((await resolveSocialPostMedia('https://www.instagram.com/p/ABC/'))?.slides).toHaveLength(1)
+  })
+
+  it('is capped at 20 slides', async () => {
+    listItemsMock.mockResolvedValue([{ ...SIDECAR_ROW, childPosts: Array.from({ length: 30 }, (_, i) => child(i + 1)) }])
+    const media = await resolveSocialPostMedia('https://www.instagram.com/p/ABC/')
+    expect(media?.slides).toHaveLength(20)
   })
 })

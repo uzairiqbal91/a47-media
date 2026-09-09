@@ -7,6 +7,7 @@ import {
   AlertCircle,
   ExternalLink,
   Globe,
+  Film,
   BookmarkPlus,
 } from 'lucide-react'
 import { memo, useState, type ReactNode } from 'react'
@@ -26,6 +27,12 @@ interface Source {
   /** Publish date (ISO/RFC 2822) when the research backend supplied one — rendered as a freshness
    *  label on the chip (#360.1). Absent for undated sources → no suffix. */
   published_date?: string
+  /**
+   * ENG-276 / ENG-568 — the server-derived structured label, when the row carries one. Read here for
+   * `video` only, to say a citation is a transcript rather than a page. A value this component does
+   * not recognise renders exactly as before, so a future member cannot break the receipt.
+   */
+  source_class?: string
 }
 
 /** Freshness label ("· 2h ago") for a dated source, or null when the date is missing/unparseable. */
@@ -114,6 +121,8 @@ export interface ChatMessageData {
 
 interface ChatMessageProps {
   message: ChatMessageData
+  /** Current-turn progress only; past timeline groups receive no label. */
+  progressLabel?: string | null
   /** U5: promote an attached image to the brand kit. Absent → no promote affordance. */
   onPromoteAttachment?: (path: string) => void | Promise<unknown>
 }
@@ -133,7 +142,7 @@ interface ChatMessageProps {
  * matched message by querying for it, and a variant that forgets the attribute becomes silently
  * un-jumpable — the search result would open the chat and do nothing.
  */
-export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachment }: ChatMessageProps) {
+export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachment, progressLabel }: ChatMessageProps) {
   if (message.messageType === 'status') {
     return <StatusMessage messageId={message.id} content={message.content} />
   }
@@ -152,7 +161,11 @@ export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachm
         ? [toolStepFromMessage(message)]
         : message.metadata?.steps
     return (
-      <ToolGroupMessage messageId={message.id} metadata={{ ...message.metadata, steps }} />
+      <ToolGroupMessage
+        messageId={message.id}
+        metadata={{ ...message.metadata, steps }}
+        progressLabel={progressLabel}
+      />
     )
   }
 
@@ -297,11 +310,14 @@ function ErrorMessage({ messageId, content }: { messageId: string; content: stri
 function ToolGroupMessage({
   messageId,
   metadata,
+  progressLabel,
 }: {
   messageId: string
   metadata?: Record<string, unknown>
+  progressLabel?: string | null
 }) {
   const steps = Array.isArray(metadata?.steps) ? (metadata.steps as ToolGroupStep[]) : []
+  const runningStepIndex = steps.findIndex((step) => step.status === 'running')
 
   // The chip strip is the FALLBACK provenance view: it covers steps whose result this panel cannot
   // render inline (an unrecognised tool, or a research result in an unexpected shape). A step that
@@ -327,6 +343,9 @@ function ToolGroupMessage({
             key={`${step.toolCallId}-${i}`}
             step={step}
             last={i === steps.length - 1}
+            progressLabel={i === runningStepIndex && progressLabel
+              ? `Step ${i + 1} · ${progressLabel}`
+              : null}
           />
         ))}
       </ol>
@@ -342,7 +361,15 @@ function ToolGroupMessage({
  * come from?") and putting it behind a click means it goes unread. Everything else stays one line
  * until asked for.
  */
-function ToolStepRow({ step, last }: { step: ToolGroupStep; last: boolean }) {
+function ToolStepRow({
+  step,
+  last,
+  progressLabel,
+}: {
+  step: ToolGroupStep
+  last: boolean
+  progressLabel?: string | null
+}) {
   const StepIcon =
     step.status === 'failed' ? AlertCircle : step.status === 'done' ? Check : Loader2
   const iconClass =
@@ -370,6 +397,9 @@ function ToolStepRow({ step, last }: { step: ToolGroupStep; last: boolean }) {
       <div className="flex min-h-[22px] flex-wrap items-center gap-x-1.5 text-xs">
         <span className="font-medium text-foreground">{step.label}</span>
         {step.detail && <span className="text-muted-foreground">{step.detail}</span>}
+        {progressLabel && (
+          <span className="text-[11px] tabular-nums text-muted-foreground">{progressLabel}</span>
+        )}
       </div>
 
       {step.errorText && (
@@ -497,8 +527,17 @@ function ResearchResult({ data }: { data: ResearchResultData }) {
                   title={s.title}
                   className="flex items-center gap-2 px-2.5 py-1.5 transition-colors hover:bg-black/[0.03]"
                 >
-                  <Globe className="h-3 w-3 flex-shrink-0 text-muted-foreground" aria-hidden="true" />
-                  <span className="truncate text-[11px] text-foreground">{s.title}</span>
+                  {/* ENG-568 — a transcript is not a page, and the receipt says which it was.
+                      "Where did this come from" is the question this list answers, and a video
+                      answered by a film icon is read at a glance. */}
+                  {s.source_class === 'video' ? (
+                    <Film className="h-3 w-3 flex-shrink-0 text-muted-foreground" aria-hidden="true" />
+                  ) : (
+                    <Globe className="h-3 w-3 flex-shrink-0 text-muted-foreground" aria-hidden="true" />
+                  )}
+                  <span className="truncate text-[11px] text-foreground">
+                    {s.source_class === 'video' ? `Watched: ${s.title}` : s.title}
+                  </span>
                   <span className="ml-auto flex-shrink-0 text-[10px] text-muted-foreground">
                     {s.source_name || hostOf(s.url)}
                     {fresh ? ` · ${fresh}` : ''}

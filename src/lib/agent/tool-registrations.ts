@@ -5,14 +5,22 @@ import { WIDEN_TOKENS } from '@/lib/ai/recency-window'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/constants'
 import {
+  ACCOUNT_POSTS_MAX,
+  ACCOUNT_POSTS_WINDOW_HOURS,
   READ_ATTACHMENT_CREDIT_COST,
   READ_IMAGE_URL_CREDIT_COST,
+  READ_SOCIAL_ACCOUNT_CREDIT_COST,
   SCAN_TRENDING_CREDIT_COST,
+  MAX_VIDEO_SOURCES_PER_RESEARCH,
   WATCH_VIDEO_CREDIT_COST,
 } from '@/lib/agent/tool-costs'
 import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 import { SCAN_PLATFORMS } from '@/lib/agent/scan-trending'
-import { clarifyingQuestionSetSchema } from '@/lib/agent/clarifying-questions'
+import {
+  MAX_CLARIFYING_OPTION_CHARS,
+  MAX_CLARIFYING_QUESTION_CHARS,
+  clarifyingQuestionSetSchema,
+} from '@/lib/agent/clarifying-questions'
 import type {
   AgentToolRegistration,
   RegistrationInput,
@@ -300,7 +308,14 @@ export function createAgentToolRegistry(
             'Source URLs that research must read and preserve as sources. Two callers: a link the '
             + 'operator pasted, and the `source_urls` of a library article returned by '
             + 'search_articles. Either way these exact pages are fetched and cited, and no keyword '
-            + 'search is run — so never put a topic guess in here.',
+            + 'search is run — so never put a topic guess in here. '
+            // ENG-577 — ENG-568 made a pasted video citable THROUGH THIS FIELD, and this description
+            // never said so. A model holding a reel the operator pasted had no reason to believe the
+            // field would take it, so "make a carousel about this video" looked impossible.
+            + 'A pasted VIDEO link belongs here too — YouTube, TikTok, or an Instagram reel — and is '
+            + 'how a video the operator handed you becomes something content can be generated from: '
+            + 'it is watched as a source (3 credits each, at most '
+            + `${MAX_VIDEO_SOURCES_PER_RESEARCH} per call) and cited with a receipt.`,
           ),
         from_library_article_id: id(
           'When these `source_urls` came from a search_articles result, the `id` of that library '
@@ -329,7 +344,13 @@ export function createAgentToolRegistry(
           .describe('Widen the date window for this search: week, month, year, or all (no limit). Use it only when the operator asks to look further back, or when a previous result said it found nothing in the window. It can only WIDEN — a value narrower than the operator\'s own request is ignored.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
-      maxCredits: 1, timeoutMs: 180_000, retry: 'proven_pre_submit_only',
+      // ENG-568 — the research itself is 1 credit, but a pasted video in `source_urls` is watched
+      // through this call at WATCH_VIDEO_CREDIT_COST each, capped at MAX_VIDEO_SOURCES_PER_RESEARCH.
+      // `maxCredits` is the QUOTE every spend figure is derived from — the effect-ledger record, the
+      // approval quote, the capability view's cost class — so leaving it at 1 under-reported this
+      // tool by nine credits wherever those are read.
+      maxCredits: 1 + MAX_VIDEO_SOURCES_PER_RESEARCH * WATCH_VIDEO_CREDIT_COST,
+      timeoutMs: 180_000, retry: 'proven_pre_submit_only',
       operationKeys: ['research', 'persist_article'],
     }),
     /**
@@ -409,6 +430,64 @@ export function createAgentToolRegistry(
       // lands before the vendor call, so a replay that cannot tell whether the search already ran
       // would bill the operator twice for one question.
       operationKeys: ['scan_social'],
+    }),
+    /**
+     * ENG-577 — read ONE named account's recent posts. The gap `scan_trending` was never meant to
+     * fill and that its Instagram refusal made look permanent.
+     *
+     * The reader has been live since ENG-558; only the morning card could reach it. An operator who
+     * asked the chat agent to read an account was told, from the model's own knowledge, that
+     * Instagram cannot be read programmatically — and asked to go and take screenshots.
+     *
+     * `headless: 'forbidden'` for the same reason as `scan_trending`: a listing of somebody else's
+     * posts is a proposal to a human, and an unattended run has nobody to show it to.
+     */
+    register({
+      name: 'read_social_account',
+      label: 'Reading the account',
+      description:
+        'DISCOVERY ONLY — list what ONE named Instagram account actually POSTED recently, ranked by '
+        + 'likes. Use it when the operator names an account or pastes a profile link and asks what '
+        + 'they posted, what their top posts are, or what a competitor is putting out. Pass the '
+        + 'profile link or the @handle in `account`. Instagram only: any other platform is refused by '
+        + 'name, and you must never decide from your own knowledge that an account cannot be read — '
+        + 'ask this tool and repeat what it says. It returns captions, permalinks, timestamps, likes '
+        + 'and comments; it returns NO article_id and NO sources, and nothing it returns may be cited '
+        + 'or published. To write ABOUT one of these posts, the operator must paste that post\'s own '
+        + 'link so research can read it as a source. '
+        + 'READ `status` BEFORE YOU ANSWER: `ok` has posts; `nothing_in_window` means nothing could be '
+        + 'read in the window and is NOT proof the account was quiet (a private or renamed account '
+        + 'reads identically) — offer a longer window; `unavailable` and `indeterminate` mean the READ '
+        + 'failed or is unresolved, and reporting either as the account being quiet is a false claim '
+        + 'about somebody\'s account. Report `window_hours` from the RESULT, never the one you asked '
+        + 'for — they differ when the request was clamped. A null `likes` means Instagram did not '
+        + 'report the number: say so, and never call it zero.',
+      inputSchema: z.object({
+        account: z.string().trim().min(1).max(300).describe(
+          'The Instagram profile link (e.g. https://www.instagram.com/lovindubai/) or the @handle. '
+          + 'A link to a SINGLE post is not an account — that goes to read_image_url, or watch_video '
+          + 'for a video.',
+        ),
+        // A DURATION, never a date. Same scar as research_topic's `topic` and scan_trending's
+        // `subject`: the model has never been told what day it is, so it must not write one. The
+        // server turns this into a timestamp from its own clock.
+        window_hours: numericCount(
+          `How many hours back to look, 1 to ${ACCOUNT_POSTS_WINDOW_HOURS}. Use the operator's own `
+          + 'window — 24 for "the last 24 hours". Omit for the default. NEVER put a date here.',
+        ).optional(),
+        limit: numericCount(
+          `How many posts to return, up to ${ACCOUNT_POSTS_MAX}. Ask for a few more than the `
+          + 'operator wants ranked, so the ranking has something to choose from.',
+        ).optional(),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      headless: 'forbidden',
+      // `proven_pre_submit_only`, like every other paid inspection here: the credit is taken before
+      // the Apify run, so a retry that cannot prove the first request never left would bill the
+      // operator twice for one question.
+      maxCredits: READ_SOCIAL_ACCOUNT_CREDIT_COST, timeoutMs: 120_000,
+      retry: 'proven_pre_submit_only',
+      operationKeys: ['read_account_posts'],
     }),
     register({
       name: 'search_articles',
@@ -765,7 +844,7 @@ export function createAgentToolRegistry(
       name: 'read_image_url',
       label: 'Reading the image',
       description:
-        'Read and describe a public image URL, re-hosting it into this workspace so it can be reused as a visual reference.',
+        'Read and describe a public image URL, re-hosting it into this workspace so it can be reused as a visual reference. An Instagram post link is resolved to its image; an Instagram CAROUSEL returns every slide in order (on-screen text verbatim, a description each, the narrative across slides, and the style to copy). 1 credit either way.',
       inputSchema: z.object({
         url: workflowHttpUrl('The public http(s) image URL').max(2_048),
         question: z.string().trim().max(500).optional().describe('Optional focus for the visual analysis.'),
@@ -798,15 +877,42 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'watch_video',
+      // ENG-83 widened the input from YouTube-only to three platforms; ENG-566 added `path` and made
+      // `url` optional. Bumped again so an effect recorded under either older shape is never
+      // replayed against this one.
+      version: 3,
       label: 'Watching the video',
       description:
-        'Watch a public YouTube video and return an ephemeral transcript plus structural and visual breakdown.',
+        'Watch a video and return an ephemeral transcript plus a structural and visual breakdown, with the platform caption and author when known. Pass `url` for a public video — a YouTube link, a TikTok video link, or an Instagram reel/video post link — or `path` for a video the operator ATTACHED in this chat (copy it exactly from the attachment manifest). 3 credits. Not for profiles, hashtags or photo posts; an attached IMAGE goes to read_attachment instead. '
+        // ENG-577 — the dead end this sentence used to be. It said only what a watch is NOT, so a
+        // model asked to "watch this reel and make a carousel about it" read the whole job as
+        // impossible, called generate_full_pipeline with no article, and retried the refusal three
+        // times before telling the operator a backend was down. ENG-568 had already built the route
+        // out; nothing the model reads named it. Name it here, at the tool the model reaches first.
+        + 'What it returns is context for THIS CONVERSATION and is never a citable source, so a watch '
+        + 'alone cannot back generated content. TO MAKE CONTENT *ABOUT* A VIDEO THE OPERATOR PASTED — '
+        + 'a carousel, a post, a script describing it — call research_topic with that same video URL in '
+        + '`source_urls`: research reads the video as a citable source and returns the article_id that '
+        + 'generate_full_pipeline requires. Never call generate_full_pipeline straight off a watch '
+        + 'result; it has no article and will refuse. Note that research watches the video again at the '
+        + 'same 3 credits, so when the operator wants BOTH an analysis and a piece of content, one '
+        + 'research_topic call can serve both — you do not have to watch it here first.',
+      // Two optional inputs rather than a union: the SDK's AJV rejects top-level composition, and the
+      // executor refuses "neither" and "both" with sentences the model can act on.
       inputSchema: z.object({
-        url: workflowHttpUrl('The public YouTube URL').max(2_048),
+        url: workflowHttpUrl('The public YouTube, TikTok or Instagram video URL').max(2_048).optional(),
+        path: z.string().trim().min(1).max(4_000).optional()
+          .describe('The exact workspace path of a video the operator attached in this chat.'),
         focus: z.string().trim().max(500).optional().describe('Optional analysis focus.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
-      maxCredits: WATCH_VIDEO_CREDIT_COST, timeoutMs: 210_000,
+      // ENG-83/565 put an Apify run (up to 100s), a bounded download (up to 90s) and an ffmpeg
+      // shrink (up to 120s) IN FRONT of a Gemini call that alone budgets 200s. The old 210s was
+      // sized for the YouTube-only path, where the model call was the whole job. Left at 210s a
+      // TikTok watch aborts mid-flight AFTER the 3 credits are deducted, and the abort kills the
+      // very catch block that refunds them — the stranded-charge shape this repo has been bitten
+      // by before. 300s is the executor's own ceiling (`effects/client.ts`).
+      maxCredits: WATCH_VIDEO_CREDIT_COST, timeoutMs: 300_000,
       retry: 'proven_pre_submit_only', operationKeys: ['analyze_video'],
     }),
     register({
@@ -836,6 +942,18 @@ export function createAgentToolRegistry(
         'Ask the operator up to three short questions and pause until they answer. Each question '
         + 'carries 2-4 distinct clickable answers; the interface always adds its own free-text '
         + 'escape, so never write an "other" or "something else" option yourself. '
+        // ENG-577 — the caps were enforced and never stated. Observed TWICE in three production
+        // runs: the model wrote a natural 133-character question, ajv rejected it as
+        // `data/questions/0/question must NOT have more than 120 characters`, and the operator got
+        // a red `AI_InvalidToolInputError` block in chat. This is the ENG-346 lesson on the tool
+        // next door — ajv errors name no limit the model can act on, so a bound it is not told
+        // here is one it has to discover by failing in front of a human.
+        + `HARD LIMITS, enforced: a question is at most ${MAX_CLARIFYING_QUESTION_CHARS} characters `
+        + `and an option at most ${MAX_CLARIFYING_OPTION_CHARS}, counting spaces. Keep the question `
+        + 'to a single short line — "What angle should this take?", not a sentence explaining why '
+        + 'you are asking. Put the context in your message before the call, never inside the '
+        + 'question text. A question over the limit is REJECTED outright and the operator sees the '
+        + 'error, so count before you send. '
         + 'ALWAYS call this once before you start a new piece of work, before any research or '
         + 'generation, and use their answers to shape it. After that, call it again only when '
         + 'something is genuinely ambiguous and guessing wrong would waste the work. '
@@ -845,7 +963,9 @@ export function createAgentToolRegistry(
         + 'changes the output, not for completeness.',
       inputSchema: z.object({
         questions: clarifyingQuestionSetSchema.describe(
-          'One to three questions, asked in order. The operator sees one at a time.',
+          'One to three questions, asked in order. The operator sees one at a time. '
+          + `Each \`question\` is at most ${MAX_CLARIFYING_QUESTION_CHARS} characters and each `
+          + `option at most ${MAX_CLARIFYING_OPTION_CHARS}; longer values are rejected, not truncated.`,
         ),
       }),
       executionClass: 'control', approval: 'never', availability: 'default',

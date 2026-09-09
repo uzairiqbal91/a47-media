@@ -34,7 +34,7 @@ interface ClientsIndexTableProps {
  *   - Empty array shows a navy hero card with copy explaining the CRM is staff-only.
  *   - A header "Add client" button (and empty-state CTA) opens `AddClientDialog` (U3).
  *
- * Visuals follow the design tokens and component contract semantic tokens — no raw Tailwind palette colors except for
+ * Visuals use semantic tokens — no raw Tailwind palette colors except for
  * the status-badge scheme intentionally mirroring `LensDetailView.tsx` (emerald/amber/gray).
  */
 export function ClientsIndexTable({ clients }: ClientsIndexTableProps) {

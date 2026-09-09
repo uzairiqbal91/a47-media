@@ -26,6 +26,10 @@
  */
 
 import { failureDetail } from '@/lib/editorial/types'
+// ENG-556 — the read's OWN constants, not a spelled-out copy. `morning-pack.ts` is the deliberately
+// Node-free half of the pack (its docblock: "NO Node imports and no Supabase client"), so a client
+// component can import it; `morning-pack-loader.ts` is the half that never may.
+import { CANDIDATE_WINDOW_HOURS, MAX_CANDIDATES } from '@/lib/editorial/morning-pack'
 import type {
   DailyPlanItemRow,
   DailyPlanRow,
@@ -462,3 +466,241 @@ export function footageIsAnswerable(footage: FootageView | null | undefined): bo
  */
 export const PASSED_OVER_CAVEAT =
   'Passed over — the agent’s reasons, not verdicts. Disagree? Tell the chat.'
+
+
+/**
+ * ENG-556 — "what we looked at this morning", read back off the plan.
+ *
+ * ── Why the card reads the PLAN and not the routine ──
+ *
+ * This is a statement about one morning. A client who edits their feeds at lunchtime must not find
+ * that today's card has quietly started explaining today's picks with this afternoon's settings.
+ * `daily_plans.context` is what the run itself recorded, so it stays true after the settings move.
+ *
+ * ── Defensive to the point of dullness ──
+ *
+ * `context` is jsonb and arrives as `unknown`, and it holds rows written by every previous version
+ * of the run — a plan from before this shipped has none of these keys. Every reader below answers
+ * with an empty list rather than throwing, because a receipt that can break the card is worse than
+ * one that is sometimes short.
+ */
+
+export interface FeedReadLine {
+  name: string
+  /** `feed_articles.source`. The stable React key — two feeds may carry the same client-typed name. */
+  slug: string
+  articles: number
+  /** `workspace_feed_sources.last_fetch_status`. `failed…` means the feed could not be READ. */
+  status: string | null
+  /** True when that feed's last fetch failed: "nothing new" would be a false answer for it. */
+  unreadable: boolean
+}
+
+export interface UnsearchedLine {
+  label: string
+  reason: string
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {}
+}
+
+function asArray(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object') : []
+}
+
+/** Every enabled feed and what it contributed, newest-first by volume. */
+export function readFeedsRead(context: unknown): FeedReadLine[] {
+  return asArray(asRecord(context).feeds_read)
+    .map((entry, index) => {
+      const status = typeof entry.status === 'string' ? entry.status : null
+      return {
+        name: typeof entry.name === 'string' ? entry.name : '',
+        // Falls back to the position so the key stays unique even on a plan written before `slug`
+        // was recorded. `name` is client-typed and nothing in the database makes it unique.
+        slug: typeof entry.slug === 'string' && entry.slug ? entry.slug : `feed-${index}`,
+        articles: typeof entry.articles === 'number' ? entry.articles : 0,
+        status,
+        // The `status` was recorded for exactly this and then never rendered: a feed whose fetch
+        // FAILED was displayed as "nothing new", so the client read a broken feed as a quiet paper
+        // — the one conflation the extra query in `morning-pack-loader` exists to prevent.
+        unreadable: (status ?? '').startsWith('failed'),
+      }
+    })
+    .filter((entry) => entry.name.length > 0)
+    // Biggest contributor first: the question behind this list is "where did today's stories come
+    // from", and a feed that gave nothing is the answer to a different one — kept, but last.
+    .sort((a, b) => b.articles - a.articles)
+}
+
+/** Where the run did not look, and why. */
+export function readUnsearched(context: unknown): UnsearchedLine[] {
+  return asArray(asRecord(context).unsearched_platforms)
+    .map((entry) => ({
+      label: typeof entry.label === 'string' ? entry.label : '',
+      reason: typeof entry.reason === 'string' ? entry.reason : '',
+    }))
+    .filter((entry) => entry.label.length > 0 && entry.reason.length > 0)
+}
+
+/**
+ * What each trending scan returned, as a sentence.
+ *
+ * ⚠ FOUR statuses all carry zero topics, and collapsing them into "read, nothing trending" asserts
+ * something false about the world. `scan-trending.ts` separates them for a measured reason — that
+ * exact sentence reached production once for an `uncorroborated` X scan, discarding five real UAE
+ * banking topics and reporting the sector as quiet. `platform_unreadable` is worse here: a routine
+ * with `instagram` in `scan_platforms` short-circuits before any search, and this block was the
+ * only place it appeared, so the answer to "why was there no Instagram research?" was a claim that
+ * we had read Instagram and it was quiet.
+ */
+export function readScanLines(context: unknown): string[] {
+  const lines: string[] = []
+  for (const entry of asArray(asRecord(context).scan_summaries)) {
+    const platform = typeof entry.platform === 'string' ? entry.platform.trim() : ''
+    // Dropped, not narrated. Every other reader here filters an unusable entry; this one used to
+    // render "A platform: unknown." for a `{}` in the jsonb.
+    if (!platform) continue
+
+    const status = typeof entry.status === 'string' ? entry.status : ''
+    const topics = typeof entry.topics_found === 'number' ? entry.topics_found : null
+    const note = typeof entry.note === 'string' && entry.note.trim() ? entry.note.trim() : null
+    // Recorded by the run. The fallback only serves plans written before ENG-556.
+    const label =
+      typeof entry.platform_label === 'string' && entry.platform_label
+        ? entry.platform_label
+        : platform === 'x'
+          ? 'X'
+          : platform.charAt(0).toUpperCase() + platform.slice(1)
+
+    if (status.startsWith('error:')) {
+      lines.push(`${label}: could not be read (${status.slice(6)}).`)
+    } else if (status === 'platform_unreadable') {
+      lines.push(`${label}: not searched — ${note ?? 'this platform cannot be read for stories.'}`)
+    } else if (status === 'no_subject') {
+      lines.push(
+        `${label}: nothing was searched for — this newsroom has not said what it covers yet.`,
+      )
+    } else if (status === 'uncorroborated') {
+      lines.push(
+        `${label}: found conversation it could not evidence, so none of it was carried forward`
+        + `${note ? ` (${note})` : ''}.`,
+      )
+    } else if (topics === 0 || status === 'nothing_found') {
+      lines.push(`${label}: read, nothing trending.`)
+    } else if (topics !== null) {
+      lines.push(`${label}: ${topics} topic${topics === 1 ? '' : 's'}.`)
+    } else if (status) {
+      lines.push(`${label}: ${status}.`)
+    } else {
+      lines.push(`${label}: read.`)
+    }
+  }
+  return lines
+}
+
+/**
+ * How many stories reached the model, and whether the read hit its ceiling.
+ *
+ * The window comes from `CANDIDATE_WINDOW_HOURS`, the constant the read itself uses. It was spelled
+ * "48 hours" here, so changing the read would have left this sentence asserting the old number with
+ * no test failing. `morning-pack.ts` is the deliberately Node-free half, so importing it is safe.
+ *
+ * The ceiling sentence no longer calls `count` "its ceiling": `candidate_count` is the FILTERED
+ * list (rows with no url or title are dropped) while the cap is measured on the raw read, so the
+ * two numbers can differ and naming one as the other was a contradiction inside a single sentence.
+ */
+export function readCandidateLine(context: unknown): string | null {
+  const ctx = asRecord(context)
+  const count = typeof ctx.candidate_count === 'number' ? ctx.candidate_count : null
+  if (count === null) return null
+
+  const stories = `${count} ${count === 1 ? 'story' : 'stories'}`
+  const window = `the last ${CANDIDATE_WINDOW_HOURS} hours`
+  return ctx.candidates_capped === true
+    ? `${stories} from ${window} reached the editor. That read stops at ${MAX_CANDIDATES} stories, `
+      + 'so there may have been older ones — and a busy publication can crowd out a quieter one.'
+    : `${stories} from ${window} reached the editor.`
+}
+
+
+/**
+ * ENG-559 — consecutive thin days, ending at the most recent one.
+ *
+ * ── Why it lives HERE and not in `today-view.ts` ──
+ *
+ * It was written there, beside the `TodayHistoryEntry` it reads, and that broke the build. This is
+ * the split `morning-pack.ts` / `morning-pack-loader.ts` exists to make: `today-view.ts` reaches
+ * `listWorkspaceFeeds` → `safeFetch` → `node:dns`, so a CLIENT component importing one value from
+ * it drags the whole Node graph into a browser bundle. `tsc --noEmit` and the entire test suite
+ * were green; only `npm run build` said "the chunking context does not support external modules
+ * (request: node:dns)".
+ *
+ * So the rule this module already followed silently is now stated: pure, `types.ts` (zod only) and
+ * type-only imports. Anything the card computes belongs here, not next to the read that loads it.
+ *
+ * ── Why it counts from the newest end only ──
+ *
+ * A run that ended last Tuesday is not a problem anyone still has. `history` is newest-first, so
+ * the count stops at the first day that produced something — the moment the feeds last worked.
+ */
+export function countThinRun(
+  history: readonly { thinDay: boolean; planDate: string }[],
+  today: string,
+): number {
+  let run = 0
+  let expected = today
+
+  for (const entry of history) {
+    // CONSECUTIVE DAYS, not consecutive rows. The first version counted rows and ignored
+    // `planDate` entirely, so a workspace with three thin days that was then PAUSED a month ago
+    // read "3 days running with nothing to post" forever — about a run the docblock says should not
+    // warn. A paused or archived routine stops producing plans, and a cron outage or a weekend
+    // splits two thin days that the row count would have joined.
+    if (entry.planDate !== expected) break
+    if (!entry.thinDay) break
+    run += 1
+    expected = previousDay(expected)
+  }
+
+  return run
+}
+
+/** `2026-09-07` → `2026-09-06`. UTC arithmetic on a calendar date, never a local one. */
+function previousDay(date: string): string {
+  const parsed = new Date(`${date}T00:00:00.000Z`)
+  if (Number.isNaN(parsed.getTime())) return ''
+  parsed.setUTCDate(parsed.getUTCDate() - 1)
+  return parsed.toISOString().slice(0, 10)
+}
+
+
+/**
+ * Thin days in a row before the card stops calling it a quiet news day.
+ *
+ * Two is a coincidence; three is a pattern. Below this the existing message is right as it stands —
+ * a day with nothing worth posting is a real editorial outcome and the playbook defends it.
+ */
+export const THIN_RUN_BEFORE_WARNING = 3
+
+
+/**
+ * ENG-554 — the word above a story's links, and the editorial decision it carries.
+ *
+ * A story we ARE making has SOURCES: the client is being asked to trust them. A story we are not
+ * making — a backup, a passed-over story, a parked one — gets READ IT: the passed-over list is
+ * explicitly a judgement the client may disagree with, and calling those links the sources of
+ * something we are not producing names the wrong act.
+ *
+ * Here rather than at each call site because the literal was in three files and asserted in a
+ * fourth. Rewording the invitation to disagree — the point of having a second word at all — was a
+ * four-file edit, and a partial one leaves two lists disagreeing about one story.
+ */
+export const SOURCE_LABELS = {
+  /** Picks: this is going out, and these are what back it. */
+  making: 'Sources',
+  /** Backups, passed over, parked: not being made, so read it and disagree. */
+  notMaking: 'Read it',
+} as const

@@ -221,6 +221,12 @@ export async function renderAiReferenceCarouselForRun(params: {
             seedreamSize: `${WIDTH}x${HEIGHT}`,
             referenceImageUrls: manifest.entries.map((entry) => entry.url),
             referenceLabels: manifest.entries.map((entry) => entry.role),
+            // ENG-527 — raw mode follows the reference faithfully, which is the point and also the
+            // defect: it copied the reference's own landmarks and people onto unrelated stories in
+            // 5 of 6 reproductions. Describing the style in words tells the model which parts are
+            // the style, instead of leaving it to infer that from pixels alone. Structured mode is
+            // anchored to a detected layout contract and does not need it.
+            describeStyleReferences: referenceMode === 'raw',
             budgetMs: perSlideBudgetMs,
             quality: 'medium',
             // The carousel is normalized to 1080x1350 below. Asking GPT Image 2 for 2K only adds

@@ -18,8 +18,10 @@ import {
   footageIsAnswerable,
   footageSentence,
   shortTime,
+  SOURCE_LABELS,
   type FootageView,
 } from './today-copy'
+import { TodaySources } from './TodaySources'
 
 /**
  * ENG-533 (ENG-529 U3) — one pick on the morning card.
@@ -39,37 +41,13 @@ import {
  * client's own decision to keep it is what overrides the hold. A chip that appears only in some
  * states would be missing from exactly the state where it decides the outcome.
  *
- * ─── Sources are publisher names, linked ───
+ * ─── Sources ───
  *
- * Never a bare URL and never a count. `sources` is what the client is being asked to trust, and
- * "Khaleej Times" is a thing they have an opinion about in a way "3 sources" is not.
+ * Rendered by `TodaySources`, which owns the contract and the reasoning behind it. Restating it
+ * here would leave two docblocks free to disagree about code that lives in only one of them.
  */
 
 export type PickDecision = 'keep' | 'swap' | 'drop'
-
-interface PlanSourceView {
-  title?: string
-  url?: string
-  publisher?: string | null
-}
-
-/**
- * `sources` is jsonb, so it arrives as `unknown` and is read defensively.
- *
- * A malformed entry is SKIPPED rather than rendered as an empty link: a source row a client cannot
- * click is worse than one that is not there, because it looks like something they already checked.
- */
-function readSources(raw: unknown): PlanSourceView[] {
-  if (!Array.isArray(raw)) return []
-  return raw
-    .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object')
-    .map((entry) => ({
-      title: typeof entry.title === 'string' ? entry.title : undefined,
-      url: typeof entry.url === 'string' ? entry.url : undefined,
-      publisher: typeof entry.publisher === 'string' ? entry.publisher : null,
-    }))
-    .filter((source) => Boolean(source.url))
-}
 
 /** The footage half of `material`, parsed through U1's own schema so the statuses cannot drift. */
 export function readFootage(material: unknown): FootageView | null {
@@ -77,15 +55,6 @@ export function readFootage(material: unknown): FootageView | null {
   if (!parsed.success || !parsed.data.footage) return null
   const footage = itemFootageSchema.safeParse(parsed.data.footage)
   return footage.success ? footage.data : null
-}
-
-/** The host, for a source with no publisher name recorded. Never the whole URL. */
-function hostOf(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, '')
-  } catch {
-    return url
-  }
 }
 
 export function TodayPickCard({
@@ -137,7 +106,6 @@ export function TodayPickCard({
   const [footageError, setFootageError] = useState<string | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
 
-  const sources = readSources(item.sources)
   const footage = readFootage(item.material)
   const bucket = bucketLabel(item.bucket)
   const slot = shortTime(item.slot_time)
@@ -201,23 +169,7 @@ export function TodayPickCard({
         <span className="font-semibold text-foreground">Because:</span> {item.reason}
       </p>
 
-      {sources.length > 0 && (
-        <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted-foreground">
-          <span className="uppercase tracking-wide text-muted-foreground/70">Sources</span>
-          {sources.map((source, index) => (
-            <a
-              key={`${source.url}-${index}`}
-              href={source.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={source.title || source.url}
-              className="underline underline-offset-2 hover:text-foreground"
-            >
-              {source.publisher || hostOf(source.url ?? '')}
-            </a>
-          ))}
-        </p>
-      )}
+      <TodaySources sources={item.sources} label={SOURCE_LABELS.making} />
 
       {/* ALWAYS visible when flagged — see the docblock. The second sentence changes with what the
           flag will actually do, so a client who has already kept it is not told it will be held. */}

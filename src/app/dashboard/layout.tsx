@@ -11,8 +11,10 @@ import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 
 export default async function DashboardLayout({
   children,
+  modal,
 }: {
   children: React.ReactNode
+  modal: React.ReactNode
 }) {
   const supabase = await createClient()
   const {
@@ -23,16 +25,60 @@ export default async function DashboardLayout({
     redirect('/auth/login')
   }
 
-  const [creditsResult, publisherResult] = await Promise.all([
+  const [creditsResult, initialPublisherResult] = await Promise.all([
     supabase.from('credits').select('balance').eq('publisher_id', user.id).single(),
-    supabase.from('publishers').select('full_platform_access, is_staff').eq('id', user.id).single(),
+    supabase
+      .from('publishers')
+      .select('full_platform_access, is_staff, creator_onboarding_completed_at, avatar_url, name, display_name, updated_at')
+      .eq('id', user.id)
+      .single(),
   ])
+
+  let publisherResult = initialPublisherResult
+  if (publisherResult.error?.code === 'PGRST116') {
+    const serviceClient = await createServiceClient()
+    const displayName = user.user_metadata.display_name
+      || user.user_metadata.full_name
+      || user.email
+      || null
+    const repairResult = await serviceClient
+      .from('publishers')
+      .upsert(
+        { id: user.id, display_name: displayName },
+        { onConflict: 'id', ignoreDuplicates: true }
+      )
+
+    if (!repairResult.error) {
+      publisherResult = await supabase
+        .from('publishers')
+        .select('full_platform_access, is_staff, creator_onboarding_completed_at, avatar_url, name, display_name, updated_at')
+        .eq('id', user.id)
+        .single()
+    }
+  }
+
+  if (publisherResult.error || !publisherResult.data) {
+    console.error('[dashboard] failed to read publisher onboarding state', {
+      userId: user.id,
+      code: publisherResult.error?.code,
+      error: publisherResult.error?.message,
+    })
+    throw new Error('Unable to load publisher onboarding state')
+  }
+
+  if (!publisherResult.data.creator_onboarding_completed_at) {
+    redirect('/onboarding')
+  }
 
   // `full_platform_access` is a dormant legacy flag — it no longer gates nav (dashboard-consolidation,
   // Jul 2026). It still keys the client-side route guard, which harmlessly redirects any non-allowlisted
   // route to Home now that the ops pages are gone.
-  const isUnlocked = publisherResult.data?.full_platform_access ?? false
-  const isStaff = publisherResult.data?.is_staff ?? false
+  const isUnlocked = publisherResult.data.full_platform_access
+  const isStaff = publisherResult.data.is_staff
+  const publisherName = publisherResult.data.name || publisherResult.data.display_name
+  const avatarUrl = publisherResult.data.avatar_url && publisherResult.data.updated_at
+    ? `${publisherResult.data.avatar_url}${publisherResult.data.avatar_url.includes('?') ? '&' : '?'}v=${new Date(publisherResult.data.updated_at).getTime()}`
+    : publisherResult.data.avatar_url
 
   // Auto-initialize credits for new users who don't have a row yet
   let creditBalance = creditsResult.data?.balance ?? null
@@ -54,24 +100,26 @@ export default async function DashboardLayout({
   }
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-[#F9FAFB]">
-      <DashboardNav isStaff={isStaff} />
+    <div className="theme-creator flex h-screen w-full overflow-hidden bg-background">
+      <CreditBalanceErrorBoundary>
+        <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
+          <DashboardNav user={user} avatarUrl={avatarUrl} publisherName={publisherName} isStaff={isStaff} />
 
-      <div className="flex-1 flex flex-col h-screen overflow-hidden lg:pl-20 transition-all duration-300">
-        <CreditBalanceErrorBoundary>
-          <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
-            <DashboardHeader user={user} />
+          <div className="flex h-screen flex-1 flex-col overflow-hidden transition-[padding] duration-200 lg:pl-48 lg:peer-data-[collapsed=true]:pl-20">
+            <DashboardHeader user={user} avatarUrl={avatarUrl} publisherName={publisherName} isStaff={isStaff} />
 
             {/* `mobile-nav-clearance` reserves the bottom tab bar + the home indicator
                 below `lg` (globals.css). Necessary but not sufficient: a child that
                 pins its own viewport-height box has to clear the bar itself — padding
                 here cannot move that box's bottom edge. */}
-            <main className="flex-1 overflow-y-auto px-4 lg:px-8 py-8 mobile-nav-clearance">
+            <main className="flex-1 overflow-y-auto px-3 py-4 mobile-nav-clearance sm:px-4 lg:px-6 lg:py-5">
               {children}
             </main>
-          </CreditBalanceProvider>
-        </CreditBalanceErrorBoundary>
-      </div>
+          </div>
+
+          {modal}
+        </CreditBalanceProvider>
+      </CreditBalanceErrorBoundary>
 
       {/* Everything below is `fixed` and therefore OUTSIDE the `flex h-screen` row
           above — a static or sticky sibling of `<main>` becomes a horizontal flex

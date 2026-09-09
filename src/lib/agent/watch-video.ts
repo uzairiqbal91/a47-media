@@ -62,11 +62,33 @@ export const MAX_VIDEO_SECONDS = 15 * 60
 /** D11: 200 MB at source this pass; 500 MB needs resumable uploads and is a follow-up. */
 export const MAX_SOURCE_VIDEO_BYTES = 200 * 1024 * 1024
 
+/**
+ * How many videos one turn may watch. A model in a loop can now trigger a 3-credit read from any
+ * pasted link; this bounds a runaway turn at 9 credits the way `MAX_CHAT_ATTACHMENTS_PER_TURN`
+ * bounds uploads. Counted on the turn state, so the durable path sees it across calls.
+ */
+export const MAX_WATCH_VIDEO_PER_TURN = 3
+
 /** Platform captions are a seed, not the answer; cap what we paste so they cannot crowd the prompt. */
 const MAX_SEED_TRANSCRIPT_CHARS = 20_000
 
 /** The literal heading the model must emit; the transcript/breakdown split keys on it. */
 const BREAKDOWN_SENTINEL = '## BREAKDOWN'
+
+/**
+ * ENG-577 — the literal heading for the VERBATIM on-screen words.
+ *
+ * A section of its own rather than a parse of the breakdown's `**On-screen text:**` bullet, because
+ * that bullet was specified as "quote the words AND describe their style and placement" — one blob
+ * of the poster's words mixed with our own analysis. A silent video now cites from these words, and
+ * citing our description of a font as something the video said is exactly the kind of invented claim
+ * the source chain exists to prevent. The prompt puts style back under BREAKDOWN and keeps this
+ * section to nothing but the words.
+ */
+const ON_SCREEN_TEXT_SENTINEL = '## ON-SCREEN TEXT'
+
+/** What the model writes when a video shows no words at all. Treated as empty, never as content. */
+const NO_ON_SCREEN_TEXT = /^\(?\s*none\s*\)?\.?$/i
 
 /**
  * The YouTube host allowlist (subdomain-inclusive). Membership is the AE5 gate: a host NOT in this
@@ -176,8 +198,16 @@ export function decideVideoTransport(bytes: number, durationSeconds?: number | n
 export interface WatchVideoAnalysis {
   /** The spoken-word transcript (empty string if the model omitted the sentinel — see splitAnalysis). */
   transcript: string
-  /** The structural/style breakdown (Hook / Pacing / On-screen text / Composition / Overall). */
+  /** The structural/style breakdown (Hook / Pacing / On-screen text style / Composition / Overall). */
   breakdown: string
+  /**
+   * ENG-577 — the words shown ON SCREEN, verbatim, one per line. Empty when the video shows none,
+   * and empty for any replayed result recorded before this section existed.
+   *
+   * This is the poster's own writing, which is what makes it citable for a silent video. It is NOT
+   * our description of that text — that stays in {@link breakdown}.
+   */
+  onScreenText: string
   /** The raw model reply, before the sentinel split — kept for debugging, not surfaced to the model. */
   raw: string
   /** Which model actually answered — the pin, or the fallback after a dead-pin error. */
@@ -185,23 +215,41 @@ export interface WatchVideoAnalysis {
 }
 
 /**
- * Split the model reply into transcript + breakdown on the `## BREAKDOWN` sentinel.
+ * Split the model reply into transcript + on-screen text + breakdown on their literal sentinels.
  *
- * Fallback-safe: if the sentinel is absent (a malformed reply), the WHOLE reply becomes the
- * breakdown and the transcript is empty — the analysis is never dropped.
+ * Fallback-safe in the same direction it always was: if `## BREAKDOWN` is absent (a malformed
+ * reply), the WHOLE reply becomes the breakdown and the other two are empty — the analysis is never
+ * dropped. If `## ON-SCREEN TEXT` is absent, which is every reply recorded before ENG-577 and every
+ * durable replay of one, the transcript/breakdown split is byte-for-byte what it was and the new
+ * field is empty. An absent section must read as "we do not have these words", never as "the video
+ * showed none" — a silent video would then cite an empty excerpt.
  */
-export function splitAnalysis(raw: string): { transcript: string; breakdown: string } {
-  const idx = raw.indexOf(BREAKDOWN_SENTINEL)
-  if (idx === -1) {
-    return { transcript: '', breakdown: raw.trim() }
+export function splitAnalysis(
+  raw: string,
+): { transcript: string; breakdown: string; onScreenText: string } {
+  const breakdownIdx = raw.indexOf(BREAKDOWN_SENTINEL)
+  if (breakdownIdx === -1) {
+    return { transcript: '', breakdown: raw.trim(), onScreenText: '' }
   }
-  const transcript = raw
-    .slice(0, idx)
+  const breakdown = raw.slice(breakdownIdx).trim() // keep the "## BREAKDOWN" heading
+  const head = raw.slice(0, breakdownIdx)
+
+  const onScreenIdx = head.indexOf(ON_SCREEN_TEXT_SENTINEL)
+  const transcriptPart = onScreenIdx === -1 ? head : head.slice(0, onScreenIdx)
+  const transcript = transcriptPart
     // Drop a leading "## TRANSCRIPT" heading if the model emitted one.
     .replace(/^\s*#{1,6}\s*TRANSCRIPT\s*/i, '')
     .trim()
-  const breakdown = raw.slice(idx).trim() // keep the "## BREAKDOWN" heading
-  return { transcript, breakdown }
+
+  if (onScreenIdx === -1) return { transcript, breakdown, onScreenText: '' }
+  const onScreenRaw = head
+    .slice(onScreenIdx + ON_SCREEN_TEXT_SENTINEL.length)
+    .trim()
+  return {
+    transcript,
+    breakdown,
+    onScreenText: NO_ON_SCREEN_TEXT.test(onScreenRaw) ? '' : onScreenRaw,
+  }
 }
 
 function watchInstruction(focus?: string): string {

@@ -6,7 +6,8 @@ import { Loader2 } from 'lucide-react'
 import { BottomSheet } from '@/components/dashboard/BottomSheet'
 import type { DailyPlanItemRow } from '@/types/database'
 
-import { bucketLabel, formatLine } from './today-copy'
+import { bucketLabel, formatLine, SOURCE_LABELS } from './today-copy'
+import { TodaySources } from './TodaySources'
 
 /**
  * ENG-533 (ENG-529 U3) — choosing which researched backup stands in for a pick.
@@ -15,7 +16,7 @@ import { bucketLabel, formatLine } from './today-copy'
  *
  * Future Pro's alternative-plan sheet: selectable cards, each carrying ONE line of reasoning and a
  * consequence note, with the commit as a separate deliberate tap. Two things that matters for here:
- * selecting is not committing (a client can look at both backups without changing their day), and
+ * selecting is not committing (a client can look at every backup without changing their day), and
  * the consequence — that the pick being replaced will not be made — is stated on the sheet rather
  * than discovered afterwards on the card.
  *
@@ -154,6 +155,16 @@ export function TodaySwapSheet({
                     </span>
                   )}
                 </button>
+                {/* ENG-554 — OUTSIDE the button, deliberately. An <a> inside a <button> is invalid
+                    HTML and the button's own click would swallow it, so a client trying to read the
+                    story before swapping it in would select it instead. This is the one list where
+                    the link matters most: it is where the swap is actually chosen. */}
+                {/* `className` MERGES onto the base layout, so this states only what differs. */}
+                <TodaySources
+                  sources={backup.sources}
+                  label={SOURCE_LABELS.notMaking}
+                  className="mt-1 px-3"
+                />
               </li>
             )
           })}

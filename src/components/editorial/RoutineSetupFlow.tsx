@@ -36,6 +36,7 @@ import {
   type RoutineSetupStep,
 } from '@/lib/editorial/routine-review'
 import {
+  draftForStartOver,
   draftFromContext,
   draftToRequestBody,
   draftToReviewInput,
@@ -49,6 +50,7 @@ import type {
 } from '@/lib/editorial/routine-setup'
 
 import { StepBeat, StepFormats, StepOffLimits, StepReading, StepWhen } from './RoutineSetupSteps'
+import { RoutineChangeHistory } from './RoutineChangeHistory'
 
 const STEPS: RoutineSetupStep[] = [1, 2, 3, 4, 5]
 
@@ -69,6 +71,14 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
   const [step, setStep] = useState<RoutineSetupStep | 'review'>(1)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  /**
+   * ENG-560 — this session began with "start setup again".
+   *
+   * Sticky until the save lands: the reset happens on the review step but the client then walks
+   * back through the questions, and a flag cleared on the first edit would report an ordinary save.
+   */
+  const [wasReset, setWasReset] = useState(false)
+  const [confirmingReset, setConfirmingReset] = useState(false)
   const [saved, setSaved] = useState<SaveOutcome | null>(null)
 
   /**
@@ -124,14 +134,29 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
    * allowlist.
    */
   const addFeed = useCallback(
-    async (input: { name: string; feedUrl: string }) => {
+    async (input: { name: string; feedUrl: string; tier: string; jurisdiction?: string }) => {
       const res = await fetch(`/api/w/${workspaceId}/feeds`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: input.name, feedUrl: input.feedUrl, tier: 'tier1' }),
+        // ENG-552 item 8 — the client's own answer, not a hardcoded `tier1`.
+        //
+        // `tier` drives the G2 source-strength gate and `jurisdiction` is a POOL BOUNDARY:
+        // feed-build selects on `.eq('jurisdiction', feedJurisdictionTag(code))`, so a wire stored
+        // as UAE puts world news into every workspace's idea-card pool. Both were sent as "a UAE
+        // paper of record" whatever the client pasted.
+        //
+        // `jurisdiction` is omitted unless the client said GLOBAL: the server then derives it from
+        // this workspace's own jurisdiction, so a non-AE client's local paper is not tagged with a
+        // pool their own feed-build never reads.
+        body: JSON.stringify({
+          name: input.name,
+          feedUrl: input.feedUrl,
+          tier: input.tier,
+          ...(input.jurisdiction ? { jurisdiction: input.jurisdiction } : {}),
+        }),
       })
       const body = (await res.json().catch(() => null)) as
-        | { feed?: { id: string }; error?: string }
+        | { feed?: { id: string; feed_url?: string }; error?: string; discoveredFrom?: string | null }
         | null
       if (!res.ok || !body?.feed) {
         return { ok: false as const, error: body?.error }
@@ -155,7 +180,14 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
         // would be the false half of that, and they would add it again and get "already on
         // your list".
       }
-      return { ok: true as const }
+      // ENG-559 review — carried back so the step can SAY the substitution happened. A feed stored
+      // under the client's own chosen name, reached by following a link they never typed, must not
+      // be silent: economymiddleeast.com advertises only its web-stories feed.
+      return {
+        ok: true as const,
+        discoveredFrom: body.discoveredFrom ?? null,
+        feedUrl: body.feed.feed_url ?? null,
+      }
     },
     [loadContext, workspaceId],
   )
@@ -173,7 +205,7 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
       const res = await fetch(`/api/w/${workspaceId}/routine`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(draftToRequestBody(draft)),
+        body: JSON.stringify(draftToRequestBody(draft, { wasReset })),
       })
       const body = (await res.json().catch(() => null)) as
         | {
@@ -198,7 +230,9 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
     } finally {
       setSaving(false)
     }
-  }, [context, draft, workspaceId])
+    // `wasReset` is a real dependency: without it the closure keeps the `false` captured when the
+    // callback was first created, and a reset would be saved as an ordinary edit with no marker.
+  }, [context, draft, wasReset, workspaceId])
 
   // ENG-439 U13 — gated on `isResolved`, not `isPhone`: `isPhone` reads false for the first client
   // render. A desktop-only SPACER rather than `null`, because `<main>` carries `empty:hidden` and
@@ -356,6 +390,55 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
               </li>
             ))}
           </ul>
+
+          {/* ENG-560 — start the interview again, for a client whose answers have gone stale
+              enough that editing them one at a time is the wrong shape of work. */}
+          {context.routine && (
+            <div className="mt-6 rounded-lg border border-border bg-muted/30 p-4">
+              {confirmingReset ? (
+                <>
+                  <p className="text-sm font-semibold text-foreground">
+                    Start the setup again?
+                  </p>
+                  <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
+                    Every answer goes back to its default and you walk through the five questions
+                    from the top. Your Instagram permissions and any publication you added yourself
+                    are kept — you can still remove them on their own steps. Nothing is saved until
+                    you press Save at the end.
+                  </p>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      onClick={() => {
+                        setDraft(draftForStartOver(context))
+                        setWasReset(true)
+                        setConfirmingReset(false)
+                        setStep(1)
+                      }}
+                    >
+                      Yes, start again
+                    </Button>
+                    <Button type="button" variant="ghost" onClick={() => setConfirmingReset(false)}>
+                      Keep my answers
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-[13px] leading-relaxed text-muted-foreground">
+                    Want to answer everything again from the start?
+                  </p>
+                  <Button type="button" variant="outline" onClick={() => setConfirmingReset(true)}>
+                    Start setup again
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ENG-560 — on the review step, where the decision to save is actually made. */}
+          {context.routine && <RoutineChangeHistory entries={context.history ?? []} />}
 
           {saveError && (
             <div className="mt-5 flex items-start gap-3 rounded-lg border border-destructive/20 bg-destructive/5 p-4 text-destructive">

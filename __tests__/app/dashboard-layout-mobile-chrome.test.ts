@@ -21,6 +21,16 @@ const source = readFileSync(
 )
 
 describe('dashboard layout — mobile chrome wiring', () => {
+  it('mounts every credit consumer inside the shared credit provider', () => {
+    const providerOpenAt = source.indexOf('<CreditBalanceProvider')
+    const navAt = source.indexOf('<DashboardNav')
+    const providerCloseAt = source.indexOf('</CreditBalanceProvider>')
+
+    expect(providerOpenAt).toBeGreaterThan(-1)
+    expect(navAt).toBeGreaterThan(providerOpenAt)
+    expect(providerCloseAt).toBeGreaterThan(navAt)
+  })
+
   it('mounts the tab bar outside the flex row that holds <main>', () => {
     const flexRowEnd = source.indexOf('</div>', source.indexOf('<main'))
     const tabBarAt = source.indexOf('<MobileTabBar')
@@ -40,6 +50,10 @@ describe('dashboard layout — mobile chrome wiring', () => {
   it('reserves the tab bar height in the scroll region', () => {
     expect(source).toMatch(/<main[^>]*mobile-nav-clearance/)
   })
+
+  it('matches the desktop content inset to the expanded sidebar width', () => {
+    expect(source).toContain('lg:pl-48 lg:peer-data-[collapsed=true]:pl-20')
+  })
 })
 
 describe('globals.css — the mobile shell utilities are defined once', () => {
@@ -50,7 +64,6 @@ describe('globals.css — the mobile shell utilities are defined once', () => {
       '.mobile-nav-clearance',
       '.safe-bottom-inset',
       '.above-mobile-nav',
-      '.mobile-help-panel',
       '.mobile-shell-height',
       '.mobile-shell-min-height',
       '.mobile-sheet-cap',

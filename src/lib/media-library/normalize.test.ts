@@ -1,0 +1,31 @@
+import { describe, expect, it } from 'vitest'
+import { mergeMediaItems, normalizeImage, normalizeVideo, normalizeVoice } from './normalize'
+
+describe('media-library normalization', () => {
+  it('normalizes every generation type with deterministic keys and metadata', () => {
+    expect(normalizeImage({ id: 'image-1', prompt: 'A bright city skyline at sunset', created_at: '2026-08-01T00:00:00Z', status: 'completed', image_url: 'image.png' }, { display_name: 'Cover', is_favorite: true })).toMatchObject({ key: 'image:image-1', title: 'Cover', isFavorite: true, mediaUrl: 'image.png' })
+    expect(normalizeVideo({ id: 'video-1', prompt: 'A calm ocean', created_at: '2026-08-02T00:00:00Z', status: 'failed', video_url: null, duration_sec: 8, credits_refunded: true, provider: 'byteplus', queue_position: 2, error_message: 'Generation timed out' }, { display_name: 'Campaign cut', is_favorite: true })).toMatchObject({ key: 'video:video-1', title: 'Campaign cut', status: 'failed', refunded: true, durationSeconds: 8, provider: 'byteplus', queuePosition: 2, errorMessage: 'Generation timed out' })
+    expect(normalizeVoice({ id: 'voice-1', input_text: 'A daily news briefing', created_at: '2026-08-03T00:00:00Z', status: 'failed', duration_sec: 12, credits_refunded: true, error_message: 'That script took too long to synthesise. Try splitting it into shorter pieces.' }, null, 'signed.mp3')).toMatchObject({ key: 'voice:voice-1', mediaUrl: 'signed.mp3', errorMessage: 'That script took too long to synthesise. Try splitting it into shorter pieces.' })
+  })
+
+  it('uses a truncated source title and merges newest first', () => {
+    const item = normalizeImage({ id: 'one', prompt: 'a'.repeat(130), created_at: '2026-08-01T00:00:00Z', status: 'completed', image_url: null }, null)
+    expect(item.title).toBe(`${'a'.repeat(77)}…`)
+    expect(mergeMediaItems([item, normalizeVideo({ id: 'two', prompt: 'later', created_at: '2026-08-02T00:00:00Z', status: 'completed', video_url: null, duration_sec: null, credits_refunded: false }, null)]).map(x => x.id)).toEqual(['two', 'one'])
+  })
+
+  it('stores PostgREST offset timestamps as UTC Z so mixed pages sort stably', () => {
+    expect(normalizeImage({ id: 'image-1', prompt: 'Skyline', created_at: '2026-08-01T00:00:00.123456+00:00', status: 'completed', image_url: null }, null).createdAt).toBe('2026-08-01T00:00:00.123456Z')
+  })
+
+  it.each([
+    ['stock', { model: 'ilmu-tts-v2', voice_id: 'voice_1', voice_label: 'Malaysian Female' }, { modelLabel: 'ILMU TTS v2', provider: 'ilmu', voiceLabel: 'Malaysian Female' }],
+    ['clone', { model: 'qwen3-tts-vc-2026-01-22', voice_id: 'clone-id', voice_label: 'Maya' }, { modelLabel: 'Qwen Voice Clone', provider: 'qwen', voiceLabel: 'Maya' }],
+    ['legacy', { model: 'unknown-provider-model', voice_id: 'private-provider-id', voice_label: null }, { modelLabel: 'Voice model', provider: null, voiceLabel: 'Legacy voice' }],
+  ])('normalizes safe %s voice display metadata without exposing provider ids', (_kind, fields, expected) => {
+    const item = normalizeVoice({ id: 'voice-1', input_text: 'Briefing', created_at: '2026-08-03T00:00:00Z', status: 'completed', ...fields }, null, 'signed.mp3')
+
+    expect(item).toMatchObject(expected)
+    expect(JSON.stringify({ modelLabel: item.modelLabel, voiceLabel: item.voiceLabel })).not.toContain('private-provider-id')
+  })
+})

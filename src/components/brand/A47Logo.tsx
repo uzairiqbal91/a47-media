@@ -7,29 +7,25 @@ interface A47LogoProps {
 }
 
 const sizes = {
-  sm: { box: 'w-8 h-8', text: 'text-xs', label: 'text-sm' },
-  md: { box: 'w-10 h-10', text: 'text-sm', label: 'text-base' },
-  lg: { box: 'w-12 h-12', text: 'text-base', label: 'text-lg' },
+  sm: 'text-lg',
+  md: 'text-xl',
+  lg: 'text-2xl',
 }
 
 export function A47Logo({ variant = 'icon', size = 'md', className }: A47LogoProps) {
-  const s = sizes[size]
-
   return (
-    <div className={cn('flex items-center gap-2.5', className)}>
-      <div
+    <div className={cn('flex items-center gap-2', className)}>
+      <span
         className={cn(
-          s.box,
-          'rounded-sm bg-primary flex items-center justify-center flex-shrink-0'
+          sizes[size],
+          'font-sans font-black leading-none tracking-[-0.08em] text-primary'
         )}
       >
-        <span className={cn(s.text, 'font-display font-bold text-white leading-none')}>
-          A47
-        </span>
-      </div>
+        A47
+      </span>
       {variant === 'full' && (
-        <span className={cn(s.label, 'font-display font-semibold text-current whitespace-nowrap')}>
-          A47 Media
+        <span className="whitespace-nowrap text-sm font-semibold text-current">
+          Media
         </span>
       )}
     </div>

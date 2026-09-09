@@ -14,6 +14,7 @@ applies_when:
   - "a stored options blob is rendered back to the user, or replayed by a retry, a drain cron, or a reconciler"
   - "a predicate compares against a dated provider model id that a registry in the same file already declares"
   - "a test pins the same literal constant that the code under test pins"
+  - "two endpoints, actors, or model ids under ONE vendor take different input field names for the same intent"
 tags: [ai-videos, byteplus, aspect-ratio, model-registry, capability-flag, duplicate-rule-drift, stored-row-vs-wire, eng-356]
 ---
 
@@ -86,14 +87,14 @@ Remove any one and something real breaks.
 
 This repo has already reached for the same shape, under the same pressure, and written the
 principle down in a comment — on `carouselRequiresQaEvidence`
-(`src/lib/content/carousel-qa-snapshot.ts:365`, above the function at `:383`):
+(`src/lib/content/carousel-qa-snapshot.ts:547`, above the function at `:565`):
 
 ```
  * THE ONE PREDICATE. The review route, the publish route and the agent's `review` capability all
  * ask this — they must not each spell it out, because they must not be able to disagree.
 ```
 
-and at its call site (`src/app/api/content-feed/[id]/publish/route.ts:121`):
+and at its call site (`src/app/api/content-feed/[id]/publish/route.ts:134`):
 
 ```
   // Gated on the RENDERER, not on "has slides" — see `carouselRequiresQaEvidence`. Spelling the
@@ -128,7 +129,7 @@ the edges.
 A choke point every request passes through is not the same thing as the place the record is
 made. In `src/app/api/ai-videos/route.ts` the ordering settles it:
 
-- `675` — resolve the ratio from the caller's request
+- `681` — resolve the ratio from the caller's request
 - `801` — `options: providerOpts` becomes a column on the row
 - `813` — `.insert(rows)`
 - `882` — *only now* `submitSeedance2Job(...)`
@@ -164,6 +165,18 @@ Worth knowing that the live checklist in
 item 10 says to grep for the model id and expect zero hits "beyond the presentation map, the
 migration and **the tests**." That carve-out for tests is exactly the hole this face fell
 through.
+
+### 6. This rule assumes you already know the constraint
+
+Every face above is about *where our code writes a rule we have correctly identified*. It has
+nothing to say when the constraint was never identified — when the field name itself is the
+mistake. `apify/instagram-scraper` takes `directUrls`; the sibling actor
+`apify/instagram-reel-scraper` takes `username`. The vendor accepts the wrong one, **bills the
+run**, and returns an empty dataset with no error
+([`../integration-issues/a-sibling-actors-input-field-is-accepted-billed-and-returns-nothing.md`](../integration-issues/a-sibling-actors-input-field-is-accepted-billed-and-returns-nothing.md)).
+Declaring that on a registry entry would only have enshrined the wrong name in one place instead of
+several. The prior question is **read an existing call site of the exact endpoint id before writing
+a new one**; only once the constraint is known does "decide once, read many" begin to apply.
 
 ## Why This Matters
 
@@ -285,6 +298,13 @@ much less than each guard going red *for its own reason*.
   — the prior outbreak in these exact files, whose architectural rule and `dreamina` grep this
   learning re-proves. Its mechanism was an *incomplete refactor leaving stragglers*; this one is
   *new code born duplicated*.
+- [`../integration-issues/a-sibling-actors-input-field-is-accepted-billed-and-returns-nothing.md`](../integration-issues/a-sibling-actors-input-field-is-accepted-billed-and-returns-nothing.md)
+  — the sibling of face 5, one rung out. Face 5's test failure is *temporal*: the test retypes a
+  constant with a real external referent, so it keeps passing after the referent changes. That
+  one's is *original*: the only reader of the payload is a `vi.fn()`, so the test agreed with the
+  code on the day the bug was written. Its remedy —
+  `expect(input).not.toHaveProperty('<sibling field>')` — is the negative assertion this doc's
+  mutation-testing discipline reaches for by a different route.
 - [`../integration-issues/kling-stored-options-shape-drift-silent-aspect-ratio.md`](../integration-issues/kling-stored-options-shape-drift-silent-aspect-ratio.md)
   — the same subsystem's earlier aspect-ratio failure, from two copies of one options mapping
   that drifted. Same family, different mechanism (a dropped field, not a duplicated predicate).

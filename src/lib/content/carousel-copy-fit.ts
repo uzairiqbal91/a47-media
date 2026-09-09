@@ -607,6 +607,7 @@ Return:
       timeout: 30_000,
       maxRetries: 1,
       responseFormat: { type: 'json_object' },
+      tag: 'carousel.copy-fit',
     })
     const parsed = rewriteSchema.safeParse(parseAIResponse(raw))
     if (!parsed.success) return null

@@ -15,7 +15,7 @@
  * about, so it carries `requireOnboarded` and re-verifies the human actor on the way in.
  *
  * ── Why PUT is rate limited ──
- * A save can add up to six feeds, and adding a feed is a server-side fetch. The addresses are from
+ * A save can add up to thirteen feeds, and adding a feed is one or more server-side fetches. The addresses are from
  * a shipped allowlist rather than the request body, so this is not an open amplifier — but a loop of
  * saves is still six outbound requests each, and the cap costs a legitimate client nothing.
  *
@@ -51,11 +51,15 @@ import { OFF_LIMITS_EXTRA_MAX_CHARS } from '@/lib/editorial/off-limits'
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 /**
- * Up to six feed probes at a 10 s timeout each, plus the routine write and the guideline save.
- * The realistic default path is three probes; this is the worst case with every suggestion ticked
- * and every publisher slow.
+ * The suggestion list is THIRTEEN after ENG-559, `applyFeedDelta` probes them sequentially, and
+ * each probe may now follow a page's advertised feed — so the worst case is 13 x 20 s of network,
+ * not the 6 x 10 s this was sized for, before the routine write and the guideline save.
+ *
+ * 300 is the platform ceiling for this plan. A client who ticks every suggestion while publishers
+ * are slow used to hit the 120 s limit mid-save: some feeds inserted, the interview reported as
+ * failed, and no way to tell which half happened.
  */
-export const maxDuration = 120
+export const maxDuration = 300
 
 type Params = { params: Promise<{ workspaceId: string }> }
 
@@ -78,9 +82,33 @@ const SAVE_WINDOW_MS = 60_000
 const footageAccountInputSchema = z
   .object({
     handle: z.string().trim().min(1).max(200),
-    permission_note: z.string().trim().min(1).max(2000),
+    /**
+     * ENG-557 — we may read their posts for story ideas. No permission is needed and none is
+     * claimed, so this carries no note.
+     */
+    read_for_ideas: z.boolean().default(true),
+    /** ENG-557 — we may cut their video into a reel. THIS is the claim `permission_note` records. */
+    clips_allowed: z.boolean().default(true),
+    /**
+     * Optional at the field level and REQUIRED by the refinement below when `clips_allowed` is set.
+     *
+     * It was unconditionally required, which was correct while the list meant one thing. Now an
+     * account watched only for ideas would be forced to carry a licence note for a licence nobody
+     * is claiming — and a note written to satisfy a form is exactly what makes the §8 record
+     * worthless for the accounts that do need one.
+     */
+    permission_note: z.string().trim().max(2000).optional(),
   })
   .strict()
+  .refine((entry) => !entry.clips_allowed || Boolean(entry.permission_note?.trim()), {
+    message:
+      'Record how you got permission before allowing an account\'s clips to be used.',
+    path: ['permission_note'],
+  })
+  .refine((entry) => entry.read_for_ideas || entry.clips_allowed, {
+    message: 'Remove the account instead of switching both of its permissions off.',
+    path: ['handle'],
+  })
 
 /**
  * The interview's answers.
@@ -112,6 +140,14 @@ const bodySchema = z
     suggestion_feed_urls: z.array(z.string().trim().min(1).max(2000)).max(50),
     /** Ids of this workspace's own added feeds that should be ON. */
     custom_feed_ids: z.array(z.string().uuid()).max(100),
+    /**
+     * ENG-560 — this save is the end of a "start setup again", not an ordinary edit.
+     *
+     * Optional and defaulted, so an older client that does not send it saves exactly as before. It
+     * only ever adds a marker ROW to the history; it changes no setting and grants no permission,
+     * which is why a client-supplied value is acceptable here at all.
+     */
+    was_reset: z.boolean().optional().default(false),
   })
   .strict()
 
@@ -207,6 +243,11 @@ export async function PUT(req: NextRequest, { params }: Params) {
       platform: 'instagram' as const,
       handle: account.handle,
       permission_note: account.permission_note,
+      // ENG-557 — carried explicitly. `added_by`/`added_at` are still stamped server-side from the
+      // verified actor by `stampClearedFootageAccounts`; these two are the client's own answer and
+      // are the only fields on this row a client is entitled to set.
+      read_for_ideas: account.read_for_ideas,
+      clips_allowed: account.clips_allowed,
     })),
   }
 
@@ -220,6 +261,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
       offLimitsExtra: body.off_limits_extra ?? null,
       suggestionFeedUrls: body.suggestion_feed_urls,
       customFeedIds: body.custom_feed_ids,
+      wasReset: body.was_reset,
     })
 
     if (!result.ok) {

@@ -25,8 +25,11 @@ import type { DailyPlanItemRow, DailyPlanRow, EditorialRoutineRow } from '@/type
  * `listActiveRoutines` is an INNER join to `client_workspaces` on `archived_at IS NULL`, so a
  * routine belonging to an archived workspace is not in the map at all. Every sweep resolves its
  * items THROUGH this map: an item whose routine is missing is skipped, which is how "a pause stops
- * everything" and "an archived workspace runs nothing" hold without each sweep re-deriving them.
+ * everything" and "an archived workspace starts nothing" hold without each sweep re-deriving them.
  * A pause between two ticks therefore stops the next tick, whatever any item's status says.
+ *
+ * ONE sweep opts out, and only to FINISH something: publish settlement passes
+ * `includeStoppedRoutines`, which resolves through `listRoutinesById` instead. See that function.
  */
 
 /**
@@ -148,12 +151,16 @@ export interface LoadSweepItemsParams {
   orderBy?: { column: 'slot_at' | 'updated_at' | 'created_at'; ascending?: boolean }
   limit?: number
   /**
-   * Also return items whose routine is PAUSED (or archived), as long as its workspace is not.
+   * Also return items whose routine — or whose whole workspace — is paused or archived.
    *
    * ONE sweep sets this: publish settlement. A piece in `publishing` was handed to Post for Me
    * before the pause, and `cancelUnexecutedItems` deliberately leaves it alone — so if settlement
    * only ever looked at active routines, pausing between the submission and the webhook would
    * strand that piece in `publishing` for good, with the card never learning whether it posted.
+   *
+   * The same argument covers an ARCHIVED workspace, and ENG-552 item 1 made it load-bearing: the
+   * archive trigger now spares `publishing` rather than cancelling it, so those rows exist and
+   * something has to ask the provider how they ended.
    *
    * Recording what a provider already did is not "doing work for a paused routine". Every sweep
    * that STARTS something leaves this off.
@@ -215,11 +222,23 @@ export async function loadSweepItems(
 }
 
 /**
- * Routines by id, WHATEVER their status, as long as the workspace is not archived.
+ * Routines by id, WHATEVER their status and WHATEVER their workspace's.
  *
- * The `client_workspaces!inner` join is the same FILTER `listActiveRoutines` uses and is the half
- * that must not be relaxed: an archived workspace runs nothing at all, including settlement, because
- * the archive trigger has already cancelled its items and there is nothing left to record.
+ * ⚠ Reached only under `includeStoppedRoutines`, which exactly one sweep sets: publish settlement.
+ *
+ * This used to carry `client_workspaces!inner(archived_at) IS NULL`, on the ground that "an
+ * archived workspace runs nothing at all, including settlement, because the archive trigger has
+ * already cancelled its items and there is nothing left to record". ENG-552 item 1 made the first
+ * half of that sentence false: the trigger now SPARES `publishing`, because a post already handed
+ * to Post for Me cannot be un-sent and cancelling it wrote a false record and stranded the money.
+ *
+ * With the filter still here, the spared row was stranded a different way — nothing would ever ask
+ * the provider how it ended, and it would sit in `publishing` for good. The trigger's fix only
+ * lands if this lookup can find the routine behind it.
+ *
+ * Settlement STARTS nothing. It reads a submission the provider already has and writes down how it
+ * ended, refunding what did not land. That is exactly the work an archived workspace still needs
+ * doing; every sweep that starts something resolves through `ctx.routines`, which still excludes it.
  */
 async function listRoutinesById(
   service: SupabaseClient,
@@ -228,16 +247,12 @@ async function listRoutinesById(
   if (ids.length === 0) return new Map()
   const { data, error } = await service
     .from('editorial_routines')
-    .select(`${ROUTINE_SWEEP_COLUMNS}, client_workspaces!inner(archived_at)`)
+    .select(ROUTINE_SWEEP_COLUMNS)
     .in('id', ids)
-    .is('client_workspaces.archived_at', null)
 
   if (error) throw new Error(`editorial_routines by-id read failed: ${error.message}`)
   return new Map(
-    ((data ?? []) as (EditorialRoutineRow & { client_workspaces?: unknown })[]).map((row) => {
-      const { client_workspaces: _joined, ...routine } = row
-      return [routine.id, routine as EditorialRoutineRow]
-    }),
+    ((data ?? []) as EditorialRoutineRow[]).map((routine) => [routine.id, routine]),
   )
 }
 

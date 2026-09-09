@@ -92,7 +92,7 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
     resolveActor: vi.fn(async () => ({ ok: true as const })),
     buildSystemPrompt: vi.fn(async () => ({
       prompt: 'System prompt',
-      enabledTools: [] as const,
+      enabledTools: [],
     })),
     loadHistory: vi.fn(async () => []),
     loadPriorAttachments: vi.fn(async () => null),
@@ -452,8 +452,7 @@ describe('production agent turn', () => {
 
   it('skips preference nap when remember_desk_habit already handled this turn', async () => {
     const deps = runtime({
-      runAgentStream: vi.fn(async () => ({
-        messages: [
+      runAgentStream: streamReturning([
           { role: 'user' as const, content: 'can you remember that I like ice cream?' },
           {
             role: 'assistant' as const,
@@ -473,13 +472,11 @@ describe('production agent turn', () => {
                 type: 'tool-result' as const,
                 toolCallId: 'c1',
                 toolName: 'remember_desk_habit',
-                output: { kept: false },
+                output: { type: 'json' as const, value: { kept: false } },
               },
             ],
           },
-        ],
-        inputMessageCount: 1,
-      })),
+        ]),
     })
 
     await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
@@ -1440,6 +1437,91 @@ describe('ENG-491 tool_call persistence at persistWorkflowStep', () => {
     expect(() => agentMessageMetadataSchema.parse(
       assistantCall(deps, `${taskId}:tool-call:gen-call-1`)?.metadata,
     )).not.toThrow()
+  })
+
+  /**
+   * ENG-499, reported live: "first it was showing the sources but after reload it is showing this".
+   *
+   * The chips render citations from `metadata.result`, and this persist wrote no `result` at all,
+   * so every source the operator had just read vanished on reload. The write is fail-soft, which
+   * is the trap: `agentMessageMetadataSchema` is strict, `safeResultSchema` declares NO `data` key,
+   * and `sourceSchema.title` is required with a parseable `url`. Any of those wrong and the throw
+   * is swallowed with the WHOLE chip, so the parse assertions below are the point of these tests.
+   */
+  const researchStep = (sources: unknown[]) =>
+    step({
+      stepNumber: 0,
+      text: '',
+      finishReason: 'tool-calls',
+      toolResults: [{
+        type: 'tool-result',
+        toolCallId: 'research-call-1',
+        toolName: 'research_topic',
+        output: { success: true, data: { sources } },
+      }] as never,
+    })
+
+  const researchTurn = (sources: unknown[]) =>
+    vi.fn(async (input: any) => {
+      await input.onStepEnd?.(researchStep(sources))
+      await input.onStepEnd?.(step({ stepNumber: 1, text: 'Here is what I found', finishReason: 'stop' }))
+      return {
+        messages: [
+          { role: 'user' as const, content: 'Research this' },
+          { role: 'assistant' as const, content: 'Here is what I found' },
+        ],
+        inputMessageCount: 1,
+      }
+    })
+
+  it('persists the cited sources on the chip, so citations survive a reload', async () => {
+    const deps = runtime({
+      runAgentStream: researchTurn([
+        { url: 'https://example.com/a', title: 'First report', source_name: 'Example', published_date: '2026-09-01' },
+        { url: 'https://example.com/b', title: 'Second report' },
+      ]),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+
+    const metadata = assistantCall(deps, `${taskId}:tool-call:research-call-1`)?.metadata
+    expect(metadata).toMatchObject({
+      // FLAT under `result`, the only spelling `safeResultSchema` accepts.
+      result: {
+        sources: [
+          { url: 'https://example.com/a', title: 'First report', source_name: 'Example', published_date: '2026-09-01' },
+          { url: 'https://example.com/b', title: 'Second report' },
+        ],
+      },
+    })
+    expect(() => agentMessageMetadataSchema.parse(metadata)).not.toThrow()
+  })
+
+  it('keeps a titleless source renderable and drops one whose url cannot be parsed', async () => {
+    const deps = runtime({
+      runAgentStream: researchTurn([
+        { url: 'https://example.com/no-title' },
+        { url: 'not a url at all', title: 'Unreachable' },
+        { title: 'No url at all' },
+      ]),
+    })
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const metadata = assistantCall(deps, `${taskId}:tool-call:research-call-1`)?.metadata
+    // A required-but-empty title costs one label; a malformed url would cost the entire chip.
+    expect(metadata).toMatchObject({ result: { sources: [{ url: 'https://example.com/no-title', title: '' }] } })
+    expect(() => agentMessageMetadataSchema.parse(metadata)).not.toThrow()
+  })
+
+  it('writes no result key when the tool cited nothing, rather than an empty source list', async () => {
+    const deps = runtime({ runAgentStream: researchTurn([]) })
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const metadata = assistantCall(deps, `${taskId}:tool-call:research-call-1`)?.metadata
+    expect(metadata).not.toHaveProperty('result')
+    expect(() => agentMessageMetadataSchema.parse(metadata)).not.toThrow()
   })
 
   it('writes Failed when the tool reported success: false, and Done when the runtime omitted outcome', async () => {

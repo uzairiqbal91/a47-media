@@ -177,7 +177,7 @@ export function XPostModal({ open, onOpenChange, contentOutputId, defaultText, o
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="theme-creator sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="font-display text-xl font-bold flex items-center gap-2">
             <Twitter className="h-5 w-5 text-foreground" />
@@ -267,4 +267,3 @@ export function XPostModal({ open, onOpenChange, contentOutputId, defaultText, o
     </Dialog>
   )
 }
-

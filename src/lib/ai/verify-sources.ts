@@ -49,6 +49,7 @@ import {
   type GroundedVerdict,
 } from '@/lib/ai/grounded-judge'
 import { PAID_SCAN_HEAD_CHARS } from '@/lib/ai/source-quality'
+import type { SourceClass } from '@/lib/content/sources'
 import type { WebSource } from '@/lib/ai/research-topic'
 
 // ── Tunables ────────────────────────────────────────────────────────────────────────────────────
@@ -269,6 +270,15 @@ export interface VerifiedSource {
    * property directly; do not add a spread that would defeat it.
    */
   headSlice: string
+  /**
+   * ENG-568 — the structured label, when the producer already knows it.
+   *
+   * `sourceClassOfSurvivor` reads this first and falls back to deriving one from the URL. The video
+   * adapter is the case that needs it: nothing about a TikTok URL says "this text is a transcript",
+   * so the only honest place to state it is where the transcript was made. Optional and absent for
+   * every ordinary fetched page, whose class stays URL-derived exactly as before.
+   */
+  sourceClass?: SourceClass
 }
 
 export interface RejectedSource {
@@ -724,6 +734,7 @@ async function verifyOne(
       question,
       verdictSchema: VERIFY_VERDICT_SCHEMA,
       model,
+      tag: 'judge.source-verify',
     })
   } catch {
     verdict = { verdict: VERIFY_VERDICT_SCHEMA.closedVerdict, score: VERIFY_VERDICT_SCHEMA.closedScore, failed: true }

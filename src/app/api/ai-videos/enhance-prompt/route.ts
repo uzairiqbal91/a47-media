@@ -1,25 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterVision, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
+import { VIDEO_PROMPT_MODEL } from '@/lib/ai/text-models'
 import { buildKlingEnhanceSystemPrompt } from '@/lib/ai/kling-enhance-prompt'
 import { buildSeedanceEnhanceSystemPrompt } from '@/lib/ai/seedance-enhance-prompt'
 import { AI_VIDEO_MODELS, getModelProvider, getModelAudioDefault, isValidModelId, type ModelId } from '@/lib/ai/ai-video-models'
 import { condensePromptIfNeeded } from '@/lib/ai/condense-prompt'
 import { needsWebSearch } from '@/lib/ai/topic-classifier'
 import { searchTopicContext } from '@/lib/ai/search-topic-context'
-import { isBytePlusCdnHost } from '@/lib/ai/ai-image-models'
+import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { refToken } from '@/lib/ai/seedance-prompt-kit'
 
 export const maxDuration = 60
 
-// Validate frame/reference URLs point to the user's own Supabase uploads.
-// Also accept BytePlus CDN URLs so swap-frame CDN-immediate-serve output
-// (which isn't yet re-uploaded to Supabase) can flow into the enhance step.
-const FRAME_URL_PREFIX = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/`
-
 function isValidImageUrl(url: string | undefined, userId: string): boolean {
-  if (!url) return true
-  return url.startsWith(`${FRAME_URL_PREFIX}${userId}/uploads/`) || isBytePlusCdnHost(url)
+  return !url || isOwnSupabaseUpload(url, userId)
 }
 
 function buildWanEnhanceSystemPrompt(model: string, charLimit: number): string {
@@ -232,6 +227,23 @@ export async function POST(request: NextRequest) {
       temperature: 0.7,
       maxTokens: isWanModel || isKlingModel ? 800 : 600, // 2500+ char budgets need the headroom
       timeout: 25_000,
+      tag: 'utility.enhance-video-prompt',
+      // ENG-571 — 31% of the cost, the same typical speed, a better tail, and preferred 31-5 by two
+      // independent judges as the more filmable prompt. Measured on the Seedance shape; Kling and
+      // Wan differ in their system prompt, not in the job, and move with it.
+      //
+      // ⚠ NO `reasoning: NO_REASONING` here, unlike the caption shortener and the article writer,
+      // which both attach it at a comparable budget. That is deliberate and measured, not an
+      // oversight: on 20 real briefs this model spent a MEDIAN OF 0 reasoning tokens and at most
+      // 130, wrote at most 1,448 characters (~360 tokens) into a 600-token budget, and finished
+      // with `stop` on 20 of 20. The arm that was judged 31-5 is this one, with thinking left on,
+      // so switching it off here would ship a configuration nothing measured.
+      //
+      // The comparison that makes the difference concrete: on the caption job the same model spent
+      // 238 reasoning tokens against a 600-token budget and lost a quarter of its answers to
+      // truncation. Same model, same budget, different job. Budget headroom is a property of the
+      // job's output length, not of the model.
+      model: VIDEO_PROMPT_MODEL,
     })
 
     // Condense if the AI overshot the model's char limit (charLimit hoisted above).

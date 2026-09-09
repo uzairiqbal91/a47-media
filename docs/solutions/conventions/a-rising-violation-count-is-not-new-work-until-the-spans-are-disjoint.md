@@ -352,4 +352,3 @@ update.** Both docs name the same five files and describe the same incident — 
 shared context, not a shared lesson. The parent's guidance #5 instructs you to *run* a before/after
 measurement over stored bodies; following it literally is what produces the 103. This document is
 about how to *read* that measurement's output.
-

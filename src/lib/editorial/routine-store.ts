@@ -3,7 +3,9 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { isUniqueViolation } from '@/lib/supabase/pg-errors'
 import type { EditorialRoutineRow } from '@/types/database'
 
+import { diffRoutineSettings, recordRoutineChanges } from './routine-history'
 import {
+  MERGED_JSONB_COLUMNS,
   ROUTINE_DEFAULTS,
   routinePatchSchema,
   type FormatPreferencesPatch,
@@ -33,9 +35,6 @@ import {
  * the reason `20260830_01` gives about unarchiving a workspace: resuming is a SPENDING decision, and
  * nothing here can know whether the settings on an archived routine are the ones anyone still wants.
  */
-
-/** The two jsonb columns that are MERGED rather than replaced when a patch touches them. */
-const MERGED_JSONB_COLUMNS = ['format_preferences', 'off_limits'] as const
 
 /**
  * Every column, spelled out.
@@ -188,7 +187,20 @@ export async function upsertRoutine(
     .select(ROUTINE_COLUMNS)
     .single()
 
-  if (!insert.error) return { ok: true, routine: insert.data as unknown as EditorialRoutineRow }
+  if (!insert.error) {
+    const created = insert.data as unknown as EditorialRoutineRow
+    // ENG-560: ONE row, with no `field`. A newly created routine has twenty settings and none of
+    // them changed from anything — "was nothing, now is 08:30" twenty times is not a history, it is
+    // the defaults table written out longhand.
+    await recordRoutineChanges(client, {
+      routineId: created.id,
+      workspaceId: created.client_workspace_id,
+      eventType: 'routine_created',
+      actorKind: 'human',
+      actorUserId: actorUserId,
+    })
+    return { ok: true, routine: created }
+  }
 
   // Lost the race on `client_workspace_id` UNIQUE. The other writer created it; apply our patch to
   // theirs rather than reporting a conflict the client can do nothing about.
@@ -247,6 +259,11 @@ async function applyPatch(
 
   // A patch that carried only dropped keys is still a bare `updated_by` write. That is correct — it
   // records who looked at the settings — and it keeps the return value a real row.
+  // ENG-560: diffed BEFORE the write, against the row we read, and recorded AFTER it lands. Diffing
+  // afterwards would need a second read and would race a concurrent save; recording before the write
+  // would claim a change that a failed update never made.
+  const changes = diffRoutineSettings(existing, update)
+
   const { data, error } = await client
     .from('editorial_routines')
     .update(update)
@@ -255,6 +272,19 @@ async function applyPatch(
     .single()
 
   if (error) throw new Error(`editorial_routines update failed: ${error.message}`)
+
+  // Best-effort and deliberately unawaited-for-failure: `recordRoutineChanges` never throws. A save
+  // the client already made must not be reported as failed because its history row did not land.
+  // An empty diff writes nothing — opening the settings and saving is not a change.
+  await recordRoutineChanges(client, {
+    routineId: existing.id,
+    workspaceId: existing.client_workspace_id,
+    eventType: 'setting_changed',
+    actorKind: 'human',
+    actorUserId: actorUserId,
+    changes,
+  })
+
   return data as unknown as EditorialRoutineRow
 }
 

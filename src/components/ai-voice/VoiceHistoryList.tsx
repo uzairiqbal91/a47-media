@@ -15,9 +15,11 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
   // Declared above the empty-list early return — hooks cannot live after it.
   const [expired, setExpired] = useState<Record<string, boolean>>({})
 
-  if (generations.length === 0) {
+  const visibleGenerations = generations.filter(generation => generation.status !== 'failed')
+
+  if (visibleGenerations.length === 0) {
     return (
-      <section className="border-t border-editorial-rule pt-6">
+      <section>
         {showHeading && <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Library</div>}
         <p className="text-sm text-muted-foreground">Your generated voiceovers appear here.</p>
       </section>
@@ -27,10 +29,10 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
   const legacyVoiceLabel = (id: string) => voices.find((v) => v.id === id)?.label ?? id
 
   return (
-    <section className="border-t border-editorial-rule pt-6">
+    <section>
       {showHeading && <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">Library</div>}
-      <ul className="space-y-4">
-        {generations.map((g) => {
+      <ul className="space-y-3">
+        {visibleGenerations.map((g) => {
           const downloadFormat = g.audio_format === 'wav' ? 'WAV' : 'MP3'
           const downloadExtension = downloadFormat.toLowerCase()
           const characterCount = g.char_count ?? Array.from(g.input_text.trim()).length
@@ -40,7 +42,7 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
             key={g.id}
             role={isGenerating ? 'status' : undefined}
             aria-label={isGenerating ? 'Generating voiceover' : undefined}
-            className="border border-editorial-rule rounded-md p-3 lg:p-4"
+            className="rounded-xl border border-border bg-card p-4 shadow-sm"
           >
             <div className="flex items-start justify-between gap-3">
               <p className="min-w-0 text-sm text-foreground line-clamp-2" title={g.input_text}>
@@ -51,7 +53,7 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
                   type="button"
                   aria-label="Delete generation"
                   onClick={() => onDelete(g.id)}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded p-1.5 text-muted-foreground hover:text-destructive lg:h-auto lg:w-auto"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive lg:h-9 lg:w-9"
                 >
                   <Trash2 className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -82,7 +84,7 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
                   href={g.audioUrl}
                   download={`voiceover-${g.id.slice(0, 8)}.${downloadExtension}`}
                   aria-label={`Download ${downloadFormat}`}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded p-1.5 text-muted-foreground hover:text-foreground lg:h-auto lg:w-auto"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground lg:h-9 lg:w-9"
                 >
                   <Download className="h-4 w-4" />
                 </a>
@@ -93,38 +95,10 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
                 This playback link has expired. Refresh the page to get a fresh one.
               </p>
             )}
-            {/*
-              The refund line is driven by the COLUMN, never asserted.
-              This used to read "Credits were refunded." unconditionally, which is
-              wrong in exactly the case the user most needs to know about — the
-              refund itself failing.
-            */}
-            {g.status === 'failed' && (
-              <p className="mt-2 text-xs text-destructive">
-                Failed — {g.error_message ?? 'unknown error'}
-                {/*
-                  `validation` rows are skipped entirely: the deduct errored and may
-                  or may not have committed, so both "refunded" and "could not be
-                  returned" would assert a charge we cannot confirm. An ops alert
-                  already carries those for a human to reconcile.
-                */}
-                {g.credits_charged > 0 && g.error_code !== 'validation' && (
-                  g.credits_refunded ? (
-                    <> Your {g.credits_charged} credit{g.credits_charged === 1 ? '' : 's'} {g.credits_charged === 1 ? 'was' : 'were'} refunded.</>
-                  ) : (
-                    <>
-                      {' '}
-                      <span className="font-medium">
-                        Your {g.credits_charged} credit{g.credits_charged === 1 ? '' : 's'} could not be
-                        returned automatically — our team has been notified.
-                      </span>
-                    </>
-                  )
-                )}
-              </p>
-            )}
             {isGenerating && (
-              <div className="mt-3 flex h-10 items-center gap-3 rounded-full bg-muted px-4 animate-pulse">
+              <div
+                className="mt-3 flex h-10 items-center gap-3 rounded-full bg-muted px-4"
+              >
                 <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
                 <span className="text-xs text-muted-foreground">Generating…</span>
                 <span className="h-1.5 min-w-0 flex-1 rounded-full bg-muted-foreground/20" aria-hidden="true" />

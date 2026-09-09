@@ -1,0 +1,347 @@
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { recordApifyCost, type CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
+import {
+  fetchDatasetItems,
+  isApifyConfigured,
+  normalizeInstagramProfileUrl,
+  runActorBounded,
+} from './apify'
+
+/**
+ * ENG-558 — what a watched Instagram account posted recently.
+ *
+ * ── Why this is not `listRecentReelsForAccount` ──
+ *
+ * That one exists and works, and it is the wrong tool here. It runs
+ * `apify/instagram-reel-scraper`, which returns REELS: video, with a `videoUrl` the compositor can
+ * cut. Its whole purpose is to find footage we hold a licence for.
+ *
+ * This reads what an account SAID. A competitor's best signal is usually a carousel or a single
+ * image — the reel scraper returns neither — and what matters is the caption, not the media. So it
+ * runs `apify/instagram-scraper` in `posts` mode, the same actor `social-post-media.ts` already
+ * uses for a single URL, pointed at a PROFILE url instead.
+ *
+ * ⚠ This actor is driven by `directUrls`. It has no `username` input — that is the REEL scraper's
+ * field (`fetch-instagram-clip.ts`), and the first version of this file passed it here. Apify
+ * accepts the run, finds nothing to crawl, bills it, and returns an empty dataset: a feature that
+ * is silently dead while still spending. Both other call sites of this actor (`apify.ts`,
+ * `social-post-media.ts`) use `directUrls`, which is why `normalizeInstagramProfileUrl` exists.
+ *
+ * ── We read text and a permalink, and take nothing else ──
+ *
+ * No media URL is returned, deliberately. A post read for ideas is CHATTER: it steers what we cover
+ * and it is never republished and never cited. Not fetching the media is the cheapest way to make
+ * that true rather than merely intended — there is nothing here for a later change to accidentally
+ * put on screen. Licensed CLIPS come from the other function, gated on `clips_allowed`, which is a
+ * different permission the client grants separately.
+ *
+ * ── Never throws ──
+ *
+ * Returns `[]` for an unconfigured Apify, a dead handle, a private account or a failed run. One
+ * account's outage must not cost the morning its other accounts, and the morning card is worth more
+ * than any lead on it.
+ *
+ * ── Every run is metered, and an unknown outcome is escalated ──
+ *
+ * The optional {@link CostSink} is how this obeys AGENTS.md rather than merely intending to. Apify
+ * bills a run that returned nothing, so the spend is recorded BEFORE the rows are judged; and a run
+ * we abandoned at the deadline is INDETERMINATE — it may have succeeded and been charged — so it
+ * raises an ops alert instead of being logged as a failure. Without a sink this function still
+ * works, and the morning always passes one.
+ */
+
+/** `apify/instagram-scraper`, in profile mode. Same actor `social-post-media.ts` uses per-URL. */
+export const ACCOUNT_POSTS_ACTOR = 'apify/instagram-scraper'
+
+/**
+ * How far back a watched post may be and still count as chatter about TODAY.
+ *
+ * Candidates get `CANDIDATE_WINDOW_HOURS`; leads had no window at all, so an account whose pinned
+ * post is a two-year-old brand promo with 40,000 likes would have supplied the highest-traction
+ * lead on the card every single morning. Two days matches the candidate window it steers.
+ *
+ * ENG-577 — the VALUE now lives in `agent/tool-costs.ts` and is re-exported here, because
+ * `read_social_account` quotes both bounds in its model-facing schema and the tool registry is
+ * bundled for a runtime with no Node. Importing this module from there would drag in `./apify` and
+ * `node:crypto` and break `npm run build` — the only check that can see it. A second copy of the
+ * number would drift, so there is one, in the module both sides may safely reach.
+ */
+export {
+  ACCOUNT_POSTS_WINDOW_HOURS,
+  ACCOUNT_POSTS_MAX,
+  ACCOUNT_POST_CAPTION_CHARS,
+} from '@/lib/agent/tool-costs'
+import {
+  ACCOUNT_POSTS_WINDOW_HOURS,
+  ACCOUNT_POSTS_MAX,
+  ACCOUNT_POST_CAPTION_CHARS,
+} from '@/lib/agent/tool-costs'
+
+/**
+ * Cost ceiling for ONE account's listing.
+ *
+ * Deliberately its own constant rather than a borrowed one: `SINGLE_POST_MAX_CHARGE_USD` bounds a
+ * one-item fetch a human asked for, and this is an unattended run over a dozen posts that nobody is
+ * watching. A budget named after the thing it bounds is one somebody can argue with.
+ */
+export const ACCOUNT_POSTS_MAX_CHARGE_USD = 0.15
+
+/** The actor's own timeout, and our poll deadline. Kept under the morning's whole footage budget. */
+export const ACCOUNT_POSTS_TIMEOUT_SECS = 45
+export const ACCOUNT_POSTS_WAIT_MS = 50_000
+
+
+
+
+
+export interface AccountPost {
+  /**
+   * `@handle`, lowercased — the account the ROW says owns the post, when it says.
+   *
+   * Not the handle we queried. Asking Instagram for one account's recent posts returns collabs and
+   * reposts owned by other accounts (`fetch-instagram-clip.ts` measured this: @nasa's three most
+   * recent reels came back owned by `jeopardy`, `astro_anil` and `nasajohnson`). Stamping the
+   * queried handle on all of them puts a factual claim on the morning card that is wrong for every
+   * repost — so the row's own `ownerUsername` wins, and {@link ownerConfirmed} says which it was.
+   */
+  account: string
+  /** True when the row named the owner. False means `account` is only where we FOUND the post. */
+  ownerConfirmed: boolean
+  caption: string
+  /** The permalink. Shown to an operator so a lead can be checked; never cited as a source. */
+  postUrl: string
+  postedAt: string | null
+  /** `Image`, `Sidecar` (carousel) or `Video`, as the actor spells it. Null when it does not say. */
+  postType: string | null
+  /** Likes + comments where the actor reports them. A lead with traction is a stronger steer. */
+  engagement: number | null
+  /**
+   * ENG-577 — likes ALONE, kept apart from {@link engagement}.
+   *
+   * The morning card only ever needed "has traction", so both numbers were summed on the way in and
+   * the halves were unrecoverable. The moment an operator asks for the "most LIKED" posts, a sum of
+   * likes and comments answers a question nobody asked: a post with 400 likes and 900 comments
+   * outranks one with 1,000 likes on `engagement` and loses on this. Null means the actor did not
+   * report the field — which is NOT zero, and must never be ranked as zero.
+   */
+  likes: number | null
+  /** Comments alone, for the same reason. Null means not reported. */
+  comments: number | null
+}
+
+function str(row: Record<string, unknown>, key: string): string | undefined {
+  const value = row[key]
+  // Trimmed, like `parseReelItem`'s copy. An untrimmed `"Sidecar\n"` renders a newline into the
+  // middle of a chatter line, and an untrimmed url fails every later exact-match for no visible
+  // reason.
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+function num(row: Record<string, unknown>, key: string): number | null {
+  const value = row[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+/**
+ * One dataset row → one lead, or null.
+ *
+ * A row with no caption AND no permalink is dropped: there is nothing to steer on and nothing to
+ * check it against. A row with a caption but no URL is also dropped — an operator who cannot open
+ * the post cannot disagree with the lead, and an unverifiable lead is the kind that quietly becomes
+ * treated as a fact.
+ */
+export function parseAccountPost(row: unknown, queriedAccount: string): AccountPost | null {
+  if (!row || typeof row !== 'object') return null
+  const r = row as Record<string, unknown>
+
+  const postUrl = str(r, 'url') ?? str(r, 'postUrl') ?? str(r, 'inputUrl')
+  if (!postUrl) return null
+
+  const caption = (str(r, 'caption') ?? '').trim()
+  if (!caption) return null
+
+  const likes = num(r, 'likesCount')
+  const comments = num(r, 'commentsCount')
+  const engagement =
+    likes === null && comments === null ? null : Math.max(0, (likes ?? 0) + (comments ?? 0))
+
+  const owner = str(r, 'ownerUsername')
+
+  return {
+    account: owner ? `@${owner.replace(/^@+/, '').toLowerCase()}` : queriedAccount,
+    ownerConfirmed: owner !== undefined,
+    caption: caption.slice(0, ACCOUNT_POST_CAPTION_CHARS),
+    postUrl,
+    postedAt: str(r, 'timestamp') ?? str(r, 'takenAt') ?? null,
+    postType: str(r, 'type') ?? str(r, 'productType') ?? null,
+    engagement,
+    likes,
+    comments,
+  }
+}
+
+/** `@handle` → `handle`. The profile url is built from this. */
+function bareHandle(handle: string): string {
+  return handle.trim().replace(/^@+/, '').replace(/\/+$/, '').toLowerCase()
+}
+
+/**
+ * ENG-577 — what one listing actually did, for a caller that has to tell a human.
+ *
+ * {@link listRecentPostsForAccount} collapses "the account posted nothing", "the account cannot be
+ * read" and "we stopped listening" into one empty array, and that is RIGHT for the morning card: it
+ * has nobody to tell, and one account's outage must not cost the morning its other accounts.
+ *
+ * An operator who ASKED about an account is owed the difference. "Nothing in the last 24 hours" and
+ * "we could not read it" are different answers, and returning the second as the first is a false
+ * claim about somebody's account — the same shape as `scan_trending`'s `uncorroborated` vs
+ * `nothing_found`, which exists because reporting one as the other told operators a platform was
+ * quiet when it was not. So the outcome is the real return type and the array is a wrapper over it.
+ */
+export type AccountPostsOutcome = Readonly<
+  | { status: 'ok'; posts: AccountPost[]; windowHours: number }
+  /** No Apify token in this environment. Nothing ran, nothing was charged. */
+  | { status: 'not_configured'; posts: readonly []; windowHours: number }
+  | { status: 'no_handle'; posts: readonly []; windowHours: number }
+  /**
+   * The run SUCCEEDED and returned nothing for the window.
+   *
+   * Still not proof the account was silent: a private, renamed or deleted account crawls clean and
+   * empty too. Callers must say "no posts we could read", never "they posted nothing".
+   */
+  | { status: 'nothing_in_window'; posts: readonly []; windowHours: number }
+  /** The run did not succeed. Never to be reported as the account having posted nothing. */
+  | { status: 'unavailable'; posts: readonly []; windowHours: number; detail: string }
+  /** We stopped listening before it resolved; it may have run and been charged. Escalated, not failed. */
+  | { status: 'indeterminate'; posts: readonly []; windowHours: number; detail: string }
+>
+
+/**
+ * Recent posts for one account. Never throws; `[]` covers every failure.
+ *
+ * Kept as the morning card's entry point precisely BECAUSE it flattens every failure — see
+ * {@link AccountPostsOutcome} for why an operator-facing caller must use {@link readRecentPostsForAccount}
+ * instead.
+ *
+ * @param handle `@handle` or `handle`
+ * @param limit  posts wanted, clamped to {@link ACCOUNT_POSTS_MAX}
+ * @param sink   ledger + alert target. Omit only where there is no workspace to bill.
+ */
+export async function listRecentPostsForAccount(
+  input: { handle: string; limit: number; now?: Date; windowHours?: number },
+  sink?: CostSink,
+): Promise<AccountPost[]> {
+  const outcome = await readRecentPostsForAccount(input, sink)
+  return outcome.status === 'ok' ? outcome.posts : []
+}
+
+/**
+ * The same read, with the outcome intact. See {@link AccountPostsOutcome}.
+ *
+ * Never throws either — a caller that must tell a human still must not take the turn down.
+ */
+export async function readRecentPostsForAccount(
+  input: { handle: string; limit: number; now?: Date; windowHours?: number },
+  sink?: CostSink,
+): Promise<AccountPostsOutcome> {
+  const handle = bareHandle(input.handle)
+  const requestedWindow = Math.max(
+    1,
+    Math.min(Math.round(input.windowHours ?? ACCOUNT_POSTS_WINDOW_HOURS), ACCOUNT_POSTS_WINDOW_HOURS),
+  )
+  if (!handle) return { status: 'no_handle', posts: [], windowHours: requestedWindow }
+  if (!isApifyConfigured()) {
+    return { status: 'not_configured', posts: [], windowHours: requestedWindow }
+  }
+
+  const limit = Math.max(1, Math.min(Math.round(input.limit), ACCOUNT_POSTS_MAX))
+  // ENG-577 — the window is a caller's DURATION, still turned into a timestamp from our own clock.
+  // The agent tool needs it because an operator asking for "the last 24 hours" must not be answered
+  // out of a 48-hour pull and told it was 24. Clamped to the morning's ceiling in both directions so
+  // no caller can widen past what the leads window was sized for. Omitted keeps the old behaviour
+  // exactly, which is what `morning-pack-loader.ts` relies on.
+  const windowHours = requestedWindow
+  const since = new Date((input.now?.getTime() ?? Date.now()) - windowHours * 3_600_000)
+
+  try {
+    const run = await runActorBounded(
+      ACCOUNT_POSTS_ACTOR,
+      {
+        // `directUrls`, NOT `username` — see the file header. This actor has no username input.
+        directUrls: [normalizeInstagramProfileUrl(handle)],
+        resultsType: 'posts',
+        resultsLimit: limit,
+        // Today's chatter, not the account's greatest hits. Both are the actor's own filters, so
+        // the rows we do not want are never fetched and never billed for.
+        onlyPostsNewerThan: since.toISOString(),
+        skipPinnedPosts: true,
+        // The parent profile object doubles the payload and carries follower counts we have no use
+        // for. A lead is a caption and a link.
+        addParentData: false,
+      },
+      {
+        timeoutSecs: ACCOUNT_POSTS_TIMEOUT_SECS,
+        waitMs: ACCOUNT_POSTS_WAIT_MS,
+        maxChargeUsd: ACCOUNT_POSTS_MAX_CHARGE_USD,
+      },
+    )
+
+    // Recorded BEFORE the rows are judged: a run that produced nothing usable still billed.
+    await recordApifyCost(sink, run, 'instagram_account_posts')
+
+    if (run.indeterminate === true) {
+      // AGENTS.md: an unknown external effect is OBSERVED, never reported as a failure. This run
+      // may have succeeded and been charged after we stopped listening; a warn line in a cron log
+      // nobody reads is not an observation.
+      if (sink) {
+        await reportOpsAlert(sink.service, {
+          kind: 'watched_account_posts_indeterminate',
+          dedupeKey: run.runId,
+          message:
+            `Reading @${handle}'s recent posts ended in an unknown state (${run.status})`
+            + ' — it may have been charged.',
+          context: {
+            runId: run.runId,
+            handle,
+            status: run.status,
+            workspaceId: sink.workspaceId,
+          },
+        })
+      }
+      return {
+        status: 'indeterminate',
+        posts: [],
+        windowHours,
+        detail: `the read ended in an unknown state (${run.status})`,
+      }
+    }
+
+    if (run.status !== 'SUCCEEDED' || !run.datasetId) {
+      console.warn('[instagram-account-posts] run did not succeed', {
+        handle,
+        status: run.status,
+      })
+      return {
+        status: 'unavailable',
+        posts: [],
+        windowHours,
+        detail: `the read did not complete (${run.status})`,
+      }
+    }
+
+    const rows = await fetchDatasetItems(run.datasetId)
+    const posts = rows
+      .map((row) => parseAccountPost(row, `@${handle}`))
+      .filter((post): post is AccountPost => post !== null)
+      .slice(0, limit)
+    // A SUCCEEDED run with no rows is the one empty case we may attribute to the window rather than
+    // to a fault — and even then only as "nothing we could read": see AccountPostsOutcome.
+    return posts.length === 0
+      ? { status: 'nothing_in_window', posts: [], windowHours }
+      : { status: 'ok', posts, windowHours }
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    console.warn('[instagram-account-posts] listing failed', { handle, error: detail })
+    return { status: 'unavailable', posts: [], windowHours, detail }
+  }
+}

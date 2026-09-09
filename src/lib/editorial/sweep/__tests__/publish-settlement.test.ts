@@ -158,20 +158,29 @@ describe('publish settlement (ENG-534)', () => {
     })
   })
 
-  it('does NOT settle a piece whose WORKSPACE is archived', async () => {
-    // The archive trigger has already cancelled that workspace's items; an archived workspace runs
-    // nothing at all, and the `client_workspaces!inner` join is what keeps that true.
+  it('SETTLES a piece whose workspace is archived — the post already went out', async () => {
+    // This asserted the opposite until ENG-552 item 1, on the ground that "the archive trigger has
+    // already cancelled that workspace's items". It no longer does: cancelling a post already handed
+    // to Post for Me wrote a false record and stranded the settlement. The trigger spares
+    // `publishing`, and sparing it only helps if something still asks the provider how it ended —
+    // otherwise the row is stranded a different way, in `publishing`, for good.
+    //
+    // Settlement STARTS nothing. Every sweep that does still resolves through `ctx.routines`, which
+    // an archived workspace is not in.
     const db = buildDb({
       workspaces: [{ id: '11111111-1111-4111-8111-111111111111', archived_at: '2026-09-05T00:00:00.000Z', created_by: 'x' }],
-      routines: [routineRow({ status: 'paused' })],
+      routines: [routineRow({ status: 'archived' })],
       plans: [planRow({ status: 'cancelled' })],
       items: [publishing()],
       posts: [post({ status: 'completed', url: 'https://instagram.com/p/abc' })],
     })
 
     const summary = await runPublishSettlement(await buildContext(db))
-    expect(summary).toMatchObject({ inFlight: 0, published: 0 })
-    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'publishing' })
+    expect(summary).toMatchObject({ inFlight: 1, published: 1 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({
+      execution_status: 'published',
+      published_url: 'https://instagram.com/p/abc',
+    })
   })
 
   it('does not reset a piece whose dispatch is only seconds old', async () => {

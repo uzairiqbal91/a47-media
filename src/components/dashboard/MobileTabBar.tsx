@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { MoreHorizontal } from 'lucide-react'
@@ -26,7 +26,7 @@ function isRouteActive(pathname: string | null, href: string): boolean {
   return isDashboardRouteActive(pathname, href)
 }
 
-/** Shared shape for the four pinned tabs and the More trigger, so the row stays even. */
+/** Shared shape for the direct tabs and the More trigger, so the row stays even. */
 const TAB_CLASS =
   'relative flex h-full min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-1 px-1 text-[10px] font-medium leading-none transition-colors'
 
@@ -38,12 +38,13 @@ const TAB_CLASS =
  * eats a whole column — a bug this repo has already shipped once
  * (docs/solutions/ui-bugs/mobile-sidebar-blank-column-flex-layout.md).
  *
- * Takes the sidebar's `z-40` slot from the design tokens and component contract: it is the sidebar's mobile
+ * Takes the sidebar's `z-40` slot: it is the sidebar's mobile
  * counterpart and the two never render together.
  */
 export function MobileTabBar({ isStaff = false }: MobileTabBarProps) {
   const pathname = usePathname()
   const [moreOpen, setMoreOpen] = useState(false)
+  const moreTriggerRef = useRef<HTMLButtonElement>(null)
   const { pinned, overflow } = partitionNavItems(isStaff)
 
   // Close More when the route changes — a tap inside the sheet navigates, and a
@@ -76,6 +77,7 @@ export function MobileTabBar({ isStaff = false }: MobileTabBarProps) {
 
           {overflow.length > 0 && (
             <button
+              ref={moreTriggerRef}
               type="button"
               onClick={() => setMoreOpen(true)}
               aria-haspopup="dialog"
@@ -86,8 +88,7 @@ export function MobileTabBar({ isStaff = false }: MobileTabBarProps) {
                 moreActive ? 'text-primary' : 'text-muted-foreground hover:text-foreground'
               )}
             >
-              <ActiveMarker shown={moreActive} />
-              <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
+              <TabIcon icon={MoreHorizontal} active={moreActive} />
               <span className="leading-none">More</span>
             </button>
           )}
@@ -108,10 +109,18 @@ export function MobileTabBar({ isStaff = false }: MobileTabBarProps) {
               <li key={item.href}>
                 <Link
                   href={item.href}
-                  onClick={() => setMoreOpen(false)}
+                  onClick={() => {
+                    if (item.href.startsWith('/dashboard/settings')) {
+                      document.querySelectorAll('[data-settings-return-focus]').forEach((element) => {
+                        element.removeAttribute('data-settings-return-focus')
+                      })
+                      moreTriggerRef.current?.setAttribute('data-settings-return-focus', '')
+                    }
+                    setMoreOpen(false)
+                  }}
                   aria-current={active ? 'page' : undefined}
                   className={cn(
-                    'flex min-h-[44px] items-center gap-3 rounded-sm px-3 py-3 text-sm font-medium transition-colors',
+                    'flex min-h-[52px] items-center gap-3 rounded-xl px-4 py-3 text-sm font-medium transition-colors',
                     active
                       ? 'bg-accent text-primary'
                       : 'text-foreground hover:bg-accent'
@@ -141,19 +150,23 @@ function TabLink({ item, active }: { item: NavItem; active: boolean }) {
         active ? 'text-primary' : 'text-muted-foreground hover:text-foreground'
       )}
     >
-      <ActiveMarker shown={active} />
-      <Icon className="h-5 w-5" aria-hidden="true" />
+      <TabIcon icon={Icon} active={active} />
       <span className="leading-none">{item.label}</span>
     </Link>
   )
 }
 
-/**
- * The rust rule above the selected tab. the design tokens and component contract forbids signalling state by
- * colour alone, so the selected tab is marked by the presence of this rule as well
- * as by its own colour — and by `aria-current` for anything not reading pixels.
- */
-function ActiveMarker({ shown }: { shown: boolean }) {
-  if (!shown) return null
-  return <span aria-hidden="true" className="absolute inset-x-3 top-0 h-0.5 rounded-full bg-primary" />
+function TabIcon({ icon: Icon, active }: { icon: NavItem['icon']; active: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      {...(active ? { 'data-active-tab-icon': true } : {})}
+      className={cn(
+        'flex h-8 w-8 items-center justify-center rounded-xl transition-colors',
+        active && 'bg-primary/10'
+      )}
+    >
+      <Icon className="h-5 w-5" />
+    </span>
+  )
 }

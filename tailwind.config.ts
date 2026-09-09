@@ -95,13 +95,13 @@ const config: Config = {
   				'sans-serif'
   			],
   			display: [
-  				'var(--font-fraunces)',
+                'var(--font-newsreader)',
   				'Georgia',
   				'"Times New Roman"',
   				'serif'
   			],
   			'editorial-serif': [
-  				'var(--font-fraunces)',
+                'var(--font-newsreader)',
   				'Georgia',
   				'"Times New Roman"',
   				'serif',

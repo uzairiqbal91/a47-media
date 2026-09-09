@@ -150,9 +150,9 @@ for (let attempt = 0; attempt < submitMaxRetries; attempt++) {
 - [BytePlus queue system](../integration-issues/byteplus-queue-buffer-concurrent-limit-management.md)
 - [Multi-account key rotation](../integration-issues/byteplus-key-rotation-multi-account-scaling.md)
 - [Per-user rate limiting](../security-issues/ai-video-api-concurrency-rate-limiting.md)
-- [Stress test timing instrumentation](../performance-issues/stress-test-600-videos-timing-instrumentation.md)
+- [BytePlus stress tests: acceptance queue and the attempt clock](../performance-issues/byteplus-stress-test-gpu-scheduling-bottleneck.md)
 - [Supabase listUsers pagination limit](../integration-issues/supabase-listusers-pagination-and-in-query-url-length-limit.md)
-- [CDN immediate serve](../performance-issues/cdn-immediate-serve-test-results.md)
+- [CDN immediate serve](../performance-issues/ai-video-immediate-cdn-serve-background-reupload.md)
 
 ## Key Files
 

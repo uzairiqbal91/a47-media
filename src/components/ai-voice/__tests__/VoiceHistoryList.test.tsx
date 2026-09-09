@@ -1,13 +1,3 @@
-/**
- * The library is where the user learns whether their money came back.
- *
- * It used to print "Credits were refunded." on every failed row, unconditionally —
- * including the rows where the refund itself had failed, which is the one case the
- * user has no other way to discover. The verdict is now driven by the
- * `credits_refunded` COLUMN (the one the refund itself sets), so it stays truthful
- * after an operator remediates by hand, and is suppressed entirely on rows where the
- * charge is genuinely unknown.
- */
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { VoiceHistoryList } from '../VoiceHistoryList'
@@ -48,17 +38,11 @@ function gen(over: Partial<AiVoiceGeneration> = {}): AiVoiceGeneration {
 const show = (g: AiVoiceGeneration) =>
   render(<VoiceHistoryList generations={[g]} voices={VOICES} onDelete={vi.fn()} />)
 
-describe('VoiceHistoryList refund state', () => {
-  it('says the credits came back when the column says they did', () => {
-    show(gen({ credits_refunded: true }))
-    expect(screen.getByText(/were refunded/i)).toBeTruthy()
-    expect(screen.queryByText(/could not be returned/i)).toBeNull()
-  })
-
-  it('warns — and does NOT claim a refund — when the refund failed', () => {
-    show(gen({ credits_refunded: false }))
-    expect(screen.getByText(/could not be returned automatically/i)).toBeTruthy()
-    expect(screen.queryByText(/were refunded/i)).toBeNull()
+describe('VoiceHistoryList creation history', () => {
+  it('treats a failed-only history as empty', () => {
+    show(gen())
+    expect(screen.queryByText('Selamat pagi.')).toBeNull()
+    expect(screen.getByText('Your generated voiceovers appear here.')).toBeTruthy()
   })
 
   it('says nothing about money on a row whose charge is unknown', () => {
@@ -90,19 +74,19 @@ describe('VoiceHistoryList refund state', () => {
 
 describe('VoiceHistoryList voice snapshots and downloads', () => {
   it('keeps the cloned voice label after the clone is renamed or deleted', () => {
-    show(gen({ voice_id: 'clone-1', voice_label: 'Maya' }))
+    show(gen({ status: 'completed', voice_id: 'clone-1', voice_label: 'Maya', error_message: null }))
 
     expect(screen.getByText(/Maya · 13 characters/)).toBeInTheDocument()
   })
 
   it('falls back to the stock roster for a legacy row without a snapshot', () => {
-    show(gen({ voice_label: null }))
+    show(gen({ status: 'completed', voice_label: null, error_message: null }))
 
     expect(screen.getByText(/Female 1 · 13 characters/)).toBeInTheDocument()
   })
 
   it('falls back to the stored voice id when a legacy voice is no longer in the roster', () => {
-    show(gen({ voice_id: 'legacy-voice', voice_label: null }))
+    show(gen({ status: 'completed', voice_id: 'legacy-voice', voice_label: null, error_message: null }))
 
     expect(screen.getByText(/legacy-voice · 13 characters/)).toBeInTheDocument()
   })
@@ -142,10 +126,13 @@ describe('VoiceHistoryList — phone pass (ENG-303 U10)', () => {
     expect(document.querySelector('audio')?.parentElement).toHaveClass('min-w-0')
   })
 
-  it('sizes the delete control for a thumb below the desktop breakpoint', () => {
-    show(gen())
+  it('keeps destructive and download controls easy to target at every breakpoint', () => {
+    show(gen({ status: 'completed', audioUrl: 'https://signed.example/a.mp3', error_message: null }))
     const del = screen.getByLabelText('Delete generation')
+    const download = screen.getByLabelText('Download MP3')
     expect(del.className).toContain('h-11')
-    expect(del.className).toContain('lg:h-auto')
+    expect(del.className).toContain('lg:h-9')
+    expect(download.className).toContain('h-11')
+    expect(download.className).toContain('lg:h-9')
   })
 })

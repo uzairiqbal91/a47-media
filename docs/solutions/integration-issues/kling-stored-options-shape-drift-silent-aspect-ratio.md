@@ -106,12 +106,18 @@ own default rather than emitting a missing key.
   one is a place where a dropped field will NOT error. Test the wire body, not the outcome:
   the regression tests here assert `body.settings.aspect_ratio === '9:16'`, not "generation
   succeeds".
-- **The stricter sibling endpoint is a free auditor.** Omni's required-field validation
+- **The stricter sibling endpoint is a free auditor — when one exists.** Omni's required-field validation
   caught what t2v's leniency hid; when one endpoint of a family errors on a field the others
-  default, run the failing request shape against every family member.
-- Regression tests: `src/lib/ai/__tests__/kling-video-provider.test.ts`
+  default, run the failing request shape against every family member. Do not rely on it: a family can
+  have NO strict member. Apify's `instagram-scraper` accepts the sibling actor's `username` field,
+  bills the run, and returns an empty dataset — see
+  [`a-sibling-actors-input-field-is-accepted-billed-and-returns-nothing.md`](./a-sibling-actors-input-field-is-accepted-billed-and-returns-nothing.md).
+- Regression tests: `src/lib/ai/__tests__/kling-video-provider.test.ts:227-262`
   ("klingSubmitOptionsFromStored — the DB→client shape mapper") pin the 1201 case, the
-  silent 9:16→16:9 case, and POST/drain parity through the shared mapper.
+  silent 9:16→16:9 case, motion-field carry-through and empty-options defaults. POST/drain
+  parity is **structural, not asserted**: both call sites import the one mapper
+  (`src/app/api/ai-videos/route.ts:935`, `src/lib/ai/drain-pending-jobs.ts:365`), and no test
+  compares the two paths.
 
 ## Related
 
@@ -122,6 +128,16 @@ own default rather than emitting a missing key.
   table across all models in `src/lib/ai/__tests__/ai-video-models.test.ts`.
 - `docs/solutions/integration-issues/dashscope-video-url-ssrf-csp-dual-allowlist.md` — the
   other "miss one of N places and it fails silently" class in this module.
+- [`a-sibling-actors-input-field-is-accepted-billed-and-returns-nothing.md`](./a-sibling-actors-input-field-is-accepted-billed-and-returns-nothing.md)
+  — the same family, one variant out. Here ONE endpoint is reached by two drifted dispatch paths,
+  and a shared mapper closes it. There, TWO sibling endpoints under one provider have DIFFERENT
+  input schemas, so no mapper of ours can help — the field name itself is the choice — and the
+  wrong choice is **billed** while returning an empty dataset. Its
+  `expect(input).not.toHaveProperty('<sibling field>')` is the same wire-body assertion this doc's
+  own tests already make for `aspect_ratio`.
+- [`../conventions/a-provider-constraint-declared-per-layer-is-a-different-constraint-per-layer.md`](../conventions/a-provider-constraint-declared-per-layer-is-a-different-constraint-per-layer.md)
+  — the later, broader rule in this same subsystem; it names this doc as its earlier aspect-ratio
+  failure.
 - [A stale copy of a wholesale-written JSONB column reverts the field another control just set](../logic-errors/a-stale-copy-of-a-wholesale-written-jsonb-column-reverts-the-field-another-control-just-set.md)
   — the shape rhymes; the remedy inverts. Here the field is **dropped** and a *provider's* default
   fills the hole, so the fix is to carry every field explicitly. There the field is **carried

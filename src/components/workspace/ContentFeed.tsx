@@ -24,11 +24,17 @@ interface ContentFeedProps {
   /** Feed triage (U14/R21): 'all' | 'automation'. Defaults to 'all' when omitted. */
   sourceFilter?: string
   /**
-   * When provided (even as null), the feed is scoped to one chat conversation — the Chat+Feed panel
-   * passes the active conversation; a null value shows an empty feed (no conversation yet). Omit the
-   * prop entirely (Content Library tab) to show ALL workspace content.
+   * When provided (even as null), the feed is scoped to one chat conversation; a null value shows
+   * an empty feed (no conversation yet). Omit the prop to show all workspace content.
    */
   conversationId?: string | null
+  /**
+   * ENG-497 — the chat open beside this feed. Its pieces group under "From this chat" at the top;
+   * everything else stays visible under a second heading. Nothing is hidden.
+   *
+   * Deliberately NOT `conversationId`. That prop FILTERS, and filtering is the original bug.
+   */
+  pinConversationId?: string | null
   /** 'list' = vertical rows (default); 'grid' = a multi-column card grid (Content Library toggle). */
   viewMode?: 'list' | 'grid'
 }
@@ -88,7 +94,35 @@ const UNKNOWN_RENDER_MAX_POLLS = (10 * 60 * 1000) / ACTIVE_RUN_POLL_MS
  */
 const AWAITING_IMAGE_MAX_WATCHED = IMAGE_STATUS_MAX_IDS
 
-export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, viewMode = 'list' }: ContentFeedProps) {
+function partitionPinnedFeedItems(
+  items: FeedItem[],
+  pinConversationId: string | null | undefined,
+): { mine: FeedItem[]; rest: FeedItem[]; grouped: boolean } {
+  if (!pinConversationId) return { mine: [], rest: items, grouped: false }
+  const mine: FeedItem[] = []
+  const rest: FeedItem[] = []
+  for (const item of items) {
+    if (item.conversationId === pinConversationId) {
+      mine.push(item)
+    } else {
+      rest.push(item)
+    }
+  }
+  return { mine, rest, grouped: true }
+}
+
+function FeedGroupHeading({ label, count }: { label: string; count: number }) {
+  return (
+    <h4 className="font-display text-xs font-semibold text-foreground mb-2">
+      {label}
+      <span className="ml-1.5 font-sans font-medium text-muted-foreground tabular-nums">
+        {count}
+      </span>
+    </h4>
+  )
+}
+
+export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, pinConversationId, viewMode = 'list' }: ContentFeedProps) {
   const { workspace, feedRefreshKey, bumpFeedRefresh, pendingGeneration, pendingGenerationConversationId, refreshWorkspaceStats } =
     useWorkspace()
   const scoped = conversationId !== undefined
@@ -98,6 +132,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   const [regulated, setRegulated] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
+  const loadingMoreRef = useRef(false)
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [hasMore, setHasMore] = useState(false)
   const [actioningId, setActioningId] = useState<string | null>(null)
@@ -274,55 +309,75 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     }
   }, [feedRefreshKey])
 
-  // ENG-121 — close the opened piece whenever the SCOPED conversation changes. `openId` short-circuits
-  // the whole render below (the `if (openId)` early return), so without this a New Chat or a
-  // history-dropdown switch left the previous conversation's piece painted over an already-empty feed.
+  // ENG-121 — close the opened piece whenever the chat this feed is attached to changes.
+  // `openId` short-circuits the whole render below, so without this a New Chat or a history
+  // switch left the previous conversation's piece painted over the feed.
   //
-  // Deps are [conversationId] ONLY, and `feedRefreshKey` is deliberately ABSENT — that omission IS the
-  // R4 guarantee: a colleague's or a cron's INSERT bumps the refresh key many times a session, and each
-  // bump must leave a reader's open detail exactly where it was. Adding the key here "for consistency"
-  // silently turns every live arrival into a panel that slams shut (the R4 test fails if you do).
+  // Chat+Feed passes `pinConversationId` (ENG-497). The leftover `conversationId` FILTER still
+  // exists for tests. Production identity is pin when it is passed, otherwise the filter.
+  // `feedRefreshKey` is deliberately ABSENT — a colleague INSERT must not slam the panel shut.
   //
-  // In the Content Library tab the prop is omitted entirely, so `conversationId` is `undefined` and
-  // never changes: this fires once at mount against an already-null `openId` — a no-op (R3).
+  // Content Library omits both props, so the key stays `undefined` and this is a no-op (R3).
   //
-  // ENG-439 U17 — the MOUNT run is now skipped, and that is load-bearing. The comment above relied
-  // on this firing once at mount against an already-null `openId`, which was a no-op while `openId`
-  // was state. Read from the URL it is not: a deep link naming a piece would be cleared by this
-  // effect before the panel ever rendered.
-  // Seeded with the CURRENT value rather than a `false` "have I run yet" flag. StrictMode re-runs
-  // this effect on the same instance in dev, so a boolean flag is already true on the second setup
-  // and clears a deep-linked `?piece=` before it renders — a dev-only bug that reads as a real one.
-  // Comparing the value instead is idempotent however many times the effect runs.
-  const lastConversationId = useRef(conversationId)
+  // ENG-439 U17 — the MOUNT run is skipped. Seeded with the CURRENT value rather than a "have I
+  // run yet" flag, because StrictMode would otherwise clear a deep-linked `?piece=` in dev.
+  const feedConversationKey = pinConversationId !== undefined ? pinConversationId : conversationId
+  const lastFeedConversationKey = useRef(feedConversationKey)
   useEffect(() => {
-    if (lastConversationId.current === conversationId) return
-    lastConversationId.current = conversationId
+    if (lastFeedConversationKey.current === feedConversationKey) return
+    lastFeedConversationKey.current = feedConversationKey
     setOpenId(null)
-    // `setOpenId` is deliberately absent: it changes identity with every `searchParams` object, and
-    // including it would fire this reset on every navigation rather than on a conversation change.
+    // `setOpenId` is deliberately absent: it changes identity with every `searchParams` object.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversationId])
+  }, [feedConversationKey])
 
   const loadMore = useCallback(async () => {
-    if (!nextCursor || loadingMore) return
+    // IntersectionObserver can fire again before the loading state has rendered. The ref closes
+    // that same-tick gap so one cursor cannot start two concurrent page requests.
+    if (!nextCursor || loadingMoreRef.current) return
     const gen = fetchGeneration.current
+    loadingMoreRef.current = true
     setLoadingMore(true)
     try {
       const data = await fetchFeed(nextCursor)
       // A reset (filter change / refresh bump) started while this append was in flight —
       // its fresh page 1 owns the list now; appending our stale page would duplicate items.
       if (gen !== fetchGeneration.current) return
-      setItems((prev) => [...prev, ...data.items])
+      setItems((prev) => {
+        const seen = new Set(prev.map((item) => item.id))
+        return [
+          ...prev,
+          ...data.items.filter((item) => {
+            if (seen.has(item.id)) return false
+            seen.add(item.id)
+            return true
+          }),
+        ]
+      })
       setNextCursor(data.nextCursor)
       setHasMore(data.hasMore)
       paginatedRef.current = true
     } catch {
       toast.error('Failed to load more items')
     } finally {
+      loadingMoreRef.current = false
       setLoadingMore(false)
     }
-  }, [nextCursor, loadingMore, fetchFeed])
+  }, [nextCursor, fetchFeed])
+
+  /**
+   * ENG-497 — partition, never filter. Chat+Feed groups the open chat's pieces under their own
+   * heading and leaves everything else visible under a second heading. Content Library passes no
+   * pin, so `grouped` is false and the list stays a flat date order.
+   *
+   * A stable partition of the loaded page is enough: the feed is newest-first and refetches page 1
+   * whenever a turn ends. An old chat whose pieces sit on a later page joins the "this chat" group
+   * when that page loads, not before.
+   */
+  const { mine, rest, grouped } = useMemo(
+    () => partitionPinnedFeedItems(items, pinConversationId),
+    [items, pinConversationId],
+  )
 
   // Infinite scroll via IntersectionObserver (replaces scroll event listener)
   const sentinelRef = useRef<HTMLDivElement>(null)
@@ -1119,6 +1174,33 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     </>
   )
 
+  const listClass =
+    viewMode === 'grid'
+      ? 'grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3'
+      : 'space-y-3'
+
+  const renderCards = (list: FeedItem[]) => (
+    <div className={listClass}>
+      {list.map((item) => (
+        <ContentFeedItem
+          key={item.id}
+          item={item}
+          workspaceId={workspace.id}
+          fromThisChat={!!pinConversationId && item.conversationId === pinConversationId}
+          regulated={regulated}
+          onApprove={handleApprove}
+          onReject={handleReject}
+          onPublish={handlePublish}
+          onOpen={setOpenId}
+          isActioning={actioningId === item.id}
+          variant={viewMode}
+          onRetryGraphic={handleRetryGraphic}
+          isRetryingGraphic={retryingGraphicIds.has(item.id)}
+        />
+      ))}
+    </div>
+  )
+
   // Inline click-to-view: a selected card opens the piece wholesale in its own container, right here
   // in the feed area — no navigation to a separate library/history route.
   if (openId) {
@@ -1204,30 +1286,24 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           </div>
         )}
 
-        <div
-          className={
-            viewMode === 'grid'
-              ? 'grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3'
-              : 'space-y-3'
-          }
-        >
-          {items.map((item) => (
-            <ContentFeedItem
-              key={item.id}
-              item={item}
-              workspaceId={workspace.id}
-              regulated={regulated}
-              onApprove={handleApprove}
-              onReject={handleReject}
-              onPublish={handlePublish}
-              onOpen={setOpenId}
-              isActioning={actioningId === item.id}
-              variant={viewMode}
-              onRetryGraphic={handleRetryGraphic}
-              isRetryingGraphic={retryingGraphicIds.has(item.id)}
-            />
-          ))}
-        </div>
+        {grouped ? (
+          <div className="space-y-6">
+            {mine.length > 0 && (
+              <section aria-label={`From this chat, ${mine.length}`}>
+                <FeedGroupHeading label="From this chat" count={mine.length} />
+                {renderCards(mine)}
+              </section>
+            )}
+            {rest.length > 0 && (
+              <section aria-label={`From other chats and automations, ${rest.length}`}>
+                <FeedGroupHeading label="From other chats and automations" count={rest.length} />
+                {renderCards(rest)}
+              </section>
+            )}
+          </div>
+        ) : (
+          renderCards(rest)
+        )}
 
         {loadingMore && (
           <div className="flex justify-center py-4">

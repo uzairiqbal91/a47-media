@@ -1,114 +1,169 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
+import { mergeMediaItems, normalizeImage, normalizeVideo, normalizeVoice } from '@/lib/media-library/normalize'
+import { canonicalizeLibraryTimestamp, decodeCursor, encodeCursor, hasLibraryContinuation, parseMediaLibraryFilters } from '@/lib/media-library/query'
+import type { MediaLibraryItem, MediaMetadata, MediaType } from '@/lib/media-library/types'
 
-const PAGE_SIZE = 50
-type ArchiveType = 'images' | 'videos' | 'voice'
+type SourceKind = 'image' | 'video' | 'avatar' | 'voice' | 'story-voice' | 'reel-voice'
+type Source = { type: MediaType; kind: SourceKind; query: any }
 
-function archiveType(value: string | null): ArchiveType | null {
-  return value === 'images' || value === 'videos' || value === 'voice' ? value : null
+function withCursor(query: any, type: MediaType, position: { createdAt: string; id: string } | undefined, newest: boolean, limit: number) {
+  let paged = query
+  if (position) {
+    const createdAt = canonicalizeLibraryTimestamp(position.createdAt) ?? position.createdAt
+    paged = newest
+      ? paged.or(`created_at.lt.${createdAt},and(created_at.eq.${createdAt},id.lt.${position.id})`)
+      : paged.or(`created_at.gt.${createdAt},and(created_at.eq.${createdAt},id.gt.${position.id})`)
+  }
+  return paged.order('created_at', { ascending: !newest }).order('id', { ascending: !newest }).limit(limit + 1)
 }
 
-function sourceLabel(source: string | null | undefined) {
-  if (source === 'story-studio') return 'Story Studio'
-  if (source === 'ugc-reel') return 'Reels'
-  return 'AI Studio'
+function cursorPosition(createdAt: string, id: string) {
+  return { createdAt: canonicalizeLibraryTimestamp(createdAt) ?? createdAt, id }
 }
 
-function page<T extends { created_at: string }>(items: T[], offset: number) {
-  const ordered = [...items].sort((a, b) => b.created_at.localeCompare(a.created_at))
-  return { items: ordered.slice(offset, offset + PAGE_SIZE), hasMore: ordered.length > offset + PAGE_SIZE }
-}
-
-/**
- * The dedicated archive read path intentionally does not reuse the studio-history APIs:
- * those views exclude retired product output. Every query remains user-scoped via RLS and
- * an explicit publisher_id filter.
- */
 export async function GET(request: NextRequest) {
-  const type = archiveType(request.nextUrl.searchParams.get('type'))
-  if (!type) return NextResponse.json({ error: 'Invalid archive type' }, { status: 400 })
+  const filters = parseMediaLibraryFilters(request.nextUrl.searchParams)
+  const cursor = decodeCursor(request.nextUrl.searchParams.get('cursor'), filters.fingerprint)
+  if (!cursor) return NextResponse.json({ error: 'Invalid cursor' }, { status: 400 })
 
-  const offset = Math.max(0, Number.parseInt(request.nextUrl.searchParams.get('offset') ?? '0', 10) || 0)
-  const end = offset + PAGE_SIZE - 1
-  // One extra row per source so merged `hasMore` is true when a single source has a full page.
-  const fetchLimit = offset + PAGE_SIZE + 1
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  if (type === 'images') {
-    const { data, error, count } = await supabase
-      .from('ai_image_generations')
-      .select('*', { count: 'exact' })
-      .eq('publisher_id', user.id)
-      .is('deleted_at', null)
-      .order('created_at', { ascending: false })
-      .range(offset, end)
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-    return NextResponse.json({
-      images: (data ?? []).map((item) => ({ ...item, sourceLabel: sourceLabel(item.source) })),
-      hasMore: (count ?? 0) > end + 1,
+  const active = filters.type === 'all' ? [...(['image', 'video', 'voice'] as const)] : [filters.type]
+  const sources: Source[] = []
+  const add = (type: MediaType, kind: SourceKind, query: any) => {
+    sources.push({
+      type,
+      kind,
+      query: withCursor(query, type, cursor.positions[type], filters.sort === 'newest', filters.limit),
     })
   }
 
-  if (type === 'videos') {
-    const [videoResult, avatarResult] = await Promise.all([
-      supabase.from('ai_video_generations').select('*').eq('publisher_id', user.id).order('created_at', { ascending: false }).range(0, fetchLimit - 1),
-      supabase.from('ai_avatar_generations').select('*').eq('publisher_id', user.id).order('created_at', { ascending: false }).range(0, fetchLimit - 1),
-    ])
-    if (videoResult.error || avatarResult.error) {
-      return NextResponse.json({ error: videoResult.error?.message ?? avatarResult.error?.message ?? 'Failed to load videos' }, { status: 500 })
-    }
-    const videos = (videoResult.data ?? []).map((item) => ({ ...item, sourceLabel: sourceLabel(item.source) }))
-    const avatars = (avatarResult.data ?? []).map((item) => ({
-      id: item.id,
-      publisher_id: item.publisher_id,
-      prompt: item.script,
-      model: 'AI Avatar',
-      options: {},
-      status: item.status,
-      video_url: item.video_url,
-      storage_path: item.storage_path,
-      error_message: item.error_message,
-      credit_cost: item.credits_charged,
-      credits_refunded: item.credits_refunded,
-      storage_provider: 'supabase',
-      created_at: item.created_at,
-      updated_at: item.updated_at,
-      completed_at: item.completed_at,
-      sourceLabel: 'AI Avatar',
-    }))
-    const result = page([...videos, ...avatars], offset)
-    return NextResponse.json({ videos: result.items, hasMore: result.hasMore })
+  if (active.includes('image')) {
+    add('image', 'image', (supabase.from('ai_image_generations' as never) as any)
+      .select('id,prompt,created_at,status,image_url,model,source,deleted_at')
+      .eq('publisher_id', user.id)
+      .neq('status', 'failed')
+      .is('deleted_at', null))
+  }
+  if (active.includes('video')) {
+    add('video', 'video', (supabase.from('ai_video_generations' as never) as any)
+      .select('id,prompt,negative_prompt,options,created_at,status,video_url,duration_sec,credits_refunded,model,source')
+      .eq('publisher_id', user.id)
+      .neq('status', 'failed'))
+    add('video', 'avatar', (supabase.from('ai_avatar_generations' as never) as any)
+      .select('id,script,created_at,status,video_url,duration_sec:final_duration_sec,credits_refunded')
+      .eq('publisher_id', user.id)
+      .neq('status', 'failed'))
+  }
+  if (active.includes('voice')) {
+    add('voice', 'voice', (supabase.from('ai_voice_generations' as never) as any)
+      .select('id,input_text,created_at,status,storage_path,duration_sec,credits_refunded,model,voice_id,voice_label')
+      .eq('publisher_id', user.id)
+      .neq('status', 'failed'))
+    add('voice', 'story-voice', (supabase.from('story_scenes' as never) as any)
+      .select('id,script_text,narration_audio_url,narration_status,created_at')
+      .eq('publisher_id', user.id)
+      .not('narration_audio_url', 'is', null)
+      .neq('narration_status', 'failed'))
+    add('voice', 'reel-voice', (supabase.from('ugc_reels' as never) as any)
+      .select('id,script,voice_audio_path,status,created_at')
+      .eq('publisher_id', user.id)
+      .not('voice_audio_path', 'is', null)
+      .neq('status', 'failed'))
   }
 
-  const [voiceResult, storyResult, reelResult] = await Promise.all([
-    supabase.from('ai_voice_generations').select('*').eq('publisher_id', user.id).order('created_at', { ascending: false }).range(0, fetchLimit - 1),
-    supabase.from('story_scenes').select('id, publisher_id, script_text, narration_audio_url, narration_status, created_at, updated_at').eq('publisher_id', user.id).not('narration_audio_url', 'is', null).order('created_at', { ascending: false }).range(0, fetchLimit - 1),
-    supabase.from('ugc_reels').select('id, publisher_id, script, voice_audio_path, status, created_at, updated_at').eq('publisher_id', user.id).not('voice_audio_path', 'is', null).order('created_at', { ascending: false }).range(0, fetchLimit - 1),
-  ])
-  if (voiceResult.error || storyResult.error || reelResult.error) {
-    return NextResponse.json({ error: voiceResult.error?.message ?? storyResult.error?.message ?? reelResult.error?.message ?? 'Failed to load voiceovers' }, { status: 500 })
+  const results = await Promise.all(sources.map(async (source) => ({ source, result: await source.query })))
+  if (results.some(({ result }) => result.error)) {
+    return NextResponse.json({ error: 'Failed to load media library' }, { status: 500 })
   }
-  const service = await createServiceClient()
-  const direct = voiceResult.data ?? []
-  const paths = direct.flatMap((item) => item.storage_path ? [item.storage_path] : [])
-  const { data: signed } = paths.length ? await service.storage.from(AI_VOICE_BUCKET).createSignedUrls(paths, 60 * 60) : { data: [] }
-  const urlByPath = new Map((signed ?? []).flatMap((item) => item.path && item.signedUrl ? [[item.path, item.signedUrl] as const] : []))
-  const voices = [
-    ...direct.map((item) => ({ ...item, audioUrl: item.storage_path ? urlByPath.get(item.storage_path) ?? null : null, sourceLabel: 'AI Voice' })),
-    ...(storyResult.data ?? []).map((item) => ({
-      id: `story-${item.id}`, model: 'story-narration', voice_id: 'story-narration', input_text: item.script_text ?? 'Story narration', word_count: 0, credits_charged: 0, credits_refunded: false,
-      status: item.narration_status === 'ready' ? 'completed' : item.narration_status, storage_path: null, duration_sec: null, error_code: null, error_message: null,
-      created_at: item.created_at, completed_at: null, audioUrl: item.narration_audio_url, sourceLabel: 'Story Studio',
-    })),
-    ...(reelResult.data ?? []).map((item) => ({
-      id: `reel-${item.id}`, model: 'reel-voiceover', voice_id: 'reel-voiceover', input_text: item.script, word_count: 0, credits_charged: 0, credits_refunded: false,
-      status: item.status === 'ready' ? 'completed' : item.status === 'failed' ? 'failed' : 'processing', storage_path: item.voice_audio_path, duration_sec: null, error_code: null, error_message: null,
-      created_at: item.created_at, completed_at: null, audioUrl: item.voice_audio_path ? supabase.storage.from('ai_videos').getPublicUrl(item.voice_audio_path).data.publicUrl : null, sourceLabel: 'Reels',
-    })),
-  ]
-  const result = page(voices, offset)
-  return NextResponse.json({ generations: result.items, hasMore: result.hasMore })
+
+  const ids = results.flatMap(({ result }) => result.data ?? []).map((row: any) => row.id)
+  const { data: metadataRows, error: metadataError } = ids.length
+    ? await (supabase.from('media_asset_metadata' as never) as any)
+      .select('media_type,generation_id,display_name,is_favorite')
+      .eq('publisher_id', user.id)
+      .in('generation_id', ids)
+    : { data: [], error: null }
+  if (metadataError) return NextResponse.json({ error: 'Failed to load media metadata' }, { status: 500 })
+
+  const metadata = new Map<string, MediaMetadata>((metadataRows ?? []).map((row: any) => [`${row.media_type}:${row.generation_id}`, row]))
+  const directVoiceRows = results.filter(({ source }) => source.kind === 'voice').flatMap(({ result }) => result.data ?? [])
+  const voicePaths = directVoiceRows.map((row: any) => row.storage_path).filter(Boolean)
+  const signedByPath = new Map<string, string>()
+  if (voicePaths.length) {
+    const service = await createServiceClient()
+    const { data } = await service.storage.from(AI_VOICE_BUCKET).createSignedUrls(voicePaths, 3600)
+    for (const item of data ?? []) if (item.path && item.signedUrl) signedByPath.set(item.path, item.signedUrl)
+  }
+
+  const normalizedItems = results.flatMap(({ source, result }) => (result.data ?? []).map((row: any) => {
+    const itemMetadata = metadata.get(`${source.type}:${row.id}`) ?? null
+    if (source.kind === 'image') return normalizeImage(row, itemMetadata)
+    if (source.kind === 'video') return normalizeVideo(row, itemMetadata)
+    if (source.kind === 'avatar') {
+      return normalizeVideo({
+        ...row,
+        prompt: row.script,
+        model: 'AI Avatar',
+        options: null,
+      }, itemMetadata)
+    }
+    if (source.kind === 'voice') {
+      return normalizeVoice(row, itemMetadata, row.storage_path ? signedByPath.get(row.storage_path) ?? null : null)
+    }
+    if (source.kind === 'story-voice') {
+      return normalizeVoice({
+        id: row.id,
+        input_text: row.script_text ?? 'Story narration',
+        created_at: row.created_at,
+        status: row.narration_status === 'ready' ? 'completed' : row.narration_status,
+        duration_sec: null,
+        credits_refunded: false,
+        model: 'Story Studio narration',
+      }, itemMetadata, row.narration_audio_url)
+    }
+    return normalizeVoice({
+      id: row.id,
+      input_text: row.script ?? 'Reel voiceover',
+      created_at: row.created_at,
+      status: row.status === 'ready' ? 'completed' : row.status,
+      duration_sec: null,
+      credits_refunded: false,
+      model: 'Reels voiceover',
+    }, itemMetadata, row.voice_audio_path
+      ? supabase.storage.from('ai_videos').getPublicUrl(row.voice_audio_path).data.publicUrl
+      : null)
+  }))
+
+  const matchingItems = normalizedItems
+    .filter((item) => !filters.favorite || item.isFavorite)
+    .filter((item) => !filters.query || `${item.title} ${item.prompt ?? ''}`.toLowerCase().includes(filters.query.toLowerCase()))
+  const items = mergeMediaItems(matchingItems, filters.sort).slice(0, filters.limit)
+  const positions = { ...cursor.positions }
+
+  for (const type of active) {
+    const emitted = items.filter((item) => item.type === type).at(-1)
+    if (emitted) {
+      positions[type] = cursorPosition(emitted.createdAt, emitted.id)
+      continue
+    }
+
+    const matchesForType = matchingItems.filter((item) => item.type === type)
+    const scannedForType = mergeMediaItems(normalizedItems.filter((item) => item.type === type), filters.sort)
+    if (matchesForType.length === 0 && scannedForType.length > filters.limit) {
+      const lastScanned = scannedForType[filters.limit - 1]
+      positions[type] = cursorPosition(lastScanned.createdAt, lastScanned.id)
+    }
+  }
+
+  const sourceHasMore = results.some(({ result }) => (result.data ?? []).length > filters.limit)
+  const hasMore = hasLibraryContinuation({ sourceHasMore, emitted: items.length, unEmittedMatches: matchingItems.length })
+  return NextResponse.json({
+    items,
+    nextCursor: hasMore ? encodeCursor({ v: 1, positions, fingerprint: filters.fingerprint }) : null,
+  })
 }

@@ -1,6 +1,6 @@
 // Pure formatting helper for the countUp stat animation. Kept free of React /
 // Framer / window so the formatting contract is unit-testable in isolation
-// (the design tokens and component contract stat block — numbers show thousands separators).
+// (marketing stat blocks use thousands separators).
 
 export interface FormatCountOptions {
   /** Trailing string, e.g. "+" or "%" or " min". */

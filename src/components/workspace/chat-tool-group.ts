@@ -167,6 +167,17 @@ export function toolStepDetail(toolName: string, args: unknown, result?: unknown
       if (!platform) return status
       return status ? `${platform} · ${status}` : platform
     }
+    /**
+     * ENG-577 — the account, and the window it actually read. The window is worth the characters:
+     * the operator asked for one number and the server may have clamped it to another, and a step
+     * line showing the request rather than the result is how "the last 24 hours" quietly becomes a
+     * claim about 48.
+     */
+    case 'read_social_account': {
+      const account = trim(a.account)
+      const hours = typeof a.window_hours === 'number' ? `${a.window_hours}h` : undefined
+      return [account, hours].filter(Boolean).join(' · ') || undefined
+    }
     case 'search_articles':
       return trim(a.keywords)
     case 'generate_full_pipeline':

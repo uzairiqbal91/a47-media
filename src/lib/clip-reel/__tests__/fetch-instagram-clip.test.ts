@@ -205,6 +205,13 @@ describe('fetchInstagramPostClip', () => {
     expect(actor).toBe('apify/instagram-reel-scraper')
     // The actor takes usernames OR permalinks in one field — verified against its live schema.
     expect(input.username).toEqual(['https://www.instagram.com/p/Dcwk7e1yHaY/'])
+    // ENG-558 — the paired negative. `username` is CORRECT for the reel scraper and WRONG for
+    // `apify/instagram-scraper`, which takes `directUrls`; the two actors share a provider, a
+    // client, a runner and a cost model, so nothing but this line distinguishes them. `runActorBounded`
+    // takes `Record<string, unknown>`, so a swap typechecks; the vendor accepts it, bills the run and
+    // returns an empty dataset. A positive assertion tracks whatever the code does — only this one
+    // could have failed on the day the confusion was made.
+    expect(input).not.toHaveProperty('directUrls')
     expect(options.timeoutSecs).toBe(CLIP_RUN_TIMEOUT_SECS)
     expect(options.maxChargeUsd).toBeGreaterThan(0)
   })
@@ -296,5 +303,72 @@ describe('resolveFootageForPick — the ONE gate', () => {
     const result = await resolveFootageForPick({ clearedAccounts: CLEARED })
     expect(result.status).toBe('none')
     expect(mocks.run).not.toHaveBeenCalled()
+  })
+})
+
+
+/**
+ * ENG-557 — the list now carries two independent permissions, and only one of them is a licence.
+ *
+ * Before this, being ON `cleared_footage_accounts` WAS clip clearance. Merging the watch list into
+ * it — one list, two ticks, which is what Andre chose — would otherwise have granted a §8 licence
+ * to every account added merely to be read for story ideas, silently, the first time one was added.
+ */
+describe('clips_allowed is what clears a clip, not membership', () => {
+  it('clears an account ticked for clips', () => {
+    expect(
+      isClearedFootageAccount(
+        [{ platform: 'instagram', handle: '@a47news', clips_allowed: true, read_for_ideas: true }],
+        '@a47news',
+      ),
+    ).toBe(true)
+  })
+
+  it('REFUSES an account we only watch for ideas', () => {
+    expect(
+      isClearedFootageAccount(
+        [{ platform: 'instagram', handle: '@a47news', clips_allowed: false, read_for_ideas: true }],
+        '@a47news',
+      ),
+    ).toBe(false)
+  })
+
+  it('still clears a LEGACY entry that predates the ticks', () => {
+    // Every stored entry was added back when the list meant clip clearance and carries a permission
+    // note because the route always demanded one. Reading a missing key as `false` would revoke a
+    // licence nobody revoked.
+    expect(
+      isClearedFootageAccount(
+        [{ platform: 'instagram', handle: '@a47news', permission_note: 'DM, 4 Sept' }],
+        '@a47news',
+      ),
+    ).toBe(true)
+  })
+
+  it('still accepts a bare handle string', () => {
+    expect(isClearedFootageAccount(['@a47news'], '@a47news')).toBe(true)
+  })
+
+  it('does not return a read-only entry from clearedEntryFor either', () => {
+    // The note lookup and the credit line both go through this. A read-only account must not be
+    // able to supply a clearance note for a clip it never licensed.
+    expect(
+      clearedEntryFor(
+        [{ platform: 'instagram', handle: '@a47news', clips_allowed: false, read_for_ideas: true }],
+        '@a47news',
+      ),
+    ).toBeNull()
+  })
+
+  it('picks the licensed account when a read-only one shares the list', () => {
+    expect(
+      isClearedFootageAccount(
+        [
+          { platform: 'instagram', handle: '@watched', clips_allowed: false, read_for_ideas: true },
+          { platform: 'instagram', handle: '@licensed', clips_allowed: true, read_for_ideas: true },
+        ],
+        '@licensed',
+      ),
+    ).toBe(true)
   })
 })

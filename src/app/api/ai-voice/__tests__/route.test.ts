@@ -102,6 +102,7 @@ function tableMock(table: string) {
 const mockUpload = vi.fn()
 const mockCreateSignedUrl = vi.fn()
 const mockHistoryScope = vi.fn()
+const mockHistoryStatus = vi.fn()
 const mockCreateSignedUrls = vi.fn()
 
 let historyResult: { data: unknown; error: unknown } = { data: [], error: null }
@@ -113,7 +114,12 @@ vi.mock('@/lib/supabase/server', () => ({
       select: () => ({
         eq: (col: string, val: string) => {
           mockHistoryScope(col, val)
-          return { order: () => ({ limit: async () => historyResult }) }
+          return {
+            neq: (statusCol: string, status: string) => {
+              mockHistoryStatus(statusCol, status)
+              return { order: () => ({ limit: async () => historyResult }) }
+            },
+          }
         },
       }),
     }),
@@ -961,6 +967,7 @@ describe('GET /api/ai-voice', () => {
   it('scopes the history read to the caller, not just to RLS', async () => {
     await GET()
     expect(mockHistoryScope).toHaveBeenCalledWith('publisher_id', 'user-1')
+    expect(mockHistoryStatus).toHaveBeenCalledWith('status', 'failed')
   })
 
   it('500 when the history query fails, rather than reporting an empty library', async () => {
@@ -974,7 +981,7 @@ describe('GET /api/ai-voice', () => {
       data: [
         { id: 'a', storage_path: 'user-1/a.mp3', status: 'completed' },
         { id: 'b', storage_path: 'user-1/b.mp3', status: 'completed' },
-        { id: 'c', storage_path: null, status: 'failed' },
+        { id: 'c', storage_path: null, status: 'completed' },
       ],
       error: null,
     }

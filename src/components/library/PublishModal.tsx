@@ -1,7 +1,6 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
@@ -200,7 +199,7 @@ export function PublishModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent className="theme-creator sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="font-display text-xl font-bold">
             Publish
@@ -294,11 +293,6 @@ export function PublishModal({
                 </p>
               )}
 
-              <div className="flex items-center gap-2">
-                <Link href="/dashboard/settings?tab=integrations" className="text-xs text-primary hover:text-primary/80 font-semibold font-sans">
-                  Manage integrations
-                </Link>
-              </div>
             </section>
 
             {/* Copy & Export */}

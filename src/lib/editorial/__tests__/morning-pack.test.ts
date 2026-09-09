@@ -22,12 +22,26 @@ vi.mock('@/lib/agent/workspace-beat-loader', () => ({
 vi.mock('@/lib/brand/brand-identity', () => ({
   loadApprovedEditorialGuideline: (...args: unknown[]) => loadApprovedEditorialGuideline(...args),
 }))
+vi.mock('@/lib/ingest/instagram-account-posts', () => ({
+  listRecentPostsForAccount: vi.fn(async () => []),
+}))
+vi.mock('@/lib/clip-reel/fetch-instagram-clip', async (importOriginal) => ({
+  // The clearance predicate is REAL: these tests are partly about whether `cleared` answers the
+  // routine's current list, and mocking it would make that assertion meaningless.
+  ...(await importOriginal<typeof import('@/lib/clip-reel/fetch-instagram-clip')>()),
+  listRecentReelsForAccount: vi.fn(),
+}))
 vi.mock('@/lib/compliance/regulated', () => ({
   isRegulatedWorkspace: (...args: unknown[]) => isRegulatedWorkspace(...args),
 }))
 
 const { assessPackThinness, expandOffLimits } = await import('../morning-pack')
 const { assembleMorningPack, loadFootageCandidates } = await import('../morning-pack-loader')
+const { listRecentReelsForAccount } = await import('@/lib/clip-reel/fetch-instagram-clip')
+const { listRecentPostsForAccount } = await import('@/lib/ingest/instagram-account-posts')
+const { MAX_FOOTAGE_ACCOUNTS } = await import('../morning-pack')
+const { MAX_WATCHED_ACCOUNTS } = await import('../morning-pack')
+const { MAX_CANDIDATES } = await import('../morning-pack')
 const { OFF_LIMITS_KEYS } = await import('../types')
 
 /**
@@ -329,17 +343,456 @@ describe('assembleMorningPack', () => {
   })
 })
 
-describe('loadFootageCandidates — the ENG-535 seam', () => {
-  it('returns nothing until the clip-reel compositor lands', async () => {
+describe('loadFootageCandidates — the ENG-535 seam, wired by ENG-557', () => {
+  beforeEach(() => {
+    vi.mocked(listRecentReelsForAccount).mockReset()
+    vi.mocked(listRecentReelsForAccount).mockResolvedValue([])
+  })
+
+  const reel = (postUrl: string, caption = 'A reel about the fuel price') => ({
+    postUrl,
+    caption,
+    postedAt: '2026-09-07T04:00:00.000Z',
+    videoUrl: 'https://scontent.cdninstagram.com/v/x.mp4',
+    ownerHandle: '@lovindubai',
+    durationSeconds: 20,
+  })
+
+  const account = (handle: string, over: Record<string, unknown> = {}) => ({
+    platform: 'instagram' as const,
+    handle,
+    read_for_ideas: true,
+    clips_allowed: true,
+    ...over,
+  })
+
+  it('ACTUALLY CALLS the fetcher — the stub returned [] for every clip reel ever proposed', async () => {
+    vi.mocked(listRecentReelsForAccount).mockResolvedValue([reel('https://instagram.com/reel/a')])
+
     const candidates = await loadFootageCandidates(stubClient(), {
-      routine: routine(),
-      accounts: [{ platform: 'instagram', handle: 'lovindubai' }],
+      routine: routine({ cleared_footage_accounts: [account('@lovindubai')] } as never),
+      accounts: [account('@lovindubai')],
     })
 
-    // The seam is CALLED by `assembleMorningPack`, so when ENG-535 merges the only change is this
-    // function's body. Until then a morning with no licensed clip downgrades every proposed reel,
-    // which is exactly the behaviour a morning with no licensed clip is supposed to have.
+    expect(listRecentReelsForAccount).toHaveBeenCalledWith(
+      expect.objectContaining({ handle: '@lovindubai' }),
+    )
+    expect(candidates).toHaveLength(1)
+    expect(candidates[0]).toMatchObject({
+      postUrl: 'https://instagram.com/reel/a',
+      account: 'lovindubai',
+      cleared: true,
+    })
+  })
+
+  it('does NOT poll an account we only watch for ideas', async () => {
+    // Fetching it would spend an Apify run producing candidates the clearance gate refuses anyway.
+    const accounts = [account('@watched', { clips_allowed: false })]
+    const candidates = await loadFootageCandidates(stubClient(), {
+      routine: routine({ cleared_footage_accounts: accounts } as never),
+      accounts,
+    })
+
+    expect(listRecentReelsForAccount).not.toHaveBeenCalled()
     expect(candidates).toEqual([])
+  })
+
+  it('polls at most MAX_FOOTAGE_ACCOUNTS handles — a longer list is a slower morning', async () => {
+    const accounts = Array.from({ length: MAX_FOOTAGE_ACCOUNTS + 3 }, (_, i) => account(`@a${i}`))
+    await loadFootageCandidates(stubClient(), {
+      routine: routine({ cleared_footage_accounts: accounts } as never),
+      accounts,
+    })
+
+    expect(vi.mocked(listRecentReelsForAccount).mock.calls).toHaveLength(MAX_FOOTAGE_ACCOUNTS)
+  })
+
+  it('one dead handle costs its own candidates and nothing else', async () => {
+    vi.mocked(listRecentReelsForAccount).mockImplementation(async ({ handle }) => {
+      if (handle === '@dead') throw new Error('actor run failed')
+      return [reel('https://instagram.com/reel/live')]
+    })
+    const accounts = [account('@dead'), account('@alive')]
+
+    const candidates = await loadFootageCandidates(stubClient(), {
+      routine: routine({ cleared_footage_accounts: accounts } as never),
+      accounts,
+    })
+
+    expect(candidates).toHaveLength(1)
+    expect(candidates[0].postUrl).toBe('https://instagram.com/reel/live')
+  })
+
+  it('marks a candidate UNCLEARED when the routine no longer licenses its account', async () => {
+    // `cleared` is what `morning-validate.ts` reads to decide whether a clip_reel may stand, so it
+    // must answer the routine's CURRENT list rather than the loop that fetched it.
+    vi.mocked(listRecentReelsForAccount).mockResolvedValue([reel('https://instagram.com/reel/b')])
+
+    const candidates = await loadFootageCandidates(stubClient(), {
+      routine: routine({ cleared_footage_accounts: [] } as never),
+      accounts: [account('@lovindubai')],
+    })
+
+    expect(candidates[0].cleared).toBe(false)
+  })
+
+  it('returns nothing when no account is licensed at all', async () => {
+    const candidates = await loadFootageCandidates(stubClient(), {
+      routine: routine(),
+      accounts: [],
+    })
+
+    expect(listRecentReelsForAccount).not.toHaveBeenCalled()
+    expect(candidates).toEqual([])
+  })
+})
+
+
+/**
+ * ENG-558 — the accounts a client watches, as leads on the morning card.
+ *
+ * The property that carries the most weight is the NEGATIVE one: a competitor's post must reach the
+ * model as chatter and must never be capable of becoming a pick's source. That is guaranteed by
+ * SHAPE — a `MorningLead` has no id the validator accepts — so these tests assert the shape rather
+ * than trusting the prompt to ask nicely.
+ */
+describe('watched accounts become leads, never candidates', () => {
+  const post = (over: Record<string, unknown> = {}) => ({
+    account: '@rival',
+    ownerConfirmed: true,
+    caption: 'Everyone is talking about the new fuel price',
+    postUrl: 'https://instagram.com/p/abc',
+    postedAt: '2026-09-07T04:00:00.000Z',
+    postType: 'Sidecar',
+    engagement: 240,
+    // ENG-577 split the halves out of `engagement`; the morning card still reads only the sum, so
+    // these carry the split that produces it rather than a pair nobody added up.
+    likes: 200,
+    comments: 40,
+    ...over,
+  })
+
+  const watchAccount = (handle: string, over: Record<string, unknown> = {}) => ({
+    platform: 'instagram' as const,
+    handle,
+    read_for_ideas: true,
+    clips_allowed: false,
+    ...over,
+  })
+
+  beforeEach(() => {
+    vi.mocked(listRecentPostsForAccount).mockReset()
+    vi.mocked(listRecentPostsForAccount).mockResolvedValue([])
+  })
+
+  it('reads a watched account and renders its post as a lead', async () => {
+    vi.mocked(listRecentPostsForAccount).mockResolvedValue([post()])
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({ cleared_footage_accounts: [watchAccount('@rival')] } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    const lead = pack.leads.find((l) => l.platform === 'instagram_watch')
+    expect(lead).toBeDefined()
+    expect(lead!.topic).toContain('new fuel price')
+    expect(lead!.whyTrending).toContain('@rival')
+    expect(lead!.traction).toContain('240')
+  })
+
+  it('a watched post carries NOTHING the validator would take as a source', async () => {
+    // The whole safety property. `MorningCandidate` has an `id` and a `url`; a lead has neither, so
+    // there is no way to name one in `candidate_id` and have it resolve.
+    vi.mocked(listRecentPostsForAccount).mockResolvedValue([post()])
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({ cleared_footage_accounts: [watchAccount('@rival')] } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    const lead = pack.leads.find((l) => l.platform === 'instagram_watch')!
+    expect(lead).not.toHaveProperty('id')
+    expect(lead).not.toHaveProperty('url')
+    expect(lead).not.toHaveProperty('feedArticleId')
+    // And it did not sneak into the candidate list, which is the only list a pick may name.
+    expect(pack.candidates.some((c) => c.url.includes('instagram.com'))).toBe(false)
+  })
+
+  it('does NOT read an account ticked only for clips', async () => {
+    await assembleMorningPack(stubClient(), {
+      routine: routine({
+        cleared_footage_accounts: [watchAccount('@clipsonly', { read_for_ideas: false, clips_allowed: true })],
+      } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    expect(listRecentPostsForAccount).not.toHaveBeenCalled()
+  })
+
+  it('reads an account that predates the ticks — it defaults to readable', async () => {
+    await assembleMorningPack(stubClient(), {
+      routine: routine({
+        cleared_footage_accounts: [{ platform: 'instagram', handle: '@legacy', permission_note: 'DM' }],
+      } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    expect(listRecentPostsForAccount).toHaveBeenCalledWith(
+      expect.objectContaining({ handle: '@legacy' }),
+      // Every run is billed to the routine's owner: there is no acting human in a cron.
+      expect.objectContaining({ workspaceId: 'ws-1' }),
+    )
+  })
+
+  it('polls at most MAX_WATCHED_ACCOUNTS — a longer list is a slower morning', async () => {
+    const many = Array.from({ length: MAX_WATCHED_ACCOUNTS + 4 }, (_, i) => watchAccount(`@w${i}`))
+    await assembleMorningPack(stubClient(), {
+      routine: routine({ cleared_footage_accounts: many } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    expect(vi.mocked(listRecentPostsForAccount).mock.calls).toHaveLength(MAX_WATCHED_ACCOUNTS)
+  })
+
+  it('records what it read in the scan summaries, so the card can say so', async () => {
+    vi.mocked(listRecentPostsForAccount).mockResolvedValue([post()])
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({ cleared_footage_accounts: [watchAccount('@rival')] } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    expect(pack.scanSummaries).toContainEqual(
+      expect.objectContaining({ platform: 'instagram_watch', status: 'found', topics_found: 1 }),
+    )
+  })
+
+  it('says no_accounts rather than nothing_found when the client watches nobody', async () => {
+    // "We looked and they posted nothing" and "you have not asked us to watch anyone" are different
+    // facts, and the second one has an action attached to it.
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({ cleared_footage_accounts: [] } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    expect(pack.scanSummaries).toContainEqual(
+      expect.objectContaining({ platform: 'instagram_watch', status: 'no_accounts' }),
+    )
+    expect(listRecentPostsForAccount).not.toHaveBeenCalled()
+  })
+
+  it('does NOT say no_accounts when the accounts exist but are ticked clips-only', async () => {
+    // `no_accounts` means "add some". Telling a client who added five accounts to add accounts
+    // sends them to fix a list that is already right — ENG-557 created this split deliberately.
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({
+        cleared_footage_accounts: [
+          watchAccount('@clipsonly', { read_for_ideas: false, clips_allowed: true }),
+        ],
+      } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    expect(pack.scanSummaries).toContainEqual(
+      expect.objectContaining({ platform: 'instagram_watch', status: 'not_read_for_ideas' }),
+    )
+  })
+
+  it('does NOT report OUR unreadable column as the client\'s setup gap', async () => {
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({ cleared_footage_accounts: { not: 'a list' } } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    expect(pack.scanSummaries).toContainEqual(
+      expect.objectContaining({ platform: 'instagram_watch', status: 'accounts_unreadable' }),
+    )
+    expect(listRecentPostsForAccount).not.toHaveBeenCalled()
+  })
+
+  it('de-duplicates one collab that comes back from two watched accounts', async () => {
+    // Now that a post is credited to the account that OWNS it, a collab between two watched
+    // accounts is the same post returned twice. `postUrl` is what makes them one lead — which is
+    // what that hard parse requirement is FOR.
+    vi.mocked(listRecentPostsForAccount).mockResolvedValue([post({ account: '@collab' })])
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({
+        cleared_footage_accounts: [watchAccount('@one'), watchAccount('@two')],
+      } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    expect(pack.leads.filter((l) => l.platform === 'instagram_watch')).toHaveLength(1)
+  })
+
+  it('counts vendor calls it MADE, not summaries it filed', async () => {
+    // `scanSummaries.length` was the count, and the watched step files a summary whether it made
+    // five Apify runs or none — so every run's recorded `vendor_calls` was wrong either way.
+    const none = await assembleMorningPack(stubClient(), {
+      routine: routine({ cleared_footage_accounts: [], scan_platforms: [] } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+    expect(none.scanSummaries.length).toBe(1)
+    expect(none.vendorCalls).toBe(0)
+
+    const two = await assembleMorningPack(stubClient(), {
+      routine: routine({
+        cleared_footage_accounts: [watchAccount('@one'), watchAccount('@two')],
+        scan_platforms: [],
+      } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+    expect(two.vendorCalls).toBe(2)
+  })
+
+  it('says "is where this surfaced" when the row never named an owner', async () => {
+    vi.mocked(listRecentPostsForAccount).mockResolvedValue([
+      post({ account: '@rival', ownerConfirmed: false }),
+    ])
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({ cleared_footage_accounts: [watchAccount('@rival')] } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    const lead = pack.leads.find((l) => l.platform === 'instagram_watch')!
+    expect(lead.whyTrending).not.toContain('posted this')
+    expect(lead.whyTrending).toContain('surfaced')
+  })
+
+  it('a watched lead does NOT make a broken-feeds morning look like a quiet one', async () => {
+    // A pick must BE a candidate, so a pack of leads and no candidates is one the model cannot
+    // answer. Counting leads here would have spent a completion and told the client their news was
+    // quiet on the exact mornings our own ingestion was down.
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({ cleared_footage_accounts: [watchAccount('@rival')] } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+    vi.mocked(listRecentPostsForAccount).mockResolvedValue([post()])
+
+    const thin = assessPackThinness({
+      ...pack,
+      candidates: [],
+      leads: [
+        { platform: 'instagram_watch', rank: 1, topic: 'x', whyTrending: 'y', traction: 'z' },
+      ],
+      feedHealth: { enabled: 3, failing: 3 },
+    })
+    expect(thin.thin).toBe(true)
+    expect(thin.reason).toBe('feeds_unreadable')
+  })
+})
+
+describe('the research receipt — ENG-556', () => {
+  it('records the platform LABEL, because the card cannot import the spec', async () => {
+    // `scan-trending.ts` reaches OpenRouter and `node:crypto`, so a client component title-cased
+    // the platform key instead and produced "Tiktok" and "Linkedin" beside the correct labels.
+    scanTrendingForWorkspace.mockResolvedValue(scanOk(2, { platform: 'reddit', platform_label: 'Reddit' }))
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine(),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    for (const summary of pack.scanSummaries) {
+      expect(summary.platform_label).toBeTruthy()
+    }
+  })
+
+  it('records a label even when the scan ERRORED and returned no result', async () => {
+    scanTrendingForWorkspace.mockResolvedValue({ ok: false, reason: 'no_credits', message: 'out of credits' })
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({ scan_platforms: ['x'] } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    expect(pack.scanSummaries[0]).toMatchObject({ platform: 'x', platform_label: 'X' })
+  })
+
+  it('does not send a client to a setting that has no screen', async () => {
+    // `scan_platforms` is editable nowhere in the product; the chat is the only door. A receipt
+    // whose purpose is honest explanation must not point at a control that does not exist.
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({ scan_platforms: ['x'] } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    const reddit = pack.unsearchedPlatforms.find((entry) => entry.platform === 'reddit')!
+    expect(reddit.reason).toMatch(/ask in the chat/)
+    expect(reddit.reason).not.toMatch(/settings/)
+  })
+
+  it('measures the ceiling on the RAW read, not on the filtered candidate list', async () => {
+    // `candidates` drops rows with no url or title. Deriving the cap there would let the card name
+    // a count as "its ceiling" that sits several below the actual ceiling.
+    listFeedArticlesForWorkspace.mockResolvedValue(
+      Array.from({ length: MAX_CANDIDATES }, (_, i) => ({
+        id: `a${i}`,
+        source: 'gulfnews',
+        // Every third row is unusable, so `candidates.length` lands well under the cap.
+        source_url: i % 3 === 0 ? null : `https://gulfnews.com/${i}`,
+        title: `story ${i}`,
+        summary: '',
+        published_at: '2026-09-07T02:00:00.000Z',
+        tier: 'tier1',
+      })),
+    )
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine(),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: new Date('2026-09-07T04:30:00.000Z'),
+    })
+
+    expect(pack.candidates.length).toBeLessThan(MAX_CANDIDATES)
+    expect(pack.candidatesCapped).toBe(true)
   })
 })
 
@@ -379,9 +832,13 @@ describe('assessPackThinness — three different screens, not one', () => {
     calendar: { planDate: '2026-09-07', weekday: 'Monday', isWeekend: false, holidayNote: null },
     guardrails: { beat: null, bannedBeats: [], redLines: [], thingsWeNeverDo: [], offLimits: [], regulated: false },
     scanSummaries: [],
+    feedsRead: [],
+    unsearchedPlatforms: [],
+    candidatesCapped: false,
     maxPieces: 3,
     videoAllowed: true,
     creditsCharged: 0,
+    vendorCalls: 0,
   }
 
   it('is not thin when there are candidates', () => {
@@ -390,10 +847,15 @@ describe('assessPackThinness — three different screens, not one', () => {
     ).toMatchObject({ thin: false })
   })
 
-  it('is not thin when the scans found leads, even with no feed articles', () => {
+  it('IS thin when there are leads but no candidates — the model cannot answer that', () => {
+    // Reversed by ENG-558. A pick must BE a candidate — `morning-validate.ts` accepts no other id —
+    // so a pack of leads and no candidates is one the model has nothing to pick from. Counting
+    // leads was survivable while only the trending scan produced them; watched accounts post most
+    // mornings, so it would have turned nearly every broken-feeds day into a paid completion and
+    // told the client their news was quiet while our own ingestion was down.
     expect(
-      assessPackThinness({ ...base, leads: [{} as never], feedHealth: { enabled: 2, failing: 0 } }),
-    ).toMatchObject({ thin: false })
+      assessPackThinness({ ...base, leads: [{} as never], feedHealth: { enabled: 2, failing: 2 } }),
+    ).toMatchObject({ thin: true, reason: 'feeds_unreadable' })
   })
 
   it('says NO FEEDS when the workspace has not set any up', () => {

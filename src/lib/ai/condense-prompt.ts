@@ -8,7 +8,7 @@ export async function condensePromptIfNeeded(text: string, maxChars = 1500): Pro
   const condensed = await callOpenRouter(
     `You are a prompt editor. Condense the following video generation prompt to under ${maxChars} characters while preserving all key details. Return ONLY the condensed prompt, nothing else.`,
     trimmed,
-    { temperature: 0.3, maxTokens: 500, timeout: 15_000 }
+    { temperature: 0.3, maxTokens: 500, timeout: 15_000, tag: 'utility.condense-prompt' }
   )
   return condensed.trim()
 }
