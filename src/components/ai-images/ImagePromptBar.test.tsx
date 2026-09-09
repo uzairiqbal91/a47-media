@@ -5,7 +5,7 @@ import { ImagePromptBar } from './ImagePromptBar'
 
 const props = {
   onGenerate: vi.fn().mockResolvedValue({ accepted: true }),
-  isGenerating: false,
+  availableSlots: 4,
   gptQuality: 'medium' as const,
   gptSize: '1:1' as const,
   onQualityChange: vi.fn(),
@@ -87,5 +87,14 @@ describe('ImagePromptBar model limits', () => {
     expect(screen.getByRole('textbox', { name: 'Describe your image' })).toHaveClass('rounded-xl')
     expect(screen.getByText('Add reference image (optional)').closest('label')).toHaveClass('rounded-xl')
     expect(screen.getByRole('button', { name: '1' })).toHaveClass('rounded-xl')
+  })
+
+  it('only offers as many quantity pills as remaining slots', () => {
+    render(<ImagePromptBar {...props} model="seedream" availableSlots={2} initialPrompt="A mug" />)
+
+    expect(screen.getByRole('button', { name: '2' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '3' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '4' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Generate 1 image · 1 credit' })).toBeEnabled()
   })
 })

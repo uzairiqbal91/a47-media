@@ -77,17 +77,7 @@ export type ImageModelDisplay = { label: string; provider: string }
 
 export function imageModelDisplay(model: string | null | undefined): ImageModelDisplay | null {
   if (!model) return null
-  const id: ImageModelId | null = model === 'seedream' || model === SEEDREAM_MODEL
-    ? 'seedream'
-    : model === 'seedream-pro' || model === SEEDREAM_PRO_MODEL
-      ? 'seedream-pro'
-      : model === 'gpt-image-2'
-        ? 'gpt-image-2'
-        : model === 'nano-banana-pro' || model === NANO_BANANA_PRO_MODEL
-          ? 'nano-banana-pro'
-          : model === 'nano-banana-flash' || model === NANO_BANANA_FLASH_MODEL
-            ? 'nano-banana-flash'
-          : null
+  const id = imageModelIdFromStored(model)
   if (!id) return { label: model, provider: 'Image model' }
   const display = AI_IMAGE_MODELS[id]
   return { label: display.label, provider: display.provider }
@@ -131,6 +121,29 @@ export const NANO_BANANA_PRO_MODEL = 'gemini-3-pro-image'
 /** Stored provenance for the consumer Studio's fast Gemini model. Google's provider endpoint is
  * deliberately kept in `gemini-image.ts`, separately from this database-constrained value. */
 export const NANO_BANANA_FLASH_MODEL = 'gemini-3.1-flash-image'
+
+export const PERSISTED_IMAGE_MODEL: Record<ImageModelId, string> = {
+  seedream: SEEDREAM_MODEL,
+  'seedream-pro': SEEDREAM_PRO_MODEL,
+  'gpt-image-2': 'gpt-image-2',
+  'nano-banana-pro': NANO_BANANA_PRO_MODEL,
+  'nano-banana-flash': NANO_BANANA_FLASH_MODEL,
+}
+
+export function persistImageModel(model: ImageModelId): string {
+  return PERSISTED_IMAGE_MODEL[model]
+}
+
+export function imageModelIdFromStored(model: string | null | undefined): ImageModelId | null {
+  if (!model) return null
+  if (model === 'seedream' || model === SEEDREAM_MODEL) return 'seedream'
+  if (model === 'seedream-pro' || model === SEEDREAM_PRO_MODEL) return 'seedream-pro'
+  if (model === 'gpt-image-2') return 'gpt-image-2'
+  if (model === 'nano-banana-pro' || model === NANO_BANANA_PRO_MODEL) return 'nano-banana-pro'
+  if (model === 'nano-banana-flash' || model === NANO_BANANA_FLASH_MODEL) return 'nano-banana-flash'
+  return null
+}
+
 export const SEEDREAM_ENDPOINT = 'https://ark.ap-southeast.bytepluses.com/api/v3/images/generations'
 export const MAX_PROMPT_LENGTH = 1000
 export const MAX_NEGATIVE_PROMPT_LENGTH = 500

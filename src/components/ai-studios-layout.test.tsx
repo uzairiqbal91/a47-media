@@ -17,7 +17,7 @@ vi.mock('@/hooks/useIsPhoneViewport', () => ({ useIsPhoneViewport: () => false }
 
 describe('AI studio desktop shells', () => {
   it('lets the page shell allocate the remaining height without a viewport offset', () => {
-    const imageStudio = render(<AiImageStudio initialImages={[]} />)
+    const imageStudio = render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
     const videoStudio = render(<AiVideoStudio initialVideos={[]} maxConcurrent={1} />)
 
     expect(imageStudio.container.firstElementChild).toHaveClass('flex-1', 'min-h-0')
