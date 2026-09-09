@@ -1,9 +1,11 @@
 import type { EditorialRoutineRow } from '@/types/database'
 
+import { z } from 'zod'
+
 import {
   OFF_LIMITS_KEYS,
+  ROUTINE_DEFAULTS,
   clearedFootageAccountsSchema,
-  formatPreferencesSchema,
   offLimitsSchema,
   type ClearedFootageAccount,
   type OffLimitsKey,
@@ -380,21 +382,29 @@ export function clearedAccountsOf(routine: EditorialRoutineRow): ClearedFootageA
 }
 
 /**
- * Does this routine want a reel when the footage allows one? Defensively parsed.
+ * Does this routine want a reel when the footage allows one?
  *
- * An unreadable column falls back to the schema's own default (TRUE), not to false. The two
- * directions are not symmetrical: guessing "no reels" silently returns the client to the behaviour
- * this field exists to end — a preference that is set, displayed, and ignored — while guessing
- * "yes" at worst proposes a reel the validator will downgrade for want of a licensed clip, which is
- * a recorded, visible outcome the client can read on the card.
+ * ⚠ READS ONE FIELD, NOT THE OBJECT. Parsing the whole `format_preferences` with
+ * `formatPreferencesSchema` throws away a perfectly readable `prefer_clip_reel: false` whenever a
+ * SIBLING key is corrupt — and `routine-store.ts` merges `{...stored, ...incoming}` on save, so a
+ * junk key set once persists across every later write. A client who explicitly turned reels off
+ * would then be flipped back to the default and published a reel they refused, with the clip
+ * cleared and the validator passing it. So the answer comes from the one boolean that answers the
+ * question, and a sibling's shape cannot reach it.
+ *
+ * The fallback is {@link ROUTINE_DEFAULTS}, the same frozen constant the setup screen opens from —
+ * NOT a second `schema.parse({})`, which would be a second source for one default (they can drift)
+ * and which throws if the schema ever gains a field without its own default, turning a defensive
+ * path into the thing that fails the morning.
+ *
+ * ⚠ It cannot tell "the client said yes" from "the client was never asked": both are TRUE. That is
+ * the schema's own default and the setup screen's, so it is the right guess — but it is a guess,
+ * which is why the run records it on `plan.context.prefer_clip_reel` rather than leaving an
+ * operator to infer it.
  */
 export function prefersClipReel(routine: EditorialRoutineRow): boolean {
-  const parsed = formatPreferencesSchema.safeParse(routine.format_preferences ?? {})
-  if (!parsed.success) {
-    console.error('[morning-pack] format_preferences is unreadable; defaulting to the schema', {
-      routineId: routine.id,
-    })
-    return formatPreferencesSchema.parse({}).prefer_clip_reel
-  }
-  return parsed.data.prefer_clip_reel
+  const raw = (routine.format_preferences ?? {}) as { prefer_clip_reel?: unknown }
+  const parsed = z.boolean().safeParse(raw?.prefer_clip_reel)
+  return parsed.success ? parsed.data : ROUTINE_DEFAULTS.format_preferences.prefer_clip_reel
 }
+

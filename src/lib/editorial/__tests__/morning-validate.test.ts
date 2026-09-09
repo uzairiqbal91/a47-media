@@ -77,7 +77,7 @@ function pack(over: Partial<MorningPack> = {}): MorningPack {
     candidatesCapped: false,
     maxPieces: 3,
     videoAllowed: true,
-    preferClipReel: false,
+    preferClipReel: true,
     feedHealth: { enabled: 2, failing: 0 },
     creditsCharged: 2,
     vendorCalls: 1,
@@ -215,6 +215,35 @@ describe('validateMorningPlan — video, footage and licensing', () => {
     expect(result.picks[0].material.footage?.status).toBe('candidate')
     expect(result.picks[0].material.footage?.credit_line).toBe('Clip: @lovindubai')
     expect(result.picks[0].risk_flag).toBe(false)
+  })
+
+  it('downgrades a reel when the client has reels switched OFF, even with a cleared clip', () => {
+    // ⚠ THE GUARANTEE, not the ask. `prefer_clip_reel` shipped as a prompt sentence only, while
+    // `videoAllowed` has always had both a sentence AND this downgrade. A model that proposed a
+    // reel anyway — the ladder still recommends the format, and here it has a cleared clip to name
+    // — would have had it composited and published to a client whose settings screen promised
+    // "everything is made as a carousel, even where footage is available".
+    const result = validateMorningPlan(
+      pack({ preferClipReel: false, footage: [footage('f1')] }),
+      response({ picks: [pick('c1', { format: 'clip_reel', footage_candidate_id: 'f1' })] }),
+      ROUTINE,
+    )
+
+    expect(result.picks[0].format).toBe('carousel')
+    expect(result.picks[0].risk_flag).toBe(true)
+    expect(result.picks[0].risk_note).toMatch(/switched off/i)
+    expect(result.notes.join(' ')).toMatch(/reels switched off/i)
+  })
+
+  it('leaves a video_brief alone when reels are off — a different format, not this switch', () => {
+    // The OFF branch is about `clip_reel`. A video brief is a human hand-off; silencing it here
+    // would be one switch quietly disabling a second feature, which is the shape being fixed.
+    const result = validateMorningPlan(
+      pack({ preferClipReel: true, footage: [footage('f1')] }),
+      response({ picks: [pick('c1', { format: 'video_brief' })] }),
+      ROUTINE,
+    )
+    expect(result.picks[0].format).toBe('video_brief')
   })
 
   it('allows at most ONE video in the day and carousels the rest', () => {

@@ -288,6 +288,18 @@ function resolvePick(
     return entry
   }
 
+  // 3a-bis. The client turned reels OFF. `videoAllowed` has always had BOTH a prompt sentence and a
+  //     downgrade here; `preferClipReel` shipped with the sentence alone, which is the same
+  //     half-wired shape the whole change was written to end — a model that proposes a reel anyway
+  //     (the ladder still recommends the format, and it now has a cleared clip to name) would have
+  //     it composited and published to a client who was promised "everything is made as a carousel,
+  //     even where footage is available". The ask lives in the prompt; the guarantee lives here.
+  if (isVideoFormat(entry.format) && !pack.preferClipReel) {
+    notes.push(`"${entry.headline}" was a ${entry.format}, but this newsroom has reels switched off — downgraded`)
+    downgradeToCarousel(entry, 'this newsroom has clip reels switched off')
+    return entry
+  }
+
   if (entry.format === 'clip_reel') {
     const clip = pick.footage_candidate_id ? footageById.get(pick.footage_candidate_id) : undefined
     if (!clip) {

@@ -923,6 +923,19 @@ describe('prefersClipReel', () => {
     expect(prefersClipReel(routine({ format_preferences: null }))).toBe(true)
   })
 
+  it('keeps an explicit false when a SIBLING field is corrupt', async () => {
+    // ⚠ The regression this reader was rewritten for. Parsing the whole object meant one bad
+    // sibling threw away a readable `prefer_clip_reel: false` and flipped it to the default TRUE —
+    // and `routine-store.ts` merges `{...stored, ...incoming}` on save, so a junk key set once
+    // persists forever. The client had explicitly turned reels OFF; they would have been published
+    // one, with the clip cleared and the validator passing it.
+    const { prefersClipReel } = await import('../morning-pack')
+    const corruptSibling = routine({
+      format_preferences: { prefer_clip_reel: false, max_carousel_slides: 'five' } as never,
+    })
+    expect(prefersClipReel(corruptSibling)).toBe(false)
+  })
+
   it('falls back to the DEFAULT, not to false, when the column is unreadable', async () => {
     const { prefersClipReel } = await import('../morning-pack')
     // Guessing "no reels" would silently restore the bug this field exists to end: a preference

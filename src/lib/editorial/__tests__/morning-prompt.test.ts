@@ -216,6 +216,27 @@ describe('buildMorningUserPrompt — the reel preference reaches the model', () 
     // validator refuses a reel that names no clip, so the ask would cost the day a real format.
     const prompt = buildMorningUserPrompt(pack({ preferClipReel: true, footage: [] }))
     expect(prompt).not.toMatch(/THIS NEWSROOM PREFERS A REEL/)
+    // ⚠ AND it must not say the OPPOSITE either. Without this line, changing the branch from
+    // `else if (!pack.preferClipReel)` to a bare `else` tells a client who WANTS reels that this
+    // newsroom does not want them — and every test in this file still passes.
+    expect(prompt).not.toMatch(/THIS NEWSROOM DOES NOT WANT CLIP REELS/)
+  })
+
+  it('stays quiet when the only clips available are UNCLEARED', () => {
+    // The validator refuses a reel whose clip is not cleared, so asking for one here buys a
+    // recorded downgrade and a worse carousel. The prompt must ask the same question the validator
+    // will — `some(clip.cleared)`, not `footage.length`.
+    const uncleared = { ...clip, cleared: false }
+    const prompt = buildMorningUserPrompt(pack({ preferClipReel: true, footage: [uncleared] }))
+    expect(prompt).not.toMatch(/THIS NEWSROOM PREFERS A REEL/)
+  })
+
+  it('restates the G4 tragedy carve-out wherever it pushes for a reel', () => {
+    // The ladder offers "breaking or disaster news" as prime reel material; G4 forbids tragedy as
+    // the video. That contradiction was dormant while no workspace could make a reel. This sentence
+    // is what makes them reachable, so it is where the carve-out has to travel.
+    const prompt = buildMorningUserPrompt(pack({ preferClipReel: true, footage: [clip] }))
+    expect(prompt).toMatch(/does NOT loosen G4/i)
   })
 
   it('says so when the client has turned reels OFF — the screen promises this', () => {

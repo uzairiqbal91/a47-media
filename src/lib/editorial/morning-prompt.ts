@@ -294,10 +294,8 @@ export const MORNING_SYSTEM_PROMPT = [
   'THE FORMAT LADDER. Information density is the ladder; footage availability is the switch.',
   '  single_card  one fact, one number, short reporting news — complete on one slide',
   '  carousel     several facts, changes, timings, a list, tiers and prices — 5 to 7 slides',
-  '  clip_reel    a story ONE CLIP CAN CARRY — breaking news, a disaster, a trending controversy,',
-  '               or a single moment, place or change the footage actually shows — WHERE A LICENSED',
-  '               CLIP EXISTS. Not a story that needs five slides of detail to make sense.',
-  '               Only ever propose this with a footage_candidate_id from the pack.',
+  '  clip_reel    breaking or disaster news, or a trending controversy, WHERE A LICENSED CLIP',
+  '               EXISTS. Only ever propose this with a footage_candidate_id from the pack.',
   '  video_brief  a rich story with enough material for a 45-90 second script — handed to a human',
   'AT MOST ONE clip_reel or video_brief in the whole day. The rest are carousels and single cards.',
   '',
@@ -374,34 +372,45 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
       + 'submission, so a clip_reel or a video_brief would be made and then blocked. Propose only '
       + 'carousel and single_card.',
     )
-  } else if (pack.preferClipReel && pack.footage.length > 0) {
+  } else if (pack.preferClipReel && pack.footage.some((clip) => clip.cleared)) {
     /**
      * ENG-561 — the first time `prefer_clip_reel` has ever reached the model.
      *
-     * Only said when there is FOOTAGE to say it about. Told to a model with an empty clip list, this
-     * is an instruction to want something it cannot have: `morning-validate.ts` downgrades a reel
-     * that names no clip, so the sentence would buy a recorded downgrade and a worse carousel
-     * instead of a better reel.
+     * Only said when there is a CLEARED clip to say it about — `some(clip.cleared)`, which is the
+     * same question `morning-validate.ts` asks before letting a reel stand. Gating on
+     * `footage.length` instead would push the model toward a reel whose clip the validator then
+     * refuses as unlicensed, buying exactly the recorded downgrade and worse carousel this branch
+     * exists to avoid. Two predicates for one decision is how they drift apart.
+     *
+     * ⚠ The G4 carve-out is repeated here on purpose. The ladder offers "breaking or disaster news"
+     * as prime reel material and G4 forbids "tragedy in plain reporting style and never as the
+     * video" — a standing contradiction that did not matter while no workspace could make a reel at
+     * all. This sentence is what makes reels reachable, so it is where the carve-out has to be
+     * restated: a cleared Instagram account's clips are exactly the crash-and-fire UGC the gate is
+     * about, and the model otherwise resolves the conflict toward the newest, most emphatic line.
      */
     lines.push(
       'THIS NEWSROOM PREFERS A REEL. When one of the licensed clips below genuinely carries a story '
       + 'you are picking, choose clip_reel over a carousel or a single card — a reel reaches far more '
       + 'people on this account. The day still gets AT MOST ONE video, so spend it on the story the '
       + 'footage actually fits, and leave a story that needs five slides of detail as a carousel. '
-      + 'Name the clip with footage_candidate_id.',
+      + 'This does NOT loosen G4: a tragedy is reported plainly and is never the video, whatever '
+      + 'footage exists. Name the clip with footage_candidate_id.',
     )
   } else if (!pack.preferClipReel) {
     /**
-     * The OTHER position of the same switch, and it has to be said out loud for the setup screen's
-     * promise to be true: "Off, everything is made as a carousel." Without this the toggle would be
-     * half-wired — meaningful when on, decorative when off — which is the shape it is being fixed
-     * out of.
-     */
-    /**
-     * ⚠ Names `clip_reel` ONLY. The first wording said "propose only carousel and single_card",
-     * which also silenced `video_brief` — a different format, governed by its own
-     * `allow_video_brief` preference, and a human hand-off rather than something the compositor
-     * makes. One switch must not quietly turn off a second feature the client never touched.
+     * The OTHER position of the same switch, said out loud so the setup screen's promise is true:
+     * "Off, everything is made as a carousel." A toggle that only speaks when ON is half-wired,
+     * which is the shape being fixed here — and `morning-validate.ts` enforces this one too, so the
+     * sentence is the ask and the downgrade is the guarantee.
+     *
+     * ⚠ Names `clip_reel` ONLY, and deliberately says nothing about `video_brief`. An earlier
+     * wording ("propose only carousel and single_card") silenced that as well. A video brief is a
+     * human hand-off, not something the compositor makes, and this switch is not about it.
+     *
+     * ⚠ `allow_video_brief` EXISTS IN THE SCHEMA AND NOTHING READS OR WRITES IT — no route, no
+     * screen, no run. Do not reach for it as the control for that format; today there is none. It
+     * is the same dead-setting shape this change was written to end, one field over.
      */
     lines.push(
       'THIS NEWSROOM DOES NOT WANT CLIP REELS. Whatever footage is available, do not propose '
@@ -505,6 +514,17 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
       FOOTAGE_BLOCK_MAX_CHARS,
     )
     lines.push(wrapUserContent('footage', rendered.text, FOOTAGE_BLOCK_MAX_CHARS))
+    if (rendered.dropped > 0) {
+      // The candidates and chatter blocks both say what they left out; this one silently did not.
+      // 5 accounts x 8 reels is 40 clips at ~230 chars each — roughly 9,000 against a 6,000 budget,
+      // so the overflow is the NORMAL case once a client clears a few accounts (A47 fetched 24).
+      // The header above still counts every clip, so without this the model is told N exist while
+      // being shown fewer AND pushed to name one — an invitation to cite an id it half-remembers,
+      // which `morning-validate.ts` then discards as a hallucination.
+      lines.push(
+        `(${rendered.dropped} further clip(s) are not shown — only the ${rendered.shown} above may be named.)`,
+      )
+    }
   }
   lines.push('')
 
