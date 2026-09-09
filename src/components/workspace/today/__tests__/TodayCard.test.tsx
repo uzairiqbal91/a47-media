@@ -519,7 +519,10 @@ describe('the passed-over list', () => {
     serve(view())
     await renderCard(view())
 
-    expect(await screen.findByText('Only one source carries it')).toBeInTheDocument()
+    // The chip must name the gate the RUN applied. The fixture's story failed G2 (source-strength),
+    // so the chip says so — and the run's own sentence sits under it saying the same thing. When
+    // these two disagreed, both were on screen, contradicting each other, every morning.
+    expect(await screen.findByText('The sourcing is not strong enough')).toBeInTheDocument()
     expect(screen.getByText(/Only one outlet has it and it names no source\./)).toBeInTheDocument()
   })
 

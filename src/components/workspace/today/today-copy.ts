@@ -83,19 +83,39 @@ export function formatLine(item: Pick<DailyPlanItemRow, 'format' | 'slide_count'
 /**
  * The gates the card knows how to name.
  *
- * ⚠ THE MORNING RUN OWNS THIS VOCABULARY. U2 writes `rejection_gate`, and until it lands these
- * codes are a display contract rather than an observed one — which is exactly why
- * {@link rejectionGateLabel} falls back to the raw code instead of asserting a meaning it does not
- * have. The sentence a client actually reads is the run's own `rejection_reason`; this is the chip
- * above it.
+ * ⚠ THE MORNING RUN OWNS THIS VOCABULARY, AND THIS MAP GUESSED IT WRONG FOR AS LONG AS BOTH
+ * EXISTED. The note that used to sit here said these codes were "a display contract rather than an
+ * observed one" because U2 had not shipped yet. U2 shipped; nobody came back. From then until
+ * 2026-09-09 every chip on the card named a different gate from the one the run had actually
+ * applied — G1–G5 were all wrong, and only G6 and `score` happened to line up.
+ *
+ * It was visible on the card the whole time, which is the part worth remembering: on 2026-09-08 six
+ * stories were chipped "An off-limits topic for this client" directly above the run's own sentence
+ * saying they repeated a beat already posted. The chip and the reason under it contradicted each
+ * other in plain English, on screen, every morning.
+ *
+ * The labels below are now written FROM the gate list in `morning-prompt.ts`
+ * (`MORNING_SYSTEM_PROMPT`, "THE GATES"), which is the only place that decides what a code means. A
+ * gate whose wording changes there changes what the client is told here — so the two are edited
+ * together or not at all.
+ *
+ * The sentence a client actually reads is still the run's own `rejection_reason`; this is the chip
+ * above it, and {@link rejectionGateLabel} still falls back to the raw code for anything unknown.
  */
 export const REJECTION_GATE_LABELS: Record<string, string> = {
-  G1: 'Only one source carries it',
-  G2: 'We ran it yesterday',
-  G3: 'Names a private individual',
-  G4: 'Outside what this brand covers',
-  G5: 'An off-limits topic for this client',
+  /** G1 news-not-opinion — opinion, features, PR, sponsored pieces, corporate announcements. */
+  G1: 'Opinion or a feature, not news',
+  /** G2 source-strength — not carried by a tier-1 outlet or an official source. */
+  G2: 'The sourcing is not strong enough',
+  /** G3 freshness — outside the 48-hour window, or a running story with no new development. */
+  G3: 'Not fresh enough to run today',
+  /** G4 brand-safety — the workspace's own off-limits list is part of this gate. */
+  G4: 'An off-limits topic for this client',
+  /** G5 not-a-repeat — checked against what we published and proposed recently. */
+  G5: 'We covered this in the last few days',
+  /** G6 material-exists — not enough facts for even the smallest format. */
   G6: 'Nothing solid enough to build on',
+  /** Not a gate: it cleared all six and still lost on score. */
   score: 'Other stories scored higher today',
 }
 
