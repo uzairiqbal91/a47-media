@@ -8,12 +8,8 @@ import {
 } from '@/lib/workspace/staff-workspace-client'
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
-import { DIRECTION_NOTE_MAX_CHARS } from '@/lib/clients/master-lens-generator'
-import {
-  applyReonboarding,
-  REONBOARDING_PARTS,
-  type ReonboardingPart,
-} from '@/lib/clients/reonboarding'
+import { reonboardingRequestSchema } from '@/lib/clients/reonboarding-request'
+import { applyReonboarding } from '@/lib/clients/reonboarding'
 
 /**
  * POST /api/clients/[workspaceId]/reonboard — ENG-562.
@@ -47,23 +43,6 @@ import {
  */
 export const maxDuration = 300
 
-const bodySchema = z
-  .object({
-    parts: z
-      .array(z.enum(REONBOARDING_PARTS))
-      .min(1, 'Choose at least one part to rebuild')
-      .transform((parts) => Array.from(new Set(parts)) as ReonboardingPart[]),
-    mode: z.enum(['quick', 'interview']),
-    // The cap is stated on the dialog too, and both read this one constant. A limit the schema
-    // enforces and the screen never mentions is how an operator meets a validation error for a
-    // rule nobody told them about.
-    directionNote: z.string().trim().max(DIRECTION_NOTE_MAX_CHARS).optional(),
-  })
-  .refine((body) => body.mode !== 'quick' || (body.directionNote?.length ?? 0) > 0, {
-    message: 'Describe what is changing, or re-run the interview instead',
-    path: ['directionNote'],
-  })
-
 type Params = { params: Promise<{ workspaceId: string }> }
 
 export async function POST(req: NextRequest, { params }: Params) {
@@ -82,9 +61,9 @@ export async function POST(req: NextRequest, { params }: Params) {
     return staffSessionErrorResponse(session)
   }
 
-  let parsed: z.infer<typeof bodySchema>
+  let parsed: z.infer<typeof reonboardingRequestSchema>
   try {
-    parsed = bodySchema.parse(await req.json())
+    parsed = reonboardingRequestSchema.parse(await req.json())
   } catch (err) {
     const issue = err instanceof z.ZodError ? err.issues[0]?.message : null
     return NextResponse.json(
