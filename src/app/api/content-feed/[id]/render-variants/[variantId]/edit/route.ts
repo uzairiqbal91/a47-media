@@ -5,8 +5,7 @@ import {
   seedreamBoundingBoxSelectionSchema,
   seedreamEditSelectionSchema,
 } from '@/lib/content/carousel-seedream-edit'
-import { editSeedreamCarouselVariant } from '@/lib/content/edit-seedream-carousel-variant'
-import { listCarouselRenderVariants } from '@/lib/content/carousel-render-variants'
+import { listCarouselSeedreamImageEdits, queueCarouselSeedreamImageEdit } from '@/lib/ai/seedream-image-edit-jobs'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 
@@ -17,7 +16,33 @@ const bodySchema = z.object({
   instruction: z.string().trim().min(3).max(1_000),
   selection: seedreamEditSelectionSchema,
   protectedAreas: z.array(seedreamBoundingBoxSelectionSchema).max(5).optional(),
+  requestKey: z.string().uuid(),
 }).strict()
+
+export async function GET(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string; variantId: string }> },
+) {
+  const { id, variantId } = await params
+  const slideNumber = Number(request.nextUrl.searchParams.get('slide'))
+  if (!Number.isInteger(slideNumber) || slideNumber < 1 || slideNumber > 20) {
+    return NextResponse.json({ error: 'Invalid slide number' }, { status: 400 })
+  }
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const service = await createServiceClient()
+  const { data: output } = await service.from('content_outputs').select('client_workspace_id').eq('id', id).single()
+  if (!output?.client_workspace_id) return NextResponse.json({ error: 'Content not found' }, { status: 404 })
+  const actor = await resolveWorkspaceActor(String(output.client_workspace_id), user.id, service, { requireOnboarded: true })
+  if (!actor.ok) return workspaceActorErrorResponse(actor)
+  try {
+    const edits = await listCarouselSeedreamImageEdits(actor.client, variantId, slideNumber)
+    return NextResponse.json({ edit: edits[0] ?? null, edits })
+  } catch {
+    return NextResponse.json({ error: 'Could not read saved edits' }, { status: 500 })
+  }
+}
 
 export async function POST(
   request: NextRequest,
@@ -46,25 +71,30 @@ export async function POST(
   if (!actor.ok) return workspaceActorErrorResponse(actor)
 
   try {
-    const variant = await editSeedreamCarouselVariant({
+    const edit = await queueCarouselSeedreamImageEdit({
       client: service,
+      publisherId: user.id,
       workspaceId,
       contentOutputId: id,
       sourceVariantId: variantId,
-      slideIndex: parsed.data.slideIndex,
+      slideNumber: parsed.data.slideIndex + 1,
       instruction: parsed.data.instruction,
       selection: parsed.data.selection,
-      protectedAreas: parsed.data.protectedAreas,
+      protectedAreas: parsed.data.protectedAreas ?? [],
+      requestKey: parsed.data.requestKey,
     })
-    return NextResponse.json({
-      success: true,
-      variant,
-      variants: await listCarouselRenderVariants(service, id),
-    })
+    return NextResponse.json({ edit, reservedCredits: 1 }, { status: 202 })
   } catch (error) {
+    const message = error instanceof Error ? error.message : 'Carousel image edit failed'
+    const normalized = message.toLowerCase()
+    const status = normalized.includes('insufficient')
+      ? 402
+      : normalized.includes('already active')
+        ? 409
+        : 422
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Carousel image edit failed' },
-      { status: 422 },
+      { error: message },
+      { status },
     )
   }
 }

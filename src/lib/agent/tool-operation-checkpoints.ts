@@ -200,9 +200,9 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
   },
   edit_carousel_image: {
     edit_image: z.object({
+      editId: checkpointId,
       contentOutputId: checkpointId,
       sourceVariantId: checkpointId,
-      variantId: checkpointId,
       slideNumber: z.number().int().min(1).max(20),
     }).strict(),
   },

@@ -1,0 +1,143 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { buildSeedreamCarouselEditPrompt, seedreamEditSelectionSchema, seedreamBoundingBoxSelectionSchema, type SeedreamBoundingBoxSelection, type SeedreamEditSelection } from '@/lib/content/carousel-seedream-edit'
+import { dispatchSeedreamImageEditSafely } from './seedream-image-edit-dispatch'
+import { assertSeedreamLayerRuntimeSafe } from './seedream-layer-runtime'
+import { requireSeedreamTargetedEditApiKey } from './seedream-targeted-edit'
+
+export async function queueCarouselSeedreamImageEdit(input: {
+  client: SupabaseClient
+  publisherId: string
+  workspaceId: string
+  contentOutputId: string
+  sourceVariantId: string
+  slideNumber: number
+  instruction: string
+  selection: SeedreamEditSelection
+  protectedAreas: SeedreamBoundingBoxSelection[]
+  requestKey: string
+}) {
+  assertSeedreamLayerRuntimeSafe()
+  requireSeedreamTargetedEditApiKey()
+  const selection = seedreamEditSelectionSchema.parse(input.selection)
+  const protectedAreas = input.protectedAreas.map(area => seedreamBoundingBoxSelectionSchema.parse(area))
+  const { data: variant, error } = await input.client.from('content_render_variants')
+    .select('id,image_urls,status,method')
+    .eq('id', input.sourceVariantId)
+    .eq('content_output_id', input.contentOutputId)
+    .eq('client_workspace_id', input.workspaceId)
+    .eq('method', 'ai_reference')
+    .in('status', ['pass', 'needs_review'])
+    .maybeSingle()
+  if (error) throw new Error(`Could not verify the carousel render: ${error.message}`)
+  if (!variant) throw new Error('Only a completed AI + references carousel can be edited.')
+  const sourceUrl = Array.isArray(variant.image_urls) ? variant.image_urls[input.slideNumber - 1] : null
+  if (typeof sourceUrl !== 'string' || !sourceUrl) throw new Error(`Slide ${input.slideNumber} has no editable image.`)
+  const prompt = buildSeedreamCarouselEditPrompt({ selection, instruction: input.instruction, protectedAreas })
+  const { data, error: queueError } = await input.client.rpc('queue_seedream_image_edit', {
+    p_publisher_id: input.publisherId,
+    p_workspace_id: input.workspaceId,
+    p_source_kind: 'carousel_slide',
+    p_source_image_generation_id: null,
+    p_source_variant_id: input.sourceVariantId,
+    p_source_slide_number: input.slideNumber,
+    p_source_image_url: sourceUrl,
+    p_instruction: input.instruction.trim(),
+    p_selection: selection,
+    p_protected_areas: protectedAreas,
+    p_size: '1080x1350',
+    p_request_key: input.requestKey,
+  })
+  if (queueError) throw new Error(queueError.message)
+  const row = Array.isArray(data) ? data[0] : data
+  if (!row?.id) throw new Error('Seedream edit queue returned no job.')
+  await dispatchSeedreamImageEditSafely(input.client, String(row.id))
+  return {
+    ...row,
+    source_variant_id: input.sourceVariantId,
+    source_slide_number: input.slideNumber,
+    instruction: input.instruction.trim(),
+    selection,
+    protected_areas: protectedAreas,
+    result_variant_id: null,
+    error_code: null,
+    error_message: null,
+    completed_at: null,
+    prompt,
+  }
+}
+
+export async function queueAiImageSeedreamEdit(input: {
+  client: SupabaseClient
+  publisherId: string
+  sourceImageGenerationId: string
+  instruction: string
+  selection: SeedreamEditSelection
+  protectedAreas: SeedreamBoundingBoxSelection[]
+  requestKey: string
+}) {
+  assertSeedreamLayerRuntimeSafe()
+  requireSeedreamTargetedEditApiKey()
+  const selection = seedreamEditSelectionSchema.parse(input.selection)
+  const protectedAreas = input.protectedAreas.map((area) => seedreamBoundingBoxSelectionSchema.parse(area))
+  const { data: source, error } = await input.client.from('ai_image_generations')
+    .select('id,status,image_url')
+    .eq('id', input.sourceImageGenerationId)
+    .eq('publisher_id', input.publisherId)
+    .eq('status', 'completed')
+    .is('deleted_at', null)
+    .maybeSingle()
+  if (error) throw new Error(`Could not verify the source image: ${error.message}`)
+  if (!source?.image_url) throw new Error('Only a completed image you own can be edited.')
+  const prompt = buildSeedreamCarouselEditPrompt({ selection, instruction: input.instruction, protectedAreas })
+  const { data, error: queueError } = await input.client.rpc('queue_seedream_image_edit', {
+    p_publisher_id: input.publisherId,
+    p_workspace_id: null,
+    p_source_kind: 'ai_image',
+    p_source_image_generation_id: input.sourceImageGenerationId,
+    p_source_variant_id: null,
+    p_source_slide_number: null,
+    p_source_image_url: source.image_url,
+    p_instruction: input.instruction.trim(),
+    p_selection: selection,
+    p_protected_areas: protectedAreas,
+    p_size: '2K',
+    p_request_key: input.requestKey,
+  })
+  if (queueError) throw new Error(queueError.message)
+  const row = Array.isArray(data) ? data[0] : data
+  if (!row?.id) throw new Error('Seedream edit queue returned no job.')
+  await dispatchSeedreamImageEditSafely(input.client, String(row.id))
+  return {
+    ...row,
+    source_image_generation_id: input.sourceImageGenerationId,
+    instruction: input.instruction.trim(),
+    selection,
+    protected_areas: protectedAreas,
+    result_image_generation_id: null,
+    error_code: null,
+    error_message: null,
+    completed_at: null,
+    prompt,
+  }
+}
+
+export async function listCarouselSeedreamImageEdits(client: SupabaseClient, sourceVariantId: string, slideNumber: number) {
+  const { data, error } = await client.from('seedream_image_edits')
+    .select('id,status,instruction,selection,protected_areas,result_variant_id,error_code,error_message,created_at,completed_at')
+    .eq('source_kind', 'carousel_slide').eq('source_variant_id', sourceVariantId).eq('source_slide_number', slideNumber)
+    .order('created_at', { ascending: false }).limit(20)
+  if (error) throw new Error(`Could not read saved edits: ${error.message}`)
+  return data ?? []
+}
+
+export async function listAiImageSeedreamEdits(client: SupabaseClient, sourceImageGenerationId: string) {
+  const { data, error } = await client.from('seedream_image_edits')
+    .select('id,status,instruction,selection,protected_areas,source_image_generation_id,result_image_generation_id,error_code,error_message,created_at,completed_at')
+    .eq('source_kind', 'ai_image')
+    .eq('source_image_generation_id', sourceImageGenerationId)
+    .order('created_at', { ascending: false })
+    .limit(20)
+  if (error) throw new Error(`Could not read saved edits: ${error.message}`)
+  return data ?? []
+}

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { dispatchSeedreamLayerJobSafely } from '@/lib/ai/seedream-layer-dispatch'
+import { dispatchSeedreamImageEditSafely } from '@/lib/ai/seedream-image-edit-dispatch'
 import {
   assertSeedreamLayerRuntimeSafe,
   seedreamLayerOwnEnvironmentFilter,
@@ -21,6 +22,10 @@ export async function GET(request: NextRequest) {
       { p_origin_env: originEnv },
     )
     if (recoveryError) throw new Error(`Layer queue recovery failed: ${recoveryError.message}`)
+    const { data: editRecovery, error: editRecoveryError } = await service.rpc(
+      'reconcile_stale_seedream_image_edits', { p_origin_env: originEnv },
+    )
+    if (editRecoveryError) throw new Error(`Seedream edit recovery failed: ${editRecoveryError.message}`)
 
     const { data: recoverable, error: recoverableError } = await service
       .from('image_layer_decompositions')
@@ -36,12 +41,21 @@ export async function GET(request: NextRequest) {
     for (const row of recoverable ?? []) {
       dispatches.push(await dispatchSeedreamLayerJobSafely(service, String(row.id)))
     }
+    const { data: recoverableEdits, error: recoverableEditsError } = await service
+      .from('seedream_image_edits').select('id').in('status', ['queued', 'persistence_incomplete'])
+      .or(seedreamLayerOwnEnvironmentFilter(originEnv)).order('created_at', { ascending: true }).limit(10)
+    if (recoverableEditsError) throw new Error(`Seedream edit recovery scan failed: ${recoverableEditsError.message}`)
+    const editDispatches = []
+    for (const row of recoverableEdits ?? []) editDispatches.push(await dispatchSeedreamImageEditSafely(service, String(row.id)))
     return NextResponse.json({
       success: true,
       originEnv,
       recovery: Array.isArray(recovery) ? recovery[0] ?? null : recovery,
       scanned: recoverable?.length ?? 0,
       started: dispatches.filter(result => result.started).length,
+      editRecovery: Array.isArray(editRecovery) ? editRecovery[0] ?? null : editRecovery,
+      editScanned: recoverableEdits?.length ?? 0,
+      editStarted: editDispatches.filter(result => result.started).length,
     })
   } catch (error) {
     console.error('[Layer decomposition queue] Recovery failed:', error)

@@ -94,6 +94,7 @@ export async function nextCarouselRenderAttempt(
 
 export async function createCarouselRenderVariant(params: {
   client: SupabaseClient
+  id?: string
   contentOutputId: string
   runId: string
   clientWorkspaceId: string
@@ -106,6 +107,7 @@ export async function createCarouselRenderVariant(params: {
     const { data, error } = await params.client
       .from('content_render_variants')
       .insert({
+        ...(params.id ? { id: params.id } : {}),
         content_output_id: params.contentOutputId,
         run_id: params.runId,
         client_workspace_id: params.clientWorkspaceId,
@@ -117,6 +119,19 @@ export async function createCarouselRenderVariant(params: {
       .select('*')
       .single()
     if (!error && data) return mapCarouselRenderVariant(data as Record<string, unknown>)
+    if (error?.code === '23505' && params.id) {
+      const { data: existing, error: existingError } = await params.client
+        .from('content_render_variants')
+        .select('*')
+        .eq('id', params.id)
+        .eq('content_output_id', params.contentOutputId)
+        .eq('client_workspace_id', params.clientWorkspaceId)
+        .eq('method', params.method)
+        .maybeSingle()
+      if (existingError) throw new Error(`render variant resume failed: ${existingError.message}`)
+      if (existing) return mapCarouselRenderVariant(existing as Record<string, unknown>)
+      throw new Error('render variant id already belongs to another render')
+    }
     if (error?.code !== '23505' || retry === 2) {
       throw new Error(`render variant create failed: ${error?.message ?? 'missing row'}`)
     }

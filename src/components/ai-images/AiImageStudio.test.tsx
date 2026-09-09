@@ -8,7 +8,7 @@ import { toast } from 'sonner'
 
 const { push } = vi.hoisted(() => ({ push: vi.fn() }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }))
+vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
 const failedImage: AiImageGeneration = {
   id: 'failed-1',
@@ -49,7 +49,10 @@ afterEach(() => {
 describe('AiImageStudio desktop generation', () => {
   it('imports an inspiration reference into the user-owned image bucket before prefilling it', async () => {
     const fetch = vi.fn()
-      .mockResolvedValueOnce(new Response(new Blob(['image']), { status: 200, headers: { 'content-type': 'image/webp' } }))
+      .mockResolvedValueOnce({
+        ok: true,
+        blob: async () => new Blob(['image'], { type: 'image/webp' }),
+      })
       .mockResolvedValueOnce(new Response(JSON.stringify({ url: 'https://project.supabase.co/storage/v1/object/public/ai_images/publisher-1/inspiration.webp' }), { status: 200 }))
     vi.stubGlobal('fetch', fetch)
 
@@ -118,6 +121,7 @@ describe('AiImageStudio desktop generation', () => {
     expect(within(dialog).getByRole('button', { name: 'Regenerate' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Download' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Animate in Video' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Edit image' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Rename creation' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: `Favourite ${image.prompt}` })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Delete image' })).toBeInTheDocument()
@@ -161,7 +165,9 @@ describe('AiImageStudio desktop generation', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Delete service unavailable')
     expect(screen.getByRole('button', { name: 'Delete image' })).toBeInTheDocument()
-    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(fetch).toHaveBeenNthCalledWith(1, `/api/ai-images/${image.id}/edits`)
+    expect(fetch).toHaveBeenNthCalledWith(2, `/api/ai-images/${image.id}`, { method: 'DELETE' })
   })
 
   it('regenerates with the selected creation prompt, references, model, quality, and aspect ratio', async () => {

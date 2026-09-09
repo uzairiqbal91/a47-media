@@ -127,21 +127,22 @@ function capabilities(): ContentEffectCapabilities {
     })),
     editCarouselImage: vi.fn(async () => ({
       checkpoint: {
+        editId: '92000000-0000-4000-8000-000000000012',
         contentOutputId: OUTPUT_ID,
         sourceVariantId: '90000000-0000-4000-8000-000000000009',
-        variantId: '90000000-0000-4000-8000-000000000010',
         slideNumber: 1,
       },
       result: {
         success: true as const,
         data: {
+          editId: '92000000-0000-4000-8000-000000000012',
           contentOutputId: OUTPUT_ID,
           sourceVariantId: '90000000-0000-4000-8000-000000000009',
-          variantId: '90000000-0000-4000-8000-000000000010',
           slideNumber: 1,
-          status: 'needs_review' as const,
-          selected: false as const,
+          status: 'queued' as const,
+          reservedCredits: 1 as const,
           model: 'seedream-pro' as const,
+          note: 'The targeted edit is queued in the background. It is not ready yet.',
         },
       },
     })),
@@ -668,7 +669,7 @@ describe('content effect handlers', () => {
     }))
   })
 
-  it('executes a bounded Seedream edit as a new unselected review variant', async () => {
+  it('queues a bounded Seedream edit as durable background work', async () => {
     const caps = capabilities()
     const api = effects({})
     const handler = createContentEffectHandlers(caps).edit_carousel_image!
@@ -690,12 +691,12 @@ describe('content effect handlers', () => {
       selection: { type: 'bbox', x1: 100, y1: 200, x2: 600, y2: 750 },
     }))
     expect(api.markSucceeded).toHaveBeenCalledWith(expect.objectContaining({
+      editId: '92000000-0000-4000-8000-000000000012',
       sourceVariantId: '90000000-0000-4000-8000-000000000009',
-      variantId: '90000000-0000-4000-8000-000000000010',
     }))
     expect(api.finalize).toHaveBeenCalledWith(expect.objectContaining({
       success: true,
-      data: expect.objectContaining({ selected: false, model: 'seedream-pro' }),
+      data: expect.objectContaining({ status: 'queued', reservedCredits: 1, model: 'seedream-pro' }),
     }))
   })
 

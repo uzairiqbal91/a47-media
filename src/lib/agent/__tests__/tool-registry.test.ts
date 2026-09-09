@@ -133,13 +133,14 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     gatedForApproval: false,
   },
   edit_carousel_image: {
+    editId: '00000000-0000-4000-8000-000000000004',
     contentOutputId: 'content-1',
     sourceVariantId: '00000000-0000-4000-8000-000000000001',
-    variantId: '00000000-0000-4000-8000-000000000002',
     slideNumber: 1,
-    status: 'needs_review',
-    selected: false,
+    status: 'queued',
+    reservedCredits: 1,
     model: 'seedream-pro',
+    note: 'The targeted edit is queued in the background. It is not ready yet.',
   },
   decompose_carousel_image: {
     decompositionId: '00000000-0000-4000-8000-000000000003',
@@ -700,9 +701,9 @@ describe('production agent tool registry', () => {
       },
       edit_carousel_image: {
         edit_image: {
+          editId: 'edit-1',
           contentOutputId: 'content-1',
           sourceVariantId: 'variant-1',
-          variantId: 'variant-2',
           slideNumber: 1,
         },
       },

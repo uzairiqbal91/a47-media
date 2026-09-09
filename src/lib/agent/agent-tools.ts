@@ -39,7 +39,7 @@ import {
   DEFAULT_CAROUSEL_RENDER_METHOD,
   type FormatIntent,
 } from '@/lib/content/format-intent'
-import { editSeedreamCarouselVariant } from '@/lib/content/edit-seedream-carousel-variant'
+import { queueCarouselSeedreamImageEdit } from '@/lib/ai/seedream-image-edit-jobs'
 import {
   describeSeedreamLayerJobStatus,
   listSeedreamLayerJobs,
@@ -1013,7 +1013,7 @@ export async function executeAgentEffectTool(
     let result: ToolExecutionResult
     switch (toolName) {
       case 'edit_carousel_image':
-        result = await executeEditCarouselImage(validatedArgs, actor, serviceClient)
+        result = await executeEditCarouselImage(validatedArgs, actor)
         break
       case 'decompose_carousel_image':
         result = await executeDecomposeCarouselImage(validatedArgs, actor)
@@ -2190,7 +2190,6 @@ function describeCarouselLayerDecompositionReadStatus(
 async function executeEditCarouselImage(
   args: Record<string, unknown>,
   scoped: WorkspaceActorSession,
-  _serviceClient: SupabaseClient,
 ): Promise<ToolExecutionResult> {
   const contentOutputId = String(args.content_output_id ?? '')
   const sourceVariantId = String(args.variant_id ?? '')
@@ -2201,27 +2200,30 @@ async function executeEditCarouselImage(
     ? args.protected_areas as SeedreamBoundingBoxSelection[]
     : undefined
 
-  const variant = await editSeedreamCarouselVariant({
+  const edit = await queueCarouselSeedreamImageEdit({
     client: scoped.client,
+    publisherId: scoped.actorUserId,
     workspaceId: scoped.workspaceId,
     contentOutputId,
     sourceVariantId,
-    slideIndex: slideNumber - 1,
+    slideNumber,
     instruction,
     selection,
-    protectedAreas,
+    protectedAreas: protectedAreas ?? [],
+    requestKey: randomUUID(),
   })
 
   return {
     success: true,
     data: {
+      editId: edit.id,
       contentOutputId,
       sourceVariantId,
-      variantId: variant.id,
       slideNumber,
-      status: 'needs_review',
-      selected: false,
+      status: 'queued',
+      reservedCredits: 1,
       model: 'seedream-pro',
+      note: 'The targeted edit is queued in the background. It is not ready yet.',
     },
   }
 }

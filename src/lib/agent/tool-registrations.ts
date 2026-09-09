@@ -550,7 +550,7 @@ export function createAgentToolRegistry(
       name: 'edit_carousel_image',
       label: 'Editing the carousel image',
       description:
-        'Edit one already-generated AI carousel slide with Seedream 5.0 Pro. This creates a new flattened review variant; it never overwrites or selects the source variant. THE SELECTION FIELD: selection.type is "point" or "bbox". For "point" pass selection.x and selection.y. For "bbox" pass selection.x1, selection.y1, selection.x2, selection.y2, with x1 < x2 and y1 < y2. Coordinates are normalized integers from 0 to 999, measured from the upper-left of the slide. Use a point for a precise add/replace near one location, a bounding box to replace/remove a bounded region.',
+        'Queue a targeted edit of one already-generated AI carousel slide with Seedream 5.0 Pro. This is asynchronous: report the returned queued status truthfully and never say the edited result is ready yet. When complete, it creates a new flattened review variant; it never overwrites or selects the source variant. THE SELECTION FIELD: selection.type is "point" or "bbox". For "point" pass selection.x and selection.y. For "bbox" pass selection.x1, selection.y1, selection.x2, selection.y2, with x1 < x2 and y1 < y2. Coordinates are normalized integers from 0 to 999, measured from the upper-left of the slide. Use a point for a precise add/replace near one location, a bounding box to replace/remove a bounded region.',
       inputSchema: z.object({
         content_output_id: id('The carousel content output ID'),
         variant_id: workflowUuid('The existing AI + references render variant to edit'),
@@ -636,8 +636,8 @@ export function createAgentToolRegistry(
           'Protected bounding box must have positive width and height.',
         )).max(5).optional().describe('Optional regions that must not change.'),
       }),
-      executionClass: 'external_effect', approval: 'never', availability: 'default',
-      maxCredits: 1, timeoutMs: 300_000, retry: 'proven_pre_submit_only',
+      executionClass: 'async_effect', approval: 'never', availability: 'default',
+      maxCredits: 1, timeoutMs: 30_000, retry: 'proven_pre_submit_only',
       operationKeys: ['edit_image'],
     }),
     register({

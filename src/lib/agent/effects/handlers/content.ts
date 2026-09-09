@@ -100,7 +100,7 @@ import {
   presetSpecNameForMediaModality,
   type FormatIntent,
 } from '@/lib/content/format-intent'
-import { editSeedreamCarouselVariant } from '@/lib/content/edit-seedream-carousel-variant'
+import { queueCarouselSeedreamImageEdit } from '@/lib/ai/seedream-image-edit-jobs'
 import {
   describeSeedreamLayerJobStatus,
   queueCarouselSlideLayerJob,
@@ -302,9 +302,9 @@ export interface ContentEffectCapabilities {
     },
   ) => Promise<{
     checkpoint: {
+      editId: string
       contentOutputId: string
       sourceVariantId: string
-      variantId: string
       slideNumber: number
     }
     result: unknown
@@ -1679,30 +1679,33 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       }
     },
     async editCarouselImage(input) {
-      const variant = await editSeedreamCarouselVariant({
+      const edit = await queueCarouselSeedreamImageEdit({
         client: input.client,
+        publisherId: input.context.actorUserId,
         workspaceId: input.context.workspaceId,
         contentOutputId: input.contentOutputId,
         sourceVariantId: input.sourceVariantId,
-        slideIndex: input.slideNumber - 1,
+        slideNumber: input.slideNumber,
         instruction: input.instruction,
         selection: input.selection,
-        protectedAreas: input.protectedAreas,
+        protectedAreas: input.protectedAreas ?? [],
+        requestKey: input.context.effect.id,
       })
       const data = {
+        editId: edit.id,
         contentOutputId: input.contentOutputId,
         sourceVariantId: input.sourceVariantId,
-        variantId: variant.id,
         slideNumber: input.slideNumber,
-        status: 'needs_review' as const,
-        selected: false as const,
+        status: 'queued' as const,
+        reservedCredits: 1 as const,
         model: 'seedream-pro' as const,
+        note: 'The targeted edit is queued in the background. It is not ready yet.',
       }
       return {
         checkpoint: {
+          editId: edit.id,
           contentOutputId: input.contentOutputId,
           sourceVariantId: input.sourceVariantId,
-          variantId: variant.id,
           slideNumber: input.slideNumber,
         },
         result: { success: true, data },
