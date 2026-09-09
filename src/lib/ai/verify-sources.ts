@@ -58,12 +58,70 @@ import type { WebSource } from '@/lib/ai/research-topic'
  *  LLM client in one lambda is not affordable; four bounded workers is. */
 export const VERIFY_CONCURRENCY = 4
 
-/** Per-source byte cap, WELL below `MAX_URL_BODY_SIZE` (5MB). Enforced on the streaming path. */
-export const MAX_SOURCE_BYTES = 1_000_000 // 1 MB
+/**
+ * Per-source byte cap. Enforced on the streaming path, and now also up front against a declared
+ * `content-length`.
+ *
+ * ⚠ THIS IS THE ONLY BODY BOUND ON THIS PATH. `MAX_URL_BODY_SIZE` (5 MB) is NOT a second ceiling
+ * behind it: `safeFetch` returns the response without reading it, and the only enforcement of that
+ * constant lives in `extract-text.ts`, which this module's own header refuses to call. An earlier
+ * version of this comment cited it as the safety net this cap sits "well below", which would have
+ * let a future raise past 5 MB feel bounded when nothing was bounding it.
+ *
+ * ⚠ RAISED FROM 1 MB, BECAUSE 1 MB SILENTLY DISQUALIFIED A WHOLE PUBLISHER.
+ *
+ * A body that streams past this cap is REJECTED, never truncated (see the read loop below, and the
+ * reason it gives). For a SEARCHED candidate that is a quiet demotion. For a PINNED one — a URL the
+ * operator or the morning run named — it is terminal: `pinned_read_failed` produces no piece at all,
+ * because there is no honest way to cite a page we did not read.
+ *
+ * Measured 2026-09-09, on the article pages the morning run actually pinned:
+ *
+ *   Gulf News        1.64 MB, 1.65 MB   → over the old cap. REJECTED, every time.
+ *   Khaleej Times    0.54 MB            → read, 3,999 chars extracted
+ *   What's On Dubai  0.14 MB            → read, 4,000 chars extracted
+ *
+ * Every Gulf News pick A47 News ever made failed this way — five of five, against six of six
+ * successes from every other publisher — and Gulf News is 55% of that workspace's candidate pool.
+ * The client-visible symptom was "the run finished without producing a piece", which reads as a
+ * glitch; the agent had in fact refused, correctly, for want of a source it could read.
+ *
+ * 1 MB was not a considered bound for a 2026 news page — it is roughly a third of what a mainstream
+ * publisher now ships in markup, ads and inline JSON to deliver 4 KB of article text. The cap's real
+ * job is stopping a gzip bomb or a multi-hundred-MB body, and 2.5 MB does that just as well.
+ *
+ * ⚠ THE MEMORY BOUND IS THE POOL, NOT THE BATCH. {@link VERIFY_CONCURRENCY} workers each buffer up
+ * to this much, so peak buffered bytes is `VERIFY_CONCURRENCY × MAX_SOURCE_BYTES` = 10 MB — which is
+ * the number that has to stay affordable beside an LLM client in one lambda.
+ * {@link MAX_BATCH_BYTES} deliberately did NOT move with it; see there for why.
+ */
+export const MAX_SOURCE_BYTES = 2_500_000 // 2.5 MB
 
-/** Batch-wide byte budget shared across the pool, so a batch of hostile hosts cannot each spend the
- *  full per-source cap and collectively OOM the function. */
-export const MAX_BATCH_BYTES = 4_000_000 // 4 MB
+/**
+ * Batch-wide byte budget for one research call, shared across the pool.
+ *
+ * ⚠ THIS TRACKS `VERIFY_CONCURRENCY × MAX_SOURCE_BYTES`, AND I GOT THAT WRONG TWICE BEFORE LANDING.
+ *
+ * First I raised it in lockstep on the reasoning "the batch should equal the pool's worst case",
+ * which is a memory argument this number does not make. Then I reverted it to 4 MB on the reasoning
+ * that it bounds WORK, not memory, and that raising it would make every search-path call fetch
+ * proportionally more pages. That second reasoning is true as far as it goes and still missed the
+ * interaction that decides the number:
+ *
+ *   `budget.used` is SHARED and charged per chunk, so when the pool can demand more than the batch
+ *   allows (4 workers × 2.5 MB = 10 MB against 4 MB), workers reject each other. A 400 KB page —
+ *   a sixth of the per-source cap, entirely readable — dies with `too_large` because two siblings
+ *   spent the allowance first. At the old 4 × 1 MB = 4 MB the two were exactly equal and a full
+ *   concurrent round could always complete; leaving the batch behind made that starvation the
+ *   normal case rather than the edge.
+ *
+ * So the two ARE related, through concurrency, and the honest bound is the product. The work-bound
+ * worry that drove the revert is answered by the `content-length` pre-check instead: an over-cap
+ * page is now refused at zero cost, so this budget is spent on pages we actually read rather than
+ * on junk we were always going to throw away, and `MIN_VERIFY_MS` still bounds the search ladder by
+ * time regardless.
+ */
+export const MAX_BATCH_BYTES = VERIFY_CONCURRENCY * MAX_SOURCE_BYTES // 10 MB
 
 /** Per-item timeout covering fetch AND dns.lookup. `init.signal` does not cover `dns.lookup`, so the
  *  work is additionally wrapped in a race against this deadline (a hostile nameserver can stall the
@@ -570,6 +628,26 @@ async function fetchAndExtract(
   // gzip-bomb or multi-hundred-MB body would OOM before an after-the-fact check ran). A body that
   // streams PAST the cap is REJECTED, never judged truncated: a silently-judged partial page is a
   // false verdict.
+  /**
+   * Refuse a page that DECLARES itself over the cap, before a byte is streamed or charged.
+   *
+   * Without this, an over-cap body is streamed to `MAX_SOURCE_BYTES` and every one of those bytes
+   * permanently charges the SHARED batch budget before the rejection fires — so one junk page taxes
+   * every sibling read in the same call, and `too_large` starts meaning "a sibling exhausted the
+   * allowance" instead of "this page is too big". Checking the declared length costs nothing and
+   * removes that whole class.
+   *
+   * ⚠ IT MAY ONLY EVER REJECT, NEVER ADMIT. The header is attacker-controlled, and on a compressed
+   * response it describes the WIRE size while the loop below counts DECOMPRESSED bytes — so a page
+   * can declare 300 KB and decompress past the cap. A missing, unparseable or dishonestly small
+   * value therefore falls straight through to the streaming check, which is still the real bound.
+   */
+  const declared = Number(res.headers.get('content-length'))
+  if (Number.isFinite(declared) && declared > MAX_SOURCE_BYTES) {
+    await res.body?.cancel().catch(() => undefined)
+    throw new SourceRejection('too_large', finalUrl, httpStatus)
+  }
+
   const reader = res.body?.getReader()
   if (!reader) throw new SourceRejection('empty_body', finalUrl, httpStatus)
   const chunks: Uint8Array[] = []
