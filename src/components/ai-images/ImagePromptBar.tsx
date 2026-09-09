@@ -37,7 +37,7 @@ interface Props {
     reference_image_urls?: string[]
   }) => Promise<SubmitResult>
   isImportingReference?: boolean
-  availableSlots?: number
+  availableSlots: number
   model: ImageModelId
   gptQuality: GptImage2Quality
   gptSize: GptImage2Size
@@ -55,7 +55,7 @@ export interface ImagePromptBarHandle {
 }
 
 export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
-  function ImagePromptBar({ initialPrompt, onGenerate, isImportingReference = false, availableSlots = 4, model, gptQuality, gptSize, onQualityChange, onSizeChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences }, ref) {
+  function ImagePromptBar({ initialPrompt, onGenerate, isImportingReference = false, availableSlots, model, gptQuality, gptSize, onQualityChange, onSizeChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences }, ref) {
     const [prompt, setPrompt] = useState('')
     const maxRefs = maxReferenceImagesFor(model)
     // Switching to a lower-cap model with too many refs attached blocks generation —
@@ -63,7 +63,9 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
     const overCapBy = referenceImages.length - maxRefs
     const size: ImageSize = '2K'
     const [count, setCount] = useState(1)
-    const effectiveCount = Math.min(count, maxBatchFor(model))
+    const modelBatchCap = maxBatchFor(model)
+    const quantityCap = Math.min(modelBatchCap, availableSlots)
+    const effectiveCount = Math.min(count, Math.max(quantityCap, 1))
     const [negativePrompt, setNegativePrompt] = useState('')
     const [isEnhancing, setIsEnhancing] = useState(false)
     const [pendingEnhancement, setPendingEnhancement] = useState<string | null>(null)
@@ -75,12 +77,12 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
       if (initialPrompt !== undefined) setPrompt(initialPrompt)
     }, [initialPrompt])
 
-    // A model switch can lower the provider batch cap. Clamp local state for the
-    // visible control and derive the submit value below so a click in the same render
-    // can never create too many optimistic rows or send an invalid provider request.
+    // A model switch or a shrinking slot budget can lower the cap. Clamp local
+    // state for the visible control and derive the submit value below so a click
+    // in the same render can never create too many optimistic rows.
     useEffect(() => {
-      setCount(previous => Math.min(previous, maxBatchFor(model)))
-    }, [model])
+      setCount(previous => Math.min(previous, Math.max(quantityCap, 1)))
+    }, [quantityCap])
 
     const ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 
@@ -129,7 +131,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
       setNegativePrompt,
     }))
 
-    const canGenerate = prompt.trim().length > 0 && !isImportingReference && effectiveCount <= availableSlots && overCapBy <= 0
+    const canGenerate = prompt.trim().length > 0 && !isImportingReference && availableSlots > 0 && overCapBy <= 0
 
     const handleSubmit = () => {
       if (!canGenerate) return
@@ -261,7 +263,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
               >
                 {isEnhancing ? (
                   <>
-                    <Spinner className="h-3 w-3" />
+                    <Loader2 className="h-3 w-3 animate-spin" />
                     Enhancing...
                   </>
                 ) : (
@@ -412,15 +414,15 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             </div>
 
           {/* Slow/provider-limited models are one output per request. */}
-          {maxBatchFor(model) === 1 ? (
+          {modelBatchCap === 1 ? (
             <p className="text-xs text-muted-foreground">
               Generates 1 image per request{model === 'gpt-image-2' && ' — GPT Image 2 takes 2–3 minutes.'}
             </p>
-          ) : (
+          ) : quantityCap > 0 ? (
             <div>
               <label className="text-xs text-muted-foreground mb-2 block">Quantity</label>
               <div className="flex gap-1.5">
-                {Array.from({ length: maxBatchFor(model) }, (_, i) => i + 1).map(n => (
+                {Array.from({ length: quantityCap }, (_, i) => i + 1).map(n => (
                   <button key={n} type="button" onClick={() => setCount(n)}
                     aria-pressed={count === n}
                     className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors lg:rounded-md ${
@@ -433,7 +435,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                 ))}
               </div>
             </div>
-          )}
+          ) : null}
 
           {(model === 'gpt-image-2' || model === 'seedream') && (
             <Accordion type="single" collapsible className="rounded-2xl border border-border bg-card px-3 lg:rounded-xl">
@@ -505,7 +507,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             disabled={!canGenerate}
             className="min-h-12 w-full rounded-xl text-base font-semibold shadow-sm shadow-primary/20 transition-shadow hover:shadow-md lg:rounded-sm"
           >
-            <>Generate {effectiveCount} {effectiveCount === 1 ? 'image' : 'images'} · {effectiveCount * IMAGE_CREDITS_PER_IMAGE} {effectiveCount * IMAGE_CREDITS_PER_IMAGE === 1 ? 'credit' : 'credits'}</>
+            {`Generate ${effectiveCount} ${effectiveCount === 1 ? 'image' : 'images'} · ${effectiveCount * IMAGE_CREDITS_PER_IMAGE} ${effectiveCount * IMAGE_CREDITS_PER_IMAGE === 1 ? 'credit' : 'credits'}`}
           </Button>
         </div>
       </div>

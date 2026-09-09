@@ -5,16 +5,23 @@ import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 
 vi.mock('@/hooks/useIsPhoneViewport', () => ({ useIsPhoneViewport: () => true }))
 
+const toastError = vi.fn()
+vi.mock('sonner', () => ({ toast: { error: (...args: unknown[]) => toastError(...args) } }))
+
 import { AiImageStudio } from './AiImageStudio'
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  toastError.mockReset()
+})
 
 describe('AiImageStudio phone generation', () => {
   it('opens the image form when a home composer draft arrives', async () => {
     render(<AiImageStudio
       initialImages={[]}
+      maxConcurrent={4}
       initialDraft={{ mode: 'image', prompt: 'A lunar greenhouse at dusk' }}
     />)
 
@@ -29,7 +36,7 @@ describe('AiImageStudio phone generation', () => {
       referenceUrl: '/inspiration/images/monumental-gateway.webp',
     })
 
-    render(<AiImageStudio initialImages={[]} />)
+    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
 
     expect(await screen.findByRole('dialog', { name: 'New image' })).toBeVisible()
     expect(screen.getByRole('textbox', { name: 'Describe your image' })).toHaveValue('A moonlit botanical conservatory')
@@ -37,7 +44,7 @@ describe('AiImageStudio phone generation', () => {
 
   it('aligns the model picker with the image form controls', async () => {
     const user = userEvent.setup()
-    render(<AiImageStudio initialImages={[]} />)
+    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
 
     await user.click(screen.getByRole('button', { name: 'Create images' }))
 
@@ -52,7 +59,7 @@ describe('AiImageStudio phone generation', () => {
       json: async () => ({ error: 'Rate limit reached' }),
     }))
 
-    render(<AiImageStudio initialImages={[]} />)
+    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
     await user.click(screen.getByRole('button', { name: 'Create images' }))
     await user.type(await screen.findByRole('textbox', { name: 'Describe your image' }), 'A newspaper illustration')
     await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
@@ -60,5 +67,24 @@ describe('AiImageStudio phone generation', () => {
     const dialog = screen.getByRole('dialog', { name: 'New image' })
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Rate limit reached'))
     expect(dialog).toContainElement(screen.getByRole('alert'))
+  })
+
+  it('toasts an overlapping refusal so it is not lost if the first request still owns the sheet', async () => {
+    const user = userEvent.setup()
+    const resolvers: Array<(value: { ok: boolean; status: number; json: () => Promise<{ error: string }> }) => void> = []
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => new Promise(resolve => { resolvers.push(resolve) })))
+
+    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
+    await user.click(screen.getByRole('button', { name: 'Create images' }))
+    await user.type(await screen.findByRole('textbox', { name: 'Describe your image' }), 'A newspaper illustration')
+    const generate = screen.getByRole('button', { name: /^Generate 1 image/ })
+    await user.click(generate)
+    await user.click(generate)
+
+    resolvers[1]({ ok: false, status: 429, json: async () => ({ error: 'Second request limited' }) })
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith('Second request limited', { description: undefined }))
+
+    resolvers[0]({ ok: false, status: 429, json: async () => ({ error: 'Rate limit reached' }) })
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Rate limit reached'))
   })
 })

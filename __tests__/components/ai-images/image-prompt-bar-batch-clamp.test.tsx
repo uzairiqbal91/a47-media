@@ -20,7 +20,7 @@ type Generate = ComponentProps<typeof ImagePromptBar>['onGenerate']
 function props(model: ImageModelId, onGenerate: Generate) {
   return {
     onGenerate,
-    isGenerating: false,
+    availableSlots: 4,
     model,
     gptQuality: 'medium' as const,
     gptSize: '1:1' as const,
