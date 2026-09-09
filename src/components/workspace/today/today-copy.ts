@@ -12,13 +12,17 @@
  *
  * ─── The reader is a client, not an operator ───
  *
- * `held`, `queued`, `execution_status` and `G3` are OUR vocabulary. None of them appears on screen.
+ * `held`, `queued` and `execution_status` are OUR vocabulary and none of them appears on screen. A
+ * gate CODE is the one exception, and only as a last resort: {@link rejectionGateLabel} renders one
+ * verbatim when it has no sentence for it, because a passed-over story with no explanation is the
+ * worse failure. Every code we know about has a sentence.
  * Andre's rule for this product is plain English and a next action, so every function below returns
  * a sentence a person who has never seen this database could act on.
  *
  * ─── Unknown values degrade, they never blank ───
  *
- * The rejection-gate vocabulary belongs to the MORNING RUN (U2), which is being built separately.
+ * The rejection-gate vocabulary belongs to the MORNING RUN, which ships separately — and did, with
+ * a different gate list from the one this file first guessed at; see {@link REJECTION_GATE_LABELS}.
  * A gate code this file has never heard of must still render — as the code itself beside the run's
  * own plain-language `rejection_reason` — because a passed-over story with no explanation is worse
  * than one explained in a word the client has to ask about. Same for a format or bucket a later
@@ -83,20 +87,62 @@ export function formatLine(item: Pick<DailyPlanItemRow, 'format' | 'slide_count'
 /**
  * The gates the card knows how to name.
  *
- * ⚠ THE MORNING RUN OWNS THIS VOCABULARY. U2 writes `rejection_gate`, and until it lands these
- * codes are a display contract rather than an observed one — which is exactly why
- * {@link rejectionGateLabel} falls back to the raw code instead of asserting a meaning it does not
- * have. The sentence a client actually reads is the run's own `rejection_reason`; this is the chip
- * above it.
+ * ⚠ THE MORNING RUN OWNS THIS VOCABULARY, AND THIS MAP GUESSED IT WRONG FOR AS LONG AS BOTH
+ * EXISTED. The note that used to sit here said these codes were "a display contract rather than an
+ * observed one" because U2 had not shipped yet. U2 shipped; nobody came back. From then until
+ * 2026-09-09 every chip on the card named a different gate from the one the run had actually
+ * applied — G1–G5 were all wrong, and only G6 and `score` happened to line up.
+ *
+ * It was visible on the card the whole time, which is the part worth remembering: on 2026-09-08 six
+ * stories were chipped "An off-limits topic for this client" directly above the run's own sentence
+ * saying they repeated a beat already posted. The chip and the reason under it contradicted each
+ * other in plain English, on screen, every morning.
+ *
+ * The labels below are now written FROM the gate list in `morning-prompt.ts`
+ * (`MORNING_SYSTEM_PROMPT`, "THE GATES"), which is the only place that decides what a code means. A
+ * gate whose wording changes there changes what the client is told here — so the two are edited
+ * together or not at all.
+ *
+ * The sentence a client actually reads is still the run's own `rejection_reason`; this is the chip
+ * above it, and {@link rejectionGateLabel} still falls back to the raw code for anything unknown.
  */
 export const REJECTION_GATE_LABELS: Record<string, string> = {
-  G1: 'Only one source carries it',
-  G2: 'We ran it yesterday',
-  G3: 'Names a private individual',
-  G4: 'Outside what this brand covers',
-  G5: 'An off-limits topic for this client',
+  /** G1 news-not-opinion — opinion, features, PR, sponsored pieces, corporate announcements. */
+  G1: 'Opinion or a feature, not news',
+  /** G2 source-strength — not carried by a tier-1 outlet or an official source. */
+  G2: 'The sourcing is not strong enough',
+  /** G3 freshness — outside the 48-hour window, or a running story with no new development. */
+  G3: 'Not fresh enough to run today',
+  /**
+   * G4 brand-safety — SEVEN clauses, of which the client's own off-limits list is only one.
+   *
+   * The label deliberately does not say "off-limits": a court story dropped for naming a private
+   * individual, or a piece dropped for negative-UAE framing, would send the client to a settings
+   * screen to look for a topic that was never on it.
+   */
+  G4: 'Not brand-safe for this client',
+  /**
+   * G5 not-a-repeat — checked against BOTH what we published (3 days) and what we merely PROPOSED
+   * (7 days). "We covered this" would be a false claim about the client's own output for a story
+   * that was picked on Monday, dropped, and resurfaced on Friday having never gone out.
+   */
+  G5: 'We already ran or planned this recently',
+  /** G6 material-exists — not enough facts for even the smallest format. */
   G6: 'Nothing solid enough to build on',
-  score: 'Other stories scored higher today',
+  /**
+   * Not a gate: it cleared all six and then missed the bar. Phrased as the BAR rather than as a
+   * comparison — `morningRejectionSchema`'s own docblock calls it "passed every gate and missed the
+   * bar", an absolute threshold, and "other stories scored higher" is simply false on a day with
+   * one surviving candidate.
+   */
+  score: 'It did not clear the bar today',
+  /**
+   * NOT a run code. `weekly-review.ts` writes the literal string `'unknown'` for a rejected row
+   * whose `rejection_gate` is null, and `weekly-review-copy.ts` renders whatever it is given —
+   * so without this the report told a client, in quotation marks, that the reason we passed over
+   * the most stories was "unknown".
+   */
+  unknown: 'No reason was recorded',
 }
 
 /** `null` only when there is no gate at all — never for a gate this file has not heard of. */

@@ -163,7 +163,10 @@ export function view(patch: Partial<TodayView> = {}): TodayView {
       position: 1,
       headline: 'A story only one outlet carries',
       reason: 'n/a',
-      rejection_gate: 'G1',
+      // G2 source-strength, not G1. The reason below describes SOURCING, and pairing it with G1
+      // (news-not-opinion) is how this fixture agreed with a label map that had the whole
+      // vocabulary shifted by a gate — a fixture spelled the way the reader guesses checks nothing.
+      rejection_gate: 'G2',
       rejection_reason: 'Only one outlet has it and it names no source.',
       sources: [
         { title: 'The passed-over story', url: 'https://example.com/rejected', publisher: 'Khaleej Times' },
