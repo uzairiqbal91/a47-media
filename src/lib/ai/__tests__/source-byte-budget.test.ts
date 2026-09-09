@@ -60,12 +60,23 @@ describe('the budget still bounds what one function can buffer', () => {
     expect(MAX_SOURCE_BYTES).toBeLessThan(MAX_URL_BODY_SIZE)
   })
 
-  it('keeps the batch bound and the pool’s worst case in agreement', () => {
-    // The bug this prevents is subtle: `VERIFY_CONCURRENCY` workers each buffer up to
-    // `MAX_SOURCE_BYTES`, so the pool alone can hold that product. If the batch budget were lower,
-    // it would cut a batch short before the pool was full; if higher, it would permit more memory
-    // than the pool bound implies and neither number would describe the truth.
-    expect(MAX_BATCH_BYTES).toBe(VERIFY_CONCURRENCY * MAX_SOURCE_BYTES)
+  it('lets a single heaviest-known page fit inside one call’s whole budget', () => {
+    // The floor, and the only relationship the two constants genuinely need: a page admitted by the
+    // per-source cap must not be refused by the batch budget the moment it is the first thing read.
+    expect(MAX_BATCH_BYTES).toBeGreaterThanOrEqual(MAX_SOURCE_BYTES)
+    expect(MAX_BATCH_BYTES).toBeGreaterThanOrEqual(
+      2 * Math.max(...Object.values(MEASURED_PAGE_BYTES)),
+    )
+  })
+
+  it('does NOT scale the batch budget with the per-source cap', () => {
+    // These bound different things and must not be tied together. The pool's peak MEMORY is
+    // `VERIFY_CONCURRENCY × MAX_SOURCE_BYTES`; this budget bounds the total bytes ONE research call
+    // downloads across every candidate. `research-topic.ts` keeps verifying search candidates while
+    // `budget.used < MAX_BATCH_BYTES`, so raising it in step with the per-source cap silently makes
+    // every search fetch proportionally more pages — a cost with no relation to the defect the
+    // per-source cap was raised for.
+    expect(MAX_BATCH_BYTES).toBeLessThan(VERIFY_CONCURRENCY * MAX_SOURCE_BYTES)
   })
 
   it('holds peak buffered bytes to something a lambda can carry beside an LLM client', () => {

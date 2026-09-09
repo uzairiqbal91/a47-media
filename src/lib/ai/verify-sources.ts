@@ -83,17 +83,33 @@ export const VERIFY_CONCURRENCY = 4
  * publisher now ships in markup, ads and inline JSON to deliver 4 KB of article text. The cap's real
  * job is stopping a gzip bomb or a multi-hundred-MB body, and 2.5 MB does that just as well.
  *
- * ⚠ THE MEMORY ARITHMETIC IS THE CONSTRAINT, and it is asserted in `source-byte-budget.test.ts`:
- * {@link VERIFY_CONCURRENCY} workers each buffer up to this much, so peak buffered bytes is
- * `VERIFY_CONCURRENCY × MAX_SOURCE_BYTES` = 10 MB, and {@link MAX_BATCH_BYTES} is set to that same
- * ceiling so the batch bound and the pool bound agree instead of one quietly exceeding the other.
+ * ⚠ THE MEMORY BOUND IS THE POOL, NOT THE BATCH. {@link VERIFY_CONCURRENCY} workers each buffer up
+ * to this much, so peak buffered bytes is `VERIFY_CONCURRENCY × MAX_SOURCE_BYTES` = 10 MB — which is
+ * the number that has to stay affordable beside an LLM client in one lambda.
+ * {@link MAX_BATCH_BYTES} deliberately did NOT move with it; see there for why.
  */
 export const MAX_SOURCE_BYTES = 2_500_000 // 2.5 MB
 
-/** Batch-wide byte budget shared across the pool, so a batch of hostile hosts cannot each spend the
- *  full per-source cap and collectively OOM the function. Kept equal to the pool's own worst case
- *  (`VERIFY_CONCURRENCY × MAX_SOURCE_BYTES`) so the two bounds cannot disagree. */
-export const MAX_BATCH_BYTES = 10_000_000 // 10 MB
+/**
+ * Batch-wide byte budget for one research call, shared across the pool.
+ *
+ * ⚠ DELIBERATELY UNCHANGED AT 4 MB WHILE {@link MAX_SOURCE_BYTES} ROSE. It is tempting to scale the
+ * two together — the first version of this change did, to 10 MB, on the reasoning that the batch
+ * should equal the pool's worst case. That is the wrong model of what this number does.
+ *
+ * The pool's peak MEMORY is `VERIFY_CONCURRENCY × MAX_SOURCE_BYTES`, because only that many reads
+ * are ever in flight. This budget bounds something different: the total bytes ONE research call may
+ * download across every candidate it looks at. `research-topic.ts` keeps verifying search
+ * candidates while `budget.used < MAX_BATCH_BYTES`, so raising it does not buy safety — it makes
+ * every search-path call fetch proportionally MORE pages, slower and dearer, for a change that was
+ * only ever about one page being too big to read at all.
+ *
+ * 4 MB still covers the case this fix is for: the morning run pins ONE url per piece (1.65 MB at
+ * the heaviest measured), and two such pages together are 3.3 MB. Only a third heavy pinned page in
+ * a single call would exhaust it — and today all three fail regardless, so that is strictly better
+ * than the behaviour being replaced rather than a regression.
+ */
+export const MAX_BATCH_BYTES = 4_000_000 // 4 MB
 
 /** Per-item timeout covering fetch AND dns.lookup. `init.signal` does not cover `dns.lookup`, so the
  *  work is additionally wrapped in a race against this deadline (a hostile nameserver can stall the
