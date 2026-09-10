@@ -19,6 +19,7 @@ import {
 } from '@/lib/ingest/instagram-account-posts'
 import { readRecentTikTokPostsForAccount } from '@/lib/ingest/tiktok-account-posts'
 import { clusterByStory, type StoryCluster } from './story-clusters'
+import { applySocialOrigin } from './social-origin'
 import {
   isClearedFootageAccount,
   listRecentReelsForAccount,
@@ -314,10 +315,21 @@ export async function assembleMorningPack(
     holidayNote: UAE_HOLIDAYS_2026[planDate] ?? null,
   }
 
+  /**
+   * ENG-601 (U7) — the inversion. Social decides what MATTERS; news decides what is PUBLISHABLE.
+   *
+   * A story the watch list agrees on is matched against the feed's articles. A match annotates the
+   * article with who was talking about it and keeps the article's citability; no match becomes its
+   * own candidate, marked `social`, which `sourcesForCandidate` structurally refuses to cite — so
+   * it is displayed and cannot be made, with no new gate required.
+   */
+  const originated = applySocialOrigin(watched.clusters, candidates)
+
   return {
     routineId: routine.id,
     workspaceId: routine.client_workspace_id,
-    candidates,
+    candidates: originated.candidates,
+    unverifiedSocialCount: originated.unverifiedCount,
     feedsRead,
     unsearchedPlatforms,
     candidatesCapped,
@@ -457,13 +469,19 @@ async function runScans(
 async function loadWatchedAccountLeads(
   accounts: ClearedFootageAccount[] | null,
   sink: CostSink,
-): Promise<{ leads: MorningLead[]; summary: PlanScanSummary; vendorCalls: number }> {
+): Promise<{
+  leads: MorningLead[]
+  clusters: StoryCluster[]
+  summary: PlanScanSummary
+  vendorCalls: number
+}> {
   // `null` means the routine's `cleared_footage_accounts` could not be read AT ALL. That is our
   // failure, and reporting it to the client as "you have not asked us to watch anyone" is the same
   // collapse `assessPackThinness` goes to lengths to avoid.
   if (accounts === null) {
     return {
       leads: [],
+      clusters: [],
       vendorCalls: 0,
       summary: {
         platform: 'instagram_watch',
@@ -480,6 +498,7 @@ async function loadWatchedAccountLeads(
   if (accounts.length === 0) {
     return {
       leads: [],
+      clusters: [],
       vendorCalls: 0,
       summary: {
         platform: 'instagram_watch',
@@ -496,6 +515,7 @@ async function loadWatchedAccountLeads(
     // already added is worse than saying nothing — ENG-557 created this split deliberately.
     return {
       leads: [],
+      clusters: [],
       vendorCalls: 0,
       summary: {
         platform: 'instagram_watch',
@@ -621,6 +641,10 @@ async function loadWatchedAccountLeads(
 
   return {
     leads,
+    // ENG-601 — the GROUPS travel with the leads. The pack matches them against feed candidates so
+    // a story the watch list found can be proved by a news article, or shown as unverified when no
+    // article covers it. Consumed by `applySocialOrigin`.
+    clusters,
     vendorCalls: polled.length,
     summary: {
       platform: 'instagram_watch',

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { agreementLine, type OriginatedCandidate } from './social-origin'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 
 import {
@@ -447,16 +448,26 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
     lines.push('(none — the feeds returned nothing in the last 48 hours)')
   } else {
     const rendered = renderUnderBudget(
-      pack.candidates.map((candidate) =>
-        [
+      pack.candidates.map((candidate) => {
+        const originated = candidate as OriginatedCandidate
+        const agreement = agreementLine(originated.agreement)
+        return [
           `[${candidate.id}] ${candidate.title}`,
           `    publisher: ${candidate.publisher} (${candidate.tier})`,
           `    published: ${candidate.publishedAt ?? 'unknown'}`,
           candidate.summary
             ? `    summary: ${candidate.summary.slice(0, CANDIDATE_SUMMARY_CHARS)}`
             : '    summary: (none)',
-        ].join('\n'),
-      ),
+          // ENG-601 — why it ranked where it did, when watched accounts backed it.
+          ...(agreement ? [`    watched accounts: ${agreement}`] : []),
+          // ENG-601 — a story the watch list found that NO news article covers. Said here because
+          // the model must be able to propose it and must not claim it is reported.
+          ...(originated.origin === 'social'
+            ? ['    ⚠ UNVERIFIED: no news source has reported this yet. It may be proposed, and it '
+              + 'cannot be published — say plainly that nobody has reported it.']
+            : []),
+        ].join('\n')
+      }),
       CANDIDATES_BLOCK_MAX_CHARS,
     )
     lines.push(wrapUserContent('candidates', rendered.text, CANDIDATES_BLOCK_MAX_CHARS))

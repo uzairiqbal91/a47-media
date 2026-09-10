@@ -217,6 +217,14 @@ export interface MorningGuardrails {
 }
 
 export interface MorningPack {
+  /**
+   * ENG-601 (U7) — how many social stories found no news article covering them.
+   *
+   * Reported rather than hidden: a client cannot tell "nothing happened" from "nothing checked out"
+   * unless the card says which. These candidates are on the list, marked, and unmakeable.
+   */
+  unverifiedSocialCount?: number
+
   routineId: string
   workspaceId: string
   candidates: MorningCandidate[]
