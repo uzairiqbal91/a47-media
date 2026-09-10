@@ -293,32 +293,35 @@ describe('MORNING_SYSTEM_PROMPT — the playbook\'s rules, in the playbook\'s or
     expect(MORNING_SYSTEM_PROMPT).toMatch(/a social link is never a source/)
   })
 
-  it('⚠ states the UNVERIFIED exception ON G2, where the gate decision is made', () => {
+  it('⚠ carries NO G2 exception — reverted after four failed production calls', () => {
     /**
-     * Measured on production 2026-09-10, twice, on two different workspaces.
+     * The exception is right and the problem is real: U7b's box cannot render while G2 refuses
+     * every social candidate unqualified, and THR's card recorded 8 passed-over items, all gate G2,
+     * all social, including three Deadline exclusives.
      *
-     * U7 marked a watch-list-only story "⚠ UNVERIFIED: ... It may be proposed" in the CANDIDATE
-     * block — and G2, stated 200 lines earlier, said "A social post ... FAILS" with no exception.
-     * The gate won both times, so no social-origin story ever became a pick and U7b's box could
-     * not render at all. THR's thin-day reason named the gate: the only entertainment items "fail
-     * G2 source-strength" — every one of them a candidate this feature had just created.
+     * But adding it broke the morning, same day, in production. Before: THR and andre-trungphan
+     * each planned on attempt 1. After: THR failed twice, two model attempts each, every one "the
+     * model's answer did not match the required shape" — four unparseable answers, on the one
+     * workspace whose pack carries ⚠ UNVERIFIED candidates.
      *
-     * The permission has to be readable at the point of decision, not only on the item.
+     * That is the shape MORNING_MODEL's docblock warns about three times: a reasoning model with
+     * more to weigh spends the completion budget thinking and returns truncated JSON.
+     *
+     * This test is the tripwire. Re-adding the exception without first measuring `finish_reason`
+     * and reasoning-token spend on a pack that carries social candidates fails here, deliberately.
      */
     const gates = MORNING_SYSTEM_PROMPT.slice(
       MORNING_SYSTEM_PROMPT.indexOf('G2 source-strength'),
       MORNING_SYSTEM_PROMPT.indexOf('G3 freshness'),
     )
-    expect(gates).toMatch(/UNVERIFIED/)
-    expect(gates).toMatch(/PROPOSAL ONLY/)
-    // And the exception must not quietly become a licence to publish one.
-    expect(gates).toMatch(/never be published or cited/)
+    expect(gates).not.toMatch(/UNVERIFIED/)
+    expect(gates).not.toMatch(/EXCEPTION/i)
   })
 
-  it('keeps the source rule true for an unverified pick — proposing is not sourcing', () => {
-    // The safety property this whole unit rests on. `sourcesForCandidate` returns [] for every
-    // social host regardless, but the prompt must not imply otherwise either.
-    expect(MORNING_SYSTEM_PROMPT).toMatch(/never for what it proves/)
+  it('still tells the model an unverified candidate never proves anything', () => {
+    // The safety property survives the revert. `sourcesForCandidate` returns [] for every social
+    // host regardless, but the prompt must not imply otherwise either.
+    expect(MORNING_SYSTEM_PROMPT).toMatch(/never proves it/)
   })
 })
 
