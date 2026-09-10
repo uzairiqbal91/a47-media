@@ -721,6 +721,26 @@ export const planScanSummarySchema = z.object({
   status: z.string().min(1).max(60),
   topics_found: z.number().int().min(0).optional(),
   note: z.string().max(2000).optional(),
+  /**
+   * ENG-607 — WHY each unreadable account could not be read. For diagnosis, never for the card.
+   *
+   * ⚠ Declared rather than left to ride along: this is a plain `z.object`, which STRIPS unknown
+   * keys instead of failing on them. A field added to the producer and not to the schema is written
+   * to nothing and reported by nothing, and the parse that dropped it says so nowhere.
+   *
+   * `readScanLines` renders `note` and nothing else, so this reaches an operator querying the row
+   * and never a client reading the screen.
+   */
+  unreadable: z
+    .array(
+      z.object({
+        handle: z.string().max(200),
+        platform: z.string().max(40),
+        status: z.string().max(60),
+        detail: z.string().max(500).nullable(),
+      }),
+    )
+    .optional(),
 })
 export type PlanScanSummary = z.infer<typeof planScanSummarySchema>
 

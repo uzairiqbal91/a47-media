@@ -81,8 +81,17 @@ export const FOOTAGE_REELS_PER_ACCOUNT = 8
  */
 export const WATCHED_POSTS_PER_ACCOUNT = 8
 
-/** The whole watched-account step gives up after this. A lead is never worth the morning. */
-export const WATCHED_TOTAL_BUDGET_MS = 60_000
+/**
+ * The whole watched-account step gives up after this. A lead is never worth the morning.
+ *
+ * ⚠ ENG-607 raised this from 60 s. It must sit ABOVE both readers' poll deadlines (78 s) or
+ * `withCap` cuts a run the reader would have caught, and the account is reported as unreadable when
+ * it was merely slow. TikTok's deadline was 100 s against this 60 s for exactly that reason.
+ *
+ * It costs the pack no wall clock: the footage step runs in PARALLEL with this one and already has
+ * {@link FOOTAGE_TOTAL_BUDGET_MS} = 90 s, so the pack's own duration is unchanged.
+ */
+export const WATCHED_TOTAL_BUDGET_MS = 85_000
 
 /** The whole footage step gives up after this, fetched or not. A clip is never worth the morning. */
 export const FOOTAGE_TOTAL_BUDGET_MS = 90_000

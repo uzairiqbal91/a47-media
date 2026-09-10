@@ -638,6 +638,25 @@ async function loadWatchedAccountLeads(
   const unreadable = results.filter(
     (r) => r.outcome.status === 'unavailable' || r.outcome.status === 'indeterminate',
   )
+
+  /**
+   * ENG-607 — WHY an account could not be read, recorded rather than logged.
+   *
+   * The note tells a client WHICH account failed, which is what they can act on. It deliberately
+   * does not say "TIMED-OUT" — that is our machinery. But until this existed the reason lived only
+   * in a Vercel runtime log, and diagnosing one intermittent failure meant paging through logs that
+   * time out on any query wide enough to find it. Two real causes were sitting there for days:
+   * an Apify actor whose permissions had never been approved, and a 45 s run timeout that a cold
+   * actor could not finish inside.
+   *
+   * Recorded on the plan so the next occurrence explains itself from the row.
+   */
+  const unreadableDetail = unreadable.map((r) => ({
+    handle: r.account.handle,
+    platform: r.account.platform ?? 'instagram',
+    status: r.outcome.status,
+    detail: 'detail' in r.outcome ? r.outcome.detail : null,
+  }))
   const timedOut = polled.length - results.length
 
   // De-duplicated by permalink, which is what makes `postUrl` a hard parse requirement rather than
@@ -717,6 +736,9 @@ async function loadWatchedAccountLeads(
       status: posts.length > 0 ? 'found' : 'nothing_found',
       topics_found: leads.length,
       note: noteParts.join('; '),
+      // ENG-607 — for whoever has to diagnose this, not for the card. `readScanLines` renders
+      // `note` and nothing else, so this rides along in the row without reaching a client.
+      ...(unreadableDetail.length > 0 ? { unreadable: unreadableDetail } : {}),
     },
   }
 }

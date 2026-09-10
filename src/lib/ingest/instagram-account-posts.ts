@@ -86,9 +86,31 @@ import {
  */
 export const ACCOUNT_POSTS_MAX_CHARGE_USD = 0.15
 
-/** The actor's own timeout, and our poll deadline. Kept under the morning's whole footage budget. */
-export const ACCOUNT_POSTS_TIMEOUT_SECS = 45
-export const ACCOUNT_POSTS_WAIT_MS = 50_000
+/**
+ * The actor's own timeout, and our poll deadline.
+ *
+ * ⚠ MEASURED, not guessed. ENG-607: at 45 s the Apify run was being killed BY APIFY mid-scrape —
+ * `[instagram-account-posts] run did not succeed { handle: 'variety', status: 'TIMED-OUT' }` — and
+ * the morning reported that account as one it "could not be read". A different account failed each
+ * run because 45 s sat right on the edge: a cold actor spends much of it booting before it scrapes.
+ *
+ * That is what made the failures look random and account-specific. They were neither.
+ *
+ * ── The chain these two sit in ──
+ *
+ *   ACCOUNT_POSTS_TIMEOUT_SECS   70 s   Apify kills the run
+ *   ACCOUNT_POSTS_WAIT_MS        78 s   we stop listening
+ *   WATCHED_TOTAL_BUDGET_MS      85 s   `withCap` abandons the whole step
+ *
+ * The order matters in both directions. Apify must give up FIRST, or we stop listening to a run
+ * that is still charging and the outcome is `indeterminate` — an unknown effect somebody has to
+ * chase. And the step budget must be last, or `withCap` cuts a run our own wait would have caught.
+ *
+ * `morning-budget.test.ts` asserts the whole chain, for this reader and the TikTok one, because
+ * TikTok's numbers had drifted to a 100 s wait inside a 60 s step budget and nothing noticed.
+ */
+export const ACCOUNT_POSTS_TIMEOUT_SECS = 70
+export const ACCOUNT_POSTS_WAIT_MS = 78_000
 
 
 

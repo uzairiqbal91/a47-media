@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { sourcesForCandidate } from '../morning-validate'
 
 import type { EditorialRoutineRow } from '@/types/database'
+import { planScanSummarySchema } from '../types'
 
 const listWorkspaceFeeds = vi.fn()
 const listFeedArticlesForWorkspace = vi.fn()
@@ -1022,5 +1023,48 @@ describe('the head start names the publication, not the feed slug (ENG-606)', ()
     expect(
       headStartLine({ accounts: ['@a'], firstBy: '@a', hours: 48, publisher: 'thenationalnews-com-arc-outboundfeeds' }),
     ).toMatch(/thenationalnews-com/)
+  })
+})
+
+describe('an unreadable account records WHY, for whoever has to diagnose it (ENG-607)', () => {
+  it('⚠ the reason survives the schema, which strips what it does not declare', () => {
+    /**
+     * Two real causes sat in Vercel runtime logs for days because the plan recorded only WHICH
+     * account failed:
+     *
+     *   [instagram-account-posts] run did not succeed { handle: 'variety', status: 'TIMED-OUT' }
+     *   [tiktok-account-posts] listing failed { error: 'This Actor requires full access…' }
+     *
+     * `planScanSummarySchema` is a plain `z.object`, which STRIPS unknown keys rather than failing
+     * on them — so a field added to the producer and not to the schema is written to nothing and
+     * reported by nothing, silently. This asserts the declaration, not just the producer.
+     */
+    const parsed = planScanSummarySchema.parse({
+      platform: 'instagram_watch',
+      platform_label: 'Watched accounts',
+      status: 'found',
+      topics_found: 3,
+      note: 'read 2 of 3 watched account(s); 1 could not be read (@variety)',
+      unreadable: [
+        { handle: '@variety', platform: 'instagram', status: 'unavailable', detail: 'the read did not complete (TIMED-OUT)' },
+      ],
+    })
+
+    expect(parsed.unreadable).toHaveLength(1)
+    expect(parsed.unreadable?.[0].detail).toContain('TIMED-OUT')
+  })
+
+  it('accepts a missing detail — an indeterminate run may have none', () => {
+    const parsed = planScanSummarySchema.parse({
+      platform: 'instagram_watch',
+      status: 'found',
+      unreadable: [{ handle: '@a', platform: 'tiktok', status: 'indeterminate', detail: null }],
+    })
+    expect(parsed.unreadable?.[0].detail).toBeNull()
+  })
+
+  it('stays absent when every account read', () => {
+    const parsed = planScanSummarySchema.parse({ platform: 'instagram_watch', status: 'found' })
+    expect(parsed.unreadable).toBeUndefined()
   })
 })
