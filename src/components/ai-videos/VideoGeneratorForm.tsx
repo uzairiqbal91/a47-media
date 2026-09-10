@@ -530,13 +530,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-<<<<<<< HEAD
     if (isSubmitting || isImportingReference || promptLength === 0 || promptLength > maxPromptChars) return
-    if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingAudio || isUploadingGemini || isUploadingEditVideo || isUploadingKlingRef || isUploadingMotionVideo || isUploadingMotionImage) return
-=======
-    if (isSubmitting || promptLength === 0 || promptLength > maxPromptChars) return
     if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingR2vVideo || isUploadingAudio || isUploadingGemini || isUploadingEditVideo || isUploadingKlingRef || isUploadingMotionVideo || isUploadingMotionImage) return
->>>>>>> c4f69f56 (Protect WAN reference-video margin with provider usage)
 
     // I2V requires an image
     if (isI2V && !i2vImageUrl) {

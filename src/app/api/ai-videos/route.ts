@@ -846,6 +846,9 @@ export async function POST(req: NextRequest) {
       billing_policy_version: SEEDANCE_25_PRICING_POLICY_VERSION,
       usage_reconciliation_status: 'pending',
     }),
+    ...(hasWan3VideoReference && {
+      usage_reconciliation_status: 'pending' as const,
+    }),
   }))
 
   const { data: insertedRows, error: insertError } = await serviceClient

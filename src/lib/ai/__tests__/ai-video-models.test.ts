@@ -224,6 +224,13 @@ describe('Kling registry entries (ENG-205)', () => {
     expect(calculateVideoCreditCost('seedance-2-0-mini', 5, '720p', 4)).toBe(5)
   })
 
+  it('holds WAN 3.0 reference video at the 15-second allowance and settles from provider usage', () => {
+    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '720P', 15)).toBe(18)
+    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '1080P', 15)).toBe(35)
+    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '720P', 1)).toBe(6)
+    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '1080P', 1)).toBe(11)
+  })
+
   it('settles the measured Standard 720p smoke job at 17 whole credits', () => {
     expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '720p', 454_500)).toBe(17)
   })
