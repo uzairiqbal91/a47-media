@@ -22,6 +22,7 @@ import { clusterByStory, type StoryCluster } from './story-clusters'
 import { applySocialOrigin } from './social-origin'
 import { dismissedFilter, listStoryDismissals } from './watched-story-dismissals'
 import { listOpenLeads, recordLeads, resolveLeads } from './watched-story-leads'
+import { filterStoriesToBeat } from './watched-story-beat'
 import {
   isClearedFootageAccount,
   listRecentReelsForAccount,
@@ -343,7 +344,33 @@ export async function assembleMorningPack(
    * `dismissedFilter` therefore matches on `sameStory` as well as on the url — ENG-600's matcher,
    * reused rather than re-invented.
    */
-  const unreportedSocial = dismissedFilter(originated.unreported, dismissals)
+  const onBeat = dismissedFilter(originated.unreported, dismissals)
+
+  /**
+   * ENG-599's deferred half — a story that is not this newsroom's subject does not reach the card.
+   *
+   * The original deferral said the morning's own model already judges leads against the beat, so a
+   * second pass would duplicate it. ENG-606 made that FALSE for these stories specifically: they no
+   * longer reach the model at all — that was the whole point, because as candidates gate G2 refused
+   * every one. So the section renders raw watch-list output, ranked by agreement and by nothing
+   * else, and measured on THR's real leads that is 24% off-beat on the tightest possible watch
+   * list.
+   *
+   * ⚠ Fails OPEN, and the count is reported rather than hidden. See `watched-story-beat.ts`.
+   */
+  const beatFiltered = await filterStoriesToBeat(onBeat, beat)
+  const unreportedSocial = beatFiltered.kept
+
+  // ENG-599 — "your accounts were busy, just about other things". The requirement behind the count,
+  // stated in the same sentence as the other two ways a morning can come back thin.
+  if (beatFiltered.droppedCount > 0) {
+    watched.summary.note = [
+      watched.summary.note,
+      `${beatFiltered.droppedCount} story(ies) were about something else`,
+    ]
+      .filter(Boolean)
+      .join('; ')
+  }
 
   /**
    * ENG-606 step 4 — the payoff. A story this watch list had days ago, now carried by a paper the

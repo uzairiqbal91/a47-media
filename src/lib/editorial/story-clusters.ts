@@ -147,7 +147,27 @@ export function sameStory(
   const ta = storyTokens(a.caption)
   const tb = storyTokens(b.caption)
   const shared = [...ta].filter((w) => tb.has(w))
-  if (shared.length < STORY_MIN_SHARED_WORDS) return false
+
+  /**
+   * ⚠ The floor SCALES DOWN to the shorter caption. You cannot require six shared words from a
+   * document that only has five.
+   *
+   * Found in production data, 2026-09-11: `"HARRY STYLES STADIUM TOUR 2027"` yields five story
+   * tokens, so `sameStory(post, THE SAME POST)` returned FALSE — a caption too short to reach the
+   * threshold could not match ITSELF. Consequences across four call sites, all silent:
+   *
+   *   · `recordLeads` wrote a NEW lead every morning for it — five rows for one story in one day
+   *   · `clusterByStory` could never group two accounts posting it, so it never earned agreement
+   *   · `dismissedFilter`'s text arm could never suppress it once dismissed
+   *   · `resolveLeads` could never resolve it against an article
+   *
+   * Lowering the bar for a short caption does not loosen the guard: the ratio test below still
+   * applies, and clearing it on a five-token document means the two texts share essentially every
+   * distinctive word they have — which is what being the same story means. A long caption keeps the
+   * full six-word floor, which is what the measured false pair was set against.
+   */
+  const floorWords = Math.min(STORY_MIN_SHARED_WORDS, ta.size, tb.size)
+  if (shared.length < floorWords) return false
 
   const weigh = (words: Iterable<string>) => {
     let total = 0

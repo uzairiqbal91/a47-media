@@ -117,6 +117,39 @@ describe('sameStory', () => {
     expect(sameStory(a, b, w)).toBe(false)
   })
 
+  it('⚠ a SHORT caption can match itself — it could not, and five leads proved it', () => {
+    /**
+     * Found in production data, 2026-09-11. `watched_story_leads` held FIVE rows for one story:
+     *
+     *   HARRY STYLES STADIUM TOUR 2027
+     *
+     * Five story tokens against a floor of six, so `sameStory(post, THE SAME POST)` was false and
+     * `recordLeads` wrote a new lead every morning. A caption too short to reach the threshold
+     * could not match itself, and the same hole sat under `clusterByStory`, `dismissedFilter` and
+     * `resolveLeads`.
+     */
+    const short = post('@variety', 'HARRY STYLES STADIUM TOUR 2027')
+    expect(storyTokens(short.caption).size).toBeLessThan(STORY_MIN_SHARED_WORDS)
+
+    const w = buildWordWeights([short.caption, short.caption])
+    expect(sameStory(short, short, w)).toBe(true)
+  })
+
+  it('⚠ but two DIFFERENT short captions still do not match', () => {
+    // The floor scaling must not become a licence for any two brief posts to group. The ratio test
+    // is what still separates them, and it is doing the work here.
+    const a = post('@a', 'HARRY STYLES STADIUM TOUR 2027')
+    const b = post('@b', 'TAYLOR SWIFT EUROPEAN ARENA DATES 2028')
+    const w = buildWordWeights([a.caption, b.caption])
+    expect(sameStory(a, b, w)).toBe(false)
+  })
+
+  it('a short caption still does not match a long unrelated one', () => {
+    const short = post('@a', 'HARRY STYLES STADIUM TOUR 2027')
+    const w = buildWordWeights([short.caption, DELAYS.caption])
+    expect(sameStory(short, DELAYS, w)).toBe(false)
+  })
+
   it('holds the measured thresholds', () => {
     // Measured against A47's real week: this pair keeps 11/11 verified same-story pairs at every
     // corpus size from 226 posts down to 48, with zero false groups at production sizes.
