@@ -43,6 +43,7 @@ import {
 // this module with `import type`, which is erased, so there is no runtime cycle.
 import {
   readOperatorUrls,
+  type OperatorReadFailureReason,
   type OperatorUrlRead,
   type OperatorVideoReader,
 } from '@/lib/ai/read-operator-url'
@@ -2636,10 +2637,25 @@ async function embedResearchTopic(topic: string): Promise<string | null> {
  * the defect this plan closes, and a refusal that suggests it invites the model to do it anyway.
  */
 function describePinnedReadFailure(
-  failures: Array<{ url: string; reason: string }>,
+  failures: Array<{ url: string; reason: OperatorReadFailureReason }>,
   succeeded: string[],
 ): string {
-  const lines = failures.map((f) => `- ${f.url} — ${PINNED_FAILURE_MESSAGES[f.reason] ?? PINNED_FAILURE_MESSAGES.fetch_failed}`)
+  /**
+   * ENG-592 — `reason` is the typed code, and {@link PINNED_FAILURE_MESSAGES} is total over it, so
+   * a new code is a compile error here rather than a silent `fetch_failed`. It was `Record<string,
+   * string>` with a `??` fallback, which meant a code added anywhere in the taxonomy would have
+   * described itself to the operator as "the site refused the request" — a sentence about a
+   * network error, for a failure that was not one.
+   */
+  const lines = failures.map(
+    // The `Record<OperatorReadFailureReason, string>` above makes a MISSING entry a compile error,
+    // which is the real guard. The `??` stays as a runtime floor because totality is a compile-time
+    // property only: a reason that arrives through an `as` cast, an injected `OperatorVideoReader`,
+    // or a value read back from a durable record would otherwise render the literal string
+    // "undefined" into a refusal a CLIENT reads. A vague sentence is a bad outcome; a broken one is
+    // a different and worse thing.
+    (f) => `- ${f.url} — ${PINNED_FAILURE_MESSAGES[f.reason] ?? 'that link could not be read.'}`,
+  )
   const read = succeeded.length > 0 ? `I did read: ${succeeded.join(', ')}. ` : ''
   return (
     `${read}I could not read ${failures.length === 1 ? 'this link' : 'these links'}:\n${lines.join('\n')}\n` +
@@ -2653,13 +2669,18 @@ function describePinnedReadFailure(
  * timeout, a paywall-shaped 403 and a host we cannot read at all call for three different next moves
  * from the operator, and collapsing them into one message throws that away.
  */
-const PINNED_FAILURE_MESSAGES: Record<string, string> = {
+const PINNED_FAILURE_MESSAGES: Record<OperatorReadFailureReason, string> = {
   invalid_url: 'that is not a URL I can fetch (only http and https on the standard ports).',
   blocked: 'that address is internal or private, so I will not fetch it.',
   social_host: 'that social platform does not let us read posts — paste the text instead.',
   fetch_failed: 'the site refused the request or returned an error.',
   not_html: 'that link is not a web page (it looks like a file or a media asset).',
   too_large: 'the page is too large to read safely.',
+  // ENG-592 — NOT a fact about this page. The page was within its own limit and was abandoned
+  // because other sources in the same request had already spent the shared reading allowance.
+  // Saying "too large" here sent a production investigation at the wrong number for a day.
+  batch_budget_spent: 'I ran out of reading allowance on the other sources in this request before '
+    + 'I finished that one — the page itself is fine. Ask again with fewer links.',
   timeout: 'the site did not respond in time.',
   empty_body: 'the page loaded but had no readable article text (it may need JavaScript or a login).',
   off_topic: 'the page had no usable article text.',

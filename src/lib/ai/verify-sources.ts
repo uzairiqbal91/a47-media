@@ -110,8 +110,8 @@ export const MAX_SOURCE_BYTES = 2_500_000 // 2.5 MB
  *
  *   `budget.used` is SHARED and charged per chunk, so when the pool can demand more than the batch
  *   allows (4 workers × 2.5 MB = 10 MB against 4 MB), workers reject each other. A 400 KB page —
- *   a sixth of the per-source cap, entirely readable — dies with `too_large` because two siblings
- *   spent the allowance first. At the old 4 × 1 MB = 4 MB the two were exactly equal and a full
+ *   a sixth of the per-source cap, entirely readable — dies with `batch_budget_spent`
+ *   because two siblings spent the allowance first. At the old 4 × 1 MB = 4 MB the two were exactly equal and a full
  *   concurrent round could always complete; leaving the batch behind made that starvation the
  *   normal case rather than the edge.
  *
@@ -252,7 +252,8 @@ export type RejectionReasonCode =
   | 'social_host' // final resolved host is on the social denylist
   | 'fetch_failed' // network error, or a non-2xx HTTP status
   | 'not_html' // content-type is neither text/html nor text/plain
-  | 'too_large' // body exceeded the per-source cap or the batch budget (rejected, not truncated)
+  | 'too_large' // THIS page exceeded the per-source cap (rejected, not truncated)
+  | 'batch_budget_spent' // this page fits; siblings in the same call spent the shared allowance
   | 'timeout' // the per-item fetch+dns race exceeded the deadline
   | 'empty_body' // fetched HTML/text but no extractable body text
   | 'off_topic' // the judge returned a real verdict that is not "supports"
@@ -264,6 +265,14 @@ class SourceRejection extends Error {
     public readonly code: RejectionReasonCode,
     public readonly finalUrl: string,
     public readonly httpStatus: number | null,
+    /** Bytes counted when a size limit rejected this read. See {@link RejectedSource.observedBytes}. */
+    public readonly observedBytes?: number,
+    /** The limit those bytes were measured against. See {@link RejectedSource.limitBytes}. */
+    public readonly limitBytes?: number,
+    /** Server-declared `content-length`, when THAT refused the page. See {@link RejectedSource.declaredBytes}. */
+    public readonly declaredBytes?: number,
+    /** Shared batch spend at rejection. See {@link RejectedSource.batchBytes}. */
+    public readonly batchBytes?: number,
   ) {
     super(code)
     this.name = 'SourceRejection'
@@ -348,6 +357,38 @@ export interface RejectedSource {
   reason: RejectionReasonCode
   /** The HTTP status when a response was received, else null. */
   httpStatus: number | null
+  /**
+   * Bytes WE COUNTED, decompressed, at the moment a size limit rejected this read — `total` for
+   * `too_large`, `budget.used` for `batch_budget_spent`. Absent for every other reason.
+   *
+   * ENG-592: without this the refusal is undiagnosable. A page measured at 1.65 MB locally was
+   * refused as `too_large` in production against a 2.5 MB cap, and because the count was thrown
+   * away there was no way to tell 2.6 MB from 26 MB — or to tell a genuinely huge page from a
+   * bot-mitigation body we never expected. Never size a cap without this number in hand.
+   *
+   * ⚠ NEVER SET FROM `content-length` — that is {@link declaredBytes}, and it is a different unit.
+   * Putting both in one field would rebuild, in the fix, the exact defect the fix is for: a number
+   * that does not say what it measured.
+   */
+  observedBytes?: number
+  /**
+   * What the SERVER claimed in `content-length`, when that alone was enough to refuse the page.
+   *
+   * Kept apart from {@link observedBytes} for two reasons, both of which make it a weaker fact:
+   * it is the WIRE size on a compressed response while everything else here counts decompressed
+   * bytes, and it is attacker-controlled. We never streamed this body, so no measurement exists.
+   */
+  declaredBytes?: number
+  /** The per-source limit {@link observedBytes} was measured against, so the pair reads as a sentence. */
+  limitBytes?: number
+  /**
+   * The SHARED batch spend at the moment `batch_budget_spent` fired, against {@link MAX_BATCH_BYTES}.
+   *
+   * Its own field because it is a fact about the whole call, not about this source — and because
+   * four pool workers mutate the counter concurrently, so it is the one number here that another
+   * request may have moved between the increment and the throw.
+   */
+  batchBytes?: number
 }
 
 export interface VerifySourcesResult {
@@ -398,6 +439,27 @@ export interface ByteBudget {
 
 
 /**
+ * The size facts a rejection carries, as a spreadable object — one place, four call sites.
+ *
+ * ENG-592 review: this conditional-spread was written out four times across two files, and a third
+ * size dimension (`declaredBytes`) had already been added to only some of them. Keys are omitted
+ * rather than set to `undefined` so a `console.warn` payload stays free of empty fields.
+ */
+export function rejectionByteFields(source: {
+  observedBytes?: number
+  declaredBytes?: number
+  limitBytes?: number
+  batchBytes?: number
+}): Record<string, number> {
+  return {
+    ...(source.observedBytes === undefined ? {} : { observedBytes: source.observedBytes }),
+    ...(source.declaredBytes === undefined ? {} : { declaredBytes: source.declaredBytes }),
+    ...(source.limitBytes === undefined ? {} : { limitBytes: source.limitBytes }),
+    ...(source.batchBytes === undefined ? {} : { batchBytes: source.batchBytes }),
+  }
+}
+
+/**
  * Best-effort body cancel so a rejected response does not leak its socket.
  *
  * BOTH failure shapes are swallowed, and they are genuinely different: `cancel()` throws
@@ -406,6 +468,27 @@ export interface ByteBudget {
  * unhandled rejection, which in a worker pool surfaces as a process-level error unrelated to the
  * request that caused it. Hence the `.catch` as well as the `try`.
  */
+/**
+ * The same best-effort cancel, for a reader rather than a response.
+ *
+ * ⚠ NOT `await reader.cancel()`. ENG-592 review: an `await` here propagates a rejecting cancel out
+ * of `fetchAndExtract` BEFORE the `SourceRejection` is constructed, so `fetchSourcePage`'s catch
+ * sees a plain error and reports `fetch_failed` — "the site refused the request or returned an
+ * error", a network sentence for a size event, with none of the byte counts this unit exists to
+ * record. Exactly the wrong-vocabulary defect the reason split was written to remove, reintroduced
+ * by the cleanup call.
+ *
+ * Both failure shapes are swallowed for the reason {@link cancelBody} documents: `cancel()` throws
+ * synchronously on some states and returns a rejected promise on others.
+ */
+function cancelReader(reader: ReadableStreamDefaultReader<Uint8Array>): void {
+  try {
+    void reader.cancel().catch(() => {})
+  } catch {
+    /* already consumed / cancelled */
+  }
+}
+
 function cancelBody(res: Response): void {
   try {
     void res.body?.cancel().catch(() => {})
@@ -633,8 +716,8 @@ async function fetchAndExtract(
    *
    * Without this, an over-cap body is streamed to `MAX_SOURCE_BYTES` and every one of those bytes
    * permanently charges the SHARED batch budget before the rejection fires — so one junk page taxes
-   * every sibling read in the same call, and `too_large` starts meaning "a sibling exhausted the
-   * allowance" instead of "this page is too big". Checking the declared length costs nothing and
+   * every sibling read in the same call and its siblings start being refused
+   * `batch_budget_spent` for an allowance THIS page spent. Checking the declared length costs nothing and
    * removes that whole class.
    *
    * ⚠ IT MAY ONLY EVER REJECT, NEVER ADMIT. The header is attacker-controlled, and on a compressed
@@ -644,8 +727,10 @@ async function fetchAndExtract(
    */
   const declared = Number(res.headers.get('content-length'))
   if (Number.isFinite(declared) && declared > MAX_SOURCE_BYTES) {
-    await res.body?.cancel().catch(() => undefined)
-    throw new SourceRejection('too_large', finalUrl, httpStatus)
+    cancelBody(res)
+    // `declared`, not `observedBytes`: nothing was streamed, so there is no measurement — only
+    // the server's (attacker-controlled, wire-size) claim. See RejectedSource.declaredBytes.
+    throw new SourceRejection('too_large', finalUrl, httpStatus, undefined, MAX_SOURCE_BYTES, declared)
   }
 
   const reader = res.body?.getReader()
@@ -658,9 +743,68 @@ async function fetchAndExtract(
     if (!value) continue
     total += value.length
     budget.used += value.length
-    if (total > MAX_SOURCE_BYTES || budget.used > MAX_BATCH_BYTES) {
-      await reader.cancel()
-      throw new SourceRejection('too_large', finalUrl, httpStatus)
+    /**
+     * TWO LIMITS, TWO CAUSES, TWO CODES — they were one `too_large` until ENG-592.
+     *
+     * The per-source arm says "this page is bigger than we will ever read". The batch arm says
+     * "this page is fine; its siblings already spent the shared allowance". Collapsing them told
+     * the operator the page was too large when the page was 1.65 MB against a 2.5 MB cap, which
+     * sent a whole investigation at the wrong number. The docblock on {@link MAX_BATCH_BYTES}
+     * predicted exactly this ("a 400 KB page … dies with `batch_budget_spent` because two siblings
+     * spent the allowance first"); it just had no code to say it with.
+     *
+     * ⚠ PER-SOURCE IS TESTED FIRST, AND THAT ORDER IS NOT A GUARANTEE. Both counters advance by the
+     * same chunk, so the per-source arm can only win while the batch still has more than
+     * `MAX_SOURCE_BYTES` of room. Once siblings have spent past `MAX_BATCH_BYTES - MAX_SOURCE_BYTES`
+     * (7.5 MB of 10 MB today), a genuinely enormous page trips the BATCH arm first and is reported
+     * as "the page itself is fine". The ordering makes the right code more likely, not certain —
+     * an earlier draft of this comment claimed the unconditional form, which was simply false.
+     * `declaredBytes` from the content-length pre-check is the only thing that names a huge page
+     * with certainty, and only for hosts that declare a length.
+     */
+    if (total > MAX_SOURCE_BYTES) {
+      cancelReader(reader)
+      /**
+       * ⚠ THE BYTES STAY CHARGED, AND THAT IS DELIBERATE. Reviewed and declined, ENG-592.
+       *
+       * The review proposed `budget.used -= total` here, on the reasoning that a rejected page
+       * contributed nothing the batch should be billed for. The observation behind it is real:
+       * four chunked over-cap pages (no `content-length`, so the zero-cost pre-check cannot fire)
+       * can spend the entire 10 MB batch and leave a readable 400 KB article refused
+       * `batch_budget_spent` — told "the page itself is fine" while the actual culprit is a
+       * different link the operator is never shown.
+       *
+       * But {@link MAX_BATCH_BYTES} bounds WORK, not memory, and those bytes were genuinely
+       * fetched. Refunding them makes the bound refundable: a widening ladder that refills to 20
+       * results could stream 20 × 2.5 MB while the counter reports it never passed 10 MB, on a
+       * path that is paid for and time-bounded. Trading a misleading message for an unbounded
+       * fetch is the wrong trade, and it is not one an observability change should make quietly.
+       *
+       * What this unit does instead is make the situation legible: `batch_budget_spent` now
+       * carries both this page's size and the batch spend, so the log says which of the two facts
+       * is doing the work. Filed as its own decision rather than smuggled in here.
+       */
+      throw new SourceRejection('too_large', finalUrl, httpStatus, total, MAX_SOURCE_BYTES)
+    }
+    if (budget.used > MAX_BATCH_BYTES) {
+      cancelReader(reader)
+      /**
+       * `observedBytes` is THIS PAGE, not the batch — the operator sentence for this code says
+       * "the page itself is fine", and a number about everyone else's spend cannot substantiate
+       * that. The shared counter travels beside it under its own name, so the two facts the
+       * message asserts ("this page was small" / "the allowance was gone") each carry their own
+       * measurement. `budget.used` is also mutated concurrently by the other pool workers, which
+       * is a second reason it must never be the field named after this source.
+       */
+      throw new SourceRejection(
+        'batch_budget_spent',
+        finalUrl,
+        httpStatus,
+        total,
+        MAX_SOURCE_BYTES,
+        undefined,
+        budget.used,
+      )
     }
     chunks.push(value)
   }
@@ -760,7 +904,13 @@ export async function fetchSourcePage(
     if (e instanceof SourceRejection) {
       return {
         ok: false,
-        rejected: { url, finalUrl: e.finalUrl || url, reason: e.code, httpStatus: e.httpStatus },
+        rejected: {
+          url,
+          finalUrl: e.finalUrl || url,
+          reason: e.code,
+          httpStatus: e.httpStatus,
+          ...rejectionByteFields(e),
+        },
       }
     }
     // Defensive: any non-typed throw becomes a fetch failure rather than escaping the caller's pool.
@@ -858,13 +1008,15 @@ async function verifyOne(
 }
 
 /** Emit exactly ONE structured server log line per rejected candidate (R7). Carries the typed reason,
- *  the final URL, and the HTTP status ONLY — never page-derived text. */
+ *  the final URL, the HTTP status, and — for a size rejection — the byte counts. Never page-derived
+ *  text: a byte COUNT is metadata, the bytes themselves are not, and only the count is logged. */
 function logRejection(rejected: RejectedSource, taskId: string | undefined): void {
   console.warn('[verify-sources] source rejected', {
     taskId: taskId ?? null,
     reason: rejected.reason,
     finalUrl: rejected.finalUrl,
     httpStatus: rejected.httpStatus,
+    ...rejectionByteFields(rejected),
   })
 }
 
