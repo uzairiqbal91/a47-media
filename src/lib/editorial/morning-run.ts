@@ -5,6 +5,7 @@ import type { EditorialRoutineRow } from '@/types/database'
 
 import { assessPackThinness, type MorningPack } from './morning-pack'
 import { assembleMorningPack } from './morning-pack-loader'
+import { closeResolvedLeads } from './watched-story-leads'
 import {
   MORNING_MAX_TOKENS,
   MORNING_MODEL,
@@ -371,6 +372,18 @@ async function planTheDay(
       summary: { reason: written.reason },
     }
   }
+
+  /**
+   * ENG-606 step 4 — close the leads the press caught up with, AFTER the plan row exists.
+   *
+   * ⚠ Ordering, not tidiness. Closing during pack assembly would mean a run that then failed had
+   * dropped the story from the section as "reported" while no card ever showed it as a credited
+   * pick — losing it in both directions, which is the one outcome worth ordering the writes for.
+   *
+   * Past `written.written`, so a run that lost the propose to a second writer leaves the leads open
+   * for whoever did write the plan.
+   */
+  await closeResolvedLeads(client, { resolved: pack.resolvedLeads ?? [], now })
 
   await finishRoutineRun(client, runId, {
     status: 'succeeded',

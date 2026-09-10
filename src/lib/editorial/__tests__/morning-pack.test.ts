@@ -91,15 +91,37 @@ function routine(over: Partial<EditorialRoutineRow> = {}): EditorialRoutineRow {
   } as EditorialRoutineRow
 }
 
-/** Only the two tables the pack reads directly; everything else is a mocked module. */
-function stubClient(rows: { content_outputs?: unknown[]; daily_plan_items?: unknown[] } = {}) {
-  const table = (name: 'content_outputs' | 'daily_plan_items') => {
+/**
+ * The tables the pack reads directly; everything else is a mocked module.
+ *
+ * ⚠ The chain must answer every builder method the pack actually calls, and it is `await`-able at
+ * the end of ANY of them — `listStoryDismissals` and `listOpenLeads` finish on `.eq()` and `.gte()`
+ * rather than on `.limit()`. A chain that only resolves at `.limit()` throws
+ * "…is not a function" the moment a new read is added, which is what ENG-606 hit.
+ */
+function stubClient(
+  rows: {
+    content_outputs?: unknown[]
+    daily_plan_items?: unknown[]
+    watched_story_dismissals?: unknown[]
+    watched_story_leads?: unknown[]
+  } = {},
+) {
+  const table = (name: keyof typeof rows) => {
+    const result = { data: rows[name] ?? [], error: null }
     const chain = {
       select: () => chain,
       eq: () => chain,
       gte: () => chain,
+      is: () => chain,
+      in: () => chain,
       order: () => chain,
-      limit: async () => ({ data: rows[name] ?? [], error: null }),
+      limit: async () => result,
+      insert: async () => ({ error: null }),
+      update: () => chain,
+      // Awaiting the builder itself is how the Supabase client is used when there is no terminal
+      // method — `.eq(...)` and `.gte(...)` are the last links in two of these reads.
+      then: (resolve: (value: typeof result) => unknown) => Promise.resolve(result).then(resolve),
     }
     return chain
   }

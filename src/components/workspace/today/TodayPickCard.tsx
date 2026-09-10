@@ -22,6 +22,7 @@ import {
   type FootageView,
 } from './today-copy'
 import { TodaySources } from './TodaySources'
+import { headStartLine } from './today-copy'
 
 /**
  * ENG-533 (ENG-529 U3) — one pick on the morning card.
@@ -60,6 +61,22 @@ export /**
  */
 function readSourceCount(sources: unknown): number {
   return Array.isArray(sources) ? sources.length : 0
+}
+
+/**
+ * ENG-606 step 4 — did this newsroom's accounts have the story before the paper did?
+ *
+ * Read through the schema rather than reached into: `material` is jsonb and a row may predate the
+ * key entirely. An unreadable or absent value means an ordinary pick, which is the reading that
+ * makes the card claim LESS rather than more.
+ */
+function readHeadStart(material: unknown): { accounts: string[]; firstBy: string; hours: number; publisher: string } | null {
+  const parsed = itemMaterialSchema.safeParse(material ?? {})
+  if (!parsed.success || !parsed.data.head_start) return null
+  const head = parsed.data.head_start
+  // A recorded zero would mean the run measured no lead. It never writes one, and rendering
+  // "0 hours before Gulf News" for a corrupt row is worse than saying nothing.
+  return head.hours > 0 ? head : null
 }
 
 function readFootage(material: unknown): FootageView | null {
@@ -149,6 +166,7 @@ export function TodayPickCard({
    * about to tell that client "your watched accounts have it".
    */
   const unmakeable = readSourceCount(item.sources) === 0
+  const headStart = readHeadStart(item.material)
 
   /**
    * Drop stays available until the piece is finished.
@@ -203,6 +221,15 @@ export function TodayPickCard({
       <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground">
         <span className="font-semibold text-foreground">Because:</span> {item.reason}
       </p>
+
+      {/* ENG-606 step 4 — the sentence the watch list exists for. Above the sources, because it is
+          about how this story REACHED the card rather than about what backs it, and a client who
+          reads one line reads this one. */}
+      {headStart && (
+        <p className="mt-2 text-[12px] font-medium leading-relaxed text-foreground">
+          {headStartLine(headStart)}
+        </p>
+      )}
 
       <TodaySources sources={item.sources} label={SOURCE_LABELS.making} />
 
@@ -363,7 +390,10 @@ export function TodayPickCard({
                 type="button"
                 disabled={busy || blocked}
                 aria-pressed={active && !blocked}
-                title={blocked ? 'Nobody has reported this yet, so there is nothing to cite.' : undefined}
+                // ENG-606 — was "Nobody has reported this yet, so there is nothing to cite." That
+                // named the U7b case, which never rendered. `blocked` is the ORDINARY sourceless
+                // pick, and the tooltip has to describe why the button is actually off.
+                title={blocked ? 'There is no source to cite for this one, so it cannot be made.' : undefined}
                 onClick={() => (option === 'swap' ? onOpenSwap() : onDecide(option))}
                 className={`min-h-[44px] flex-1 rounded-md text-[13px] font-semibold capitalize transition-colors disabled:opacity-50 ${
                   active

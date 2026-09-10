@@ -407,6 +407,17 @@ function toDraft(entry: ResolvedPick): PlanItemDraft {
     risk_flag: entry.riskFlag,
     risk_note: entry.riskNotes.length > 0 ? entry.riskNotes.join(' ') : null,
     material: {
+      /**
+       * ENG-606 step 4 — the credit, recorded so the card can say it.
+       *
+       * On `material` rather than derived at render time for the reason every other sentence on
+       * this screen is: it is a statement about THIS morning. A client who dismisses the lead at
+       * lunchtime must not find the pick has quietly stopped saying they had it first.
+       *
+       * Absent unless the run actually matched a lead, so a card claims a head start only where
+       * one was measured.
+       */
+      ...(entry.candidate.headStart ? { head_start: entry.candidate.headStart } : {}),
       footage: {
         status: entry.footageStatus,
         source_post_url: entry.footage?.postUrl ?? null,

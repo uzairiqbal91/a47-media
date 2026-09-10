@@ -1461,6 +1461,63 @@ async function renderCardWith(payload: TodayView) {
   return utils
 }
 
+describe('the head start (ENG-606 step 4)', () => {
+  /**
+   * The sentence the watch list exists for. A story nobody had reported on Wednesday comes back as
+   * an ordinary makeable piece on Friday, and the card says who had it first.
+   */
+  const credited = (headStart: unknown) =>
+    view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'pick-1',
+            headline: 'Jenny Slate joins Dylan O’Brien in Hulu comedy pilot',
+            reason: 'A casting story your readers follow.',
+            // A real source: this is the point of step 4 — the story is MAKEABLE now.
+            sources: [{ url: 'https://gulfnews.com/entertainment/lex', title: 'Gulf News' }],
+            material: { head_start: headStart },
+          }),
+        ],
+        events: [],
+      },
+    })
+
+  it('credits the accounts that had it first', async () => {
+    const v = credited({ accounts: ['@deadline', '@variety'], firstBy: '@deadline', hours: 48, publisher: 'Gulf News' })
+    serve(v)
+    await renderCard(v)
+
+    expect(
+      await screen.findByText('2 of your accounts had this 2 days before Gulf News.'),
+    ).toBeInTheDocument()
+    // Still an ordinary pick: it has a source and it can be made.
+    expect(screen.getAllByRole('button', { name: /^keep$/i })[0]).not.toBeDisabled()
+  })
+
+  it('⚠ says nothing when the measured head start is zero', async () => {
+    /**
+     * `headStartHours` returns null when the ARTICLE came first, and the run records no credit at
+     * all — so a zero here means a corrupt row. "0 hours before Gulf News" would tell a client they
+     * broke a story they in fact followed.
+     */
+    const v = credited({ accounts: ['@deadline'], firstBy: '@deadline', hours: 0, publisher: 'Gulf News' })
+    serve(v)
+    await renderCard(v)
+
+    await screen.findByText('Jenny Slate joins Dylan O’Brien in Hulu comedy pilot')
+    expect(screen.queryByText(/before Gulf News/)).not.toBeInTheDocument()
+  })
+
+  it('leaves an ordinary pick uncredited', async () => {
+    serve(view())
+    await renderCard(view())
+    await screen.findByText('UAE banks told to publish fee tables in full')
+    expect(screen.queryByText(/had this .* before /)).not.toBeInTheDocument()
+  })
+})
+
 describe('a pick with nothing to cite (ENG-606)', () => {
   /**
    * ⚠ This block replaced U7b's, which asserted a capability that never once rendered.
