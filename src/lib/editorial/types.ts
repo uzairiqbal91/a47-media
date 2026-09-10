@@ -569,6 +569,24 @@ export type OffLimitsPatch = z.infer<typeof offLimitsPatchSchema>
  */
 export const WATCHED_ACCOUNTS_MAX = 10
 
+/**
+ * ENG-558 — accounts READ for ideas each morning, and how many of each account's posts.
+ *
+ * Separate from `MAX_FOOTAGE_ACCOUNTS` because they bound different lists and different money: that
+ * one caps the accounts whose CLIPS we may cut, this one caps the accounts we merely read. A client
+ * may watch a dozen competitors and license none of them.
+ *
+ * ⚠ ENG-596 MOVED IT HERE, FROM `morning-pack.ts`, BECAUSE THE WIZARD NOW SAYS IT.
+ *
+ * {@link WATCHED_ACCOUNTS_MAX} is how many a client may STORE; this is how many a morning READS,
+ * and they are different numbers. The setup screen has to state that difference or ticking a sixth
+ * account looks like it did something and did nothing. `morning-pack.ts` re-exports it, so every
+ * existing import is unchanged — but a CLIENT COMPONENT reads it now, and `morning-pack.ts` is not
+ * a module a client component may import from. This repo has failed three deployments on exactly
+ * that edge (see `primary-beats.ts`), and `tsc` and vitest are both green while it is broken.
+ */
+export const MAX_WATCHED_ACCOUNTS = 5
+
 export const clearedFootageAccountSchema = z.object({
   platform: z.literal('instagram'),
   handle: z.string().min(1).max(200),

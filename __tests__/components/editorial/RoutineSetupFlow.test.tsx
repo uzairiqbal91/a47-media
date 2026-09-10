@@ -18,7 +18,12 @@ const push = vi.fn()
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
 
 import { RoutineSetupFlow } from '@/components/editorial/RoutineSetupFlow'
-import { ROUTINE_DEFAULTS, OFF_LIMITS_KEYS, WATCHED_ACCOUNTS_MAX } from '@/lib/editorial/types'
+import {
+  ROUTINE_DEFAULTS,
+  OFF_LIMITS_KEYS,
+  WATCHED_ACCOUNTS_MAX,
+  MAX_WATCHED_ACCOUNTS,
+} from '@/lib/editorial/types'
 import { OFF_LIMITS_PROMPTS, ROUTINE_OFF_LIMITS_PREFIX } from '@/lib/editorial/off-limits'
 
 const WS = '11111111-1111-4111-8111-111111111111'
@@ -180,6 +185,27 @@ describe('Accounts we watch (ENG-596)', () => {
     expect(screen.getAllByLabelText(/^Instagram handle /)).toHaveLength(WATCHED_ACCOUNTS_MAX)
     expect(screen.getByRole('button', { name: /Add an account/ })).toBeDisabled()
     expect(screen.getByText(new RegExp(`${WATCHED_ACCOUNTS_MAX} accounts`))).toBeInTheDocument()
+  })
+
+  it('says how many accounts the morning ACTUALLY reads, when that is fewer than are ticked', async () => {
+    /**
+     * ⚠ TWO DIFFERENT NUMBERS. `WATCHED_ACCOUNTS_MAX` (10) is how many a client may STORE;
+     * `MAX_WATCHED_ACCOUNTS` (5) is how many a morning READS. A client could hold ten and the
+     * morning read the first five in stored order every day — so ticking a sixth looked like it
+     * did something and did nothing, with nothing on screen saying otherwise.
+     */
+    await toWatchlist()
+    const add = screen.getByRole('button', { name: /Add an account/ })
+    for (let i = 0; i < MAX_WATCHED_ACCOUNTS + 1; i += 1) fireEvent.click(add)
+    for (let i = 0; i < MAX_WATCHED_ACCOUNTS + 1; i += 1) {
+      fireEvent.change(screen.getByLabelText(`Instagram handle ${i + 1}`), {
+        target: { value: `@account${i}` },
+      })
+    }
+
+    expect(
+      screen.getByText(new RegExp(`each morning I read the first\\s+${MAX_WATCHED_ACCOUNTS}`, 'i')),
+    ).toBeInTheDocument()
   })
 
   it('a new row claims no footage licence', async () => {
