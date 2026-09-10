@@ -594,7 +594,30 @@ export function TodayCard({
           ABOVE the receipt and above the backups, because it is the day's news rather than the
           day's reasoning: a client scanning the card should meet it before "what we looked at".
           Below the pieces, because nothing here can be made and the makeable work comes first. */}
-      {plan && <TodayUnreportedStories context={plan.context} />}
+      {plan && (
+        <TodayUnreportedStories
+          context={plan.context}
+          /* Read-only on a past card, like every other control here: a settled day is not one a
+             client should still be editing. */
+          onDismiss={
+            view.historical
+              ? undefined
+              : async (story) => {
+                  const res = await post(`/api/w/${workspaceId}/today/watch-list/dismiss`, {
+                    postUrl: story.postUrl,
+                    title: story.title,
+                  })
+                  if (!res.ok) {
+                    setRefusal(res.error ?? 'I could not put that aside just now.')
+                    // Rethrown so the section puts the row back rather than leaving the client
+                    // believing a decision was recorded that never was.
+                    throw new Error(res.error ?? 'dismiss failed')
+                  }
+                  await refresh()
+                }
+          }
+        />
+      )}
 
       {plan && <TodayResearchReceipt context={plan.context} />}
 

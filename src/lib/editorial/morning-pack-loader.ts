@@ -20,6 +20,7 @@ import {
 import { readRecentTikTokPostsForAccount } from '@/lib/ingest/tiktok-account-posts'
 import { clusterByStory, type StoryCluster } from './story-clusters'
 import { applySocialOrigin } from './social-origin'
+import { dismissedFilter, listStoryDismissals } from './watched-story-dismissals'
 import {
   isClearedFootageAccount,
   listRecentReelsForAccount,
@@ -300,11 +301,12 @@ export async function assembleMorningPack(
   // ENG-558 — the watched accounts are read ALONGSIDE the footage fetch, not after it. The two
   // filter the same list on different ticks and neither depends on the other's result, so running
   // them in series would add a minute to every morning for no reason.
-  const [recentOutput, recentPicks, footage, watched] = await Promise.all([
+  const [recentOutput, recentPicks, footage, watched, dismissals] = await Promise.all([
     readRecentOutput(client, routine.client_workspace_id, now),
     readRecentPicks(client, routine.client_workspace_id, now),
     loadFootageCandidates(client, { routine, accounts: clearedAccounts ?? [] }),
     loadWatchedAccountLeads(clearedAccounts, sink),
+    listStoryDismissals(client, routine.client_workspace_id),
   ])
 
   const { timezone } = resolveRoutineTimezone(routine)
@@ -327,11 +329,25 @@ export async function assembleMorningPack(
    */
   const originated = applySocialOrigin(watched.clusters, candidates)
 
+  /**
+   * ENG-606 (U10) — a story the client dismissed does not come back tomorrow.
+   *
+   * ⚠ This is the half that makes dismiss mean anything. The watched-account read covers the last
+   * 24 hours, so this morning's post is still in range at the next run and the story is
+   * re-detected — usually under a DIFFERENT lead post, because a post gains engagement overnight
+   * and `clusterByStory` leads with the biggest. Matching on the permalink alone would hand the
+   * client back the story they put aside, which is the complaint again.
+   *
+   * `dismissedFilter` therefore matches on `sameStory` as well as on the url — ENG-600's matcher,
+   * reused rather than re-invented.
+   */
+  const unreportedSocial = dismissedFilter(originated.unreported, dismissals)
+
   return {
     routineId: routine.id,
     workspaceId: routine.client_workspace_id,
     candidates: originated.candidates,
-    unreportedSocial: originated.unreported,
+    unreportedSocial,
     feedsRead,
     unsearchedPlatforms,
     candidatesCapped,
