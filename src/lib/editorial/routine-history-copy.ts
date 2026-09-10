@@ -32,7 +32,13 @@ const FIELD_LABELS: Readonly<Record<string, string>> = Object.freeze({
   publish_enabled: 'Publishing',
   platforms: 'Where it posts',
   scan_platforms: 'Which sites it scans for trends',
-  cleared_footage_accounts: 'Instagram accounts we may use clips from',
+  // ENG-597, found on prod: this label predates ENG-557's split and was never revisited. The
+  // column is now the WATCH LIST — `read_for_ideas` is the default and `clips_allowed` the
+  // exception — so adding an account we may only READ wrote "Instagram accounts we may use clips
+  // from: was none, now 1 account" into the permanent trail. That is a §8 licence claim about a
+  // licence nobody granted, recorded somewhere a client cannot correct it. The same false claim
+  // was fixed in the review sentences (ENG-596); this copy was the half nothing tested.
+  cleared_footage_accounts: 'Instagram accounts we watch',
   feeds: 'Publications this newsroom reads',
   'format_preferences.prefer_clip_reel': 'Prefer video reels',
   'off_limits.war_conflict': 'Off limits — war and conflict',

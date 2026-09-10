@@ -105,3 +105,24 @@ describe('actorLabel', () => {
     expect(actorLabel(entry({ actorKind: 'system', actorName: null }))).toBe('Automatic')
   })
 })
+
+describe('the watch-list label does not claim a footage licence (ENG-597)', () => {
+  /**
+   * Found on production, 2026-09-10. Adding `@variety` — `read_for_ideas: true`,
+   * `clips_allowed: false` — wrote *"Instagram accounts we may use clips from: was none, now 1
+   * account"* into the change history. That is a §8 licence claim about a licence nobody granted,
+   * recorded in the one place a client cannot correct it.
+   *
+   * The label predates ENG-557's split of watching from licensing and was never revisited. The
+   * same false claim was caught in the review sentences under ENG-596; this copy was the half
+   * nothing tested.
+   */
+  it('names the column for what it now is — the watch list', () => {
+    expect(fieldLabel('cleared_footage_accounts')).toBe('Instagram accounts we watch')
+  })
+
+  it('never words a watch-list change as permission to use clips', () => {
+    const label = fieldLabel('cleared_footage_accounts')
+    expect(label).not.toMatch(/clip|licence|license|permission|footage/i)
+  })
+})
