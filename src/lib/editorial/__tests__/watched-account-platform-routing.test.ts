@@ -16,17 +16,17 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const listRecentPostsForAccount = vi.hoisted(() => vi.fn())
-const listRecentTikTokPostsForAccount = vi.hoisted(() => vi.fn())
+const readRecentPostsForAccount = vi.hoisted(() => vi.fn())
+const readRecentTikTokPostsForAccount = vi.hoisted(() => vi.fn())
 const listRecentReelsForAccount = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/ingest/instagram-account-posts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/ingest/instagram-account-posts')>()
-  return { ...actual, listRecentPostsForAccount }
+  return { ...actual, readRecentPostsForAccount }
 })
 vi.mock('@/lib/ingest/tiktok-account-posts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/ingest/tiktok-account-posts')>()
-  return { ...actual, listRecentTikTokPostsForAccount }
+  return { ...actual, readRecentTikTokPostsForAccount }
 })
 vi.mock('@/lib/clip-reel/fetch-instagram-clip', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/clip-reel/fetch-instagram-clip')>()
@@ -61,27 +61,27 @@ const post = (url: string) => ({
 const sink = { service: {} as never, workspaceId: 'ws-1', actorUserId: 'user-1' }
 
 beforeEach(() => {
-  listRecentPostsForAccount.mockReset().mockResolvedValue([])
-  listRecentTikTokPostsForAccount.mockReset().mockResolvedValue([])
+  readRecentPostsForAccount.mockReset().mockResolvedValue({ status: 'nothing_in_window', posts: [] })
+  readRecentTikTokPostsForAccount.mockReset().mockResolvedValue({ status: 'nothing_in_window', posts: [] })
   listRecentReelsForAccount.mockReset().mockResolvedValue([])
 })
 
 describe('reading watched accounts', () => {
   it('sends a TikTok handle to TikTok and never to Instagram', async () => {
-    listRecentTikTokPostsForAccount.mockResolvedValue([post('https://www.tiktok.com/@rival/video/1')])
+    readRecentTikTokPostsForAccount.mockResolvedValue({ status: 'ok', posts: [post('https://www.tiktok.com/@rival/video/1')] })
     await readPostsForWatchedAccount(account({ platform: 'tiktok' }), sink as never)
 
-    expect(listRecentTikTokPostsForAccount).toHaveBeenCalledTimes(1)
+    expect(readRecentTikTokPostsForAccount).toHaveBeenCalledTimes(1)
     // The whole point. One wrong call here is a billed run returning a stranger's posts.
-    expect(listRecentPostsForAccount).not.toHaveBeenCalled()
+    expect(readRecentPostsForAccount).not.toHaveBeenCalled()
   })
 
   it('sends an Instagram handle to Instagram and never to TikTok', async () => {
-    listRecentPostsForAccount.mockResolvedValue([post('https://instagram.com/p/a')])
+    readRecentPostsForAccount.mockResolvedValue({ status: 'ok', posts: [post('https://instagram.com/p/a')] })
     await readPostsForWatchedAccount(account({ platform: 'instagram' }), sink as never)
 
-    expect(listRecentPostsForAccount).toHaveBeenCalledTimes(1)
-    expect(listRecentTikTokPostsForAccount).not.toHaveBeenCalled()
+    expect(readRecentPostsForAccount).toHaveBeenCalledTimes(1)
+    expect(readRecentTikTokPostsForAccount).not.toHaveBeenCalled()
   })
 
   it('treats a row with NO platform as Instagram', async () => {
@@ -90,20 +90,20 @@ describe('reading watched accounts', () => {
     const legacy = { handle: '@legacy', read_for_ideas: true, clips_allowed: false } as ClearedFootageAccount
     await readPostsForWatchedAccount(legacy, sink as never)
 
-    expect(listRecentPostsForAccount).toHaveBeenCalledTimes(1)
-    expect(listRecentTikTokPostsForAccount).not.toHaveBeenCalled()
+    expect(readRecentPostsForAccount).toHaveBeenCalledTimes(1)
+    expect(readRecentTikTokPostsForAccount).not.toHaveBeenCalled()
   })
 
   it('reads a mixed list on both platforms, once each', async () => {
-    listRecentPostsForAccount.mockResolvedValue([post('https://instagram.com/p/a')])
-    listRecentTikTokPostsForAccount.mockResolvedValue([post('https://www.tiktok.com/@b/video/1')])
+    readRecentPostsForAccount.mockResolvedValue({ status: 'ok', posts: [post('https://instagram.com/p/a')] })
+    readRecentTikTokPostsForAccount.mockResolvedValue({ status: 'ok', posts: [post('https://www.tiktok.com/@b/video/1')] })
     await Promise.all([
       readPostsForWatchedAccount(account({ handle: '@a' }), sink as never),
       readPostsForWatchedAccount(account({ handle: '@b', platform: 'tiktok' }), sink as never),
     ])
 
-    expect(listRecentPostsForAccount).toHaveBeenCalledTimes(1)
-    expect(listRecentTikTokPostsForAccount).toHaveBeenCalledTimes(1)
+    expect(readRecentPostsForAccount).toHaveBeenCalledTimes(1)
+    expect(readRecentTikTokPostsForAccount).toHaveBeenCalledTimes(1)
   })
 })
 

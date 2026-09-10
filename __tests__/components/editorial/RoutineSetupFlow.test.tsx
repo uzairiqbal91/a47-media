@@ -246,17 +246,44 @@ describe('Accounts we watch (ENG-596)', () => {
 
   it('says how many accounts the morning ACTUALLY reads, when that is fewer than are ticked', async () => {
     /**
-     * ⚠ TWO DIFFERENT NUMBERS. `WATCHED_ACCOUNTS_MAX` (10) is how many a client may STORE;
-     * `WATCHED_ACCOUNTS_READ_PER_MORNING` (5) is how many a morning READS. A client could hold ten and the
-     * morning read the first five in stored order every day — so ticking a sixth looked like it
-     * did something and did nothing, with nothing on screen saying otherwise.
+     * ⚠ TWO DIFFERENT NUMBERS — and after ENG-599 they are the SAME number for anyone adding
+     * accounts today. `WATCHED_ACCOUNTS_MAX` (10) is how many a client may STORE;
+     * `WATCHED_ACCOUNTS_READ_PER_MORNING` was 5 and Andre raised it to 10 on the measurement that
+     * reading 5 left one morning in 8 with nothing on the card.
+     *
+     * So this warning can no longer be reached by ADDING accounts — the add control disappears at
+     * the storage cap, before a client can tick an eleventh. Its one remaining case is a list that
+     * predates the cap, which is A47 News: 11 stored accounts, of which the morning reads 10.
+     * Built from stored context rather than by clicking, because clicking can no longer get there.
      */
+    const overCap = Array.from({ length: WATCHED_ACCOUNTS_READ_PER_MORNING + 1 }, (_, i) => ({
+      platform: 'instagram',
+      handle: `@legacy${i}`,
+      read_for_ideas: true,
+      clips_allowed: false,
+    }))
+    mockFetch(context({ routine: { ...savedRoutine, cleared_footage_accounts: overCap } }))
     await toWatchlist()
-    for (let i = 0; i < WATCHED_ACCOUNTS_READ_PER_MORNING + 1; i += 1) await checkAndAdd(`@account${i}`)
 
     expect(
       screen.getByText(new RegExp(`each morning I read\\s+${WATCHED_ACCOUNTS_READ_PER_MORNING}\\s+of them`, 'i')),
     ).toBeInTheDocument()
+  })
+
+  it('no longer nags a client who is merely at the storage cap (ENG-599)', async () => {
+    // With the read cap raised to equal the storage cap, ten stored accounts are ten accounts READ.
+    // Telling that client "each morning I read 10 of them" as though something were being dropped
+    // would be a warning about nothing.
+    const atCap = Array.from({ length: WATCHED_ACCOUNTS_MAX }, (_, i) => ({
+      platform: 'instagram',
+      handle: `@full${i}`,
+      read_for_ideas: true,
+      clips_allowed: false,
+    }))
+    mockFetch(context({ routine: { ...savedRoutine, cleared_footage_accounts: atCap } }))
+    await toWatchlist()
+
+    expect(screen.queryByText(/each morning I read/i)).not.toBeInTheDocument()
   })
 
   it('a new row claims no footage licence', async () => {

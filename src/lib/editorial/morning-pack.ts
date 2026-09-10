@@ -15,6 +15,9 @@ import {
 // ENG-596 — the value now lives in `types.ts` so a client component can read it; re-exported here
 // so every existing `from './morning-pack'` import is untouched. See its docblock for why.
 export { WATCHED_ACCOUNTS_READ_PER_MORNING } from './types'
+// ENG-599 — the trending bar, re-exported alongside the read cap for the same reason: this module
+// is where the morning's numbers are looked up, and a second definition would drift.
+export { TRENDING_MIN_LIKES, TRENDING_MIN_VIEWS } from './types'
 
 /**
  * ENG-532 (ENG-529 U2) — the MORNING PACK: everything one structured LLM call is allowed to see.

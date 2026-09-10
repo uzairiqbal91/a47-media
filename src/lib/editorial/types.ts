@@ -593,7 +593,48 @@ export const WATCHED_ACCOUNTS_MAX = 10
  * a module a client component may import from. This repo has failed three deployments on exactly
  * that edge (see `primary-beats.ts`), and `tsc` and vitest are both green while it is broken.
  */
-export const WATCHED_ACCOUNTS_READ_PER_MORNING = 5
+export const WATCHED_ACCOUNTS_READ_PER_MORNING = 10
+
+/**
+ * ENG-599 — the traction a watched post must have before it can reach the card.
+ *
+ * ⚠ MEASURED, not chosen. A week of A47 News's real 11 accounts, 2026-09-10, 334 posts:
+ *
+ *   bar   posts a morning sees (5 accts)   mornings with NOTHING
+ *   100          5.0                        1 of 8      ← this
+ *   200          3.5                        3 of 8
+ *   300          2.5                        3 of 8
+ *
+ * The plan's worry was that 100 was too LOW — that everything would qualify and ENG-600's ranking
+ * would have nothing left to do. The measurement says the opposite: at 200 more than a third of
+ * mornings are empty and ENG-602's quiet-day fallback ends up doing the work it exists to avoid.
+ * Raising this empties the card.
+ *
+ * ONE shared number for every client, not per-client and not adaptive (Andre, 2026-09-10). The same
+ * measurement shows a single bar behaves very differently per ACCOUNT — @timeoutdubai clears it with
+ * 100% of what it posts, @socialkandura with 34% — which is ENG-600's job to sort out, not this
+ * one's. A bar is a floor against noise, not a ranking.
+ */
+export const TRENDING_MIN_LIKES = 100
+
+/**
+ * ENG-599 — the other half of the bar, and MUCH smaller than it looks.
+ *
+ * ⚠ Instagram reports a view count on VIDEO ONLY. Measured over the same 334 posts:
+ *
+ *   Video     143 posts   100% carry views
+ *   Sidecar   133 posts     0% carry views
+ *   Image      58 posts     0% carry views
+ *
+ * So this clause is blind to 57% of Instagram posts — including every carousel, which is the format
+ * ENG-603 standardises the routine on. Over a whole week it admitted SIX posts that the likes half
+ * had not already caught (1.8%).
+ *
+ * Kept because it is free and it is the only traction signal a silent-but-watched video has, and
+ * because TikTok reports it on every post. But it is a video tiebreak, not half a rule, and no
+ * client-facing copy may describe it as applying to carousels.
+ */
+export const TRENDING_MIN_VIEWS = 5_000
 
 /**
  * ENG-598 (U4) — the platforms a watched account may live on.
