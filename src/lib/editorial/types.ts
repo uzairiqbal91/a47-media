@@ -595,8 +595,28 @@ export const WATCHED_ACCOUNTS_MAX = 10
  */
 export const WATCHED_ACCOUNTS_READ_PER_MORNING = 5
 
+/**
+ * ENG-598 (U4) — the platforms a watched account may live on.
+ *
+ * Was `z.literal('instagram')`. Widening it is what makes a TikTok row expressible at all, and it
+ * activates assumptions that were inert while only one value existed — every one of them is
+ * addressed in this unit rather than left to be discovered:
+ *
+ *   • `salvageFootageAccount` and `stampClearedFootageAccounts` both HARDCODED 'instagram', so a
+ *     stored TikTok row was silently rewritten as Instagram on the way in and out.
+ *   • `loadFootageCandidates` and `loadWatchedAccountLeads` filtered on the two permission flags and
+ *     NEVER on platform, so a TikTok handle would have been sent to Instagram's actor — a billed
+ *     run that returns a DIFFERENT PERSON's account under the same handle, presented to the client
+ *     as their own lead. This is why PR #859 was closed rather than fixed.
+ *   • `clearedEntryFor` already compared platform correctly and needed no change.
+ *
+ * Defaulted to 'instagram' so every row written before this existed parses unchanged.
+ */
+export const WATCHED_ACCOUNT_PLATFORMS = ['instagram', 'tiktok'] as const
+export type WatchedAccountPlatform = (typeof WATCHED_ACCOUNT_PLATFORMS)[number]
+
 export const clearedFootageAccountSchema = z.object({
-  platform: z.literal('instagram'),
+  platform: z.enum(WATCHED_ACCOUNT_PLATFORMS).default('instagram'),
   handle: z.string().min(1).max(200),
   permission_note: z.string().max(2000).optional(),
   /**

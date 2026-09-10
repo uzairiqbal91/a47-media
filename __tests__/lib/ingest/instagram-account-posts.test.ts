@@ -76,7 +76,21 @@ describe('parseAccountPost', () => {
       // traction" for the morning card; only `likes` can answer "the most LIKED".
       likes: 120,
       comments: 8,
+      // ENG-598 — `views` joined the shape so ENG-599's "100 likes OR 5,000 views" bar has both
+      // halves. This fixture is a Sidecar (a still carousel), which reports no view count — so null
+      // here is the honest value and not a placeholder.
+      views: null,
     })
+  })
+
+  it('reads a video post’s view count, and keeps a still’s as null (ENG-598)', () => {
+    // The bar's second half is unmeasurable unless this crosses the parser. A `videoViewCount` of
+    // 0 must also survive as 0 rather than being collapsed to null by a falsy check.
+    const video = { ...(ROW as Record<string, unknown>), type: 'Video', videoViewCount: 41_200 }
+    expect(parseAccountPost(video, '@a47news')?.views).toBe(41_200)
+    const unwatched = { ...(ROW as Record<string, unknown>), type: 'Video', videoViewCount: 0 }
+    expect(parseAccountPost(unwatched, '@a47news')?.views).toBe(0)
+    expect(parseAccountPost(ROW, '@a47news')?.views).toBeNull()
   })
 
   /**

@@ -23,7 +23,13 @@
 
 import type { EditorialRoutineRow } from '@/types/database'
 
-import { formatPreferencesSchema, offLimitsSchema, ROUTINE_DEFAULTS, type OffLimits } from './types'
+import {
+  formatPreferencesSchema,
+  offLimitsSchema,
+  ROUTINE_DEFAULTS,
+  type OffLimits,
+  type WatchedAccountPlatform,
+} from './types'
 import { readStoredFootageAccounts } from './footage-accounts'
 import { normalizeOffLimitsExtra } from './off-limits'
 import { displayTime, type RoutineReviewInput } from './routine-review'
@@ -39,6 +45,13 @@ import type { RoutineFeedSuggestionState, RoutineSetupContext } from './routine-
 /** One cleared account as the form holds it. `added_by`/`added_at` are the server's, never the form's. */
 export interface ClearedFootageDraft {
   handle: string
+  /**
+   * ENG-598 — which platform the handle lives on.
+   *
+   * Optional so every existing construction site and fixture stays valid; a missing value reads as
+   * Instagram everywhere, which is what every row written before U4 actually is.
+   */
+  platform?: WatchedAccountPlatform
   permissionNote: string
   /** ENG-557 — read their posts for story ideas. Needs no permission and claims none. */
   readForIdeas: boolean
@@ -173,6 +186,10 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
     weekendMaxPieces: routine.weekend_max_pieces,
     clearedFootage: footage.map((account) => ({
       handle: account.handle,
+      // ENG-598 — carried out of storage and back in on save. Dropping it here would send every
+      // stored TikTok account back to the server as Instagram the next time anyone opened setup
+      // and pressed save, without touching the watch list at all.
+      platform: account.platform ?? 'instagram',
       permissionNote: account.permission_note ?? '',
       // `!== false`, so an entry stored before the ticks existed opens with both ON — which is what
       // this list meant when that entry was written.
@@ -330,6 +347,9 @@ export function draftToRequestBody(
     cleared_footage_accounts: storableFootageAccounts(draft.clearedFootage)
       .map((account) => ({
         handle: account.handle.trim(),
+        // ENG-598 — sent explicitly. Omitting it would let the route's own default silently
+        // re-platform a TikTok account to Instagram on every save.
+        platform: account.platform ?? 'instagram',
         permission_note: account.permissionNote.trim() || undefined,
         read_for_ideas: account.readForIdeas,
         clips_allowed: account.clipsAllowed,

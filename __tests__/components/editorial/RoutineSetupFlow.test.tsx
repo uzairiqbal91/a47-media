@@ -164,8 +164,11 @@ function stubCheck(handle: string, body: Record<string, unknown>, ok = true) {
  * into, because a handle that reaches the list untyped-into is exactly the handle that fails inside
  * a morning run three weeks later.
  */
-async function checkAndAdd(handle: string) {
-  fireEvent.change(screen.getByLabelText('Instagram handle to check'), { target: { value: handle } })
+async function checkAndAdd(handle: string, platform: 'Instagram' | 'TikTok' = 'Instagram') {
+  // ENG-598 — the platform is chosen before the handle, because it decides which account the
+  // handle even refers to.
+  fireEvent.click(screen.getByRole('radio', { name: platform }))
+  fireEvent.change(screen.getByLabelText('Handle to check'), { target: { value: handle } })
   fireEvent.click(screen.getByRole('button', { name: /Check and add/ }))
   await waitFor(() => {
     expect(screen.queryByRole('button', { name: /Checking/ })).not.toBeInTheDocument()
@@ -283,7 +286,7 @@ describe('a handle is checked before it joins the list (ENG-597)', () => {
     expect(screen.getByText('@variety')).toBeInTheDocument()
     expect(screen.getByText('Checked')).toBeInTheDocument()
     // The box is cleared so the next handle can be typed straight in.
-    expect(screen.getByLabelText('Instagram handle to check')).toHaveValue('')
+    expect(screen.getByLabelText('Handle to check')).toHaveValue('')
   })
 
   it('refuses a handle that does not check out, and says why', async () => {
@@ -301,7 +304,7 @@ describe('a handle is checked before it joins the list (ENG-597)', () => {
     expect(screen.queryByRole('button', { name: /^Remove account/ })).not.toBeInTheDocument()
     // And the handle is STILL IN THE BOX. A client told to check the spelling cannot act on that
     // if we clear the field they were asked to correct.
-    expect(screen.getByLabelText('Instagram handle to check')).toHaveValue('@varietty')
+    expect(screen.getByLabelText('Handle to check')).toHaveValue('@varietty')
   })
 
   it('does not report a private account as having posted nothing', async () => {
@@ -726,7 +729,7 @@ describe('the check badge means a check happened (ENG-597)', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'Accounts we watch' })
 
-    fireEvent.change(screen.getByLabelText('Instagram handle to check'), {
+    fireEvent.change(screen.getByLabelText('Handle to check'), {
       target: { value: '@variety' },
     })
     fireEvent.click(screen.getByRole('button', { name: /Check and add/ }))
@@ -737,5 +740,71 @@ describe('the check badge means a check happened (ENG-597)', () => {
     expect(screen.getByText('@variety')).toBeInTheDocument()
     expect(screen.queryByText('Checked')).not.toBeInTheDocument()
     expect(screen.getByText('Not checked')).toBeInTheDocument()
+  })
+})
+
+describe('a watched account names its platform (ENG-598)', () => {
+  async function toWatchlist() {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'Accounts we watch' })
+  }
+
+  it('asks the check endpoint about the platform the client picked', async () => {
+    await toWatchlist()
+    await checkAndAdd('@varietymagazine', 'TikTok')
+
+    const call = fetchMock.mock.calls.find(([url]) => String(url).includes('/watched-accounts/check'))!
+    expect(JSON.parse(String(call[1].body))).toMatchObject({
+      handle: '@varietymagazine',
+      platform: 'tiktok',
+    })
+  })
+
+  it('sends the platform with the save, so it is never inferred server-side', async () => {
+    await toWatchlist()
+    await checkAndAdd('@varietymagazine', 'TikTok')
+
+    for (const name of [/^Next$/, /^Next$/, /^Next$/, /^Review$/, /^Save/]) {
+      fireEvent.click(await screen.findByRole('button', { name }))
+    }
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true)
+    })
+    const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')!
+    expect(JSON.parse(put[1].body as string).cleared_footage_accounts).toEqual([
+      expect.objectContaining({ handle: '@varietymagazine', platform: 'tiktok' }),
+    ])
+  })
+
+  it('lets the same handle exist on both platforms', async () => {
+    /**
+     * MEASURED 2026-09-10: `@variety` is Variety magazine on Instagram and an unrelated individual
+     * with seven followers on TikTok. A duplicate check keyed on the handle alone would refuse the
+     * second as "already on the list" — refusing a different account because it shares a spelling.
+     */
+    await toWatchlist()
+    await checkAndAdd('@variety', 'Instagram')
+    await checkAndAdd('@variety', 'TikTok')
+
+    expect(screen.getAllByRole('button', { name: /^Remove account/ })).toHaveLength(2)
+    expect(screen.queryByText(/already on the list/)).not.toBeInTheDocument()
+  })
+
+  it('names the platform on every row, including the default one', async () => {
+    // A list where only TikTok is labelled reads as though the others are platformless, and the
+    // handle alone does not say which service it belongs to.
+    await toWatchlist()
+    await checkAndAdd('@deadline', 'Instagram')
+    await checkAndAdd('@varietymagazine', 'TikTok')
+
+    // Scoped to the ROWS. The picker above them carries the same two words, so an unscoped query
+    // would pass on the control alone and prove nothing about the list.
+    const rowLabel = (handle: string) =>
+      screen.getByText(handle).parentElement?.textContent ?? ''
+    expect(rowLabel('@deadline')).toContain('Instagram')
+    expect(rowLabel('@varietymagazine')).toContain('TikTok')
   })
 })

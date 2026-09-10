@@ -40,6 +40,8 @@ import {
   type AccountCheckDetail,
   type AccountCheckOutcome,
 } from '@/lib/ingest/instagram-account-check'
+import { checkTikTokAccount } from '@/lib/ingest/tiktok-account-check'
+import type { WatchedAccountPlatform } from './types'
 
 /** How long a stored answer about an account may be served instead of a fresh paid run. */
 export const CHECK_CACHE_TTL_MS = 10 * 60 * 1000
@@ -168,10 +170,12 @@ export async function checkWatchedAccount(input: {
   /** The human `resolveWorkspaceActor` verified. Stamped on the record; never a service identity. */
   actorUserId: string
   handle: string
+  /** ENG-598 — which platform to ask. Defaults to Instagram so a pre-U4 caller is unchanged. */
+  platform?: WatchedAccountPlatform
   now?: Date
 }): Promise<WatchedAccountCheckResult> {
   const now = input.now ?? new Date()
-  const platform = 'instagram'
+  const platform: WatchedAccountPlatform = input.platform ?? 'instagram'
   const handle = normalizeFootageHandle(input.handle)
 
   if (!handle) {
@@ -208,10 +212,14 @@ export async function checkWatchedAccount(input: {
     }
   }
 
-  const outcome: AccountCheckOutcome = await checkInstagramAccount(
-    { handle },
-    { service: input.service, workspaceId: input.workspaceId, actorUserId: input.actorUserId },
-  )
+  // ENG-598 — the platform decides the vendor, and it is also part of the cache key above, so the
+  // same handle on two platforms is two questions with two answers rather than one that overwrites
+  // the other. A handle is not a person: `@variety` on Instagram is the magazine and on TikTok is
+  // an unrelated individual with seven followers (measured 2026-09-10).
+  const sink = { service: input.service, workspaceId: input.workspaceId, actorUserId: input.actorUserId }
+  const outcome: AccountCheckOutcome = platform === 'tiktok'
+    ? await checkTikTokAccount({ handle }, sink)
+    : await checkInstagramAccount({ handle }, sink)
 
   // `not_configured` and `no_handle` describe US, not the account, and writing them would let a
   // token outage overwrite a real answer we already hold about somebody's account.

@@ -22,7 +22,12 @@
  * PURE: `types.ts` (zod only). Both the wizard's draft builder and the server's save read it.
  */
 
-import { clearedFootageAccountSchema, type ClearedFootageAccount } from './types'
+import {
+  clearedFootageAccountSchema,
+  WATCHED_ACCOUNT_PLATFORMS,
+  type ClearedFootageAccount,
+  type WatchedAccountPlatform,
+} from './types'
 
 /** `@handle`, lowercase, no URL. The compositor matches footage against this exact string. */
 export function normalizeFootageHandle(raw: string): string {
@@ -63,7 +68,12 @@ function salvageFootageAccount(raw: unknown): ClearedFootageAccount | null {
   const handle = typeof record.handle === 'string' ? record.handle.trim() : ''
   if (!handle) return null
   return {
-    platform: 'instagram',
+    // ENG-598 — the stored platform SURVIVES salvage. This hardcoded 'instagram' while the schema
+    // only admitted that one value, which was harmless then and is data loss now: a TikTok row that
+    // fails the strict parse for any unrelated reason (a bad `added_by`, a legacy shape) would come
+    // back as Instagram, and the next save would write it back that way — silently moving somebody's
+    // watch account to a platform they never chose, where the handle may belong to a stranger.
+    platform: readPlatform(record.platform),
     handle: handle.slice(0, 200),
     permission_note:
       typeof record.permission_note === 'string' && record.permission_note.trim()
@@ -93,9 +103,23 @@ function salvageFootageAccount(raw: unknown): ClearedFootageAccount | null {
  * Handles are normalised and de-duplicated on the way in, so the same account typed as `@x`, `x` and
  * `instagram.com/x` is one entry rather than three, and one of them silently newer than the others.
  */
+/**
+ * A stored `platform` value we recognise, or the default. Never throws.
+ *
+ * `'instagram'` for anything unrecognised rather than dropping the row: an unknown platform is a
+ * row we cannot route, and the safe reading is the one every pre-ENG-598 row already had.
+ */
+function readPlatform(value: unknown): WatchedAccountPlatform {
+  return typeof value === 'string'
+    && (WATCHED_ACCOUNT_PLATFORMS as readonly string[]).includes(value.toLowerCase())
+    ? (value.toLowerCase() as WatchedAccountPlatform)
+    : 'instagram'
+}
+
 export function stampClearedFootageAccounts(
   incoming: readonly {
     handle: string
+    platform?: WatchedAccountPlatform
     permission_note?: string | null
     read_for_ideas?: boolean
     clips_allowed?: boolean
@@ -115,7 +139,9 @@ export function stampClearedFootageAccounts(
     seen.add(handle)
     const prior = priorByHandle.get(handle)
     out.push({
-      platform: 'instagram',
+      // ENG-598 — the CLIENT's answer wins, then the prior entry, then the default. Hardcoding
+      // 'instagram' here would have re-platformed every TikTok account on every ordinary save.
+      platform: entry.platform ?? prior?.platform ?? 'instagram',
       handle,
       permission_note: entry.permission_note?.trim() || undefined,
       // ENG-557 — the CLIENT's answer wins where they gave one, and a form that predates the ticks

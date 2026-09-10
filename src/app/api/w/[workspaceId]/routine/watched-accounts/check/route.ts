@@ -43,9 +43,10 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { parseInstagramAccountRef } from '@/lib/agent/read-account-posts-service'
 import { checkWatchedAccount } from '@/lib/editorial/watched-account-check-service'
 import { watchedAccountInputRefusal } from '@/lib/editorial/watched-account-check-copy'
+import { WATCHED_ACCOUNT_PLATFORMS } from '@/lib/editorial/types'
+import { parseWatchedAccountRef } from '@/lib/editorial/watched-account-ref'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -60,7 +61,13 @@ export const runtime = 'nodejs'
 const CHECK_MAX_PER_WINDOW = 12
 const CHECK_WINDOW_MS = 60_000
 
-const bodySchema = z.object({ handle: z.string().trim().min(1).max(200) }).strict()
+const bodySchema = z
+  .object({
+    handle: z.string().trim().min(1).max(200),
+    /** ENG-598 — defaulted, so a client that predates U4 keeps asking about Instagram. */
+    platform: z.enum(WATCHED_ACCOUNT_PLATFORMS).default('instagram'),
+  })
+  .strict()
 
 type Params = { params: Promise<{ workspaceId: string }> }
 
@@ -99,7 +106,7 @@ export async function POST(req: NextRequest, { params }: Params) {
   // `read_social_account` and names sibling tools — a client shown "use read_image_url" has been
   // handed our machinery instead of an answer. `reason` is the shared decision; the wording is this
   // audience's own.
-  const ref = parseInstagramAccountRef(body.handle)
+  const ref = parseWatchedAccountRef(body.handle, body.platform)
   if (!ref.ok) {
     return NextResponse.json({ error: watchedAccountInputRefusal(ref.reason) }, { status: 400 })
   }
@@ -110,6 +117,7 @@ export async function POST(req: NextRequest, { params }: Params) {
       workspaceId: actor.workspaceId,
       actorUserId: actor.actorUserId,
       handle: ref.handle,
+      platform: body.platform,
     })
     return NextResponse.json(result)
   } catch (error) {

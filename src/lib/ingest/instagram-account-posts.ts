@@ -127,6 +127,18 @@ export interface AccountPost {
   likes: number | null
   /** Comments alone, for the same reason. Null means not reported. */
   comments: number | null
+  /**
+   * ENG-598 (U4) — VIEWS, kept apart from every other number here.
+   *
+   * Added because Andre's trending bar is "100 likes OR 5,000 views" (ENG-599), and a bar with two
+   * halves cannot be measured from a shape that carries one. Without this the rule would have been
+   * silently reduced to its likes half, and its own tests would have agreed.
+   *
+   * Null means the platform did not report it — which is NOT zero and must never be ranked as zero.
+   * On Instagram it is `videoViewCount`, so a non-video post legitimately has none; on TikTok it is
+   * `playCount` and is present on every row.
+   */
+  views: number | null
 }
 
 function str(row: Record<string, unknown>, key: string): string | undefined {
@@ -177,6 +189,8 @@ export function parseAccountPost(row: unknown, queriedAccount: string): AccountP
     engagement,
     likes,
     comments,
+    // ENG-598 — absent on a still image, which is why this is `null` and not `0`.
+    views: num(r, 'videoViewCount'),
   }
 }
 

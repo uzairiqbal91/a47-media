@@ -493,6 +493,9 @@ describe('watched accounts become leads, never candidates', () => {
     // these carry the split that produces it rather than a pair nobody added up.
     likes: 200,
     comments: 40,
+    // ENG-598 — `views` joined the shape so ENG-599's "100 likes OR 5,000 views" bar has both
+    // halves. Null is honest for a Sidecar: a still image reports no view count.
+    views: null,
     ...over,
   })
 
