@@ -118,11 +118,17 @@ describe('the watch-list label does not claim a footage licence (ENG-597)', () =
    * nothing tested.
    */
   it('names the column for what it now is — the watch list', () => {
-    expect(fieldLabel('cleared_footage_accounts')).toBe('Instagram accounts we watch')
+    expect(fieldLabel('cleared_footage_accounts')).toBe('Accounts we watch')
   })
 
   it('never words a watch-list change as permission to use clips', () => {
     const label = fieldLabel('cleared_footage_accounts')
     expect(label).not.toMatch(/clip|licence|license|permission|footage/i)
+  })
+
+  it('names no single platform — the column holds both', () => {
+    // ENG-598: TikTok rows live in this column now, so "Instagram accounts we watch: was 4, now 5"
+    // records the wrong site. Second wrong thing this one label has written to the trail.
+    expect(fieldLabel('cleared_footage_accounts')).not.toMatch(/instagram|tiktok/i)
   })
 })

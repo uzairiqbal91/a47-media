@@ -38,7 +38,10 @@ const FIELD_LABELS: Readonly<Record<string, string>> = Object.freeze({
   // from: was none, now 1 account" into the permanent trail. That is a §8 licence claim about a
   // licence nobody granted, recorded somewhere a client cannot correct it. The same false claim
   // was fixed in the review sentences (ENG-596); this copy was the half nothing tested.
-  cleared_footage_accounts: 'Instagram accounts we watch',
+  // ENG-598: and the platform came off the same label for the same reason. The column now holds
+  // TikTok rows too, so "Instagram accounts we watch: was 4, now 5" names the wrong site in a trail
+  // the client cannot correct — the second time this one label has recorded something untrue.
+  cleared_footage_accounts: 'Accounts we watch',
   feeds: 'Publications this newsroom reads',
   'format_preferences.prefer_clip_reel': 'Prefer video reels',
   'off_limits.war_conflict': 'Off limits — war and conflict',

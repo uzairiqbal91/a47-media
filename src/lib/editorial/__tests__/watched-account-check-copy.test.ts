@@ -127,10 +127,33 @@ describe('watchedAccountInputRefusal', () => {
     expect(parsed.message).toMatch(MODEL_FACING)
   })
 
-  it('names Instagram as the only platform, rather than hinting', () => {
-    const parsed = parseInstagramAccountRef('https://www.tiktok.com/@lovindubai')
-    expect(parsed.ok).toBe(false)
-    if (parsed.ok) return
-    expect(watchedAccountInputRefusal(parsed.reason)).toMatch(/Instagram/)
+  it('names the platform the CLIENT picked, not the one the parser started life on', () => {
+    /**
+     * ⚠ The prod bug, 2026-09-10. The picker was set to TikTok, the handle was rejected, and the
+     * screen said "That does not look like an Instagram handle." Every sentence that names a
+     * platform is checked in both directions here, because one of them being right by accident is
+     * how this shipped the first time.
+     */
+    const reasons = ['not_a_url', 'wrong_host', 'site_root', 'not_a_handle'] as const
+    for (const reason of reasons) {
+      expect(watchedAccountInputRefusal(reason, 'tiktok')).toMatch(/TikTok|tiktok\.com/)
+      expect(watchedAccountInputRefusal(reason, 'tiktok')).not.toMatch(/Instagram|instagram\.com/)
+      expect(watchedAccountInputRefusal(reason, 'instagram')).toMatch(/Instagram|instagram\.com/)
+      expect(watchedAccountInputRefusal(reason, 'instagram')).not.toMatch(/TikTok|tiktok\.com/)
+    }
+  })
+
+  it('no longer claims Instagram is the only watchable platform', () => {
+    // The `wrong_host` sentence said "Only Instagram accounts can be watched for now" — true when
+    // ENG-597 wrote it, false the moment U4 shipped, and still on the screen today.
+    for (const platform of ['instagram', 'tiktok'] as const) {
+      expect(watchedAccountInputRefusal('wrong_host', platform)).not.toMatch(/only|for now/i)
+    }
+  })
+
+  it('keeps naming Instagram when no platform is given', () => {
+    // The default is what every pre-U4 caller relied on; changing it would silently reword the
+    // agent-facing surfaces that never learned about a picker.
+    expect(watchedAccountInputRefusal('not_a_handle')).toMatch(/Instagram/)
   })
 })
