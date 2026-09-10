@@ -78,18 +78,48 @@ export function compactCount(value: number): string {
 export function TodayUnreportedStories({
   context,
   now = new Date(),
+  onDismiss,
 }: {
   context: unknown
   now?: Date
+  /**
+   * Records "not this one" and refreshes the card. Optional so the section renders on a historical
+   * card, where every other control is gone too — a button that would edit a settled day.
+   */
+  onDismiss?: (story: UnreportedStoryView) => Promise<void>
 }) {
   const [expanded, setExpanded] = useState(false)
-  const stories = readUnreportedStories(context)
+  /**
+   * Dismissed here, before the server answers.
+   *
+   * The card polls every 15 seconds and refreshes after the write, so the row would go on its own —
+   * but not for a second or two, and a tap that appears to do nothing gets tapped again. Keyed by
+   * url rather than index so it survives the list re-ordering underneath it.
+   */
+  const [dismissing, setDismissing] = useState<Set<string>>(new Set())
+
+  const stories = readUnreportedStories(context).filter((s) => !dismissing.has(s.postUrl))
 
   // Nothing to say. A heading over an empty list is a section that exists to look busy.
   if (stories.length === 0) return null
 
   const shown = expanded ? stories : stories.slice(0, UNREPORTED_STORIES_SHOWN)
   const hidden = stories.length - shown.length
+
+  const dismiss = async (story: UnreportedStoryView) => {
+    setDismissing((prev) => new Set(prev).add(story.postUrl))
+    try {
+      await onDismiss?.(story)
+    } catch {
+      // Put it back. A story that silently vanished on a failed write is worse than one that
+      // reappears — the client would believe a decision was recorded that never was.
+      setDismissing((prev) => {
+        const next = new Set(prev)
+        next.delete(story.postUrl)
+        return next
+      })
+    }
+  }
 
   return (
     <section className="mt-6 border-t border-black/10 pt-5" aria-label="Breaking on your watch list">
@@ -126,6 +156,17 @@ export function TodayUnreportedStories({
                 >
                   Open the post
                 </a>
+              )}
+              {/* ⚠ Dismisses THIS STORY. Not the account — the account keeps being read, and the
+                  label says "story" so nobody has to guess which they are giving up. */}
+              {onDismiss && story.postUrl && (
+                <button
+                  type="button"
+                  onClick={() => void dismiss(story)}
+                  className="min-h-[44px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                >
+                  Not this story
+                </button>
               )}
             </p>
             {/* Agreement is the reason this ranks where it does, so it is said rather than implied.

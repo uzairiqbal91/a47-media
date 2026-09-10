@@ -97,6 +97,49 @@ describe('TodayUnreportedStories', () => {
     expect(screen.queryByText(/of your accounts have this/)).toBeNull()
   })
 
+  it('dismisses one story, and says STORY so nobody thinks it drops the account', async () => {
+    const dismissed: unknown[] = []
+    render(
+      <TodayUnreportedStories
+        context={ctx([story(), story({ title: 'Another one', postUrl: 'https://x.example/2' })])}
+        now={NOW}
+        onDismiss={async (s) => { dismissed.push(s) }}
+      />,
+    )
+
+    const buttons = screen.getAllByRole('button', { name: /not this story/i })
+    expect(buttons).toHaveLength(2)
+    fireEvent.click(buttons[0])
+
+    // Gone from the list immediately — a tap that appears to do nothing gets tapped again.
+    await screen.findByText('Another one')
+    expect(screen.queryByText(/Jenny Slate has been tapped/)).toBeNull()
+    expect(dismissed).toHaveLength(1)
+  })
+
+  it('⚠ puts the story back when the write fails', async () => {
+    /**
+     * A story that silently vanished on a failed write is worse than one that reappears: the
+     * client would believe a decision was recorded that never was, and would not make it again.
+     */
+    render(
+      <TodayUnreportedStories
+        context={ctx([story()])}
+        now={NOW}
+        onDismiss={async () => { throw new Error('offline') }}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /not this story/i }))
+    expect(await screen.findByText(/Jenny Slate has been tapped/)).toBeInTheDocument()
+  })
+
+  it('offers no dismiss control when the card cannot take one', () => {
+    // A past card is read-only, like every other control on it.
+    render(<TodayUnreportedStories context={ctx([story()])} now={NOW} />)
+    expect(screen.queryByRole('button', { name: /not this story/i })).toBeNull()
+  })
+
   it('renders nothing at all when there is nothing to report', () => {
     const { container } = render(<TodayUnreportedStories context={ctx([])} now={NOW} />)
     expect(container).toBeEmptyDOMElement()
