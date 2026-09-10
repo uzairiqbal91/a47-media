@@ -212,6 +212,25 @@ describe('runMorningPlan — the happy path', () => {
     expect(context.credits_charged).toBe(1)
     expect(context.weekday).toBe('Monday')
     expect(context.scan_summaries).toHaveLength(1)
+    /**
+     * ENG-606 — `unverifiedSocialCount` was computed by the pack loader since U7, assigned in
+     * exactly one place, and read by NOBODY: it never reached the plan, so no card could ever
+     * mention it. Asserting it is present at all is the point; a missing key here is a card that
+     * cannot tell a quiet morning from one where the watch list broke eight stories.
+     */
+    expect(context.unverified_social_count).toBe(0)
+  })
+
+  it('⚠ carries the unreported watch-list count onto the plan, not just into memory', async () => {
+    // The number the quiet-day sentence turns on. It must survive the trip to the row.
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: deps({ pack: pack({ unverifiedSocialCount: 3 }) }),
+    })
+
+    const context = db.rows('daily_plans')[0].context as Record<string, unknown>
+    expect(context.unverified_social_count).toBe(3)
   })
 
   it('assigns the routine\'s first slot to the picked piece', async () => {

@@ -275,11 +275,23 @@ export function statusLine(input: StatusLineInput): string {
   switch (plan.status) {
     case 'planning':
       return 'Working on today’s card now.'
-    case 'empty':
+    case 'empty': {
       // The REASON is deliberately not here. A thin day gets its own screen, and that screen
       // carries `thin_day_reason` — printing it twice, once in the header and once in the card
       // below it, reads as two different statements a client then has to compare.
+      //
+      // ENG-606 — but "nothing worth posting" and "nothing I can make" are DIFFERENT CLAIMS, and
+      // only the count knows which one is true today. A day where the watch list is busy and none
+      // of it is citable is not a quiet day; calling it one is the thing a client would correct us
+      // on, having watched their own accounts break the story that morning.
+      const unreported = readUnverifiedSocialCount(plan.context)
+      if (unreported !== null && unreported > 0) {
+        return `Nothing I can make today — ${unreported} ${
+          unreported === 1 ? 'story' : 'stories'
+        } on your watch list nobody has reported.`
+      }
       return 'Nothing worth posting today.'
+    }
     case 'failed':
       return plan.failure_reason?.trim()
         ? `Today’s card could not be made: ${plan.failure_reason.trim()}`
@@ -555,6 +567,23 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 function asArray(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object') : []
+}
+
+/**
+ * ENG-606 (U10) — how many watch-list stories no news source has reported.
+ *
+ * ⚠ The number that tells a quiet day from a busy one nobody can cite.
+ *
+ * The run has computed this since U7 and it reached no reader at all — so a morning with eight
+ * unreported stories on the watch list and a morning with nothing happening produced the same
+ * sentence, "Nothing worth posting today". THR's client got that over three Deadline exclusives.
+ *
+ * Absent on every plan written before U10, and 0 is a real answer — so the two are kept apart:
+ * `null` means the run never recorded it and the card must not claim either way.
+ */
+export function readUnverifiedSocialCount(context: unknown): number | null {
+  const value = asRecord(context).unverified_social_count
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
 }
 
 /** Every enabled feed and what it contributed, newest-first by volume. */
