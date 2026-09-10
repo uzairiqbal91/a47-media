@@ -29,6 +29,7 @@ vi.mock('@/lib/ai/reconcile-generation-failure', async () => {
 vi.mock('@/lib/storage/handle-video-completion', () => ({ handleVideoCompletion: vi.fn() }))
 vi.mock('@/lib/credits/refund-video-credits', () => ({ refundVideoCredits: vi.fn() }))
 vi.mock('@/lib/ai/drain-pending-jobs', () => ({ drainPendingJobs: vi.fn(() => Promise.resolve()) }))
+vi.mock('@/lib/ai/wan3-reconcile', () => ({ reconcileWan3Completion: vi.fn() }))
 
 import { GET } from '@/app/api/cron/poll-dashscope/route'
 import { createServiceClient } from '@/lib/supabase/server'
@@ -67,8 +68,14 @@ function makeClient(activeRows: Row[]): SupabaseClient {
       const b: any = {}
       const chain = () => b
       b.select = chain
-      b.eq = chain
-      b.in = chain
+      b.eq = (col: string, val: unknown) => {
+        if (col === 'status') b._statusEq = val
+        return b
+      }
+      b.in = (col: string, val: unknown) => {
+        if (col === 'status') b._statusIn = val
+        return b
+      }
       b.not = chain
       b.or = chain
       b.order = chain
@@ -78,8 +85,10 @@ function makeClient(activeRows: Row[]): SupabaseClient {
         return b
       }
       b.maybeSingle = () => Promise.resolve({ data: null, error: null })
-      b.then = (resolve: (v: unknown) => unknown) =>
-        resolve({ data: sawLimit ? activeRows : [], error: null })
+      b.then = (resolve: (v: unknown) => unknown) => {
+        const isSettlement = b._statusEq === 'completed'
+        return resolve({ data: sawLimit && !isSettlement ? activeRows : [], error: null })
+      }
       return b
     },
   } as unknown as SupabaseClient

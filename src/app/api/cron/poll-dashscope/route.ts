@@ -17,6 +17,7 @@ import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { reconcileGenerationFailure, isTransientGenCode, MAX_GEN_RETRIES } from '@/lib/ai/reconcile-generation-failure'
 import { attemptModerationFallback } from '@/lib/ai/moderation-fallback'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
+import { reconcileWan3Completion } from '@/lib/ai/wan3-reconcile'
 
 // Hard moderation/copyright codes: Gemini Omni is a STRICTER moderator, so escalating these wastes a
 // ~$1 paid call and only delays an owed refund. Refund immediately instead (#398 / KTD3).
@@ -40,27 +41,32 @@ export async function GET(request: NextRequest) {
   // Fetch active DashScope tasks
   const { data: activeRows, error } = await client
     .from('ai_video_generations')
-    .select('id, publisher_id, prompt, model, provider, options, fallback_stage, external_task_id, status, credit_cost, created_at, gen_retry_count')
+    .select('id, publisher_id, prompt, model, provider, options, fallback_stage, external_task_id, status, credit_cost, created_at, gen_retry_count, usage_reconciliation_status')
     .eq('provider', 'dashscope')
     .in('status', ['processing'])
     .not('external_task_id', 'is', null)
     .order('created_at', { ascending: true })
     .limit(100)
 
-  if (error || !activeRows || activeRows.length === 0) {
-    console.log('[poll-dashscope] No active tasks to poll')
-    return NextResponse.json({ success: true, polled: 0 })
+  if (error) {
+    console.error('[poll-dashscope] Active-task query failed:', error.message)
+    return NextResponse.json({ success: false, polled: 0 }, { status: 500 })
   }
 
-  console.log(`[poll-dashscope] Polling ${activeRows.length} tasks`)
+  const rows = activeRows ?? []
+  if (rows.length === 0) {
+    console.log('[poll-dashscope] No active tasks to poll')
+  } else {
+    console.log(`[poll-dashscope] Polling ${rows.length} tasks`)
+  }
 
   let completed = 0
   let failed = 0
   let stillRunning = 0
 
   // Process in batches of MAX_CONCURRENT_POLLS
-  for (let i = 0; i < activeRows.length; i += MAX_CONCURRENT_POLLS) {
-    const batch = activeRows.slice(i, i + MAX_CONCURRENT_POLLS)
+  for (let i = 0; i < rows.length; i += MAX_CONCURRENT_POLLS) {
+    const batch = rows.slice(i, i + MAX_CONCURRENT_POLLS)
 
     await Promise.allSettled(
       batch.map(async (row) => {
@@ -88,6 +94,12 @@ export async function GET(request: NextRequest) {
             const completionResult = await handleVideoCompletion(client, row, result.videoUrl, 'poll')
 
             if (completionResult.success) {
+              // Post-CAS and post-success — this leg won the claim. DashScope has no webhook,
+              // so this cron is the primary completer; the client GET is the open-tab secondary.
+              // Settlement uses adjust_ai_video_credits (not refund_credits) so a later failure
+              // refund still has the one-shot guard. Still gate on success: reconciling a failed
+              // completion would shrink credit_cost before the full failure refund.
+              await reconcileWan3Completion(client, row, result.inputVideoDuration, result.outputVideoDuration)
               completed++
             } else if (completionResult.retryable) {
               // Reset to processing for next poll
@@ -172,6 +184,36 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  // A process can stop after media completion but before usage settlement. Completed WAN 3.0
+  // reference-video rows remain recoverable by task id until they reach a terminal status.
+  const { data: settlementRows } = await client
+    .from('ai_video_generations')
+    .select('id, publisher_id, model, options, credit_cost, external_task_id, usage_reconciliation_status')
+    .eq('model', 'wan3.0-r2v')
+    .eq('status', 'completed')
+    .in('usage_reconciliation_status', ['pending', 'missing-usage', 'retryable-error'])
+    .not('external_task_id', 'is', null)
+    .order('updated_at', { ascending: true })
+    .limit(25)
+
+  let reconciled = 0
+  for (const row of settlementRows ?? []) {
+    try {
+      const result = await pollWanJob(row.external_task_id as string)
+      if (result.status === 'completed') {
+        const outcome = await reconcileWan3Completion(
+          client,
+          row,
+          result.inputVideoDuration,
+          result.outputVideoDuration,
+        )
+        if (outcome === 'applied' || outcome === 'no-adjustment' || outcome === 'absorbed-overage') reconciled++
+      }
+    } catch (err) {
+      console.error('[poll-dashscope] settlement recovery failed for', row.id, err instanceof Error ? err.message : err)
+    }
+  }
+
   // If any slots opened, drain pending queue
   if (completed > 0 || failed > 0) {
     drainPendingJobs(client).catch(err =>
@@ -179,13 +221,14 @@ export async function GET(request: NextRequest) {
     )
   }
 
-  console.log(`[poll-dashscope] Done: ${completed} completed, ${failed} failed, ${stillRunning} running`)
+  console.log(`[poll-dashscope] Done: ${completed} completed, ${failed} failed, ${stillRunning} running, ${reconciled} reconciled`)
 
   return NextResponse.json({
     success: true,
-    polled: activeRows.length,
+    polled: rows.length,
     completed,
     failed,
     stillRunning,
+    reconciled,
   })
 }

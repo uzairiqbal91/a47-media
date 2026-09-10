@@ -20,7 +20,12 @@ const ERROR_PATTERNS: Array<{ patterns: string[]; label: string; suggestion: str
     suggestion: 'This model does not allow real human faces in reference uploads. Use illustrated, cartoon, or non-photorealistic images instead.',
   },
   {
-    patterns: ['content policy', 'moderation', 'safety', 'prohibited', 'nsfw', 'violat', 'datainspectionfailed', 'ip infringement'],
+    patterns: ['copyright', 'copyrighted', 'brand', 'trademark', 'ip infringement'],
+    label: 'Copyrighted character or brand detected',
+    suggestion: 'Remove copyrighted character names, celebrity names, brand names, or logos, then describe the original look you want instead.',
+  },
+  {
+    patterns: ['content policy', 'moderation', 'safety', 'prohibited', 'nsfw', 'violat', 'datainspectionfailed'],
     label: 'Content policy violation',
     suggestion: 'Your prompt or reference image was flagged. Remove any violence, nudity, or copyrighted characters and try again.',
   },

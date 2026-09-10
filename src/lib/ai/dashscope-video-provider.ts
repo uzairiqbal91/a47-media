@@ -76,6 +76,8 @@ export interface WanPollResult {
   videoUrl?: string
   errorMessage?: string
   errorCode?: string
+  inputVideoDuration?: number
+  outputVideoDuration?: number
 }
 
 // ============================================================
@@ -138,8 +140,16 @@ export function buildWanInput(
   if (modelConfig && 'requiresReferences' in modelConfig && modelConfig.requiresReferences && Array.isArray(safeOpts.media)) {
     const rawMedia = safeOpts.media as Array<{ type: string; url: string; name: string }>
     const media = rawMedia.map(m => {
-      const mappedType = m.type === 'image' ? 'reference_image' : m.type
-      return { ...m, type: ALLOWED_R2V_TYPES.includes(mappedType) ? mappedType : 'reference_image' }
+      const mappedType = m.type === 'image'
+        ? 'reference_image'
+        : m.type === 'video' && model === 'wan3.0-r2v'
+          ? 'reference_video'
+          : m.type
+      return {
+        type: ALLOWED_R2V_TYPES.includes(mappedType) ? mappedType : 'reference_image',
+        url: m.url,
+        name: m.name,
+      }
     })
     return { prompt, negative_prompt: negativePrompt, media }
   }
@@ -169,8 +179,16 @@ export async function submitWanJob(
   const apiKey = process.env.DASHSCOPE_API_KEY
   if (!apiKey) throw new Error('DASHSCOPE_API_KEY not configured')
 
+  // The WIRE model id, which is NOT always the registry key. Every Wan 2.7 / HappyHorse entry
+  // happens to declare `modelId` identical to its key, so this read is a no-op for them — but
+  // Wan 3.0 is a single All-in-One wire model (`wan3.0-video`) fronted by three registry keys
+  // (t2v/i2v/r2v, distinguished by the media in `input`, not by the model string). Sending the
+  // key there is a 400. Seedance and Kling already pass `modelConfig.modelId` at their call
+  // sites; deriving it here fixes both DashScope callers (submit route + drain queue) at once.
+  const wireModel = AI_VIDEO_MODELS[model as keyof typeof AI_VIDEO_MODELS]?.modelId ?? model
+
   const requestBody: Record<string, unknown> = {
-    model,
+    model: wireModel,
     input,
     parameters: {
       duration: options.duration,
@@ -289,5 +307,11 @@ export async function pollWanJob(taskId: string): Promise<WanPollResult> {
     videoUrl: status === 'completed' ? (data.output?.video_url as string | undefined) : undefined,
     errorMessage,
     errorCode,
+    inputVideoDuration: status === 'completed' && Number.isFinite(data.usage?.input_video_duration)
+      ? Number(data.usage.input_video_duration)
+      : undefined,
+    outputVideoDuration: status === 'completed' && Number.isFinite(data.usage?.output_video_duration)
+      ? Number(data.usage.output_video_duration)
+      : undefined,
   }
 }
