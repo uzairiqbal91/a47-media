@@ -304,12 +304,25 @@ describe('platform table — kill-or-keep recorded, not guessed', () => {
       expect(SCAN_PLATFORMS).toContain(p)
       expect(SCAN_PLATFORM_SPECS[p].unreadable!.length).toBeGreaterThan(40)
     }
-    // The two refusals are NOT the same claim: TikTok genuinely cannot be read, LinkedIn can be
-    // read and is declined on evidence. Collapsing them would make the agent tell a client
-    // something false about a platform we simply chose not to trust.
-    expect(SCAN_PLATFORM_SPECS.tiktok.unreadable).toMatch(/cannot be read/i)
+    // The two refusals are NOT the same claim: TikTok's search genuinely returns nothing usable,
+    // LinkedIn's works and is declined on evidence. Collapsing them would make the agent tell a
+    // client something false about a platform we simply chose not to trust.
+    expect(SCAN_PLATFORM_SPECS.tiktok.unreadable).toMatch(/cannot be searched/i)
+    expect(SCAN_PLATFORM_SPECS.tiktok.unreadable).toMatch(/measured check/i)
     expect(SCAN_PLATFORM_SPECS.linkedin.unreadable).toMatch(/inconsistent/i)
-    expect(SCAN_PLATFORM_SPECS.linkedin.unreadable).not.toMatch(/cannot be read/i)
+    expect(SCAN_PLATFORM_SPECS.linkedin.unreadable).not.toMatch(/cannot be searched/i)
+
+    /**
+     * ⚠ And neither social refusal may say the platform cannot be READ.
+     *
+     * It said exactly that until 2026-09-10, and ENG-594 had made it false — the watch list reads
+     * named Instagram and TikTok accounts every morning. On the card's receipt the two sentences
+     * appeared four lines apart and contradicted each other. The narrower claim is the true one.
+     */
+    for (const p of ['tiktok', 'instagram'] as const) {
+      expect(SCAN_PLATFORM_SPECS[p].unreadable).not.toMatch(/cannot be read/i)
+      expect(SCAN_PLATFORM_SPECS[p].unreadable).toMatch(/watch list/i)
+    }
   })
 
   /**

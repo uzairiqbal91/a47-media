@@ -125,16 +125,30 @@ const PLATFORMS: Readonly<Record<ScanPlatform, PlatformSpec>> = {
       + 'months-old posts came back looking like current conversation. Trending scans run on X and '
       + 'Reddit only. A specific LinkedIn post can still be read if the operator pastes its link.',
   },
+  /**
+   * ⚠ Both refusals below say "cannot be SEARCHED", never "cannot be read".
+   *
+   * ENG-594 made the stronger sentence false. The watch list reads named Instagram and TikTok
+   * accounts every morning through a scraper, and on a card that says "Watched accounts: 22 topics"
+   * two lines above, "TikTok cannot be read for story discovery" is a flat contradiction the client
+   * has no way to resolve — found on prod 2026-09-10, on the same panel.
+   *
+   * The measured fact is narrower than the old wording: SEARCHING these platforms for what is
+   * trending returns no usable text. Reading an account somebody named still works, and is a
+   * different mechanism. Both halves belong in the sentence, because a client who only reads the
+   * first half concludes we are not looking at social at all.
+   */
   tiktok: {
     label: 'TikTok',
     hosts: ['tiktok.com'],
     searchHint: 'TikTok videos',
     windowEnforced: false,
     unreadable:
-      'TikTok cannot be read for story discovery. Its posts are video, and live search returns no '
-      + 'usable text for them — a measured check returned nothing on every attempt. Trending TikTok '
-      + 'HASHTAGS are available from a different data source, but a hashtag like #forex is a content '
-      + 'tag, not a story.',
+      'TikTok cannot be searched for what is trending. Its posts are video, and live search returns '
+      + 'no usable text for them — a measured check returned nothing on every attempt. Trending '
+      + 'TikTok HASHTAGS are available from a different data source, but a hashtag like #forex is a '
+      + 'content tag, not a story. Named TikTok accounts on your watch list are read separately, and '
+      + 'those posts do reach the morning.',
   },
   instagram: {
     label: 'Instagram',
@@ -142,8 +156,10 @@ const PLATFORMS: Readonly<Record<ScanPlatform, PlatformSpec>> = {
     searchHint: 'Instagram posts and reels',
     windowEnforced: false,
     unreadable:
-      'Instagram cannot be read for story discovery. Its posts are images and video behind a login, '
-      + 'and live search returns no usable text for them — a measured check returned nothing.',
+      'Instagram cannot be searched for what is trending. Its posts are images and video behind a '
+      + 'login, and live search returns no usable text for them — a measured check returned nothing. '
+      + 'Named Instagram accounts on your watch list are read separately, and those posts do reach '
+      + 'the morning.',
   },
 }
 

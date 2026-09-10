@@ -591,6 +591,14 @@ export function readUnsearched(context: unknown): UnsearchedLine[] {
     .filter((entry) => entry.label.length > 0 && entry.reason.length > 0)
 }
 
+/** A recorded note, ended so it can be appended to a sentence without running into it. */
+function sentence(note: string): string {
+  const trimmed = note.trim()
+  if (!trimmed) return ''
+  const capped = trimmed.charAt(0).toUpperCase() + trimmed.slice(1)
+  return /[.!?]$/.test(capped) ? capped : `${capped}.`
+}
+
 /**
  * What each trending scan returned, as a sentence.
  *
@@ -601,6 +609,19 @@ export function readUnsearched(context: unknown): UnsearchedLine[] {
  * with `instagram` in `scan_platforms` short-circuits before any search, and this block was the
  * only place it appeared, so the answer to "why was there no Instagram research?" was a claim that
  * we had read Instagram and it was quiet.
+ *
+ * ── ⚠ `note` is rendered on EVERY branch, including the ones that succeeded ──
+ *
+ * Found on production 2026-09-10. ENG-599 (U5) built the watched-account step's own reporting —
+ * *"read 4 of 5 watched account(s); 1 could not be read (@forbes); 2 post(s) below the trending
+ * bar"* — recorded it faithfully in `daily_plans.context`, and this reader dropped it. The note was
+ * read into a local and then only spent inside `platform_unreadable` and `uncorroborated`, so on
+ * every successful morning the card said "Watched accounts: 22 topics." and nothing else.
+ *
+ * That is the precise conflation U5 was built to end. It came out of a real correction: an account
+ * with 55,960 posts and a post 19 minutes old returned nothing to our scraper, and the morning
+ * could not tell that from the account having been quiet. Recording the difference and not showing
+ * it leaves the client exactly where they started — a number that looks like an answer.
  */
 export function readScanLines(context: unknown): string[] {
   const lines: string[] = []
@@ -635,9 +656,12 @@ export function readScanLines(context: unknown): string[] {
         + `${note ? ` (${note})` : ''}.`,
       )
     } else if (topics === 0 || status === 'nothing_found') {
-      lines.push(`${label}: read, nothing trending.`)
+      // ⚠ The note belongs here MORE than anywhere else. `topics === 0` from the watched-account
+      // step is the exact silence ENG-599 exists to break open: "read, nothing trending" reads as
+      // "your accounts were quiet" when the truth may be that none of them could be read at all.
+      lines.push(`${label}: read, nothing trending.${note ? ` ${sentence(note)}` : ''}`)
     } else if (topics !== null) {
-      lines.push(`${label}: ${topics} topic${topics === 1 ? '' : 's'}.`)
+      lines.push(`${label}: ${topics} topic${topics === 1 ? '' : 's'}.${note ? ` ${sentence(note)}` : ''}`)
     } else if (status) {
       lines.push(`${label}: ${status}.`)
     } else {

@@ -905,6 +905,58 @@ describe('what we looked at this morning', () => {
     expect(screen.getByText('Reddit: read, nothing trending.')).toBeInTheDocument()
   })
 
+  it('⚠ SHOWS THE WATCHED-ACCOUNT NOTE — a topic count is not an answer about the accounts', async () => {
+    /**
+     * Found on production 2026-09-10, on this exact panel.
+     *
+     * ENG-599 built the watched step's reporting and recorded it in `daily_plans.context`; this
+     * reader spent `note` only on the failure branches, so a morning where @forbes could not be
+     * read at all displayed as "Watched accounts: 22 topics." and nothing else. That is the
+     * conflation the unit was built to end — an account with 55,960 posts returning nothing has to
+     * read differently from an account that was quiet.
+     */
+    await openReceipt(
+      withReceipt({
+        ...CONTEXT,
+        scan_summaries: [
+          {
+            platform: 'instagram_watch',
+            platform_label: 'Watched accounts',
+            status: 'found',
+            topics_found: 22,
+            note: 'read 4 of 5 watched account(s); 1 could not be read (@forbes); 2 post(s) below the trending bar',
+          },
+        ],
+      }),
+    )
+
+    expect(await screen.findByText(/22 topics/)).toBeInTheDocument()
+    expect(screen.getByText(/could not be read \(@forbes\)/)).toBeInTheDocument()
+    expect(screen.getByText(/below the trending bar/)).toBeInTheDocument()
+  })
+
+  it('shows the note even when the watched step found NOTHING — that is when it matters most', async () => {
+    // `topics_found: 0` is the silence the note exists to explain. Rendering "read, nothing
+    // trending" alone here tells a client their accounts were quiet when none of them were read.
+    await openReceipt(
+      withReceipt({
+        ...CONTEXT,
+        scan_summaries: [
+          {
+            platform: 'instagram_watch',
+            platform_label: 'Watched accounts',
+            status: 'found',
+            topics_found: 0,
+            note: 'read 0 of 3 watched account(s); 3 could not be read (@a, @b, @c)',
+          },
+        ],
+      }),
+    )
+
+    expect(await screen.findByText(/read, nothing trending/)).toBeInTheDocument()
+    expect(screen.getByText(/3 could not be read/)).toBeInTheDocument()
+  })
+
   it('says when the read hit its ceiling, so a full pack is not mistaken for the whole world', async () => {
     // `candidate_count` is the FILTERED list and the cap is measured on the raw read, so the two
     // numbers can differ — the sentence used to name this count as "its ceiling", which is a
