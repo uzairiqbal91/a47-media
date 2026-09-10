@@ -34,6 +34,7 @@ export function normalizeFootageHandle(raw: string): string {
   const withoutHost = raw
     .trim()
     .replace(/^https?:\/\/(www\.)?instagram\.com\//i, '')
+    .replace(/^https?:\/\/(www\.|m\.)?tiktok\.com\//i, '')
     .replace(/\/+$/, '')
   const bare = withoutHost.replace(/^@+/, '').trim().toLowerCase()
   if (!bare) return ''
@@ -93,17 +94,6 @@ function salvageFootageAccount(raw: unknown): ClearedFootageAccount | null {
 }
 
 /**
- * Stamp `added_by`/`added_at` from the VERIFIED actor, preserving the stamps already recorded.
- *
- * Never from the request body: this list is the §8 licence record — "who claimed we have permission
- * to use this account's footage, and when" — and a stamp the client can send proves nothing. An
- * account already on the stored list keeps its ORIGINAL stamp, so re-saving the interview does not
- * rewrite history to whoever opened the settings last.
- *
- * Handles are normalised and de-duplicated on the way in, so the same account typed as `@x`, `x` and
- * `instagram.com/x` is one entry rather than three, and one of them silently newer than the others.
- */
-/**
  * A stored `platform` value we recognise, or the default. Never throws.
  *
  * `'instagram'` for anything unrecognised rather than dropping the row: an unknown platform is a
@@ -116,6 +106,25 @@ function readPlatform(value: unknown): WatchedAccountPlatform {
     : 'instagram'
 }
 
+/** One watched account: the same handle on two platforms is two people. */
+function footageAccountKey(
+  platform: WatchedAccountPlatform | undefined,
+  handle: string,
+): string {
+  return `${platform ?? 'instagram'}\0${handle}`
+}
+
+/**
+ * Stamp `added_by`/`added_at` from the VERIFIED actor, preserving the stamps already recorded.
+ *
+ * Never from the request body: this list is the §8 licence record — "who claimed we have permission
+ * to use this account's footage, and when" — and a stamp the client can send proves nothing. An
+ * account already on the stored list keeps its ORIGINAL stamp, so re-saving the interview does not
+ * rewrite history to whoever opened the settings last.
+ *
+ * De-duplicated as (platform, handle). `@x`, `x` and `instagram.com/x` on Instagram are one entry;
+ * Instagram `@variety` and TikTok `@variety` are two — they are different people (ENG-598).
+ */
 export function stampClearedFootageAccounts(
   incoming: readonly {
     handle: string
@@ -128,16 +137,22 @@ export function stampClearedFootageAccounts(
   actorUserId: string,
   now: Date,
 ): ClearedFootageAccount[] {
-  const priorByHandle = new Map<string, ClearedFootageAccount>()
-  for (const account of stored) priorByHandle.set(normalizeFootageHandle(account.handle), account)
+  const priorByKey = new Map<string, ClearedFootageAccount>()
+  for (const account of stored) {
+    const handle = normalizeFootageHandle(account.handle)
+    if (!handle) continue
+    priorByKey.set(footageAccountKey(account.platform, handle), account)
+  }
 
   const seen = new Set<string>()
   const out: ClearedFootageAccount[] = []
   for (const entry of incoming) {
     const handle = normalizeFootageHandle(entry.handle)
-    if (!handle || seen.has(handle)) continue
-    seen.add(handle)
-    const prior = priorByHandle.get(handle)
+    if (!handle) continue
+    const key = footageAccountKey(entry.platform, handle)
+    if (seen.has(key)) continue
+    seen.add(key)
+    const prior = priorByKey.get(key)
     out.push({
       // ENG-598 — the CLIENT's answer wins, then the prior entry, then the default. Hardcoding
       // 'instagram' here would have re-platformed every TikTok account on every ordinary save.
