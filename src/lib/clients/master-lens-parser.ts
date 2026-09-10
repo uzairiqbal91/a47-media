@@ -335,16 +335,76 @@ function parseCardSummary(markdown: string): ParsedMaster['cardSummary'] {
 
   if (!tone && !audience && !topicsRaw && !summary) return null
 
-  // Topics are emitted as `Topic A · Topic B · Topic C` per sysprompt, but
-  // tolerate alternate separators (•, comma) since AI output drifts.
-  const topics = topicsRaw
-    ? topicsRaw
-        .split(/\s*[·•,]\s*/)
-        .map(t => t.trim())
-        .filter(t => t.length > 0)
-    : []
+  const topics = splitTopics(topicsRaw)
 
   return { audience, tone, topics, summary }
+}
+
+/**
+ * `Topic A · Topic B · Topic C` → three topics, WITHOUT cutting through a bracketed list.
+ *
+ * ── The bug this replaces ──
+ *
+ * The separator per sysprompt is `·`. A comma was added to the alternation to "tolerate alternate
+ * separators since AI output drifts", and that is reasonable right up to the moment a model uses
+ * commas AND writes a topic containing its own comma-separated examples. A47 News's live lens is
+ * exactly that case:
+ *
+ *   emitted:  UAE expat life, Money (remittances, gold), Cultural events (cricket, football),
+ *             Daily logistics (visa, commute, rent)
+ *
+ *   stored:   ["UAE expat life", "Money (remittances", "gold)", "Cultural events (cricket",
+ *              "football)", "Daily logistics (visa", "commute", "rent)"]
+ *
+ * Four topics became eight fragments, three of which — `gold)`, `football)`, `rent)` — are not
+ * topics at all.
+ *
+ * ── Why nobody noticed for months ──
+ *
+ * `beatFromLensPayload` rejoins the array with `', '` to build the beat, which reconstructs the
+ * ORIGINAL STRING exactly. The damage is invisible to every current consumer and appears the moment
+ * anything treats an element as a standalone label — a chip list, a filter, a per-topic count.
+ * ENG-599 nearly built such a filter, which is how this surfaced.
+ *
+ * ── Depth counting, and what happens to unbalanced input ──
+ *
+ * A separator only splits at bracket depth 0. An unclosed `(` therefore swallows the rest of the
+ * line into one long topic. That is deliberately the failure we prefer: one over-long topic still
+ * rejoins to the right string and still reads correctly, whereas shredding invents topics that were
+ * never written.
+ */
+export function splitTopics(raw: string): string[] {
+  if (!raw) return []
+  const out: string[] = []
+  let current = ''
+  let depth = 0
+  for (const ch of raw) {
+    if (ch === '(' || ch === '[') depth += 1
+    else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1)
+    else if (depth === 0 && (ch === '·' || ch === '•' || ch === ',')) {
+      out.push(current)
+      current = ''
+      continue
+    }
+    current += ch
+  }
+  out.push(current)
+  return out.map((t) => t.trim()).filter((t) => t.length > 0)
+}
+
+/**
+ * Repair a topics array that an earlier parse shredded. Pure, and the SAME function as the fix.
+ *
+ * Rejoining with `', '` is not a guess: it is precisely what `beatFromLensPayload` already does to
+ * turn this array back into the beat, so the joined string is the one the model actually emitted.
+ * Re-splitting it with the corrected {@link splitTopics} therefore reproduces the topics that
+ * SHOULD have been stored, rather than applying a second, differently-wrong rule to bad data.
+ *
+ * An array that was never damaged round-trips through this unchanged, which is what makes it safe
+ * to run over every row rather than only the ones a detector flags.
+ */
+export function repairTopics(topics: readonly string[]): string[] {
+  return splitTopics(topics.map((t) => t.trim()).filter(Boolean).join(', '))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
