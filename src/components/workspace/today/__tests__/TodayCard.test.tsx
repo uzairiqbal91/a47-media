@@ -1466,7 +1466,7 @@ describe('the head start (ENG-606 step 4)', () => {
    * The sentence the watch list exists for. A story nobody had reported on Wednesday comes back as
    * an ordinary makeable piece on Friday, and the card says who had it first.
    */
-  const credited = (headStart: unknown) =>
+  const credited = (headStart: { accounts: string[]; firstBy: string; hours: number; publisher: string }) =>
     view({
       today: {
         plan: plan(),

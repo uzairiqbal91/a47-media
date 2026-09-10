@@ -655,7 +655,9 @@ async function loadWatchedAccountLeads(
     handle: r.account.handle,
     platform: r.account.platform ?? 'instagram',
     status: r.outcome.status,
-    detail: 'detail' in r.outcome ? r.outcome.detail : null,
+    // `?? null`, not the bare read: `detail` is optional on some outcome variants, so the `in`
+    // narrowing still yields `string | undefined` and the schema's field is `string | null`.
+    detail: ('detail' in r.outcome ? r.outcome.detail : null) ?? null,
   }))
   const timedOut = polled.length - results.length
 
