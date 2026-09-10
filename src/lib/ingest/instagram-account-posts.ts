@@ -149,9 +149,23 @@ function str(row: Record<string, unknown>, key: string): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }
 
+/**
+ * A reported count, or null.
+ *
+ * ⚠ ENG-599 — a NEGATIVE value is Instagram saying it HID the count, not a count.
+ *
+ * Measured 2026-09-10: 5 of 334 posts across A47 News's real accounts came back with
+ * `likesCount: -1` (on `@socialkandura`, `@thenationalnews.com` and two of The National's
+ * sub-brands). Passed through as a number, -1 sorts BELOW a post with zero likes, silently fails
+ * every traction bar, and would be rendered to a client as "-1 likes".
+ *
+ * Null is the honest reading and the one the rest of this file already gives a missing field: "the
+ * platform did not report it", which is NOT zero and must never be ranked as zero.
+ */
 function num(row: Record<string, unknown>, key: string): number | null {
   const value = row[key]
-  return typeof value === 'number' && Number.isFinite(value) ? value : null
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  return value < 0 ? null : value
 }
 
 /**
@@ -212,6 +226,32 @@ function bareHandle(handle: string): string {
  * `nothing_found`, which exists because reporting one as the other told operators a platform was
  * quiet when it was not. So the outcome is the real return type and the array is a wrapper over it.
  */
+/**
+ * ENG-599 — the shared, platform-blind shape for "what happened when we read one watched account".
+ *
+ * A narrower view of {@link AccountPostsOutcome} that the TikTok reader also returns, so the morning
+ * can tell UNREAD from QUIET without knowing which platform an account lives on.
+ *
+ * The distinction is not academic. `@aljazeeraenglish` — 9.8M followers, posting minutes ago — is
+ * unreadable by `apify/instagram-scraper`, reproducibly, in both of its modes. Flattened to `[]`
+ * that account has been contributing nothing to A47's mornings while the screen said we were
+ * reading it. Never report `unavailable` as "they posted nothing".
+ */
+export type WatchedReadStatus =
+  | 'ok'
+  | 'nothing_in_window'
+  | 'unavailable'
+  | 'indeterminate'
+  | 'not_configured'
+  | 'no_handle'
+
+export interface WatchedReadOutcome {
+  status: WatchedReadStatus
+  posts: readonly AccountPost[]
+  /** Why, when the status is one we owe a human an explanation for. */
+  detail?: string
+}
+
 export type AccountPostsOutcome = Readonly<
   | { status: 'ok'; posts: AccountPost[]; windowHours: number }
   /** No Apify token in this environment. Nothing ran, nothing was charged. */

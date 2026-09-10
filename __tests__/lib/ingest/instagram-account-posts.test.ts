@@ -276,3 +276,39 @@ describe('listRecentPostsForAccount', () => {
     expect(JSON.stringify(post)).not.toContain('x.jpg')
   })
 })
+
+describe('a hidden like count is not a count (ENG-599)', () => {
+  /**
+   * MEASURED 2026-09-10: 5 of 334 posts across A47 News's real watched accounts returned
+   * `likesCount: -1` — Instagram's way of saying the account has hidden it.
+   *
+   * Passed through as a number, -1 sorts BELOW a post with zero likes, silently fails every
+   * traction bar, and reaches a client as "-1 likes".
+   */
+  it('reads Instagram’s -1 as “not reported”, not as a number', () => {
+    const hidden = { ...(ROW as Record<string, unknown>), likesCount: -1 }
+    const post = parseAccountPost(hidden, '@a47news')
+    expect(post?.likes).toBeNull()
+    // `engagement` is likes + comments. With likes unknown it must fall back to the half it has,
+    // not silently add a negative into the sum.
+    expect(post?.engagement).toBe(8)
+  })
+
+  it('keeps a genuine zero as zero', () => {
+    // The distinction the whole fix rests on: nobody liked it (0) versus we cannot see (null).
+    const unliked = { ...(ROW as Record<string, unknown>), likesCount: 0 }
+    expect(parseAccountPost(unliked, '@a47news')?.likes).toBe(0)
+  })
+
+  it('applies to every count, not only likes', () => {
+    const hidden = {
+      ...(ROW as Record<string, unknown>),
+      likesCount: -1, commentsCount: -1, videoViewCount: -1, type: 'Video',
+    }
+    const post = parseAccountPost(hidden, '@a47news')
+    expect(post?.likes).toBeNull()
+    expect(post?.comments).toBeNull()
+    expect(post?.views).toBeNull()
+    expect(post?.engagement).toBeNull()
+  })
+})

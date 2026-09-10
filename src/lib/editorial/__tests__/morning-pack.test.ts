@@ -24,6 +24,9 @@ vi.mock('@/lib/brand/brand-identity', () => ({
 }))
 vi.mock('@/lib/ingest/instagram-account-posts', () => ({
   listRecentPostsForAccount: vi.fn(async () => []),
+  // ENG-599 — the morning path moved to the OUTCOME-returning reader so it can tell an
+  // account it could not read from one that was quiet.
+  readRecentPostsForAccount: vi.fn(async () => ({ status: 'nothing_in_window', posts: [] })),
 }))
 vi.mock('@/lib/clip-reel/fetch-instagram-clip', async (importOriginal) => ({
   // The clearance predicate is REAL: these tests are partly about whether `cleared` answers the
@@ -38,7 +41,7 @@ vi.mock('@/lib/compliance/regulated', () => ({
 const { assessPackThinness, expandOffLimits } = await import('../morning-pack')
 const { assembleMorningPack, loadFootageCandidates } = await import('../morning-pack-loader')
 const { listRecentReelsForAccount } = await import('@/lib/clip-reel/fetch-instagram-clip')
-const { listRecentPostsForAccount } = await import('@/lib/ingest/instagram-account-posts')
+const { listRecentPostsForAccount, readRecentPostsForAccount } = await import('@/lib/ingest/instagram-account-posts')
 const { MAX_FOOTAGE_ACCOUNTS } = await import('../morning-pack')
 const { WATCHED_ACCOUNTS_READ_PER_MORNING } = await import('../morning-pack')
 const { MAX_CANDIDATES } = await import('../morning-pack')
@@ -508,12 +511,12 @@ describe('watched accounts become leads, never candidates', () => {
   })
 
   beforeEach(() => {
-    vi.mocked(listRecentPostsForAccount).mockReset()
-    vi.mocked(listRecentPostsForAccount).mockResolvedValue([])
+    vi.mocked(readRecentPostsForAccount).mockReset()
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'nothing_in_window', posts: [] } as never)
   })
 
   it('reads a watched account and renders its post as a lead', async () => {
-    vi.mocked(listRecentPostsForAccount).mockResolvedValue([post()])
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'ok', posts: [post()] } as never)
     const pack = await assembleMorningPack(stubClient(), {
       routine: routine({ cleared_footage_accounts: [watchAccount('@rival')] } as never),
       planDate: '2026-09-07',
@@ -532,7 +535,7 @@ describe('watched accounts become leads, never candidates', () => {
   it('a watched post carries NOTHING the validator would take as a source', async () => {
     // The whole safety property. `MorningCandidate` has an `id` and a `url`; a lead has neither, so
     // there is no way to name one in `candidate_id` and have it resolve.
-    vi.mocked(listRecentPostsForAccount).mockResolvedValue([post()])
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'ok', posts: [post()] } as never)
     const pack = await assembleMorningPack(stubClient(), {
       routine: routine({ cleared_footage_accounts: [watchAccount('@rival')] } as never),
       planDate: '2026-09-07',
@@ -560,7 +563,7 @@ describe('watched accounts become leads, never candidates', () => {
       now: new Date('2026-09-07T04:30:00.000Z'),
     })
 
-    expect(listRecentPostsForAccount).not.toHaveBeenCalled()
+    expect(readRecentPostsForAccount).not.toHaveBeenCalled()
   })
 
   it('reads an account that predates the ticks — it defaults to readable', async () => {
@@ -574,7 +577,7 @@ describe('watched accounts become leads, never candidates', () => {
       now: new Date('2026-09-07T04:30:00.000Z'),
     })
 
-    expect(listRecentPostsForAccount).toHaveBeenCalledWith(
+    expect(readRecentPostsForAccount).toHaveBeenCalledWith(
       expect.objectContaining({ handle: '@legacy' }),
       // Every run is billed to the routine's owner: there is no acting human in a cron.
       expect.objectContaining({ workspaceId: 'ws-1' }),
@@ -591,11 +594,11 @@ describe('watched accounts become leads, never candidates', () => {
       now: new Date('2026-09-07T04:30:00.000Z'),
     })
 
-    expect(vi.mocked(listRecentPostsForAccount).mock.calls).toHaveLength(WATCHED_ACCOUNTS_READ_PER_MORNING)
+    expect(vi.mocked(readRecentPostsForAccount).mock.calls).toHaveLength(WATCHED_ACCOUNTS_READ_PER_MORNING)
   })
 
   it('records what it read in the scan summaries, so the card can say so', async () => {
-    vi.mocked(listRecentPostsForAccount).mockResolvedValue([post()])
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'ok', posts: [post()] } as never)
     const pack = await assembleMorningPack(stubClient(), {
       routine: routine({ cleared_footage_accounts: [watchAccount('@rival')] } as never),
       planDate: '2026-09-07',
@@ -623,7 +626,7 @@ describe('watched accounts become leads, never candidates', () => {
     expect(pack.scanSummaries).toContainEqual(
       expect.objectContaining({ platform: 'instagram_watch', status: 'no_accounts' }),
     )
-    expect(listRecentPostsForAccount).not.toHaveBeenCalled()
+    expect(readRecentPostsForAccount).not.toHaveBeenCalled()
   })
 
   it('does NOT say no_accounts when the accounts exist but are ticked clips-only', async () => {
@@ -658,14 +661,14 @@ describe('watched accounts become leads, never candidates', () => {
     expect(pack.scanSummaries).toContainEqual(
       expect.objectContaining({ platform: 'instagram_watch', status: 'accounts_unreadable' }),
     )
-    expect(listRecentPostsForAccount).not.toHaveBeenCalled()
+    expect(readRecentPostsForAccount).not.toHaveBeenCalled()
   })
 
   it('de-duplicates one collab that comes back from two watched accounts', async () => {
     // Now that a post is credited to the account that OWNS it, a collab between two watched
     // accounts is the same post returned twice. `postUrl` is what makes them one lead — which is
     // what that hard parse requirement is FOR.
-    vi.mocked(listRecentPostsForAccount).mockResolvedValue([post({ account: '@collab' })])
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'ok', posts: [post({ account: '@collab' })] } as never)
     const pack = await assembleMorningPack(stubClient(), {
       routine: routine({
         cleared_footage_accounts: [watchAccount('@one'), watchAccount('@two')],
@@ -706,9 +709,9 @@ describe('watched accounts become leads, never candidates', () => {
   })
 
   it('says "is where this surfaced" when the row never named an owner', async () => {
-    vi.mocked(listRecentPostsForAccount).mockResolvedValue([
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'ok', posts: [
       post({ account: '@rival', ownerConfirmed: false }),
-    ])
+    ] } as never)
     const pack = await assembleMorningPack(stubClient(), {
       routine: routine({ cleared_footage_accounts: [watchAccount('@rival')] } as never),
       planDate: '2026-09-07',
@@ -733,7 +736,7 @@ describe('watched accounts become leads, never candidates', () => {
       attempt: 1,
       now: new Date('2026-09-07T04:30:00.000Z'),
     })
-    vi.mocked(listRecentPostsForAccount).mockResolvedValue([post()])
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'ok', posts: [post()] } as never)
 
     const thin = assessPackThinness({
       ...pack,

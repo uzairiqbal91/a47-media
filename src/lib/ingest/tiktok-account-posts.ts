@@ -57,7 +57,7 @@ import {
   ACCOUNT_POSTS_MAX,
   ACCOUNT_POST_CAPTION_CHARS,
 } from '@/lib/agent/tool-costs'
-import type { AccountPost } from './instagram-account-posts'
+import type { AccountPost, WatchedReadOutcome } from './instagram-account-posts'
 
 export { TIKTOK_ACTOR as TIKTOK_ACCOUNT_POSTS_ACTOR }
 
@@ -175,8 +175,28 @@ export async function listRecentTikTokPostsForAccount(
   input: { handle: string; limit: number; now?: Date; windowHours?: number },
   sink?: CostSink,
 ): Promise<AccountPost[]> {
+  const outcome = await readRecentTikTokPostsForAccount(input, sink)
+  return outcome.status === 'ok' ? [...outcome.posts] : []
+}
+
+/**
+ * The same read with the OUTCOME intact. Mirrors `readRecentPostsForAccount` on the Instagram side.
+ *
+ * ENG-599 — added because flattening every failure to `[]` is right for one account's leads and
+ * wrong for the morning's summary. `@aljazeeraenglish` is the case: 9.8M followers, posting
+ * minutes ago, and `apify/instagram-scraper` cannot read it at all — reproducibly, in both modes.
+ * A47's morning has been reading FOUR accounts while the screen said five, because "we could not
+ * read it" and "they were quiet" arrived here as the same empty array.
+ *
+ * Never throws either.
+ */
+export async function readRecentTikTokPostsForAccount(
+  input: { handle: string; limit: number; now?: Date; windowHours?: number },
+  sink?: CostSink,
+): Promise<WatchedReadOutcome> {
   const handle = bareHandle(input.handle)
-  if (!handle || !isApifyConfigured()) return []
+  if (!handle) return { status: 'no_handle', posts: [] }
+  if (!isApifyConfigured()) return { status: 'not_configured', posts: [] }
 
   const windowHours = Math.max(
     1,
@@ -224,24 +244,43 @@ export async function listRecentTikTokPostsForAccount(
           context: { runId: run.runId, handle, status: run.status, workspaceId: sink.workspaceId },
         }).catch(() => undefined)
       }
-      return []
+      return {
+        status: 'indeterminate',
+        posts: [],
+        detail: `the read ended in an unknown state (${run.status})`,
+      }
     }
 
     if (run.status !== 'SUCCEEDED' || !run.datasetId) {
       console.warn('[tiktok-account-posts] run did not succeed', { handle, status: run.status })
-      return []
+      return { status: 'unavailable', posts: [], detail: `the read did not complete (${run.status})` }
     }
 
     const rows = await fetchDatasetItems(run.datasetId)
-    return rows
+    // A marker row is the actor SAYING it could not read the profile. Reporting that as "they
+    // posted nothing" is the substitution this whole outcome type exists to prevent.
+    const markers = rows.filter(
+      (row): row is Record<string, unknown> =>
+        Boolean(row) && typeof row === 'object'
+        && (typeof (row as Record<string, unknown>).error === 'string'
+          || typeof (row as Record<string, unknown>).note === 'string'),
+    )
+    const posts = rows
       .map((row) => parseTikTokAccountPost(row, `@${handle}`, since))
       .filter((post): post is AccountPost => post !== null)
       .slice(0, limit)
+
+    if (posts.length === 0 && markers.length > 0) {
+      const marker = markers[0]
+      const detail = String(marker.errorDescription ?? marker.error ?? marker.note)
+      return { status: 'unavailable', posts: [], detail }
+    }
+    return posts.length === 0
+      ? { status: 'nothing_in_window', posts: [] }
+      : { status: 'ok', posts }
   } catch (error) {
-    console.warn('[tiktok-account-posts] listing failed', {
-      handle,
-      error: error instanceof Error ? error.message : String(error),
-    })
-    return []
+    const detail = error instanceof Error ? error.message : String(error)
+    console.warn('[tiktok-account-posts] listing failed', { handle, error: detail })
+    return { status: 'unavailable', posts: [], detail }
   }
 }

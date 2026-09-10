@@ -13,9 +13,11 @@ import { generatedContentTitle } from '@/lib/content/article-title'
 import { listFeedArticlesForWorkspace, listWorkspaceFeeds } from '@/lib/feed/workspace-feeds'
 import {
   listRecentPostsForAccount,
+  readRecentPostsForAccount,
   type AccountPost,
+  type WatchedReadOutcome,
 } from '@/lib/ingest/instagram-account-posts'
-import { listRecentTikTokPostsForAccount } from '@/lib/ingest/tiktok-account-posts'
+import { readRecentTikTokPostsForAccount } from '@/lib/ingest/tiktok-account-posts'
 import {
   isClearedFootageAccount,
   listRecentReelsForAccount,
@@ -35,6 +37,8 @@ import {
   MAX_FOOTAGE_ACCOUNTS,
   WATCHED_ACCOUNTS_READ_PER_MORNING,
   WATCHED_POSTS_PER_ACCOUNT,
+  TRENDING_MIN_LIKES,
+  TRENDING_MIN_VIEWS,
   WATCHED_TOTAL_BUDGET_MS,
   RECENT_OUTPUT_DAYS,
   RECENT_PICK_DAYS,
@@ -114,17 +118,28 @@ import type { ClearedFootageAccount, PlanScanSummary } from './types'
 export async function readPostsForWatchedAccount(
   account: ClearedFootageAccount,
   sink: CostSink,
-): Promise<AccountPost[]> {
-  if ((account.platform ?? 'instagram') === 'tiktok') {
-    return listRecentTikTokPostsForAccount(
-      { handle: account.handle, limit: WATCHED_POSTS_PER_ACCOUNT },
-      sink,
-    )
-  }
-  return listRecentPostsForAccount(
-    { handle: account.handle, limit: WATCHED_POSTS_PER_ACCOUNT },
-    sink,
-  )
+): Promise<WatchedReadOutcome> {
+  const input = { handle: account.handle, limit: WATCHED_POSTS_PER_ACCOUNT }
+  return (account.platform ?? 'instagram') === 'tiktok'
+    ? readRecentTikTokPostsForAccount(input, sink)
+    : readRecentPostsForAccount(input, sink)
+}
+
+/**
+ * ENG-599 — does this post have enough traction to be worth a client's morning?
+ *
+ * A FLOOR against noise, not a ranking; ENG-600 does the ordering. Both halves are measured
+ * constants — see {@link TRENDING_MIN_LIKES} and {@link TRENDING_MIN_VIEWS} for the numbers and the
+ * week they came from.
+ *
+ * A null count is NOT a zero and never clears the bar on its own — a post whose likes Instagram hid
+ * has not demonstrated traction, it has merely declined to say. That is the same rule the parse
+ * layer applies when it turns `-1` into null.
+ */
+export function clearsTrendingBar(post: AccountPost): boolean {
+  if (post.likes !== null && post.likes >= TRENDING_MIN_LIKES) return true
+  if (post.views !== null && post.views >= TRENDING_MIN_VIEWS) return true
+  return false
 }
 
 export async function loadFootageCandidates(
@@ -503,30 +518,62 @@ async function loadWatchedAccountLeads(
       // everything downstream (U5's bar, U6's ranking) stays platform-blind while the vendor call
       // does not. Sending a TikTok handle to the Instagram reader would bill a run and hand this
       // client a stranger's posts under the same handle; that is why PR #859 was closed.
-      readPostsForWatchedAccount(account, sink).catch((error: unknown) => {
-        // `listRecentPostsForAccount` catches its own vendor failures; this covers everything
-        // outside that try — a missing env read, a client constructor throw — because a rejection
-        // here would propagate out of `assembleMorningPack` and take the whole card with it.
-        console.error('[morning-pack] watched account listing failed', {
-          handle: account.handle,
-          error: error instanceof Error ? error.message : String(error),
-        })
-        return [] as AccountPost[]
-      }),
+      readPostsForWatchedAccount(account, sink)
+        .then((outcome) => [{ account, outcome }])
+        .catch((error: unknown) => {
+          // The readers catch their own vendor failures; this covers everything outside that try —
+          // a missing env read, a client constructor throw — because a rejection here would
+          // propagate out of `assembleMorningPack` and take the whole card with it.
+          const detail = error instanceof Error ? error.message : String(error)
+          console.error('[morning-pack] watched account listing failed', {
+            handle: account.handle,
+            error: detail,
+          })
+          return [{ account, outcome: { status: 'unavailable' as const, posts: [], detail } }]
+        }),
     ),
     WATCHED_TOTAL_BUDGET_MS,
   )
+
+  const results = perAccount.flat()
+
+  /**
+   * ENG-599 — accounts we could NOT read, kept apart from accounts that were quiet.
+   *
+   * `@aljazeeraenglish` is why this exists: 9.8M followers, posting minutes before we looked, and
+   * `apify/instagram-scraper` cannot read it at all. Flattened into "no posts" it made A47's
+   * morning read four accounts while the screen said five, silently, for as long as it has been on
+   * their list. An empty morning that is really an outage must not be reported as a quiet one —
+   * ENG-602's quiet-day fallback would otherwise fire on a lie.
+   *
+   * `withCap` yields `[]` for an account that ran out of budget, so a missing result is counted as
+   * unread too rather than as silence.
+   */
+  const unreadable = results.filter(
+    (r) => r.outcome.status === 'unavailable' || r.outcome.status === 'indeterminate',
+  )
+  const timedOut = polled.length - results.length
 
   // De-duplicated by permalink, which is what makes `postUrl` a hard parse requirement rather than
   // a field nobody reads: now that a post is attributed to the account that OWNS it, one collab
   // between two watched accounts comes back from both queries as the same post.
   const seen = new Set<string>()
-  const posts: AccountPost[] = []
-  for (const post of perAccount.flat()) {
+  const readPosts: AccountPost[] = []
+  for (const post of results.flatMap((r) => r.outcome.posts)) {
     if (seen.has(post.postUrl)) continue
     seen.add(post.postUrl)
-    posts.push(post)
+    readPosts.push(post)
   }
+
+  /**
+   * ENG-599 — the traction bar, applied AFTER de-duplication so a post is judged once.
+   *
+   * The count of what it dropped travels with the summary. Without it the card cannot tell "your
+   * accounts were quiet" from "your accounts were busy about things nobody engaged with", and those
+   * are different mornings that deserve different sentences.
+   */
+  const posts = readPosts.filter(clearsTrendingBar)
+  const belowBar = readPosts.length - posts.length
 
   const leads: MorningLead[] = posts.map((post, index) => ({
     platform: 'instagram_watch',
@@ -546,6 +593,23 @@ async function loadWatchedAccountLeads(
         : `${post.engagement} likes and comments`,
   }))
 
+  /**
+   * The note says what actually happened, in the order a human would ask about it.
+   *
+   * An account we could not read is named FIRST because it is the only part of this the client can
+   * do something about, and because it is the part most easily mistaken for their accounts being
+   * quiet.
+   */
+  const readOk = polled.length - unreadable.length - timedOut
+  const noteParts = [`read ${readOk} of ${polled.length} watched account(s)`]
+  if (unreadable.length > 0) {
+    noteParts.push(
+      `${unreadable.length} could not be read (${unreadable.map((r) => r.account.handle).join(', ')})`,
+    )
+  }
+  if (timedOut > 0) noteParts.push(`${timedOut} ran out of time`)
+  if (belowBar > 0) noteParts.push(`${belowBar} post(s) below the trending bar`)
+
   return {
     leads,
     vendorCalls: polled.length,
@@ -554,7 +618,7 @@ async function loadWatchedAccountLeads(
       platform_label: 'Watched accounts',
       status: posts.length > 0 ? 'found' : 'nothing_found',
       topics_found: leads.length,
-      note: `read ${polled.length} watched account(s)`,
+      note: noteParts.join('; '),
     },
   }
 }

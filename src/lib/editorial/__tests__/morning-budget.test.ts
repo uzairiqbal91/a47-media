@@ -14,6 +14,8 @@ import {
   MORNING_PACK_ALLOWANCE_MS,
   SWEEP_BUDGET_MS,
 } from '../morning-sweep'
+import { WATCHED_POSTS_PER_ACCOUNT, WATCHED_TOTAL_BUDGET_MS } from '../morning-pack'
+import { WATCHED_ACCOUNTS_MAX, WATCHED_ACCOUNTS_READ_PER_MORNING } from '../types'
 
 /**
  * ENG-555 review — the morning's time budget, asserted as ONE chain.
@@ -112,5 +114,47 @@ describe('the route still says what this test assumes', () => {
     expect(source).toMatch(
       new RegExp(String.raw`export const maxDuration = ${MORNING_ROUTE_MAX_DURATION_S}\b`),
     )
+  })
+})
+
+/**
+ * ENG-599 — doubling the accounts a morning reads must not cost it its own time.
+ *
+ * Andre raised `WATCHED_ACCOUNTS_READ_PER_MORNING` from 5 to 10 on 2026-09-10, on the measurement
+ * that reading 5 leaves one morning in 8 with nothing on the card. That doubles the VENDOR SPEND,
+ * which was the decision. It must not also double the WALL CLOCK, and the only reason it does not
+ * is that `withCap` races all accounts in parallel against one timer.
+ *
+ * This is exactly the shape the file's original defect had: two constants in two files that must
+ * agree, where the suite stays green while they do not.
+ */
+describe('the watched-account step still fits after the read cap doubled (ENG-599)', () => {
+  it('gives the whole step less time than one routine is guaranteed', () => {
+    // The step is bounded by ONE timer regardless of how many accounts it polls, so raising the
+    // account count cannot push it past this. If someone ever makes the reads sequential, this
+    // fails — which is the point.
+    expect(WATCHED_TOTAL_BUDGET_MS).toBeLessThan(MIN_MS_PER_ROUTINE)
+  })
+
+  it('leaves room for the model call after the accounts are read', () => {
+    // Reading accounts and then thinking about them happen in series inside one routine.
+    expect(WATCHED_TOTAL_BUDGET_MS + MORNING_MODEL_WORST_CASE_MS).toBeLessThanOrEqual(
+      MORNING_PACK_ALLOWANCE_MS + MORNING_MODEL_WORST_CASE_MS,
+    )
+    expect(WATCHED_TOTAL_BUDGET_MS).toBeLessThanOrEqual(MORNING_PACK_ALLOWANCE_MS)
+  })
+
+  it('holds the read cap Andre set, against the storage cap it now equals', () => {
+    // 10 and 10. The gap between what a client may STORE and what a morning READS is what the
+    // setup screen had to apologise for in ENG-596; it now only opens for A47's 11 legacy accounts.
+    expect(WATCHED_ACCOUNTS_READ_PER_MORNING).toBe(10)
+    expect(WATCHED_ACCOUNTS_READ_PER_MORNING).toBeLessThanOrEqual(WATCHED_ACCOUNTS_MAX)
+  })
+
+  it('bounds the worst-case posts the bar has to judge', () => {
+    // 10 accounts x 8 posts = 80 read, before the bar. Judging is a filter over an array, not a
+    // vendor call, so this is a sanity ceiling rather than a budget — it exists so that raising
+    // either constant makes someone look at this number.
+    expect(WATCHED_ACCOUNTS_READ_PER_MORNING * WATCHED_POSTS_PER_ACCOUNT).toBeLessThanOrEqual(100)
   })
 })
