@@ -1,10 +1,10 @@
 'use client'
 
 /**
- * ENG-538 (ENG-529 U7) — "Set up my newsroom": five steps, then a review you can edit.
+ * ENG-538 (ENG-529 U7) — "Set up my newsroom": six steps, then a review you can edit.
  *
- * ── The default path is six taps ──
- * Next, Next, Next, Next, Review, Save. Every step opens already answered — tier-1 feeds ticked, all
+ * ── The default path is seven taps ──
+ * Next, Next, Next, Next, Next, Review, Save. Every step opens already answered — tier-1 feeds ticked, all
  * four topic limits on, three pieces a day, 08:30 / 11:00 / 13:00-17:00-21:00 in the publisher's own
  * timezone — so a client who agrees with the defaults types nothing. That is the bar: this replaces
  * a blank automation-instruction textarea whose wording decides what gets made.
@@ -60,6 +60,7 @@ import {
 import { RoutineChangeHistory } from './RoutineChangeHistory'
 
 const STEPS: RoutineSetupStep[] = [1, 2, 3, 4, 5, 6]
+const LAST_STEP = STEPS[STEPS.length - 1]
 
 interface SaveOutcome {
   feedChanges: FeedChange[]
@@ -278,6 +279,13 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
   }
 
   const stepIndex = step === 'review' ? STEPS.length : STEPS.indexOf(step)
+  /**
+   * ENG-596 review — DERIVED, not a literal. The last-step boundary was written as `step === 6` in
+   * three places while `STEPS` was the declared list. Adding a seventh (U7 is already planned)
+   * without touching all three would make it unreachable — Next on 6 jumps to review and Back from
+   * review lands on 6 — and TypeScript stays green, because 7 is a valid `RoutineSetupStep`.
+   */
+  const isLastStep = step !== 'review' && stepIndex === STEPS.length - 1
   const progress = step === 'review' ? 100 : Math.round((stepIndex / STEPS.length) * 100)
 
   return (
@@ -301,8 +309,15 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
               ? 'Review'
               : `Step ${stepIndex + 1} of ${STEPS.length} · ${ROUTINE_SETUP_STEP_TITLES[step]}`}
           </span>
+          {/* ENG-596 review — the NEXT step, not the current one. `STEPS[stepIndex]` is by
+              construction the step already printed on the left, so every desktop viewport showed
+              the same title twice. */}
           {!viewport.isPhone && step !== 'review' && (
-            <span>{ROUTINE_SETUP_STEP_TITLES[STEPS[stepIndex]]}</span>
+            <span>
+              {stepIndex + 1 < STEPS.length
+                ? `Next: ${ROUTINE_SETUP_STEP_TITLES[STEPS[stepIndex + 1]]}`
+                : 'Next: review'}
+            </span>
           )}
         </div>
         <div
@@ -355,9 +370,9 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
             </Button>
             <Button
               type="button"
-              onClick={() => setStep(step === 6 ? 'review' : STEPS[stepIndex + 1])}
+              onClick={() => setStep(isLastStep ? 'review' : STEPS[stepIndex + 1])}
             >
-              {step === 6 ? 'Review' : 'Next'}
+              {isLastStep ? 'Review' : 'Next'}
               <ArrowRight className="ml-1 h-4 w-4" aria-hidden="true" />
             </Button>
           </div>
@@ -458,7 +473,7 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
           )}
 
           <div className="mt-8 flex items-center justify-between gap-3 border-t border-border pt-5">
-            <Button type="button" variant="ghost" onClick={() => setStep(6)}>
+            <Button type="button" variant="ghost" onClick={() => setStep(LAST_STEP)}>
               <ArrowLeft className="mr-1 h-4 w-4" aria-hidden="true" />
               Back
             </Button>

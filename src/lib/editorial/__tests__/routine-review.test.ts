@@ -32,6 +32,7 @@ const HAPPY: RoutineReviewInput = {
   preferClipReel: true,
   offLimits: offLimitsSchema.parse({}),
   offLimitsExtra: null,
+  watchedAccountHandles: [],
   clearedFootageHandles: ['@dubaifoodie'],
   feedNames: ['Khaleej Times — UAE', 'Gulf News', 'The National — UAE'],
   scanPlatforms: ['x', 'reddit'],

@@ -67,6 +67,8 @@ export type RoutineReviewSentenceId =
   | 'off_limits'
   | 'off_limits_extra'
   | 'guideline_mirror'
+  /** ENG-596 — accounts we READ. Kept apart from `footage`, which is a §8 licence claim. */
+  | 'watched'
   | 'footage'
 
 export interface RoutineReviewSentence {
@@ -97,7 +99,10 @@ export interface RoutineReviewInput {
   offLimits: OffLimits
   /** The client's free "anything else" line, as typed. */
   offLimitsExtra: string | null
+  /** Accounts whose CLIPS we may cut — `clips_allowed` with a recorded note. A §8 licence claim. */
   clearedFootageHandles: readonly string[]
+  /** Accounts we merely READ for ideas. No permission claimed, and none needed. */
+  watchedAccountHandles: readonly string[]
   /** Publications the routine will actually read — enabled feeds only, in display order. */
   feedNames: readonly string[]
   scanPlatforms: readonly string[]
@@ -236,7 +241,7 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
         },
   )
 
-  // ── Step 4: how much ──
+  // ── Step 5: how much ──
   const weekendClause =
     input.weekendMaxPieces === input.maxPieces
       ? ''
@@ -253,7 +258,7 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
     text: `I will propose up to ${input.maxPieces} ${plural(input.maxPieces, 'piece', 'pieces')} a day${weekendClause}.${clipClause}`,
   })
 
-  // ── Step 5: the clock ──
+  // ── Step 6: the clock ──
   sentences.push({
     id: 'clock',
     step: 6,
@@ -261,7 +266,7 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
     text: `The card lands at ${morning} ${zone} time and you have until ${deadline} to change anything.`,
   })
 
-  // ── Step 5: what silence means ──
+  // ── Step 6: what silence means ──
   // Spelled out rather than shown as a toggle (D5): it is the one behaviour a client cannot discover
   // by using the product, because discovering it means it has already published something.
   const capClause =
@@ -279,7 +284,7 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
       + `I have flagged as risky, which waits for you.${capClause}`,
   })
 
-  // ── Step 5: where it goes ──
+  // ── Step 6: where it goes ──
   const slots = input.slotTimes.map(displayTime)
   if (!input.publishEnabled) {
     sentences.push({
@@ -306,7 +311,7 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
     })
   }
 
-  // ── Step 3: what I will not touch ──
+  // ── Step 4: what I will not touch ──
   const onClasses = OFF_LIMITS_KEYS.filter((key) => input.offLimits[key])
   sentences.push(
     onClasses.length > 0
@@ -336,7 +341,7 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
     })
   }
 
-  // ── Step 3: where those rules live ──
+  // ── Step 4: where those rules live ──
   // Only shown when there is something to mirror. "Your brand book has no extra rules in it" is not
   // news; "the rules you just wrote reach nobody" is.
   if (onClasses.length > 0 || extra) {
@@ -359,7 +364,29 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
     )
   }
 
-  // ── Step 4: footage ──
+  /**
+   * ── Step 3: the accounts we watch ──
+   *
+   * TWO SENTENCES, because they are two different claims and ENG-557 split them for a reason.
+   * Reading what a public account posts needs no permission; cutting their video into a reel does.
+   *
+   * ⚠ This used to be ONE sentence over every handle with any text in it, so a client who added a
+   * competitor read-only — the DEFAULT state of a new row — was told on the last screen before Save
+   * that "I can pull clips from @them, where you have recorded permission." No permission had been
+   * recorded, the step's own copy said the opposite, and the honest else-branch only appeared when
+   * the list was completely empty. A false licence claim is the worst thing this summary can say.
+   */
+  if (input.watchedAccountHandles.length > 0) {
+    sentences.push({
+      id: 'watched',
+      step: 3,
+      tone: 'note',
+      text:
+        `I will read ${joinPlainList(input.watchedAccountHandles)} for ideas. `
+        + 'That steers what we cover; we never republish their pictures or video.',
+    })
+  }
+
   sentences.push(
     input.clearedFootageHandles.length > 0
       ? {

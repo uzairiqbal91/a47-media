@@ -35,12 +35,16 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 import { OFF_LIMITS_PROMPTS, OFF_LIMITS_EXTRA_MAX_CHARS } from '@/lib/editorial/off-limits'
-import { MAX_WATCHED_ACCOUNTS, OFF_LIMITS_KEYS, WATCHED_ACCOUNTS_MAX } from '@/lib/editorial/types'
+import { WATCHED_ACCOUNTS_READ_PER_MORNING, OFF_LIMITS_KEYS, WATCHED_ACCOUNTS_MAX } from '@/lib/editorial/types'
 // From `primary-beats.ts`, NOT `routine-setup.ts`: the latter reaches `node:dns` and a value
 // import of these two numbers from there puts an SSRF-safe fetch client in the browser bundle.
 import { PRIMARY_BEATS_MAX, PRIMARY_BEAT_MAX_CHARS } from '@/lib/editorial/primary-beats'
 import type { RoutineSetupContext } from '@/lib/editorial/routine-setup'
-import type { ClearedFootageDraft, RoutineDraft } from '@/lib/editorial/routine-draft'
+import {
+  storableFootageAccounts,
+  type ClearedFootageDraft,
+  type RoutineDraft,
+} from '@/lib/editorial/routine-draft'
 
 export interface StepProps {
   workspaceId: string
@@ -680,10 +684,17 @@ export function StepWatchlist({ draft, patch }: StepProps) {
       ),
     })
 
-  const atCap = draft.clearedFootage.length >= WATCHED_ACCOUNTS_MAX
-  const readForIdeasCount = draft.clearedFootage.filter(
-    (account) => account.handle.trim() && account.readForIdeas,
-  ).length
+  /**
+   * Counted the way the SAVE counts, not the way the form looks.
+   *
+   * ENG-596 review: both numbers used their own predicate. `atCap` counted draft rows, so ten
+   * clicks of "Add an account" while a client made up their mind locked them out of adding a real
+   * one while storing zero. And the read warning counted rows the save would drop, firing when
+   * there was nothing to warn about. `storableFootageAccounts` is the single predicate.
+   */
+  const storable = storableFootageAccounts(draft.clearedFootage)
+  const atCap = storable.length >= WATCHED_ACCOUNTS_MAX
+  const readForIdeasCount = storable.filter((account) => account.readForIdeas).length
 
   return (
     <div className="grid gap-5">
@@ -804,23 +815,23 @@ export function StepWatchlist({ draft, patch }: StepProps) {
           naming the cause, and every other answer on the form went with it. */}
       {atCap && (
         <p className="text-xs text-muted-foreground">
-          {draft.clearedFootage.length > WATCHED_ACCOUNTS_MAX
-            ? `You have ${draft.clearedFootage.length} accounts, from before this limit existed. `
+          {storable.length > WATCHED_ACCOUNTS_MAX
+            ? `You have ${storable.length} accounts, from before this limit existed. `
               + 'They are all still here — you just cannot add more.'
             : `That is ${WATCHED_ACCOUNTS_MAX} accounts, the most you can add. Remove one to add another.`}
         </p>
       )}
 
       {/* ⚠ ENG-596 — the STORAGE cap and the READING cap are different numbers, and the client had
-          no way to know. `MAX_WATCHED_ACCOUNTS` is 5: a client can hold ten accounts here and the
+          no way to know. `WATCHED_ACCOUNTS_READ_PER_MORNING` is 5: a client can hold ten accounts here and the
           morning reads the first five of them, in stored order, every day. Ticking a sixth looked
           like it did something and did nothing. Raising the read cap is ENG-599's call, since it is
           the unit that decides what a morning can afford to poll — this only stops the silence. */}
-      {readForIdeasCount > MAX_WATCHED_ACCOUNTS && (
+      {readForIdeasCount > WATCHED_ACCOUNTS_READ_PER_MORNING && (
         <p className="text-xs text-muted-foreground">
-          {readForIdeasCount} accounts are ticked for ideas, and each morning I read the first{' '}
-          {MAX_WATCHED_ACCOUNTS}. Move the ones that matter most to the top, or untick the rest so
-          the list says what actually happens.
+          {readForIdeasCount} accounts are ticked for ideas, and each morning I read{' '}
+          {WATCHED_ACCOUNTS_READ_PER_MORNING} of them. Untick the ones that matter least, so the list says what
+          actually happens.
         </p>
       )}
     </div>

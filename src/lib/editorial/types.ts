@@ -576,6 +576,14 @@ export const WATCHED_ACCOUNTS_MAX = 10
  * one caps the accounts whose CLIPS we may cut, this one caps the accounts we merely read. A client
  * may watch a dozen competitors and license none of them.
  *
+ * ⚠ NAMED FOR WHAT IT BOUNDS, because the first name did not.
+ *
+ * It was `MAX_WATCHED_ACCOUNTS`, sitting eighteen lines from `WATCHED_ACCOUNTS_MAX`. Two integers
+ * about watched accounts whose names differed only in word order, where swapping them compiles and
+ * passes every test — the cap message would have read "That is 5 accounts, the most you can add"
+ * and the read warning would never have fired. A distinction a docblock has to spend a paragraph
+ * explaining is a distinction the names should have carried.
+ *
  * ⚠ ENG-596 MOVED IT HERE, FROM `morning-pack.ts`, BECAUSE THE WIZARD NOW SAYS IT.
  *
  * {@link WATCHED_ACCOUNTS_MAX} is how many a client may STORE; this is how many a morning READS,
@@ -585,7 +593,7 @@ export const WATCHED_ACCOUNTS_MAX = 10
  * a module a client component may import from. This repo has failed three deployments on exactly
  * that edge (see `primary-beats.ts`), and `tsc` and vitest are both green while it is broken.
  */
-export const MAX_WATCHED_ACCOUNTS = 5
+export const WATCHED_ACCOUNTS_READ_PER_MORNING = 5
 
 export const clearedFootageAccountSchema = z.object({
   platform: z.literal('instagram'),

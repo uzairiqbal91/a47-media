@@ -22,7 +22,7 @@ import {
   ROUTINE_DEFAULTS,
   OFF_LIMITS_KEYS,
   WATCHED_ACCOUNTS_MAX,
-  MAX_WATCHED_ACCOUNTS,
+  WATCHED_ACCOUNTS_READ_PER_MORNING,
 } from '@/lib/editorial/types'
 import { OFF_LIMITS_PROMPTS, ROUTINE_OFF_LIMITS_PREFIX } from '@/lib/editorial/off-limits'
 
@@ -181,30 +181,44 @@ describe('Accounts we watch (ENG-596)', () => {
     await toWatchlist()
     const add = screen.getByRole('button', { name: /Add an account/ })
     for (let i = 0; i < WATCHED_ACCOUNTS_MAX; i += 1) fireEvent.click(add)
+    /**
+     * The handles matter. ENG-596 review: the cap counted DRAFT ROWS, so ten clicks of "Add an
+     * account" while a client made up their mind locked them out of adding a real one while the
+     * save stored zero. It now counts what the save will store, so a blank row is not an account.
+     */
+    for (let i = 0; i < WATCHED_ACCOUNTS_MAX; i += 1) {
+      fireEvent.change(screen.getByLabelText(`Instagram handle ${i + 1}`), {
+        target: { value: `@account${i}` },
+      })
+    }
 
     expect(screen.getAllByLabelText(/^Instagram handle /)).toHaveLength(WATCHED_ACCOUNTS_MAX)
     expect(screen.getByRole('button', { name: /Add an account/ })).toBeDisabled()
-    expect(screen.getByText(new RegExp(`${WATCHED_ACCOUNTS_MAX} accounts`))).toBeInTheDocument()
+    // Matched on the CAP clause, not the bare number: at ten ticked accounts the read-cap warning
+    // says "10 accounts are ticked for ideas" too, and both are correct.
+    expect(
+      screen.getByText(new RegExp(`That is ${WATCHED_ACCOUNTS_MAX} accounts, the most you can add`)),
+    ).toBeInTheDocument()
   })
 
   it('says how many accounts the morning ACTUALLY reads, when that is fewer than are ticked', async () => {
     /**
      * ⚠ TWO DIFFERENT NUMBERS. `WATCHED_ACCOUNTS_MAX` (10) is how many a client may STORE;
-     * `MAX_WATCHED_ACCOUNTS` (5) is how many a morning READS. A client could hold ten and the
+     * `WATCHED_ACCOUNTS_READ_PER_MORNING` (5) is how many a morning READS. A client could hold ten and the
      * morning read the first five in stored order every day — so ticking a sixth looked like it
      * did something and did nothing, with nothing on screen saying otherwise.
      */
     await toWatchlist()
     const add = screen.getByRole('button', { name: /Add an account/ })
-    for (let i = 0; i < MAX_WATCHED_ACCOUNTS + 1; i += 1) fireEvent.click(add)
-    for (let i = 0; i < MAX_WATCHED_ACCOUNTS + 1; i += 1) {
+    for (let i = 0; i < WATCHED_ACCOUNTS_READ_PER_MORNING + 1; i += 1) fireEvent.click(add)
+    for (let i = 0; i < WATCHED_ACCOUNTS_READ_PER_MORNING + 1; i += 1) {
       fireEvent.change(screen.getByLabelText(`Instagram handle ${i + 1}`), {
         target: { value: `@account${i}` },
       })
     }
 
     expect(
-      screen.getByText(new RegExp(`each morning I read the first\\s+${MAX_WATCHED_ACCOUNTS}`, 'i')),
+      screen.getByText(new RegExp(`each morning I read\\s+${WATCHED_ACCOUNTS_READ_PER_MORNING}\\s+of them`, 'i')),
     ).toBeInTheDocument()
   })
 
@@ -531,5 +545,23 @@ describe('the off-limits mirror prefix', () => {
   it('is the marker the setup screen filters the client’s own lines by', () => {
     // A cheap guard on the one string the read-only block and the mirror must agree about.
     expect(ROUTINE_OFF_LIMITS_PREFIX).toBe('Routine off-limits: ')
+  })
+})
+
+describe('blank rows are not accounts (ENG-596)', () => {
+  it('does not hold a client to a cap made of empty rows', async () => {
+    // The cap the client is held to has to be the cap the server counts. Ten empty rows store
+    // nothing, so they must not stop an eleventh click that would store something.
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'Accounts we watch' })
+
+    const add = screen.getByRole('button', { name: /Add an account/ })
+    for (let i = 0; i < WATCHED_ACCOUNTS_MAX; i += 1) fireEvent.click(add)
+
+    expect(screen.getByRole('button', { name: /Add an account/ })).not.toBeDisabled()
+    expect(screen.queryByText(/the most you can add/)).not.toBeInTheDocument()
   })
 })

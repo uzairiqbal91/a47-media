@@ -198,7 +198,7 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
  * topics, formats, which suggested publications are ticked. Two things are carried forward, and both
  * are shown on the steps that own them, so removing them stays possible and stays deliberate:
  *
- *   * the cleared footage accounts, on the formats-and-footage step
+ *   * the cleared footage accounts, on the "Accounts we watch" step
  *   * feeds the client added themselves, on the reading step
  *
  * The client can still empty either. The difference is that they have to mean it.
@@ -241,6 +241,30 @@ export function draftFeedNames(draft: RoutineDraft, context: RoutineSetupContext
  * and a review that quietly described a paused routine as running would be the one screen where
  * that mattered. A workspace with no routine yet is `active` — it is about to be.
  */
+/**
+ * The accounts a save will actually STORE — the one predicate, used by everything that counts them.
+ *
+ * ENG-596 review: this filter chain lived only inside `draftToRequestBody`, and three other places
+ * counted the list their own way. Each disagreement was visible to a client:
+ *
+ *   • the REVIEW named handles the save then dropped, and described read-only accounts as licensed
+ *   • the wizard's cap counted blank rows, so ten clicks of "Add an account" locked the client out
+ *     of adding a real one while storing none
+ *   • the read-cap warning counted rows that were never stored, firing when nothing was wrong
+ *
+ * A row is dropped when it claims nothing, or when it claims a clip licence with no note. Dropped
+ * rather than refused at the last screen: a half-filled row left behind in the form must not be
+ * able to fail a whole interview (ENG-557).
+ */
+export function storableFootageAccounts(
+  clearedFootage: readonly ClearedFootageDraft[],
+): ClearedFootageDraft[] {
+  return clearedFootage
+    .filter((account) => account.handle.trim())
+    .filter((account) => account.readForIdeas || account.clipsAllowed)
+    .filter((account) => !account.clipsAllowed || account.permissionNote.trim())
+}
+
 export function draftToReviewInput(
   draft: RoutineDraft,
   context: RoutineSetupContext,
@@ -258,9 +282,14 @@ export function draftToReviewInput(
     preferClipReel: draft.preferClipReel,
     offLimits: draft.offLimits,
     offLimitsExtra: normalizeOffLimitsExtra(draft.offLimitsExtra),
-    clearedFootageHandles: draft.clearedFootage
-      .map((account) => account.handle.trim())
-      .filter(Boolean),
+    // ENG-596 — the LICENSED ones only. Naming a read-only account here made the review claim a §8
+    // permission that was never recorded, on the last screen before the client commits.
+    clearedFootageHandles: storableFootageAccounts(draft.clearedFootage)
+      .filter((account) => account.clipsAllowed)
+      .map((account) => account.handle.trim()),
+    watchedAccountHandles: storableFootageAccounts(draft.clearedFootage)
+      .filter((account) => account.readForIdeas)
+      .map((account) => account.handle.trim()),
     feedNames: draftFeedNames(draft, context),
     scanPlatforms: context.routine?.scan_platforms ?? [...ROUTINE_DEFAULTS.scan_platforms],
     primaryBeats: draft.primaryBeats,
@@ -286,13 +315,7 @@ export function draftToRequestBody(
     prefer_clip_reel: draft.preferClipReel,
     off_limits: draft.offLimits,
     off_limits_extra: normalizeOffLimitsExtra(draft.offLimitsExtra),
-    cleared_footage_accounts: draft.clearedFootage
-      // ENG-557 — a row is DROPPED when it claims nothing, or when it claims a clip licence with no
-      // note. Dropped here rather than refused at the last screen: a half-filled row left behind in
-      // the form must not be able to fail a whole interview.
-      .filter((account) => account.handle.trim())
-      .filter((account) => account.readForIdeas || account.clipsAllowed)
-      .filter((account) => !account.clipsAllowed || account.permissionNote.trim())
+    cleared_footage_accounts: storableFootageAccounts(draft.clearedFootage)
       .map((account) => ({
         handle: account.handle.trim(),
         permission_note: account.permissionNote.trim() || undefined,

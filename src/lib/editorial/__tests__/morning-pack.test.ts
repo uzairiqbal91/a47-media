@@ -40,7 +40,7 @@ const { assembleMorningPack, loadFootageCandidates } = await import('../morning-
 const { listRecentReelsForAccount } = await import('@/lib/clip-reel/fetch-instagram-clip')
 const { listRecentPostsForAccount } = await import('@/lib/ingest/instagram-account-posts')
 const { MAX_FOOTAGE_ACCOUNTS } = await import('../morning-pack')
-const { MAX_WATCHED_ACCOUNTS } = await import('../morning-pack')
+const { WATCHED_ACCOUNTS_READ_PER_MORNING } = await import('../morning-pack')
 const { MAX_CANDIDATES } = await import('../morning-pack')
 const { OFF_LIMITS_KEYS } = await import('../types')
 
@@ -578,8 +578,8 @@ describe('watched accounts become leads, never candidates', () => {
     )
   })
 
-  it('polls at most MAX_WATCHED_ACCOUNTS — a longer list is a slower morning', async () => {
-    const many = Array.from({ length: MAX_WATCHED_ACCOUNTS + 4 }, (_, i) => watchAccount(`@w${i}`))
+  it('polls at most WATCHED_ACCOUNTS_READ_PER_MORNING — a longer list is a slower morning', async () => {
+    const many = Array.from({ length: WATCHED_ACCOUNTS_READ_PER_MORNING + 4 }, (_, i) => watchAccount(`@w${i}`))
     await assembleMorningPack(stubClient(), {
       routine: routine({ cleared_footage_accounts: many } as never),
       planDate: '2026-09-07',
@@ -588,7 +588,7 @@ describe('watched accounts become leads, never candidates', () => {
       now: new Date('2026-09-07T04:30:00.000Z'),
     })
 
-    expect(vi.mocked(listRecentPostsForAccount).mock.calls).toHaveLength(MAX_WATCHED_ACCOUNTS)
+    expect(vi.mocked(listRecentPostsForAccount).mock.calls).toHaveLength(WATCHED_ACCOUNTS_READ_PER_MORNING)
   })
 
   it('records what it read in the scan summaries, so the card can say so', async () => {

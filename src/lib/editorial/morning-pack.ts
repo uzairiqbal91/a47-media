@@ -14,7 +14,7 @@ import {
 
 // ENG-596 — the value now lives in `types.ts` so a client component can read it; re-exported here
 // so every existing `from './morning-pack'` import is untouched. See its docblock for why.
-export { MAX_WATCHED_ACCOUNTS } from './types'
+export { WATCHED_ACCOUNTS_READ_PER_MORNING } from './types'
 
 /**
  * ENG-532 (ENG-529 U2) — the MORNING PACK: everything one structured LLM call is allowed to see.

@@ -32,7 +32,7 @@ import {
   FOOTAGE_TOTAL_BUDGET_MS,
   MAX_CANDIDATES,
   MAX_FOOTAGE_ACCOUNTS,
-  MAX_WATCHED_ACCOUNTS,
+  WATCHED_ACCOUNTS_READ_PER_MORNING,
   WATCHED_POSTS_PER_ACCOUNT,
   WATCHED_TOTAL_BUDGET_MS,
   RECENT_OUTPUT_DAYS,
@@ -393,7 +393,7 @@ async function runScans(
  * ── Cost ──
  *
  * One Apify run per account, capped by `ACCOUNT_POSTS_MAX_CHARGE_USD`, at most
- * {@link MAX_WATCHED_ACCOUNTS} of them, the lot abandoned after {@link WATCHED_TOTAL_BUDGET_MS}.
+ * {@link WATCHED_ACCOUNTS_READ_PER_MORNING} of them, the lot abandoned after {@link WATCHED_TOTAL_BUDGET_MS}.
  * Per-account failures are tolerated: `listRecentPostsForAccount` answers `[]` rather than throwing,
  * so one private or renamed handle costs its own leads and nothing else.
  */
@@ -450,7 +450,7 @@ async function loadWatchedAccountLeads(
     }
   }
 
-  const polled = watched.slice(0, MAX_WATCHED_ACCOUNTS)
+  const polled = watched.slice(0, WATCHED_ACCOUNTS_READ_PER_MORNING)
 
   // A REAL deadline. The first version tested `Date.now() >= deadline` inside each callback, which
   // `Promise.all` invokes at the same instant — every check ran at t≈0 against a 60-second budget,
