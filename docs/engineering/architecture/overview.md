@@ -143,7 +143,6 @@ General documentation under `docs/` must not become a production runtime depende
 
 - The Next.js application and scheduled endpoints deploy to Vercel.
 - Supabase migrations and infrastructure files live under `supabase/`.
-- Build-time plugin-manifest synchronization is owned by `scripts/fetch-manifest.ts` and its generated snapshot.
 - Operational procedures belong with the scripts, configuration, and code that own them; safety-critical cross-cutting constraints live in the [critical engineering invariants](../critical-invariants.md).
 
 Secrets stay in deployment environment configuration. Never copy a live secret inventory into documentation.

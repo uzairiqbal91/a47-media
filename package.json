@@ -9,7 +9,6 @@
     "dev:app": "NODE_OPTIONS='--max-old-space-size=8192' next dev --webpack",
     "dev:workflow": "workflow web",
     "dev": "concurrently -k -n app,workflow -c blue,magenta \"npm run dev:app\" \"npm run dev:workflow\"",
-    "prebuild": "npx tsx scripts/fetch-manifest.ts",
     "build": "next build",
     "start": "next start",
     "export": "next export",

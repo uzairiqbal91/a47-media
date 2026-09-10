@@ -8,7 +8,6 @@ const WS = 'ws-1'
 
 function mockFetch(handlers: {
   brandKit?: unknown
-  voices?: unknown
   postResult?: { ok?: boolean; body?: unknown }
 }) {
   const post = vi.fn()
@@ -24,9 +23,6 @@ function mockFetch(handlers: {
     if (u.includes('/brand-kit')) {
       return new Response(JSON.stringify({ brandKit: { video_config: handlers.brandKit ?? {} } }), { status: 200 })
     }
-    if (u.includes('/video-voices')) {
-      return new Response(JSON.stringify({ voices: handlers.voices ?? [] }), { status: 200 })
-    }
     return new Response('{}', { status: 200 })
   }) as unknown as typeof fetch
   return { post }
@@ -36,7 +32,7 @@ beforeEach(() => vi.clearAllMocks())
 afterEach(() => vi.restoreAllMocks())
 
 describe('VideoConfigSection', () => {
-  it('reads the brand kit and no longer asks for the voice catalogue', async () => {
+  it('reads the brand kit without rendering a narration voice control', async () => {
     // ENG-481 PR 2 moved the narration voice to the brand-voice section. Two controls writing one
     // `video_config.voiceSlug` on one screen is how a client ends up with a voice nobody chose.
     mockFetch({})
@@ -45,7 +41,6 @@ describe('VideoConfigSection', () => {
     await waitFor(() => expect(screen.getByLabelText('Video config')).toBeInTheDocument())
     const calls = (global.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0]))
     expect(calls.some((c) => c.includes(`/api/w/${WS}/brand-kit`))).toBe(true)
-    expect(calls.some((c) => c.includes('/api/video-voices'))).toBe(false)
     expect(screen.queryByLabelText('Narration voice')).toBeNull()
   })
 

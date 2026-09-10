@@ -11,8 +11,8 @@ import path from 'node:path'
  * Server-only — do not import from Client Components. The `fs` read happens
  * at module-evaluation time, which only works on the Node.js runtime.
  *
- * On Vercel, the `docs/` directory is part of the deployed project, mirroring
- * the pattern used by `scripts/fetch-manifest.ts` for handbook docs.
+ * On Vercel, the `docs/` directory is part of the deployed project, so this
+ * server-side file read works in the same deployment as local development.
  */
 function loadMasterLensSystemPrompt(): string {
   const filePath = path.join(process.cwd(), 'src', 'lib', 'ai', 'prompt-assets', 'master-lens.md')
