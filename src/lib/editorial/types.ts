@@ -833,6 +833,22 @@ export const itemMaterialSchema = z
      * served by `unreported_social` on the plan, which never enters the pick pipeline.
      */
     origin: z.enum(['social']).optional(),
+    /**
+     * ENG-606 step 4 — this newsroom's watched accounts had the story before this article did.
+     *
+     * Recorded by the run when a lead inside the 3-day window matched a feed candidate, so the card
+     * can say "3 of your accounts had this 2 days before Gulf News." Display only — it never
+     * changes whether a pick can be made, and `hours` is always the measured gap, never a guess:
+     * `headStartHours` returns null when the article came FIRST, and no credit is recorded at all.
+     */
+    head_start: z
+      .object({
+        accounts: z.array(z.string()),
+        firstBy: z.string(),
+        hours: z.number(),
+        publisher: z.string(),
+      })
+      .optional(),
   })
   .loose()
 export type ItemMaterial = z.infer<typeof itemMaterialSchema>

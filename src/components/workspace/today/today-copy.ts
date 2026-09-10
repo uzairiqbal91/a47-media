@@ -586,6 +586,39 @@ export function readUnverifiedSocialCount(context: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
 }
 
+/**
+ * ENG-606 step 4 — the credit, as a client reads it: the sentence the watch list exists for.
+ *
+ * ⚠ Lives HERE, not beside the lead service that measures it. `TodayPickCard` is a client
+ * component, and a value import from `watched-story-leads` drags a module built for the morning run
+ * into the browser bundle — the same hazard `morning-pack-loader` records about importing two
+ * numbers from `routine-setup.ts` and pulling `node:dns` along with them.
+ *
+ * The measurement stays server-side in `headStartHours`, which is where the guard against crediting
+ * a story the press actually broke first belongs. This half is only words.
+ */
+export function headStartLabel(hours: number): string {
+  if (hours < 48) return `${hours} ${hours === 1 ? 'hour' : 'hours'}`
+  const days = Math.floor(hours / 24)
+  return `${days} days`
+}
+
+/**
+ * Says ACCOUNTS rather than a handle when several had it — the stronger fact, and the one the
+ * ranking already used. "1 of your accounts" reads as a shortfall, so a single account is named.
+ */
+export function headStartLine(headStart: {
+  accounts: string[]
+  firstBy: string
+  hours: number
+  publisher: string
+}): string {
+  const who = headStart.accounts.length > 1
+    ? `${headStart.accounts.length} of your accounts had this`
+    : `${headStart.firstBy} had this`
+  return `${who} ${headStartLabel(headStart.hours)} before ${headStart.publisher}.`
+}
+
 /** One watch-list story nobody has reported, as the card shows it. */
 export interface UnreportedStoryView {
   title: string

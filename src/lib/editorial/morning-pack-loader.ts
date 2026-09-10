@@ -21,6 +21,7 @@ import { readRecentTikTokPostsForAccount } from '@/lib/ingest/tiktok-account-pos
 import { clusterByStory, type StoryCluster } from './story-clusters'
 import { applySocialOrigin } from './social-origin'
 import { dismissedFilter, listStoryDismissals } from './watched-story-dismissals'
+import { listOpenLeads, recordLeads, resolveLeads } from './watched-story-leads'
 import {
   isClearedFootageAccount,
   listRecentReelsForAccount,
@@ -301,12 +302,13 @@ export async function assembleMorningPack(
   // ENG-558 — the watched accounts are read ALONGSIDE the footage fetch, not after it. The two
   // filter the same list on different ticks and neither depends on the other's result, so running
   // them in series would add a minute to every morning for no reason.
-  const [recentOutput, recentPicks, footage, watched, dismissals] = await Promise.all([
+  const [recentOutput, recentPicks, footage, watched, dismissals, openLeads] = await Promise.all([
     readRecentOutput(client, routine.client_workspace_id, now),
     readRecentPicks(client, routine.client_workspace_id, now),
     loadFootageCandidates(client, { routine, accounts: clearedAccounts ?? [] }),
     loadWatchedAccountLeads(clearedAccounts, sink),
     listStoryDismissals(client, routine.client_workspace_id),
+    listOpenLeads(client, routine.client_workspace_id, now),
   ])
 
   const { timezone } = resolveRoutineTimezone(routine)
@@ -343,11 +345,37 @@ export async function assembleMorningPack(
    */
   const unreportedSocial = dismissedFilter(originated.unreported, dismissals)
 
+  /**
+   * ENG-606 step 4 — the payoff. A story this watch list had days ago, now carried by a paper the
+   * client reads, becomes an ordinary makeable piece and says so.
+   *
+   * Matched against the FEED candidates rather than today's stories: the whole point is that a
+   * news article now exists. `sameStory` again — the same matcher that grouped the posts and
+   * matched the story to an article in the first place.
+   *
+   * ⚠ The leads are CLOSED after the plan row is written, not here. See `closeResolvedLeads`.
+   */
+  const resolvedLeads = resolveLeads(openLeads, candidates, now)
+  const headStarts = new Map(resolvedLeads.map((r) => [r.candidateId, r.headStart]))
+
+  // Today's stories are remembered so they can be resolved on a later morning. Recorded AFTER the
+  // dismissal filter: a story the client has put aside is not one we are waiting on.
+  await recordLeads(client, {
+    workspaceId: routine.client_workspace_id,
+    stories: unreportedSocial,
+    openLeads,
+    now,
+  })
+
   return {
     routineId: routine.id,
     workspaceId: routine.client_workspace_id,
-    candidates: originated.candidates,
+    candidates: originated.candidates.map((candidate) => {
+      const headStart = headStarts.get(candidate.id)
+      return headStart ? { ...candidate, headStart } : candidate
+    }),
     unreportedSocial,
+    resolvedLeads,
     feedsRead,
     unsearchedPlatforms,
     candidatesCapped,

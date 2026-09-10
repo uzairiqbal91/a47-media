@@ -1,5 +1,6 @@
 import type { EditorialRoutineRow } from '@/types/database'
 import type { UnreportedStory } from './social-origin'
+import type { HeadStart, ResolvedLead } from './watched-story-leads'
 
 import { z } from 'zod'
 
@@ -136,6 +137,11 @@ export interface MorningCandidate {
   publishedAt: string | null
   /** `feed_articles.id`, carried onto the item's `sources` so a pick points back at real ingestion. */
   feedArticleId: string | null
+  /**
+   * ENG-606 step 4 — set when this newsroom's watched accounts had the story before this article
+   * did. Display only: it changes what the card SAYS about a pick, never whether it can be made.
+   */
+  headStart?: HeadStart
 }
 
 /**
@@ -229,6 +235,15 @@ export interface MorningPack {
    * unless the card says which.
    */
   unreportedSocial?: UnreportedStory[]
+
+  /**
+   * ENG-606 step 4 — leads the press caught up with this morning.
+   *
+   * ⚠ Carried on the pack rather than closed during assembly so `morning-run` can close them AFTER
+   * the plan row is written. A run that failed in between would otherwise drop the story from the
+   * section as "reported" AND never show it as a credited pick — losing it in both directions.
+   */
+  resolvedLeads?: ResolvedLead[]
 
   routineId: string
   workspaceId: string
