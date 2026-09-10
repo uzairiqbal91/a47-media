@@ -58,9 +58,9 @@ const WIZZ_ARTICLE = article('c1',
 describe('applySocialOrigin', () => {
   it('lets a news article be the PROOF of a story social found', () => {
     const clusters = clusterByStory(WIZZ_POSTS)
-    const { candidates, unverifiedCount } = applySocialOrigin(clusters, [WIZZ_ARTICLE])
+    const { candidates, unreported } = applySocialOrigin(clusters, [WIZZ_ARTICLE])
 
-    expect(unverifiedCount).toBe(0)
+    expect(unreported).toEqual([])
     expect(candidates).toHaveLength(1)
     const [c] = candidates
     // The ARTICLE survives — its url, its publisher, its citability. Social decided it mattered.
@@ -79,40 +79,48 @@ describe('applySocialOrigin', () => {
      */
     const clusters = clusterByStory(WIZZ_POSTS)
     const unrelated = article('c1', 'Petrol prices to rise in October', 'The fuel committee said')
-    const { candidates, unverifiedCount } = applySocialOrigin(clusters, [unrelated])
+    const { candidates, unreported } = applySocialOrigin(clusters, [unrelated])
 
-    expect(unverifiedCount).toBe(1)
-    const social = candidates.find((c) => c.origin === 'social')!
-    expect(social.id).toBe('s1')
-    expect(social.publisher).toBe('2 watched accounts')
-    expect(social.tier).toBe('social')
+    expect(unreported).toHaveLength(1)
+    expect(unreported[0].accounts).toHaveLength(2)
+    expect(unreported[0].firstBy).toBe('@socialkandura')
+    expect(unreported[0].postUrl).toContain('instagram.com')
     // The feed article is untouched and still has no agreement attached to it.
     expect(candidates.find((c) => c.id === 'c1')?.agreement).toBeUndefined()
   })
 
-  it('⚠ a social-origin candidate CONTRIBUTES NO SOURCE, so it cannot be made', () => {
+  it('⚠⚠ an unreported story NEVER BECOMES A CANDIDATE — the whole of ENG-606', () => {
     /**
-     * The structural guarantee, checked against the REAL `sourcesForCandidate` rather than asserted
-     * about it. `instagram.com` and `tiktok.com` are on `SOCIAL_HOST_SUFFIXES`, so the permalink is
-     * refused as a citation however it reaches the validator.
+     * The property the unit exists for, and the one that was inverted before it.
      *
-     * This is why "shown but unmakeable" needed no new gate: a sourceless item was already in that
-     * state. If this test ever fails, a watched post has become citable and the epic's central
-     * safety property is gone.
+     * U7 made these candidates so the model could propose them. Gate G2 refused every single one,
+     * three production runs running — THR's card recorded 8 passed-over items, all G2, all social,
+     * three of them Deadline exclusives, and the client was told "Nothing worth posting today".
+     * Stating an exception on G2 instead broke the morning outright (PR #876, reverted as #877).
+     *
+     * If this test fails, an unreported story is being handed to the editorial model again and the
+     * whole failure is back.
      */
     const clusters = clusterByStory(WIZZ_POSTS)
-    const { candidates } = applySocialOrigin(clusters, [])
-    const social = candidates.find((c) => c.origin === 'social')!
+    const unrelated = article('c1', 'Petrol prices to rise in October', 'The fuel committee said')
+    const { candidates, unreported } = applySocialOrigin(clusters, [unrelated])
 
-    expect(social.url).toContain('instagram.com')
-    expect(sourcesForCandidate(social)).toEqual([])
+    expect(unreported).toHaveLength(1)
+    expect(candidates).toHaveLength(1)
+    expect(candidates[0].id).toBe('c1')
+    // No candidate carries a social origin any more, and none can be built from a caption.
+    expect(candidates.every((c) => c.origin === 'feed')).toBe(true)
+    for (const candidate of candidates) expect(candidate.tier).not.toBe('social')
   })
 
-  it('carries the permalink but never a feed article id', () => {
+  it('⚠ a story that IS reported never also appears as unreported — one card, one mention', () => {
+    // The two piles are the same split, so a story cannot be in both. Without this a client sees
+    // the same headline as a makeable piece and as a "nobody has reported this".
     const clusters = clusterByStory(WIZZ_POSTS)
-    const social = applySocialOrigin(clusters, []).candidates.find((c) => c.origin === 'social')!
-    // A uuid here would be written into `feed_article_id` and point at ingestion that never happened.
-    expect(social.feedArticleId).toBeNull()
+    const { candidates, unreported } = applySocialOrigin(clusters, [WIZZ_ARTICLE])
+
+    expect(candidates[0].agreement).toBeDefined()
+    expect(unreported).toEqual([])
   })
 
   it('refuses a permalink that is not a real web address', () => {
@@ -122,21 +130,37 @@ describe('applySocialOrigin', () => {
       post('@b', 'Wizz Air is set to return to Dubai and Abu Dhabi with Budapest, Bucharest, '
         + 'Katowice, Krakow and Cluj', { postUrl: 'javascript:alert(1)' }),
     ])
-    const social = applySocialOrigin(odd, []).candidates.find((c) => c.origin === 'social')!
-    expect(social.url).toBe('')
-    expect(sourcesForCandidate(social)).toEqual([])
+    const { unreported } = applySocialOrigin(odd, [])
+    // It reaches an `href`. `javascript:` must not survive to the card.
+    expect(unreported[0].postUrl).toBe('')
+  })
+
+  it('⚠ nothing on the pack can be cited, because nothing social is on it', () => {
+    /**
+     * The epic's central safety property, restated for the new shape and checked against the REAL
+     * `sourcesForCandidate`. Previously a social candidate existed and was proven uncitable; now no
+     * such candidate exists at all, so the guarantee is structural twice over.
+     */
+    const clusters = clusterByStory(WIZZ_POSTS)
+    const { candidates } = applySocialOrigin(clusters, [])
+
+    expect(candidates).toEqual([])
+    for (const candidate of candidates) expect(sourcesForCandidate(candidate)).toEqual([])
   })
 
   it('does not let two groups claim the same article', () => {
     const clusters = clusterByStory(WIZZ_POSTS)
-    const { candidates } = applySocialOrigin([...clusters, ...clusters], [WIZZ_ARTICLE])
-    // One annotation, and the second group becomes its own unverified candidate rather than
-    // overwriting the first's evidence.
+    const { candidates, unreported } = applySocialOrigin([...clusters, ...clusters], [WIZZ_ARTICLE])
+    // One annotation, and the second group is DROPPED rather than overwriting the first's evidence.
+    // Not carried over to `unreported` either: it matched an article, so "nobody has reported this"
+    // would be false about it. (The comment here used to say it became its own unverified
+    // candidate, which the code has never done.)
     expect(candidates.filter((c) => c.id === 'c1')).toHaveLength(1)
+    expect(unreported).toEqual([])
   })
 
   it('handles a morning with no social and no feeds', () => {
-    expect(applySocialOrigin([], [])).toEqual({ candidates: [], unverifiedCount: 0 })
+    expect(applySocialOrigin([], [])).toEqual({ candidates: [], unreported: [] })
   })
 })
 
@@ -175,48 +199,30 @@ describe('agreementLine', () => {
   })
 })
 
-describe('an unverified pick reaches the card marked, and unmakeable (ENG-601)', () => {
+describe('⚠ an unreported story cannot reach the pick pipeline at all (ENG-606)', () => {
   /**
-   * Andre's call: show it, mark it plainly, switch Make off. Both halves are asserted here against
-   * the real validator, because both are the point of the unit.
+   * This block replaces U7b's. It used to assert that a picked social candidate was flagged and
+   * carried "nobody has reported this yet" in its risk note — every line of which was unreachable
+   * in production, because gate G2 refused every social candidate before it could be picked.
+   *
+   * The capability is gone rather than fixed, so what is asserted now is its absence.
    */
-  it('flags the pick and says plainly that nobody has reported it', async () => {
-    const { validateMorningPlan } = await import('../morning-validate')
+  it('offers the model no social candidate to pick, whatever the watch list found', () => {
     const clusters = clusterByStory(WIZZ_POSTS)
-    const { candidates } = applySocialOrigin(clusters, [])
-    const social = candidates.find((c) => c.origin === 'social')!
+    const { candidates, unreported } = applySocialOrigin(clusters, [])
 
-    const validated = validateMorningPlan(
-      { candidates, footage: [], leads: [] } as never,
-      {
-        picks: [{
-          candidate_id: social.id,
-          headline: 'Wizz Air is returning to the UAE',
-          angle: null, bucket: 'daily_brief', format: 'carousel', slide_count: 2,
-          reason: 'Two watched accounts posted it this morning',
-          scores: { p1: 1, p2: 1, p3: 1, p4: 1, p5: 1, p6: 1, p7: 1 },
-          risk_flag: false, risk_note: null,
-        }],
-        backups: [], rejected: [], parked: [], thin_day: false,
-      } as never,
-      { slot_times: ['09:00:00'] },
-    )
-
-    const [item] = validated.picks
-    // SHOWN, and marked — a risk flag is what puts an item in front of a person rather than letting
-    // the deadline pass it through.
-    expect(item.risk_flag).toBe(true)
-    expect(item.risk_note).toMatch(/[Nn]obody has reported this yet/)
-    // UNMAKEABLE — no source, structurally, because the permalink is on a social host.
-    expect(item.sources).toEqual([])
+    // Two accounts agreed on a real story, and it is reported — as a story, not as a candidate.
+    expect(unreported).toHaveLength(1)
+    expect(candidates).toEqual([])
   })
 
   it('leaves an ordinary sourced pick alone', () => {
-    // The unverified path must not leak onto a normal story, or every pick reads as doubtful.
+    // The annotated half is untouched by ENG-606 and is where the value of U7 actually landed.
     const clusters = clusterByStory(WIZZ_POSTS)
     const { candidates } = applySocialOrigin(clusters, [WIZZ_ARTICLE])
     const backed = candidates.find((c) => c.id === 'c1')!
     expect(backed.origin).toBe('feed')
+    expect(backed.agreement?.accounts).toHaveLength(2)
     expect(sourcesForCandidate(backed)).toHaveLength(1)
     expect(sourcesForCandidate(backed)[0].url).toContain('khaleejtimes.com')
   })

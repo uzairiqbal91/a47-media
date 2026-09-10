@@ -1,4 +1,5 @@
 import type { EditorialRoutineRow } from '@/types/database'
+import type { UnreportedStory } from './social-origin'
 
 import { z } from 'zod'
 
@@ -218,12 +219,16 @@ export interface MorningGuardrails {
 
 export interface MorningPack {
   /**
-   * ENG-601 (U7) — how many social stories found no news article covering them.
+   * ENG-606 (U10) — watch-list stories no news source has reported.
+   *
+   * ⚠ NOT candidates, and deliberately not counted separately. They are never proposed, never
+   * picked and never made; the card renders them itself. U7 shipped them as candidates and gate G2
+   * refused every one, three production runs running — see `applySocialOrigin`.
    *
    * Reported rather than hidden: a client cannot tell "nothing happened" from "nothing checked out"
-   * unless the card says which. These candidates are on the list, marked, and unmakeable.
+   * unless the card says which.
    */
-  unverifiedSocialCount?: number
+  unreportedSocial?: UnreportedStory[]
 
   routineId: string
   workspaceId: string

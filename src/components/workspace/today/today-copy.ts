@@ -586,6 +586,61 @@ export function readUnverifiedSocialCount(context: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
 }
 
+/** One watch-list story nobody has reported, as the card shows it. */
+export interface UnreportedStoryView {
+  title: string
+  accounts: string[]
+  firstBy: string
+  topEngagement: number | null
+  postUrl: string
+  firstPostedAt: string | null
+}
+
+/**
+ * ENG-606 (U10) — the stories behind {@link readUnverifiedSocialCount}.
+ *
+ * Every field is validated rather than trusted: this is jsonb written by a morning run, read months
+ * later by a card, and a row may predate the key entirely. A story with no title is dropped — a
+ * bullet with a blank line where the story should be is worse than one fewer bullet.
+ *
+ * ⚠ `postUrl` is checked for an http(s) scheme HERE as well as at write time. It reaches an `href`,
+ * and `javascript:` in an anchor is the one thing a permalink field must never be able to become.
+ * `applySocialOrigin` already refuses it; this is the second lock, on the side that renders.
+ */
+export function readUnreportedStories(context: unknown): UnreportedStoryView[] {
+  return asArray(asRecord(context).unreported_social)
+    .map((entry) => ({
+      title: typeof entry.title === 'string' ? entry.title.trim() : '',
+      accounts: Array.isArray(entry.accounts)
+        ? entry.accounts.filter((a): a is string => typeof a === 'string' && a.length > 0)
+        : [],
+      firstBy: typeof entry.firstBy === 'string' ? entry.firstBy : '',
+      topEngagement:
+        typeof entry.topEngagement === 'number' && Number.isFinite(entry.topEngagement)
+          ? entry.topEngagement
+          : null,
+      postUrl: safeHref(entry.postUrl),
+      firstPostedAt: typeof entry.firstPostedAt === 'string' ? entry.firstPostedAt : null,
+    }))
+    .filter((story) => story.title.length > 0 && (story.firstBy.length > 0 || story.accounts.length > 0))
+    .map((story) => ({
+      ...story,
+      // A story whose accounts list survived but whose `firstBy` did not still has a name to show.
+      firstBy: story.firstBy || story.accounts[0],
+    }))
+}
+
+/** An http(s) url, or empty. Anything else never reaches an anchor. */
+function safeHref(value: unknown): string {
+  if (typeof value !== 'string' || !value) return ''
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : ''
+  } catch {
+    return ''
+  }
+}
+
 /** Every enabled feed and what it contributed, newest-first by volume. */
 export function readFeedsRead(context: unknown): FeedReadLine[] {
   return asArray(asRecord(context).feeds_read)

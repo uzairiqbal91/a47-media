@@ -559,7 +559,14 @@ function buildPackContext(pack: MorningPack): PlanContext {
      * said "Nothing worth posting today". THR's client got that sentence over three Deadline
      * exclusives.
      */
-    unverified_social_count: pack.unverifiedSocialCount ?? 0,
+    unverified_social_count: pack.unreportedSocial?.length ?? 0,
+    /**
+     * ENG-606 (U10) — the stories themselves, so the card can list them.
+     *
+     * ⚠ ONE source, deliberately: the count above is this array's length, never a second tally.
+     * Two writers of one number is how a header ends up disagreeing with the list beneath it.
+     */
+    unreported_social: pack.unreportedSocial ?? [],
   }
 }
 

@@ -483,25 +483,19 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
           // ENG-601 — why it ranked where it did, when watched accounts backed it.
           ...(agreement ? [`    watched accounts: ${agreement}`] : []),
           /**
-           * ENG-601 — a story the watch list found that NO news article covers.
+           * ENG-606 — the ⚠ UNVERIFIED annotation that stood here is GONE, with the candidates it
+           * described. `applySocialOrigin` no longer makes an unreported watch-list story a
+           * candidate, so no entry in this block can be one.
            *
-           * ⚠ THIS LINE ALONE IS NOT ENOUGH, and shipping it alone is why U7b never appeared.
+           * It said "It may be proposed", and gate G2 — two hundred lines above, in the rules
+           * applied first — said a social post FAILS with no exception. The gate won every time:
+           * three production runs, every social candidate refused, one client shown a blank day
+           * over three Deadline exclusives. Stating the exception on G2 instead broke the morning
+           * outright (PR #876, reverted as #877).
            *
-           * Measured on production 2026-09-10 across two independent morning runs. The model was
-           * told here that an unverified candidate "may be proposed" — and 200 lines above, in THE
-           * GATES, G2 said flatly that "a social post ... FAILS", with no exception. The gate won
-           * both times. THR's own thin-day reason quoted it by name: *"the only entertainment items
-           * are unverified social posts (Chris Rock, Cruz/Bardem, Deadline exclusives) that fail G2
-           * source-strength"* — every one of them a candidate this feature had just created.
-           *
-           * A permission attached to an ITEM does not override a rule stated on the GATE. So the
-           * exception now lives on G2 as well, where the decision is actually made. Keep the two in
-           * step: a rule written twice disagrees exactly where nothing tests it.
+           * A permission written on an ITEM does not override a prohibition written on the GATE.
+           * The stories are shown on the card now, and the model is never asked about them.
            */
-          ...(originated.origin === 'social'
-            ? ['    ⚠ UNVERIFIED: no news source has reported this yet. It may be proposed, and it '
-              + 'cannot be published — say plainly that nobody has reported it.']
-            : []),
         ].join('\n')
       }),
       CANDIDATES_BLOCK_MAX_CHARS,

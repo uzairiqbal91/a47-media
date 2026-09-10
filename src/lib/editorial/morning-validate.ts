@@ -360,27 +360,17 @@ function bucketRank(pick: ResolvedPick): number {
   return pick.bucket === 'daily_brief' ? 0 : 1
 }
 
-/** ENG-601 — a candidate the watch list found and no news article corroborated. */
-function isUnverifiedSocial(candidate: MorningCandidate): boolean {
-  return (candidate as { origin?: string }).origin === 'social'
-}
-
 /**
- * The risk note, with the unverified sentence FIRST when it applies.
+ * ENG-606 (U10) — the unverified-social path is GONE from here, and this note records why.
  *
- * First because it is the one a person has to act on: every other risk note is about the story's
- * content, and this one is about whether the story is known to have happened at all.
+ * U7 marked a watch-list-only candidate `origin: 'social'`, flagged it, and wrote a risk note
+ * saying nobody had reported it. Every line of that was unreachable: such a candidate had to be
+ * PICKED to get here, and gate G2 refused all of them in three production runs. Nothing has
+ * produced `origin: 'social'` since `applySocialOrigin` stopped making them candidates, so the
+ * helpers that read it were code claiming a capability the system does not have.
+ *
+ * The stories are still shown — they just never enter the pick pipeline. See `UnreportedStory`.
  */
-function unverifiedNote(candidate: MorningCandidate, riskNotes: readonly string[]): string | null {
-  const notes = [...riskNotes]
-  if (isUnverifiedSocial(candidate)) {
-    notes.unshift(
-      'Nobody has reported this yet — it came from the accounts you watch and no news source '
-      + 'covers it. It can be proposed, and it cannot be published until something reports it.',
-    )
-  }
-  return notes.length > 0 ? notes.join(' ') : null
-}
 
 function toDraft(entry: ResolvedPick): PlanItemDraft {
   return {
@@ -414,12 +404,9 @@ function toDraft(entry: ResolvedPick): PlanItemDraft {
      * Worded for a client, not a system: "nobody has reported this yet" is the fact. It never says
      * the story is untrue, because we do not know that — only that no news source carries it.
      */
-    risk_flag: entry.riskFlag || isUnverifiedSocial(entry.candidate),
-    risk_note: unverifiedNote(entry.candidate, entry.riskNotes),
+    risk_flag: entry.riskFlag,
+    risk_note: entry.riskNotes.length > 0 ? entry.riskNotes.join(' ') : null,
     material: {
-      // ENG-601 — recorded so the CARD can say "nobody has reported this" only when that is true.
-      // A missing source alone cannot carry the claim; see `itemMaterialSchema.origin`.
-      ...(isUnverifiedSocial(entry.candidate) ? { origin: 'social' as const } : {}),
       footage: {
         status: entry.footageStatus,
         source_post_url: entry.footage?.postUrl ?? null,

@@ -114,14 +114,41 @@ function safePermalink(url: string): string {
   }
 }
 
+/**
+ * A watch-list story no news source has reported, as the card shows it.
+ *
+ * ENG-606 (U10). Deliberately NOT a `MorningCandidate` and deliberately not given an `id`: it is
+ * never proposed, never picked and never made, so giving it the shape of a candidate is what let it
+ * be treated as one. A durable identity is step 3's problem (dismiss) and has to survive the lead
+ * post changing as new posts arrive — `postUrl` is today's React key and nothing more.
+ */
+export interface UnreportedStory {
+  /** The lead post's first line, trimmed. What a client reads first. */
+  title: string
+  /** Distinct accounts that posted it. The number that ranks it. */
+  accounts: readonly string[]
+  /** Who ran it first — a different fact from who did best, and the one worth showing. */
+  firstBy: string
+  /** Best engagement any one post saw. Null when none reported a number. */
+  topEngagement: number | null
+  /** The permalink. Evidence a human can open, never a citation — see the module docblock. */
+  postUrl: string
+  /** When the earliest post landed. */
+  firstPostedAt: string | null
+}
+
 export interface SocialOriginResult {
   /**
-   * Every candidate the model will see: the feed's own, annotated where the watch list agrees with
-   * them, plus one per social story nobody has reported.
+   * The feed's own candidates, annotated where the watch list agrees with them.
+   *
+   * ⚠ ONLY the feed's. A story nobody has reported is NOT here — see {@link unreported}.
    */
   candidates: OriginatedCandidate[]
-  /** How many social stories found no news article. The card says this rather than hiding it. */
-  unverifiedCount: number
+  /**
+   * Watch-list stories no news article covers, ranked as `clusterByStory` ranked them: most
+   * accounts first, then engagement.
+   */
+  unreported: UnreportedStory[]
 }
 
 /**
@@ -132,18 +159,28 @@ export interface SocialOriginResult {
  * rather than the origin" in one move: the social signal decided it mattered, the article makes it
  * publishable.
  *
- * A group that matches nothing becomes its own candidate, marked `social`, carrying the permalink
- * that `sourcesForCandidate` will refuse to cite. Dropping it instead — which is what happened
- * before this unit — means a client cannot tell "nothing happened" from "nothing checked out", and
- * a story breaking on social before the press writes it up is the most valuable thing this feature
- * can surface.
+ * ── ⚠ A group that matches nothing NEVER REACHES THE MODEL ──
  *
- * @param nextId ids must not collide with the feed's `c1`, `c2`, … so the model cannot confuse them.
+ * ENG-606, after three production runs proved the original design cannot work. U7 made such a group
+ * its own candidate and told the model, on the candidate itself, that it "may be proposed". Gate G2
+ * — two hundred lines earlier, in the rules the model applies first — says a social post FAILS,
+ * with no exception. The gate won every time: THR's card recorded 8 passed-over items, all G2, all
+ * social, three of them Deadline exclusives, and the client was told "Nothing worth posting today".
+ *
+ * Stating the exception on G2 instead broke the morning outright — four unparseable answers in a
+ * row on the one workspace whose pack carried these candidates (PR #876, reverted as #877).
+ *
+ * So they are not candidates. They come back as {@link UnreportedStory} and the card renders them
+ * itself. A story that is never proposed cannot be refused, and the model spends nothing weighing
+ * something it is forbidden to choose.
+ *
+ * Dropping them entirely — which is what happened before U7 — is still not an option: a client
+ * cannot tell "nothing happened" from "nothing checked out", and a story breaking on social before
+ * the press writes it up is the most valuable thing this feature can surface.
  */
 export function applySocialOrigin(
   clusters: readonly StoryCluster[],
   feedCandidates: readonly MorningCandidate[],
-  nextId: (index: number) => string = (i) => `s${i + 1}`,
 ): SocialOriginResult {
   // One weighting over EVERYTHING being compared, so a word common to the day's news counts as
   // little against a caption as it does against another caption.
@@ -176,25 +213,21 @@ export function applySocialOrigin(
       : { ...candidate, origin: 'feed' as const }
   })
 
-  const social: OriginatedCandidate[] = unmatched.map((cluster, index) => ({
-    id: nextId(index),
-    title: cluster.lead.caption.split('\n')[0].slice(0, 200),
-    summary: cluster.lead.caption,
-    publisher: cluster.accounts.length > 1
-      ? `${cluster.accounts.length} watched accounts`
-      : cluster.lead.account,
-    // The permalink. `sourcesForCandidate` refuses every host on SOCIAL_HOST_SUFFIXES, so carrying
-    // it is safe AND useful: an operator can open the post that started this.
-    url: safePermalink(cluster.lead.postUrl),
-    tier: 'social',
-    publishedAt: cluster.firstPostedAt,
-    // Never a uuid, so nothing writes it into `feed_article_id`.
-    feedArticleId: null,
-    origin: 'social',
-    agreement: agreementOf(cluster),
-  }))
+  const unreported: UnreportedStory[] = unmatched.map((cluster) => {
+    const agreement = agreementOf(cluster)
+    return {
+      title: cluster.lead.caption.split('\n')[0].slice(0, 200),
+      accounts: agreement.accounts,
+      firstBy: agreement.firstBy,
+      topEngagement: agreement.topEngagement,
+      // `safePermalink` still matters even though nothing can cite this: the url reaches an `href`,
+      // and a caption-derived string is not a url until something says so.
+      postUrl: safePermalink(cluster.lead.postUrl),
+      firstPostedAt: cluster.firstPostedAt,
+    }
+  })
 
-  return { candidates: [...annotated, ...social], unverifiedCount: social.length }
+  return { candidates: annotated, unreported }
 }
 
 /**
