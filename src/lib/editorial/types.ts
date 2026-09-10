@@ -816,6 +816,17 @@ export const itemMaterialSchema = z
     /** Facts the run established and the writer may use. Not sources: those are `sources`. */
     facts_available: z.array(z.string().max(2000)).optional(),
     footage: itemFootageSchema.optional(),
+    /**
+     * ENG-601 (U7) — where the story CAME FROM, when that changes what the card may say.
+     *
+     * `social` means the client's watched accounts had it and no news article corroborated it.
+     * Recorded because "no sources" alone cannot carry that claim: a feed candidate with a missing
+     * url also yields no sources, and telling THAT client "your watched accounts have it and no
+     * news source does" would be a false statement about where their story came from.
+     *
+     * Absent means an ordinary story, whatever its source count.
+     */
+    origin: z.enum(['social']).optional(),
   })
   .loose()
 export type ItemMaterial = z.infer<typeof itemMaterialSchema>

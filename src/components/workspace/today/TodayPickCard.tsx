@@ -50,7 +50,31 @@ import { TodaySources } from './TodaySources'
 export type PickDecision = 'keep' | 'swap' | 'drop'
 
 /** The footage half of `material`, parsed through U1's own schema so the statuses cannot drift. */
-export function readFootage(material: unknown): FootageView | null {
+export /**
+ * ENG-601 — how many sources this item actually carries.
+ *
+ * Defensive because `sources` is jsonb and a row may predate any schema — the same reason
+ * `execution-dispatch.ts` reads it through its own guard rather than trusting the column's shape.
+ * Anything unreadable counts as ZERO, which is the safe direction: it makes the card say "I cannot
+ * make this" about an item the dispatcher would also refuse.
+ */
+function readSourceCount(sources: unknown): number {
+  return Array.isArray(sources) ? sources.length : 0
+}
+
+/**
+ * ENG-601 — where the story came from, when the run recorded it.
+ *
+ * Read through the schema rather than reached into: `material` is jsonb and a row may predate the
+ * key entirely. An unreadable or absent value means "an ordinary story", which is the reading that
+ * makes the card claim LESS rather than more.
+ */
+function readOrigin(material: unknown): 'social' | null {
+  const parsed = itemMaterialSchema.safeParse(material ?? {})
+  return parsed.success && parsed.data.origin === 'social' ? 'social' : null
+}
+
+function readFootage(material: unknown): FootageView | null {
   const parsed = itemMaterialSchema.safeParse(material ?? {})
   if (!parsed.success || !parsed.data.footage) return null
   const footage = itemFootageSchema.safeParse(parsed.data.footage)
@@ -116,6 +140,28 @@ export function TodayPickCard({
   const decision: PickDecision = (item.decision as PickDecision | null) ?? 'keep'
 
   /**
+   * ENG-601 (U7) — TWO different facts, and conflating them tells a client something untrue.
+   *
+   * `unmakeable` is "there is nothing to cite", which is exactly the condition
+   * `execution-dispatch.ts` refuses on:
+   *
+   *     if (directiveSourceUrls(item.sources).length === 0) return failItem(…noSources…)
+   *
+   * Keeping such a pick buys a failure notice hours later. The refusal was already right; what was
+   * missing was saying so before the day is spent. So the BUTTON is governed by this.
+   *
+   * `fromWatchList` is "the client's watched accounts had this and no news source did". That is a
+   * claim about where a story CAME FROM, and no-sources cannot carry it — a feed candidate whose
+   * url is missing also yields no sources, and telling that client "your watched accounts have it"
+   * would be false. So the WORDING is governed by the recorded origin, not by the count.
+   *
+   * The first version of this used the count for both. A fixture with a legitimately flagged,
+   * sourceless pick caught it.
+   */
+  const unmakeable = readSourceCount(item.sources) === 0
+  const fromWatchList = readOrigin(item.material) === 'social'
+
+  /**
    * Drop stays available until the piece is finished.
    *
    * `TERMINAL_EXECUTION_STATUSES` is U1's own list, imported rather than retyped: a ninth terminal
@@ -173,7 +219,24 @@ export function TodayPickCard({
 
       {/* ALWAYS visible when flagged — see the docblock. The second sentence changes with what the
           flag will actually do, so a client who has already kept it is not told it will be held. */}
-      {item.risk_flag && (
+      {/* ENG-601 — an unverified story gets its OWN box, not the generic risk chip.
+          It is a different kind of problem: every other flag is about whether the story should go
+          out, and this one is about whether we can make it at all. */}
+      {unmakeable && (
+        <p className="mt-2.5 rounded-md border border-black/15 bg-muted/40 p-2 text-[11.5px] font-medium leading-relaxed text-foreground">
+          {fromWatchList
+            ? 'Nobody has reported this yet. Your watched accounts have it and no news source does, '
+              + 'so there is nothing to cite — I cannot make this one. It is here so you know it is '
+              + 'happening.'
+            : 'There is no source to cite for this one, so I cannot make it.'}
+        </p>
+      )}
+
+      {/* Gated on the SOCIAL case, not on `unmakeable`. A story can be both genuinely risky AND
+          have nothing to cite — pick-2 in the fixtures is exactly that — and hiding its flag
+          because of a missing link would drop the editorial warning. Only the social case is
+          suppressed, because U7 already puts that same sentence in the box above. */}
+      {item.risk_flag && !fromWatchList && (
         <p className="mt-2.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11.5px] font-medium leading-relaxed text-amber-700">
           Flagged: {item.risk_note?.trim() || 'this one needs a person to look at it.'}
           {answerable
@@ -301,12 +364,22 @@ export function TodayPickCard({
         >
           {(['keep', 'swap', 'drop'] as const).map((option) => {
             const active = decision === option
+            /**
+             * ENG-601 — KEEP is off for an unverified story, because keep is what sends it to
+             * execution, and execution refuses an item with no source. Leaving it on offers the
+             * client a button whose only outcome is a failure notice hours later.
+             *
+             * Swap and Drop stay on: both are things a person can still usefully do with a story
+             * nobody has reported.
+             */
+            const blocked = unmakeable && option === 'keep'
             return (
               <button
                 key={option}
                 type="button"
-                disabled={busy}
-                aria-pressed={active}
+                disabled={busy || blocked}
+                aria-pressed={active && !blocked}
+                title={blocked ? 'Nobody has reported this yet, so there is nothing to cite.' : undefined}
                 onClick={() => (option === 'swap' ? onOpenSwap() : onDecide(option))}
                 className={`min-h-[44px] flex-1 rounded-md text-[13px] font-semibold capitalize transition-colors disabled:opacity-50 ${
                   active
