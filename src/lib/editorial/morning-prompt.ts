@@ -268,11 +268,27 @@ export const MORNING_SYSTEM_PROMPT = [
   '  G2 source-strength — the facts must be carried by a tier-1 outlet or an official source',
   '     (tier-2 is acceptable for lifestyle, a listed global outlet for world news). A social post,',
   '     a second-tier site, a repost, or an unconfirmed number alone FAILS.',
-  '     ONE EXCEPTION, and only one: a candidate marked ⚠ UNVERIFIED came from THIS newsroom\'s own',
-  '     watched accounts. It passes G2 AS A PROPOSAL ONLY — pick it so the client learns the story',
-  '     is happening before the press writes it up. It can never be published or cited, and your',
-  '     reason for it must say plainly that nobody has reported it yet. Every other gate below',
-  '     still applies to it in full.',
+  /**
+   * ⚠ REVERTED 2026-09-10, SAME DAY, AFTER FOUR FAILED PRODUCTION MODEL CALLS.
+   *
+   * The G2 exception below is CORRECT and the problem it names is real — U7b cannot render while
+   * G2 refuses every social candidate unqualified, and THR's card recorded 8 passed-over items, all
+   * gate G2, all social, including three Deadline exclusives. But adding it here broke the morning:
+   *
+   *   before  THR and andre-trungphan each planned on attempt 1
+   *   after   THR failed TWICE, two model attempts each, every one
+   *           "the model's answer did not match the required shape"
+   *
+   * Four calls, four unparseable answers, on the one workspace whose pack contains ⚠ UNVERIFIED
+   * candidates. That is the failure shape {@link MORNING_MODEL}'s docblock warns about three times:
+   * a reasoning model with more to weigh spends the completion budget thinking and returns
+   * truncated JSON, which is indistinguishable from a bad answer.
+   *
+   * A47 News (prod) runs this same prompt at 08:30 Dubai, so the exception comes out until the
+   * failure is understood — reverted first, diagnosed second. Do NOT re-add these lines without
+   * measuring `finish_reason` and the reasoning-token spend on a pack that carries social
+   * candidates. ENG-601 follow-up.
+   */
   '  G3 freshness — published within the last 48 hours, or a standing utility explainer, or a',
   '     scheduled event. A running story needs a NEW development since our last post on it.',
   '  G4 brand-safety — no negative-UAE framing and no criticism of the authorities; no negativity',
@@ -331,7 +347,7 @@ export const MORNING_SYSTEM_PROMPT = [
   'ONLY EVER NAME A candidate_id THAT APPEARS IN THE PACK. A pick whose id is not in the pack is',
   'discarded. The trending topics are CHATTER: they may tell you a story matters, but a pick must',
   'always be a numbered candidate, and a social link is never a source — including on a',
-  '⚠ UNVERIFIED pick, which is proposed for what it TELLS you, never for what it proves.',
+  '⚠ UNVERIFIED candidate, which tells you a story is happening and never proves it.',
   '',
   'Reply with a single JSON object and nothing else:',
   '{"thin_day": false, "thin_day_reason": null,',
