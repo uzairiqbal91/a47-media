@@ -547,6 +547,19 @@ function buildPackContext(pack: MorningPack): PlanContext {
     // defaulted" — which is the diagnosis this whole change existed to make possible.
     prefer_clip_reel: pack.preferClipReel,
     max_pieces: pack.maxPieces,
+    /**
+     * ENG-606 (U10) — how many watch-list stories no news source has reported.
+     *
+     * `unverifiedSocialCount` has been computed since U7 and assigned in exactly one place, with
+     * ZERO readers: it never reached the plan, so it never reached a card. This is its first
+     * reader, and it is the number that decides whether a quiet day is really quiet.
+     *
+     * A morning with no makeable pieces and eight unreported stories on the watch list is not the
+     * same day as a morning with no makeable pieces and nothing happening — and until now both
+     * said "Nothing worth posting today". THR's client got that sentence over three Deadline
+     * exclusives.
+     */
+    unverified_social_count: pack.unverifiedSocialCount ?? 0,
   }
 }
 

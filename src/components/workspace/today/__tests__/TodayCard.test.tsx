@@ -783,6 +783,88 @@ describe('the three empties are three different screens', () => {
     expect(screen.getAllByText(/nothing cleared the source test\./)).toHaveLength(1)
   })
 
+  it('⚠ a BUSY watch list is not a quiet day, and must not be called one', async () => {
+    /**
+     * ENG-606. Found on production 2026-09-10: THR's card said "Nothing worth posting today" while
+     * `context.passed_over` held EIGHT stories from the client's own watched accounts, three of
+     * them Deadline exclusives. Nothing was citable, so nothing was makeable — but the client had
+     * personally watched their accounts break those stories that morning, which makes "nothing
+     * worth posting" a claim about the world they can disprove from their own phone.
+     *
+     * Two different days wear this state and they had one sentence between them.
+     */
+    const busy = view({
+      today: {
+        plan: plan({
+          status: 'empty',
+          thin_day: true,
+          thin_day_reason: 'nothing cleared the source test.',
+          context: { unverified_social_count: 3 } as Json,
+        }),
+        items: [],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(busy)
+    await renderCard(busy)
+
+    expect(await screen.findByText('Nothing I can make today')).toBeInTheDocument()
+    expect(screen.queryByText('Nothing worth posting today')).toBeNull()
+    // Both facts, and the reason survives alongside the new one.
+    expect(screen.getByText(/nothing cleared the source test\./)).toBeInTheDocument()
+    expect(screen.getByText(/3 stories nobody has reported yet/)).toBeInTheDocument()
+    // And the line under the date agrees with the screen below it. These are two renderers of one
+    // fact and they have disagreed before — the header used to say "nothing worth posting" over a
+    // screen explaining why something could not be made.
+    expect(
+      screen.getByText(/3 stories on your watch list nobody has reported/),
+    ).toBeInTheDocument()
+  })
+
+  it('one unreported story is singular — a client counts them', async () => {
+    const one = view({
+      today: {
+        plan: plan({
+          status: 'empty',
+          thin_day: true,
+          thin_day_reason: 'nothing cleared the source test.',
+          context: { unverified_social_count: 1 } as Json,
+        }),
+        items: [],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(one)
+    await renderCard(one)
+
+    expect(await screen.findByText(/1 story nobody has reported yet/)).toBeInTheDocument()
+  })
+
+  it('a genuinely quiet day keeps the original sentence — zero is a real answer', async () => {
+    // The other half of the distinction. A day where nothing is citable AND the watch list found
+    // nothing is a real day off, and rewording it would trade one wrong sentence for another.
+    const quiet = view({
+      today: {
+        plan: plan({
+          status: 'empty',
+          thin_day: true,
+          thin_day_reason: 'nothing cleared the source test.',
+          context: { unverified_social_count: 0 } as Json,
+        }),
+        items: [],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(quiet)
+    await renderCard(quiet)
+
+    expect(await screen.findByText('Nothing worth posting today')).toBeInTheDocument()
+    expect(screen.queryByText(/nobody has reported yet/)).toBeNull()
+  })
+
   it('unreadable feeds is NOT "nothing worth posting" — it names the failure and its fix', async () => {
     const broken = view({
       today: null,
