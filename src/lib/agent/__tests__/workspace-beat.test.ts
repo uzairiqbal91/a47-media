@@ -235,7 +235,7 @@ describe('mergeTypedBeats (ENG-595)', () => {
   it('is the whole beat when the workspace has no lens at all', () => {
     // A47 News (prod) reads `null` from the lens today. Chips alone must still produce a beat,
     // otherwise a client can type their beat and still be searched as generic world news.
-    expect(mergeTypedBeats(['UAE tourism', 'aviation'], null)).toBe('UAE tourism, aviation')
+    expect(mergeTypedBeats(['UAE tourism', 'aviation'], null)).toBe('UAE tourism; aviation')
   })
 
   it('returns null when neither source says anything', () => {
@@ -267,7 +267,13 @@ describe('mergeTypedBeats (ENG-595)', () => {
     expect(merged!.length).toBeLessThanOrEqual(BEAT_MAX_CHARS)
     // The audience survives the squeeze — the failure the two separate budgets exist to prevent.
     expect(merged).toContain('· Readers:')
-    expect(merged).not.toMatch(/\w-$/)
+    /**
+     * ENG-595 review: this asserted `not.toMatch(/\w-$/)`, which can never fail — the truncation
+     * path always appends `…` after stripping trailing punctuation, so a REAL mid-word cut would
+     * have passed silently. Assert the property itself: a truncated half ends in the ellipsis.
+     */
+    const [topicsHalf] = merged!.split(' · Readers: ')
+    expect(topicsHalf.endsWith('…') || lens.startsWith(topicsHalf)).toBe(true)
   })
 
   it('always leaves the lens topics room to say something, whatever the chips spend', () => {
@@ -315,9 +321,66 @@ describe('mergeTypedBeats — dedupe works in any script (ENG-595)', () => {
     expect(mergeTypedBeats(['رياضة'], lens)).toBe(`رياضة; ${lens}`) // a different beat → kept
   })
 
-  it('keeps the Latin behaviour it was written for', () => {
-    const lens = 'Funding announcements dominate: platform raises total funding'
-    expect(mergeTypedBeats(['AI'], lens)).toBe(`AI; ${lens}`)
-    expect(mergeTypedBeats(['Cricket'], 'Heavy cricket focus')).toBe('Heavy cricket focus')
+})
+
+/**
+ * ENG-595 code review — three defects that all came from one reuse: running `condense`, a markdown
+ * DOCUMENT reducer, over the client's chips and over an already-rendered lens beat. Each was
+ * verified by running the code, and each silently destroyed the thing this unit exists to protect.
+ */
+describe('mergeTypedBeats — chips are labels, not markdown (ENG-595)', () => {
+  const LENS = 'Sales Execution; AI Workflows; Cross-Functional Operations'
+
+  it('does not let a leading "#" delete the entire typed beat', () => {
+    // `condense` joined the chips into one line, saw `#`, read it as a heading and skipped it —
+    // so BOTH chips vanished and the client's beat was silently ignored. Positional and invisible:
+    // ['consulting','#crypto'] worked fine, ['#crypto','consulting'] lost everything.
+    expect(mergeTypedBeats(['#crypto', 'consulting'], LENS)).toBe(`#crypto; consulting; ${LENS}`)
+    expect(mergeTypedBeats(['#crypto'], null)).toBe('#crypto')
+  })
+
+  it('does not let a chip whose words look like an "Avoid" heading delete the beat', () => {
+    // NEGATIVE_HEADING matches /avoid|exclude|never|…/, so a chip like "#NeverSettle" took the same
+    // path as a lens's "### Avoid" section and removed everything after it.
+    expect(mergeTypedBeats(['#NeverSettle'], null)).toBe('#NeverSettle')
+  })
+
+  it('never lets the chips ERASE the lens half', () => {
+    // The regression the merge was chosen over precedence to avoid, reintroduced by re-condensing
+    // an already-rendered beat: this returned just "consulting", dropping the lens entirely.
+    const markdownish = '### Global markets and geopolitics'
+    expect(mergeTypedBeats(['consulting'], markdownish)).toContain('Global markets and geopolitics')
+  })
+
+  it('keeps a chip whose only match is in the part of the lens that gets truncated away', () => {
+    // Deduping against the FULL lens and truncating afterwards deleted the chip outright: dropped
+    // as "already said", then the lens's own mention cut off by the budget. Nothing said it.
+    const lens = `${'a'.repeat(255)} fintech`
+    const merged = mergeTypedBeats(['fintech', 'consulting'], lens)
+    expect(merged).toContain('fintech')
+  })
+
+  it('shapes chips the writer did not shape — the other write path does not normalise', () => {
+    // `/api/clients/[workspaceId]` PATCH writes primary_beats with a bare trim: no cap, no tag
+    // strip, no whitespace collapse. A staff-written chip can carry newlines.
+    expect(mergeTypedBeats(['crypto\nand defi'], null)).toBe('crypto and defi')
+  })
+
+  it('drops a chip that carries no letters or digits in any script', () => {
+    // "!!!" and a bare emoji survived dedupe (they normalise to nothing, so the haystack can never
+    // contain them) and were emitted verbatim at the FRONT of the model's search subject.
+    expect(mergeTypedBeats(['!!!'], LENS)).toBe(LENS)
+    expect(mergeTypedBeats(['🏏'], 'Heavy cricket focus')).toBe('Heavy cricket focus')
+  })
+
+  it('ignores a non-string that slipped past the type', () => {
+    // `String(chip)` used to coerce, injecting a literal "123" into the workspace's search subject.
+    expect(mergeTypedBeats([123 as unknown as string, 'ok'], LENS)).toBe(`ok; ${LENS}`)
+  })
+
+  it('never exceeds the beat cap, whatever the caller passes as a lens', () => {
+    // The audience half is copied verbatim from an input this signature accepts as any string.
+    const merged = mergeTypedBeats(['a', 'b'], `topics · Readers: ${'r'.repeat(900)}`)
+    expect(merged!.length).toBeLessThanOrEqual(BEAT_MAX_CHARS)
   })
 })

@@ -73,7 +73,13 @@ const BEAT_JOINER = ' · Readers: '
  */
 const TYPED_MAX_CHARS = 150
 
-/** Between the typed chips and the lens topics. Matches the separator `condense` itself emits. */
+/**
+ * Between the typed chips, and between them and the lens topics.
+ *
+ * One separator throughout, deliberately. An earlier version joined the chips with `condense`'s
+ * `", "` and then attached the lens with `"; "`, so the operator and the model saw the whole chip
+ * list as ONE item beside several lens topics.
+ */
 const TYPED_JOINER = '; '
 
 /** A heading that describes what NOT to cover. Everything under it is the opposite of a beat. */
@@ -203,89 +209,109 @@ export function beatFromLensPayload(payload: Record<string, unknown> | null | un
 }
 
 /**
+ * Cut a phrase to a budget on a word boundary. NOT {@link condense}.
+ *
+ * ENG-595 review: the first cut of `mergeTypedBeats` ran `condense` over BOTH the client's chips and
+ * the already-rendered lens beat, and `condense` is a markdown-DOCUMENT reducer. Three separate
+ * defects came out of that one reuse, all verified by running the code:
+ *
+ *   • `mergeTypedBeats(['#crypto','consulting'], lens)` returned the lens unchanged — BOTH chips
+ *     gone. `condense` joins the array into one line, sees a leading `#`, reads it as a heading and
+ *     skips it. A chip like `#NeverSettle` died the same way through `NEGATIVE_HEADING`. Silently
+ *     ignoring a beat the client typed is the exact bug this unit exists to fix.
+ *   • `mergeTypedBeats(['consulting'], '### Global markets and geopolitics')` returned
+ *     `"consulting"` — the lens half ERASED, leaving only the vague chip. That is the "chips win"
+ *     regression the merge was chosen over precedence to avoid.
+ *   • Two workspaces with identical lenses got different beats because one had an unrelated column
+ *     filled in.
+ *
+ * A rendered beat has already been through `condense` once. Running it again is not idempotent, and
+ * a chip is a label, not a document — neither wants heading semantics.
+ */
+function capPhrase(value: string, maxChars: number): string {
+  const flat = value.replace(/\s+/g, ' ').trim()
+  if (flat.length <= maxChars) return flat
+  const cut = flat.slice(0, maxChars)
+  const lastSpace = cut.lastIndexOf(' ')
+  return `${(lastSpace > maxChars * 0.6 ? cut.slice(0, lastSpace) : cut).replace(/[\s,;:—-]+$/, '')}…`
+}
+
+/** Letters and digits in ANY script, space-padded, so a chip matches only as a whole token run. */
+function beatTokens(value: string): string {
+  return ` ${value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `
+}
+
+/**
  * ENG-595 — merge the beat a client TYPED with the beat inferred from their lens.
  *
  * ── The bug this closes ──
  * `client_workspaces.primary_beats` is what a client types in step 1 of "Set up my newsroom". It was
- * read by the lens, guideline, interview and QA generators — and by NOTHING that searches. The
- * trending scan and the morning pack call {@link beatFromLensPayload}, which reads the master lens's
- * `card_summary.topics`. The two never met, so a client could name their beat and be silently
- * ignored. Measured on production 2026-09-10:
+ * read by the lens, guideline, interview and QA generators — and by NOTHING that searches. Measured
+ * on production 2026-09-10, across all 19 live workspaces, three had a typed beat being ignored, two
+ * of them producing real client work:
  *
- *   Shahroz Personal Branding  typed ["consulting"]  searched: Sales Execution · AI Workflows ·
- *                                                              Cross-Functional Operations · …
- *   A47 News (prod)            typed []              searched: null — no beat at all
+ *   Shahroz Personal Branding  ["consulting"]                                    ignored
+ *   MENA Fintech (prod)        ["AI","Cryptocurrency","financial services",…]    ignored
+ *   Myco Sports (test)         ["Cricket","Football (Soccer)","Hockey"]           ignored
  *
  * ── Why MERGE rather than "the typed chips win" ──
  * Andre's call, 2026-09-10, made against that table. Precedence looked right in the abstract and is
  * wrong in the data: Shahroz's chips are the single word "consulting", and letting them win would
  * REPLACE four specific inferred topics with one vague one — a worse search, delivered as a fix.
- * The lens topics are the richer description; the chips are the client's explicit statement. Both
- * are evidence, so both survive, with the client's own words leading.
  *
  * ── Invariants ──
- *   • No chips ⇒ returns `lensBeat` unchanged, byte for byte. Every workspace without typed chips
- *     searches exactly what it searched before this existed, which is what makes this safe to ship
- *     while two routines are live.
- *   • The chips join the TOPICS half, never the audience half. `· Readers:` describes who reads the
- *     publication; a topic pasted there would read as a person.
- *   • The merged result still obeys {@link BEAT_MAX_CHARS} through the same budget arithmetic, so
- *     the mid-word truncation the two budgets above were measured to prevent cannot reappear here.
- *
- * Pure, so the shapes can be proved without a database. The DB read lives in the loader.
+ *   • No chips ⇒ returns `lensBeat` unchanged, byte for byte. 16 of 19 workspaces are untouched,
+ *     which is what makes this safe to ship while two routines are live.
+ *   • The chips join the TOPICS half, never the audience half.
+ *   • The result is sliced to {@link BEAT_MAX_CHARS} on the way out. The budget arithmetic already
+ *     guarantees it, but `audience` is copied verbatim from an input this signature accepts as any
+ *     string — a self-enforcing bound beats a documented one.
  */
 export function mergeTypedBeats(
   typed: readonly string[] | null | undefined,
   lensBeat: string | null,
 ): string | null {
-  const chips = (typed ?? []).map((chip) => String(chip).trim()).filter(Boolean)
+  /**
+   * Chips are shaped HERE, not by `condense`, and not trusted to have been shaped at the write.
+   *
+   * The docblock of the first cut claimed "chips are short by construction, `normalizePrimaryBeats`
+   * caps each one" — true of the routine path only. `/api/clients/[workspaceId]` PATCH writes this
+   * column with a bare `.map(trim).filter(Boolean)`: no length cap, no tag strip, no whitespace
+   * collapse. Staff-written chips can therefore carry newlines and markdown, which is precisely what
+   * activated the heading deletions described on {@link capPhrase}.
+   */
+  const chips = (typed ?? [])
+    .filter((chip): chip is string => typeof chip === 'string')
+    .map((chip) => chip.replace(/\s+/g, ' ').trim())
+    .filter((chip) => chip.length > 0 && beatTokens(chip).trim().length > 0)
   if (chips.length === 0) return lensBeat
-  if (!lensBeat) return condense(chips, TYPED_MAX_CHARS) || null
+  if (!lensBeat) return capPhrase(chips.join(TYPED_JOINER), TYPED_MAX_CHARS) || null
 
-  // Split the rendered lens beat back into its halves so the chips land among the topics.
   const joinerAt = lensBeat.indexOf(BEAT_JOINER)
   const lensTopics = joinerAt === -1 ? lensBeat : lensBeat.slice(0, joinerAt)
   const audience = joinerAt === -1 ? '' : lensBeat.slice(joinerAt + BEAT_JOINER.length)
 
   /**
-   * Drop a chip the lens already says. "consulting" beside a lens that opens "Consulting strategy…"
-   * spends the budget twice on one idea and reads to the operator as a bug in our own output.
+   * TRUNCATE FIRST, THEN DEDUPE — the order is the fix, not a detail.
    *
-   * Filtered on the CHIP ARRAY, before condensing — `condense` joins an array with ", " while the
-   * separator between the two halves below is "; ", so splitting the condensed string back apart
-   * would silently treat a multi-chip list as one unsplittable phrase and dedupe nothing.
-   *
-   * ⚠ MATCHED ON WHOLE WORDS, NOT SUBSTRINGS. A raw `includes` looks right and quietly eats short
-   * chips: measured against MENA Fintech's real lens, the chip "AI" was dropped because the lens
-   * says "…platform r-AI-ses total funding…". Two-letter chips are exactly the ones a client types.
-   * Normalising punctuation to spaces and padding both sides means a chip matches only as a
-   * complete token run — "AI" no longer hides inside "raises", while "Cricket" still matches
-   * "Heavy cricket focus" and the multi-word "Football (Soccer)" still matches its own phrase.
-   *
-   * ⚠ AND UNICODE-AWARE, WHICH `[^a-z0-9]` WAS NOT. Stripping everything outside ASCII collapsed
-   * every non-Latin chip to the empty string, so on a GCC masthead "اقتصاد" and "رياضة" were the
-   * same token and neither could ever be recognised in an Arabic lens. `\p{L}\p{N}` keeps letters
-   * and digits in any script, so the dedupe works for the beats this newsroom actually covers.
+   * ENG-595 review, verified: deduping against the FULL lens and truncating afterwards destroyed the
+   * chip outright. `mergeTypedBeats(['fintech','consulting'], 'a'.repeat(255) + ' fintech')` returned
+   * a string containing no "fintech" at all — dropped as "the lens already says it", then the lens's
+   * own mention cut away by the budget. The client's typed beat was deleted by the deduplication
+   * meant to protect it. Room is reserved against the FULL chip list, so dropping a duplicate can
+   * only ever leave slack.
    */
-  const tokens = (value: string) => ` ${value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `
-  const haystack = tokens(lensTopics)
-  const freshChips = chips.filter((chip) => !haystack.includes(tokens(chip)))
-  if (freshChips.length === 0) return lensBeat
+  const roomForLens = TOPICS_MAX_CHARS
+    - capPhrase(chips.join(TYPED_JOINER), TYPED_MAX_CHARS).length
+    - TYPED_JOINER.length
+  const keptLensTopics = capPhrase(lensTopics, Math.max(roomForLens, 0))
 
-  const fresh = condense(freshChips, TYPED_MAX_CHARS)
-  if (!fresh) return lensBeat
+  const haystack = beatTokens(keptLensTopics)
+  const fresh = chips.filter((chip) => !haystack.includes(beatTokens(chip)))
+  if (fresh.length === 0) return lensBeat
 
-  /**
-   * The lens topics take whatever the chips left, and there is ALWAYS enough left to be worth
-   * printing: `condense` returns at most `TYPED_MAX_CHARS + 1` (the ellipsis lands after the
-   * word-boundary cut), so `room` is never below 270 − 151 − 2 = 117. A guard for "too little room
-   * to bother" was written here and deleted — it could not fire, and an unreachable branch that
-   * looks like a safety net is worse than no net. If `TYPED_MAX_CHARS` is ever raised past 228 this
-   * arithmetic stops holding and the guard has to come back.
-   */
-  const room = TOPICS_MAX_CHARS - fresh.length - TYPED_JOINER.length
-  const keptLensTopics = condense(lensTopics, room)
-  const topics = keptLensTopics ? `${fresh}${TYPED_JOINER}${keptLensTopics}` : fresh
+  const typedPhrase = capPhrase(fresh.join(TYPED_JOINER), TYPED_MAX_CHARS)
+  const topics = keptLensTopics ? `${typedPhrase}${TYPED_JOINER}${keptLensTopics}` : typedPhrase
 
-  return audience ? `${topics}${BEAT_JOINER}${audience}` : topics
+  return (audience ? `${topics}${BEAT_JOINER}${audience}` : topics).slice(0, BEAT_MAX_CHARS)
 }
