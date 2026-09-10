@@ -792,7 +792,10 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
   return (
     <div className="grid gap-5">
       <div>
-        <p className="text-sm font-medium text-foreground">Instagram accounts we watch</p>
+        {/* ENG-598 — not "Instagram accounts": a TikTok row sits in this same list, and a heading
+            that names one platform makes the other look like it landed in the wrong section. Each
+            row carries its own platform label. */}
+        <p className="text-sm font-medium text-foreground">Accounts we watch</p>
         <p className="mb-3 text-xs text-muted-foreground">
           Two separate permissions per account. Reading what an account posts needs no permission and
           only steers what we write about. Using their video in a reel does, and that is what the

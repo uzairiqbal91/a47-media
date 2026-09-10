@@ -74,6 +74,20 @@ export function watchedAccountCheckMessage(
 }
 
 /**
+ * Mirrors `WatchedAccountPlatform`, restated so this file stays import-free.
+ *
+ * Defaulted, because every caller before U4 had only one platform to name and a required parameter
+ * would have been a compile error standing in for a decision nobody needs to make twice.
+ */
+export type WatchedAccountCheckPlatform = 'instagram' | 'tiktok'
+
+/** How each platform is written in a sentence, and what its own site root is called. */
+const PLATFORM_COPY: Record<WatchedAccountCheckPlatform, { name: string; host: string }> = {
+  instagram: { name: 'Instagram', host: 'instagram.com' },
+  tiktok: { name: 'TikTok', host: 'tiktok.com' },
+}
+
+/**
  * What a CLIENT is told when the thing they typed is not a handle at all.
  *
  * `parseInstagramAccountRef` makes this decision and carries its own `message`, but that message is
@@ -82,26 +96,39 @@ export function watchedAccountCheckMessage(
  * read_image_url" is not help, it is a leak of the machinery. Same decision, different audience,
  * one parser.
  *
+ * ── ⚠ Every sentence that names a platform takes it from the CALLER ──
+ *
+ * Found in production 2026-09-10: with the picker set to TikTok, a rejected handle was refused with
+ * *"That does not look like an Instagram handle."* U4 taught `parseWatchedAccountRef` about a
+ * second platform and left the wording of its refusals behind — the docblock below even said "U4 is
+ * when the answer changes", and U4 did not change it. A refusal that names the platform the client
+ * did NOT choose reads as a broken screen, and on `wrong_host` it stated something that had stopped
+ * being true: that Instagram is the only watchable platform.
+ *
+ * So the platform is a parameter. A third platform adds a row to `PLATFORM_COPY` and nothing else.
+ *
  * Mirrors `AccountRefRefusal`, restated so this file stays import-free.
  */
 export function watchedAccountInputRefusal(
   reason: 'empty' | 'not_a_url' | 'wrong_host' | 'site_root' | 'single_post' | 'not_a_handle',
+  platform: WatchedAccountCheckPlatform = 'instagram',
 ): string {
+  const { name, host } = PLATFORM_COPY[platform] ?? PLATFORM_COPY.instagram
   switch (reason) {
     case 'empty':
       return 'Type a handle first.'
     case 'not_a_url':
-      return 'That does not look like a handle or an Instagram link.'
+      return `That does not look like a handle or a ${name} link.`
     case 'wrong_host':
-      // Named rather than hinted: TikTok is the one a client is most likely to try, and U4 is when
-      // the answer changes. Saying "not yet" is honest about which it is.
-      return 'That is not an Instagram account. Only Instagram accounts can be watched for now.'
+      // The link is for a different site than the picker is set to — which is a thing a client can
+      // fix in one click, so the sentence points at the picker rather than at a limitation.
+      return `That link is not ${name}. Switch the platform above, or paste a ${name} account.`
     case 'site_root':
-      return 'That is instagram.com itself. Paste the account, or just type the handle.'
+      return `That is ${host} itself. Paste the account, or just type the handle.`
     case 'single_post':
       return 'That is a link to one post, not to an account. Paste the account, or just type the handle.'
     case 'not_a_handle':
-      return 'That does not look like an Instagram handle. Try it as @handle.'
+      return `That does not look like a ${name} handle. Try it as @handle.`
   }
 }
 

@@ -108,7 +108,12 @@ export async function POST(req: NextRequest, { params }: Params) {
   // audience's own.
   const ref = parseWatchedAccountRef(body.handle, body.platform)
   if (!ref.ok) {
-    return NextResponse.json({ error: watchedAccountInputRefusal(ref.reason) }, { status: 400 })
+    // The platform goes with the reason. Without it the sentence names Instagram whatever the
+    // client picked — found on prod with the picker set to TikTok.
+    return NextResponse.json(
+      { error: watchedAccountInputRefusal(ref.reason, body.platform) },
+      { status: 400 },
+    )
   }
 
   try {
