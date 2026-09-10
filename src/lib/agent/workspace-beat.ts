@@ -261,8 +261,13 @@ export function mergeTypedBeats(
    * Normalising punctuation to spaces and padding both sides means a chip matches only as a
    * complete token run — "AI" no longer hides inside "raises", while "Cricket" still matches
    * "Heavy cricket focus" and the multi-word "Football (Soccer)" still matches its own phrase.
+   *
+   * ⚠ AND UNICODE-AWARE, WHICH `[^a-z0-9]` WAS NOT. Stripping everything outside ASCII collapsed
+   * every non-Latin chip to the empty string, so on a GCC masthead "اقتصاد" and "رياضة" were the
+   * same token and neither could ever be recognised in an Arabic lens. `\p{L}\p{N}` keeps letters
+   * and digits in any script, so the dedupe works for the beats this newsroom actually covers.
    */
-  const tokens = (value: string) => ` ${value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `
+  const tokens = (value: string) => ` ${value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `
   const haystack = tokens(lensTopics)
   const freshChips = chips.filter((chip) => !haystack.includes(tokens(chip)))
   if (freshChips.length === 0) return lensBeat

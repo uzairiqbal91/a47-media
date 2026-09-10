@@ -303,3 +303,21 @@ describe('mergeTypedBeats — chip dedupe matches whole words (ENG-595)', () => 
       .toBe('Coverage of football soccer and hockey')
   })
 })
+
+describe('mergeTypedBeats — dedupe works in any script (ENG-595)', () => {
+  it('tells two different Arabic beats apart', () => {
+    // The first cut normalised with `[^a-z0-9]`, which collapsed EVERY non-Latin chip to the empty
+    // string. On a GCC masthead "اقتصاد" (economy) and "رياضة" (sport) were then the same token, so
+    // neither could ever be matched against an Arabic lens. A47's own beat is UAE coverage; this is
+    // the newsroom's own language, not an exotic edge case.
+    const lens = 'اقتصاد الإمارات and UAE markets'
+    expect(mergeTypedBeats(['اقتصاد'], lens)).toBe(lens)        // already covered → dropped
+    expect(mergeTypedBeats(['رياضة'], lens)).toBe(`رياضة; ${lens}`) // a different beat → kept
+  })
+
+  it('keeps the Latin behaviour it was written for', () => {
+    const lens = 'Funding announcements dominate: platform raises total funding'
+    expect(mergeTypedBeats(['AI'], lens)).toBe(`AI; ${lens}`)
+    expect(mergeTypedBeats(['Cricket'], 'Heavy cricket focus')).toBe('Heavy cricket focus')
+  })
+})
