@@ -82,7 +82,23 @@ export async function POST(req: NextRequest, { params }: Params) {
   }
 
   try {
-    await dismissStory(supabase, {
+    /**
+     * ⚠ `actor.client`, NOT the request's own `supabase`.
+     *
+     * Found on production the first time this button was clicked: HTTP 500. The user-scoped client
+     * carries the caller's `authenticated` role, and `watched_story_dismissals` REVOKEs ALL from
+     * `anon` and `authenticated` — the house pattern for editorial tables. So that client has no
+     * grant on the table at all and the insert fails before RLS is even consulted.
+     *
+     * The service client is correct here for the reason it is correct everywhere else in this
+     * directory: the human actor has ALREADY been reauthorised by `resolveWorkspaceActor` above,
+     * and `dismissed_by` is stamped from that verified identity rather than from the request.
+     *
+     * ⚠ No unit test can catch this. A mocked Supabase client answers whichever client it is
+     * handed, so the grant only exists in a real database — which is why the browser test on prod
+     * is the gate for a new table's first write.
+     */
+    await dismissStory(actor.client, {
       workspaceId: actor.workspaceId,
       postUrl: body.postUrl,
       title: body.title,
