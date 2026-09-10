@@ -44,6 +44,7 @@ import {
   ianaTimezoneSchema,
   offLimitsSchema,
   timeOfDaySchema,
+  WATCHED_ACCOUNT_PLATFORMS,
   type RoutinePatch,
 } from '@/lib/editorial/types'
 import { OFF_LIMITS_EXTRA_MAX_CHARS } from '@/lib/editorial/off-limits'
@@ -82,6 +83,16 @@ const SAVE_WINDOW_MS = 60_000
 const footageAccountInputSchema = z
   .object({
     handle: z.string().trim().min(1).max(200),
+    /**
+     * ENG-598 — which platform the handle lives on. Optional and defaulted, so a client that
+     * predates U4 saves exactly as before.
+     *
+     * Client-supplied and that is correct: unlike `added_by`, this is not a claim about who
+     * authorised something, it is the client telling us where to look. Getting it wrong costs them
+     * a reader that finds nothing, not a permission they never granted — and the handle was checked
+     * against this same platform before it could join the list.
+     */
+    platform: z.enum(WATCHED_ACCOUNT_PLATFORMS).default('instagram'),
     /**
      * ENG-557 — we may read their posts for story ideas. No permission is needed and none is
      * claimed, so this carries no note.
@@ -240,7 +251,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
     format_preferences: { prefer_clip_reel: body.prefer_clip_reel },
     off_limits: body.off_limits,
     cleared_footage_accounts: body.cleared_footage_accounts.map((account) => ({
-      platform: 'instagram' as const,
+      // ENG-598 — carried from the body instead of hardcoded. This `'instagram' as const` was the
+      // last place a TikTok row would have been flattened back to Instagram on the way to storage.
+      platform: account.platform,
       handle: account.handle,
       permission_note: account.permission_note,
       // ENG-557 — carried explicitly. `added_by`/`added_at` are still stamped server-side from the

@@ -693,14 +693,19 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
    * it out later is how the two lists drift apart.
    */
   const [pendingHandle, setPendingHandle] = useState('')
+  const [pendingPlatform, setPendingPlatform] = useState<'instagram' | 'tiktok'>('instagram')
   const [checking, setChecking] = useState(false)
   const [refusal, setRefusal] = useState<string | null>(null)
 
-  const alreadyListed = (handle: string) =>
+  // ENG-598 — a handle is only a duplicate ON THE SAME PLATFORM. `@variety` is the magazine on
+  // Instagram and an unrelated individual with seven followers on TikTok (measured 2026-09-10), so
+  // matching on the handle alone would refuse a legitimate second account as "already on the list".
+  const alreadyListed = (handle: string, platform: string) =>
     draft.clearedFootage.some(
       (account) =>
-        account.handle.trim().replace(/^@+/, '').toLowerCase()
-        === handle.trim().replace(/^@+/, '').toLowerCase(),
+        (account.platform ?? 'instagram') === platform
+        && account.handle.trim().replace(/^@+/, '').toLowerCase()
+          === handle.trim().replace(/^@+/, '').toLowerCase(),
     )
 
   const checkAndAdd = async () => {
@@ -710,7 +715,7 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
 
     // Answered without spending: the check endpoint would happily bill for a handle whose answer is
     // already on the screen, and `stampClearedFootageAccounts` would dedupe it away afterwards.
-    if (alreadyListed(typed)) {
+    if (alreadyListed(typed, pendingPlatform)) {
       setRefusal('That account is already on the list.')
       return
     }
@@ -720,7 +725,7 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
       const res = await fetch(`/api/w/${workspaceId}/routine/watched-accounts/check`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ handle: typed }),
+        body: JSON.stringify({ handle: typed, platform: pendingPlatform }),
         // The SERVER already bounds the vendor run at 28 s, so this is not that deadline — it is
         // the one for a connection that never answers at all, where the server's bound never gets
         // to apply. Without it a dropped connection leaves the button reading "Checking…" for as
@@ -750,6 +755,7 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
           ...draft.clearedFootage,
           {
             handle: payload.handle ?? typed,
+            platform: pendingPlatform,
             permissionNote: '',
             // READ-ONLY. The safer default is the one that claims nothing: a licence should be an
             // act, not what happens when a client adds an account.
@@ -805,6 +811,12 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
               <div className="flex items-center gap-2">
                 <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
                   {account.handle}
+                  {/* ENG-598 — named on every row, not only the ones that are not the default. A
+                      list where only TikTok is labelled reads as though Instagram rows are
+                      platformless, and the handle alone does not say. */}
+                  <span className="ml-2 text-[11px] font-normal text-muted-foreground">
+                    {(account.platform ?? 'instagram') === 'tiktok' ? 'TikTok' : 'Instagram'}
+                  </span>
                 </span>
                 {account.checkedAt ? (
                   <Badge variant="secondary" className="shrink-0 gap-1 text-[11px]">
@@ -900,9 +912,36 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
             cannot cost the morning its other accounts. */}
         {!atCap && (
           <div className="mt-3 grid gap-2">
+            {/* ENG-598 — chosen BEFORE the handle, because it changes what the handle means. The
+                same spelling is a different account on each platform, so this is not a formatting
+                preference; it decides which account gets checked and later read. */}
+            <div className="flex gap-1.5" role="radiogroup" aria-label="Platform">
+              {(['instagram', 'tiktok'] as const).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  role="radio"
+                  aria-checked={pendingPlatform === option}
+                  disabled={checking}
+                  onClick={() => {
+                    setPendingPlatform(option)
+                    if (refusal) setRefusal(null)
+                  }}
+                  className={cn(
+                    'rounded-md border px-3 py-1.5 text-xs font-medium transition-colors',
+                    pendingPlatform === option
+                      ? 'border-primary bg-primary text-primary-foreground'
+                      : 'border-border bg-card hover:bg-muted/50',
+                    checking && 'cursor-not-allowed opacity-60',
+                  )}
+                >
+                  {option === 'instagram' ? 'Instagram' : 'TikTok'}
+                </button>
+              ))}
+            </div>
             <div className="flex gap-2">
               <Input
-                aria-label="Instagram handle to check"
+                aria-label="Handle to check"
                 placeholder="@handle"
                 value={pendingHandle}
                 maxLength={200}
@@ -935,7 +974,8 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
             </div>
             {checking && (
               <p className="text-xs text-muted-foreground" role="status">
-                Looking up {pendingHandle.trim()} on Instagram…
+                Looking up {pendingHandle.trim()} on{' '}
+                {pendingPlatform === 'instagram' ? 'Instagram' : 'TikTok'}…
               </p>
             )}
             {refusal && !checking && (

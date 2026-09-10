@@ -15,6 +15,7 @@ import {
   listRecentPostsForAccount,
   type AccountPost,
 } from '@/lib/ingest/instagram-account-posts'
+import { listRecentTikTokPostsForAccount } from '@/lib/ingest/tiktok-account-posts'
 import {
   isClearedFootageAccount,
   listRecentReelsForAccount,
@@ -95,6 +96,37 @@ import type { ClearedFootageAccount, PlanScanSummary } from './types'
  * `fetch-instagram-clip.ts`. Five accounts once a morning per client; the budget above is the
  * ceiling on the whole step and it gives up rather than delaying the card.
  */
+/**
+ * ENG-598 (U4) — one watched account's recent posts, from whichever platform it lives on.
+ *
+ * The ONE place a watched handle is matched to a vendor. Both readers share the `AccountPost`
+ * return shape deliberately, so this is the only function in the morning path that knows a platform
+ * exists — U5's traction bar and U6's cross-account ranking stay platform-blind, which is what the
+ * epic requires of them.
+ *
+ * `?? 'instagram'` is the whole backward-compatibility story: every row written before ENG-598 has
+ * no `platform` key and must keep going exactly where it always went.
+ *
+ * Exported for its own test rather than reached through `assembleMorningPack`: this is the seam
+ * where a wrong answer is a billed vendor run returning a STRANGER'S posts under the same handle,
+ * and a test that had to assemble a whole morning pack to reach it would be testing the pack.
+ */
+export async function readPostsForWatchedAccount(
+  account: ClearedFootageAccount,
+  sink: CostSink,
+): Promise<AccountPost[]> {
+  if ((account.platform ?? 'instagram') === 'tiktok') {
+    return listRecentTikTokPostsForAccount(
+      { handle: account.handle, limit: WATCHED_POSTS_PER_ACCOUNT },
+      sink,
+    )
+  }
+  return listRecentPostsForAccount(
+    { handle: account.handle, limit: WATCHED_POSTS_PER_ACCOUNT },
+    sink,
+  )
+}
+
 export async function loadFootageCandidates(
   _client: SupabaseClient,
   params: { routine: EditorialRoutineRow; accounts: ClearedFootageAccount[] },
@@ -102,7 +134,16 @@ export async function loadFootageCandidates(
   // ENG-557 — only the accounts whose clips we may actually USE. An account watched for story
   // ideas is not a licence, and fetching its reels here would spend an Apify run producing
   // candidates `resolveFootageForPick` will refuse at the clearance gate anyway.
-  const licensed = params.accounts.filter((account) => account.clips_allowed !== false)
+  //
+  // ENG-598 — and only INSTAGRAM ones. `listRecentReelsForAccount` runs an Instagram actor; a
+  // TikTok row reaching it is a billed run against `instagram.com/<handle>`, which is a DIFFERENT
+  // PERSON's account, whose reels would then be offered to this client as licensed footage. The
+  // filter was on permissions alone and never on platform, which was inert only while 'instagram'
+  // was the single value the schema admitted. Licensed TikTok footage is not a capability this
+  // unit adds; scoping the filter is therefore the correct fix, not widening the reader.
+  const licensed = params.accounts.filter(
+    (account) => account.clips_allowed !== false && (account.platform ?? 'instagram') === 'instagram',
+  )
   if (licensed.length === 0) return []
 
   const polled = licensed.slice(0, MAX_FOOTAGE_ACCOUNTS)
@@ -458,10 +499,11 @@ async function loadWatchedAccountLeads(
   // races the lot against one timer instead.
   const perAccount = await withCap(
     polled.map((account) =>
-      listRecentPostsForAccount(
-        { handle: account.handle, limit: WATCHED_POSTS_PER_ACCOUNT },
-        sink,
-      ).catch((error: unknown) => {
+      // ENG-598 — ROUTED BY PLATFORM. Both readers return the same `AccountPost` shape, so
+      // everything downstream (U5's bar, U6's ranking) stays platform-blind while the vendor call
+      // does not. Sending a TikTok handle to the Instagram reader would bill a run and hand this
+      // client a stranger's posts under the same handle; that is why PR #859 was closed.
+      readPostsForWatchedAccount(account, sink).catch((error: unknown) => {
         // `listRecentPostsForAccount` catches its own vendor failures; this covers everything
         // outside that try — a missing env read, a client constructor throw — because a rejection
         // here would propagate out of `assembleMorningPack` and take the whole card with it.
