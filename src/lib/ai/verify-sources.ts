@@ -269,6 +269,8 @@ class SourceRejection extends Error {
     public readonly observedBytes?: number,
     /** The limit those bytes were measured against. See {@link RejectedSource.limitBytes}. */
     public readonly limitBytes?: number,
+    /** Server-declared `content-length`, when THAT refused the page. See {@link RejectedSource.declaredBytes}. */
+    public readonly declaredBytes?: number,
   ) {
     super(code)
     this.name = 'SourceRejection'
@@ -354,16 +356,28 @@ export interface RejectedSource {
   /** The HTTP status when a response was received, else null. */
   httpStatus: number | null
   /**
-   * Bytes counted at the moment a size limit rejected this read — `total` for `too_large`,
-   * `budget.used` for `batch_budget_spent`. Absent for every other reason.
+   * Bytes WE COUNTED, decompressed, at the moment a size limit rejected this read — `total` for
+   * `too_large`, `budget.used` for `batch_budget_spent`. Absent for every other reason.
    *
    * ENG-592: without this the refusal is undiagnosable. A page measured at 1.65 MB locally was
    * refused as `too_large` in production against a 2.5 MB cap, and because the count was thrown
    * away there was no way to tell 2.6 MB from 26 MB — or to tell a genuinely huge page from a
    * bot-mitigation body we never expected. Never size a cap without this number in hand.
+   *
+   * ⚠ NEVER SET FROM `content-length` — that is {@link declaredBytes}, and it is a different unit.
+   * Putting both in one field would rebuild, in the fix, the exact defect the fix is for: a number
+   * that does not say what it measured.
    */
   observedBytes?: number
-  /** The limit {@link observedBytes} was measured against, so the pair reads as a sentence. */
+  /**
+   * What the SERVER claimed in `content-length`, when that alone was enough to refuse the page.
+   *
+   * Kept apart from {@link observedBytes} for two reasons, both of which make it a weaker fact:
+   * it is the WIRE size on a compressed response while everything else here counts decompressed
+   * bytes, and it is attacker-controlled. We never streamed this body, so no measurement exists.
+   */
+  declaredBytes?: number
+  /** The limit the byte count above was measured against, so the pair reads as a sentence. */
   limitBytes?: number
 }
 
@@ -662,7 +676,9 @@ async function fetchAndExtract(
   const declared = Number(res.headers.get('content-length'))
   if (Number.isFinite(declared) && declared > MAX_SOURCE_BYTES) {
     await res.body?.cancel().catch(() => undefined)
-    throw new SourceRejection('too_large', finalUrl, httpStatus, declared, MAX_SOURCE_BYTES)
+    // `declared`, not `observedBytes`: nothing was streamed, so there is no measurement — only
+    // the server's (attacker-controlled, wire-size) claim. See RejectedSource.declaredBytes.
+    throw new SourceRejection('too_large', finalUrl, httpStatus, undefined, MAX_SOURCE_BYTES, declared)
   }
 
   const reader = res.body?.getReader()
@@ -806,6 +822,7 @@ export async function fetchSourcePage(
           reason: e.code,
           httpStatus: e.httpStatus,
           ...(e.observedBytes === undefined ? {} : { observedBytes: e.observedBytes }),
+          ...(e.declaredBytes === undefined ? {} : { declaredBytes: e.declaredBytes }),
           ...(e.limitBytes === undefined ? {} : { limitBytes: e.limitBytes }),
         },
       }
@@ -914,6 +931,7 @@ function logRejection(rejected: RejectedSource, taskId: string | undefined): voi
     finalUrl: rejected.finalUrl,
     httpStatus: rejected.httpStatus,
     ...(rejected.observedBytes === undefined ? {} : { observedBytes: rejected.observedBytes }),
+    ...(rejected.declaredBytes === undefined ? {} : { declaredBytes: rejected.declaredBytes }),
     ...(rejected.limitBytes === undefined ? {} : { limitBytes: rejected.limitBytes }),
   })
 }

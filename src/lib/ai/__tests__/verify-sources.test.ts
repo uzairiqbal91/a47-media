@@ -533,6 +533,17 @@ describe('streaming byte cap', () => {
     })
 
     expect(res.rejected[0].reason).toBe('too_large')
+    /**
+     * ENG-592 — reported as `declaredBytes`, and NOT as `observedBytes`.
+     *
+     * Nothing was streamed here, so no measurement exists: this is the server's own claim, it is
+     * attacker-controlled, and on a compressed response it is the WIRE size while `observedBytes`
+     * everywhere else counts DECOMPRESSED bytes. Putting both in one field would rebuild, inside
+     * the fix, the exact defect the fix is for — a number that does not say what it measured.
+     */
+    expect(res.rejected[0].declaredBytes).toBe(MAX_SOURCE_BYTES * 10)
+    expect(res.rejected[0].observedBytes).toBeUndefined()
+    expect(res.rejected[0].limitBytes).toBe(MAX_SOURCE_BYTES)
     // The whole point: nothing was spent on it.
     expect(budget.used).toBe(0)
   })
