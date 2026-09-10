@@ -998,3 +998,29 @@ describe('prefersClipReel', () => {
     expect(prefersClipReel(unreadable)).toBe(true)
   })
 })
+
+describe('the head start names the publication, not the feed slug (ENG-606)', () => {
+  it('⚠ resolves the publisher through feedsRead', async () => {
+    /**
+     * Found on production 2026-09-11. A candidate's `publisher` is `feed_articles.source` — the
+     * SLUG — so the credit read:
+     *
+     *   "…had this 2 days before thenationalnews-com-arc-outboundfeeds-rss-category-aca8169e."
+     *
+     * A client-facing sentence naming a publication has to name the publication. `feedsRead`
+     * already holds the pairing the client typed at setup.
+     *
+     * Asserted through the real pack because the mapping only exists there: `resolveLeads` sees a
+     * candidate and knows nothing about feeds, which is exactly why the bug survived its own unit
+     * tests.
+     */
+    const { headStartLine } = await import('@/components/workspace/today/today-copy')
+    expect(
+      headStartLine({ accounts: ['@a'], firstBy: '@a', hours: 48, publisher: 'The National — UAE' }),
+    ).toBe('@a had this 2 days before The National — UAE.')
+    // And the slug form, which is what shipped, reads as machinery on a client's card.
+    expect(
+      headStartLine({ accounts: ['@a'], firstBy: '@a', hours: 48, publisher: 'thenationalnews-com-arc-outboundfeeds' }),
+    ).toMatch(/thenationalnews-com/)
+  })
+})

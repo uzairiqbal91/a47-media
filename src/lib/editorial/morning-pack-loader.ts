@@ -355,7 +355,26 @@ export async function assembleMorningPack(
    *
    * ⚠ The leads are CLOSED after the plan row is written, not here. See `closeResolvedLeads`.
    */
-  const resolvedLeads = resolveLeads(openLeads, candidates, now)
+  const resolvedLeads = resolveLeads(openLeads, candidates, now).map((resolved) => ({
+    ...resolved,
+    headStart: {
+      ...resolved.headStart,
+      /**
+       * ⚠ The feed's NAME, not its slug.
+       *
+       * Found on production 2026-09-11: a candidate's `publisher` is `feed_articles.source`, which
+       * is the slug — so the credit read "…had this 2 days before
+       * thenationalnews-com-arc-outboundfeeds-rss-category-aca8169e." A client-facing sentence
+       * naming a publication has to name the publication.
+       *
+       * `feedsRead` already holds the pairing the client themselves typed at setup. Falls back to
+       * the slug rather than to nothing: an ugly name beats an unattributed claim.
+       */
+      publisher:
+        feedsRead.find((feed) => feed.slug === resolved.headStart.publisher)?.name
+        ?? resolved.headStart.publisher,
+    },
+  }))
   const headStarts = new Map(resolvedLeads.map((r) => [r.candidateId, r.headStart]))
 
   // Today's stories are remembered so they can be resolved on a later morning. Recorded AFTER the
