@@ -35,12 +35,16 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 import { OFF_LIMITS_PROMPTS, OFF_LIMITS_EXTRA_MAX_CHARS } from '@/lib/editorial/off-limits'
-import { OFF_LIMITS_KEYS } from '@/lib/editorial/types'
+import { WATCHED_ACCOUNTS_READ_PER_MORNING, OFF_LIMITS_KEYS, WATCHED_ACCOUNTS_MAX } from '@/lib/editorial/types'
 // From `primary-beats.ts`, NOT `routine-setup.ts`: the latter reaches `node:dns` and a value
 // import of these two numbers from there puts an SSRF-safe fetch client in the browser bundle.
 import { PRIMARY_BEATS_MAX, PRIMARY_BEAT_MAX_CHARS } from '@/lib/editorial/primary-beats'
 import type { RoutineSetupContext } from '@/lib/editorial/routine-setup'
-import type { RoutineDraft } from '@/lib/editorial/routine-draft'
+import {
+  storableFootageAccounts,
+  type ClearedFootageDraft,
+  type RoutineDraft,
+} from '@/lib/editorial/routine-draft'
 
 export interface StepProps {
   workspaceId: string
@@ -532,7 +536,7 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
   )
 }
 
-// ─── Step 3 — Off limits ─────────────────────────────────────────────────────────────────────────
+// ─── Step 4 — Off limits ─────────────────────────────────────────────────────────────────────────
 
 /**
  * The four classes, ON by default, each with one plain sentence saying what turning it on stops.
@@ -615,25 +619,9 @@ export function StepOffLimits({ draft, patch, context }: StepProps) {
   )
 }
 
-// ─── Step 4 — Formats and footage ────────────────────────────────────────────────────────────────
+// ─── Step 5 — Formats ────────────────────────────────────────────────────────────────
 
 export function StepFormats({ draft, patch }: StepProps) {
-  const setFootage = (
-    index: number,
-    next: Partial<{
-      handle: string
-      permissionNote: string
-      readForIdeas: boolean
-      clipsAllowed: boolean
-    }>,
-  ) => {
-    patch({
-      clearedFootage: draft.clearedFootage.map((account, i) =>
-        i === index ? { ...account, ...next } : account,
-      ),
-    })
-  }
-
   return (
     <div className="grid gap-5">
       <div className="flex items-start justify-between gap-4 rounded-lg border border-border bg-card p-4">
@@ -669,6 +657,47 @@ export function StepFormats({ draft, patch }: StepProps) {
         onChange={(next) => patch({ weekendMaxPieces: next })}
       />
 
+    </div>
+  )
+}
+
+// ─── Step 3 — Accounts we watch ───────────────────────────────────────────────────────────────────
+
+/**
+ * ENG-596 — the accounts whose posts steer the day, on their own screen.
+ *
+ * It lived at the bottom of "Formats and footage", below the pieces-per-day chips and under a
+ * heading about reels. ENG-594 makes these accounts the SOURCE of the day's stories rather than a
+ * decoration on them, so the one decision about whose posts we read stops being the last thing on a
+ * screen about publishing volume.
+ *
+ * ⚠ The two ticks are NOT the same permission and the copy must keep saying so. Reading what a
+ * public account posted needs no licence and only steers what we write about; cutting their video
+ * into a reel does, and that is what the note records. ENG-557 split them for that reason, and a
+ * screen that blurs them makes every recorded permission worth less.
+ */
+export function StepWatchlist({ draft, patch }: StepProps) {
+  const setFootage = (index: number, next: Partial<ClearedFootageDraft>) =>
+    patch({
+      clearedFootage: draft.clearedFootage.map((account, i) =>
+        i === index ? { ...account, ...next } : account,
+      ),
+    })
+
+  /**
+   * Counted the way the SAVE counts, not the way the form looks.
+   *
+   * ENG-596 review: both numbers used their own predicate. `atCap` counted draft rows, so ten
+   * clicks of "Add an account" while a client made up their mind locked them out of adding a real
+   * one while storing zero. And the read warning counted rows the save would drop, firing when
+   * there was nothing to warn about. `storableFootageAccounts` is the single predicate.
+   */
+  const storable = storableFootageAccounts(draft.clearedFootage)
+  const atCap = storable.length >= WATCHED_ACCOUNTS_MAX
+  const readForIdeasCount = storable.filter((account) => account.readForIdeas).length
+
+  return (
+    <div className="grid gap-5">
       <div>
         <p className="text-sm font-medium text-foreground">Instagram accounts we watch</p>
         <p className="mb-3 text-xs text-muted-foreground">
@@ -765,6 +794,7 @@ export function StepFormats({ draft, patch }: StepProps) {
           type="button"
           variant="outline"
           className="mt-3"
+          disabled={atCap}
           onClick={() =>
             patch({
               clearedFootage: [
@@ -780,11 +810,35 @@ export function StepFormats({ draft, patch }: StepProps) {
           Add an account
         </Button>
       </div>
+      {/* ENG-596 — said BEFORE the save fails, not as a 400 afterwards. The only cap that existed
+          was `.max(20)` on the route, so a 21st row rejected the WHOLE save with nothing on screen
+          naming the cause, and every other answer on the form went with it. */}
+      {atCap && (
+        <p className="text-xs text-muted-foreground">
+          {storable.length > WATCHED_ACCOUNTS_MAX
+            ? `You have ${storable.length} accounts, from before this limit existed. `
+              + 'They are all still here — you just cannot add more.'
+            : `That is ${WATCHED_ACCOUNTS_MAX} accounts, the most you can add. Remove one to add another.`}
+        </p>
+      )}
+
+      {/* ⚠ ENG-596 — the STORAGE cap and the READING cap are different numbers, and the client had
+          no way to know. `WATCHED_ACCOUNTS_READ_PER_MORNING` is 5: a client can hold ten accounts here and the
+          morning reads the first five of them, in stored order, every day. Ticking a sixth looked
+          like it did something and did nothing. Raising the read cap is ENG-599's call, since it is
+          the unit that decides what a morning can afford to poll — this only stops the silence. */}
+      {readForIdeasCount > WATCHED_ACCOUNTS_READ_PER_MORNING && (
+        <p className="text-xs text-muted-foreground">
+          {readForIdeasCount} accounts are ticked for ideas, and each morning I read{' '}
+          {WATCHED_ACCOUNTS_READ_PER_MORNING} of them. Untick the ones that matter least, so the list says what
+          actually happens.
+        </p>
+      )}
     </div>
   )
 }
 
-// ─── Step 5 — When ───────────────────────────────────────────────────────────────────────────────
+// ─── Step 6 — When ───────────────────────────────────────────────────────────────────────────────
 
 export function StepWhen({ workspaceId, draft, patch, context }: StepProps) {
   const zones = TIMEZONE_CHOICES.includes(draft.timezone)

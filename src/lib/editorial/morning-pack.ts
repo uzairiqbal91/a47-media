@@ -12,6 +12,10 @@ import {
   type PlanScanSummary,
 } from './types'
 
+// ENG-596 — the value now lives in `types.ts` so a client component can read it; re-exported here
+// so every existing `from './morning-pack'` import is untouched. See its docblock for why.
+export { WATCHED_ACCOUNTS_READ_PER_MORNING } from './types'
+
 /**
  * ENG-532 (ENG-529 U2) — the MORNING PACK: everything one structured LLM call is allowed to see.
  *
@@ -70,7 +74,6 @@ export const FOOTAGE_REELS_PER_ACCOUNT = 8
  * Five and eight are the same shape as the footage caps for the same reason §8 gives: a longer list
  * is a slower morning, not a better one.
  */
-export const MAX_WATCHED_ACCOUNTS = 5
 export const WATCHED_POSTS_PER_ACCOUNT = 8
 
 /** The whole watched-account step gives up after this. A lead is never worth the morning. */

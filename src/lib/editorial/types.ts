@@ -556,6 +556,45 @@ export type OffLimitsPatch = z.infer<typeof offLimitsPatchSchema>
  * `permission_note` is where that record lives, and `added_by`/`added_at` are who claimed it and
  * when. An account NOT on this list is a human decision, never an automatic fetch.
  */
+/**
+ * ENG-596 — how many accounts one workspace may watch.
+ *
+ * Ten, per Andre 2026-09-10, sized against what a morning can afford to poll rather than what a
+ * form can hold: each account is one Apify run every morning.
+ *
+ * ⚠ IT LIVES HERE SO THE WIZARD CAN SAY IT. Before this the ONLY cap was `.max(20)` on the route,
+ * which meant a 21st row returned 400 for the WHOLE save with nothing on screen naming the cause —
+ * a client lost every other answer on the form to a limit they were never shown. A cap the UI
+ * cannot read is a cap that only ever arrives as a failure.
+ */
+export const WATCHED_ACCOUNTS_MAX = 10
+
+/**
+ * ENG-558 — accounts READ for ideas each morning, and how many of each account's posts.
+ *
+ * Separate from `MAX_FOOTAGE_ACCOUNTS` because they bound different lists and different money: that
+ * one caps the accounts whose CLIPS we may cut, this one caps the accounts we merely read. A client
+ * may watch a dozen competitors and license none of them.
+ *
+ * ⚠ NAMED FOR WHAT IT BOUNDS, because the first name did not.
+ *
+ * It was `MAX_WATCHED_ACCOUNTS`, sitting eighteen lines from `WATCHED_ACCOUNTS_MAX`. Two integers
+ * about watched accounts whose names differed only in word order, where swapping them compiles and
+ * passes every test — the cap message would have read "That is 5 accounts, the most you can add"
+ * and the read warning would never have fired. A distinction a docblock has to spend a paragraph
+ * explaining is a distinction the names should have carried.
+ *
+ * ⚠ ENG-596 MOVED IT HERE, FROM `morning-pack.ts`, BECAUSE THE WIZARD NOW SAYS IT.
+ *
+ * {@link WATCHED_ACCOUNTS_MAX} is how many a client may STORE; this is how many a morning READS,
+ * and they are different numbers. The setup screen has to state that difference or ticking a sixth
+ * account looks like it did something and did nothing. `morning-pack.ts` re-exports it, so every
+ * existing import is unchanged — but a CLIENT COMPONENT reads it now, and `morning-pack.ts` is not
+ * a module a client component may import from. This repo has failed three deployments on exactly
+ * that edge (see `primary-beats.ts`), and `tsc` and vitest are both green while it is broken.
+ */
+export const WATCHED_ACCOUNTS_READ_PER_MORNING = 5
+
 export const clearedFootageAccountSchema = z.object({
   platform: z.literal('instagram'),
   handle: z.string().min(1).max(200),

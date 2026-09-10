@@ -32,6 +32,7 @@ const HAPPY: RoutineReviewInput = {
   preferClipReel: true,
   offLimits: offLimitsSchema.parse({}),
   offLimitsExtra: null,
+  watchedAccountHandles: [],
   clearedFootageHandles: ['@dubaifoodie'],
   feedNames: ['Khaleej Times — UAE', 'Gulf News', 'The National — UAE'],
   scanPlatforms: ['x', 'reddit'],
@@ -90,7 +91,13 @@ describe('the default, fully connected routine', () => {
   })
 
   it('names the beats, the publications and the scan', () => {
-    expect(sentence(HAPPY, 'beat')).toBe('You cover UAE business and fintech.')
+    // ENG-596 — "You cover X" read as a REPLACEMENT for the beat when it is an ADDITION. Seen on
+    // THR in production: one typed chip, and the review said "You cover streaming wars." while the
+    // searched beat was "streaming wars; Film & TV Business, Box Office, …". The last screen before
+    // a client commits is the one place the summary has to be true.
+    expect(sentence(HAPPY, 'beat')).toBe(
+      'I will weigh UAE business and fintech alongside the beat I already know from your brand voice.',
+    )
     expect(sentence(HAPPY, 'reading')).toBe(
       'Each morning I will read Khaleej Times — UAE, Gulf News and The National — UAE, and scan X and Reddit for what your readers are talking about.',
     )
