@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { sourcesForCandidate } from '../morning-validate'
 
 import type { EditorialRoutineRow } from '@/types/database'
 
@@ -478,12 +479,24 @@ describe('loadFootageCandidates — the ENG-535 seam, wired by ENG-557', () => {
 /**
  * ENG-558 — the accounts a client watches, as leads on the morning card.
  *
- * The property that carries the most weight is the NEGATIVE one: a competitor's post must reach the
- * model as chatter and must never be capable of becoming a pick's source. That is guaranteed by
- * SHAPE — a `MorningLead` has no id the validator accepts — so these tests assert the shape rather
- * than trusting the prompt to ask nicely.
+ * The property that carries the most weight is the NEGATIVE one: a competitor's post must never be
+ * capable of becoming a pick's SOURCE.
+ *
+ * ⚠ ENG-601 (U7) MOVED WHERE THAT GUARANTEE LIVES, deliberately. It used to rest on SHAPE — a
+ * `MorningLead` has no id the validator accepts, so it could not be named in `candidate_id` at all.
+ * U7 makes a social story a candidate on purpose, because Andre asked for a story only the watch
+ * list has to be SHOWN and marked rather than silently dropped: "you cannot tell nothing happened
+ * from nothing checked out".
+ *
+ * So the guarantee now rests on `sourcesForCandidate`, which returns `[]` for every host on
+ * `SOCIAL_HOST_SUFFIXES` — instagram.com and tiktok.com included, verified rather than assumed
+ * (that list has twice been found missing a host it should have had).
+ *
+ * What changed: a social story CAN now be proposed. What did not: it can never be cited, and
+ * without a source it cannot be published. These tests assert the surviving property against the
+ * real validator rather than trusting the prompt to ask nicely.
  */
-describe('watched accounts become leads, never candidates', () => {
+describe('watched accounts can be proposed, and can never be cited', () => {
   const post = (over: Record<string, unknown> = {}) => ({
     account: '@rival',
     ownerConfirmed: true,
@@ -548,8 +561,20 @@ describe('watched accounts become leads, never candidates', () => {
     expect(lead).not.toHaveProperty('id')
     expect(lead).not.toHaveProperty('url')
     expect(lead).not.toHaveProperty('feedArticleId')
-    // And it did not sneak into the candidate list, which is the only list a pick may name.
-    expect(pack.candidates.some((c) => c.url.includes('instagram.com'))).toBe(false)
+
+    /**
+     * ⚠ ENG-601 — a social story MAY now appear in the candidate list, by design. What it may never
+     * do is contribute a source. Asserted against the real `sourcesForCandidate` rather than by
+     * checking it is absent from the list, because absence stopped being the mechanism.
+     *
+     * If this ever fails, a watched post has become citable and the epic's central safety property
+     * is gone.
+     */
+    for (const candidate of pack.candidates) {
+      if (candidate.url.includes('instagram.com') || candidate.url.includes('tiktok.com')) {
+        expect(sourcesForCandidate(candidate)).toEqual([])
+      }
+    }
   })
 
   it('does NOT read an account ticked only for clips', async () => {

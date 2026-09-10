@@ -360,6 +360,28 @@ function bucketRank(pick: ResolvedPick): number {
   return pick.bucket === 'daily_brief' ? 0 : 1
 }
 
+/** ENG-601 — a candidate the watch list found and no news article corroborated. */
+function isUnverifiedSocial(candidate: MorningCandidate): boolean {
+  return (candidate as { origin?: string }).origin === 'social'
+}
+
+/**
+ * The risk note, with the unverified sentence FIRST when it applies.
+ *
+ * First because it is the one a person has to act on: every other risk note is about the story's
+ * content, and this one is about whether the story is known to have happened at all.
+ */
+function unverifiedNote(candidate: MorningCandidate, riskNotes: readonly string[]): string | null {
+  const notes = [...riskNotes]
+  if (isUnverifiedSocial(candidate)) {
+    notes.unshift(
+      'Nobody has reported this yet — it came from the accounts you watch and no news source '
+      + 'covers it. It can be proposed, and it cannot be published until something reports it.',
+    )
+  }
+  return notes.length > 0 ? notes.join(' ') : null
+}
+
 function toDraft(entry: ResolvedPick): PlanItemDraft {
   return {
     headline: entry.headline,
@@ -381,8 +403,19 @@ function toDraft(entry: ResolvedPick): PlanItemDraft {
         + entry.scores.p6
         + entry.scores.p7,
     },
-    risk_flag: entry.riskFlag,
-    risk_note: entry.riskNotes.length > 0 ? entry.riskNotes.join(' ') : null,
+    /**
+     * ENG-601 (U7) — a story only the watch list has is FLAGGED, so a human decides.
+     *
+     * Andre's call: show it, mark it plainly, and switch Make off. The "off" half needs no new gate
+     * — `sourcesForCandidate` already returned `[]` for the social permalink, and a sourceless item
+     * cannot be published. This is the SHOWN half: a risk flag is what puts an item in front of a
+     * person instead of letting the deadline pass it through.
+     *
+     * Worded for a client, not a system: "nobody has reported this yet" is the fact. It never says
+     * the story is untrue, because we do not know that — only that no news source carries it.
+     */
+    risk_flag: entry.riskFlag || isUnverifiedSocial(entry.candidate),
+    risk_note: unverifiedNote(entry.candidate, entry.riskNotes),
     material: {
       footage: {
         status: entry.footageStatus,
