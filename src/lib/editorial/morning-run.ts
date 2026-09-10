@@ -216,6 +216,10 @@ async function planTheDay(
     // feeds" from "nothing met the bar" because the card shows a different screen for each, and
     // collapsing them reports our outage to a client as an editorial judgement.
     await markPlanEmpty(client, plan.id, thinness.sentence ?? 'Nothing to plan today.')
+    // ENG-606 step 4 — a thin day still writes a plan, so the leads the press caught up with still
+    // close. Skipping this leaves a story in "nobody has reported this" the morning after a paper
+    // reported it, which is the one claim the section must never make.
+    await closeResolvedLeads(client, { resolved: pack.resolvedLeads ?? [], now })
     // The SENTENCE is what the client reads, but it is prose. `thin_reason` is the machine-readable
     // half, so the card can pick its screen (add a feed / we could not read them / a quiet day)
     // without matching on English.
@@ -321,6 +325,8 @@ async function planTheDay(
         reason: item.rejection_reason,
       })),
     )
+    // ENG-606 step 4 — see the thin-day note above. The plan row exists; the leads must close.
+    await closeResolvedLeads(client, { resolved: pack.resolvedLeads ?? [], now })
     await finishRoutineRun(client, runId, {
       status: 'succeeded',
       summary: {

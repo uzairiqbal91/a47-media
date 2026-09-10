@@ -403,6 +403,67 @@ describe('runMorningPlan — thin days', () => {
     )
   })
 
+  /**
+   * ⚠ Found on production, 2026-09-11, the first time step 4 ran against a real pack.
+   *
+   * `closeResolvedLeads` was called ONLY on the proposed path. A thin day writes a plan row and
+   * returns before it — so on a quiet morning a lead the press had caught up with stayed open, and
+   * the story sat in "nobody has reported this" the day after a paper reported it. That is the one
+   * claim the section must never make, and it fires on exactly the mornings a watch list matters
+   * most: the ones with nothing else to show.
+   *
+   * All three exits are pinned here because there are three, and the bug was that two were missed.
+   */
+  const withResolvedLead = (over: Record<string, unknown> = {}) => {
+    db.tables.watched_story_leads = [
+      { id: 'lead-1', client_workspace_id: WS, title: 'A story your accounts had', resolved_at: null },
+    ]
+    return deps({
+      pack: pack({
+        resolvedLeads: [
+          {
+            leadId: 'lead-1',
+            candidateId: 'c1',
+            publishedAt: '2026-09-07T06:00:00.000Z',
+            headStart: { accounts: ['@deadline'], firstBy: '@deadline', hours: 48, publisher: 'Gulf News' },
+          },
+        ],
+        ...over,
+      }),
+      ...(over.model ? { model: over.model as () => Promise<string> } : {}),
+    })
+  }
+
+  const leadIsClosed = () => {
+    const lead = db.rows('watched_story_leads')[0]
+    return { resolved: lead.resolved_at !== null, publisher: lead.resolved_publisher }
+  }
+
+  it('⚠ closes a caught-up lead on a MODEL-DECLARED thin day', async () => {
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: withResolvedLead({
+        model: async () =>
+          JSON.stringify({
+            thin_day: true,
+            thin_day_reason: 'Everything today was PR.',
+            picks: [], backups: [], rejected: [], parked: [],
+          }),
+      }),
+    })
+
+    expect(db.rows('daily_plans')[0].status).toBe('empty')
+    expect(leadIsClosed()).toEqual({ resolved: true, publisher: 'Gulf News' })
+  })
+
+  it('⚠ closes a caught-up lead on a PROPOSED day', async () => {
+    await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: withResolvedLead() })
+
+    expect(db.rows('daily_plans')[0].status).toBe('proposed')
+    expect(leadIsClosed()).toEqual({ resolved: true, publisher: 'Gulf News' })
+  })
+
   it('a model-declared thin day goes straight from planning to empty, writing NO item rows', async () => {
     const result = await runMorningPlan(fakeClient(db), {
       routine: routine(),
