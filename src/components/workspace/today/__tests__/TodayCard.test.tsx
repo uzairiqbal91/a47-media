@@ -1326,3 +1326,103 @@ async function renderCardWith(payload: TodayView) {
   await screen.findByRole('button', { name: /Confirm today’s plan/ })
   return utils
 }
+
+describe('a story nobody has reported (ENG-601)', () => {
+  /**
+   * ENG-601 U7b — a story only the client's watched accounts have.
+   *
+   * The card must say so BEFORE the client spends the day on it. `execution-dispatch.ts` already
+   * refuses an item with no source ("the plan carried no source link for this story"), so keeping
+   * one buys a failure notice hours later. The refusal was already right; what was missing was
+   * saying it upfront.
+   */
+  const unverifiedView = () =>
+    view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'pick-1',
+            headline: 'A story only the watch list has',
+            reason: 'Three of your watched accounts posted it this morning.',
+            // TWO facts, deliberately separate: no sources is what blocks execution, and the
+            // recorded origin is what licenses the "your watched accounts have it" wording.
+            sources: [],
+            material: { origin: 'social' },
+          }),
+        ],
+        events: [],
+      },
+    })
+
+  it('says nobody has reported it, in a client’s words', async () => {
+    serve(unverifiedView())
+    await renderCard(unverifiedView())
+    const note = await screen.findByText(/Nobody has reported this yet/i)
+    expect(note).toBeInTheDocument()
+    // It says what we cannot do, and why, without claiming the story is untrue.
+    expect(note.textContent).toMatch(/nothing to cite/i)
+    expect(note.textContent).not.toMatch(/false|untrue|wrong/i)
+  })
+
+  it('switches KEEP off, because keep is what sends it to a failure', async () => {
+    serve(unverifiedView())
+    await renderCard(unverifiedView())
+    await screen.findByText(/Nobody has reported this yet/i)
+    const keep = screen.getByRole('button', { name: /^keep$/i })
+    expect(keep).toBeDisabled()
+  })
+
+  it('leaves swap and drop available — both are still useful here', async () => {
+    serve(unverifiedView())
+    await renderCard(unverifiedView())
+    await screen.findByText(/Nobody has reported this yet/i)
+    expect(screen.getByRole('button', { name: /^swap$/i })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: /^drop$/i })).not.toBeDisabled()
+  })
+
+  it('will NOT claim a story came from the watch list unless it did', async () => {
+    /**
+     * The bug this catches: the first version keyed the wording off "no sources", and a
+     * legitimately flagged pick with no source would then have been described to a client as
+     * coming from accounts they watch. A claim about where a story came from needs the recorded
+     * origin, not a count.
+     */
+    const noOrigin = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'pick-1',
+            headline: 'A story with nothing to cite',
+            reason: 'It matters, but the link is missing.',
+            sources: [],
+          }),
+        ],
+        events: [],
+      },
+    })
+    serve(noOrigin)
+    await renderCard(noOrigin)
+    expect(await screen.findByText(/no source to cite/i)).toBeInTheDocument()
+    expect(screen.queryByText(/watched accounts have it/i)).not.toBeInTheDocument()
+    // The button is still off — execution refuses it either way.
+    expect(screen.getByRole('button', { name: /^keep$/i })).toBeDisabled()
+  })
+
+  it('does not show the generic risk chip as well', async () => {
+    // Two boxes saying different things about the same problem is worse than one saying it clearly.
+    serve(unverifiedView())
+    await renderCard(unverifiedView())
+    await screen.findByText(/Nobody has reported this yet/i)
+    expect(screen.queryByText(/^Flagged:/)).not.toBeInTheDocument()
+  })
+
+  it('leaves an ordinary sourced pick completely alone', async () => {
+    serve(view())
+    await renderCard(view())
+    await screen.findByText('UAE banks told to publish fee tables in full')
+    expect(screen.queryByText(/Nobody has reported this yet/i)).not.toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /^keep$/i })[0]).not.toBeDisabled()
+  })
+})

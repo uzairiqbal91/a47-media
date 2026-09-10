@@ -417,6 +417,9 @@ function toDraft(entry: ResolvedPick): PlanItemDraft {
     risk_flag: entry.riskFlag || isUnverifiedSocial(entry.candidate),
     risk_note: unverifiedNote(entry.candidate, entry.riskNotes),
     material: {
+      // ENG-601 — recorded so the CARD can say "nobody has reported this" only when that is true.
+      // A missing source alone cannot carry the claim; see `itemMaterialSchema.origin`.
+      ...(isUnverifiedSocial(entry.candidate) ? { origin: 'social' as const } : {}),
       footage: {
         status: entry.footageStatus,
         source_post_url: entry.footage?.postUrl ?? null,
