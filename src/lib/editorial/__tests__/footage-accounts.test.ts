@@ -36,6 +36,8 @@ describe('normalizeFootageHandle', () => {
     expect(normalizeFootageHandle('@DubaiFoodie')).toBe('@dubaifoodie')
     expect(normalizeFootageHandle('dubaifoodie')).toBe('@dubaifoodie')
     expect(normalizeFootageHandle('https://www.instagram.com/dubaifoodie/')).toBe('@dubaifoodie')
+    expect(normalizeFootageHandle('https://www.tiktok.com/@variety')).toBe('@variety')
+    expect(normalizeFootageHandle('https://m.tiktok.com/@variety/')).toBe('@variety')
   })
 
   it('answers empty for nothing, so a blank row is dropped rather than stored as "@"', () => {
@@ -148,6 +150,89 @@ describe('stampClearedFootageAccounts', () => {
       NOW,
     )
     expect(out).toHaveLength(1)
+    expect(out[0].permission_note).toBe('first')
+  })
+
+  it('keeps Instagram and TikTok rows with the same handle as two accounts', () => {
+    // ENG-598 / PR #866 review: `@variety` is Variety magazine on Instagram and an unrelated
+    // person on TikTok. Keying stamp on handle alone dropped one of them on every save.
+    const ig = {
+      ...GOOD,
+      handle: '@variety',
+      permission_note: 'magazine',
+      added_by: OTHER,
+      added_at: '2026-08-12T00:00:00.000Z',
+    }
+    const tt = {
+      ...GOOD,
+      platform: 'tiktok' as const,
+      handle: '@variety',
+      permission_note: 'tiktok creator',
+      added_by: ACTOR,
+      added_at: '2026-09-10T00:00:00.000Z',
+    }
+
+    const stamped = stampClearedFootageAccounts(
+      [
+        { handle: '@variety', platform: 'instagram', permission_note: 'magazine' },
+        { handle: '@variety', platform: 'tiktok', permission_note: 'tiktok creator' },
+      ],
+      [ig, tt],
+      ACTOR,
+      NOW,
+    )
+    expect(stamped).toHaveLength(2)
+    expect(stamped[0]).toMatchObject({
+      platform: 'instagram',
+      handle: '@variety',
+      added_by: OTHER,
+      added_at: '2026-08-12T00:00:00.000Z',
+    })
+    expect(stamped[1]).toMatchObject({
+      platform: 'tiktok',
+      handle: '@variety',
+      added_by: ACTOR,
+      added_at: '2026-09-10T00:00:00.000Z',
+    })
+
+    const read = readStoredFootageAccounts(stamped)
+    expect(read).toEqual(stamped)
+
+    const restamped = stampClearedFootageAccounts(
+      read,
+      read,
+      ACTOR,
+      new Date('2026-09-11T00:00:00.000Z'),
+    )
+    expect(restamped).toEqual(stamped)
+  })
+
+  it('does not let a TikTok prior stamp an Instagram row with the same handle', () => {
+    const tiktokPrior = { ...GOOD, platform: 'tiktok' as const, handle: '@variety' }
+    const out = stampClearedFootageAccounts(
+      [{ handle: '@variety', platform: 'instagram' }],
+      [tiktokPrior],
+      ACTOR,
+      NOW,
+    )
+    expect(out).toHaveLength(1)
+    expect(out[0].platform).toBe('instagram')
+    expect(out[0].added_by).toBe(ACTOR)
+    expect(out[0].added_at).toBe(NOW.toISOString())
+  })
+
+  it('still de-duplicates the same platform and handle typed twice', () => {
+    const out = stampClearedFootageAccounts(
+      [
+        { handle: '@x', platform: 'tiktok', permission_note: 'first' },
+        { handle: 'https://www.tiktok.com/@x', platform: 'tiktok', permission_note: 'second' },
+      ],
+      [],
+      ACTOR,
+      NOW,
+    )
+    expect(out).toHaveLength(1)
+    expect(out[0].platform).toBe('tiktok')
     expect(out[0].permission_note).toBe('first')
   })
 
