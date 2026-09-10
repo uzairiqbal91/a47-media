@@ -101,7 +101,14 @@ export interface RoutineReviewInput {
   offLimitsExtra: string | null
   /** Accounts whose CLIPS we may cut — `clips_allowed` with a recorded note. A §8 licence claim. */
   clearedFootageHandles: readonly string[]
-  /** Accounts we merely READ for ideas. No permission claimed, and none needed. */
+  /**
+   * Accounts we merely READ for ideas. No permission claimed, and none needed.
+   *
+   * ENG-598 — each entry is "`@handle` on Platform", not a bare handle. A handle stopped being an
+   * identifier the moment two platforms were addable: `@variety` is Variety magazine on Instagram
+   * and an unrelated individual with seven followers on TikTok (measured 2026-09-10), and a client
+   * watching both would have been shown the same word twice with nothing to tell them apart.
+   */
   watchedAccountHandles: readonly string[]
   /** Publications the routine will actually read — enabled feeds only, in display order. */
   feedNames: readonly string[]

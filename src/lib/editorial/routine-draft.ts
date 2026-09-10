@@ -316,9 +316,15 @@ export function draftToReviewInput(
     clearedFootageHandles: storableFootageAccounts(draft.clearedFootage)
       .filter((account) => account.clipsAllowed)
       .map((account) => account.handle.trim()),
+    // ENG-598 — the handle ALONE stopped identifying an account once TikTok became addable. The
+    // same spelling is two different accounts on the two platforms, so a client watching `@variety`
+    // on both would have read "I will read @variety and @variety for ideas" — a sentence that is
+    // either a duplicate or a typo, and is neither.
     watchedAccountHandles: storableFootageAccounts(draft.clearedFootage)
       .filter((account) => account.readForIdeas)
-      .map((account) => account.handle.trim()),
+      .map((account) =>
+        `${account.handle.trim()} on ${(account.platform ?? 'instagram') === 'tiktok' ? 'TikTok' : 'Instagram'}`,
+      ),
     feedNames: draftFeedNames(draft, context),
     scanPlatforms: context.routine?.scan_platforms ?? [...ROUTINE_DEFAULTS.scan_platforms],
     primaryBeats: draft.primaryBeats,

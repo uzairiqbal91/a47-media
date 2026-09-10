@@ -484,3 +484,44 @@ describe('draftForStartOver', () => {
     expect(draftForStartOver(ctx).maxPieces).toBe(ROUTINE_DEFAULTS.max_pieces)
   })
 })
+
+describe('the review names each watched account’s platform (ENG-598)', () => {
+  /**
+   * Found on production while browser-testing U4. The review sentence read
+   * *"I will read @variety, @deadline and @varietymagazine for ideas"* — a flat list with no way to
+   * tell which service each belongs to. For a client watching the SAME handle on both platforms it
+   * would have rendered the same word twice.
+   *
+   * `@variety` is Variety magazine on Instagram and an unrelated individual with seven followers on
+   * TikTok (measured 2026-09-10), so this is not cosmetic: the two entries are different accounts.
+   */
+  const watched = (handle: string, platform: 'instagram' | 'tiktok') => ({
+    handle,
+    platform,
+    permissionNote: '',
+    readForIdeas: true,
+    clipsAllowed: false,
+  })
+
+  it('distinguishes the same handle on two platforms', () => {
+    const draft = {
+      ...draftFromContext(context()),
+      clearedFootage: [watched('@variety', 'instagram'), watched('@variety', 'tiktok')],
+    }
+    const review = draftToReviewInput(draft, context())
+    expect(review.watchedAccountHandles).toEqual([
+      '@variety on Instagram',
+      '@variety on TikTok',
+    ])
+    // The failure this guards is two identical strings, which reads as a duplicate or a typo.
+    expect(new Set(review.watchedAccountHandles).size).toBe(2)
+  })
+
+  it('names Instagram explicitly for a row that predates the platform field', () => {
+    // A stored row with no platform is Instagram; saying nothing would make it the odd one out in a
+    // list where the others are labelled.
+    const legacy = { handle: '@old', permissionNote: '', readForIdeas: true, clipsAllowed: false }
+    const draft = { ...draftFromContext(context()), clearedFootage: [legacy] }
+    expect(draftToReviewInput(draft, context()).watchedAccountHandles).toEqual(['@old on Instagram'])
+  })
+})
