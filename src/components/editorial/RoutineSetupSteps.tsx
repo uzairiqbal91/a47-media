@@ -676,13 +676,100 @@ export function StepFormats({ draft, patch }: StepProps) {
  * into a reel does, and that is what the note records. ENG-557 split them for that reason, and a
  * screen that blurs them makes every recorded permission worth less.
  */
-export function StepWatchlist({ draft, patch }: StepProps) {
+export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
   const setFootage = (index: number, next: Partial<ClearedFootageDraft>) =>
     patch({
       clearedFootage: draft.clearedFootage.map((account, i) =>
         i === index ? { ...account, ...next } : account,
       ),
     })
+
+  /**
+   * ENG-597 — the handle being checked, and what came back.
+   *
+   * The pending handle lives OUTSIDE `draft.clearedFootage` on purpose. A row that exists in the
+   * draft is a row the save will store, and a handle we are still checking — or one that came back
+   * private — is precisely a handle that must not be stored. Parking it in the draft and filtering
+   * it out later is how the two lists drift apart.
+   */
+  const [pendingHandle, setPendingHandle] = useState('')
+  const [checking, setChecking] = useState(false)
+  const [refusal, setRefusal] = useState<string | null>(null)
+
+  const alreadyListed = (handle: string) =>
+    draft.clearedFootage.some(
+      (account) =>
+        account.handle.trim().replace(/^@+/, '').toLowerCase()
+        === handle.trim().replace(/^@+/, '').toLowerCase(),
+    )
+
+  const checkAndAdd = async () => {
+    const typed = pendingHandle.trim()
+    if (!typed || checking) return
+    setRefusal(null)
+
+    // Answered without spending: the check endpoint would happily bill for a handle whose answer is
+    // already on the screen, and `stampClearedFootageAccounts` would dedupe it away afterwards.
+    if (alreadyListed(typed)) {
+      setRefusal('That account is already on the list.')
+      return
+    }
+
+    setChecking(true)
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/routine/watched-accounts/check`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ handle: typed }),
+        // The SERVER already bounds the vendor run at 28 s, so this is not that deadline — it is
+        // the one for a connection that never answers at all, where the server's bound never gets
+        // to apply. Without it a dropped connection leaves the button reading "Checking…" for as
+        // long as the tab is open, with no way back. Set above the server's own bound so a slow but
+        // working check is never killed by the client that asked for it.
+        signal: AbortSignal.timeout(35_000),
+      })
+      const payload = (await res.json()) as {
+        handle?: string
+        status?: string
+        message?: string
+        can_add?: boolean
+        error?: string
+      }
+      if (!res.ok) {
+        setRefusal(payload.error ?? 'The check could not run. Try again in a moment.')
+        return
+      }
+      if (!payload.can_add) {
+        // The refusal keeps the typed handle in the box. A client whose answer was "check the
+        // spelling" cannot act on it if we clear the field they were asked to correct.
+        setRefusal(payload.message ?? 'That account cannot be added.')
+        return
+      }
+      patch({
+        clearedFootage: [
+          ...draft.clearedFootage,
+          {
+            handle: payload.handle ?? typed,
+            permissionNote: '',
+            // READ-ONLY. The safer default is the one that claims nothing: a licence should be an
+            // act, not what happens when a client adds an account.
+            readForIdeas: true,
+            clipsAllowed: false,
+            // Stamped ONLY when a check actually read the account. `can_add` is also true for
+            // `not_configured` — no vendor token in this environment, so nothing ran — and badging
+            // that row "Checked" would be the screen asserting a check that never happened, which
+            // is the exact false confidence this unit exists to remove.
+            checkedAt: payload.status === 'readable' ? new Date().toISOString() : null,
+          },
+        ],
+      })
+      setPendingHandle('')
+    } catch {
+      setRefusal('The check could not run. Try again in a moment.')
+    } finally {
+      setChecking(false)
+    }
+  }
 
   /**
    * Counted the way the SAVE counts, not the way the form looks.
@@ -710,14 +797,30 @@ export function StepWatchlist({ draft, patch }: StepProps) {
         <div className="grid gap-3">
           {draft.clearedFootage.map((account, index) => (
             <div key={index} className="rounded-lg border border-border p-3">
-              <div className="flex gap-2">
-                <Input
-                  aria-label={`Instagram handle ${index + 1}`}
-                  placeholder="@handle"
-                  value={account.handle}
-                  maxLength={200}
-                  onChange={(event) => setFootage(index, { handle: event.target.value })}
-                />
+              {/* ENG-597 — the handle is TEXT now, not an input.
+                  A handle that can be edited after it was checked is a handle whose check no longer
+                  describes it: type `@variety`, pass, then edit one letter and the row still wears
+                  the tick. Correcting one is remove-and-re-add, which runs the check again — which
+                  is the guarantee the step is for. */}
+              <div className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                  {account.handle}
+                </span>
+                {account.checkedAt ? (
+                  <Badge variant="secondary" className="shrink-0 gap-1 text-[11px]">
+                    <Check className="h-3 w-3" aria-hidden="true" />
+                    Checked
+                  </Badge>
+                ) : (
+                  // A statement of fact in muted grey, deliberately NOT a warning. An account
+                  // added before this check existed is not suspect — it is simply unverified, and
+                  // badging it as a problem would tell every existing client that a release which
+                  // changed nothing about their list had broken it.
+                  //
+                  // "Not checked" rather than "Added earlier": this also covers a row added just
+                  // now in an environment with no vendor token, where "earlier" would be false.
+                  <span className="shrink-0 text-[11px] text-muted-foreground">Not checked</span>
+                )}
                 <Button
                   type="button"
                   variant="ghost"
@@ -790,25 +893,58 @@ export function StepWatchlist({ draft, patch }: StepProps) {
           ))}
         </div>
 
-        <Button
-          type="button"
-          variant="outline"
-          className="mt-3"
-          disabled={atCap}
-          onClick={() =>
-            patch({
-              clearedFootage: [
-                ...draft.clearedFootage,
-                // A new row starts as READ-ONLY. The safer default is the one that claims nothing:
-                // a licence should be an act, not what happens when a client clicks Add.
-                { handle: '', permissionNote: '', readForIdeas: true, clipsAllowed: false },
-              ],
-            })
-          }
-        >
-          <Plus className="mr-1 h-4 w-4" aria-hidden="true" />
-          Add an account
-        </Button>
+        {/* ENG-597 — the handle is checked BEFORE it joins the list, so pressing Next means every
+            account on it was readable at the moment it was added. The old control added a blank row
+            and asked the client to type into it, which is why a typo could survive setup and only
+            fail inside a morning run weeks later — where a dead handle is tolerated by design so it
+            cannot cost the morning its other accounts. */}
+        {!atCap && (
+          <div className="mt-3 grid gap-2">
+            <div className="flex gap-2">
+              <Input
+                aria-label="Instagram handle to check"
+                placeholder="@handle"
+                value={pendingHandle}
+                maxLength={200}
+                disabled={checking}
+                onChange={(event) => {
+                  setPendingHandle(event.target.value)
+                  if (refusal) setRefusal(null)
+                }}
+                onKeyDown={(event) => {
+                  // Enter inside a wizard step would otherwise submit the step and skip the check.
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    void checkAndAdd()
+                  }
+                }}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                disabled={checking || !pendingHandle.trim()}
+                onClick={() => void checkAndAdd()}
+              >
+                {checking ? (
+                  <Loader2 className="mr-1 h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Plus className="mr-1 h-4 w-4" aria-hidden="true" />
+                )}
+                {checking ? 'Checking…' : 'Check and add'}
+              </Button>
+            </div>
+            {checking && (
+              <p className="text-xs text-muted-foreground" role="status">
+                Looking up {pendingHandle.trim()} on Instagram…
+              </p>
+            )}
+            {refusal && !checking && (
+              <p className="text-xs text-destructive" role="alert">
+                {refusal}
+              </p>
+            )}
+          </div>
+        )}
       </div>
       {/* ENG-596 — said BEFORE the save fails, not as a 400 afterwards. The only cap that existed
           was `.max(20)` on the route, so a 21st row rejected the WHOLE save with nothing on screen

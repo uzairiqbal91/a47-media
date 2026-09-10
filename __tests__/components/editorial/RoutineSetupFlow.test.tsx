@@ -117,12 +117,59 @@ function mockFetch(ctx: Record<string, unknown>) {
         }),
       }
     }
+    // ENG-597 — the handle check. Routed by URL rather than by method, because "add a feed" is a
+    // POST too and answering the check with a feed payload would make every Add silently fail.
+    if (init?.method === 'POST' && String(url).includes('/watched-accounts/check')) {
+      const handle = normaliseTestHandle(JSON.parse(String(init.body)).handle)
+      const stubbed = checkResponses.get(handle)
+      if (stubbed) return { ok: stubbed.ok !== false, json: async () => stubbed.body }
+      return {
+        ok: true,
+        json: async () => ({
+          handle,
+          status: 'readable',
+          message: `${handle} checks out.`,
+          can_add: true,
+          cached: false,
+          checked_at: new Date().toISOString(),
+          first_ok_at: new Date().toISOString(),
+          detail: { username: handle.replace(/^@/, ''), private: false, postsCount: 12 },
+        }),
+      }
+    }
     if (init?.method === 'POST') {
       return { ok: true, json: async () => ({ feed: { id: 'new-feed' } }) }
     }
     return { ok: true, json: async () => ctx }
   })
   vi.stubGlobal('fetch', fetchMock)
+}
+
+function normaliseTestHandle(raw: string): string {
+  const bare = raw.trim().replace(/^@+/, '').toLowerCase()
+  return bare ? `@${bare}` : ''
+}
+
+/** Per-handle overrides for the check endpoint. Cleared between tests. */
+const checkResponses = new Map<string, { ok?: boolean; body: Record<string, unknown> }>()
+
+function stubCheck(handle: string, body: Record<string, unknown>, ok = true) {
+  checkResponses.set(normaliseTestHandle(handle), { ok, body })
+}
+
+/**
+ * Type a handle, click "Check and add", and wait for the row to appear (or not).
+ *
+ * ENG-597 changed the interaction model: Add no longer creates a blank row for the client to type
+ * into, because a handle that reaches the list untyped-into is exactly the handle that fails inside
+ * a morning run three weeks later.
+ */
+async function checkAndAdd(handle: string) {
+  fireEvent.change(screen.getByLabelText('Instagram handle to check'), { target: { value: handle } })
+  fireEvent.click(screen.getByRole('button', { name: /Check and add/ }))
+  await waitFor(() => {
+    expect(screen.queryByRole('button', { name: /Checking/ })).not.toBeInTheDocument()
+  })
 }
 
 /** `useViewport` reads `matchMedia(...).matches`; `true` is a phone. */
@@ -146,6 +193,7 @@ async function ready() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  checkResponses.clear()
   setViewport(false)
   mockFetch(context())
 })
@@ -174,26 +222,18 @@ describe('Accounts we watch (ENG-596)', () => {
   it('sits between what we read and the ban list', async () => {
     await toWatchlist()
     expect(screen.getByText(/Step 3 of 6 · Accounts we watch/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Add an account/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Check and add/ })).toBeInTheDocument()
   })
 
   it('stops at the cap, and says so before the save does', async () => {
     await toWatchlist()
-    const add = screen.getByRole('button', { name: /Add an account/ })
-    for (let i = 0; i < WATCHED_ACCOUNTS_MAX; i += 1) fireEvent.click(add)
-    /**
-     * The handles matter. ENG-596 review: the cap counted DRAFT ROWS, so ten clicks of "Add an
-     * account" while a client made up their mind locked them out of adding a real one while the
-     * save stored zero. It now counts what the save will store, so a blank row is not an account.
-     */
-    for (let i = 0; i < WATCHED_ACCOUNTS_MAX; i += 1) {
-      fireEvent.change(screen.getByLabelText(`Instagram handle ${i + 1}`), {
-        target: { value: `@account${i}` },
-      })
-    }
+    for (let i = 0; i < WATCHED_ACCOUNTS_MAX; i += 1) await checkAndAdd(`@account${i}`)
 
-    expect(screen.getAllByLabelText(/^Instagram handle /)).toHaveLength(WATCHED_ACCOUNTS_MAX)
-    expect(screen.getByRole('button', { name: /Add an account/ })).toBeDisabled()
+    expect(screen.getAllByRole('button', { name: /^Remove account/ })).toHaveLength(WATCHED_ACCOUNTS_MAX)
+    // ENG-597 — at the cap the whole add control is gone, not merely disabled. There is no blank
+    // row left behind to type into, so a disabled button would be the only thing on screen and it
+    // would say nothing about why.
+    expect(screen.queryByRole('button', { name: /Check and add/ })).not.toBeInTheDocument()
     // Matched on the CAP clause, not the bare number: at ten ticked accounts the read-cap warning
     // says "10 accounts are ticked for ideas" too, and both are correct.
     expect(
@@ -209,13 +249,7 @@ describe('Accounts we watch (ENG-596)', () => {
      * did something and did nothing, with nothing on screen saying otherwise.
      */
     await toWatchlist()
-    const add = screen.getByRole('button', { name: /Add an account/ })
-    for (let i = 0; i < WATCHED_ACCOUNTS_READ_PER_MORNING + 1; i += 1) fireEvent.click(add)
-    for (let i = 0; i < WATCHED_ACCOUNTS_READ_PER_MORNING + 1; i += 1) {
-      fireEvent.change(screen.getByLabelText(`Instagram handle ${i + 1}`), {
-        target: { value: `@account${i}` },
-      })
-    }
+    for (let i = 0; i < WATCHED_ACCOUNTS_READ_PER_MORNING + 1; i += 1) await checkAndAdd(`@account${i}`)
 
     expect(
       screen.getByText(new RegExp(`each morning I read\\s+${WATCHED_ACCOUNTS_READ_PER_MORNING}\\s+of them`, 'i')),
@@ -223,13 +257,115 @@ describe('Accounts we watch (ENG-596)', () => {
   })
 
   it('a new row claims no footage licence', async () => {
-    // A licence should be an act, not what happens when somebody clicks Add. The note field only
-    // appears once the client explicitly ticks "we may use their clips".
+    // A licence should be an act, not what happens when somebody adds an account. The note field
+    // only appears once the client explicitly ticks "we may use their clips".
     await toWatchlist()
-    fireEvent.click(screen.getByRole('button', { name: /Add an account/ }))
+    await checkAndAdd('@variety')
     expect(screen.getByLabelText('Read posts for ideas 1')).toBeChecked()
     expect(screen.getByLabelText('We may use their clips 1')).not.toBeChecked()
     expect(screen.queryByLabelText('How do we have permission 1')).not.toBeInTheDocument()
+  })
+})
+
+describe('a handle is checked before it joins the list (ENG-597)', () => {
+  async function toWatchlist() {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'Accounts we watch' })
+  }
+
+  it('adds a handle that checks out, and marks it checked', async () => {
+    await toWatchlist()
+    await checkAndAdd('@variety')
+
+    expect(screen.getByText('@variety')).toBeInTheDocument()
+    expect(screen.getByText('Checked')).toBeInTheDocument()
+    // The box is cleared so the next handle can be typed straight in.
+    expect(screen.getByLabelText('Instagram handle to check')).toHaveValue('')
+  })
+
+  it('refuses a handle that does not check out, and says why', async () => {
+    stubCheck('@varietty', {
+      handle: '@varietty',
+      status: 'not_found',
+      message: 'I could not find @varietty. Check the spelling — a renamed or deleted account looks the same to me.',
+      can_add: false,
+    })
+    await toWatchlist()
+    await checkAndAdd('@varietty')
+
+    expect(await screen.findByText(/could not find @varietty/)).toBeInTheDocument()
+    // Nothing joined the list — that is the guarantee the whole step exists for.
+    expect(screen.queryByRole('button', { name: /^Remove account/ })).not.toBeInTheDocument()
+    // And the handle is STILL IN THE BOX. A client told to check the spelling cannot act on that
+    // if we clear the field they were asked to correct.
+    expect(screen.getByLabelText('Instagram handle to check')).toHaveValue('@varietty')
+  })
+
+  it('does not report a private account as having posted nothing', async () => {
+    // The copy twin of the parse-order bug: a private account reports `postsCount: 0`, so the
+    // wrong branch would tell its owner they had not posted.
+    stubCheck('@someone', {
+      handle: '@someone',
+      status: 'private',
+      message: '@someone is private, so I cannot read what they post. Pick a public account instead.',
+      can_add: false,
+    })
+    await toWatchlist()
+    await checkAndAdd('@someone')
+
+    const refusal = await screen.findByText(/@someone is private/)
+    expect(refusal).toBeInTheDocument()
+    expect(refusal.textContent).not.toMatch(/posted/i)
+  })
+
+  it('does not spend a check on a handle already on the list', async () => {
+    await toWatchlist()
+    await checkAndAdd('@variety')
+    const afterFirst = fetchMock.mock.calls.filter(([url]) =>
+      String(url).includes('/watched-accounts/check'),
+    ).length
+
+    // Same account, different spelling. Every check is a paid Apify run, and
+    // `stampClearedFootageAccounts` would dedupe this away server-side anyway — so paying to learn
+    // what is already on the screen buys nothing.
+    await checkAndAdd('VARIETY')
+    expect(
+      fetchMock.mock.calls.filter(([url]) => String(url).includes('/watched-accounts/check')).length,
+    ).toBe(afterFirst)
+    expect(await screen.findByText(/already on the list/)).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /^Remove account/ })).toHaveLength(1)
+  })
+
+  it('surfaces a rate-limit refusal instead of failing silently', async () => {
+    stubCheck('@variety', { error: 'That is a lot of checks at once — try again in a moment.' }, false)
+    await toWatchlist()
+    await checkAndAdd('@variety')
+
+    expect(await screen.findByText(/a lot of checks at once/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Remove account/ })).not.toBeInTheDocument()
+  })
+
+  it('shows an account saved before this check existed as unverified, not as broken', async () => {
+    // A47 News holds eleven accounts added before U3. Badging them as failures would tell every
+    // existing client their working list was broken by a release that changed nothing about it.
+    mockFetch(
+      context({
+        routine: {
+          ...savedRoutine,
+          cleared_footage_accounts: [
+            { platform: 'instagram', handle: '@legacy', read_for_ideas: true, clips_allowed: false },
+          ],
+        },
+      }),
+    )
+    await toWatchlist()
+
+    expect(screen.getByText('@legacy')).toBeInTheDocument()
+    expect(screen.getByText('Not checked')).toBeInTheDocument()
+    expect(screen.queryByText('Checked')).not.toBeInTheDocument()
   })
 })
 
@@ -549,19 +685,57 @@ describe('the off-limits mirror prefix', () => {
 })
 
 describe('blank rows are not accounts (ENG-596)', () => {
-  it('does not hold a client to a cap made of empty rows', async () => {
-    // The cap the client is held to has to be the cap the server counts. Ten empty rows store
-    // nothing, so they must not stop an eleventh click that would store something.
+  it('cannot produce a blank row at all', async () => {
+    /**
+     * ENG-596 made the cap count what the SAVE stores, so ten clicks of "Add an account" could no
+     * longer lock a client out while storing nothing. ENG-597 removed the shape entirely: a row
+     * only exists once a handle has checked out, so there is no control that makes an empty one.
+     *
+     * Kept as a test rather than deleted with the old control. The property it protects — the cap
+     * a client is held to is the cap the server counts — is still the property, and a future step
+     * that reintroduces a blank row would sail past every other assertion in this file.
+     */
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
     fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
     fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'Accounts we watch' })
 
-    const add = screen.getByRole('button', { name: /Add an account/ })
-    for (let i = 0; i < WATCHED_ACCOUNTS_MAX; i += 1) fireEvent.click(add)
-
-    expect(screen.getByRole('button', { name: /Add an account/ })).not.toBeDisabled()
+    // The one control that adds anything demands a handle first.
+    expect(screen.getByRole('button', { name: /Check and add/ })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: /Check and add/ }))
+    expect(screen.queryByRole('button', { name: /^Remove account/ })).not.toBeInTheDocument()
     expect(screen.queryByText(/the most you can add/)).not.toBeInTheDocument()
+  })
+})
+
+describe('the check badge means a check happened (ENG-597)', () => {
+  it('does not badge an account as Checked when no vendor token ran the check', async () => {
+    // `not_configured` is addable — nothing ran, so nothing was claimed about the account — but a
+    // "Checked" badge on it would be the screen asserting a check that never happened, which is
+    // the exact false confidence this unit removes.
+    stubCheck('@variety', {
+      handle: '@variety',
+      status: 'not_configured',
+      message: 'I cannot check accounts right now, so @variety has been added unchecked.',
+      can_add: true,
+    })
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'Accounts we watch' })
+
+    fireEvent.change(screen.getByLabelText('Instagram handle to check'), {
+      target: { value: '@variety' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Check and add/ }))
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /Checking/ })).not.toBeInTheDocument()
+    })
+
+    expect(screen.getByText('@variety')).toBeInTheDocument()
+    expect(screen.queryByText('Checked')).not.toBeInTheDocument()
+    expect(screen.getByText('Not checked')).toBeInTheDocument()
   })
 })

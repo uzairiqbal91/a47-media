@@ -44,6 +44,18 @@ export interface ClearedFootageDraft {
   readForIdeas: boolean
   /** ENG-557 — we may cut their video into a reel. THIS is what `permissionNote` records. */
   clipsAllowed: boolean
+  /**
+   * ENG-597 — when this handle checked out readable, in THIS sitting.
+   *
+   * Draft-only and deliberately not sent to the server: the durable record is
+   * `watched_account_checks`, written by the check endpoint from the actor it verified. A
+   * `checkedAt` the browser sent back in the save would be a claim the client makes about itself,
+   * which is the same thing `added_by` has never been read from a request body for.
+   *
+   * Optional, so an entry loaded from a routine that predates U3 is simply UNSET rather than
+   * asserted to have passed a check that never ran.
+   */
+  checkedAt?: string | null
 }
 
 export interface RoutineDraft {
