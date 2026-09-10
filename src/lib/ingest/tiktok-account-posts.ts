@@ -72,8 +72,19 @@ export { TIKTOK_ACTOR as TIKTOK_ACCOUNT_POSTS_ACTOR }
 export const TIKTOK_ACCOUNT_POSTS_MAX_CHARGE_USD = TIKTOK_RUN_MAX_CHARGE_USD
 
 /** Measured 6–12.5 s per run. Sized like the Instagram reader's, which this runs alongside. */
-export const TIKTOK_ACCOUNT_POSTS_TIMEOUT_SECS = 90
-export const TIKTOK_ACCOUNT_POSTS_WAIT_MS = 100_000
+/**
+ * ⚠ ENG-607 — these were 90 s and 100 s, INSIDE a 60 s step budget.
+ *
+ * `withCap` abandons the whole watched-account step at `WATCHED_TOTAL_BUDGET_MS`, so a 100 s wait
+ * could never be reached: the step cut the run first and the account was counted as one we could
+ * not read. Two constants describing a patience the caller would never grant.
+ *
+ * Now aligned with the Instagram reader and with the step that runs them both. This is not a
+ * reduction in practice — measured TikTok reads have been finishing well inside 60 s, which is why
+ * the mismatch survived.
+ */
+export const TIKTOK_ACCOUNT_POSTS_TIMEOUT_SECS = 70
+export const TIKTOK_ACCOUNT_POSTS_WAIT_MS = 78_000
 
 /** `@handle` → `handle`. Matches the Instagram reader's normaliser exactly. */
 function bareHandle(handle: string): string {

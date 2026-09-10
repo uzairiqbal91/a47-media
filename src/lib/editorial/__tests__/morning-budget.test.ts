@@ -14,7 +14,19 @@ import {
   MORNING_PACK_ALLOWANCE_MS,
   SWEEP_BUDGET_MS,
 } from '../morning-sweep'
-import { WATCHED_POSTS_PER_ACCOUNT, WATCHED_TOTAL_BUDGET_MS } from '../morning-pack'
+import {
+  FOOTAGE_TOTAL_BUDGET_MS,
+  WATCHED_POSTS_PER_ACCOUNT,
+  WATCHED_TOTAL_BUDGET_MS,
+} from '../morning-pack'
+import {
+  ACCOUNT_POSTS_TIMEOUT_SECS,
+  ACCOUNT_POSTS_WAIT_MS,
+} from '@/lib/ingest/instagram-account-posts'
+import {
+  TIKTOK_ACCOUNT_POSTS_TIMEOUT_SECS,
+  TIKTOK_ACCOUNT_POSTS_WAIT_MS,
+} from '@/lib/ingest/tiktok-account-posts'
 import { WATCHED_ACCOUNTS_MAX, WATCHED_ACCOUNTS_READ_PER_MORNING } from '../types'
 
 /**
@@ -156,5 +168,60 @@ describe('the watched-account step still fits after the read cap doubled (ENG-59
     // vendor call, so this is a sanity ceiling rather than a budget — it exists so that raising
     // either constant makes someone look at this number.
     expect(WATCHED_ACCOUNTS_READ_PER_MORNING * WATCHED_POSTS_PER_ACCOUNT).toBeLessThanOrEqual(100)
+  })
+})
+
+/**
+ * ENG-607 — the vendor-timeout chain, for BOTH readers.
+ *
+ * The bug this exists for, found by reading production logs on 2026-09-11:
+ *
+ *   [instagram-account-posts] run did not succeed { handle: 'variety', status: 'TIMED-OUT' }
+ *
+ * Apify was killing the run at the 45 s WE asked for, and the morning reported the account as one
+ * it "could not be read". A different account failed each run because 45 s sat on the edge — a cold
+ * actor spends much of it booting. The failures looked random and account-specific; they were
+ * neither.
+ *
+ * And the TikTok reader had drifted the other way: a 100 s poll deadline inside a 60 s step budget,
+ * so `withCap` cut every slow run before the reader's own patience was ever tested. Two constants
+ * describing a wait the caller would never grant, green the whole time.
+ *
+ * This is the same shape as the file's original defect — constants in separate files that must
+ * agree, where the suite stays green while they do not.
+ */
+describe('the watched-account vendor timeouts agree with the step that runs them (ENG-607)', () => {
+  const readers = [
+    { name: 'instagram', timeoutSecs: ACCOUNT_POSTS_TIMEOUT_SECS, waitMs: ACCOUNT_POSTS_WAIT_MS },
+    { name: 'tiktok', timeoutSecs: TIKTOK_ACCOUNT_POSTS_TIMEOUT_SECS, waitMs: TIKTOK_ACCOUNT_POSTS_WAIT_MS },
+  ]
+
+  it('⚠ lets APIFY give up before we stop listening', () => {
+    // The other order leaves a run still executing and still charging after we walk away, which is
+    // `indeterminate` — an unknown external effect somebody has to chase, not a failure.
+    for (const reader of readers) {
+      expect(reader.timeoutSecs * 1_000).toBeLessThan(reader.waitMs)
+    }
+  })
+
+  it('⚠ lets the READER give up before the step abandons it', () => {
+    // TikTok's 100 s wait against a 60 s step budget was unreachable: `withCap` cut the run first
+    // and the account was counted unreadable when it was merely slow.
+    for (const reader of readers) {
+      expect(reader.waitMs).toBeLessThan(WATCHED_TOTAL_BUDGET_MS)
+    }
+  })
+
+  it('still fits the pack, and costs it no wall clock', () => {
+    // The footage step runs in PARALLEL with this one, so the pack's duration is the larger of the
+    // two — not their sum. Staying under it means raising this budget was free.
+    expect(WATCHED_TOTAL_BUDGET_MS).toBeLessThanOrEqual(FOOTAGE_TOTAL_BUDGET_MS)
+    expect(WATCHED_TOTAL_BUDGET_MS).toBeLessThanOrEqual(MORNING_PACK_ALLOWANCE_MS)
+  })
+
+  it('gives a cold actor room — 45 seconds was measured too short', () => {
+    // Not a round number for its own sake: below about a minute the boot time dominates and the
+    // scrape is what gets cut. If someone lowers this, the TIMED-OUT mornings come back.
+    for (const reader of readers) expect(reader.timeoutSecs).toBeGreaterThanOrEqual(60)
   })
 })
