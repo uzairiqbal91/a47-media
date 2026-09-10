@@ -319,9 +319,11 @@ export async function assembleMorningPack(
    * ENG-601 (U7) — the inversion. Social decides what MATTERS; news decides what is PUBLISHABLE.
    *
    * A story the watch list agrees on is matched against the feed's articles. A match annotates the
-   * article with who was talking about it and keeps the article's citability; no match becomes its
-   * own candidate, marked `social`, which `sourcesForCandidate` structurally refuses to cite — so
-   * it is displayed and cannot be made, with no new gate required.
+   * article with who was talking about it and keeps the article's citability.
+   *
+   * ENG-606 (U10) — a story that matches NOTHING no longer becomes a candidate. It comes back
+   * separately and the card renders it, because as a candidate the model refused every one of them
+   * on gate G2 and the client was shown a blank day over three Deadline exclusives.
    */
   const originated = applySocialOrigin(watched.clusters, candidates)
 
@@ -329,7 +331,7 @@ export async function assembleMorningPack(
     routineId: routine.id,
     workspaceId: routine.client_workspace_id,
     candidates: originated.candidates,
-    unverifiedSocialCount: originated.unverifiedCount,
+    unreportedSocial: originated.unreported,
     feedsRead,
     unsearchedPlatforms,
     candidatesCapped,

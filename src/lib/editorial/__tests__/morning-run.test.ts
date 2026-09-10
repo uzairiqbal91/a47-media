@@ -226,11 +226,50 @@ describe('runMorningPlan — the happy path', () => {
     await runMorningPlan(fakeClient(db), {
       routine: routine(),
       now: NOW,
-      deps: deps({ pack: pack({ unverifiedSocialCount: 3 }) }),
+      deps: deps({
+        pack: pack({
+          unreportedSocial: [
+            { title: 'Jenny Slate cast opposite Dylan O\u2019Brien', accounts: ['@deadline'], firstBy: '@deadline', topEngagement: 14_200, postUrl: 'https://instagram.com/p/a', firstPostedAt: null },
+            { title: 'Wicked live-to-film at Radio City', accounts: ['@deadline', '@variety'], firstBy: '@variety', topEngagement: 900, postUrl: 'https://instagram.com/p/b', firstPostedAt: null },
+            { title: 'Getty Fire progress stopped', accounts: ['@variety'], firstBy: '@variety', topEngagement: null, postUrl: 'https://instagram.com/p/c', firstPostedAt: null },
+          ],
+        }),
+      }),
     })
 
     const context = db.rows('daily_plans')[0].context as Record<string, unknown>
     expect(context.unverified_social_count).toBe(3)
+    expect(context.unreported_social).toHaveLength(3)
+    // ⚠ ONE source. The count is the array's length, never a second tally — two writers of one
+    // number is how a header ends up disagreeing with the list beneath it.
+    expect(context.unverified_social_count).toBe((context.unreported_social as unknown[]).length)
+  })
+
+  it('⚠ hands the model no social candidate, however busy the watch list is', async () => {
+    /**
+     * The property ENG-606 exists for, asserted where the prompt is actually built.
+     *
+     * U7 put these on the pack as candidates and gate G2 refused every one — three production
+     * runs, eight stories in a single morning, three of them Deadline exclusives, and the client
+     * was shown a blank day. If a social story is ever on `candidates` again, that is back.
+     */
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: deps({
+        pack: pack({
+          unreportedSocial: [
+            { title: 'Nobody has this yet', accounts: ['@deadline'], firstBy: '@deadline', topEngagement: 1, postUrl: 'https://instagram.com/p/a', firstPostedAt: null },
+          ],
+        }),
+      }),
+    })
+
+    const context = db.rows('daily_plans')[0].context as Record<string, unknown>
+    // The unreported story is recorded, and the candidate count is the FEED's alone.
+    expect(context.unreported_social).toHaveLength(1)
+    expect(context.candidate_count).toBe(2)
+    expect(context.candidate_count).toBe(context.feed_article_count)
   })
 
   it('assigns the routine\'s first slot to the picked piece', async () => {

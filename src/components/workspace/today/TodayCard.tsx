@@ -27,6 +27,7 @@ import {
 } from './today-copy'
 import { useTodayPlan } from './useTodayPlan'
 import { TodayResearchReceipt } from './TodayResearchReceipt'
+import { TodayUnreportedStories } from './TodayUnreportedStories'
 import { MAX_BACKUPS } from '@/lib/editorial/types'
 
 /**
@@ -589,6 +590,12 @@ export function TodayCard({
           code comment. Three of the seven complaints in this round were "why did it do that?", and
           every answer was already in the system. Collapsed by default: it is the reason BEHIND the
           card, not the card. */}
+      {/* ENG-606 (U10) — stories the watch list has that nobody has reported.
+          ABOVE the receipt and above the backups, because it is the day's news rather than the
+          day's reasoning: a client scanning the card should meet it before "what we looked at".
+          Below the pieces, because nothing here can be made and the makeable work comes first. */}
+      {plan && <TodayUnreportedStories context={plan.context} />}
+
       {plan && <TodayResearchReceipt context={plan.context} />}
 
       {backups.length > 0 && (

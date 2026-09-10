@@ -62,18 +62,6 @@ function readSourceCount(sources: unknown): number {
   return Array.isArray(sources) ? sources.length : 0
 }
 
-/**
- * ENG-601 — where the story came from, when the run recorded it.
- *
- * Read through the schema rather than reached into: `material` is jsonb and a row may predate the
- * key entirely. An unreadable or absent value means "an ordinary story", which is the reading that
- * makes the card claim LESS rather than more.
- */
-function readOrigin(material: unknown): 'social' | null {
-  const parsed = itemMaterialSchema.safeParse(material ?? {})
-  return parsed.success && parsed.data.origin === 'social' ? 'social' : null
-}
-
 function readFootage(material: unknown): FootageView | null {
   const parsed = itemMaterialSchema.safeParse(material ?? {})
   if (!parsed.success || !parsed.data.footage) return null
@@ -150,16 +138,17 @@ export function TodayPickCard({
    * Keeping such a pick buys a failure notice hours later. The refusal was already right; what was
    * missing was saying so before the day is spent. So the BUTTON is governed by this.
    *
-   * `fromWatchList` is "the client's watched accounts had this and no news source did". That is a
-   * claim about where a story CAME FROM, and no-sources cannot carry it — a feed candidate whose
-   * url is missing also yields no sources, and telling that client "your watched accounts have it"
-   * would be false. So the WORDING is governed by the recorded origin, not by the count.
+   * ⚠ ENG-606 — the watch-list WORDING that used to live beside this is gone, and it never once
+   * rendered. It keyed on `material.origin === 'social'`, which only a picked social candidate
+   * carried, and gate G2 refused every social candidate in three production runs. Those stories now
+   * have their own section and never enter this pipeline at all.
    *
-   * The first version of this used the count for both. A fixture with a legitimately flagged,
-   * sourceless pick caught it.
+   * What survives is the distinction that earned this docblock: "there is nothing to cite" is not
+   * "this came from your watch list". The first version of U7b used the source count for both, and
+   * a fixture with a legitimately flagged, sourceless pick — nothing to do with social — caught it
+   * about to tell that client "your watched accounts have it".
    */
   const unmakeable = readSourceCount(item.sources) === 0
-  const fromWatchList = readOrigin(item.material) === 'social'
 
   /**
    * Drop stays available until the piece is finished.
@@ -224,19 +213,14 @@ export function TodayPickCard({
           out, and this one is about whether we can make it at all. */}
       {unmakeable && (
         <p className="mt-2.5 rounded-md border border-black/15 bg-muted/40 p-2 text-[11.5px] font-medium leading-relaxed text-foreground">
-          {fromWatchList
-            ? 'Nobody has reported this yet. Your watched accounts have it and no news source does, '
-              + 'so there is nothing to cite — I cannot make this one. It is here so you know it is '
-              + 'happening.'
-            : 'There is no source to cite for this one, so I cannot make it.'}
+          There is no source to cite for this one, so I cannot make it.
         </p>
       )}
 
-      {/* Gated on the SOCIAL case, not on `unmakeable`. A story can be both genuinely risky AND
-          have nothing to cite — pick-2 in the fixtures is exactly that — and hiding its flag
-          because of a missing link would drop the editorial warning. Only the social case is
-          suppressed, because U7 already puts that same sentence in the box above. */}
-      {item.risk_flag && !fromWatchList && (
+      {/* ⚠ NOT gated on `unmakeable`. A story can be both genuinely risky AND have nothing to cite
+          — pick-2 in the fixtures is exactly that — and hiding its editorial warning because of a
+          missing link is how a flagged piece stops looking flagged. */}
+      {item.risk_flag && (
         <p className="mt-2.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11.5px] font-medium leading-relaxed text-amber-700">
           Flagged: {item.risk_note?.trim() || 'this one needs a person to look at it.'}
           {answerable

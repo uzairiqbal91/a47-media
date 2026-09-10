@@ -819,12 +819,18 @@ export const itemMaterialSchema = z
     /**
      * ENG-601 (U7) — where the story CAME FROM, when that changes what the card may say.
      *
-     * `social` means the client's watched accounts had it and no news article corroborated it.
-     * Recorded because "no sources" alone cannot carry that claim: a feed candidate with a missing
-     * url also yields no sources, and telling THAT client "your watched accounts have it and no
-     * news source does" would be a false statement about where their story came from.
+     * ⚠ HISTORICAL AS OF ENG-606. NOTHING WRITES THIS AND NOTHING READS IT.
      *
-     * Absent means an ordinary story, whatever its source count.
+     * `social` meant the client's watched accounts had it and no news article corroborated it. No
+     * item ever carried it in production: a candidate had to be PICKED to be written, and gate G2
+     * refused every social candidate in three separate runs. `applySocialOrigin` no longer creates
+     * such candidates at all, so the value is now unreachable by construction.
+     *
+     * Kept in the schema rather than deleted because this is a `.loose()` parser over jsonb that
+     * has to read rows written by every past version — removing a key that old rows might carry
+     * gains nothing and costs the guarantee that a historical card still parses. Do not restore a
+     * writer for it: the reason it existed (a claim "no sources" alone could not carry) is now
+     * served by `unreported_social` on the plan, which never enters the pick pipeline.
      */
     origin: z.enum(['social']).optional(),
   })

@@ -1461,68 +1461,21 @@ async function renderCardWith(payload: TodayView) {
   return utils
 }
 
-describe('a story nobody has reported (ENG-601)', () => {
+describe('a pick with nothing to cite (ENG-606)', () => {
   /**
-   * ENG-601 U7b — a story only the client's watched accounts have.
+   * ⚠ This block replaced U7b's, which asserted a capability that never once rendered.
    *
-   * The card must say so BEFORE the client spends the day on it. `execution-dispatch.ts` already
-   * refuses an item with no source ("the plan carried no source link for this story"), so keeping
-   * one buys a failure notice hours later. The refusal was already right; what was missing was
-   * saying it upfront.
+   * U7b showed a picked social candidate as "Nobody has reported this yet — your watched accounts
+   * have it". No social candidate could ever be picked: gate G2 refused all of them in three
+   * production runs, and the client got a blank day over three Deadline exclusives instead. Those
+   * stories now have their own section (`TodayUnreportedStories`) and never enter this pipeline.
+   *
+   * What survives, and what these tests now hold, is the ordinary sourceless case — which is real,
+   * has always been real, and is what `execution-dispatch.ts` refuses hours later if a client keeps
+   * it. The refusal was always right; saying so upfront is the product.
    */
-  const unverifiedView = () =>
+  const unmakeableView = () =>
     view({
-      today: {
-        plan: plan(),
-        items: [
-          item({
-            id: 'pick-1',
-            headline: 'A story only the watch list has',
-            reason: 'Three of your watched accounts posted it this morning.',
-            // TWO facts, deliberately separate: no sources is what blocks execution, and the
-            // recorded origin is what licenses the "your watched accounts have it" wording.
-            sources: [],
-            material: { origin: 'social' },
-          }),
-        ],
-        events: [],
-      },
-    })
-
-  it('says nobody has reported it, in a client’s words', async () => {
-    serve(unverifiedView())
-    await renderCard(unverifiedView())
-    const note = await screen.findByText(/Nobody has reported this yet/i)
-    expect(note).toBeInTheDocument()
-    // It says what we cannot do, and why, without claiming the story is untrue.
-    expect(note.textContent).toMatch(/nothing to cite/i)
-    expect(note.textContent).not.toMatch(/false|untrue|wrong/i)
-  })
-
-  it('switches KEEP off, because keep is what sends it to a failure', async () => {
-    serve(unverifiedView())
-    await renderCard(unverifiedView())
-    await screen.findByText(/Nobody has reported this yet/i)
-    const keep = screen.getByRole('button', { name: /^keep$/i })
-    expect(keep).toBeDisabled()
-  })
-
-  it('leaves swap and drop available — both are still useful here', async () => {
-    serve(unverifiedView())
-    await renderCard(unverifiedView())
-    await screen.findByText(/Nobody has reported this yet/i)
-    expect(screen.getByRole('button', { name: /^swap$/i })).not.toBeDisabled()
-    expect(screen.getByRole('button', { name: /^drop$/i })).not.toBeDisabled()
-  })
-
-  it('will NOT claim a story came from the watch list unless it did', async () => {
-    /**
-     * The bug this catches: the first version keyed the wording off "no sources", and a
-     * legitimately flagged pick with no source would then have been described to a client as
-     * coming from accounts they watch. A claim about where a story came from needs the recorded
-     * origin, not a count.
-     */
-    const noOrigin = view({
       today: {
         plan: plan(),
         items: [
@@ -1536,27 +1489,86 @@ describe('a story nobody has reported (ENG-601)', () => {
         events: [],
       },
     })
-    serve(noOrigin)
-    await renderCard(noOrigin)
-    expect(await screen.findByText(/no source to cite/i)).toBeInTheDocument()
+
+  it('says there is no source, and claims nothing about where it came from', async () => {
+    /**
+     * The bug that shaped U7b and still matters. Its first version keyed the wording off "no
+     * sources", so a legitimately flagged pick with a missing link would have been described to a
+     * client as coming from accounts they watch. A claim about a story's ORIGIN cannot be carried
+     * by a count of its sources.
+     */
+    serve(unmakeableView())
+    await renderCard(unmakeableView())
+
+    const note = await screen.findByText(/no source to cite/i)
+    expect(note).toBeInTheDocument()
     expect(screen.queryByText(/watched accounts have it/i)).not.toBeInTheDocument()
-    // The button is still off — execution refuses it either way.
+    expect(screen.queryByText(/Nobody has reported this yet/i)).not.toBeInTheDocument()
+    // It says what we cannot do, without claiming the story is untrue.
+    expect(note.textContent).not.toMatch(/false|untrue|wrong/i)
+  })
+
+  it('switches KEEP off, because keep is what sends it to a failure', async () => {
+    serve(unmakeableView())
+    await renderCard(unmakeableView())
+    await screen.findByText(/no source to cite/i)
     expect(screen.getByRole('button', { name: /^keep$/i })).toBeDisabled()
   })
 
-  it('does not show the generic risk chip as well', async () => {
-    // Two boxes saying different things about the same problem is worse than one saying it clearly.
-    serve(unverifiedView())
-    await renderCard(unverifiedView())
-    await screen.findByText(/Nobody has reported this yet/i)
-    expect(screen.queryByText(/^Flagged:/)).not.toBeInTheDocument()
+  it('leaves swap and drop available — both are still useful here', async () => {
+    serve(unmakeableView())
+    await renderCard(unmakeableView())
+    await screen.findByText(/no source to cite/i)
+    expect(screen.getByRole('button', { name: /^swap$/i })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: /^drop$/i })).not.toBeDisabled()
+  })
+
+  it('⚠ STILL shows the editorial flag on a pick that is both risky and unmakeable', async () => {
+    /**
+     * U7b suppressed the risk chip whenever its own box appeared, and gated that suppression on the
+     * social origin precisely so this case survived. With the social branch gone the suppression
+     * goes too — a story can be both genuinely risky AND have nothing to cite, and hiding its
+     * editorial warning because of a missing link is how a flagged piece stops looking flagged.
+     */
+    const risky = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'pick-1',
+            headline: 'A risky story with nothing to cite',
+            reason: 'It matters, but the link is missing.',
+            sources: [],
+            risk_flag: true,
+            risk_note: 'names a private individual.',
+          }),
+        ],
+        events: [],
+      },
+    })
+    serve(risky)
+    await renderCard(risky)
+
+    expect(await screen.findByText(/no source to cite/i)).toBeInTheDocument()
+    expect(screen.getByText(/^Flagged:/)).toBeInTheDocument()
+    expect(screen.getByText(/names a private individual/)).toBeInTheDocument()
   })
 
   it('leaves an ordinary sourced pick completely alone', async () => {
+    /**
+     * ⚠ Asserted per-pick, not per-document. The default fixture ALREADY contains `pick-2`, a
+     * legitimately flagged sourceless pick — the very fixture that caught U7b about to tell a
+     * client their watched accounts had it. So "no source to cite" appears on this screen exactly
+     * once, on the pick that earns it, and a document-wide `queryByText` proves nothing.
+     */
     serve(view())
     await renderCard(view())
     await screen.findByText('UAE banks told to publish fee tables in full')
-    expect(screen.queryByText(/Nobody has reported this yet/i)).not.toBeInTheDocument()
+
+    // Once — pick-2's — never the sourced pick's.
+    expect(screen.getAllByText(/no source to cite/i)).toHaveLength(1)
     expect(screen.getAllByRole('button', { name: /^keep$/i })[0]).not.toBeDisabled()
+    // And nothing anywhere claims the watch list, which is now structurally impossible here.
+    expect(screen.queryByText(/watched accounts have it/i)).not.toBeInTheDocument()
   })
 })
