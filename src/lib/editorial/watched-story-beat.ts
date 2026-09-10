@@ -151,9 +151,19 @@ export async function filterStoriesToBeat(
       temperature: 0,
       maxTokens: BEAT_FILTER_MAX_TOKENS,
       timeout: BEAT_FILTER_TIMEOUT_MS,
-      // One attempt. A retry doubles the wall clock inside a budget that is already spent, and
-      // keeping everything is a correct outcome — see the module docblock.
-      maxRetries: 0,
+      /**
+       * ⚠ ONE, not zero. `maxRetries` is a TOTAL ATTEMPT COUNT here, not a count of retries:
+       * `callOpenRouterBase` loops `for (attempt = 0; attempt < maxRetries; attempt++)`, so 0
+       * never calls the model at all.
+       *
+       * Shipped as 0 and caught on the first production run — `Failed API after 0 attempts` — by
+       * the fail-open path, which kept all 16 stories rather than emptying the section. The safety
+       * property did its job on its author.
+       *
+       * One attempt is still the intent: a retry doubles the wall clock inside a budget already
+       * spent, and keeping everything is a correct outcome.
+       */
+      maxRetries: 1,
       responseFormat: { type: 'json_object' },
       tag: 'editorial.beat-filter',
     })

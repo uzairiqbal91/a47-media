@@ -59,8 +59,15 @@ describe('filterStoriesToBeat', () => {
     // Client-written text reaches this prompt, so it is delimited like every other such block.
     expect(user).toContain('<beat>')
     expect(user).toContain('<posts>')
-    // ⚠ One attempt. A retry doubles the wall clock inside a budget already spent.
-    expect(options.maxRetries).toBe(0)
+    /**
+     * ⚠ ONE, never zero. `maxRetries` is a TOTAL ATTEMPT COUNT in `callOpenRouterBase`
+     * (`for (attempt = 0; attempt < maxRetries; attempt++)`), so 0 never calls the model.
+     *
+     * This shipped as 0 and production said `Failed API after 0 attempts` on the first run. The
+     * fail-open path caught it and kept all 16 stories, so no client lost anything — but the filter
+     * had silently never run, which is exactly what this assertion now prevents.
+     */
+    expect(options.maxRetries).toBe(1)
     expect(system).toMatch(/WHEN IN DOUBT, KEEP IT/)
   })
 
