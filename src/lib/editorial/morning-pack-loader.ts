@@ -18,6 +18,7 @@ import {
   type WatchedReadOutcome,
 } from '@/lib/ingest/instagram-account-posts'
 import { readRecentTikTokPostsForAccount } from '@/lib/ingest/tiktok-account-posts'
+import { clusterByStory, type StoryCluster } from './story-clusters'
 import {
   isClearedFootageAccount,
   listRecentReelsForAccount,
@@ -575,22 +576,30 @@ async function loadWatchedAccountLeads(
   const posts = readPosts.filter(clearsTrendingBar)
   const belowBar = readPosts.length - posts.length
 
-  const leads: MorningLead[] = posts.map((post, index) => ({
+  /**
+   * ENG-600 (U6) — one story from several accounts is ONE lead, ranked above one account's big post.
+   *
+   * This is what makes a watch list worth more than the sum of its accounts. Before it, ten accounts
+   * were ten separate popularity contests and the loudest single post always led.
+   *
+   * Deterministic and free — see `story-clusters.ts` for why this needs no model, and why the same
+   * word-matching that was rejected for U5's beat filter is right here.
+   */
+  const clusters = clusterByStory(posts)
+
+  const leads: MorningLead[] = clusters.map((cluster, index) => ({
     platform: 'instagram_watch',
-    // Position in the morning's own list, not a ranking anyone measured. The scan's `rank` means
-    // the same thing and the prompt reads them the same way.
+    // Position in the morning's own list. Now MEANS something — clusters arrive ranked by how many
+    // accounts agree, then by traction — where before it was arrival order.
     rank: index + 1,
-    // The caption IS the topic here. It is client-adjacent text written by someone who is not us,
-    // and it reaches the prompt inside `wrapUserContent` with every other lead.
-    topic: post.caption,
-    // "posted this" only when the ROW named the owner. Otherwise all we know is where we found it.
-    whyTrending:
-      `${post.account} ${post.ownerConfirmed ? 'posted this' : 'is where this surfaced'}`
-      + `${post.postType ? ` (${post.postType.toLowerCase()})` : ''}`,
+    // The strongest post in the group speaks for it. It is client-adjacent text written by someone
+    // who is not us, and it reaches the prompt inside `wrapUserContent` with every other lead.
+    topic: cluster.lead.caption,
+    whyTrending: describeAgreement(cluster),
     traction:
-      post.engagement === null
+      cluster.topEngagement === null
         ? 'engagement not reported'
-        : `${post.engagement} likes and comments`,
+        : `${cluster.topEngagement} likes and comments`,
   }))
 
   /**
@@ -621,6 +630,35 @@ async function loadWatchedAccountLeads(
       note: noteParts.join('; '),
     },
   }
+}
+
+/**
+ * ENG-600 — the evidence line for one clustered lead.
+ *
+ * Says WHO and HOW MANY before it says how big, because that ordering is the unit's whole claim:
+ * several accounts agreeing is a stronger signal than one account doing well. The earliest
+ * timestamp is carried for a group because who ran it first is worth showing.
+ *
+ * A single-account group keeps the wording it had before U6, so nothing about an ordinary lead
+ * reads as though it were corroborated.
+ */
+function describeAgreement(cluster: StoryCluster): string {
+  const { accounts, lead, firstPostedAt } = cluster
+  if (accounts.length < 2) {
+    return `${lead.account} ${lead.ownerConfirmed ? 'posted this' : 'is where this surfaced'}`
+      + `${lead.postType ? ` (${lead.postType.toLowerCase()})` : ''}`
+  }
+  const named = accounts.slice(0, 4).join(', ')
+  const rest = accounts.length > 4 ? ` and ${accounts.length - 4} more` : ''
+  const first = firstPostedAt ? `, first by ${earliestAccount(cluster)}` : ''
+  return `${accounts.length} watched accounts posted this — ${named}${rest}${first}`
+}
+
+/** Which account in the group posted earliest. Falls back to the lead when no time is reported. */
+function earliestAccount(cluster: StoryCluster): string {
+  const timed = cluster.posts.filter((p) => p.postedAt)
+  if (timed.length === 0) return cluster.lead.account
+  return timed.reduce((a, b) => ((a.postedAt ?? '') <= (b.postedAt ?? '') ? a : b)).account
 }
 
 /**
