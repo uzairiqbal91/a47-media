@@ -557,7 +557,12 @@ describe('the windowed fallback (ENG-335 U3 / R6, R9)', () => {
         finalUrl: 'https://tavily.example/story',
         // PRE-JUDGE, which is the whole point: the byte cap rejected the body before the judge ever
         // saw it, so this run holds zero completed verdicts about the topic.
-        reason: 'too_large' as const,
+        //
+        // ENG-592 — spelled `batch_budget_spent`, matching what this fixture actually models: the
+        // line above sets `budget.used = MAX_BATCH_BYTES`, i.e. SIBLINGS spent the allowance. It
+        // read `too_large` and passed either way (only `off_topic` is branched on), so nothing
+        // caught the drift and the fixture taught the next reader the wrong post-split code.
+        reason: 'batch_budget_spent' as const,
         httpStatus: 200,
       }], outage: false }
     })

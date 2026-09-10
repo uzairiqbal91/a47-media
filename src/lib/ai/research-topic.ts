@@ -2647,7 +2647,15 @@ function describePinnedReadFailure(
    * described itself to the operator as "the site refused the request" — a sentence about a
    * network error, for a failure that was not one.
    */
-  const lines = failures.map((f) => `- ${f.url} — ${PINNED_FAILURE_MESSAGES[f.reason]}`)
+  const lines = failures.map(
+    // The `Record<OperatorReadFailureReason, string>` above makes a MISSING entry a compile error,
+    // which is the real guard. The `??` stays as a runtime floor because totality is a compile-time
+    // property only: a reason that arrives through an `as` cast, an injected `OperatorVideoReader`,
+    // or a value read back from a durable record would otherwise render the literal string
+    // "undefined" into a refusal a CLIENT reads. A vague sentence is a bad outcome; a broken one is
+    // a different and worse thing.
+    (f) => `- ${f.url} — ${PINNED_FAILURE_MESSAGES[f.reason] ?? 'that link could not be read.'}`,
+  )
   const read = succeeded.length > 0 ? `I did read: ${succeeded.join(', ')}. ` : ''
   return (
     `${read}I could not read ${failures.length === 1 ? 'this link' : 'these links'}:\n${lines.join('\n')}\n` +

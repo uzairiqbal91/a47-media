@@ -54,6 +54,7 @@ import {
   selectRelevantExcerpt,
   EXCERPT_VERSION,
   VERIFY_CONCURRENCY,
+  rejectionByteFields,
   type RejectionReasonCode,
   type VerifiedSource,
   type FetchedSourcePage,
@@ -156,6 +157,20 @@ export interface OperatorReadFailure {
   finalUrl: string
   reason: OperatorReadFailureReason
   httpStatus: number | null
+  /**
+   * ENG-592 — the size facts, carried through from {@link RejectedSource} and logged.
+   *
+   * THIS IS THE PATH THE OUTAGE HAPPENED ON. A pinned read is terminal: `pinned_read_failed`
+   * produces no piece at all, so it is the refusal most in need of a number behind it. The first
+   * cut of ENG-592 added byte counts to the search verifier and rebuilt this failure from four
+   * fields, dropping them — leaving the exact path that cost five mornings as undiagnosable as
+   * before, while the PR claimed the opposite. `logRejection` is also only ever called from
+   * `verifySources`, so nothing on this path logged anything at all.
+   */
+  observedBytes?: number
+  declaredBytes?: number
+  limitBytes?: number
+  batchBytes?: number
 }
 
 export type OperatorUrlRead = OperatorReadSuccess | OperatorReadFailure
@@ -510,12 +525,23 @@ export async function readOperatorUrl(
   })
 
   if (!fetched.ok) {
+    const bytes = rejectionByteFields(fetched.rejected)
+    // ENG-592 — the ONE log line on the pinned path. `logRejection` belongs to `verifySources` and
+    // never ran here, so a terminal pinned refusal left no server-side trace of its size at all.
+    console.warn('[read-operator-url] pinned read rejected', {
+      url,
+      finalUrl: fetched.rejected.finalUrl,
+      reason: fetched.rejected.reason,
+      httpStatus: fetched.rejected.httpStatus,
+      ...bytes,
+    })
     return {
       ok: false,
       url,
       finalUrl: fetched.rejected.finalUrl,
       reason: fetched.rejected.reason,
       httpStatus: fetched.rejected.httpStatus,
+      ...bytes,
     }
   }
 

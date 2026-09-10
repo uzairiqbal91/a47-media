@@ -482,6 +482,15 @@ describe('streaming byte cap', () => {
 
     expect(res.verified).toHaveLength(0)
     expect(res.rejected[0].reason).toBe('too_large')
+    /**
+     * ENG-592 — and it carries the size that condemned it. A refusal naming a limit but not the
+     * measurement cannot tell 2.6 MB from 26 MB after the fact, which is most of what made the
+     * ENG-592 investigation long. Asserted HERE rather than in a second near-identical case: an
+     * earlier cut of this fix added one, which allocated a second 2.5 MB body per suite run to
+     * re-prove what this test already covers.
+     */
+    expect(res.rejected[0].observedBytes).toBeGreaterThan(MAX_SOURCE_BYTES)
+    expect(res.rejected[0].limitBytes).toBe(MAX_SOURCE_BYTES)
     expect(judgeMock).not.toHaveBeenCalled()
   })
 
@@ -867,8 +876,16 @@ describe('ENG-176 — verifySources spends the caller-supplied byte budget', () 
     route({ 'https://a.example/3': { response: makeResponse(html('LEGIT_FACT on the topic')) } })
 
     const shared = createByteBudget()
-    // Far beyond any admissible batch cap — as if earlier fetches in this same call had consumed it.
-    shared.used = Number.MAX_SAFE_INTEGER
+    /**
+     * A REALISTIC pre-spend, not `Number.MAX_SAFE_INTEGER`.
+     *
+     * ENG-592 review: at ~9e15 the byte assertions below are satisfied by any large garbage and
+     * cannot tell correct arithmetic from broken. Ten bytes of headroom means the counter has to
+     * cross the cap on THIS page's own chunks, so every number recorded is the real one — and the
+     * first attempt at this used 1 KB, which is more than the fixture page weighs, so the page
+     * simply verified and the test proved nothing.
+     */
+    shared.used = MAX_BATCH_BYTES - 10
     const res = await verifySources({
       candidates: [cand('https://a.example/3')],
       topic: 't',
@@ -881,29 +898,17 @@ describe('ENG-176 — verifySources spends the caller-supplied byte budget', () 
     // thing wrong with it is that siblings drank the allowance first. Reporting it as "too large"
     // is what sent a production investigation at the page's own size for a day.
     expect(res.rejected[0].reason).toBe('batch_budget_spent')
-    // And the numbers that make the next occurrence diagnosable without a re-investigation.
-    expect(res.rejected[0].observedBytes).toBeGreaterThan(MAX_BATCH_BYTES)
-    expect(res.rejected[0].limitBytes).toBe(MAX_BATCH_BYTES)
-  })
-
-  it('ENG-592 — an over-cap page is `too_large` and carries the size that condemned it', async () => {
-    // The other side of the split, and the reason both halves carry numbers: a refusal that names a
-    // limit but not the measurement cannot tell 2.6 MB from 26 MB, so nobody can size the cap
-    // afterwards without re-running the fetch by hand. That is precisely what ENG-592 cost.
-    const oversized = new Uint8Array(MAX_SOURCE_BYTES + 4096)
-    route({ 'https://huge.example': { response: makeResponse(oversized, { contentType: 'text/html' }) } })
-
-    const res = await verifySources({
-      candidates: [cand('https://huge.example')],
-      topic: 't',
-      model: MODEL,
-    })
-
-    expect(res.verified).toEqual([])
-    expect(res.rejected[0].reason).toBe('too_large')
-    expect(res.rejected[0].observedBytes).toBeGreaterThan(MAX_SOURCE_BYTES)
+    /**
+     * `observedBytes` is THIS PAGE, and it must be small — that is the measurement substantiating
+     * the operator sentence "the page itself is fine". The batch spend that actually tripped the
+     * limit travels beside it under its own name. Reporting the batch total here (the first cut of
+     * this fix did) recreates the one-name-two-events defect the reason split removes.
+     */
+    expect(res.rejected[0].observedBytes).toBeLessThan(MAX_SOURCE_BYTES)
     expect(res.rejected[0].limitBytes).toBe(MAX_SOURCE_BYTES)
+    expect(res.rejected[0].batchBytes).toBeGreaterThan(MAX_BATCH_BYTES)
   })
+
 
   it('omitting the budget is the pre-ENG-176 shape — a fresh allowance', async () => {
     judgeMock.mockResolvedValue(SUPPORTS)

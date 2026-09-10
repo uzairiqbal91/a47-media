@@ -60,7 +60,7 @@ describe('the batch budget cannot starve the pool that shares it', () => {
   it('covers what every concurrent worker may simultaneously demand', () => {
     // ⚠ THE PROPERTY A PREVIOUS REVISION OF THIS PR BROKE. `budget.used` is shared and charged per
     // chunk, so when the pool can demand more than the batch allows, workers reject each other:
-    // a 400 KB page — a sixth of the per-source cap, entirely readable — dies `too_large` because
+    // a 400 KB page — a sixth of the per-source cap, entirely readable — dies `batch_budget_spent` because
     // two siblings spent the allowance first. At 4 x 1 MB against 4 MB the two were exactly equal;
     // raising the per-source cap alone made that starvation the normal case.
     expect(MAX_BATCH_BYTES).toBeGreaterThanOrEqual(VERIFY_CONCURRENCY * MAX_SOURCE_BYTES)
