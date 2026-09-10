@@ -27,14 +27,28 @@ import { OFF_LIMITS_KEYS, type OffLimits, type RoutineStatus } from './types'
 import { normalizeOffLimitsExtra, OFF_LIMITS_PROMPTS } from './off-limits'
 
 /** Which screen a sentence came from, so "change this" knows where to go. */
-export type RoutineSetupStep = 1 | 2 | 3 | 4 | 5
+export type RoutineSetupStep = 1 | 2 | 3 | 4 | 5 | 6
 
+/**
+ * ENG-596 — SIX steps, and the watch list is now its own.
+ *
+ * It used to sit at the bottom of "Formats and footage", under a heading about reels, where the one
+ * decision a client makes about WHOSE POSTS WE READ was the last thing on a screen about how many
+ * pieces to publish. ENG-594 makes those accounts the source of the day's stories, so they get a
+ * screen — placed after what we read and before the ban list, which is the order Andre described.
+ *
+ * ⚠ THESE NUMBERS ARE ADDRESSES, not decoration. Every review sentence carries the step it came
+ * from so "Change" can jump there; inserting a step renumbers five of the six, and a sentence left
+ * on its old number sends the client to the wrong screen. `routine-review.test.ts` asserts every
+ * sentence names a step that exists — it does NOT assert it names the RIGHT one.
+ */
 export const ROUTINE_SETUP_STEP_TITLES: Record<RoutineSetupStep, string> = {
   1: 'Your beat',
   2: 'What to read',
-  3: 'Off limits',
-  4: 'Formats and footage',
-  5: 'When',
+  3: 'Accounts we watch',
+  4: 'Off limits',
+  5: 'Formats',
+  6: 'When',
 }
 
 /**
@@ -154,14 +168,14 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
   if (input.status === 'paused') {
     sentences.push({
       id: 'paused',
-      step: 5,
+      step: 6,
       tone: 'warn',
       text: 'This routine is paused, so none of the below runs until you resume it.',
     })
   } else if (input.status === 'archived') {
     sentences.push({
       id: 'paused',
-      step: 5,
+      step: 6,
       tone: 'warn',
       text: 'This routine is archived and cannot be restarted. Saving here will not bring it back.',
     })
@@ -174,7 +188,18 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
           id: 'beat',
           step: 1,
           tone: 'note',
-          text: `You cover ${joinPlainList(input.primaryBeats)}.`,
+          /**
+           * ENG-596 — "You cover X" read as a REPLACEMENT for the beat, and it is an ADDITION.
+           *
+           * Seen on THR in production: the client typed one chip and the review said "You cover
+           * streaming wars.", while the beat actually searched was "streaming wars; Film & TV
+           * Business, Box Office, Casting & Production, Industry Controversies". The sentence
+           * described a narrower publication than the one being set up, on the last screen before
+           * the client commits — the one place the summary has to be true.
+           */
+          text:
+            `I will weigh ${joinPlainList(input.primaryBeats)} alongside the beat I already know `
+            + 'from your brand voice.',
         }
       : {
           id: 'beat',
@@ -223,7 +248,7 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
     : ' I will make everything as a carousel, even where footage is available.'
   sentences.push({
     id: 'volume',
-    step: 4,
+    step: 5,
     tone: 'note',
     text: `I will propose up to ${input.maxPieces} ${plural(input.maxPieces, 'piece', 'pieces')} a day${weekendClause}.${clipClause}`,
   })
@@ -231,7 +256,7 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
   // ── Step 5: the clock ──
   sentences.push({
     id: 'clock',
-    step: 5,
+    step: 6,
     tone: 'note',
     text: `The card lands at ${morning} ${zone} time and you have until ${deadline} to change anything.`,
   })
@@ -247,7 +272,7 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
         : ''
   sentences.push({
     id: 'silence',
-    step: 5,
+    step: 6,
     tone: 'note',
     text:
       `If nobody answers by ${deadline}, what I proposed goes out as it stands — except anything `
@@ -259,14 +284,14 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
   if (!input.publishEnabled) {
     sentences.push({
       id: 'posting',
-      step: 5,
+      step: 6,
       tone: 'note',
       text: 'I will not post anything myself. Every finished piece waits in the workspace for you to publish.',
     })
   } else if (!input.instagramConnected) {
     sentences.push({
       id: 'posting',
-      step: 5,
+      step: 6,
       tone: 'warn',
       text:
         `Nothing will post until Instagram is connected. Until then the plan still runs and the `
@@ -275,7 +300,7 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
   } else {
     sentences.push({
       id: 'posting',
-      step: 5,
+      step: 6,
       tone: 'note',
       text: `Posting to Instagram at ${joinPlainList(slots)}.`,
     })
@@ -287,13 +312,13 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
     onClasses.length > 0
       ? {
           id: 'off_limits',
-          step: 3,
+          step: 4,
           tone: 'note',
           text: `I will not touch ${joinPlainList(onClasses.map((key) => OFF_LIMITS_PROMPTS[key].reviewPhrase))}.`,
         }
       : {
           id: 'off_limits',
-          step: 3,
+          step: 4,
           tone: 'warn',
           // A real answer, and one worth reading twice before saving: it means a war story or a
           // named defendant can reach the card.
@@ -305,7 +330,7 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
   if (extra) {
     sentences.push({
       id: 'off_limits_extra',
-      step: 3,
+      step: 4,
       tone: 'note',
       text: `You have also asked me never to cover: ${extra}`,
     })
@@ -319,13 +344,13 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
       input.hasGuideline
         ? {
             id: 'guideline_mirror',
-            step: 3,
+            step: 4,
             tone: 'note',
             text: 'These also go into your brand book, so the writer sees them and not just the planner.',
           }
         : {
             id: 'guideline_mirror',
-            step: 3,
+            step: 4,
             tone: 'warn',
             text:
               'This workspace has no brand book yet, so these are kept on the routine only. The '
@@ -339,7 +364,7 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
     input.clearedFootageHandles.length > 0
       ? {
           id: 'footage',
-          step: 4,
+          step: 3,
           tone: 'note',
           text:
             `I can pull clips from ${joinPlainList(input.clearedFootageHandles)}, where you have `
@@ -347,7 +372,7 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
         }
       : {
           id: 'footage',
-          step: 4,
+          step: 3,
           tone: 'note',
           text:
             'You have not cleared any accounts for footage, so every clip waits for a human and '

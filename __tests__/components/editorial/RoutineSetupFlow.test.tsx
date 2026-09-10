@@ -18,7 +18,7 @@ const push = vi.fn()
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
 
 import { RoutineSetupFlow } from '@/components/editorial/RoutineSetupFlow'
-import { ROUTINE_DEFAULTS, OFF_LIMITS_KEYS } from '@/lib/editorial/types'
+import { ROUTINE_DEFAULTS, OFF_LIMITS_KEYS, WATCHED_ACCOUNTS_MAX } from '@/lib/editorial/types'
 import { OFF_LIMITS_PROMPTS, ROUTINE_OFF_LIMITS_PREFIX } from '@/lib/editorial/off-limits'
 
 const WS = '11111111-1111-4111-8111-111111111111'
@@ -149,8 +149,55 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('the default path is SIX taps and no typing', () => {
-  it('Next, Next, Next, Next, Review, Save — and the body is the defaults', async () => {
+/**
+ * ENG-596 — the watch list is its own step, and it says its own cap.
+ *
+ * It used to sit at the bottom of "Formats and footage" under a heading about reels, and the only
+ * cap on it was `.max(20)` on the route — so a 21st row returned 400 for the WHOLE save, with
+ * nothing on screen naming the cause. A client lost every other answer on the form to a limit they
+ * were never shown.
+ */
+describe('Accounts we watch (ENG-596)', () => {
+  async function toWatchlist() {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'Accounts we watch' })
+  }
+
+  it('sits between what we read and the ban list', async () => {
+    await toWatchlist()
+    expect(screen.getByText(/Step 3 of 6 · Accounts we watch/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Add an account/ })).toBeInTheDocument()
+  })
+
+  it('stops at the cap, and says so before the save does', async () => {
+    await toWatchlist()
+    const add = screen.getByRole('button', { name: /Add an account/ })
+    for (let i = 0; i < WATCHED_ACCOUNTS_MAX; i += 1) fireEvent.click(add)
+
+    expect(screen.getAllByLabelText(/^Instagram handle /)).toHaveLength(WATCHED_ACCOUNTS_MAX)
+    expect(screen.getByRole('button', { name: /Add an account/ })).toBeDisabled()
+    expect(screen.getByText(new RegExp(`${WATCHED_ACCOUNTS_MAX} accounts`))).toBeInTheDocument()
+  })
+
+  it('a new row claims no footage licence', async () => {
+    // A licence should be an act, not what happens when somebody clicks Add. The note field only
+    // appears once the client explicitly ticks "we may use their clips".
+    await toWatchlist()
+    fireEvent.click(screen.getByRole('button', { name: /Add an account/ }))
+    expect(screen.getByLabelText('Read posts for ideas 1')).toBeChecked()
+    expect(screen.getByLabelText('We may use their clips 1')).not.toBeChecked()
+    expect(screen.queryByLabelText('How do we have permission 1')).not.toBeInTheDocument()
+  })
+})
+
+describe('the default path is SEVEN taps and no typing', () => {
+  // ENG-596 — one more tap than before, because the watch list is its own step now. The count is
+  // asserted rather than inferred: "everything is already answered" is the whole promise of this
+  // wizard, and a step that quietly demands typing breaks it without breaking a heading assertion.
+  it('Next ×5, Review, Save — and the body is the defaults', async () => {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
 
@@ -163,16 +210,18 @@ describe('the default path is SIX taps and no typing', () => {
     tap(/^Next$/)
     await screen.findByRole('heading', { name: 'What to read' })
     tap(/^Next$/)
+    await screen.findByRole('heading', { name: 'Accounts we watch' })
+    tap(/^Next$/)
     await screen.findByRole('heading', { name: 'Off limits' })
     tap(/^Next$/)
-    await screen.findByRole('heading', { name: 'Formats and footage' })
+    await screen.findByRole('heading', { name: 'Formats' })
     tap(/^Next$/)
     await screen.findByRole('heading', { name: 'When' })
     tap(/^Review$/)
     await screen.findByRole('heading', { name: 'Here is what I will do' })
     tap(/^Save and start$/)
 
-    expect(taps).toBe(6)
+    expect(taps).toBe(7)
 
     await waitFor(() => {
       expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true)
@@ -201,7 +250,7 @@ describe('the default path is SIX taps and no typing', () => {
   it('lands on a confirmation that names what happened, not a bare tick', async () => {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    for (const name of [/^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Review$/, /^Save and start$/]) {
+    for (const name of [/^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Review$/, /^Save and start$/]) {
       fireEvent.click(screen.getByRole('button', { name }))
     }
     await screen.findByRole('heading', { name: 'Your newsroom is set up' })
@@ -255,6 +304,8 @@ describe('every step shows what the platform already knows', () => {
     await ready()
     fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
     fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    // ENG-596 — a third Next: the watch list is its own step between "What to read" and "Off limits".
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'Off limits' })
 
     expect(screen.getByText('Your brand book already says never to cover')).toBeInTheDocument()
@@ -265,7 +316,7 @@ describe('every step shows what the platform already knows', () => {
     mockFetch(context({ instagramConnected: false, instagramUsername: null }))
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    for (let i = 0; i < 4; i += 1) fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    for (let i = 0; i < 5; i += 1) fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'When' })
 
     expect(screen.getByText(/Instagram is not connected, so nothing will post/)).toBeInTheDocument()
@@ -283,6 +334,8 @@ describe('the off-limits step', () => {
     await ready()
     fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
     fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    // ENG-596 — a third Next: the watch list is its own step between "What to read" and "Off limits".
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'Off limits' })
 
     for (const key of OFF_LIMITS_KEYS) {
@@ -296,6 +349,8 @@ describe('the off-limits step', () => {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
     fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    // ENG-596 — a third Next: the watch list is its own step between "What to read" and "Off limits".
     fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'Off limits' })
 
@@ -323,6 +378,8 @@ describe('the off-limits step', () => {
     await ready()
     fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
     fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    // ENG-596 — a third Next: the watch list is its own step between "What to read" and "Off limits".
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'Off limits' })
 
     expect(screen.getByLabelText('Anything else we should never cover?')).toBeDisabled()
@@ -334,14 +391,14 @@ describe('the review page', () => {
   async function toReview() {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    for (let i = 0; i < 4; i += 1) fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    for (let i = 0; i < 5; i += 1) fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
     fireEvent.click(await screen.findByRole('button', { name: /^Review$/ }))
     await screen.findByRole('heading', { name: 'Here is what I will do' })
   }
 
   it('describes the routine in sentences a client can read', async () => {
     await toReview()
-    expect(screen.getByText(/You cover UAE business\./)).toBeInTheDocument()
+    expect(screen.getByText(/I will weigh UAE business alongside the beat I already know/)).toBeInTheDocument()
     expect(screen.getByText(/Each morning I will read Khaleej Times — UAE/)).toBeInTheDocument()
     expect(
       screen.getByText(/The card lands at 08:30 Dubai time and you have until 11:00/),
@@ -381,6 +438,8 @@ describe('the EDIT path', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
     fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    // ENG-596 — a third Next: the watch list is its own step between "What to read" and "Off limits".
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'Off limits' })
 
     // The stored object has only `war_conflict: false`; the three it does not mention default to ON.
@@ -394,7 +453,7 @@ describe('the EDIT path', () => {
     )
 
     fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'Formats and footage' })
+    await screen.findByRole('heading', { name: 'Formats' })
     fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'When' })
     // Seconds stripped, so the time controls can show the stored value at all.
@@ -410,7 +469,7 @@ describe('the EDIT path', () => {
     mockFetch(context({ routine: { ...savedRoutine, status: 'paused' } }))
     render(<RoutineSetupFlow workspaceId={WS} />)
     await screen.findByRole('heading', { name: 'Your daily routine' })
-    for (let i = 0; i < 4; i += 1) fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    for (let i = 0; i < 5; i += 1) fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
     fireEvent.click(await screen.findByRole('button', { name: /^Review$/ }))
     expect(await screen.findByText(/This routine is paused/)).toBeInTheDocument()
   })
@@ -423,7 +482,7 @@ describe('the phone', () => {
     await ready()
     expect(screen.queryByText(/bigger screen/i)).not.toBeInTheDocument()
     expect(screen.getByRole('progressbar')).toBeInTheDocument()
-    expect(screen.getByText(/Step 1 of 5 · Your beat/)).toBeInTheDocument()
+    expect(screen.getByText(/Step 1 of 6 · Your beat/)).toBeInTheDocument()
   })
 })
 

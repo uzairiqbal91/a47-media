@@ -556,6 +556,19 @@ export type OffLimitsPatch = z.infer<typeof offLimitsPatchSchema>
  * `permission_note` is where that record lives, and `added_by`/`added_at` are who claimed it and
  * when. An account NOT on this list is a human decision, never an automatic fetch.
  */
+/**
+ * ENG-596 — how many accounts one workspace may watch.
+ *
+ * Ten, per Andre 2026-09-10, sized against what a morning can afford to poll rather than what a
+ * form can hold: each account is one Apify run every morning.
+ *
+ * ⚠ IT LIVES HERE SO THE WIZARD CAN SAY IT. Before this the ONLY cap was `.max(20)` on the route,
+ * which meant a 21st row returned 400 for the WHOLE save with nothing on screen naming the cause —
+ * a client lost every other answer on the form to a limit they were never shown. A cap the UI
+ * cannot read is a cap that only ever arrives as a failure.
+ */
+export const WATCHED_ACCOUNTS_MAX = 10
+
 export const clearedFootageAccountSchema = z.object({
   platform: z.literal('instagram'),
   handle: z.string().min(1).max(200),

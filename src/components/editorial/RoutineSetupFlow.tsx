@@ -49,10 +49,17 @@ import type {
   PrimaryBeatsOutcome,
 } from '@/lib/editorial/routine-setup'
 
-import { StepBeat, StepFormats, StepOffLimits, StepReading, StepWhen } from './RoutineSetupSteps'
+import {
+  StepBeat,
+  StepFormats,
+  StepOffLimits,
+  StepReading,
+  StepWatchlist,
+  StepWhen,
+} from './RoutineSetupSteps'
 import { RoutineChangeHistory } from './RoutineChangeHistory'
 
-const STEPS: RoutineSetupStep[] = [1, 2, 3, 4, 5]
+const STEPS: RoutineSetupStep[] = [1, 2, 3, 4, 5, 6]
 
 interface SaveOutcome {
   feedChanges: FeedChange[]
@@ -282,7 +289,7 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
         <p className="mt-1 text-sm text-muted-foreground">
           {context.routine
             ? 'Change any of it. Saving updates the routine you already have.'
-            : 'Five short questions. Everything is already answered — change what is wrong.'}
+            : 'Six short questions. Everything is already answered — change what is wrong.'}
         </p>
       </header>
 
@@ -326,12 +333,15 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
             />
           )}
           {step === 3 && (
-            <StepOffLimits workspaceId={workspaceId} draft={draft} patch={patch} context={context} />
+            <StepWatchlist workspaceId={workspaceId} draft={draft} patch={patch} context={context} />
           )}
           {step === 4 && (
+            <StepOffLimits workspaceId={workspaceId} draft={draft} patch={patch} context={context} />
+          )}
+          {step === 5 && (
             <StepFormats workspaceId={workspaceId} draft={draft} patch={patch} context={context} />
           )}
-          {step === 5 && <StepWhen workspaceId={workspaceId} draft={draft} patch={patch} context={context} />}
+          {step === 6 && <StepWhen workspaceId={workspaceId} draft={draft} patch={patch} context={context} />}
 
           <div className="mt-8 flex items-center justify-between gap-3 border-t border-border pt-5">
             <Button
@@ -345,9 +355,9 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
             </Button>
             <Button
               type="button"
-              onClick={() => setStep(step === 5 ? 'review' : STEPS[stepIndex + 1])}
+              onClick={() => setStep(step === 6 ? 'review' : STEPS[stepIndex + 1])}
             >
-              {step === 5 ? 'Review' : 'Next'}
+              {step === 6 ? 'Review' : 'Next'}
               <ArrowRight className="ml-1 h-4 w-4" aria-hidden="true" />
             </Button>
           </div>
@@ -448,7 +458,7 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
           )}
 
           <div className="mt-8 flex items-center justify-between gap-3 border-t border-border pt-5">
-            <Button type="button" variant="ghost" onClick={() => setStep(5)}>
+            <Button type="button" variant="ghost" onClick={() => setStep(6)}>
               <ArrowLeft className="mr-1 h-4 w-4" aria-hidden="true" />
               Back
             </Button>
