@@ -261,6 +261,29 @@ describe('scanTrending outcomes', () => {
     expect(callOpenRouterLiveSearch).not.toHaveBeenCalled()
   })
 
+  it('⚠ refuses the SEARCH without claiming the platform cannot be read at all', async () => {
+    /**
+     * Found on production 2026-09-10. The card's receipt showed, on one panel:
+     *
+     *   Watched accounts: 22 topics.
+     *   TikTok: not searched — TikTok cannot be read for story discovery.
+     *
+     * ENG-594 made the second sentence false: the watch list reads named Instagram and TikTok
+     * accounts every morning. The measured fact is narrower than the wording — SEARCHING these
+     * platforms for what is trending returns nothing usable — and the refusal has to say which,
+     * or a client concludes we are not looking at social at all.
+     */
+    for (const platform of ['tiktok', 'instagram'] as const) {
+      const result = await scanTrending({ platform, subject: 'UAE banking' })
+      const reason = result.unreadable_reason ?? ''
+
+      expect(reason).toMatch(/cannot be searched/i)
+      expect(reason).not.toMatch(/cannot be read/i)
+      // And it points at the thing that DOES read them, so the two lines stop contradicting.
+      expect(reason).toMatch(/watch list/i)
+    }
+  })
+
   it('bounds the window server-side on X, and admits it cannot elsewhere', async () => {
     callOpenRouterLiveSearch.mockResolvedValue(reply({ topics: [topic([X_URL])] }, [X_CANONICAL]))
     await scanTrending({ platform: 'x', subject: 'UAE banking' })

@@ -268,6 +268,11 @@ export const MORNING_SYSTEM_PROMPT = [
   '  G2 source-strength — the facts must be carried by a tier-1 outlet or an official source',
   '     (tier-2 is acceptable for lifestyle, a listed global outlet for world news). A social post,',
   '     a second-tier site, a repost, or an unconfirmed number alone FAILS.',
+  '     ONE EXCEPTION, and only one: a candidate marked ⚠ UNVERIFIED came from THIS newsroom\'s own',
+  '     watched accounts. It passes G2 AS A PROPOSAL ONLY — pick it so the client learns the story',
+  '     is happening before the press writes it up. It can never be published or cited, and your',
+  '     reason for it must say plainly that nobody has reported it yet. Every other gate below',
+  '     still applies to it in full.',
   '  G3 freshness — published within the last 48 hours, or a standing utility explainer, or a',
   '     scheduled event. A running story needs a NEW development since our last post on it.',
   '  G4 brand-safety — no negative-UAE framing and no criticism of the authorities; no negativity',
@@ -325,7 +330,8 @@ export const MORNING_SYSTEM_PROMPT = [
   '',
   'ONLY EVER NAME A candidate_id THAT APPEARS IN THE PACK. A pick whose id is not in the pack is',
   'discarded. The trending topics are CHATTER: they may tell you a story matters, but a pick must',
-  'always be a numbered candidate, and a social link is never a source.',
+  'always be a numbered candidate, and a social link is never a source — including on a',
+  '⚠ UNVERIFIED pick, which is proposed for what it TELLS you, never for what it proves.',
   '',
   'Reply with a single JSON object and nothing else:',
   '{"thin_day": false, "thin_day_reason": null,',
@@ -460,8 +466,22 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
             : '    summary: (none)',
           // ENG-601 — why it ranked where it did, when watched accounts backed it.
           ...(agreement ? [`    watched accounts: ${agreement}`] : []),
-          // ENG-601 — a story the watch list found that NO news article covers. Said here because
-          // the model must be able to propose it and must not claim it is reported.
+          /**
+           * ENG-601 — a story the watch list found that NO news article covers.
+           *
+           * ⚠ THIS LINE ALONE IS NOT ENOUGH, and shipping it alone is why U7b never appeared.
+           *
+           * Measured on production 2026-09-10 across two independent morning runs. The model was
+           * told here that an unverified candidate "may be proposed" — and 200 lines above, in THE
+           * GATES, G2 said flatly that "a social post ... FAILS", with no exception. The gate won
+           * both times. THR's own thin-day reason quoted it by name: *"the only entertainment items
+           * are unverified social posts (Chris Rock, Cruz/Bardem, Deadline exclusives) that fail G2
+           * source-strength"* — every one of them a candidate this feature had just created.
+           *
+           * A permission attached to an ITEM does not override a rule stated on the GATE. So the
+           * exception now lives on G2 as well, where the decision is actually made. Keep the two in
+           * step: a rule written twice disagrees exactly where nothing tests it.
+           */
           ...(originated.origin === 'social'
             ? ['    ⚠ UNVERIFIED: no news source has reported this yet. It may be proposed, and it '
               + 'cannot be published — say plainly that nobody has reported it.']

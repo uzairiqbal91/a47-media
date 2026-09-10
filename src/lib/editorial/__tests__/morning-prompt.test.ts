@@ -292,6 +292,34 @@ describe('MORNING_SYSTEM_PROMPT — the playbook\'s rules, in the playbook\'s or
   it('says the chatter is never a source', () => {
     expect(MORNING_SYSTEM_PROMPT).toMatch(/a social link is never a source/)
   })
+
+  it('⚠ states the UNVERIFIED exception ON G2, where the gate decision is made', () => {
+    /**
+     * Measured on production 2026-09-10, twice, on two different workspaces.
+     *
+     * U7 marked a watch-list-only story "⚠ UNVERIFIED: ... It may be proposed" in the CANDIDATE
+     * block — and G2, stated 200 lines earlier, said "A social post ... FAILS" with no exception.
+     * The gate won both times, so no social-origin story ever became a pick and U7b's box could
+     * not render at all. THR's thin-day reason named the gate: the only entertainment items "fail
+     * G2 source-strength" — every one of them a candidate this feature had just created.
+     *
+     * The permission has to be readable at the point of decision, not only on the item.
+     */
+    const gates = MORNING_SYSTEM_PROMPT.slice(
+      MORNING_SYSTEM_PROMPT.indexOf('G2 source-strength'),
+      MORNING_SYSTEM_PROMPT.indexOf('G3 freshness'),
+    )
+    expect(gates).toMatch(/UNVERIFIED/)
+    expect(gates).toMatch(/PROPOSAL ONLY/)
+    // And the exception must not quietly become a licence to publish one.
+    expect(gates).toMatch(/never be published or cited/)
+  })
+
+  it('keeps the source rule true for an unverified pick — proposing is not sourcing', () => {
+    // The safety property this whole unit rests on. `sourcesForCandidate` returns [] for every
+    // social host regardless, but the prompt must not imply otherwise either.
+    expect(MORNING_SYSTEM_PROMPT).toMatch(/never for what it proves/)
+  })
 })
 
 describe('morningResponseSchema', () => {
