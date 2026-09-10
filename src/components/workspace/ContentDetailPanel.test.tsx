@@ -25,6 +25,7 @@ function detailResponse(content: unknown) {
     generatedImageUrls: [],
     renderVariants: [] as CarouselRenderVariant[],
     infographicImage: null,
+    heroImage: null,
     audioFile: null,
     videoUrl: null,
     videoStatus: null,
@@ -220,6 +221,136 @@ describe('ContentDetailPanel text branch (U1)', () => {
 })
 
 describe('ContentDetailPanel carousel review', () => {
+  it('downloads a hero image through the authorized endpoint using the server filename', async () => {
+    const detail = {
+      ...detailResponse({ content: { body: 'Article body.' } }),
+      heroImage: { image_url: 'https://example.com/hero.png', status: 'ready' },
+    }
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') {
+        return new Response(JSON.stringify(detail), { status: 200 })
+      }
+      if (url === '/api/content-feed/co-1/images/download?kind=hero') {
+        return new Response('image-bytes', {
+          status: 200,
+          headers: { 'content-disposition': 'attachment; filename="test-article-hero.png"' },
+        })
+      }
+      return new Response(null, { status: 404 })
+    })
+    global.fetch = fetchMock as unknown as typeof fetch
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:hero')
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Download hero image' }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      '/api/content-feed/co-1/images/download?kind=hero',
+      { headers: { Accept: 'application/octet-stream' } },
+    ))
+    await waitFor(() => expect(click).toHaveBeenCalled())
+    const anchor = click.mock.instances.at(-1) as HTMLAnchorElement | undefined
+    expect(anchor?.download).toBe('test-article-hero.png')
+  })
+
+  it('downloads an infographic through the authorized endpoint', async () => {
+    const detail = {
+      ...detailResponse({}),
+      formatName: 'Infographic',
+      formatCategory: 'infographic',
+      infographicImage: {
+        image_url: 'https://example.com/graphic.png',
+        status: 'ready',
+        caption: null,
+        error: null,
+      },
+    }
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') {
+        return new Response(JSON.stringify(detail), { status: 200 })
+      }
+      if (url === '/api/content-feed/co-1/images/download?kind=infographic') {
+        return new Response('graphic-bytes', {
+          status: 200,
+          headers: { 'content-disposition': 'attachment; filename="test-article-graphic.png"' },
+        })
+      }
+      return new Response(null, { status: 404 })
+    })
+    global.fetch = fetchMock as unknown as typeof fetch
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:graphic')
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Download graphic' }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      '/api/content-feed/co-1/images/download?kind=infographic',
+      { headers: { Accept: 'application/octet-stream' } },
+    ))
+  })
+
+  it('downloads selected slides, alternate slides, and the complete selected carousel ZIP', async () => {
+    const detail = carouselDetailResponse()
+    const baseVariant: CarouselRenderVariant = {
+      id: 'variant-selected', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'html_css', status: 'pass', attemptNumber: 1, isSelected: true,
+      imageUrls: detail.generatedImageUrls, qaSnapshot: detail.carouselQa, renderMetadata: { expected_count: 2 },
+      model: null, promptVersion: 'v1', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+    }
+    detail.renderVariants = [
+      baseVariant,
+      {
+        ...baseVariant,
+        id: 'variant-alternate', method: 'ai_reference', isSelected: false,
+        imageUrls: ['https://example.com/alternate-1.png', 'https://example.com/alternate-2.png'],
+      },
+    ]
+    const downloadUrls: string[] = []
+    global.fetch = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
+      if (url.endsWith('/export-canva')) {
+        return new Response(JSON.stringify({ classification: 'layered' }), { status: 200 })
+      }
+      if (url.includes('/images/download')) {
+        downloadUrls.push(url)
+        return new Response('download', {
+          status: 200,
+          headers: { 'content-disposition': 'attachment; filename="download.bin"' },
+        })
+      }
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:carousel')
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+
+    const zip = await screen.findByRole('button', { name: 'Download all carousel images as ZIP' })
+    await waitFor(() => expect(zip).toBeEnabled())
+    fireEvent.click(zip)
+    fireEvent.click(screen.getByRole('button', { name: 'Download slide 1' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Download ai_reference slide 1' }))
+
+    await waitFor(() => expect(downloadUrls).toHaveLength(3))
+    expect(downloadUrls).toContain('/api/content-feed/co-1/images/download-all?variantId=variant-selected')
+    expect(downloadUrls).toContain('/api/content-feed/co-1/images/download?kind=carousel&position=1&variantId=variant-selected')
+    expect(downloadUrls).toContain('/api/content-feed/co-1/images/download?kind=carousel&position=1&variantId=variant-alternate')
+  })
+
+  it('disables the carousel ZIP until every aligned slide is ready', async () => {
+    const detail = carouselDetailResponse()
+    detail.carouselCopy!.slides![1].content!.image_url = ''
+    detail.generatedImageUrls[1] = ''
+    global.fetch = vi.fn(async () => new Response(JSON.stringify(detail), { status: 200 })) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+
+    expect(await screen.findByText('1 of 2 slides ready')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Download all carousel images as ZIP' })).toBeDisabled()
+  })
+
   it('explains review reasons in plain language and retries the flagged slide', async () => {
     const detail = carouselDetailResponse()
     const fetchMock = vi
