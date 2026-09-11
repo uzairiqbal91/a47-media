@@ -223,6 +223,14 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
 
   const verdict = checkFormat(output, expected, slideCountFor(item))
   if (!verdict.ok) {
+    // ENG-615 — a carousel that failed because slides did not render gets the per-slide truth from
+    // the render variant, replacing "no rendered images" with "slide 2 was refused by the image
+    // model's safety filter". Lazy (only on failure) and best-effort — a read failure leaves the
+    // count-based `got` in place. The verdict CODE and the settle OUTCOME are unchanged.
+    const got =
+      (expected === 'carousel' || expected === 'single_card')
+        ? (await describeRenderShortfall(ctx.service, output.id)) ?? verdict.got
+        : verdict.got
     await recordEvent(ctx.service, {
       planId: entry.plan.id,
       itemId: item.id,
@@ -231,7 +239,7 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
       actorKind: 'system',
       payload: {
         expected: formatSentence(expected, slideCountFor(item)),
-        got: verdict.got,
+        got,
         content_output_id: output.id,
         headline: item.headline,
       },
@@ -240,7 +248,7 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
       ctx,
       entry,
       verdict.code,
-      `we asked for ${formatSentence(expected, slideCountFor(item))} and got ${verdict.got}`,
+      `we asked for ${formatSentence(expected, slideCountFor(item))} and got ${got}`,
     )
     return failed === 'failed' ? 'format_mismatch' : failed
   }
@@ -503,6 +511,69 @@ function describeOutput(images: number, slides: number, videoUrl: string | null)
   if (images === 0 && slides === 0) return 'a piece with no slides at all'
   if (images === 0) return `${slides} written slides but no rendered images`
   return images === 1 ? 'a single image' : `${images} rendered slides`
+}
+
+/**
+ * ENG-615 — when a carousel is short, name WHICH slide and WHY, from the render variant's own record.
+ *
+ * `describeOutput` can only count: "2 written slides but no rendered images" is what a client read
+ * over a card whose slide 2 was refused by the image model's safety filter while slide 1 rendered
+ * fine. The truth is per-slide and lives in `content_render_variants.qa_snapshot.slides[i]`, which
+ * `content_outputs` does not carry until a variant is SELECTED — and a short render is never
+ * selected. So this reads it directly and turns the failed slides into a sentence.
+ *
+ * Read lazily (only on a failed verdict) and off the SELECTED variant, newest as the fallback: the
+ * regenerate-slide route re-renders through the html path and overwrites `content_outputs` WITHOUT
+ * creating a variant row, so a repaired carousel keeps the failed ai_reference row as its newest —
+ * `is_selected` is what tracks the shipped one.
+ */
+async function describeRenderShortfall(
+  service: SupabaseClient,
+  contentOutputId: string,
+): Promise<string | null> {
+  // Best-effort, as the caller documents: a PostgREST `{error}` returns null, and a network-level
+  // rejection is caught here rather than thrown out of the settlement tick.
+  let data: unknown
+  try {
+    const res = await service
+      .from('content_render_variants')
+      .select('qa_snapshot, is_selected, created_at')
+      .eq('content_output_id', contentOutputId)
+      .order('created_at', { ascending: false })
+    if (res.error) return null
+    data = res.data
+  } catch {
+    return null
+  }
+  if (!Array.isArray(data) || data.length === 0) return null
+
+  const rows = data as Array<{ qa_snapshot?: unknown; is_selected?: boolean }>
+  const chosen = rows.find((row) => row.is_selected) ?? rows[0]
+  const snapshot = (chosen.qa_snapshot ?? null) as
+    | { renderedCount?: unknown; expectedCount?: unknown; slides?: unknown }
+    | null
+  if (!snapshot) return null
+
+  const slides = Array.isArray(snapshot.slides) ? (snapshot.slides as Array<Record<string, unknown>>) : []
+  const failed = slides.filter((slide) => slide?.status === 'failed')
+  if (failed.length === 0) return null
+
+  const rendered = Number(snapshot.renderedCount)
+  const expected = Number(snapshot.expectedCount)
+  const head =
+    Number.isFinite(rendered) && Number.isFinite(expected)
+      ? `${rendered} of ${expected} slides rendered`
+      : `${slides.length - failed.length} of ${slides.length} slides rendered`
+
+  const reasons = failed.map((slide) => {
+    const position = Number(slide.position)
+    const codes = Array.isArray(slide.reason_codes) ? (slide.reason_codes as unknown[]) : []
+    const label = codes.includes('image_model_refused')
+      ? 'was refused by the image model’s safety filter'
+      : 'could not be rendered'
+    return `slide ${Number.isFinite(position) ? position : '?'} ${label}`
+  })
+  return `${head} — ${reasons.join('; ')}`
 }
 
 async function failStale(ctx: SweepContext, entry: SweepItem, detail: string): Promise<SettleOutcome> {

@@ -87,6 +87,10 @@ export function actionForRefusal(code: PublishRefusalCode, submitted?: 'unknown'
     case 'compliance_blocked':
       // A regulated client's piece needs its independent approver. Not broken — waiting.
       return { kind: 'held', reason: HELD_REASONS.complianceApprovalRequired }
+    case 'template_fallback_review':
+      // ENG-615 — a slide fell back to the brand template; the routine holds the mixed-look carousel
+      // for a person to see before it goes out. Not broken — waiting.
+      return { kind: 'held', reason: HELD_REASONS.templateFallbackNeedsReview }
     case 'already_in_flight':
       return { kind: 'observe' }
     case 'provider_error':

@@ -1385,6 +1385,90 @@ async function saveSlideUrls(
   return qaSnapshot
 }
 
+export interface HtmlFallbackSlideResult {
+  /** The posted slide: satori background + scrim + text + logo, flattened. */
+  composite: Buffer
+  /** The clean, text-free background alone — persisted so the Canva export layers editable text on
+   *  THIS instead of OCR-reconstructing one from the composite. */
+  background: Buffer
+}
+
+/**
+ * ENG-615 — compose ONE slide with the satori template, writing nothing.
+ *
+ * The AI-reference renderer calls this when its image model refuses a slide (or fails to render it):
+ * that slide is composed here from the same brand template the `html_css` renderer uses, so the
+ * piece completes with a template-styled slide in the gap instead of the whole card being thrown
+ * away. Andre's 2026-09-11 decision — the refused prompt never leaves the provider that refused it,
+ * which the model-fallback ladder would have violated (its "no provider-shopping" invariant), and a
+ * court/crime story does not need an illustration to be a card.
+ *
+ * ── Deliberately NOT the loop's compose ──
+ * `renderHtmlCarouselForRun`'s per-slide loop runs up to two `rewriteCarouselCopyToFit` LLM passes
+ * to fit copy. This does not: the slide's per-image-model budget is already spent by the refusal,
+ * and two more model calls per rescued slide would blow the 300s render ceiling. It lays out once
+ * and composes. A refused slide observed overflowing is a follow-up, not this rescue path.
+ *
+ * ── Touches no rows, mutates no shared state ──
+ * The AI renderer runs {@link CAROUSEL_AI_MAX_CONCURRENCY} workers over ONE shared
+ * `context.input.slides`; `normalizeCarouselCopyForSlots` mutates the slide it is given, so this
+ * works on a shallow CLONE. Persistence (uploads, `content_outputs`, the variant row) stays with
+ * the caller, position-aligned.
+ */
+export async function composeHtmlFallbackSlide(params: {
+  context: HtmlCarouselContext
+  slide: CarouselRenderSlide
+  logo?: Buffer
+}): Promise<HtmlFallbackSlideResult> {
+  const { context, logo } = params
+  // Clone: normalizeCarouselCopyForSlots mutates, and this slide is shared across concurrent workers.
+  const slide: CarouselRenderSlide = { ...params.slide }
+  const theme = context.input.theme
+  const copySlots = resolveCarouselCopySlots(context.input.styleProfile, slide, {
+    hasBrandMark: Boolean(theme.brandMarkUrl?.trim()),
+    copySample: `${slide.headline} ${slide.body ?? ''}`,
+    canvas: { width: context.input.width, height: context.input.height },
+  })
+  const slideTheme = resolveArchetypeRenderTheme(theme, copySlots.archetype)
+  const normalized = normalizeCarouselCopyForSlots(slide, context.input.styleProfile)
+  if (normalized.changed) {
+    slide.headline = normalized.headline
+    slide.body = normalized.body
+    slide.highlightPhrase = normalized.highlightPhrase
+  }
+
+  let background: Buffer | undefined
+  const bgUrl = slide.resolvedImageUrl
+  if (bgUrl) {
+    if (bgUrl.startsWith('data:')) {
+      background = Buffer.from(bgUrl.slice(bgUrl.indexOf(',') + 1), 'base64')
+    } else {
+      const downloaded = await downloadImageAsBase64(bgUrl).catch(() => null)
+      if (downloaded) background = Buffer.from(downloaded.base64, 'base64')
+    }
+  }
+
+  const referenceLayout = resolveCarouselReferenceEntry(context.input.styleProfile, slide)?.layout
+  return composeSatoriCarouselSlide({
+    slide: {
+      headline: slide.headline,
+      body: slide.body,
+      highlightPhrase: slide.highlightPhrase,
+      eyebrow: slide.eyebrow,
+    },
+    archetype: copySlots.archetype,
+    headlineSlot: copySlots.headline,
+    bodySlot: copySlots.body,
+    theme: slideTheme,
+    width: context.input.width,
+    height: context.input.height,
+    background,
+    logo,
+    referenceLayout,
+    safeArea: copySlots.safeArea,
+  })
+}
+
 export async function renderHtmlCarouselForRun(
   runId: string,
   serviceClient: SupabaseClient,

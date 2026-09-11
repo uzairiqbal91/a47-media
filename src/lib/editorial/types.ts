@@ -390,6 +390,14 @@ export const HELD_REASONS = {
   /** ENG-534. The routine's `publish_enabled` is off — pieces are made but nothing goes out. */
   publishingDisabled: 'publishing_disabled',
   /**
+   * ENG-615. One slide was refused by the image model (or failed to render) and was drawn with the
+   * brand template instead. The piece is FINE and shippable, but nobody has seen the mixed-look
+   * carousel — the routine confirmed the story before it was made — so an unattended publish stops
+   * here for a person to look. An operator publishing from the workspace has seen it and is not
+   * gated.
+   */
+  templateFallbackNeedsReview: 'template_fallback_needs_review',
+  /**
    * ENG-534. The connected-account lookup matched MORE than one row. "We could not tell" is not
    * "not connected", and an unattended publisher must not guess which account a client meant.
    */

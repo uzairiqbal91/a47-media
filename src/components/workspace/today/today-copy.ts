@@ -354,6 +354,8 @@ export const HELD_REASON_SENTENCES: Record<string, string> = {
     'Made, but not posted: publishing is switched off for this newsroom.',
   connection_ambiguous:
     'Made, but not posted: more than one Instagram account is connected, and we will not guess which one you meant.',
+  template_fallback_needs_review:
+    'Made, but held for you: the image tool would not draw one slide, so we used your template for it. Have a look before it goes out.',
 }
 
 export function heldSentence(reason: string | null | undefined): string {
