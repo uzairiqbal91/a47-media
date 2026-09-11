@@ -268,8 +268,28 @@ export function carouselSlideKindForPosition(
   return 'news'
 }
 
-function narrativeJob(kind: CarouselSlideKind): string {
-  if (kind === 'cover') return 'State the hook and core development without resolving the whole story.'
+/**
+ * ENG-609 — the brand end card's job, and the one-slide card's.
+ *
+ * The end card is the playbook's closer (logo, a question that echoes the caption's call to
+ * action, a follow line). It is the one slide that must NOT carry the story: a fact on it is a fact
+ * the reader was not promised and the claim gate never saw in that position. When the end card
+ * exists, the slide before it is the LAST story slide and has to finish the story on its own —
+ * for a single card that is the cover, and "complete on one slide" is what the client was told.
+ */
+export const END_CARD_NARRATIVE_JOB =
+  'The brand end card. Headline: a one-line question (4-12 words) that echoes the caption\'s call to action and invites the reader to follow, save or share. Body: a short follow / download line. NO facts, numbers, names or claims from the story — none.'
+
+function narrativeJob(
+  kind: CarouselSlideKind,
+  options?: { endCard?: boolean; position?: number; totalSlides?: number },
+): string {
+  if (options?.endCard && options.position === options.totalSlides) return END_CARD_NARRATIVE_JOB
+  if (kind === 'cover') {
+    return options?.endCard && options.totalSlides === 2
+      ? 'The card: the headline and the COMPLETE fact, self-contained — the reader gets the whole story here, because the next slide is the brand end card and carries none of it.'
+      : 'State the hook and core development without resolving the whole story.'
+  }
   if (kind === 'receipt') return 'Explain the numbers, evidence, transaction, or mechanism.'
   if (kind === 'decode') return 'Explain the supported consequence or why the event matters.'
   if (kind === 'close') return 'Complete the story with a supported takeaway; use a CTA only when the reference does.'
@@ -290,18 +310,30 @@ export function resolveCarouselTextMode(
 export function compileCarouselGenerationCopyContracts(
   profile: CarouselStyleProfile,
   totalSlides: number,
+  /**
+   * ENG-609 — `endCard` makes the LAST position the brand end card. Kind stays `close` (position
+   * N of N already is); the difference travels as the `close_cta` archetype role, which every
+   * resolver below already prefers over kind — the reference's closing slide for the layout, the
+   * `cta` text mode for the body — and which the renderer and the settlement gate read back from
+   * the persisted `copy_policy.archetype_role`. One channel, no new vocabulary.
+   */
+  options?: { endCard?: boolean },
 ): CarouselGenerationCopyContract[] {
   return Array.from({ length: totalSlides }, (_, index) => {
     const position = index + 1
     const kind = carouselSlideKindForPosition(position, totalSlides)
-    const slots = resolveCarouselCopySlots(profile, { position, kind })
-    const semanticPattern = resolveCarouselReferenceEntry(profile, { position, kind })
+    const isEndCard = Boolean(options?.endCard) && position === totalSlides && totalSlides >= 2
+    const slide = isEndCard
+      ? { position, kind, styleArchetypeRole: 'close_cta' as const }
+      : { position, kind }
+    const slots = resolveCarouselCopySlots(profile, slide)
+    const semanticPattern = resolveCarouselReferenceEntry(profile, slide)
       ?.layout?.semanticElements?.map((element) => ({
         visualRole: element.role,
         contentKind: element.kind,
         ...(element.intent ? { intent: element.intent } : {}),
       })) ?? []
-    const semanticStyleHints = resolveCarouselSemanticStyleHints(profile, { position, kind })
+    const semanticStyleHints = resolveCarouselSemanticStyleHints(profile, slide)
       .map((style) => ({
         visualRole: style.visualRole,
         contentKind: style.contentKind,
@@ -314,7 +346,11 @@ export function compileCarouselGenerationCopyContracts(
       archetypeId: slots.archetype.id,
       archetypeRole: slots.archetype.role,
       source: slots.source,
-      narrativeJob: narrativeJob(kind),
+      narrativeJob: narrativeJob(kind, {
+        endCard: Boolean(options?.endCard) && totalSlides >= 2,
+        position,
+        totalSlides,
+      }),
       semanticPattern,
       semanticStyleHints,
       headline: {
@@ -654,8 +690,14 @@ export async function prepareCarouselCopyForSlots(params: {
   maxRewriteAttempts?: number
   /** See `rewriteCarouselCopyToFit` — the brand's voice brief, handed to every rewrite. */
   brandVoiceBrief?: string | null
+  /** ENG-609 — the last slide is the brand end card; see `compileCarouselGenerationCopyContracts`. */
+  endCard?: boolean
 }): Promise<PreparedCarouselCopy> {
-  const contract = compileCarouselGenerationCopyContracts(params.profile, params.totalSlides)[params.position - 1]
+  const contract = compileCarouselGenerationCopyContracts(
+    params.profile,
+    params.totalSlides,
+    { endCard: params.endCard },
+  )[params.position - 1]
   const source = {
     headline: params.source.headline.trim(),
     body: params.source.body?.trim() ?? '',

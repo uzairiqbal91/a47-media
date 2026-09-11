@@ -33,6 +33,7 @@ import {
   CUSTOM_TEXT_SPEC,
   INTENT_BOUNDS,
   clampIntentInt,
+  descriptionAsksForSingleCard,
   extractSlideCountFromDescription,
   isTextKind,
   isCarouselFidelityMode,
@@ -1702,8 +1703,19 @@ async function executeGenerateFullPipeline(
   const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
   // QA-022: when the model states a count only in prose ("5-slide carousel") and omits
   // target_slides, recover it from the description — the operator's words beat the preset default.
-  const targetSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
+  // ENG-609 — the brand end card, from the flag OR the words. A "single card" said in prose with
+  // the flag forgotten is the QA-022 shape again; the words count, and they also supply the count
+  // when none was stated (a single card is two slides by definition).
+  const singleCardWords = modality === 'carousel' && descriptionAsksForSingleCard(formatDescription)
+  const explicitSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
+  // An explicit one-slide count outranks the phrase: a model that says "single card" about a
+  // one-image ask but sends target_slides 1 has told us the count it meant, and turning that
+  // into a refusal only nudges it into the two-slide card the operator did not ask for.
+  const endCard = modality === 'carousel'
+    && (args.end_card === true || (singleCardWords && explicitSlides !== 1))
+  const targetSlides = explicitSlides
     ?? (modality === 'carousel' ? extractSlideCountFromDescription(formatDescription) : undefined)
+    ?? (endCard && singleCardWords ? 2 : undefined)
   const targetSeconds = clampIntentInt(args.target_seconds, INTENT_BOUNDS.maxSeconds)
   const textKind = isTextKind(args.text_kind) ? args.text_kind : undefined
   const carouselFidelityMode = isCarouselFidelityMode(args.carousel_fidelity_mode)
@@ -1722,6 +1734,14 @@ async function executeGenerateFullPipeline(
       success: false,
       error:
         'Brand-adapted carousel counts require explicit operator acknowledgement. Explain that slides beyond the selected reference are extrapolated and will not match it position-for-position, then retry with acknowledge_style_count_mismatch: true only if the operator agrees.',
+    }
+  }
+
+  if (endCard && targetSlides !== undefined && targetSlides < 2) {
+    return {
+      success: false,
+      error:
+        'end_card needs at least 2 slides: a single card is target_slides 2 (the card, then the brand end card). For a one-slide post, omit end_card.',
     }
   }
 
@@ -1826,6 +1846,7 @@ async function executeGenerateFullPipeline(
       ...(modality === 'carousel' && carouselStyleMismatchAcknowledged
         ? { carouselStyleMismatchAcknowledged: true }
         : {}),
+      ...(endCard ? { endCard: true as const } : {}),
       ...(modality === 'carousel' && carouselRenderMethod ? { carouselRenderMethod } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }

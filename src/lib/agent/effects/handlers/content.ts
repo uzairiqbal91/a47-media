@@ -91,6 +91,7 @@ import {
   categoryForModality,
   clampIntentInt,
   CUSTOM_TEXT_SPEC,
+  descriptionAsksForSingleCard,
   extractSlideCountFromDescription,
   INTENT_BOUNDS,
   isCarouselFidelityMode,
@@ -725,8 +726,17 @@ async function prepareInputFromArgs(
   const instructions = stringArg(args, 'instructions').slice(0, INTENT_BOUNDS.instructionsMaxChars)
   const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
   // QA-022: a count stated only in prose ("5-slide carousel") still wins over the preset default.
-  const targetSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
+  // ENG-609 — the brand end card, from the flag OR the words (see the chat executor).
+  const singleCardWords = modality === 'carousel' && descriptionAsksForSingleCard(description)
+  const explicitSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
+  // An explicit one-slide count outranks the phrase: a model that says "single card" about a
+  // one-image ask but sends target_slides 1 has told us the count it meant, and turning that
+  // into a refusal only nudges it into the two-slide card the operator did not ask for.
+  const endCard = modality === 'carousel'
+    && (args.end_card === true || (singleCardWords && explicitSlides !== 1))
+  const targetSlides = explicitSlides
     ?? (modality === 'carousel' ? extractSlideCountFromDescription(description) : undefined)
+    ?? (endCard && singleCardWords ? 2 : undefined)
   const targetSeconds = clampIntentInt(args.target_seconds, INTENT_BOUNDS.maxSeconds)
   const textKind = modality === 'text' && isTextKind(args.text_kind)
     ? args.text_kind
@@ -744,6 +754,12 @@ async function prepareInputFromArgs(
   ) {
     throw new Error(
       'Brand-adapted carousel counts require explicit operator acknowledgement. Explain that slides beyond the selected reference are extrapolated and will not match it position-for-position, then retry with acknowledge_style_count_mismatch: true only if the operator agrees.',
+    )
+  }
+
+  if (endCard && targetSlides !== undefined && targetSlides < 2) {
+    throw new Error(
+      'end_card needs at least 2 slides: a single card is target_slides 2 (the card, then the brand end card). For a one-slide post, omit end_card.',
     )
   }
 
@@ -795,6 +811,7 @@ async function prepareInputFromArgs(
       ...(modality === 'carousel' && carouselStyleMismatchAcknowledged
         ? { carouselStyleMismatchAcknowledged: true }
         : {}),
+      ...(endCard ? { endCard: true as const } : {}),
       ...(modality === 'carousel' && carouselRenderMethod ? { carouselRenderMethod } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }

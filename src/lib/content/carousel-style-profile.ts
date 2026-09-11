@@ -525,6 +525,27 @@ export function resolveCarouselReferenceEntry(
     return profile.referenceSequence.find((entry) => entry.slideClass === slideClass)
   }
   if (profile.referenceKind !== 'single_image_seed') {
+    /**
+     * ENG-609 — the brand END CARD borrows the reference deck's closer, not the slide that happens
+     * to share its position number.
+     *
+     * A single card is two slides against a deck of five to ten. Position matching handed slide 2
+     * the reference's SECOND slide — a content layout — and the manifest, which anchors by role,
+     * handed it the closer, so copy budgets and pixels came from two different reference slides
+     * (prod `b0840a1f`, 2026-09-10). Only a slide explicitly marked `close_cta` takes this path:
+     * an ordinary K<N deck keeps position matching, because whether ITS last slide should be a
+     * CTA is a product decision this change does not make. Cover → the card, closer → the end
+     * card, per the 2026-09-11 decision; a deck with no classified closer lends its LAST slide.
+     */
+    if (slide.styleArchetypeRole === 'close_cta') {
+      const closer = profile.referenceSequence.find((entry) =>
+        entry.slideClass === 'closing'
+        || profile.slideArchetypes.find((candidate) => candidate.id === entry.archetypeId)?.role === 'close_cta',
+      )
+      if (closer) return closer
+      const last = profile.referenceSequence[profile.referenceSequence.length - 1]
+      if (last) return last
+    }
     return profile.referenceSequence.find((entry) => entry.position === slide.position)
   }
 
@@ -560,7 +581,18 @@ export function resolveCarouselSlideTextSlots(
   const referenceArchetype = referenceEntry
     ? profile.slideArchetypes.find((candidate) => candidate.id === referenceEntry.archetypeId)
     : undefined
-  const archetype = referenceArchetype ?? resolveCarouselSlideArchetype(profile, slide)
+  // ENG-609 — an END CARD is a close_cta whatever slide it borrowed its geometry from. When the
+  // deck has no classified closer the entry above is its last slide, and letting that slide's
+  // archetype through would make the end card a photo explainer expecting complete prose, and
+  // persist a role the settlement gate cannot recognise. The entry lends its layout boxes; the
+  // role is the caller's. Every profile carries a close_cta archetype
+  // (`ensureCarouselCategoryFallbacks`), so the lookup cannot come back empty.
+  const assertedEndCardArchetype = slide.styleArchetypeRole === 'close_cta'
+    ? profile.slideArchetypes.find((candidate) => candidate.role === 'close_cta')
+    : undefined
+  const archetype = assertedEndCardArchetype
+    ?? referenceArchetype
+    ?? resolveCarouselSlideArchetype(profile, slide)
   const referenceLayout = referenceEntry?.layout
   const slideClass = referenceEntry?.slideClass ?? resolveSlideClassForReferenceSlide(profile, slide)
   const headlineSemanticStyle = referenceLayout

@@ -14,6 +14,7 @@ import {
   PICK_ANGLE_TAG,
   PICK_HEADLINE_TAG,
   PICK_SOURCES_TAG,
+  SINGLE_CARD_RECIPE,
   agentFormatFor,
   buildExecutionInstruction,
   directiveSourceUrls,
@@ -32,10 +33,30 @@ describe('the execution directive (ENG-534)', () => {
     // `format_mismatch` message is built from THIS function, so "we asked for X and got Y" can only
     // stay true while there is one X.
     expect(formatSentence('carousel', 7)).toBe('a carousel with 7 slides')
-    expect(formatSentence('single_card', 7)).toBe('a 2-slide single card')
+    // ENG-609 — the SHAPE, not a number: the card, then the brand end card. This string reaches
+    // the client's Today card inside a failure reason, so it is a noun phrase, not a tool recipe.
+    expect(formatSentence('single_card', 7)).toBe(
+      'a single card (the card, then the brand end card — 2 slides)',
+    )
+    expect(formatSentence('single_card', 7)).not.toMatch(/generate_full_pipeline|end_card|target_slides/)
 
     const instruction = buildExecutionInstruction({ item: item(), format: 'carousel' })
     expect(instruction).toContain(`Format: ${formatSentence('carousel', 7)}`)
+  })
+
+  it('ENG-609 — a single card carries the tool recipe on its own line, and a carousel does not', () => {
+    // Mutation that kills this: dropping the recipe. The model's tool has no "single card"
+    // modality; without the recipe it made two story slides six times out of six on prod.
+    const single = buildExecutionInstruction({ item: item({ format: 'single_card' }), format: 'single_card' })
+    expect(single).toContain(`Format: ${formatSentence('single_card', 2)}`)
+    expect(single).toContain(SINGLE_CARD_RECIPE)
+    expect(SINGLE_CARD_RECIPE).toContain('target_slides 2')
+    expect(SINGLE_CARD_RECIPE).toContain('end_card true')
+    // The words are the executors' fallback when the flag is forgotten.
+    expect(SINGLE_CARD_RECIPE).toMatch(/say "single card" in format_description/)
+
+    const carousel = buildExecutionInstruction({ item: item(), format: 'carousel' })
+    expect(carousel).not.toContain('end_card')
   })
 
   it('wraps every client-influenced string in a REGISTERED tag', () => {

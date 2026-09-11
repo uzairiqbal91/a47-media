@@ -114,6 +114,13 @@ export interface FormatIntent {
   words?: number
   /** Optional carousel slide target (Stage 2). */
   slides?: number
+  /**
+   * ENG-609 — the LAST slide is the brand end card: the logo, a one-line question echoing the
+   * caption's call to action, a follow line, and NO facts. Carousel only. A "single card" is
+   * `slides: 2` + `endCard: true` — the card, then the end card. Absent on an ordinary carousel,
+   * whose last slide completes the story.
+   */
+  endCard?: true
   /** Selected-style count policy. Omitted means the safe exact-reference default. */
   carouselFidelityMode?: CarouselFidelityMode
   /**
@@ -258,6 +265,20 @@ export function extractSlideCountFromDescription(description: unknown): number |
 }
 
 /**
+ * ENG-609 — does the description ask for a "single card"?
+ *
+ * The same shape as {@link extractSlideCountFromDescription}, for the same reason (QA-022): the
+ * structured field is `end_card`, and a model that writes "a single card" into the description
+ * and forgets the flag must still get the card + end card the operator asked for — a routine run
+ * that lost the flag would otherwise deliver a two-slide story carousel with nothing recording
+ * the swap. "single card" only: "single-page carousel", "single slide" and "one image" are a
+ * ONE-slide post with no end card, and must not match.
+ */
+export function descriptionAsksForSingleCard(description: unknown): boolean {
+  return typeof description === 'string' && /\bsingle[\s-]card\b/i.test(description)
+}
+
+/**
  * The one sanctioned way to read `format_intent` off `runs.metadata`.
  * Validates the modality, requires a non-empty description, and clamps every
  * numeric target — a malformed or tampered metadata value degrades to
@@ -288,6 +309,7 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
     ? raw.carouselFidelityMode
     : undefined
   const carouselStyleMismatchAcknowledged = raw.carouselStyleMismatchAcknowledged === true
+  const endCard = raw.endCard === true
   const carouselImageModel = isCarouselAiImageModel(raw.carouselImageModel)
     ? raw.carouselImageModel
     : undefined
@@ -306,6 +328,7 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
     ...(raw.modality === 'carousel' && carouselStyleMismatchAcknowledged
       ? { carouselStyleMismatchAcknowledged: true }
       : {}),
+    ...(raw.modality === 'carousel' && endCard ? { endCard: true } : {}),
     ...(raw.modality === 'carousel' && carouselRenderMethod ? { carouselRenderMethod } : {}),
     ...(raw.modality === 'carousel' && carouselImageModel ? { carouselImageModel } : {}),
     ...(seconds ? { seconds } : {}),

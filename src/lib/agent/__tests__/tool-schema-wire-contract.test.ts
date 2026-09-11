@@ -234,6 +234,28 @@ describe('tool schema wire contract', () => {
       }
     })
 
+    it('ENG-609 — end_card is a plain optional boolean on the wire, and a single card validates', () => {
+      // A flat boolean, like `acknowledge_style_count_mismatch`: no composition at any level, so the
+      // one-payload tool set stays provider-safe (PR #609).
+      const schema = wireSchema('generate_full_pipeline') as {
+        properties: Record<string, { type?: string }>
+        required?: string[]
+      }
+      expect(schema.properties.end_card).toMatchObject({ type: 'boolean' })
+      expect(schema.required ?? []).not.toContain('end_card')
+
+      const validate = compile(wireSchema('generate_full_pipeline'))
+      expect(validate({
+        modality: 'carousel',
+        format_description: 'A single card on the gold price',
+        target_slides: 2,
+        end_card: true,
+      }).ok).toBe(true)
+      // The routine's recipe, as the model would send it, and a call that never heard of the flag.
+      expect(validate({ modality: 'carousel', format_description: 'A single card', end_card: 'true' }).ok).toBe(false)
+      expect(validate({ modality: 'carousel', format_description: 'A 7-slide carousel', target_slides: 7 }).ok).toBe(true)
+    })
+
     it('keeps accepting a quoted numeric count, and a bare one', () => {
       const validate = compile(wireSchema('generate_full_pipeline'))
       const base = { modality: 'text', text_kind: 'article', format_description: 'x' }
