@@ -273,17 +273,22 @@ describe('the settlement watch (ENG-534)', () => {
     expect(short).toMatchObject({ ok: false, code: FAILURE_REASONS.carouselQa })
   })
 
-  it('requires exactly two slides for a single card', () => {
+  it('requires exactly two slides for a single card, the second of them the brand end card', () => {
     const base = {
       id: 'out-1',
       video_url: null,
       review_status: 'draft',
     }
+    const closer = { position: 2, copy_policy: { archetype_role: 'close_cta' } }
     expect(
-      checkFormat({ ...base, generated_image_urls: ['a', 'b'], carousel_copy: { slides: [1, 2] } }, 'single_card').ok,
+      checkFormat({ ...base, generated_image_urls: ['a', 'b'], carousel_copy: { slides: [{ position: 1 }, closer] } }, 'single_card').ok,
     ).toBe(true)
     expect(
       checkFormat({ ...base, generated_image_urls: ['a', 'b', 'c'], carousel_copy: { slides: [1, 2, 3] } }, 'single_card').ok,
+    ).toBe(false)
+    // ENG-609 — two story slides are the old, wrong shape.
+    expect(
+      checkFormat({ ...base, generated_image_urls: ['a', 'b'], carousel_copy: { slides: [1, 2] } }, 'single_card').ok,
     ).toBe(false)
   })
 
@@ -439,7 +444,7 @@ describe('the settlement watch records a slide-count divergence', () => {
   })
 })
 
-describe('ENG-609 — the settlement watch records a single card with no brand end card', () => {
+describe('ENG-609 — a single card with no brand end card is the wrong shape', () => {
   const singleCard = (lastRole: string | undefined) => carousel({
     generated_image_urls: ['https://cdn.test/slide-1.png', 'https://cdn.test/slide-2.png'],
     carousel_copy: {
@@ -454,8 +459,8 @@ describe('ENG-609 — the settlement watch records a single card with no brand e
     },
   })
 
-  it('records the event and STILL marks the piece made — the gate does not fail on this yet', async () => {
-    // Every single card made before ENG-609 has this shape: cover + a story "takeaway" slide.
+  it('FAILS two story slides as a format mismatch, and says what slide 2 was', async () => {
+    // Every single card made before ENG-609 had this shape: cover + a story "takeaway" slide.
     const db = buildDb({
       plans: [confirmed()],
       items: [making({ format: 'single_card', slide_count: 2 })],
@@ -464,16 +469,19 @@ describe('ENG-609 — the settlement watch records a single card with no brand e
       contentOutputs: [singleCard('text_editorial')],
     })
 
-    await runSettlementWatch(await buildContext(db))
+    const summary = await runSettlementWatch(await buildContext(db))
 
-    const missing = eventsOfType(db, 'end_card_missing')
-    expect(missing).toHaveLength(1)
-    expect(missing[0].payload).toMatchObject({ delivered_role: 'text_editorial', content_output_id: 'out-1' })
-    expect(eventsOfType(db, 'made')).toHaveLength(1)
-    expect(eventsOfType(db, 'format_mismatch')).toHaveLength(0)
+    expect(summary).toMatchObject({ failed: 1, mismatched: 1, made: 0 })
+    const failure = String(db.row('daily_plan_items', 'item-1')?.failure_reason)
+    expect(failure).toContain('a single card (the card, then the brand end card — 2 slides)')
+    expect(failure).toContain('2 slides with no brand end card (slide 2 is text editorial)')
+    expect(eventsOfType(db, 'format_mismatch')).toHaveLength(1)
+    expect(eventsOfType(db, 'made')).toHaveLength(0)
+    // Never a quiet substitution: the piece is not approved and nothing is published.
+    expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'pending_review' })
   })
 
-  it('records nothing when the second slide IS the brand end card', async () => {
+  it('marks the piece made when the second slide IS the brand end card', async () => {
     const db = buildDb({
       plans: [confirmed()],
       items: [making({ format: 'single_card', slide_count: 2 })],
@@ -484,11 +492,12 @@ describe('ENG-609 — the settlement watch records a single card with no brand e
 
     await runSettlementWatch(await buildContext(db))
 
-    expect(eventsOfType(db, 'end_card_missing')).toHaveLength(0)
+    expect(eventsOfType(db, 'format_mismatch')).toHaveLength(0)
     expect(eventsOfType(db, 'made')).toHaveLength(1)
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ format_delivered: 'single_card' })
   })
 
-  it('checkFormat reads the DELIVERED role, and treats a slide with no policy as missing', () => {
+  it('checkFormat reads the DELIVERED role; a slide with no policy at all is unclassified', () => {
     const base = { id: 'out-1', video_url: null, review_status: 'draft' }
     expect(checkFormat({
       ...base,
@@ -499,13 +508,17 @@ describe('ENG-609 — the settlement watch records a single card with no brand e
       ...base,
       generated_image_urls: ['a', 'b'],
       carousel_copy: { slides: [1, 2] },
-    }, 'single_card')).toMatchObject({ ok: true, endCardMissing: { delivered_role: null } })
-    // A carousel is never asked for an end card, so it never reports one missing.
+    }, 'single_card')).toMatchObject({
+      ok: false,
+      got: '2 slides with no brand end card (slide 2 is unclassified)',
+      code: FAILURE_REASONS.formatMismatch,
+    })
+    // A carousel is never asked for an end card, so it never fails for the lack of one.
     expect(checkFormat({
       ...base,
       generated_image_urls: ['a', 'b', 'c'],
-      carousel_copy: { slides: [1, 2, 3] },
-    }, 'carousel')).not.toHaveProperty('endCardMissing')
+      carousel_copy: { slides: [1, 2, 3], render_metadata: { renderer: 'html_css', qa_snapshot: qaSnapshot({ renderedCount: 3, expectedCount: 3 }) } },
+    }, 'carousel')).toMatchObject({ ok: true })
   })
 })
 
@@ -549,7 +562,13 @@ describe('checkFormat — the requested slide count', () => {
   it('does not report a divergence for a single_card', () => {
     // Two by definition, and already enforced exactly. A "divergence" there would be the mismatch
     // this is not about.
-    const verdict = checkFormat(carousel(2), 'single_card', 6)
+    const withCloser = {
+      id: 'co-1',
+      generated_image_urls: ['https://img/0.png', 'https://img/1.png'],
+      carousel_copy: { slides: [{ text: 'x' }, { position: 2, copy_policy: { archetype_role: 'close_cta' } }] },
+      video_url: null,
+    } as never
+    const verdict = checkFormat(withCloser, 'single_card', 6)
 
     expect(verdict.ok).toBe(true)
     expect(verdict.slideCountDivergence).toBeUndefined()
