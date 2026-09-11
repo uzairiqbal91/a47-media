@@ -38,6 +38,9 @@ describe("PreviewDialogShell", () => {
     expect(screen.getByRole("dialog", { name: "First video" })).toHaveClass(
       "lg:rounded-[28px]",
     );
+    expect(screen.getByRole("heading", { name: "First video" })).toHaveClass(
+      "sr-only",
+    );
     expect(screen.getByTestId("preview-dialog-mobile-header")).toHaveClass(
       "lg:hidden",
     );

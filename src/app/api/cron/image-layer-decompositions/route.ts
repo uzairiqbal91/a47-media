@@ -15,6 +15,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
   try {
+    // rpc-trycatch-ok: checked RPC errors are promoted to route failures below.
     const { originEnv } = assertSeedreamLayerRuntimeSafe()
     const service = await createServiceClient()
     const { data: recovery, error: recoveryError } = await service.rpc(

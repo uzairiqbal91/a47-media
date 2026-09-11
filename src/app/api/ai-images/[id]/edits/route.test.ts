@@ -80,6 +80,7 @@ describe('/api/ai-images/[id]/edits', () => {
     const response = await GET(new NextRequest('http://localhost/api/ai-images/image-1/edits'), params)
 
     expect(response.status).toBe(200)
+    expect(mocks.listAiImageSeedreamEdits).toHaveBeenCalledWith(expect.anything(), 'image-1', 'user-1')
     await expect(response.json()).resolves.toEqual({ edit: edits[0], edits })
   })
 

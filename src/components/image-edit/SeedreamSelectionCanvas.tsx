@@ -140,7 +140,7 @@ export function SeedreamSelectionCanvas({
       <div className="flex flex-wrap items-center gap-2" aria-label="Selection tools">
         {tool('point', 'Point', LocateFixed)}
         {tool('bbox', 'Box', ScanLine)}
-        {tool('protect', `Protect${protectedAreas.length ? ` (${protectedAreas.length}/5)` : ''}`, ShieldCheck)}
+        {tool('protect', `Keep unchanged${protectedAreas.length ? ` (${protectedAreas.length}/5)` : ''}`, ShieldCheck)}
         {tool('pan', 'Pan', Hand)}
         <div className="ml-auto flex items-center gap-1">
           <Button type="button" size="icon" variant="outline" aria-label="Zoom out" disabled={zoom <= 1} onClick={() => setZoom(value => Math.max(1, value - 0.25))} className="h-11 w-11 rounded-[14px]"><Minus className="h-4 w-4" /></Button>

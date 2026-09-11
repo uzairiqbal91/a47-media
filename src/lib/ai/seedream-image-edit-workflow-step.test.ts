@@ -41,7 +41,7 @@ const job = {
   size: '1080x1350',
   status: 'processing',
   claim_token: 'claim-1',
-  provider_response: null,
+  provider_response: null as { url: string } | null,
 }
 
 function clientFor(currentJob = job, resumePersistence = false) {

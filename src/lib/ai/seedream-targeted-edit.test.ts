@@ -19,7 +19,7 @@ describe('submitSeedreamTargetedEdit', () => {
 
   it('calls only Seedream 5.0 Pro with one reference image and no automatic retry', async () => {
     vi.stubEnv('BYTEPLUS_MODELARK_API_KEY', 'test-key')
-    const fetch = vi.fn(async () => new Response(JSON.stringify({
+    const fetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({
       model: SEEDREAM_PRO_MODEL,
       data: [{ url: 'https://result.bytepluses.com/edit.png' }],
     }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
@@ -56,7 +56,7 @@ describe('submitSeedreamTargetedEdit', () => {
       sourceUrl: 'https://source.bytepluses.com/source.png',
       prompt: 'Localized edit',
       size: '2K',
-    })).rejects.toMatchObject<Partial<SeedreamTargetedEditError>>({ outcome: 'rejected' })
+    })).rejects.toMatchObject({ outcome: 'rejected' } satisfies Partial<SeedreamTargetedEditError>)
   })
 
   it('classifies a timeout or server response as unknown so credits are not auto-refunded', async () => {
@@ -67,7 +67,7 @@ describe('submitSeedreamTargetedEdit', () => {
       sourceUrl: 'https://source.bytepluses.com/source.png',
       prompt: 'Localized edit',
       size: '2K',
-    })).rejects.toMatchObject<Partial<SeedreamTargetedEditError>>({ outcome: 'unknown' })
+    })).rejects.toMatchObject({ outcome: 'unknown' } satisfies Partial<SeedreamTargetedEditError>)
   })
 
   it('rejects a successful response that points outside the image host allowlist', async () => {
@@ -80,6 +80,6 @@ describe('submitSeedreamTargetedEdit', () => {
       sourceUrl: 'https://source.bytepluses.com/source.png',
       prompt: 'Localized edit',
       size: '2K',
-    })).rejects.toMatchObject<Partial<SeedreamTargetedEditError>>({ outcome: 'unknown' })
+    })).rejects.toMatchObject({ outcome: 'unknown' } satisfies Partial<SeedreamTargetedEditError>)
   })
 })

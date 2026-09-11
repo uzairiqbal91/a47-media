@@ -310,11 +310,12 @@ export function AiImageStudio({ initialImages, initialDraft }: Props) {
   const refreshImagesAfterEdit = useCallback(async (sourceImageId: string) => {
     const response = await fetch('/api/ai-images')
     if (!response.ok) {
-      toast.error('The edited image is ready, but the library could not refresh.')
-      return
+      throw new Error('The edited image is ready, but the library could not refresh.')
     }
     const body = await response.json().catch(() => ({})) as { images?: AiImageGeneration[] }
-    if (!Array.isArray(body.images)) return
+    if (!Array.isArray(body.images)) {
+      throw new Error('The edited image is ready, but the library returned an invalid response.')
+    }
     setImages(body.images)
     const sourceIndex = body.images.findIndex(image => image.id === sourceImageId)
     setLightboxIndex(sourceIndex >= 0 ? sourceIndex : null)

@@ -50,7 +50,7 @@ export function buildSeedreamCarouselEditPrompt(params: {
     'Preserve every pixel outside the selected point or bounding box as closely as possible.',
     'Keep the original canvas size, crop, aspect ratio, layout, typography, headline, body copy, logos, dates, colors, gradients, and spacing unchanged unless they are inside the selected region and the instruction explicitly changes them.',
     protectedAreas.length > 0
-      ? `The following protected areas must remain unchanged: ${protectedAreas.join('; ')}.`
+      ? `As a best effort, preserve the following areas as closely as possible and do not intentionally modify them: ${protectedAreas.join('; ')}.`
       : '',
     'Return one flattened edited image. Do not add editor UI, selection markers, coordinates, annotations, or explanatory text.',
   ].filter(Boolean).join('\n')

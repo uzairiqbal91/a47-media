@@ -1,9 +1,18 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { buildSeedreamCarouselEditPrompt, seedreamEditSelectionSchema, seedreamBoundingBoxSelectionSchema, type SeedreamBoundingBoxSelection, type SeedreamEditSelection } from '@/lib/content/carousel-seedream-edit'
+import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
+import {
+  buildSeedreamCarouselEditPrompt,
+  seedreamBoundingBoxSelectionSchema,
+  seedreamEditSelectionSchema,
+  type SeedreamBoundingBoxSelection,
+  type SeedreamEditSelection,
+} from '@/lib/content/carousel-seedream-edit'
 import { dispatchSeedreamImageEditSafely } from './seedream-image-edit-dispatch'
 import { assertSeedreamLayerRuntimeSafe } from './seedream-layer-runtime'
 import { requireSeedreamTargetedEditApiKey } from './seedream-targeted-edit'
+
+type AiImageEditResultImage = Pick<AiImageGeneration, 'id' | 'image_url'>
 
 export async function queueCarouselSeedreamImageEdit(input: {
   client: SupabaseClient
@@ -131,7 +140,11 @@ export async function listCarouselSeedreamImageEdits(client: SupabaseClient, sou
   return data ?? []
 }
 
-export async function listAiImageSeedreamEdits(client: SupabaseClient, sourceImageGenerationId: string) {
+export async function listAiImageSeedreamEdits(
+  client: SupabaseClient,
+  sourceImageGenerationId: string,
+  publisherId: string,
+) {
   const { data, error } = await client.from('seedream_image_edits')
     .select('id,status,instruction,selection,protected_areas,source_image_generation_id,result_image_generation_id,error_code,error_message,created_at,completed_at')
     .eq('source_kind', 'ai_image')
@@ -139,5 +152,25 @@ export async function listAiImageSeedreamEdits(client: SupabaseClient, sourceIma
     .order('created_at', { ascending: false })
     .limit(20)
   if (error) throw new Error(`Could not read saved edits: ${error.message}`)
-  return data ?? []
+  const edits = data ?? []
+  const resultIds = edits.flatMap((edit) => (
+    typeof edit.result_image_generation_id === 'string' ? [edit.result_image_generation_id] : []
+  ))
+  if (resultIds.length === 0) return edits.map((edit) => ({ ...edit, result_image: null }))
+
+  const { data: resultImages, error: resultError } = await client.from('ai_image_generations')
+    .select('id,image_url')
+    .eq('publisher_id', publisherId)
+    .in('id', resultIds)
+    .is('deleted_at', null)
+  if (resultError) throw new Error(`Could not read edited image results: ${resultError.message}`)
+  const resultsById = new Map(
+    ((resultImages ?? []) as AiImageEditResultImage[]).map((image) => [image.id, image]),
+  )
+  return edits.map((edit) => ({
+    ...edit,
+    result_image: typeof edit.result_image_generation_id === 'string'
+      ? resultsById.get(edit.result_image_generation_id) ?? null
+      : null,
+  }))
 }

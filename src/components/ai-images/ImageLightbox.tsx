@@ -5,6 +5,7 @@ import { Layers3, Loader2, Pencil } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   SeedreamTargetedEditDialog,
+  type SeedreamTargetedEditJob,
   type SeedreamTargetedEditRequest,
 } from '@/components/image-edit/SeedreamTargetedEditDialog'
 import { LibraryImagePreview } from '@/components/media-library/LibraryImagePreview'
@@ -30,7 +31,10 @@ type SavedImageEdit = {
   id: string
   status: 'queued' | 'processing' | 'provider_unknown' | 'persisting' | 'ready' | 'persistence_incomplete' | 'failed' | 'expired'
   instruction: string
+  selection: SeedreamTargetedEditJob['selection']
+  protected_areas: SeedreamTargetedEditJob['protectedAreas']
   result_image_generation_id: string | null
+  result_image?: Pick<AiImageGeneration, 'id' | 'image_url'> | null
   error_message: string | null
   created_at: string
   completed_at: string | null
@@ -41,6 +45,11 @@ const ACTIVE_EDIT_STATUSES = new Set<SavedImageEdit['status']>([
   'processing',
   'persisting',
   'persistence_incomplete',
+])
+
+const BLOCKING_EDIT_STATUSES = new Set<SavedImageEdit['status']>([
+  ...ACTIVE_EDIT_STATUSES,
+  'provider_unknown',
 ])
 
 function editStatusCopy(edit: SavedImageEdit) {
@@ -89,7 +98,9 @@ export function ImageLightbox({
   const [index, setIndex] = useState(currentIndex)
   const [showLayers, setShowLayers] = useState(false)
   const [showEditor, setShowEditor] = useState(false)
+  const [showExistingEdit, setShowExistingEdit] = useState(false)
   const [savedEdit, setSavedEdit] = useState<SavedImageEdit | null>(null)
+  const [libraryRefreshPending, setLibraryRefreshPending] = useState(false)
   const notifiedReadyEdits = useRef(new Set<string>())
   const activeEditId = useRef<string | null>(null)
   const image = images[index]
@@ -106,6 +117,8 @@ export function ImageLightbox({
     setIndex(currentIndex)
     setShowLayers(false)
     setShowEditor(false)
+    setShowExistingEdit(false)
+    setLibraryRefreshPending(false)
   }, [currentIndex])
 
   const loadSavedEdit = useCallback(async () => {
@@ -122,9 +135,14 @@ export function ImageLightbox({
         && activeEditId.current === nextEdit.id
         && !notifiedReadyEdits.current.has(nextEdit.id)
       ) {
-        activeEditId.current = null
-        notifiedReadyEdits.current.add(nextEdit.id)
-        await onEditReady(image.id)
+        try {
+          await onEditReady(image.id)
+          activeEditId.current = null
+          notifiedReadyEdits.current.add(nextEdit.id)
+          setLibraryRefreshPending(false)
+        } catch {
+          setLibraryRefreshPending(true)
+        }
       }
     } catch {
       // The edit history is supplementary to the library preview. A transient read failure must
@@ -139,7 +157,10 @@ export function ImageLightbox({
   }, [loadSavedEdit])
 
   useEffect(() => {
-    if (!savedEdit || !ACTIVE_EDIT_STATUSES.has(savedEdit.status)) return
+    const refreshPending = savedEdit?.status === 'ready'
+      && activeEditId.current === savedEdit.id
+      && !notifiedReadyEdits.current.has(savedEdit.id)
+    if (!savedEdit || (!ACTIVE_EDIT_STATUSES.has(savedEdit.status) && !refreshPending)) return
     const timer = window.setInterval(() => void loadSavedEdit(), 4_000)
     return () => window.clearInterval(timer)
   }, [loadSavedEdit, savedEdit])
@@ -152,14 +173,27 @@ export function ImageLightbox({
     })
     const body = await response.json().catch(() => ({})) as { error?: string; edit?: SavedImageEdit }
     if (!response.ok) throw new Error(body.error ?? 'The edit could not be queued.')
-    if (body.edit) {
-      activeEditId.current = body.edit.id
-      setSavedEdit(body.edit)
-    }
+    if (!body.edit) throw new Error('The server did not return a durable edit record.')
+    activeEditId.current = body.edit.id
+    setSavedEdit(body.edit)
+    setShowExistingEdit(true)
+    setLibraryRefreshPending(false)
     toast.success('Seedream edit queued. You can leave this viewer while it runs.')
   }
 
   if (!image?.image_url || !item) return null
+
+  const resultImageUrl = savedEdit?.result_image?.image_url
+    ?? (savedEdit?.result_image_generation_id
+      ? images.find((candidate) => candidate.id === savedEdit.result_image_generation_id)?.image_url
+      : null)
+  const editActionLabel = savedEdit?.status === 'provider_unknown'
+    ? 'Edit needs review'
+    : savedEdit?.status === 'ready'
+      ? 'View edited result'
+      : savedEdit && BLOCKING_EDIT_STATUSES.has(savedEdit.status)
+        ? 'Editing image'
+        : 'Edit image'
 
   return (
     <>
@@ -185,10 +219,11 @@ export function ImageLightbox({
       }}
       additionalSecondaryActions={image.status === 'completed' ? [
         {
-          label: savedEdit && ACTIVE_EDIT_STATUSES.has(savedEdit.status) ? 'Editing image' : 'Edit image',
+          label: editActionLabel,
           icon: savedEdit && ACTIVE_EDIT_STATUSES.has(savedEdit.status) ? Loader2 : Pencil,
           onSelect: () => {
-            if (!savedEdit || !ACTIVE_EDIT_STATUSES.has(savedEdit.status)) setShowEditor(true)
+            setShowExistingEdit(Boolean(savedEdit))
+            setShowEditor(true)
           },
         },
         {
@@ -218,10 +253,33 @@ export function ImageLightbox({
                     <p className="font-semibold">{copy.title}</p>
                     <p className="mt-0.5 opacity-80">{copy.message}</p>
                     <p className="mt-1 truncate opacity-65">“{savedEdit.instruction}”</p>
+                    {savedEdit.status === 'ready' && libraryRefreshPending && (
+                      <p className="mt-1 opacity-65">The result is ready to view here. The library list is still refreshing.</p>
+                    )}
                   </div>
                 </div>
+                {savedEdit.status === 'ready' && resultImageUrl && (
+                  <Button
+                    size="sm"
+                    className="mt-3"
+                    onClick={() => {
+                      setShowExistingEdit(true)
+                      setShowEditor(true)
+                    }}
+                  >
+                    View edited result
+                  </Button>
+                )}
                 {terminal && (
-                  <Button size="sm" variant="outline" className="mt-3 bg-background" onClick={() => setShowEditor(true)}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="mt-3 bg-background"
+                    onClick={() => {
+                      setShowExistingEdit(false)
+                      setShowEditor(true)
+                    }}
+                  >
                     <Pencil className="h-4 w-4" /> Create another edit
                   </Button>
                 )}
@@ -242,8 +300,28 @@ export function ImageLightbox({
         title="Edit image with Seedream 5.0 Pro"
         sourceUrl={image.image_url}
         sourceAlt={image.display_name ?? image.prompt ?? 'AI image'}
+        job={showExistingEdit && savedEdit ? {
+          id: savedEdit.id,
+          status: savedEdit.status,
+          instruction: savedEdit.instruction,
+          selection: savedEdit.selection,
+          protectedAreas: savedEdit.protected_areas,
+          resultUrl: resultImageUrl,
+          errorMessage: savedEdit.error_message,
+        } : null}
         onOpenChange={setShowEditor}
         onSubmit={queueEdit}
+        onStartNew={() => setShowExistingEdit(false)}
+        onUseResult={(() => {
+          if (!showExistingEdit || savedEdit?.status !== 'ready' || !savedEdit.result_image_generation_id) return undefined
+          const resultIndex = images.findIndex((candidate) => candidate.id === savedEdit.result_image_generation_id)
+          if (resultIndex < 0) return undefined
+          return () => {
+            setIndex(resultIndex)
+            setShowEditor(false)
+          }
+        })()}
+        resultActionLabel="Open edited image"
       />
     </>
   )

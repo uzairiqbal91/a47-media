@@ -15,7 +15,15 @@ const bodySchema = z.object({
   requestKey: z.string().uuid(),
 }).strict()
 
-async function authenticatedSource(id: string) {
+type AuthenticatedSource =
+  | { response: NextResponse }
+  | {
+    user: { id: string }
+    service: Awaited<ReturnType<typeof createServiceClient>>
+    source: { id: string; status: string; image_url: string | null }
+  }
+
+async function authenticatedSource(id: string): Promise<AuthenticatedSource> {
   const supabase = await createClient()
   const { data: { user }, error: authError } = await supabase.auth.getUser()
   if (authError || !user) return { response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
@@ -36,7 +44,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   const auth = await authenticatedSource(id)
   if ('response' in auth) return auth.response
   try {
-    const edits = await listAiImageSeedreamEdits(auth.service, id)
+    const edits = await listAiImageSeedreamEdits(auth.service, id, auth.user.id)
     return NextResponse.json({ edit: edits[0] ?? null, edits })
   } catch {
     return NextResponse.json({ error: 'Could not read saved edits' }, { status: 500 })
@@ -68,11 +76,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Image edit failed'
     const normalized = message.toLowerCase()
-    const status = normalized.includes('insufficient')
-      ? 402
-      : normalized.includes('already active')
-        ? 409
-        : 422
+    let status = 422
+    if (normalized.includes('insufficient')) {
+      status = 402
+    } else if (normalized.includes('already active')) {
+      status = 409
+    }
     return NextResponse.json(
       { error: message },
       { status },

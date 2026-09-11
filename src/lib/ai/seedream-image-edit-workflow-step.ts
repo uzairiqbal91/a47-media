@@ -24,6 +24,7 @@ export async function processSeedreamImageEditStep(input: { editId: string; work
   if (error || !job) throw new Error('Claimed Seedream edit could not be loaded.')
   let checkpointed = Boolean(job.provider_response)
   try {
+    // rpc-trycatch-ok: checked settlement errors use the shared recovery path below.
     let providerResponse = job.provider_response as { url?: string } | null
     if (!claim.resume_persistence) {
       const { data: submitted, error: submittedError } = await client.from('seedream_image_edits').update({

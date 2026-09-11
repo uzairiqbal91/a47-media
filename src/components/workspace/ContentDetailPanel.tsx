@@ -52,7 +52,11 @@ import { DEFAULT_CAROUSEL_RENDER_METHOD } from '@/lib/content/format-intent'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { guidelineCheckNeverRan } from '@/lib/content/guideline-verdict'
 import { LayerDecompositionPanel } from '@/components/ai-images/LayerDecompositionPanel'
-import { SeedreamTargetedEditDialog, type SeedreamTargetedEditRequest } from '@/components/image-edit/SeedreamTargetedEditDialog'
+import {
+  SeedreamTargetedEditDialog,
+  type SeedreamTargetedEditJob,
+  type SeedreamTargetedEditRequest,
+} from '@/components/image-edit/SeedreamTargetedEditDialog'
 
 // The Tiptap/ProseMirror editor stack (~167KB gzip) is only reachable behind the Edit toggle, so
 // code-split it out of the workspace bundle — it loads on first edit, not on every panel open.
@@ -179,6 +183,8 @@ type SeedreamSavedEdit = {
   id: string
   status: 'queued' | 'processing' | 'provider_unknown' | 'persisting' | 'ready' | 'persistence_incomplete' | 'failed' | 'expired'
   instruction: string
+  selection: SeedreamTargetedEditJob['selection']
+  protected_areas: SeedreamTargetedEditJob['protectedAreas']
   source_variant_id: string
   source_slide_number: number
   result_variant_id: string | null
@@ -194,6 +200,21 @@ const ACTIVE_SEEDREAM_EDIT_STATUSES = new Set<SeedreamSavedEdit['status']>([
   'persisting',
   'persistence_incomplete',
 ])
+
+const BLOCKING_SEEDREAM_EDIT_STATUSES = new Set<SeedreamSavedEdit['status']>([
+  ...ACTIVE_SEEDREAM_EDIT_STATUSES,
+  'provider_unknown',
+])
+
+const SEEDREAM_EDIT_REFRESH_ERROR = 'The edited slide is ready, but the carousel could not refresh.'
+
+function seedreamEditSourceKey(edit: Pick<SeedreamSavedEdit, 'source_variant_id' | 'source_slide_number'>): string {
+  return `${edit.source_variant_id}:${edit.source_slide_number}`
+}
+
+function seedreamEditRefreshError(error: unknown): string {
+  return error instanceof Error ? error.message : SEEDREAM_EDIT_REFRESH_ERROR
+}
 
 function seedreamEditStatusCopy(edit: SeedreamSavedEdit) {
   if (edit.status === 'ready') {
@@ -1212,11 +1233,12 @@ function CarouselDetail({
 
   const refreshVariantsAfterTargetedEdit = useCallback(async () => {
     const response = await fetch(`/api/content-feed/${contentId}/detail`, { cache: 'no-store' })
-    if (!response.ok) return
+    if (!response.ok) throw new Error('The edited slide is ready, but its carousel could not refresh.')
     const refreshed = await response.json().catch(() => null) as ContentDetail | null
-    if (refreshed && Array.isArray(refreshed.renderVariants)) {
-      setVariants(refreshed.renderVariants)
+    if (!refreshed || !Array.isArray(refreshed.renderVariants)) {
+      throw new Error('The edited slide is ready, but its carousel returned an invalid response.')
     }
+    setVariants(refreshed.renderVariants)
   }, [contentId])
 
   /**
@@ -1355,6 +1377,7 @@ function CarouselDetail({
         <CarouselVariantComparison
           contentId={contentId}
           variants={latestVariants}
+          allVariants={variants}
           initialSeedreamEdits={seedreamImageEdits}
           selectingVariant={selectingVariant}
           onSelect={selectVariant}
@@ -1482,6 +1505,7 @@ function partialExportHint(reasonCodes: string[]): string {
 function CarouselVariantComparison({
   contentId,
   variants,
+  allVariants,
   initialSeedreamEdits,
   selectingVariant,
   onSelect,
@@ -1498,6 +1522,7 @@ function CarouselVariantComparison({
 }: {
   contentId: string
   variants: CarouselRenderVariant[]
+  allVariants: CarouselRenderVariant[]
   initialSeedreamEdits: SeedreamSavedEdit[]
   selectingVariant: string | null
   onSelect: (variant: CarouselRenderVariant) => Promise<void>
@@ -1518,57 +1543,122 @@ function CarouselVariantComparison({
   onEditReady: () => Promise<void>
 }) {
   const [layerTarget, setLayerTarget] = useState<{ variantId: string; slideNumber: number } | null>(null)
-  const [editTarget, setEditTarget] = useState<{ variantId: string; slideNumber: number; imageUrl: string } | null>(null)
+  const [editTarget, setEditTarget] = useState<{
+    variantId: string
+    slideNumber: number
+    imageUrl: string
+    mode: 'compose' | 'status'
+  } | null>(null)
   const [editStatusTarget, setEditStatusTarget] = useState<{ variantId: string; slideNumber: number } | null>(null)
   const [savedEdits, setSavedEdits] = useState<Record<string, SeedreamSavedEdit | null>>(() => {
     const indexed: Record<string, SeedreamSavedEdit | null> = {}
     for (const edit of initialSeedreamEdits) {
-      const key = `${edit.source_variant_id}:${edit.source_slide_number}`
+      const key = seedreamEditSourceKey(edit)
       if (!(key in indexed)) indexed[key] = edit
     }
     return indexed
   })
   const notifiedReadyEdits = useRef(new Set<string>())
+  const [editRefreshErrors, setEditRefreshErrors] = useState<Record<string, string>>({})
 
-  const editSources = useMemo(() => variants.flatMap((variant) => (
-    variant.method === 'ai_reference'
-      ? variant.imageUrls.flatMap((imageUrl, index) => imageUrl ? [{
-          key: `${variant.id}:${index + 1}`,
-          variantId: variant.id,
-          slideNumber: index + 1,
-          imageUrl,
-        }] : [])
+  const activeEditSources = Object.values(savedEdits).flatMap((edit) => (
+    edit && ACTIVE_SEEDREAM_EDIT_STATUSES.has(edit.status)
+      ? [{
+          key: seedreamEditSourceKey(edit),
+          variantId: edit.source_variant_id,
+          slideNumber: edit.source_slide_number,
+        }]
       : []
-  )), [variants])
-  const activeEditSources = editSources.filter((source) => {
-    const edit = savedEdits[source.key]
-    return edit ? ACTIVE_SEEDREAM_EDIT_STATUSES.has(edit.status) : false
-  })
+  ))
   const activeEditSourceSignature = activeEditSources.map((source) => source.key).join('|')
+
+  const savedEditForVariant = (variantId: string, slideNumber: number) => (
+    savedEdits[`${variantId}:${slideNumber}`]
+    ?? Object.values(savedEdits).find((edit) => (
+      edit?.result_variant_id === variantId && edit.source_slide_number === slideNumber
+    ))
+    ?? null
+  )
 
   const loadSavedEdits = useCallback(async () => {
     if (activeEditSources.length === 0) return
     const results = await Promise.all(activeEditSources.map(async (source) => {
-      const response = await fetch(
-        `/api/content-feed/${contentId}/render-variants/${source.variantId}/edit?slide=${source.slideNumber}`,
-        { cache: 'no-store' },
-      )
-      if (!response.ok) return [source.key, null] as const
-      const body = await response.json().catch(() => ({})) as { edit?: SeedreamSavedEdit | null }
-      return [source.key, body.edit ?? null] as const
+      try {
+        const response = await fetch(
+          `/api/content-feed/${contentId}/render-variants/${source.variantId}/edit?slide=${source.slideNumber}`,
+          { cache: 'no-store' },
+        )
+        if (!response.ok) return null
+        const body = await response.json().catch(() => ({})) as { edit?: SeedreamSavedEdit | null }
+        return body.edit ? [source.key, body.edit] as const : null
+      } catch {
+        return null
+      }
     }))
-    const updates = Object.fromEntries(results) as Record<string, SeedreamSavedEdit | null>
-    setSavedEdits((current) => ({ ...current, ...updates }))
+    const updates = Object.fromEntries(
+      results.filter((result): result is readonly [string, SeedreamSavedEdit] => result !== null),
+    ) as Record<string, SeedreamSavedEdit>
     const newlyReady = Object.values(updates).find((edit) => (
-      edit?.status === 'ready' && !notifiedReadyEdits.current.has(edit.id)
+      edit.status === 'ready' && !notifiedReadyEdits.current.has(edit.id)
     ))
+    setSavedEdits((current) => ({ ...current, ...updates }))
     if (newlyReady) {
       notifiedReadyEdits.current.add(newlyReady.id)
-      await onEditReady()
+      const sourceTarget = {
+        variantId: newlyReady.source_variant_id,
+        slideNumber: newlyReady.source_slide_number,
+      }
+      const resultTarget = {
+        variantId: newlyReady.result_variant_id ?? newlyReady.source_variant_id,
+        slideNumber: newlyReady.source_slide_number,
+      }
+      const readyKey = seedreamEditSourceKey(newlyReady)
+      setEditStatusTarget(sourceTarget)
+      setEditRefreshErrors((current) => {
+        if (!(readyKey in current)) return current
+        const next = { ...current }
+        delete next[readyKey]
+        return next
+      })
+      try {
+        await onEditReady()
+        setEditStatusTarget(resultTarget)
+      } catch (error) {
+        setEditRefreshErrors((current) => ({
+          ...current,
+          [readyKey]: seedreamEditRefreshError(error),
+        }))
+      }
     }
   // The signature is the stable identity boundary; the derived array is recreated with the same data.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contentId, activeEditSourceSignature, onEditReady])
+
+  const refreshReadyEditCarousel = useCallback(async (
+    edit: SeedreamSavedEdit,
+    options: { notifyOnSuccess?: boolean } = {},
+  ) => {
+    const key = seedreamEditSourceKey(edit)
+    setEditRefreshErrors((current) => {
+      if (!(key in current)) return current
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
+    try {
+      await onEditReady()
+      setEditStatusTarget({
+        variantId: edit.result_variant_id ?? edit.source_variant_id,
+        slideNumber: edit.source_slide_number,
+      })
+      if (options.notifyOnSuccess) toast.success('Edited carousel refreshed.')
+    } catch (error) {
+      setEditRefreshErrors((current) => ({
+        ...current,
+        [key]: seedreamEditRefreshError(error),
+      }))
+    }
+  }, [onEditReady])
 
   useEffect(() => {
     const active = activeEditSources[0]
@@ -1598,8 +1688,10 @@ function CarouselVariantComparison({
     })
     const body = await response.json().catch(() => ({})) as { error?: string; edit?: SeedreamSavedEdit }
     if (!response.ok) throw new Error(body.error ?? 'The edit could not be queued.')
+    if (!body.edit) throw new Error('The server did not return a durable edit record.')
     const key = `${editTarget.variantId}:${editTarget.slideNumber}`
-    if (body.edit) setSavedEdits((current) => ({ ...current, [key]: body.edit! }))
+    setSavedEdits((current) => ({ ...current, [key]: body.edit! }))
+    setEditTarget((current) => current ? { ...current, mode: 'status' } : current)
     setEditStatusTarget({ variantId: editTarget.variantId, slideNumber: editTarget.slideNumber })
     toast.success('Seedream edit queued. You can leave this page while it runs.')
   }
@@ -1617,13 +1709,6 @@ function CarouselVariantComparison({
         const preparationActive = preparingVariant === variant.id
           || ['queued', 'analysing', 'cleaning', 'reconstructing'].includes(preparation?.status ?? '')
         const fontMismatch = exportFontReports[variant.id]?.find((font) => !font.match)
-        const visibleEdit = editStatusTarget?.variantId === variant.id
-          ? savedEdits[`${variant.id}:${editStatusTarget.slideNumber}`] ?? null
-          : null
-        const visibleEditCopy = visibleEdit ? seedreamEditStatusCopy(visibleEdit) : null
-        const visibleEditImageUrl = editStatusTarget?.variantId === variant.id
-          ? variant.imageUrls[editStatusTarget.slideNumber - 1] ?? null
-          : null
         const typographyMode = typeof variant.renderMetadata.typography_mode === 'string'
           ? variant.renderMetadata.typography_mode as CarouselTypographyMode
           : null
@@ -1689,114 +1774,149 @@ function CarouselVariantComparison({
                 {typographyResolution.fallbackReason && <div>{typographyResolution.fallbackReason.replaceAll('_', ' ')}</div>}
               </div>
             )}
-            {!variant.isSelected && (
-              <div className="space-y-2">
-                {variant.imageUrls.map((url, index) => (
-                  /* ENG-454 — an empty entry is a slide that FAILED, and it holds its place so the
-                     surviving images stay under their own copy. Rendering it as an <img> would ask
-                     the browser to fetch the current page and draw a broken-image icon, which is
-                     how a failure came to look like a styling defect. Say what happened instead. */
-                  url ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img key={`${variant.id}-${index}`} src={url} alt={`${variant.method} slide ${index + 1}`} className="w-full rounded-lg border border-black/10" />
-                  ) : (
-                    <div
-                      key={`${variant.id}-${index}`}
-                      className="flex aspect-[4/5] w-full items-center justify-center rounded-lg border border-dashed border-red-300 bg-red-50 px-3 text-center text-[11px] leading-relaxed text-red-700"
-                    >
-                      Slide {index + 1} didn’t render
-                      {slideErrorByPosition.get(index + 1) ? ` — ${slideErrorByPosition.get(index + 1)}` : ''}
-                    </div>
-                  )
-                ))}
-              </div>
-            )}
-            {selectable && (
-              <div className="space-y-2">
-                <div className="flex flex-wrap gap-1.5">
-                  {variant.imageUrls.map((url, index) => {
-                    if (!url) return null
-                    const editKey = `${variant.id}:${index + 1}`
-                    const savedEdit = savedEdits[editKey]
-                    const editActive = savedEdit ? ACTIVE_SEEDREAM_EDIT_STATUSES.has(savedEdit.status) : false
-                    return (
-                    <div key={`tools-${variant.id}-${index}`} className="flex gap-1.5">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 text-[11px]"
-                        onClick={() => setLayerTarget(current => (
-                          current?.variantId === variant.id && current.slideNumber === index + 1
-                            ? null
-                            : { variantId: variant.id, slideNumber: index + 1 }
-                        ))}
-                      >
-                        <Layers3 className="mr-1 h-3 w-3" />
-                        Layers · slide {index + 1}
-                      </Button>
-                      {variant.method === 'ai_reference' && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="h-7 text-[11px]"
-                          onClick={() => {
-                            if (savedEdit) {
-                              setEditStatusTarget({ variantId: variant.id, slideNumber: index + 1 })
-                              return
-                            }
-                            setEditTarget({ variantId: variant.id, slideNumber: index + 1, imageUrl: url })
-                          }}
-                        >
-                          {editActive ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Pencil className="mr-1 h-3 w-3" />}
-                          {editActive ? 'Editing' : savedEdit?.status === 'ready' ? 'Edited' : 'Edit'} · slide {index + 1}
-                        </Button>
+            {(!variant.isSelected || selectable) && (
+              <div className="space-y-4">
+                {variant.imageUrls.map((url, index) => {
+                  const slideNumber = index + 1
+                  const savedEdit = savedEditForVariant(variant.id, slideNumber)
+                  const editActive = savedEdit ? ACTIVE_SEEDREAM_EDIT_STATUSES.has(savedEdit.status) : false
+                  const editBlocked = savedEdit ? BLOCKING_SEEDREAM_EDIT_STATUSES.has(savedEdit.status) : false
+                  const visibleEdit = editStatusTarget?.variantId === variant.id
+                    && editStatusTarget.slideNumber === slideNumber
+                    ? savedEdit
+                    : null
+                  const visibleEditCopy = visibleEdit ? seedreamEditStatusCopy(visibleEdit) : null
+                  const visibleEditRefreshError = visibleEdit
+                    ? editRefreshErrors[seedreamEditSourceKey(visibleEdit)] ?? null
+                    : null
+
+                  return (
+                    <div key={`${variant.id}-${index}`} data-carousel-slide={slideNumber} className="space-y-2">
+                      {!variant.isSelected && (url ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={url} alt={`${variant.method} slide ${slideNumber}`} className="w-full rounded-lg border border-black/10" />
+                      ) : (
+                        <div className="flex aspect-[4/5] w-full items-center justify-center rounded-lg border border-dashed border-red-300 bg-red-50 px-3 text-center text-[11px] leading-relaxed text-red-700">
+                          Slide {slideNumber} didn’t render
+                          {slideErrorByPosition.get(slideNumber) ? ` — ${slideErrorByPosition.get(slideNumber)}` : ''}
+                        </div>
+                      ))}
+                      {variant.isSelected && url && (
+                        <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Slide {slideNumber}</p>
+                      )}
+                      {selectable && url && (
+                        <div className="flex flex-wrap gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-[11px]"
+                            onClick={() => setLayerTarget(current => (
+                              current?.variantId === variant.id && current.slideNumber === slideNumber
+                                ? null
+                                : { variantId: variant.id, slideNumber }
+                            ))}
+                          >
+                            <Layers3 className="mr-1 h-3 w-3" />
+                            Layers · slide {slideNumber}
+                          </Button>
+                          {variant.method === 'ai_reference' && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-[11px]"
+                              onClick={() => {
+                                if (savedEdit) {
+                                  setEditStatusTarget({ variantId: variant.id, slideNumber })
+                                  const sourceVariant = allVariants.find((candidate) => candidate.id === savedEdit.source_variant_id)
+                                  setEditTarget({
+                                    variantId: savedEdit.source_variant_id,
+                                    slideNumber,
+                                    imageUrl: sourceVariant?.imageUrls[index] ?? url,
+                                    mode: 'status',
+                                  })
+                                  return
+                                }
+                                setEditTarget({
+                                  variantId: variant.id,
+                                  slideNumber,
+                                  imageUrl: url,
+                                  mode: 'compose',
+                                })
+                              }}
+                            >
+                              {editActive ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Pencil className="mr-1 h-3 w-3" />}
+                              {savedEdit?.status === 'provider_unknown'
+                                ? 'Needs review'
+                                : editBlocked
+                                  ? 'Editing'
+                                  : savedEdit?.status === 'ready'
+                                    ? 'Edited'
+                                    : 'Edit'} · slide {slideNumber}
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                      {layerTarget?.variantId === variant.id && layerTarget.slideNumber === slideNumber && (
+                        <div className="rounded-xl bg-zinc-950 p-2">
+                          <LayerDecompositionPanel
+                            key={`${variant.id}-${slideNumber}`}
+                            startEndpoint={`/api/content-feed/${contentId}/render-variants/${variant.id}/decompositions?slide=${slideNumber}`}
+                          />
+                        </div>
+                      )}
+                      {visibleEdit && visibleEditCopy && url && (
+                        <div className={`rounded-xl border p-3 text-[11px] leading-relaxed ${
+                          visibleEditCopy.tone === 'success'
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                            : visibleEditCopy.tone === 'danger'
+                              ? 'border-red-200 bg-red-50 text-red-800'
+                              : visibleEditCopy.tone === 'warning'
+                                ? 'border-amber-200 bg-amber-50 text-amber-800'
+                                : 'border-black/10 bg-muted/40 text-foreground'
+                        }`}>
+                          <div className="flex items-start gap-2">
+                            {visibleEditCopy.tone === 'working' && <Loader2 className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 animate-spin" />}
+                            <div className="min-w-0 flex-1">
+                              <p className="font-semibold">{visibleEditCopy.title} · slide {slideNumber}</p>
+                              <p className="mt-0.5 opacity-80">{visibleEditCopy.message}</p>
+                              <p className="mt-1 truncate opacity-65">“{visibleEdit.instruction}”</p>
+                              {visibleEditRefreshError && (
+                                <p className="mt-1 text-[10px] text-amber-700">
+                                  {visibleEditRefreshError}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                          {visibleEdit.status === 'ready' && visibleEditRefreshError && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="mt-2 h-7 bg-background text-[11px]"
+                              onClick={() => void refreshReadyEditCarousel(visibleEdit, { notifyOnSuccess: true })}
+                            >
+                              <RefreshCw className="mr-1 h-3 w-3" /> Refresh carousel
+                            </Button>
+                          )}
+                          {(visibleEdit.status === 'ready' || visibleEdit.status === 'failed' || visibleEdit.status === 'expired') && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="mt-2 h-7 bg-background text-[11px]"
+                              onClick={() => setEditTarget({
+                                variantId: variant.id,
+                                slideNumber,
+                                imageUrl: url,
+                                mode: 'compose',
+                              })}
+                            >
+                              <Pencil className="mr-1 h-3 w-3" /> Create another edit
+                            </Button>
+                          )}
+                        </div>
                       )}
                     </div>
-                    )
-                  })}
-                </div>
-                {layerTarget?.variantId === variant.id && (
-                  <div className="rounded-xl bg-zinc-950 p-2">
-                    <LayerDecompositionPanel
-                      key={`${variant.id}-${layerTarget.slideNumber}`}
-                      startEndpoint={`/api/content-feed/${contentId}/render-variants/${variant.id}/decompositions?slide=${layerTarget.slideNumber}`}
-                    />
-                  </div>
-                )}
-                {visibleEdit && visibleEditCopy && editStatusTarget && (
-                  <div className={`rounded-xl border p-3 text-[11px] leading-relaxed ${
-                    visibleEditCopy.tone === 'success'
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                      : visibleEditCopy.tone === 'danger'
-                        ? 'border-red-200 bg-red-50 text-red-800'
-                        : visibleEditCopy.tone === 'warning'
-                          ? 'border-amber-200 bg-amber-50 text-amber-800'
-                          : 'border-black/10 bg-muted/40 text-foreground'
-                  }`}>
-                    <div className="flex items-start gap-2">
-                      {visibleEditCopy.tone === 'working' && <Loader2 className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 animate-spin" />}
-                      <div className="min-w-0 flex-1">
-                        <p className="font-semibold">{visibleEditCopy.title} · slide {editStatusTarget.slideNumber}</p>
-                        <p className="mt-0.5 opacity-80">{visibleEditCopy.message}</p>
-                        <p className="mt-1 truncate opacity-65">“{visibleEdit.instruction}”</p>
-                      </div>
-                    </div>
-                    {(visibleEdit.status === 'ready' || visibleEdit.status === 'failed' || visibleEdit.status === 'expired') && visibleEditImageUrl && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="mt-2 h-7 bg-background text-[11px]"
-                        onClick={() => setEditTarget({
-                          variantId: variant.id,
-                          slideNumber: editStatusTarget.slideNumber,
-                          imageUrl: visibleEditImageUrl,
-                        })}
-                      >
-                        <Pencil className="mr-1 h-3 w-3" /> Create another edit
-                      </Button>
-                    )}
-                  </div>
-                )}
+                  )
+                })}
               </div>
             )}
             <div className="flex items-center justify-between gap-2">
@@ -1878,8 +1998,39 @@ function CarouselVariantComparison({
           title={`Edit slide ${editTarget.slideNumber}`}
           sourceUrl={editTarget.imageUrl}
           sourceAlt={`Source slide ${editTarget.slideNumber}`}
+          job={(() => {
+            if (editTarget.mode !== 'status') return null
+            const savedEdit = savedEdits[`${editTarget.variantId}:${editTarget.slideNumber}`]
+            if (!savedEdit) return null
+            const resultVariant = savedEdit.result_variant_id
+              ? allVariants.find((variant) => variant.id === savedEdit.result_variant_id)
+              : null
+            return {
+              id: savedEdit.id,
+              status: savedEdit.status,
+              instruction: savedEdit.instruction,
+              selection: savedEdit.selection,
+              protectedAreas: savedEdit.protected_areas,
+              resultUrl: resultVariant?.imageUrls[editTarget.slideNumber - 1] ?? null,
+              errorMessage: savedEdit.error_message,
+            }
+          })()}
           onOpenChange={(open) => { if (!open) setEditTarget(null) }}
           onSubmit={queueEdit}
+          onStartNew={() => setEditTarget((current) => current ? { ...current, mode: 'compose' } : current)}
+          onUseResult={(() => {
+            if (editTarget.mode !== 'status') return undefined
+            const savedEdit = savedEdits[`${editTarget.variantId}:${editTarget.slideNumber}`]
+            const resultVariant = savedEdit?.result_variant_id
+              ? allVariants.find((variant) => variant.id === savedEdit.result_variant_id)
+              : null
+            if (!resultVariant) return undefined
+            return async () => {
+              await onSelect(resultVariant)
+              setEditTarget(null)
+            }
+          })()}
+          resultActionLabel="Use edited carousel"
         />
       )}
     </div>
