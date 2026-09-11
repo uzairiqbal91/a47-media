@@ -16,6 +16,7 @@ import {
   type EditableCarouselElement,
 } from './editable-carousel-manifest'
 import { readCarouselEditableReconstruction } from './carousel-editable-reconstruction'
+import { repairEditableManifestTextGeometry } from './reconstruct-ai-carousel-slide'
 
 const DEFAULT_MEDIA_BOX = { x: 0, y: 0, width: 1, height: 0.67 }
 const DEFAULT_PANEL_BOX = { x: 0, y: 0.62, width: 1, height: 0.38 }
@@ -104,11 +105,23 @@ export function buildEditableCarouselDocument(params: {
     if ((reconstructed?.status === 'ready' || reconstructed?.status === 'partial') && reconstructed.manifest) {
       try {
         const manifest = parseEditableCarouselManifest(reconstructed.manifest)
+        const contract = resolveCarouselSafeAreaContract({
+          profile: input.styleProfile,
+          slide,
+          canvas: { width: input.width, height: input.height },
+          hasBrandMark: Boolean(input.theme.brandMarkUrl?.trim()),
+          copySample: `${slide.headline} ${slide.body ?? ''}`,
+        })
+        const repaired = repairEditableManifestTextGeometry({ manifest, contract })
+        for (const reason of repaired.reasonCodes) {
+          reasonCodes.add(reason)
+          warnings.add(reason)
+        }
         if (reconstructed.status === 'partial') {
           reasonCodes.add('post_render_reconstruction_partial')
           for (const reason of reconstructed.reasonCodes) warnings.add(reason)
         }
-        return manifest
+        return repaired.manifest
       } catch {
         reasonCodes.add('post_render_reconstruction_invalid')
       }
@@ -135,7 +148,9 @@ export function buildEditableCarouselDocument(params: {
     const detectedHeadingFont = storedTypography?.detected.familyCategory ?? primaryFontFamily(input.theme.headingFont)
     // New variants export the same resolved family used by generation. Legacy variants preserve
     // their previous raw-family behavior so existing selected outputs remain exportable.
-    const selectedHeadingFont = storedTypography?.selected.family ?? primaryFontFamily(input.theme.headingFont)
+    const selectedHeadingFont = storedTypography?.selected.family
+      ?? input.theme.headingFontResolvedName
+      ?? primaryFontFamily(input.theme.headingFont)
     const headingSubstituted = storedTypography
       ? storedTypography.compatibility !== 'exact'
       : detectedHeadingFont.toLocaleLowerCase() !== selectedHeadingFont.toLocaleLowerCase()
@@ -368,7 +383,11 @@ export function buildEditableCarouselDocument(params: {
     // partial PPTX instead of being mislabeled as unsafe/unavailable.
     'post_render_reconstruction_partial',
   ])
-  const unavailableReasons = [...reasonCodes].some((reason) => !NON_BLOCKING_REASONS.has(reason))
+  const unavailableReasons = [...reasonCodes].some((reason) => (
+    !NON_BLOCKING_REASONS.has(reason)
+    && reason !== 'text_overlap_repaired'
+    && !reason.endsWith('_geometry_repaired')
+  ))
   // 'layered' may carry ZERO reason codes (manifest schema refinement) — any surviving
   // non-blocking code (missing photo, missing logo) downgrades to 'partial', which exports.
   const classification = unavailableReasons

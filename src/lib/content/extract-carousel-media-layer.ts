@@ -205,13 +205,37 @@ export async function recoverPrimaryCarouselMediaLayer(params: {
   analysis: ReferenceSlideAnalysis
 }): Promise<CarouselPrimaryMediaRecovery> {
   let candidate = candidateFromAnalysis(params.analysis)
-  if (!candidate) {
-    candidate = await recoverCandidateWithGemini(params.source).catch(() => null)
+  const initialRejection = candidate ? rejectionReason(candidate, params.analysis) : null
+  let detectorFailed = false
+  if (!candidate || initialRejection) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let focusedCandidate: CarouselPrimaryMediaCandidate | null
+      try {
+        focusedCandidate = await recoverCandidateWithGemini(params.source)
+      } catch (error) {
+        detectorFailed = true
+        const message = error instanceof Error ? error.message.toLocaleLowerCase() : String(error).toLocaleLowerCase()
+        const transient = ['timeout', 'timed out', 'rate limit', '429', '503', 'temporar'].some((token) => message.includes(token))
+        if (!transient) break
+        continue
+      }
+      if (focusedCandidate && !rejectionReason(focusedCandidate, params.analysis)) {
+        candidate = focusedCandidate
+        break
+      }
+      break
+    }
   }
-  if (!candidate) return { status: 'fallback', reasonCodes: ['media_not_detected'] }
+  if (!candidate) return {
+    status: 'fallback',
+    reasonCodes: detectorFailed ? ['media_detector_failed'] : ['media_not_detected'],
+  }
 
   const rejected = rejectionReason(candidate, params.analysis)
-  if (rejected) return { status: 'fallback', candidate, reasonCodes: [rejected] }
+  if (rejected) return {
+    status: 'fallback', candidate,
+    reasonCodes: detectorFailed ? [rejected, 'media_detector_failed'] : [rejected],
+  }
 
   const deterministic = await createDeterministicCarouselPatch(params.cleanBackground, [candidate.box])
   if (deterministic) {

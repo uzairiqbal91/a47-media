@@ -34,6 +34,26 @@ const document = parseEditableCarouselDocument({
 })
 
 describe('exportEditableCarouselPptx', () => {
+  it('exports a hidden reference image with full transparency', async () => {
+    const hiddenReference = parseEditableCarouselDocument({
+      ...document,
+      slides: [{
+        ...document.slides[0],
+        elements: [{
+          id: 'reference', name: 'Original stylized headline', type: 'image', src: 'reference',
+          box: { x: 0.1, y: 0.1, width: 0.8, height: 0.2 }, zIndex: 4, locked: false,
+          visibility: 'hidden', origin: 'detected', warnings: [], fit: 'fill',
+          objectPosition: '50% 50%', alt: 'Original headline',
+        }],
+      }],
+    })
+    const buffer = await exportEditableCarouselPptx({ document: hiddenReference, resolveAsset: async () => image })
+    const zip = await JSZip.loadAsync(buffer)
+    const xml = await zip.file('ppt/slides/slide1.xml')!.async('string')
+    expect(xml).toContain('Original stylized headline')
+    expect(xml).toContain('<a:alphaModFix amt="0"/>')
+  })
+
   it('writes an outlined native shape for Canva imports', async () => {
     const outlined = parseEditableCarouselDocument({
       ...document,
@@ -104,6 +124,31 @@ describe('exportEditableCarouselPptx', () => {
     expect(xml).toContain('sz="3160"')
     expect((xml.match(/<p:pic>/g) ?? []).length).toBe(2)
     expect((xml.match(/<p:sp>/g) ?? []).length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('keeps a hidden editable fallback in the file with transparent glyphs', async () => {
+    const hiddenFallback = parseEditableCarouselDocument({
+      ...document,
+      slides: [{
+        ...document.slides[0],
+        elements: document.slides[0].elements.map((element) => element.id === 'headline'
+          ? { ...element, name: 'Editable headline fallback', visibility: 'hidden' as const }
+          : element),
+      }],
+    })
+    const buffer = await exportEditableCarouselPptx({ document: hiddenFallback, resolveAsset: async () => image })
+    const zip = await JSZip.loadAsync(buffer)
+    const xml = await zip.file('ppt/slides/slide1.xml')!.async('string')
+    const shapes = xml.match(/<p:sp>[\s\S]*?<\/p:sp>/g) ?? []
+    const fallbackXml = shapes.find((shape) => shape.includes('name="Editable headline fallback"'))
+    const visibleDateXml = shapes.find((shape) => shape.includes('name="Date badge"'))
+
+    expect(fallbackXml).toContain('Loke ')
+    expect(fallbackXml).toContain('Steps Down')
+    expect(fallbackXml?.match(/<a:rPr[\s\S]*?<\/a:rPr>/g))
+      .toEqual(expect.arrayContaining([expect.stringContaining('<a:alpha val="0"/>')]))
+    expect(visibleDateXml).toContain('5 Ogos 2026')
+    expect(visibleDateXml?.match(/<a:rPr[\s\S]*?<\/a:rPr>/g)?.join('')).not.toContain('<a:alpha val="0"/>')
   })
 
   it('bakes contain padding into logos instead of relying on Canva-incompatible crop metadata', async () => {

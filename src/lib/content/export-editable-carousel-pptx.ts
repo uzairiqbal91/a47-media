@@ -294,14 +294,17 @@ function substitutionSafeFontSize(
   return Math.max(1, Math.min(element.fontSizePx, fitted / SUBSTITUTE_WIDTH_MARGIN))
 }
 
-function textRuns(element: Extract<EditableCarouselElement, { type: 'text' }>) {
+function textRuns(element: Extract<EditableCarouselElement, { type: 'text' }>, fontSizePt: number) {
   const spans = element.spans.length > 0 ? element.spans : [{ text: element.text }]
+  const transparency = element.visibility === 'hidden' ? 100 : 0
   return spans.map((span) => ({
     text: span.text,
     options: {
       color: color(span.color ?? element.color),
+      transparency,
       bold: (span.fontWeight ?? element.fontWeight) >= 600,
       fontFace: element.fontFamily,
+      charSpacing: element.letterSpacingEm ? element.letterSpacingEm * fontSizePt : undefined,
     },
   }))
 }
@@ -346,6 +349,7 @@ export async function exportEditableCarouselPptx(params: {
         slide.addImage({
           data,
           ...box,
+          transparency: element.visibility === 'hidden' ? 100 : 0,
           sizing: element.fit === 'cover' ? { type: 'cover', w: box.w, h: box.h } : undefined,
           objectName: element.name,
           altText: element.alt,
@@ -371,6 +375,7 @@ export async function exportEditableCarouselPptx(params: {
           line: { color: color(element.to), transparency: 100 },
         })
       } else {
+        const fontSizePt = substitutionSafeFontSize(element, manifest.canvas) * pxToPt
         if (element.background) {
           const radius = cornerRadiusInches(element.borderRadiusPx, box, manifest.canvas.width)
           slide.addShape(radius > 0 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect, {
@@ -381,13 +386,15 @@ export async function exportEditableCarouselPptx(params: {
             line: { color: color(element.background), transparency: 100 },
           })
         }
-        slide.addText(textRuns(element), {
+        slide.addText(textRuns(element, fontSizePt), {
           ...box,
           objectName: element.name,
           fontFace: element.fontFamily,
-          fontSize: substitutionSafeFontSize(element, manifest.canvas) * pxToPt,
+          fontSize: fontSizePt,
+          charSpacing: element.letterSpacingEm ? element.letterSpacingEm * fontSizePt : undefined,
           bold: element.fontWeight >= 600,
           color: color(element.color),
+          transparency: element.visibility === 'hidden' ? 100 : 0,
           breakLine: false,
           margin: element.paddingPx * pxToPt,
           align: element.align,

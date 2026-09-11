@@ -14,13 +14,19 @@ import {
 import {
   DEFAULT_CAROUSEL_LOGO_BOX,
   carouselBoxInside,
+  carouselBoxesOverlap,
+  clampBoxToCarouselSafeArea,
+  planCarouselSlotFit,
   resolveCarouselSafeAreaContract,
   type CarouselSafeAreaContract,
   type CarouselTextSlotName,
 } from './carousel-safe-areas'
 import { isNativeCarouselDecoration } from './create-carousel-clean-plate'
+import type { CarouselFontMatch } from './match-carousel-font'
+import type { CarouselTextReconstruction } from './evaluate-carousel-text-reconstruction'
 
 type Component = ReferenceSlideAnalysis['components'][number]
+type EditableTextElement = Extract<EditableCarouselElement, { type: 'text' }>
 
 interface CanonicalField {
   field: Exclude<CarouselEditableSourceField, 'logo' | 'progress'>
@@ -95,6 +101,7 @@ export async function ensureEditableManifestContrast(params: {
 }): Promise<EditableCarouselManifest> {
   const elements = await Promise.all(params.manifest.elements.map(async (element) => {
     if (element.type !== 'text') return element
+    if (element.visibility === 'hidden') return element
     const samples = await backgroundSamples(params.cleanBackground, element.box, params.manifest.canvas)
     const minimum = element.fontSizePx >= 32 || (element.fontSizePx >= 24 && element.fontWeight >= 700) ? 3 : 4.5
     const candidates = [...new Set([
@@ -251,7 +258,7 @@ function fallbackTextBox(
  * design. What it must not do is claim the whole canvas: an over-broad union covers imagery and
  * turns a headline into a picture-sized text frame in Canva. Only that case is clipped back.
  */
-const OVERBROAD_DETECTION_RATIO = 1.6
+const PICTURE_SIZED_DETECTION_AREA = 0.55
 
 function narrowDetectionToSlot(
   detected: EditableCarouselBox,
@@ -261,9 +268,7 @@ function narrowDetectionToSlot(
   const slot = slotNameFor(field)
   if (!slot) return { box: detected, narrowed: false }
   const intended = contract.slots[slot].box
-  const intendedArea = intended.width * intended.height
-  if (intendedArea <= 0) return { box: detected, narrowed: false }
-  if (detected.width * detected.height <= intendedArea * OVERBROAD_DETECTION_RATIO) {
+  if (detected.width * detected.height <= PICTURE_SIZED_DETECTION_AREA) {
     return { box: detected, narrowed: false }
   }
   const x = Math.max(detected.x, intended.x)
@@ -273,6 +278,90 @@ function narrowDetectionToSlot(
   return width > 0 && height > 0
     ? { box: { x, y, width, height }, narrowed: true }
     : { box: intended, narrowed: true }
+}
+
+function repairInvalidTextGeometry(params: {
+  candidates: Array<{ field: CarouselEditableSourceField; element: EditableTextElement; detectedBox?: EditableCarouselBox }>
+  contract: CarouselSafeAreaContract
+  reasonCodes: Set<string>
+}): void {
+  const outsideSafeArea = new Set<CarouselEditableSourceField>()
+  const overlapping = new Set<CarouselEditableSourceField>()
+
+  for (const candidate of params.candidates) {
+    const slotName = slotNameFor(candidate.field)
+    if (slotName && !carouselBoxInside(candidate.element.box, params.contract.safeArea)) {
+      outsideSafeArea.add(candidate.field)
+    }
+  }
+
+  for (let index = 0; index < params.candidates.length; index += 1) {
+    const left = params.candidates[index]
+    const leftSlot = slotNameFor(left.field)
+    if (!leftSlot) continue
+    for (let other = index + 1; other < params.candidates.length; other += 1) {
+      const right = params.candidates[other]
+      const rightSlot = slotNameFor(right.field)
+      if (!rightSlot || leftSlot === rightSlot) continue
+      if (left.element.origin !== 'detected' || right.element.origin !== 'detected') continue
+      const aliased = params.contract.slots[leftSlot].aliasOf === rightSlot
+        || params.contract.slots[rightSlot].aliasOf === leftSlot
+      if (!aliased && carouselBoxesOverlap(
+        left.detectedBox ?? left.element.box,
+        right.detectedBox ?? right.element.box,
+        0.0005,
+      )) {
+        overlapping.add(left.field)
+        overlapping.add(right.field)
+        params.reasonCodes.add('text_overlap_repaired')
+      }
+    }
+  }
+
+  for (const candidate of params.candidates) {
+    if (!outsideSafeArea.has(candidate.field) && !overlapping.has(candidate.field)) continue
+    const slotName = slotNameFor(candidate.field)
+    if (!slotName) continue
+    const slot = params.contract.slots[slotName]
+    if (slot.box.width <= 0 || slot.box.height <= 0) continue
+    if (overlapping.has(candidate.field)) {
+      const fit = planCarouselSlotFit({
+        text: candidate.element.text,
+        slot,
+        canvas: params.contract.canvas,
+      })
+      candidate.element.box = slot.box
+      candidate.element.fontSizePx = Math.min(candidate.element.fontSizePx, fit.fontSizePx)
+      candidate.element.maxLines = slot.budget.maxLines > 0 ? slot.budget.maxLines : candidate.element.maxLines
+    } else {
+      candidate.element.box = clampBoxToCarouselSafeArea(candidate.element.box, params.contract)
+    }
+    candidate.element.warnings.push('Detected text geometry was repaired to prevent an invalid editable layout.')
+    params.reasonCodes.add(`${candidate.field}_geometry_repaired`)
+  }
+}
+
+function fieldFromTextElement(element: EditableTextElement): CarouselEditableSourceField | null {
+  const suffix = element.id.split('-').at(-1)
+  if (
+    suffix === 'headline' || suffix === 'body' || suffix === 'eyebrow'
+    || suffix === 'sourceLine' || suffix === 'attribution'
+  ) return suffix
+  return null
+}
+
+export function repairEditableManifestTextGeometry(params: {
+  manifest: EditableCarouselManifest
+  contract: CarouselSafeAreaContract
+}): { manifest: EditableCarouselManifest; reasonCodes: string[] } {
+  const candidates = params.manifest.elements.flatMap((element) => {
+    if (element.type !== 'text') return []
+    const field = fieldFromTextElement(element)
+    return field ? [{ field, element }] : []
+  })
+  const reasonCodes = new Set<string>()
+  repairInvalidTextGeometry({ candidates, contract: params.contract, reasonCodes })
+  return { manifest: params.manifest, reasonCodes: [...reasonCodes] }
 }
 
 function fieldValue(
@@ -291,7 +380,8 @@ function fieldValue(
   return ''
 }
 
-function familyFor(component: Component | undefined, input: CarouselRenderInput, field: CarouselEditableSourceField): string {
+function familyFor(component: Component | undefined, input: CarouselRenderInput, field: CarouselEditableSourceField, match?: CarouselFontMatch): string {
+  if (match) return match.family
   if (field === 'headline') return input.theme.headingFont
   if (field === 'eyebrow' || field === 'progress' || field === 'dateLabel') {
     return input.theme.accentFont ?? input.theme.bodyFont
@@ -309,6 +399,7 @@ function textElement(params: {
   components: Component[]
   box: EditableCarouselBox
   input: CarouselRenderInput
+  fontMatch?: CarouselFontMatch
 }): EditableCarouselElement | null {
   const observedProgress = params.field === 'progress'
     ? params.components.find((component) => component.text?.trim())?.text
@@ -352,11 +443,19 @@ function textElement(params: {
     text: value,
     spans,
     color: baseColor,
-    fontFamily: familyFor(component, params.input, params.field),
+    fontFamily: familyFor(component, params.input, params.field, params.fontMatch),
+    ...(params.fontMatch ? {
+      detectedFontFamily: params.fontMatch.family,
+      fontSelection: params.fontMatch.confidence === 'high' ? 'exact' as const : 'substituted' as const,
+      fontMatchScore: params.fontMatch.score,
+      fontMatchSource: params.fontMatch.source,
+      fontMatchAlternatives: params.fontMatch.alternatives,
+    } : {}),
     requestedFontSizePx: typography?.sizePx ?? defaultSize,
     fontSizePx: typography?.sizePx ?? defaultSize,
     fontWeight: typography?.weight ?? (params.field === 'headline' ? 700 : 500),
     lineHeight: typography?.lineHeight ?? (params.field === 'headline' ? 1.05 : 1.2),
+    letterSpacingEm: typography?.letterSpacingEm ?? 0,
     align: component?.align ?? 'left',
     paddingPx: component?.role === 'pill' ? 8 : 0,
     borderRadiusPx: component?.role === 'pill' ? component.cornerRadiusPx ?? 999 : 0,
@@ -384,7 +483,14 @@ export function compilePostRenderEditableManifest(params: {
     fit: 'cover' | 'contain'
     confidence: number
   }
+  stylizedHeadline?: {
+    url: string
+    box: EditableCarouselBox
+    confidence: number
+  }
+  headlineReconstruction?: CarouselTextReconstruction
   sourceVariantId: string
+  fontMatches?: Partial<Record<CarouselEditableSourceField, CarouselFontMatch>>
 }): ReconciledCarouselSlide {
   const bindings = bindDetectedCarouselComponents(params.analysis, params.slide)
   const reasonCodes = new Set<string>()
@@ -395,6 +501,16 @@ export function compilePostRenderEditableManifest(params: {
     hasBrandMark: Boolean(params.input.theme.brandMarkUrl?.trim()),
     copySample: `${params.slide.headline} ${params.slide.body ?? ''}`,
   })
+  const headlineReconstruction = params.headlineReconstruction?.mode === 'editable_reconstruction'
+    && params.stylizedHeadline
+    && !carouselBoxInside(params.stylizedHeadline.box, safeArea.safeArea)
+    ? {
+        ...params.headlineReconstruction,
+        mode: 'visual_fallback' as const,
+        reasonCodes: [...params.headlineReconstruction.reasonCodes, 'headline_outside_safe_area'],
+      }
+    : params.headlineReconstruction
+  for (const reasonCode of headlineReconstruction?.reasonCodes ?? []) reasonCodes.add(reasonCode)
   const elements: EditableCarouselElement[] = [{
     id: `slide-${params.slide.position}-clean-background`,
     name: 'Clean generated background',
@@ -470,6 +586,11 @@ export function compilePostRenderEditableManifest(params: {
   const fieldOrder: CarouselEditableSourceField[] = [
     'eyebrow', 'dateLabel', 'headline', 'body', 'attribution', 'sourceLine', 'progress',
   ]
+  const textCandidates: Array<{
+    field: CarouselEditableSourceField
+    element: EditableTextElement
+    detectedBox?: EditableCarouselBox
+  }> = []
   for (const field of fieldOrder) {
     const fieldBindings = bindings.filter((binding) => binding.sourceField === field)
     const components = fieldBindings.map((binding) => params.analysis.components[binding.componentIndex]).filter(Boolean)
@@ -483,8 +604,11 @@ export function compilePostRenderEditableManifest(params: {
     if (components.length === 0 && required) {
       reasonCodes.add(`required_${field}_geometry_missing`)
     }
-    const detected = components.length > 0
-      ? narrowDetectionToSlot(unionBoxes(components.map((component) => component.box)), field, safeArea)
+    const detectedBox = components.length > 0
+      ? unionBoxes(components.map((component) => component.box))
+      : undefined
+    const detected = detectedBox
+      ? narrowDetectionToSlot(detectedBox, field, safeArea)
       : { box: fallbackTextBox(field, safeArea), narrowed: false }
     if (detected.narrowed) reasonCodes.add(`${field}_detection_box_narrowed_to_slot`)
     // The AI was told the safe area as a hard constraint. Text landing outside it is evidence the
@@ -494,8 +618,68 @@ export function compilePostRenderEditableManifest(params: {
     }
     const element = textElement({
       field, slide: params.slide, total: params.total, components, box: detected.box, input: params.input,
+      fontMatch: params.fontMatches?.[field],
     })
-    if (element) elements.push(element)
+    const fontMatch = params.fontMatches?.[field]
+    if (element?.type === 'text' && fontMatch && fontMatch.confidence !== 'high') {
+      reasonCodes.add(`${field}_font_match_${fontMatch.confidence}_confidence`)
+      element.warnings.push(
+        `Closest approved font is ${fontMatch.family} (${Math.round(fontMatch.score * 100)}% visual match).`,
+      )
+    }
+    if (element?.type === 'text') {
+      if (field === 'headline' && params.stylizedHeadline) {
+        const reconstruction = headlineReconstruction
+        if (reconstruction?.mode === 'editable_reconstruction') {
+          element.name = 'Editable reconstructed headline'
+          element.text = reconstruction.lines.join('\n')
+          element.spans = []
+          element.fontFamily = reconstruction.fontFamily
+          element.fontWeight = reconstruction.fontWeight
+          element.fontSizePx = reconstruction.fontSizePx
+          element.lineHeight = reconstruction.lineHeight
+          element.letterSpacingEm = reconstruction.letterSpacingEm
+          element.align = reconstruction.align
+        } else {
+          element.visibility = 'hidden'
+          element.name = 'Editable headline fallback'
+          element.warnings.push('Hidden behind the original stylized headline; reveal this layer to edit the copy.')
+        }
+        if (reconstruction) {
+          element.reconstruction = {
+            mode: reconstruction.mode,
+            lines: reconstruction.lines.length > 0 ? reconstruction.lines : [element.text],
+            fontMatchScore: reconstruction.fontMatchScore,
+            layoutSimilarity: reconstruction.layoutSimilarity,
+            reasonCodes: reconstruction.reasonCodes,
+          }
+        }
+      }
+      textCandidates.push({ field, element, detectedBox })
+    }
+  }
+  repairInvalidTextGeometry({ candidates: textCandidates, contract: safeArea, reasonCodes })
+  elements.push(...textCandidates.map(({ element }) => element))
+
+  if (params.stylizedHeadline) {
+    elements.push({
+      id: `slide-${params.slide.position}-stylized-headline`,
+      name: 'Original stylized headline',
+      type: 'image',
+      src: params.stylizedHeadline.url,
+      box: params.stylizedHeadline.box,
+      zIndex: 35,
+      locked: false,
+      visibility: headlineReconstruction?.mode === 'editable_reconstruction' ? 'hidden' : 'visible',
+      origin: 'detected',
+      confidence: params.stylizedHeadline.confidence,
+      warnings: headlineReconstruction?.mode === 'editable_reconstruction'
+        ? ['Hidden reference for comparing the editable reconstruction with the original lettering.']
+        : ['The editable headline remains directly behind this visual-fidelity layer as a fallback.'],
+      fit: 'fill',
+      objectPosition: '50% 50%',
+      alt: params.slide.headline,
+    })
   }
 
   const logoComponent = bindings

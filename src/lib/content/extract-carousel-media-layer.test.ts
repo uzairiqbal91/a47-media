@@ -85,6 +85,41 @@ describe('recoverPrimaryCarouselMediaLayer', () => {
     expect(result).toMatchObject({ status: 'fallback', reasonCodes: ['media_overlaps_editable_copy'] })
   })
 
+  it('retries a rejected broad media box with the focused scanner', async () => {
+    const source = await uniform()
+    mocks.callOpenRouterVision.mockResolvedValue(JSON.stringify({
+      found: true,
+      mediaType: 'editorial_photo',
+      box: { x: 0.58, y: 0.18, width: 0.34, height: 0.68 },
+      confidence: 0.94,
+      fit: 'cover',
+      evidence: 'A bounded portrait occupies the right side without covering the copy.',
+    }))
+    const result = await recoverPrimaryCarouselMediaLayer({
+      source,
+      cleanBackground: source,
+      sourceImageUrl: 'https://assets.example/slide.png',
+      headline: 'Example',
+      analysis: analysed([{
+        role: 'media',
+        box: { x: 0, y: 0, width: 1, height: 1 },
+        evidence: { source: 'vision_classification', confidence: 0.98 },
+      }, {
+        role: 'headline',
+        box: { x: 0.08, y: 0.22, width: 0.42, height: 0.24 },
+        evidence: { source: 'ocr_geometry', confidence: 0.95 },
+        text: 'Editable headline',
+      }]),
+    })
+    expect(mocks.callOpenRouterVision).toHaveBeenCalledTimes(1)
+    expect(result.status).toBe('extracted')
+    if (result.status !== 'extracted') return
+    expect(result.candidate).toMatchObject({
+      source: 'gemini_recovery',
+      box: { x: 0.58, y: 0.18, width: 0.34, height: 0.68 },
+    })
+  })
+
   it('uses the focused Gemini recovery only when the broad scan missed media', async () => {
     const source = await uniform()
     mocks.callOpenRouterVision.mockResolvedValue(JSON.stringify({
@@ -107,5 +142,46 @@ describe('recoverPrimaryCarouselMediaLayer', () => {
     if (result.status === 'extracted') {
       expect(result.candidate).toMatchObject({ mediaType: 'chart', source: 'gemini_recovery', fit: 'contain' })
     }
+  })
+
+  it('reports a focused detector failure instead of treating it as no media', async () => {
+    const source = await uniform()
+    mocks.callOpenRouterVision.mockRejectedValue(new Error('invalid API response'))
+
+    const result = await recoverPrimaryCarouselMediaLayer({
+      source,
+      cleanBackground: source,
+      sourceImageUrl: 'https://assets.example/slide.png',
+      headline: 'Example',
+      analysis: analysed([]),
+    })
+
+    expect(result).toMatchObject({ status: 'fallback', reasonCodes: ['media_detector_failed'] })
+    expect(mocks.callOpenRouterVision).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries a transient focused detector failure once', async () => {
+    const source = await uniform()
+    mocks.callOpenRouterVision
+      .mockRejectedValueOnce(new Error('request timed out'))
+      .mockResolvedValueOnce(JSON.stringify({
+        found: true,
+        mediaType: 'chart',
+        box: { x: 0.15, y: 0.58, width: 0.7, height: 0.3 },
+        confidence: 0.91,
+        fit: 'contain',
+        evidence: 'A bounded chart panel occupies the lower half.',
+      }))
+
+    const result = await recoverPrimaryCarouselMediaLayer({
+      source,
+      cleanBackground: source,
+      sourceImageUrl: 'https://assets.example/slide.png',
+      headline: 'Example',
+      analysis: analysed([]),
+    })
+
+    expect(result.status).toBe('extracted')
+    expect(mocks.callOpenRouterVision).toHaveBeenCalledTimes(2)
   })
 })

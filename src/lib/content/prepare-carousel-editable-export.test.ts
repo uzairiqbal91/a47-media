@@ -12,6 +12,11 @@ const mocks = vi.hoisted(() => ({
   recoverPrimaryCarouselMediaLayer: vi.fn(),
   compilePostRenderEditableManifest: vi.fn(),
   ensureEditableManifestContrast: vi.fn(),
+  bindDetectedCarouselComponents: vi.fn(),
+  loadCarouselFontCandidates: vi.fn(),
+  matchCarouselFont: vi.fn(),
+  extractCarouselStylizedTextLayer: vi.fn(),
+  evaluateCarouselTextReconstruction: vi.fn(),
 }))
 
 vi.mock('@/lib/net/safe-fetch', () => ({ downloadImageAsBase64: mocks.downloadImageAsBase64 }))
@@ -29,8 +34,19 @@ vi.mock('./extract-carousel-media-layer', () => ({
   recoverPrimaryCarouselMediaLayer: mocks.recoverPrimaryCarouselMediaLayer,
 }))
 vi.mock('./reconstruct-ai-carousel-slide', () => ({
+  bindDetectedCarouselComponents: mocks.bindDetectedCarouselComponents,
   compilePostRenderEditableManifest: mocks.compilePostRenderEditableManifest,
   ensureEditableManifestContrast: mocks.ensureEditableManifestContrast,
+}))
+vi.mock('./match-carousel-font', () => ({
+  loadCarouselFontCandidates: mocks.loadCarouselFontCandidates,
+  matchCarouselFont: mocks.matchCarouselFont,
+}))
+vi.mock('./extract-carousel-stylized-text-layer', () => ({
+  extractCarouselStylizedTextLayer: mocks.extractCarouselStylizedTextLayer,
+}))
+vi.mock('./evaluate-carousel-text-reconstruction', () => ({
+  evaluateCarouselTextReconstruction: mocks.evaluateCarouselTextReconstruction,
 }))
 
 import { prepareCarouselEditableExport } from './prepare-carousel-editable-export'
@@ -101,6 +117,11 @@ describe('prepareCarouselEditableExport media recovery integration', () => {
     })
     mocks.compilePostRenderEditableManifest.mockReturnValue({ manifest, bindings: [], reasonCodes: [] })
     mocks.ensureEditableManifestContrast.mockResolvedValue(manifest)
+    mocks.bindDetectedCarouselComponents.mockReturnValue([])
+    mocks.loadCarouselFontCandidates.mockResolvedValue([])
+    mocks.matchCarouselFont.mockResolvedValue(null)
+    mocks.extractCarouselStylizedTextLayer.mockResolvedValue({ status: 'fallback', reasonCode: 'stylized_text_coverage_low', diagnostics: {} })
+    mocks.evaluateCarouselTextReconstruction.mockResolvedValue(undefined)
     mocks.terminateOcr.mockResolvedValue(undefined)
   })
 
@@ -194,6 +215,26 @@ describe('prepareCarouselEditableExport media recovery integration', () => {
     expect(firstPatch.editable_reconstruction.version).toBe(2)
   })
 
+  it('retries a transient clean-plate generation failure before flattening the slide', async () => {
+    mocks.createCarouselCleanPlate
+      .mockRejectedValueOnce(new Error('image generation timed out'))
+      .mockResolvedValueOnce({ bytes: Buffer.from('clean'), method: 'gpt-image-2', reasonCodes: [] })
+    mocks.recoverPrimaryCarouselMediaLayer.mockResolvedValue({
+      status: 'fallback', reasonCodes: ['media_not_detected'],
+    })
+
+    const result = await prepareCarouselEditableExport({
+      client: client().value as unknown as SupabaseClient,
+      variantId: 'variant-1', workflowRunId: 'workflow-1', requestToken: 'request-1',
+    })
+
+    expect(result.status).toBe('ready')
+    expect(mocks.createCarouselCleanPlate).toHaveBeenCalledTimes(2)
+    expect(mocks.compilePostRenderEditableManifest).toHaveBeenCalled()
+    const finalPatch = mocks.patchCarouselRenderVariantMetadata.mock.calls.at(-1)?.[0].patch
+    expect(finalPatch.editable_reconstruction.slides[0].reasonCodes).toContain('clean_plate_retry_used')
+  })
+
   it('marks the export partial when a detected media layer cannot be recovered safely', async () => {
     mocks.recoverPrimaryCarouselMediaLayer.mockResolvedValue({
       status: 'fallback', reasonCodes: ['media_overlaps_editable_copy'],
@@ -207,5 +248,157 @@ describe('prepareCarouselEditableExport media recovery integration', () => {
     expect(result.status).toBe('partial')
     const finalPatch = mocks.patchCarouselRenderVariantMetadata.mock.calls.at(-1)?.[0].patch
     expect(finalPatch.editable_reconstruction.slides[0].reasonCodes).toContain('media_overlaps_editable_copy')
+  })
+
+  it('matches a detected condensed headline before compiling editable layers', async () => {
+    mocks.analyseReferenceSlide.mockResolvedValue({
+      version: 1, position: 1, status: 'analysed', slideType: 'image_text_split', warnings: [],
+      components: [{
+        role: 'headline', text: 'Headline', box: { x: 0.1, y: 0.1, width: 0.8, height: 0.2 },
+        evidence: { source: 'reconciled', confidence: 0.95 },
+        typography: { family: 'condensed_sans', sizePx: 80, weight: 800, lineHeight: 1, letterSpacingEm: 0, color: '#ffffff' },
+      }],
+    })
+    mocks.bindDetectedCarouselComponents.mockReturnValue([{ componentIndex: 0, sourceField: 'headline', confidence: 0.95 }])
+    mocks.loadCarouselFontCandidates.mockResolvedValue([{ family: 'Bebas Neue' }])
+    mocks.matchCarouselFont.mockResolvedValue({
+      family: 'Bebas Neue', weight: 400, score: 0.86, confidence: 'high', source: 'visual_match', alternatives: [],
+    })
+    mocks.recoverPrimaryCarouselMediaLayer.mockResolvedValue({ status: 'fallback', reasonCodes: ['media_not_detected'] })
+
+    await prepareCarouselEditableExport({
+      client: client().value as unknown as SupabaseClient,
+      variantId: 'variant-1', workflowRunId: 'workflow-1', requestToken: 'request-1',
+    })
+
+    expect(mocks.matchCarouselFont).toHaveBeenCalledWith(expect.objectContaining({
+      text: 'Headline', color: '#ffffff', referencedFamily: undefined,
+    }))
+    expect(mocks.compilePostRenderEditableManifest).toHaveBeenCalledWith(expect.objectContaining({
+      fontMatches: { headline: expect.objectContaining({ family: 'Bebas Neue', score: 0.86 }) },
+    }))
+  })
+
+  it('uploads and compiles a recovered stylized headline layer', async () => {
+    mocks.analyseReferenceSlide.mockResolvedValue({
+      version: 1, position: 1, status: 'analysed', slideType: 'image_text_split', warnings: [],
+      components: [{
+        role: 'headline', text: 'Headline', box: { x: 0.1, y: 0.1, width: 0.8, height: 0.2 },
+        evidence: { source: 'reconciled', confidence: 0.95 },
+        typography: { family: 'condensed_sans', sizePx: 80, weight: 800, lineHeight: 1, letterSpacingEm: 0, color: '#ffffff' },
+      }],
+    })
+    mocks.bindDetectedCarouselComponents.mockReturnValue([{ componentIndex: 0, sourceField: 'headline', confidence: 0.95 }])
+    mocks.recoverPrimaryCarouselMediaLayer.mockResolvedValue({ status: 'fallback', reasonCodes: ['media_not_detected'] })
+    mocks.extractCarouselStylizedTextLayer.mockResolvedValue({
+      status: 'extracted', bytes: Buffer.from('headline'), box: { x: 0.1, y: 0.1, width: 0.8, height: 0.2 },
+      diagnostics: { coverage: 0.2, retainedComponents: 8, recompositionMeanError: 2 },
+    })
+    const scoped = client()
+
+    await prepareCarouselEditableExport({
+      client: scoped.value as unknown as SupabaseClient,
+      variantId: 'variant-1', workflowRunId: 'workflow-1', requestToken: 'request-1',
+    })
+
+    expect(scoped.uploads.map((upload) => upload.path)).toContain(
+      'CarouselVariants/run-1/variant-1/editable-v1/slide-1/stylized-headline.png',
+    )
+    expect(mocks.compilePostRenderEditableManifest).toHaveBeenCalledWith(expect.objectContaining({
+      stylizedHeadline: expect.objectContaining({
+        url: expect.stringContaining('stylized-headline.png'),
+        box: { x: 0.1, y: 0.1, width: 0.8, height: 0.2 },
+      }),
+    }))
+  })
+
+  it('records a stylized headline extraction error as a partial export', async () => {
+    mocks.analyseReferenceSlide.mockResolvedValue({
+      version: 1, position: 1, status: 'analysed', slideType: 'image_text_split', warnings: [],
+      components: [{
+        role: 'headline', text: 'Headline', box: { x: 0.1, y: 0.1, width: 0.8, height: 0.2 },
+        evidence: { source: 'reconciled', confidence: 0.95 },
+        typography: { family: 'condensed_sans', sizePx: 80, weight: 800, lineHeight: 1, letterSpacingEm: 0, color: '#ffffff' },
+      }],
+    })
+    mocks.bindDetectedCarouselComponents.mockReturnValue([{ componentIndex: 0, sourceField: 'headline', confidence: 0.95 }])
+    mocks.extractCarouselStylizedTextLayer.mockRejectedValue(new Error('sharp failed'))
+    mocks.recoverPrimaryCarouselMediaLayer.mockResolvedValue({ status: 'fallback', reasonCodes: ['media_not_detected'] })
+
+    const result = await prepareCarouselEditableExport({
+      client: client().value as unknown as SupabaseClient,
+      variantId: 'variant-1', workflowRunId: 'workflow-1', requestToken: 'request-1',
+    })
+
+    expect(result.status).toBe('partial')
+    const finalPatch = mocks.patchCarouselRenderVariantMetadata.mock.calls.at(-1)?.[0].patch
+    expect(finalPatch.editable_reconstruction.slides[0].reasonCodes).toContain('stylized_text_extraction_failed')
+  })
+
+  it('passes a successful final-layout reconstruction to the per-slide compiler', async () => {
+    mocks.analyseReferenceSlide.mockResolvedValue({
+      version: 1, position: 1, status: 'analysed', slideType: 'image_text_split', warnings: [],
+      components: [{
+        role: 'headline', text: 'Headline', box: { x: 0.1, y: 0.1, width: 0.8, height: 0.2 },
+        evidence: { source: 'reconciled', confidence: 0.95 }, align: 'center', lineCount: 1,
+        typography: { family: 'condensed_sans', sizePx: 80, weight: 800, lineHeight: 1, letterSpacingEm: 0, color: '#ffffff' },
+      }],
+    })
+    mocks.bindDetectedCarouselComponents.mockReturnValue([{ componentIndex: 0, sourceField: 'headline', confidence: 0.95 }])
+    mocks.loadCarouselFontCandidates.mockResolvedValue([{
+      family: 'Bebas Neue', weight: 400, style: 'normal', data: Buffer.from('font'),
+      source: 'system_catalog', licensed: true,
+    }])
+    mocks.matchCarouselFont.mockResolvedValue({
+      family: 'Bebas Neue', weight: 400, score: 0.86, confidence: 'high', source: 'visual_match', alternatives: [],
+    })
+    mocks.extractCarouselStylizedTextLayer.mockResolvedValue({
+      status: 'extracted', bytes: Buffer.from('headline'), box: { x: 0.1, y: 0.1, width: 0.8, height: 0.2 },
+      diagnostics: { coverage: 0.2, retainedComponents: 8, recompositionMeanError: 2 },
+    })
+    const reconstruction = {
+      mode: 'editable_reconstruction', lines: ['Headline'], fontFamily: 'Bebas Neue', fontWeight: 400,
+      fontSizePx: 78, lineHeight: 1, letterSpacingEm: 0, align: 'center', fontMatchScore: 0.86,
+      layoutSimilarity: 0.82, reasonCodes: [],
+    }
+    mocks.evaluateCarouselTextReconstruction.mockResolvedValue(reconstruction)
+    mocks.recoverPrimaryCarouselMediaLayer.mockResolvedValue({ status: 'fallback', reasonCodes: ['media_not_detected'] })
+
+    await prepareCarouselEditableExport({
+      client: client().value as unknown as SupabaseClient,
+      variantId: 'variant-1', workflowRunId: 'workflow-1', requestToken: 'request-1',
+    })
+
+    expect(mocks.evaluateCarouselTextReconstruction).toHaveBeenCalledWith(expect.objectContaining({
+      canonicalText: 'Headline', requestedFontSizePx: 80, align: 'center',
+    }))
+    expect(mocks.compilePostRenderEditableManifest).toHaveBeenCalledWith(expect.objectContaining({
+      headlineReconstruction: reconstruction,
+    }))
+  })
+
+  it('keeps reconstructed layers when catalog font rendering fails', async () => {
+    mocks.analyseReferenceSlide.mockResolvedValue({
+      version: 1, position: 1, status: 'analysed', slideType: 'image_text_split', warnings: [],
+      components: [{
+        role: 'headline', text: 'Headline', box: { x: 0.1, y: 0.1, width: 0.8, height: 0.2 },
+        evidence: { source: 'reconciled', confidence: 0.95 },
+        typography: { family: 'condensed_sans', sizePx: 80, weight: 800, lineHeight: 1, letterSpacingEm: 0, color: '#ffffff' },
+      }],
+    })
+    mocks.bindDetectedCarouselComponents.mockReturnValue([{ componentIndex: 0, sourceField: 'headline', confidence: 0.95 }])
+    mocks.loadCarouselFontCandidates.mockResolvedValue([{ family: 'Unsupported Font' }])
+    mocks.matchCarouselFont.mockRejectedValue(new Error("Cannot read properties of undefined (reading '256')"))
+    mocks.recoverPrimaryCarouselMediaLayer.mockResolvedValue({ status: 'fallback', reasonCodes: ['media_not_detected'] })
+
+    const result = await prepareCarouselEditableExport({
+      client: client().value as unknown as SupabaseClient,
+      variantId: 'variant-1', workflowRunId: 'workflow-1', requestToken: 'request-1',
+    })
+
+    expect(result.completedSlides).toBe(1)
+    expect(mocks.compilePostRenderEditableManifest).toHaveBeenCalledWith(expect.objectContaining({ fontMatches: {} }))
+    const finalPatch = mocks.patchCarouselRenderVariantMetadata.mock.calls.at(-1)?.[0].patch
+    expect(finalPatch.editable_reconstruction.slides[0].reasonCodes).toContain('headline_font_match_failed')
   })
 })

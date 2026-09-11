@@ -14,10 +14,19 @@ import { createLazyCarouselOcrSession } from './eval/carousel-ocr-worker'
 import { createCarouselCleanPlate } from './create-carousel-clean-plate'
 import { recoverPrimaryCarouselMediaLayer } from './extract-carousel-media-layer'
 import {
+  bindDetectedCarouselComponents,
   compilePostRenderEditableManifest,
   ensureEditableManifestContrast,
 } from './reconstruct-ai-carousel-slide'
+import {
+  loadCarouselFontCandidates,
+  matchCarouselFont,
+  type CarouselFontCandidate,
+  type CarouselFontMatch,
+} from './match-carousel-font'
 import { parseEditableCarouselManifest } from './editable-carousel-manifest'
+import { extractCarouselStylizedTextLayer } from './extract-carousel-stylized-text-layer'
+import { evaluateCarouselTextReconstruction } from './evaluate-carousel-text-reconstruction'
 import type {
   CarouselEditableReconstruction,
   CarouselEditableReconstructionSlide,
@@ -48,6 +57,20 @@ function residualContent(analysis: Awaited<ReturnType<typeof analyseReferenceSli
 function recoveryDowngradeReasons(recovery: Awaited<ReturnType<typeof recoverPrimaryCarouselMediaLayer>>): string[] {
   const nonBlocking = new Set(['media_not_detected', 'alpha_mask_rectangular'])
   return recovery.reasonCodes.filter((reason) => !nonBlocking.has(reason))
+}
+
+async function createCleanPlateWithRetry(
+  params: Parameters<typeof createCarouselCleanPlate>[0],
+): Promise<Awaited<ReturnType<typeof createCarouselCleanPlate>>> {
+  try {
+    return await createCarouselCleanPlate(params)
+  } catch (error) {
+    const message = safeError(error).toLocaleLowerCase()
+    const transient = ['timeout', 'timed out', 'rate limit', '429', '503', 'temporar'].some((token) => message.includes(token))
+    if (!transient) throw error
+    const retried = await createCarouselCleanPlate(params)
+    return { ...retried, reasonCodes: [...retried.reasonCodes, 'clean_plate_retry_used'] }
+  }
 }
 
 async function uploadDerivedImage(params: {
@@ -137,6 +160,7 @@ export async function prepareCarouselEditableExport(params: {
   })
 
   const ocr = createLazyCarouselOcrSession()
+  let condensedCandidates: CarouselFontCandidate[] | null = null
   try {
     for (let batchStart = 0; batchStart < context.input.slides.length; batchStart += 2) {
       const batch = context.input.slides.slice(batchStart, batchStart + 2)
@@ -153,7 +177,7 @@ export async function prepareCarouselEditableExport(params: {
           })
           if (analysis.status !== 'analysed') throw new Error('Final-output layout analysis failed')
 
-          const clean = await createCarouselCleanPlate({
+          const clean = await createCleanPlateWithRetry({
             source,
             sourceImageUrl,
             headline: slide.headline,
@@ -195,6 +219,108 @@ export async function prepareCarouselEditableExport(params: {
             position: slide.position,
             ocrWorker: ocr.worker,
           })
+          const fontMatches: Partial<Record<'headline', CarouselFontMatch>> = {}
+          const fontMatchReasonCodes: string[] = []
+          const headlineBinding = bindDetectedCarouselComponents(analysis, slide)
+            .filter((binding) => binding.sourceField === 'headline')
+            .sort((left, right) => right.confidence - left.confidence)[0]
+          const headlineComponent = headlineBinding
+            ? analysis.components[headlineBinding.componentIndex]
+            : undefined
+          if (headlineComponent?.typography?.family === 'condensed_sans') {
+            condensedCandidates ??= await loadCarouselFontCandidates({ category: 'condensed_sans' })
+            // Font scoring is an enhancement to the editable reconstruction. A malformed or
+            // unsupported catalog face must not discard the clean plate, text geometry, and media
+            // layers already recovered for this slide.
+            let fontMatchFailed = false
+            const match = await matchCarouselFont({
+              source,
+              box: headlineComponent.box,
+              canvas: { width: context.input.width, height: context.input.height },
+              text: slide.headline,
+              lineCount: headlineComponent.lineCount,
+              color: headlineComponent.typography.color,
+              referencedFamily: context.input.theme.headingFontResolvedName ?? context.input.theme.headingFont,
+              candidates: condensedCandidates,
+            }).catch(() => {
+              fontMatchFailed = true
+              return null
+            })
+            if (match) fontMatches.headline = match
+            if (fontMatchFailed) fontMatchReasonCodes.push('headline_font_match_failed')
+          }
+          const headlineComponents = bindDetectedCarouselComponents(analysis, slide)
+            .filter((binding) => binding.sourceField === 'headline')
+            .map((binding) => analysis.components[binding.componentIndex])
+            .filter(Boolean)
+          const stylizedHeadlineBox = headlineComponents.length > 0
+            ? {
+                x: Math.min(...headlineComponents.map((component) => component.box.x)),
+                y: Math.min(...headlineComponents.map((component) => component.box.y)),
+                width: Math.max(...headlineComponents.map((component) => component.box.x + component.box.width))
+                  - Math.min(...headlineComponents.map((component) => component.box.x)),
+                height: Math.max(...headlineComponents.map((component) => component.box.y + component.box.height))
+                  - Math.min(...headlineComponents.map((component) => component.box.y)),
+              }
+            : undefined
+          let stylizedTextFailure: string | null = null
+          const stylizedHeadline = headlineComponent?.typography?.family === 'condensed_sans' && stylizedHeadlineBox
+            ? await extractCarouselStylizedTextLayer({
+                source,
+                cleanBackground: editableBackground,
+                box: stylizedHeadlineBox,
+              }).catch(() => {
+                stylizedTextFailure = 'stylized_text_extraction_failed'
+                return null
+              })
+            : null
+          const stylizedHeadlineUrl = stylizedHeadline?.status === 'extracted'
+            ? await uploadDerivedImage({
+                client: params.client,
+                runId: variant.runId,
+                variantId: variant.id,
+                position: slide.position,
+                bytes: stylizedHeadline.bytes,
+                name: 'stylized-headline.png',
+              })
+            : undefined
+          const headlineReconstruction = stylizedHeadline?.status === 'extracted'
+            && fontMatches.headline
+            && condensedCandidates
+            && headlineComponents.length > 0
+            ? await evaluateCarouselTextReconstruction({
+                sourceLayer: stylizedHeadline.bytes,
+                box: stylizedHeadline.box,
+                canvas: { width: context.input.width, height: context.input.height },
+                canonicalText: slide.headline,
+                components: headlineComponents.map((component) => ({
+                  text: component.text,
+                  box: component.box,
+                  lineCount: component.lineCount,
+                })),
+                fontMatch: fontMatches.headline,
+                candidates: condensedCandidates,
+                requestedFontSizePx: headlineComponent?.typography?.sizePx ?? 64,
+                lineHeight: headlineComponent?.typography?.lineHeight ?? 1.05,
+                letterSpacingEm: headlineComponent?.typography?.letterSpacingEm ?? 0,
+                align: headlineComponent?.align ?? 'left',
+                // The compiler owns the shared safe-area contract and downgrades a passing visual
+                // reconstruction if this detected box violates it.
+                insideSafeArea: true,
+              }).catch(() => ({
+                mode: 'visual_fallback' as const,
+                lines: [slide.headline],
+                fontFamily: fontMatches.headline!.family,
+                fontWeight: fontMatches.headline!.weight,
+                fontSizePx: headlineComponent?.typography?.sizePx ?? 64,
+                lineHeight: headlineComponent?.typography?.lineHeight ?? 1.05,
+                letterSpacingEm: headlineComponent?.typography?.letterSpacingEm ?? 0,
+                align: headlineComponent?.align ?? 'left',
+                fontMatchScore: fontMatches.headline!.score,
+                layoutSimilarity: 0,
+                reasonCodes: ['headline_reconstruction_failed'],
+              }))
+            : undefined
           const compiled = compilePostRenderEditableManifest({
             input: context.input,
             slide,
@@ -210,6 +336,15 @@ export async function prepareCarouselEditableExport(params: {
                 }
               : undefined,
             sourceVariantId: variant.id,
+            fontMatches,
+            headlineReconstruction,
+            stylizedHeadline: stylizedHeadline?.status === 'extracted' && stylizedHeadlineUrl
+              ? {
+                  url: stylizedHeadlineUrl,
+                  box: stylizedHeadline.box,
+                  confidence: headlineComponent?.evidence.confidence ?? 0,
+                }
+              : undefined,
           })
           const manifest = await ensureEditableManifestContrast({
             manifest: compiled.manifest,
@@ -220,11 +355,15 @@ export async function prepareCarouselEditableExport(params: {
             ...clean.reasonCodes,
             ...compiled.reasonCodes,
             ...recoveryDowngradeReasons(recovery),
+            ...fontMatchReasonCodes,
+            ...(stylizedTextFailure ? [stylizedTextFailure] : []),
+            ...(stylizedHeadline?.status === 'fallback' ? [stylizedHeadline.reasonCode] : []),
             ...(residualContent(cleanPlateAnalysis) ? ['clean_plate_residual_content'] : []),
           ])]
+          const blockingReasonCodes = reasonCodes.filter((reason) => reason !== 'clean_plate_retry_used')
           return {
             position: slide.position,
-            status: reasonCodes.length > 0 ? 'partial' : 'ready',
+            status: blockingReasonCodes.length > 0 ? 'partial' : 'ready',
             sourceImageUrl,
             cleanBackgroundUrl,
             primaryMediaUrl,
