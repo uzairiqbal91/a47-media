@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  descriptionAsksForSingleCard,
+  extractSlideCountFromDescription,
+  readFormatIntent,
+} from './format-intent'
+
+describe('ENG-609 — a "single card" in the description', () => {
+  it.each([
+    'A single card for the daily_brief bucket',
+    'a 2-slide single card on UAE weather',
+    'Single-card quick update',
+  ])('matches: %s', (description) => {
+    expect(descriptionAsksForSingleCard(description)).toBe(true)
+  })
+
+  it.each([
+    'a single-page carousel on the gold price',
+    'one image on the gold price',
+    'a single slide',
+    'a 1-slide carousel',
+    'a single cardholder story',
+  ])('does NOT match a one-slide ask or a near miss: %s', (description) => {
+    expect(descriptionAsksForSingleCard(description)).toBe(false)
+  })
+
+  it('is not a digit-count: "single card" contributes no slide number of its own', () => {
+    expect(extractSlideCountFromDescription('a single card')).toBeUndefined()
+    expect(extractSlideCountFromDescription('a 2-slide single card')).toBe(2)
+  })
+})
+
+describe('ENG-609 — readFormatIntent keeps endCard only on a carousel, and only as true', () => {
+  const intent = (raw: Record<string, unknown>) => readFormatIntent({ format_intent: raw })
+
+  it('reads a carousel end card back', () => {
+    expect(intent({ modality: 'carousel', description: 'A single card', slides: 2, endCard: true }))
+      .toMatchObject({ modality: 'carousel', slides: 2, endCard: true })
+  })
+
+  it('drops it on every other modality, and drops anything that is not exactly true', () => {
+    // runs.metadata is client-writable: a tampered "yes" string must not become an end card.
+    expect(intent({ modality: 'text', description: 'x', textKind: 'non_article', endCard: true }))
+      .not.toHaveProperty('endCard')
+    expect(intent({ modality: 'carousel', description: 'x', endCard: 'yes' })).not.toHaveProperty('endCard')
+    expect(intent({ modality: 'carousel', description: 'x', endCard: 1 })).not.toHaveProperty('endCard')
+    expect(intent({ modality: 'carousel', description: 'x' })).not.toHaveProperty('endCard')
+  })
+})

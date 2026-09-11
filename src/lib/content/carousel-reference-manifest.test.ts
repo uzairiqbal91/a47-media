@@ -193,6 +193,24 @@ describe('role-aware reference mapping', () => {
     expect(manifests.map(layoutOf)).toEqual([1, 2, 3, 4, 5, 6, 7])
   })
 
+  it('ENG-609 — a brand end card against a deck with no classified closer borrows the LAST slide', async () => {
+    // Five content-only references: no close_cta role, no closing class. Position matching would
+    // hand slide 2 reference 2; the decision is cover → the card, last → the end card.
+    const roles = ['cover', 'text_editorial', 'text_editorial', 'text_editorial', 'text_editorial']
+    loadStyleUrlsMock.mockResolvedValue(roles.map((_, index) => refUrl(index + 1)))
+
+    const manifests = await buildCarouselReferenceManifests({
+      client: {} as never,
+      input: inputWith([slide(1, 'cover'), slide(2, 'close_cta')], roles),
+      styleReferenceAssetIds: roles.map((_, index) => `asset-${index + 1}`),
+    })
+
+    expect(layoutOf(manifests[0])).toBe(1)
+    expect(layoutOf(manifests[1])).toBe(5)
+    // No photograph rides along on the end card: its pixels are the closer's layout and the logo.
+    expect(manifests[1].entries.some((entry) => entry.role === 'content')).toBe(false)
+  })
+
   it('no role information falls back to the original position mapping', async () => {
     loadStyleUrlsMock.mockResolvedValue([refUrl(1), refUrl(2)])
 

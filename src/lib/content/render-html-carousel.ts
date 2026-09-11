@@ -245,7 +245,10 @@ function hasClosingIntent(slide: Pick<CarouselRenderSlide, 'headline' | 'body'>)
 
 export function selectCarouselSlideArchetype(
   profile: CarouselStyleProfile,
-  slide: Pick<CarouselRenderSlide, 'position' | 'kind' | 'headline' | 'body' | 'resolvedImageUrl'>,
+  slide: Pick<
+    CarouselRenderSlide,
+    'position' | 'kind' | 'headline' | 'body' | 'resolvedImageUrl' | 'styleArchetypeRole'
+  >,
   totalSlides?: number,
 ): {
   id: string
@@ -263,7 +266,14 @@ export function selectCarouselSlideArchetype(
     ? available.find((candidate) => candidate.id === reference.archetypeId)
     : undefined
 
-  if (referenceArchetype && (referenceArchetype.mediaMode !== 'none' || !slide.resolvedImageUrl)) {
+  // ENG-609 — a slide the copy pass persisted as the brand end card IS the closer, before any
+  // position match or word-guessing: `hasClosingIntent` below reads follow/save/share words, which
+  // a question like "Staying longer than you planned?" does not contain, and a position match on a
+  // two-slide card would hand slide 2 a content archetype.
+  if (slide.styleArchetypeRole === 'close_cta' && pick('close_cta')) {
+    role = 'close_cta'
+    reason = 'brand_end_card'
+  } else if (referenceArchetype && (referenceArchetype.mediaMode !== 'none' || !slide.resolvedImageUrl)) {
     role = referenceArchetype.role
     reason = 'reference_position_match'
   } else if (slide.kind === 'cover') {
@@ -814,9 +824,16 @@ export async function loadHtmlCarouselContext(
   const slideDrafts: CarouselRenderSlide[] = storedSlides.map((slide, index) => {
     const content = slide.content ?? {}
     const kind = carouselSlideKindForPosition(index + 1, storedSlides.length)
+    // ENG-609 — the copy pass persists the brand end card as `copy_policy.archetype_role:
+    // 'close_cta'`, and every re-render (variants, regenerate-slide, export) rebuilds its slides
+    // from THIS row, so the role has to be read back here or the end card is re-rendered as a
+    // "The takeaway" content slide on the second pass.
+    const persistedRole = (slide as { copy_policy?: { archetype_role?: unknown } }).copy_policy?.archetype_role
+    const isEndCard = persistedRole === 'close_cta' && index === storedSlides.length - 1
     const referenceLayout = resolveCarouselReferenceEntry(styleProfile, {
       position: index + 1,
       kind,
+      ...(isEndCard ? { styleArchetypeRole: 'close_cta' as const } : {}),
     })?.layout
     const dateBadge = referenceLayout?.dateBadge
     const sourceDate = text(news.date) || verifiedSources.find((source) => source.published_date)?.published_date
@@ -837,9 +854,10 @@ export async function loadHtmlCarouselContext(
     return {
       position: index + 1,
       kind,
+      ...(isEndCard ? { styleArchetypeRole: 'close_cta' as const } : {}),
       dateLabel: formatCarouselReferenceDate(sourceDate, dateBadge),
       eyebrow: text(content.eyebrow) || (
-        kind === 'cover' ? undefined
+        kind === 'cover' || isEndCard ? undefined
           : kind === 'receipt' ? 'The receipt'
             : kind === 'decode' ? 'Why it matters'
               : kind === 'close' ? 'The takeaway'
@@ -980,7 +998,12 @@ export async function loadHtmlCarouselContext(
       },
     }
   }
-  const matchSlides: CarouselImageMatchSlide[] = slideDrafts.map((slide) => ({
+  // ENG-609 — the brand end card takes no photograph and no generated content image: its pixels
+  // are the closer's layout plus the logo. Leaving it in the pool let the matcher hand it a source
+  // photo and flip its archetype to photo_explainer — and a photo on a "Follow us" card is the
+  // wrong thing on the client's account, not a near miss.
+  const storySlideDrafts = slideDrafts.filter((slide) => slide.styleArchetypeRole !== 'close_cta')
+  const matchSlides: CarouselImageMatchSlide[] = storySlideDrafts.map((slide) => ({
     position: slide.position,
     headline: slide.headline,
     body: slide.body,
@@ -993,10 +1016,10 @@ export async function loadHtmlCarouselContext(
   const initiallyCoveredSlides = initialMatch.status === 'matched'
     ? initialMatch.assignments.length
     : 0
-  const initialShortfall = Math.max(0, storedSlides.length - initiallyCoveredSlides)
+  const initialShortfall = Math.max(0, storySlideDrafts.length - initiallyCoveredSlides)
   const visualSearch = await discoverPerplexityVisualSources({
     articleTitle,
-    slides: slideDrafts.map((slide) => ({
+    slides: storySlideDrafts.map((slide) => ({
       position: slide.position,
       headline: slide.headline,
       body: slide.body,
@@ -1053,7 +1076,7 @@ export async function loadHtmlCarouselContext(
     if (asset) realAssetsByPosition.set(assignment.slidePosition, asset)
   }))
 
-  const unresolvedSlides = slideDrafts.filter((slide) => !realAssetsByPosition.has(slide.position))
+  const unresolvedSlides = storySlideDrafts.filter((slide) => !realAssetsByPosition.has(slide.position))
   // Explicit models (gpt-image-2 on the layered path, seedream on ai_reference) use the shared
   // carousel fan-out so a 7-slide GPT background run fits the 300s HTTP budget. The omitted auto
   // ladder stays serial — its GPT first rung congests OpenRouter when several slides race.

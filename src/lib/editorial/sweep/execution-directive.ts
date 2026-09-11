@@ -133,16 +133,36 @@ export function slideCountFor(item: Pick<DailyPlanItemRow, 'slide_count'>, fallb
 }
 
 /**
- * The one sentence that names the format, spelled the way the agent's own tools describe it.
+ * The one sentence that names the format.
  *
  * Exported because the settlement watch's `format_mismatch` message quotes the SAME sentence: what
- * we asked for and what we complain about not getting must be one string.
+ * we asked for and what we complain about not getting must be one string. That message reaches the
+ * CLIENT's Today card (`today-copy.ts`), so this stays a noun phrase a person can read; the tool
+ * recipe the model needs is {@link SINGLE_CARD_RECIPE}, a separate line of the instruction.
+ *
+ * ENG-609 — "a 2-slide single card" said a number and not a shape, and the shape is the point: the
+ * card, then the brand end card. The planner's ladder, this sentence and the settlement gate now
+ * all describe the same two slides.
  */
 export function formatSentence(format: ExecutableFormat, slideCount: number): string {
   return format === 'single_card'
-    ? 'a 2-slide single card'
+    ? 'a single card (the card, then the brand end card — 2 slides)'
     : `a carousel with ${slideCount} slides`
 }
+
+/**
+ * ENG-609 — how the model makes a single card, spelled in its tool's own fields.
+ *
+ * The agent's `generate_full_pipeline` has no "single card" modality: it is a carousel of two slides
+ * with `end_card` set, and until this line existed the model was left to guess that from a noun
+ * phrase — it guessed "two story slides" six times out of six. `descriptionAsksForSingleCard` in
+ * the executors is the second half: the words "single card" in `format_description` set the end
+ * card even when the flag is forgotten.
+ */
+export const SINGLE_CARD_RECIPE =
+  'Make it with generate_full_pipeline: modality "carousel", target_slides 2, end_card true, and '
+  + 'say "single card" in format_description. Slide 1 is the card — the headline and the complete '
+  + 'fact, self-contained. Slide 2 is the brand end card and carries no facts.'
 
 /**
  * A fixed, arbitrary namespace uuid for the routine's execution turns.
@@ -215,6 +235,7 @@ export function buildExecutionInstruction(input: ExecutionInstructionInput): str
     '',
     `Format: ${formatSentence(format, slideCountFor(item))}`,
   ]
+  if (format === 'single_card') lines.push(SINGLE_CARD_RECIPE)
 
   // `bucket` is a CHECK-constrained enum, so it is ours and needs no wrap. It is included because
   // the four buckets are the playbook's own vocabulary and the brand voice differs across them.

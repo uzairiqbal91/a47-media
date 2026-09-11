@@ -212,6 +212,15 @@ export async function buildCarouselReferenceManifests(params: {
       layoutIndex = matchingReferences[cursor % matchingReferences.length].referenceIndex
       roleCursors.set(cursorKey, cursor + 1)
       if (profile?.referenceKind === 'single_image_seed') singleSeedLayoutUsed = true
+    } else if (
+      slideRole === 'close_cta'
+      && profile?.referenceKind !== 'single_image_seed'
+      && styleUrls.length > 0
+    ) {
+      // ENG-609 — a brand end card against a deck with no classified closer borrows the deck's LAST
+      // slide (the 2026-09-11 decision: cover → the card, last → the end card), never the slide
+      // that shares its position number, which for a two-slide card is a content layout.
+      layoutIndex = styleUrls.length - 1
     } else if (profile?.referenceKind !== 'single_image_seed' && styleUrls[index]) {
       layoutIndex = index
     }

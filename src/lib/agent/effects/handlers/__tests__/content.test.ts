@@ -647,6 +647,42 @@ describe('content effect handlers', () => {
     }))
   })
 
+  it('ENG-609 — the durable executor carries end_card, and reads "single card" when the flag is missing', async () => {
+    const caps = capabilities()
+    const api = effects({})
+
+    await createContentEffectHandlers(caps).generate_full_pipeline!(
+      context('generate_full_pipeline', 'prepare', {
+        article_id: 'article-1',
+        modality: 'carousel',
+        format_spec_id: 'carousel-spec-1',
+        format_description: 'A single card for the daily brief',
+      }, api),
+    )
+
+    expect(caps.prepare).toHaveBeenCalledWith(expect.objectContaining({
+      formatIntent: expect.objectContaining({ modality: 'carousel', slides: 2, endCard: true }),
+    }))
+  })
+
+  it('ENG-609 — refuses end_card on a one-slide deck before preparing a run', async () => {
+    const caps = capabilities()
+    const api = effects({})
+
+    await expect(createContentEffectHandlers(caps).generate_full_pipeline!(
+      context('generate_full_pipeline', 'prepare', {
+        article_id: 'article-1',
+        modality: 'carousel',
+        format_spec_id: 'carousel-spec-1',
+        format_description: 'One image',
+        target_slides: 1,
+        end_card: true,
+      }, api),
+    )).rejects.toThrow(/end_card needs at least 2 slides/)
+
+    expect(caps.prepare).not.toHaveBeenCalled()
+  })
+
   it('executes a bounded Seedream edit as a new unselected review variant', async () => {
     const caps = capabilities()
     const api = effects({})
