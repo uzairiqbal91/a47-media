@@ -35,7 +35,12 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 import { OFF_LIMITS_PROMPTS, OFF_LIMITS_EXTRA_MAX_CHARS } from '@/lib/editorial/off-limits'
-import { WATCHED_ACCOUNTS_READ_PER_MORNING, OFF_LIMITS_KEYS, WATCHED_ACCOUNTS_MAX } from '@/lib/editorial/types'
+import {
+  CAROUSEL_ONLY_SPRINT,
+  WATCHED_ACCOUNTS_READ_PER_MORNING,
+  OFF_LIMITS_KEYS,
+  WATCHED_ACCOUNTS_MAX,
+} from '@/lib/editorial/types'
 // From `primary-beats.ts`, NOT `routine-setup.ts`: the latter reaches `node:dns` and a value
 // import of these two numbers from there puts an SSRF-safe fetch client in the browser bundle.
 import { PRIMARY_BEATS_MAX, PRIMARY_BEAT_MAX_CHARS } from '@/lib/editorial/primary-beats'
@@ -633,6 +638,16 @@ export function StepFormats({ draft, patch }: StepProps) {
             Reels reach roughly a hundred times what a carousel does on this account. Off, everything
             is made as a carousel.
           </span>
+          {/* ENG-603 — the switch STAYS (Andre: reel preferences remain settable), but while the
+              sprint gate is on it changes nothing, and a control that silently does nothing is the
+              same lie as a sentence that is no longer true. Say so, next to the switch, rather than
+              leaving the line above implying that ON produces reels. */}
+          {CAROUSEL_ONLY_SPRINT && (
+            <span className="mt-1.5 block text-xs font-medium leading-relaxed text-foreground">
+              Right now every piece is made as a carousel whichever way this is set. Your choice is
+              saved and will apply when reels come back.
+            </span>
+          )}
         </label>
         <Switch
           id="prefer-clip-reel"
