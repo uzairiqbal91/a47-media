@@ -24,7 +24,8 @@ export async function GET(request: NextRequest) {
     )
     if (recoveryError) throw new Error(`Layer queue recovery failed: ${recoveryError.message}`)
     const { data: editRecovery, error: editRecoveryError } = await service.rpc(
-      'reconcile_stale_seedream_image_edits', { p_origin_env: originEnv },
+      'reconcile_stale_seedream_image_edits',
+      { p_origin_env: originEnv },
     )
     if (editRecoveryError) throw new Error(`Seedream edit recovery failed: ${editRecoveryError.message}`)
 
@@ -42,12 +43,21 @@ export async function GET(request: NextRequest) {
     for (const row of recoverable ?? []) {
       dispatches.push(await dispatchSeedreamLayerJobSafely(service, String(row.id)))
     }
+
     const { data: recoverableEdits, error: recoverableEditsError } = await service
-      .from('seedream_image_edits').select('id').in('status', ['queued', 'persistence_incomplete'])
-      .or(seedreamLayerOwnEnvironmentFilter(originEnv)).order('created_at', { ascending: true }).limit(10)
+      .from('seedream_image_edits')
+      .select('id')
+      .in('status', ['queued', 'persistence_incomplete'])
+      .or(seedreamLayerOwnEnvironmentFilter(originEnv))
+      .order('created_at', { ascending: true })
+      .limit(10)
     if (recoverableEditsError) throw new Error(`Seedream edit recovery scan failed: ${recoverableEditsError.message}`)
+
     const editDispatches = []
-    for (const row of recoverableEdits ?? []) editDispatches.push(await dispatchSeedreamImageEditSafely(service, String(row.id)))
+    for (const row of recoverableEdits ?? []) {
+      editDispatches.push(await dispatchSeedreamImageEditSafely(service, String(row.id)))
+    }
+
     return NextResponse.json({
       success: true,
       originEnv,

@@ -96,11 +96,12 @@ export async function POST(
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Carousel image edit failed'
     const normalized = message.toLowerCase()
-    const status = normalized.includes('insufficient')
-      ? 402
-      : normalized.includes('already active')
-        ? 409
-        : 422
+    let status = 422
+    if (normalized.includes('insufficient')) {
+      status = 402
+    } else if (normalized.includes('already active')) {
+      status = 409
+    }
     return NextResponse.json(
       { error: message },
       { status },

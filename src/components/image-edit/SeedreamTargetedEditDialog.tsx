@@ -37,6 +37,8 @@ const ACTIVE_STATUSES = new Set<SeedreamTargetedEditJob['status']>([
   'persistence_incomplete',
 ])
 
+type StatusTone = 'success' | 'warning' | 'danger' | 'working'
+
 function statusCopy(job: SeedreamTargetedEditJob) {
   if (job.status === 'ready') {
     return {
@@ -76,6 +78,31 @@ function statusCopy(job: SeedreamTargetedEditJob) {
     title: job.status === 'queued' ? 'Edit queued…' : 'Creating the edited result…',
     message: 'This continues in the background. You can close the editor and return later.',
   }
+}
+
+function statusToneClass(tone: StatusTone): string {
+  switch (tone) {
+    case 'success':
+      return 'border-emerald-200 bg-emerald-50 text-emerald-800'
+    case 'danger':
+      return 'border-red-200 bg-red-50 text-red-800'
+    case 'warning':
+      return 'border-amber-200 bg-amber-50 text-amber-800'
+    case 'working':
+      return 'border-border bg-muted/45 text-foreground'
+  }
+}
+
+function coordinateSummary(selection: SeedreamEditSelection | null): string {
+  if (!selection) return 'No target selected'
+  if (selection.type === 'point') return `Point · ${selection.x}, ${selection.y}`
+  return `Box · ${selection.x1}, ${selection.y1} → ${selection.x2}, ${selection.y2}`
+}
+
+function protectedAreasSummary(count: number): string {
+  if (count === 0) return 'No keep-unchanged areas.'
+  const noun = count === 1 ? 'area' : 'areas'
+  return `${count} keep-unchanged ${noun} requested as best effort.`
 }
 
 export function SeedreamTargetedEditDialog({
@@ -186,12 +213,7 @@ export function SeedreamTargetedEditDialog({
   const visibleSelection = visibleJob?.selection ?? selection
   const visibleProtectedAreas = visibleJob?.protectedAreas ?? protectedAreas
   const copy = visibleJob ? statusCopy(visibleJob) : null
-
-  const coordinateSummary = !visibleSelection
-    ? 'No target selected'
-    : visibleSelection.type === 'point'
-      ? `Point · ${visibleSelection.x}, ${visibleSelection.y}`
-      : `Box · ${visibleSelection.x1}, ${visibleSelection.y1} → ${visibleSelection.x2}, ${visibleSelection.y2}`
+  const targetSummary = coordinateSummary(visibleSelection)
 
   return (
     <PreviewDialogShell
@@ -231,22 +253,15 @@ export function SeedreamTargetedEditDialog({
       )}
       details={(
         visibleJob && copy ? (
-            <div className="space-y-5">
-            <div className={`rounded-[14px] border p-4 text-sm leading-6 ${
-              copy.tone === 'success'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                : copy.tone === 'danger'
-                  ? 'border-red-200 bg-red-50 text-red-800'
-                  : copy.tone === 'warning'
-                    ? 'border-amber-200 bg-amber-50 text-amber-800'
-                    : 'border-border bg-muted/45 text-foreground'
-            }`}>
+          <div className="space-y-5">
+            <div className={`rounded-[14px] border p-4 text-sm leading-6 ${statusToneClass(copy.tone)}`}>
               <div className="flex items-start gap-3">
-                {copy.tone === 'working'
-                  ? <Loader2 className="mt-1 h-4 w-4 flex-shrink-0 animate-spin" aria-hidden="true" />
-                  : copy.tone === 'success'
-                    ? <Check className="mt-1 h-4 w-4 flex-shrink-0" aria-hidden="true" />
-                    : null}
+                {copy.tone === 'working' && (
+                  <Loader2 className="mt-1 h-4 w-4 flex-shrink-0 animate-spin" aria-hidden="true" />
+                )}
+                {copy.tone === 'success' && (
+                  <Check className="mt-1 h-4 w-4 flex-shrink-0" aria-hidden="true" />
+                )}
                 <div>
                   <p className="font-semibold">{copy.title}</p>
                   <p className="mt-1 opacity-80">{copy.message}</p>
@@ -255,12 +270,10 @@ export function SeedreamTargetedEditDialog({
             </div>
             <div>
               <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">Submitted edit</p>
-              <p className="mt-2 text-sm font-medium">{coordinateSummary}</p>
+              <p className="mt-2 text-sm font-medium">{targetSummary}</p>
               <p className="mt-2 rounded-[14px] border border-border bg-muted/30 p-3 text-sm leading-6">{visibleJob.instruction}</p>
               <p className="mt-2 text-xs text-muted-foreground">
-                {visibleJob.protectedAreas.length === 0
-                  ? 'No keep-unchanged areas.'
-                  : `${visibleJob.protectedAreas.length} keep-unchanged ${visibleJob.protectedAreas.length === 1 ? 'area' : 'areas'} requested as best effort.`}
+                {protectedAreasSummary(visibleJob.protectedAreas.length)}
               </p>
             </div>
             {error && <p role="alert" className="rounded-[14px] border border-destructive/20 bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
@@ -282,51 +295,51 @@ export function SeedreamTargetedEditDialog({
           </div>
         ) : (
           <div className="space-y-5">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">Target</p>
-            <p className="mt-2 text-sm font-medium">{coordinateSummary}</p>
-            <p className="mt-1 text-xs leading-5 text-muted-foreground">Choose Point for an object or Box for an exact area. Green boxes ask Seedream to keep those areas unchanged as a best effort.</p>
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">Target</p>
+              <p className="mt-2 text-sm font-medium">{targetSummary}</p>
+              <p className="mt-1 text-xs leading-5 text-muted-foreground">Choose Point for an object or Box for an exact area. Green boxes ask Seedream to keep those areas unchanged as a best effort.</p>
+            </div>
+            {protectedAreas.length > 0 && (
+              <Button type="button" variant="outline" onClick={() => setProtectedAreas([])} className="min-h-11 w-full rounded-[14px]">
+                <ShieldX className="h-4 w-4" /> Clear keep-unchanged areas
+              </Button>
+            )}
+            <div>
+              <label htmlFor="seedream-edit-instruction" className="text-sm font-semibold">What should change?</label>
+              <Textarea
+                id="seedream-edit-instruction"
+                value={instruction}
+                maxLength={1000}
+                onChange={(event) => setInstruction(event.target.value)}
+                placeholder="For example: Replace the selected chart with a simple upward line graph."
+                className="mt-2 min-h-32 rounded-[14px]"
+              />
+              <p className="mt-1 text-right text-xs text-muted-foreground">{instruction.length}/1,000</p>
+            </div>
+            <div className="rounded-[14px] border border-border bg-muted/45 p-4 text-sm leading-6">
+              <p className="font-semibold">New flattened result · at most 1 credit</p>
+              <p className="mt-1 text-muted-foreground">The source image and any saved layers remain unchanged. You will review the new result before using it.</p>
+            </div>
+            <label className="flex cursor-pointer items-start gap-3 rounded-[14px] border border-border p-3 text-sm leading-5">
+              <input
+                type="checkbox"
+                checked={confirmed}
+                onChange={(event) => setConfirmed(event.target.checked)}
+                aria-label="Confirm targeted edit"
+                className="mt-1 h-4 w-4 accent-primary"
+              />
+              <span>I understand this queues a Seedream 5.0 Pro edit costing at most one credit.</span>
+            </label>
+            {error && <p role="alert" className="rounded-[14px] border border-destructive/20 bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
+            <div className="grid gap-2 sm:grid-cols-2">
+              <Button type="button" variant="outline" onClick={reset} disabled={submitting} className="min-h-11 rounded-[14px]"><RotateCcw className="h-4 w-4" /> Reset</Button>
+              <Button type="button" onClick={() => void submit()} disabled={!selection || instruction.trim().length < 3 || !confirmed || submitting} className="min-h-11 rounded-[14px]">
+                {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                {submitting ? 'Queueing…' : 'Create edit'}
+              </Button>
+            </div>
           </div>
-          {protectedAreas.length > 0 && (
-            <Button type="button" variant="outline" onClick={() => setProtectedAreas([])} className="min-h-11 w-full rounded-[14px]">
-              <ShieldX className="h-4 w-4" /> Clear keep-unchanged areas
-            </Button>
-          )}
-          <div>
-            <label htmlFor="seedream-edit-instruction" className="text-sm font-semibold">What should change?</label>
-            <Textarea
-              id="seedream-edit-instruction"
-              value={instruction}
-              maxLength={1000}
-              onChange={(event) => setInstruction(event.target.value)}
-              placeholder="For example: Replace the selected chart with a simple upward line graph."
-              className="mt-2 min-h-32 rounded-[14px]"
-            />
-            <p className="mt-1 text-right text-xs text-muted-foreground">{instruction.length}/1,000</p>
-          </div>
-          <div className="rounded-[14px] border border-border bg-muted/45 p-4 text-sm leading-6">
-            <p className="font-semibold">New flattened result · at most 1 credit</p>
-            <p className="mt-1 text-muted-foreground">The source image and any saved layers remain unchanged. You will review the new result before using it.</p>
-          </div>
-          <label className="flex cursor-pointer items-start gap-3 rounded-[14px] border border-border p-3 text-sm leading-5">
-            <input
-              type="checkbox"
-              checked={confirmed}
-              onChange={(event) => setConfirmed(event.target.checked)}
-              aria-label="Confirm targeted edit"
-              className="mt-1 h-4 w-4 accent-primary"
-            />
-            <span>I understand this queues a Seedream 5.0 Pro edit costing at most one credit.</span>
-          </label>
-          {error && <p role="alert" className="rounded-[14px] border border-destructive/20 bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
-          <div className="grid gap-2 sm:grid-cols-2">
-            <Button type="button" variant="outline" onClick={reset} disabled={submitting} className="min-h-11 rounded-[14px]"><RotateCcw className="h-4 w-4" /> Reset</Button>
-            <Button type="button" onClick={() => void submit()} disabled={!selection || instruction.trim().length < 3 || !confirmed || submitting} className="min-h-11 rounded-[14px]">
-              {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-              {submitting ? 'Queueing…' : 'Create edit'}
-            </Button>
-          </div>
-        </div>
         )
       )}
     />
