@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   callOpenRouterImageGen,
   GPT_IMAGE_2_OPENROUTER_MODEL,
+  GPT_IMAGE_25_FLARE_OPENROUTER_MODEL,
+  GPT_IMAGE_25_SUNBURST_OPENROUTER_MODEL,
 } from '@/lib/ai/openrouter'
 
 type FetchCall = [RequestInfo | URL, RequestInit?]
@@ -79,6 +81,22 @@ describe('callOpenRouterImageGen', () => {
     })
 
     expect(firstPayload(fetchMock)).toHaveProperty('aspect_ratio', '2:3')
+  })
+
+  it.each([
+    GPT_IMAGE_25_FLARE_OPENROUTER_MODEL,
+    GPT_IMAGE_25_SUNBURST_OPENROUTER_MODEL,
+  ])('uses the dedicated Images API contract for %s', async (model) => {
+    const fetchMock = vi.fn(async () => Response.json({
+      data: [{ b64_json: 'QUJD', media_type: 'image/png' }],
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await callOpenRouterImageGen('make an image', { model, maxRetries: 1 })
+
+    expect(callsOf(fetchMock)[0][0]).toBe('https://openrouter.ai/api/v1/images')
+    expect(firstPayload(fetchMock)).toMatchObject({ model, prompt: 'make an image', n: 1 })
+    expect(firstPayload(fetchMock)).not.toHaveProperty('messages')
   })
 
   // The non-GPT branch has NO in-repo caller since Nano Banana Pro moved to a direct Google call

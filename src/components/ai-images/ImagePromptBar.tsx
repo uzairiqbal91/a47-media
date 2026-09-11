@@ -16,6 +16,7 @@ import {
   GPT_IMAGE_2_SIZES,
   maxReferenceImagesFor,
   overCapMessage,
+  isGptImageModelId,
 } from '@/lib/ai/ai-image-models'
 import type { ImageSize, ImageModelId, GptImage2Quality, GptImage2Size } from '@/lib/ai/ai-image-models'
 import type { SubmitResult } from '@/lib/dashboard/submit-result'
@@ -50,6 +51,7 @@ interface Props {
   gptSize: GptImage2Size
   onQualityChange: (q: GptImage2Quality) => void
   onSizeChange: (s: GptImage2Size) => void
+  onModelChange: (model: ImageModelId) => void
   referenceImages: { url: string }[]
   onAddReference: (url: string) => void
   onRemoveReference: (index: number) => void
@@ -61,8 +63,13 @@ export interface ImagePromptBarHandle {
   setNegativePrompt: (p: string) => void
 }
 
+const GPT_IMAGE_25_VARIANTS = [
+  ['gpt-image-2.5-flare', 'Flare'],
+  ['gpt-image-2.5-sunburst', 'Sunburst'],
+] as const
+
 export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
-  function ImagePromptBar({ initialPrompt, onGenerate, isGenerating = false, availableSlots = 4, isConfiguring = false, isImportingReference = false, isAuto = false, hasAutoPlan = false, autoPlanPreview, onFingerprintInputChange, model, gptQuality, gptSize, onQualityChange, onSizeChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences }, ref) {
+  function ImagePromptBar({ initialPrompt, onGenerate, isGenerating = false, availableSlots = 4, isConfiguring = false, isImportingReference = false, isAuto = false, hasAutoPlan = false, autoPlanPreview, onFingerprintInputChange, model, gptQuality, gptSize, onQualityChange, onSizeChange, onModelChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences }, ref) {
     const [prompt, setPrompt] = useState('')
     const maxRefs = isAuto ? MAX_REFERENCE_IMAGES : maxReferenceImagesFor(model)
     // Auto configuration is deliberately one image per request: users supply only
@@ -81,6 +88,10 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
     const [isUploading, setIsUploading] = useState(false)
     const [isDragOver, setIsDragOver] = useState(false)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
+    const isGptImageModel = isGptImageModelId(model)
+    const isGptImage25Model = model === 'gpt-image-2.5-flare' || model === 'gpt-image-2.5-sunburst'
+    const usesAspectRatioControls = isGptImageModel || model === 'nano-banana-pro' || model === 'nano-banana-flash'
+    const showsAdvancedSettings = isGptImageModel || model === 'seedream'
 
     useEffect(() => {
       if (initialPrompt !== undefined) setPrompt(initialPrompt)
@@ -297,7 +308,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
         {/* ── Settings ── */}
         <div className="px-6 py-5 space-y-4">
           {/* Shared GPT/Gemini aspect-ratio controls stay visible because shape is a primary choice. */}
-          {!isAuto && (model === 'gpt-image-2' || model === 'nano-banana-pro' || model === 'nano-banana-flash') && (
+          {!isAuto && usesAspectRatioControls && (
             <div>
               <label className="text-xs font-medium text-foreground mb-2 block">Aspect ratio</label>
               <div className="flex gap-1.5">
@@ -433,7 +444,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
           {maxBatch === 1 ? (
             !isAuto && (
               <p className="text-xs text-muted-foreground">
-                Generates 1 image per request{model === 'gpt-image-2' && ' — GPT Image 2 takes 2–3 minutes.'}
+                Generates 1 image per request{isGptImageModel && ' — GPT Image models can take 2–3 minutes.'}
               </p>
             )
           ) : quantityCap > 0 ? (
@@ -455,14 +466,40 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             </div>
           ) : null}
 
-          {!isAuto && (model === 'gpt-image-2' || model === 'seedream') && (
+          {!isAuto && showsAdvancedSettings && (
             <Accordion type="single" collapsible className="rounded-2xl border border-border bg-card px-3 lg:rounded-xl">
               <AccordionItem value="advanced" className="border-b-0">
                 <AccordionTrigger className="py-3 text-sm font-medium hover:no-underline">
                   Advanced settings
                 </AccordionTrigger>
                 <AccordionContent className="space-y-4 pb-4 pt-1">
-                  {model === 'gpt-image-2' && (
+                  {isGptImage25Model && (
+                    <div>
+                      <label className="mb-2 block text-xs font-medium text-foreground">Model</label>
+                      <div className="flex gap-1.5">
+                        {GPT_IMAGE_25_VARIANTS.map(([id, label]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            aria-pressed={model === id}
+                            onClick={() => onModelChange(id)}
+                            className={cn(
+                              'rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors lg:rounded-lg',
+                              model === id
+                                ? 'border-primary bg-primary/10 text-primary'
+                                : 'border-border bg-background text-muted-foreground hover:border-primary/50',
+                            )}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+                        Flare is faster for quick iterations. Sunburst prioritizes visual quality for final images.
+                      </p>
+                    </div>
+                  )}
+                  {isGptImageModel && (
                     <div>
                       <label className="mb-2 block text-xs font-medium text-foreground">Quality</label>
                       <div className="flex gap-1.5">

@@ -39,7 +39,17 @@ export const GPT_IMAGE_2_SIZES = {
 
 export type GptImage2Quality = keyof typeof GPT_IMAGE_2_QUALITIES
 export type GptImage2Size = keyof typeof GPT_IMAGE_2_SIZES
-export type ImageModelId = 'seedream' | 'seedream-pro' | 'gpt-image-2' | 'nano-banana-pro' | 'nano-banana-flash'
+export const GPT_IMAGE_MODEL_IDS = [
+  'gpt-image-2',
+  'gpt-image-2.5-flare',
+  'gpt-image-2.5-sunburst',
+] as const
+export type GptImageModelId = typeof GPT_IMAGE_MODEL_IDS[number]
+export type ImageModelId = 'seedream' | 'seedream-pro' | GptImageModelId | 'nano-banana-pro' | 'nano-banana-flash'
+
+export function isGptImageModelId(model: unknown): model is GptImageModelId {
+  return GPT_IMAGE_MODEL_IDS.includes(model as GptImageModelId)
+}
 /** `auto` is a Studio UI selection, never a provider or persisted model ID. */
 export type ImageModelSelection = 'auto' | ImageModelId
 
@@ -63,6 +73,16 @@ export const AI_IMAGE_MODELS: Record<ImageModelId, {
     provider: 'OpenAI',
     description: 'Multiple quality tiers. Strong prompt following.',
   },
+  'gpt-image-2.5-flare': {
+    label: 'GPT Image 2.5 Flare',
+    provider: 'OpenAI',
+    description: 'Fast GPT Image 2.5 generation with strong prompt following.',
+  },
+  'gpt-image-2.5-sunburst': {
+    label: 'GPT Image 2.5 Sunburst',
+    provider: 'OpenAI',
+    description: 'GPT Image 2.5 generation tuned for higher visual quality.',
+  },
   'nano-banana-pro': {
     label: 'Nano Banana Pro',
     provider: 'Google',
@@ -85,7 +105,7 @@ export function imageModelDisplay(model: string | null | undefined): ImageModelD
   return { label: display.label, provider: display.provider }
 }
 
-export const VALID_MODELS = ['seedream', 'seedream-pro', 'gpt-image-2', 'nano-banana-pro', 'nano-banana-flash'] as const
+export const VALID_MODELS = ['seedream', 'seedream-pro', ...GPT_IMAGE_MODEL_IDS, 'nano-banana-pro', 'nano-banana-flash'] as const
 export const VALID_GPT_QUALITIES = ['low', 'medium', 'high'] as const
 export const VALID_GPT_SIZES = ['1:1', '9:16', '16:9'] as const
 
@@ -132,6 +152,8 @@ export const PERSISTED_IMAGE_MODEL: Record<ImageModelId, string> = {
   seedream: SEEDREAM_MODEL,
   'seedream-pro': SEEDREAM_PRO_MODEL,
   'gpt-image-2': 'gpt-image-2',
+  'gpt-image-2.5-flare': 'gpt-image-2.5-flare',
+  'gpt-image-2.5-sunburst': 'gpt-image-2.5-sunburst',
   'nano-banana-pro': NANO_BANANA_PRO_MODEL,
   'nano-banana-flash': NANO_BANANA_FLASH_MODEL,
 }
@@ -145,6 +167,8 @@ export function imageModelIdFromStored(model: string | null | undefined): ImageM
   if (model === 'seedream' || model === SEEDREAM_MODEL) return 'seedream'
   if (model === 'seedream-pro' || model === SEEDREAM_PRO_MODEL) return 'seedream-pro'
   if (model === 'gpt-image-2') return 'gpt-image-2'
+  if (model === 'gpt-image-2.5-flare') return 'gpt-image-2.5-flare'
+  if (model === 'gpt-image-2.5-sunburst') return 'gpt-image-2.5-sunburst'
   if (model === 'nano-banana-pro' || model === NANO_BANANA_PRO_MODEL) return 'nano-banana-pro'
   if (model === 'nano-banana-flash' || model === NANO_BANANA_FLASH_MODEL) return 'nano-banana-flash'
   return null
@@ -185,7 +209,7 @@ export const NANO_BANANA_FLASH_MAX_REFERENCE_IMAGES = 10
  *  request from that user with a 429 permanently. Two `gpt-image-2` rows are stranded in prod this
  *  way today. Raising either cap requires a reaper first, not a faster model. */
 export function maxBatchFor(model: ImageModelId): number {
-  return model === 'gpt-image-2' || model === 'nano-banana-pro' || model === 'nano-banana-flash'
+  return isGptImageModelId(model) || model === 'nano-banana-pro' || model === 'nano-banana-flash'
     ? 1
     : MAX_BATCH_SIZE
 }
@@ -194,7 +218,7 @@ export function maxBatchFor(model: ImageModelId): number {
  *  Seedream 5.0 accepts 14; Pro hard-errors above 10 (BytePlus contract); GPT is sliced server-side at 10. */
 export function maxReferenceImagesFor(model: ImageModelId): number {
   if (model === 'seedream-pro') return SEEDREAM_PRO_MAX_REFERENCE_IMAGES
-  if (model === 'gpt-image-2') return GPT_IMAGE_2_MAX_REFERENCE_IMAGES
+  if (isGptImageModelId(model)) return GPT_IMAGE_2_MAX_REFERENCE_IMAGES
   if (model === 'nano-banana-pro') return NANO_BANANA_PRO_MAX_REFERENCE_IMAGES
   if (model === 'nano-banana-flash') return NANO_BANANA_FLASH_MAX_REFERENCE_IMAGES
   return MAX_REFERENCE_IMAGES

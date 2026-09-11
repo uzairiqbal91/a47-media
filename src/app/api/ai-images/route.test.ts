@@ -40,7 +40,7 @@ const mocks = vi.hoisted(() => {
     isSeedreamConfigured: vi.fn(() => true),
     generateSingleImage: vi.fn(),
     downloadAndReupload: vi.fn(),
-    generateGptImage2: vi.fn(),
+    generateGptImage: vi.fn(),
     callGeminiImageGen: vi.fn(),
     routeAutoImagePlan: vi.fn(),
     uploadImageToStorage: vi.fn(),
@@ -59,7 +59,7 @@ vi.mock('@/lib/ai/seedream', () => ({
   generateSingleImage: mocks.generateSingleImage,
   downloadAndReupload: mocks.downloadAndReupload,
 }))
-vi.mock('@/lib/ai/gpt-image', () => ({ generateGptImage2: mocks.generateGptImage2 }))
+vi.mock('@/lib/ai/gpt-image', () => ({ generateGptImage: mocks.generateGptImage }))
 vi.mock('@/lib/ai/gemini-image', () => ({ callGeminiImageGen: mocks.callGeminiImageGen }))
 vi.mock('@/lib/ai/ai-image-auto-router', () => ({ routeAutoImagePlan: mocks.routeAutoImagePlan }))
 vi.mock('@/lib/ai/image-storage', () => ({ uploadImageToStorage: mocks.uploadImageToStorage }))
@@ -113,7 +113,7 @@ function expectNoPaidSideEffects() {
   expect(mocks.serviceClient.from).not.toHaveBeenCalled()
   expect(mocks.serviceClient.rpc).not.toHaveBeenCalled()
   expect(mocks.generateSingleImage).not.toHaveBeenCalled()
-  expect(mocks.generateGptImage2).not.toHaveBeenCalled()
+  expect(mocks.generateGptImage).not.toHaveBeenCalled()
   expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
 }
 
@@ -126,7 +126,7 @@ beforeEach(() => {
   mocks.isSeedreamConfigured.mockReturnValue(true)
   mocks.generateSingleImage.mockResolvedValue({ tempUrl: 'https://seedream.test/image.png' })
   mocks.downloadAndReupload.mockResolvedValue('https://project.supabase.co/generated.png')
-  mocks.generateGptImage2.mockResolvedValue({
+  mocks.generateGptImage.mockResolvedValue({
     buffer: Buffer.from('generated image'),
     contentType: 'image/png',
   })
@@ -153,8 +153,9 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
     })
 
     expect(response.status).toBe(200)
-    expect(mocks.generateGptImage2).toHaveBeenCalledWith(
+    expect(mocks.generateGptImage).toHaveBeenCalledWith(
       'A detailed landscape poster',
+      'gpt-image-2',
       'high',
       '16:9',
       undefined,
@@ -213,7 +214,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       undefined,
       undefined,
     )
-    expect(mocks.generateGptImage2).not.toHaveBeenCalled()
+    expect(mocks.generateGptImage).not.toHaveBeenCalled()
     expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
   })
 
@@ -355,7 +356,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
     ['moderation refusal', new Error('Content policy refusal')],
     ['generation failure', new Error('Provider unavailable')],
   ])('does not try another provider after a %s', async (_name, providerError) => {
-    mocks.generateGptImage2.mockRejectedValue(providerError)
+    mocks.generateGptImage.mockRejectedValue(providerError)
 
     const response = await postBody({
       prompt: 'A detailed landscape poster',
@@ -372,7 +373,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
         error_message: providerError.message,
       }],
     })
-    expect(mocks.generateGptImage2).toHaveBeenCalledTimes(1)
+    expect(mocks.generateGptImage).toHaveBeenCalledTimes(1)
     expect(mocks.generateSingleImage).not.toHaveBeenCalled()
     expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
   })
@@ -387,8 +388,9 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
     })
 
     expect(response.status).toBe(200)
-    expect(mocks.generateGptImage2).toHaveBeenCalledWith(
+    expect(mocks.generateGptImage).toHaveBeenCalledWith(
       'A manual square image',
+      'gpt-image-2',
       'medium',
       '1:1',
       undefined,
@@ -427,7 +429,7 @@ describe('POST /api/ai-images paid reference loading', () => {
 
     expect(response.status).toBe(200)
     expect(fetchMock).toHaveBeenCalledWith(ownReference, { redirect: 'error' })
-    expect(mocks.generateGptImage2).not.toHaveBeenCalled()
+    expect(mocks.generateGptImage).not.toHaveBeenCalled()
     expect(await response.json()).toEqual({
       images: [{
         id: 'generation-1',

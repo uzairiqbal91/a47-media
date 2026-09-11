@@ -25,9 +25,9 @@ vi.mock('@/lib/ai/seedream', () => ({
   downloadAndReupload: (...args: unknown[]) => downloadAndReupload(...args),
 }))
 
-const generateGptImage2 = vi.fn()
+const generateGptImage = vi.fn()
 vi.mock('@/lib/ai/gpt-image', () => ({
-  generateGptImage2: (...args: unknown[]) => generateGptImage2(...args),
+  generateGptImage: (...args: unknown[]) => generateGptImage(...args),
 }))
 
 const callGeminiImageGen = vi.fn()
@@ -290,7 +290,7 @@ describe('POST /api/ai-images — Nano Banana Pro direct Gemini', () => {
       timeoutMs: 240_000,
       maxRetries: 1,
     })
-    expect(generateGptImage2).not.toHaveBeenCalled()
+    expect(generateGptImage).not.toHaveBeenCalled()
     expect(generateSingleImage).not.toHaveBeenCalled()
   })
 

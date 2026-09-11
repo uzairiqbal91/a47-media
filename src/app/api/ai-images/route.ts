@@ -31,10 +31,12 @@ import {
   overCapMessage,
   NANO_BANANA_FLASH_MODEL,
   NANO_BANANA_PRO_MODEL,
+  isGptImageModelId,
+  persistImageModel,
 } from '@/lib/ai/ai-image-models'
 import type { GptImage2Quality, GptImage2Size, ImageModelId } from '@/lib/ai/ai-image-models'
 import { isSeedreamConfigured, generateSingleImage, downloadAndReupload } from '@/lib/ai/seedream'
-import { generateGptImage2 } from '@/lib/ai/gpt-image'
+import { generateGptImage } from '@/lib/ai/gpt-image'
 import { callGeminiImageGen } from '@/lib/ai/gemini-image'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
@@ -220,7 +222,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid model' }, { status: 400 })
     }
 
-    const isGpt = model === 'gpt-image-2'
+    const isGpt = isGptImageModelId(model)
     const isGemini = model === 'nano-banana-pro' || model === 'nano-banana-flash'
     const usesAspectRatio = isGpt || isGemini
 
@@ -311,7 +313,7 @@ export async function POST(request: NextRequest) {
     const serviceClient = await createServiceClient()
     const creditCost = batchCount * IMAGE_CREDITS_PER_IMAGE
     const imageModel = isGpt
-      ? 'gpt-image-2'
+      ? persistImageModel(model)
       : isGemini
         ? model === 'nano-banana-flash' ? NANO_BANANA_FLASH_MODEL : NANO_BANANA_PRO_MODEL
         : isPro ? SEEDREAM_PRO_MODEL : SEEDREAM_MODEL
@@ -449,8 +451,9 @@ export async function POST(request: NextRequest) {
             let buffer: Buffer
             let contentType: string
             if (isGpt) {
-              ({ buffer, contentType } = await generateGptImage2(
+              ({ buffer, contentType } = await generateGptImage(
                 prompt.trim(),
+                model,
                 quality as GptImage2Quality,
                 gpt_size as GptImage2Size,
                 sharedRefBase64s,

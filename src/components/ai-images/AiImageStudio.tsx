@@ -4,11 +4,18 @@ import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import {
-  MAX_REFERENCE_IMAGES, parseReferenceImageUrls, persistImageModel,
-  NANO_BANANA_FLASH_MODEL, NANO_BANANA_PRO_MODEL, SEEDREAM_PRO_MODEL,
+  MAX_REFERENCE_IMAGES,
+  parseReferenceImageUrls,
+  persistImageModel,
+  imageModelIdFromStored,
+  isGptImageModelId,
   VALID_GPT_QUALITIES,
-  type AiImageGeneration, type ImageSize, type ImageModelId, type ImageModelSelection,
-  type GptImage2Quality, type GptImage2Size,
+  type AiImageGeneration,
+  type ImageSize,
+  type ImageModelId,
+  type ImageModelSelection,
+  type GptImage2Quality,
+  type GptImage2Size,
 } from '@/lib/ai/ai-image-models'
 import type { AutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
 import { ImageModelSelector } from './ImageModelSelector'
@@ -40,11 +47,7 @@ interface ImageGenerationResult {
 }
 
 function manualModelFor(image: AiImageGeneration): ImageModelId {
-  if (image.model === 'gpt-image-2') return 'gpt-image-2'
-  if (image.model === NANO_BANANA_PRO_MODEL) return 'nano-banana-pro'
-  if (image.model === NANO_BANANA_FLASH_MODEL) return 'nano-banana-flash'
-  if (image.model === SEEDREAM_PRO_MODEL) return 'seedream-pro'
-  return 'seedream'
+  return imageModelIdFromStored(image.model) ?? 'seedream'
 }
 
 function failedGenerationResult(images: ImageGenerationResult[]): SubmitResult | null {
@@ -238,7 +241,7 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4 }
 
     const effectiveSize: ImageSize = submittedAutoPlan
       ? submittedAutoPlan.size as ImageSize
-      : modelOpts.model === 'gpt-image-2' || modelOpts.model === 'nano-banana-pro' || modelOpts.model === 'nano-banana-flash'
+      : isGptImageModelId(modelOpts.model) || modelOpts.model === 'nano-banana-pro' || modelOpts.model === 'nano-banana-flash'
         ? modelOpts.gpt_size as ImageSize
       : opts.size
 
@@ -254,7 +257,7 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4 }
       negative_prompt: opts.negative_prompt ?? null,
       size: effectiveSize,
       model: persistImageModel(modelOpts.model),
-      quality: modelOpts.model === 'gpt-image-2' && VALID_GPT_QUALITIES.includes(modelOpts.quality as GptImage2Quality)
+      quality: isGptImageModelId(modelOpts.model) && VALID_GPT_QUALITIES.includes(modelOpts.quality as GptImage2Quality)
         ? modelOpts.quality as GptImage2Quality
         : null,
       reference_image_url: opts.reference_image_urls?.length ? JSON.stringify(opts.reference_image_urls) : null,
@@ -482,6 +485,10 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4 }
       gptSize={gptSize}
       onQualityChange={setGptQuality}
       onSizeChange={setGptSize}
+      onModelChange={(model) => {
+        setManualModel(model)
+        setModelSelection(model)
+      }}
       referenceImages={referenceImages}
       onAddReference={(url) => setReferenceImages(prev =>
         prev.length >= MAX_REFERENCE_IMAGES ? prev : [...prev, { url }]

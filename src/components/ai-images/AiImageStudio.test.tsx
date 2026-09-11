@@ -213,7 +213,7 @@ describe('AiImageStudio desktop generation', () => {
 
   it('imports an inspiration reference into the user-owned image bucket before prefilling it', async () => {
     const fetch = vi.fn()
-      .mockResolvedValueOnce(new Response(new Blob(['image']), { status: 200, headers: { 'content-type': 'image/webp' } }))
+      .mockResolvedValueOnce(new Response(new TextEncoder().encode('image'), { status: 200, headers: { 'content-type': 'image/webp' } }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ url: 'https://project.supabase.co/storage/v1/object/public/ai_images/publisher-1/inspiration.webp' }), { status: 200 }))
     vi.stubGlobal('fetch', fetch)
 
@@ -551,7 +551,7 @@ describe('AiImageStudio desktop generation', () => {
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A single portrait')
     await user.click(screen.getByRole('button', { name: '4' }))
     await user.click(screen.getByRole('button', { name: 'Choose image model' }))
-    await user.click(screen.getByRole('option', { name: /GPT Image 2/ }))
+    await user.click(screen.getByRole('option', { name: 'GPT Image 2' }))
     await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
 
     expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({

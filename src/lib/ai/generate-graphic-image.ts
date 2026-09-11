@@ -35,7 +35,13 @@
 
 import sharp from 'sharp'
 import { safeFetch } from '@/lib/net/safe-fetch'
-import { callOpenRouterImageGen, GPT_IMAGE_2_OPENROUTER_MODEL } from './openrouter'
+import {
+  callOpenRouterImageGen,
+  GPT_IMAGE_2_OPENROUTER_MODEL,
+  GPT_IMAGE_25_FLARE_OPENROUTER_MODEL,
+  GPT_IMAGE_25_SUNBURST_OPENROUTER_MODEL,
+  type OpenRouterGptImageModel,
+} from './openrouter'
 import { callGeminiImageGen } from './gemini-image'
 import { generateSingleImage } from './seedream'
 import { SEEDREAM_PRO_MAX_REFERENCE_IMAGES, SEEDREAM_PRO_MODEL } from './ai-image-models'
@@ -44,7 +50,13 @@ import { describeStyleReference } from './describe-style-reference'
 import type { CarouselAiImageModel } from '@/lib/content/carousel-ai-models'
 
 /** Which model actually produced the bytes. Recorded on the output, never assumed. */
-export type GraphicModel = 'gpt-image-2' | 'nano-banana-pro' | 'seedream' | 'seedream-pro'
+export type GraphicModel = 'gpt-image-2' | 'gpt-image-2.5-flare' | 'gpt-image-2.5-sunburst' | 'nano-banana-pro' | 'seedream' | 'seedream-pro'
+
+const GPT_GRAPHIC_MODELS: Array<{ model: Extract<GraphicModel, `gpt-image-${string}`>; providerModel: OpenRouterGptImageModel }> = [
+  { model: 'gpt-image-2', providerModel: GPT_IMAGE_2_OPENROUTER_MODEL },
+  { model: 'gpt-image-2.5-flare', providerModel: GPT_IMAGE_25_FLARE_OPENROUTER_MODEL },
+  { model: 'gpt-image-2.5-sunburst', providerModel: GPT_IMAGE_25_SUNBURST_OPENROUTER_MODEL },
+]
 
 export interface GraphicImageResult {
   bytes: Buffer
@@ -399,11 +411,11 @@ export async function generateGraphicImage(
   }
 
   const allRungs: Rung[] = [
-    {
-      model: 'gpt-image-2',
+    ...GPT_GRAPHIC_MODELS.map(({ model, providerModel }): Rung => ({
+      model,
       run: async () => {
         const { base64Data, mimeType } = await callOpenRouterImageGen(await promptFor(), {
-          model: GPT_IMAGE_2_OPENROUTER_MODEL,
+          model: providerModel,
           aspectRatio,
           quality: opts.quality ?? DEFAULT_QUALITY,
           resolution: opts.resolution,
@@ -411,8 +423,8 @@ export async function generateGraphicImage(
           // Reserve a viable minimum for BOTH later rungs. The previous 70%-of-remaining formula
           // allowed two OpenRouter timeouts to starve Seedream completely.
           timeoutMs: rungBudget(
-            fallbacksAfter('gpt-image-2'),
-            requestedModel === 'gpt-image-2'
+            fallbacksAfter(model),
+            requestedModel === model
               ? MAX_SELECTED_GPT_RUNG_MS
               : MAX_FALLBACK_RUNG_MS,
           ),
@@ -420,7 +432,7 @@ export async function generateGraphicImage(
         })
         return { bytes: Buffer.from(base64Data, 'base64'), contentType: mimeType }
       },
-    },
+    })),
     {
       model: 'nano-banana-pro',
       run: async () => {

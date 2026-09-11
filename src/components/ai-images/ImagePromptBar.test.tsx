@@ -10,6 +10,7 @@ const props = {
   gptSize: '1:1' as const,
   onQualityChange: vi.fn(),
   onSizeChange: vi.fn(),
+  onModelChange: vi.fn(),
   referenceImages: [],
   onAddReference: vi.fn(),
   onRemoveReference: vi.fn(),
@@ -120,6 +121,26 @@ describe('ImagePromptBar model limits', () => {
 
     expect(screen.getByText(/Generates 1 image per request/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '2' })).not.toBeInTheDocument()
+  })
+
+  it('puts GPT Image 2.5 variants under Advanced settings', async () => {
+    const user = userEvent.setup()
+    const onModelChange = vi.fn()
+    render(
+      <ImagePromptBar
+        {...props}
+        model="gpt-image-2.5-flare"
+        onModelChange={onModelChange}
+      />,
+    )
+
+    expect(screen.queryByRole('button', { name: 'Sunburst' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Advanced settings' }))
+    expect(screen.getByText(/Flare is faster for quick iterations/)).toBeInTheDocument()
+    expect(screen.getByText(/Sunburst prioritizes visual quality/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Sunburst' }))
+
+    expect(onModelChange).toHaveBeenCalledWith('gpt-image-2.5-sunburst')
   })
 
   it('caps Nano Banana Flash at one image and ten reference images', () => {

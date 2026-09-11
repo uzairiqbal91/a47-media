@@ -10,6 +10,16 @@ export const CAROUSEL_AI_IMAGE_MODEL_OPTIONS = [
     description: 'Strong lettering and prompt following. No provider fallback.',
   },
   {
+    value: 'gpt-image-2.5-flare',
+    label: 'GPT Image 2.5 Flare',
+    description: 'Fast GPT Image 2.5 generation through OpenRouter. No provider fallback.',
+  },
+  {
+    value: 'gpt-image-2.5-sunburst',
+    label: 'GPT Image 2.5 Sunburst',
+    description: 'Higher-quality GPT Image 2.5 generation through OpenRouter. No provider fallback.',
+  },
+  {
     value: 'nano-banana-pro',
     label: 'Nano Banana Pro',
     description: 'Reference-guided Google Gemini generation, direct. No provider fallback.',
@@ -60,6 +70,8 @@ const CAROUSEL_AI_PROVIDER_WINDOW_MS = 240_000
 const AUTO_PER_SLIDE_BUDGET_MS = 65_000
 const EXPLICIT_MODEL_BUDGET_CAP_MS: Record<ExplicitCarouselAiImageModel, number> = {
   'gpt-image-2': 180_000,
+  'gpt-image-2.5-flare': 180_000,
+  'gpt-image-2.5-sunburst': 180_000,
   // Matches MAX_SELECTED_NANO_RUNG_MS in generate-graphic-image.ts. These two move together: this
   // is the smaller of the pair for the carousel, so leaving it at 90s made the ladder's ceiling
   // unreachable and silently held direct Gemini to OpenRouter-era headroom.

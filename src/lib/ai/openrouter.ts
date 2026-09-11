@@ -865,6 +865,18 @@ export async function callOpenRouterStream(
 }
 
 export const GPT_IMAGE_2_OPENROUTER_MODEL = 'openai/gpt-image-2'
+export const GPT_IMAGE_25_FLARE_OPENROUTER_MODEL = 'openai/gpt-image-2.5-flare'
+export const GPT_IMAGE_25_SUNBURST_OPENROUTER_MODEL = 'openai/gpt-image-2.5-sunburst'
+export type OpenRouterGptImageModel =
+  | typeof GPT_IMAGE_2_OPENROUTER_MODEL
+  | typeof GPT_IMAGE_25_FLARE_OPENROUTER_MODEL
+  | typeof GPT_IMAGE_25_SUNBURST_OPENROUTER_MODEL
+
+const GPT_IMAGE_OPENROUTER_MODELS = new Set<string>([
+  GPT_IMAGE_2_OPENROUTER_MODEL,
+  GPT_IMAGE_25_FLARE_OPENROUTER_MODEL,
+  GPT_IMAGE_25_SUNBURST_OPENROUTER_MODEL,
+])
 
 const GPT_IMAGE_SUPPORTED_ASPECT_RATIOS = new Set([
   '1:1',
@@ -892,7 +904,7 @@ function gptImageAspectRatio(aspectRatio: string): string {
 export interface ImageGenOptions {
   /**
    * REQUIRED, deliberately. This function serves two different vendors on two different request
-   * contracts — GPT Image 2 through the dedicated Images API, and chat-completions image models
+   * contracts — GPT Image models through the dedicated Images API, and chat-completions image models
    * through `messages` + `modalities`. They differ in price, default timeout, retry count and
    * aspect-ratio handling (`gptImageAspectRatio` silently rewrites 4:5 to 3:4 for GPT and nothing
    * for the others). A default here decides all of that on a caller's behalf without it saying so,
@@ -936,10 +948,10 @@ export async function callOpenRouterImageGen(
     maxRetries: retriesOverride,
   } = options
 
-  const isGptImage = model === GPT_IMAGE_2_OPENROUTER_MODEL
+  const isGptImage = GPT_IMAGE_OPENROUTER_MODELS.has(model)
   const providerAspectRatio = isGptImage ? gptImageAspectRatio(aspectRatio) : aspectRatio
 
-  // Chat-based Gemini models keep OpenRouter's multimodal message contract. GPT Image 2 is served
+  // Chat-based Gemini models keep OpenRouter's multimodal message contract. GPT Image models are served
   // by the dedicated Images API, whose request contract is prompt + input_references rather than
   // messages + modalities. Mixing those two shapes caused the provider request to sit until our
   // 180-second abort instead of reaching the intended GPT Image 2 endpoint.
