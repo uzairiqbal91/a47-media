@@ -6,12 +6,23 @@ const loadContextMock = vi.fn()
 const generateImageMock = vi.fn()
 const createVariantMock = vi.fn()
 const completeVariantMock = vi.fn()
+const composeFallbackMock = vi.fn()
 
 vi.mock('@/lib/content/render-html-carousel', () => ({
   loadHtmlCarouselContext: (...args: unknown[]) => loadContextMock(...args),
+  composeHtmlFallbackSlide: (...args: unknown[]) => composeFallbackMock(...args),
 }))
 vi.mock('@/lib/ai/generate-graphic-image', () => ({
   generateGraphicImage: (...args: unknown[]) => generateImageMock(...args),
+  // The renderer imports this to tell a safety refusal from a transport failure. The real class is
+  // not needed — the renderer also accepts `err.name === 'GraphicModerationError'` — but it MUST be
+  // defined, because `error instanceof GraphicModerationError` evaluates it at runtime.
+  GraphicModerationError: class GraphicModerationError extends Error {
+    constructor(public readonly model: string, message: string) {
+      super(message)
+      this.name = 'GraphicModerationError'
+    }
+  },
 }))
 vi.mock('@/lib/content/carousel-render-variants', () => ({
   createCarouselRenderVariant: (...args: unknown[]) => createVariantMock(...args),
@@ -324,5 +335,161 @@ describe('ENG-454 — a failed slide keeps its position', () => {
     expect(urls).toHaveLength(total)
     expect(urls.some((url) => url === '')).toBe(false)
     urls.forEach((url, index) => expect(url).toContain(`slide-${index + 1}.png`))
+  })
+})
+
+/**
+ * ENG-615 — a slide the image model refuses (or fails to render) falls back to the brand template,
+ * so the piece completes instead of being thrown away over one slide.
+ *
+ * Measured on prod 2026-09-11 (THR, task 6d88f579): GPT Image 2 returned a 400 "rejected by the
+ * safety system" for the Dan Schneider / Quiet-on-Set slide; slide 1 rendered fine and was
+ * discarded with it, and the card reported "no rendered images". The whole card was lost over one
+ * slide a safety filter would not draw. The fallback renders that slide with satori instead — the
+ * refused prompt never leaves the provider that refused it.
+ */
+describe('ENG-615 — a refused slide falls back to the HTML template', () => {
+  const onePixelPng = Buffer.from(ONE_PIXEL_PNG.split(',')[1], 'base64')
+
+  function harness() {
+    const slides: CarouselRenderSlide[] = Array.from({ length: 2 }, (_, index) => ({
+      position: index + 1,
+      kind: index === 0 ? 'cover' : 'body',
+      headline: `Headline ${index + 1}`,
+      body: `Body copy for slide ${index + 1}.`,
+      asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' },
+    } as CarouselRenderSlide))
+
+    loadContextMock.mockResolvedValue({
+      input: {
+        runId: 'run-615', contentOutputId: 'output-615', width: 1080, height: 1350,
+        theme: {
+          background: '#000', surface: '#111', foreground: '#fff', muted: '#888',
+          accent: '#0a8', headingFont: 'Inter', bodyFont: 'Inter', brandName: 'Example',
+          brandMarkUrl: 'https://storage.example/logo.png',
+        },
+        styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+        slides,
+      } as unknown as CarouselRenderInput,
+      styleReferenceAssetIds: [],
+      subjectRequirements: [],
+      semanticAssignments: [],
+      imageMatch: { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] },
+    })
+    createVariantMock.mockResolvedValue({ id: 'variant-615', status: 'rendering' })
+    completeVariantMock.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({
+      id: 'variant-615', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls,
+    }))
+    // This file has no beforeEach; clear the call history the earlier blocks accumulated so the
+    // per-test count assertions below are about THIS render.
+    composeFallbackMock.mockReset()
+    composeFallbackMock.mockResolvedValue({ composite: onePixelPng, background: onePixelPng })
+
+    const storageApi = {
+      upload: vi.fn().mockResolvedValue({ error: null }),
+      getPublicUrl: vi.fn().mockImplementation((path: string) => ({
+        data: { publicUrl: `https://storage.example/${path}` },
+      })),
+      createSignedUrl: vi.fn(),
+    }
+    return { serviceClient: { storage: { from: () => storageApi } } as unknown as SupabaseClient }
+  }
+
+  const lastVariant = () => completeVariantMock.mock.calls.at(-1)![0]
+  const slideMeta = () => (lastVariant().qaSnapshot.slides as Array<Record<string, unknown>>)
+
+  it('completes the piece, keeps the good slide, and marks the refused one as an html fallback', async () => {
+    const { serviceClient } = harness()
+    // The first slide to call is refused on content-safety grounds; the other renders normally.
+    let call = 0
+    generateImageMock.mockImplementation(async () => {
+      call += 1
+      if (call === 1) {
+        throw Object.assign(new Error('rejected by the safety system'), {
+          name: 'GraphicModerationError',
+          model: 'gpt-image-2',
+        })
+      }
+      return { bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+    })
+
+    const result = await renderAiReferenceCarouselForRun({
+      runId: 'run-615', serviceClient, expectedWorkspaceId: 'ws-615', referenceMode: 'raw',
+    })
+
+    // The whole point: complete, not failed, with both positions filled.
+    expect(result.ok).toBe(true)
+    expect(result.rendered).toBe(2)
+    expect(lastVariant().status).toBe('needs_review')
+    const urls = lastVariant().imageUrls as string[]
+    expect(urls.every((url) => url.length > 0)).toBe(true)
+
+    // Exactly one slide is the template fallback; it names the cause and the provider that refused.
+    const html = slideMeta().filter((slide) => slide.model === 'html')
+    expect(html).toHaveLength(1)
+    expect(html[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'image_model_refused']))
+    expect(html[0].fell_back_from).toEqual([{ model: 'gpt-image-2', error: 'rejected by the safety system' }])
+    expect(composeFallbackMock).toHaveBeenCalledTimes(1)
+
+    // The variant advertises the fallback at the SUMMARY level, where the QA panel and publish gate
+    // read it, and mixes the model so a reviewer sees it is not a pure AI render.
+    expect(lastVariant().qaSnapshot.reasonCodes).toContain('html_fallback')
+    expect(lastVariant().model).toBe('mixed')
+
+    // The clean background is persisted for the Canva export, one entry for the one fallback slide.
+    const layoutMetrics = lastVariant().renderMetadata.layout_metrics as Array<{ backgroundUrl: string }>
+    expect(layoutMetrics).toHaveLength(1)
+    expect(layoutMetrics[0].backgroundUrl).toContain('-bg.png')
+  })
+
+  it('falls back on a transport failure too, marking it a render failure not a refusal', async () => {
+    const { serviceClient } = harness()
+    let call = 0
+    generateImageMock.mockImplementation(async () => {
+      call += 1
+      if (call === 1) throw new Error('The operation was aborted due to timeout')
+      return { bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+    })
+
+    const result = await renderAiReferenceCarouselForRun({
+      runId: 'run-615', serviceClient, expectedWorkspaceId: 'ws-615', referenceMode: 'raw',
+    })
+
+    expect(result.ok).toBe(true)
+    const html = slideMeta().filter((slide) => slide.model === 'html')
+    expect(html).toHaveLength(1)
+    expect(html[0].reason_codes).toContain('html_fallback')
+    expect(html[0].reason_codes).toContain('ai_reference_render_failed')
+    expect(html[0].reason_codes).not.toContain('image_model_refused')
+    // The requested model is what failed on a transport error, not a refusing provider.
+    expect(html[0].fell_back_from).toEqual([{ model: 'gpt-image-2', error: 'The operation was aborted due to timeout' }])
+  })
+
+  it('leaves a genuine gap when the template rescue ALSO fails', async () => {
+    const { serviceClient } = harness()
+    composeFallbackMock.mockRejectedValue(new Error('satori exploded'))
+    let call = 0
+    generateImageMock.mockImplementation(async () => {
+      call += 1
+      if (call === 1) {
+        throw Object.assign(new Error('rejected by the safety system'), {
+          name: 'GraphicModerationError', model: 'gpt-image-2',
+        })
+      }
+      return { bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+    })
+
+    const result = await renderAiReferenceCarouselForRun({
+      runId: 'run-615', serviceClient, expectedWorkspaceId: 'ws-615', referenceMode: 'raw',
+    })
+
+    expect(result.ok).toBe(false)
+    expect(lastVariant().status).toBe('failed')
+    const failed = slideMeta().filter((slide) => slide.status === 'failed')
+    expect(failed).toHaveLength(1)
+    expect(failed[0].reason_codes).toEqual(['ai_reference_render_failed', 'image_model_refused'])
+    expect(failed[0].fallback_error).toBe('satori exploded')
+    // No template background was persisted for a slide that never rendered.
+    expect(lastVariant().renderMetadata.layout_metrics).toBeUndefined()
   })
 })

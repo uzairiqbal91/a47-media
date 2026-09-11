@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
-import { generateGraphicImage } from '@/lib/ai/generate-graphic-image'
+import { generateGraphicImage, GraphicModerationError } from '@/lib/ai/generate-graphic-image'
 import {
   buildCarouselAiGuidanceContract,
   buildCarouselAiRawReferencePrompt,
@@ -20,7 +20,8 @@ import {
   type CarouselRenderVariant,
 } from '@/lib/content/carousel-render-variants'
 import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
-import { loadHtmlCarouselContext } from '@/lib/content/render-html-carousel'
+import { composeHtmlFallbackSlide, loadHtmlCarouselContext } from '@/lib/content/render-html-carousel'
+import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { serializeCarouselSemanticAssignments } from '@/lib/content/carousel-semantic-assignment'
 import {
   CAROUSEL_AI_MAX_CONCURRENCY,
@@ -151,6 +152,10 @@ export async function renderAiReferenceCarouselForRun(params: {
   const urls = new Array<string>(context.input.slides.length).fill('')
   const slideMetadata = new Array<Record<string, unknown>>(context.input.slides.length)
   const models = new Set<string>()
+  // ENG-615 — clean text-free backgrounds for the slides that fell back to the template, so the
+  // Canva export layers editable text on these instead of OCR-reconstructing one from a composite
+  // that already has the text baked in. Read off `render_metadata.layout_metrics[position].backgroundUrl`.
+  const fallbackLayoutMetrics: Array<{ position: number; backgroundUrl: string }> = []
   let manifests: CarouselReferenceManifest[] = []
   const requestedModel = params.imageModel ?? (
     referenceMode === 'raw'
@@ -180,6 +185,16 @@ export async function renderAiReferenceCarouselForRun(params: {
       mode: referenceMode,
     })
     setupStage = 'render_slides'
+
+    // ENG-615 — the workspace brand mark, downloaded ONCE for any HTML fallback below rather than
+    // per refused slide. Absent is fine; the satori compositor renders without a logo.
+    let fallbackLogo: Buffer | undefined
+    const brandMarkUrl = context.input.theme.brandMarkUrl
+    if (brandMarkUrl) {
+      const downloadedLogo = await downloadImageAsBase64(brandMarkUrl).catch(() => null)
+      if (downloadedLogo) fallbackLogo = Buffer.from(downloadedLogo.base64, 'base64')
+    }
+
     let nextIndex = 0
     const renderNext = async (): Promise<void> => {
       while (nextIndex < context.input.slides.length) {
@@ -283,16 +298,86 @@ export async function renderAiReferenceCarouselForRun(params: {
             reference_mode: referenceMode,
           }
         } catch (error) {
-          slideMetadata[index] = {
-            position: slide.position,
-            status: 'failed',
-            reason_codes: ['ai_reference_render_failed'],
-            error: error instanceof Error ? error.message : String(error),
-            requested_model: requestedModel,
-            reference_manifest: sanitizeCarouselReferenceManifest(manifest),
-            ...(guidance ? { guidance_contract: guidance } : {}),
-            ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
-            reference_mode: referenceMode,
+          // ENG-615 — the image model refused this slide (safety) or failed to render it (timeout,
+          // provider error). Do NOT lose the piece: compose THIS slide with the brand template so
+          // the card completes with a template-styled slide in the gap. A refusal never gets its
+          // prompt shopped to another vendor — that invariant lives in `generateGraphicImage`; this
+          // is a different renderer, not a second model.
+          const message = error instanceof Error ? error.message : String(error)
+          const refused =
+            error instanceof GraphicModerationError
+            || (error as { name?: string } | null)?.name === 'GraphicModerationError'
+          const causeCode = refused ? 'image_model_refused' : 'ai_reference_render_failed'
+          try {
+            const fallback = await composeHtmlFallbackSlide({
+              context,
+              slide,
+              logo: fallbackLogo,
+            })
+            const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
+            const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, fallback.composite, {
+              contentType: 'image/png',
+              upsert: true,
+            })
+            if (uploadError) throw new Error(`fallback upload failed: ${uploadError.message}`)
+            urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
+            // The clean background beside the composite, so the editable export prefers it over the
+            // flattened composite (which carries baked text).
+            const bgPath = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}-bg.png`
+            const { error: bgError } = await params.serviceClient.storage.from('A47').upload(bgPath, fallback.background, {
+              contentType: 'image/png',
+              upsert: true,
+            })
+            if (!bgError) {
+              fallbackLayoutMetrics.push({
+                position: slide.position,
+                backgroundUrl: params.serviceClient.storage.from('A47').getPublicUrl(bgPath).data.publicUrl,
+              })
+            }
+            models.add('html')
+            slideMetadata[index] = {
+              position: slide.position,
+              status: 'needs_review',
+              reason_codes: [
+                'html_fallback',
+                causeCode,
+                ...carouselBrandIsolationReasonCodes(manifest),
+              ],
+              model: 'html',
+              requested_model: requestedModel,
+              // `fell_back_from` names the model that declined and why, so "why is this slide a
+              // template render?" is answerable from the row. `.model` is the refusing provider on a
+              // refusal, else the requested model.
+              fell_back_from: [
+                { model: refused ? (error as GraphicModerationError).model : requestedModel, error: message },
+              ],
+              reference_manifest: sanitizeCarouselReferenceManifest(manifest),
+              content_asset: {
+                asset_type: slide.asset?.assetType,
+                reason_code: slide.asset?.reasonCode,
+                ...(slide.asset?.sourceUrl ? { source_url: slide.asset.sourceUrl } : {}),
+              },
+              ...(guidance ? { guidance_contract: guidance } : {}),
+              ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
+              reference_mode: referenceMode,
+            }
+          } catch (fallbackError) {
+            // The template rescue itself failed (a satori error, say). This slide is a genuine gap;
+            // it counts against `rendered` and the piece fails honestly, naming both causes.
+            slideMetadata[index] = {
+              position: slide.position,
+              status: 'failed',
+              reason_codes: refused
+                ? ['ai_reference_render_failed', 'image_model_refused']
+                : ['ai_reference_render_failed'],
+              error: message,
+              fallback_error: fallbackError instanceof Error ? fallbackError.message : String(fallbackError),
+              requested_model: requestedModel,
+              reference_manifest: sanitizeCarouselReferenceManifest(manifest),
+              ...(guidance ? { guidance_contract: guidance } : {}),
+              ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
+              reference_mode: referenceMode,
+            }
           }
         }
       }
@@ -377,6 +462,11 @@ export async function renderAiReferenceCarouselForRun(params: {
         ? [
             'ai_generated_whole_slide',
             'exact_copy_ocr_pending',
+            // ENG-615 — surfaced at the SUMMARY level (not only per-slide) so the QA panel and the
+            // publish gate can see the variant carries a template-rendered slide. Deliberately NOT a
+            // hard-blocker: a fallback slide is a valid, shippable slide — the piece completing was
+            // the point — it just looks like the template rather than the AI whole-slide.
+            ...(fallbackLayoutMetrics.length > 0 ? ['html_fallback'] : []),
             ...Array.from(new Set(manifests.flatMap(carouselBrandIsolationReasonCodes))),
           ]
         : ['missing_rendered_slide', 'ai_reference_render_failed'],
@@ -401,6 +491,10 @@ export async function renderAiReferenceCarouselForRun(params: {
         : 'layout_style_content_workspace_logo_max_4_brand_isolated',
       brand_isolation_policy: 'template_logo_slot_only_workspace_logo_artwork_v1',
       content_reference_policy: 'reuse_resolved_real_or_ai_asset',
+      // ENG-615 — only the slides that fell back to the template. The Canva export reads
+      // `layout_metrics[position].backgroundUrl` and prefers this clean plate over the flattened
+      // composite, so a template slide is not double-texted on export.
+      ...(fallbackLayoutMetrics.length > 0 ? { layout_metrics: fallbackLayoutMetrics } : {}),
       // ENG-409 — the subject/event contract and the per-position photo decision. The HTML renderer
       // writes these through `saveSlideUrls`, which this path does not call; without them an
       // ai_reference variant exports by array position, which is the bug the manifest exists to end.

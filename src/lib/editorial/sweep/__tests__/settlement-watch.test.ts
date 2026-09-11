@@ -578,3 +578,100 @@ describe('checkFormat — the requested slide count', () => {
     expect(checkFormat(carousel(3), 'carousel').slideCountDivergence).toBeUndefined()
   })
 })
+
+/**
+ * ENG-615 — when a carousel is short because a slide DID NOT render, the failure names the slide and
+ * the cause from the render variant, instead of the count-only "no rendered images".
+ *
+ * Measured on prod 2026-09-11 (THR): a single card's second slide was refused by the image model's
+ * safety filter; slide 1 rendered. The client's card read "2 written slides but no rendered images"
+ * — false, and it named neither the slide nor the reason.
+ */
+describe('ENG-615 — a short carousel names the slide that did not render', () => {
+  // A single card that finished with one rendered image and one refused slide.
+  const shortSingleCard = () =>
+    carousel({
+      generated_image_urls: ['https://cdn.test/slide-1.png'],
+      carousel_copy: {
+        slides: [{ position: 1 }, { position: 2, copy_policy: { archetype_role: 'close_cta' } }],
+        render_metadata: { renderer: 'ai_reference' },
+      },
+    })
+
+  const refusedVariant = (overrides: Record<string, unknown> = {}) => ({
+    id: 'variant-1',
+    content_output_id: 'out-1',
+    is_selected: true,
+    created_at: '2026-09-06T09:25:00.000Z',
+    method: 'ai_reference',
+    qa_snapshot: {
+      renderedCount: 1,
+      expectedCount: 2,
+      slides: [
+        { position: 1, status: 'needs_review' },
+        { position: 2, status: 'failed', reason_codes: ['ai_reference_render_failed', 'image_model_refused'] },
+      ],
+    },
+    ...overrides,
+  })
+
+  it('replaces "no rendered images" with the refused slide, and still fails as a mismatch', async () => {
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [making({ format: 'single_card', slide_count: 2 })],
+      agentTasks: [task()],
+      runs: [run()],
+      contentOutputs: [shortSingleCard()],
+      renderVariants: [refusedVariant()],
+    })
+
+    const summary = await runSettlementWatch(await buildContext(db))
+
+    // The outcome is unchanged — it is still a mismatch that fails the piece and is never published.
+    expect(summary).toMatchObject({ failed: 1, mismatched: 1, made: 0 })
+    const failure = String(db.row('daily_plan_items', 'item-1')?.failure_reason)
+    expect(failure).toContain('1 of 2 slides rendered')
+    expect(failure).toContain('slide 2 was refused by the image model’s safety filter')
+    expect(failure).not.toContain('no rendered images')
+    expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'pending_review' })
+  })
+
+  it('reads the SELECTED variant, not merely the newest', async () => {
+    // A newer, unselected failed variant names slide 2; the selected one names slide 3. The message
+    // must come from the shipped variant — regenerate overwrites content_outputs without a new row.
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [making({ format: 'single_card', slide_count: 2 })],
+      agentTasks: [task()],
+      runs: [run()],
+      contentOutputs: [shortSingleCard()],
+      renderVariants: [
+        refusedVariant({ id: 'selected', is_selected: true, created_at: '2026-09-06T09:20:00.000Z',
+          qa_snapshot: { renderedCount: 1, expectedCount: 2, slides: [
+            { position: 3, status: 'failed', reason_codes: ['ai_reference_render_failed', 'image_model_refused'] },
+          ] } }),
+        refusedVariant({ id: 'newer', is_selected: false, created_at: '2026-09-06T09:30:00.000Z' }),
+      ],
+    })
+
+    await runSettlementWatch(await buildContext(db))
+    const failure = String(db.row('daily_plan_items', 'item-1')?.failure_reason)
+    expect(failure).toContain('slide 3 was refused')
+    expect(failure).not.toContain('slide 2')
+  })
+
+  it('keeps the count-based message when there is no render variant to explain it', async () => {
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [making({ format: 'single_card', slide_count: 2 })],
+      agentTasks: [task()],
+      runs: [run()],
+      contentOutputs: [shortSingleCard()],
+      // no renderVariants
+    })
+
+    await runSettlementWatch(await buildContext(db))
+    const failure = String(db.row('daily_plan_items', 'item-1')?.failure_reason)
+    expect(failure).toContain('a single image')
+  })
+})
