@@ -36,6 +36,9 @@ const ALLOWED_VIDEO_HOSTS = [
   // is a second Kling-operated domain seen on input assets.
   'klingai.com',
   'kechuangai.com',
+  // FAL-hosted Kling output. FAL uses numbered media pools (v3b observed live), so trust
+  // the provider-owned parent domain while retaining exact suffix-boundary matching.
+  'fal.media',
 ]
 
 export function isAllowedVideoUrl(url: string): boolean {

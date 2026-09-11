@@ -15,6 +15,7 @@ import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
+import { FalKlingApiError, inspectFalMotionVideoDuration, resolveFalKlingEndpoint, submitFalKlingJob, useFalForNewKlingJobs, validateFalKlingImageAspectRatios } from '@/lib/ai/fal-kling-video-provider'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { calculateSeedance25ReservationCredits, SEEDANCE_25_PRICING_POLICY_VERSION } from '@/lib/ai/seedance-2-5-pricing'
 import { mergeAiVideoMetadata, type AiVideoMetadataRow } from '@/lib/ai/ai-video-metadata'
@@ -203,6 +204,8 @@ export async function POST(req: NextRequest) {
 
   const modelConfig = AI_VIDEO_MODELS[model]
   const provider = modelConfig.provider
+  const klingUsesFal = provider === 'kling' && useFalForNewKlingJobs()
+  const executionProvider = klingUsesFal ? 'fal' : provider
 
   if (!isModelReadyForSubmission(model)) {
     return NextResponse.json({ error: 'This video model is not ready for submission' }, { status: 409 })
@@ -428,6 +431,7 @@ export async function POST(req: NextRequest) {
   // and supportsReferenceImages/maxReferenceImages come off the registry entry, never model-ID
   // string comparisons.
   const isKlingMotion = 'motionControl' in modelConfig && modelConfig.motionControl === true
+  let motionObservedDurationSec: number | undefined
 
   if (provider === 'kling' && isKlingMotion) {
     // Motion Control: required appearance image + required motion video, both the user's
@@ -448,6 +452,17 @@ export async function POST(req: NextRequest) {
     const orientation = safeOptions.characterOrientation
     if (orientation !== 'video' && orientation !== 'image') {
       return NextResponse.json({ error: 'Character orientation must be "video" or "image"' }, { status: 400 })
+    }
+    if (klingUsesFal) {
+      try {
+        motionObservedDurationSec = await inspectFalMotionVideoDuration(motionVideo)
+      } catch (error) {
+        return NextResponse.json({ error: error instanceof Error ? error.message : 'Unable to inspect Motion Control video' }, { status: 400 })
+      }
+      const cap = klingMotionCapSeconds(orientation)
+      if (motionObservedDurationSec < 3 || motionObservedDurationSec > cap) {
+        return NextResponse.json({ error: `Motion Control video must be between 3 and ${cap} seconds for ${orientation} orientation` }, { status: 400 })
+      }
     }
   }
 
@@ -482,6 +497,18 @@ export async function POST(req: NextRequest) {
     if (klingRefs.length > maxRefImages) {
       return NextResponse.json({ error: `Maximum ${maxRefImages} reference images allowed` }, { status: 400 })
     }
+
+    if (klingUsesFal) {
+      const aspectError = await validateFalKlingImageAspectRatios(
+        [klingFirst, klingLast, ...klingRefs].filter((url): url is string => Boolean(url)),
+      )
+      if (aspectError) return NextResponse.json({ error: aspectError }, { status: 400 })
+    }
+  }
+
+  if (provider === 'kling' && isKlingMotion && klingUsesFal) {
+    const aspectError = await validateFalKlingImageAspectRatios([safeOptions.motionImageUrl as string])
+    if (aspectError) return NextResponse.json({ error: aspectError }, { status: 400 })
   }
 
   // Reject unsupported requested resolutions before service-role access or credit deduction.
@@ -542,7 +569,7 @@ export async function POST(req: NextRequest) {
     serviceClient
       .from('ai_video_generations')
       .select('*', { count: 'exact', head: true })
-      .eq('provider', provider)
+      .eq('provider', executionProvider)
       .in('status', ['processing', 'downloading']),
   ])
 
@@ -582,8 +609,8 @@ export async function POST(req: NextRequest) {
   // is a free slot is the exact over-admission R9 warns about — and for Kling it is invisible,
   // because past the ceiling Kling accepts the submit and kills the task asynchronously.
   // Queueing on an unknown count is free: the drain re-counts and releases the row next cycle.
-  const providerCap = getProviderConcurrencyCap(provider)
-  const shouldQueue = (provider === 'byteplus' || provider === 'kling')
+  const providerCap = getProviderConcurrencyCap(executionProvider)
+  const shouldQueue = (executionProvider === 'byteplus' || executionProvider === 'kling' || executionProvider === 'fal')
     && providerCap !== null
     && (providerActiveCount === null || providerActiveCount >= providerCap)
 
@@ -767,6 +794,7 @@ export async function POST(req: NextRequest) {
             motionVideoUrl: safeOptions.motionVideoUrl as string,
             motionImageUrl: safeOptions.motionImageUrl as string,
             characterOrientation: safeOptions.characterOrientation as 'video' | 'image',
+            ...(motionObservedDurationSec !== undefined && { motionObservedDurationSec }),
             // The reference clip's length is persisted for display and reuse.
             // VideoGeneratorForm sends it; without this spread the round-trip is broken.
             // Display-only: it is
@@ -780,6 +808,15 @@ export async function POST(req: NextRequest) {
             ...(typeof safeOptions.lastFrameUrl === 'string' && safeOptions.lastFrameUrl && { lastFrameUrl: safeOptions.lastFrameUrl }),
             ...(klingRefs.length > 0 && { referenceImageUrls: klingRefs }),
           }),
+    }
+    if (klingUsesFal) {
+      const falEndpointId = resolveFalKlingEndpoint(
+        model,
+        klingSubmitOptionsFromStored(providerOpts),
+      )
+      providerOpts = { ...providerOpts, transport: 'fal', falEndpointId }
+    } else {
+      providerOpts = { ...providerOpts, transport: 'direct' }
     }
   } else if (provider === 'google') {
     const referenceUrls = Array.isArray(safeOptions.referenceUrls)
@@ -836,7 +873,7 @@ export async function POST(req: NextRequest) {
     prompt: prompt.trim(),
     negative_prompt: negativePromptStr?.trim() || null,
     model,
-    provider,
+    provider: executionProvider,
     options: providerOpts,
     status: 'pending' as const,
     credit_cost: perVideoCost,
@@ -957,7 +994,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ids: rowIds, status: 'pending' }, { status: 202 })
     }
 
-    // Callback URL is built here, at submit time — never persisted (see providerOpts above).
+    const useFal = providerOpts.transport === 'fal'
+    // Callback URLs are built here, at submit time — never persisted (see providerOpts above).
     let klingCallbackUrl: string | undefined
     const klingSecret = process.env.KLING_WEBHOOK_SECRET
     if (klingSecret) {
@@ -967,18 +1005,23 @@ export async function POST(req: NextRequest) {
         klingCallbackUrl = `${siteUrl}/api/webhook/kling-video?token=${klingSecret}`
       }
     }
+    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
+      || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
+    const falCallbackUrl = siteUrl ? `${siteUrl}/api/webhook/fal-kling-video` : undefined
 
     await Promise.allSettled(
       rowIds.map(async (rowId) => {
         try {
-          const taskId = await submitKlingJob(
-            modelConfig.modelId as KlingModelId,
-            prompt.trim(),
-            // Stored options ride the DB shape (ratio, …); the mapper converts to the client
-            // shape (aspectRatio, …). Spreading raw here is the bug that dropped aspect_ratio.
-            klingSubmitOptionsFromStored(providerOpts, { callbackUrl: klingCallbackUrl, externalTaskId: rowId }),
-            negativePromptStr
-          )
+          const klingOptions = klingSubmitOptionsFromStored(providerOpts, { callbackUrl: klingCallbackUrl, externalTaskId: rowId })
+          const taskId = useFal
+            ? await submitFalKlingJob({
+                endpointId: providerOpts.falEndpointId as import('@/lib/ai/fal-kling-video-provider').FalKlingEndpointId,
+                prompt: prompt.trim(),
+                options: klingOptions,
+                negativePrompt: negativePromptStr,
+                webhookUrl: falCallbackUrl,
+              })
+            : await submitKlingJob(modelConfig.modelId as KlingModelId, prompt.trim(), klingOptions, negativePromptStr)
           await serviceClient
             .from('ai_video_generations')
             .update({ status: 'processing', external_task_id: taskId, processing_started_at: new Date().toISOString() })
@@ -986,7 +1029,19 @@ export async function POST(req: NextRequest) {
         } catch (err) {
           console.error('[ai-videos] Kling submission error for row', rowId, ':', err)
           const message = err instanceof Error ? err.message : 'Unknown error'
-          const failureClass = classifyKlingFailure({
+          if (err instanceof FalKlingApiError && err.failureClass === 'indeterminate') {
+            await serviceClient
+              .from('ai_video_generations')
+              .update({
+                status: 'processing',
+                processing_started_at: new Date().toISOString(),
+                error_message: 'FAL submission outcome is uncertain; automatic resubmission disabled',
+                options: { ...providerOpts, falSubmissionIndeterminate: true },
+              })
+              .eq('id', rowId)
+            return
+          }
+          const failureClass = err instanceof FalKlingApiError ? err.failureClass : classifyKlingFailure({
             message,
             serviceCode: (err as { serviceCode?: number })?.serviceCode,
             httpStatus: (err as { httpStatus?: number })?.httpStatus,

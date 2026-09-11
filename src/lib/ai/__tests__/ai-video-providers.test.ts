@@ -162,11 +162,17 @@ describe('isAllowedVideoUrl — Kling (ENG-205 U5)', () => {
     expect(isAllowedVideoUrl('https://v4-kling.kechuangai.com/sample.mp4')).toBe(true)
   })
 
+  it('accepts FAL media pools used by migrated Kling results', () => {
+    expect(isAllowedVideoUrl('https://v3b.fal.media/files/video.mp4')).toBe(true)
+  })
+
   it('rejects lookalike hosts — suffix matching must not become substring matching', () => {
     expect(isAllowedVideoUrl('https://klingai.com.evil.test/out.mp4')).toBe(false)
     expect(isAllowedVideoUrl('https://notklingai.com/out.mp4')).toBe(false)
     expect(isAllowedVideoUrl('https://evil-klingai.com/out.mp4')).toBe(false)
     expect(isAllowedVideoUrl('https://kechuangai.com.evil.test/out.mp4')).toBe(false)
+    expect(isAllowedVideoUrl('https://fal.media.evil.test/out.mp4')).toBe(false)
+    expect(isAllowedVideoUrl('https://notfal.media.example/out.mp4')).toBe(false)
   })
 
   it('rejects garbage and non-URLs', () => {

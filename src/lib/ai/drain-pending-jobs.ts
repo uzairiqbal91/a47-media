@@ -22,6 +22,7 @@ import { isModelReadyForSubmission, isSeedance2, isValidModelId, AI_VIDEO_MODELS
 import { submitWanJob, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
 import type { WanModel } from '@/lib/ai/dashscope-video-provider'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
+import { FalKlingApiError, falKlingEndpointFromStored, getKlingTransport, submitFalKlingJob } from '@/lib/ai/fal-kling-video-provider'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/lib/ai/byteplus-accounts'
@@ -88,7 +89,7 @@ export async function recoverStuckGoogleJobs(serviceClient: SupabaseClient): Pro
 // Max concurrent DashScope submissions per drain cycle to avoid rate limits
 const MAX_DASHSCOPE_PER_DRAIN = 3
 
-const DRAINED_PROVIDERS = ['byteplus', 'dashscope', 'kling'] as const
+const DRAINED_PROVIDERS = ['byteplus', 'dashscope', 'kling', 'fal'] as const
 
 export async function drainPendingJobs(client: SupabaseClient): Promise<DrainResult> {
   const result: DrainResult = { submitted: 0, failed: 0, skipped: 0 }
@@ -326,7 +327,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         result.failed++
         console.error(`[drain] Failed DashScope job ${row.id}:`, message)
       }
-    } else if (rowProvider === 'kling') {
+    } else if (rowProvider === 'kling' || rowProvider === 'fal') {
       // Kling (ENG-205 U6): single key, package-level slot ceiling. CAS claim mirrors the
       // other branches; Kling is deliberately NOT in the moderation-fallback chain (R16).
       const { data: claimed } = await client
@@ -343,10 +344,11 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       }
 
       const opts = (row.options && typeof row.options === 'object') ? row.options as Record<string, unknown> : {}
+      const klingTransport = getKlingTransport(opts)
 
       // Ensure a webhook callback (same reason as the BytePlus block: a row created without
       // one could otherwise only ever complete via the poll cron).
-      if (!opts.callbackUrl) {
+      if (klingTransport === 'direct' && !opts.callbackUrl) {
         const webhookSecret = process.env.KLING_WEBHOOK_SECRET
         const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
           || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
@@ -356,6 +358,9 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       }
 
       try {
+        if (rowProvider === 'fal' && klingTransport !== 'fal') {
+          throw new Error(`FAL row ${row.id} is missing FAL transport metadata`)
+        }
         const modelConfig = AI_VIDEO_MODELS[row.model as keyof typeof AI_VIDEO_MODELS]
         if (!modelConfig || modelConfig.provider !== 'kling') {
           throw new Error(`Unknown Kling model slug: ${row.model}`)
@@ -363,19 +368,42 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         // Shared stored→client mapper (same one the POST dispatch uses) — field-name drift
         // between the DB shape and KlingSubmitOptions must not diverge per caller.
         const klingOptions = klingSubmitOptionsFromStored(opts, { externalTaskId: row.id })
-
-        const taskId = await submitKlingJob(modelConfig.modelId as KlingModelId, row.prompt, klingOptions, row.negative_prompt)
+        const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
+          || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
+        const taskId = klingTransport === 'fal'
+          ? await submitFalKlingJob({
+              endpointId: falKlingEndpointFromStored(opts),
+              prompt: row.prompt,
+              options: klingOptions,
+              negativePrompt: row.negative_prompt,
+              webhookUrl: siteUrl ? `${siteUrl}/api/webhook/fal-kling-video` : undefined,
+            })
+          : await submitKlingJob(modelConfig.modelId as KlingModelId, row.prompt, klingOptions, row.negative_prompt)
         await client
           .from('ai_video_generations')
           .update({ external_task_id: taskId })
           .eq('id', row.id)
 
-        remaining.set('kling', (remaining.get('kling') ?? 1) - 1)
+        remaining.set(rowProvider, (remaining.get(rowProvider) ?? 1) - 1)
         result.submitted++
         console.log(`[drain] Submitted Kling job ${row.id} → task ${taskId}`)
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
-        const failureClass = classifyKlingFailure({
+        if (err instanceof FalKlingApiError && err.failureClass === 'indeterminate') {
+          await client
+            .from('ai_video_generations')
+            .update({
+              status: 'processing',
+              error_message: 'FAL submission outcome is uncertain; automatic resubmission disabled',
+              options: { ...opts, falSubmissionIndeterminate: true },
+            })
+            .eq('id', row.id)
+          remaining.set(rowProvider, 0)
+          result.skipped++
+          console.error(`[drain] FAL submission outcome indeterminate for ${row.id}; resubmission disabled`)
+          continue
+        }
+        const failureClass = err instanceof FalKlingApiError ? err.failureClass : classifyKlingFailure({
           message,
           serviceCode: (err as { serviceCode?: number })?.serviceCode,
           httpStatus: (err as { httpStatus?: number })?.httpStatus,
@@ -388,7 +416,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
             .from('ai_video_generations')
             .update({ status: 'pending' })
             .eq('id', row.id)
-          remaining.set('kling', 0)
+          remaining.set(rowProvider, 0)
           result.skipped++
           console.warn(`[drain] Kling transient failure for job ${row.id}, deferring: ${message.slice(0, 120)}`)
           continue

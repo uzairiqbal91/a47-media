@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { pollWanJob, getDashScopeUserMessage } from '@/lib/ai/dashscope-video-provider'
 import { pollKlingJob } from '@/lib/ai/kling-video-provider'
+import { cancelFalKlingJob, falKlingEndpointFromStored, getKlingTransport, pollFalKlingJob } from '@/lib/ai/fal-kling-video-provider'
 import { reconcileKlingCompletion, resolutionFromOptions } from '@/lib/ai/kling-reconcile'
 import { reconcileSeedanceCompletion } from '@/lib/ai/seedance-reconcile'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
@@ -114,10 +115,15 @@ export async function GET(
           inputVideoDuration: wanResult.inputVideoDuration,
           outputVideoDuration: wanResult.outputVideoDuration,
         }
-      } else if (rowProvider === 'kling') {
+      } else if (rowProvider === 'kling' || rowProvider === 'fal') {
         // ENG-205 U7: before this branch existed, anything not-dashscope fell through to
         // the BytePlus poll — a Kling task id against a BytePlus key.
-        const klingResult = await pollKlingJob(row.external_task_id)
+        const klingStoredOptions = row.options && typeof row.options === 'object'
+          ? row.options as Record<string, unknown>
+          : {}
+        const klingResult = rowProvider === 'fal' || getKlingTransport(klingStoredOptions) === 'fal'
+          ? await pollFalKlingJob(falKlingEndpointFromStored(klingStoredOptions), row.external_task_id)
+          : await pollKlingJob(row.external_task_id)
         if (klingResult.status === 'failed') {
           if (klingResult.failureClass === 'retryable') {
             // Async over-limit (KTD2): re-queue with the charge held; clear the task id so
@@ -138,18 +144,26 @@ export async function GET(
           const errMsg = klingResult.failureClass === 'moderation'
             ? `Content blocked by Kling's content policy: ${(klingResult.errorMessage ?? '').slice(0, 150)}`
             : (klingResult.errorMessage ?? 'Generation failed')
-          await serviceClient
+          const { data: claimedFail } = await serviceClient
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: errMsg })
             .eq('id', row.id)
             .eq('status', 'processing')
-          await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, errMsg)
-          drainPendingJobs(serviceClient).catch(err =>
-            console.error('[ai-videos] Background drain failed:', err)
-          )
-          return NextResponse.json({ ...row, status: 'failed' })
+            .select('id')
+            .maybeSingle()
+          if (claimedFail) {
+            await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, errMsg)
+            drainPendingJobs(serviceClient).catch(err =>
+              console.error('[ai-videos] Background drain failed:', err)
+            )
+            return NextResponse.json({ ...row, status: 'failed' })
+          }
+          return NextResponse.json(row)
         }
         klingObservedSec = klingResult.durationSec
+          ?? (typeof klingStoredOptions.motionObservedDurationSec === 'number'
+            ? klingStoredOptions.motionObservedDurationSec
+            : undefined)
         result = {
           status: klingResult.status === 'pending' ? 'processing' : klingResult.status,
           videoUrl: klingResult.videoUrl,
@@ -180,7 +194,7 @@ export async function GET(
         if (completionResult.success) {
           // Kling: reconcile the upfront charge to the observed output (Motion Control
           // bills by output; no-op for other Kling modes). Post-CAS — this leg won.
-          if (rowProvider === 'kling') {
+          if (rowProvider === 'kling' || rowProvider === 'fal') {
             await reconcileKlingCompletion(serviceClient, row, row.model as string, resolutionFromOptions(row.options), klingObservedSec)
           } else if (rowProvider === 'dashscope') {
             await reconcileWan3Completion(serviceClient, row, result.inputVideoDuration, result.outputVideoDuration)
@@ -256,7 +270,7 @@ export async function DELETE(
   // Fetch row with double ownership guard (serviceClient + .eq publisher_id)
   const { data: row, error } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, status, storage_path, storage_provider, options, credit_cost')
+    .select('id, publisher_id, status, provider, external_task_id, storage_path, storage_provider, options, credit_cost')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .maybeSingle()
@@ -265,6 +279,17 @@ export async function DELETE(
 
   // In-progress: soft-cancel to prevent orphaned completion handler + refund credits
   if (['pending', 'processing', 'downloading'].includes(row.status)) {
+    if (row.provider === 'fal' && row.external_task_id) {
+      try {
+        const outcome = await cancelFalKlingJob(row.external_task_id)
+        if (outcome === 'already-terminal') {
+          return NextResponse.json({ error: 'Generation is already completing; refresh its status before cancelling.' }, { status: 409 })
+        }
+      } catch (cancelError) {
+        console.error('[ai-videos] FAL cancellation failed:', cancelError)
+        return NextResponse.json({ error: 'Unable to confirm cancellation with the video provider. No credits were refunded.' }, { status: 502 })
+      }
+    }
     const { data: cancelled } = await serviceClient
       .from('ai_video_generations')
       .update({ status: 'cancelled' })
