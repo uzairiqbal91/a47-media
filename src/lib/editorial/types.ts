@@ -320,16 +320,6 @@ export const PLAN_EVENT_TYPES = [
    * carousel. This one changes nothing a client needs to act on.
    */
   'slide_count_divergence',
-  /**
-   * ENG-609: a single card went out whose second slide is a story slide, not the brand end card.
-   *
-   * Recorded, not failed, for the same reason as `slide_count_divergence` — and for one more: the
-   * end card is asked of the model through a flag and the words "single card", and a gate that
-   * FAILED on their absence in the same change that introduced them would give a client a blank
-   * day the first time the model forgot (ENG-601 U7b, reverted). Step 2b of ENG-609 turns this
-   * into a `format_mismatch` once a prod run has shown the end card arriving.
-   */
-  'end_card_missing',
   'format_mismatch',
   /**
    * ENG-534: `content_outputs.review_status` was stamped `approved` from the decision ALREADY on

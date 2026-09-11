@@ -279,24 +279,6 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
     })
   }
 
-  // ENG-609 — the same shape as the divergence above: recorded, and the piece goes out. See
-  // `FormatVerdict.endCardMissing` for why this does not fail yet. Reachable by SQL only, like
-  // `slide_count_divergence`.
-  if (verdict.endCardMissing) {
-    await recordEvent(ctx.service, {
-      planId: entry.plan.id,
-      itemId: item.id,
-      workspaceId: entry.plan.client_workspace_id,
-      eventType: 'end_card_missing',
-      actorKind: 'system',
-      payload: {
-        delivered_role: verdict.endCardMissing.delivered_role,
-        content_output_id: output.id,
-        headline: item.headline,
-      },
-    })
-  }
-
   // Approval BEFORE the `made` flip, deliberately. A crash between the two leaves the item still
   // `making`, which the next tick redoes — and `stampApprovalFromPlan` is idempotent, so redoing it
   // is free. The other order leaves a `made` piece with no approval, which the publish gate refuses
@@ -405,18 +387,6 @@ export interface FormatVerdict {
    * "as asked" from "close enough" without re-deriving it.
    */
   slideCountDivergence?: { requested: number; delivered: number }
-  /**
-   * ENG-609 — a single card whose second slide is not the brand end card.
-   *
-   * RECORDED, NOT FAILED — for now. The gate is right to fail a shape the client did not approve,
-   * and this will fail once a prod run has shown the end card arriving through the routine (ENG-609
-   * step 2b). Failing it in the same change that first asks the model for the flag is the ENG-601
-   * U7b shape: the directive permits, the gate prohibits, the gate wins, and the client gets a
-   * blank day. Six single cards already made carry no end card; none is re-checked (`held` is
-   * never re-gated), and a new one made without it goes out as it would have last week, with THIS
-   * on record. Absent when the end card was delivered.
-   */
-  endCardMissing?: { delivered_role: string | null }
 }
 
 /**
@@ -454,7 +424,6 @@ export function checkFormat(
   const slideRows = Array.isArray(copy?.slides) ? (copy.slides as unknown[]) : []
   const slides = slideRows.length
 
-  let endCardMissing: FormatVerdict['endCardMissing']
   if (expected === 'single_card') {
     if (images.length !== 2 || slides !== 2) {
       return {
@@ -463,13 +432,28 @@ export function checkFormat(
         code: FAILURE_REASONS.formatMismatch,
       }
     }
-    // The DELIVERED contract, read from the row: the copy pass persists the end card as the
-    // `close_cta` archetype role on the last slide, and the renderer selects the closer from the
-    // same field. A request echo would only say what was asked for.
+    /**
+     * ENG-609 — a single card IS the card plus the brand end card, and two story slides are a
+     * different shape from the one the client approved.
+     *
+     * The DELIVERED contract, read from the row: the copy pass persists the end card as the
+     * `close_cta` archetype role on the last slide, and the renderer selects the closer from the
+     * same field. A request echo would only say what was asked for.
+     *
+     * This FAILS, like every other wrong shape. It recorded for one deploy first (#894) so that the
+     * flag, the words and the recipe could be seen arriving on prod before the gate could blank a
+     * client's day — the ENG-601 U7b lesson. They arrived: the first routine single card after the
+     * deploy (Saqib, 2026-09-11 07:06 UTC) and the chat one both carried the closer, and no
+     * `end_card_missing` event was ever written. Andre, 09-11: "flip it now."
+     */
     const lastRole = (slideRows[1] as { copy_policy?: { archetype_role?: unknown } } | null)
       ?.copy_policy?.archetype_role
     if (lastRole !== 'close_cta') {
-      endCardMissing = { delivered_role: typeof lastRole === 'string' ? lastRole : null }
+      return {
+        ok: false,
+        got: `2 slides with no brand end card (slide 2 is ${typeof lastRole === 'string' ? lastRole.replace(/_/g, ' ') : 'unclassified'})`,
+        code: FAILURE_REASONS.formatMismatch,
+      }
     }
   } else if (images.length < 2 || slides < 2) {
     return {
@@ -511,7 +495,6 @@ export function checkFormat(
     got: `${images.length} rendered slides`,
     code: FAILURE_REASONS.formatMismatch,
     ...(divergence ? { slideCountDivergence: divergence } : {}),
-    ...(endCardMissing ? { endCardMissing } : {}),
   }
 }
 
