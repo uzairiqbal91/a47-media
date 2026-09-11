@@ -220,7 +220,7 @@ const currentPipelineInputShape = {
    * delivers the shape — the QA-022 lesson, applied before it repeats.
    */
   end_card: z.boolean().optional().describe(
-    'Carousels only. true when the LAST slide must be the brand end card: the logo, a one-line follow / call-to-action question, and NO facts. A "single card" is target_slides 2 + end_card true — slide 1 is the card (headline + the complete fact), slide 2 the end card. Omit for an ordinary carousel; never set it with target_slides 1.',
+    'Carousels only. true when the LAST slide must be the brand end card: the logo, a one-line follow / call-to-action question, and NO facts. Set it ONLY when the operator asked for a "single card" in those words: target_slides 2 + end_card true — slide 1 is the card (headline + the complete fact), slide 2 the end card. A "one image" / "single image" / "one slide" request is a different format — target_slides 1, no end_card, and never described as a single card. Omit for an ordinary carousel.',
   ),
 }
 const legacyPipelineInputSchema = z.object({
@@ -542,7 +542,7 @@ export function createAgentToolRegistry(
         + '- format_description (REQUIRED) — WHAT to produce, in your words, as specifically as the operator expressed it.\n'
         + '- instructions (optional) — HOW to write it: the angle, tone, structure, hook, reading level and length guidance, in the operator\'s own terms. There is NO separate angle parameter; craft direction goes here.\n'
         + '- target_words / target_slides / target_seconds (optional) — numeric targets. For carousel counts use target_slides only; never use carousel_slide_count.\n'
-        + '- end_card (optional, carousels only) — true when the last slide is the brand end card (logo, a follow / call-to-action question, no facts). Required for a "single card".\n'
+        + '- end_card (optional, carousels only) — true when the last slide is the brand end card (logo, a follow / call-to-action question, no facts). Only for a "single card" the operator asked for in those words; a "one image" / "one slide" ask is target_slides 1 with no end_card.\n'
         + 'Optional fields the schema also accepts: article_id, language, reference_images, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
       inputSchema: currentPipelineInputSchema,
       executionClass: 'external_effect', approval: 'never', availability: 'default',

@@ -1691,10 +1691,15 @@ async function executeGenerateFullPipeline(
   // the flag forgotten is the QA-022 shape again; the words count, and they also supply the count
   // when none was stated (a single card is two slides by definition).
   const singleCardWords = modality === 'carousel' && descriptionAsksForSingleCard(formatDescription)
-  const endCard = modality === 'carousel' && (args.end_card === true || singleCardWords)
-  const targetSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
+  const explicitSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
+  // An explicit one-slide count outranks the phrase: a model that says "single card" about a
+  // one-image ask but sends target_slides 1 has told us the count it meant, and turning that
+  // into a refusal only nudges it into the two-slide card the operator did not ask for.
+  const endCard = modality === 'carousel'
+    && (args.end_card === true || (singleCardWords && explicitSlides !== 1))
+  const targetSlides = explicitSlides
     ?? (modality === 'carousel' ? extractSlideCountFromDescription(formatDescription) : undefined)
-    ?? (singleCardWords ? 2 : undefined)
+    ?? (endCard && singleCardWords ? 2 : undefined)
   const targetSeconds = clampIntentInt(args.target_seconds, INTENT_BOUNDS.maxSeconds)
   const textKind = isTextKind(args.text_kind) ? args.text_kind : undefined
   const carouselFidelityMode = isCarouselFidelityMode(args.carousel_fidelity_mode)

@@ -340,6 +340,27 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
       expect(arg.formatIntent).not.toHaveProperty('endCard')
     })
 
+    it('an explicit target_slides 1 outranks the words "single card" — the operator asked for one image', async () => {
+      // Prod 2026-09-11 06:08 (Myco Sports): "make one image post" became a two-slide "Single card
+      // social post". When the model does send the one-slide count, the phrase must not win.
+      const res = await executeAgentTool(
+        'generate_full_pipeline',
+        {
+          article_id: 'news-1',
+          modality: 'carousel',
+          format_description: 'Single card social post about Harry Kane',
+          target_slides: 1,
+        },
+        WS,
+        USER,
+        makeClient(),
+      )
+      expect(res.error).toMatch(/^Content generation could not be prepared\. Reference: /)
+      const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+      expect(arg.formatIntent).toMatchObject({ modality: 'carousel', slides: 1 })
+      expect(arg.formatIntent).not.toHaveProperty('endCard')
+    })
+
     it('refuses end_card on a one-slide deck before preparing a run', async () => {
       const res = await executeAgentTool(
         'generate_full_pipeline',
