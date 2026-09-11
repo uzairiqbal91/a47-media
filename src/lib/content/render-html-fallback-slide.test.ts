@@ -38,7 +38,7 @@ describe('composeHtmlFallbackSlide (ENG-615)', () => {
     const slide: CarouselRenderSlide = {
       position: 2, kind: 'body', headline: 'A court ruling', body: 'The appeal was dismissed.',
       asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' },
-    } as CarouselRenderSlide
+    } as unknown as CarouselRenderSlide
 
     const result = await composeHtmlFallbackSlide({ context: context() as never, slide })
 
@@ -55,7 +55,7 @@ describe('composeHtmlFallbackSlide (ENG-615)', () => {
     const slide = Object.freeze({
       position: 1, kind: 'cover', headline: 'Headline', body: 'Body.',
       asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' },
-    }) as CarouselRenderSlide
+    }) as unknown as CarouselRenderSlide
 
     await expect(composeHtmlFallbackSlide({ context: context() as never, slide })).resolves.toBeDefined()
     expect(slide.headline).toBe('Headline')

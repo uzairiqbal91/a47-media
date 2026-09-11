@@ -186,13 +186,21 @@ export async function renderAiReferenceCarouselForRun(params: {
     })
     setupStage = 'render_slides'
 
-    // ENG-615 — the workspace brand mark, downloaded ONCE for any HTML fallback below rather than
-    // per refused slide. Absent is fine; the satori compositor renders without a logo.
-    let fallbackLogo: Buffer | undefined
-    const brandMarkUrl = context.input.theme.brandMarkUrl
-    if (brandMarkUrl) {
-      const downloadedLogo = await downloadImageAsBase64(brandMarkUrl).catch(() => null)
-      if (downloadedLogo) fallbackLogo = Buffer.from(downloadedLogo.base64, 'base64')
+    // ENG-615 — the workspace brand mark for an HTML fallback, downloaded LAZILY: a render with no
+    // refusal (the common case) pays no extra network round-trip. The promise is memoized so the
+    // concurrent workers share ONE fetch on the first fallback. Absent is fine — satori renders
+    // without a logo.
+    let fallbackLogoPromise: Promise<Buffer | undefined> | null = null
+    const loadFallbackLogo = (): Promise<Buffer | undefined> => {
+      if (!fallbackLogoPromise) {
+        const brandMarkUrl = context.input.theme.brandMarkUrl
+        fallbackLogoPromise = brandMarkUrl
+          ? downloadImageAsBase64(brandMarkUrl)
+              .then((downloaded) => (downloaded ? Buffer.from(downloaded.base64, 'base64') : undefined))
+              .catch(() => undefined)
+          : Promise.resolve(undefined)
+      }
+      return fallbackLogoPromise
     }
 
     let nextIndex = 0
@@ -312,7 +320,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             const fallback = await composeHtmlFallbackSlide({
               context,
               slide,
-              logo: fallbackLogo,
+              logo: await loadFallbackLogo(),
             })
             const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
             const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, fallback.composite, {
@@ -466,7 +474,13 @@ export async function renderAiReferenceCarouselForRun(params: {
             // publish gate can see the variant carries a template-rendered slide. Deliberately NOT a
             // hard-blocker: a fallback slide is a valid, shippable slide — the piece completing was
             // the point — it just looks like the template rather than the AI whole-slide.
-            ...(fallbackLayoutMetrics.length > 0 ? ['html_fallback'] : []),
+            //
+            // ⚠ Keyed on `models.has('html')`, NOT on `fallbackLayoutMetrics`. `models` gains 'html'
+            // the moment a fallback composite uploads; the clean background is a SEPARATE, cosmetic
+            // upload for the Canva export. Keying the safety signal on the background would let a
+            // transient bg-upload failure drop 'html_fallback' from the summary and auto-publish an
+            // unreviewed template slide — the exact thing the routine hold exists to stop.
+            ...(models.has('html') ? ['html_fallback'] : []),
             ...Array.from(new Set(manifests.flatMap(carouselBrandIsolationReasonCodes))),
           ]
         : ['missing_rendered_slide', 'ai_reference_render_failed'],

@@ -442,6 +442,42 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
     expect(layoutMetrics[0].backgroundUrl).toContain('-bg.png')
   })
 
+  it('still marks the variant html_fallback when only the cosmetic background upload fails', async () => {
+    // ⚠ The publish hold reads the SUMMARY html_fallback code. If it were keyed on the clean-bg
+    // upload (a separate, cosmetic write), a transient bg failure would drop the code and
+    // auto-publish an unreviewed template slide. Keyed on `models.has('html')` instead.
+    harness()
+    const storageApi = {
+      upload: vi.fn().mockImplementation(async (path: string) =>
+        path.includes('-bg.png') ? { error: { message: 'bg upload blipped' } } : { error: null },
+      ),
+      getPublicUrl: vi.fn().mockImplementation((path: string) => ({
+        data: { publicUrl: `https://storage.example/${path}` },
+      })),
+      createSignedUrl: vi.fn(),
+    }
+    const serviceClient = { storage: { from: () => storageApi } } as unknown as SupabaseClient
+    let call = 0
+    generateImageMock.mockImplementation(async () => {
+      call += 1
+      if (call === 1) {
+        throw Object.assign(new Error('rejected by the safety system'), {
+          name: 'GraphicModerationError', model: 'gpt-image-2',
+        })
+      }
+      return { bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+    })
+
+    const result = await renderAiReferenceCarouselForRun({
+      runId: 'run-615', serviceClient, expectedWorkspaceId: 'ws-615', referenceMode: 'raw',
+    })
+
+    expect(result.ok).toBe(true)
+    // The fallback happened and the summary says so, even though no clean background was stored.
+    expect(lastVariant().qaSnapshot.reasonCodes).toContain('html_fallback')
+    expect(lastVariant().renderMetadata.layout_metrics).toBeUndefined()
+  })
+
   it('falls back on a transport failure too, marking it a render failure not a refusal', async () => {
     const { serviceClient } = harness()
     let call = 0

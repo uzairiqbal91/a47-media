@@ -531,12 +531,21 @@ async function describeRenderShortfall(
   service: SupabaseClient,
   contentOutputId: string,
 ): Promise<string | null> {
-  const { data, error } = await service
-    .from('content_render_variants')
-    .select('qa_snapshot, is_selected, created_at')
-    .eq('content_output_id', contentOutputId)
-    .order('created_at', { ascending: false })
-  if (error || !Array.isArray(data) || data.length === 0) return null
+  // Best-effort, as the caller documents: a PostgREST `{error}` returns null, and a network-level
+  // rejection is caught here rather than thrown out of the settlement tick.
+  let data: unknown
+  try {
+    const res = await service
+      .from('content_render_variants')
+      .select('qa_snapshot, is_selected, created_at')
+      .eq('content_output_id', contentOutputId)
+      .order('created_at', { ascending: false })
+    if (res.error) return null
+    data = res.data
+  } catch {
+    return null
+  }
+  if (!Array.isArray(data) || data.length === 0) return null
 
   const rows = data as Array<{ qa_snapshot?: unknown; is_selected?: boolean }>
   const chosen = rows.find((row) => row.is_selected) ?? rows[0]
