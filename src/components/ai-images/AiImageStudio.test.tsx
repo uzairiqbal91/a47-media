@@ -1,10 +1,11 @@
-import { render, screen, waitFor, within, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, afterEach } from 'vitest'
 import { AiImageStudio } from './AiImageStudio'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { toast } from 'sonner'
+import type { AutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
 
 const { push } = vi.hoisted(() => ({ push: vi.fn() }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
@@ -20,6 +21,21 @@ const failedImage: AiImageGeneration = {
   reference_image_url: JSON.stringify(['https://example.test/reference.png']),
   created_at: '2026-08-30T10:00:00.000Z',
   updated_at: '2026-08-30T10:00:00.000Z',
+}
+
+const autoPlan: AutoImagePlan = {
+  version: 1,
+  inputFingerprint: 'a'.repeat(64),
+  model: 'gpt-image-2',
+  aspectRatio: '16:9',
+  quality: 'high',
+  size: '16:9',
+  imageCount: 1,
+  reasonCode: 'prompt_fidelity',
+  reason: 'Best for precise prompt following and detailed single images.',
+  warnings: ['Fine-detail generation can take longer.'],
+  estimatedCredits: 1,
+  source: 'ai',
 }
 
 const completedImage = (
@@ -38,6 +54,11 @@ const completedImage = (
   updated_at: createdAt,
 })
 
+async function selectManualSeedream(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole('button', { name: 'Choose image model' }))
+  await user.click(screen.getByRole('option', { name: 'Seedream 5.0' }))
+}
+
 afterEach(() => {
   push.mockReset()
   vi.mocked(toast.error).mockReset()
@@ -47,6 +68,149 @@ afterEach(() => {
 })
 
 describe('AiImageStudio desktop generation', () => {
+  it('starts in Auto mode and configures before generation', () => {
+    render(<AiImageStudio initialImages={[]} />)
+
+    expect(screen.getByRole('button', { name: 'Choose image model' })).toHaveTextContent('Auto')
+    expect(screen.getByRole('button', { name: 'Configure' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Advanced settings' })).not.toBeInTheDocument()
+  })
+
+  it('configures ordered inputs, previews the approved plan, and generates that exact plan', async () => {
+    const user = userEvent.setup()
+    const referenceUrls = [
+      'https://media.example/reference-one.png',
+      'https://media.example/reference-two.png',
+    ]
+    let uploadIndex = 0
+    const fetch = vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (input === '/api/ai-images/upload-reference') {
+        return Promise.resolve(new Response(JSON.stringify({ url: referenceUrls[uploadIndex++] }), { status: 200 }))
+      }
+      if (input === '/api/ai-images/configure') {
+        return Promise.resolve(new Response(JSON.stringify({ plan: autoPlan }), { status: 200 }))
+      }
+      if (input === '/api/ai-images' && init?.method === 'POST') {
+        return Promise.resolve(new Response(JSON.stringify({ images: [] }), { status: 200 }))
+      }
+      if (input === '/api/ai-images') {
+        return Promise.resolve(new Response(JSON.stringify({ images: [] }), { status: 200 }))
+      }
+      throw new Error(`Unexpected fetch: ${String(input)}`)
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    const { container } = render(<AiImageStudio initialImages={[]} />)
+    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A wide investigative-news illustration')
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')
+    expect(input).not.toBeNull()
+    await user.upload(input!, [
+      new File(['one'], 'one.png', { type: 'image/png' }),
+      new File(['two'], 'two.png', { type: 'image/png' }),
+    ])
+    expect(await screen.findByRole('img', { name: 'Reference 2' })).toHaveAttribute('src', referenceUrls[1])
+    await user.click(screen.getByRole('button', { name: 'Configure' }))
+
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Automatic image configuration' })).toBeVisible())
+    const configureCall = fetch.mock.calls.find(([input]) => input === '/api/ai-images/configure')
+    expect(JSON.parse(String(configureCall?.[1]?.body))).toEqual({
+      prompt: 'A wide investigative-news illustration',
+      referenceImages: referenceUrls,
+      imageCount: 1,
+    })
+    expect(screen.getByLabelText('Model')).toHaveTextContent('GPT Image 2')
+    expect(screen.getByLabelText('Aspect ratio')).toHaveTextContent('Landscape (16:9)')
+    expect(screen.getByLabelText('Quality')).toHaveTextContent('High')
+    expect(screen.getByLabelText('Reason')).toHaveTextContent(autoPlan.reason)
+    expect(screen.getByLabelText('Warnings')).toHaveTextContent(autoPlan.warnings[0])
+    expect(screen.getByLabelText('Estimated credits')).toHaveTextContent('1 credit')
+
+    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
+
+    const generationCall = fetch.mock.calls.find(([input, init]) => input === '/api/ai-images' && init?.method === 'POST')
+    expect(generationCall).toBeDefined()
+    expect(JSON.parse(String(generationCall?.[1]?.body))).toMatchObject({
+      prompt: 'A wide investigative-news illustration',
+      count: 1,
+      model: 'gpt-image-2',
+      quality: 'high',
+      gpt_size: '16:9',
+      autoPlan,
+    })
+  })
+
+  it('invalidates the approved plan after prompt or reference-set changes', async () => {
+    const user = userEvent.setup()
+    const fetch = vi.fn().mockImplementation((input: RequestInfo | URL) => {
+      if (input === '/api/ai-images/configure') {
+        return Promise.resolve(new Response(JSON.stringify({ plan: autoPlan }), { status: 200 }))
+      }
+      if (input === '/api/ai-images/upload-reference') {
+        return Promise.resolve(new Response(JSON.stringify({ url: 'https://media.example/reference.png' }), { status: 200 }))
+      }
+      throw new Error(`Unexpected fetch: ${String(input)}`)
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    const { container } = render(<AiImageStudio initialImages={[]} />)
+    const prompt = screen.getByRole('textbox', { name: 'Describe your image' })
+    await user.type(prompt, 'A newsroom portrait')
+    await user.click(screen.getByRole('button', { name: 'Configure' }))
+    expect(await screen.findByRole('region', { name: 'Automatic image configuration' })).toBeVisible()
+
+    await user.type(prompt, ' at dusk')
+    expect(screen.queryByRole('region', { name: 'Automatic image configuration' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Configure' })).toBeEnabled()
+
+    await user.click(screen.getByRole('button', { name: 'Configure' }))
+    expect(await screen.findByRole('region', { name: 'Automatic image configuration' })).toBeVisible()
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')
+    expect(input).not.toBeNull()
+    await user.upload(input!, new File(['reference'], 'reference.png', { type: 'image/png' }))
+    expect(screen.queryByRole('region', { name: 'Automatic image configuration' })).not.toBeInTheDocument()
+  })
+
+  it('clears a stale plan on 409 and does not replace its preview', async () => {
+    const user = userEvent.setup()
+    const replacementPlan = { ...autoPlan, model: 'nano-banana-pro' as const }
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ plan: autoPlan }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        error: 'Image configuration is stale. Configure again.',
+        plan: replacementPlan,
+      }), { status: 409 }))
+    vi.stubGlobal('fetch', fetch)
+
+    render(<AiImageStudio initialImages={[]} />)
+    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A wide illustration')
+    await user.click(screen.getByRole('button', { name: 'Configure' }))
+    expect(await screen.findByLabelText('Model')).toHaveTextContent('GPT Image 2')
+
+    await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Configure' })).toBeEnabled())
+    expect(screen.queryByRole('region', { name: 'Automatic image configuration' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Nano Banana Pro')).not.toBeInTheDocument()
+    expect(toast.error).toHaveBeenCalledWith('Image configuration is stale. Configure again.', { description: undefined })
+  })
+
+  it('copies the approved real settings into Manual mode', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ plan: autoPlan }), { status: 200 }),
+    ))
+
+    render(<AiImageStudio initialImages={[]} />)
+    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A wide illustration')
+    await user.click(screen.getByRole('button', { name: 'Configure' }))
+    await user.click(await screen.findByRole('button', { name: 'Change settings' }))
+
+    expect(screen.getByRole('button', { name: 'Choose image model' })).toHaveTextContent('GPT Image 2')
+    expect(screen.getByRole('button', { name: 'Landscape' })).toHaveAttribute('aria-pressed', 'true')
+    await user.click(screen.getByRole('button', { name: 'Advanced settings' }))
+    expect(screen.getByRole('button', { name: 'High' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
   it('imports an inspiration reference into the user-owned image bucket before prefilling it', async () => {
     const fetch = vi.fn()
       .mockResolvedValueOnce(new Response(new Blob(['image']), { status: 200, headers: { 'content-type': 'image/webp' } }))
@@ -55,7 +219,6 @@ describe('AiImageStudio desktop generation', () => {
 
     render(<AiImageStudio
       initialImages={[]}
-      maxConcurrent={4}
       initialDraft={{ mode: 'image', prompt: 'A new variation', referenceUrl: '/inspiration/images/monumental-gateway.webp' }}
     />)
 
@@ -73,7 +236,6 @@ describe('AiImageStudio desktop generation', () => {
 
     render(<AiImageStudio
       initialImages={[]}
-      maxConcurrent={4}
       initialDraft={{ mode: 'image', prompt: 'A new variation', sourceImageId }}
     />)
 
@@ -85,7 +247,7 @@ describe('AiImageStudio desktop generation', () => {
   })
 
   it('keeps the creation panel focused on its specific heading', () => {
-    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
+    render(<AiImageStudio initialImages={[]} />)
 
     const creationControls = screen.getByRole('region', { name: 'Image creation controls' })
     expect(within(creationControls).queryByText('Create', { exact: true })).not.toBeInTheDocument()
@@ -97,7 +259,7 @@ describe('AiImageStudio desktop generation', () => {
     const older = completedImage('older', 'Older city study', '2026-08-29T10:00:00.000Z')
     const newest = completedImage('newest', 'Newest product portrait', '2026-08-30T10:00:00.000Z')
 
-    render(<AiImageStudio initialImages={[older, newest]} maxConcurrent={4} />)
+    render(<AiImageStudio initialImages={[older, newest]} />)
 
     expect(screen.queryByRole('region', { name: 'Selected creation' })).not.toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -112,7 +274,7 @@ describe('AiImageStudio desktop generation', () => {
     const user = userEvent.setup()
     const image = completedImage('selected', 'A selected image', '2026-08-30T10:00:00.000Z')
 
-    render(<AiImageStudio initialImages={[image]} maxConcurrent={4} />)
+    render(<AiImageStudio initialImages={[image]} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
 
     const dialog = screen.getByRole('dialog', { name: image.prompt })
@@ -135,7 +297,7 @@ describe('AiImageStudio desktop generation', () => {
     const first = completedImage('first', 'First image', '2026-08-29T10:00:00.000Z')
     const second = completedImage('second', 'Second image', '2026-08-30T10:00:00.000Z')
 
-    render(<AiImageStudio initialImages={[first, second]} maxConcurrent={4} />)
+    render(<AiImageStudio initialImages={[first, second]} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${first.prompt}` }))
 
     const dialog = screen.getByRole('dialog', { name: first.prompt })
@@ -156,7 +318,7 @@ describe('AiImageStudio desktop generation', () => {
     })
     vi.stubGlobal('fetch', fetch)
 
-    render(<AiImageStudio initialImages={[image]} maxConcurrent={4} />)
+    render(<AiImageStudio initialImages={[image]} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
     await user.click(screen.getByRole('button', { name: 'Delete image' }))
     await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
@@ -176,7 +338,7 @@ describe('AiImageStudio desktop generation', () => {
       reference_image_url: JSON.stringify(['https://media.example/reference.png']),
     }
 
-    render(<AiImageStudio initialImages={[image]} maxConcurrent={4} />)
+    render(<AiImageStudio initialImages={[image]} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
     await user.click(screen.getByRole('button', { name: 'Regenerate' }))
 
@@ -191,14 +353,20 @@ describe('AiImageStudio desktop generation', () => {
 
   it('uses the selected creation itself as the reference for a variation', async () => {
     const user = userEvent.setup()
-    const image = completedImage('variation-source', 'A glass pavilion at sunrise', '2026-08-30T10:00:00.000Z')
+    const image: AiImageGeneration = {
+      ...completedImage('variation-source', 'A glass pavilion at sunrise', '2026-08-30T10:00:00.000Z'),
+      model: 'gemini-3-pro-image',
+      size: '9:16',
+    }
 
-    render(<AiImageStudio initialImages={[image]} maxConcurrent={4} />)
+    render(<AiImageStudio initialImages={[image]} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
     await user.click(screen.getByRole('button', { name: 'Create variation' }))
 
     expect(screen.getByRole('textbox', { name: 'Describe your image' })).toHaveValue(image.prompt)
     expect(screen.getByRole('img', { name: 'Reference 1' })).toHaveAttribute('src', image.image_url)
+    expect(screen.getByRole('button', { name: 'Choose image model' })).toHaveTextContent('Nano Banana Pro')
+    expect(screen.getByRole('button', { name: 'Portrait' })).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('persists favourites through the shared library metadata endpoint', async () => {
@@ -210,7 +378,7 @@ describe('AiImageStudio desktop generation', () => {
     })
     vi.stubGlobal('fetch', fetch)
 
-    render(<AiImageStudio initialImages={[image]} maxConcurrent={4} />)
+    render(<AiImageStudio initialImages={[image]} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
     await user.click(screen.getByRole('button', { name: `Favourite ${image.prompt}` }))
 
@@ -228,7 +396,7 @@ describe('AiImageStudio desktop generation', () => {
     const user = userEvent.setup()
     const image = completedImage('44444444-4444-4444-8444-444444444444', 'Animate this scene', '2026-08-30T10:00:00.000Z')
 
-    render(<AiImageStudio initialImages={[image]} maxConcurrent={4} />)
+    render(<AiImageStudio initialImages={[image]} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
     await user.click(screen.getByRole('button', { name: 'Animate in Video' }))
 
@@ -252,7 +420,8 @@ describe('AiImageStudio desktop generation', () => {
       })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ images: [generated, existing] }) }))
 
-    render(<AiImageStudio initialImages={[existing]} maxConcurrent={4} />)
+    render(<AiImageStudio initialImages={[existing]} />)
+    await selectManualSeedream(user)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), generated.prompt)
     await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
 
@@ -266,7 +435,8 @@ describe('AiImageStudio desktop generation', () => {
     const fetch = vi.fn().mockImplementation(() => new Promise(resolve => { resolvePost = resolve }))
     vi.stubGlobal('fetch', fetch)
 
-    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
+    render(<AiImageStudio initialImages={[]} />)
+    await selectManualSeedream(user)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'An editorial cover image')
     await user.click(screen.getByRole('button', { name: '4' }))
     await user.click(screen.getByRole('button', { name: /^Generate 4 images/ }))
@@ -287,68 +457,6 @@ describe('AiImageStudio desktop generation', () => {
     expect(screen.getByText('Create your first image')).toBeInTheDocument()
   })
 
-  it('allows another image request while capacity remains and keeps its placeholder after the first request fails', async () => {
-    const user = userEvent.setup()
-    const resolvers: Array<(value: { ok: boolean; status: number; json: () => Promise<{ error: string }> }) => void> = []
-    const fetch = vi.fn().mockImplementation(() => new Promise(resolve => { resolvers.push(resolve) }))
-    vi.stubGlobal('fetch', fetch)
-
-    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
-    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'An editorial cover image')
-    const generate = screen.getByRole('button', { name: /^Generate 1 image/ })
-
-    await user.click(generate)
-    expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
-    expect(generate).toBeEnabled()
-
-    await user.click(generate)
-    expect(fetch).toHaveBeenCalledTimes(2)
-    expect(document.querySelectorAll('[data-processing]')).toHaveLength(2)
-
-    resolvers[0]({ ok: false, status: 402, json: async () => ({ error: 'Not enough credits' }) })
-    await waitFor(() => expect(document.querySelectorAll('[data-processing]')).toHaveLength(1))
-
-    resolvers[1]({ ok: false, status: 402, json: async () => ({ error: 'Not enough credits' }) })
-    await waitFor(() => expect(document.querySelectorAll('[data-processing]')).toHaveLength(0))
-  })
-
-  it('refuses a second click that would exceed remaining slots before state flushes', async () => {
-    const user = userEvent.setup()
-    const fetch = vi.fn().mockImplementation(() => new Promise(() => {}))
-    vi.stubGlobal('fetch', fetch)
-
-    render(<AiImageStudio initialImages={[]} maxConcurrent={1} />)
-    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'An editorial cover image')
-    const generate = screen.getByRole('button', { name: /^Generate 1 image/ })
-    fireEvent.click(generate)
-    fireEvent.click(generate)
-
-    expect(fetch).toHaveBeenCalledTimes(1)
-    expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
-  })
-
-  it('keeps confirmed images when the service returns fewer results than requested', async () => {
-    const user = userEvent.setup()
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        images: [{ id: 'only-one', status: 'completed', image_url: 'https://media.example/only-one.png' }],
-      }),
-    }))
-
-    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
-    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'An editorial cover image')
-    await user.click(screen.getByRole('button', { name: '2' }))
-    await user.click(screen.getByRole('button', { name: /^Generate 2 images/ }))
-
-    expect(await screen.findByRole('button', { name: 'Open image: An editorial cover image' })).toBeInTheDocument()
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
-      'The image service did not confirm every requested image. Please try again.',
-      { description: undefined },
-    ))
-  })
-
   it('reports a content-policy rejection returned inside a successful batch response', async () => {
     const user = userEvent.setup()
     vi.stubGlobal('fetch', vi.fn()
@@ -365,7 +473,8 @@ describe('AiImageStudio desktop generation', () => {
       })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ images: [] }) }))
 
-    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
+    render(<AiImageStudio initialImages={[]} />)
+    await selectManualSeedream(user)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A restricted prompt')
     await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
 
@@ -389,7 +498,8 @@ describe('AiImageStudio desktop generation', () => {
       })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ images: [] }) }))
 
-    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
+    render(<AiImageStudio initialImages={[]} />)
+    await selectManualSeedream(user)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A restricted prompt')
     await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
 
@@ -411,7 +521,8 @@ describe('AiImageStudio desktop generation', () => {
       })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ images: [] }) }))
 
-    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
+    render(<AiImageStudio initialImages={[]} />)
+    await selectManualSeedream(user)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A busy prompt')
     await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
 
@@ -423,19 +534,20 @@ describe('AiImageStudio desktop generation', () => {
   })
 
   it('does not render persisted failed creations in image history', () => {
-    render(<AiImageStudio initialImages={[failedImage]} maxConcurrent={4} />)
+    render(<AiImageStudio initialImages={[failedImage]} />)
 
     expect(screen.queryByText('A reconstructed newsroom desk')).not.toBeInTheDocument()
     expect(screen.getByText('Create your first image')).toBeInTheDocument()
   })
 
-  it('derives one submitted GPT image after switching from a four-image Seedream batch', async () => {
+  it('derives one submitted GPT image after switching from a four-image Manual Seedream batch', async () => {
     const user = userEvent.setup()
     let resolvePost: ((value: { ok: boolean; status: number; json: () => Promise<{ error: string }> }) => void) | undefined
     const fetch = vi.fn().mockImplementation(() => new Promise(resolve => { resolvePost = resolve }))
     vi.stubGlobal('fetch', fetch)
 
-    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
+    render(<AiImageStudio initialImages={[]} />)
+    await selectManualSeedream(user)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A single portrait')
     await user.click(screen.getByRole('button', { name: '4' }))
     await user.click(screen.getByRole('button', { name: 'Choose image model' }))
@@ -458,7 +570,7 @@ describe('AiImageStudio desktop generation', () => {
     const fetch = vi.fn().mockImplementation(() => new Promise(resolve => { resolvePost = resolve }))
     vi.stubGlobal('fetch', fetch)
 
-    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
+    render(<AiImageStudio initialImages={[]} />)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A fast product illustration')
     await user.click(screen.getByRole('button', { name: 'Choose image model' }))
     await user.click(screen.getByRole('option', { name: /Nano Banana Flash/ }))

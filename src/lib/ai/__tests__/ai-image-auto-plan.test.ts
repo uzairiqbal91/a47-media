@@ -1,0 +1,222 @@
+import { describe, expect, it } from 'vitest'
+import {
+  autoImageInputFingerprint,
+  deterministicAutoImagePlan,
+  eligibleAutoImageModels,
+  normalizeAutoImageCandidate,
+  normalizeAutoImageSubmission,
+  rankAutoImageModels,
+  type ImageModelAvailability,
+} from '@/lib/ai/ai-image-auto-plan'
+import {
+  AI_IMAGE_MODELS,
+  IMAGE_CREDITS_PER_IMAGE,
+  isImageModelId,
+  type ImageModelId,
+  type ImageModelSelection,
+} from '@/lib/ai/ai-image-models'
+
+const allAvailable: ImageModelAvailability = {
+  seedream: true,
+  'seedream-pro': true,
+  'gpt-image-2': true,
+  'nano-banana-flash': true,
+  'nano-banana-pro': true,
+}
+
+const inputs = (overrides: Partial<{ prompt: string; referenceImages: string[]; imageCount: number }> = {}) => ({
+  prompt: '  A finely detailed product shot  ',
+  referenceImages: [],
+  imageCount: 1,
+  ...overrides,
+})
+
+describe('AI image Auto plan policy', () => {
+  it('keeps Auto as a UI-only selection, outside the provider model ID enum', () => {
+    const selection: ImageModelSelection = 'auto'
+
+    expect(selection).toBe('auto')
+    expect(isImageModelId('auto')).toBe(false)
+  })
+
+  it('returns every registered model when the request is universally compatible', () => {
+    const candidates = eligibleAutoImageModels(inputs(), allAvailable)
+
+    expect(candidates.map(candidate => candidate.model)).toEqual([
+      'seedream',
+      'seedream-pro',
+      'gpt-image-2',
+      'nano-banana-flash',
+      'nano-banana-pro',
+    ])
+    expect(candidates.map(candidate => candidate.model).sort()).toEqual(
+      Object.keys(AI_IMAGE_MODELS).sort(),
+    )
+  })
+
+  it('enforces the 14-reference input ceiling before considering model capabilities', () => {
+    expect(() => eligibleAutoImageModels(inputs({
+      referenceImages: Array.from({ length: 15 }, (_, index) => `https://example.test/${index}`),
+    }), allAvailable)).toThrow(/14 reference images/i)
+  })
+
+  it.each([
+    ['seedream', 14, true],
+    ['seedream-pro', 10, false],
+    ['gpt-image-2', 10, false],
+    ['nano-banana-flash', 10, false],
+    ['nano-banana-pro', 14, true],
+  ] satisfies [ImageModelId, number, boolean][])('respects the %s reference cap', (model, referenceCap, eligibleAtFourteen) => {
+    const candidates = eligibleAutoImageModels(inputs({
+      referenceImages: Array.from({ length: 14 }, (_, index) => `https://example.test/${index}`),
+    }), allAvailable)
+
+    expect(candidates.map(candidate => candidate.model).includes(model)).toBe(eligibleAtFourteen)
+    expect(referenceCap).toBe(eligibleAtFourteen ? 14 : 10)
+  })
+
+  it.each([
+    ['seedream', 4],
+    ['seedream-pro', 4],
+    ['gpt-image-2', 1],
+    ['nano-banana-flash', 1],
+    ['nano-banana-pro', 1],
+  ] satisfies [ImageModelId, number][])('respects the %s batch cap', (model, batchCap) => {
+    const candidates = eligibleAutoImageModels(inputs({ imageCount: batchCap + 1 }), allAvailable)
+
+    expect(candidates.map(candidate => candidate.model)).not.toContain(model)
+  })
+
+  it('excludes unavailable models without changing the deterministic priority order', () => {
+    const candidates = eligibleAutoImageModels(inputs(), {
+      ...allAvailable,
+      seedream: false,
+      'seedream-pro': false,
+    })
+
+    expect(candidates.map(candidate => candidate.model)).toEqual([
+      'gpt-image-2',
+      'nano-banana-flash',
+      'nano-banana-pro',
+    ])
+  })
+
+  it.each([
+    ['text_layout', 'nano-banana-pro'],
+    ['reference_edit', 'seedream-pro'],
+    ['precise_composition', 'seedream-pro'],
+    ['product_brand', 'nano-banana-pro'],
+    ['character_consistency', 'nano-banana-pro'],
+    ['fast_draft', 'nano-banana-flash'],
+    ['new_image', 'nano-banana-flash'],
+  ] as const)('ranks %s requests to the best compatible model', (intent, expectedModel) => {
+    expect(rankAutoImageModels(intent, inputs(), allAvailable)[0]?.model).toBe(expectedModel)
+  })
+
+  it('keeps a text-layout request on an eligible fallback when Nano Banana Pro is unavailable', () => {
+    expect(rankAutoImageModels('text_layout', inputs(), {
+      ...allAvailable,
+      'nano-banana-pro': false,
+    })[0]?.model).toBe('gpt-image-2')
+  })
+
+  it('forces multi-image requests onto a model with batch capacity regardless of intent', () => {
+    expect(rankAutoImageModels('text_layout', inputs({ imageCount: 4 }), allAvailable)[0]?.model).toBe('seedream')
+  })
+
+  it.each(['low', 'medium', 'high'] as const)('retains valid GPT Image 2 %s quality', quality => {
+    const plan = normalizeAutoImageCandidate({
+      model: 'gpt-image-2',
+      aspectRatio: 'unsupported',
+      quality,
+      size: 'not-a-size',
+      reasonCode: 'prompt_fidelity',
+    }, inputs({ imageCount: 1 }))
+
+    expect(plan).toMatchObject({
+      model: 'gpt-image-2',
+      aspectRatio: '1:1',
+      size: '1:1',
+      quality,
+      reasonCode: 'prompt_fidelity',
+      reason: 'Best for precise prompt following and detailed single images.',
+      estimatedCredits: IMAGE_CREDITS_PER_IMAGE,
+      source: 'ai',
+    })
+  })
+
+  it('defaults invalid GPT Image 2 quality to medium', () => {
+    const plan = normalizeAutoImageCandidate({
+      model: 'gpt-image-2',
+      quality: 'unsupported',
+      reasonCode: 'prompt_fidelity',
+    }, inputs())
+
+    expect(plan.quality).toBe('medium')
+  })
+
+  it('falls back to the first available eligible model with a stable automatic reason', () => {
+    const plan = deterministicAutoImagePlan(inputs({ imageCount: 4 }), allAvailable)
+
+    expect(plan).toMatchObject({
+      model: 'seedream',
+      reasonCode: 'automatic_fallback',
+      reason: 'Recommended automatically.',
+      imageCount: 4,
+      estimatedCredits: 4 * IMAGE_CREDITS_PER_IMAGE,
+      source: 'deterministic',
+    })
+  })
+
+  it('normalizes a plan to the existing generation request fields', () => {
+    const plan = deterministicAutoImagePlan(inputs(), allAvailable)
+
+    expect(normalizeAutoImageSubmission(plan)).toEqual({
+      model: 'seedream',
+      aspectRatio: '',
+      quality: '',
+      size: '2K',
+      imageCount: 1,
+    })
+  })
+
+  it('preserves exact supported GPT settings for paid submission', () => {
+    const plan = normalizeAutoImageCandidate({
+      model: 'gpt-image-2',
+      aspectRatio: '16:9',
+      quality: 'high',
+      size: '16:9',
+      reasonCode: 'prompt_fidelity',
+    }, inputs())
+
+    expect(normalizeAutoImageSubmission(plan)).toEqual({
+      model: 'gpt-image-2',
+      aspectRatio: '16:9',
+      quality: 'high',
+      size: '16:9',
+      imageCount: 1,
+    })
+  })
+
+  it('fingerprints trimmed prompts and is sensitive to reference ordering and image count', () => {
+    const baseline = autoImageInputFingerprint(inputs({
+      referenceImages: ['https://example.test/a', 'https://example.test/b'],
+    }))
+
+    expect(autoImageInputFingerprint(inputs({
+      prompt: 'A finely detailed product shot',
+      referenceImages: ['https://example.test/a', 'https://example.test/b'],
+    }))).toBe(baseline)
+    expect(autoImageInputFingerprint(inputs({
+      prompt: 'A different product shot',
+      referenceImages: ['https://example.test/a', 'https://example.test/b'],
+    }))).not.toBe(baseline)
+    expect(autoImageInputFingerprint(inputs({
+      referenceImages: ['https://example.test/b', 'https://example.test/a'],
+    }))).not.toBe(baseline)
+    expect(autoImageInputFingerprint(inputs({
+      referenceImages: ['https://example.test/a', 'https://example.test/b'],
+      imageCount: 2,
+    }))).not.toBe(baseline)
+  })
+})

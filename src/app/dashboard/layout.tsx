@@ -49,7 +49,9 @@ export default async function DashboardLayout({
       )
 
     if (!repairResult.error) {
-      publisherResult = await supabase
+      // The preceding authenticated read returned no profile. Read the repaired row with the
+      // service client so an RLS/cache mismatch cannot turn a successful repair into a 500.
+      publisherResult = await serviceClient
         .from('publishers')
         .select('full_platform_access, is_staff, creator_onboarding_completed_at, avatar_url, name, display_name, updated_at')
         .eq('id', user.id)

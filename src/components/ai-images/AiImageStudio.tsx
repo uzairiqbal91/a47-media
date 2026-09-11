@@ -4,19 +4,17 @@ import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import {
-  MAX_REFERENCE_IMAGES,
-  parseReferenceImageUrls,
-  persistImageModel,
-  imageModelIdFromStored,
-  type AiImageGeneration,
-  type ImageSize,
-  type ImageModelId,
-  type GptImage2Quality,
-  type GptImage2Size,
+  MAX_REFERENCE_IMAGES, parseReferenceImageUrls, persistImageModel,
+  NANO_BANANA_FLASH_MODEL, NANO_BANANA_PRO_MODEL, SEEDREAM_PRO_MODEL,
+  VALID_GPT_QUALITIES,
+  type AiImageGeneration, type ImageSize, type ImageModelId, type ImageModelSelection,
+  type GptImage2Quality, type GptImage2Size,
 } from '@/lib/ai/ai-image-models'
+import type { AutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
 import { ImageModelSelector } from './ImageModelSelector'
 import { ImagePromptBar } from './ImagePromptBar'
 import type { ImagePromptBarHandle } from './ImagePromptBar'
+import { AutoImagePlanPreview } from './AutoImagePlanPreview'
 import { ImageGrid } from './ImageGrid'
 import { ImageResultsToolbar, type ImageResultSort, type ImageResultView } from './ImageResultsToolbar'
 import { ImageLightbox } from './ImageLightbox'
@@ -31,7 +29,7 @@ import { categorizeImageError } from '@/lib/ai/image-error-categories'
 interface Props {
   initialImages: AiImageGeneration[]
   initialDraft?: Extract<OnboardingDraft, { mode: 'image' }>
-  maxConcurrent: number
+  maxConcurrent?: number
 }
 
 interface ImageGenerationResult {
@@ -39,6 +37,14 @@ interface ImageGenerationResult {
   status: 'completed' | 'failed'
   image_url?: string
   error_message?: string
+}
+
+function manualModelFor(image: AiImageGeneration): ImageModelId {
+  if (image.model === 'gpt-image-2') return 'gpt-image-2'
+  if (image.model === NANO_BANANA_PRO_MODEL) return 'nano-banana-pro'
+  if (image.model === NANO_BANANA_FLASH_MODEL) return 'nano-banana-flash'
+  if (image.model === SEEDREAM_PRO_MODEL) return 'seedream-pro'
+  return 'seedream'
 }
 
 function failedGenerationResult(images: ImageGenerationResult[]): SubmitResult | null {
@@ -67,10 +73,10 @@ function failedGenerationResult(images: ImageGenerationResult[]): SubmitResult |
 }
 
 function countActiveImages(images: AiImageGeneration[]) {
-  return images.filter(img => img.status === 'pending' || img.status === 'processing').length
+  return images.filter(image => image.status === 'pending' || image.status === 'processing').length
 }
 
-export function AiImageStudio({ initialImages, initialDraft, maxConcurrent }: Props) {
+export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4 }: Props) {
   const router = useRouter()
   const isPhone = useIsPhoneViewport()
   const [isCreateOpen, setIsCreateOpen] = useState(false)
@@ -80,7 +86,10 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent }: Pr
   const [referenceImages, setReferenceImages] = useState<{ url: string }[]>([])
   const [creationPrompt, setCreationPrompt] = useState<string | undefined>(undefined)
   const [hasInitialCreationPrefill, setHasInitialCreationPrefill] = useState(false)
-  const [selectedModel, setSelectedModel] = useState<ImageModelId>('seedream')
+  const [modelSelection, setModelSelection] = useState<ImageModelSelection>('auto')
+  const [manualModel, setManualModel] = useState<ImageModelId>('seedream')
+  const [autoPlan, setAutoPlan] = useState<AutoImagePlan | null>(null)
+  const [isConfiguring, setIsConfiguring] = useState(false)
   const [gptQuality, setGptQuality] = useState<GptImage2Quality>('medium')
   const [gptSize, setGptSize] = useState<GptImage2Size>('1:1')
   const [resultSort, setResultSort] = useState<ImageResultSort>('newest')
@@ -88,6 +97,8 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent }: Pr
   const promptBarRef = useRef<ImagePromptBarHandle | null>(null)
   const galleryRef = useRef<HTMLDivElement>(null)
   const prefillAutoOpenedRef = useRef(false)
+  const submissionInFlightRef = useRef(false)
+  const autoInputRevisionRef = useRef(0)
   const activeImageCountRef = useRef(countActiveImages(initialImages))
   const phoneInFlightRef = useRef(0)
 
@@ -145,9 +156,61 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent }: Pr
     [images]
   )
 
+  const invalidateAutoPlan = useCallback(() => {
+    autoInputRevisionRef.current += 1
+    setAutoPlan(null)
+  }, [])
+
+  const handleConfigure = useCallback(async (opts: {
+    prompt: string
+    size: ImageSize
+    count: number
+    negative_prompt?: string
+    watermark: boolean
+    reference_image_urls?: string[]
+  }): Promise<SubmitResult> => {
+    if (submissionInFlightRef.current) {
+      return submitRefused('Image configuration is already in progress.')
+    }
+
+    submissionInFlightRef.current = true
+    setIsConfiguring(true)
+    const inputRevision = autoInputRevisionRef.current
+
+    try {
+      const response = await fetch('/api/ai-images/configure', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: opts.prompt.trim(),
+          referenceImages: opts.reference_image_urls ?? [],
+          imageCount: opts.count,
+        }),
+      })
+      const body = await response.json().catch(() => ({ error: 'Configuration failed' })) as {
+        error?: string
+        plan?: AutoImagePlan
+      }
+      if (!response.ok || !body.plan) {
+        return submitRefused(body.error || 'Could not configure this image. Please try again.')
+      }
+      if (inputRevision !== autoInputRevisionRef.current) {
+        return submitRefused('Image details changed. Configure again.')
+      }
+
+      setAutoPlan(body.plan)
+      return submitAccepted()
+    } catch {
+      return submitRefused('Failed to configure the image. Please try again.')
+    } finally {
+      submissionInFlightRef.current = false
+      setIsConfiguring(false)
+    }
+  }, [])
+
   // Returns the submit-result contract (KTD12) and does NOT toast: on a phone the reason
   // has to render inside the creation sheet, where the on-screen keyboard cannot cover it.
-  // `generateAndToast` below restores the toast for the desktop panel, which has no sheet.
+  // `submitAndToast` below restores the toast for the desktop panel, which has no sheet.
   const handleGenerate = useCallback(async (opts: {
     prompt: string
     size: ImageSize
@@ -156,15 +219,27 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent }: Pr
     watermark: boolean
     reference_image_urls?: string[]
   }): Promise<SubmitResult> => {
-    // Capture model state at submission time — prevents stale closure
-    const modelOpts = {
-      model: selectedModel,
-      quality: gptQuality,
-      gpt_size: gptSize,
+    const submittedAutoPlan = modelSelection === 'auto' ? autoPlan : null
+    if (modelSelection === 'auto' && !submittedAutoPlan) {
+      return submitRefused('Configure the image before generating.')
     }
 
-    const effectiveSize: ImageSize = modelOpts.model === 'gpt-image-2' || modelOpts.model === 'nano-banana-pro' || modelOpts.model === 'nano-banana-flash'
-      ? modelOpts.gpt_size
+    const modelOpts = submittedAutoPlan
+      ? {
+          model: submittedAutoPlan.model,
+          quality: submittedAutoPlan.quality,
+          gpt_size: submittedAutoPlan.aspectRatio,
+        }
+      : {
+          model: manualModel,
+          quality: gptQuality,
+          gpt_size: gptSize,
+        }
+
+    const effectiveSize: ImageSize = submittedAutoPlan
+      ? submittedAutoPlan.size as ImageSize
+      : modelOpts.model === 'gpt-image-2' || modelOpts.model === 'nano-banana-pro' || modelOpts.model === 'nano-banana-flash'
+        ? modelOpts.gpt_size as ImageSize
       : opts.size
 
     if (opts.count > Math.max(0, maxConcurrent - activeImageCountRef.current)) {
@@ -172,7 +247,6 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent }: Pr
     }
 
     // Optimistic: prepend shimmer placeholders
-    const now = new Date().toISOString()
     const placeholders: AiImageGeneration[] = Array.from({ length: opts.count }, () => ({
       id: `placeholder-${crypto.randomUUID()}`,
       publisher_id: '',
@@ -180,11 +254,13 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent }: Pr
       negative_prompt: opts.negative_prompt ?? null,
       size: effectiveSize,
       model: persistImageModel(modelOpts.model),
-      quality: modelOpts.model === 'gpt-image-2' ? modelOpts.quality : null,
+      quality: modelOpts.model === 'gpt-image-2' && VALID_GPT_QUALITIES.includes(modelOpts.quality as GptImage2Quality)
+        ? modelOpts.quality as GptImage2Quality
+        : null,
       reference_image_url: opts.reference_image_urls?.length ? JSON.stringify(opts.reference_image_urls) : null,
       status: 'processing' as const,
-      created_at: now,
-      updated_at: now,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
     }))
     const placeholderIds = new Set(placeholders.map(({ id }) => id))
     const removePlaceholders = () => setImages(prev => prev.filter(img => !placeholderIds.has(img.id)))
@@ -197,14 +273,22 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent }: Pr
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           prompt: opts.prompt,
-          size: opts.size,
+          size: submittedAutoPlan?.size ?? opts.size,
           count: opts.count,
           negative_prompt: opts.negative_prompt || undefined,
           watermark: opts.watermark,
           reference_image_urls: opts.reference_image_urls?.length ? opts.reference_image_urls : undefined,
           ...modelOpts,
+          ...(submittedAutoPlan ? { autoPlan: submittedAutoPlan } : {}),
         }),
       })
+
+      if (res.status === 409) {
+        const data = await res.json().catch(() => ({ error: 'Image configuration is stale. Configure again.' }))
+        removePlaceholders()
+        setAutoPlan(null)
+        return submitRefused(data.error || 'Image configuration is stale. Configure again.')
+      }
 
       if (res.status === 429) {
         const data = await res.json()
@@ -220,25 +304,24 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent }: Pr
 
       const generationData = await res.json() as { images?: ImageGenerationResult[] }
       const generationResults = generationData.images ?? []
-      const completed = generationResults.flatMap((result, index) => {
-        if (result.status !== 'completed') return []
-        const placeholder = placeholders[index]
-        if (!placeholder) return []
-        return [{
-          ...placeholder,
-          id: result.id,
-          status: 'completed' as const,
-          image_url: result.image_url,
-        }]
-      })
-      setImages(prev => [
-        ...completed,
-        ...prev.filter(img => !placeholderIds.has(img.id)),
-      ])
-      if (generationResults.length !== placeholders.length) {
-        return submitRefused('The image service did not confirm every requested image. Please try again.')
-      }
       const generationFailure = failedGenerationResult(generationResults)
+      if (generationResults.length === placeholders.length) {
+        const completed = generationResults.flatMap((result, index) => {
+          if (result.status !== 'completed') return []
+          const placeholder = placeholders[index]
+          return placeholder ? [{ ...placeholder, id: result.id, status: 'completed' as const, image_url: result.image_url }] : []
+        })
+        setImages(prev => [...completed, ...prev.filter(image => !placeholderIds.has(image.id))])
+      } else {
+        // Some providers acknowledge accepted asynchronous jobs before any row is returned.
+        const refreshRes = await fetch('/api/ai-images')
+        if (refreshRes.ok) {
+          const refreshData = await refreshRes.json() as { images?: AiImageGeneration[] }
+          setImages(refreshData.images ?? [])
+        } else {
+          removePlaceholders()
+        }
+      }
       if (generationFailure) return generationFailure
       return submitAccepted()
     } catch (err) {
@@ -246,16 +329,18 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent }: Pr
       removePlaceholders()
       return submitRefused('Failed to generate images. Please try again.')
     }
-  }, [selectedModel, gptQuality, gptSize, maxConcurrent])
+  }, [autoPlan, modelSelection, manualModel, gptQuality, gptSize, maxConcurrent])
 
   /** The desktop path: no sheet to render a refusal into, so the toast stays. */
-  const generateAndToast = useCallback(
+  const submitAndToast = useCallback(
     async (opts: Parameters<typeof handleGenerate>[0]): Promise<SubmitResult> => {
-      const result = await handleGenerate(opts)
+      const result = modelSelection === 'auto' && !autoPlan
+        ? await handleConfigure(opts)
+        : await handleGenerate(opts)
       if (!result.accepted) toast.error(result.reason, { description: result.detail })
       return result
     },
-    [handleGenerate]
+    [autoPlan, handleConfigure, handleGenerate, modelSelection]
   )
 
   const handleDelete = useCallback(async (id: string) => {
@@ -274,7 +359,10 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent }: Pr
   const handleRetry = useCallback((image: AiImageGeneration) => {
     const urls = parseReferenceImageUrls(image.reference_image_url)
     setReferenceImages(urls.map(url => ({ url })))
-    setSelectedModel(imageModelIdFromStored(image.model) ?? 'seedream')
+    const retryModel = manualModelFor(image)
+    setManualModel(retryModel)
+    setModelSelection(retryModel)
+    setAutoPlan(null)
     if (image.quality) setGptQuality(image.quality)
     if (image.size === '1:1' || image.size === '9:16' || image.size === '16:9') setGptSize(image.size)
     setLightboxIndex(null)
@@ -297,6 +385,12 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent }: Pr
 
   const handleCreateVariation = useCallback((image: AiImageGeneration) => {
     setReferenceImages(image.image_url ? [{ url: image.image_url }] : [])
+    const variationModel = manualModelFor(image)
+    setManualModel(variationModel)
+    setModelSelection(variationModel)
+    setAutoPlan(null)
+    if (image.quality) setGptQuality(image.quality)
+    if (image.size === '1:1' || image.size === '9:16' || image.size === '16:9') setGptSize(image.size)
     setLightboxIndex(null)
     if (isPhone) {
       setIsCreateOpen(true)
@@ -345,19 +439,45 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent }: Pr
   // prop list is how the phone sheet and the desktop panel drift apart.
   const modelSelector = (
     <ImageModelSelector
-      selectedModel={selectedModel}
-      onSelect={setSelectedModel}
+      selectedModel={modelSelection}
+      onSelect={(selection) => {
+        if (isConfiguring) return
+        setAutoPlan(null)
+        setModelSelection(selection)
+        if (selection !== 'auto') setManualModel(selection)
+      }}
     />
   )
+
+  const changeAutoSettings = () => {
+    if (!autoPlan) return
+    setManualModel(autoPlan.model)
+    if (autoPlan.aspectRatio === '1:1' || autoPlan.aspectRatio === '9:16' || autoPlan.aspectRatio === '16:9') {
+      setGptSize(autoPlan.aspectRatio)
+    }
+    if (autoPlan.quality === 'low' || autoPlan.quality === 'medium' || autoPlan.quality === 'high') {
+      setGptQuality(autoPlan.quality)
+    }
+    setModelSelection(autoPlan.model)
+    setAutoPlan(null)
+  }
 
   const promptBar = (onGenerate: typeof handleGenerate) => (
     <ImagePromptBar
       ref={promptBarRef}
       initialPrompt={creationPrompt}
       onGenerate={onGenerate}
-      isImportingReference={isImportingReference}
+      isGenerating={false}
       availableSlots={availableSlots}
-      model={selectedModel}
+      isConfiguring={isConfiguring}
+      isImportingReference={isImportingReference}
+      isAuto={modelSelection === 'auto'}
+      hasAutoPlan={autoPlan !== null}
+      autoPlanPreview={autoPlan
+        ? <AutoImagePlanPreview plan={autoPlan} onChangeSettings={changeAutoSettings} />
+        : null}
+      onFingerprintInputChange={invalidateAutoPlan}
+      model={manualModel}
       gptQuality={gptQuality}
       gptSize={gptSize}
       onQualityChange={setGptQuality}
@@ -433,16 +553,16 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent }: Pr
           {(submit) => (
             <div className="space-y-4">
               <div className="px-6">{modelSelector}</div>
-              {promptBar((opts) => {
-                const overlapping = phoneInFlightRef.current > 0
-                phoneInFlightRef.current += 1
-                const run = overlapping
-                  ? generateAndToast(opts)
-                  : submit(() => handleGenerate(opts))
-                return run.finally(() => {
-                  phoneInFlightRef.current -= 1
-                })
-              })}
+              {promptBar((opts) => modelSelection === 'auto' && !autoPlan
+                ? submit(() => handleConfigure(opts), { dismissOnAccepted: false })
+                : (() => {
+                    const overlapping = phoneInFlightRef.current > 0
+                    phoneInFlightRef.current += 1
+                    const run = overlapping
+                      ? submitAndToast(opts)
+                      : submit(() => handleGenerate(opts))
+                    return run.finally(() => { phoneInFlightRef.current -= 1 })
+                  })())}
             </div>
           )}
         </CreationSheet>
@@ -466,7 +586,7 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent }: Pr
           {/* Model selector dropdown */}
           <div className="px-6 pb-0 pt-4">{modelSelector}</div>
 
-          {promptBar(generateAndToast)}
+          {promptBar(submitAndToast)}
         </section>
 
         {/* ── RIGHT CREATIONS LIBRARY ── */}

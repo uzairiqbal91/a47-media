@@ -93,22 +93,36 @@ describe('callOpenRouterBase data.error handling (via callOpenRouter)', () => {
     })
   })
 
-  it('handles string-form data.error', async () => {
-    vi.mocked(fetch).mockResolvedValue(jsonResponse({ error: 'something broke' }))
+  it('handles string-form data.error without exposing its contents', async () => {
+    vi.mocked(fetch).mockResolvedValue(jsonResponse({ error: 'PRIVATE_PROVIDER_BODY_CANARY' }))
 
-    await expect(
-      callOpenRouter('sys', 'user', { maxRetries: 1 })
-    ).rejects.toThrow(/something broke/)
+    let thrown: unknown
+    try {
+      await callOpenRouter('sys', 'user', { maxRetries: 1 })
+    } catch (error) {
+      thrown = error
+    }
+
+    expect(thrown).toBeInstanceOf(Error)
+    expect((thrown as Error).message).toContain('OpenRouter API error')
+    expect((thrown as Error).message).not.toContain('PRIVATE_PROVIDER_BODY_CANARY')
   })
 
-  it('handles object-form data.error without a code field', async () => {
+  it('handles object-form data.error without exposing its contents', async () => {
     vi.mocked(fetch).mockResolvedValue(
-      jsonResponse({ error: { message: 'unknown failure' } })
+      jsonResponse({ error: { message: 'PRIVATE_PROVIDER_BODY_CANARY' } })
     )
 
-    await expect(
-      callOpenRouter('sys', 'user', { maxRetries: 1 })
-    ).rejects.toThrow(/unknown failure/)
+    let thrown: unknown
+    try {
+      await callOpenRouter('sys', 'user', { maxRetries: 1 })
+    } catch (error) {
+      thrown = error
+    }
+
+    expect(thrown).toBeInstanceOf(Error)
+    expect((thrown as Error).message).toContain('OpenRouter API error')
+    expect((thrown as Error).message).not.toContain('PRIVATE_PROVIDER_BODY_CANARY')
   })
 
   it('surfaces body-level errors instead of "Invalid response format"', async () => {

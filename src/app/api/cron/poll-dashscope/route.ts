@@ -41,7 +41,7 @@ export async function GET(request: NextRequest) {
   // Fetch active DashScope tasks
   const { data: activeRows, error } = await client
     .from('ai_video_generations')
-    .select('id, publisher_id, prompt, model, provider, options, fallback_stage, external_task_id, status, credit_cost, created_at, gen_retry_count, usage_reconciliation_status')
+    .select('id, publisher_id, media_request_id, prompt, model, provider, options, fallback_stage, external_task_id, status, credit_cost, created_at, gen_retry_count, usage_reconciliation_status')
     .eq('provider', 'dashscope')
     .in('status', ['processing'])
     .not('external_task_id', 'is', null)

@@ -110,7 +110,7 @@ describe('AI Voice server page clone loading', () => {
         public_url: 'https://example/ilmu.mp3',
       },
       {
-        provider: 'dashscope', model: DASHSCOPE_FLASH_TTS_MODEL, voice_id: 'Neil',
+        provider: 'dashscope', model: 'qwen3-tts-instruct-flash', voice_id: 'Neil',
         public_url: 'https://example/neil.wav',
       },
       // A bare voice-id join would overwrite the approved ILMU preview with this
@@ -134,7 +134,7 @@ describe('AI Voice server page clone loading', () => {
     })
   })
 
-  it('passes provider-neutral metadata and previews when both provider fixtures are enabled', async () => {
+  it('passes legacy DashScope previews to the current matching stock voice', async () => {
     const dashscope = AI_VOICE_MODELS[DASHSCOPE_FLASH_TTS_MODEL]
     dashscope.available = true
     try {

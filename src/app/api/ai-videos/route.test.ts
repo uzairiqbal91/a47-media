@@ -1,13 +1,14 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { mockCreateServiceClient } = vi.hoisted(() => ({
+const { mockCreateServiceClient, mockGetUser } = vi.hoisted(() => ({
   mockCreateServiceClient: vi.fn(),
+  mockGetUser: vi.fn(async () => ({ data: { user: { id: 'user-1' } as { id: string } | null } })),
 }))
 
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({
-    auth: { getUser: async () => ({ data: { user: { id: 'user-1' } } }) },
+    auth: { getUser: mockGetUser },
   }),
   createServiceClient: mockCreateServiceClient,
 }))
@@ -18,6 +19,11 @@ vi.mock('@/lib/storage/upload-video', () => ({
 }))
 
 import { POST } from './route'
+import { normalizeAutoVideoCandidate } from '@/lib/ai/ai-video-auto-plan'
+import type { AutoVideoInputs } from '@/lib/ai/ai-video-auto-contracts'
+import * as videoModels from '@/lib/ai/ai-video-models'
+
+vi.mock('server-only', () => ({}))
 
 const OWN_UPLOAD = 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/frame.png'
 
@@ -240,6 +246,189 @@ describe('POST /api/ai-videos model media validation', () => {
 
     expect(response.status).toBe(400)
     expect(await response.json()).toEqual({ error: 'Combined reference video duration must not exceed 15 seconds' })
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/ai-videos Auto envelope', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+  const availability = { byteplus: true, dashscope: true, google: true, kling: true }
+  const inputs: AutoVideoInputs = { prompt: 'A newsroom establishing shot', references: [] }
+  const envelope = (autoInputs = inputs) => ({
+    autoInputs,
+    autoPlan: normalizeAutoVideoCandidate({ model: 'wan2.7-t2v', operation: 'create', referenceUses: [] }, autoInputs, availability),
+  })
+  const autoRequest = (body: unknown) => new NextRequest('http://localhost/api/ai-videos', {
+    method: 'POST', body: JSON.stringify(body),
+  })
+  const stale = { code: 'AUTO_PLAN_STALE', error: 'Video configuration changed. Configure it again.' }
+
+  beforeEach(() => {
+    vi.stubEnv('AI_VIDEO_AUTO_ROUTER_ENABLED', 'true')
+    vi.stubEnv('DASHSCOPE_API_KEY', 'dash-key')
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://projectref.supabase.co')
+    mockCreateServiceClient.mockReset()
+  })
+
+  it('gates only Auto while Manual continues through its original parser', async () => {
+    vi.stubEnv('AI_VIDEO_AUTO_ROUTER_ENABLED', 'false')
+    const response = await POST(autoRequest(envelope()))
+    expect(response.status).toBe(404)
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+    mockCreateServiceClient.mockRejectedValue(new Error('SERVICE_CLIENT_REACHED'))
+    await POST(request({ model: 'wan2.7-t2v', options: {} }))
+    expect(mockCreateServiceClient).toHaveBeenCalledOnce()
+  })
+
+  it.each(['prompt', 'negativePrompt', 'model', 'options', 'parentVideoId'])(
+    'rejects Auto mixed with the Manual %s field', async field => {
+      const response = await POST(autoRequest({ ...envelope(), [field]: null }))
+      expect(response.status).toBe(400)
+      expect(mockCreateServiceClient).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    { autoPlan: {} }, { autoInputs: inputs }, { autoPlan: null, autoInputs: inputs },
+    { ...envelope(), extra: true }, { ...envelope(), quantity: 2 },
+    { ...envelope(), autoPlan: { ...envelope().autoPlan, quantity: 2 } },
+  ])('fails closed on an incomplete or extended envelope %#', async body => {
+    const response = await POST(autoRequest(body))
+    expect(response.status).toBe(400)
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('accepts a current Auto plan before entering the existing lifecycle', async () => {
+    mockCreateServiceClient.mockRejectedValue(new Error('SERVICE_CLIENT_REACHED'))
+    await POST(autoRequest(envelope()))
+    expect(mockCreateServiceClient).toHaveBeenCalledOnce()
+  })
+
+  it.each(['version', 'policyVersion'] as const)('returns the stale-plan response for an old %s before service access', async field => {
+    const body = envelope()
+    const response = await POST(autoRequest({ ...body, autoPlan: { ...body.autoPlan, [field]: 0 } }))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual(stale)
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { version: '0' }, { version: null }, { version: 0.5 }, { version: -1 },
+    { policyVersion: '0' }, { policyVersion: null }, { policyVersion: 0.5 }, { policyVersion: -1 },
+    { version: 0, settings: undefined }, { policyVersion: 0, quantity: 2 },
+  ])('keeps malformed versioned plans as bad requests %#', async changed => {
+    const body = envelope()
+    const response = await POST(autoRequest({ ...body, autoPlan: { ...body.autoPlan, ...changed } }))
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'Invalid Auto video request' })
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('requires an authenticated user before revalidation or service access', async () => {
+    mockGetUser.mockResolvedValueOnce({ data: { user: null } })
+    const response = await POST(autoRequest(envelope()))
+    expect(response.status).toBe(401)
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('refuses a model that becomes unready after configuration', async () => {
+    const body = envelope()
+    vi.spyOn(videoModels, 'isModelReadyForSubmission').mockReturnValue(false)
+    const response = await POST(autoRequest(body))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual(stale)
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('refuses a server default that changes after configuration', async () => {
+    const body = envelope()
+    const defaults = videoModels.getDefaultOptions('wan2.7-t2v')
+    vi.spyOn(videoModels, 'getDefaultOptions').mockReturnValue({ ...defaults, duration: 10 })
+    const response = await POST(autoRequest(body))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual(stale)
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('refuses a server quote that changes after configuration', async () => {
+    const body = envelope()
+    vi.spyOn(videoModels, 'calculateVideoCreditCost').mockReturnValue(body.autoPlan.estimatedCredits + 1)
+    const response = await POST(autoRequest(body))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual(stale)
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
+
+  it.each(['prompt', 'url', 'type', 'duration', 'order'])(
+    'rejects changed input %s before the service client', async field => {
+      const autoInputs: AutoVideoInputs = { ...inputs, references: [
+        { id: '00000000-0000-4000-8000-000000000001', type: 'image', url: OWN_UPLOAD },
+        { id: '00000000-0000-4000-8000-000000000002', type: 'image', url: OWN_UPLOAD.replace('frame', 'second') },
+      ] }
+      const autoPlan = normalizeAutoVideoCandidate({ model: 'wan2.7-r2v', operation: 'reference_guided', referenceUses: [
+        { referenceIndex: 0, use: 'visual_reference' }, { referenceIndex: 1, use: 'visual_reference' },
+      ] }, autoInputs, availability)
+      if (field === 'prompt') autoInputs.prompt = 'A different prompt'
+      if (field === 'url') autoInputs.references[0].url = OWN_UPLOAD.replace('frame', 'changed')
+      if (field === 'type') autoInputs.references[0].type = 'video'
+      if (field === 'duration') autoInputs.references[0].durationSec = 5
+      if (field === 'order') autoInputs.references.reverse()
+      const response = await POST(autoRequest({ autoInputs, autoPlan }))
+      expect(response.status).toBe(409)
+      expect(await response.json()).toEqual(stale)
+      expect(mockCreateServiceClient).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['width', 'height', 'removed'] as const)('rejects changed advisory video %s before service access', async change => {
+    vi.stubEnv('GEMINI_API_KEY', 'gemini-key')
+    const autoInputs: AutoVideoInputs = { ...inputs, references: [{
+      id: '00000000-0000-4000-8000-000000000001', type: 'video', url: OWN_UPLOAD.replace('frame.png', 'clip.mp4'),
+      durationSec: 5, width: 1920, height: 1080,
+    }] }
+    const autoPlan = normalizeAutoVideoCandidate({ model: 'gemini-omni-flash', operation: 'edit_video', referenceUses: [{ referenceIndex: 0, use: 'edit_video' }] }, autoInputs, availability)
+    if (change === 'removed') {
+      delete autoInputs.references[0].width
+      delete autoInputs.references[0].height
+    } else autoInputs.references[0][change] = 720
+    const response = await POST(autoRequest({ autoInputs, autoPlan }))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual(stale)
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
+
+  it.each(['hidden', 'unready', 'unconfigured', 'incompatible', 'mapping', 'default', 'price', 'policy', 'fingerprint'])(
+    'rejects a %s plan before the service client', async change => {
+      const body = envelope()
+      if (change === 'hidden') body.autoPlan.model = 'seedance-1-5'
+      if (change === 'unready') body.autoPlan.model = 'wan2.6-t2v'
+      if (change === 'unconfigured') vi.stubEnv('DASHSCOPE_API_KEY', '')
+      if (change === 'incompatible') body.autoPlan.operation = 'edit_video'
+      if (change === 'mapping') body.autoPlan.referenceUses = [{ referenceIndex: 0, use: 'visual_reference' }]
+      if (change === 'default') body.autoPlan.settings.duration = 15
+      if (change === 'price') body.autoPlan.estimatedCredits += 1
+      if (change === 'policy') body.autoPlan.reasonCode = 'image_animation'
+      if (change === 'fingerprint') body.autoPlan.inputFingerprint = '0'.repeat(64)
+      const response = await POST(autoRequest(body))
+      expect(response.status).toBe(409)
+      expect(await response.json()).toEqual(stale)
+      expect(mockCreateServiceClient).not.toHaveBeenCalled()
+    },
+  )
+
+  it('rejects references outside the authenticated upload namespace before the service client', async () => {
+    const autoInputs: AutoVideoInputs = { ...inputs, references: [
+      { id: '00000000-0000-4000-8000-000000000001', type: 'image', url: OWN_UPLOAD.replace('user-1', 'other-user') },
+    ] }
+    const autoPlan = normalizeAutoVideoCandidate({ model: 'wan2.7-i2v', operation: 'animate_image', referenceUses: [
+      { referenceIndex: 0, use: 'source_image' },
+    ] }, autoInputs, availability)
+    const response = await POST(autoRequest({ autoInputs, autoPlan }))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual(stale)
     expect(mockCreateServiceClient).not.toHaveBeenCalled()
   })
 })

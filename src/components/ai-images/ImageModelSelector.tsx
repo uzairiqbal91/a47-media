@@ -1,31 +1,29 @@
 'use client'
 
 import { useState, useRef, useEffect } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, Sparkles } from 'lucide-react'
 import { ProviderMark } from '@/components/shared/ProviderMark'
 import { cn } from '@/lib/utils'
-import { AI_IMAGE_MODELS, type ImageModelId } from '@/lib/ai/ai-image-models'
+import { AI_IMAGE_MODELS, type ImageModelSelection } from '@/lib/ai/ai-image-models'
 
 interface Props {
-  selectedModel: ImageModelId
-  onSelect: (model: ImageModelId) => void
+  selectedModel: ImageModelSelection
+  onSelect: (model: ImageModelSelection) => void
 }
 
-const MODEL_ORDER: ImageModelId[] = ['seedream', 'seedream-pro', 'gpt-image-2', 'nano-banana-flash', 'nano-banana-pro']
+const MODEL_ORDER: ImageModelSelection[] = ['auto', 'seedream', 'seedream-pro', 'gpt-image-2', 'nano-banana-flash', 'nano-banana-pro']
 
-function providerColor(provider: string) {
-  switch (provider) {
-    case 'BytePlus': return 'bg-blue-500/10 text-blue-600'
-    case 'OpenAI': return 'bg-emerald-500/10 text-emerald-600'
-    case 'Google': return 'bg-amber-500/10 text-amber-600'
-    default: return 'bg-muted text-muted-foreground'
-  }
+const AUTO_MODEL = {
+  label: 'Auto',
+  provider: '',
+  description: 'Chooses the model and settings for you.',
 }
+
 export function ImageModelSelector({ selectedModel, onSelect }: Props) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
 
-  const selected = AI_IMAGE_MODELS[selectedModel]
+  const selected = selectedModel === 'auto' ? AUTO_MODEL : AI_IMAGE_MODELS[selectedModel]
 
   // Close on outside click
   useEffect(() => {
@@ -65,11 +63,15 @@ export function ImageModelSelector({ selectedModel, onSelect }: Props) {
         )}
       >
         <div className="flex items-center gap-2 min-w-0">
-          <ProviderMark provider={selected.provider} />
+          {selectedModel === 'auto'
+            ? <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm border border-border bg-card"><Sparkles className="h-4 w-4 text-primary" aria-hidden="true" /></span>
+            : <ProviderMark provider={selected.provider} />}
           <span className="text-sm font-medium text-foreground truncate">{selected.label}</span>
-          <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
-            {selected.provider}
-          </span>
+          {selected.provider && (
+            <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
+              {selected.provider}
+            </span>
+          )}
         </div>
         <ChevronDown
           aria-hidden="true"
@@ -81,13 +83,14 @@ export function ImageModelSelector({ selectedModel, onSelect }: Props) {
       {open && (
         <div role="listbox" aria-label="Image models" className="absolute z-50 mt-1 w-full overflow-hidden rounded-2xl border border-border bg-card lg:rounded-lg">
           {MODEL_ORDER.map(id => {
-            const model = AI_IMAGE_MODELS[id]
+            const model = id === 'auto' ? AUTO_MODEL : AI_IMAGE_MODELS[id]
             const isActive = selectedModel === id
             return (
               <button
                 key={id}
                 type="button"
                 role="option"
+                aria-label={model.label}
                 aria-selected={isActive}
                 onClick={() => { onSelect(id); setOpen(false) }}
                 className={cn(
@@ -101,15 +104,19 @@ export function ImageModelSelector({ selectedModel, onSelect }: Props) {
                     isActive ? 'bg-primary' : 'bg-transparent',
                   )} />
                 </div>
-                <ProviderMark provider={model.provider} />
+                {id === 'auto'
+                  ? <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm border border-border bg-card"><Sparkles className="h-4 w-4 text-primary" aria-hidden="true" /></span>
+                  : <ProviderMark provider={model.provider} />}
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className={cn('text-sm font-medium', isActive ? 'text-foreground' : 'text-foreground/80')}>
                       {model.label}
                     </span>
-                    <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
-                      {model.provider}
-                    </span>
+                    {model.provider && (
+                      <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
+                        {model.provider}
+                      </span>
+                    )}
                   </div>
                   <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
                     {model.description}

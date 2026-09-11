@@ -105,6 +105,65 @@ export interface Seedance2Options {
   safetyIdentifier?: string  // hashed user ID
 }
 
+const SEEDANCE2_REFERENCE_ROLES: readonly Seedance2ReferenceRole[] = [
+  'first_frame', 'last_frame', 'reference_image', 'reference_video', 'reference_audio',
+]
+
+function seedance2ReferenceFromStored(value: unknown): Seedance2Reference | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const ref = value as Record<string, unknown>
+  if (typeof ref.url !== 'string' || !ref.url) return null
+  if (ref.type !== 'image' && ref.type !== 'video' && ref.type !== 'audio') return null
+  if (typeof ref.role !== 'string' || !SEEDANCE2_REFERENCE_ROLES.includes(ref.role as Seedance2ReferenceRole)) return null
+  const role = ref.role as Seedance2ReferenceRole
+  const expectedType = role === 'reference_video' ? 'video' : role === 'reference_audio' ? 'audio' : 'image'
+  if (ref.type !== expectedType) return null
+  return {
+    type: ref.type,
+    url: ref.url,
+    role,
+    ...(typeof ref.durationSec === 'number' && Number.isFinite(ref.durationSec) ? { durationSec: ref.durationSec } : {}),
+  }
+}
+
+/**
+ * Map persisted `ai_video_generations.options` onto the Seedance 2 submit shape.
+ * The row is JSON; this is the ONE place both the POST dispatch and the queue drain
+ * rebuild `Seedance2Options` instead of asserting `Record<string, unknown>`.
+ * Callback/safety metadata is still added only by {@link withSeedanceRuntimeOptions}.
+ */
+export function seedance2OptionsFromStored(stored: Record<string, unknown>): Seedance2Options {
+  const references = Array.isArray(stored.references)
+    ? stored.references.flatMap((entry) => {
+        const ref = seedance2ReferenceFromStored(entry)
+        return ref ? [ref] : []
+      })
+    : undefined
+
+  return {
+    ratio: typeof stored.ratio === 'string' && stored.ratio ? stored.ratio : 'adaptive',
+    duration: typeof stored.duration === 'number' && Number.isFinite(stored.duration) ? stored.duration : 5,
+    resolution: typeof stored.resolution === 'string' && stored.resolution ? stored.resolution : '720p',
+    generate_audio: typeof stored.generate_audio === 'boolean' ? stored.generate_audio : true,
+    watermark: stored.watermark === true,
+    ...(references && references.length > 0 ? { references } : {}),
+    ...(typeof stored.callbackUrl === 'string' && stored.callbackUrl ? { callbackUrl: stored.callbackUrl } : {}),
+  }
+}
+
+/** Add server-derived Seedance metadata only to the in-memory provider request. */
+export function withSeedanceRuntimeOptions(
+  options: Seedance2Options,
+  publisherId: string,
+  callbackUrl?: string,
+): Seedance2Options {
+  return {
+    ...options,
+    safetyIdentifier: publisherId.replace(/-/g, '').slice(0, 64),
+    ...(callbackUrl ? { callbackUrl } : {}),
+  }
+}
+
 /**
  * Build the `content[]` array for Seedance 2.0 API.
  * Order: images (first_frame → last_frame → reference_image) → videos → audio → text

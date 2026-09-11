@@ -25,7 +25,7 @@ export async function submitGoogleFallbackJobs(
 
   const { data: rows } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, prompt, model, provider, options, credit_cost, fallback_stage')
+    .select('id, publisher_id, media_request_id, prompt, model, provider, options, credit_cost, fallback_stage')
     .eq('provider', 'google')
     .eq('status', 'pending')
     .gte('fallback_stage', 2)

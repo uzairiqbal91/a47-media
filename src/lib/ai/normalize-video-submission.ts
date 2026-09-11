@@ -1,0 +1,280 @@
+import {
+  AI_VIDEO_MODELS,
+  calculateVideoCreditCost,
+  getModelAudioDefault,
+  getModelDurationBounds,
+  getModelResolutionChoices,
+  isValidModelId,
+  isModelReadyForSubmission,
+  isSeedance2,
+  klingMotionCapSeconds,
+  resolveModelImageUrl,
+  resolveModelResolution,
+  resolveStrictFrameRatio,
+  SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS,
+  validateVideoModelMediaShape,
+  type ModelId,
+  type Provider,
+} from '@/lib/ai/ai-video-models'
+import {
+  classifySeedance25InputTier,
+  type Seedance2Reference,
+  type Seedance2ReferenceRole,
+  type SeedanceOptions,
+} from '@/lib/ai/ai-video-providers'
+import {
+  calculateSeedance25ReservationCredits,
+  type Seedance25InputTier,
+} from '@/lib/ai/seedance-2-5-pricing'
+import type { WanOptions } from '@/lib/ai/dashscope-video-provider'
+
+export interface VideoSubmissionDraft {
+  prompt: string
+  negativePrompt?: string
+  model: ModelId
+  options: Record<string, unknown>
+}
+
+export interface NormalizedVideoSubmission {
+  prompt: string
+  negativePrompt?: string
+  model: ModelId
+  provider: Provider
+  duration: number
+  resolution: string
+  quantity: number
+  providerOptions: Record<string, unknown>
+  referencedUploads: Array<{ url: string; type: 'image' | 'video' | 'audio'; durationSec?: number }>
+  perVideoCost: number
+  totalCost: number
+  estimateKind: 'exact' | 'maximum_hold' | 'provider_reconciled'
+  seedance25Tier?: Seedance25InputTier
+}
+
+export type VideoNormalizationErrorCode =
+  | 'invalid_model'
+  | 'invalid_prompt'
+  | 'model_not_ready'
+  | 'prompt_too_long'
+  | 'invalid_negative_prompt'
+  | 'invalid_media'
+  | 'invalid_resolution'
+
+export type VideoNormalizationResult =
+  | { ok: true; value: NormalizedVideoSubmission }
+  | { ok: false; code: VideoNormalizationErrorCode; message: string }
+
+export interface VideoNormalizationContext {
+  pricingMode: 'manual' | 'auto_conservative'
+}
+
+const seedance2Roles: readonly Seedance2ReferenceRole[] = [
+  'first_frame', 'last_frame', 'reference_image', 'reference_video', 'reference_audio',
+]
+
+function invalid(code: VideoNormalizationErrorCode, message: string): VideoNormalizationResult {
+  return { ok: false, code, message }
+}
+
+function stringOption(options: Record<string, unknown>, key: string): string | undefined {
+  return typeof options[key] === 'string' && options[key] ? options[key] : undefined
+}
+
+function stringArrayOption(options: Record<string, unknown>, key: string): string[] {
+  return Array.isArray(options[key]) ? options[key].filter((value): value is string => typeof value === 'string') : []
+}
+
+function normalizeSeedanceReferences(options: Record<string, unknown>): VideoNormalizationResult | Seedance2Reference[] {
+  if (!Array.isArray(options.references)) return []
+
+  const refs = options.references as unknown[]
+  let imageCount = 0
+  let videoCount = 0
+  let audioCount = 0
+  let hasFirstLastFrame = false
+  let hasReferenceRoles = false
+  const normalized: Seedance2Reference[] = []
+
+  for (const entry of refs) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      return invalid('invalid_media', 'Each reference must be an object with a URL')
+    }
+    const ref = entry as Record<string, unknown>
+    if (!ref.url || typeof ref.url !== 'string') return invalid('invalid_media', 'Each reference must have a URL')
+    if (!ref.role || !seedance2Roles.includes(ref.role as Seedance2ReferenceRole)) {
+      return invalid('invalid_media', `Invalid reference role: ${ref.role}`)
+    }
+    const role = ref.role as Seedance2ReferenceRole
+    const expectedType = role === 'reference_video' ? 'video' : role === 'reference_audio' ? 'audio' : 'image'
+    if (ref.type !== expectedType) return invalid('invalid_media', 'Reference type does not match its role')
+    if (role === 'reference_video' && (
+      typeof ref.durationSec !== 'number' || !Number.isFinite(ref.durationSec) || ref.durationSec < 2 || ref.durationSec > 15
+    )) return invalid('invalid_media', 'Reference video duration must be between 2 and 15 seconds')
+
+    if (role === 'first_frame' || role === 'last_frame') hasFirstLastFrame = true
+    if (role === 'reference_image' || role === 'reference_video' || role === 'reference_audio') hasReferenceRoles = true
+    if (ref.type === 'image') imageCount++
+    if (ref.type === 'video') videoCount++
+    if (ref.type === 'audio') audioCount++
+    normalized.push({
+      type: ref.type as Seedance2Reference['type'], url: ref.url, role,
+      ...(typeof ref.durationSec === 'number' && { durationSec: ref.durationSec }),
+    })
+  }
+
+  if (hasFirstLastFrame && hasReferenceRoles) return invalid('invalid_media', 'First/last frame mode and multimodal reference mode cannot be combined')
+  if (imageCount > 9) return invalid('invalid_media', 'Maximum 9 reference images allowed')
+  if (videoCount > 3) return invalid('invalid_media', 'Maximum 3 reference videos allowed')
+  if (audioCount > 3) return invalid('invalid_media', 'Maximum 3 reference audio files allowed')
+  if (refs.length > 12) return invalid('invalid_media', 'Maximum 12 total references allowed')
+  const totalVideoSeconds = normalized.reduce((sum, ref) => ref.role === 'reference_video' ? sum + (ref.durationSec ?? 0) : sum, 0)
+  if (totalVideoSeconds > 15) return invalid('invalid_media', 'Combined reference video duration must not exceed 15 seconds')
+  if (audioCount > 0 && imageCount === 0 && videoCount === 0) return invalid('invalid_media', 'Audio references require at least one image or video')
+  return normalized
+}
+
+/**
+ * Validates and canonicalizes request-only video fields. It deliberately has no ownership,
+ * service, environment, database, logging, credit, or provider side effects.
+ */
+export function normalizeVideoSubmission(
+  draft: VideoSubmissionDraft,
+  context: VideoNormalizationContext,
+): VideoNormalizationResult {
+  const { model, options } = draft
+  if (!isValidModelId(model)) return invalid('invalid_model', 'Invalid model')
+  const modelConfig = AI_VIDEO_MODELS[model]
+  const prompt = draft.prompt?.trim()
+  if (!prompt) return invalid('invalid_prompt', 'Prompt is required')
+  if (!isModelReadyForSubmission(model)) return invalid('model_not_ready', 'This video model is not ready for submission')
+  if (prompt.length > modelConfig.maxPromptChars) return invalid('prompt_too_long', `Prompt exceeds ${modelConfig.maxPromptChars} characters`)
+  if (draft.negativePrompt !== undefined && draft.negativePrompt.length > modelConfig.maxNegativePromptChars) {
+    return invalid('invalid_negative_prompt', `Negative prompt exceeds ${modelConfig.maxNegativePromptChars} characters`)
+  }
+
+  const mediaShapeError = validateVideoModelMediaShape(model, options)
+  if (mediaShapeError) return invalid('invalid_media', mediaShapeError)
+
+  const isSeedance2Model = isSeedance2(model)
+  const referencesResult = isSeedance2Model ? normalizeSeedanceReferences(options) : []
+  if (!Array.isArray(referencesResult)) return referencesResult
+  const references = referencesResult
+  const resolution = resolveModelResolution(model, options.resolution)
+  if (!resolution) return invalid('invalid_resolution', `Resolution must be one of: ${getModelResolutionChoices(model).join(', ')}`)
+
+  const isKlingMotion = 'motionControl' in modelConfig && modelConfig.motionControl === true
+  const { min, max } = getModelDurationBounds(model)
+  const rawDuration = Number(options.duration ?? 5)
+  const duration = isKlingMotion
+    ? klingMotionCapSeconds(options.characterOrientation)
+    : (isSeedance2Model && rawDuration === -1)
+      ? -1
+      : Math.min(Math.max(Math.round(rawDuration), min), max)
+  const maxQuantity = (modelConfig.options as Record<string, { max?: number }>).quantity?.max ?? 2
+  const quantity = Math.min(Math.max(Number(options.quantity ?? 1), 1), maxQuantity)
+  const generateAudio = typeof options.generateAudio === 'boolean' ? options.generateAudio
+    : typeof options.generate_audio === 'boolean' ? options.generate_audio
+      : (getModelAudioDefault(model) ?? true)
+
+  const referencedUploads: NormalizedVideoSubmission['referencedUploads'] = []
+  let providerOptions: Record<string, unknown>
+  if (modelConfig.provider === 'byteplus' && isSeedance2Model) {
+    const validRatios = ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive']
+    const requestedRatio = validRatios.includes(options.ratio as string) ? options.ratio as string : 'adaptive'
+    providerOptions = {
+      ratio: resolveStrictFrameRatio(model, requestedRatio, references), duration, resolution,
+      generate_audio: generateAudio, watermark: false, references,
+    }
+    referencedUploads.push(...references.map(({ url, type, durationSec }) => ({ url, type, ...(durationSec !== undefined && { durationSec }) })))
+  } else if (modelConfig.provider === 'byteplus') {
+    const firstFrameUrl = stringOption(options, 'firstFrameUrl')
+    const lastFrameUrl = stringOption(options, 'lastFrameUrl')
+    const referenceImageUrl = stringOption(options, 'referenceImageUrl')
+    if (lastFrameUrl && !firstFrameUrl) return invalid('invalid_media', 'Last frame requires a first frame')
+    providerOptions = {
+      ratio: ['16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'].includes(options.ratio as string) ? options.ratio : '16:9',
+      duration, resolution, generate_audio: generateAudio, watermark: false,
+      firstFrameUrl, lastFrameUrl, referenceImageUrl,
+    }
+    for (const url of [firstFrameUrl, lastFrameUrl, referenceImageUrl]) if (url) referencedUploads.push({ url, type: 'image' })
+  } else if (modelConfig.provider === 'kling') {
+    const firstFrameUrl = stringOption(options, 'firstFrameUrl')
+    const lastFrameUrl = stringOption(options, 'lastFrameUrl')
+    const referenceImageUrls = stringArrayOption(options, 'referenceImageUrls')
+    if (isKlingMotion) {
+      const motionImageUrl = stringOption(options, 'motionImageUrl')
+      const motionVideoUrl = stringOption(options, 'motionVideoUrl')
+      if (!motionImageUrl) return invalid('invalid_media', 'Motion Control needs an appearance image uploaded through the upload endpoint')
+      if (!motionVideoUrl) return invalid('invalid_media', 'Motion Control needs a motion video uploaded through the upload endpoint')
+      if (options.characterOrientation !== 'video' && options.characterOrientation !== 'image') return invalid('invalid_media', 'Character orientation must be "video" or "image"')
+      providerOptions = {
+        duration, resolution, ratio: '16:9', generateAudio, motionControl: true, motionImageUrl, motionVideoUrl,
+        characterOrientation: options.characterOrientation,
+        ...(typeof options.motionVideoDurationSec === 'number' && options.motionVideoDurationSec > 0 && { motionVideoDurationSec: options.motionVideoDurationSec }),
+      }
+      referencedUploads.push({ url: motionImageUrl, type: 'image' }, { url: motionVideoUrl, type: 'video' })
+    } else {
+      if (lastFrameUrl && !firstFrameUrl) return invalid('invalid_media', 'Last frame requires a first frame')
+      const supportsFirstLast = 'supportsFirstLastFrame' in modelConfig && modelConfig.supportsFirstLastFrame === true
+      if (lastFrameUrl && !supportsFirstLast) return invalid('invalid_media', 'This model does not support first + last frame')
+      const supportsReferences = 'supportsReferenceImages' in modelConfig && modelConfig.supportsReferenceImages === true
+      if (referenceImageUrls.length > 0 && !supportsReferences) return invalid('invalid_media', 'Reference images are not supported on this model')
+      const maxReferences = ('maxReferenceImages' in modelConfig && typeof modelConfig.maxReferenceImages === 'number') ? modelConfig.maxReferenceImages : 0
+      if (referenceImageUrls.length > maxReferences) return invalid('invalid_media', `Maximum ${maxReferences} reference images allowed`)
+      const ratioChoices = 'ratio' in modelConfig.options
+        ? (modelConfig.options as { ratio: { choices: readonly string[] } }).ratio.choices : ['16:9']
+      providerOptions = {
+        duration, resolution, ratio: ratioChoices.includes(options.ratio as string) ? options.ratio : '16:9', generateAudio,
+        ...(firstFrameUrl && { firstFrameUrl }), ...(lastFrameUrl && { lastFrameUrl }),
+        ...(referenceImageUrls.length > 0 && { referenceImageUrls }),
+      }
+      for (const url of [firstFrameUrl, lastFrameUrl, ...referenceImageUrls]) if (url) referencedUploads.push({ url, type: 'image' })
+    }
+  } else if (modelConfig.provider === 'google') {
+    const firstFrameUrl = stringOption(options, 'firstFrameUrl')
+    const editVideoUrl = stringOption(options, 'editVideoUrl')
+    const referenceUrls = stringArrayOption(options, 'referenceUrls')
+    if (referenceUrls.length > 4) return invalid('invalid_media', 'Maximum 4 reference images allowed')
+    providerOptions = {
+      ratio: ['16:9', '9:16'].includes(options.ratio as string) ? options.ratio : '16:9',
+      ...(firstFrameUrl && { firstFrameUrl }), ...(referenceUrls.length > 0 && { referenceUrls }), ...(editVideoUrl && { editVideoUrl }),
+    }
+    if (firstFrameUrl) referencedUploads.push({ url: firstFrameUrl, type: 'image' })
+    referencedUploads.push(...referenceUrls.map(url => ({ url, type: 'image' as const })))
+    if (editVideoUrl) referencedUploads.push({ url: editVideoUrl, type: 'video' })
+  } else {
+    const wanOptions: WanOptions = { duration, resolution, watermark: false, prompt_extend: typeof options.promptExtend === 'boolean' ? options.promptExtend : false }
+    if (!modelConfig.requiresImage) wanOptions.ratio = ['16:9', '4:3', '1:1', '3:4', '9:16'].includes(options.ratio as string) ? options.ratio as string : '16:9'
+    const imgUrl = resolveModelImageUrl(options)
+    providerOptions = { ...wanOptions, ...(imgUrl && { imgUrl }), ...(Array.isArray(options.media) && { media: options.media }) }
+    const supportsAudio = 'supportsAudio' in modelConfig && modelConfig.supportsAudio === true
+    const audioUrl = stringOption(options, 'audioUrl')
+    if (audioUrl && supportsAudio) providerOptions.audioUrl = audioUrl
+    if (imgUrl) referencedUploads.push({ url: imgUrl, type: 'image' })
+    if (Array.isArray(options.media)) {
+      for (const medium of options.media) {
+        if (medium && typeof medium === 'object' && typeof (medium as Record<string, unknown>).url === 'string') {
+          const record = medium as Record<string, unknown>
+          referencedUploads.push({ url: record.url as string, type: record.type === 'video' ? 'video' : record.type === 'audio' ? 'audio' : 'image' })
+        }
+      }
+    }
+    if (audioUrl && supportsAudio) referencedUploads.push({ url: audioUrl, type: 'audio' })
+  }
+
+  const billableDuration = duration === -1 ? 15 : duration
+  const seedance25Tier = model === 'seedance-2-5' ? classifySeedance25InputTier(references) : undefined
+  const referenceVideoDuration = references.reduce((sum, ref) => ref.role === 'reference_video' ? sum + (ref.durationSec ?? 0) : sum, 0)
+  const holdSeconds = references.some(ref => ref.role === 'reference_video')
+    ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : referenceVideoDuration
+  const perVideoCost = seedance25Tier
+    ? calculateSeedance25ReservationCredits(billableDuration, seedance25Tier, context.pricingMode === 'auto_conservative' && seedance25Tier === 'with-reference-video' ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : referenceVideoDuration)
+    : calculateVideoCreditCost(model, billableDuration, resolution, holdSeconds)
+  const estimateKind: NormalizedVideoSubmission['estimateKind'] = model === 'seedance-2-5'
+    ? 'provider_reconciled' : (duration === -1 || isKlingMotion ? 'maximum_hold' : 'exact')
+  return { ok: true, value: {
+    prompt, ...(draft.negativePrompt !== undefined && { negativePrompt: draft.negativePrompt }), model, provider: modelConfig.provider,
+    duration, resolution, quantity, providerOptions, referencedUploads, perVideoCost, totalCost: perVideoCost * quantity,
+    estimateKind, ...(seedance25Tier && { seedance25Tier }),
+  } }
+}

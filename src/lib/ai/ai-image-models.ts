@@ -40,6 +40,8 @@ export const GPT_IMAGE_2_SIZES = {
 export type GptImage2Quality = keyof typeof GPT_IMAGE_2_QUALITIES
 export type GptImage2Size = keyof typeof GPT_IMAGE_2_SIZES
 export type ImageModelId = 'seedream' | 'seedream-pro' | 'gpt-image-2' | 'nano-banana-pro' | 'nano-banana-flash'
+/** `auto` is a Studio UI selection, never a provider or persisted model ID. */
+export type ImageModelSelection = 'auto' | ImageModelId
 
 export const AI_IMAGE_MODELS: Record<ImageModelId, {
   label: string
@@ -86,6 +88,10 @@ export function imageModelDisplay(model: string | null | undefined): ImageModelD
 export const VALID_MODELS = ['seedream', 'seedream-pro', 'gpt-image-2', 'nano-banana-pro', 'nano-banana-flash'] as const
 export const VALID_GPT_QUALITIES = ['low', 'medium', 'high'] as const
 export const VALID_GPT_SIZES = ['1:1', '9:16', '16:9'] as const
+
+export function isImageModelId(model: string): model is ImageModelId {
+  return (VALID_MODELS as readonly string[]).includes(model)
+}
 
 export interface AiImageGeneration {
   id: string

@@ -26,6 +26,7 @@ import {
   GPT_IMAGE_2_SIZES,
   IMAGE_CREDITS_PER_IMAGE,
   MAX_BATCH_SIZE,
+  MAX_REFERENCE_IMAGES,
   maxBatchFor,
   maxReferenceImagesFor,
   type ImageModelId,
@@ -263,6 +264,12 @@ export function renderImageCosts(): string {
     .map((id) => `${AI_IMAGE_MODELS[id].label}: ${maxBatchFor(id)} per request`)
   const suffix = exceptions.length > 0 ? ` (${exceptions.join('; ')})` : ''
   return `- AI Image: ${IMAGE_CREDITS_PER_IMAGE} ${unit} per image, up to ${MAX_BATCH_SIZE} images per batch${suffix}`
+}
+
+/** Plain-language Auto mode guide, with the reference limit and credit wording sourced from
+ * the same image constants used by Studio and its request validation. */
+export function renderImageAutoMode(): string {
+  return `Auto is the recommended starting point if you're unsure which model to choose. Add a plain-language prompt, choose an image count, and optionally add up to ${MAX_REFERENCE_IMAGES} reference images. Configure is free. It shows the selected model, format, quality, reason, warnings, and expected credits before you generate. Generate uses the exact configuration shown and does not silently switch models. Manual remains available when you want direct control.`
 }
 
 // ── Voice ─────────────────────────────────────────────────────────────────

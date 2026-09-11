@@ -1,0 +1,294 @@
+'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import { Film, Loader2, Music, Upload, X as XIcon } from 'lucide-react'
+import { toast } from 'sonner'
+import { cn } from '@/lib/utils'
+
+export interface ClientVideoReference {
+  id: string
+  type: 'image' | 'video' | 'audio'
+  url: string
+  fileName: string
+  /** Browser observation for routing and estimates; never authoritative for billing. */
+  durationSec?: number
+  width?: number
+  height?: number
+  routerThumbnail?: string
+}
+
+export interface VideoReferenceMetadata {
+  width: number
+  height: number
+  duration: number
+}
+
+interface VideoReferenceUploaderProps {
+  references: ClientVideoReference[]
+  onChange: (references: ClientVideoReference[]) => void
+  requireVisualCompanionForAudio: boolean
+  disabled?: boolean
+  onUploadingChange?: (isUploading: boolean) => void
+  validateVideoMetadata?: (metadata: VideoReferenceMetadata) => string | undefined
+  formatHint?: string
+}
+
+export const REFERENCE_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
+export const MAX_REFERENCE_IMAGE_BYTES = 4 * 1024 * 1024
+const VIDEO_TYPES = ['video/mp4', 'video/quicktime']
+const AUDIO_TYPES = ['audio/mpeg', 'audio/wav', 'audio/x-wav']
+const ACCEPTED_TYPES = [...REFERENCE_IMAGE_TYPES, ...VIDEO_TYPES, ...AUDIO_TYPES].join(',')
+const MAX_COUNTS = { image: 9, video: 3, audio: 3 }
+const MAX_BYTES = { image: MAX_REFERENCE_IMAGE_BYTES, video: 50 * 1024 * 1024, audio: 15 * 1024 * 1024 }
+const MAX_TOTAL = 12
+// Three video previews must fit the router's combined 512,000-character budget.
+const MAX_THUMBNAIL_CHARS = 160_000
+
+function fileCategory(file: File): ClientVideoReference['type'] | null {
+  if (REFERENCE_IMAGE_TYPES.includes(file.type)) return 'image'
+  if (VIDEO_TYPES.includes(file.type)) return 'video'
+  if (AUDIO_TYPES.includes(file.type)) return 'audio'
+  return null
+}
+
+/** Shared with Manual's first/last frame slots; endpoints remain the authority on file content. */
+export async function uploadVideoReferenceFile(file: File, type: ClientVideoReference['type']): Promise<string> {
+  if (type === 'video') {
+    const signRes = await fetch('/api/ai-videos/upload-video', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileName: file.name, fileSize: file.size, contentType: file.type }),
+    })
+    if (!signRes.ok) {
+      const data = await signRes.json().catch(() => ({}))
+      throw new Error(data.error || 'Failed to get upload URL')
+    }
+    const { signedUrl, publicUrl } = await signRes.json()
+    const uploadRes = await fetch(signedUrl, { method: 'PUT', headers: { 'Content-Type': file.type }, body: file })
+    if (!uploadRes.ok) {
+      throw new Error(uploadRes.status === 413 ? 'Video exceeds 50MB limit' : 'Direct upload to storage failed')
+    }
+    return publicUrl
+  }
+
+  const body = new FormData()
+  body.append('file', file)
+  const res = await fetch(`/api/ai-videos/upload-${type === 'image' ? 'frame' : 'audio'}`, { method: 'POST', body })
+  if (!res.ok) {
+    if (res.status === 413) throw new Error(`${file.name} exceeds ${MAX_BYTES[type] / (1024 * 1024)}MB limit`)
+    const data = await res.json().catch(() => ({}))
+    throw new Error(data.error || 'Upload failed')
+  }
+  const data = await res.json()
+  return data.url
+}
+
+function inspectVideo(file: File): Promise<VideoReferenceMetadata & { routerThumbnail: string }> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file)
+    const video = document.createElement('video')
+    video.preload = 'auto'
+    video.muted = true
+    video.playsInline = true
+    const cleanup = () => {
+      clearTimeout(timeout)
+      video.onloadeddata = null
+      video.onerror = null
+      video.removeAttribute('src')
+      URL.revokeObjectURL(url)
+    }
+    const fail = () => {
+      cleanup()
+      reject(new Error('Could not decode video file. Please use a valid MP4 or MOV.'))
+    }
+    const timeout = setTimeout(fail, 15_000)
+    video.onerror = fail
+    // loadeddata guarantees a decoded frame, not just readable container metadata.
+    video.onloadeddata = () => {
+      const { videoWidth: width, videoHeight: height, duration } = video
+      if (!width || !height || !Number.isFinite(duration) || duration <= 0) {
+        fail()
+        return
+      }
+      try {
+        const canvas = document.createElement('canvas')
+        const scale = Math.min(1, 512 / Math.max(width, height))
+        canvas.width = Math.max(1, Math.round(width * scale))
+        canvas.height = Math.max(1, Math.round(height * scale))
+        const context = canvas.getContext('2d')
+        if (!context) throw new Error('Could not create a video preview')
+        context.drawImage(video, 0, 0, canvas.width, canvas.height)
+        let routerThumbnail = canvas.toDataURL('image/jpeg', 0.7)
+        if (routerThumbnail.length > MAX_THUMBNAIL_CHARS) {
+          canvas.width = Math.max(1, Math.floor(canvas.width / 2))
+          canvas.height = Math.max(1, Math.floor(canvas.height / 2))
+          context.drawImage(video, 0, 0, canvas.width, canvas.height)
+          routerThumbnail = canvas.toDataURL('image/jpeg', 0.7)
+        }
+        if (!routerThumbnail.startsWith('data:image/jpeg;base64,') || routerThumbnail.length > MAX_THUMBNAIL_CHARS) {
+          throw new Error('Could not create a bounded video preview')
+        }
+        cleanup()
+        resolve({ width, height, duration, routerThumbnail })
+      } catch (error) {
+        cleanup()
+        reject(error)
+      }
+    }
+    video.src = url
+  })
+}
+
+export function VideoReferenceUploader({
+  references, onChange, requireVisualCompanionForAudio, disabled, validateVideoMetadata, onUploadingChange,
+  formatHint = 'IMG: jpg/png/webp (≤4MB) · VID: mp4/mov (≤50MB) · AUD: wav/mp3 (≤15MB)',
+}: VideoReferenceUploaderProps) {
+  const inputRef = useRef<HTMLInputElement>(null)
+  const busy = useRef(false)
+  const mounted = useRef(true)
+  const [isDragging, setIsDragging] = useState(false)
+  const [uploadingCount, setUploadingCount] = useState(0)
+  const isUploading = uploadingCount > 0
+  const locked = disabled || isUploading
+
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
+  async function handleFiles(files: File[]) {
+    if (disabled || busy.current || references.length >= MAX_TOTAL || files.length === 0) return
+    busy.current = true
+    onUploadingChange?.(true)
+    const toProcess = files.slice(0, MAX_TOTAL - references.length)
+    setUploadingCount(toProcess.length)
+    const newReferences: ClientVideoReference[] = []
+    try {
+      // Serial uploads preserve selection order and reserve capacity for the whole batch.
+      for (const file of toProcess) {
+        if (!mounted.current) break
+        try {
+          const type = fileCategory(file)
+          if (!type) throw new Error(`Unsupported file type: ${file.name}`)
+          const current = [...references, ...newReferences]
+          if (current.filter(ref => ref.type === type).length >= MAX_COUNTS[type]) {
+            throw new Error(`Maximum ${MAX_COUNTS[type]} ${type} files allowed`)
+          }
+          if (file.size > MAX_BYTES[type]) throw new Error(`${file.name} exceeds ${MAX_BYTES[type] / (1024 * 1024)}MB limit`)
+          if (type === 'audio' && requireVisualCompanionForAudio && !current.some(ref => ref.type !== 'audio')) {
+            throw new Error('Audio requires at least one image or video reference')
+          }
+          const metadata = type === 'video' ? await inspectVideo(file) : undefined
+          const validationError = metadata && validateVideoMetadata?.(metadata)
+          if (validationError) throw new Error(validationError)
+          if (!mounted.current) break
+          const id = crypto.randomUUID()
+          const url = await uploadVideoReferenceFile(file, type)
+          newReferences.push({
+            id, type, url, fileName: file.name,
+            ...(metadata && { durationSec: metadata.duration, width: metadata.width, height: metadata.height, routerThumbnail: metadata.routerThumbnail }),
+          })
+        } catch (error) {
+          if (mounted.current) toast.error(error instanceof Error ? error.message : 'Upload failed')
+        } finally {
+          if (mounted.current) setUploadingCount(count => count - 1)
+        }
+      }
+      if (mounted.current && newReferences.length > 0) onChange([...references, ...newReferences])
+    } finally {
+      busy.current = false
+      if (mounted.current) {
+        setUploadingCount(0)
+        onUploadingChange?.(false)
+      }
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      {references.length > 0 && (
+        <>
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-muted-foreground">Reference files ({references.length}/{MAX_TOTAL})</span>
+            {references.length > 1 && (
+              <button
+                type="button"
+                onClick={() => onChange([])}
+                disabled={locked}
+                className="text-[10px] text-destructive transition-colors hover:text-destructive/80"
+              >
+                Clear all
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {references.map(ref => (
+              <div key={ref.id} className="relative group flex items-center gap-1.5 rounded-lg border border-border bg-muted/30 pl-1 pr-2 py-1 text-xs">
+                {ref.type === 'image' || ref.routerThumbnail ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img src={ref.type === 'image' ? ref.url : ref.routerThumbnail} alt={ref.fileName} className="h-6 w-6 rounded object-cover shrink-0" />
+                ) : (
+                  <div className="h-6 w-6 rounded bg-muted flex items-center justify-center shrink-0">
+                    {ref.type === 'video' ? <Film className="h-3.5 w-3.5" /> : <Music className="h-3.5 w-3.5" />}
+                  </div>
+                )}
+                <span className="max-w-[70px] truncate text-muted-foreground" title={ref.fileName}>{ref.fileName}</span>
+                {ref.type === 'video' && ref.width !== undefined && ref.height !== undefined && (
+                  <span className="text-muted-foreground/60" title="Browser-reported dimensions">{ref.width}×{ref.height}</span>
+                )}
+                <button type="button" onClick={() => onChange(references.filter(item => item.id !== ref.id))} disabled={locked}
+                  className="ml-0.5 text-muted-foreground/40 hover:text-destructive transition-colors" aria-label={`Remove ${ref.fileName}`}>
+                  <XIcon className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+      {references.length < MAX_TOTAL && (
+        <div
+          className={cn(
+            'relative rounded-lg border-2 border-dashed transition-colors py-3 px-3 text-center cursor-pointer',
+            isDragging ? 'border-primary bg-primary/5' : 'border-border/50 hover:border-primary/50',
+            locked && 'opacity-60 pointer-events-none'
+          )}
+          onDragOver={event => { event.preventDefault(); if (!locked) setIsDragging(true) }}
+          onDragLeave={event => { event.preventDefault(); setIsDragging(false) }}
+          onDrop={event => {
+            event.preventDefault()
+            event.stopPropagation()
+            setIsDragging(false)
+            void handleFiles(Array.from(event.dataTransfer.files))
+          }}
+          onClick={() => { if (!locked) inputRef.current?.click() }}
+        >
+          <input ref={inputRef} type="file" aria-label="Upload references" accept={ACCEPTED_TYPES} className="hidden" multiple disabled={locked}
+            onChange={event => {
+              const files = Array.from(event.target.files ?? [])
+              event.target.value = ''
+              void handleFiles(files)
+            }}
+          />
+          {isUploading ? (
+            <div role="status" className="flex items-center justify-center gap-2 text-xs text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              Uploading {uploadingCount} file{uploadingCount !== 1 ? 's' : ''}...
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-1">
+              <Upload className="h-4 w-4 text-muted-foreground/50" />
+              <span className="text-xs text-muted-foreground/70">
+                {isDragging
+                  ? 'Drop files here'
+                  : references.length === 0
+                    ? 'Add reference files (optional)'
+                    : 'Add another reference'}
+              </span>
+              <span className="text-xs text-muted-foreground/40">{formatHint}</span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

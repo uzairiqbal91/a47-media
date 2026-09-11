@@ -42,6 +42,7 @@ const CRON_SECRET = 'test-secret'
 interface Row {
   id: string
   publisher_id: string
+  media_request_id: string | null
   fallback_stage: number
   gen_retry_count: number
   external_task_id: string
@@ -51,6 +52,7 @@ function baseRow(over: Partial<Row>): Row {
   return {
     id: 'gen-x',
     publisher_id: 'user-1',
+    media_request_id: 'request-1',
     fallback_stage: 0,
     gen_retry_count: 0,
     external_task_id: 'task-x',
@@ -64,10 +66,11 @@ function makeClient(activeRows: Row[]): SupabaseClient {
   return {
     from() {
       let sawLimit = false
+      let columns: string[] = []
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const b: any = {}
       const chain = () => b
-      b.select = chain
+      b.select = (selected: string) => { columns = selected.split(',').map(column => column.trim()); return b }
       b.eq = (col: string, val: unknown) => {
         if (col === 'status') b._statusEq = val
         return b
@@ -87,7 +90,12 @@ function makeClient(activeRows: Row[]): SupabaseClient {
       b.maybeSingle = () => Promise.resolve({ data: null, error: null })
       b.then = (resolve: (v: unknown) => unknown) => {
         const isSettlement = b._statusEq === 'completed'
-        return resolve({ data: sawLimit && !isSettlement ? activeRows : [], error: null })
+        return resolve({
+          data: sawLimit && !isSettlement
+            ? activeRows.map(row => Object.fromEntries(columns.map(column => [column, row[column as keyof Row]])))
+            : [],
+          error: null,
+        })
       }
       return b
     },
@@ -116,6 +124,9 @@ describe('poll-dashscope escalation (#398)', () => {
     const body = await res.json()
 
     expect(attemptModerationFallback).toHaveBeenCalledTimes(1)
+    expect(attemptModerationFallback).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      publisher_id: 'user-1', media_request_id: 'request-1',
+    }), expect.any(String))
     expect(reconcileGenerationFailure).not.toHaveBeenCalled()
     expect(body.stillRunning).toBe(1)
     expect(body.failed).toBe(0)

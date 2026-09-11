@@ -23,6 +23,7 @@ import {
   renderImageModels,
   renderImageCapabilities,
   renderImageCosts,
+  renderImageAutoMode,
   visibleVideoModels,
 } from '../knowledge-facts'
 
@@ -32,6 +33,7 @@ function escapeForRegExp(literal: string): string {
 }
 import { PRICING_TIERS } from '@/lib/credits/constants'
 import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
+import { AI_IMAGE_MODELS } from '@/lib/ai/ai-image-models'
 
 const allText = FAQ_ENTRIES.map(faqEntryText).join('\n')
 
@@ -104,6 +106,23 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
     expect(videoEntry!.bullets).toEqual(bulletsFrom(renderVideoCapabilities()))
     expect(faqEntryText(imageEntry!)).toMatch(/optional reference images/i)
     expect(faqEntryText(videoEntry!)).toMatch(/required source image|multimodal references/i)
+  })
+
+  it('guides unsure image creators through Auto before retaining Manual controls', () => {
+    const generateEntry = FAQ_ENTRIES.find((entry) => entry.id === 'generate-image')
+    const modelEntry = FAQ_ENTRIES.find((entry) => entry.id === 'image-model-options')
+
+    expect(generateEntry).toBeDefined()
+    expect(modelEntry).toBeDefined()
+    expect(faqEntryText(generateEntry!)).toContain(renderImageAutoMode())
+    expect(faqEntryText(modelEntry!)).toContain(renderImageAutoMode())
+    expect(faqEntryText(generateEntry!)).toMatch(/Prompt.*Configure.*Generate/i)
+    expect(faqEntryText(modelEntry!)).toMatch(/Auto.*recommended.*unsure/i)
+    expect(faqEntryText(modelEntry!)).toMatch(/Manual.*direct control/i)
+
+    for (const model of Object.values(AI_IMAGE_MODELS)) {
+      expect(faqEntryText(modelEntry!)).toContain(model.label)
+    }
   })
 
   it('mention neither the hackathon nor Figma', () => {

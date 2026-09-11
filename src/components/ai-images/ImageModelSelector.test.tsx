@@ -1,8 +1,23 @@
 import { fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { ImageModelSelector } from './ImageModelSelector'
 
 describe('ImageModelSelector', () => {
+  it('offers Auto first and selects it as the recommended default', async () => {
+    const user = userEvent.setup()
+    const onSelect = vi.fn()
+    render(<ImageModelSelector selectedModel="auto" onSelect={onSelect} />)
+
+    expect(screen.getByRole('button', { name: 'Choose image model' })).toHaveTextContent('Auto')
+    await user.click(screen.getByRole('button', { name: 'Choose image model' }))
+
+    const options = screen.getAllByRole('option')
+    expect(options[0]).toHaveTextContent('Auto')
+    expect(options[0]).toHaveTextContent('Chooses the model and settings for you')
+    expect(options).toHaveLength(6)
+  })
+
   it('shows monochrome provider marks beside the selected model and menu options', () => {
     render(<ImageModelSelector selectedModel="seedream" onSelect={vi.fn()} />)
 

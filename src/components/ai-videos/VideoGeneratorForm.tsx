@@ -35,6 +35,7 @@ interface VideoGeneratorFormProps {
   isImportingReference?: boolean
   prefillData?: Partial<SubmitFormData> | null
   availableSlots: number
+  onAutoSelect?: () => void
 }
 
 export interface VideoGeneratorFormHandle {
@@ -96,7 +97,7 @@ export function requestHasFirstFrame(references: UploadedReference[]): boolean {
 // ── Main Component ───────────────────────────────────────────
 
 export const VideoGeneratorForm = forwardRef<VideoGeneratorFormHandle, VideoGeneratorFormProps>(
-function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = false, prefillData, availableSlots }, ref) {
+function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = false, prefillData, availableSlots, onAutoSelect }, ref) {
   const [selectedModelId, setSelectedModelId] = useState<ModelId>('seedance-2-0')
   const [prompt, setPrompt] = useState('')
   const [negativePrompt, setNegativePrompt] = useState('')
@@ -761,7 +762,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       <div className="px-4 pt-4 pb-2">
         <ModelTabSelector
           selectedModel={selectedModelId}
-          onSelect={handleModelChange}
+          showAuto={Boolean(onAutoSelect)}
+          autoEnabled={Boolean(onAutoSelect) && !isImportingReference}
+          onSelect={model => model === 'auto' ? onAutoSelect?.() : handleModelChange(model)}
         />
       </div>
 
@@ -1018,9 +1021,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           </div>
         )}
 
-        {/* Seedance 2.0: Mode selector + references */}
+        {/* Manual Seedance adapter; reset in-flight uploads when the model changes. */}
         {isSeedance2Model && (
           <ReferenceUploadZone
+            key={selectedModelId}
             references={s2References}
             onChange={setS2References}
             mode={s2Mode}

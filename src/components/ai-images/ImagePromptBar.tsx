@@ -1,16 +1,17 @@
 'use client'
 
-import { useEffect, useState, forwardRef, useImperativeHandle, useRef } from 'react'
+import { useEffect, useState, forwardRef, useImperativeHandle, useRef, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { Loader2, X, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import {
   IMAGE_CREDITS_PER_IMAGE,
+  MAX_REFERENCE_IMAGES,
   MAX_PROMPT_LENGTH,
   MAX_NEGATIVE_PROMPT_LENGTH,
   maxBatchFor,
-  MAX_REFERENCE_IMAGE_SIZE,
   GPT_IMAGE_2_QUALITIES,
   GPT_IMAGE_2_SIZES,
   maxReferenceImagesFor,
@@ -36,8 +37,14 @@ interface Props {
     watermark: boolean
     reference_image_urls?: string[]
   }) => Promise<SubmitResult>
+  isGenerating?: boolean
+  availableSlots?: number
+  isConfiguring?: boolean
   isImportingReference?: boolean
-  availableSlots: number
+  isAuto?: boolean
+  hasAutoPlan?: boolean
+  autoPlanPreview?: ReactNode
+  onFingerprintInputChange?: () => void
   model: ImageModelId
   gptQuality: GptImage2Quality
   gptSize: GptImage2Size
@@ -55,16 +62,18 @@ export interface ImagePromptBarHandle {
 }
 
 export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
-  function ImagePromptBar({ initialPrompt, onGenerate, isImportingReference = false, availableSlots, model, gptQuality, gptSize, onQualityChange, onSizeChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences }, ref) {
+  function ImagePromptBar({ initialPrompt, onGenerate, isGenerating = false, availableSlots = 4, isConfiguring = false, isImportingReference = false, isAuto = false, hasAutoPlan = false, autoPlanPreview, onFingerprintInputChange, model, gptQuality, gptSize, onQualityChange, onSizeChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences }, ref) {
     const [prompt, setPrompt] = useState('')
-    const maxRefs = maxReferenceImagesFor(model)
+    const maxRefs = isAuto ? MAX_REFERENCE_IMAGES : maxReferenceImagesFor(model)
+    // Auto configuration is deliberately one image per request: users supply only
+    // the prompt and optional references, while the router chooses the model.
+    const maxBatch = isAuto ? 1 : maxBatchFor(model)
     // Switching to a lower-cap model with too many refs attached blocks generation —
     // the user picks which to remove; references are never silently dropped (R7)
     const overCapBy = referenceImages.length - maxRefs
     const size: ImageSize = '2K'
     const [count, setCount] = useState(1)
-    const modelBatchCap = maxBatchFor(model)
-    const quantityCap = Math.min(modelBatchCap, availableSlots)
+    const quantityCap = Math.min(maxBatch, availableSlots)
     const effectiveCount = Math.min(count, Math.max(quantityCap, 1))
     const [negativePrompt, setNegativePrompt] = useState('')
     const [isEnhancing, setIsEnhancing] = useState(false)
@@ -77,9 +86,13 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
       if (initialPrompt !== undefined) setPrompt(initialPrompt)
     }, [initialPrompt])
 
-    // A model switch or a shrinking slot budget can lower the cap. Clamp local
-    // state for the visible control and derive the submit value below so a click
-    // in the same render can never create too many optimistic rows.
+    useEffect(() => {
+      onFingerprintInputChange?.()
+    }, [prompt, count, referenceImages, onFingerprintInputChange])
+
+    // A model switch can lower the provider batch cap. Clamp local state for the
+    // visible control and derive the submit value below so a click in the same render
+    // can never create too many optimistic rows or send an invalid provider request.
     useEffect(() => {
       setCount(previous => Math.min(previous, Math.max(quantityCap, 1)))
     }, [quantityCap])
@@ -131,7 +144,8 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
       setNegativePrompt,
     }))
 
-    const canGenerate = prompt.trim().length > 0 && !isImportingReference && availableSlots > 0 && overCapBy <= 0
+    const isBusy = isGenerating || isConfiguring || isUploading
+    const canGenerate = prompt.trim().length > 0 && !isBusy && !isImportingReference && availableSlots > 0 && overCapBy <= 0
 
     const handleSubmit = () => {
       if (!canGenerate) return
@@ -251,19 +265,19 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
           )}
 
           {/* Enhance prompt button — Seedream models only (tuned for Seedream 5.0, which Pro shares) */}
-          {(model === 'seedream' || model === 'seedream-pro') && prompt.trim().length > 0 && !pendingEnhancement && (
+          {!isAuto && (model === 'seedream' || model === 'seedream-pro') && prompt.trim().length > 0 && !pendingEnhancement && (
             <div className="flex justify-end mt-2">
               <button
                 type="button"
                 onClick={handleEnhancePrompt}
-                disabled={isEnhancing}
+                disabled={isEnhancing || isBusy}
                 className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors border border-primary/30 text-primary hover:bg-primary/10 ${
-                  isEnhancing ? 'opacity-50 cursor-not-allowed' : ''
+                  (isEnhancing || isBusy) ? 'opacity-50 cursor-not-allowed' : ''
                 }`}
               >
                 {isEnhancing ? (
                   <>
-                    <Loader2 className="h-3 w-3 animate-spin" />
+                    <Spinner className="h-3 w-3" />
                     Enhancing...
                   </>
                 ) : (
@@ -283,7 +297,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
         {/* ── Settings ── */}
         <div className="px-6 py-5 space-y-4">
           {/* Shared GPT/Gemini aspect-ratio controls stay visible because shape is a primary choice. */}
-          {(model === 'gpt-image-2' || model === 'nano-banana-pro' || model === 'nano-banana-flash') && (
+          {!isAuto && (model === 'gpt-image-2' || model === 'nano-banana-pro' || model === 'nano-banana-flash') && (
             <div>
               <label className="text-xs font-medium text-foreground mb-2 block">Aspect ratio</label>
               <div className="flex gap-1.5">
@@ -293,11 +307,13 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                     type="button"
                     aria-pressed={gptSize === s}
                     onClick={() => onSizeChange(s)}
+                    disabled={isBusy}
                     className={cn(
                       'rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors lg:rounded-lg',
                       gptSize === s
                         ? 'border-primary bg-primary/10 text-primary'
                         : 'border-border bg-background text-muted-foreground hover:border-primary/50',
+                      isBusy && 'opacity-50 cursor-not-allowed',
                     )}
                   >
                     {label.split(' (')[0]}
@@ -414,16 +430,18 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             </div>
 
           {/* Slow/provider-limited models are one output per request. */}
-          {modelBatchCap === 1 ? (
-            <p className="text-xs text-muted-foreground">
-              Generates 1 image per request{model === 'gpt-image-2' && ' — GPT Image 2 takes 2–3 minutes.'}
-            </p>
+          {maxBatch === 1 ? (
+            !isAuto && (
+              <p className="text-xs text-muted-foreground">
+                Generates 1 image per request{model === 'gpt-image-2' && ' — GPT Image 2 takes 2–3 minutes.'}
+              </p>
+            )
           ) : quantityCap > 0 ? (
             <div>
               <label className="text-xs text-muted-foreground mb-2 block">Quantity</label>
               <div className="flex gap-1.5">
                 {Array.from({ length: quantityCap }, (_, i) => i + 1).map(n => (
-                  <button key={n} type="button" onClick={() => setCount(n)}
+                  <button key={n} type="button" onClick={() => setCount(n)} disabled={isBusy}
                     aria-pressed={count === n}
                     className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors lg:rounded-md ${
                       count === n
@@ -437,7 +455,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             </div>
           ) : null}
 
-          {(model === 'gpt-image-2' || model === 'seedream') && (
+          {!isAuto && (model === 'gpt-image-2' || model === 'seedream') && (
             <Accordion type="single" collapsible className="rounded-2xl border border-border bg-card px-3 lg:rounded-xl">
               <AccordionItem value="advanced" className="border-b-0">
                 <AccordionTrigger className="py-3 text-sm font-medium hover:no-underline">
@@ -454,11 +472,13 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                             type="button"
                             aria-pressed={gptQuality === q}
                             onClick={() => onQualityChange(q)}
+                            disabled={isBusy}
                             className={cn(
                               'rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors lg:rounded-lg',
                               gptQuality === q
                                 ? 'border-primary bg-primary/10 text-primary'
                                 : 'border-border bg-background text-muted-foreground hover:border-primary/50',
+                              isBusy && 'cursor-not-allowed opacity-50',
                             )}
                           >
                             {label.split(' — ')[0]}
@@ -477,6 +497,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                         value={negativePrompt}
                         maxLength={MAX_NEGATIVE_PROMPT_LENGTH}
                         rows={3}
+                        disabled={isBusy}
                         onChange={(event) => setNegativePrompt(event.target.value)}
                         placeholder="What should the image avoid?"
                         className="w-full resize-none rounded-xl border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 lg:rounded-lg"
@@ -494,20 +515,35 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
 
         {/* ── Pinned generate button ── */}
         <div className="px-6 py-4 lg:border-t lg:border-border">
+          {isAuto && hasAutoPlan && autoPlanPreview}
           {overCapBy > 0 && (
             <p className="mb-2 text-xs text-destructive">
               {overCapMessage(model, referenceImages.length)}
             </p>
           )}
           {availableSlots === 0 && (
-            <p className="mb-2 text-xs text-center text-amber-500">All image slots are in use — wait for one to finish.</p>
+            <p className="mb-2 text-center text-xs text-amber-500">All image slots are in use — wait for one to finish.</p>
           )}
           <Button
             onClick={handleSubmit}
             disabled={!canGenerate}
             className="min-h-12 w-full rounded-xl text-base font-semibold shadow-sm shadow-primary/20 transition-shadow hover:shadow-md lg:rounded-sm"
           >
-            {`Generate ${effectiveCount} ${effectiveCount === 1 ? 'image' : 'images'} · ${effectiveCount * IMAGE_CREDITS_PER_IMAGE} ${effectiveCount * IMAGE_CREDITS_PER_IMAGE === 1 ? 'credit' : 'credits'}`}
+            {isConfiguring ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                Configuring...
+              </>
+            ) : isGenerating ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                Generating...
+              </>
+            ) : isAuto && !hasAutoPlan ? (
+              <>Configure</>
+            ) : (
+              <>Generate {effectiveCount} {effectiveCount === 1 ? 'image' : 'images'} · {effectiveCount * IMAGE_CREDITS_PER_IMAGE} {effectiveCount * IMAGE_CREDITS_PER_IMAGE === 1 ? 'credit' : 'credits'}</>
+            )}
           </Button>
         </div>
       </div>

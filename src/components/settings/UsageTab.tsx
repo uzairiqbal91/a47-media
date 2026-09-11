@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ArrowDownRight, ArrowUpRight, CircleAlert } from 'lucide-react'
 import type { CreditTransaction } from '@/types/database'
+import { imageModelDisplay } from '@/lib/ai/ai-image-models'
 import { Button } from '@/components/ui/button'
 
 const formatter = new Intl.NumberFormat('en-US')
@@ -62,7 +63,12 @@ function displayTransaction(transaction: CreditTransaction) {
 function formatRequestSettings(settings: Record<string, unknown>) {
   return Object.entries(settings)
     .filter(([, value]) => typeof value === 'string' || typeof value === 'number')
-    .map(([key, value]) => `${key.replace(/([A-Z])/g, ' $1').replace(/^./, char => char.toUpperCase())}: ${value}`)
+    .map(([key, value]) => {
+      const displayValue = key === 'model' && typeof value === 'string'
+        ? imageModelDisplay(value)?.label ?? value
+        : value
+      return `${key.replace(/([A-Z])/g, ' $1').replace(/^./, char => char.toUpperCase())}: ${displayValue}`
+    })
     .join(' · ')
 }
 
@@ -171,64 +177,67 @@ export function UsageTab() {
                 <div
                   role="listitem"
                   key={transaction.id}
-                  className="relative flex items-center justify-between gap-4 px-5 py-4 after:absolute after:bottom-0 after:left-12 after:right-5 after:border-b after:border-border/70 last:after:hidden"
+                  className="relative px-5 py-4 after:absolute after:bottom-0 after:left-12 after:right-5 after:border-b after:border-border/70 last:after:hidden"
                 >
-                  <div className="flex min-w-0 items-center gap-3">
-                    {transaction.amount > 0 ? (
-                      <ArrowUpRight className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
-                    ) : (
-                      <ArrowDownRight className="h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
-                    )}
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-foreground">{display.title}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {display.detail ? `${display.detail} · ` : ''}{formatDate(transaction.created_at)}
-                      </p>
-                      {hasDetails && (
-                        <div className="mt-2">
-                          <button
-                            type="button"
-                            className="min-h-11 text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                            aria-controls={isDetailsExpanded ? detailsPanelId : undefined}
-                            aria-expanded={isDetailsExpanded}
-                            aria-busy={isLoadingDetails}
-                            disabled={loadingRequestId !== null}
-                            onClick={() => void loadRequestDetails(transaction.id)}
-                          >
-                            {isLoadingDetails ? 'Loading request details…' : isDetailsExpanded ? 'Hide request details' : 'View request details'}
-                          </button>
-                          {requestDetailErrors[transaction.id] && details === undefined && (
-                            <p role="alert" className="mt-1 text-xs text-destructive">{requestDetailErrors[transaction.id]}</p>
-                          )}
-                          {isDetailsExpanded && (
-                            <div id={detailsPanelId} className="mt-2 rounded-md bg-secondary p-3 text-xs text-muted-foreground">
-                              {details ? (
-                                <>
-                                  <p className="font-medium text-foreground">{details.prompt}</p>
-                                  {details.negativePrompt && <p className="mt-1">Negative prompt: {details.negativePrompt}</p>}
-                                  {settingsText && <p className="mt-1">{settingsText}</p>}
-                                </>
-                              ) : (
-                                <p>No request details are available for this activity.</p>
-                              )}
-                            </div>
-                          )}
-                        </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="flex min-w-0 items-center gap-3">
+                      {transaction.amount > 0 ? (
+                        <ArrowUpRight className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                      ) : (
+                        <ArrowDownRight className="h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
                       )}
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-foreground">{display.title}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {display.detail ? `${display.detail} · ` : ''}{formatDate(transaction.created_at)}
+                        </p>
+                        {hasDetails && (
+                          <div className="mt-2">
+                            <button
+                              type="button"
+                              className="min-h-11 text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              aria-controls={isDetailsExpanded ? detailsPanelId : undefined}
+                              aria-expanded={isDetailsExpanded}
+                              aria-busy={isLoadingDetails}
+                              disabled={loadingRequestId !== null}
+                              onClick={() => void loadRequestDetails(transaction.id)}
+                            >
+                              {isLoadingDetails ? 'Loading request details…' : isDetailsExpanded ? 'Hide request details' : 'View request details'}
+                            </button>
+                            {requestDetailErrors[transaction.id] && details === undefined && (
+                              <p role="alert" className="mt-1 text-xs text-destructive">{requestDetailErrors[transaction.id]}</p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p
+                        className={transaction.amount > 0
+                          ? 'text-sm font-semibold text-primary'
+                          : 'text-sm font-semibold text-destructive'}
+                      >
+                        {transaction.amount > 0 ? '+' : ''}{transaction.amount}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {formatter.format(transaction.balance_after)} balance
+                      </p>
                     </div>
                   </div>
-                  <div className="shrink-0 text-right">
-                    <p
-                      className={transaction.amount > 0
-                        ? 'text-sm font-semibold text-primary'
-                        : 'text-sm font-semibold text-destructive'}
-                    >
-                      {transaction.amount > 0 ? '+' : ''}{transaction.amount}
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      {formatter.format(transaction.balance_after)} balance
-                    </p>
-                  </div>
+                  {isDetailsExpanded && (
+                    <div id={detailsPanelId} className="ml-7 mt-3 border-t border-border/70 pt-3">
+                      {details ? (
+                        <>
+                          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Original request</p>
+                          <p className="mt-1 text-sm text-foreground">{details.prompt}</p>
+                          {details.negativePrompt && <p className="mt-2 text-xs text-muted-foreground">Negative prompt: {details.negativePrompt}</p>}
+                          {settingsText && <p className="mt-2 text-xs text-muted-foreground">{settingsText}</p>}
+                        </>
+                      ) : (
+                        <p className="text-sm text-muted-foreground">No request details are available for this activity.</p>
+                      )}
+                    </div>
+                  )}
                 </div>
               )
             })

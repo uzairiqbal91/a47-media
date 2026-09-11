@@ -1,0 +1,269 @@
+import { createHash } from 'crypto'
+import { z } from 'zod'
+import {
+  IMAGE_CREDITS_PER_IMAGE,
+  MAX_REFERENCE_IMAGES,
+  VALID_GPT_QUALITIES,
+  VALID_GPT_SIZES,
+  VALID_MODELS,
+  maxBatchFor,
+  maxReferenceImagesFor,
+  type ImageModelId,
+} from '@/lib/ai/ai-image-models'
+
+const AUTO_MODEL_PRIORITY = [
+  'seedream',
+  'seedream-pro',
+  'gpt-image-2',
+  'nano-banana-flash',
+  'nano-banana-pro',
+] as const satisfies readonly ImageModelId[]
+
+const AUTO_REASON_CODES = [
+  'general_quality',
+  'batch_generation',
+  'reference_editing',
+  'prompt_fidelity',
+  'text_rendering',
+  'fast_single_image',
+  'automatic_fallback',
+] as const
+
+const REASON_COPY: Record<AutoImageReasonCode, string> = {
+  general_quality: 'Best for fast, high-quality image generation.',
+  batch_generation: 'Best for generating multiple images in one request.',
+  reference_editing: 'Best for preserving reference consistency and targeted edits.',
+  prompt_fidelity: 'Best for precise prompt following and detailed single images.',
+  text_rendering: 'Best for visible text, posters, packaging, and complex references.',
+  fast_single_image: 'Best for fast, cost-efficient single-image creation.',
+  automatic_fallback: 'Recommended automatically.',
+}
+
+export type AutoImageReasonCode = typeof AUTO_REASON_CODES[number]
+
+export function isAutoImageReasonCode(value: unknown): value is AutoImageReasonCode {
+  return typeof value === 'string' && (AUTO_REASON_CODES as readonly string[]).includes(value)
+}
+
+export interface AutoImageInputs {
+  prompt: string
+  referenceImages: string[]
+  imageCount: number
+}
+
+export const AUTO_IMAGE_INTENTS = [
+  'new_image',
+  'reference_edit',
+  'precise_composition',
+  'text_layout',
+  'product_brand',
+  'character_consistency',
+  'fast_draft',
+] as const
+
+export type AutoImageIntent = typeof AUTO_IMAGE_INTENTS[number]
+
+export const AUTO_IMAGE_INTENT_LABELS: Record<AutoImageIntent, string> = {
+  new_image: 'New image',
+  reference_edit: 'Reference edit',
+  precise_composition: 'Precise composition',
+  text_layout: 'Text-heavy layout',
+  product_brand: 'Product or brand asset',
+  character_consistency: 'Character consistency',
+  fast_draft: 'Fast draft',
+}
+
+const AUTO_MODEL_RANKINGS: Record<AutoImageIntent, readonly ImageModelId[]> = {
+  new_image: ['nano-banana-flash', 'seedream', 'gpt-image-2', 'nano-banana-pro', 'seedream-pro'],
+  reference_edit: ['seedream-pro', 'gpt-image-2', 'nano-banana-pro', 'nano-banana-flash', 'seedream'],
+  precise_composition: ['seedream-pro', 'nano-banana-pro', 'gpt-image-2', 'nano-banana-flash', 'seedream'],
+  text_layout: ['nano-banana-pro', 'gpt-image-2', 'nano-banana-flash', 'seedream-pro', 'seedream'],
+  product_brand: ['nano-banana-pro', 'seedream-pro', 'gpt-image-2', 'nano-banana-flash', 'seedream'],
+  character_consistency: ['nano-banana-pro', 'nano-banana-flash', 'seedream-pro', 'gpt-image-2', 'seedream'],
+  fast_draft: ['nano-banana-flash', 'seedream', 'gpt-image-2', 'nano-banana-pro', 'seedream-pro'],
+}
+
+export interface AutoImagePlan {
+  version: 1
+  inputFingerprint: string
+  model: ImageModelId
+  aspectRatio: string
+  quality: string
+  size: string
+  imageCount: number
+  reasonCode: AutoImageReasonCode
+  reason: string
+  warnings: string[]
+  estimatedCredits: number
+  source: 'ai' | 'deterministic'
+  /** Server-derived Auto intent. Omitted only for legacy plans already in memory. */
+  intent?: AutoImageIntent
+}
+
+/** Availability is supplied by the server configuration boundary, never the browser. */
+export type ImageModelAvailability = Readonly<Partial<Record<ImageModelId, boolean>>>
+
+const autoImageCandidateSchema = z.object({
+  model: z.enum(VALID_MODELS),
+  aspectRatio: z.string().optional(),
+  quality: z.string().optional(),
+  size: z.string().optional(),
+  reasonCode: z.enum(AUTO_REASON_CODES),
+})
+
+export type AutoImageCandidate = z.infer<typeof autoImageCandidateSchema>
+
+function assertSupportedInputs(inputs: AutoImageInputs): void {
+  if (inputs.referenceImages.length > MAX_REFERENCE_IMAGES) {
+    throw new RangeError(`Auto supports up to ${MAX_REFERENCE_IMAGES} reference images`)
+  }
+  if (!Number.isInteger(inputs.imageCount) || inputs.imageCount < 1) {
+    throw new RangeError('Image count must be a positive whole number')
+  }
+}
+
+function supportsAspectRatio(model: ImageModelId): boolean {
+  return model === 'gpt-image-2' || model === 'nano-banana-pro' || model === 'nano-banana-flash'
+}
+
+function normalizedAspectRatio(candidate: AutoImageCandidate): string {
+  if (!supportsAspectRatio(candidate.model)) return ''
+  return candidate.aspectRatio && VALID_GPT_SIZES.includes(candidate.aspectRatio as typeof VALID_GPT_SIZES[number])
+    ? candidate.aspectRatio
+    : '1:1'
+}
+
+function normalizedQuality(candidate: AutoImageCandidate): string {
+  if (candidate.model !== 'gpt-image-2') return ''
+  return candidate.quality && VALID_GPT_QUALITIES.includes(candidate.quality as typeof VALID_GPT_QUALITIES[number])
+    ? candidate.quality
+    : 'medium'
+}
+
+export function autoImageReasonCodeFor(model: ImageModelId, imageCount: number): AutoImageReasonCode {
+  if (imageCount > 1) return 'batch_generation'
+  if (model === 'seedream-pro') return 'reference_editing'
+  if (model === 'gpt-image-2') return 'prompt_fidelity'
+  if (model === 'nano-banana-flash') return 'fast_single_image'
+  if (model === 'nano-banana-pro') return 'text_rendering'
+  return 'general_quality'
+}
+
+function candidateFor(model: ImageModelId, imageCount: number): AutoImageCandidate {
+  return {
+    model,
+    reasonCode: autoImageReasonCodeFor(model, imageCount),
+  }
+}
+
+export function eligibleAutoImageModels(
+  inputs: AutoImageInputs,
+  availability: ImageModelAvailability,
+): AutoImageCandidate[] {
+  assertSupportedInputs(inputs)
+
+  return AUTO_MODEL_PRIORITY
+    .filter(model => availability[model])
+    .filter(model => inputs.imageCount <= maxBatchFor(model))
+    .filter(model => inputs.referenceImages.length <= maxReferenceImagesFor(model))
+    .map(model => candidateFor(model, inputs.imageCount))
+}
+
+/** Return the eligible candidates in the reviewed capability order for one inferred intent. */
+export function rankAutoImageModels(
+  intent: AutoImageIntent,
+  inputs: AutoImageInputs,
+  availability: ImageModelAvailability,
+): AutoImageCandidate[] {
+  const eligible = eligibleAutoImageModels(inputs, availability)
+  const eligibleByModel = new Map(eligible.map(candidate => [candidate.model, candidate]))
+  const modelOrder = inputs.imageCount > 1
+    ? ['seedream', 'seedream-pro'] as const
+    : AUTO_MODEL_RANKINGS[intent]
+
+  return modelOrder.flatMap(model => {
+    const candidate = eligibleByModel.get(model)
+    return candidate ? [candidate] : []
+  })
+}
+
+export function autoImageInputFingerprint(inputs: AutoImageInputs): string {
+  const stableInputs = JSON.stringify({
+    prompt: inputs.prompt.trim(),
+    referenceImages: inputs.referenceImages,
+    imageCount: inputs.imageCount,
+  })
+  return createHash('sha256').update(stableInputs).digest('hex')
+}
+
+export function normalizeAutoImageCandidate(
+  candidate: AutoImageCandidate,
+  inputs: AutoImageInputs,
+): AutoImagePlan {
+  assertSupportedInputs(inputs)
+  const parsedCandidate = autoImageCandidateSchema.parse(candidate)
+  const aspectRatio = normalizedAspectRatio(parsedCandidate)
+  const quality = normalizedQuality(parsedCandidate)
+  const size = supportsAspectRatio(parsedCandidate.model) ? aspectRatio : '2K'
+  const warnings = parsedCandidate.model.startsWith('seedream') && inputs.imageCount > 1
+    ? ['This batch uses Seedream’s fixed 2K output.']
+    : []
+
+  return {
+    version: 1,
+    inputFingerprint: autoImageInputFingerprint(inputs),
+    model: parsedCandidate.model,
+    aspectRatio,
+    quality,
+    size,
+    imageCount: inputs.imageCount,
+    reasonCode: parsedCandidate.reasonCode,
+    reason: REASON_COPY[parsedCandidate.reasonCode],
+    warnings,
+    estimatedCredits: inputs.imageCount * IMAGE_CREDITS_PER_IMAGE,
+    source: 'ai',
+  }
+}
+
+export function deterministicAutoImagePlan(
+  inputs: AutoImageInputs,
+  availability: ImageModelAvailability,
+): AutoImagePlan {
+  const candidate = eligibleAutoImageModels(inputs, availability)[0]
+  if (!candidate) {
+    throw new RangeError('No configured image model can accept these inputs')
+  }
+
+  return {
+    ...normalizeAutoImageCandidate({ ...candidate, reasonCode: 'automatic_fallback' }, inputs),
+    source: 'deterministic',
+  }
+}
+
+export function normalizeAutoImageSubmission(plan: AutoImagePlan): {
+  model: ImageModelId
+  aspectRatio: string
+  quality: string
+  size: string
+  imageCount: number
+} {
+  const normalized = normalizeAutoImageCandidate({
+    model: plan.model,
+    aspectRatio: plan.aspectRatio,
+    quality: plan.quality,
+    size: plan.size,
+    reasonCode: plan.reasonCode,
+  }, {
+    prompt: '',
+    referenceImages: [],
+    imageCount: plan.imageCount,
+  })
+
+  return {
+    model: normalized.model,
+    aspectRatio: normalized.aspectRatio,
+    quality: normalized.quality,
+    size: normalized.size,
+    imageCount: normalized.imageCount,
+  }
+}

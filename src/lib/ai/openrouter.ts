@@ -29,6 +29,8 @@ export const GEMINI_FLASH_MODEL = 'google/gemini-3.6-flash'
 // OpenRouter's moving alias for the newest model in the Gemini Flash family. Use only where
 // automatic upgrades are intentional; measurement-sensitive paths remain pinned above.
 export const GEMINI_FLASH_LATEST_MODEL = '~google/gemini-flash-latest'
+/** Dedicated, pinned model for the bounded AI Image Auto ranking request. */
+export const IMAGE_AUTO_ROUTER_MODEL = 'google/gemini-3.1-flash-lite'
 // For native video analysis ("watch this video"). A CONSTANT, never the `~latest` alias: this is
 // a measurement-sensitive path. Re-pinned 2026-09-07 (ENG-565, docs/probes/2026-09-07-multimodal-
 // watch): 2.5-flash spends ~295 tokens per second of video, so a 53-minute YouTube video took 199 s
@@ -61,6 +63,7 @@ export interface OpenRouterProviderRouting {
   allow_fallbacks?: boolean
   require_parameters?: boolean
 }
+
 // For Perplexity web search pre-pass (enhance prompt context)
 export const PERPLEXITY_SONAR_MODEL = 'perplexity/sonar'
 // For Grok live web search (the `:online` suffix enables real-time search). This was pinned to
@@ -89,7 +92,14 @@ interface OpenRouterVisionMessage {
   content: string | VisionContentPart[]
 }
 
-type OpenRouterResponseFormat = { type: 'json_object' }
+type OpenRouterResponseFormat = { type: 'json_object' } | {
+  type: 'json_schema'
+  json_schema: {
+    name: string
+    strict: true
+    schema: Record<string, unknown>
+  }
+}
 
 interface OpenRouterRequest {
   model: string
@@ -123,7 +133,10 @@ interface OpenRouterRequest {
  * ⚠ `{ max_tokens: N }` is a shape OpenRouter documents and this model IGNORED — measured at 12,041
  * reasoning tokens against a 2,000 cap. `effort` is the control that actually bound it here.
  */
-export type OpenRouterReasoning = { effort: 'none' | 'low' | 'medium' | 'high' }
+export type OpenRouterReasoning = {
+  effort: 'none' | 'low' | 'medium' | 'high'
+  exclude?: boolean
+}
 
 export interface OpenRouterUrlCitation {
   url: string
@@ -145,6 +158,32 @@ interface StreamOptions {
 /** Non-retryable HTTP status codes (client errors that won't succeed on retry) */
 function isNonRetryable(status: number): boolean {
   return status >= 400 && status < 500
+}
+
+type SafeOpenRouterOutcome = 'http_error' | 'provider_error' | 'invalid_response' | 'transport_error' | 'timeout'
+
+class SafeOpenRouterError extends Error {
+  constructor(
+    message: string,
+    readonly outcome: SafeOpenRouterOutcome,
+    readonly status: number | null,
+  ) {
+    super(message)
+    this.name = 'SafeOpenRouterError'
+  }
+}
+
+function safeProviderStatus(value: unknown): number | null {
+  const status = typeof value === 'number' && Number.isInteger(value)
+    ? value
+    : typeof value === 'string' && /^\d{3}$/.test(value)
+      ? Number(value)
+      : null
+  return status !== null && status >= 100 && status <= 599 ? status : null
+}
+
+function safeTokenCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
 }
 
 /** A completion with its safe transport metadata. `finishReason` is OpenRouter's normalized value
@@ -243,8 +282,11 @@ async function callOpenRouterBaseDetailed(
       })
 
       if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}))
-        const err = new Error(`OpenRouter ${label} error: ${response.status} - ${JSON.stringify(errorData)}`)
+        const err = new SafeOpenRouterError(
+          `OpenRouter ${label} error: ${response.status}`,
+          'http_error',
+          response.status,
+        )
         recordFailure(response.status, err)
         // Don't retry 4xx client errors — they will never succeed
         if (isNonRetryable(response.status)) throw err
@@ -258,18 +300,19 @@ async function callOpenRouterBaseDetailed(
       // callers surface upstream rate-limit / provider failures instead of swallowing
       // them as "Invalid response format".
       if (data.error) {
-        const errCode = typeof data.error === 'object' ? data.error.code : undefined
-        const errMsg = typeof data.error === 'string'
-          ? data.error
-          : (data.error.message || JSON.stringify(data.error))
+        const errCode = safeProviderStatus(typeof data.error === 'object' ? data.error.code : undefined)
         const isRetryable = errCode === 429 || errCode === 502 || errCode === 503
         const userHint = errCode === 429
           ? ' (rate limited — try again in a moment)'
           : errCode === 502 || errCode === 503
             ? ' (upstream provider temporarily unavailable — try again)'
             : ''
-        const error = new Error(`OpenRouter ${label} error ${errCode || ''}: ${errMsg}${userHint}`)
-        recordFailure(typeof errCode === 'number' ? errCode : null, error)
+        const error = new SafeOpenRouterError(
+          `OpenRouter ${label} error${errCode === null ? '' : `: ${errCode}`}${userHint}`,
+          'provider_error',
+          errCode,
+        )
+        recordFailure(errCode, error)
         if (isRetryable && attempt < maxRetries - 1) {
           lastError = error
           await new Promise(resolve => setTimeout(resolve, RETRY_DELAY * (attempt + 1)))
@@ -279,35 +322,14 @@ async function callOpenRouterBaseDetailed(
       }
 
       if (!data.choices || !data.choices[0] || !data.choices[0].message) {
-        throw new Error(`Invalid response format from OpenRouter ${label}`)
+        throw new SafeOpenRouterError(
+          `Invalid response format from OpenRouter ${label}`,
+          'invalid_response',
+          null,
+        )
       }
 
-      // ── ENG-271 diagnostic ─────────────────────────────────────────────────
-      // A 200 whose `message.content` is null passes BOTH guards above: the wrapped-error check
-      // (there is no `data.error`) and the shape check (the `message` object exists — only its
-      // content is null). It then reaches every caller as a non-string, which is how it read as a
-      // judge outage in 14 of 40 real claim-check calls.
-      //
-      // This is the only place the raw response exists, so it is the only place the four candidate
-      // causes are distinguishable. `finish_reason: 'length'` with zero content is the ENG-171
-      // shape — a reasoning model spending its whole budget thinking; `usage` settles that
-      // outright. `native_finish_reason` separates an OpenRouter normalisation from a provider-side
-      // refusal, and is discarded by every typed path.
-      //
-      // Log only. Do NOT convert this to a throw: callers already handle a non-string (the judge
-      // fails CLOSED on it, correctly), and turning it into a transport error would change
-      // behaviour under the guise of adding observability.
       const messageContent = data.choices[0].message.content
-      if (typeof messageContent !== 'string') {
-        console.warn(`[openrouter] ${label} returned non-string content — ENG-271`, {
-          model: (data as { model?: unknown }).model ?? null,
-          contentType: messageContent === null ? 'null' : typeof messageContent,
-          finishReason: data.choices[0].finish_reason ?? null,
-          nativeFinishReason: data.choices[0].native_finish_reason ?? null,
-          usage: (data as { usage?: unknown }).usage ?? null,
-        })
-      }
-
       const parsedUsage = parseOpenRouterUsage(data.usage)
       const usage = parsedUsage
         ? {
@@ -316,6 +338,19 @@ async function callOpenRouterBaseDetailed(
             totalTokens: parsedUsage.totalTokens,
           }
         : null
+
+      // Provider strings and objects are untrusted. Retain only fixed outcomes and validated
+      // transport/token scalars in this diagnostic.
+      if (typeof messageContent !== 'string') {
+        console.warn(`[openrouter] ${label} returned non-string content — ENG-271`, {
+          outcome: 'non_string_content',
+          status: safeProviderStatus(response.status),
+          promptTokens: usage?.promptTokens ?? null,
+          completionTokens: usage?.completionTokens ?? null,
+          totalTokens: usage?.totalTokens ?? null,
+        })
+      }
+
       recorded = true
       recordAiUsage({
         ...meterBase,
@@ -355,16 +390,23 @@ async function callOpenRouterBaseDetailed(
         annotationUrls,
       }
     } catch (error) {
-      lastError = error as Error
-      recordFailure(null, error)
-      console.error(`OpenRouter ${label} attempt ${attempt + 1} failed:`, error)
+      const safeError = error instanceof SafeOpenRouterError
+        ? error
+        : new SafeOpenRouterError(
+            `OpenRouter ${label} ${error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError') ? 'timed out' : 'transport failure'}`,
+            error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError') ? 'timeout' : 'transport_error',
+            null,
+          )
+      lastError = safeError
+      console.error(`[openrouter] ${label} request failed`, {
+        attempt: attempt + 1,
+        outcome: safeError.outcome,
+        status: safeError.status,
+      })
+      recordFailure(safeError.status, safeError)
 
-      // Skip retries on non-retryable errors or last attempt. Matches BOTH message shapes:
-      // the HTTP path ("... error: 400 - ...") and the wrapped-200 path ("... error 400: ...").
-      // Without the optional colon, a non-retryable wrapped-200 (e.g. a wrong provider pin's
-      // 400 "No allowed providers") slipped past this guard and got retried 3x — burning ~3s
-      // of backoff on a deterministic failure that can never succeed.
-      if (lastError.message.includes('OpenRouter') && isNonRetryable(parseInt(lastError.message.match(/error:? (\d+)/)?.[1] || '0'))) {
+      // A provider's safe numeric status is enough to decide whether retrying can help.
+      if (safeError.status !== null && isNonRetryable(safeError.status)) {
         break
       }
       if (attempt < maxRetries - 1) {
@@ -1203,6 +1245,8 @@ type OpenRouterVisionOptions = {
   timeout?: number
   provider?: OpenRouterProviderRouting
   responseFormat?: OpenRouterResponseFormat
+  maxRetries?: number
+  reasoning?: OpenRouterReasoning
 }
 
 /**
@@ -1220,7 +1264,20 @@ export async function callOpenRouterVision(
   userText: string,
   options: OpenRouterVisionOptions = {},
 ): Promise<string> {
-  return (await callOpenRouterVisionWithFinishReason(systemPrompt, images, userText, options)).content
+  return (await callOpenRouterVisionDetailed(systemPrompt, images, userText, options)).content
+}
+
+/**
+ * Vision completion with transport metadata for callers that need bounded routing telemetry.
+ * `callOpenRouterVision` remains the content-only compatibility wrapper for existing callers.
+ */
+export async function callOpenRouterVisionDetailed(
+  systemPrompt: string,
+  images: Array<({ base64: string; mimeType?: string } | { url: string }) & { label?: string }>,
+  userText: string,
+  options: OpenRouterVisionOptions = {},
+): Promise<OpenRouterCompletion> {
+  return callOpenRouterVisionWithFinishReason(systemPrompt, images, userText, options)
 }
 
 /**
@@ -1254,6 +1311,8 @@ export async function callOpenRouterVisionWithFinishReason(
     timeout = 180_000,
     provider,
     responseFormat,
+    maxRetries,
+    reasoning,
   } = options
 
   const contentParts: VisionContentPart[] = []
@@ -1282,9 +1341,10 @@ export async function callOpenRouterVisionWithFinishReason(
     stream: false,
     ...(provider && { provider }),
     ...(responseFormat && { response_format: responseFormat }),
+    ...(reasoning && { reasoning }),
   }
 
-  return callOpenRouterBaseDetailed(payload, timeout, 'Vision API')
+  return callOpenRouterBaseDetailed(payload, timeout, 'Vision API', maxRetries)
 }
 
 /**

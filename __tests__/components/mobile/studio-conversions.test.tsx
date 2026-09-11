@@ -66,7 +66,7 @@ describe('AI Images — U8', () => {
     render(<AiImageStudio initialImages={[processingImage]} maxConcurrent={4} />)
 
     expect(screen.queryByRole('button', { name: 'Create image' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /generate/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Configure' })).toBeInTheDocument()
   })
 
   it('keeps the per-card processing state through the restructure (R10)', () => {
@@ -86,6 +86,8 @@ describe('AI Images — U8', () => {
     render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
 
     await userEvent.click(screen.getByRole('button', { name: 'Create images' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Choose image model' }))
+    await userEvent.click(screen.getByRole('option', { name: 'Seedream 5.0' }))
     const prompt = await screen.findByPlaceholderText(/describe/i)
     await userEvent.type(prompt, 'a newsroom')
     await userEvent.click(screen.getByRole('button', { name: /^generate 1 image/i }))
@@ -108,6 +110,8 @@ describe('AI Images — U8', () => {
     render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
 
     await userEvent.click(screen.getByRole('button', { name: 'Create images' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Choose image model' }))
+    await userEvent.click(screen.getByRole('option', { name: 'Seedream 5.0' }))
     await userEvent.type(await screen.findByPlaceholderText(/describe/i), 'a newsroom')
     await userEvent.click(screen.getByRole('button', { name: /^generate 1 image/i }))
 

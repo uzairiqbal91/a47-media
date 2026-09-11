@@ -19,11 +19,11 @@ import {
   renderImageModels,
   renderImageCapabilities,
   renderImageCosts,
+  renderImageAutoMode,
   renderVoiceModels,
   renderVoiceCosts,
   renderNewAccountBalance,
 } from '@/lib/help/knowledge-facts'
-import { MAX_BATCH_SIZE } from '@/lib/ai/ai-image-models'
 
 export type HelpTopic = 'images' | 'videos' | 'voice' | 'library' | 'credits' | 'security'
 
@@ -118,10 +118,7 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
     topic: 'images',
     question: 'How do I generate an AI image?',
     summary: 'Turn a prompt and optional references into one or more images.',
-    // The batch ceiling is per-model — see renderImageCosts. Keep the prose on the general case
-    // and let the rendered cost bullet carry the per-model exceptions, so this answer cannot
-    // promise a batch size the route refuses.
-    answer: `Open Create and select Image. Describe the subject, setting, composition, lighting, and visual style, then choose a model and image size. You can request up to ${MAX_BATCH_SIZE} images per batch, though some models return one image per request. Add reference images when you need tighter control over style or subject, and review the credit cost before generating.`,
+    answer: `Open Create and select Image. Use Prompt → Configure → review the compact preview → Generate. ${renderImageAutoMode()}`,
     // Model roster only. The cost line belongs to the "How much do videos and images cost?" entry;
     // repeating it here would print the same bullet twice on one page.
     bullets: bulletsFrom(renderImageModels('studio')),
@@ -133,7 +130,7 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
     question: 'Which image model should I choose?',
     summary: 'Compare reference images, output shape, quality, and batch limits before generating.',
     answer:
-      'Image models are best suited to different levels of control. Choose the model whose reference-image limit and output controls match what you are trying to make. Reference images are optional for all current image models, and the controls below update whenever the selected model changes.',
+      `${renderImageAutoMode()} In Manual, choose the model whose reference-image limit and output controls match what you are trying to make. Reference images are optional for all current image models, and the controls below update whenever the selected model changes.`,
     bullets: bulletsFrom(renderImageCapabilities()),
     action: { label: 'Compare image models', href: '/dashboard/ai-images' },
   },

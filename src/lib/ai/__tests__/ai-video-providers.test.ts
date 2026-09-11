@@ -10,7 +10,9 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
   classifySeedance25InputTier,
   isAllowedVideoUrl,
+  seedance2OptionsFromStored,
   submitSeedance2Job,
+  withSeedanceRuntimeOptions,
   type Seedance2Options,
   type Seedance2Reference,
 } from '@/lib/ai/ai-video-providers'
@@ -147,6 +149,57 @@ describe('Seedance 2.5 input tier classification', () => {
         durationSec: 2,
       },
     ])).toBe('with-reference-video')
+  })
+})
+
+describe('seedance2OptionsFromStored', () => {
+  it('rebuilds Seedance2Options from persisted JSON without asserting Record overlap', () => {
+    expect(seedance2OptionsFromStored({
+      ratio: '9:16',
+      duration: -1,
+      resolution: '1080p',
+      generate_audio: false,
+      watermark: false,
+      references: [
+        { type: 'image', role: 'reference_image', url: 'https://example.test/ref.png' },
+        { url: 'https://example.test/dropped.png', role: 'first_frame' },
+      ],
+      safetyIdentifier: 'must-not-copy',
+    })).toEqual({
+      ratio: '9:16',
+      duration: -1,
+      resolution: '1080p',
+      generate_audio: false,
+      watermark: false,
+      references: [{ type: 'image', role: 'reference_image', url: 'https://example.test/ref.png' }],
+    })
+  })
+
+  it('builds required fields from incomplete stored options instead of casting', () => {
+    expect(seedance2OptionsFromStored({ duration: 8 })).toEqual({
+      ratio: 'adaptive',
+      duration: 8,
+      resolution: '720p',
+      generate_audio: true,
+      watermark: false,
+    })
+  })
+})
+
+describe('withSeedanceRuntimeOptions', () => {
+  it('adds callback and safety metadata only to the submit-time copy', () => {
+    const stored: Seedance2Options = {
+      ratio: '16:9', duration: 5, resolution: '720p', generate_audio: true, watermark: false,
+    }
+
+    expect(withSeedanceRuntimeOptions(stored, '123e4567-e89b-12d3-a456-426614174000', 'https://app.test/callback'))
+      .toEqual({
+        ...stored,
+        safetyIdentifier: '123e4567e89b12d3a456426614174000',
+        callbackUrl: 'https://app.test/callback',
+      })
+    expect(stored).not.toHaveProperty('safetyIdentifier')
+    expect(stored).not.toHaveProperty('callbackUrl')
   })
 })
 

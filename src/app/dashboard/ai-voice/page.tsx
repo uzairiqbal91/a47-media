@@ -24,6 +24,7 @@ export const metadata = {
 }
 
 const SIGNED_URL_TTL_SECONDS = 3600
+const DASHSCOPE_LEGACY_SAMPLE_MODEL = 'qwen3-tts-instruct-flash'
 type ClonePageRow = StudioClonedVoiceServerRow & {
   publisher_id: string
   ref_audio_path: string | null
@@ -84,7 +85,14 @@ export default async function AiVoicePage() {
     .filter((model) => model.available)
     .flatMap((model) => model.voices.map((voice) => ({
       ...voice,
-      sampleUrl: sampleByVoice.get(`${model.provider}:${model.id}:${voice.id}`) ?? null,
+      sampleUrl: sampleByVoice.get(`${model.provider}:${model.id}:${voice.id}`)
+        // The curated Qwen clips predate the Studio's current Flash model. They
+        // share the provider-native voice ID, so retain that identity when
+        // reusing a legacy preview and never cross providers or voices.
+        ?? (model.provider === 'dashscope'
+          ? sampleByVoice.get(`${model.provider}:${DASHSCOPE_LEGACY_SAMPLE_MODEL}:${voice.id}`)
+          : null)
+        ?? null,
     })))
 
   const generations: AiVoiceGeneration[] = (rows ?? []).map((r) => {

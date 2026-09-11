@@ -3,7 +3,7 @@
  * Billing-sensitive: the re-route must keep the SAME row + charge (same cost) and only start the chain
  * on a genuine face-block, escalating an in-progress fallback on any failure, bounded so it can't loop.
  */
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import {
   reconstructRouteInput,
   nextFallback,
@@ -25,17 +25,44 @@ const seedanceOptions = {
 }
 
 /** Chainable mock that captures the .update() payload and returns a claimed row from .maybeSingle(). */
-function mockClient(opts: { claimed?: boolean } = {}) {
+function mockClient(opts: {
+  claimed?: boolean
+  receipt?: { id: string; publisher_id: string; settings: unknown } | null
+  receiptError?: boolean
+  receiptThrows?: boolean
+} = {}) {
   const updates: Record<string, unknown>[] = []
+  const receiptReads: Array<{ select: string; eqs: Record<string, unknown> }> = []
   const b: Record<string, unknown> = {}
-  b.from = () => b
+  b.from = (table: string) => {
+    if (table !== 'media_generation_requests') return b
+    const read = { select: '', eqs: {} as Record<string, unknown> }
+    receiptReads.push(read)
+    const query = {
+      select: (columns: string) => { read.select = columns; return query },
+      eq: (column: string, value: unknown) => { read.eqs[column] = value; return query },
+      maybeSingle: async () => {
+        if (opts.receiptThrows) throw new Error('private database error with sensitive settings')
+        const matches = opts.receipt && Object.entries(read.eqs).every(
+          ([column, value]) => opts.receipt?.[column as 'id' | 'publisher_id'] === value,
+        )
+        return {
+          data: matches ? { settings: opts.receipt?.settings } : null,
+          error: opts.receiptError ? { message: 'private database error with sensitive settings' } : null,
+        }
+      },
+    }
+    return query
+  }
   b.update = (payload: Record<string, unknown>) => { updates.push(payload); return b }
   b.eq = () => b
   b.in = () => b
   b.select = () => b
   b.maybeSingle = () => Promise.resolve({ data: opts.claimed === false ? null : { id: 'row-1' }, error: null })
-  return { client: b as never, updates }
+  return { client: b as never, updates, receiptReads }
 }
+
+afterEach(() => vi.restoreAllMocks())
 
 describe('reconstructRouteInput', () => {
   it('pulls the keyframe (first_frame) + params from a Seedance options blob', () => {
@@ -73,7 +100,67 @@ describe('nextFallback (bounded chain)', () => {
 
 describe('attemptModerationFallback', () => {
   const row = (over: Partial<FallbackRow> = {}): FallbackRow => ({
-    id: 'row-1', model: 'seedance-2-0', provider: 'byteplus', options: seedanceOptions, credit_cost: 6, fallback_stage: 0, ...over,
+    id: 'row-1', publisher_id: 'publisher-1', model: 'seedance-2-0', provider: 'byteplus', options: seedanceOptions, credit_cost: 6, fallback_stage: 0, ...over,
+  })
+
+  it.each([
+    ['Auto', { routingMode: 'auto' }],
+    ['unknown routing mode', { routingMode: 'unexpected' }],
+    ['null routing mode', { routingMode: null }],
+    ['undefined routing mode', { routingMode: undefined }],
+    ['null settings', null],
+    ['array settings', []],
+    ['string settings', 'manual'],
+    ['boolean settings', false],
+    ['numeric settings', 1],
+  ])('blocks %s before any generation mutation', async (_label, settings) => {
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { client, updates, receiptReads } = mockClient({
+      receipt: { id: 'request-1', publisher_id: 'publisher-1', settings },
+    })
+    expect(await attemptModerationFallback(client, row({ media_request_id: 'request-1' }), FACE_BLOCK)).toBe(false)
+    expect(updates).toEqual([])
+    expect(receiptReads).toEqual([{ select: 'settings', eqs: { id: 'request-1', publisher_id: 'publisher-1' } }])
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/request-1|publisher-1|unexpected/)
+  })
+
+  it.each([
+    ['confirmed Manual', { routingMode: 'manual' }],
+    ['legacy settings without routingMode', { duration: 6 }],
+  ])('preserves the chain for %s', async (_label, settings) => {
+    const { client, updates } = mockClient({ receipt: { id: 'request-1', publisher_id: 'publisher-1', settings } })
+    expect(await attemptModerationFallback(client, row({ media_request_id: 'request-1' }), FACE_BLOCK)).toBe(true)
+    expect(updates[0]).toMatchObject({ provider: 'dashscope', fallback_stage: 1 })
+    expect(updates[0]).not.toHaveProperty('credit_cost')
+  })
+
+  it.each([null, undefined])('preserves legacy request ID %s without reading a receipt', async (media_request_id) => {
+    const { client, updates, receiptReads } = mockClient()
+    expect(await attemptModerationFallback(client, row({ media_request_id }), FACE_BLOCK)).toBe(true)
+    expect(updates).toHaveLength(1)
+    expect(receiptReads).toEqual([])
+  })
+
+  it.each([
+    ['missing receipt', {}],
+    ['other owner receipt', { receipt: { id: 'request-1', publisher_id: 'other-publisher', settings: { routingMode: 'manual' } } }],
+    ['query error', { receiptError: true, receipt: { id: 'request-1', publisher_id: 'publisher-1', settings: { routingMode: 'manual' } } }],
+    ['thrown query error', { receiptThrows: true }],
+  ])('fails closed for %s with a redacted log', async (_label, options) => {
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { client, updates } = mockClient(options)
+    expect(await attemptModerationFallback(client, row({ media_request_id: 'request-1' }), FACE_BLOCK)).toBe(false)
+    expect(updates).toEqual([])
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/private|sensitive|request-1|publisher-1/)
+  })
+
+  it('blocks Auto escalation even when already in stage 1', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { client, updates } = mockClient({ receipt: { id: 'request-1', publisher_id: 'publisher-1', settings: { routingMode: 'auto' } } })
+    expect(await attemptModerationFallback(client, row({ media_request_id: 'request-1', fallback_stage: 1 }), OTHER_ERR)).toBe(false)
+    expect(updates).toEqual([])
   })
 
   it('does NOT re-route a NON-face-block failure at stage 0 (genuine failure → caller fails+refunds)', async () => {

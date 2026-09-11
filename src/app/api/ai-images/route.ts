@@ -12,10 +12,12 @@
 export const maxDuration = 300
 
 import { NextRequest, NextResponse } from 'next/server'
+import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   MAX_PROMPT_LENGTH,
   MAX_NEGATIVE_PROMPT_LENGTH,
+  MAX_BATCH_SIZE,
   IMAGE_CREDITS_PER_IMAGE,
   maxBatchFor,
   MAX_REFERENCE_IMAGE_SIZE,
@@ -38,26 +40,69 @@ import { uploadImageToStorage } from '@/lib/ai/image-storage'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { mergeAiImageMetadata, type AiImageMetadataRow } from '@/lib/ai/ai-image-metadata'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
+import {
+  autoImageInputFingerprint,
+  eligibleAutoImageModels,
+  normalizeAutoImageSubmission,
+  type AutoImageInputs,
+  type ImageModelAvailability,
+} from '@/lib/ai/ai-image-auto-plan'
+import { isOwnAiImageReferenceUrl } from '@/lib/ai/upload-url-guard'
 
-/**
- * Validate that a reference image URL comes from THIS project's Supabase storage
- * AND is scoped to the authenticated user's own path. Prevents cross-user access
- * via the public bucket (mirror of the AI-videos `isValidFrameUrl` pattern).
- */
-function isAllowedReferenceUrl(url: string, userId: string): boolean {
-  try {
-    const parsed = new URL(url)
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
-    if (!supabaseUrl) return false
-    const expectedHost = new URL(supabaseUrl).hostname
-    if (parsed.hostname !== expectedHost) return false
-    // Path: /storage/v1/object/(public|sign)/<bucket>/<userId>/...
-    const expectedPrefix = `/storage/v1/object/public/${STORAGE_BUCKET}/${userId}/`
-    const expectedSignedPrefix = `/storage/v1/object/sign/${STORAGE_BUCKET}/${userId}/`
-    return parsed.pathname.startsWith(expectedPrefix) || parsed.pathname.startsWith(expectedSignedPrefix)
-  } catch {
-    return false
+const AutoImagePlanSchema = z.object({
+  version: z.literal(1),
+  inputFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  model: z.enum(VALID_MODELS),
+  aspectRatio: z.string(),
+  quality: z.string(),
+  size: z.string(),
+  imageCount: z.number().int().min(1).max(MAX_BATCH_SIZE),
+  reasonCode: z.enum([
+    'general_quality',
+    'batch_generation',
+    'reference_editing',
+    'prompt_fidelity',
+    'text_rendering',
+    'fast_single_image',
+    'automatic_fallback',
+  ]),
+  reason: z.string(),
+  warnings: z.array(z.string()),
+  estimatedCredits: z.number().int().nonnegative(),
+  source: z.enum(['ai', 'deterministic']),
+  intent: z.enum([
+    'new_image',
+    'reference_edit',
+    'precise_composition',
+    'text_layout',
+    'product_brand',
+    'character_consistency',
+    'fast_draft',
+  ]).optional(),
+}).strict()
+
+const aiImageRequestSchema = z.object({
+  autoPlan: AutoImagePlanSchema.optional(),
+}).passthrough()
+
+function configuredAutoImageModels(): ImageModelAvailability {
+  const seedream = isSeedreamConfigured()
+  const gemini = Boolean(process.env.GEMINI_API_KEY)
+  return {
+    seedream,
+    'seedream-pro': seedream,
+    'gpt-image-2': Boolean(process.env.OPENROUTER_API_KEY),
+    'nano-banana-flash': gemini,
+    'nano-banana-pro': gemini,
   }
+}
+
+function logAutoGenerationRejection(outcome: 'validation_rejected' | 'stale_plan_rejected') {
+  console.info('[ai-image-auto-generation]', {
+    outcome,
+    source: null,
+    selectedModel: null,
+  })
 }
 
 export async function POST(request: NextRequest) {
@@ -69,7 +114,13 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json()
-    const {
+    const parsedRequest = aiImageRequestSchema.safeParse(body)
+    if (!parsedRequest.success) {
+      logAutoGenerationRejection('validation_rejected')
+      return NextResponse.json({ error: 'Invalid image configuration' }, { status: 400 })
+    }
+
+    let {
       prompt,
       size = '2K',
       count = 1,
@@ -81,6 +132,88 @@ export async function POST(request: NextRequest) {
       quality = 'medium',
       gpt_size = '1:1',
     } = body
+
+    const autoPlan = parsedRequest.data.autoPlan
+
+    // Normalize reference images: accept both single URL and array. Auto fingerprints this exact,
+    // ordered list before any model-specific cap can alter it.
+    const rawRefUrls: string[] = Array.isArray(reference_image_urls)
+      ? reference_image_urls
+      : reference_image_url
+        ? [reference_image_url]
+        : []
+
+    if (autoPlan) {
+      if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
+        logAutoGenerationRejection('validation_rejected')
+        return NextResponse.json({ error: 'A prompt is required' }, { status: 400 })
+      }
+      if (prompt.length > MAX_PROMPT_LENGTH) {
+        logAutoGenerationRejection('validation_rejected')
+        return NextResponse.json({ error: `Prompt must be ${MAX_PROMPT_LENGTH} characters or fewer` }, { status: 400 })
+      }
+      if (!Number.isInteger(count) || count < 1 || count > MAX_BATCH_SIZE || !rawRefUrls.every(url => typeof url === 'string')) {
+        logAutoGenerationRejection('validation_rejected')
+        return NextResponse.json({ error: 'Invalid image configuration' }, { status: 400 })
+      }
+
+      const autoInputs: AutoImageInputs = {
+        prompt: prompt.trim(),
+        referenceImages: rawRefUrls,
+        imageCount: count,
+      }
+      if (autoImageInputFingerprint(autoInputs) !== autoPlan.inputFingerprint) {
+        logAutoGenerationRejection('stale_plan_rejected')
+        return NextResponse.json(
+          { error: 'Image configuration is stale. Configure again.' },
+          { status: 409 },
+        )
+      }
+
+      let normalizedAutoPlan: ReturnType<typeof normalizeAutoImageSubmission>
+      try {
+        normalizedAutoPlan = normalizeAutoImageSubmission(autoPlan)
+      } catch {
+        logAutoGenerationRejection('validation_rejected')
+        return NextResponse.json({ error: 'Invalid approved image configuration.' }, { status: 400 })
+      }
+
+      const exactSettings = autoPlan.model === normalizedAutoPlan.model
+        && autoPlan.aspectRatio === normalizedAutoPlan.aspectRatio
+        && autoPlan.quality === normalizedAutoPlan.quality
+        && autoPlan.size === normalizedAutoPlan.size
+        && autoPlan.imageCount === normalizedAutoPlan.imageCount
+        && autoPlan.imageCount === count
+        && autoPlan.estimatedCredits === count * IMAGE_CREDITS_PER_IMAGE
+      if (!exactSettings) {
+        logAutoGenerationRejection('validation_rejected')
+        return NextResponse.json({ error: 'Invalid approved image configuration.' }, { status: 400 })
+      }
+
+      let eligibleModels: ImageModelId[]
+      try {
+        eligibleModels = eligibleAutoImageModels(autoInputs, configuredAutoImageModels())
+          .map(candidate => candidate.model)
+      } catch {
+        logAutoGenerationRejection('validation_rejected')
+        return NextResponse.json({ error: 'Invalid approved image configuration.' }, { status: 400 })
+      }
+      if (!eligibleModels.includes(normalizedAutoPlan.model)) {
+        logAutoGenerationRejection('validation_rejected')
+        return NextResponse.json(
+          { error: 'Approved image configuration is no longer available.' },
+          { status: 400 },
+        )
+      }
+
+      model = normalizedAutoPlan.model
+      size = normalizedAutoPlan.size
+      count = normalizedAutoPlan.imageCount
+      quality = normalizedAutoPlan.quality
+      gpt_size = normalizedAutoPlan.aspectRatio
+      negative_prompt = undefined
+      watermark = false
+    }
 
     // ── Validate model param FIRST (closed enum, before any credit deduction) ──
     if (!(VALID_MODELS as readonly string[]).includes(model)) {
@@ -119,13 +252,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Image generation not configured' }, { status: 503 })
     }
 
-    // Normalize reference images: accept both single URL and array
     const maxRefs = maxReferenceImagesFor(model as ImageModelId)
-    const rawRefUrls: string[] = Array.isArray(reference_image_urls)
-      ? reference_image_urls
-      : reference_image_url
-        ? [reference_image_url]
-        : []
 
     // Pro hard-errors above its cap upstream, so over-cap blocks here (400) rather than
     // silently trimming; GPT keeps its existing silent slice (surgical — UI blocks both).
@@ -136,12 +263,15 @@ export async function POST(request: NextRequest) {
     }
     const refUrls: string[] = rawRefUrls.slice(0, maxRefs)
 
-    // Validate prompt
-    if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
-      return NextResponse.json({ error: 'A prompt is required' }, { status: 400 })
-    }
-    if (prompt.length > MAX_PROMPT_LENGTH) {
-      return NextResponse.json({ error: `Prompt must be ${MAX_PROMPT_LENGTH} characters or fewer` }, { status: 400 })
+    // Keep the legacy Manual validation order unchanged. Auto validated the same fields before
+    // checking its fingerprint and server-side eligibility above.
+    if (!autoPlan) {
+      if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
+        return NextResponse.json({ error: 'A prompt is required' }, { status: 400 })
+      }
+      if (prompt.length > MAX_PROMPT_LENGTH) {
+        return NextResponse.json({ error: `Prompt must be ${MAX_PROMPT_LENGTH} characters or fewer` }, { status: 400 })
+      }
     }
 
     // Validate count — see `maxBatchFor`: GPT Image 2 and Nano Banana models are 1 per request
@@ -155,7 +285,8 @@ export async function POST(request: NextRequest) {
 
     // Validate reference image URLs (SSRF guard + cross-user scoping) — applies to both providers
     for (const refUrl of refUrls) {
-      if (typeof refUrl !== 'string' || !isAllowedReferenceUrl(refUrl, user.id)) {
+      if (typeof refUrl !== 'string' || !isOwnAiImageReferenceUrl(refUrl, user.id)) {
+        if (autoPlan) logAutoGenerationRejection('validation_rejected')
         return NextResponse.json({ error: 'All reference images must be from your own storage' }, { status: 400 })
       }
     }
@@ -281,7 +412,7 @@ export async function POST(request: NextRequest) {
       try {
         sharedRefBase64s = await Promise.all(
           refUrls.map(async (url) => {
-            const res = await fetch(url)
+            const res = await fetch(url, { redirect: 'error' })
             if (!res.ok) throw new Error(`Failed to download reference image: ${res.status}`)
             const buf = Buffer.from(await res.arrayBuffer())
             if (buf.byteLength > MAX_REFERENCE_IMAGE_SIZE) {
@@ -404,6 +535,17 @@ export async function POST(request: NextRequest) {
           dedupeKey: insertedRows[0].id,
           message: `AI Images refund of ${failedCount} credit(s) for failed images THREW`,
           context: { rpc: 'refund_credits', publisherId: user.id, amount: failedCount, error: err instanceof Error ? err.message : String(err) },
+        })
+      }
+    }
+
+    if (autoPlan) {
+      const successfulImages = imageResults.filter(image => image.status === 'completed').length
+      if (successfulImages > 0) {
+        console.info('[ai-image-auto-generation]', {
+          outcome: 'completed',
+          selectedModel: model as ImageModelId,
+          successfulImages,
         })
       }
     }

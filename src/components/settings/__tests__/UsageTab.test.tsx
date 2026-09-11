@@ -56,7 +56,7 @@ describe('UsageTab', () => {
           kind: 'video',
           prompt: 'A quiet cinematic interview in a sunlit studio.',
           negativePrompt: null,
-          settings: { model: 'seedance-2-0', duration: 5, resolution: '720p' },
+          settings: { model: 'gpt-image-2', duration: 5, resolution: '720p' },
         },
       }))
     vi.stubGlobal('fetch', fetchMock)
@@ -71,6 +71,10 @@ describe('UsageTab', () => {
     expect(await screen.findByText('A quiet cinematic interview in a sunlit studio.')).toBeInTheDocument()
     expect(fetchMock).toHaveBeenLastCalledWith('/api/credits/transactions/credit-request-1')
     expect(detailsButton).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: 'Hide request details' })).toBeInTheDocument()
+    expect(screen.getByText('Original request')).toBeInTheDocument()
+    expect(screen.getByText('Model: GPT Image 2 · Duration: 5 · Resolution: 720p')).toBeInTheDocument()
+    expect(screen.queryByText(/gpt-image-2/i)).not.toBeInTheDocument()
   })
 
   it('explains when a linked request has no retained details', async () => {

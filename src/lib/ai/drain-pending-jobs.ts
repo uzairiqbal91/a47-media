@@ -15,9 +15,8 @@
  */
 
 import { SupabaseClient } from '@supabase/supabase-js'
-import { submitSeedanceJob, submitSeedance2Job } from '@/lib/ai/ai-video-providers'
+import { seedance2OptionsFromStored, submitSeedanceJob, submitSeedance2Job, withSeedanceRuntimeOptions, type SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { withConstraintTail } from '@/lib/ai/seedance-prompt-kit'
-import type { SeedanceOptions, Seedance2Options } from '@/lib/ai/ai-video-providers'
 import { isModelReadyForSubmission, isSeedance2, isValidModelId, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { submitWanJob, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
 import type { WanModel } from '@/lib/ai/dashscope-video-provider'
@@ -122,7 +121,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
   // slots is skipped below and stays pending for the next cycle.
   const { data: pendingRows, error } = await client
     .from('ai_video_generations')
-    .select('id, publisher_id, prompt, negative_prompt, model, provider, options, credit_cost, fallback_stage')
+    .select('id, publisher_id, media_request_id, prompt, negative_prompt, model, provider, options, credit_cost, fallback_stage')
     .eq('status', 'pending')
     .is('external_task_id', null)
     .order('created_at', { ascending: true })
@@ -183,7 +182,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       }
 
       const opts = (row.options && typeof row.options === 'object')
-        ? row.options as Record<string, unknown>
+        ? { ...(row.options as Record<string, unknown>) }
         : {}
 
       // Ensure a webhook callback. NOTHING stores callbackUrl in options any more — the AI
@@ -209,7 +208,16 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           if (!modelConfig) {
             throw new Error(`Unknown Seedance 2.0 model slug: ${row.model}`)
           }
-          taskId = await submitSeedance2Job(modelConfig.modelId, withConstraintTail(row.prompt), opts as unknown as Seedance2Options, apiKey)
+          taskId = await submitSeedance2Job(
+            modelConfig.modelId,
+            withConstraintTail(row.prompt),
+            withSeedanceRuntimeOptions(
+              seedance2OptionsFromStored(opts),
+              row.publisher_id,
+              typeof opts.callbackUrl === 'string' ? opts.callbackUrl : undefined,
+            ),
+            apiKey,
+          )
         } else {
           const seedanceOpts = { ratio: '16:9', duration: 5, resolution: '720p', generate_audio: true, watermark: false, ...opts } as SeedanceOptions
           taskId = await submitSeedanceJob(row.prompt, seedanceOpts, row.negative_prompt, apiKey)

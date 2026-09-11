@@ -51,6 +51,44 @@ describe('submit-result contract', () => {
 })
 
 describe('CreationSheet', () => {
+  it('can keep an accepted intermediate submission open while clearing an earlier refusal', async () => {
+    const user = userEvent.setup()
+
+    function IntermediateHarness() {
+      const [open, setOpen] = useState(true)
+      const [attempt, setAttempt] = useState(0)
+      return (
+        <CreationSheet
+          open={open}
+          onOpenChange={setOpen}
+          title="New image"
+          description="Configure before generating."
+          triggerLabel="Create image"
+        >
+          {(submit) => (
+            <button
+              type="button"
+              onClick={() => submit(
+                async () => attempt === 0 ? submitRefused('Configuration unavailable') : submitAccepted(),
+                { dismissOnAccepted: false },
+              ).then(() => setAttempt(previous => previous + 1))}
+            >
+              Configure
+            </button>
+          )}
+        </CreationSheet>
+      )
+    }
+
+    render(<IntermediateHarness />)
+    await user.click(screen.getByRole('button', { name: 'Configure' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('Configuration unavailable')
+
+    await user.click(screen.getByRole('button', { name: 'Configure' }))
+    expect(screen.getByRole('dialog', { name: 'New image' })).toBeVisible()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
   it('renders nothing of the form until the trigger is tapped', () => {
     render(<Harness result={submitAccepted} />)
 
