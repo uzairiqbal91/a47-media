@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 import {
+  END_CARD_NARRATIVE_JOB,
   compileCarouselGenerationCopyContracts,
   resolveCarouselCopySlots,
   evaluateCarouselCopyContract,
@@ -81,6 +82,28 @@ describe('evaluateCarouselCopyFit', () => {
     expect(contracts[1].headline.maxWords).toBeGreaterThan(0)
     expect(contracts[1].body.textMode).toBe('complete_prose')
     expect(contracts[2].kind).toBe('receipt')
+  })
+
+  it('ENG-609 — with endCard the last contract is the close_cta closer and the cover carries the whole fact', () => {
+    const contracts = compileCarouselGenerationCopyContracts(DEFAULT_CAROUSEL_STYLE_PROFILE, 2, { endCard: true })
+    expect(contracts).toHaveLength(2)
+    expect(contracts[0]).toMatchObject({ position: 1, kind: 'cover' })
+    expect(contracts[0].narrativeJob).toMatch(/COMPLETE fact/)
+    expect(contracts[1]).toMatchObject({ position: 2, kind: 'close', archetypeRole: 'close_cta' })
+    expect(contracts[1].narrativeJob).toBe(END_CARD_NARRATIVE_JOB)
+    expect(contracts[1].body.textMode).toBe('cta')
+
+    // Without the flag, the same two-slide deck is an ordinary story carousel.
+    const plain = compileCarouselGenerationCopyContracts(DEFAULT_CAROUSEL_STYLE_PROFILE, 2)
+    expect(plain[1].narrativeJob).not.toBe(END_CARD_NARRATIVE_JOB)
+    expect(plain[0].narrativeJob).not.toMatch(/COMPLETE fact/)
+  })
+
+  it('ENG-609 — a one-slide deck has no room for an end card and gets none', () => {
+    const contracts = compileCarouselGenerationCopyContracts(DEFAULT_CAROUSEL_STYLE_PROFILE, 1, { endCard: true })
+    expect(contracts).toHaveLength(1)
+    expect(contracts[0].kind).toBe('cover')
+    expect(contracts[0].narrativeJob).not.toBe(END_CARD_NARRATIVE_JOB)
   })
 
   it('passes reference information patterns to copy generation without reference facts', () => {

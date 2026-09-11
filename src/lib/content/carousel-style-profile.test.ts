@@ -7,6 +7,7 @@ import {
   isCarouselStyleProfileReady,
   normalizeCarouselReferenceSequence,
   resolveCarouselReferenceEntry,
+  resolveCarouselSlideTextSlots,
   sanitizeCarouselStyleVisionOutput,
   withWebsitePaletteEvidence,
 } from '@/lib/content/carousel-style-profile'
@@ -133,6 +134,68 @@ describe('carouselStyleProfileSchema', () => {
       kind: 'close',
       styleArchetypeRole: 'close_cta',
     })?.position).toBe(3)
+  })
+
+  describe('ENG-609 — the brand end card borrows the reference deck\'s closer', () => {
+    const sevenSlideDeck = () => carouselStyleProfileSchema.parse({
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceKind: 'complete_carousel',
+      referenceCount: 7,
+      referenceSequence: [
+        { position: 1, archetypeId: 'cover', slideClass: 'cover' },
+        { position: 2, archetypeId: 'text-editorial', slideClass: 'content' },
+        { position: 3, archetypeId: 'photo-explainer', slideClass: 'content' },
+        { position: 4, archetypeId: 'photo-explainer', slideClass: 'content' },
+        { position: 5, archetypeId: 'text-editorial', slideClass: 'content' },
+        { position: 6, archetypeId: 'photo-explainer', slideClass: 'content' },
+        { position: 7, archetypeId: 'close-cta', slideClass: 'closing' },
+      ],
+    })
+
+    it('a two-slide card against a seven-slide deck: cover → the card, the closer → the end card', () => {
+      const profile = sevenSlideDeck()
+      expect(resolveCarouselReferenceEntry(profile, { position: 1, kind: 'cover' })?.position).toBe(1)
+      // prod b0840a1f (2026-09-10): position matching gave slide 2 the deck's SECOND slide.
+      expect(resolveCarouselReferenceEntry(profile, {
+        position: 2,
+        kind: 'close',
+        styleArchetypeRole: 'close_cta',
+      })?.position).toBe(7)
+    })
+
+    it('an ordinary two-slide carousel keeps position matching — the closer is the end card\'s alone', () => {
+      const profile = sevenSlideDeck()
+      expect(resolveCarouselReferenceEntry(profile, { position: 2, kind: 'close' })?.position).toBe(2)
+    })
+
+    it('a deck with no classified closer lends its LAST slide', () => {
+      const profile = carouselStyleProfileSchema.parse({
+        ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+        referenceKind: 'complete_carousel',
+        referenceCount: 5,
+        referenceSequence: [
+          { position: 1, archetypeId: 'cover', slideClass: 'cover' },
+          { position: 2, archetypeId: 'text-editorial', slideClass: 'content' },
+          { position: 3, archetypeId: 'photo-explainer', slideClass: 'content' },
+          { position: 4, archetypeId: 'text-editorial', slideClass: 'content' },
+          { position: 5, archetypeId: 'photo-explainer', slideClass: 'content' },
+        ],
+      })
+      expect(resolveCarouselReferenceEntry(profile, {
+        position: 2,
+        kind: 'close',
+        styleArchetypeRole: 'close_cta',
+      })?.position).toBe(5)
+      // …but the end card stays a close_cta: the borrowed slide lends geometry, not its role. A
+      // photo-explainer role here would persist a role the settlement gate cannot recognise and
+      // ask the writer for complete prose on a "Follow us" line.
+      const slots = resolveCarouselSlideTextSlots(profile, {
+        position: 2,
+        kind: 'close',
+        styleArchetypeRole: 'close_cta',
+      })
+      expect(slots.archetype.role).toBe('close_cta')
+    })
   })
 
   it('clamps vision measurements instead of discarding an otherwise valid profile', () => {

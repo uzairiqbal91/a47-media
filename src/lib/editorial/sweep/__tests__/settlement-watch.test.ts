@@ -439,6 +439,76 @@ describe('the settlement watch records a slide-count divergence', () => {
   })
 })
 
+describe('ENG-609 — the settlement watch records a single card with no brand end card', () => {
+  const singleCard = (lastRole: string | undefined) => carousel({
+    generated_image_urls: ['https://cdn.test/slide-1.png', 'https://cdn.test/slide-2.png'],
+    carousel_copy: {
+      slides: [
+        { position: 1, copy_policy: { archetype_role: 'cover' } },
+        { position: 2, ...(lastRole ? { copy_policy: { archetype_role: lastRole } } : {}) },
+      ],
+      render_metadata: {
+        renderer: 'html_css',
+        qa_snapshot: qaSnapshot({ renderedCount: 2, expectedCount: 2 }),
+      },
+    },
+  })
+
+  it('records the event and STILL marks the piece made — the gate does not fail on this yet', async () => {
+    // Every single card made before ENG-609 has this shape: cover + a story "takeaway" slide.
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [making({ format: 'single_card', slide_count: 2 })],
+      agentTasks: [task()],
+      runs: [run()],
+      contentOutputs: [singleCard('text_editorial')],
+    })
+
+    await runSettlementWatch(await buildContext(db))
+
+    const missing = eventsOfType(db, 'end_card_missing')
+    expect(missing).toHaveLength(1)
+    expect(missing[0].payload).toMatchObject({ delivered_role: 'text_editorial', content_output_id: 'out-1' })
+    expect(eventsOfType(db, 'made')).toHaveLength(1)
+    expect(eventsOfType(db, 'format_mismatch')).toHaveLength(0)
+  })
+
+  it('records nothing when the second slide IS the brand end card', async () => {
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [making({ format: 'single_card', slide_count: 2 })],
+      agentTasks: [task()],
+      runs: [run()],
+      contentOutputs: [singleCard('close_cta')],
+    })
+
+    await runSettlementWatch(await buildContext(db))
+
+    expect(eventsOfType(db, 'end_card_missing')).toHaveLength(0)
+    expect(eventsOfType(db, 'made')).toHaveLength(1)
+  })
+
+  it('checkFormat reads the DELIVERED role, and treats a slide with no policy as missing', () => {
+    const base = { id: 'out-1', video_url: null, review_status: 'draft' }
+    expect(checkFormat({
+      ...base,
+      generated_image_urls: ['a', 'b'],
+      carousel_copy: { slides: [{ position: 1 }, { position: 2, copy_policy: { archetype_role: 'close_cta' } }] },
+    }, 'single_card')).toMatchObject({ ok: true })
+    expect(checkFormat({
+      ...base,
+      generated_image_urls: ['a', 'b'],
+      carousel_copy: { slides: [1, 2] },
+    }, 'single_card')).toMatchObject({ ok: true, endCardMissing: { delivered_role: null } })
+    // A carousel is never asked for an end card, so it never reports one missing.
+    expect(checkFormat({
+      ...base,
+      generated_image_urls: ['a', 'b', 'c'],
+      carousel_copy: { slides: [1, 2, 3] },
+    }, 'carousel')).not.toHaveProperty('endCardMissing')
+  })
+})
+
 describe('checkFormat — the requested slide count', () => {
   const carousel = (images: number) => ({
     id: 'co-1',

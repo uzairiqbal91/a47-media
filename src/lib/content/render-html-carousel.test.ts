@@ -103,6 +103,28 @@ describe('formatCarouselReferenceDate', () => {
 })
 
 describe('selectCarouselSlideArchetype', () => {
+  it('ENG-609 — a persisted brand end card is the closer, before any photo or word-guessing', () => {
+    // The end card's headline is a question with no follow/save/share word in it, and a matcher
+    // that slipped a photo onto it would otherwise flip it to photo_explainer.
+    expect(selectCarouselSlideArchetype(DEFAULT_CAROUSEL_STYLE_PROFILE, {
+      position: 2,
+      kind: 'close',
+      headline: 'Staying longer than you planned?',
+      body: 'Follow us for more news and stories.',
+      resolvedImageUrl: 'https://example.com/slipped-through.jpg',
+      styleArchetypeRole: 'close_cta',
+    })).toEqual({ id: 'close-cta', role: 'close_cta', reason: 'brand_end_card' })
+
+    // Without the persisted role, a closing slide is still read from its words — the existing
+    // path, unchanged: a story takeaway stays a content slide.
+    expect(selectCarouselSlideArchetype(DEFAULT_CAROUSEL_STYLE_PROFILE, {
+      position: 2,
+      kind: 'close',
+      headline: 'The shift is real',
+      body: 'Businesses built. Kids in schools. A life that is harder to leave.',
+    }).role).toBe('text_editorial')
+  })
+
   it('maps slides by content role and media rather than carousel index', () => {
     expect(selectCarouselSlideArchetype(DEFAULT_CAROUSEL_STYLE_PROFILE, {
       position: 1,

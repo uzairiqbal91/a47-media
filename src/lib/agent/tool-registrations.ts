@@ -210,6 +210,18 @@ const currentPipelineInputShape = {
   acknowledge_style_count_mismatch: z.boolean().optional().describe(
     'Set true only after the operator explicitly chooses brand_adapted despite being told that a different target_slides count cannot match the selected reference position-for-position.',
   ),
+  /**
+   * ENG-609 — the brand end card. Optional and v2-only, like `language` above: a pure widening,
+   * so every recorded v2 call still validates. A plain `z.boolean()` on purpose — this file ships
+   * in the Workflow bundle and the tool set is one provider payload (no composition, PR #609).
+   *
+   * The executors ALSO read "single card" out of `format_description`
+   * (`descriptionAsksForSingleCard`), so a model that says the words and forgets the flag still
+   * delivers the shape — the QA-022 lesson, applied before it repeats.
+   */
+  end_card: z.boolean().optional().describe(
+    'Carousels only. true when the LAST slide must be the brand end card: the logo, a one-line follow / call-to-action question, and NO facts. A "single card" is target_slides 2 + end_card true — slide 1 is the card (headline + the complete fact), slide 2 the end card. Omit for an ordinary carousel; never set it with target_slides 1.',
+  ),
 }
 const legacyPipelineInputSchema = z.object({
   ...pipelineInputShape,
@@ -252,7 +264,7 @@ const currentPipelineInputSchema = z.preprocess(
   z.object({
     ...currentPipelineInputShape,
     modality: z.enum(['text', 'carousel', 'audio', 'image']).describe(
-      'Which generation machinery runs. Exactly one of: "text" (ANY written form — article, script, caption, poem, newsletter, thread), "carousel" (multi-slide graphic), "image" (one graphic/infographic), "audio" (podcast/voice piece). "article" is NOT a modality — it is a text_kind. This tool never produces a video file.',
+      'Which generation machinery runs. Exactly one of: "text" (ANY written form — article, script, caption, poem, newsletter, thread), "carousel" (one or more square social slides — a one-slide post is "carousel" with target_slides 1; a "single card" is "carousel" with target_slides 2 and end_card true), "image" (the standalone tall 9:16 infographic, a different renderer — never for a one-slide social post), "audio" (podcast/voice piece). "article" is NOT a modality — it is a text_kind. This tool never produces a video file.',
     ),
     text_kind: pipelineTextKind.optional(),
   })
@@ -525,12 +537,13 @@ export function createAgentToolRegistry(
       // has to guess at from a nameless rejection.
       description:
         'Generate content from an article through the full pipeline. THE FORM, IN FULL:\n'
-        + '- modality (REQUIRED) — exactly one of "text" | "carousel" | "image" | "audio". "text" is ANY written form (article, script, caption, poem, newsletter, thread); "carousel" is a multi-slide graphic; "image" is a single graphic/infographic; "audio" is a podcast/voice piece.\n'
+        + '- modality (REQUIRED) — exactly one of "text" | "carousel" | "image" | "audio". "text" is ANY written form (article, script, caption, poem, newsletter, thread); "carousel" is one or more square social slides — a one-slide post is "carousel" with target_slides 1, and a "single card" is "carousel" with target_slides 2 and end_card true (the card, then the brand end card); "image" is the standalone tall 9:16 infographic, a different renderer that never serves a one-slide social post; "audio" is a podcast/voice piece.\n'
         + '- text_kind — when modality is "text" you MUST also pass text_kind: "article" | "non_article". "article" is a text_kind, NEVER a modality.\n'
         + '- format_description (REQUIRED) — WHAT to produce, in your words, as specifically as the operator expressed it.\n'
         + '- instructions (optional) — HOW to write it: the angle, tone, structure, hook, reading level and length guidance, in the operator\'s own terms. There is NO separate angle parameter; craft direction goes here.\n'
         + '- target_words / target_slides / target_seconds (optional) — numeric targets. For carousel counts use target_slides only; never use carousel_slide_count.\n'
-        + 'Pass no other fields: any key not listed above is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
+        + '- end_card (optional, carousels only) — true when the last slide is the brand end card (logo, a follow / call-to-action question, no facts). Required for a "single card".\n'
+        + 'Optional fields the schema also accepts: article_id, language, reference_images, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
       inputSchema: currentPipelineInputSchema,
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: 1, timeoutMs: 300_000, retry: 'observe_existing',

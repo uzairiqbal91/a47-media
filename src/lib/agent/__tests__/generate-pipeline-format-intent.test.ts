@@ -282,6 +282,104 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
     expect(arg.formatIntent).toMatchObject({ modality: 'carousel', slides: 5 })
   })
 
+  describe('ENG-609 — the brand end card', () => {
+    it('end_card: true reaches the pipeline as intent.endCard on a carousel', async () => {
+      const res = await executeAgentTool(
+        'generate_full_pipeline',
+        {
+          article_id: 'news-1',
+          modality: 'carousel',
+          format_description: 'a 2-slide card on the gold price',
+          target_slides: 2,
+          end_card: true,
+        },
+        WS,
+        USER,
+        makeClient(),
+      )
+      expect(res.error).toMatch(/^Content generation could not be prepared\. Reference: /)
+      const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+      expect(arg.formatIntent).toMatchObject({ modality: 'carousel', slides: 2, endCard: true })
+    })
+
+    it('the words "single card" set the end card and the count when the model forgets both', async () => {
+      // The QA-022 shape, before it repeats: the routine's directive says "single card" and the
+      // model writes it into format_description but omits end_card and target_slides.
+      const res = await executeAgentTool(
+        'generate_full_pipeline',
+        {
+          article_id: 'news-1',
+          modality: 'carousel',
+          format_description: 'A single card for the daily_brief bucket on UAE weather',
+        },
+        WS,
+        USER,
+        makeClient(),
+      )
+      expect(res.error).toMatch(/^Content generation could not be prepared\. Reference: /)
+      const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+      expect(arg.formatIntent).toMatchObject({ modality: 'carousel', slides: 2, endCard: true })
+    })
+
+    it('a "single-page carousel" is one slide with NO end card', async () => {
+      const res = await executeAgentTool(
+        'generate_full_pipeline',
+        {
+          article_id: 'news-1',
+          modality: 'carousel',
+          format_description: 'a single-page carousel on the gold price',
+          target_slides: 1,
+        },
+        WS,
+        USER,
+        makeClient(),
+      )
+      expect(res.error).toMatch(/^Content generation could not be prepared\. Reference: /)
+      const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+      expect(arg.formatIntent).toMatchObject({ modality: 'carousel', slides: 1 })
+      expect(arg.formatIntent).not.toHaveProperty('endCard')
+    })
+
+    it('refuses end_card on a one-slide deck before preparing a run', async () => {
+      const res = await executeAgentTool(
+        'generate_full_pipeline',
+        {
+          article_id: 'news-1',
+          modality: 'carousel',
+          format_description: 'one image on the gold price',
+          target_slides: 1,
+          end_card: true,
+        },
+        WS,
+        USER,
+        makeClient(),
+      )
+      expect(res.success).toBe(false)
+      expect(res.error).toMatch(/end_card needs at least 2 slides/)
+      expect(prepareRunMock).not.toHaveBeenCalled()
+    })
+
+    it('end_card is inert on a non-carousel modality', async () => {
+      const res = await executeAgentTool(
+        'generate_full_pipeline',
+        {
+          article_id: 'news-1',
+          modality: 'text',
+          text_kind: 'non_article',
+          format_description: 'a single card caption',
+          end_card: true,
+        },
+        WS,
+        USER,
+        makeClient(),
+      )
+      expect(res.error).toMatch(/^Content generation could not be prepared\. Reference: /)
+      const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+      expect(arg.formatIntent).not.toHaveProperty('endCard')
+      expect(arg.formatIntent).not.toHaveProperty('slides')
+    })
+  })
+
   it('requires explicit acknowledgement before accepting a brand-adapted count', async () => {
     const res = await executeAgentTool(
       'generate_full_pipeline',

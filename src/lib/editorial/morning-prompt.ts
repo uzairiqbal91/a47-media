@@ -314,7 +314,7 @@ export const MORNING_SYSTEM_PROMPT = [
   'Break ties by VARIETY: prefer the story that adds a bucket the last three days lack.',
   '',
   'THE FORMAT LADDER. Information density is the ladder; footage availability is the switch.',
-  '  single_card  one fact, one number, short reporting news — complete on one slide',
+  '  single_card  one fact, one number, short reporting news — the complete fact on ONE card, posted with the brand end card (2 slides)',
   '  carousel     several facts, changes, timings, a list, tiers and prices — 5 to 7 slides',
   /**
    * ENG-603 (U9) — the video rungs come OFF the ladder while the sprint is carousel-only.

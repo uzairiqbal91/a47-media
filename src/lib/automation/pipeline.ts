@@ -494,7 +494,12 @@ export async function generateStoryboardForRun(
   const intentLength = storyboardIntent
     ? [
         operatorWords ? `~${operatorWords} words` : null,
-        storyboardIntent.slides ? `${storyboardIntent.slides} slides` : null,
+        // ENG-609 — the end card is not a story slide, so the storyboard plans one section fewer.
+        storyboardIntent.slides
+          ? storyboardIntent.endCard && storyboardIntent.slides >= 2
+            ? `${storyboardIntent.slides} slides: ${storyboardIntent.slides - 1} story slide(s) + the brand end card (no facts on it)`
+            : `${storyboardIntent.slides} slides`
+          : null,
         storyboardIntent.seconds ? `~${storyboardIntent.seconds}s` : null,
       ]
         .filter(Boolean)
@@ -1128,6 +1133,14 @@ export async function generateContentForRun(
       mismatchAcknowledged: intent?.carouselStyleMismatchAcknowledged,
     })
     const slideCount = styleContract.slideCount
+    /**
+     * ENG-609 — the brand end card. `intent.endCard` comes through `readFormatIntent`, which only
+     * keeps it on a carousel; a one-slide deck has no room for it and gets none. Position N's copy
+     * contract becomes the close_cta closer (`compileCarouselGenerationCopyContracts`), the writer
+     * is told the last slide carries no facts, and the persisted `copy_policy.archetype_role` is
+     * what the renderer and the settlement gate read back.
+     */
+    const endCard = intent?.endCard === true && slideCount >= 2
     const brandStyleProfile = await resolveCarouselStyleProfile(carouselBrand, client)
     /**
      * ENG-515 (2a) — an attachment sets the selected references aside for COPY too.
@@ -1148,7 +1161,11 @@ export async function generateContentForRun(
     const styleProfile = pipelineAdHocReferences.length > 0
       ? referenceLedStyleProfile(brandStyleProfile)
       : brandStyleProfile
-    const generationCopyContracts = compileCarouselGenerationCopyContracts(styleProfile, slideCount)
+    const generationCopyContracts = compileCarouselGenerationCopyContracts(
+      styleProfile,
+      slideCount,
+      { endCard },
+    )
     const generationCopyContractPrompt = formatCarouselGenerationCopyContracts(
       generationCopyContracts,
     )
@@ -1212,7 +1229,9 @@ ${carouselFormatGuidance}## OUTPUT — return ONLY this JSON:
 ${generationCopyContractPrompt}
 
 Rules:
-- EXACTLY ${slideCount} slide(s). Slide 1 is the hook. The final slide completes the story;${referencesGovernCopy ? ' only make it a call to action when the selected reference style actually contains a CTA/outro.' : ' make it a call to action only when the story genuinely calls for one.'}
+- EXACTLY ${slideCount} slide(s). Slide 1 is the hook. ${endCard
+  ? `Slide ${slideCount} is the BRAND END CARD: a one-line question echoing the caption's call to action as its headline, a short follow / download line as its body, and NO facts, numbers, names or claims from the story. Slide ${slideCount - 1} is therefore the LAST story slide and must complete the story on its own.`
+  : `The final slide completes the story;${referencesGovernCopy ? ' only make it a call to action when the selected reference style actually contains a CTA/outro.' : ' make it a call to action only when the story genuinely calls for one.'}`}
 ${selectedStyleRule}
 - Headlines are short and punchy; bodies are plain, factual, on-brand. No markdown, no emojis in headlines.
 - Every highlight_phrase must occur verbatim inside its headline and identify the new story's key entity, outcome, statistic, or action. Never choose filler and never reuse highlighted words from the style reference.
@@ -1235,6 +1254,18 @@ ${selectedStyleRule}
     const parsed = parseAIResponse(copyResponse)
     if (!parsed || !Array.isArray(parsed.slides)) {
       throw new Error('Failed to parse carousel copy: AI returned invalid JSON')
+    }
+    // ENG-609 — the one predictable miscount. Told the last slide carries no story, a writer may
+    // hand back only the story slides. That is not a wrong deck, it is a missing closer, and the
+    // closer needs nothing from the article — so it is supplied here rather than thrown at. The
+    // throw below is a killed step retried at the 300 s ceiling until the turn's budget is gone
+    // (`format-intent.ts`, ENG-427): a credit and twenty minutes for a slide with no facts on it.
+    if (endCard && parsed.slides.length === slideCount - 1) {
+      parsed.slides.push({
+        headline: 'Want more stories like this?',
+        highlight_phrase: '',
+        body: 'Follow us for more news and stories.',
+      })
     }
     if (parsed.slides.length !== slideCount) {
       throw new Error(
@@ -1288,6 +1319,7 @@ ${selectedStyleRule}
         source,
         position: index + 1,
         totalSlides: slideCount,
+        endCard,
         profile: styleProfile,
         articleTitle: news?.title || 'Untitled Article',
         articleSummary: news?.deep_research_article || news?.summary || '',
