@@ -137,6 +137,12 @@ function mockFetch(ctx: Record<string, unknown>) {
         }),
       }
     }
+    // ENG-603 (U9) — the first card. Routed by URL before the generic POST branch, for the same
+    // reason the handle check is: "add a feed" is a POST too, and answering run-now with a feed
+    // payload would make the first card look like it succeeded in every test.
+    if (init?.method === 'POST' && String(url).includes('/today/run-now')) {
+      return runNowResponse ?? { ok: true, json: async () => ({ outcome: 'proposed' }) }
+    }
     if (init?.method === 'POST') {
       return { ok: true, json: async () => ({ feed: { id: 'new-feed' } }) }
     }
@@ -149,6 +155,9 @@ function normaliseTestHandle(raw: string): string {
   const bare = raw.trim().replace(/^@+/, '').toLowerCase()
   return bare ? `@${bare}` : ''
 }
+
+/** ENG-603 — override for `POST /today/run-now`. Null means "it worked". Cleared between tests. */
+let runNowResponse: { ok: boolean; status?: number; json: () => Promise<unknown> } | null = null
 
 /** Per-handle overrides for the check endpoint. Cleared between tests. */
 const checkResponses = new Map<string, { ok?: boolean; body: Record<string, unknown> }>()
@@ -197,6 +206,7 @@ async function ready() {
 beforeEach(() => {
   vi.clearAllMocks()
   checkResponses.clear()
+  runNowResponse = null
   setViewport(false)
   mockFetch(context())
 })
@@ -463,7 +473,10 @@ describe('the default path is SEVEN taps and no typing', () => {
     expect(screen.getByText(/Added Khaleej Times/)).toBeInTheDocument()
     expect(screen.getByText(/brand book now carries 4 off-limits lines/)).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: /Go to Today/ }))
+    // ENG-603 — the exit relabels once the first card is made, because by then it is not a
+    // generic destination, it is the thing they just watched being built.
+    const exit = await screen.findByRole('button', { name: /See your first card/ })
+    fireEvent.click(exit)
     expect(push).toHaveBeenCalledWith(`/w/${WS}/today`)
   })
 })
@@ -833,5 +846,114 @@ describe('a watched account names its platform (ENG-598)', () => {
       screen.getByText(handle).parentElement?.textContent ?? ''
     expect(rowLabel('@deadline')).toContain('Instagram')
     expect(rowLabel('@varietymagazine')).toContain('TikTok')
+  })
+})
+
+/**
+ * ENG-603 (U9) — a card on Save.
+ *
+ * Andre, 2026-09-10: *"when the user clicks save and start, a today's card should be generated
+ * regardless of what time it is. This is so that the user can see something happening right away
+ * after onboarding."*
+ *
+ * A client who finished setup at 3pm previously saw nothing until tomorrow — the product looked
+ * inert at the exact moment they were deciding whether it works.
+ */
+describe('the first card is made on Save (ENG-603)', () => {
+  const finishSetup = async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    for (const name of [/^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Review$/, /^Save and start$/]) {
+      fireEvent.click(screen.getByRole('button', { name }))
+    }
+    await screen.findByRole('heading', { name: 'Your newsroom is set up' })
+  }
+
+  it('calls the SAME route the cron path uses, and says what is happening', async () => {
+    // Held open so the running state can be observed rather than raced past.
+    let release!: () => void
+    runNowResponse = {
+      ok: true,
+      json: async () => ({ outcome: 'proposed' }),
+    }
+    const held = new Promise<void>((resolve) => { release = resolve })
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && String(url).includes('/today/run-now')) {
+        await held
+        return { ok: true, json: async () => ({ outcome: 'proposed' }) }
+      }
+      if (init?.method === 'PUT') {
+        return {
+          ok: true,
+          json: async () => ({ routine: savedRoutine, feedChanges: [], guideline: { status: 'no_guideline' } }),
+        }
+      }
+      return { ok: true, json: async () => context({}) }
+    })
+
+    await finishSetup()
+
+    // ⚠ A real sentence with a real number — "a dead spinner" is the thing this replaces.
+    expect(await screen.findByText(/Reading your sources and choosing today’s stories/)).toBeInTheDocument()
+    expect(screen.getByText(/about a minute/)).toBeInTheDocument()
+    // And the exit is never hidden behind it: a saved routine plus a working Today page is a
+    // recoverable state, not a trap.
+    expect(screen.getByRole('button', { name: /Go to Today/ })).toBeInTheDocument()
+
+    release()
+    expect(await screen.findByRole('button', { name: /See your first card/ })).toBeInTheDocument()
+
+    const call = fetchMock.mock.calls.find(([u, i]) =>
+      (i as RequestInit | undefined)?.method === 'POST' && String(u).includes('/today/run-now'))
+    expect(call).toBeDefined()
+    expect(String(call![0])).toBe(`/api/w/${WS}/today/run-now`)
+  })
+
+  it('⚠ treats 409 as SUCCESS — the card exists, which is the point', async () => {
+    // "Today already has a plan" means the client has their card. Showing an error for a card they
+    // already have would be a false alarm on the one screen that must inspire confidence.
+    runNowResponse = { ok: false, status: 409, json: async () => ({ error: 'Today already has a plan.' }) }
+    await finishSetup()
+
+    expect(await screen.findByRole('button', { name: /See your first card/ })).toBeInTheDocument()
+    expect(screen.queryByText(/could not be made/)).not.toBeInTheDocument()
+  })
+
+  it('fails VISIBLY with a way to try again, never a blank screen', async () => {
+    runNowResponse = { ok: false, status: 500, json: async () => ({ error: 'The morning run broke.' }) }
+    await finishSetup()
+
+    expect(await screen.findByText(/Your first card could not be made/)).toBeInTheDocument()
+    expect(screen.getByText(/The morning run broke\./)).toBeInTheDocument()
+    // ⚠ It says the routine is safe. A failed first card must not read as a failed setup.
+    expect(screen.getByText(/routine is saved either way/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Go to Today/ })).toBeInTheDocument()
+
+    // Retry calls it again and can recover.
+    runNowResponse = { ok: true, json: async () => ({ outcome: 'proposed' }) }
+    fireEvent.click(screen.getByRole('button', { name: /Try again/ }))
+    expect(await screen.findByRole('button', { name: /See your first card/ })).toBeInTheDocument()
+  })
+
+  it('⚠ an EDIT never makes a card — only "Save and start" does', async () => {
+    /**
+     * Editing a routine at lunchtime must not re-plan the day. Today's card may already carry the
+     * client's decisions, and `run-now` would 409 anyway — but firing it at all would show an
+     * existing client a progress line about a card they are not getting.
+     */
+    mockFetch(context({ routine: savedRoutine }))
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await screen.findByRole('heading', { name: 'Your daily routine' })
+    for (let i = 0; i < 5; i += 1) fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Review$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Save changes$/ }))
+
+    await screen.findByRole('heading', { name: 'Routine updated' })
+    expect(screen.getByText(/next morning card will use these settings/)).toBeInTheDocument()
+    expect(screen.queryByText(/Reading your sources/)).not.toBeInTheDocument()
+    expect(
+      fetchMock.mock.calls.some(([u, i]) =>
+        (i as RequestInit | undefined)?.method === 'POST' && String(u).includes('/today/run-now')),
+    ).toBe(false)
   })
 })
