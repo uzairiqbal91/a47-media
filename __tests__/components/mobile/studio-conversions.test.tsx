@@ -54,7 +54,7 @@ afterEach(() => {
 describe('AI Images — U8', () => {
   it('opens on results with no prompt bar mounted at phone widths (R7)', () => {
     setViewport(true)
-    render(<AiImageStudio initialImages={[processingImage]} />)
+    render(<AiImageStudio initialImages={[processingImage]} maxConcurrent={4} />)
 
     expect(screen.getByText('Creations')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Create images' })).toBeInTheDocument()
@@ -63,7 +63,7 @@ describe('AI Images — U8', () => {
 
   it('mounts the desktop prompt bar when the hook reports desktop', () => {
     setViewport(false)
-    render(<AiImageStudio initialImages={[processingImage]} />)
+    render(<AiImageStudio initialImages={[processingImage]} maxConcurrent={4} />)
 
     expect(screen.queryByRole('button', { name: 'Create image' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /generate/i })).toBeInTheDocument()
@@ -71,7 +71,7 @@ describe('AI Images — U8', () => {
 
   it('keeps the per-card processing state through the restructure (R10)', () => {
     setViewport(true)
-    const { container } = render(<AiImageStudio initialImages={[processingImage]} />)
+    const { container } = render(<AiImageStudio initialImages={[processingImage]} maxConcurrent={4} />)
     expect(container.querySelector('[data-processing]')).not.toBeNull()
   })
 
@@ -83,7 +83,7 @@ describe('AI Images — U8', () => {
       json: async () => ({ error: 'Rate limit reached' }),
     })
 
-    render(<AiImageStudio initialImages={[]} />)
+    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
 
     await userEvent.click(screen.getByRole('button', { name: 'Create images' }))
     const prompt = await screen.findByPlaceholderText(/describe/i)
@@ -99,13 +99,13 @@ describe('AI Images — U8', () => {
 
   it('AE2 — an accepted submission closes the sheet', async () => {
     setViewport(true)
-    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockImplementation(async (url: string) =>
-      String(url).includes('?') || String(url) === '/api/ai-images'
-        ? { ok: true, status: 200, json: async () => ({ images: [] }) }
-        : { ok: true, status: 200, json: async () => ({ images: [] }) }
-    )
+    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ images: [{ id: 'generated-1', status: 'completed', image_url: 'https://example.test/generated-1.png' }] }),
+    })
 
-    render(<AiImageStudio initialImages={[]} />)
+    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
 
     await userEvent.click(screen.getByRole('button', { name: 'Create images' }))
     await userEvent.type(await screen.findByPlaceholderText(/describe/i), 'a newsroom')
@@ -116,7 +116,7 @@ describe('AI Images — U8', () => {
 
   it('the empty state names no form position that no longer exists', () => {
     setViewport(true)
-    render(<AiImageStudio initialImages={[]} />)
+    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
 
     const copy = screen.getByText(/generate AI images/i)
     expect(copy.textContent).not.toMatch(/\bbelow\b/i)

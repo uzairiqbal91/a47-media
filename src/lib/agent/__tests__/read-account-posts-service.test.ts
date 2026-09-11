@@ -36,6 +36,9 @@ const post = (over: Partial<Record<string, unknown>> = {}) => ({
   engagement: 100,
   likes: 100,
   comments: 0,
+  // ENG-598 — `views` joined AccountPost so ENG-599's "100 likes OR 5,000 views" bar has both
+  // halves. Null here is the honest default: a Sidecar is a still image and reports none.
+  views: null,
   ...over,
 })
 

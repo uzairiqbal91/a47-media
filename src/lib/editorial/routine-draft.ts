@@ -23,7 +23,13 @@
 
 import type { EditorialRoutineRow } from '@/types/database'
 
-import { formatPreferencesSchema, offLimitsSchema, ROUTINE_DEFAULTS, type OffLimits } from './types'
+import {
+  formatPreferencesSchema,
+  offLimitsSchema,
+  ROUTINE_DEFAULTS,
+  type OffLimits,
+  type WatchedAccountPlatform,
+} from './types'
 import { readStoredFootageAccounts } from './footage-accounts'
 import { normalizeOffLimitsExtra } from './off-limits'
 import { displayTime, type RoutineReviewInput } from './routine-review'
@@ -39,11 +45,30 @@ import type { RoutineFeedSuggestionState, RoutineSetupContext } from './routine-
 /** One cleared account as the form holds it. `added_by`/`added_at` are the server's, never the form's. */
 export interface ClearedFootageDraft {
   handle: string
+  /**
+   * ENG-598 — which platform the handle lives on.
+   *
+   * Optional so every existing construction site and fixture stays valid; a missing value reads as
+   * Instagram everywhere, which is what every row written before U4 actually is.
+   */
+  platform?: WatchedAccountPlatform
   permissionNote: string
   /** ENG-557 — read their posts for story ideas. Needs no permission and claims none. */
   readForIdeas: boolean
   /** ENG-557 — we may cut their video into a reel. THIS is what `permissionNote` records. */
   clipsAllowed: boolean
+  /**
+   * ENG-597 — when this handle checked out readable, in THIS sitting.
+   *
+   * Draft-only and deliberately not sent to the server: the durable record is
+   * `watched_account_checks`, written by the check endpoint from the actor it verified. A
+   * `checkedAt` the browser sent back in the save would be a claim the client makes about itself,
+   * which is the same thing `added_by` has never been read from a request body for.
+   *
+   * Optional, so an entry loaded from a routine that predates U3 is simply UNSET rather than
+   * asserted to have passed a check that never ran.
+   */
+  checkedAt?: string | null
 }
 
 export interface RoutineDraft {
@@ -161,6 +186,10 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
     weekendMaxPieces: routine.weekend_max_pieces,
     clearedFootage: footage.map((account) => ({
       handle: account.handle,
+      // ENG-598 — carried out of storage and back in on save. Dropping it here would send every
+      // stored TikTok account back to the server as Instagram the next time anyone opened setup
+      // and pressed save, without touching the watch list at all.
+      platform: account.platform ?? 'instagram',
       permissionNote: account.permission_note ?? '',
       // `!== false`, so an entry stored before the ticks existed opens with both ON — which is what
       // this list meant when that entry was written.
@@ -198,7 +227,7 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
  * topics, formats, which suggested publications are ticked. Two things are carried forward, and both
  * are shown on the steps that own them, so removing them stays possible and stays deliberate:
  *
- *   * the cleared footage accounts, on the formats-and-footage step
+ *   * the cleared footage accounts, on the "Accounts we watch" step
  *   * feeds the client added themselves, on the reading step
  *
  * The client can still empty either. The difference is that they have to mean it.
@@ -241,6 +270,30 @@ export function draftFeedNames(draft: RoutineDraft, context: RoutineSetupContext
  * and a review that quietly described a paused routine as running would be the one screen where
  * that mattered. A workspace with no routine yet is `active` — it is about to be.
  */
+/**
+ * The accounts a save will actually STORE — the one predicate, used by everything that counts them.
+ *
+ * ENG-596 review: this filter chain lived only inside `draftToRequestBody`, and three other places
+ * counted the list their own way. Each disagreement was visible to a client:
+ *
+ *   • the REVIEW named handles the save then dropped, and described read-only accounts as licensed
+ *   • the wizard's cap counted blank rows, so ten clicks of "Add an account" locked the client out
+ *     of adding a real one while storing none
+ *   • the read-cap warning counted rows that were never stored, firing when nothing was wrong
+ *
+ * A row is dropped when it claims nothing, or when it claims a clip licence with no note. Dropped
+ * rather than refused at the last screen: a half-filled row left behind in the form must not be
+ * able to fail a whole interview (ENG-557).
+ */
+export function storableFootageAccounts(
+  clearedFootage: readonly ClearedFootageDraft[],
+): ClearedFootageDraft[] {
+  return clearedFootage
+    .filter((account) => account.handle.trim())
+    .filter((account) => account.readForIdeas || account.clipsAllowed)
+    .filter((account) => !account.clipsAllowed || account.permissionNote.trim())
+}
+
 export function draftToReviewInput(
   draft: RoutineDraft,
   context: RoutineSetupContext,
@@ -258,9 +311,20 @@ export function draftToReviewInput(
     preferClipReel: draft.preferClipReel,
     offLimits: draft.offLimits,
     offLimitsExtra: normalizeOffLimitsExtra(draft.offLimitsExtra),
-    clearedFootageHandles: draft.clearedFootage
-      .map((account) => account.handle.trim())
-      .filter(Boolean),
+    // ENG-596 — the LICENSED ones only. Naming a read-only account here made the review claim a §8
+    // permission that was never recorded, on the last screen before the client commits.
+    clearedFootageHandles: storableFootageAccounts(draft.clearedFootage)
+      .filter((account) => account.clipsAllowed)
+      .map((account) => account.handle.trim()),
+    // ENG-598 — the handle ALONE stopped identifying an account once TikTok became addable. The
+    // same spelling is two different accounts on the two platforms, so a client watching `@variety`
+    // on both would have read "I will read @variety and @variety for ideas" — a sentence that is
+    // either a duplicate or a typo, and is neither.
+    watchedAccountHandles: storableFootageAccounts(draft.clearedFootage)
+      .filter((account) => account.readForIdeas)
+      .map((account) =>
+        `${account.handle.trim()} on ${(account.platform ?? 'instagram') === 'tiktok' ? 'TikTok' : 'Instagram'}`,
+      ),
     feedNames: draftFeedNames(draft, context),
     scanPlatforms: context.routine?.scan_platforms ?? [...ROUTINE_DEFAULTS.scan_platforms],
     primaryBeats: draft.primaryBeats,
@@ -286,15 +350,12 @@ export function draftToRequestBody(
     prefer_clip_reel: draft.preferClipReel,
     off_limits: draft.offLimits,
     off_limits_extra: normalizeOffLimitsExtra(draft.offLimitsExtra),
-    cleared_footage_accounts: draft.clearedFootage
-      // ENG-557 — a row is DROPPED when it claims nothing, or when it claims a clip licence with no
-      // note. Dropped here rather than refused at the last screen: a half-filled row left behind in
-      // the form must not be able to fail a whole interview.
-      .filter((account) => account.handle.trim())
-      .filter((account) => account.readForIdeas || account.clipsAllowed)
-      .filter((account) => !account.clipsAllowed || account.permissionNote.trim())
+    cleared_footage_accounts: storableFootageAccounts(draft.clearedFootage)
       .map((account) => ({
         handle: account.handle.trim(),
+        // ENG-598 — sent explicitly. Omitting it would let the route's own default silently
+        // re-platform a TikTok account to Instagram on every save.
+        platform: account.platform ?? 'instagram',
         permission_note: account.permissionNote.trim() || undefined,
         read_for_ideas: account.readForIdeas,
         clips_allowed: account.clipsAllowed,

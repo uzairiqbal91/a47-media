@@ -58,7 +58,7 @@ Default Linear project: **A47 Newsroom**. See `.cursor/rules/linear-tickets.mdc`
 
 ```bash
 npm run dev    # :3000 — webpack + 8GB heap
-npm run build  # prebuild fetches internal template manifest
+npm run build  # next build
 npm run test:run
 npm run docs:check
 ```

@@ -115,8 +115,6 @@ export type {
   PresenterBackground,
   PresenterComposite,
   TtsVoice,
-  ElevenLabsModel,
-  VideoVoice,
 } from './database'
 
 // ============================================

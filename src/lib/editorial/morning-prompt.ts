@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { agreementLine, type OriginatedCandidate } from './social-origin'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 
 import {
@@ -7,7 +8,7 @@ import {
   FOOTAGE_CAPTION_CHARS,
   type MorningPack,
 } from './morning-pack'
-import { ITEM_BUCKETS, ITEM_FORMATS, MAX_BACKUPS } from './types'
+import { CAROUSEL_ONLY_SPRINT, ITEM_BUCKETS, ITEM_FORMATS, MAX_BACKUPS } from './types'
 
 /**
  * ENG-532 (ENG-529 U2) — the ONE model call the morning run makes, and the shape it must answer in.
@@ -267,6 +268,27 @@ export const MORNING_SYSTEM_PROMPT = [
   '  G2 source-strength — the facts must be carried by a tier-1 outlet or an official source',
   '     (tier-2 is acceptable for lifestyle, a listed global outlet for world news). A social post,',
   '     a second-tier site, a repost, or an unconfirmed number alone FAILS.',
+  /**
+   * ⚠ REVERTED 2026-09-10, SAME DAY, AFTER FOUR FAILED PRODUCTION MODEL CALLS.
+   *
+   * The G2 exception below is CORRECT and the problem it names is real — U7b cannot render while
+   * G2 refuses every social candidate unqualified, and THR's card recorded 8 passed-over items, all
+   * gate G2, all social, including three Deadline exclusives. But adding it here broke the morning:
+   *
+   *   before  THR and andre-trungphan each planned on attempt 1
+   *   after   THR failed TWICE, two model attempts each, every one
+   *           "the model's answer did not match the required shape"
+   *
+   * Four calls, four unparseable answers, on the one workspace whose pack contains ⚠ UNVERIFIED
+   * candidates. That is the failure shape {@link MORNING_MODEL}'s docblock warns about three times:
+   * a reasoning model with more to weigh spends the completion budget thinking and returns
+   * truncated JSON, which is indistinguishable from a bad answer.
+   *
+   * A47 News (prod) runs this same prompt at 08:30 Dubai, so the exception comes out until the
+   * failure is understood — reverted first, diagnosed second. Do NOT re-add these lines without
+   * measuring `finish_reason` and the reasoning-token spend on a pack that carries social
+   * candidates. ENG-601 follow-up.
+   */
   '  G3 freshness — published within the last 48 hours, or a standing utility explainer, or a',
   '     scheduled event. A running story needs a NEW development since our last post on it.',
   '  G4 brand-safety — no negative-UAE framing and no criticism of the authorities; no negativity',
@@ -294,10 +316,28 @@ export const MORNING_SYSTEM_PROMPT = [
   'THE FORMAT LADDER. Information density is the ladder; footage availability is the switch.',
   '  single_card  one fact, one number, short reporting news — complete on one slide',
   '  carousel     several facts, changes, timings, a list, tiers and prices — 5 to 7 slides',
-  '  clip_reel    breaking or disaster news, or a trending controversy, WHERE A LICENSED CLIP',
-  '               EXISTS. Only ever propose this with a footage_candidate_id from the pack.',
-  '  video_brief  a rich story with enough material for a 45-90 second script — handed to a human',
-  'AT MOST ONE clip_reel or video_brief in the whole day. The rest are carousels and single cards.',
+  /**
+   * ENG-603 (U9) — the video rungs come OFF the ladder while the sprint is carousel-only.
+   *
+   * Removed rather than described-then-forbidden. A ladder that lists `clip_reel` and then says
+   * "but not this month" is a rule the model has to hold in two places, and the measured lesson
+   * from ENG-601 is that a permission or prohibition stated away from the thing it governs loses.
+   * If the format is not offered, there is nothing to refuse.
+   *
+   * ⚠ This is the ASK. The guarantee is `morning-validate.ts`'s downgrade — see the note there on
+   * what `preferClipReel` cost by shipping as a prompt sentence alone.
+   */
+  ...(CAROUSEL_ONLY_SPRINT
+    ? [
+      'This newsroom is making CAROUSELS AND SINGLE CARDS ONLY at the moment. Do not propose a',
+      'clip_reel or a video_brief; every story is one of the two formats above.',
+    ]
+    : [
+      '  clip_reel    breaking or disaster news, or a trending controversy, WHERE A LICENSED CLIP',
+      '               EXISTS. Only ever propose this with a footage_candidate_id from the pack.',
+      '  video_brief  a rich story with enough material for a 45-90 second script — handed to a human',
+      'AT MOST ONE clip_reel or video_brief in the whole day. The rest are carousels and single cards.',
+    ]),
   '',
   'THE BUCKETS.',
   '  daily_brief      hard news and utility: fuel, gold, roads, weather, visas, labour law, schools',
@@ -324,7 +364,8 @@ export const MORNING_SYSTEM_PROMPT = [
   '',
   'ONLY EVER NAME A candidate_id THAT APPEARS IN THE PACK. A pick whose id is not in the pack is',
   'discarded. The trending topics are CHATTER: they may tell you a story matters, but a pick must',
-  'always be a numbered candidate, and a social link is never a source.',
+  'always be a numbered candidate, and a social link is never a source — including on a',
+  '⚠ UNVERIFIED candidate, which tells you a story is happening and never proves it.',
   '',
   'Reply with a single JSON object and nothing else:',
   '{"thin_day": false, "thin_day_reason": null,',
@@ -372,6 +413,50 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
       + 'submission, so a clip_reel or a video_brief would be made and then blocked. Propose only '
       + 'carousel and single_card.',
     )
+  } else if (pack.preferClipReel && pack.footage.some((clip) => clip.cleared)) {
+    /**
+     * ENG-561 — the first time `prefer_clip_reel` has ever reached the model.
+     *
+     * Only said when there is a CLEARED clip to say it about — `some(clip.cleared)`, which is the
+     * same question `morning-validate.ts` asks before letting a reel stand. Gating on
+     * `footage.length` instead would push the model toward a reel whose clip the validator then
+     * refuses as unlicensed, buying exactly the recorded downgrade and worse carousel this branch
+     * exists to avoid. Two predicates for one decision is how they drift apart.
+     *
+     * ⚠ The G4 carve-out is repeated here on purpose. The ladder offers "breaking or disaster news"
+     * as prime reel material and G4 forbids "tragedy in plain reporting style and never as the
+     * video" — a standing contradiction that did not matter while no workspace could make a reel at
+     * all. This sentence is what makes reels reachable, so it is where the carve-out has to be
+     * restated: a cleared Instagram account's clips are exactly the crash-and-fire UGC the gate is
+     * about, and the model otherwise resolves the conflict toward the newest, most emphatic line.
+     */
+    lines.push(
+      'THIS NEWSROOM PREFERS A REEL. When one of the licensed clips below genuinely carries a story '
+      + 'you are picking, choose clip_reel over a carousel or a single card — a reel reaches far more '
+      + 'people on this account. The day still gets AT MOST ONE video, so spend it on the story the '
+      + 'footage actually fits, and leave a story that needs five slides of detail as a carousel. '
+      + 'This does NOT loosen G4: a tragedy is reported plainly and is never the video, whatever '
+      + 'footage exists. Name the clip with footage_candidate_id.',
+    )
+  } else if (!pack.preferClipReel) {
+    /**
+     * The OTHER position of the same switch, said out loud so the setup screen's promise is true:
+     * "Off, everything is made as a carousel." A toggle that only speaks when ON is half-wired,
+     * which is the shape being fixed here — and `morning-validate.ts` enforces this one too, so the
+     * sentence is the ask and the downgrade is the guarantee.
+     *
+     * ⚠ Names `clip_reel` ONLY, and deliberately says nothing about `video_brief`. An earlier
+     * wording ("propose only carousel and single_card") silenced that as well. A video brief is a
+     * human hand-off, not something the compositor makes, and this switch is not about it.
+     *
+     * ⚠ `allow_video_brief` EXISTS IN THE SCHEMA AND NOTHING READS OR WRITES IT — no route, no
+     * screen, no run. Do not reach for it as the control for that format; today there is none. It
+     * is the same dead-setting shape this change was written to end, one field over.
+     */
+    lines.push(
+      'THIS NEWSROOM DOES NOT WANT CLIP REELS. Whatever footage is available, do not propose '
+      + 'clip_reel; those stories are carousels or single cards instead.',
+    )
   }
   lines.push('')
 
@@ -403,16 +488,34 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
     lines.push('(none — the feeds returned nothing in the last 48 hours)')
   } else {
     const rendered = renderUnderBudget(
-      pack.candidates.map((candidate) =>
-        [
+      pack.candidates.map((candidate) => {
+        const originated = candidate as OriginatedCandidate
+        const agreement = agreementLine(originated.agreement)
+        return [
           `[${candidate.id}] ${candidate.title}`,
           `    publisher: ${candidate.publisher} (${candidate.tier})`,
           `    published: ${candidate.publishedAt ?? 'unknown'}`,
           candidate.summary
             ? `    summary: ${candidate.summary.slice(0, CANDIDATE_SUMMARY_CHARS)}`
             : '    summary: (none)',
-        ].join('\n'),
-      ),
+          // ENG-601 — why it ranked where it did, when watched accounts backed it.
+          ...(agreement ? [`    watched accounts: ${agreement}`] : []),
+          /**
+           * ENG-606 — the ⚠ UNVERIFIED annotation that stood here is GONE, with the candidates it
+           * described. `applySocialOrigin` no longer makes an unreported watch-list story a
+           * candidate, so no entry in this block can be one.
+           *
+           * It said "It may be proposed", and gate G2 — two hundred lines above, in the rules
+           * applied first — said a social post FAILS with no exception. The gate won every time:
+           * three production runs, every social candidate refused, one client shown a blank day
+           * over three Deadline exclusives. Stating the exception on G2 instead broke the morning
+           * outright (PR #876, reverted as #877).
+           *
+           * A permission written on an ITEM does not override a prohibition written on the GATE.
+           * The stories are shown on the card now, and the model is never asked about them.
+           */
+        ].join('\n')
+      }),
       CANDIDATES_BLOCK_MAX_CHARS,
     )
     lines.push(wrapUserContent('candidates', rendered.text, CANDIDATES_BLOCK_MAX_CHARS))
@@ -470,6 +573,17 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
       FOOTAGE_BLOCK_MAX_CHARS,
     )
     lines.push(wrapUserContent('footage', rendered.text, FOOTAGE_BLOCK_MAX_CHARS))
+    if (rendered.dropped > 0) {
+      // The candidates and chatter blocks both say what they left out; this one silently did not.
+      // 5 accounts x 8 reels is 40 clips at ~230 chars each — roughly 9,000 against a 6,000 budget,
+      // so the overflow is the NORMAL case once a client clears a few accounts (A47 fetched 24).
+      // The header above still counts every clip, so without this the model is told N exist while
+      // being shown fewer AND pushed to name one — an invitation to cite an id it half-remembers,
+      // which `morning-validate.ts` then discards as a hallucination.
+      lines.push(
+        `(${rendered.dropped} further clip(s) are not shown — only the ${rendered.shown} above may be named.)`,
+      )
+    }
   }
   lines.push('')
 

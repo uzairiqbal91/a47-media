@@ -112,23 +112,48 @@ export type ReadAccountPostsServiceResult =
  * normalised into the profile `@p` — a real Instagram account belonging to somebody else — and the
  * operator would be shown a stranger's posts as though they were the ones they asked about.
  */
+export type AccountRefRefusal =
+  /** Nothing was typed. */
+  | 'empty'
+  /** A URL we could not parse at all. */
+  | 'not_a_url'
+  /** A URL on some other host — tiktok.com, x.com, a personal site. */
+  | 'wrong_host'
+  /** instagram.com itself, with no account in the path. */
+  | 'site_root'
+  /** A link to ONE post, reel or story rather than to an account. */
+  | 'single_post'
+  /** Not a handle and not a link — punctuation, a sentence, a phone number. */
+  | 'not_a_handle'
+
+/**
+ * ENG-597 — `reason` accompanies `message` so a SECOND audience can render its own wording.
+ *
+ * `message` is written for the model behind `read_social_account`: it names sibling tools
+ * (`read_image_url`, `watch_video`) and instructs the model how to reply. The setup wizard's handle
+ * check reaches this same parser and shows the refusal to a CLIENT, for whom "use read_image_url"
+ * is not an instruction, it is a leak. Both audiences need the same DECISION and different words,
+ * and two parsers would be the thing that drifts — so the decision is returned as a code and each
+ * caller renders it. `message` is unchanged, so the agent tool is untouched.
+ */
 export function parseInstagramAccountRef(
   raw: string,
-): { ok: true; handle: string } | { ok: false; message: string } {
+): { ok: true; handle: string } | { ok: false; reason: AccountRefRefusal; message: string } {
   const value = (raw ?? '').trim()
-  if (!value) return { ok: false, message: 'No account was given.' }
+  if (!value) return { ok: false, reason: 'empty', message: 'No account was given.' }
 
   if (/^https?:\/\//i.test(value)) {
     let parsed: URL
     try {
       parsed = new URL(value)
     } catch {
-      return { ok: false, message: `${value} is not a URL I can read.` }
+      return { ok: false, reason: 'not_a_url', message: `${value} is not a URL I can read.` }
     }
     const host = parsed.hostname.replace(/\.$/, '').toLowerCase()
     if (!/^(?:www\.)?instagram\.com$/.test(host)) {
       return {
         ok: false,
+        reason: 'wrong_host',
         message:
           `Only Instagram accounts can be read this way, and ${host} is not one. `
           + 'TikTok, X, LinkedIn and YouTube accounts cannot be listed by this tool — say that '
@@ -137,12 +162,13 @@ export function parseInstagramAccountRef(
     }
     const segments = parsed.pathname.split('/').filter(Boolean)
     if (segments.length === 0) {
-      return { ok: false, message: 'That is instagram.com itself, not an account.' }
+      return { ok: false, reason: 'site_root', message: 'That is instagram.com itself, not an account.' }
     }
     const first = segments[0].toLowerCase()
     if (['p', 'reel', 'reels', 'tv', 'share', 's', 'explore', 'stories'].includes(first)) {
       return {
         ok: false,
+        reason: 'single_post',
         message:
           'That is a link to ONE post, not to an account. This tool lists what an account posted; '
           + 'to read a single post use read_image_url, and to read a single video use watch_video.',
@@ -153,7 +179,11 @@ export function parseInstagramAccountRef(
 
   const handle = value.replace(/^@+/, '').replace(/\/+$/, '').trim().toLowerCase()
   if (!handle || !/^[a-z0-9._]+$/.test(handle)) {
-    return { ok: false, message: `"${value}" is not an Instagram handle or profile link.` }
+    return {
+      ok: false,
+      reason: 'not_a_handle',
+      message: `"${value}" is not an Instagram handle or profile link.`,
+    }
   }
   return { ok: true, handle }
 }

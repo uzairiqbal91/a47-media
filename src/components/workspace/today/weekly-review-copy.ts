@@ -275,7 +275,7 @@ export function bucketSentence(week: WeeklyReviewWindow): string | null {
   return `Most of it was ${label} — ${top.planned} of ${week.pieces_planned}.`
 }
 
-/** "The gate that turned away the most stories was ‘We ran it yesterday’ (7)." */
+/** "The reason we passed over the most stories was “The sourcing is not strong enough” — 7 stories." */
 export function gatesSentence(week: WeeklyReviewWindow): string | null {
   const top = week.rejection_gates[0]
   if (!top) return null

@@ -86,9 +86,31 @@ import {
  */
 export const ACCOUNT_POSTS_MAX_CHARGE_USD = 0.15
 
-/** The actor's own timeout, and our poll deadline. Kept under the morning's whole footage budget. */
-export const ACCOUNT_POSTS_TIMEOUT_SECS = 45
-export const ACCOUNT_POSTS_WAIT_MS = 50_000
+/**
+ * The actor's own timeout, and our poll deadline.
+ *
+ * ⚠ MEASURED, not guessed. ENG-607: at 45 s the Apify run was being killed BY APIFY mid-scrape —
+ * `[instagram-account-posts] run did not succeed { handle: 'variety', status: 'TIMED-OUT' }` — and
+ * the morning reported that account as one it "could not be read". A different account failed each
+ * run because 45 s sat right on the edge: a cold actor spends much of it booting before it scrapes.
+ *
+ * That is what made the failures look random and account-specific. They were neither.
+ *
+ * ── The chain these two sit in ──
+ *
+ *   ACCOUNT_POSTS_TIMEOUT_SECS   70 s   Apify kills the run
+ *   ACCOUNT_POSTS_WAIT_MS        78 s   we stop listening
+ *   WATCHED_TOTAL_BUDGET_MS      85 s   `withCap` abandons the whole step
+ *
+ * The order matters in both directions. Apify must give up FIRST, or we stop listening to a run
+ * that is still charging and the outcome is `indeterminate` — an unknown effect somebody has to
+ * chase. And the step budget must be last, or `withCap` cuts a run our own wait would have caught.
+ *
+ * `morning-budget.test.ts` asserts the whole chain, for this reader and the TikTok one, because
+ * TikTok's numbers had drifted to a 100 s wait inside a 60 s step budget and nothing noticed.
+ */
+export const ACCOUNT_POSTS_TIMEOUT_SECS = 70
+export const ACCOUNT_POSTS_WAIT_MS = 78_000
 
 
 
@@ -127,6 +149,18 @@ export interface AccountPost {
   likes: number | null
   /** Comments alone, for the same reason. Null means not reported. */
   comments: number | null
+  /**
+   * ENG-598 (U4) — VIEWS, kept apart from every other number here.
+   *
+   * Added because Andre's trending bar is "100 likes OR 5,000 views" (ENG-599), and a bar with two
+   * halves cannot be measured from a shape that carries one. Without this the rule would have been
+   * silently reduced to its likes half, and its own tests would have agreed.
+   *
+   * Null means the platform did not report it — which is NOT zero and must never be ranked as zero.
+   * On Instagram it is `videoViewCount`, so a non-video post legitimately has none; on TikTok it is
+   * `playCount` and is present on every row.
+   */
+  views: number | null
 }
 
 function str(row: Record<string, unknown>, key: string): string | undefined {
@@ -137,9 +171,23 @@ function str(row: Record<string, unknown>, key: string): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }
 
+/**
+ * A reported count, or null.
+ *
+ * ⚠ ENG-599 — a NEGATIVE value is Instagram saying it HID the count, not a count.
+ *
+ * Measured 2026-09-10: 5 of 334 posts across A47 News's real accounts came back with
+ * `likesCount: -1` (on `@socialkandura`, `@thenationalnews.com` and two of The National's
+ * sub-brands). Passed through as a number, -1 sorts BELOW a post with zero likes, silently fails
+ * every traction bar, and would be rendered to a client as "-1 likes".
+ *
+ * Null is the honest reading and the one the rest of this file already gives a missing field: "the
+ * platform did not report it", which is NOT zero and must never be ranked as zero.
+ */
 function num(row: Record<string, unknown>, key: string): number | null {
   const value = row[key]
-  return typeof value === 'number' && Number.isFinite(value) ? value : null
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  return value < 0 ? null : value
 }
 
 /**
@@ -177,6 +225,8 @@ export function parseAccountPost(row: unknown, queriedAccount: string): AccountP
     engagement,
     likes,
     comments,
+    // ENG-598 — absent on a still image, which is why this is `null` and not `0`.
+    views: num(r, 'videoViewCount'),
   }
 }
 
@@ -198,6 +248,32 @@ function bareHandle(handle: string): string {
  * `nothing_found`, which exists because reporting one as the other told operators a platform was
  * quiet when it was not. So the outcome is the real return type and the array is a wrapper over it.
  */
+/**
+ * ENG-599 — the shared, platform-blind shape for "what happened when we read one watched account".
+ *
+ * A narrower view of {@link AccountPostsOutcome} that the TikTok reader also returns, so the morning
+ * can tell UNREAD from QUIET without knowing which platform an account lives on.
+ *
+ * The distinction is not academic. `@aljazeeraenglish` — 9.8M followers, posting minutes ago — is
+ * unreadable by `apify/instagram-scraper`, reproducibly, in both of its modes. Flattened to `[]`
+ * that account has been contributing nothing to A47's mornings while the screen said we were
+ * reading it. Never report `unavailable` as "they posted nothing".
+ */
+export type WatchedReadStatus =
+  | 'ok'
+  | 'nothing_in_window'
+  | 'unavailable'
+  | 'indeterminate'
+  | 'not_configured'
+  | 'no_handle'
+
+export interface WatchedReadOutcome {
+  status: WatchedReadStatus
+  posts: readonly AccountPost[]
+  /** Why, when the status is one we owe a human an explanation for. */
+  detail?: string
+}
+
 export type AccountPostsOutcome = Readonly<
   | { status: 'ok'; posts: AccountPost[]; windowHours: number }
   /** No Apify token in this environment. Nothing ran, nothing was charged. */

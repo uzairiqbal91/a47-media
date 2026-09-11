@@ -81,6 +81,107 @@ const TextArticleEditor = dynamic(
  */
 const DETAIL_RENDER_POLL_MS = 10_000
 
+function imageDownloadEndpoint(
+  contentId: string,
+  kind: 'hero' | 'infographic' | 'carousel',
+  options: { position?: number; variantId?: string } = {},
+): string {
+  const params = new URLSearchParams({ kind })
+  if (options.position !== undefined) params.set('position', String(options.position))
+  if (options.variantId) params.set('variantId', options.variantId)
+  return `/api/content-feed/${encodeURIComponent(contentId)}/images/download?${params.toString()}`
+}
+
+function carouselZipEndpoint(contentId: string, variantId?: string): string {
+  const params = new URLSearchParams()
+  if (variantId) params.set('variantId', variantId)
+  const query = params.toString()
+  return `/api/content-feed/${encodeURIComponent(contentId)}/images/download-all${query ? `?${query}` : ''}`
+}
+
+function responseFilename(response: Response, fallback: string): string {
+  const disposition = response.headers.get('content-disposition') ?? ''
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1]
+  const quoted = /filename="([^"]+)"/i.exec(disposition)?.[1]
+  let filename = quoted ?? fallback
+  if (encoded) {
+    try {
+      filename = decodeURIComponent(encoded)
+    } catch {
+      filename = fallback
+    }
+  }
+  return filename.replace(/[\\/]/g, '-')
+}
+
+function imageDownloadErrorMessage(response: Response, body: unknown): string {
+  if (response.status === 401 || response.status === 403) {
+    return 'You do not have access to this image.'
+  }
+  if (response.status === 404) {
+    return 'The original image is no longer available.'
+  }
+  if (body && typeof body === 'object' && 'error' in body && typeof body.error === 'string') {
+    return body.error
+  }
+  return 'The download could not be prepared.'
+}
+
+function ContentImageDownloadButton({
+  endpoint,
+  label,
+  ariaLabel,
+  disabled = false,
+  className,
+}: {
+  endpoint: string
+  label: string
+  ariaLabel?: string
+  disabled?: boolean
+  className?: string
+}) {
+  const [downloading, setDownloading] = useState(false)
+
+  async function download() {
+    setDownloading(true)
+    try {
+      const response = await fetch(endpoint, { headers: { Accept: 'application/octet-stream' } })
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}))
+        throw new Error(imageDownloadErrorMessage(response, body))
+      }
+
+      const blob = await response.blob()
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = responseFilename(response, label.toLowerCase().replaceAll(' ', '-'))
+      anchor.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
+      toast.success(`${label} download started`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'The download could not be prepared.')
+    } finally {
+      setDownloading(false)
+    }
+  }
+
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      className={cn('h-8 text-[11px]', className)}
+      aria-label={ariaLabel}
+      disabled={disabled || downloading}
+      onClick={download}
+    >
+      {downloading ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Download className="mr-1 h-3 w-3" />}
+      {downloading ? 'Downloading…' : label}
+    </Button>
+  )
+}
+
 /**
  * The open piece's render state, from the SAME derivation the feed uses.
  *
@@ -501,8 +602,14 @@ function DetailBody({
     return (
       <div className="max-w-[520px] mx-auto space-y-3">
         {graphic.image_url ? (
-          /* eslint-disable-next-line @next/next/no-img-element */
-          <img src={graphic.image_url} alt={detail.title} className="w-full rounded-xl border border-black/10" />
+          <div className="space-y-2">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={graphic.image_url} alt={detail.title} className="w-full rounded-xl border border-black/10" />
+            <ContentImageDownloadButton
+              endpoint={imageDownloadEndpoint(detail.id, 'infographic')}
+              label="Download graphic"
+            />
+          </div>
         ) : graphic.status === 'failed' ? (
           <div className="w-full rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-[13px] text-destructive">
             The image didn’t render{graphic.error ? ` — ${graphic.error}` : ''}. The copy below is saved; you
@@ -553,13 +660,19 @@ function DetailBody({
         onRequestReject={onRequestReject}
       />
       {detail.heroImage?.image_url && (
-        // Hero photo — a watermarked source photo (#hero-from-source) or the AI fallback.
-        /* eslint-disable-next-line @next/next/no-img-element */
-        <img
-          src={detail.heroImage.image_url}
-          alt={detail.title}
-          className="w-full rounded-xl border border-black/10"
-        />
+        <div className="space-y-2">
+          {/* Hero photo — a watermarked source photo (#hero-from-source) or the AI fallback. */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={detail.heroImage.image_url}
+            alt={detail.title}
+            className="w-full rounded-xl border border-black/10"
+          />
+          <ContentImageDownloadButton
+            endpoint={imageDownloadEndpoint(detail.id, 'hero')}
+            label="Download hero image"
+          />
+        </div>
       )}
       {detail.audioFile?.file_url && <audio src={detail.audioFile.file_url} controls className="w-full" />}
       {article ? (
@@ -631,7 +744,15 @@ function DetailBody({
  * reads as a broken piece rather than an unfinished one, so the viewer says when pictures are still
  * being made.
  */
-function PhoneSlideViewer({ items }: { items: Array<{ image: string; headline: string }> }) {
+function PhoneSlideViewer({
+  contentId,
+  items,
+  variantId,
+}: {
+  contentId: string
+  items: Array<{ image: string; headline: string }>
+  variantId?: string
+}) {
   const [index, setIndex] = useState(0)
   // The touch's IDENTIFIER, not just its x. Reading `touches[0]` by index meant a resting second
   // finger could supply the `touchend` and flip the carousel to a slide nobody swiped to.
@@ -682,6 +803,19 @@ function PhoneSlideViewer({ items }: { items: Array<{ image: string; headline: s
           </div>
         )}
       </div>
+
+      {current?.image && (
+        <div className="flex justify-center">
+          <ContentImageDownloadButton
+            endpoint={imageDownloadEndpoint(contentId, 'carousel', {
+              position: safeIndex + 1,
+              variantId,
+            })}
+            label={`Download slide ${safeIndex + 1}`}
+            ariaLabel={`Download current slide ${safeIndex + 1}`}
+          />
+        </div>
+      )}
 
       {total > 1 && (
         <div className="flex items-center justify-center gap-4">
@@ -954,6 +1088,9 @@ function CarouselDetail({
     requestedSizePx: number; exportSizePx: number; requestedSizePt: number; exportSizePt: number
   }>>>({})
   const selectedExportVariantId = variants.find((variant) => variant.isSelected)?.id
+  const selectedDownloadVariantId = selectedExportVariantId?.startsWith('legacy-')
+    ? undefined
+    : selectedExportVariantId
 
   const preflightCanvaExport = async (variantId: string, retries = 2) => {
     const endpoint = `/api/content-feed/${contentId}/render-variants/${variantId}/export-canva`
@@ -1398,13 +1535,28 @@ function CarouselDetail({
       )}
       <CarouselQaDetails qa={qa} slides={slides} retryingSlide={retryingSlide} onRetrySlide={retrySlide} />
       <div className="mx-auto max-w-[520px] space-y-6">
-        <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-          Selected output · {selectedMethod === 'ai_reference' ? 'AI + references' : 'HTML/CSS'}
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+              Selected output · {selectedMethod === 'ai_reference' ? 'AI + references' : 'HTML/CSS'}
+            </p>
+            {(items.length > 1 || items.some((item) => !item.image)) && (
+              <p className="text-[10px] text-muted-foreground">
+                {items.filter((item) => item.image).length} of {items.length} slides ready
+              </p>
+            )}
+          </div>
+          <ContentImageDownloadButton
+            endpoint={carouselZipEndpoint(contentId, selectedDownloadVariantId)}
+            label="Download all (.zip)"
+            ariaLabel="Download all carousel images as ZIP"
+            disabled={renderState.state === 'rendering' || items.length === 0 || items.some((item) => !item.image)}
+          />
+        </div>
         {/* ENG-439 U10 (R17) — a phone judges the carousel; a desktop edits it. The stack below
             carries per-slide Regenerate and feedback controls, which are editing surfaces, so the
             phone gets a viewer rather than a squeezed copy of them. */}
-        <PhoneSlideViewer items={items} />
+        <PhoneSlideViewer contentId={contentId} items={items} variantId={selectedDownloadVariantId} />
 
         <div className="hidden lg:block space-y-6">
         {items.map((it, i) => (
@@ -1439,19 +1591,31 @@ function CarouselDetail({
 
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] text-muted-foreground">Slide {i + 1}</span>
-            {selectedMethod === 'html_css' && <Button
-              size="sm"
-              variant="outline"
-              className="h-7 px-2.5 text-[11px]"
-              disabled={retryingSlide !== null}
-              onClick={() => {
-                setOpenIdx(openIdx === i ? null : i)
-                setFeedback('')
-              }}
-            >
-              <RefreshCw className="mr-1 h-3 w-3" />
-              Regenerate
-            </Button>}
+            <div className="flex items-center gap-2">
+              {it.image && (
+                <ContentImageDownloadButton
+                  endpoint={imageDownloadEndpoint(contentId, 'carousel', {
+                    position: i + 1,
+                    variantId: selectedDownloadVariantId,
+                  })}
+                  label={`Download slide ${i + 1}`}
+                  className="h-7 px-2.5"
+                />
+              )}
+              {selectedMethod === 'html_css' && <Button
+                size="sm"
+                variant="outline"
+                className="h-7 px-2.5 text-[11px]"
+                disabled={retryingSlide !== null}
+                onClick={() => {
+                  setOpenIdx(openIdx === i ? null : i)
+                  setFeedback('')
+                }}
+              >
+                <RefreshCw className="mr-1 h-3 w-3" />
+                Regenerate
+              </Button>}
+            </div>
           </div>
 
           {openIdx === i && (
@@ -1793,8 +1957,18 @@ function CarouselVariantComparison({
                   return (
                     <div key={`${variant.id}-${index}`} data-carousel-slide={slideNumber} className="space-y-2">
                       {!variant.isSelected && (url ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src={url} alt={`${variant.method} slide ${slideNumber}`} className="w-full rounded-lg border border-black/10" />
+                        <div className="space-y-2">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src={url} alt={`${variant.method} slide ${slideNumber}`} className="w-full rounded-lg border border-black/10" />
+                          <ContentImageDownloadButton
+                            endpoint={imageDownloadEndpoint(contentId, 'carousel', {
+                              position: slideNumber,
+                              variantId: variant.id,
+                            })}
+                            label={`Download slide ${slideNumber}`}
+                            ariaLabel={`Download ${variant.method} slide ${slideNumber}`}
+                          />
+                        </div>
                       ) : (
                         <div className="flex aspect-[4/5] w-full items-center justify-center rounded-lg border border-dashed border-red-300 bg-red-50 px-3 text-center text-[11px] leading-relaxed text-red-700">
                           Slide {slideNumber} didn’t render

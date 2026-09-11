@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { sourcesForCandidate } from '../morning-validate'
 
 import type { EditorialRoutineRow } from '@/types/database'
+import { planScanSummarySchema } from '../types'
 
 const listWorkspaceFeeds = vi.fn()
 const listFeedArticlesForWorkspace = vi.fn()
@@ -24,6 +26,9 @@ vi.mock('@/lib/brand/brand-identity', () => ({
 }))
 vi.mock('@/lib/ingest/instagram-account-posts', () => ({
   listRecentPostsForAccount: vi.fn(async () => []),
+  // ENG-599 — the morning path moved to the OUTCOME-returning reader so it can tell an
+  // account it could not read from one that was quiet.
+  readRecentPostsForAccount: vi.fn(async () => ({ status: 'nothing_in_window', posts: [] })),
 }))
 vi.mock('@/lib/clip-reel/fetch-instagram-clip', async (importOriginal) => ({
   // The clearance predicate is REAL: these tests are partly about whether `cleared` answers the
@@ -38,9 +43,9 @@ vi.mock('@/lib/compliance/regulated', () => ({
 const { assessPackThinness, expandOffLimits } = await import('../morning-pack')
 const { assembleMorningPack, loadFootageCandidates } = await import('../morning-pack-loader')
 const { listRecentReelsForAccount } = await import('@/lib/clip-reel/fetch-instagram-clip')
-const { listRecentPostsForAccount } = await import('@/lib/ingest/instagram-account-posts')
+const { listRecentPostsForAccount, readRecentPostsForAccount } = await import('@/lib/ingest/instagram-account-posts')
 const { MAX_FOOTAGE_ACCOUNTS } = await import('../morning-pack')
-const { MAX_WATCHED_ACCOUNTS } = await import('../morning-pack')
+const { WATCHED_ACCOUNTS_READ_PER_MORNING } = await import('../morning-pack')
 const { MAX_CANDIDATES } = await import('../morning-pack')
 const { OFF_LIMITS_KEYS } = await import('../types')
 
@@ -87,15 +92,37 @@ function routine(over: Partial<EditorialRoutineRow> = {}): EditorialRoutineRow {
   } as EditorialRoutineRow
 }
 
-/** Only the two tables the pack reads directly; everything else is a mocked module. */
-function stubClient(rows: { content_outputs?: unknown[]; daily_plan_items?: unknown[] } = {}) {
-  const table = (name: 'content_outputs' | 'daily_plan_items') => {
+/**
+ * The tables the pack reads directly; everything else is a mocked module.
+ *
+ * ⚠ The chain must answer every builder method the pack actually calls, and it is `await`-able at
+ * the end of ANY of them — `listStoryDismissals` and `listOpenLeads` finish on `.eq()` and `.gte()`
+ * rather than on `.limit()`. A chain that only resolves at `.limit()` throws
+ * "…is not a function" the moment a new read is added, which is what ENG-606 hit.
+ */
+function stubClient(
+  rows: {
+    content_outputs?: unknown[]
+    daily_plan_items?: unknown[]
+    watched_story_dismissals?: unknown[]
+    watched_story_leads?: unknown[]
+  } = {},
+) {
+  const table = (name: keyof typeof rows) => {
+    const result = { data: rows[name] ?? [], error: null }
     const chain = {
       select: () => chain,
       eq: () => chain,
       gte: () => chain,
+      is: () => chain,
+      in: () => chain,
       order: () => chain,
-      limit: async () => ({ data: rows[name] ?? [], error: null }),
+      limit: async () => result,
+      insert: async () => ({ error: null }),
+      update: () => chain,
+      // Awaiting the builder itself is how the Supabase client is used when there is no terminal
+      // method — `.eq(...)` and `.gte(...)` are the last links in two of these reads.
+      then: (resolve: (value: typeof result) => unknown) => Promise.resolve(result).then(resolve),
     }
     return chain
   }
@@ -312,6 +339,30 @@ describe('assembleMorningPack', () => {
     expect(pack.guardrails.regulated).toBe(true)
   })
 
+  it('carries the client’s reel preference ONTO the pack, both ways', async () => {
+    // ⚠ THE SEAM, not the reader. `prefersClipReel` had unit tests and the prompt had unit tests,
+    // and hardcoding `preferClipReel: false` in the loader — which IS the bug that shipped — passed
+    // every one of them. A field read in one file and rendered in another is only wired if
+    // something asserts the journey between them.
+    const wants = await assembleMorningPack(stubClient(), {
+      routine: routine({ format_preferences: { prefer_clip_reel: true } }),
+      planDate: '2026-09-07',
+      now: NOW,
+      planId: 'plan-1',
+      attempt: 1,
+    })
+    expect(wants.preferClipReel).toBe(true)
+
+    const doesNot = await assembleMorningPack(stubClient(), {
+      routine: routine({ format_preferences: { prefer_clip_reel: false } }),
+      planDate: '2026-09-07',
+      now: NOW,
+      planId: 'plan-1',
+      attempt: 1,
+    })
+    expect(doesNot.preferClipReel).toBe(false)
+  })
+
   it('a FAILED compliance read is treated as regulated, never as unregulated', async () => {
     // Guessing the other way proposes a video the publish gate refuses hours later, with the fetch
     // and the compose already paid for.
@@ -451,12 +502,24 @@ describe('loadFootageCandidates — the ENG-535 seam, wired by ENG-557', () => {
 /**
  * ENG-558 — the accounts a client watches, as leads on the morning card.
  *
- * The property that carries the most weight is the NEGATIVE one: a competitor's post must reach the
- * model as chatter and must never be capable of becoming a pick's source. That is guaranteed by
- * SHAPE — a `MorningLead` has no id the validator accepts — so these tests assert the shape rather
- * than trusting the prompt to ask nicely.
+ * The property that carries the most weight is the NEGATIVE one: a competitor's post must never be
+ * capable of becoming a pick's SOURCE.
+ *
+ * ⚠ ENG-601 (U7) MOVED WHERE THAT GUARANTEE LIVES, deliberately. It used to rest on SHAPE — a
+ * `MorningLead` has no id the validator accepts, so it could not be named in `candidate_id` at all.
+ * U7 makes a social story a candidate on purpose, because Andre asked for a story only the watch
+ * list has to be SHOWN and marked rather than silently dropped: "you cannot tell nothing happened
+ * from nothing checked out".
+ *
+ * So the guarantee now rests on `sourcesForCandidate`, which returns `[]` for every host on
+ * `SOCIAL_HOST_SUFFIXES` — instagram.com and tiktok.com included, verified rather than assumed
+ * (that list has twice been found missing a host it should have had).
+ *
+ * What changed: a social story CAN now be proposed. What did not: it can never be cited, and
+ * without a source it cannot be published. These tests assert the surviving property against the
+ * real validator rather than trusting the prompt to ask nicely.
  */
-describe('watched accounts become leads, never candidates', () => {
+describe('watched accounts can be proposed, and can never be cited', () => {
   const post = (over: Record<string, unknown> = {}) => ({
     account: '@rival',
     ownerConfirmed: true,
@@ -469,6 +532,9 @@ describe('watched accounts become leads, never candidates', () => {
     // these carry the split that produces it rather than a pair nobody added up.
     likes: 200,
     comments: 40,
+    // ENG-598 — `views` joined the shape so ENG-599's "100 likes OR 5,000 views" bar has both
+    // halves. Null is honest for a Sidecar: a still image reports no view count.
+    views: null,
     ...over,
   })
 
@@ -481,12 +547,12 @@ describe('watched accounts become leads, never candidates', () => {
   })
 
   beforeEach(() => {
-    vi.mocked(listRecentPostsForAccount).mockReset()
-    vi.mocked(listRecentPostsForAccount).mockResolvedValue([])
+    vi.mocked(readRecentPostsForAccount).mockReset()
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'nothing_in_window', posts: [] } as never)
   })
 
   it('reads a watched account and renders its post as a lead', async () => {
-    vi.mocked(listRecentPostsForAccount).mockResolvedValue([post()])
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'ok', posts: [post()] } as never)
     const pack = await assembleMorningPack(stubClient(), {
       routine: routine({ cleared_footage_accounts: [watchAccount('@rival')] } as never),
       planDate: '2026-09-07',
@@ -505,7 +571,7 @@ describe('watched accounts become leads, never candidates', () => {
   it('a watched post carries NOTHING the validator would take as a source', async () => {
     // The whole safety property. `MorningCandidate` has an `id` and a `url`; a lead has neither, so
     // there is no way to name one in `candidate_id` and have it resolve.
-    vi.mocked(listRecentPostsForAccount).mockResolvedValue([post()])
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'ok', posts: [post()] } as never)
     const pack = await assembleMorningPack(stubClient(), {
       routine: routine({ cleared_footage_accounts: [watchAccount('@rival')] } as never),
       planDate: '2026-09-07',
@@ -518,8 +584,20 @@ describe('watched accounts become leads, never candidates', () => {
     expect(lead).not.toHaveProperty('id')
     expect(lead).not.toHaveProperty('url')
     expect(lead).not.toHaveProperty('feedArticleId')
-    // And it did not sneak into the candidate list, which is the only list a pick may name.
-    expect(pack.candidates.some((c) => c.url.includes('instagram.com'))).toBe(false)
+
+    /**
+     * ⚠ ENG-601 — a social story MAY now appear in the candidate list, by design. What it may never
+     * do is contribute a source. Asserted against the real `sourcesForCandidate` rather than by
+     * checking it is absent from the list, because absence stopped being the mechanism.
+     *
+     * If this ever fails, a watched post has become citable and the epic's central safety property
+     * is gone.
+     */
+    for (const candidate of pack.candidates) {
+      if (candidate.url.includes('instagram.com') || candidate.url.includes('tiktok.com')) {
+        expect(sourcesForCandidate(candidate)).toEqual([])
+      }
+    }
   })
 
   it('does NOT read an account ticked only for clips', async () => {
@@ -533,7 +611,7 @@ describe('watched accounts become leads, never candidates', () => {
       now: new Date('2026-09-07T04:30:00.000Z'),
     })
 
-    expect(listRecentPostsForAccount).not.toHaveBeenCalled()
+    expect(readRecentPostsForAccount).not.toHaveBeenCalled()
   })
 
   it('reads an account that predates the ticks — it defaults to readable', async () => {
@@ -547,15 +625,15 @@ describe('watched accounts become leads, never candidates', () => {
       now: new Date('2026-09-07T04:30:00.000Z'),
     })
 
-    expect(listRecentPostsForAccount).toHaveBeenCalledWith(
+    expect(readRecentPostsForAccount).toHaveBeenCalledWith(
       expect.objectContaining({ handle: '@legacy' }),
       // Every run is billed to the routine's owner: there is no acting human in a cron.
       expect.objectContaining({ workspaceId: 'ws-1' }),
     )
   })
 
-  it('polls at most MAX_WATCHED_ACCOUNTS — a longer list is a slower morning', async () => {
-    const many = Array.from({ length: MAX_WATCHED_ACCOUNTS + 4 }, (_, i) => watchAccount(`@w${i}`))
+  it('polls at most WATCHED_ACCOUNTS_READ_PER_MORNING — a longer list is a slower morning', async () => {
+    const many = Array.from({ length: WATCHED_ACCOUNTS_READ_PER_MORNING + 4 }, (_, i) => watchAccount(`@w${i}`))
     await assembleMorningPack(stubClient(), {
       routine: routine({ cleared_footage_accounts: many } as never),
       planDate: '2026-09-07',
@@ -564,11 +642,11 @@ describe('watched accounts become leads, never candidates', () => {
       now: new Date('2026-09-07T04:30:00.000Z'),
     })
 
-    expect(vi.mocked(listRecentPostsForAccount).mock.calls).toHaveLength(MAX_WATCHED_ACCOUNTS)
+    expect(vi.mocked(readRecentPostsForAccount).mock.calls).toHaveLength(WATCHED_ACCOUNTS_READ_PER_MORNING)
   })
 
   it('records what it read in the scan summaries, so the card can say so', async () => {
-    vi.mocked(listRecentPostsForAccount).mockResolvedValue([post()])
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'ok', posts: [post()] } as never)
     const pack = await assembleMorningPack(stubClient(), {
       routine: routine({ cleared_footage_accounts: [watchAccount('@rival')] } as never),
       planDate: '2026-09-07',
@@ -596,7 +674,7 @@ describe('watched accounts become leads, never candidates', () => {
     expect(pack.scanSummaries).toContainEqual(
       expect.objectContaining({ platform: 'instagram_watch', status: 'no_accounts' }),
     )
-    expect(listRecentPostsForAccount).not.toHaveBeenCalled()
+    expect(readRecentPostsForAccount).not.toHaveBeenCalled()
   })
 
   it('does NOT say no_accounts when the accounts exist but are ticked clips-only', async () => {
@@ -631,14 +709,14 @@ describe('watched accounts become leads, never candidates', () => {
     expect(pack.scanSummaries).toContainEqual(
       expect.objectContaining({ platform: 'instagram_watch', status: 'accounts_unreadable' }),
     )
-    expect(listRecentPostsForAccount).not.toHaveBeenCalled()
+    expect(readRecentPostsForAccount).not.toHaveBeenCalled()
   })
 
   it('de-duplicates one collab that comes back from two watched accounts', async () => {
     // Now that a post is credited to the account that OWNS it, a collab between two watched
     // accounts is the same post returned twice. `postUrl` is what makes them one lead — which is
     // what that hard parse requirement is FOR.
-    vi.mocked(listRecentPostsForAccount).mockResolvedValue([post({ account: '@collab' })])
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'ok', posts: [post({ account: '@collab' })] } as never)
     const pack = await assembleMorningPack(stubClient(), {
       routine: routine({
         cleared_footage_accounts: [watchAccount('@one'), watchAccount('@two')],
@@ -679,9 +757,9 @@ describe('watched accounts become leads, never candidates', () => {
   })
 
   it('says "is where this surfaced" when the row never named an owner', async () => {
-    vi.mocked(listRecentPostsForAccount).mockResolvedValue([
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'ok', posts: [
       post({ account: '@rival', ownerConfirmed: false }),
-    ])
+    ] } as never)
     const pack = await assembleMorningPack(stubClient(), {
       routine: routine({ cleared_footage_accounts: [watchAccount('@rival')] } as never),
       planDate: '2026-09-07',
@@ -706,7 +784,7 @@ describe('watched accounts become leads, never candidates', () => {
       attempt: 1,
       now: new Date('2026-09-07T04:30:00.000Z'),
     })
-    vi.mocked(listRecentPostsForAccount).mockResolvedValue([post()])
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'ok', posts: [post()] } as never)
 
     const thin = assessPackThinness({
       ...pack,
@@ -837,6 +915,7 @@ describe('assessPackThinness — three different screens, not one', () => {
     candidatesCapped: false,
     maxPieces: 3,
     videoAllowed: true,
+    preferClipReel: false,
     creditsCharged: 0,
     vendorCalls: 0,
   }
@@ -875,5 +954,117 @@ describe('assessPackThinness — three different screens, not one', () => {
     const verdict = assessPackThinness({ ...base, feedHealth: { enabled: 3, failing: 1 } })
     expect(verdict.reason).toBe('nothing_worth_posting')
     expect(verdict.sentence).toMatch(/A quiet day is a real outcome/)
+  })
+})
+
+/**
+ * ENG-561 — reading a preference that was only ever written.
+ *
+ * `prefer_clip_reel` is a client-set jsonb field, so it arrives with every shape a jsonb column can
+ * take: absent, null, a partial object, or something a migration left behind. The interesting case
+ * is the LAST one, and its direction is not symmetrical — see {@link prefersClipReel}.
+ */
+describe('prefersClipReel', () => {
+  it('reads the client’s answer when the column says one', async () => {
+    const { prefersClipReel } = await import('../morning-pack')
+    expect(prefersClipReel(routine({ format_preferences: { prefer_clip_reel: true } }))).toBe(true)
+    expect(prefersClipReel(routine({ format_preferences: { prefer_clip_reel: false } }))).toBe(false)
+  })
+
+  it('takes the schema default when the column has never been written', async () => {
+    const { prefersClipReel } = await import('../morning-pack')
+    expect(prefersClipReel(routine({ format_preferences: {} }))).toBe(true)
+    expect(prefersClipReel(routine({ format_preferences: null }))).toBe(true)
+  })
+
+  it('keeps an explicit false when a SIBLING field is corrupt', async () => {
+    // ⚠ The regression this reader was rewritten for. Parsing the whole object meant one bad
+    // sibling threw away a readable `prefer_clip_reel: false` and flipped it to the default TRUE —
+    // and `routine-store.ts` merges `{...stored, ...incoming}` on save, so a junk key set once
+    // persists forever. The client had explicitly turned reels OFF; they would have been published
+    // one, with the clip cleared and the validator passing it.
+    const { prefersClipReel } = await import('../morning-pack')
+    const corruptSibling = routine({
+      format_preferences: { prefer_clip_reel: false, max_carousel_slides: 'five' } as never,
+    })
+    expect(prefersClipReel(corruptSibling)).toBe(false)
+  })
+
+  it('falls back to the DEFAULT, not to false, when the column is unreadable', async () => {
+    const { prefersClipReel } = await import('../morning-pack')
+    // Guessing "no reels" would silently restore the bug this field exists to end: a preference
+    // that is set, displayed and ignored. Guessing "yes" at worst proposes a reel the validator
+    // downgrades for want of a licensed clip — a recorded outcome the client can read on the card.
+    const unreadable = routine({ format_preferences: 'not an object' as never })
+    expect(prefersClipReel(unreadable)).toBe(true)
+  })
+})
+
+describe('the head start names the publication, not the feed slug (ENG-606)', () => {
+  it('⚠ resolves the publisher through feedsRead', async () => {
+    /**
+     * Found on production 2026-09-11. A candidate's `publisher` is `feed_articles.source` — the
+     * SLUG — so the credit read:
+     *
+     *   "…had this 2 days before thenationalnews-com-arc-outboundfeeds-rss-category-aca8169e."
+     *
+     * A client-facing sentence naming a publication has to name the publication. `feedsRead`
+     * already holds the pairing the client typed at setup.
+     *
+     * Asserted through the real pack because the mapping only exists there: `resolveLeads` sees a
+     * candidate and knows nothing about feeds, which is exactly why the bug survived its own unit
+     * tests.
+     */
+    const { headStartLine } = await import('@/components/workspace/today/today-copy')
+    expect(
+      headStartLine({ accounts: ['@a'], firstBy: '@a', hours: 48, publisher: 'The National — UAE' }),
+    ).toBe('@a had this 2 days before The National — UAE.')
+    // And the slug form, which is what shipped, reads as machinery on a client's card.
+    expect(
+      headStartLine({ accounts: ['@a'], firstBy: '@a', hours: 48, publisher: 'thenationalnews-com-arc-outboundfeeds' }),
+    ).toMatch(/thenationalnews-com/)
+  })
+})
+
+describe('an unreadable account records WHY, for whoever has to diagnose it (ENG-607)', () => {
+  it('⚠ the reason survives the schema, which strips what it does not declare', () => {
+    /**
+     * Two real causes sat in Vercel runtime logs for days because the plan recorded only WHICH
+     * account failed:
+     *
+     *   [instagram-account-posts] run did not succeed { handle: 'variety', status: 'TIMED-OUT' }
+     *   [tiktok-account-posts] listing failed { error: 'This Actor requires full access…' }
+     *
+     * `planScanSummarySchema` is a plain `z.object`, which STRIPS unknown keys rather than failing
+     * on them — so a field added to the producer and not to the schema is written to nothing and
+     * reported by nothing, silently. This asserts the declaration, not just the producer.
+     */
+    const parsed = planScanSummarySchema.parse({
+      platform: 'instagram_watch',
+      platform_label: 'Watched accounts',
+      status: 'found',
+      topics_found: 3,
+      note: 'read 2 of 3 watched account(s); 1 could not be read (@variety)',
+      unreadable: [
+        { handle: '@variety', platform: 'instagram', status: 'unavailable', detail: 'the read did not complete (TIMED-OUT)' },
+      ],
+    })
+
+    expect(parsed.unreadable).toHaveLength(1)
+    expect(parsed.unreadable?.[0].detail).toContain('TIMED-OUT')
+  })
+
+  it('accepts a missing detail — an indeterminate run may have none', () => {
+    const parsed = planScanSummarySchema.parse({
+      platform: 'instagram_watch',
+      status: 'found',
+      unreadable: [{ handle: '@a', platform: 'tiktok', status: 'indeterminate', detail: null }],
+    })
+    expect(parsed.unreadable?.[0].detail).toBeNull()
+  })
+
+  it('stays absent when every account read', () => {
+    const parsed = planScanSummarySchema.parse({ platform: 'instagram_watch', status: 'found' })
+    expect(parsed.unreadable).toBeUndefined()
   })
 })

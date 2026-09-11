@@ -17,6 +17,7 @@ import {
   type PlanWithItems,
 } from './plan-store'
 import { getRoutineForWorkspace } from './routine-store'
+import { isDismissedNow, listStoryDismissals, type StoryDismissal } from './watched-story-dismissals'
 
 /**
  * ENG-533 (ENG-529 U3) — everything the Today page shows, assembled once on the server.
@@ -112,6 +113,52 @@ export const TODAY_HISTORY_DAYS = 7
 /** Audit rows carried to the card. Enough for one busy day; the store is the durable record. */
 const MAX_EVENTS = 200
 
+/**
+ * ENG-606 (U10) — today's card minus the stories the client has already put aside.
+ *
+ * ⚠ A COPY. `daily_plans.context` is the record of what the morning saw, and a human decision made
+ * at 09:40 is not part of what the run believed at 08:30. Nothing is written back; the row keeps
+ * every story it recorded and only the view subtracts.
+ *
+ * ── Why the count is recomputed rather than left alone ──
+ *
+ * `unverified_social_count` is what the RUN found. Once one story is dismissed it is no longer what
+ * the CLIENT is looking at, and a header reading 5 above a list of 4 is the shape of bug this
+ * codebase keeps finding: the number you show must come from the thing that decides it. So the
+ * count is rewritten alongside the array it counts, and both come from one filter.
+ *
+ * Matched on the exact permalink, not on the text: these are the very stories the plan recorded, so
+ * the url the client dismissed IS the url here. `dismissedFilter`'s `sameStory` matching is for the
+ * next morning, where the story returns under a different lead post.
+ */
+export function withoutDismissedStories(
+  plan: PlanWithItems['plan'],
+  dismissals: readonly StoryDismissal[],
+): PlanWithItems['plan'] {
+  if (dismissals.length === 0) return plan
+  const context = plan.context
+  if (!context || typeof context !== 'object' || Array.isArray(context)) return plan
+
+  const stories = (context as Record<string, unknown>).unreported_social
+  if (!Array.isArray(stories) || stories.length === 0) return plan
+
+  const kept = stories.filter(
+    (story) =>
+      !(story && typeof story === 'object' && !Array.isArray(story))
+      || !isDismissedNow({ postUrl: String((story as Record<string, unknown>).postUrl ?? '') }, dismissals),
+  )
+  if (kept.length === stories.length) return plan
+
+  return {
+    ...plan,
+    context: {
+      ...(context as Record<string, unknown>),
+      unreported_social: kept,
+      unverified_social_count: kept.length,
+    } as PlanWithItems['plan']['context'],
+  }
+}
+
 export async function loadTodayView(
   client: SupabaseClient,
   params: { workspaceId: string; date?: string | null; now?: Date },
@@ -155,11 +202,12 @@ export async function loadTodayView(
     fromFallback = today?.fromFallback ?? false
   }
 
-  const [events, instagramConnected, feedHealth, history] = await Promise.all([
+  const [events, instagramConnected, feedHealth, history, dismissals] = await Promise.all([
     planWithItems ? listPlanEvents(client, planWithItems.plan.id) : Promise.resolve([]),
     isInstagramConnected(client, workspaceId),
     readFeedHealth(client, workspaceId),
     loadHistory(client, routine.id),
+    listStoryDismissals(client, workspaceId),
   ])
 
   const preview = planWithItems ? previewSilence(planWithItems, routine.silence_cap) : null
@@ -172,7 +220,9 @@ export async function loadTodayView(
     planDate: planDate || null,
     historical: Boolean(requestedDate),
     fromFallback,
-    today: planWithItems ? { ...planWithItems, events } : null,
+    today: planWithItems
+      ? { ...planWithItems, plan: withoutDismissedStories(planWithItems.plan, dismissals), events }
+      : null,
     preview,
     confirmedByName,
     instagramConnected,

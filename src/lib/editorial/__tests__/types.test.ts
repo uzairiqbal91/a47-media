@@ -81,7 +81,20 @@ describe('editorial vocabulary', () => {
     expect(planItemDraftSchema.safeParse({ headline: 'h', reason: 'r', bucket: 'sports' }).success).toBe(false)
     expect(planItemDraftSchema.safeParse({ headline: 'h', reason: 'r', format: 'tweet' }).success).toBe(false)
     expect(itemFootageSchema.safeParse({ status: 'borrowed' }).success).toBe(false)
-    expect(clearedFootageAccountSchema.safeParse({ platform: 'tiktok', handle: 'x' }).success).toBe(false)
+    // ENG-598 — 'tiktok' used to be the rejected example here, back when this list was Instagram
+    // only. The property under test is that the enum is CLOSED, not that it has one member, so the
+    // example moves to a platform we genuinely do not read rather than the assertion being deleted.
+    expect(clearedFootageAccountSchema.safeParse({ platform: 'youtube', handle: 'x' }).success).toBe(false)
+  })
+
+  it('accepts both watched platforms, and defaults a row that names none (ENG-598)', () => {
+    expect(clearedFootageAccountSchema.safeParse({ platform: 'tiktok', handle: 'x' }).success).toBe(true)
+    expect(clearedFootageAccountSchema.safeParse({ platform: 'instagram', handle: 'x' }).success).toBe(true)
+    // Every row written before U4 has no `platform` key at all. It must parse, and it must land on
+    // Instagram — the platform those rows actually are.
+    const legacy = clearedFootageAccountSchema.safeParse({ handle: 'x' })
+    expect(legacy.success).toBe(true)
+    if (legacy.success) expect(legacy.data.platform).toBe('instagram')
   })
 
   it('refuses a pick with no reason — the reason IS the card', () => {

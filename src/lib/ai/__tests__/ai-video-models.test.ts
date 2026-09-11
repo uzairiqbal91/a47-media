@@ -224,6 +224,13 @@ describe('Kling registry entries (ENG-205)', () => {
     expect(calculateVideoCreditCost('seedance-2-0-mini', 5, '720p', 4)).toBe(5)
   })
 
+  it('holds WAN 3.0 reference video at the 15-second allowance and settles from provider usage', () => {
+    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '720P', 15)).toBe(18)
+    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '1080P', 15)).toBe(35)
+    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '720P', 1)).toBe(6)
+    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '1080P', 1)).toBe(11)
+  })
+
   it('settles the measured Standard 720p smoke job at 17 whole credits', () => {
     expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '720p', 454_500)).toBe(17)
   })
@@ -351,6 +358,9 @@ describe('registry-derived bounds match the pre-refactor route behaviour (ENG-20
     ['wan2.7-t2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
     ['wan2.7-i2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
     ['wan2.7-r2v',         { min: 2, max: 10, resDefault: '720P', audio: undefined }], // ← intended tightening (was 15 via fall-through)
+    ['wan3.0-t2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
+    ['wan3.0-i2v',         { min: 2, max: 15, resDefault: '720P', audio: undefined }],
+    ['wan3.0-r2v',         { min: 2, max: 10, resDefault: '720P', audio: undefined }],
     ['kling-3-0',          { min: 3, max: 15, resDefault: '720p', audio: false }],
     ['kling-3-0-turbo',    { min: 3, max: 15, resDefault: '720p', audio: undefined }], // audio always-on native, no toggle
     ['kling-3-0-omni',     { min: 3, max: 15, resDefault: '720p', audio: false }],

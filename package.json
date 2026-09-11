@@ -11,7 +11,6 @@
     "dev": "concurrently -k -n app,workflow -c blue,magenta \"npm run dev:app\" \"npm run dev:workflow\"",
     "dev:staging": "tsx scripts/run-dev-staging.ts",
     "dev:staging:check": "tsx scripts/run-dev-staging.ts --check",
-    "prebuild": "npx tsx scripts/fetch-manifest.ts",
     "build": "next build",
     "start": "next start",
     "export": "next export",

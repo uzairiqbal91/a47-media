@@ -99,6 +99,7 @@ function pack(over: Partial<MorningPack> = {}): MorningPack {
     candidatesCapped: false,
     maxPieces: 3,
     videoAllowed: true,
+    preferClipReel: false,
     feedHealth: { enabled: 2, failing: 0 },
     creditsCharged: 1,
     vendorCalls: 1,
@@ -211,6 +212,64 @@ describe('runMorningPlan — the happy path', () => {
     expect(context.credits_charged).toBe(1)
     expect(context.weekday).toBe('Monday')
     expect(context.scan_summaries).toHaveLength(1)
+    /**
+     * ENG-606 — `unverifiedSocialCount` was computed by the pack loader since U7, assigned in
+     * exactly one place, and read by NOBODY: it never reached the plan, so no card could ever
+     * mention it. Asserting it is present at all is the point; a missing key here is a card that
+     * cannot tell a quiet morning from one where the watch list broke eight stories.
+     */
+    expect(context.unverified_social_count).toBe(0)
+  })
+
+  it('⚠ carries the unreported watch-list count onto the plan, not just into memory', async () => {
+    // The number the quiet-day sentence turns on. It must survive the trip to the row.
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: deps({
+        pack: pack({
+          unreportedSocial: [
+            { title: 'Jenny Slate cast opposite Dylan O\u2019Brien', accounts: ['@deadline'], firstBy: '@deadline', topEngagement: 14_200, postUrl: 'https://instagram.com/p/a', firstPostedAt: null },
+            { title: 'Wicked live-to-film at Radio City', accounts: ['@deadline', '@variety'], firstBy: '@variety', topEngagement: 900, postUrl: 'https://instagram.com/p/b', firstPostedAt: null },
+            { title: 'Getty Fire progress stopped', accounts: ['@variety'], firstBy: '@variety', topEngagement: null, postUrl: 'https://instagram.com/p/c', firstPostedAt: null },
+          ],
+        }),
+      }),
+    })
+
+    const context = db.rows('daily_plans')[0].context as Record<string, unknown>
+    expect(context.unverified_social_count).toBe(3)
+    expect(context.unreported_social).toHaveLength(3)
+    // ⚠ ONE source. The count is the array's length, never a second tally — two writers of one
+    // number is how a header ends up disagreeing with the list beneath it.
+    expect(context.unverified_social_count).toBe((context.unreported_social as unknown[]).length)
+  })
+
+  it('⚠ hands the model no social candidate, however busy the watch list is', async () => {
+    /**
+     * The property ENG-606 exists for, asserted where the prompt is actually built.
+     *
+     * U7 put these on the pack as candidates and gate G2 refused every one — three production
+     * runs, eight stories in a single morning, three of them Deadline exclusives, and the client
+     * was shown a blank day. If a social story is ever on `candidates` again, that is back.
+     */
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: deps({
+        pack: pack({
+          unreportedSocial: [
+            { title: 'Nobody has this yet', accounts: ['@deadline'], firstBy: '@deadline', topEngagement: 1, postUrl: 'https://instagram.com/p/a', firstPostedAt: null },
+          ],
+        }),
+      }),
+    })
+
+    const context = db.rows('daily_plans')[0].context as Record<string, unknown>
+    // The unreported story is recorded, and the candidate count is the FEED's alone.
+    expect(context.unreported_social).toHaveLength(1)
+    expect(context.candidate_count).toBe(2)
+    expect(context.candidate_count).toBe(context.feed_article_count)
   })
 
   it('assigns the routine\'s first slot to the picked piece', async () => {
@@ -342,6 +401,67 @@ describe('runMorningPlan — thin days', () => {
     expect(String(db.rows('daily_plans')[0].thin_day_reason)).toMatch(
       /a problem on our side, not a quiet news day/,
     )
+  })
+
+  /**
+   * ⚠ Found on production, 2026-09-11, the first time step 4 ran against a real pack.
+   *
+   * `closeResolvedLeads` was called ONLY on the proposed path. A thin day writes a plan row and
+   * returns before it — so on a quiet morning a lead the press had caught up with stayed open, and
+   * the story sat in "nobody has reported this" the day after a paper reported it. That is the one
+   * claim the section must never make, and it fires on exactly the mornings a watch list matters
+   * most: the ones with nothing else to show.
+   *
+   * All three exits are pinned here because there are three, and the bug was that two were missed.
+   */
+  const withResolvedLead = (over: Record<string, unknown> = {}) => {
+    db.tables.watched_story_leads = [
+      { id: 'lead-1', client_workspace_id: WS, title: 'A story your accounts had', resolved_at: null },
+    ]
+    return deps({
+      pack: pack({
+        resolvedLeads: [
+          {
+            leadId: 'lead-1',
+            candidateId: 'c1',
+            publishedAt: '2026-09-07T06:00:00.000Z',
+            headStart: { accounts: ['@deadline'], firstBy: '@deadline', hours: 48, publisher: 'Gulf News' },
+          },
+        ],
+        ...over,
+      }),
+      ...(over.model ? { model: over.model as () => Promise<string> } : {}),
+    })
+  }
+
+  const leadIsClosed = () => {
+    const lead = db.rows('watched_story_leads')[0]
+    return { resolved: lead.resolved_at !== null, publisher: lead.resolved_publisher }
+  }
+
+  it('⚠ closes a caught-up lead on a MODEL-DECLARED thin day', async () => {
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: withResolvedLead({
+        model: async () =>
+          JSON.stringify({
+            thin_day: true,
+            thin_day_reason: 'Everything today was PR.',
+            picks: [], backups: [], rejected: [], parked: [],
+          }),
+      }),
+    })
+
+    expect(db.rows('daily_plans')[0].status).toBe('empty')
+    expect(leadIsClosed()).toEqual({ resolved: true, publisher: 'Gulf News' })
+  })
+
+  it('⚠ closes a caught-up lead on a PROPOSED day', async () => {
+    await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: withResolvedLead() })
+
+    expect(db.rows('daily_plans')[0].status).toBe('proposed')
+    expect(leadIsClosed()).toEqual({ resolved: true, publisher: 'Gulf News' })
   })
 
   it('a model-declared thin day goes straight from planning to empty, writing NO item rows', async () => {

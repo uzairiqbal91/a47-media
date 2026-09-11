@@ -26,6 +26,7 @@ export default async function AiImagesPage() {
     .limit(50)
 
   const imageRows = (images ?? []) as AiImageGeneration[]
+  const maxConcurrent = parseInt(process.env.MAX_USER_CONCURRENT_IMAGES ?? '4', 10) || 4
   const imageIds = imageRows.map(image => image.id)
   const { data: metadataRows } = imageIds.length
     ? await (supabase.from('media_asset_metadata' as never) as any)
@@ -45,6 +46,7 @@ export default async function AiImagesPage() {
       <LowCreditBanner />
       <AiImageStudio
         initialImages={mergeAiImageMetadata(imageRows, (metadataRows ?? []) as AiImageMetadataRow[])}
+        maxConcurrent={maxConcurrent}
       />
     </div>
   )

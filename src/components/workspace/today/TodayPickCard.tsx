@@ -22,6 +22,7 @@ import {
   type FootageView,
 } from './today-copy'
 import { TodaySources } from './TodaySources'
+import { headStartLine } from './today-copy'
 
 /**
  * ENG-533 (ENG-529 U3) — one pick on the morning card.
@@ -50,7 +51,35 @@ import { TodaySources } from './TodaySources'
 export type PickDecision = 'keep' | 'swap' | 'drop'
 
 /** The footage half of `material`, parsed through U1's own schema so the statuses cannot drift. */
-export function readFootage(material: unknown): FootageView | null {
+export /**
+ * ENG-601 — how many sources this item actually carries.
+ *
+ * Defensive because `sources` is jsonb and a row may predate any schema — the same reason
+ * `execution-dispatch.ts` reads it through its own guard rather than trusting the column's shape.
+ * Anything unreadable counts as ZERO, which is the safe direction: it makes the card say "I cannot
+ * make this" about an item the dispatcher would also refuse.
+ */
+function readSourceCount(sources: unknown): number {
+  return Array.isArray(sources) ? sources.length : 0
+}
+
+/**
+ * ENG-606 step 4 — did this newsroom's accounts have the story before the paper did?
+ *
+ * Read through the schema rather than reached into: `material` is jsonb and a row may predate the
+ * key entirely. An unreadable or absent value means an ordinary pick, which is the reading that
+ * makes the card claim LESS rather than more.
+ */
+function readHeadStart(material: unknown): { accounts: string[]; firstBy: string; hours: number; publisher: string } | null {
+  const parsed = itemMaterialSchema.safeParse(material ?? {})
+  if (!parsed.success || !parsed.data.head_start) return null
+  const head = parsed.data.head_start
+  // A recorded zero would mean the run measured no lead. It never writes one, and rendering
+  // "0 hours before Gulf News" for a corrupt row is worse than saying nothing.
+  return head.hours > 0 ? head : null
+}
+
+function readFootage(material: unknown): FootageView | null {
   const parsed = itemMaterialSchema.safeParse(material ?? {})
   if (!parsed.success || !parsed.data.footage) return null
   const footage = itemFootageSchema.safeParse(parsed.data.footage)
@@ -116,6 +145,30 @@ export function TodayPickCard({
   const decision: PickDecision = (item.decision as PickDecision | null) ?? 'keep'
 
   /**
+   * ENG-601 (U7) — TWO different facts, and conflating them tells a client something untrue.
+   *
+   * `unmakeable` is "there is nothing to cite", which is exactly the condition
+   * `execution-dispatch.ts` refuses on:
+   *
+   *     if (directiveSourceUrls(item.sources).length === 0) return failItem(…noSources…)
+   *
+   * Keeping such a pick buys a failure notice hours later. The refusal was already right; what was
+   * missing was saying so before the day is spent. So the BUTTON is governed by this.
+   *
+   * ⚠ ENG-606 — the watch-list WORDING that used to live beside this is gone, and it never once
+   * rendered. It keyed on `material.origin === 'social'`, which only a picked social candidate
+   * carried, and gate G2 refused every social candidate in three production runs. Those stories now
+   * have their own section and never enter this pipeline at all.
+   *
+   * What survives is the distinction that earned this docblock: "there is nothing to cite" is not
+   * "this came from your watch list". The first version of U7b used the source count for both, and
+   * a fixture with a legitimately flagged, sourceless pick — nothing to do with social — caught it
+   * about to tell that client "your watched accounts have it".
+   */
+  const unmakeable = readSourceCount(item.sources) === 0
+  const headStart = readHeadStart(item.material)
+
+  /**
    * Drop stays available until the piece is finished.
    *
    * `TERMINAL_EXECUTION_STATUSES` is U1's own list, imported rather than retyped: a ninth terminal
@@ -169,10 +222,31 @@ export function TodayPickCard({
         <span className="font-semibold text-foreground">Because:</span> {item.reason}
       </p>
 
+      {/* ENG-606 step 4 — the sentence the watch list exists for. Above the sources, because it is
+          about how this story REACHED the card rather than about what backs it, and a client who
+          reads one line reads this one. */}
+      {headStart && (
+        <p className="mt-2 text-[12px] font-medium leading-relaxed text-foreground">
+          {headStartLine(headStart)}
+        </p>
+      )}
+
       <TodaySources sources={item.sources} label={SOURCE_LABELS.making} />
 
       {/* ALWAYS visible when flagged — see the docblock. The second sentence changes with what the
           flag will actually do, so a client who has already kept it is not told it will be held. */}
+      {/* ENG-601 — an unverified story gets its OWN box, not the generic risk chip.
+          It is a different kind of problem: every other flag is about whether the story should go
+          out, and this one is about whether we can make it at all. */}
+      {unmakeable && (
+        <p className="mt-2.5 rounded-md border border-black/15 bg-muted/40 p-2 text-[11.5px] font-medium leading-relaxed text-foreground">
+          There is no source to cite for this one, so I cannot make it.
+        </p>
+      )}
+
+      {/* ⚠ NOT gated on `unmakeable`. A story can be both genuinely risky AND have nothing to cite
+          — pick-2 in the fixtures is exactly that — and hiding its editorial warning because of a
+          missing link is how a flagged piece stops looking flagged. */}
       {item.risk_flag && (
         <p className="mt-2.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11.5px] font-medium leading-relaxed text-amber-700">
           Flagged: {item.risk_note?.trim() || 'this one needs a person to look at it.'}
@@ -301,12 +375,25 @@ export function TodayPickCard({
         >
           {(['keep', 'swap', 'drop'] as const).map((option) => {
             const active = decision === option
+            /**
+             * ENG-601 — KEEP is off for an unverified story, because keep is what sends it to
+             * execution, and execution refuses an item with no source. Leaving it on offers the
+             * client a button whose only outcome is a failure notice hours later.
+             *
+             * Swap and Drop stay on: both are things a person can still usefully do with a story
+             * nobody has reported.
+             */
+            const blocked = unmakeable && option === 'keep'
             return (
               <button
                 key={option}
                 type="button"
-                disabled={busy}
-                aria-pressed={active}
+                disabled={busy || blocked}
+                aria-pressed={active && !blocked}
+                // ENG-606 — was "Nobody has reported this yet, so there is nothing to cite." That
+                // named the U7b case, which never rendered. `blocked` is the ORDINARY sourceless
+                // pick, and the tooltip has to describe why the button is actually off.
+                title={blocked ? 'There is no source to cite for this one, so it cannot be made.' : undefined}
                 onClick={() => (option === 'swap' ? onOpenSwap() : onDecide(option))}
                 className={`min-h-[44px] flex-1 rounded-md text-[13px] font-semibold capitalize transition-colors disabled:opacity-50 ${
                   active

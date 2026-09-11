@@ -519,7 +519,10 @@ describe('the passed-over list', () => {
     serve(view())
     await renderCard(view())
 
-    expect(await screen.findByText('Only one source carries it')).toBeInTheDocument()
+    // The chip must name the gate the RUN applied. The fixture's story failed G2 (source-strength),
+    // so the chip says so — and the run's own sentence sits under it saying the same thing. When
+    // these two disagreed, both were on screen, contradicting each other, every morning.
+    expect(await screen.findByText('The sourcing is not strong enough')).toBeInTheDocument()
     expect(screen.getByText(/Only one outlet has it and it names no source\./)).toBeInTheDocument()
   })
 
@@ -780,6 +783,88 @@ describe('the three empties are three different screens', () => {
     expect(screen.getAllByText(/nothing cleared the source test\./)).toHaveLength(1)
   })
 
+  it('⚠ a BUSY watch list is not a quiet day, and must not be called one', async () => {
+    /**
+     * ENG-606. Found on production 2026-09-10: THR's card said "Nothing worth posting today" while
+     * `context.passed_over` held EIGHT stories from the client's own watched accounts, three of
+     * them Deadline exclusives. Nothing was citable, so nothing was makeable — but the client had
+     * personally watched their accounts break those stories that morning, which makes "nothing
+     * worth posting" a claim about the world they can disprove from their own phone.
+     *
+     * Two different days wear this state and they had one sentence between them.
+     */
+    const busy = view({
+      today: {
+        plan: plan({
+          status: 'empty',
+          thin_day: true,
+          thin_day_reason: 'nothing cleared the source test.',
+          context: { unverified_social_count: 3 } as Json,
+        }),
+        items: [],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(busy)
+    await renderCard(busy)
+
+    expect(await screen.findByText('Nothing I can make today')).toBeInTheDocument()
+    expect(screen.queryByText('Nothing worth posting today')).toBeNull()
+    // Both facts, and the reason survives alongside the new one.
+    expect(screen.getByText(/nothing cleared the source test\./)).toBeInTheDocument()
+    expect(screen.getByText(/3 stories nobody has reported yet/)).toBeInTheDocument()
+    // And the line under the date agrees with the screen below it. These are two renderers of one
+    // fact and they have disagreed before — the header used to say "nothing worth posting" over a
+    // screen explaining why something could not be made.
+    expect(
+      screen.getByText(/3 stories on your watch list nobody has reported/),
+    ).toBeInTheDocument()
+  })
+
+  it('one unreported story is singular — a client counts them', async () => {
+    const one = view({
+      today: {
+        plan: plan({
+          status: 'empty',
+          thin_day: true,
+          thin_day_reason: 'nothing cleared the source test.',
+          context: { unverified_social_count: 1 } as Json,
+        }),
+        items: [],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(one)
+    await renderCard(one)
+
+    expect(await screen.findByText(/1 story nobody has reported yet/)).toBeInTheDocument()
+  })
+
+  it('a genuinely quiet day keeps the original sentence — zero is a real answer', async () => {
+    // The other half of the distinction. A day where nothing is citable AND the watch list found
+    // nothing is a real day off, and rewording it would trade one wrong sentence for another.
+    const quiet = view({
+      today: {
+        plan: plan({
+          status: 'empty',
+          thin_day: true,
+          thin_day_reason: 'nothing cleared the source test.',
+          context: { unverified_social_count: 0 } as Json,
+        }),
+        items: [],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(quiet)
+    await renderCard(quiet)
+
+    expect(await screen.findByText('Nothing worth posting today')).toBeInTheDocument()
+    expect(screen.queryByText(/nobody has reported yet/)).toBeNull()
+  })
+
   it('unreadable feeds is NOT "nothing worth posting" — it names the failure and its fix', async () => {
     const broken = view({
       today: null,
@@ -900,6 +985,58 @@ describe('what we looked at this morning', () => {
 
     expect(await screen.findByText('X: 4 topics.')).toBeInTheDocument()
     expect(screen.getByText('Reddit: read, nothing trending.')).toBeInTheDocument()
+  })
+
+  it('⚠ SHOWS THE WATCHED-ACCOUNT NOTE — a topic count is not an answer about the accounts', async () => {
+    /**
+     * Found on production 2026-09-10, on this exact panel.
+     *
+     * ENG-599 built the watched step's reporting and recorded it in `daily_plans.context`; this
+     * reader spent `note` only on the failure branches, so a morning where @forbes could not be
+     * read at all displayed as "Watched accounts: 22 topics." and nothing else. That is the
+     * conflation the unit was built to end — an account with 55,960 posts returning nothing has to
+     * read differently from an account that was quiet.
+     */
+    await openReceipt(
+      withReceipt({
+        ...CONTEXT,
+        scan_summaries: [
+          {
+            platform: 'instagram_watch',
+            platform_label: 'Watched accounts',
+            status: 'found',
+            topics_found: 22,
+            note: 'read 4 of 5 watched account(s); 1 could not be read (@forbes); 2 post(s) below the trending bar',
+          },
+        ],
+      }),
+    )
+
+    expect(await screen.findByText(/22 topics/)).toBeInTheDocument()
+    expect(screen.getByText(/could not be read \(@forbes\)/)).toBeInTheDocument()
+    expect(screen.getByText(/below the trending bar/)).toBeInTheDocument()
+  })
+
+  it('shows the note even when the watched step found NOTHING — that is when it matters most', async () => {
+    // `topics_found: 0` is the silence the note exists to explain. Rendering "read, nothing
+    // trending" alone here tells a client their accounts were quiet when none of them were read.
+    await openReceipt(
+      withReceipt({
+        ...CONTEXT,
+        scan_summaries: [
+          {
+            platform: 'instagram_watch',
+            platform_label: 'Watched accounts',
+            status: 'found',
+            topics_found: 0,
+            note: 'read 0 of 3 watched account(s); 3 could not be read (@a, @b, @c)',
+          },
+        ],
+      }),
+    )
+
+    expect(await screen.findByText(/read, nothing trending/)).toBeInTheDocument()
+    expect(screen.getByText(/3 could not be read/)).toBeInTheDocument()
   })
 
   it('says when the read hit its ceiling, so a full pack is not mistaken for the whole world', async () => {
@@ -1323,3 +1460,172 @@ async function renderCardWith(payload: TodayView) {
   await screen.findByRole('button', { name: /Confirm today’s plan/ })
   return utils
 }
+
+describe('the head start (ENG-606 step 4)', () => {
+  /**
+   * The sentence the watch list exists for. A story nobody had reported on Wednesday comes back as
+   * an ordinary makeable piece on Friday, and the card says who had it first.
+   */
+  const credited = (headStart: { accounts: string[]; firstBy: string; hours: number; publisher: string }) =>
+    view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'pick-1',
+            headline: 'Jenny Slate joins Dylan O’Brien in Hulu comedy pilot',
+            reason: 'A casting story your readers follow.',
+            // A real source: this is the point of step 4 — the story is MAKEABLE now.
+            sources: [{ url: 'https://gulfnews.com/entertainment/lex', title: 'Gulf News' }],
+            material: { head_start: headStart },
+          }),
+        ],
+        events: [],
+      },
+    })
+
+  it('credits the accounts that had it first', async () => {
+    const v = credited({ accounts: ['@deadline', '@variety'], firstBy: '@deadline', hours: 48, publisher: 'Gulf News' })
+    serve(v)
+    await renderCard(v)
+
+    expect(
+      await screen.findByText('2 of your accounts had this 2 days before Gulf News.'),
+    ).toBeInTheDocument()
+    // Still an ordinary pick: it has a source and it can be made.
+    expect(screen.getAllByRole('button', { name: /^keep$/i })[0]).not.toBeDisabled()
+  })
+
+  it('⚠ says nothing when the measured head start is zero', async () => {
+    /**
+     * `headStartHours` returns null when the ARTICLE came first, and the run records no credit at
+     * all — so a zero here means a corrupt row. "0 hours before Gulf News" would tell a client they
+     * broke a story they in fact followed.
+     */
+    const v = credited({ accounts: ['@deadline'], firstBy: '@deadline', hours: 0, publisher: 'Gulf News' })
+    serve(v)
+    await renderCard(v)
+
+    await screen.findByText('Jenny Slate joins Dylan O’Brien in Hulu comedy pilot')
+    expect(screen.queryByText(/before Gulf News/)).not.toBeInTheDocument()
+  })
+
+  it('leaves an ordinary pick uncredited', async () => {
+    serve(view())
+    await renderCard(view())
+    await screen.findByText('UAE banks told to publish fee tables in full')
+    expect(screen.queryByText(/had this .* before /)).not.toBeInTheDocument()
+  })
+})
+
+describe('a pick with nothing to cite (ENG-606)', () => {
+  /**
+   * ⚠ This block replaced U7b's, which asserted a capability that never once rendered.
+   *
+   * U7b showed a picked social candidate as "Nobody has reported this yet — your watched accounts
+   * have it". No social candidate could ever be picked: gate G2 refused all of them in three
+   * production runs, and the client got a blank day over three Deadline exclusives instead. Those
+   * stories now have their own section (`TodayUnreportedStories`) and never enter this pipeline.
+   *
+   * What survives, and what these tests now hold, is the ordinary sourceless case — which is real,
+   * has always been real, and is what `execution-dispatch.ts` refuses hours later if a client keeps
+   * it. The refusal was always right; saying so upfront is the product.
+   */
+  const unmakeableView = () =>
+    view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'pick-1',
+            headline: 'A story with nothing to cite',
+            reason: 'It matters, but the link is missing.',
+            sources: [],
+          }),
+        ],
+        events: [],
+      },
+    })
+
+  it('says there is no source, and claims nothing about where it came from', async () => {
+    /**
+     * The bug that shaped U7b and still matters. Its first version keyed the wording off "no
+     * sources", so a legitimately flagged pick with a missing link would have been described to a
+     * client as coming from accounts they watch. A claim about a story's ORIGIN cannot be carried
+     * by a count of its sources.
+     */
+    serve(unmakeableView())
+    await renderCard(unmakeableView())
+
+    const note = await screen.findByText(/no source to cite/i)
+    expect(note).toBeInTheDocument()
+    expect(screen.queryByText(/watched accounts have it/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Nobody has reported this yet/i)).not.toBeInTheDocument()
+    // It says what we cannot do, without claiming the story is untrue.
+    expect(note.textContent).not.toMatch(/false|untrue|wrong/i)
+  })
+
+  it('switches KEEP off, because keep is what sends it to a failure', async () => {
+    serve(unmakeableView())
+    await renderCard(unmakeableView())
+    await screen.findByText(/no source to cite/i)
+    expect(screen.getByRole('button', { name: /^keep$/i })).toBeDisabled()
+  })
+
+  it('leaves swap and drop available — both are still useful here', async () => {
+    serve(unmakeableView())
+    await renderCard(unmakeableView())
+    await screen.findByText(/no source to cite/i)
+    expect(screen.getByRole('button', { name: /^swap$/i })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: /^drop$/i })).not.toBeDisabled()
+  })
+
+  it('⚠ STILL shows the editorial flag on a pick that is both risky and unmakeable', async () => {
+    /**
+     * U7b suppressed the risk chip whenever its own box appeared, and gated that suppression on the
+     * social origin precisely so this case survived. With the social branch gone the suppression
+     * goes too — a story can be both genuinely risky AND have nothing to cite, and hiding its
+     * editorial warning because of a missing link is how a flagged piece stops looking flagged.
+     */
+    const risky = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({
+            id: 'pick-1',
+            headline: 'A risky story with nothing to cite',
+            reason: 'It matters, but the link is missing.',
+            sources: [],
+            risk_flag: true,
+            risk_note: 'names a private individual.',
+          }),
+        ],
+        events: [],
+      },
+    })
+    serve(risky)
+    await renderCard(risky)
+
+    expect(await screen.findByText(/no source to cite/i)).toBeInTheDocument()
+    expect(screen.getByText(/^Flagged:/)).toBeInTheDocument()
+    expect(screen.getByText(/names a private individual/)).toBeInTheDocument()
+  })
+
+  it('leaves an ordinary sourced pick completely alone', async () => {
+    /**
+     * ⚠ Asserted per-pick, not per-document. The default fixture ALREADY contains `pick-2`, a
+     * legitimately flagged sourceless pick — the very fixture that caught U7b about to tell a
+     * client their watched accounts had it. So "no source to cite" appears on this screen exactly
+     * once, on the pick that earns it, and a document-wide `queryByText` proves nothing.
+     */
+    serve(view())
+    await renderCard(view())
+    await screen.findByText('UAE banks told to publish fee tables in full')
+
+    // Once — pick-2's — never the sourced pick's.
+    expect(screen.getAllByText(/no source to cite/i)).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: /^keep$/i })[0]).not.toBeDisabled()
+    // And nothing anywhere claims the watch list, which is now structurally impossible here.
+    expect(screen.queryByText(/watched accounts have it/i)).not.toBeInTheDocument()
+  })
+})

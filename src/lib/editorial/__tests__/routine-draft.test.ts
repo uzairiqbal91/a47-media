@@ -226,6 +226,9 @@ describe('the EDIT path — pre-filled from the saved routine', () => {
       // on this list meant when it was written.
       {
         handle: '@dubaifoodie',
+        // ENG-598 — a stored row with no `platform` opens as Instagram, which is what every row
+        // written before U4 actually is.
+        platform: 'instagram',
         permissionNote: 'written agreement, 12 Aug',
         readForIdeas: true,
         clipsAllowed: true,
@@ -340,12 +343,16 @@ describe('draftToRequestBody', () => {
     expect(draftToRequestBody(draft).cleared_footage_accounts).toEqual([
       {
         handle: '@good',
+        // ENG-598 — sent explicitly rather than left to the route's default, so a save can never
+        // silently re-platform an account the client did not touch.
+        platform: 'instagram',
         permission_note: 'written agreement',
         read_for_ideas: true,
         clips_allowed: true,
       },
       {
         handle: '@watchonly',
+        platform: 'instagram',
         permission_note: undefined,
         read_for_ideas: true,
         clips_allowed: false,
@@ -360,12 +367,19 @@ describe('draftToRequestBody', () => {
       // ENG-557 added the two ticks. `added_by`/`added_at` stay absent — they are the server's
       // licence record, stamped from the verified actor, and a body that could set them proves
       // nothing.
+      // ENG-598 — `platform` joins the body. It is the client telling us WHERE to look, not a
+      // claim about who authorised something, so unlike the two below it is theirs to send.
       expect(Object.keys(account).sort()).toEqual([
         'clips_allowed',
         'handle',
         'permission_note',
+        'platform',
         'read_for_ideas',
       ])
+      // Stated separately from the list above so this survives the next field that is added: the
+      // property is that these two are ABSENT, not that the key set has a particular length.
+      expect(account).not.toHaveProperty('added_by')
+      expect(account).not.toHaveProperty('added_at')
     }
   })
 
@@ -401,6 +415,10 @@ describe('draftForStartOver', () => {
     expect(draftForStartOver(ctx).clearedFootage).toEqual([
       {
         handle: '@a47news',
+        // ENG-598 — the platform survives a "start setup again" too. It is part of the same record:
+        // a reset that kept the handle and dropped the platform would move the account to whichever
+        // platform the default names, where the same handle may belong to somebody else entirely.
+        platform: 'instagram',
         permissionNote: 'DM from the owner, 4 Sept',
         readForIdeas: true,
         clipsAllowed: true,
@@ -464,5 +482,46 @@ describe('draftForStartOver', () => {
 
     expect(draftFromContext(ctx).maxPieces).toBe(9)
     expect(draftForStartOver(ctx).maxPieces).toBe(ROUTINE_DEFAULTS.max_pieces)
+  })
+})
+
+describe('the review names each watched account’s platform (ENG-598)', () => {
+  /**
+   * Found on production while browser-testing U4. The review sentence read
+   * *"I will read @variety, @deadline and @varietymagazine for ideas"* — a flat list with no way to
+   * tell which service each belongs to. For a client watching the SAME handle on both platforms it
+   * would have rendered the same word twice.
+   *
+   * `@variety` is Variety magazine on Instagram and an unrelated individual with seven followers on
+   * TikTok (measured 2026-09-10), so this is not cosmetic: the two entries are different accounts.
+   */
+  const watched = (handle: string, platform: 'instagram' | 'tiktok') => ({
+    handle,
+    platform,
+    permissionNote: '',
+    readForIdeas: true,
+    clipsAllowed: false,
+  })
+
+  it('distinguishes the same handle on two platforms', () => {
+    const draft = {
+      ...draftFromContext(context()),
+      clearedFootage: [watched('@variety', 'instagram'), watched('@variety', 'tiktok')],
+    }
+    const review = draftToReviewInput(draft, context())
+    expect(review.watchedAccountHandles).toEqual([
+      '@variety on Instagram',
+      '@variety on TikTok',
+    ])
+    // The failure this guards is two identical strings, which reads as a duplicate or a typo.
+    expect(new Set(review.watchedAccountHandles).size).toBe(2)
+  })
+
+  it('names Instagram explicitly for a row that predates the platform field', () => {
+    // A stored row with no platform is Instagram; saying nothing would make it the odd one out in a
+    // list where the others are labelled.
+    const legacy = { handle: '@old', permissionNote: '', readForIdeas: true, clipsAllowed: false }
+    const draft = { ...draftFromContext(context()), clearedFootage: [legacy] }
+    expect(draftToReviewInput(draft, context()).watchedAccountHandles).toEqual(['@old on Instagram'])
   })
 })

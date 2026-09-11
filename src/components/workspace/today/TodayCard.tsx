@@ -22,10 +22,12 @@ import {
   SOURCE_LABELS,
   shortTime,
   THIN_RUN_BEFORE_WARNING,
+  readUnverifiedSocialCount,
   statusLine,
 } from './today-copy'
 import { useTodayPlan } from './useTodayPlan'
 import { TodayResearchReceipt } from './TodayResearchReceipt'
+import { TodayUnreportedStories } from './TodayUnreportedStories'
 import { MAX_BACKUPS } from '@/lib/editorial/types'
 
 /**
@@ -371,6 +373,18 @@ export function TodayCard({
   const thinRunIsAboutCoverage =
     (plan?.context as { thin_reason?: string } | null)?.thin_reason === 'nothing_worth_posting'
 
+  /**
+   * ENG-606 — stories the watch list found that no news source has reported.
+   *
+   * Read from the PLAN, like every other sentence on this screen: it is a statement about this
+   * morning, and a client who adds an account at lunchtime must not find that today's card has
+   * started explaining itself with this afternoon's watch list.
+   *
+   * `null` (a plan written before U10) collapses to 0 here on purpose — the alternative is a card
+   * that hedges about a number it does not have.
+   */
+  const unreportedCount = readUnverifiedSocialCount(plan?.context) ?? 0
+
   return (
     <Shell>
       <header className="mb-4">
@@ -474,12 +488,23 @@ export function TodayCard({
       ) : null}
 
       {/* ─── State 3 of 3: a thin day. The run happened and found nothing. ─── */}
+      {/* ENG-606 — two different days wear this state, and they had one sentence between them.
+          A morning where nothing is citable AND the watch list is quiet is a genuine day off. A
+          morning where nothing is citable and the client's own accounts broke eight stories is
+          not, and telling them "nothing worth posting" is a claim about the world they can
+          personally disprove — THR's client got exactly that over three Deadline exclusives.
+          Both facts, in the order the client cares about them. */}
       {!feedsUnreadable && plan?.status === 'empty' && (
         <EmptyState
-          title="Nothing worth posting today"
+          title={unreportedCount > 0 ? 'Nothing I can make today' : 'Nothing worth posting today'}
           body={
-            plan.thin_day_reason?.trim() ||
-            'The morning run read the feeds and the trending scan and found nothing that clears this client’s own tests. A day off is a real result.'
+            (plan.thin_day_reason?.trim() ||
+              'The morning run read the feeds and the trending scan and found nothing that clears this client’s own tests. A day off is a real result.')
+            + (unreportedCount > 0
+              ? ` Your accounts are not quiet, though — ${unreportedCount} ${
+                  unreportedCount === 1 ? 'story' : 'stories'
+                } nobody has reported yet.`
+              : '')
           }
           action={
             thinRun >= THIN_RUN_BEFORE_WARNING ? (
@@ -565,6 +590,35 @@ export function TodayCard({
           code comment. Three of the seven complaints in this round were "why did it do that?", and
           every answer was already in the system. Collapsed by default: it is the reason BEHIND the
           card, not the card. */}
+      {/* ENG-606 (U10) — stories the watch list has that nobody has reported.
+          ABOVE the receipt and above the backups, because it is the day's news rather than the
+          day's reasoning: a client scanning the card should meet it before "what we looked at".
+          Below the pieces, because nothing here can be made and the makeable work comes first. */}
+      {plan && (
+        <TodayUnreportedStories
+          context={plan.context}
+          /* Read-only on a past card, like every other control here: a settled day is not one a
+             client should still be editing. */
+          onDismiss={
+            view.historical
+              ? undefined
+              : async (story) => {
+                  const res = await post(`/api/w/${workspaceId}/today/watch-list/dismiss`, {
+                    postUrl: story.postUrl,
+                    title: story.title,
+                  })
+                  if (!res.ok) {
+                    setRefusal(res.error ?? 'I could not put that aside just now.')
+                    // Rethrown so the section puts the row back rather than leaving the client
+                    // believing a decision was recorded that never was.
+                    throw new Error(res.error ?? 'dismiss failed')
+                  }
+                  await refresh()
+                }
+          }
+        />
+      )}
+
       {plan && <TodayResearchReceipt context={plan.context} />}
 
       {backups.length > 0 && (

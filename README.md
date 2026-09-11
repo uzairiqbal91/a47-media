@@ -20,7 +20,7 @@ npm install
 # Set up .env.local (see Environment Variables below)
 
 npm run dev      # Dev server on :3000 — uses --webpack + 8GB heap (Turbopack OOMs on Konva deps)
-npm run build    # `prebuild` fetches the plugin manifest from GitHub first
+npm run build    # next build
 ```
 
 Node 24.x. Deployed on Vercel (team `a47-media`, project `a47-newsroom-platform-andre`); push to `main` auto-deploys.
@@ -48,11 +48,10 @@ A47 is **two products sharing one editorial design language**:
   | Mission Control | `/mission-control` | Staff cockpit: roster of client workspaces (gated to Master-Lens **Definitive**), ops/exception queues, onboarding (`/mission-control/onboard/[workspaceId]` — intake, then the live build board, then the go-live receipt), and the archived-clients list (`/mission-control/archived`) |
   | Client workspace | `/w/[workspaceId]` | Per-client agentic surface — Chat + content Feed, plus tabs: Library, Brand Setup, Automations, Agent Config |
   | Client detail (lens/compliance) | `/dashboard/clients/[workspaceId]/…` | Master/Sample/QA Lens versioning, editorial-guideline approvals, and the compliance gate for regulated workspaces |
-  | Template Handbook | `/dashboard/handbook` | Usage Guide + Onboarding Handbook fetched from the plugin repo; hosts licensed `.aep` templates |
 
 Workspace access follows **one predicate** — `created_by = actor OR is_staff(actor)` — for both reads and writes (see [critical invariants](docs/engineering/critical-invariants.md)).
 
-> **Retired and unsupported, with legacy code still present:** `/dashboard/ai-avatars`, `/dashboard/story-studio`, and `/dashboard/reels`. They are not supported product surfaces even if a route remains reachable. Existing redirect stubs remain: `/dashboard/create` (the 6-step content wizard, #370) → `/dashboard/ai-videos`; `/dashboard/brand-rag` (cross-client leak) → `/dashboard`; `/dashboard/templates` + `/dashboard/video-templates` → `/dashboard/handbook`; `/dashboard/history` → `/mission-control`; the top-level Clients roster → `/mission-control`; dashboard-level Automations → `/dashboard/ai-videos` (automations now live inside each client workspace). **Fully removed**: the Figma template engine, the standalone House Lens UI (the lens *data model* lives on in client workspaces), and Brand RAG (`src/lib/rag`, `/api/rag/*`). **The standalone podcast surface is NOT removed**: the ENG-243 retirement (#524) was reverted by team direction — `/dashboard/podcasts` and `/api/podcasts/*` are live, and the podcast generate route reads the lens through the shared lens assembly (R27 · #533). The pipeline's **audio formats** — Audio Short, Audio Essay and Podcast (2-person) — are live content-pipeline formats separate from that page.
+> **Retired and unsupported, with legacy code still present:** `/dashboard/ai-avatars`, `/dashboard/story-studio`, and `/dashboard/reels`. They are not supported product surfaces even if a route remains reachable. Existing redirect stubs remain: `/dashboard/create` (the 6-step content wizard, #370) → `/dashboard/ai-videos`; `/dashboard/brand-rag` (cross-client leak) → `/dashboard`; `/dashboard/history` → `/mission-control`; the top-level Clients roster → `/mission-control`; dashboard-level Automations → `/dashboard/ai-videos` (automations now live inside each client workspace). **Fully removed**: the Figma template engine, the standalone House Lens UI (the lens *data model* lives on in client workspaces), Brand RAG (`src/lib/rag`, `/api/rag/*`), and the template handbook / video-templates surface (`/dashboard/handbook`, `/dashboard/templates`, `/dashboard/video-templates`, `/api/video-voices`, `scripts/fetch-manifest.ts`). **The standalone podcast surface is NOT removed**: the ENG-243 retirement (#524) was reverted by team direction — `/dashboard/podcasts` and `/api/podcasts/*` are live, and the podcast generate route reads the lens through the shared lens assembly (R27 · #533). The pipeline's **audio formats** — Audio Short, Audio Essay and Podcast (2-person) — are live content-pipeline formats separate from that page.
 
 ---
 
@@ -67,8 +66,8 @@ src/
 │   │   ├── ai-videos/ ai-images/ ai-voice/   # supported studio tools
 │   │   ├── ai-avatars/ story-studio/ reels/  # retired legacy surfaces pending removal
 │   │   ├── clients/[workspaceId]/   # staff: master/sample/qa lens, approvals, compliance
-│   │   ├── handbook/ help/ settings/ notifications/ articles/
-│   │   └── (redirect stubs: create, brand-rag, templates, history, automations)
+│   │   ├── help/ settings/ notifications/ articles/
+│   │   └── (redirect stubs: create, brand-rag, history, automations)
 │   ├── mission-control/    # staff cockpit + onboarding flow
 │   ├── w/[workspaceId]/    # per-client agentic workspace (chat, feed, library, brand, automations, config)
 │   └── api/                # see API groups below
@@ -235,7 +234,7 @@ COMPLIANCE_AUDIT_HMAC_KEY=
 COMPLIANCE_WORM_BUCKET=
 
 # Build (Vercel)
-GITHUB_TOKEN=               # classic PAT, repo scope — prebuild manifest fetch
+GITHUB_TOKEN=               # classic PAT, repo scope — optional GitHub fetches (e.g. font catalog seed)
 CRON_SECRET=
 ```
 
@@ -247,7 +246,7 @@ See [critical invariants](docs/engineering/critical-invariants.md) for provider 
 
 ```bash
 npm run dev              # localhost:3000 (--webpack + 8GB heap)
-npm run build            # prebuild fetches manifest → next build
+npm run build            # next build
 npm test                 # Vitest (watch)
 npm run test:run         # Vitest (single pass) — run one file: npx vitest run path/to/file.test.ts
 npm run test:integration # Vitest against a real Postgres (schema baseline)

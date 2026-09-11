@@ -1,13 +1,25 @@
 import type { EditorialRoutineRow } from '@/types/database'
+import type { UnreportedStory } from './social-origin'
+import type { HeadStart, ResolvedLead } from './watched-story-leads'
+
+import { z } from 'zod'
 
 import {
   OFF_LIMITS_KEYS,
+  ROUTINE_DEFAULTS,
   clearedFootageAccountsSchema,
   offLimitsSchema,
   type ClearedFootageAccount,
   type OffLimitsKey,
   type PlanScanSummary,
 } from './types'
+
+// ENG-596 — the value now lives in `types.ts` so a client component can read it; re-exported here
+// so every existing `from './morning-pack'` import is untouched. See its docblock for why.
+export { WATCHED_ACCOUNTS_READ_PER_MORNING } from './types'
+// ENG-599 — the trending bar, re-exported alongside the read cap for the same reason: this module
+// is where the morning's numbers are looked up, and a second definition would drift.
+export { TRENDING_MIN_LIKES, TRENDING_MIN_VIEWS } from './types'
 
 /**
  * ENG-532 (ENG-529 U2) — the MORNING PACK: everything one structured LLM call is allowed to see.
@@ -67,11 +79,19 @@ export const FOOTAGE_REELS_PER_ACCOUNT = 8
  * Five and eight are the same shape as the footage caps for the same reason §8 gives: a longer list
  * is a slower morning, not a better one.
  */
-export const MAX_WATCHED_ACCOUNTS = 5
 export const WATCHED_POSTS_PER_ACCOUNT = 8
 
-/** The whole watched-account step gives up after this. A lead is never worth the morning. */
-export const WATCHED_TOTAL_BUDGET_MS = 60_000
+/**
+ * The whole watched-account step gives up after this. A lead is never worth the morning.
+ *
+ * ⚠ ENG-607 raised this from 60 s. It must sit ABOVE both readers' poll deadlines (78 s) or
+ * `withCap` cuts a run the reader would have caught, and the account is reported as unreadable when
+ * it was merely slow. TikTok's deadline was 100 s against this 60 s for exactly that reason.
+ *
+ * It costs the pack no wall clock: the footage step runs in PARALLEL with this one and already has
+ * {@link FOOTAGE_TOTAL_BUDGET_MS} = 90 s, so the pack's own duration is unchanged.
+ */
+export const WATCHED_TOTAL_BUDGET_MS = 85_000
 
 /** The whole footage step gives up after this, fetched or not. A clip is never worth the morning. */
 export const FOOTAGE_TOTAL_BUDGET_MS = 90_000
@@ -126,6 +146,11 @@ export interface MorningCandidate {
   publishedAt: string | null
   /** `feed_articles.id`, carried onto the item's `sources` so a pick points back at real ingestion. */
   feedArticleId: string | null
+  /**
+   * ENG-606 step 4 — set when this newsroom's watched accounts had the story before this article
+   * did. Display only: it changes what the card SAYS about a pick, never whether it can be made.
+   */
+  headStart?: HeadStart
 }
 
 /**
@@ -208,6 +233,27 @@ export interface MorningGuardrails {
 }
 
 export interface MorningPack {
+  /**
+   * ENG-606 (U10) — watch-list stories no news source has reported.
+   *
+   * ⚠ NOT candidates, and deliberately not counted separately. They are never proposed, never
+   * picked and never made; the card renders them itself. U7 shipped them as candidates and gate G2
+   * refused every one, three production runs running — see `applySocialOrigin`.
+   *
+   * Reported rather than hidden: a client cannot tell "nothing happened" from "nothing checked out"
+   * unless the card says which.
+   */
+  unreportedSocial?: UnreportedStory[]
+
+  /**
+   * ENG-606 step 4 — leads the press caught up with this morning.
+   *
+   * ⚠ Carried on the pack rather than closed during assembly so `morning-run` can close them AFTER
+   * the plan row is written. A run that failed in between would otherwise drop the story from the
+   * section as "reported" AND never show it as a credited pick — losing it in both directions.
+   */
+  resolvedLeads?: ResolvedLead[]
+
   routineId: string
   workspaceId: string
   candidates: MorningCandidate[]
@@ -233,6 +279,22 @@ export interface MorningPack {
    * and `morning-validate.ts` downgrades one anyway if the model proposes it.
    */
   videoAllowed: boolean
+  /**
+   * `format_preferences.prefer_clip_reel` — the client's own answer to "reel or carousel?".
+   *
+   * ⚠ THIS FIELD IS THE FIX FOR A SETTING THAT DID NOTHING. The toggle has been on the setup
+   * screen since ENG-538, is validated, stored, patched and written into the routine's change
+   * history — and until this field existed, NOTHING in the morning run read it. Every reference in
+   * the codebase was a write. The screen told the client "Reels reach roughly a hundred times what
+   * a carousel does on this account. Off, everything is made as a carousel", and both positions of
+   * the switch produced exactly the same day.
+   *
+   * It stayed invisible because the run had a second reason never to propose a reel — no workspace
+   * had a cleared footage account, so `footage` was always empty and every reel was downgraded for
+   * want of a clip. The first client to clear an account (A47 News, 2026-09-09, 24 clips fetched)
+   * got zero reels, which is what finally made the dead read visible.
+   */
+  preferClipReel: boolean
   /** How many enabled feeds the workspace has, and how many last reported a failed fetch. */
   feedHealth: { enabled: number; failing: number }
   /** Credits actually spent assembling this pack (the scans). */
@@ -360,4 +422,31 @@ export function clearedAccountsOf(routine: EditorialRoutineRow): ClearedFootageA
     return null
   }
   return parsed.data
+}
+
+/**
+ * Does this routine want a reel when the footage allows one?
+ *
+ * ⚠ READS ONE FIELD, NOT THE OBJECT. Parsing the whole `format_preferences` with
+ * `formatPreferencesSchema` throws away a perfectly readable `prefer_clip_reel: false` whenever a
+ * SIBLING key is corrupt — and `routine-store.ts` merges `{...stored, ...incoming}` on save, so a
+ * junk key set once persists across every later write. A client who explicitly turned reels off
+ * would then be flipped back to the default and published a reel they refused, with the clip
+ * cleared and the validator passing it. So the answer comes from the one boolean that answers the
+ * question, and a sibling's shape cannot reach it.
+ *
+ * The fallback is {@link ROUTINE_DEFAULTS}, the same frozen constant the setup screen opens from —
+ * NOT a second `schema.parse({})`, which would be a second source for one default (they can drift)
+ * and which throws if the schema ever gains a field without its own default, turning a defensive
+ * path into the thing that fails the morning.
+ *
+ * ⚠ It cannot tell "the client said yes" from "the client was never asked": both are TRUE. That is
+ * the schema's own default and the setup screen's, so it is the right guess — but it is a guess,
+ * which is why the run records it on `plan.context.prefer_clip_reel` rather than leaving an
+ * operator to infer it.
+ */
+export function prefersClipReel(routine: EditorialRoutineRow): boolean {
+  const raw = (routine.format_preferences ?? {}) as { prefer_clip_reel?: unknown }
+  const parsed = z.boolean().safeParse(raw?.prefer_clip_reel)
+  return parsed.success ? parsed.data : ROUTINE_DEFAULTS.format_preferences.prefer_clip_reel
 }

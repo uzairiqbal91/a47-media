@@ -55,7 +55,6 @@ Code, database schemas, and tests remain authoritative. Do not add a rule here w
 - Do not use `next/dynamic` with `{ ssr: false }` in Server Components.
 - The workflow runtime admits no Node.js built-ins. `src/lib/agent/tool-registrations.ts` and everything it statically imports must stay pure; Node-only modules are reached by dynamic import from `agent-tools.ts`. Neither `tsc` nor the test suite can see a violation — only `npm run build`.
 - `/api/webhook/n8n-images` must await its response; `imageUrls` and `sourceImageUrls` are JSON arrays, and source URLs need `/public/`.
-- The template manifest lives in `S-W-Leong/a47-10x-team-plugins`. An expired Vercel `GITHUB_TOKEN` breaks prebuild.
 - After merging upstream, inspect `git diff HEAD~1 HEAD --stat`; never resolve the whole merge by accepting one side.
 - A red `main` is a stop-the-line condition. Compare failing test names against main; ownership does not make failures safe to ignore.
 

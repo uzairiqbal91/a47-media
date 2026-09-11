@@ -233,6 +233,27 @@ export const itemBucketSchema = z.enum(ITEM_BUCKETS)
  * `format_delivered` is stored beside it rather than assumed equal.
  */
 export const ITEM_FORMATS = ['carousel', 'single_card', 'clip_reel', 'video_brief'] as const
+
+/**
+ * ENG-603 (ENG-594 U9) — this sprint makes the routine CAROUSEL-ONLY.
+ *
+ * Andre, 2026-09-10: *"we'll focus on carousel output only. Even if they put in any preferences for
+ * reels, it would just be for show."*
+ *
+ * ⚠ A GATE, NOT A REMOVAL. Nothing is deleted: `clip_reel` and `video_brief` stay in
+ * {@link ITEM_FORMATS}, the schema still parses them, the compositor and the footage pipeline are
+ * untouched, and a client can still set and see their reel preference. Reels return by flipping
+ * this to `false`.
+ *
+ * Deliberately ONE constant rather than a condition spelled at each site. The formats are compared
+ * in the prompt's ladder, the validator's downgrade chain, the card's copy and `format_delivered`;
+ * a gate written four times is a gate that disagrees with itself the day a fifth site appears —
+ * which this repo has already been bitten by once on a format comparison.
+ */
+export const CAROUSEL_ONLY_SPRINT = true
+
+/** The formats that gate closes off. Named so a reader can find every site that cares. */
+export const GATED_VIDEO_FORMATS = ['clip_reel', 'video_brief'] as const
 export type ItemFormat = (typeof ITEM_FORMATS)[number]
 export const itemFormatSchema = z.enum(ITEM_FORMATS)
 
@@ -556,8 +577,108 @@ export type OffLimitsPatch = z.infer<typeof offLimitsPatchSchema>
  * `permission_note` is where that record lives, and `added_by`/`added_at` are who claimed it and
  * when. An account NOT on this list is a human decision, never an automatic fetch.
  */
+/**
+ * ENG-596 — how many accounts one workspace may watch.
+ *
+ * Ten, per Andre 2026-09-10, sized against what a morning can afford to poll rather than what a
+ * form can hold: each account is one Apify run every morning.
+ *
+ * ⚠ IT LIVES HERE SO THE WIZARD CAN SAY IT. Before this the ONLY cap was `.max(20)` on the route,
+ * which meant a 21st row returned 400 for the WHOLE save with nothing on screen naming the cause —
+ * a client lost every other answer on the form to a limit they were never shown. A cap the UI
+ * cannot read is a cap that only ever arrives as a failure.
+ */
+export const WATCHED_ACCOUNTS_MAX = 10
+
+/**
+ * ENG-558 — accounts READ for ideas each morning, and how many of each account's posts.
+ *
+ * Separate from `MAX_FOOTAGE_ACCOUNTS` because they bound different lists and different money: that
+ * one caps the accounts whose CLIPS we may cut, this one caps the accounts we merely read. A client
+ * may watch a dozen competitors and license none of them.
+ *
+ * ⚠ NAMED FOR WHAT IT BOUNDS, because the first name did not.
+ *
+ * It was `MAX_WATCHED_ACCOUNTS`, sitting eighteen lines from `WATCHED_ACCOUNTS_MAX`. Two integers
+ * about watched accounts whose names differed only in word order, where swapping them compiles and
+ * passes every test — the cap message would have read "That is 5 accounts, the most you can add"
+ * and the read warning would never have fired. A distinction a docblock has to spend a paragraph
+ * explaining is a distinction the names should have carried.
+ *
+ * ⚠ ENG-596 MOVED IT HERE, FROM `morning-pack.ts`, BECAUSE THE WIZARD NOW SAYS IT.
+ *
+ * {@link WATCHED_ACCOUNTS_MAX} is how many a client may STORE; this is how many a morning READS,
+ * and they are different numbers. The setup screen has to state that difference or ticking a sixth
+ * account looks like it did something and did nothing. `morning-pack.ts` re-exports it, so every
+ * existing import is unchanged — but a CLIENT COMPONENT reads it now, and `morning-pack.ts` is not
+ * a module a client component may import from. This repo has failed three deployments on exactly
+ * that edge (see `primary-beats.ts`), and `tsc` and vitest are both green while it is broken.
+ */
+export const WATCHED_ACCOUNTS_READ_PER_MORNING = 10
+
+/**
+ * ENG-599 — the traction a watched post must have before it can reach the card.
+ *
+ * ⚠ MEASURED, not chosen. A week of A47 News's real 11 accounts, 2026-09-10, 334 posts:
+ *
+ *   bar   posts a morning sees (5 accts)   mornings with NOTHING
+ *   100          5.0                        1 of 8      ← this
+ *   200          3.5                        3 of 8
+ *   300          2.5                        3 of 8
+ *
+ * The plan's worry was that 100 was too LOW — that everything would qualify and ENG-600's ranking
+ * would have nothing left to do. The measurement says the opposite: at 200 more than a third of
+ * mornings are empty and ENG-602's quiet-day fallback ends up doing the work it exists to avoid.
+ * Raising this empties the card.
+ *
+ * ONE shared number for every client, not per-client and not adaptive (Andre, 2026-09-10). The same
+ * measurement shows a single bar behaves very differently per ACCOUNT — @timeoutdubai clears it with
+ * 100% of what it posts, @socialkandura with 34% — which is ENG-600's job to sort out, not this
+ * one's. A bar is a floor against noise, not a ranking.
+ */
+export const TRENDING_MIN_LIKES = 100
+
+/**
+ * ENG-599 — the other half of the bar, and MUCH smaller than it looks.
+ *
+ * ⚠ Instagram reports a view count on VIDEO ONLY. Measured over the same 334 posts:
+ *
+ *   Video     143 posts   100% carry views
+ *   Sidecar   133 posts     0% carry views
+ *   Image      58 posts     0% carry views
+ *
+ * So this clause is blind to 57% of Instagram posts — including every carousel, which is the format
+ * ENG-603 standardises the routine on. Over a whole week it admitted SIX posts that the likes half
+ * had not already caught (1.8%).
+ *
+ * Kept because it is free and it is the only traction signal a silent-but-watched video has, and
+ * because TikTok reports it on every post. But it is a video tiebreak, not half a rule, and no
+ * client-facing copy may describe it as applying to carousels.
+ */
+export const TRENDING_MIN_VIEWS = 5_000
+
+/**
+ * ENG-598 (U4) — the platforms a watched account may live on.
+ *
+ * Was `z.literal('instagram')`. Widening it is what makes a TikTok row expressible at all, and it
+ * activates assumptions that were inert while only one value existed — every one of them is
+ * addressed in this unit rather than left to be discovered:
+ *
+ *   • `salvageFootageAccount` and `stampClearedFootageAccounts` both HARDCODED 'instagram', so a
+ *     stored TikTok row was silently rewritten as Instagram on the way in and out.
+ *   • `loadFootageCandidates` and `loadWatchedAccountLeads` filtered on the two permission flags and
+ *     NEVER on platform, so a TikTok handle would have been sent to Instagram's actor — a billed
+ *     run that returns a DIFFERENT PERSON's account under the same handle, presented to the client
+ *     as their own lead. This is why PR #859 was closed rather than fixed.
+ *   • `clearedEntryFor` already compared platform correctly and needed no change.
+ *
+ * Defaulted to 'instagram' so every row written before this existed parses unchanged.
+ */
+export const WATCHED_ACCOUNT_PLATFORMS = ['instagram', 'tiktok'] as const
+export type WatchedAccountPlatform = (typeof WATCHED_ACCOUNT_PLATFORMS)[number]
+
 export const clearedFootageAccountSchema = z.object({
-  platform: z.literal('instagram'),
+  platform: z.enum(WATCHED_ACCOUNT_PLATFORMS).default('instagram'),
   handle: z.string().min(1).max(200),
   permission_note: z.string().max(2000).optional(),
   /**
@@ -621,6 +742,26 @@ export const planScanSummarySchema = z.object({
   status: z.string().min(1).max(60),
   topics_found: z.number().int().min(0).optional(),
   note: z.string().max(2000).optional(),
+  /**
+   * ENG-607 — WHY each unreadable account could not be read. For diagnosis, never for the card.
+   *
+   * ⚠ Declared rather than left to ride along: this is a plain `z.object`, which STRIPS unknown
+   * keys instead of failing on them. A field added to the producer and not to the schema is written
+   * to nothing and reported by nothing, and the parse that dropped it says so nowhere.
+   *
+   * `readScanLines` renders `note` and nothing else, so this reaches an operator querying the row
+   * and never a client reading the screen.
+   */
+  unreadable: z
+    .array(
+      z.object({
+        handle: z.string().max(200),
+        platform: z.string().max(40),
+        status: z.string().max(60),
+        detail: z.string().max(500).nullable(),
+      }),
+    )
+    .optional(),
 })
 export type PlanScanSummary = z.infer<typeof planScanSummarySchema>
 
@@ -716,6 +857,39 @@ export const itemMaterialSchema = z
     /** Facts the run established and the writer may use. Not sources: those are `sources`. */
     facts_available: z.array(z.string().max(2000)).optional(),
     footage: itemFootageSchema.optional(),
+    /**
+     * ENG-601 (U7) — where the story CAME FROM, when that changes what the card may say.
+     *
+     * ⚠ HISTORICAL AS OF ENG-606. NOTHING WRITES THIS AND NOTHING READS IT.
+     *
+     * `social` meant the client's watched accounts had it and no news article corroborated it. No
+     * item ever carried it in production: a candidate had to be PICKED to be written, and gate G2
+     * refused every social candidate in three separate runs. `applySocialOrigin` no longer creates
+     * such candidates at all, so the value is now unreachable by construction.
+     *
+     * Kept in the schema rather than deleted because this is a `.loose()` parser over jsonb that
+     * has to read rows written by every past version — removing a key that old rows might carry
+     * gains nothing and costs the guarantee that a historical card still parses. Do not restore a
+     * writer for it: the reason it existed (a claim "no sources" alone could not carry) is now
+     * served by `unreported_social` on the plan, which never enters the pick pipeline.
+     */
+    origin: z.enum(['social']).optional(),
+    /**
+     * ENG-606 step 4 — this newsroom's watched accounts had the story before this article did.
+     *
+     * Recorded by the run when a lead inside the 3-day window matched a feed candidate, so the card
+     * can say "3 of your accounts had this 2 days before Gulf News." Display only — it never
+     * changes whether a pick can be made, and `hours` is always the measured gap, never a guess:
+     * `headStartHours` returns null when the article came FIRST, and no credit is recorded at all.
+     */
+    head_start: z
+      .object({
+        accounts: z.array(z.string()),
+        firstBy: z.string(),
+        hours: z.number(),
+        publisher: z.string(),
+      })
+      .optional(),
   })
   .loose()
 export type ItemMaterial = z.infer<typeof itemMaterialSchema>

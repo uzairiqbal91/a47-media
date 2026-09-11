@@ -20,12 +20,16 @@ describe('CreditPurchaseSheet', () => {
       />
     )
 
-    expect(screen.getByRole('dialog', { name: 'Review purchase' })).toHaveClass('theme-creator')
+    const dialog = screen.getByRole('dialog', { name: 'Review purchase' })
+    expect(dialog).toHaveClass('theme-creator', 'z-[70]', 'max-w-md')
+    expect(screen.getByRole('heading', { name: 'Review purchase' })).toHaveClass('font-sans')
+    expect(screen.getByText('One-time credit purchase.')).toBeInTheDocument()
+    expect(screen.getByText('Payment is securely processed by Stripe.')).toBeInTheDocument()
     expect(screen.getByText('1,800 credits')).toBeInTheDocument()
     expect(screen.getByText('720 credits')).toBeInTheDocument()
     expect(screen.getByText('2,520 credits')).toBeInTheDocument()
     expect(screen.getByText(`$${tier.perCredit.toFixed(3)} per credit`)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: `Continue to payment — $${tier.price}` })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: `Continue to secure payment — $${tier.price}` })).toBeInTheDocument()
   })
 
   it('cancels without starting payment and keeps focus in the mobile modal', async () => {

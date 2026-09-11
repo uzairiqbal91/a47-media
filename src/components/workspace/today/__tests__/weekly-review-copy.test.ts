@@ -161,7 +161,7 @@ describe('held, failed, and made as something else', () => {
 
   it('names the gate in the words the card uses, not its code', () => {
     const sentence = gatesSentence(window({ rejection_gates: [{ key: 'G2', count: 7 }] }))
-    expect(sentence).toContain('We ran it yesterday')
+    expect(sentence).toContain('The sourcing is not strong enough')
     expect(sentence).toContain('7 stories')
   })
 

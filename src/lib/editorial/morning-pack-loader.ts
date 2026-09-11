@@ -13,8 +13,16 @@ import { generatedContentTitle } from '@/lib/content/article-title'
 import { listFeedArticlesForWorkspace, listWorkspaceFeeds } from '@/lib/feed/workspace-feeds'
 import {
   listRecentPostsForAccount,
+  readRecentPostsForAccount,
   type AccountPost,
+  type WatchedReadOutcome,
 } from '@/lib/ingest/instagram-account-posts'
+import { readRecentTikTokPostsForAccount } from '@/lib/ingest/tiktok-account-posts'
+import { clusterByStory, type StoryCluster } from './story-clusters'
+import { applySocialOrigin } from './social-origin'
+import { dismissedFilter, listStoryDismissals } from './watched-story-dismissals'
+import { listOpenLeads, recordLeads, resolveLeads } from './watched-story-leads'
+import { filterStoriesToBeat } from './watched-story-beat'
 import {
   isClearedFootageAccount,
   listRecentReelsForAccount,
@@ -32,14 +40,17 @@ import {
   FOOTAGE_TOTAL_BUDGET_MS,
   MAX_CANDIDATES,
   MAX_FOOTAGE_ACCOUNTS,
-  MAX_WATCHED_ACCOUNTS,
+  WATCHED_ACCOUNTS_READ_PER_MORNING,
   WATCHED_POSTS_PER_ACCOUNT,
+  TRENDING_MIN_LIKES,
+  TRENDING_MIN_VIEWS,
   WATCHED_TOTAL_BUDGET_MS,
   RECENT_OUTPUT_DAYS,
   RECENT_PICK_DAYS,
   UAE_HOLIDAYS_2026,
   clearedAccountsOf,
   expandOffLimits,
+  prefersClipReel,
   type MorningCalendar,
   type MorningCandidate,
   type MorningFootageCandidate,
@@ -94,6 +105,48 @@ import type { ClearedFootageAccount, PlanScanSummary } from './types'
  * `fetch-instagram-clip.ts`. Five accounts once a morning per client; the budget above is the
  * ceiling on the whole step and it gives up rather than delaying the card.
  */
+/**
+ * ENG-598 (U4) — one watched account's recent posts, from whichever platform it lives on.
+ *
+ * The ONE place a watched handle is matched to a vendor. Both readers share the `AccountPost`
+ * return shape deliberately, so this is the only function in the morning path that knows a platform
+ * exists — U5's traction bar and U6's cross-account ranking stay platform-blind, which is what the
+ * epic requires of them.
+ *
+ * `?? 'instagram'` is the whole backward-compatibility story: every row written before ENG-598 has
+ * no `platform` key and must keep going exactly where it always went.
+ *
+ * Exported for its own test rather than reached through `assembleMorningPack`: this is the seam
+ * where a wrong answer is a billed vendor run returning a STRANGER'S posts under the same handle,
+ * and a test that had to assemble a whole morning pack to reach it would be testing the pack.
+ */
+export async function readPostsForWatchedAccount(
+  account: ClearedFootageAccount,
+  sink: CostSink,
+): Promise<WatchedReadOutcome> {
+  const input = { handle: account.handle, limit: WATCHED_POSTS_PER_ACCOUNT }
+  return (account.platform ?? 'instagram') === 'tiktok'
+    ? readRecentTikTokPostsForAccount(input, sink)
+    : readRecentPostsForAccount(input, sink)
+}
+
+/**
+ * ENG-599 — does this post have enough traction to be worth a client's morning?
+ *
+ * A FLOOR against noise, not a ranking; ENG-600 does the ordering. Both halves are measured
+ * constants — see {@link TRENDING_MIN_LIKES} and {@link TRENDING_MIN_VIEWS} for the numbers and the
+ * week they came from.
+ *
+ * A null count is NOT a zero and never clears the bar on its own — a post whose likes Instagram hid
+ * has not demonstrated traction, it has merely declined to say. That is the same rule the parse
+ * layer applies when it turns `-1` into null.
+ */
+export function clearsTrendingBar(post: AccountPost): boolean {
+  if (post.likes !== null && post.likes >= TRENDING_MIN_LIKES) return true
+  if (post.views !== null && post.views >= TRENDING_MIN_VIEWS) return true
+  return false
+}
+
 export async function loadFootageCandidates(
   _client: SupabaseClient,
   params: { routine: EditorialRoutineRow; accounts: ClearedFootageAccount[] },
@@ -101,7 +154,16 @@ export async function loadFootageCandidates(
   // ENG-557 — only the accounts whose clips we may actually USE. An account watched for story
   // ideas is not a licence, and fetching its reels here would spend an Apify run producing
   // candidates `resolveFootageForPick` will refuse at the clearance gate anyway.
-  const licensed = params.accounts.filter((account) => account.clips_allowed !== false)
+  //
+  // ENG-598 — and only INSTAGRAM ones. `listRecentReelsForAccount` runs an Instagram actor; a
+  // TikTok row reaching it is a billed run against `instagram.com/<handle>`, which is a DIFFERENT
+  // PERSON's account, whose reels would then be offered to this client as licensed footage. The
+  // filter was on permissions alone and never on platform, which was inert only while 'instagram'
+  // was the single value the schema admitted. Licensed TikTok footage is not a capability this
+  // unit adds; scoping the filter is therefore the correct fix, not widening the reader.
+  const licensed = params.accounts.filter(
+    (account) => account.clips_allowed !== false && (account.platform ?? 'instagram') === 'instagram',
+  )
   if (licensed.length === 0) return []
 
   const polled = licensed.slice(0, MAX_FOOTAGE_ACCOUNTS)
@@ -241,11 +303,13 @@ export async function assembleMorningPack(
   // ENG-558 — the watched accounts are read ALONGSIDE the footage fetch, not after it. The two
   // filter the same list on different ticks and neither depends on the other's result, so running
   // them in series would add a minute to every morning for no reason.
-  const [recentOutput, recentPicks, footage, watched] = await Promise.all([
+  const [recentOutput, recentPicks, footage, watched, dismissals, openLeads] = await Promise.all([
     readRecentOutput(client, routine.client_workspace_id, now),
     readRecentPicks(client, routine.client_workspace_id, now),
     loadFootageCandidates(client, { routine, accounts: clearedAccounts ?? [] }),
     loadWatchedAccountLeads(clearedAccounts, sink),
+    listStoryDismissals(client, routine.client_workspace_id),
+    listOpenLeads(client, routine.client_workspace_id, now),
   ])
 
   const { timezone } = resolveRoutineTimezone(routine)
@@ -256,10 +320,108 @@ export async function assembleMorningPack(
     holidayNote: UAE_HOLIDAYS_2026[planDate] ?? null,
   }
 
+  /**
+   * ENG-601 (U7) — the inversion. Social decides what MATTERS; news decides what is PUBLISHABLE.
+   *
+   * A story the watch list agrees on is matched against the feed's articles. A match annotates the
+   * article with who was talking about it and keeps the article's citability.
+   *
+   * ENG-606 (U10) — a story that matches NOTHING no longer becomes a candidate. It comes back
+   * separately and the card renders it, because as a candidate the model refused every one of them
+   * on gate G2 and the client was shown a blank day over three Deadline exclusives.
+   */
+  const originated = applySocialOrigin(watched.clusters, candidates)
+
+  /**
+   * ENG-606 (U10) — a story the client dismissed does not come back tomorrow.
+   *
+   * ⚠ This is the half that makes dismiss mean anything. The watched-account read covers the last
+   * 24 hours, so this morning's post is still in range at the next run and the story is
+   * re-detected — usually under a DIFFERENT lead post, because a post gains engagement overnight
+   * and `clusterByStory` leads with the biggest. Matching on the permalink alone would hand the
+   * client back the story they put aside, which is the complaint again.
+   *
+   * `dismissedFilter` therefore matches on `sameStory` as well as on the url — ENG-600's matcher,
+   * reused rather than re-invented.
+   */
+  const onBeat = dismissedFilter(originated.unreported, dismissals)
+
+  /**
+   * ENG-599's deferred half — a story that is not this newsroom's subject does not reach the card.
+   *
+   * The original deferral said the morning's own model already judges leads against the beat, so a
+   * second pass would duplicate it. ENG-606 made that FALSE for these stories specifically: they no
+   * longer reach the model at all — that was the whole point, because as candidates gate G2 refused
+   * every one. So the section renders raw watch-list output, ranked by agreement and by nothing
+   * else, and measured on THR's real leads that is 24% off-beat on the tightest possible watch
+   * list.
+   *
+   * ⚠ Fails OPEN, and the count is reported rather than hidden. See `watched-story-beat.ts`.
+   */
+  const beatFiltered = await filterStoriesToBeat(onBeat, beat)
+  const unreportedSocial = beatFiltered.kept
+
+  // ENG-599 — "your accounts were busy, just about other things". The requirement behind the count,
+  // stated in the same sentence as the other two ways a morning can come back thin.
+  if (beatFiltered.droppedCount > 0) {
+    watched.summary.note = [
+      watched.summary.note,
+      `${beatFiltered.droppedCount} story(ies) were about something else`,
+    ]
+      .filter(Boolean)
+      .join('; ')
+  }
+
+  /**
+   * ENG-606 step 4 — the payoff. A story this watch list had days ago, now carried by a paper the
+   * client reads, becomes an ordinary makeable piece and says so.
+   *
+   * Matched against the FEED candidates rather than today's stories: the whole point is that a
+   * news article now exists. `sameStory` again — the same matcher that grouped the posts and
+   * matched the story to an article in the first place.
+   *
+   * ⚠ The leads are CLOSED after the plan row is written, not here. See `closeResolvedLeads`.
+   */
+  const resolvedLeads = resolveLeads(openLeads, candidates, now).map((resolved) => ({
+    ...resolved,
+    headStart: {
+      ...resolved.headStart,
+      /**
+       * ⚠ The feed's NAME, not its slug.
+       *
+       * Found on production 2026-09-11: a candidate's `publisher` is `feed_articles.source`, which
+       * is the slug — so the credit read "…had this 2 days before
+       * thenationalnews-com-arc-outboundfeeds-rss-category-aca8169e." A client-facing sentence
+       * naming a publication has to name the publication.
+       *
+       * `feedsRead` already holds the pairing the client themselves typed at setup. Falls back to
+       * the slug rather than to nothing: an ugly name beats an unattributed claim.
+       */
+      publisher:
+        feedsRead.find((feed) => feed.slug === resolved.headStart.publisher)?.name
+        ?? resolved.headStart.publisher,
+    },
+  }))
+  const headStarts = new Map(resolvedLeads.map((r) => [r.candidateId, r.headStart]))
+
+  // Today's stories are remembered so they can be resolved on a later morning. Recorded AFTER the
+  // dismissal filter: a story the client has put aside is not one we are waiting on.
+  await recordLeads(client, {
+    workspaceId: routine.client_workspace_id,
+    stories: unreportedSocial,
+    openLeads,
+    now,
+  })
+
   return {
     routineId: routine.id,
     workspaceId: routine.client_workspace_id,
-    candidates,
+    candidates: originated.candidates.map((candidate) => {
+      const headStart = headStarts.get(candidate.id)
+      return headStart ? { ...candidate, headStart } : candidate
+    }),
+    unreportedSocial,
+    resolvedLeads,
     feedsRead,
     unsearchedPlatforms,
     candidatesCapped,
@@ -280,6 +442,8 @@ export async function assembleMorningPack(
     scanSummaries: [...scans.summaries, watched.summary],
     maxPieces: maxPiecesForDay(routine, now),
     videoAllowed: !regulated,
+    // ENG-561 — the client's own reel preference, read for the first time. See MorningPack.
+    preferClipReel: prefersClipReel(routine),
     feedHealth,
     creditsCharged: scans.creditsCharged,
     // Counted, not `scanSummaries.length`: the watched step files a summary even when it made no
@@ -390,20 +554,26 @@ async function runScans(
  * ── Cost ──
  *
  * One Apify run per account, capped by `ACCOUNT_POSTS_MAX_CHARGE_USD`, at most
- * {@link MAX_WATCHED_ACCOUNTS} of them, the lot abandoned after {@link WATCHED_TOTAL_BUDGET_MS}.
+ * {@link WATCHED_ACCOUNTS_READ_PER_MORNING} of them, the lot abandoned after {@link WATCHED_TOTAL_BUDGET_MS}.
  * Per-account failures are tolerated: `listRecentPostsForAccount` answers `[]` rather than throwing,
  * so one private or renamed handle costs its own leads and nothing else.
  */
 async function loadWatchedAccountLeads(
   accounts: ClearedFootageAccount[] | null,
   sink: CostSink,
-): Promise<{ leads: MorningLead[]; summary: PlanScanSummary; vendorCalls: number }> {
+): Promise<{
+  leads: MorningLead[]
+  clusters: StoryCluster[]
+  summary: PlanScanSummary
+  vendorCalls: number
+}> {
   // `null` means the routine's `cleared_footage_accounts` could not be read AT ALL. That is our
   // failure, and reporting it to the client as "you have not asked us to watch anyone" is the same
   // collapse `assessPackThinness` goes to lengths to avoid.
   if (accounts === null) {
     return {
       leads: [],
+      clusters: [],
       vendorCalls: 0,
       summary: {
         platform: 'instagram_watch',
@@ -420,6 +590,7 @@ async function loadWatchedAccountLeads(
   if (accounts.length === 0) {
     return {
       leads: [],
+      clusters: [],
       vendorCalls: 0,
       summary: {
         platform: 'instagram_watch',
@@ -436,6 +607,7 @@ async function loadWatchedAccountLeads(
     // already added is worse than saying nothing — ENG-557 created this split deliberately.
     return {
       leads: [],
+      clusters: [],
       vendorCalls: 0,
       summary: {
         platform: 'instagram_watch',
@@ -447,7 +619,7 @@ async function loadWatchedAccountLeads(
     }
   }
 
-  const polled = watched.slice(0, MAX_WATCHED_ACCOUNTS)
+  const polled = watched.slice(0, WATCHED_ACCOUNTS_READ_PER_MORNING)
 
   // A REAL deadline. The first version tested `Date.now() >= deadline` inside each callback, which
   // `Promise.all` invokes at the same instant — every check ran at t≈0 against a 60-second budget,
@@ -455,63 +627,178 @@ async function loadWatchedAccountLeads(
   // races the lot against one timer instead.
   const perAccount = await withCap(
     polled.map((account) =>
-      listRecentPostsForAccount(
-        { handle: account.handle, limit: WATCHED_POSTS_PER_ACCOUNT },
-        sink,
-      ).catch((error: unknown) => {
-        // `listRecentPostsForAccount` catches its own vendor failures; this covers everything
-        // outside that try — a missing env read, a client constructor throw — because a rejection
-        // here would propagate out of `assembleMorningPack` and take the whole card with it.
-        console.error('[morning-pack] watched account listing failed', {
-          handle: account.handle,
-          error: error instanceof Error ? error.message : String(error),
-        })
-        return [] as AccountPost[]
-      }),
+      // ENG-598 — ROUTED BY PLATFORM. Both readers return the same `AccountPost` shape, so
+      // everything downstream (U5's bar, U6's ranking) stays platform-blind while the vendor call
+      // does not. Sending a TikTok handle to the Instagram reader would bill a run and hand this
+      // client a stranger's posts under the same handle; that is why PR #859 was closed.
+      readPostsForWatchedAccount(account, sink)
+        .then((outcome) => [{ account, outcome }])
+        .catch((error: unknown) => {
+          // The readers catch their own vendor failures; this covers everything outside that try —
+          // a missing env read, a client constructor throw — because a rejection here would
+          // propagate out of `assembleMorningPack` and take the whole card with it.
+          const detail = error instanceof Error ? error.message : String(error)
+          console.error('[morning-pack] watched account listing failed', {
+            handle: account.handle,
+            error: detail,
+          })
+          return [{ account, outcome: { status: 'unavailable' as const, posts: [], detail } }]
+        }),
     ),
     WATCHED_TOTAL_BUDGET_MS,
   )
+
+  const results = perAccount.flat()
+
+  /**
+   * ENG-599 — accounts we could NOT read, kept apart from accounts that were quiet.
+   *
+   * `@aljazeeraenglish` is why this exists: 9.8M followers, posting minutes before we looked, and
+   * `apify/instagram-scraper` cannot read it at all. Flattened into "no posts" it made A47's
+   * morning read four accounts while the screen said five, silently, for as long as it has been on
+   * their list. An empty morning that is really an outage must not be reported as a quiet one —
+   * ENG-602's quiet-day fallback would otherwise fire on a lie.
+   *
+   * `withCap` yields `[]` for an account that ran out of budget, so a missing result is counted as
+   * unread too rather than as silence.
+   */
+  const unreadable = results.filter(
+    (r) => r.outcome.status === 'unavailable' || r.outcome.status === 'indeterminate',
+  )
+
+  /**
+   * ENG-607 — WHY an account could not be read, recorded rather than logged.
+   *
+   * The note tells a client WHICH account failed, which is what they can act on. It deliberately
+   * does not say "TIMED-OUT" — that is our machinery. But until this existed the reason lived only
+   * in a Vercel runtime log, and diagnosing one intermittent failure meant paging through logs that
+   * time out on any query wide enough to find it. Two real causes were sitting there for days:
+   * an Apify actor whose permissions had never been approved, and a 45 s run timeout that a cold
+   * actor could not finish inside.
+   *
+   * Recorded on the plan so the next occurrence explains itself from the row.
+   */
+  const unreadableDetail = unreadable.map((r) => ({
+    handle: r.account.handle,
+    platform: r.account.platform ?? 'instagram',
+    status: r.outcome.status,
+    // `?? null`, not the bare read: `detail` is optional on some outcome variants, so the `in`
+    // narrowing still yields `string | undefined` and the schema's field is `string | null`.
+    detail: ('detail' in r.outcome ? r.outcome.detail : null) ?? null,
+  }))
+  const timedOut = polled.length - results.length
 
   // De-duplicated by permalink, which is what makes `postUrl` a hard parse requirement rather than
   // a field nobody reads: now that a post is attributed to the account that OWNS it, one collab
   // between two watched accounts comes back from both queries as the same post.
   const seen = new Set<string>()
-  const posts: AccountPost[] = []
-  for (const post of perAccount.flat()) {
+  const readPosts: AccountPost[] = []
+  for (const post of results.flatMap((r) => r.outcome.posts)) {
     if (seen.has(post.postUrl)) continue
     seen.add(post.postUrl)
-    posts.push(post)
+    readPosts.push(post)
   }
 
-  const leads: MorningLead[] = posts.map((post, index) => ({
+  /**
+   * ENG-599 — the traction bar, applied AFTER de-duplication so a post is judged once.
+   *
+   * The count of what it dropped travels with the summary. Without it the card cannot tell "your
+   * accounts were quiet" from "your accounts were busy about things nobody engaged with", and those
+   * are different mornings that deserve different sentences.
+   */
+  const posts = readPosts.filter(clearsTrendingBar)
+  const belowBar = readPosts.length - posts.length
+
+  /**
+   * ENG-600 (U6) — one story from several accounts is ONE lead, ranked above one account's big post.
+   *
+   * This is what makes a watch list worth more than the sum of its accounts. Before it, ten accounts
+   * were ten separate popularity contests and the loudest single post always led.
+   *
+   * Deterministic and free — see `story-clusters.ts` for why this needs no model, and why the same
+   * word-matching that was rejected for U5's beat filter is right here.
+   */
+  const clusters = clusterByStory(posts)
+
+  const leads: MorningLead[] = clusters.map((cluster, index) => ({
     platform: 'instagram_watch',
-    // Position in the morning's own list, not a ranking anyone measured. The scan's `rank` means
-    // the same thing and the prompt reads them the same way.
+    // Position in the morning's own list. Now MEANS something — clusters arrive ranked by how many
+    // accounts agree, then by traction — where before it was arrival order.
     rank: index + 1,
-    // The caption IS the topic here. It is client-adjacent text written by someone who is not us,
-    // and it reaches the prompt inside `wrapUserContent` with every other lead.
-    topic: post.caption,
-    // "posted this" only when the ROW named the owner. Otherwise all we know is where we found it.
-    whyTrending:
-      `${post.account} ${post.ownerConfirmed ? 'posted this' : 'is where this surfaced'}`
-      + `${post.postType ? ` (${post.postType.toLowerCase()})` : ''}`,
+    // The strongest post in the group speaks for it. It is client-adjacent text written by someone
+    // who is not us, and it reaches the prompt inside `wrapUserContent` with every other lead.
+    topic: cluster.lead.caption,
+    whyTrending: describeAgreement(cluster),
     traction:
-      post.engagement === null
+      cluster.topEngagement === null
         ? 'engagement not reported'
-        : `${post.engagement} likes and comments`,
+        : `${cluster.topEngagement} likes and comments`,
   }))
+
+  /**
+   * The note says what actually happened, in the order a human would ask about it.
+   *
+   * An account we could not read is named FIRST because it is the only part of this the client can
+   * do something about, and because it is the part most easily mistaken for their accounts being
+   * quiet.
+   */
+  const readOk = polled.length - unreadable.length - timedOut
+  const noteParts = [`read ${readOk} of ${polled.length} watched account(s)`]
+  if (unreadable.length > 0) {
+    noteParts.push(
+      `${unreadable.length} could not be read (${unreadable.map((r) => r.account.handle).join(', ')})`,
+    )
+  }
+  if (timedOut > 0) noteParts.push(`${timedOut} ran out of time`)
+  if (belowBar > 0) noteParts.push(`${belowBar} post(s) below the trending bar`)
 
   return {
     leads,
+    // ENG-601 — the GROUPS travel with the leads. The pack matches them against feed candidates so
+    // a story the watch list found can be proved by a news article, or shown as unverified when no
+    // article covers it. Consumed by `applySocialOrigin`.
+    clusters,
     vendorCalls: polled.length,
     summary: {
       platform: 'instagram_watch',
       platform_label: 'Watched accounts',
       status: posts.length > 0 ? 'found' : 'nothing_found',
       topics_found: leads.length,
-      note: `read ${polled.length} watched account(s)`,
+      note: noteParts.join('; '),
+      // ENG-607 — for whoever has to diagnose this, not for the card. `readScanLines` renders
+      // `note` and nothing else, so this rides along in the row without reaching a client.
+      ...(unreadableDetail.length > 0 ? { unreadable: unreadableDetail } : {}),
     },
   }
+}
+
+/**
+ * ENG-600 — the evidence line for one clustered lead.
+ *
+ * Says WHO and HOW MANY before it says how big, because that ordering is the unit's whole claim:
+ * several accounts agreeing is a stronger signal than one account doing well. The earliest
+ * timestamp is carried for a group because who ran it first is worth showing.
+ *
+ * A single-account group keeps the wording it had before U6, so nothing about an ordinary lead
+ * reads as though it were corroborated.
+ */
+function describeAgreement(cluster: StoryCluster): string {
+  const { accounts, lead, firstPostedAt } = cluster
+  if (accounts.length < 2) {
+    return `${lead.account} ${lead.ownerConfirmed ? 'posted this' : 'is where this surfaced'}`
+      + `${lead.postType ? ` (${lead.postType.toLowerCase()})` : ''}`
+  }
+  const named = accounts.slice(0, 4).join(', ')
+  const rest = accounts.length > 4 ? ` and ${accounts.length - 4} more` : ''
+  const first = firstPostedAt ? `, first by ${earliestAccount(cluster)}` : ''
+  return `${accounts.length} watched accounts posted this — ${named}${rest}${first}`
+}
+
+/** Which account in the group posted earliest. Falls back to the lead when no time is reported. */
+function earliestAccount(cluster: StoryCluster): string {
+  const timed = cluster.posts.filter((p) => p.postedAt)
+  if (timed.length === 0) return cluster.lead.account
+  return timed.reduce((a, b) => ((a.postedAt ?? '') <= (b.postedAt ?? '') ? a : b)).account
 }
 
 /**

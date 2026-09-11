@@ -13,6 +13,9 @@ import type {
   BrandSetupStatus,
 } from '@/lib/clients/brand-setup-status'
 import { cn } from '@/lib/utils'
+import { ChangeDirectionAction } from '@/components/workspace/brand/ChangeDirectionAction'
+import { UndoDirectionChange } from '@/components/workspace/brand/UndoDirectionChange'
+import type { UndoableReonboarding } from '@/lib/clients/reonboarding-history'
 
 /**
  * ENG-481 — the Brand Setup overview: what is set, what needs a look, what is missing.
@@ -40,12 +43,24 @@ export interface BrandSetupOverviewProps {
   status: BrandSetupStatus
   /** Staff may edit the basics; a non-staff owner reads. */
   canEdit: boolean
+  /**
+   * ENG-564 — the last direction change that can still be undone, or null.
+   *
+   * Resolved on the server alongside the versions the cards render, so the Undo offered here and
+   * the version numbers beside it can never disagree.
+   */
+  lastChange?: UndoableReonboarding | null
 }
 
-export function BrandSetupOverview({ data, status, canEdit }: BrandSetupOverviewProps) {
+export function BrandSetupOverview({
+  data,
+  status,
+  canEdit,
+  lastChange = null,
+}: BrandSetupOverviewProps) {
   return (
     <div className="flex-1 space-y-6 p-4 lg:p-6">
-      <IdentityHeader data={data} canEdit={canEdit} />
+      <IdentityHeader data={data} canEdit={canEdit} lastChange={lastChange} />
       <Meter status={status} />
       <div className="grid gap-4 lg:grid-cols-2">
         {status.sections.map((section) => (
@@ -195,7 +210,15 @@ function StatusPill({ state, id }: { state: BrandSectionState; id: BrandSectionS
   )
 }
 
-function IdentityHeader({ data, canEdit }: { data: BrandBookData; canEdit: boolean }) {
+function IdentityHeader({
+  data,
+  canEdit,
+  lastChange,
+}: {
+  data: BrandBookData
+  canEdit: boolean
+  lastChange: UndoableReonboarding | null
+}) {
   const languages = (data.contentLanguages ?? []).map(
     (code) => CONTENT_LANGUAGE_NAMES[code] ?? code,
   )
@@ -235,15 +258,31 @@ function IdentityHeader({ data, canEdit }: { data: BrandBookData; canEdit: boole
           </div>
         </div>
 
-        {/* KD8 / R25 — a real Download-PDF button. It opens the print route, which is a designed
-            document rather than a screenshot of this page. */}
-        <Button asChild variant="outline" className="gap-2 print:hidden">
-          <a href={`/w/${data.workspaceId}/brand/print?print=1`} target="_blank" rel="noreferrer">
-            <Printer className="h-4 w-4" aria-hidden="true" />
-            Download PDF
-          </a>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* ENG-562 — staff only, and only once the workspace is LIVE. An onboarding workspace has
+              the seven-screen sequence itself in front of it, which is not finished yet; the route
+              refuses one anyway (422), and offering a button that always fails is worse than not
+              offering it. Same `canEdit` gate the basics editor uses, so a non-staff owner reading
+              their own brand document never sees it. */}
+          {canEdit && data.live && <ChangeDirectionAction data={data} />}
+
+          {/* KD8 / R25 — a real Download-PDF button. It opens the print route, which is a designed
+              document rather than a screenshot of this page. */}
+          <Button asChild variant="outline" className="gap-2 print:hidden">
+            <a href={`/w/${data.workspaceId}/brand/print?print=1`} target="_blank" rel="noreferrer">
+              <Printer className="h-4 w-4" aria-hidden="true" />
+              Download PDF
+            </a>
+          </Button>
+        </div>
       </div>
+
+      {/* ENG-564 — staff only, and only while there is something to put back. Under the header
+          rather than beside the button: undoing is rarer than changing, and an operator who is not
+          looking for it should not have to read past it. */}
+      {canEdit && data.live && lastChange && (
+        <UndoDirectionChange workspaceId={data.workspaceId} change={lastChange} />
+      )}
 
       {data.regulated && data.approverCount === 0 && (
         // The same gap R28 blocks at intake, restated wherever it can still be true. A regulated

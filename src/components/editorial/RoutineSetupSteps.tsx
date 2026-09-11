@@ -35,12 +35,21 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 import { OFF_LIMITS_PROMPTS, OFF_LIMITS_EXTRA_MAX_CHARS } from '@/lib/editorial/off-limits'
-import { OFF_LIMITS_KEYS } from '@/lib/editorial/types'
+import {
+  CAROUSEL_ONLY_SPRINT,
+  WATCHED_ACCOUNTS_READ_PER_MORNING,
+  OFF_LIMITS_KEYS,
+  WATCHED_ACCOUNTS_MAX,
+} from '@/lib/editorial/types'
 // From `primary-beats.ts`, NOT `routine-setup.ts`: the latter reaches `node:dns` and a value
 // import of these two numbers from there puts an SSRF-safe fetch client in the browser bundle.
 import { PRIMARY_BEATS_MAX, PRIMARY_BEAT_MAX_CHARS } from '@/lib/editorial/primary-beats'
 import type { RoutineSetupContext } from '@/lib/editorial/routine-setup'
-import type { RoutineDraft } from '@/lib/editorial/routine-draft'
+import {
+  storableFootageAccounts,
+  type ClearedFootageDraft,
+  type RoutineDraft,
+} from '@/lib/editorial/routine-draft'
 
 export interface StepProps {
   workspaceId: string
@@ -532,7 +541,7 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
   )
 }
 
-// ─── Step 3 — Off limits ─────────────────────────────────────────────────────────────────────────
+// ─── Step 4 — Off limits ─────────────────────────────────────────────────────────────────────────
 
 /**
  * The four classes, ON by default, each with one plain sentence saying what turning it on stops.
@@ -615,25 +624,9 @@ export function StepOffLimits({ draft, patch, context }: StepProps) {
   )
 }
 
-// ─── Step 4 — Formats and footage ────────────────────────────────────────────────────────────────
+// ─── Step 5 — Formats ────────────────────────────────────────────────────────────────
 
 export function StepFormats({ draft, patch }: StepProps) {
-  const setFootage = (
-    index: number,
-    next: Partial<{
-      handle: string
-      permissionNote: string
-      readForIdeas: boolean
-      clipsAllowed: boolean
-    }>,
-  ) => {
-    patch({
-      clearedFootage: draft.clearedFootage.map((account, i) =>
-        i === index ? { ...account, ...next } : account,
-      ),
-    })
-  }
-
   return (
     <div className="grid gap-5">
       <div className="flex items-start justify-between gap-4 rounded-lg border border-border bg-card p-4">
@@ -645,6 +638,16 @@ export function StepFormats({ draft, patch }: StepProps) {
             Reels reach roughly a hundred times what a carousel does on this account. Off, everything
             is made as a carousel.
           </span>
+          {/* ENG-603 — the switch STAYS (Andre: reel preferences remain settable), but while the
+              sprint gate is on it changes nothing, and a control that silently does nothing is the
+              same lie as a sentence that is no longer true. Say so, next to the switch, rather than
+              leaving the line above implying that ON produces reels. */}
+          {CAROUSEL_ONLY_SPRINT && (
+            <span className="mt-1.5 block text-xs font-medium leading-relaxed text-foreground">
+              Right now every piece is made as a carousel whichever way this is set. Your choice is
+              saved and will apply when reels come back.
+            </span>
+          )}
         </label>
         <Switch
           id="prefer-clip-reel"
@@ -669,8 +672,145 @@ export function StepFormats({ draft, patch }: StepProps) {
         onChange={(next) => patch({ weekendMaxPieces: next })}
       />
 
+    </div>
+  )
+}
+
+// ─── Step 3 — Accounts we watch ───────────────────────────────────────────────────────────────────
+
+/**
+ * ENG-596 — the accounts whose posts steer the day, on their own screen.
+ *
+ * It lived at the bottom of "Formats and footage", below the pieces-per-day chips and under a
+ * heading about reels. ENG-594 makes these accounts the SOURCE of the day's stories rather than a
+ * decoration on them, so the one decision about whose posts we read stops being the last thing on a
+ * screen about publishing volume.
+ *
+ * ⚠ The two ticks are NOT the same permission and the copy must keep saying so. Reading what a
+ * public account posted needs no licence and only steers what we write about; cutting their video
+ * into a reel does, and that is what the note records. ENG-557 split them for that reason, and a
+ * screen that blurs them makes every recorded permission worth less.
+ */
+export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
+  const setFootage = (index: number, next: Partial<ClearedFootageDraft>) =>
+    patch({
+      clearedFootage: draft.clearedFootage.map((account, i) =>
+        i === index ? { ...account, ...next } : account,
+      ),
+    })
+
+  /**
+   * ENG-597 — the handle being checked, and what came back.
+   *
+   * The pending handle lives OUTSIDE `draft.clearedFootage` on purpose. A row that exists in the
+   * draft is a row the save will store, and a handle we are still checking — or one that came back
+   * private — is precisely a handle that must not be stored. Parking it in the draft and filtering
+   * it out later is how the two lists drift apart.
+   */
+  const [pendingHandle, setPendingHandle] = useState('')
+  const [pendingPlatform, setPendingPlatform] = useState<'instagram' | 'tiktok'>('instagram')
+  const [checking, setChecking] = useState(false)
+  const [refusal, setRefusal] = useState<string | null>(null)
+
+  // ENG-598 — a handle is only a duplicate ON THE SAME PLATFORM. `@variety` is the magazine on
+  // Instagram and an unrelated individual with seven followers on TikTok (measured 2026-09-10), so
+  // matching on the handle alone would refuse a legitimate second account as "already on the list".
+  const alreadyListed = (handle: string, platform: string) =>
+    draft.clearedFootage.some(
+      (account) =>
+        (account.platform ?? 'instagram') === platform
+        && account.handle.trim().replace(/^@+/, '').toLowerCase()
+          === handle.trim().replace(/^@+/, '').toLowerCase(),
+    )
+
+  const checkAndAdd = async () => {
+    const typed = pendingHandle.trim()
+    if (!typed || checking) return
+    setRefusal(null)
+
+    // Answered without spending: the check endpoint would happily bill for a handle whose answer is
+    // already on the screen, and `stampClearedFootageAccounts` would dedupe it away afterwards.
+    if (alreadyListed(typed, pendingPlatform)) {
+      setRefusal('That account is already on the list.')
+      return
+    }
+
+    setChecking(true)
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/routine/watched-accounts/check`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ handle: typed, platform: pendingPlatform }),
+        // The SERVER already bounds the vendor run at 28 s, so this is not that deadline — it is
+        // the one for a connection that never answers at all, where the server's bound never gets
+        // to apply. Without it a dropped connection leaves the button reading "Checking…" for as
+        // long as the tab is open, with no way back. Set above the server's own bound so a slow but
+        // working check is never killed by the client that asked for it.
+        signal: AbortSignal.timeout(35_000),
+      })
+      const payload = (await res.json()) as {
+        handle?: string
+        status?: string
+        message?: string
+        can_add?: boolean
+        error?: string
+      }
+      if (!res.ok) {
+        setRefusal(payload.error ?? 'The check could not run. Try again in a moment.')
+        return
+      }
+      if (!payload.can_add) {
+        // The refusal keeps the typed handle in the box. A client whose answer was "check the
+        // spelling" cannot act on it if we clear the field they were asked to correct.
+        setRefusal(payload.message ?? 'That account cannot be added.')
+        return
+      }
+      patch({
+        clearedFootage: [
+          ...draft.clearedFootage,
+          {
+            handle: payload.handle ?? typed,
+            platform: pendingPlatform,
+            permissionNote: '',
+            // READ-ONLY. The safer default is the one that claims nothing: a licence should be an
+            // act, not what happens when a client adds an account.
+            readForIdeas: true,
+            clipsAllowed: false,
+            // Stamped ONLY when a check actually read the account. `can_add` is also true for
+            // `not_configured` — no vendor token in this environment, so nothing ran — and badging
+            // that row "Checked" would be the screen asserting a check that never happened, which
+            // is the exact false confidence this unit exists to remove.
+            checkedAt: payload.status === 'readable' ? new Date().toISOString() : null,
+          },
+        ],
+      })
+      setPendingHandle('')
+    } catch {
+      setRefusal('The check could not run. Try again in a moment.')
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  /**
+   * Counted the way the SAVE counts, not the way the form looks.
+   *
+   * ENG-596 review: both numbers used their own predicate. `atCap` counted draft rows, so ten
+   * clicks of "Add an account" while a client made up their mind locked them out of adding a real
+   * one while storing zero. And the read warning counted rows the save would drop, firing when
+   * there was nothing to warn about. `storableFootageAccounts` is the single predicate.
+   */
+  const storable = storableFootageAccounts(draft.clearedFootage)
+  const atCap = storable.length >= WATCHED_ACCOUNTS_MAX
+  const readForIdeasCount = storable.filter((account) => account.readForIdeas).length
+
+  return (
+    <div className="grid gap-5">
       <div>
-        <p className="text-sm font-medium text-foreground">Instagram accounts we watch</p>
+        {/* ENG-598 — not "Instagram accounts": a TikTok row sits in this same list, and a heading
+            that names one platform makes the other look like it landed in the wrong section. Each
+            row carries its own platform label. */}
+        <p className="text-sm font-medium text-foreground">Accounts we watch</p>
         <p className="mb-3 text-xs text-muted-foreground">
           Two separate permissions per account. Reading what an account posts needs no permission and
           only steers what we write about. Using their video in a reel does, and that is what the
@@ -681,14 +821,36 @@ export function StepFormats({ draft, patch }: StepProps) {
         <div className="grid gap-3">
           {draft.clearedFootage.map((account, index) => (
             <div key={index} className="rounded-lg border border-border p-3">
-              <div className="flex gap-2">
-                <Input
-                  aria-label={`Instagram handle ${index + 1}`}
-                  placeholder="@handle"
-                  value={account.handle}
-                  maxLength={200}
-                  onChange={(event) => setFootage(index, { handle: event.target.value })}
-                />
+              {/* ENG-597 — the handle is TEXT now, not an input.
+                  A handle that can be edited after it was checked is a handle whose check no longer
+                  describes it: type `@variety`, pass, then edit one letter and the row still wears
+                  the tick. Correcting one is remove-and-re-add, which runs the check again — which
+                  is the guarantee the step is for. */}
+              <div className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                  {account.handle}
+                  {/* ENG-598 — named on every row, not only the ones that are not the default. A
+                      list where only TikTok is labelled reads as though Instagram rows are
+                      platformless, and the handle alone does not say. */}
+                  <span className="ml-2 text-[11px] font-normal text-muted-foreground">
+                    {(account.platform ?? 'instagram') === 'tiktok' ? 'TikTok' : 'Instagram'}
+                  </span>
+                </span>
+                {account.checkedAt ? (
+                  <Badge variant="secondary" className="shrink-0 gap-1 text-[11px]">
+                    <Check className="h-3 w-3" aria-hidden="true" />
+                    Checked
+                  </Badge>
+                ) : (
+                  // A statement of fact in muted grey, deliberately NOT a warning. An account
+                  // added before this check existed is not suspect — it is simply unverified, and
+                  // badging it as a problem would tell every existing client that a release which
+                  // changed nothing about their list had broken it.
+                  //
+                  // "Not checked" rather than "Added earlier": this also covers a row added just
+                  // now in an environment with no vendor token, where "earlier" would be false.
+                  <span className="shrink-0 text-[11px] text-muted-foreground">Not checked</span>
+                )}
                 <Button
                   type="button"
                   variant="ghost"
@@ -761,30 +923,116 @@ export function StepFormats({ draft, patch }: StepProps) {
           ))}
         </div>
 
-        <Button
-          type="button"
-          variant="outline"
-          className="mt-3"
-          onClick={() =>
-            patch({
-              clearedFootage: [
-                ...draft.clearedFootage,
-                // A new row starts as READ-ONLY. The safer default is the one that claims nothing:
-                // a licence should be an act, not what happens when a client clicks Add.
-                { handle: '', permissionNote: '', readForIdeas: true, clipsAllowed: false },
-              ],
-            })
-          }
-        >
-          <Plus className="mr-1 h-4 w-4" aria-hidden="true" />
-          Add an account
-        </Button>
+        {/* ENG-597 — the handle is checked BEFORE it joins the list, so pressing Next means every
+            account on it was readable at the moment it was added. The old control added a blank row
+            and asked the client to type into it, which is why a typo could survive setup and only
+            fail inside a morning run weeks later — where a dead handle is tolerated by design so it
+            cannot cost the morning its other accounts. */}
+        {!atCap && (
+          <div className="mt-3 grid gap-2">
+            {/* ENG-598 — chosen BEFORE the handle, because it changes what the handle means. The
+                same spelling is a different account on each platform, so this is not a formatting
+                preference; it decides which account gets checked and later read. */}
+            <div className="flex gap-1.5" role="radiogroup" aria-label="Platform">
+              {(['instagram', 'tiktok'] as const).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  role="radio"
+                  aria-checked={pendingPlatform === option}
+                  disabled={checking}
+                  onClick={() => {
+                    setPendingPlatform(option)
+                    if (refusal) setRefusal(null)
+                  }}
+                  className={cn(
+                    'rounded-md border px-3 py-1.5 text-xs font-medium transition-colors',
+                    pendingPlatform === option
+                      ? 'border-primary bg-primary text-primary-foreground'
+                      : 'border-border bg-card hover:bg-muted/50',
+                    checking && 'cursor-not-allowed opacity-60',
+                  )}
+                >
+                  {option === 'instagram' ? 'Instagram' : 'TikTok'}
+                </button>
+              ))}
+            </div>
+            <div className="flex gap-2">
+              <Input
+                aria-label="Handle to check"
+                placeholder="@handle"
+                value={pendingHandle}
+                maxLength={200}
+                disabled={checking}
+                onChange={(event) => {
+                  setPendingHandle(event.target.value)
+                  if (refusal) setRefusal(null)
+                }}
+                onKeyDown={(event) => {
+                  // Enter inside a wizard step would otherwise submit the step and skip the check.
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    void checkAndAdd()
+                  }
+                }}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                disabled={checking || !pendingHandle.trim()}
+                onClick={() => void checkAndAdd()}
+              >
+                {checking ? (
+                  <Loader2 className="mr-1 h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Plus className="mr-1 h-4 w-4" aria-hidden="true" />
+                )}
+                {checking ? 'Checking…' : 'Check and add'}
+              </Button>
+            </div>
+            {checking && (
+              <p className="text-xs text-muted-foreground" role="status">
+                Looking up {pendingHandle.trim()} on{' '}
+                {pendingPlatform === 'instagram' ? 'Instagram' : 'TikTok'}…
+              </p>
+            )}
+            {refusal && !checking && (
+              <p className="text-xs text-destructive" role="alert">
+                {refusal}
+              </p>
+            )}
+          </div>
+        )}
       </div>
+      {/* ENG-596 — said BEFORE the save fails, not as a 400 afterwards. The only cap that existed
+          was `.max(20)` on the route, so a 21st row rejected the WHOLE save with nothing on screen
+          naming the cause, and every other answer on the form went with it. */}
+      {atCap && (
+        <p className="text-xs text-muted-foreground">
+          {storable.length > WATCHED_ACCOUNTS_MAX
+            ? `You have ${storable.length} accounts, from before this limit existed. `
+              + 'They are all still here — you just cannot add more.'
+            : `That is ${WATCHED_ACCOUNTS_MAX} accounts, the most you can add. Remove one to add another.`}
+        </p>
+      )}
+
+      {/* ⚠ ENG-596 — the STORAGE cap and the READING cap are different numbers, and the client had
+          no way to know. `WATCHED_ACCOUNTS_READ_PER_MORNING` is 5: a client can hold ten accounts here and the
+          morning reads the first five of them, in stored order, every day. Ticking a sixth looked
+          like it did something and did nothing. Raising the read cap is ENG-599's call, since it is
+          the unit that decides what a morning can afford to poll — this only stops the silence. */}
+      {readForIdeasCount > WATCHED_ACCOUNTS_READ_PER_MORNING && (
+        <p className="text-xs text-muted-foreground">
+          {readForIdeasCount} accounts are ticked for ideas, and each morning I read{' '}
+          {WATCHED_ACCOUNTS_READ_PER_MORNING} of them. Untick the ones that matter least, so the list says what
+          actually happens.
+        </p>
+      )}
     </div>
   )
 }
 
-// ─── Step 5 — When ───────────────────────────────────────────────────────────────────────────────
+// ─── Step 6 — When ───────────────────────────────────────────────────────────────────────────────
 
 export function StepWhen({ workspaceId, draft, patch, context }: StepProps) {
   const zones = TIMEZONE_CHOICES.includes(draft.timezone)

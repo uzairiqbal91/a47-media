@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor, within, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, afterEach } from 'vitest'
 import { AiImageStudio } from './AiImageStudio'
@@ -58,6 +58,7 @@ describe('AiImageStudio desktop generation', () => {
 
     render(<AiImageStudio
       initialImages={[]}
+      maxConcurrent={4}
       initialDraft={{ mode: 'image', prompt: 'A new variation', referenceUrl: '/inspiration/images/monumental-gateway.webp' }}
     />)
 
@@ -75,6 +76,7 @@ describe('AiImageStudio desktop generation', () => {
 
     render(<AiImageStudio
       initialImages={[]}
+      maxConcurrent={4}
       initialDraft={{ mode: 'image', prompt: 'A new variation', sourceImageId }}
     />)
 
@@ -86,7 +88,7 @@ describe('AiImageStudio desktop generation', () => {
   })
 
   it('keeps the creation panel focused on its specific heading', () => {
-    render(<AiImageStudio initialImages={[]} />)
+    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
 
     const creationControls = screen.getByRole('region', { name: 'Image creation controls' })
     expect(within(creationControls).queryByText('Create', { exact: true })).not.toBeInTheDocument()
@@ -98,7 +100,7 @@ describe('AiImageStudio desktop generation', () => {
     const older = completedImage('older', 'Older city study', '2026-08-29T10:00:00.000Z')
     const newest = completedImage('newest', 'Newest product portrait', '2026-08-30T10:00:00.000Z')
 
-    render(<AiImageStudio initialImages={[older, newest]} />)
+    render(<AiImageStudio initialImages={[older, newest]} maxConcurrent={4} />)
 
     expect(screen.queryByRole('region', { name: 'Selected creation' })).not.toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -113,7 +115,7 @@ describe('AiImageStudio desktop generation', () => {
     const user = userEvent.setup()
     const image = completedImage('selected', 'A selected image', '2026-08-30T10:00:00.000Z')
 
-    render(<AiImageStudio initialImages={[image]} />)
+    render(<AiImageStudio initialImages={[image]} maxConcurrent={4} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
 
     const dialog = screen.getByRole('dialog', { name: image.prompt })
@@ -137,7 +139,7 @@ describe('AiImageStudio desktop generation', () => {
     const first = completedImage('first', 'First image', '2026-08-29T10:00:00.000Z')
     const second = completedImage('second', 'Second image', '2026-08-30T10:00:00.000Z')
 
-    render(<AiImageStudio initialImages={[first, second]} />)
+    render(<AiImageStudio initialImages={[first, second]} maxConcurrent={4} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${first.prompt}` }))
 
     const dialog = screen.getByRole('dialog', { name: first.prompt })
@@ -158,7 +160,7 @@ describe('AiImageStudio desktop generation', () => {
     })
     vi.stubGlobal('fetch', fetch)
 
-    render(<AiImageStudio initialImages={[image]} />)
+    render(<AiImageStudio initialImages={[image]} maxConcurrent={4} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
     await user.click(screen.getByRole('button', { name: 'Delete image' }))
     await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
@@ -180,7 +182,7 @@ describe('AiImageStudio desktop generation', () => {
       reference_image_url: JSON.stringify(['https://media.example/reference.png']),
     }
 
-    render(<AiImageStudio initialImages={[image]} />)
+    render(<AiImageStudio initialImages={[image]} maxConcurrent={4} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
     await user.click(screen.getByRole('button', { name: 'Regenerate' }))
 
@@ -197,7 +199,7 @@ describe('AiImageStudio desktop generation', () => {
     const user = userEvent.setup()
     const image = completedImage('variation-source', 'A glass pavilion at sunrise', '2026-08-30T10:00:00.000Z')
 
-    render(<AiImageStudio initialImages={[image]} />)
+    render(<AiImageStudio initialImages={[image]} maxConcurrent={4} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
     await user.click(screen.getByRole('button', { name: 'Create variation' }))
 
@@ -214,7 +216,7 @@ describe('AiImageStudio desktop generation', () => {
     })
     vi.stubGlobal('fetch', fetch)
 
-    render(<AiImageStudio initialImages={[image]} />)
+    render(<AiImageStudio initialImages={[image]} maxConcurrent={4} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
     await user.click(screen.getByRole('button', { name: `Favourite ${image.prompt}` }))
 
@@ -232,7 +234,7 @@ describe('AiImageStudio desktop generation', () => {
     const user = userEvent.setup()
     const image = completedImage('44444444-4444-4444-8444-444444444444', 'Animate this scene', '2026-08-30T10:00:00.000Z')
 
-    render(<AiImageStudio initialImages={[image]} />)
+    render(<AiImageStudio initialImages={[image]} maxConcurrent={4} />)
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
     await user.click(screen.getByRole('button', { name: 'Animate in Video' }))
 
@@ -256,7 +258,7 @@ describe('AiImageStudio desktop generation', () => {
       })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ images: [generated, existing] }) }))
 
-    render(<AiImageStudio initialImages={[existing]} />)
+    render(<AiImageStudio initialImages={[existing]} maxConcurrent={4} />)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), generated.prompt)
     await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
 
@@ -270,7 +272,7 @@ describe('AiImageStudio desktop generation', () => {
     const fetch = vi.fn().mockImplementation(() => new Promise(resolve => { resolvePost = resolve }))
     vi.stubGlobal('fetch', fetch)
 
-    render(<AiImageStudio initialImages={[]} />)
+    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'An editorial cover image')
     await user.click(screen.getByRole('button', { name: '4' }))
     await user.click(screen.getByRole('button', { name: /^Generate 4 images/ }))
@@ -291,6 +293,68 @@ describe('AiImageStudio desktop generation', () => {
     expect(screen.getByText('Create your first image')).toBeInTheDocument()
   })
 
+  it('allows another image request while capacity remains and keeps its placeholder after the first request fails', async () => {
+    const user = userEvent.setup()
+    const resolvers: Array<(value: { ok: boolean; status: number; json: () => Promise<{ error: string }> }) => void> = []
+    const fetch = vi.fn().mockImplementation(() => new Promise(resolve => { resolvers.push(resolve) }))
+    vi.stubGlobal('fetch', fetch)
+
+    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
+    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'An editorial cover image')
+    const generate = screen.getByRole('button', { name: /^Generate 1 image/ })
+
+    await user.click(generate)
+    expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
+    expect(generate).toBeEnabled()
+
+    await user.click(generate)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(document.querySelectorAll('[data-processing]')).toHaveLength(2)
+
+    resolvers[0]({ ok: false, status: 402, json: async () => ({ error: 'Not enough credits' }) })
+    await waitFor(() => expect(document.querySelectorAll('[data-processing]')).toHaveLength(1))
+
+    resolvers[1]({ ok: false, status: 402, json: async () => ({ error: 'Not enough credits' }) })
+    await waitFor(() => expect(document.querySelectorAll('[data-processing]')).toHaveLength(0))
+  })
+
+  it('refuses a second click that would exceed remaining slots before state flushes', async () => {
+    const user = userEvent.setup()
+    const fetch = vi.fn().mockImplementation(() => new Promise(() => {}))
+    vi.stubGlobal('fetch', fetch)
+
+    render(<AiImageStudio initialImages={[]} maxConcurrent={1} />)
+    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'An editorial cover image')
+    const generate = screen.getByRole('button', { name: /^Generate 1 image/ })
+    fireEvent.click(generate)
+    fireEvent.click(generate)
+
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
+  })
+
+  it('keeps confirmed images when the service returns fewer results than requested', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        images: [{ id: 'only-one', status: 'completed', image_url: 'https://media.example/only-one.png' }],
+      }),
+    }))
+
+    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
+    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'An editorial cover image')
+    await user.click(screen.getByRole('button', { name: '2' }))
+    await user.click(screen.getByRole('button', { name: /^Generate 2 images/ }))
+
+    expect(await screen.findByRole('button', { name: 'Open image: An editorial cover image' })).toBeInTheDocument()
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+      'The image service did not confirm every requested image. Please try again.',
+      { description: undefined },
+    ))
+  })
+
   it('reports a content-policy rejection returned inside a successful batch response', async () => {
     const user = userEvent.setup()
     vi.stubGlobal('fetch', vi.fn()
@@ -307,7 +371,7 @@ describe('AiImageStudio desktop generation', () => {
       })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ images: [] }) }))
 
-    render(<AiImageStudio initialImages={[]} />)
+    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A restricted prompt')
     await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
 
@@ -331,7 +395,7 @@ describe('AiImageStudio desktop generation', () => {
       })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ images: [] }) }))
 
-    render(<AiImageStudio initialImages={[]} />)
+    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A restricted prompt')
     await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
 
@@ -353,7 +417,7 @@ describe('AiImageStudio desktop generation', () => {
       })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ images: [] }) }))
 
-    render(<AiImageStudio initialImages={[]} />)
+    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A busy prompt')
     await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
 
@@ -365,7 +429,7 @@ describe('AiImageStudio desktop generation', () => {
   })
 
   it('does not render persisted failed creations in image history', () => {
-    render(<AiImageStudio initialImages={[failedImage]} />)
+    render(<AiImageStudio initialImages={[failedImage]} maxConcurrent={4} />)
 
     expect(screen.queryByText('A reconstructed newsroom desk')).not.toBeInTheDocument()
     expect(screen.getByText('Create your first image')).toBeInTheDocument()
@@ -377,7 +441,7 @@ describe('AiImageStudio desktop generation', () => {
     const fetch = vi.fn().mockImplementation(() => new Promise(resolve => { resolvePost = resolve }))
     vi.stubGlobal('fetch', fetch)
 
-    render(<AiImageStudio initialImages={[]} />)
+    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A single portrait')
     await user.click(screen.getByRole('button', { name: '4' }))
     await user.click(screen.getByRole('button', { name: 'Choose image model' }))
@@ -400,7 +464,7 @@ describe('AiImageStudio desktop generation', () => {
     const fetch = vi.fn().mockImplementation(() => new Promise(resolve => { resolvePost = resolve }))
     vi.stubGlobal('fetch', fetch)
 
-    render(<AiImageStudio initialImages={[]} />)
+    render(<AiImageStudio initialImages={[]} maxConcurrent={4} />)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A fast product illustration')
     await user.click(screen.getByRole('button', { name: 'Choose image model' }))
     await user.click(screen.getByRole('option', { name: /Nano Banana Flash/ }))

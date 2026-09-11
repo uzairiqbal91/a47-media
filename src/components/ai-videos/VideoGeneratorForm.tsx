@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, getVideoModelSelection, isSeedance2, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, getVideoModelSelection, isSeedance2, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import type { SubmitFormData } from './AiVideoStudio'
@@ -127,6 +127,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
 
   // R2V reference images (up to 5)
   const [r2vImageUrls, setR2vImageUrls] = useState<string[]>([])
+  const [r2vVideoUrl, setR2vVideoUrl] = useState<string | null>(null)
+  const [r2vVideoDurationSec, setR2vVideoDurationSec] = useState<number | null>(null)
+  const [isUploadingR2vVideo, setIsUploadingR2vVideo] = useState(false)
   // Gemini attach (optional): images sent as parts; Omni infers the task (matches Google's own UX)
   const [geminiImageUrls, setGeminiImageUrls] = useState<string[]>([])
   const [isUploadingGemini, setIsUploadingGemini] = useState(false)
@@ -196,6 +199,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     setLastFrameUrl(null)
     setI2vImageUrl(null)
     setR2vImageUrls([])
+    setR2vVideoUrl(null)
+    setR2vVideoDurationSec(null)
     setGeminiImageUrls([])
     setGeminiMode('generate')
     setGeminiEditVideoUrl(null)
@@ -261,7 +266,15 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       // I2V
       if (prefillData.options?.imgUrl) setI2vImageUrl(prefillData.options.imgUrl as string)
       // R2V
-      if (Array.isArray(prefillData.options?.media)) setR2vImageUrls((prefillData.options.media as Array<{ url: string }>).map(m => m.url))
+      if (Array.isArray(prefillData.options?.media)) {
+        const media = prefillData.options.media as Array<{ type?: string; url: string; durationSec?: number }>
+        setR2vImageUrls(media.filter(m => m.type !== 'video' && m.type !== 'reference_video').map(m => m.url))
+        const video = media.find(m => m.type === 'video' || m.type === 'reference_video')
+        if (video) {
+          setR2vVideoUrl(video.url)
+          setR2vVideoDurationSec(typeof video.durationSec === 'number' ? video.durationSec : null)
+        }
+      }
       // Audio
       if (prefillData.options?.audioUrl) {
         setAudioUrl(prefillData.options.audioUrl as string)
@@ -413,6 +426,47 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     }
   }
 
+  async function handleR2vVideoUpload(file: File) {
+    if (r2vImageUrls.length >= 5) {
+      toast.error('Remove one reference image before adding a video (maximum 5 references).')
+      return
+    }
+    setIsUploadingR2vVideo(true)
+    try {
+      const duration = await new Promise<number>((resolve, reject) => {
+        const objectUrl = URL.createObjectURL(file)
+        const video = document.createElement('video')
+        video.preload = 'metadata'
+        video.onloadedmetadata = () => {
+          URL.revokeObjectURL(objectUrl)
+          resolve(video.duration)
+        }
+        video.onerror = () => {
+          URL.revokeObjectURL(objectUrl)
+          reject(new Error('Could not read video duration'))
+        }
+        video.src = objectUrl
+      })
+      if (!Number.isFinite(duration) || duration < 1 || duration > 15) {
+        toast.error('Reference video must be between 1 and 15 seconds.')
+        return
+      }
+      if (duration + Number(options.duration ?? 5) > 30) {
+        toast.error('Reference video and generated video must total no more than 30 seconds.')
+        return
+      }
+      const url = await uploadVideoViaSignedUrl(file)
+      if (url) {
+        setR2vVideoUrl(url)
+        setR2vVideoDurationSec(duration)
+      }
+    } catch {
+      toast.error('Could not read the reference video. Please use a valid MP4 or MOV file.')
+    } finally {
+      setIsUploadingR2vVideo(false)
+    }
+  }
+
   async function handleEnhancePrompt() {
     if (isEnhancing || prompt.trim().length === 0) return
     // Enhance from the ORIGINAL base, not the enhanced text, so re-clicking re-rolls
@@ -477,7 +531,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (isSubmitting || isImportingReference || promptLength === 0 || promptLength > maxPromptChars) return
-    if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingAudio || isUploadingGemini || isUploadingEditVideo || isUploadingKlingRef || isUploadingMotionVideo || isUploadingMotionImage) return
+    if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingR2vVideo || isUploadingAudio || isUploadingGemini || isUploadingEditVideo || isUploadingKlingRef || isUploadingMotionVideo || isUploadingMotionImage) return
 
     // I2V requires an image
     if (isI2V && !i2vImageUrl) {
@@ -486,8 +540,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     }
 
     // R2V requires at least one reference
-    if (isR2V && r2vImageUrls.length === 0) {
-      toast.error('Please upload at least one reference image.')
+    if (isR2V && r2vImageUrls.length === 0 && !r2vVideoUrl) {
+      toast.error('Please upload at least one reference image or video.')
       return
     }
 
@@ -564,6 +618,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     // R2V references
     if (isR2V && r2vImageUrls.length > 0) {
       submitOptions.media = r2vImageUrls.map((url, i) => ({ type: 'image', url, name: `ref_${i + 1}.jpg` }))
+    }
+    if (selectedModelId === 'wan3.0-r2v' && r2vVideoUrl && r2vVideoDurationSec) {
+      submitOptions.media = [
+        ...((submitOptions.media as Array<Record<string, unknown>> | undefined) ?? []),
+        { type: 'video', url: r2vVideoUrl, name: 'reference.mp4', durationSec: r2vVideoDurationSec },
+      ]
     }
 
     // Gemini: edit sends the uploaded video; generate sends optional image parts (task inferred)
@@ -649,6 +709,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   // Credit cost preview
   const hasSeedanceVideoInput = isSeedance2Model
     && s2References.some(ref => ref.role === 'reference_video' || ref.type === 'video')
+  const hasWan3VideoInput = selectedModelId === 'wan3.0-r2v' && Boolean(r2vVideoUrl)
   const estimateDurationSec = isSeedance2Model && durationSec === -1 ? 15 : durationSec
   const seedance25References = s2References.map(reference => ({
     type: reference.type,
@@ -669,7 +730,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         selectedModelId,
         estimateDurationSec,
         resolution,
-        hasSeedanceVideoInput ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : 0,
+        hasSeedanceVideoInput
+          ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS
+          : hasWan3VideoInput
+            ? WAN3_REFERENCE_VIDEO_HOLD_SECONDS
+            : 0,
       )
   const totalCreditCost = perVideoCost * quantity
   // Check which options this model has (isSeedance/isSeedance2Model/isI2V/isR2V/supportsAudio declared above)
@@ -854,7 +919,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           </div>
         )}
 
-        {/* R2V: Reference images (required, up to 5) — drag-and-drop, multi-select */}
+        {/* R2V: reference images, plus one billed video reference for WAN 3.0. */}
         {isR2V && (
           <div>
             <label className="text-xs text-muted-foreground mb-2 block">
@@ -869,6 +934,27 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
               maxSizeMB={maxFileSizeMB}
               helpText="Upload 1–5 reference images for character-consistent generation."
             />
+            {selectedModelId === 'wan3.0-r2v' && (
+              <div className="mt-3">
+                <label className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-border py-3 text-xs text-muted-foreground hover:border-primary/50">
+                  {isUploadingR2vVideo ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                  {isUploadingR2vVideo ? 'Uploading…' : r2vVideoUrl ? 'Replace reference video' : 'Add reference video (MP4/MOV, 1–15s)'}
+                  <input
+                    type="file"
+                    accept="video/mp4,video/quicktime"
+                    className="hidden"
+                    disabled={isUploadingR2vVideo}
+                    onChange={e => { const file = e.target.files?.[0]; if (file) handleR2vVideoUpload(file); e.target.value = '' }}
+                  />
+                </label>
+                {r2vVideoUrl && (
+                  <button type="button" className="mt-1 text-[10px] text-destructive" onClick={() => { setR2vVideoUrl(null); setR2vVideoDurationSec(null) }}>
+                    Remove video{r2vVideoDurationSec ? ` (${r2vVideoDurationSec.toFixed(1)}s)` : ''}
+                  </button>
+                )}
+                <p className="mt-1 text-[10px] text-muted-foreground/60">Input video seconds are billed. Unused reserved credits are refunded after completion.</p>
+              </div>
+            )}
           </div>
         )}
 
@@ -1303,7 +1389,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           <div className="mb-3 rounded-lg bg-muted/50 px-3 py-2">
             <div className="flex items-center justify-between text-xs">
               <span className="text-muted-foreground">
-                {durationSec}s × {resolution}{hasSeedanceVideoInput ? ' + video reference hold' : ''}{quantity > 1 ? ` × ${quantity}` : ''}
+                {durationSec}s × {resolution}{hasSeedanceVideoInput || hasWan3VideoInput ? ' + video reference hold' : ''}{quantity > 1 ? ` × ${quantity}` : ''}
               </span>
               <span className="font-semibold text-foreground">
                 {selectedModelId === 'seedance-2-5' ? 'Estimated ' : ''}{totalCreditCost} credit{totalCreditCost !== 1 ? 's' : ''}
@@ -1342,12 +1428,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             isUploadingLast ||
             isUploadingI2v ||
             isUploadingR2v ||
+            isUploadingR2vVideo ||
             isUploadingAudio ||
             isUploadingGemini ||
             isUploadingEditVideo ||
             (isGoogleEdit && !geminiEditVideoUrl) ||
             (isI2V && !i2vImageUrl) ||
-            (isR2V && r2vImageUrls.length === 0) ||
+            (isR2V && r2vImageUrls.length === 0 && !r2vVideoUrl) ||
             availableSlots === 0
           }
           className="w-full gap-1.5 rounded-xl lg:rounded-sm"

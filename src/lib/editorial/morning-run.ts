@@ -5,6 +5,7 @@ import type { EditorialRoutineRow } from '@/types/database'
 
 import { assessPackThinness, type MorningPack } from './morning-pack'
 import { assembleMorningPack } from './morning-pack-loader'
+import { closeResolvedLeads } from './watched-story-leads'
 import {
   MORNING_MAX_TOKENS,
   MORNING_MODEL,
@@ -215,6 +216,10 @@ async function planTheDay(
     // feeds" from "nothing met the bar" because the card shows a different screen for each, and
     // collapsing them reports our outage to a client as an editorial judgement.
     await markPlanEmpty(client, plan.id, thinness.sentence ?? 'Nothing to plan today.')
+    // ENG-606 step 4 — a thin day still writes a plan, so the leads the press caught up with still
+    // close. Skipping this leaves a story in "nobody has reported this" the morning after a paper
+    // reported it, which is the one claim the section must never make.
+    await closeResolvedLeads(client, { resolved: pack.resolvedLeads ?? [], now })
     // The SENTENCE is what the client reads, but it is prose. `thin_reason` is the machine-readable
     // half, so the card can pick its screen (add a feed / we could not read them / a quiet day)
     // without matching on English.
@@ -320,6 +325,8 @@ async function planTheDay(
         reason: item.rejection_reason,
       })),
     )
+    // ENG-606 step 4 — see the thin-day note above. The plan row exists; the leads must close.
+    await closeResolvedLeads(client, { resolved: pack.resolvedLeads ?? [], now })
     await finishRoutineRun(client, runId, {
       status: 'succeeded',
       summary: {
@@ -371,6 +378,18 @@ async function planTheDay(
       summary: { reason: written.reason },
     }
   }
+
+  /**
+   * ENG-606 step 4 — close the leads the press caught up with, AFTER the plan row exists.
+   *
+   * ⚠ Ordering, not tidiness. Closing during pack assembly would mean a run that then failed had
+   * dropped the story from the section as "reported" while no card ever showed it as a credited
+   * pick — losing it in both directions, which is the one outcome worth ordering the writes for.
+   *
+   * Past `written.written`, so a run that lost the propose to a second writer leaves the leads open
+   * for whoever did write the plan.
+   */
+  await closeResolvedLeads(client, { resolved: pack.resolvedLeads ?? [], now })
 
   await finishRoutineRun(client, runId, {
     status: 'succeeded',
@@ -541,7 +560,32 @@ function buildPackContext(pack: MorningPack): PlanContext {
     footage_count: pack.footage.length,
     feed_health: pack.feedHealth,
     video_allowed: pack.videoAllowed,
+    // ENG-561 — recorded so "why was there no reel?" is answerable from the row. Without it,
+    // `footage_count: 24, video_allowed: true` and nothing else cannot distinguish "we asked and
+    // the model declined" from "the client has reels off" from "the column was unreadable and we
+    // defaulted" — which is the diagnosis this whole change existed to make possible.
+    prefer_clip_reel: pack.preferClipReel,
     max_pieces: pack.maxPieces,
+    /**
+     * ENG-606 (U10) — how many watch-list stories no news source has reported.
+     *
+     * `unverifiedSocialCount` has been computed since U7 and assigned in exactly one place, with
+     * ZERO readers: it never reached the plan, so it never reached a card. This is its first
+     * reader, and it is the number that decides whether a quiet day is really quiet.
+     *
+     * A morning with no makeable pieces and eight unreported stories on the watch list is not the
+     * same day as a morning with no makeable pieces and nothing happening — and until now both
+     * said "Nothing worth posting today". THR's client got that sentence over three Deadline
+     * exclusives.
+     */
+    unverified_social_count: pack.unreportedSocial?.length ?? 0,
+    /**
+     * ENG-606 (U10) — the stories themselves, so the card can list them.
+     *
+     * ⚠ ONE source, deliberately: the count above is this array's length, never a second tally.
+     * Two writers of one number is how a header ends up disagreeing with the list beneath it.
+     */
+    unreported_social: pack.unreportedSocial ?? [],
   }
 }
 

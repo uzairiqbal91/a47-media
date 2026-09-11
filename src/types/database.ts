@@ -554,26 +554,6 @@ export interface TtsVoice {
 }
 
 // ============================================
-// VIDEO VOICES (ElevenLabs voice registry)
-// ============================================
-
-export type ElevenLabsModel = 'eleven_multilingual_v2' | 'eleven_flash_v2_5'
-
-export interface VideoVoice {
-  id: string
-  name: string
-  slug: string
-  elevenlabs_voice_id: string
-  elevenlabs_model: ElevenLabsModel
-  sample_url: string | null
-  created_by: string | null
-  is_default: boolean
-  status: 'active' | 'inactive'
-  created_at: string
-  updated_at: string
-}
-
-// ============================================
 // STORYBOARD TYPE DEFINITIONS
 // ============================================
 

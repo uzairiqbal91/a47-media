@@ -12,13 +12,17 @@
  *
  * ─── The reader is a client, not an operator ───
  *
- * `held`, `queued`, `execution_status` and `G3` are OUR vocabulary. None of them appears on screen.
+ * `held`, `queued` and `execution_status` are OUR vocabulary and none of them appears on screen. A
+ * gate CODE is the one exception, and only as a last resort: {@link rejectionGateLabel} renders one
+ * verbatim when it has no sentence for it, because a passed-over story with no explanation is the
+ * worse failure. Every code we know about has a sentence.
  * Andre's rule for this product is plain English and a next action, so every function below returns
  * a sentence a person who has never seen this database could act on.
  *
  * ─── Unknown values degrade, they never blank ───
  *
- * The rejection-gate vocabulary belongs to the MORNING RUN (U2), which is being built separately.
+ * The rejection-gate vocabulary belongs to the MORNING RUN, which ships separately — and did, with
+ * a different gate list from the one this file first guessed at; see {@link REJECTION_GATE_LABELS}.
  * A gate code this file has never heard of must still render — as the code itself beside the run's
  * own plain-language `rejection_reason` — because a passed-over story with no explanation is worse
  * than one explained in a word the client has to ask about. Same for a format or bucket a later
@@ -83,20 +87,62 @@ export function formatLine(item: Pick<DailyPlanItemRow, 'format' | 'slide_count'
 /**
  * The gates the card knows how to name.
  *
- * ⚠ THE MORNING RUN OWNS THIS VOCABULARY. U2 writes `rejection_gate`, and until it lands these
- * codes are a display contract rather than an observed one — which is exactly why
- * {@link rejectionGateLabel} falls back to the raw code instead of asserting a meaning it does not
- * have. The sentence a client actually reads is the run's own `rejection_reason`; this is the chip
- * above it.
+ * ⚠ THE MORNING RUN OWNS THIS VOCABULARY, AND THIS MAP GUESSED IT WRONG FOR AS LONG AS BOTH
+ * EXISTED. The note that used to sit here said these codes were "a display contract rather than an
+ * observed one" because U2 had not shipped yet. U2 shipped; nobody came back. From then until
+ * 2026-09-09 every chip on the card named a different gate from the one the run had actually
+ * applied — G1–G5 were all wrong, and only G6 and `score` happened to line up.
+ *
+ * It was visible on the card the whole time, which is the part worth remembering: on 2026-09-08 six
+ * stories were chipped "An off-limits topic for this client" directly above the run's own sentence
+ * saying they repeated a beat already posted. The chip and the reason under it contradicted each
+ * other in plain English, on screen, every morning.
+ *
+ * The labels below are now written FROM the gate list in `morning-prompt.ts`
+ * (`MORNING_SYSTEM_PROMPT`, "THE GATES"), which is the only place that decides what a code means. A
+ * gate whose wording changes there changes what the client is told here — so the two are edited
+ * together or not at all.
+ *
+ * The sentence a client actually reads is still the run's own `rejection_reason`; this is the chip
+ * above it, and {@link rejectionGateLabel} still falls back to the raw code for anything unknown.
  */
 export const REJECTION_GATE_LABELS: Record<string, string> = {
-  G1: 'Only one source carries it',
-  G2: 'We ran it yesterday',
-  G3: 'Names a private individual',
-  G4: 'Outside what this brand covers',
-  G5: 'An off-limits topic for this client',
+  /** G1 news-not-opinion — opinion, features, PR, sponsored pieces, corporate announcements. */
+  G1: 'Opinion or a feature, not news',
+  /** G2 source-strength — not carried by a tier-1 outlet or an official source. */
+  G2: 'The sourcing is not strong enough',
+  /** G3 freshness — outside the 48-hour window, or a running story with no new development. */
+  G3: 'Not fresh enough to run today',
+  /**
+   * G4 brand-safety — SEVEN clauses, of which the client's own off-limits list is only one.
+   *
+   * The label deliberately does not say "off-limits": a court story dropped for naming a private
+   * individual, or a piece dropped for negative-UAE framing, would send the client to a settings
+   * screen to look for a topic that was never on it.
+   */
+  G4: 'Not brand-safe for this client',
+  /**
+   * G5 not-a-repeat — checked against BOTH what we published (3 days) and what we merely PROPOSED
+   * (7 days). "We covered this" would be a false claim about the client's own output for a story
+   * that was picked on Monday, dropped, and resurfaced on Friday having never gone out.
+   */
+  G5: 'We already ran or planned this recently',
+  /** G6 material-exists — not enough facts for even the smallest format. */
   G6: 'Nothing solid enough to build on',
-  score: 'Other stories scored higher today',
+  /**
+   * Not a gate: it cleared all six and then missed the bar. Phrased as the BAR rather than as a
+   * comparison — `morningRejectionSchema`'s own docblock calls it "passed every gate and missed the
+   * bar", an absolute threshold, and "other stories scored higher" is simply false on a day with
+   * one surviving candidate.
+   */
+  score: 'It did not clear the bar today',
+  /**
+   * NOT a run code. `weekly-review.ts` writes the literal string `'unknown'` for a rejected row
+   * whose `rejection_gate` is null, and `weekly-review-copy.ts` renders whatever it is given —
+   * so without this the report told a client, in quotation marks, that the reason we passed over
+   * the most stories was "unknown".
+   */
+  unknown: 'No reason was recorded',
 }
 
 /** `null` only when there is no gate at all — never for a gate this file has not heard of. */
@@ -229,11 +275,23 @@ export function statusLine(input: StatusLineInput): string {
   switch (plan.status) {
     case 'planning':
       return 'Working on today’s card now.'
-    case 'empty':
+    case 'empty': {
       // The REASON is deliberately not here. A thin day gets its own screen, and that screen
       // carries `thin_day_reason` — printing it twice, once in the header and once in the card
       // below it, reads as two different statements a client then has to compare.
+      //
+      // ENG-606 — but "nothing worth posting" and "nothing I can make" are DIFFERENT CLAIMS, and
+      // only the count knows which one is true today. A day where the watch list is busy and none
+      // of it is citable is not a quiet day; calling it one is the thing a client would correct us
+      // on, having watched their own accounts break the story that morning.
+      const unreported = readUnverifiedSocialCount(plan.context)
+      if (unreported !== null && unreported > 0) {
+        return `Nothing I can make today — ${unreported} ${
+          unreported === 1 ? 'story' : 'stories'
+        } on your watch list nobody has reported.`
+      }
       return 'Nothing worth posting today.'
+    }
     case 'failed':
       return plan.failure_reason?.trim()
         ? `Today’s card could not be made: ${plan.failure_reason.trim()}`
@@ -511,6 +569,111 @@ function asArray(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object') : []
 }
 
+/**
+ * ENG-606 (U10) — how many watch-list stories no news source has reported.
+ *
+ * ⚠ The number that tells a quiet day from a busy one nobody can cite.
+ *
+ * The run has computed this since U7 and it reached no reader at all — so a morning with eight
+ * unreported stories on the watch list and a morning with nothing happening produced the same
+ * sentence, "Nothing worth posting today". THR's client got that over three Deadline exclusives.
+ *
+ * Absent on every plan written before U10, and 0 is a real answer — so the two are kept apart:
+ * `null` means the run never recorded it and the card must not claim either way.
+ */
+export function readUnverifiedSocialCount(context: unknown): number | null {
+  const value = asRecord(context).unverified_social_count
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+}
+
+/**
+ * ENG-606 step 4 — the credit, as a client reads it: the sentence the watch list exists for.
+ *
+ * ⚠ Lives HERE, not beside the lead service that measures it. `TodayPickCard` is a client
+ * component, and a value import from `watched-story-leads` drags a module built for the morning run
+ * into the browser bundle — the same hazard `morning-pack-loader` records about importing two
+ * numbers from `routine-setup.ts` and pulling `node:dns` along with them.
+ *
+ * The measurement stays server-side in `headStartHours`, which is where the guard against crediting
+ * a story the press actually broke first belongs. This half is only words.
+ */
+export function headStartLabel(hours: number): string {
+  if (hours < 48) return `${hours} ${hours === 1 ? 'hour' : 'hours'}`
+  const days = Math.floor(hours / 24)
+  return `${days} days`
+}
+
+/**
+ * Says ACCOUNTS rather than a handle when several had it — the stronger fact, and the one the
+ * ranking already used. "1 of your accounts" reads as a shortfall, so a single account is named.
+ */
+export function headStartLine(headStart: {
+  accounts: string[]
+  firstBy: string
+  hours: number
+  publisher: string
+}): string {
+  const who = headStart.accounts.length > 1
+    ? `${headStart.accounts.length} of your accounts had this`
+    : `${headStart.firstBy} had this`
+  return `${who} ${headStartLabel(headStart.hours)} before ${headStart.publisher}.`
+}
+
+/** One watch-list story nobody has reported, as the card shows it. */
+export interface UnreportedStoryView {
+  title: string
+  accounts: string[]
+  firstBy: string
+  topEngagement: number | null
+  postUrl: string
+  firstPostedAt: string | null
+}
+
+/**
+ * ENG-606 (U10) — the stories behind {@link readUnverifiedSocialCount}.
+ *
+ * Every field is validated rather than trusted: this is jsonb written by a morning run, read months
+ * later by a card, and a row may predate the key entirely. A story with no title is dropped — a
+ * bullet with a blank line where the story should be is worse than one fewer bullet.
+ *
+ * ⚠ `postUrl` is checked for an http(s) scheme HERE as well as at write time. It reaches an `href`,
+ * and `javascript:` in an anchor is the one thing a permalink field must never be able to become.
+ * `applySocialOrigin` already refuses it; this is the second lock, on the side that renders.
+ */
+export function readUnreportedStories(context: unknown): UnreportedStoryView[] {
+  return asArray(asRecord(context).unreported_social)
+    .map((entry) => ({
+      title: typeof entry.title === 'string' ? entry.title.trim() : '',
+      accounts: Array.isArray(entry.accounts)
+        ? entry.accounts.filter((a): a is string => typeof a === 'string' && a.length > 0)
+        : [],
+      firstBy: typeof entry.firstBy === 'string' ? entry.firstBy : '',
+      topEngagement:
+        typeof entry.topEngagement === 'number' && Number.isFinite(entry.topEngagement)
+          ? entry.topEngagement
+          : null,
+      postUrl: safeHref(entry.postUrl),
+      firstPostedAt: typeof entry.firstPostedAt === 'string' ? entry.firstPostedAt : null,
+    }))
+    .filter((story) => story.title.length > 0 && (story.firstBy.length > 0 || story.accounts.length > 0))
+    .map((story) => ({
+      ...story,
+      // A story whose accounts list survived but whose `firstBy` did not still has a name to show.
+      firstBy: story.firstBy || story.accounts[0],
+    }))
+}
+
+/** An http(s) url, or empty. Anything else never reaches an anchor. */
+function safeHref(value: unknown): string {
+  if (typeof value !== 'string' || !value) return ''
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : ''
+  } catch {
+    return ''
+  }
+}
+
 /** Every enabled feed and what it contributed, newest-first by volume. */
 export function readFeedsRead(context: unknown): FeedReadLine[] {
   return asArray(asRecord(context).feeds_read)
@@ -545,6 +708,14 @@ export function readUnsearched(context: unknown): UnsearchedLine[] {
     .filter((entry) => entry.label.length > 0 && entry.reason.length > 0)
 }
 
+/** A recorded note, ended so it can be appended to a sentence without running into it. */
+function sentence(note: string): string {
+  const trimmed = note.trim()
+  if (!trimmed) return ''
+  const capped = trimmed.charAt(0).toUpperCase() + trimmed.slice(1)
+  return /[.!?]$/.test(capped) ? capped : `${capped}.`
+}
+
 /**
  * What each trending scan returned, as a sentence.
  *
@@ -555,6 +726,19 @@ export function readUnsearched(context: unknown): UnsearchedLine[] {
  * with `instagram` in `scan_platforms` short-circuits before any search, and this block was the
  * only place it appeared, so the answer to "why was there no Instagram research?" was a claim that
  * we had read Instagram and it was quiet.
+ *
+ * ── ⚠ `note` is rendered on EVERY branch, including the ones that succeeded ──
+ *
+ * Found on production 2026-09-10. ENG-599 (U5) built the watched-account step's own reporting —
+ * *"read 4 of 5 watched account(s); 1 could not be read (@forbes); 2 post(s) below the trending
+ * bar"* — recorded it faithfully in `daily_plans.context`, and this reader dropped it. The note was
+ * read into a local and then only spent inside `platform_unreadable` and `uncorroborated`, so on
+ * every successful morning the card said "Watched accounts: 22 topics." and nothing else.
+ *
+ * That is the precise conflation U5 was built to end. It came out of a real correction: an account
+ * with 55,960 posts and a post 19 minutes old returned nothing to our scraper, and the morning
+ * could not tell that from the account having been quiet. Recording the difference and not showing
+ * it leaves the client exactly where they started — a number that looks like an answer.
  */
 export function readScanLines(context: unknown): string[] {
   const lines: string[] = []
@@ -589,9 +773,12 @@ export function readScanLines(context: unknown): string[] {
         + `${note ? ` (${note})` : ''}.`,
       )
     } else if (topics === 0 || status === 'nothing_found') {
-      lines.push(`${label}: read, nothing trending.`)
+      // ⚠ The note belongs here MORE than anywhere else. `topics === 0` from the watched-account
+      // step is the exact silence ENG-599 exists to break open: "read, nothing trending" reads as
+      // "your accounts were quiet" when the truth may be that none of them could be read at all.
+      lines.push(`${label}: read, nothing trending.${note ? ` ${sentence(note)}` : ''}`)
     } else if (topics !== null) {
-      lines.push(`${label}: ${topics} topic${topics === 1 ? '' : 's'}.`)
+      lines.push(`${label}: ${topics} topic${topics === 1 ? '' : 's'}.${note ? ` ${sentence(note)}` : ''}`)
     } else if (status) {
       lines.push(`${label}: ${status}.`)
     } else {

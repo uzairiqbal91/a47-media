@@ -11,7 +11,7 @@ import {
   type MorningPick,
   type MorningResponse,
 } from './morning-prompt'
-import { MAX_BACKUPS } from './types'
+import { CAROUSEL_ONLY_SPRINT, MAX_BACKUPS } from './types'
 import type { ItemFormat, PlanItemDraft, PlanSource } from './types'
 
 /**
@@ -288,6 +288,18 @@ function resolvePick(
     return entry
   }
 
+  // 3a-bis. The client turned reels OFF. `videoAllowed` has always had BOTH a prompt sentence and a
+  //     downgrade here; `preferClipReel` shipped with the sentence alone, which is the same
+  //     half-wired shape the whole change was written to end — a model that proposes a reel anyway
+  //     (the ladder still recommends the format, and it now has a cleared clip to name) would have
+  //     it composited and published to a client who was promised "everything is made as a carousel,
+  //     even where footage is available". The ask lives in the prompt; the guarantee lives here.
+  if (isVideoFormat(entry.format) && !pack.preferClipReel) {
+    notes.push(`"${entry.headline}" was a ${entry.format}, but this newsroom has reels switched off — downgraded`)
+    downgradeToCarousel(entry, 'this newsroom has clip reels switched off')
+    return entry
+  }
+
   if (entry.format === 'clip_reel') {
     const clip = pick.footage_candidate_id ? footageById.get(pick.footage_candidate_id) : undefined
     if (!clip) {
@@ -309,6 +321,32 @@ function resolvePick(
     }
     entry.footage = clip
     entry.footageStatus = 'candidate'
+  }
+
+  /**
+   * ENG-603 (U9) — the sprint is CAROUSEL-ONLY, and this is the catch-all that makes it true.
+   *
+   * ⚠ LAST among the video rules, deliberately. Every rule above downgrades for a reason specific
+   * to this workspace — a regulated jurisdiction, reels switched off, no licensed clip — and each
+   * says so. Those reasons are more useful than this one and some of them are PERMANENT: telling a
+   * regulated client "carousels only at the moment" implies they get reels back later, which for
+   * them is false.
+   *
+   * So the specific reasons keep their sentences, and this catches everything that survived them —
+   * including a perfectly valid clip_reel with a cleared clip, which is exactly the case the sprint
+   * decision is about.
+   *
+   * ⚠ The guarantee lives HERE, not in the prompt. `preferClipReel` shipped as a prompt sentence
+   * alone, and the note on rule 3a-bis records what that cost. An instruction is a request.
+   */
+  if (CAROUSEL_ONLY_SPRINT && isVideoFormat(entry.format)) {
+    notes.push(`"${entry.headline}" was a ${entry.format}; this newsroom is making carousels only — downgraded`)
+    downgradeToCarousel(entry, 'this newsroom is making carousels only at the moment')
+    // The clip is released with it: a carousel carries no footage, and leaving a candidate attached
+    // would have the card offer a credit line for a clip nothing is going to use.
+    entry.footage = null
+    entry.footageStatus = 'none'
+    return entry
   }
 
   if (entry.format === 'carousel') entry.slideCount = entry.slideCount ?? DEFAULT_SLIDES
@@ -348,6 +386,18 @@ function bucketRank(pick: ResolvedPick): number {
   return pick.bucket === 'daily_brief' ? 0 : 1
 }
 
+/**
+ * ENG-606 (U10) — the unverified-social path is GONE from here, and this note records why.
+ *
+ * U7 marked a watch-list-only candidate `origin: 'social'`, flagged it, and wrote a risk note
+ * saying nobody had reported it. Every line of that was unreachable: such a candidate had to be
+ * PICKED to get here, and gate G2 refused all of them in three production runs. Nothing has
+ * produced `origin: 'social'` since `applySocialOrigin` stopped making them candidates, so the
+ * helpers that read it were code claiming a capability the system does not have.
+ *
+ * The stories are still shown — they just never enter the pick pipeline. See `UnreportedStory`.
+ */
+
 function toDraft(entry: ResolvedPick): PlanItemDraft {
   return {
     headline: entry.headline,
@@ -369,9 +419,31 @@ function toDraft(entry: ResolvedPick): PlanItemDraft {
         + entry.scores.p6
         + entry.scores.p7,
     },
+    /**
+     * ENG-601 (U7) — a story only the watch list has is FLAGGED, so a human decides.
+     *
+     * Andre's call: show it, mark it plainly, and switch Make off. The "off" half needs no new gate
+     * — `sourcesForCandidate` already returned `[]` for the social permalink, and a sourceless item
+     * cannot be published. This is the SHOWN half: a risk flag is what puts an item in front of a
+     * person instead of letting the deadline pass it through.
+     *
+     * Worded for a client, not a system: "nobody has reported this yet" is the fact. It never says
+     * the story is untrue, because we do not know that — only that no news source carries it.
+     */
     risk_flag: entry.riskFlag,
     risk_note: entry.riskNotes.length > 0 ? entry.riskNotes.join(' ') : null,
     material: {
+      /**
+       * ENG-606 step 4 — the credit, recorded so the card can say it.
+       *
+       * On `material` rather than derived at render time for the reason every other sentence on
+       * this screen is: it is a statement about THIS morning. A client who dismisses the lead at
+       * lunchtime must not find the pick has quietly stopped saying they had it first.
+       *
+       * Absent unless the run actually matched a lead, so a card claims a head start only where
+       * one was measured.
+       */
+      ...(entry.candidate.headStart ? { head_start: entry.candidate.headStart } : {}),
       footage: {
         status: entry.footageStatus,
         source_post_url: entry.footage?.postUrl ?? null,
