@@ -344,7 +344,7 @@ function resolvePick(
     downgradeToCarousel(entry, 'this newsroom is making carousels only at the moment')
     // The clip is released with it: a carousel carries no footage, and leaving a candidate attached
     // would have the card offer a credit line for a clip nothing is going to use.
-    entry.footage = undefined
+    entry.footage = null
     entry.footageStatus = 'none'
     return entry
   }
