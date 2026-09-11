@@ -273,6 +273,7 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
     return (
       <SavedScreen
         outcome={saved}
+        workspaceId={workspaceId}
         onGoToToday={() => router.push(`/w/${workspaceId}/today`)}
       />
     )
@@ -495,11 +496,96 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
  * held by another editor, no brand book at all — and each of them is something the client can act
  * on. None of them is a reason to have failed the save.
  */
-function SavedScreen({ outcome, onGoToToday }: { outcome: SaveOutcome; onGoToToday: () => void }) {
+/**
+ * ENG-603 (U9) — the first card, made the moment setup is saved.
+ *
+ * Andre, 2026-09-10: *"when the user clicks save and start, a today's card should be generated
+ * regardless of what time it is. This is so that the user can see something happening right away
+ * after onboarding."*
+ *
+ * Before this, a client who finished setup at 3pm saw nothing until tomorrow — the product looked
+ * inert at the exact moment they were deciding whether it works.
+ *
+ * ── It calls the SAME route the "plan today now" button does ──
+ *
+ * `POST /today/run-now`, which calls the same `runMorningPlan` the cron calls, on the same routine,
+ * with the same claim. Not a second "onboarding mode": a manual path that differs from the
+ * scheduled one is a path that passes here and fails at 08:30, which is the bug that route's own
+ * docblock exists to prevent. So there is no new server code in this unit at all.
+ *
+ * ── Tomorrow is untouched ──
+ *
+ * The run claims TODAY's `plan_date` and stamps `last_morning_run_date` to today. Tomorrow is a
+ * different date, so the cron runs normally. And if setup happens to finish minutes before the
+ * scheduled window, the 08:30 cron reports `already_planned` and spends nothing — the client has
+ * their card either way, which is the outcome that matters.
+ *
+ * ── A 409 is SUCCESS here ──
+ *
+ * "Today already has a plan" means the card exists, which is exactly what this is for. Only a
+ * client re-running setup on a day that already ran can see it, and showing them an error for a
+ * card they already have would be a false alarm.
+ */
+function useFirstCard(workspaceId: string, { enabled }: { enabled: boolean }) {
+  const [state, setState] = useState<'idle' | 'running' | 'ready' | 'failed'>(
+    enabled ? 'running' : 'idle',
+  )
+  const [error, setError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    if (!enabled) return
+    let cancelled = false
+
+    void (async () => {
+      setState('running')
+      setError(null)
+      try {
+        const res = await fetch(`/api/w/${workspaceId}/today/run-now`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        })
+        if (cancelled) return
+        // 409 — today already has a plan. The card exists; that is the goal, not a failure.
+        if (res.ok || res.status === 409) {
+          setState('ready')
+          return
+        }
+        const body = (await res.json().catch(() => null)) as { error?: string } | null
+        setError(body?.error ?? 'The first card could not be made.')
+        setState('failed')
+      } catch {
+        if (cancelled) return
+        // ⚠ A dead spinner is the failure this whole unit is about. A network drop must land on
+        // the retry screen, never leave the client watching a progress line forever.
+        setError('Could not reach the server while making your first card.')
+        setState('failed')
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [workspaceId, enabled, attempt])
+
+  return { state, error, retry: () => setAttempt((n) => n + 1) }
+}
+
+function SavedScreen({
+  outcome,
+  workspaceId,
+  onGoToToday,
+}: {
+  outcome: SaveOutcome
+  workspaceId: string
+  onGoToToday: () => void
+}) {
   const failedFeeds = outcome.feedChanges.filter(
     (change): change is Extract<FeedChange, { action: 'failed' }> => change.action === 'failed',
   )
   const addedFeeds = outcome.feedChanges.filter((change) => change.action === 'added')
+  const firstCard = useFirstCard(workspaceId, { enabled: !outcome.isEdit })
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-8">
@@ -514,7 +600,11 @@ function SavedScreen({ outcome, onGoToToday }: { outcome: SaveOutcome; onGoToTod
           <p className="mt-1 text-sm text-muted-foreground">
             {outcome.isEdit
               ? 'The next morning card will use these settings.'
-              : 'The first morning card arrives at your card time. It will appear on Today.'}
+              : firstCard.state === 'ready'
+                ? 'Your first card is ready. From tomorrow it arrives at your card time.'
+                : firstCard.state === 'failed'
+                  ? 'Your settings are saved. The first card did not get made — you can try again below.'
+                  : 'Making your first card now. From tomorrow it arrives at your card time.'}
           </p>
         </div>
       </div>
@@ -561,8 +651,44 @@ function SavedScreen({ outcome, onGoToToday }: { outcome: SaveOutcome; onGoToTod
         )}
       </ul>
 
+      {/* ENG-603 — the first card's own state, between the save notes and the exit.
+          ⚠ The button is never hidden behind it. A client whose first card fails still has a saved
+          routine and a working Today page, and trapping them on this screen would make a recoverable
+          hiccup look like a failed setup. */}
+      {!outcome.isEdit && firstCard.state === 'running' && (
+        <div className="mb-6 flex items-start gap-3 rounded-lg border border-border bg-card p-4">
+          <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
+          <div className="min-w-0 text-sm">
+            <p className="font-medium text-foreground">Reading your sources and choosing today’s stories…</p>
+            {/* A real number, because "a dead spinner" is the thing this replaces. The run is
+                measured at 40–90 seconds. */}
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+              This takes about a minute. You can leave this page — the card will be on Today either way.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {!outcome.isEdit && firstCard.state === 'failed' && (
+        <div className="mb-6 rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
+          <p className="font-medium">Your first card could not be made.</p>
+          <p className="mt-1 text-xs leading-relaxed">
+            {firstCard.error} Your routine is saved either way, and tomorrow’s card will run as
+            normal at your card time.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            className="mt-3"
+            onClick={firstCard.retry}
+          >
+            Try again
+          </Button>
+        </div>
+      )}
+
       <Button type="button" onClick={onGoToToday}>
-        Go to Today
+        {!outcome.isEdit && firstCard.state === 'ready' ? 'See your first card' : 'Go to Today'}
         <ArrowRight className="ml-1 h-4 w-4" aria-hidden="true" />
       </Button>
     </div>
