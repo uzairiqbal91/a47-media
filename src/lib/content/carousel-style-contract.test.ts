@@ -37,6 +37,88 @@ describe('resolveCarouselStyleContract', () => {
     })
   })
 
+  describe('ENG-609 — a seed set is not a deck, so it cannot dictate the slide count', () => {
+    // The prod shape that shipped 3 slides whatever was asked: ONE image assigned to the cover
+    // role. The route declares `slide_count: 3` (the number of ROLES) and `complete: false`
+    // (two roles unfilled), which used to route it through the partial-deck branch.
+    const oneCoverSeed = {
+      selectedReferenceAssetIds: ['cover-seed'],
+      selectedReferenceSlideCount: 3,
+      selectedReferenceComplete: false,
+      selectedReferenceKind: 'multi_seed_set',
+    }
+
+    it.each([2, 5, 8])('gives the operator %i slides from a one-image seed set, not the 3 roles', (requested) => {
+      expect(resolveCarouselStyleContract({ ...oneCoverSeed, requestedSlideCount: requested })).toMatchObject({
+        slideCount: requested,
+        requestedSlideCount: requested,
+        selectedReferenceCount: 1,
+        referenceSlideCount: 3,
+        referenceComplete: false,
+        fidelityMode: 'brand_adapted',
+        countMismatch: true,
+        exactPositionMapping: false,
+        reasonCode: 'single_image_seed_adapted',
+        warning: expect.stringContaining(`design seeds for ${requested} slides`),
+      })
+    })
+
+    it('a preset default of 7 against a one-image seed set is still 7, not 3', () => {
+      expect(resolveCarouselStyleContract({
+        ...oneCoverSeed,
+        requestedSlideCount: 7,
+        requestedSlideCountSource: 'format_preset',
+      })).toMatchObject({ slideCount: 7, reasonCode: 'single_image_seed_adapted' })
+    })
+
+    it('a complete three-role seed set still yields the requested count', () => {
+      expect(resolveCarouselStyleContract({
+        selectedReferenceAssetIds: ['cover-seed', 'content-seed', 'closing-seed'],
+        selectedReferenceSlideCount: 3,
+        selectedReferenceComplete: true,
+        selectedReferenceKind: 'multi_seed_set',
+        requestedSlideCount: 5,
+      })).toMatchObject({
+        slideCount: 5,
+        selectedReferenceCount: 3,
+        fidelityMode: 'brand_adapted',
+        reasonCode: 'single_image_seed_adapted',
+        warning: expect.stringContaining('3 selected style image(s)'),
+      })
+    })
+
+    it('never describes a seed set as a partial deck, even when the counts happen to agree', () => {
+      expect(resolveCarouselStyleContract({ ...oneCoverSeed, requestedSlideCount: 3 })).toMatchObject({
+        slideCount: 3,
+        reasonCode: expect.not.stringMatching(/partial_style_reference_adapted/),
+      })
+    })
+
+    it('keeps the single-image wording for a single_image_seed', () => {
+      expect(resolveCarouselStyleContract({
+        selectedReferenceAssetIds: ['single-image'],
+        selectedReferenceSlideCount: 1,
+        selectedReferenceComplete: true,
+        selectedReferenceKind: 'single_image_seed',
+        requestedSlideCount: 2,
+      })).toMatchObject({
+        slideCount: 2,
+        reasonCode: 'single_image_seed_adapted',
+        warning: expect.stringContaining('One selected image'),
+      })
+    })
+
+    it('a partial imported DECK still resolves to its own declared length (unchanged)', () => {
+      expect(resolveCarouselStyleContract({
+        selectedReferenceAssetIds: ['cover', 'second'],
+        selectedReferenceSlideCount: 5,
+        selectedReferenceComplete: false,
+        selectedReferenceKind: 'partial_carousel',
+        requestedSlideCount: 2,
+      })).toMatchObject({ slideCount: 5, reasonCode: 'partial_style_reference_adapted' })
+    })
+  })
+
   it('gives the operator the count they asked for, over the selected style', () => {
     // POLICY REVERSAL (Andre, 2026-08-30): what the operator states in chat supersedes a saved
     // brand default. This branch used to ship the reference's count and explain itself in

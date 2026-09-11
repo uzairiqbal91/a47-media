@@ -181,6 +181,7 @@ function resolveAgainstSelectedStyle(
     ? input.selectedReferenceComplete
     : null
   const explicitReferenceKind = input.selectedReferenceKind === 'single_image_seed'
+    || input.selectedReferenceKind === 'multi_seed_set'
     || input.selectedReferenceKind === 'complete_carousel'
     || input.selectedReferenceKind === 'partial_carousel'
     ? input.selectedReferenceKind
@@ -189,12 +190,28 @@ function resolveAgainstSelectedStyle(
     ?? (selectedReferenceCount === 1 && referenceSlideCount === 1
       ? 'single_image_seed'
       : null)
+  /**
+   * ENG-609 — a SEED is not a deck, so it never decides how many slides the client gets.
+   *
+   * `single_image_seed` is one image the operator chose to derive a carousel from. `multi_seed_set`
+   * is up to three images assigned to the cover / content / closing ROLES, and its declared
+   * `style_reference_slide_count` is always 3 because that is the number of roles
+   * (`brand-kit/assets/route.ts`), not a count of anything a client posts; its `complete` flag only
+   * says whether every role has an image. Neither carries a position-for-position structure, so
+   * neither has a count to preserve — the requested count wins, whatever the seed's flags say.
+   *
+   * Before this, `multi_seed_set` was unknown here (read as null), so a one-image seed set with
+   * `complete: false` fell through to the PARTIAL-DECK branch below, which returns the reference's
+   * count. Measured on prod 2026-09-11: nine pieces across Myco Sports, Aurum Story and Daman
+   * Markets (prod) shipped exactly 3 slides whatever was asked — 2→3, 5→3, 8→3.
+   */
+  const referenceIsSeed = referenceKind === 'single_image_seed' || referenceKind === 'multi_seed_set'
 
   if (selectedReferenceCount > 0) {
     const resolvedReferenceSlideCount = clampSlideCount(referenceSlideCount)
     const countMismatch = resolvedReferenceSlideCount !== requestedSlideCount
 
-    if (referenceKind === 'single_image_seed' && countMismatch) {
+    if (referenceIsSeed && countMismatch) {
       return {
         slideCount: requestedSlideCount,
         requestedSlideCount,
@@ -207,13 +224,18 @@ function resolveAgainstSelectedStyle(
         countMismatch: true,
         exactPositionMapping: false,
         reasonCode: 'single_image_seed_adapted',
-        warning:
-          `One selected image is being used as a design seed for ${requestedSlideCount} slides. `
-          + `One matching slide can follow its layout; the remaining ${requestedSlideCount - 1} slide(s) use derived cover, content, or closing layouts.`,
+        warning: referenceKind === 'multi_seed_set'
+          ? `${selectedReferenceCount} selected style image(s) are being used as design seeds for ${requestedSlideCount} slides. `
+            + 'Slides whose role (cover, content, closing) has a seed follow its layout; the remaining slides use derived layouts in the same design language.'
+          : `One selected image is being used as a design seed for ${requestedSlideCount} slides. `
+            + `One matching slide can follow its layout; the remaining ${requestedSlideCount - 1} slide(s) use derived cover, content, or closing layouts.`,
       }
     }
 
-    if (referenceComplete === false) {
+    // A seed set with a role still unfilled is not a partial DECK: the branch below exists for an
+    // imported carousel whose stored slides stop short of its declared length, and would hand a seed
+    // set that declared length as its slide count. `referenceIsSeed` keeps the two apart.
+    if (referenceComplete === false && !referenceIsSeed) {
       return {
         slideCount: resolvedReferenceSlideCount,
         requestedSlideCount,
