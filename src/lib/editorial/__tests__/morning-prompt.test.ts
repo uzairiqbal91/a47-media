@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { MorningPack } from '../morning-pack'
 import { MAX_CANDIDATES } from '../morning-pack'
+import { CAROUSEL_ONLY_SPRINT } from '../types'
 import {
   CANDIDATES_BLOCK_MAX_CHARS,
   MORNING_SYSTEM_PROMPT,
@@ -285,8 +286,25 @@ describe('MORNING_SYSTEM_PROMPT — the playbook\'s rules, in the playbook\'s or
     expect(MORNING_SYSTEM_PROMPT).toMatch(/NEVER quote a score in a reason/)
   })
 
-  it('says a clip_reel needs a footage candidate from the pack', () => {
-    expect(MORNING_SYSTEM_PROMPT).toMatch(/Only ever propose this with a footage_candidate_id from the pack/)
+  it('⚠ offers no video format while the sprint is carousel-only (ENG-603)', () => {
+    /**
+     * Removed from the ladder rather than described-then-forbidden. A ladder that lists `clip_reel`
+     * and then says "but not this month" is a rule the model holds in two places, and ENG-601
+     * measured what happens when a permission sits away from the thing it governs: the gate wins
+     * and the exception is ignored, or stating it breaks the call.
+     *
+     * If someone flips `CAROUSEL_ONLY_SPRINT` back, this test flips with it — it asserts the
+     * constant's own meaning, not a frozen string.
+     */
+    if (CAROUSEL_ONLY_SPRINT) {
+      expect(MORNING_SYSTEM_PROMPT).toMatch(/CAROUSELS AND SINGLE CARDS ONLY/)
+      expect(MORNING_SYSTEM_PROMPT).not.toMatch(/AT MOST ONE clip_reel/)
+      // The ladder's two remaining rungs are still described.
+      expect(MORNING_SYSTEM_PROMPT).toMatch(/single_card/)
+      expect(MORNING_SYSTEM_PROMPT).toMatch(/carousel/)
+    } else {
+      expect(MORNING_SYSTEM_PROMPT).toMatch(/Only ever propose this with a footage_candidate_id from the pack/)
+    }
   })
 
   it('says the chatter is never a source', () => {

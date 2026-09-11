@@ -9,7 +9,13 @@ import type {
 } from '../morning-pack'
 import type { MorningPick, MorningResponse } from '../morning-prompt'
 import { validateMorningPlan } from '../morning-validate'
-import { MAX_BACKUPS } from '../types'
+import {
+  CAROUSEL_ONLY_SPRINT,
+  ITEM_FORMATS,
+  MAX_BACKUPS,
+  formatPreferencesSchema,
+  itemFormatSchema,
+} from '../types'
 
 /**
  * ENG-532 — the hard validator's rules, against a hand-built pack.
@@ -211,10 +217,22 @@ describe('validateMorningPlan — video, footage and licensing', () => {
       ROUTINE,
     )
 
-    expect(result.picks[0].format).toBe('clip_reel')
-    expect(result.picks[0].material.footage?.status).toBe('candidate')
-    expect(result.picks[0].material.footage?.credit_line).toBe('Clip: @lovindubai')
-    expect(result.picks[0].risk_flag).toBe(false)
+    if (CAROUSEL_ONLY_SPRINT) {
+      // ENG-603 — a valid, cleared reel is EXACTLY what the sprint gate is about. It is the last
+      // rule in the chain precisely so this case reaches it rather than being caught by a reason
+      // that would be untrue for this client.
+      expect(result.picks[0].format).toBe('carousel')
+      expect(result.picks[0].risk_note).toMatch(/carousels only at the moment/)
+      // The clip is released with it — a carousel carries no footage, and a credit line for a clip
+      // nothing will use is a claim about a licence we are not exercising.
+      expect(result.picks[0].material.footage?.status).toBe('none')
+      expect(result.picks[0].material.footage?.credit_line).toBeNull()
+    } else {
+      expect(result.picks[0].format).toBe('clip_reel')
+      expect(result.picks[0].material.footage?.status).toBe('candidate')
+      expect(result.picks[0].material.footage?.credit_line).toBe('Clip: @lovindubai')
+      expect(result.picks[0].risk_flag).toBe(false)
+    }
   })
 
   it('downgrades a reel when the client has reels switched OFF, even with a cleared clip', () => {
@@ -243,7 +261,14 @@ describe('validateMorningPlan — video, footage and licensing', () => {
       response({ picks: [pick('c1', { format: 'video_brief' })] }),
       ROUTINE,
     )
-    expect(result.picks[0].format).toBe('video_brief')
+    // ⚠ The claim under test is that the REELS switch does not touch a video brief — so when the
+    // sprint gate is on, assert it was the GATE that downgraded it, not `preferClipReel`.
+    if (CAROUSEL_ONLY_SPRINT) {
+      expect(result.picks[0].risk_note).toMatch(/carousels only at the moment/)
+      expect(result.picks[0].risk_note).not.toMatch(/reels switched off/)
+    } else {
+      expect(result.picks[0].format).toBe('video_brief')
+    }
   })
 
   it('allows at most ONE video in the day and carousels the rest', () => {
@@ -259,8 +284,14 @@ describe('validateMorningPlan — video, footage and licensing', () => {
       ROUTINE,
     )
 
-    expect(result.picks.map((item) => item.format)).toEqual(['clip_reel', 'carousel', 'carousel'])
-    expect(result.notes.join(' ')).toMatch(/the day has one video slot/)
+    if (CAROUSEL_ONLY_SPRINT) {
+      // Every one becomes a carousel, so the one-video-slot rule has nothing to ration. The rule
+      // itself is untouched and returns with the formats.
+      expect(result.picks.map((item) => item.format)).toEqual(['carousel', 'carousel', 'carousel'])
+    } else {
+      expect(result.picks.map((item) => item.format)).toEqual(['clip_reel', 'carousel', 'carousel'])
+      expect(result.notes.join(' ')).toMatch(/the day has one video slot/)
+    }
   })
 
   it('a downgraded reel does not consume the day\'s one video slot', () => {
@@ -278,7 +309,9 @@ describe('validateMorningPlan — video, footage and licensing', () => {
       ROUTINE,
     )
 
-    expect(result.picks.map((item) => item.format)).toEqual(['carousel', 'clip_reel'])
+    expect(result.picks.map((item) => item.format)).toEqual(
+      CAROUSEL_ONLY_SPRINT ? ['carousel', 'carousel'] : ['carousel', 'clip_reel'],
+    )
   })
 })
 
@@ -532,5 +565,62 @@ describe('validateMorningPlan — scores', () => {
     )
 
     expect(result.picks[0].scores?.total).toBe(12)
+  })
+})
+
+describe('⚠ carousel-only is a GATE, not a removal (ENG-603 / U9)', () => {
+  it('no video format survives, whatever the client set or the model proposed', () => {
+    /**
+     * Andre, 2026-09-10: *"we'll focus on carousel output only. Even if they put in any preferences
+     * for reels, it would just be for show."*
+     *
+     * The strongest case in one assertion: reels PREFERRED, a cleared clip available, an
+     * unregulated workspace — everything a reel needs — and it still comes out a carousel.
+     */
+    if (!CAROUSEL_ONLY_SPRINT) return
+
+    const result = validateMorningPlan(
+      pack({ preferClipReel: true, videoAllowed: true, footage: [footage('f1')] }),
+      response({
+        picks: [
+          pick('c1', { format: 'clip_reel', footage_candidate_id: 'f1' }),
+          pick('c2', { format: 'video_brief' }),
+        ],
+      }),
+      ROUTINE,
+    )
+
+    expect(result.picks.every((item) => item.format === 'carousel')).toBe(true)
+  })
+
+  it('⚠ nothing is DELETED — the formats still parse and the preference still stores', () => {
+    /**
+     * "No code is deleted — this is a gate, not a removal. Reels return in a later sprint."
+     *
+     * So the enum keeps both members and the schema keeps accepting them. If a later change strips
+     * them instead of gating them, this fails — and a stored routine with `prefer_clip_reel` would
+     * stop parsing, which is the client's own setting silently lost.
+     */
+    expect(ITEM_FORMATS).toContain('clip_reel')
+    expect(ITEM_FORMATS).toContain('video_brief')
+    expect(itemFormatSchema.safeParse('clip_reel').success).toBe(true)
+    expect(itemFormatSchema.safeParse('video_brief').success).toBe(true)
+    expect(formatPreferencesSchema.parse({ prefer_clip_reel: true }).prefer_clip_reel).toBe(true)
+  })
+
+  it('says WHY in the client’s words, and not with another rule’s reason', () => {
+    if (!CAROUSEL_ONLY_SPRINT) return
+
+    const result = validateMorningPlan(
+      pack({ preferClipReel: true, videoAllowed: true, footage: [footage('f1')] }),
+      response({ picks: [pick('c1', { format: 'clip_reel', footage_candidate_id: 'f1' })] }),
+      ROUTINE,
+    )
+
+    const note = result.picks[0].risk_note ?? ''
+    expect(note).toMatch(/carousels only at the moment/)
+    // ⚠ Not borrowed from a neighbouring rule. Telling this client their clip was unlicensed, or
+    // that they had reels switched off, would be false — they have a cleared clip and reels on.
+    expect(note).not.toMatch(/unlicensed|not on the cleared-footage list|reels switched off|regulated/)
   })
 })

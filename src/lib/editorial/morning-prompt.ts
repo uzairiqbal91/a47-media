@@ -8,7 +8,7 @@ import {
   FOOTAGE_CAPTION_CHARS,
   type MorningPack,
 } from './morning-pack'
-import { ITEM_BUCKETS, ITEM_FORMATS, MAX_BACKUPS } from './types'
+import { CAROUSEL_ONLY_SPRINT, ITEM_BUCKETS, ITEM_FORMATS, MAX_BACKUPS } from './types'
 
 /**
  * ENG-532 (ENG-529 U2) — the ONE model call the morning run makes, and the shape it must answer in.
@@ -316,10 +316,28 @@ export const MORNING_SYSTEM_PROMPT = [
   'THE FORMAT LADDER. Information density is the ladder; footage availability is the switch.',
   '  single_card  one fact, one number, short reporting news — complete on one slide',
   '  carousel     several facts, changes, timings, a list, tiers and prices — 5 to 7 slides',
-  '  clip_reel    breaking or disaster news, or a trending controversy, WHERE A LICENSED CLIP',
-  '               EXISTS. Only ever propose this with a footage_candidate_id from the pack.',
-  '  video_brief  a rich story with enough material for a 45-90 second script — handed to a human',
-  'AT MOST ONE clip_reel or video_brief in the whole day. The rest are carousels and single cards.',
+  /**
+   * ENG-603 (U9) — the video rungs come OFF the ladder while the sprint is carousel-only.
+   *
+   * Removed rather than described-then-forbidden. A ladder that lists `clip_reel` and then says
+   * "but not this month" is a rule the model has to hold in two places, and the measured lesson
+   * from ENG-601 is that a permission or prohibition stated away from the thing it governs loses.
+   * If the format is not offered, there is nothing to refuse.
+   *
+   * ⚠ This is the ASK. The guarantee is `morning-validate.ts`'s downgrade — see the note there on
+   * what `preferClipReel` cost by shipping as a prompt sentence alone.
+   */
+  ...(CAROUSEL_ONLY_SPRINT
+    ? [
+      'This newsroom is making CAROUSELS AND SINGLE CARDS ONLY at the moment. Do not propose a',
+      'clip_reel or a video_brief; every story is one of the two formats above.',
+    ]
+    : [
+      '  clip_reel    breaking or disaster news, or a trending controversy, WHERE A LICENSED CLIP',
+      '               EXISTS. Only ever propose this with a footage_candidate_id from the pack.',
+      '  video_brief  a rich story with enough material for a 45-90 second script — handed to a human',
+      'AT MOST ONE clip_reel or video_brief in the whole day. The rest are carousels and single cards.',
+    ]),
   '',
   'THE BUCKETS.',
   '  daily_brief      hard news and utility: fuel, gold, roads, weather, visas, labour law, schools',

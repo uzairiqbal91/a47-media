@@ -233,6 +233,27 @@ export const itemBucketSchema = z.enum(ITEM_BUCKETS)
  * `format_delivered` is stored beside it rather than assumed equal.
  */
 export const ITEM_FORMATS = ['carousel', 'single_card', 'clip_reel', 'video_brief'] as const
+
+/**
+ * ENG-603 (ENG-594 U9) — this sprint makes the routine CAROUSEL-ONLY.
+ *
+ * Andre, 2026-09-10: *"we'll focus on carousel output only. Even if they put in any preferences for
+ * reels, it would just be for show."*
+ *
+ * ⚠ A GATE, NOT A REMOVAL. Nothing is deleted: `clip_reel` and `video_brief` stay in
+ * {@link ITEM_FORMATS}, the schema still parses them, the compositor and the footage pipeline are
+ * untouched, and a client can still set and see their reel preference. Reels return by flipping
+ * this to `false`.
+ *
+ * Deliberately ONE constant rather than a condition spelled at each site. The formats are compared
+ * in the prompt's ladder, the validator's downgrade chain, the card's copy and `format_delivered`;
+ * a gate written four times is a gate that disagrees with itself the day a fifth site appears —
+ * which this repo has already been bitten by once on a format comparison.
+ */
+export const CAROUSEL_ONLY_SPRINT = true
+
+/** The formats that gate closes off. Named so a reader can find every site that cares. */
+export const GATED_VIDEO_FORMATS = ['clip_reel', 'video_brief'] as const
 export type ItemFormat = (typeof ITEM_FORMATS)[number]
 export const itemFormatSchema = z.enum(ITEM_FORMATS)
 
