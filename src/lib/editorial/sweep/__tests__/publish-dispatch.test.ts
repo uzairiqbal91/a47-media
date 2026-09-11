@@ -241,6 +241,11 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
     expect(actionForRefusal('provider_error')).toMatchObject({ kind: 'failed' })
     expect(actionForRefusal('qa_gate')).toMatchObject({ kind: 'failed', code: FAILURE_REASONS.carouselQa })
     expect(actionForRefusal('not_postable')).toMatchObject({ kind: 'failed', code: FAILURE_REASONS.publishRefused })
+    // ENG-615 — a template-fallback carousel is HELD for a person, never failed.
+    expect(actionForRefusal('template_fallback_review')).toMatchObject({
+      kind: 'held',
+      reason: HELD_REASONS.templateFallbackNeedsReview,
+    })
   })
 
   it('records one publish run row per routine and closes it', async () => {

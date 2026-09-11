@@ -346,6 +346,68 @@ describe('every gate refuses with its own code', () => {
     expect(result.http).toMatchObject({ body: { code: 'carousel_qa_required' } })
   })
 
+  it('template_fallback_review — a routine publish of a carousel with a template-fallback slide is held for a human', async () => {
+    // ENG-615 — the piece is shippable (html_fallback is not a hard blocker), but the routine
+    // confirmed the story before the piece was made, so nobody has seen the mixed-look carousel.
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...CAROUSEL_OUTPUT,
+      carousel_copy: {
+        slides: [{ headline: 'a' }, { headline: 'b' }],
+        render_metadata: {
+          renderer: 'ai_reference',
+          qa_snapshot: {
+            status: 'needs_review',
+            renderedCount: 2,
+            expectedCount: 2,
+            reasonCodes: ['ai_generated_whole_slide', 'html_fallback'],
+            safeSummary: 'one slide fell back to the template',
+          },
+        },
+      },
+    } as never)
+    const { client, rpcCalls } = makeClient({
+      specName: 'Carousel 5',
+      connection: { postforme_account_id: 'acct-1' },
+    })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('template_fallback_review')
+    expect(result.http).toMatchObject({ status: 409, body: { code: 'template_fallback_review' } })
+    // Held, never published: the claim RPC is never reached.
+    expect(rpcCalls).toHaveLength(0)
+  })
+
+  it('an OPERATOR publishing the same fallback carousel is NOT held — they are looking at it', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...CAROUSEL_OUTPUT,
+      carousel_copy: {
+        slides: [{ headline: 'a' }, { headline: 'b' }],
+        render_metadata: {
+          renderer: 'ai_reference',
+          qa_snapshot: {
+            status: 'needs_review',
+            renderedCount: 2,
+            expectedCount: 2,
+            reasonCodes: ['ai_generated_whole_slide', 'html_fallback'],
+            safeSummary: 'one slide fell back to the template',
+          },
+        },
+      },
+    } as never)
+    const { client } = makeClient({
+      specName: 'Carousel 5',
+      connection: { postforme_account_id: 'acct-1' },
+    })
+
+    const result = await publishContentOutputHeadless(client as never, input({ reason: { kind: 'operator' } }))
+
+    // Whatever happens downstream, the template-fallback gate did not stop the operator.
+    if (!result.ok) expect(result.refusal.code).not.toBe('template_fallback_review')
+  })
+
   it('not_postable — a text-only output aimed at Instagram', async () => {
     const { client } = makeClient({ format: 'text', specName: 'Social Post' })
 
