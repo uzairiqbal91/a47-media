@@ -120,7 +120,9 @@ export async function POST(
     const message = error instanceof Error ? error.message : String(error)
     const insufficient = message.toLowerCase().includes('insufficient')
     return NextResponse.json({
-      error: insufficient ? 'You need 5 available credits to start decomposition' : message,
+      error: insufficient
+        ? 'You need 5 available credits to start decomposition'
+        : 'Failed to queue layer decomposition',
     }, { status: insufficient ? 402 : 422 })
   }
 }
