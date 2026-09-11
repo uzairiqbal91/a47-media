@@ -11,7 +11,7 @@ import {
   type MorningPick,
   type MorningResponse,
 } from './morning-prompt'
-import { MAX_BACKUPS } from './types'
+import { CAROUSEL_ONLY_SPRINT, MAX_BACKUPS } from './types'
 import type { ItemFormat, PlanItemDraft, PlanSource } from './types'
 
 /**
@@ -321,6 +321,32 @@ function resolvePick(
     }
     entry.footage = clip
     entry.footageStatus = 'candidate'
+  }
+
+  /**
+   * ENG-603 (U9) — the sprint is CAROUSEL-ONLY, and this is the catch-all that makes it true.
+   *
+   * ⚠ LAST among the video rules, deliberately. Every rule above downgrades for a reason specific
+   * to this workspace — a regulated jurisdiction, reels switched off, no licensed clip — and each
+   * says so. Those reasons are more useful than this one and some of them are PERMANENT: telling a
+   * regulated client "carousels only at the moment" implies they get reels back later, which for
+   * them is false.
+   *
+   * So the specific reasons keep their sentences, and this catches everything that survived them —
+   * including a perfectly valid clip_reel with a cleared clip, which is exactly the case the sprint
+   * decision is about.
+   *
+   * ⚠ The guarantee lives HERE, not in the prompt. `preferClipReel` shipped as a prompt sentence
+   * alone, and the note on rule 3a-bis records what that cost. An instruction is a request.
+   */
+  if (CAROUSEL_ONLY_SPRINT && isVideoFormat(entry.format)) {
+    notes.push(`"${entry.headline}" was a ${entry.format}; this newsroom is making carousels only — downgraded`)
+    downgradeToCarousel(entry, 'this newsroom is making carousels only at the moment')
+    // The clip is released with it: a carousel carries no footage, and leaving a candidate attached
+    // would have the card offer a credit line for a clip nothing is going to use.
+    entry.footage = undefined
+    entry.footageStatus = 'none'
+    return entry
   }
 
   if (entry.format === 'carousel') entry.slideCount = entry.slideCount ?? DEFAULT_SLIDES
