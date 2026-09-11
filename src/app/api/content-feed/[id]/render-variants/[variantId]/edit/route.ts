@@ -36,6 +36,15 @@ export async function GET(
   if (!output?.client_workspace_id) return NextResponse.json({ error: 'Content not found' }, { status: 404 })
   const actor = await resolveWorkspaceActor(String(output.client_workspace_id), user.id, service, { requireOnboarded: true })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+  const { data: variant, error: variantError } = await actor.client
+    .from('content_render_variants')
+    .select('id')
+    .eq('id', variantId)
+    .eq('content_output_id', id)
+    .eq('client_workspace_id', actor.workspaceId)
+    .maybeSingle()
+  if (variantError) return NextResponse.json({ error: 'Could not verify carousel render' }, { status: 500 })
+  if (!variant) return NextResponse.json({ error: 'Carousel render not found' }, { status: 404 })
   try {
     const edits = await listCarouselSeedreamImageEdits(actor.client, variantId, slideNumber)
     return NextResponse.json({ edit: edits[0] ?? null, edits })

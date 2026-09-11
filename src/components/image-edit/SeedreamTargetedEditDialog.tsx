@@ -200,6 +200,7 @@ export function SeedreamTargetedEditDialog({
       title={title}
       mediaLabel="Image editor"
       detailsLabel="Edit instructions"
+      accessibleTitleOnly
       onOpenChange={onOpenChange}
       media={(
         visibleJob?.status === 'ready' && visibleJob.resultUrl ? (
@@ -230,7 +231,7 @@ export function SeedreamTargetedEditDialog({
       )}
       details={(
         visibleJob && copy ? (
-          <div className="space-y-5">
+            <div className="space-y-5">
             <div className={`rounded-[14px] border p-4 text-sm leading-6 ${
               copy.tone === 'success'
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
@@ -280,7 +281,7 @@ export function SeedreamTargetedEditDialog({
             </Button>
           </div>
         ) : (
-        <div className="space-y-5">
+          <div className="space-y-5">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">Target</p>
             <p className="mt-2 text-sm font-medium">{coordinateSummary}</p>

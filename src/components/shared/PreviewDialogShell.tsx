@@ -23,6 +23,7 @@ export type PreviewDialogShellProps = {
   onOpenChange: (open: boolean) => void;
   onPrevious?: () => void;
   onNext?: () => void;
+  accessibleTitleOnly?: boolean;
   previousLabel?: string;
   nextLabel?: string;
   onCloseAutoFocus?: ComponentPropsWithoutRef<
@@ -172,6 +173,7 @@ export function PreviewDialogShell({
   onOpenChange,
   onPrevious,
   onNext,
+  accessibleTitleOnly = false,
   previousLabel = "Previous",
   nextLabel = "Next",
   onCloseAutoFocus,
@@ -204,7 +206,11 @@ export function PreviewDialogShell({
           onEscapeKeyDown={onEscapeKeyDown}
           className="theme-creator fixed inset-0 z-50 flex min-h-dvh flex-col overflow-hidden bg-background text-foreground outline-none lg:inset-[3vh] lg:min-h-0 lg:flex-row lg:rounded-[28px] lg:border lg:border-border/70 lg:shadow-[0_24px_80px_rgba(20,20,20,0.18)]"
         >
-          <DialogPrimitive.Title className="sr-only">{title}</DialogPrimitive.Title>
+          {accessibleTitleOnly && (
+            <DialogPrimitive.Title className="sr-only">
+              {title}
+            </DialogPrimitive.Title>
+          )}
           <header
             data-testid="preview-dialog-mobile-header"
             className="flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-border/70 px-3 lg:hidden"

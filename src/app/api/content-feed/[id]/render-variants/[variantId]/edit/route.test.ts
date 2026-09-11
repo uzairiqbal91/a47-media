@@ -32,8 +32,15 @@ function outputQuery(output: unknown) {
   return query
 }
 
+function variantQuery(variant: unknown, error: unknown = null) {
+  const query: Record<string, unknown> = {}
+  for (const method of ['select', 'eq']) query[method] = vi.fn(() => query)
+  query.maybeSingle = vi.fn(async () => ({ data: variant, error }))
+  return query
+}
+
 const service = { from: vi.fn(() => outputQuery({ id: 'content-1', client_workspace_id: 'workspace-1' })) }
-const actorClient = { from: vi.fn() }
+const actorClient = { from: vi.fn(() => variantQuery({ id: 'variant-1' })) }
 const params = { params: Promise.resolve({ id: 'content-1', variantId: 'variant-1' }) }
 const validBody = {
   slideIndex: 1,
@@ -56,6 +63,7 @@ function request(method: 'GET' | 'POST', body?: unknown) {
 beforeEach(() => {
   vi.clearAllMocks()
   service.from.mockImplementation(() => outputQuery({ id: 'content-1', client_workspace_id: 'workspace-1' }))
+  actorClient.from.mockImplementation(() => variantQuery({ id: 'variant-1' }))
   mocks.createClient.mockResolvedValue({
     auth: { getUser: vi.fn(async () => ({ data: { user: { id: 'user-1' } } })) },
   })
@@ -88,8 +96,18 @@ describe('/api/content-feed/[id]/render-variants/[variantId]/edit', () => {
 
     expect(response.status).toBe(200)
     expect(mocks.resolveWorkspaceActor).toHaveBeenCalledWith('workspace-1', 'user-1', service, { requireOnboarded: true })
+    expect(actorClient.from).toHaveBeenCalledWith('content_render_variants')
     expect(mocks.listCarouselSeedreamImageEdits).toHaveBeenCalledWith(actorClient, 'variant-1', 2)
     await expect(response.json()).resolves.toEqual({ edit: edits[0], edits })
+  })
+
+  it('does not list edits for a render outside the authorized content and workspace', async () => {
+    actorClient.from.mockImplementation(() => variantQuery(null))
+
+    const response = await GET(request('GET'), params)
+
+    expect(response.status).toBe(404)
+    expect(mocks.listCarouselSeedreamImageEdits).not.toHaveBeenCalled()
   })
 
   it('rejects malformed edit coordinates without reserving credits', async () => {

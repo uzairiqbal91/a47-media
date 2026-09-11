@@ -20,6 +20,7 @@ function renderShell(
     onOpenChange,
     onPrevious,
     onNext,
+    accessibleTitleOnly: true,
     ...overrides,
   };
 
