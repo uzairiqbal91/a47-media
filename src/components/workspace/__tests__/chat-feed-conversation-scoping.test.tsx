@@ -389,7 +389,7 @@ describe('ContentFeed — a generation adopted from an in-flight run is attribut
 
       // The adopted run reaches a terminal state; the watcher stops and tries to clear.
       activeRuns = [{ id: 'run-1', status: 'completed', createdAt: '2026-07-25T00:00:00Z' }]
-      await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(16_000) })
       expect(callsMatching('/active-runs').length).toBeGreaterThan(1)
 
       // Chat A's own generation is still showing — the watcher cleared nothing it did not own.

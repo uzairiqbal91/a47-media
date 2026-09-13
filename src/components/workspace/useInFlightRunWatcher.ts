@@ -36,8 +36,13 @@ import {
  * polled for. This watcher stays mount-adoption-only on purpose.
  */
 
-/** Poll cadence while a run is in flight. Generation is ~2 min, so this is ~24 polls. */
-const POLL_MS = 5000
+/**
+ * Poll cadence while a run is in flight (ENG-622).
+ * Generation is ~2 min — 15s is still ~8 polls and cuts active-runs traffic ≥50% vs the old 5s.
+ * Do not drop this poll for Realtime: `runs` is not in the realtime publication, so lost-stream
+ * recovery still needs this endpoint until ENG-619 lands.
+ */
+const POLL_MS = 15_000
 
 /**
  * Give up watching after this long. The server only reports runs from a 30-min

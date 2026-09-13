@@ -73,7 +73,7 @@ describe('useInFlightRunWatcher', () => {
 
     await waitFor(() => expect(setPendingGeneration).toHaveBeenCalledWith(true))
 
-    await vi.advanceTimersByTimeAsync(5000)
+    await vi.advanceTimersByTimeAsync(15_000)
 
     await waitFor(() => expect(onGenerationLanded).toHaveBeenCalledTimes(1))
     expect(toastSpy.success).toHaveBeenCalledWith("Content ready — it's in the Content Library.")
@@ -83,7 +83,7 @@ describe('useInFlightRunWatcher', () => {
   it('REGRESSION — stops polling at the give-up bound when the endpoint keeps failing', async () => {
     // The poll's catch rescheduled unconditionally, and its own comment claimed "the give-up bound
     // below ends it" — but that bound sits after the success path, so an endpoint that fails for
-    // the whole page's life was polled every 5s forever with no bound and no notification.
+    // the whole page's life was polled every POLL_MS forever with no bound and no notification.
     const fetchSpy = vi.fn().mockRejectedValue(new TypeError('network error'))
     vi.stubGlobal('fetch', fetchSpy)
     render()
@@ -136,7 +136,7 @@ describe('useInFlightRunWatcher', () => {
     const { onGenerationLanded, setPendingGeneration } = render()
 
     await waitFor(() => expect(setPendingGeneration).toHaveBeenCalledWith(true))
-    await vi.advanceTimersByTimeAsync(5000)
+    await vi.advanceTimersByTimeAsync(15_000)
 
     await waitFor(() => expect(toastSpy.error).toHaveBeenCalledTimes(1))
     expect(toastSpy.success).not.toHaveBeenCalled()
@@ -151,7 +151,7 @@ describe('useInFlightRunWatcher', () => {
     const { onGenerationLanded, setPendingGeneration } = render()
 
     await waitFor(() => expect(setPendingGeneration).toHaveBeenCalledWith(true))
-    await vi.advanceTimersByTimeAsync(5000)
+    await vi.advanceTimersByTimeAsync(15_000)
 
     await waitFor(() =>
       expect(toastSpy.error).toHaveBeenCalledWith(
@@ -169,7 +169,7 @@ describe('useInFlightRunWatcher', () => {
     )
     const { onGenerationLanded } = render()
 
-    await vi.advanceTimersByTimeAsync(5000)
+    await vi.advanceTimersByTimeAsync(15_000)
     await waitFor(() => expect(onGenerationLanded).toHaveBeenCalledTimes(1))
   })
 
@@ -187,8 +187,8 @@ describe('useInFlightRunWatcher', () => {
     vi.stubGlobal('fetch', fetchSpy)
 
     const { onGenerationLanded } = render()
-    await vi.advanceTimersByTimeAsync(5000) // the failing poll
-    await vi.advanceTimersByTimeAsync(5000) // the recovery poll
+    await vi.advanceTimersByTimeAsync(15_000) // the failing poll
+    await vi.advanceTimersByTimeAsync(15_000) // the recovery poll
 
     await waitFor(() => expect(onGenerationLanded).toHaveBeenCalledTimes(1))
   })
@@ -238,7 +238,7 @@ describe('useInFlightRunWatcher', () => {
       )
       const { onGenerationLanded } = render()
 
-      await vi.advanceTimersByTimeAsync(5000)
+      await vi.advanceTimersByTimeAsync(15_000)
       // The copy IS a landing — the row exists and the feed should refetch to show it.
       await waitFor(() => expect(onGenerationLanded).toHaveBeenCalledTimes(1))
 

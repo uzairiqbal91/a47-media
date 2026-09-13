@@ -51,9 +51,9 @@ interface ContentFeedProps {
  * how a queued graphic ends up with no spinner here, or reaped alive over there.
  */
 
-// Cadence for the workspace-wide in-flight poll. Matches `useInFlightRunWatcher`'s: generation is
-// ~2 minutes, so this is a couple of dozen polls and not a busy loop.
-const ACTIVE_RUN_POLL_MS = 5000
+// Cadence for the workspace-wide in-flight poll. Matches `useInFlightRunWatcher`'s (ENG-622: 15s).
+// Generation is ~2 minutes, so this is still ~8 polls per run and not a busy loop.
+const ACTIVE_RUN_POLL_MS = 15_000
 /**
  * The budget for a carousel whose render state we do not KNOW — ENG-475.
  *
@@ -704,8 +704,9 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     }
     // `feedRefreshKey` is deliberately NOT a dependency. It changes on every realtime INSERT and
     // every completed turn, and each change would tear down the interval and fire an immediate
-    // poll — measured 2026-07-26 as a request every 2-3 seconds instead of every 5. The interval
-    // already re-reads the server on its own cadence; a refresh signal is not new information to it.
+    // poll — measured 2026-07-26 as a request every 2-3 seconds instead of every ACTIVE_RUN_POLL_MS.
+    // The interval already re-reads the server on its own cadence; a refresh signal is not new
+    // information to it.
   }, [scoped, conversationId, workspace.id, bumpFeedRefresh])
 
   /**

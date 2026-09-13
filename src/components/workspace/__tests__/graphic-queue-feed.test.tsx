@@ -333,12 +333,12 @@ describe('U7 — in-flight state comes from the server, scoped to this conversat
 
       // A second poll with the run STILL in flight must not refetch — otherwise the assertion below
       // would pass on any poll at all rather than on the transition.
-      await vi.advanceTimersByTimeAsync(6000)
+      await vi.advanceTimersByTimeAsync(16_000)
       const whileInFlight = feedFetches()
 
       // The render lands: the run is no longer reported in flight.
       activeRuns = []
-      await vi.advanceTimersByTimeAsync(6000)
+      await vi.advanceTimersByTimeAsync(16_000)
 
       await waitFor(() => expect(feedFetches()).toBeGreaterThan(whileInFlight))
     } finally {
