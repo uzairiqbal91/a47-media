@@ -683,9 +683,10 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           //
           // Without this the card's own promise was false. The graphics queue only ever UPDATEs the
           // existing `content_outputs` row, and the workspace realtime channel subscribes to INSERT
-          // only (WorkspaceProvider — deliberately, to dodge an UPDATE firehose), so nothing
-          // observed the picture landing: the card sat on "Image queued — it will appear here when
-          // it is rendered" until an unrelated event or a reload happened to refresh the feed.
+          // beacons on `content_output_feed_signals` only (WorkspaceProvider / ENG-619 — deliberately,
+          // to keep content_outputs UPDATEs out of the Realtime WAL reader), so nothing observed the
+          // picture landing: the card sat on "Image queued — it will appear here when it is rendered"
+          // until an unrelated event or a reload happened to refresh the feed.
           const previouslyTracked = trackedRunIdsRef.current
           const finished = Array.from(previouslyTracked).some((id) => !trackedIds.has(id))
           trackedRunIdsRef.current = trackedIds
@@ -770,16 +771,11 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    *    class of it. Folding the two polls into one request would halve it and is the obvious next
    *    step, but it changes a surface this PR does not otherwise touch.
    *
-   * 3. The right long-term shape is to OBSERVE the write instead of polling for it, and it is
-   *    cheaper than it looks: `content_outputs` is ALREADY in the realtime publication — the
-   *    provider above subscribes to INSERT on it — so an UPDATE subscription filtered to the
-   *    pending ids needs no migration, only a resubscribe as the set changes. Every constant in
-   *    this block (the age window, the attempt budget, the batch cap, the epoch counter, the clock
-   *    correction) exists solely to bound a poll, and all of them would go. The reason it is not
-   *    this PR: the INSERT-only choice above is deliberate and documented — an UPDATE subscription
-   *    re-ships the large `content` jsonb on every `video_progress` heartbeat — so scoping it
-   *    safely is real work, and swapping the mechanism at round seven would discard the hardening
-   *    these rounds bought and start a fresh one.
+   * 3. The right long-term shape is to OBSERVE the write instead of polling for it. ENG-619 moved
+   *    Realtime off `content_outputs` onto `content_output_feed_signals` (INSERT beacon only) so
+   *    an UPDATE subscription on content_outputs is no longer free — it would re-introduce the WAL
+   *    firehose this ticket removed. A dedicated progress channel or polling stays the safer path
+   *    for carousel/image completion until a scoped signal exists.
    *
    * 4. `awaitingAttemptsRef` is never pruned, so an id exhausted under one filter is still
    *    exhausted after switching filters and back, and both Maps grow for the life of the mount.

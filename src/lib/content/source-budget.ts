@@ -13,7 +13,8 @@
  * The TOTAL evidence budget is `MAX_CITED_SOURCES × EXCERPT_MAX_CHARS` = 20,000 chars. That number was
  * never written down before ENG-176; it was the emergent product of a cited-set cap and a per-source
  * excerpt cap that happened to be multiplied together at exactly two places (the ≈20KB
- * `content_outputs` row that ships to every browser through `supabase_realtime`, and the ≈20.2k of
+ * `content_outputs` row (historically shipped through `supabase_realtime`; since ENG-619 live feed
+ * bumps use `content_output_feed_signals` and no longer broadcast this jsonb), and the ≈20.2k of
  * U8's 24k two-block judge window). ENG-176 pins operator-pasted URLs into the cited set OUTSIDE the
  * cited-set cap, so the set can now hold more than five sources — and the budget has to come from
  * somewhere. It comes from the per-source share, which shrinks as the set grows.
@@ -83,8 +84,8 @@ export const MIN_EXCERPT_CHARS = 2_000
  * The whole evidence budget, in characters. Derived — do NOT write 20,000 anywhere.
  *
  * Two independent consumers bind against it and both must keep holding:
- *   - PERSISTENCE: `content_outputs` is in `supabase_realtime`, so every persisted excerpt ships to
- *     every subscribed browser. Holding the total constant is what keeps that payload where it was.
+ *   - PERSISTENCE: excerpts live on `content_outputs` (no longer Realtime-published — ENG-619).
+ *     Holding the total constant still bounds storage and the claim-check corpus size.
  *   - THE JUDGE: `buildVerifiedSet` in claim-check.ts water-fills a 24k two-block budget across N
  *     sources shortest-first, so every outlet label survives however many sources there are. Its own
  *     doc comment says it exists to "guard a future cap bump"; ENG-176 is that bump.

@@ -30,10 +30,10 @@ import {
  * Known limit: a stream that dies WITHOUT a reload (laptop sleep, network
  * blip) starts its run after mount, so it isn't adopted. Background
  * automation/cron content needs no adoption here at all — since the ENG-40 RLS
- * arm (20260722_content_outputs_select_workspace_staff_arm) the workspace's
- * realtime subscription delivers those INSERTs to authorized staff viewers
- * straight to `bumpFeedRefresh`, which is exactly what this hook would have
- * polled for. This watcher stays mount-adoption-only on purpose.
+ * arm (mirrored on content_output_feed_signals, ENG-619) the workspace's
+ * realtime subscription delivers those INSERT beacons to authorized staff
+ * viewers straight to `bumpFeedRefresh`, which is exactly what this hook would
+ * have polled for. This watcher stays mount-adoption-only on purpose.
  */
 
 /**

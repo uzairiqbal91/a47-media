@@ -1661,6 +1661,31 @@ describe('content_outputs SELECT staff/workspace arm (ENG-40, plan 2026-07-22-00
     expect(res.rowCount).toBe(0)
   })
 
+  // ENG-619: live Realtime delivery moved to content_output_feed_signals. The INSERT trigger
+  // writes a beacon; this SELECT policy is what Realtime evaluates per event.
+  it('writes a feed signal on content_outputs INSERT and lets staff co-viewers SELECT it (ENG-619)', async () => {
+    const { coViewer, outputId } = await seedStaffWorkspaceContent()
+    const signal = await asAdmin((db) =>
+      db.query<{ id: string }>(
+        'SELECT id FROM content_output_feed_signals WHERE content_output_id = $1',
+        [outputId],
+      ),
+    )
+    expect(signal.rowCount).toBe(1)
+    const res = await asRole('authenticated', coViewer, (db) =>
+      db.query('SELECT id FROM content_output_feed_signals WHERE content_output_id = $1', [outputId]),
+    )
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('denies feed-signal SELECT to a non-staff non-member (ENG-619)', async () => {
+    const { outsider, outputId } = await seedStaffWorkspaceContent()
+    const res = await asRole('authenticated', outsider, (db) =>
+      db.query('SELECT id FROM content_output_feed_signals WHERE content_output_id = $1', [outputId]),
+    )
+    expect(res.rowCount).toBe(0)
+  })
+
   it('leaves a non-staff workspace creator’s visibility exactly as before — own runs only', async () => {
     // The workspace arm subqueries client_workspaces UNDER the caller's RLS, and owner_all
     // requires is_staff — so for a non-staff creator it resolves zero rows and only the

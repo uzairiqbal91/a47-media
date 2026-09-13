@@ -63,6 +63,7 @@ const AGENT_CRITICAL_TABLES = [
   'public.credit_transactions',
   'public.client_workspaces',
   'public.content_output_posts',
+  'public.content_output_feed_signals',
   'public.content_outputs',
   'public.credits',
   // The House Lens: `prepareRun` refuses to generate without a promoted version here.

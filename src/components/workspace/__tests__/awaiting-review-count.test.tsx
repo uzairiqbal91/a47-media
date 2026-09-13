@@ -33,7 +33,7 @@ const WS = 'ws-1'
 const SUBSCRIPTION = {
   event: 'INSERT',
   schema: 'public',
-  table: 'content_outputs',
+  table: 'content_output_feed_signals',
   filter: `client_workspace_id=eq.${WS}`,
 }
 
