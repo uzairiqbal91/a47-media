@@ -207,7 +207,7 @@ describe('runMorningSweep', () => {
       deps: { assemblePack: async () => THIN_PACK as never },
     })
 
-    expect(summary).toMatchObject({ considered: 2, empty: 2, deferred: 0, failed: 0 })
+    expect(summary).toMatchObject({ considered: 2, empty: 2, deferred: 0, failed: 0, skipped_idle: false })
     expect(db.rows('editorial_routines').map((row) => row.last_morning_run_date)).toEqual([
       '2026-09-07',
       '2026-09-07',
@@ -223,7 +223,60 @@ describe('runMorningSweep', () => {
     })
 
     expect(summary.considered).toBe(0)
+    expect(summary.skipped_idle).toBe(true)
     expect(db.rows('daily_plans')).toHaveLength(0)
+  })
+
+  it('marks skipped_idle when nothing is due and nothing is stuck planning', async () => {
+    db = seed([
+      routineSeed('routine-a', WS_A, {
+        morning_time: '06:00:00',
+        last_morning_run_date: '2026-09-07',
+      }),
+    ])
+
+    const summary = await runMorningSweep(fakeClient(db), {
+      now: PAST_WINDOW,
+      deps: { assemblePack: async () => THIN_PACK as never },
+    })
+
+    expect(summary).toMatchObject({
+      considered: 0,
+      reaped: 0,
+      skipped_idle: true,
+      proposed: 0,
+      empty: 0,
+    })
+    expect(db.rows('daily_plans')).toHaveLength(0)
+  })
+
+  it('still reaps a stale planning row outside the morning window (not an idle skip)', async () => {
+    db = seed([routineSeed('routine-a', WS_A, { morning_time: '06:00:00' })])
+    db.tables.daily_plans = [
+      {
+        id: 'plan-stuck',
+        routine_id: 'routine-a',
+        client_workspace_id: WS_A,
+        plan_date: '2026-09-07',
+        timezone: 'Asia/Dubai',
+        status: 'planning',
+        attempt: 1,
+        deadline_at: '2026-09-07T07:00:00.000Z',
+        proposed_at: null,
+        context: {},
+        updated_at: new Date(PAST_WINDOW.getTime() - STALE_PLANNING_MS - 1).toISOString(),
+      },
+    ]
+
+    const summary = await runMorningSweep(fakeClient(db), {
+      now: PAST_WINDOW,
+      deps: { assemblePack: async () => THIN_PACK as never },
+    })
+
+    expect(summary.skipped_idle).toBe(false)
+    expect(summary.reaped).toBe(1)
+    expect(summary.considered).toBe(0)
+    expect(db.row('daily_plans', 'plan-stuck')?.status).toBe('failed')
   })
 
   it('DEFERS a routine it cannot finish rather than starting one that will be killed', async () => {

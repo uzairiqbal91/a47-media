@@ -13,6 +13,7 @@ const sweepMock = vi.fn(async (_client: unknown, _options?: unknown) => ({
   completion: null,
   errors: [],
   durationMs: 41,
+  skipped_idle: false,
 }))
 
 vi.mock('@/lib/editorial/sweep', () => ({

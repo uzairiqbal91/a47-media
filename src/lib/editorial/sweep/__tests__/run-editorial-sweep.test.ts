@@ -55,6 +55,7 @@ describe('one tick of the editorial sweep (ENG-534 + ENG-537)', () => {
     // ONE tick, and the day moves exactly as far as the order allows: confirmed, queued,
     // dispatched, looked at — and NOT published, because the piece is not made yet.
     const first = await runEditorialSweep(fakeClient(db), { now: NOW, clock: () => 0, deps })
+    expect(first.skipped_idle).toBe(false)
     expect(first.deadline).toMatchObject({ confirmed: 1, queued: 1 })
     expect(first.errors).toEqual([])
 
@@ -102,10 +103,76 @@ describe('one tick of the editorial sweep (ENG-534 + ENG-537)', () => {
     const summary = await runEditorialSweep(fakeClient(db), { now: NOW, clock: () => 0, deps })
 
     expect(summary.routines).toBe(0)
+    expect(summary.skipped_idle).toBe(true)
     expect(summary.errors).toEqual([])
     expect(deps.runAgentTurn).not.toHaveBeenCalled()
     expect(deps.publish).not.toHaveBeenCalled()
     expect(db.rows('editorial_routine_runs')).toHaveLength(0)
+  })
+
+  it('skips idle minutes while a proposed card is still inside its silence window', async () => {
+    // The expensive pending-item repair scan must not run just because picks are `pending` on a
+    // card nobody has confirmed yet and whose deadline has not passed.
+    const db = buildDb({
+      plans: [planRow({ deadline_at: '2026-09-06T18:00:00.000Z' })],
+      items: [itemRow({ id: 'item-1', execution_status: 'pending' } as never)],
+    })
+    const deps = {
+      runAgentTurn: vi.fn(async (_params: RunWorkspaceAgentTurnParams) => okTurn),
+      publish: vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => okPublish),
+    }
+
+    const summary = await runEditorialSweep(fakeClient(db), { now: NOW, clock: () => 0, deps })
+
+    expect(summary).toMatchObject({
+      skipped_idle: true,
+      routines: 0,
+      deadline: null,
+      execution: null,
+      settlement: null,
+      publish: null,
+      publishSettlement: null,
+      completion: null,
+      errors: [],
+    })
+    expect(deps.runAgentTurn).not.toHaveBeenCalled()
+    expect(deps.publish).not.toHaveBeenCalled()
+    expect(db.row('daily_plans', 'plan-1')).toMatchObject({ status: 'proposed' })
+    expect(db.rows('editorial_routine_runs')).toHaveLength(0)
+  })
+
+  it('does not idle-skip when a proposed plan is past its deadline', async () => {
+    const db = buildDb({ plans: [planRow()], items: [itemRow({ id: 'item-1' } as never)] })
+    const deps = {
+      runAgentTurn: vi.fn(async (_params: RunWorkspaceAgentTurnParams) => okTurn),
+      publish: vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => okPublish),
+    }
+
+    const summary = await runEditorialSweep(fakeClient(db), { now: NOW, clock: () => 0, deps })
+
+    expect(summary.skipped_idle).toBe(false)
+    expect(summary.deadline).toMatchObject({ confirmed: 1 })
+  })
+
+  it('does not idle-skip publishing pieces even with no active routines', async () => {
+    // Publish settlement must still finish posts handed to Post for Me before a pause/archive.
+    const db = buildDb({
+      routines: [],
+      plans: [planRow({ status: 'cancelled' })],
+      items: [
+        itemRow({
+          id: 'item-1',
+          execution_status: 'publishing',
+          decision: 'keep',
+          auto_approved: true,
+        } as never),
+      ],
+    })
+
+    const summary = await runEditorialSweep(fakeClient(db), { now: NOW, clock: () => 0 })
+
+    expect(summary.skipped_idle).toBe(false)
+    expect(summary.publishSettlement).not.toBeNull()
   })
 
   it('closes its run rows even when a sweep threw', async () => {

@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { runDeadlineSweep, type DeadlineSweepSummary } from './deadline-sweep'
 import { runExecutionDispatch, type ExecutionDispatchDeps, type ExecutionDispatchSummary } from './execution-dispatch'
+import { hasEditorialSweepWork } from './idle-probe'
 import { runPlanCompletion, type PlanCompletionSummary } from './plan-completion'
 import { runPublishDispatch, type PublishDispatchDeps, type PublishDispatchSummary } from './publish-dispatch'
 import { runPublishSettlement, type PublishSettlementSummary } from './publish-settlement'
@@ -28,6 +29,10 @@ import { createSweepContext, type SweepContext, type SweepName } from './sweep-c
  * Each is wrapped. A publish outage is not a reason for the deadline sweep to stop confirming days
  * or for finished pieces to stay uncounted; the errors are returned in the response so a red sweep
  * is visible rather than merely quiet.
+ *
+ * ── Idle minutes (ENG-621) ──
+ * Before loading the routine index or entering any sweep, an indexed existence probe answers "is
+ * anything due?". Off-peak the response is `{ skipped_idle: true }` and the six sweeps do not run.
  */
 
 export interface EditorialSweepDeps extends ExecutionDispatchDeps, PublishDispatchDeps {}
@@ -49,6 +54,27 @@ export interface EditorialSweepSummary {
   completion: PlanCompletionSummary | null
   errors: EditorialSweepError[]
   durationMs: number
+  /**
+   * ENG-621 — true when indexed probes found nothing due and the six sweeps did not run.
+   * Present on every response so Vercel cron logs can filter off-peak no-ops.
+   */
+  skipped_idle: boolean
+}
+
+function idleEditorialSweepSummary(now: Date, durationMs: number): EditorialSweepSummary {
+  return {
+    now: now.toISOString(),
+    routines: 0,
+    deadline: null,
+    execution: null,
+    settlement: null,
+    publish: null,
+    publishSettlement: null,
+    completion: null,
+    errors: [],
+    durationMs,
+    skipped_idle: true,
+  }
 }
 
 export async function runEditorialSweep(
@@ -62,9 +88,17 @@ export async function runEditorialSweep(
 ): Promise<EditorialSweepSummary> {
   const clock = options.clock ?? (() => Date.now())
   const startedAtMs = clock()
+  const now = options.now ?? new Date()
+
+  // Cheap probes first. A proposed card still inside its silence window is not work for this cron;
+  // entering the sweeps would still pay for a pending-item repair scan of up to 500 rows.
+  if (!(await hasEditorialSweepWork(service, now))) {
+    return idleEditorialSweepSummary(now, clock() - startedAtMs)
+  }
+
   const ctx = await createSweepContext({
     service,
-    now: options.now,
+    now,
     clock,
     budgetMs: options.budgetMs,
   })
@@ -103,5 +137,6 @@ export async function runEditorialSweep(
     completion,
     errors,
     durationMs: clock() - startedAtMs,
+    skipped_idle: false,
   }
 }
