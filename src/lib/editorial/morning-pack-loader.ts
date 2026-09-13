@@ -859,6 +859,7 @@ async function readRecentOutput(
     .from('content_outputs')
     .select('content, created_at')
     .eq('client_workspace_id', workspaceId)
+    .eq('is_current', true)
     .gte('created_at', since)
     .order('created_at', { ascending: false })
     .limit(30)

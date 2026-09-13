@@ -115,9 +115,14 @@ export async function runSettlementWatch(ctx: SweepContext): Promise<SettlementW
   })
   summary.making = items.length
 
+  // ENG-620 — one bulk read for tasks / runs / outputs for the whole tick. The previous shape did
+  // two `content_outputs` (and two `runs`) round-trips PER making item; on a busy minute that was
+  // up to `MAX_MAKING_SCANNED` near-full heap walks of a table the planner often seq-scans.
+  const lookups = await loadSettlementLookups(ctx.service, items)
+
   for (const entry of items) {
     if (sliceSpent(ctx, 'settlement')) break
-    const outcome = await settleOne(ctx, entry)
+    const outcome = await settleOne(ctx, entry, lookups)
 
     // `waiting` is not written to the ledger: a run row per tick per routine that merely LOOKED at a
     // piece still being made would bury the ticks where something actually happened.
@@ -150,7 +155,23 @@ export async function runSettlementWatch(ctx: SweepContext): Promise<SettlementW
 
 type SettleOutcome = 'made' | 'failed' | 'format_mismatch' | 'stale' | 'waiting'
 
-async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOutcome> {
+/**
+ * Prefetched task + output rows for one settlement tick (ENG-620).
+ *
+ * Absence from either map means the same thing the per-item readers used to return as `null`:
+ * the row is not there. Callers must not fall back to a second query — that would reintroduce the
+ * scan storm this exists to remove.
+ */
+interface SettlementLookups {
+  tasksById: Map<string, AgentTaskProbe>
+  outputByTaskId: Map<string, OutputProbe>
+}
+
+async function settleOne(
+  ctx: SweepContext,
+  entry: SweepItem,
+  lookups: SettlementLookups,
+): Promise<SettleOutcome> {
   const { item } = entry
   const ageMs = ctx.now.getTime() - new Date(item.updated_at).getTime()
 
@@ -163,7 +184,7 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
     return failStale(ctx, entry, 'no agent run was ever recorded for it')
   }
 
-  const task = await readTask(ctx.service, item.agent_task_id)
+  const task = lookups.tasksById.get(item.agent_task_id) ?? null
 
   if (!task) {
     if (ageMs < STALE_MAKING_MS) return 'waiting'
@@ -202,7 +223,7 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
     return 'waiting'
   }
 
-  const output = await findOutputForTask(ctx.service, task.id, entry.plan.client_workspace_id)
+  const output = lookups.outputByTaskId.get(task.id) ?? null
   if (!output) {
     // The turn finished and made nothing. That is what the execution directive ASKS for when the
     // named format cannot be produced ("stop and say why"), so it is a real outcome and not an
@@ -328,54 +349,97 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
   return 'made'
 }
 
-async function readTask(service: SupabaseClient, taskId: string): Promise<AgentTaskProbe | null> {
-  const { data, error } = await service
+/**
+ * ENG-620 — load every task + output this tick needs, in three queries total.
+ *
+ * Preserves the per-item semantics of the old readers:
+ *   - a missing task row is "gone" (same as `maybeSingle` returning null)
+ *   - runs are the newest 10 for that task pointer, then filtered to the item's workspace
+ *   - the output is the newest `is_current` row among those runs, also workspace-scoped
+ *
+ * A read failure still THROWS. Reporting absence on our own outage would let the 45-minute reaper
+ * fail live pieces (ENG-421 R8).
+ */
+async function loadSettlementLookups(
+  service: SupabaseClient,
+  entries: SweepItem[],
+): Promise<SettlementLookups> {
+  const tasksById = new Map<string, AgentTaskProbe>()
+  const outputByTaskId = new Map<string, OutputProbe>()
+
+  const workspaceByTaskId = new Map<string, string>()
+  for (const entry of entries) {
+    if (!entry.item.agent_task_id) continue
+    workspaceByTaskId.set(entry.item.agent_task_id, entry.plan.client_workspace_id)
+  }
+  const taskIds = [...workspaceByTaskId.keys()]
+  if (taskIds.length === 0) return { tasksById, outputByTaskId }
+
+  const { data: taskRows, error: taskError } = await service
     .from('agent_tasks')
     .select(TASK_COLUMNS)
-    .eq('id', taskId)
-    .maybeSingle()
+    .in('id', taskIds)
+  if (taskError) throw new Error(`agent_tasks bulk read failed: ${taskError.message}`)
+  for (const row of (taskRows ?? []) as AgentTaskProbe[]) {
+    tasksById.set(row.id, row)
+  }
 
-  // A read failure is NOT "the task is gone". Reporting it as absent would let the 45-minute reaper
-  // fail a piece over our own outage, which is the ENG-421 R8 rule applied to a run.
-  if (error) throw new Error(`agent_tasks read failed: ${error.message}`)
-  return (data as AgentTaskProbe | null) ?? null
-}
-
-/**
- * The `content_outputs` row an agent turn produced.
- *
- * Two hops: `runs` by the task pointer, then the current output on those runs, newest first. Scoped
- * to the WORKSPACE as well, so a pointer that somehow named another client's run cannot hand this
- * plan an output that is not its own.
- */
-async function findOutputForTask(
-  service: SupabaseClient,
-  taskId: string,
-  workspaceId: string,
-): Promise<OutputProbe | null> {
+  // Newest-first, then trim to 10 per task in memory — same bound the per-item reader used.
+  //
+  // No shared LIMIT: PostgREST cannot LIMIT PER GROUP. A global `limit(n * 10)` would let one
+  // chatty task's runs crowd quieter tasks out of the window and change settlement outcomes.
+  // A making tick has ≤ MAX_MAKING_SCANNED task ids, each with a handful of pointer rows, so the
+  // unscoped IN(...) stays small.
   const { data: runRows, error: runError } = await service
     .from('runs')
-    .select('id, client_workspace_id, created_at')
-    .eq('metadata->>agent_task_id', taskId)
+    .select('id, client_workspace_id, created_at, metadata')
+    .in('metadata->>agent_task_id', taskIds)
     .order('created_at', { ascending: false })
-    .limit(10)
+  if (runError) throw new Error(`runs task-pointer bulk read failed: ${runError.message}`)
 
-  if (runError) throw new Error(`runs task-pointer read failed: ${runError.message}`)
-  const runIds = ((runRows ?? []) as { id: string; client_workspace_id: string | null }[])
-    .filter((run) => run.client_workspace_id === workspaceId)
-    .map((run) => run.id)
-  if (runIds.length === 0) return null
+  type RunProbe = {
+    id: string
+    client_workspace_id: string | null
+    created_at: string
+    metadata: { agent_task_id?: unknown } | null
+  }
 
-  const { data, error } = await service
+  const runIdsByTask = new Map<string, string[]>()
+  const seenPerTask = new Map<string, number>()
+  for (const run of (runRows ?? []) as RunProbe[]) {
+    const rawTaskId = run.metadata?.agent_task_id
+    const taskId = typeof rawTaskId === 'string' ? rawTaskId : null
+    if (!taskId || !workspaceByTaskId.has(taskId)) continue
+    const seen = seenPerTask.get(taskId) ?? 0
+    if (seen >= 10) continue
+    seenPerTask.set(taskId, seen + 1)
+    if (run.client_workspace_id !== workspaceByTaskId.get(taskId)) continue
+    const list = runIdsByTask.get(taskId) ?? []
+    list.push(run.id)
+    runIdsByTask.set(taskId, list)
+  }
+
+  const runIds = [...new Set([...runIdsByTask.values()].flat())]
+  if (runIds.length === 0) return { tasksById, outputByTaskId }
+
+  const workspaceIds = [...new Set(workspaceByTaskId.values())]
+  const { data: outputRows, error: outputError } = await service
     .from('content_outputs')
     .select(OUTPUT_COLUMNS)
     .in('run_id', runIds)
+    .in('client_workspace_id', workspaceIds)
     .eq('is_current', true)
     .order('created_at', { ascending: false })
-    .limit(1)
+  if (outputError) throw new Error(`content_outputs bulk read failed: ${outputError.message}`)
 
-  if (error) throw new Error(`content_outputs task read failed: ${error.message}`)
-  return (((data ?? []) as unknown as OutputProbe[])[0]) ?? null
+  const outputs = (outputRows ?? []) as unknown as Array<OutputProbe & { run_id: string }>
+  for (const [taskId, taskRunIds] of runIdsByTask) {
+    const allowed = new Set(taskRunIds)
+    const match = outputs.find((row) => allowed.has(row.run_id))
+    if (match) outputByTaskId.set(taskId, match)
+  }
+
+  return { tasksById, outputByTaskId }
 }
 
 export interface FormatVerdict {

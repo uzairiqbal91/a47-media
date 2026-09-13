@@ -104,6 +104,52 @@ describe('the settlement watch (ENG-534)', () => {
     expect(eventsOfType(db, 'made')).toHaveLength(1)
   })
 
+  it('settles every making piece from one bulk content_outputs read (ENG-620)', async () => {
+    const task2 = '66666666-6666-4666-8666-666666666666'
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [
+        making({ id: 'item-1', position: 1, agent_task_id: TASK }),
+        making({
+          id: 'item-2',
+          position: 2,
+          headline: 'Second piece',
+          agent_task_id: task2,
+          slot_at: '2026-09-06T10:00:00.000Z',
+        }),
+      ],
+      agentTasks: [task(), task({ id: task2 })],
+      runs: [
+        run({ id: 'run-1', metadata: { agent_task_id: TASK } }),
+        run({
+          id: 'run-2',
+          created_at: '2026-09-06T09:15:00.000Z',
+          metadata: { agent_task_id: task2 },
+        }),
+      ],
+      contentOutputs: [
+        carousel({ id: 'out-1', run_id: 'run-1' }),
+        carousel({
+          id: 'out-2',
+          run_id: 'run-2',
+          created_at: '2026-09-06T09:25:00.000Z',
+        }),
+      ],
+    })
+
+    const summary = await runSettlementWatch(await buildContext(db))
+
+    expect(summary).toMatchObject({ making: 2, made: 2, failed: 0 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({
+      execution_status: 'made',
+      content_output_id: 'out-1',
+    })
+    expect(db.row('daily_plan_items', 'item-2')).toMatchObject({
+      execution_status: 'made',
+      content_output_id: 'out-2',
+    })
+  })
+
   it('will not adopt an output from another client’s run, even with a matching pointer', async () => {
     const db = buildDb({
       plans: [confirmed()],
