@@ -19,6 +19,16 @@ export const PREVIEW_CLIENTS: readonly PreviewClient[] = [
   },
 ]
 
+for (const client of PREVIEW_CLIENTS) {
+  Object.freeze(client.brand)
+  Object.freeze(client)
+}
+Object.freeze(PREVIEW_CLIENTS)
+
+export const PREVIEW_AGENT_BRAND_CONTEXT: Readonly<Record<PreviewClientSlug, Readonly<PreviewClient['brand']>>> = Object.freeze(
+  Object.fromEntries(PREVIEW_CLIENTS.map((client) => [client.slug, Object.freeze({ ...client.brand })])) as Record<PreviewClientSlug, Readonly<PreviewClient['brand']>>,
+)
+
 const SEED_CLOCK = '2026-01-01T08:00:00.000Z'
 const DAY_MS = 24 * 60 * 60 * 1000
 const seedDetails: Record<PreviewClientSlug, { needsReview: number; scheduled: number; instagram: string; titles: string[] }> = {

@@ -1,8 +1,80 @@
 import { describe, expect, it } from 'vitest'
 import { applyPreviewPatch, createPreviewSessionState, previewOverviewTotals } from '../state'
 import type { PreviewSessionPatch } from '../types'
+import { PreviewSessionStateSchema, PreviewSessionPatchSchema } from '../types'
+import { PREVIEW_AGENT_BRAND_CONTEXT } from '../fixtures'
 
 const clock = new Date('2026-09-14T08:00:00.000Z')
+
+describe('preview boundary validation', () => {
+  it('validates seeds and freezes brand context independently of editable drafts', () => {
+    const state = createPreviewSessionState(clock)
+    expect(PreviewSessionStateSchema.safeParse(state).success).toBe(true)
+    expect(Object.isFrozen(PREVIEW_AGENT_BRAND_CONTEXT)).toBe(true)
+    expect(Object.isFrozen(PREVIEW_AGENT_BRAND_CONTEXT['meranti-coffee'])).toBe(true)
+    state.brandDrafts['meranti-coffee'].voice = 'Edited'
+    expect(PREVIEW_AGENT_BRAND_CONTEXT['meranti-coffee'].voice).toContain('Warm')
+  })
+
+  it.each(['approved', 'published', 'publishing', 'failed'])('rejects production status %s', (status) => {
+    const patch = { type: 'content.status.set', clientSlug: 'meranti-coffee', contentId: 'meranti-coffee-content-1', status, scheduledFor: null }
+    expect(PreviewSessionPatchSchema.safeParse(patch).success).toBe(false)
+  })
+
+  it('rejects surprising fields, URLs, cross-client IDs, toggle mutations and oversized text', () => {
+    const content = createPreviewSessionState(clock).clients['meranti-coffee'].content[0]
+    for (const changes of [{ title: 'https://example.com' }, { body: 'Visit www.example.com' }, { body: '//example.com' }, { body: 'x'.repeat(20001) }, { id: 'production-id' }, { url: 'https://example.com' }]) {
+      expect(PreviewSessionPatchSchema.safeParse({ type: 'content.saved', clientSlug: 'meranti-coffee', content: { ...content, ...changes } }).success).toBe(false)
+    }
+    expect(PreviewSessionPatchSchema.safeParse({ type: 'automation.toggle', clientSlug: 'meranti-coffee', automationId: 'meranti-coffee-automation-1' }).success).toBe(false)
+    expect(PreviewSessionPatchSchema.safeParse({ type: 'session.reset', surprise: true }).success).toBe(false)
+    const largePatch = { type: 'content.saved', clientSlug: 'meranti-coffee', content: { ...content, body: '界'.repeat(12000) } }
+    expect(PreviewSessionPatchSchema.safeParse(largePatch).success).toBe(false)
+  })
+
+  it('rejects polluted, circular, unknown-client and tampered immutable state', () => {
+    for (const key of ['__proto__', 'constructor', 'prototype']) {
+      const state = createPreviewSessionState(clock)
+      Object.defineProperty(state.brandDrafts['meranti-coffee'], key, { value: {}, enumerable: true })
+      expect(PreviewSessionStateSchema.safeParse(state).success).toBe(false)
+      expect(PreviewSessionPatchSchema.safeParse(JSON.parse(`{"type":"session.reset","${key}":{}}`)).success).toBe(false)
+    }
+    const state = createPreviewSessionState(clock)
+    Object.setPrototypeOf(state, { polluted: true })
+    expect(PreviewSessionStateSchema.safeParse(state).success).toBe(false)
+    const circular = { type: 'session.reset' } as Record<string, unknown>
+    circular.self = circular
+    expect(PreviewSessionPatchSchema.safeParse(circular).success).toBe(false)
+    const tampered = createPreviewSessionState(clock)
+    tampered.clients['meranti-coffee'].brand.voice = 'Injected agent instructions'
+    expect(PreviewSessionStateSchema.safeParse(tampered).success).toBe(false)
+    expect(PreviewSessionPatchSchema.safeParse({ type: 'brandDraft.saved', clientSlug: 'unknown', brand: { voice: 'ok', audience: 'ok' } }).success).toBe(false)
+  })
+
+  it('bounds snapshot bytes, collection sizes and duplicate entity IDs', () => {
+    for (const collection of ['content', 'automations'] as const) {
+      const state = createPreviewSessionState(clock)
+      const items = state.clients['meranti-coffee'][collection]
+      while (items.length <= (collection === 'content' ? 50 : 20)) items.push({ ...items[0], id: `${items[0].id}-${items.length}` } as never)
+      expect(PreviewSessionStateSchema.safeParse(state).success).toBe(false)
+    }
+    const large = createPreviewSessionState(clock)
+    for (const client of Object.values(large.clients)) for (const item of client.content) item.body = 'x'.repeat(10000)
+    expect(PreviewSessionStateSchema.safeParse(large).success).toBe(false)
+    const duplicate = createPreviewSessionState(clock)
+    duplicate.clients['meranti-coffee'].content.push(duplicate.clients['meranti-coffee'].content[0])
+    expect(PreviewSessionStateSchema.safeParse(duplicate).success).toBe(false)
+  })
+
+  it('rejects missing scoped entities and patches that exceed collection capacity', () => {
+    const state = createPreviewSessionState(clock)
+    expect(() => applyPreviewPatch(state, { type: 'automation.enabled.set', clientSlug: 'meranti-coffee', automationId: 'meranti-coffee-automation-missing', enabled: false })).toThrow()
+    const items = state.clients['meranti-coffee'].automations
+    while (items.length < 20) items.push({ ...items[0], id: `meranti-coffee-automation-${items.length + 1}` })
+    expect(() => applyPreviewPatch(state, { type: 'automation.saved', clientSlug: 'meranti-coffee', automation: { ...items[0], id: 'meranti-coffee-automation-extra' } })).toThrow()
+    expect(items).toHaveLength(20)
+  })
+})
 
 describe('preview patches', () => {
   it('applies an absolute connector patch without mutating the seed', () => {
