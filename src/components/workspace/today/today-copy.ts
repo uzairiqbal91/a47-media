@@ -674,6 +674,8 @@ export interface UnreportedStoryView {
   topEngagement: number | null
   postUrl: string
   firstPostedAt: string | null
+  /** ENG-643 — an outlet the client does not read has this. Shown, never cited. */
+  reportedBy: { publisher: string; url: string } | null
 }
 
 /**
@@ -701,6 +703,7 @@ export function readUnreportedStories(context: unknown): UnreportedStoryView[] {
           : null,
       postUrl: safeHref(entry.postUrl),
       firstPostedAt: typeof entry.firstPostedAt === 'string' ? entry.firstPostedAt : null,
+      reportedBy: readReportedBy(entry.reportedBy),
     }))
     .filter((story) => story.title.length > 0 && (story.firstBy.length > 0 || story.accounts.length > 0))
     .map((story) => ({
@@ -708,6 +711,14 @@ export function readUnreportedStories(context: unknown): UnreportedStoryView[] {
       // A story whose accounts list survived but whose `firstBy` did not still has a name to show.
       firstBy: story.firstBy || story.accounts[0],
     }))
+}
+
+/** ENG-643 — who reported it, with a link a person can open. Null unless both halves are usable. */
+function readReportedBy(value: unknown): { publisher: string; url: string } | null {
+  const entry = asRecord(value)
+  const publisher = typeof entry.publisher === 'string' ? entry.publisher.trim() : ''
+  const url = safeHref(entry.url)
+  return publisher && url ? { publisher, url } : null
 }
 
 /** An http(s) url, or empty. Anything else never reaches an anchor. */
@@ -806,7 +817,16 @@ export function readScanLines(context: unknown): string[] {
           ? 'X'
           : platform.charAt(0).toUpperCase() + platform.slice(1)
 
-    if (status.startsWith('error:')) {
+    if (platform === 'web') {
+      // ENG-643 — the watch-list corroboration search. Its own branch, because every generic line
+      // below would misdescribe it: "read, nothing trending" for a morning that searched six
+      // stories and confirmed none is the silence-as-calm sentence ENG-599 exists to prevent.
+      lines.push(
+        status.startsWith('error:')
+          ? `${label}: could not be searched — ${note ?? status.slice(6).trim()}.`
+          : `${label}: ${note ?? 'searched the watch list'}.`,
+      )
+    } else if (status.startsWith('error:')) {
       lines.push(`${label}: could not be read (${status.slice(6)}).`)
     } else if (status === 'platform_unreadable') {
       lines.push(`${label}: not searched — ${note ?? 'this platform cannot be read for stories.'}`)

@@ -24,6 +24,7 @@ import { dismissedFilter, listStoryDismissals } from './watched-story-dismissals
 import { headStartHours, listOpenLeads, recordLeads, resolveLeads, type HeadStart } from './watched-story-leads'
 import { filterStoriesToBeat } from './watched-story-beat'
 import { matchStoriesToPack } from './watched-story-match'
+import { corroborateWatchList, type CorroborationSearch } from './watch-list-corroboration'
 import {
   isClearedFootageAccount,
   listRecentReelsForAccount,
@@ -213,7 +214,17 @@ export interface AssembleMorningPackInput {
   /** The plan's `id` and `attempt`, so each scan charges once per attempt and not once per retry. */
   planId: string
   attempt: number
+  /** Test seams. `search` replaces the Tavily call behind the watch-list corroboration. */
+  deps?: { search?: CorroborationSearch }
 }
+
+/**
+ * ENG-643 — the web search runs only while the pack is early enough for it. The pack allowance is
+ * 100 s (`MORNING_PACK_ALLOWANCE_MS`); the watched-account read alone may take 85 s. Past this
+ * point a search — up to three rounds of Tavily's 8 s — risks the route's ceiling for the whole
+ * card, and the card without it is the card every morning had until today.
+ */
+export const CORROBORATION_SKIP_AFTER_MS = 75_000
 
 /** Read everything the day's decision may rest on. See the file docblock for the posture. */
 export async function assembleMorningPack(
@@ -221,6 +232,7 @@ export async function assembleMorningPack(
   input: AssembleMorningPackInput,
 ): Promise<MorningPack> {
   const { routine, planDate, now, planId, attempt } = input
+  const startedAt = Date.now()
   const sinceIso = new Date(now.getTime() - CANDIDATE_WINDOW_HOURS * 3_600_000).toISOString()
 
   const [feeds, articles, beat, guardrails, regulated, audience] = await Promise.all([
@@ -422,14 +434,46 @@ export async function assembleMorningPack(
    * `feedNameBySlug` where the candidates are built. A per-renderer lookup used to live here; it
    * fixed this one sentence on 2026-09-11 and left the SOURCES chip reading the slug (ENG-613).
    */
-  const resolvedLeads = resolveLeads(openLeads, candidates, now)
+  /**
+   * ENG-643 (U5, step 2) — the web proves it. For the on-beat stories still unreported after both
+   * matchers, one news search each; an article from one of the client's OWN publications becomes a
+   * candidate, any other outlet's is shown on the story. Skipped outright when the pack has already
+   * spent most of its allowance — a late search is a search that gets the whole card killed at the
+   * route's ceiling, and a card without it is the card every morning had until today.
+   */
+  const corroboration = Date.now() - startedAt <= CORROBORATION_SKIP_AFTER_MS
+    ? await corroborateWatchList({
+      stories: unreportedSocial,
+      feeds,
+      now,
+      nextCandidateNumber: candidates.length + 1,
+      search: input.deps?.search,
+    })
+    : null
+  if (corroboration === null) {
+    console.warn('[morning-pack] corroboration skipped — pack allowance nearly spent', {
+      workspaceId: routine.client_workspace_id,
+      elapsedMs: Date.now() - startedAt,
+    })
+  }
+  const corroborated = corroboration?.candidates ?? []
+  const stillUnreported = unreportedSocial
+    .filter((story) => !corroboration?.confirmed.has(story))
+    .map((story) => {
+      const reportedBy = corroboration?.reportedBy.get(story)
+      return reportedBy ? { ...story, reportedBy } : story
+    })
+
+  // Yesterday's open leads close against a corroborated article as readily as against a feed's.
+  const resolvedLeads = resolveLeads(openLeads, [...corroborated, ...candidates], now)
   const headStarts = new Map(resolvedLeads.map((r) => [r.candidateId, r.headStart]))
 
   // Today's stories are remembered so they can be resolved on a later morning. Recorded AFTER the
-  // dismissal filter: a story the client has put aside is not one we are waiting on.
+  // dismissal filter: a story the client has put aside is not one we are waiting on. A story the
+  // web confirmed from the client's own publication is reported — it is not waiting either.
   await recordLeads(client, {
     workspaceId: routine.client_workspace_id,
-    stories: unreportedSocial,
+    stories: stillUnreported,
     openLeads,
     now,
   })
@@ -438,16 +482,25 @@ export async function assembleMorningPack(
     routineId: routine.id,
     workspaceId: routine.client_workspace_id,
     audience,
-    candidates: originated.candidates.map((candidate) => {
-      const byMeaning = reported.byCandidate.get(candidate.id)
-      // A lead from a previous morning knows when WE first saw the story; a meaning match today
-      // knows only the post's own time. The lead's credit is the better-founded one when both exist.
-      const headStart = headStarts.get(candidate.id) ?? byMeaning?.headStart
-      const withAgreement = byMeaning && !candidate.agreement ? { ...candidate, agreement: byMeaning.agreement } : candidate
-      return headStart ? { ...withAgreement, headStart } : withAgreement
-    }),
-    unreportedSocial,
+    candidates: [
+      // ⚠ FIRST. The prompt's candidate block is cut from the END when it is over budget, and a
+      // full feed pack fills it; appended, these would be exactly the stories dropped.
+      ...corroborated.map((candidate) => {
+        const headStart = headStarts.get(candidate.id) ?? candidate.headStart
+        return headStart ? { ...candidate, headStart } : candidate
+      }),
+      ...originated.candidates.map((candidate) => {
+        const byMeaning = reported.byCandidate.get(candidate.id)
+        // A lead from a previous morning knows when WE first saw the story; a meaning match today
+        // knows only the post's own time. The lead's credit is the better-founded one when both exist.
+        const headStart = headStarts.get(candidate.id) ?? byMeaning?.headStart
+        const withAgreement = byMeaning && !candidate.agreement ? { ...candidate, agreement: byMeaning.agreement } : candidate
+        return headStart ? { ...withAgreement, headStart } : withAgreement
+      }),
+    ],
+    unreportedSocial: stillUnreported,
     storiesMatchedByMeaning: reported.stories.size,
+    corroboratedCount: corroborated.length,
     resolvedLeads,
     feedsRead,
     unsearchedPlatforms,
@@ -466,7 +519,7 @@ export async function assembleMorningPack(
       offLimits: expandOffLimits(routine.off_limits),
       regulated,
     },
-    scanSummaries: [...scans.summaries, watched.summary],
+    scanSummaries: [...scans.summaries, watched.summary, ...(corroboration?.summary ? [corroboration.summary] : [])],
     maxPieces: maxPiecesForDay(routine, now),
     videoAllowed: !regulated,
     // ENG-561 — the client's own reel preference, read for the first time. See MorningPack.
@@ -475,7 +528,7 @@ export async function assembleMorningPack(
     creditsCharged: scans.creditsCharged,
     // Counted, not `scanSummaries.length`: the watched step files a summary even when it made no
     // vendor call at all, and one of the two is a spend record.
-    vendorCalls: scans.summaries.length + watched.vendorCalls,
+    vendorCalls: scans.summaries.length + watched.vendorCalls + (corroboration?.searched ?? 0),
   }
 }
 

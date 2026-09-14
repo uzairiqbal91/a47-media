@@ -52,6 +52,11 @@ vi.mock('../watched-story-beat', () => ({
 vi.mock('../watched-story-match', () => ({
   matchStoriesToPack: (...args: unknown[]) => matchStoriesToPack(...args),
 }))
+// The web search behind the watch-list corroboration. Mocked at the module so the 2,700-line
+// research module never loads here; a test that wants a result injects `deps.search`.
+vi.mock('@/lib/ai/research-topic', () => ({
+  tavilySearchWithStatus: vi.fn(async () => ({ sources: null, status: 'empty' })),
+}))
 
 const { assessPackThinness, expandOffLimits } = await import('../morning-pack')
 const { assembleMorningPack, loadFootageCandidates } = await import('../morning-pack-loader')
@@ -1372,5 +1377,113 @@ describe('a watch-list story the pack already carries, matched by meaning (ENG-6
     expect(pack.unreportedSocial).toHaveLength(1)
     expect(pack.storiesMatchedByMeaning).toBe(0)
     expect(pack.candidates[0]).not.toHaveProperty('agreement')
+  })
+})
+
+describe('a watch-list story the web proves (ENG-643 step 2)', () => {
+  const NOW = new Date('2026-09-14T14:20:00.000Z')
+  const bloombergPost = {
+    account: '@bloombergbusiness',
+    ownerConfirmed: true,
+    caption: "Some of the world's top hedge funds are opening offices in Greece — new tax breaks are drawing them in",
+    postUrl: 'https://instagram.com/p/greece',
+    postedAt: '2026-09-14T09:00:00.000Z',
+    postType: 'Sidecar',
+    engagement: 12_400,
+    likes: 12_000,
+    comments: 400,
+    views: null,
+  }
+  const article = {
+    title: 'Hedge Funds Open Greece Offices as Tax Breaks Draw Top Firms',
+    url: 'https://www.bloomberg.com/news/articles/2026-09-14/hedge-funds-open-greece-offices',
+    summary: "Some of the world's top hedge funds are opening offices in Greece, drawn by new tax breaks for high earners.",
+    source_name: 'bloomberg.com',
+    published_date: '2026-09-14T12:30:00.000Z',
+    key_facts: [],
+  }
+  const feedRow = {
+    source_slug: 'bloomberg-com-feeds-markets-news-rss',
+    name: 'Bloomberg (Markets)',
+    feed_url: 'https://www.bloomberg.com/feeds/markets/news.rss',
+    homepage_url: 'https://www.bloomberg.com',
+    tier: 'tier1',
+    enabled: true,
+    last_fetch_status: 'ok: 20 items',
+  }
+  const watching = () => routine({ cleared_footage_accounts: [{ platform: 'instagram', handle: '@bloombergbusiness', read_for_ideas: true, clips_allowed: false }] } as never)
+  const input = (search: unknown) => ({ routine: watching(), planDate: '2026-09-14', planId: 'p1', attempt: 1, now: NOW, deps: { search } as never })
+
+  beforeEach(() => {
+    listWorkspaceFeeds.mockResolvedValue([feedRow])
+    listFeedArticlesForWorkspace.mockResolvedValue([])
+    vi.mocked(readRecentPostsForAccount).mockReset()
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'ok', posts: [bloombergPost] } as never)
+  })
+
+  it('⚠ becomes a candidate at the FRONT of the pack, with the head start, and leaves the watch list', async () => {
+    const search = vi.fn<(query: string) => Promise<{ sources: typeof article[]; status: 'ok' }>>(async () => ({ sources: [article], status: 'ok' as const }))
+    const pack = await assembleMorningPack(stubClient(), input(search))
+
+    expect(pack.candidates[0]).toMatchObject({
+      id: 'c1',
+      publisher: 'Bloomberg (Markets)',
+      tier: 'tier1',
+      origin: 'corroborated',
+      feedArticleId: null,
+      headStart: { firstBy: '@bloombergbusiness', hours: 3, publisher: 'Bloomberg (Markets)' },
+    })
+    expect(pack.unreportedSocial).toEqual([])
+    expect(pack.corroboratedCount).toBe(1)
+    // The search is a vendor call the run made, counted with the scans and the account reads.
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'nothing_in_window', posts: [] } as never)
+    const without = await assembleMorningPack(stubClient(), input(search))
+    expect(pack.vendorCalls).toBe(without.vendorCalls + 1)
+    expect(pack.scanSummaries.find((s) => s.platform === 'web')).toMatchObject({
+      platform_label: 'The web',
+      status: 'ok',
+      note: 'searched 1 watch-list story; 1 confirmed by a publication you read',
+    })
+    // The search was asked about the story, as news, inside the window.
+    expect(search).toHaveBeenCalledTimes(1)
+    expect(search.mock.calls[0][0]).toMatch(/^bloombergbusiness Some of the world's top hedge funds/)
+  })
+
+  it('an outlet the client does not read is said ON the story, which stays in the watch list', async () => {
+    const reuters = { ...article, url: 'https://www.reuters.com/markets/hedge-funds-greece-2026-09-14/', source_name: 'reuters.com' }
+    const pack = await assembleMorningPack(stubClient(), input(vi.fn(async () => ({ sources: [reuters], status: 'ok' as const }))))
+    expect(pack.candidates).toEqual([])
+    expect(pack.unreportedSocial).toHaveLength(1)
+    expect(pack.unreportedSocial?.[0].reportedBy).toMatchObject({ url: reuters.url })
+    expect(pack.corroboratedCount).toBe(0)
+  })
+
+  it('a failed search is a failure on the receipt, never "nothing found", and the story stays', async () => {
+    const pack = await assembleMorningPack(stubClient(), input(vi.fn(async () => ({ sources: null, status: 'unavailable' as const }))))
+    expect(pack.unreportedSocial).toHaveLength(1)
+    expect(pack.scanSummaries.find((s) => s.platform === 'web')).toMatchObject({ status: 'error: the search was unavailable' })
+    expect(pack.scanSummaries.find((s) => s.platform === 'web')?.note).toBe('1 watch-list story could not be searched')
+  })
+
+  it('⚠ is skipped when the pack has already spent its allowance — no search, no line, nothing lost', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+    // The meaning judge is the last step before the search; while it "runs", the clock jumps.
+    matchStoriesToPack.mockImplementation(async () => {
+      vi.setSystemTime(new Date(NOW.getTime() + 80_000))
+      return { matched: new Map(), failedOpen: false }
+    })
+    const search = vi.fn(async () => ({ sources: [article], status: 'ok' as const }))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const pack = await assembleMorningPack(stubClient(), input(search))
+      expect(search).not.toHaveBeenCalled()
+      expect(pack.unreportedSocial).toHaveLength(1)
+      expect(pack.scanSummaries.some((s) => s.platform === 'web')).toBe(false)
+      expect(warn).toHaveBeenCalledWith('[morning-pack] corroboration skipped — pack allowance nearly spent', expect.objectContaining({ workspaceId: 'ws-1' }))
+    } finally {
+      warn.mockRestore()
+      vi.useRealTimers()
+    }
   })
 })

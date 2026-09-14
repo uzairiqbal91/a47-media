@@ -570,7 +570,9 @@ function buildPackContext(pack: MorningPack): PlanContext {
     holiday_note: pack.calendar.holidayNote ?? undefined,
     scan_summaries: pack.scanSummaries,
     candidate_count: pack.candidates.length,
-    feed_article_count: pack.candidates.length,
+    // ENG-643 — the corroborated stories at the front are articles, not feed rows; the receipt's
+    // "N stories from your publications" must not count them.
+    feed_article_count: pack.candidates.length - (pack.corroboratedCount ?? 0),
     // ENG-556 — the research receipt. Recorded on the PLAN rather than re-derived by the card,
     // because it is a statement about one morning: the feeds may be edited an hour later and the
     // card would then explain today's picks with tomorrow's settings. `planContextSchema` is
@@ -589,8 +591,9 @@ function buildPackContext(pack: MorningPack): PlanContext {
     // `.loose()` on `planContextSchema` keeps these: they are the run's own working, not columns.
     lead_count: pack.leads.length,
     footage_count: pack.footage.length,
-    // ENG-643 — the meaning judge's count, so the step is measurable morning by morning.
+    // ENG-643 — the two steps' counts, so each is measurable morning by morning.
     matched_by_meaning: pack.storiesMatchedByMeaning ?? 0,
+    corroborated_count: pack.corroboratedCount ?? 0,
     feed_health: pack.feedHealth,
     video_allowed: pack.videoAllowed,
     // ENG-561 — recorded so "why was there no reel?" is answerable from the row. Without it,

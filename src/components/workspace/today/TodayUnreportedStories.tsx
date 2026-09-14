@@ -176,6 +176,22 @@ export function TodayUnreportedStories({
                 {story.accounts.length} of your accounts have this
               </p>
             )}
+            {/* ENG-643 — the press has it, but not a publication this newsroom reads, so it cannot
+                be made from here. Said, with the link, rather than left looking unreported. */}
+            {story.reportedBy && (
+              <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+                Reported by{' '}
+                <a
+                  href={story.reportedBy.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-foreground underline underline-offset-2"
+                >
+                  {story.reportedBy.publisher}
+                </a>
+                {' '}— not a publication you read, so I cannot make it from there.
+              </p>
+            )}
           </li>
         ))}
       </ul>

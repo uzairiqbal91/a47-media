@@ -254,6 +254,12 @@ export interface MorningPack {
    * are not in `unreportedSocial`; the count is what makes the step measurable on the plan row.
    */
   storiesMatchedByMeaning?: number
+  /**
+   * ENG-643 (U5, step 2) — how many candidates at the FRONT of the list are watch-list stories the
+   * web found reported by one of the client's own publications. They are real articles with
+   * citable URLs; they are not feed articles, and the receipt's feed count must not claim them.
+   */
+  corroboratedCount?: number
 
   /**
    * ENG-606 step 4 — leads the press caught up with this morning.
