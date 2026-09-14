@@ -71,6 +71,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { blockedByCancelledPlanItem } from '@/lib/editorial/sweep/approve-from-plan'
 import {
   APPROVAL_REQUIRED_MESSAGE,
   blockedByApprovalGate,
@@ -436,6 +437,16 @@ export async function preparePublish(
     return refuse('approval_gate', 'approval', approval.blocked, {
       status: 400,
       body: { error: approval.blocked },
+    })
+  }
+
+  // ENG-635 — Today stop (or any cancelled plan row) must refuse a still-plan-stamped approval.
+  // Beside the gate, not inside it: workspace-id / regulated rules stay untouched.
+  const cancelled = await blockedByCancelledPlanItem(service, contentOutputId)
+  if (cancelled) {
+    return refuse('approval_gate', 'approval', cancelled, {
+      status: 400,
+      body: { error: cancelled },
     })
   }
 

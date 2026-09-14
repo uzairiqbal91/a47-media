@@ -419,6 +419,21 @@ describe('a socially published piece reads as Published', () => {
     expect(screen.getByRole('button', { name: 'Publish' })).toBeInTheDocument()
   })
 
+  it('does NOT offer Publish on a draft (ENG-635 — Today stop returns the piece here)', () => {
+    render(
+      <ContentFeedItem
+        item={item({ reviewStatus: 'draft', sociallyPublished: false })}
+        workspaceId="ws-1"
+        onApprove={() => {}}
+        onReject={() => {}}
+        onPublish={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+
+    expect(screen.queryByRole('button', { name: 'Publish' })).toBeNull()
+  })
+
   it('does not override a REJECTED piece', () => {
     // A rejected piece that somehow carries a completed post is a contradiction worth seeing rather
     // than smoothing over — but the override only ever fires on an explicit `true`, so the rejected

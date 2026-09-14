@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { OAUTH_TOKENS_BUCKET, downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
+import { blockedByCancelledPlanItem } from "@/lib/editorial/sweep/approve-from-plan"
 import { APPROVAL_REQUIRED_MESSAGE, blockedByApprovalGate, verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import { isRegulatedWorkspace } from "@/lib/compliance/regulated"
 import { assertPublishAllowed, publishBlockedToHttp } from "@/lib/compliance/publish-guard"
@@ -203,6 +204,8 @@ export async function POST(req: NextRequest) {
       isRegulatedWorkspace(serviceClient, wsId),
     )
     if (approval.blocked) return NextResponse.json({ error: approval.blocked }, { status: 400 })
+    const cancelled = await blockedByCancelledPlanItem(serviceClient, String(content_output_id))
+    if (cancelled) return NextResponse.json({ error: cancelled }, { status: 400 })
 
     // ENG-185: judge the segment that CARRIES THE IMAGE, not the concatenation.
     //

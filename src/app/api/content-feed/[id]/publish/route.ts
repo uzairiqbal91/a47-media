@@ -13,6 +13,7 @@ import {
   carouselRequiresQaEvidence,
   readCarouselQaFromCarouselCopy,
 } from '@/lib/content/carousel-qa-snapshot'
+import { blockedByCancelledPlanItem } from '@/lib/editorial/sweep/approve-from-plan'
 
 // The publish-time claim check runs an LLM judge INSIDE this request. ENG-171 moved that judge to
 // a reasoning model with its own 60s per-call ceiling (`CLAIM_CHECK_TIMEOUT_MS`), measured at ~11s
@@ -129,6 +130,11 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       { error: 'This content must be approved before it can be published.' },
       { status: 400 },
     )
+  }
+
+  const cancelled = await blockedByCancelledPlanItem(service, co.id)
+  if (cancelled) {
+    return NextResponse.json({ error: cancelled }, { status: 400 })
   }
 
   // Gated on the RENDERER, not on "has slides" — see `carouselRequiresQaEvidence`. Spelling the

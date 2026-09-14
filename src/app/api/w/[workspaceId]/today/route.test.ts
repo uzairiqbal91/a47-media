@@ -60,6 +60,11 @@ vi.mock('@/lib/editorial/footage-supply', () => ({
   FOOTAGE_EDITABLE_FROM: ['pending', 'held', 'queued'],
 }))
 
+const withdrawApprovalFromPlanMock = vi.fn(async (..._a: unknown[]) => ({ withdrawn: false, reason: 'not_found' }))
+vi.mock('@/lib/editorial/sweep/approve-from-plan', () => ({
+  withdrawApprovalFromPlan: (...a: unknown[]) => withdrawApprovalFromPlanMock(...a),
+}))
+
 import { GET } from './route'
 import { POST as decide } from './decide/route'
 import { POST as confirm } from './confirm/route'
@@ -337,6 +342,7 @@ describe('POST /today/items/[itemId]/drop', () => {
     expect(res.status).toBe(409)
     expect((await res.json()).code).toBe('already_published')
     expect(transitionItemExecutionMock).not.toHaveBeenCalled()
+    expect(withdrawApprovalFromPlanMock).not.toHaveBeenCalled()
   })
 
   it('names every pre-publish state as droppable — including `held`', async () => {
@@ -368,6 +374,7 @@ describe('POST /today/items/[itemId]/drop', () => {
     expect(res.status).toBe(409)
     expect((await res.json()).code).toBe('already_gone')
     expect(recordEventMock).not.toHaveBeenCalled()
+    expect(withdrawApprovalFromPlanMock).not.toHaveBeenCalled()
   })
 
   it('writes an audit row when it really did stop something', async () => {
@@ -382,6 +389,52 @@ describe('POST /today/items/[itemId]/drop', () => {
       actorKind: 'human',
       actorUserId: USER,
     })
+    expect(withdrawApprovalFromPlanMock).not.toHaveBeenCalled()
+  })
+
+  it('withdraws the plan stamp after a successful drop of a made piece', async () => {
+    authorized({
+      daily_plan_items: {
+        id: ITEM,
+        plan_id: PLAN,
+        client_workspace_id: WS,
+        execution_status: 'made',
+        headline: 'H',
+        content_output_id: 'out-1',
+      },
+    })
+    transitionItemExecutionMock.mockResolvedValue({ id: ITEM })
+    withdrawApprovalFromPlanMock.mockResolvedValue({ withdrawn: true })
+
+    const res = await drop(jsonReq({}), { params: itemParams })
+    expect(res.status).toBe(200)
+    expect(withdrawApprovalFromPlanMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        planId: PLAN,
+        itemId: ITEM,
+        workspaceId: WS,
+        contentOutputId: 'out-1',
+        actorUserId: USER,
+      }),
+    )
+  })
+
+  it('does not touch content_outputs when the piece was never made', async () => {
+    authorized({
+      daily_plan_items: {
+        id: ITEM,
+        plan_id: PLAN,
+        client_workspace_id: WS,
+        execution_status: 'queued',
+        headline: 'H',
+        content_output_id: null,
+      },
+    })
+    transitionItemExecutionMock.mockResolvedValue({ id: ITEM })
+
+    await drop(jsonReq({}), { params: itemParams })
+    expect(withdrawApprovalFromPlanMock).not.toHaveBeenCalled()
   })
 })
 

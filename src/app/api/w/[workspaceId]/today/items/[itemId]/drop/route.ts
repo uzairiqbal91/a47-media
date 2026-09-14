@@ -44,6 +44,7 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { recordEvent, transitionItemExecution } from '@/lib/editorial/plan-store'
+import { withdrawApprovalFromPlan } from '@/lib/editorial/sweep/approve-from-plan'
 import type { ItemExecutionStatus } from '@/lib/editorial/types'
 import type { DailyPlanItemRow } from '@/types/database'
 
@@ -101,7 +102,7 @@ export async function POST(_req: NextRequest, { params }: Params) {
 
   const { data: existing, error: readError } = await actor.client
     .from('daily_plan_items')
-    .select('id, plan_id, client_workspace_id, kind, headline, execution_status')
+    .select('id, plan_id, client_workspace_id, kind, headline, execution_status, content_output_id')
     .eq('id', itemId)
     .eq('client_workspace_id', workspaceId)
     .maybeSingle()
@@ -114,7 +115,13 @@ export async function POST(_req: NextRequest, { params }: Params) {
 
   const row = existing as Pick<
     DailyPlanItemRow,
-    'id' | 'plan_id' | 'client_workspace_id' | 'kind' | 'headline' | 'execution_status'
+    | 'id'
+    | 'plan_id'
+    | 'client_workspace_id'
+    | 'kind'
+    | 'headline'
+    | 'execution_status'
+    | 'content_output_id'
   >
 
   if (row.execution_status === 'published') {
@@ -156,6 +163,24 @@ export async function POST(_req: NextRequest, { params }: Params) {
       actorUserId: actor.actorUserId,
       payload: { from: row.execution_status, headline: row.headline, source: 'today_card' },
     })
+
+    // ENG-635: the plan row is cancelled; the Library reads `content_outputs.review_status`.
+    // Withdraw the plan stamp after the CAS, never before — a failed withdraw must not undo the
+    // stop. Skip when nothing was made yet, and when the piece was already handing off to Post
+    // for Me (`publishing`): that write may already have left.
+    if (row.content_output_id && row.execution_status !== 'publishing') {
+      try {
+        await withdrawApprovalFromPlan(actor.client, {
+          planId: row.plan_id,
+          itemId,
+          workspaceId,
+          contentOutputId: row.content_output_id,
+          actorUserId: actor.actorUserId,
+        })
+      } catch (err) {
+        console.error('[today/drop] withdraw plan approval failed', { itemId, err })
+      }
+    }
 
     return NextResponse.json({ stopped: true, item: stopped })
   } catch (err) {

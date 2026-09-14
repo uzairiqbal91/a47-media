@@ -327,6 +327,12 @@ export const PLAN_EVENT_TYPES = [
    * whether the piece was auto-approved — this is the audit trail for the D5 reversal.
    */
   'approved_from_plan',
+  /**
+   * ENG-635: Today stop withdrew a plan stamp on `content_outputs.review_status`
+   * (`approved` → `draft`). Same CAS + audit posture as `approved_from_plan`. Not written when a
+   * later Library Approve owns the row, or when the piece had already left (`published`).
+   */
+  'withdrawn_from_plan',
   /** ENG-534: the agent turn or the compositor failed, or the reaper found the piece stuck. */
   'execution_failed',
   'scheduled',

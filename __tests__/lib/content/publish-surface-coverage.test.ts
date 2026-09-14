@@ -35,6 +35,12 @@ vi.mock('@/lib/social/verify-ownership', () => ({
   blockedByApprovalGate: vi.fn(async () => ({ blocked: null, exemptedAsRegulated: false })),
   APPROVAL_REQUIRED_MESSAGE: 'This piece must be approved in the client workspace before it can be published.',
 }))
+// ENG-635 — this file stubs editorial gates open so it can prove the SOURCE / claim
+// gates. The cancelled-plan helper is a real DB lookup; leave it open here.
+vi.mock('@/lib/editorial/sweep/approve-from-plan', async (io) => ({
+  ...(await io<typeof import('@/lib/editorial/sweep/approve-from-plan')>()),
+  blockedByCancelledPlanItem: vi.fn(async () => null),
+}))
 vi.mock('@/lib/compliance/publish-guard', async (io) => ({
   ...(await io<typeof import('@/lib/compliance/publish-guard')>()),
   assertPublishAllowed: vi.fn(),
@@ -856,6 +862,19 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
 
   it('every platform-submitting route wires the editorial approval gate', () => {
     const offenders = platformRoutes.filter((f) => !APPROVAL_GATE_MARKER.test(fs.readFileSync(f, 'utf8')))
+    expect(offenders.map(label)).toEqual([])
+  })
+
+  // ENG-635 — a cancelled plan item must not stay publishable through an unguarded surface.
+  // Same backreference shape as the approval gate: the import alone is not enough.
+  const CANCELLED_PLAN_MARKER =
+    /const\s+(\w+)\s*=\s*await\s+blockedByCancelledPlanItem\s*\([\s\S]{0,200}?if\s*\(\s*\1\s*\)/
+
+  it('every platform-submitting route and the content-feed dry-run refuse a cancelled plan stamp', () => {
+    const dryRun = path.join(process.cwd(), 'src/app/api/content-feed/[id]/publish/route.ts')
+    const offenders = [...platformRoutes, dryRun].filter(
+      (f) => !CANCELLED_PLAN_MARKER.test(fs.readFileSync(f, 'utf8')),
+    )
     expect(offenders.map(label)).toEqual([])
   })
 })

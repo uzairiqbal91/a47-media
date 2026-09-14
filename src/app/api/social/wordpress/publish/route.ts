@@ -6,6 +6,7 @@ import { publishToWordPress, type WordPressFeaturedImage } from '@/lib/social/wo
 import { extractWordPressContent, extractWordPressImageUrl } from '@/lib/social/wordpress/wordpress-content'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { recordPublishRefusal } from '@/lib/content/publish-refusals'
+import { blockedByCancelledPlanItem } from '@/lib/editorial/sweep/approve-from-plan'
 import { APPROVAL_REQUIRED_MESSAGE, blockedByApprovalGate } from '@/lib/social/verify-ownership'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { beginPublishing } from '@/lib/compliance/publish-state'
@@ -182,6 +183,10 @@ export async function POST(req: NextRequest) {
     const approval = await blockedByApprovalGate(details, (wsId) => isRegulatedWorkspace(service, wsId))
     if (approval.blocked) {
       return NextResponse.json({ error: approval.blocked }, { status: 400 })
+    }
+    const cancelled = await blockedByCancelledPlanItem(service, details.id)
+    if (cancelled) {
+      return NextResponse.json({ error: cancelled }, { status: 400 })
     }
 
     // Publish-time claim check (U8 / AE7): this route ships the FULL article body to a live blog, so

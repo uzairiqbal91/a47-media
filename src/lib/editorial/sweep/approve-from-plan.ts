@@ -153,3 +153,233 @@ async function recordApproval(
     },
   })
 }
+
+/**
+ * ENG-635 — take back a plan stamp when the client stops the piece on Today.
+ *
+ * Today stop WINS over `approved_from_plan`. It does NOT override a later explicit Library Approve
+ * (`POST /api/content-feed/[id]/review`), which rewrites `reviewed_at` after the stamp event.
+ * Never writes `rejected`. Never touches `published`. The CAS is `approved` → `draft` only.
+ */
+export type WithdrawSkipReason =
+  | 'not_found'
+  | 'already_left'
+  | 'not_approved'
+  | 'not_plan_stamped'
+  | 'later_human_approve'
+  | 'cas_miss'
+
+export type WithdrawOutcome =
+  | { withdrawn: true }
+  | { withdrawn: false; reason: WithdrawSkipReason; currentStatus?: string | null }
+
+export const PLAN_CANCELLED_PUBLISH_MESSAGE =
+  'This piece was stopped on Today and is no longer approved to publish.'
+
+interface PlanStamp {
+  createdAt: string
+}
+
+/**
+ * Latest `approved_from_plan` that actually stamped this output.
+ *
+ * A later `stamped: false` (re-run, already_decided) must not hide the stamp that wrote `approved`.
+ * `payload->>stamped` is PostgREST's jsonb-as-text accessor — FakeSupabase models it the same way.
+ */
+async function latestStampedPlanApproval(
+  service: SupabaseClient,
+  params: { itemId: string; contentOutputId: string },
+): Promise<PlanStamp | null> {
+  const { data, error } = await service
+    .from('daily_plan_events')
+    .select('created_at, payload')
+    .eq('item_id', params.itemId)
+    .eq('event_type', 'approved_from_plan')
+    .eq('payload->>stamped', 'true')
+    .eq('payload->>content_output_id', params.contentOutputId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+
+  if (error) throw new Error(`approved_from_plan lookup failed: ${error.message}`)
+  const createdAt = (data as { created_at?: string } | null)?.created_at
+  return createdAt ? { createdAt } : null
+}
+
+function isLaterHumanApprove(reviewedAt: string | null | undefined, stampCreatedAt: string): boolean {
+  return Boolean(reviewedAt && reviewedAt > stampCreatedAt)
+}
+
+async function isStillPlanStampedApproval(
+  service: SupabaseClient,
+  params: {
+    itemId: string
+    contentOutputId: string
+    reviewStatus: string | null
+    reviewedAt: string | null
+  },
+): Promise<boolean> {
+  if (params.reviewStatus !== 'approved') return false
+  const stamp = await latestStampedPlanApproval(service, params)
+  if (!stamp) return false
+  if (isLaterHumanApprove(params.reviewedAt, stamp.createdAt)) return false
+  return true
+}
+
+export async function withdrawApprovalFromPlan(
+  service: SupabaseClient,
+  params: {
+    planId: string
+    itemId: string
+    workspaceId: string
+    contentOutputId: string
+    actorUserId?: string | null
+  },
+): Promise<WithdrawOutcome> {
+  const { itemId, contentOutputId } = params
+
+  const { data: output, error } = await service
+    .from('content_outputs')
+    .select('id, review_status, reviewed_at')
+    .eq('id', contentOutputId)
+    .maybeSingle()
+
+  if (error) throw new Error(`content_outputs withdraw read failed: ${error.message}`)
+
+  const current = output as { review_status?: string | null; reviewed_at?: string | null } | null
+  const currentStatus = current?.review_status ?? null
+
+  if (!current) {
+    await recordWithdraw(service, params, { withdrawn: false, reason: 'not_found' })
+    return { withdrawn: false, reason: 'not_found' }
+  }
+
+  if (currentStatus === 'published') {
+    await recordWithdraw(service, params, { withdrawn: false, reason: 'already_left', currentStatus })
+    return { withdrawn: false, reason: 'already_left', currentStatus }
+  }
+
+  if (currentStatus !== 'approved') {
+    await recordWithdraw(service, params, { withdrawn: false, reason: 'not_approved', currentStatus })
+    return { withdrawn: false, reason: 'not_approved', currentStatus }
+  }
+
+  const stamp = await latestStampedPlanApproval(service, { itemId, contentOutputId })
+  if (!stamp) {
+    await recordWithdraw(service, params, { withdrawn: false, reason: 'not_plan_stamped', currentStatus })
+    return { withdrawn: false, reason: 'not_plan_stamped', currentStatus }
+  }
+
+  if (isLaterHumanApprove(current.reviewed_at, stamp.createdAt)) {
+    await recordWithdraw(service, params, {
+      withdrawn: false,
+      reason: 'later_human_approve',
+      currentStatus,
+    })
+    return { withdrawn: false, reason: 'later_human_approve', currentStatus }
+  }
+
+  const { data, error: casError } = await service
+    .from('content_outputs')
+    .update({ review_status: 'draft' })
+    .eq('id', contentOutputId)
+    .eq('review_status', 'approved')
+    .select('id, review_status')
+    .maybeSingle()
+
+  if (casError) throw new Error(`content_outputs withdraw write failed: ${casError.message}`)
+
+  if (data) {
+    await recordWithdraw(service, params, { withdrawn: true })
+    return { withdrawn: true }
+  }
+
+  await recordWithdraw(service, params, { withdrawn: false, reason: 'cas_miss', currentStatus })
+  return { withdrawn: false, reason: 'cas_miss', currentStatus }
+}
+
+/**
+ * Refuse a manual publish when the linked plan item is cancelled AND the approval is still the
+ * plan stamp. A later Library Approve is allowed to publish. `published` has already left.
+ *
+ * Lives beside `blockedByApprovalGate`, not inside it: that helper is a pure `review_status` /
+ * regulated check keyed on server-owned `client_workspace_id` and must stay that.
+ */
+export async function blockedByCancelledPlanItem(
+  service: SupabaseClient,
+  contentOutputId: string,
+): Promise<string | null> {
+  try {
+    if (typeof service?.from !== 'function') return null
+
+    const { data: cancelled, error } = await service
+      .from('daily_plan_items')
+      .select('id')
+      .eq('content_output_id', contentOutputId)
+      .eq('execution_status', 'cancelled')
+      .maybeSingle()
+
+    if (error) {
+      console.error('[cancelled-plan-gate] item lookup failed', {
+        contentOutputId,
+        error: error.message,
+      })
+      return null
+    }
+    if (!cancelled) return null
+
+    const { data: output, error: outputError } = await service
+      .from('content_outputs')
+      .select('id, review_status, reviewed_at')
+      .eq('id', contentOutputId)
+      .maybeSingle()
+
+    if (outputError) {
+      console.error('[cancelled-plan-gate] output lookup failed', {
+        contentOutputId,
+        error: outputError.message,
+      })
+      return null
+    }
+
+    const row = output as { review_status?: string | null; reviewed_at?: string | null } | null
+    if (!row) return null
+    if (row.review_status === 'published') return null
+    if (row.review_status !== 'approved') return null
+
+    const stillStamped = await isStillPlanStampedApproval(service, {
+      itemId: String((cancelled as { id: string }).id),
+      contentOutputId,
+      reviewStatus: row.review_status,
+      reviewedAt: row.reviewed_at ?? null,
+    })
+    return stillStamped ? PLAN_CANCELLED_PUBLISH_MESSAGE : null
+  } catch (err) {
+    console.error('[cancelled-plan-gate] lookup failed', { contentOutputId, err })
+    return null
+  }
+}
+
+async function recordWithdraw(
+  service: SupabaseClient,
+  params: { planId: string; itemId: string; workspaceId: string; contentOutputId: string; actorUserId?: string | null },
+  outcome:
+    | { withdrawn: true }
+    | { withdrawn: false; reason: WithdrawSkipReason; currentStatus?: string | null },
+): Promise<void> {
+  await recordEvent(service, {
+    planId: params.planId,
+    itemId: params.itemId,
+    workspaceId: params.workspaceId,
+    eventType: 'withdrawn_from_plan',
+    actorKind: 'system',
+    actorUserId: params.actorUserId ?? null,
+    payload: {
+      content_output_id: params.contentOutputId,
+      withdrawn: outcome.withdrawn,
+      ...(outcome.withdrawn
+        ? {}
+        : { skip_reason: outcome.reason, current_review_status: outcome.currentStatus ?? null }),
+    },
+  })
+}
