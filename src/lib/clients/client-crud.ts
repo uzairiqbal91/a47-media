@@ -130,6 +130,7 @@ export async function listClientWorkspaces(
   const { data: workspaces, error } = await client
     .from('client_workspaces')
     .select(LIST_COLUMNS)
+    .eq('workspace_kind', 'standard')
     .is('archived_at', null)
 
   if (error) {

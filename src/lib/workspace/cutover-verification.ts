@@ -69,6 +69,7 @@ export async function verifyCutoverReadiness(
   const { count: workspaceCount } = await client
     .from('client_workspaces')
     .select('*', { count: 'exact', head: true })
+    .eq('workspace_kind', 'standard')
     .is('archived_at', null)
 
   return {

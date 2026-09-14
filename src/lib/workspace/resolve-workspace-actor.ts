@@ -64,6 +64,7 @@ export interface ResolveWorkspaceActorOptions {
 
 export interface WorkspaceActorRow {
   id: string
+  workspace_kind: 'standard'
   name: string
   slug: string
   created_by: string
@@ -82,7 +83,7 @@ export interface WorkspaceActorRow {
 }
 
 const WORKSPACE_COLUMNS =
-  'id, name, slug, created_by, lens_id, brand_kit_id, agent_config, archived_at, onboarding_status, content_language, content_languages'
+  'id, workspace_kind, name, slug, created_by, lens_id, brand_kit_id, agent_config, archived_at, onboarding_status, content_language, content_languages'
 
 /**
  * @returns
@@ -128,6 +129,9 @@ export async function resolveWorkspaceActor(
   }
 
   const row = workspace as unknown as WorkspaceActorRow
+  if (row.workspace_kind !== 'standard') {
+    return { ok: false, reason: 'workspace_not_found' }
+  }
 
   // Owner path first: it needs no RPC, and it is the common case for the
   // self-serve workspaces auto-created at signup.

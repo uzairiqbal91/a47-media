@@ -43,6 +43,7 @@ export async function archiveWorkspace(
     .from('client_workspaces')
     .select('id, archived_at')
     .eq('id', params.workspaceId)
+    .eq('workspace_kind', 'standard')
     .maybeSingle()
 
   if (readErr) {
@@ -95,6 +96,7 @@ export async function unarchiveWorkspace(
     .from('client_workspaces')
     .select('id, archived_at')
     .eq('id', params.workspaceId)
+    .eq('workspace_kind', 'standard')
     .maybeSingle()
 
   if (readErr) {
@@ -165,6 +167,7 @@ export async function listArchivedWorkspaces(
   const { data: workspaces, error } = await client
     .from('client_workspaces')
     .select('id, name, slug, am_user_id, archived_at, lens_id')
+    .eq('workspace_kind', 'standard')
     .not('archived_at', 'is', null)
     .order('archived_at', { ascending: false })
 

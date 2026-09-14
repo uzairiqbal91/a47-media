@@ -80,6 +80,7 @@ export async function migratePublisherToWorkspaces(
       .from('client_workspaces')
       .select('id')
       .eq('lens_id', lens.id)
+      .eq('workspace_kind', 'standard')
       .eq('created_by', publisherId)
       .is('archived_at', null)
       .limit(1)
@@ -256,6 +257,7 @@ export async function migratePublisherToWorkspaces(
     await client
       .from('client_workspaces')
       .update({ brand_kit_id: brandKit.id })
+      .eq('workspace_kind', 'standard')
       .eq('created_by', publisherId)
       .is('brand_kit_id', null)
   }

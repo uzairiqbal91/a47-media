@@ -214,6 +214,7 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
   const { data: workspaceRows, error: workspaceErr } = await service
     .from('client_workspaces')
     .select('id, name')
+    .eq('workspace_kind', 'standard')
     .is('archived_at', null)
     .eq('is_personal', false)
 

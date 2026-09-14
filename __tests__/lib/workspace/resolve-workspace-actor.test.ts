@@ -43,7 +43,7 @@ function makeMockClient(opts: MockOpts) {
       : opts.workspace
 
   const single = vi.fn().mockResolvedValue({
-    data: workspace,
+    data: workspace ? { workspace_kind: 'standard', ...workspace } : workspace,
     error: opts.workspaceError ?? (workspace ? null : { code: 'PGRST116', message: 'no rows' }),
   })
   const is = vi.fn().mockReturnValue({ single })
@@ -60,6 +60,21 @@ function makeMockClient(opts: MockOpts) {
 beforeEach(() => vi.clearAllMocks())
 
 describe('resolveWorkspaceActor', () => {
+  it.each([CREATOR_ID, OTHER_STAFF_ID])('rejects preview anchors for actor %s before owner/staff authorization', async (actor) => {
+    const mock = makeMockClient({ isStaff: true, workspace: {
+      id: WORKSPACE_ID, created_by: CREATOR_ID, workspace_kind: 'mission_control_preview',
+    } })
+    const result = await resolveWorkspaceActor(WORKSPACE_ID, actor, mock as never)
+    expect(result).toEqual({ ok: false, reason: 'workspace_not_found' })
+    expect(mock.rpc).not.toHaveBeenCalled()
+  })
+
+  it.each([null, undefined, 'unknown'])('fails closed for an unrecognized workspace kind %s', async (workspace_kind) => {
+    const mock = makeMockClient({ workspace: { id: WORKSPACE_ID, created_by: CREATOR_ID, workspace_kind } })
+    expect(await resolveWorkspaceActor(WORKSPACE_ID, CREATOR_ID, mock as never))
+      .toEqual({ ok: false, reason: 'workspace_not_found' })
+  })
+
   it('authorizes the creator without needing an is_staff round-trip', async () => {
     const mock = makeMockClient({ isStaff: false })
     vi.mocked(createServiceClient).mockResolvedValue(mock as never)

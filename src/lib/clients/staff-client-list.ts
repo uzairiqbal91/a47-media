@@ -75,6 +75,7 @@ export async function listStaffClientWorkspaces(
   const { data: rows, error } = await service
     .from('client_workspaces')
     .select('id, name, slug, lens_id, onboarding_status, is_personal, is_test')
+    .eq('workspace_kind', 'standard')
     .is('archived_at', null)
     .order('created_at', { ascending: false })
 

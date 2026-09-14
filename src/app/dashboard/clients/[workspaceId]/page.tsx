@@ -27,6 +27,7 @@ export default async function ClientDetailRedirectPage({ params }: Params) {
     .from('client_workspaces')
     .select('id, onboarding_status')
     .eq('id', workspaceId)
+    .eq('workspace_kind', 'standard')
     .is('archived_at', null)
     .maybeSingle()
 

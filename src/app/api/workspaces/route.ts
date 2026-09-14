@@ -29,6 +29,7 @@ export async function GET() {
         published_count
       )
     `)
+    .eq('workspace_kind', 'standard')
     .is('archived_at', null)
     .order('created_at', { ascending: false })
 

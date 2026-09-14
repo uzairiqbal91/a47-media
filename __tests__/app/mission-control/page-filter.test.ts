@@ -72,8 +72,17 @@ const publishersTerminal = vi.fn()
 
 const workspacesChain = {
   select: vi.fn().mockReturnThis(),
+  eq: vi.fn().mockReturnThis(),
   is: vi.fn().mockReturnThis(),
-  order: vi.fn().mockImplementation(() => workspacesTerminal()),
+  order: vi.fn().mockImplementation(async () => {
+    const result = await workspacesTerminal()
+    return {
+      ...result,
+      data: result.data?.filter((row: Record<string, unknown>) => workspacesChain.eq.mock.calls.every(
+        ([column, value]) => (column === 'workspace_kind' ? row[column] ?? 'standard' : row[column as string]) === value,
+      )),
+    }
+  }),
 }
 
 const publishersChain = {
@@ -313,6 +322,16 @@ describe('/mission-control — the launchpad query', () => {
 })
 
 describe('/mission-control — access', () => {
+  it('source-filters preview anchors before loading launchpad client content', async () => {
+    asStaff()
+    workspacesTerminal.mockResolvedValue({ data: [
+      workspace({ id: 'live' }),
+      workspace({ id: 'preview', workspace_kind: 'mission_control_preview' }),
+    ], error: null })
+    const model = propsOf(await MissionControlPage()).model!
+    expect(model.live.map((row) => row.id)).toEqual(['live'])
+    expect(workspacesChain.eq).toHaveBeenCalledWith('workspace_kind', 'standard')
+  })
   it.each([
     [false, null, '__REDIRECT__:/mission-control/preview'],
     [null, { message: 'connection reset' }, 'Unable to verify Mission Control access'],

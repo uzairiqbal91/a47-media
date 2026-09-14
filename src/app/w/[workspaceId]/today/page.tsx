@@ -58,6 +58,7 @@ export default async function WorkspaceTodayPage({ params, searchParams }: Props
     .from('client_workspaces')
     .select('id, created_by')
     .eq('id', workspaceId)
+    .eq('workspace_kind', 'standard')
     .is('archived_at', null)
     .maybeSingle()
 

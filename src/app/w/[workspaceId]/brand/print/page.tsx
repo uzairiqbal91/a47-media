@@ -53,6 +53,7 @@ export default async function BrandBookPrintPage({ params, searchParams }: Props
     .from('client_workspaces')
     .select('id, name, created_by, onboarding_status')
     .eq('id', workspaceId)
+    .eq('workspace_kind', 'standard')
     .is('archived_at', null)
     .maybeSingle()
 

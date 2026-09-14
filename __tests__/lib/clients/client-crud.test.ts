@@ -84,7 +84,7 @@ function makeListMock(opts: {
     data: opts.workspaces,
     error: opts.workspaceError ?? null,
   })
-  const wsSelect = vi.fn().mockReturnValue({ is: wsIs })
+  const wsSelect = vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ is: wsIs }) })
 
   // 2. publishers: .from(...).select(...).in('id', [...]) → returns rows
   const pubIn = vi.fn().mockResolvedValue({

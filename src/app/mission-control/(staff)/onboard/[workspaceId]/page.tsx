@@ -125,6 +125,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
     .from('client_workspaces')
     .select('*')
     .eq('id', workspaceId)
+    .eq('workspace_kind', 'standard')
     .is('archived_at', null)
     .single()
   if (!workspaceData) {

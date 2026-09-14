@@ -39,6 +39,7 @@ function ws(overrides: Record<string, unknown> = {}) {
     slug: 'live',
     lens_id: LENS_DEFINITIVE,
     onboarding_status: 'onboarded',
+    workspace_kind: 'standard',
     ...overrides,
   }
 }
@@ -53,17 +54,18 @@ interface Fixture {
 
 function makeService(fx: Fixture) {
   const build = (table: string) => {
+    let rows = fx.workspaces ?? []
     const b: Record<string, unknown> = {}
     const chain = () => b
     b.select = chain
     b.is = chain
     b.order = chain
     b.in = chain
-    b.eq = chain
+    b.eq = (column: string, value: unknown) => { rows = rows.filter((row) => row[column] === value); return b }
     b.then = (resolve: (v: unknown) => unknown) => {
       if (table === 'client_workspaces') {
         return Promise.resolve({
-          data: fx.workspacesError ? null : fx.workspaces ?? [],
+          data: fx.workspacesError ? null : rows,
           error: fx.workspacesError ?? null,
         }).then(resolve)
       }
@@ -88,6 +90,12 @@ function makeService(fx: Fixture) {
 beforeEach(() => vi.clearAllMocks())
 
 describe('listStaffClientWorkspaces', () => {
+  it('excludes a preview even when it looks like a live client', async () => {
+    vi.mocked(createServiceClient).mockResolvedValue(makeService({ workspaces: [
+      ws({ id: 'standard' }), ws({ id: 'preview', workspace_kind: 'mission_control_preview' }),
+    ] }) as never)
+    expect((await listStaffClientWorkspaces(USER)).workspaces.map((row) => row.id)).toEqual(['standard'])
+  })
   it('returns isStaff true with the clients that have gone live', async () => {
     const service = makeService({
       workspaces: [

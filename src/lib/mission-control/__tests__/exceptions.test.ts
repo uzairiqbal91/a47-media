@@ -41,7 +41,7 @@ function makeService(opts: {
     // any row that does not carry the column. Defaulting it keeps every fixture here meaning what it
     // always meant (a CLIENT workspace, not someone's personal scratchpad).
     if (table === 'client_workspaces') {
-      rows = rows.map((row) => ({ is_personal: false, ...row }))
+      rows = rows.map((row) => ({ is_personal: false, workspace_kind: 'standard', ...row }))
     }
     const b: Record<string, unknown> = {}
     const chain = () => b

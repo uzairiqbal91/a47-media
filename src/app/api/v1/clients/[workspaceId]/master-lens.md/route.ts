@@ -136,6 +136,7 @@ export async function GET(req: NextRequest, { params }: Params) {
       .from('client_workspaces')
       .select('id, slug, name')
       .eq('id', workspaceId)
+      .eq('workspace_kind', 'standard')
       .is('archived_at', null)
       .maybeSingle()
 

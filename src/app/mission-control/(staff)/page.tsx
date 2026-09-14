@@ -65,6 +65,7 @@ export default async function MissionControlPage() {
         updated_at
       )
     `)
+    .eq('workspace_kind', 'standard')
     .is('archived_at', null)
     .order('created_at', { ascending: false })
 

@@ -39,13 +39,17 @@ type MockOpts = {
  *   client.from(t).select(cols).eq(col, val).is(col, val).single()
  */
 function makeMockClient(opts: MockOpts) {
-  const single = vi.fn().mockResolvedValue({
-    data: opts.workspace,
+  const filters = new Map<string, unknown>()
+  const single = vi.fn().mockImplementation(async () => ({
+    data: opts.workspace && (!filters.has('workspace_kind') || (opts.workspace.workspace_kind ?? 'standard') === filters.get('workspace_kind')) ? opts.workspace : null,
     error:
       opts.workspaceError ?? (opts.workspace ? null : { message: 'not found' }),
-  })
+  }))
   const is = vi.fn().mockReturnValue({ single })
-  const eq = vi.fn().mockReturnValue({ is })
+  const eq = vi.fn((column: string, value: unknown): { eq: typeof eq; is: typeof is } => {
+    filters.set(column, value)
+    return { eq, is }
+  })
   const select = vi.fn().mockReturnValue({ eq })
   const from = vi.fn().mockReturnValue({ select })
   const rpc = vi
@@ -62,6 +66,15 @@ beforeEach(() => {
 })
 
 describe('createStaffWorkspaceClient', () => {
+  it.each([STAFF_USER_ID, 'other-staff'])('denies preview workspace to staff %s including its owner', async (actor) => {
+    const mock = makeMockClient({ isStaff: true, workspace: {
+      id: WORKSPACE_ID, created_by: STAFF_USER_ID, workspace_kind: 'mission_control_preview',
+    } })
+    vi.mocked(createServiceClient).mockResolvedValue(mock as never)
+    expect(await createStaffWorkspaceSession(WORKSPACE_ID, actor))
+      .toEqual({ ok: false, reason: 'workspace_not_found' })
+  })
+
   it('returns null when is_staff RPC returns false', async () => {
     const mock = makeMockClient({
       isStaff: false,

@@ -502,6 +502,7 @@ async function guidelineBlockForLens(
       .from('client_workspaces')
       .select('id')
       .eq('lens_id', lensId)
+      .eq('workspace_kind', 'standard')
       .is('archived_at', null)
       .limit(1)
       .maybeSingle()

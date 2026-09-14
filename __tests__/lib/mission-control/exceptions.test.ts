@@ -23,7 +23,7 @@ const WS_A = 'ws-a'
 const WS_B = 'ws-b'
 
 type Tables = {
-  client_workspaces?: Array<{ id: string; name: string; is_personal?: boolean }>
+  client_workspaces?: Array<{ id: string; name: string; is_personal?: boolean; workspace_kind?: string }>
   compliance_pieces?: Array<Record<string, unknown>>
   content_outputs?: Array<Record<string, unknown>>
   runs?: Array<Record<string, unknown>>
@@ -45,7 +45,7 @@ function makeClient(tables: Tables, isStaff: boolean | null = true) {
     // existing fixture meaning what it always meant (a CLIENT workspace, not someone's scratchpad)
     // while letting a test opt a row in explicitly.
     if (name === 'client_workspaces') {
-      rows = rows.map((r) => ({ is_personal: false, ...r }))
+      rows = rows.map((r) => ({ is_personal: false, workspace_kind: 'standard', ...r }))
     }
     let limit: number | null = null
     const builder: Record<string, unknown> = {}
@@ -91,6 +91,13 @@ function makeClient(tables: Tables, isStaff: boolean | null = true) {
 beforeEach(() => vi.clearAllMocks())
 
 describe('listExceptions', () => {
+  it('excludes pending approvals attached to a preview anchor', async () => {
+    vi.mocked(createServiceClient).mockResolvedValue(makeClient({
+      client_workspaces: [{ id: WS_A, name: 'Preview', workspace_kind: 'mission_control_preview' }],
+      compliance_pieces: [{ id: 'piece', client_workspace_id: WS_A, status: 'in_approval_queue' }],
+    }) as never)
+    expect(await listExceptions(STAFF)).toEqual({ exceptions: [], total: 0, partial: false })
+  })
   it('surfaces a pending approval in any client workspace', async () => {
     const mock = makeClient({
       client_workspaces: [{ id: WS_A, name: 'Pure Health' }],

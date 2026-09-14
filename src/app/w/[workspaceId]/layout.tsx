@@ -1,4 +1,5 @@
-import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { createClient } from '@/lib/supabase/server'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { redirect, notFound } from 'next/navigation'
 import { AppToaster } from '@/components/shell/AppToaster'
 import { AnalyticsIdentity } from '@/components/analytics/AnalyticsIdentity'
@@ -54,15 +55,19 @@ export default async function WorkspaceLayout({
     redirect('/auth/login')
   }
 
-  // Fetch the workspace detail (owner fast-path), the cross-staff sidebar list,
-  // and credits in parallel. The detail query is owner-bound by RLS; a staff
-  // user opening a colleague's workspace gets 0 rows here and falls through to
-  // the staff service-client lookup below (cross-staff visibility).
+  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  if (!actor.ok) {
+    if (actor.reason === 'infra_error') throw new Error('Unable to verify workspace access')
+    notFound()
+  }
+
+  // Authorize the production workspace before credits or any workspace content is loaded.
   const [workspaceResult, sidebarRows, creditsResult, viewerResult, staffResult] = await Promise.all([
-    supabase
+    actor.client
       .from('client_workspaces')
       .select(WORKSPACE_DETAIL_SELECT)
       .eq('id', workspaceId)
+      .eq('workspace_kind', 'standard')
       .is('archived_at', null)
       .maybeSingle(),
     listStaffClientWorkspaces(user.id),
@@ -70,13 +75,7 @@ export default async function WorkspaceLayout({
     // The viewer's own display name — labels their optimistic chat bubble (R11); matches the name the
     // conversations/messages API resolves from `publishers`. Self-read, RLS-safe; null → unlabelled.
     supabase.from('publishers').select('display_name, name').eq('id', user.id).maybeSingle(),
-    // ENG-316 (U3) — staffness for EVERY viewer, not only the cross-staff fallback below.
-    //
-    // That fallback answers a narrower question: "is this staff opening someone ELSE's workspace",
-    // because it only runs when the owner-bound query returned nothing. Staff frequently OWN the
-    // workspaces they created, and those viewers take the owner fast path — so a banner keyed on
-    // the fallback's signal would be invisible to exactly the operators it is for. The fallback now
-    // reuses this answer rather than asking again.
+    // Staff may also own a workspace, so the actor's owner/staff authorization arm is not a role check.
     supabase.rpc('is_staff', { uid: user.id }),
   ])
 
@@ -84,26 +83,9 @@ export default async function WorkspaceLayout({
     viewerResult.data as { display_name?: string | null; name?: string | null } | null,
   )
 
-  let workspace = workspaceResult.data
+  const workspace = workspaceResult.data
 
   const isStaffViewer = staffResult.data === true
-
-  // Staff cross-access: if the owner-bound query returned nothing, allow any
-  // is_staff user to open a non-archived client workspace via the verified
-  // service client (RLS on client_workspaces stays single-owner — the bypass
-  // lives at this boundary). Mirrors `createStaffWorkspaceSession`.
-  if (!workspace) {
-    if (isStaffViewer) {
-      const service = await createServiceClient()
-      const { data: staffWorkspace } = await service
-        .from('client_workspaces')
-        .select(WORKSPACE_DETAIL_SELECT)
-        .eq('id', workspaceId)
-        .is('archived_at', null)
-        .maybeSingle()
-      workspace = staffWorkspace ?? null
-    }
-  }
 
   if (!workspace) {
     notFound()

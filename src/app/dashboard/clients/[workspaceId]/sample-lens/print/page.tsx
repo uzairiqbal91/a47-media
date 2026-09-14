@@ -53,6 +53,7 @@ export default async function SampleLensPrintPage({
     .from('client_workspaces')
     .select('id, name')
     .eq('id', workspaceId)
+    .eq('workspace_kind', 'standard')
     .is('archived_at', null)
     .single()
   if (!workspace) {

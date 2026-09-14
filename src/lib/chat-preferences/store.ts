@@ -265,6 +265,7 @@ export async function loadUnarchivedWorkspaceOwners(
     const { data, error } = await client
       .from('client_workspaces')
       .select('id, created_by')
+      .eq('workspace_kind', 'standard')
       .is('archived_at', null)
       .order('id', { ascending: true })
       .range(offset, offset + WORKSPACE_PAGE - 1)

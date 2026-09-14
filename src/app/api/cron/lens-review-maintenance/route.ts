@@ -67,17 +67,19 @@ export async function GET(request: NextRequest) {
   let regensRestarted = 0
   for (const run of staleRegens) {
     if (!run.rerunRequested || !run.startedByUserId) continue
+    const { data: workspaceRow } = await client
+      .from('client_workspaces')
+      .select('onboarding_status')
+      .eq('id', run.workspaceId)
+      .eq('workspace_kind', 'standard')
+      .maybeSingle()
+    if (!workspaceRow) continue
+
     const current = await getCurrentLensVersion(client, {
       workspaceId: run.workspaceId,
       lensType: 'master',
     })
     if (!current) continue
-
-    const { data: workspaceRow } = await client
-      .from('client_workspaces')
-      .select('onboarding_status')
-      .eq('id', run.workspaceId)
-      .maybeSingle()
 
     // Safe to read fresh here: unlike the save route, nothing in this flow has written
     // `onboarding_status` before this point.

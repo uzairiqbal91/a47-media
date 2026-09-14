@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   getCurrentLensVersion: vi.fn(),
   resolveApprovedLensVersion: vi.fn(),
   onboardingStatus: 'onboarded' as string | null,
+  workspaceKind: 'standard',
 }))
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -25,9 +26,13 @@ vi.mock('@/lib/supabase/server', () => ({
     from: (table: string) => {
       const q: Record<string, unknown> = {}
       q.select = () => q
-      q.eq = () => q
+      let visible = true
+      q.eq = (column: string, value: unknown) => {
+        if (column === 'workspace_kind') visible = mocks.workspaceKind === value
+        return q
+      }
       q.maybeSingle = async () => ({
-        data: table === 'client_workspaces' ? { onboarding_status: mocks.onboardingStatus } : null,
+        data: table === 'client_workspaces' && visible ? { onboarding_status: mocks.onboardingStatus } : null,
         error: null,
       })
       return q
@@ -69,6 +74,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   process.env.CRON_SECRET = 'test-secret'
   mocks.onboardingStatus = 'onboarded'
+  mocks.workspaceKind = 'standard'
   mocks.reapStaleLensReviews.mockResolvedValue(0)
   mocks.deleteExpiredLensReviews.mockResolvedValue(0)
   mocks.reapStaleGuidelineRegens.mockResolvedValue([
@@ -88,6 +94,12 @@ beforeEach(() => {
 })
 
 describe('re-running a stale regeneration on a LIVE workspace', () => {
+  it('does not read lenses or dispatch regeneration for a preview anchor', async () => {
+    mocks.workspaceKind = 'mission_control_preview'
+    expect((await call()).status).toBe(200)
+    expect(mocks.getCurrentLensVersion).not.toHaveBeenCalled()
+    expect(mocks.enqueueGuidelineRegen).not.toHaveBeenCalled()
+  })
   it('seeds from the version the writer reads, never the held draft', async () => {
     const res = await call()
     expect(res.status).toBe(200)

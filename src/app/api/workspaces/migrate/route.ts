@@ -108,6 +108,7 @@ export async function POST(req: NextRequest) {
     const { count: workspaceCount } = await serviceClient
       .from('client_workspaces')
       .select('*', { count: 'exact', head: true })
+      .eq('workspace_kind', 'standard')
       .is('archived_at', null)
 
     return NextResponse.json({

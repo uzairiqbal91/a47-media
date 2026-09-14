@@ -23,7 +23,7 @@ function clientFor(workspace: Record<string, unknown> | null): SupabaseClient {
 }
 
 function workspace(onboardingStatus: string): Record<string, unknown> {
-  return { id: 'ws-1', name: 'W', slug: 'w', created_by: OWNER, lens_id: null, brand_kit_id: null, agent_config: {}, archived_at: null, onboarding_status: onboardingStatus, content_language: 'en' }
+  return { id: 'ws-1', workspace_kind: 'standard', name: 'W', slug: 'w', created_by: OWNER, lens_id: null, brand_kit_id: null, agent_config: {}, archived_at: null, onboarding_status: onboardingStatus, content_language: 'en' }
 }
 
 describe('resolveWorkspaceActor — folded onboarding gate (#361)', () => {

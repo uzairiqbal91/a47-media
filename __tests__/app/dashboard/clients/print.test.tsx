@@ -69,7 +69,7 @@ const supabaseAuthClient = {
 // Service client — `from('client_workspaces').select(...).eq(...).is(...).single()`.
 const workspaceFromBuilder = {
   select: () => workspaceFromBuilder,
-  eq: () => workspaceFromBuilder,
+  eq: vi.fn(() => workspaceFromBuilder),
   is: () => workspaceFromBuilder,
   single: () => workspaceSingle(),
 }
@@ -112,6 +112,14 @@ const PAGES = [
 
 for (const { name, Page, expectedLensType } of PAGES) {
   describe(`/dashboard/clients/[workspaceId]/${name}`, () => {
+    it('source-filters preview workspaces before loading printable lens content', async () => {
+      getUser.mockResolvedValue({ data: { user: { id: 'staff-user' } } })
+      publishersSingle.mockResolvedValue({ data: { is_staff: true }, error: null })
+      workspaceSingle.mockResolvedValue({ data: null, error: null })
+      await expect(Page(PARAMS)).rejects.toThrow('__NOT_FOUND__')
+      expect(workspaceFromBuilder.eq).toHaveBeenCalledWith('workspace_kind', 'standard')
+      expect(fetchLensForPrint).not.toHaveBeenCalled()
+    })
     it('redirects to /auth/login when there is no authenticated user', async () => {
       getUser.mockResolvedValue({ data: { user: null } })
 

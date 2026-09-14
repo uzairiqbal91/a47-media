@@ -23,6 +23,21 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
     return NextResponse.json({ error: 'Staff access required' }, { status: 403 })
   }
 
+  const { data: accessible, error: accessError } = await supabase
+    .from('client_workspaces')
+    .select('id')
+    .eq('id', id)
+    .eq('workspace_kind', 'standard')
+    .is('archived_at', null)
+    .single()
+  if (accessError || !accessible) {
+    const missing = !accessError || accessError.code === 'PGRST116'
+    return NextResponse.json(
+      { error: missing ? 'Workspace not found' : accessError.message },
+      { status: missing ? 404 : 500 },
+    )
+  }
+
   const { data: workspace, error } = await supabase
     .from('client_workspaces')
     .select(`
@@ -37,6 +52,7 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
       )
     `)
     .eq('id', id)
+    .eq('workspace_kind', 'standard')
     .is('archived_at', null)
     .single()
 

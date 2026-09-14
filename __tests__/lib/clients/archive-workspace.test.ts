@@ -28,7 +28,7 @@ function buildArchiveClient(opts: {
   })
   const readEq = vi
     .fn()
-    .mockReturnValue({ maybeSingle: readMaybeSingle })
+    .mockReturnValue({ eq: vi.fn().mockReturnValue({ maybeSingle: readMaybeSingle }) })
   const readSelect = vi.fn().mockReturnValue({ eq: readEq })
 
   // The two CAS chains both terminate in `.select('id')` after the predicates.
@@ -155,7 +155,7 @@ function buildListClient(opts: {
     error: null,
   })
   const archivedNot = vi.fn().mockReturnValue({ order: archivedOrder })
-  const archivedSelect = vi.fn().mockReturnValue({ not: archivedNot })
+  const archivedSelect = vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({ not: archivedNot }) })
 
   const pubIn = vi.fn().mockResolvedValue({
     data: opts.publishers,

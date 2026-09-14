@@ -160,6 +160,7 @@ async function findPersonalWorkspace(
     .from('client_workspaces')
     .select('id, lens_id')
     .eq('created_by', userId)
+    .eq('workspace_kind', 'standard')
     .eq('is_personal', true)
     .is('archived_at', null)
     .maybeSingle()

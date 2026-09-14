@@ -110,6 +110,18 @@ describe('production agent chat route', () => {
     expect(mocks.createAgentTurn).not.toHaveBeenCalled()
   })
 
+  it.each(['owner', 'staff'])('denies forged preview chat from %s before parsing attachments or creating work', async () => {
+    mocks.resolveWorkspaceActor.mockResolvedValue({ ok: false, reason: 'workspace_not_found' })
+    const request = new Request('http://localhost/api', { method: 'POST', body: '{invalid attachments' })
+    const json = vi.spyOn(request, 'json')
+    const response = await POST(request, { params: Promise.resolve({ workspaceId }) })
+    expect(response.status).toBe(403)
+    expect(json).not.toHaveBeenCalled()
+    expect(mocks.createAgentTurn).not.toHaveBeenCalled()
+    expect(mocks.dispatchAgentTask).not.toHaveBeenCalled()
+    expect(mocks.getRun).not.toHaveBeenCalled()
+  })
+
   it('returns 409 with a restore instruction when writing to archived history', async () => {
     mocks.resolveWorkspaceActor.mockResolvedValue({
       ok: true,

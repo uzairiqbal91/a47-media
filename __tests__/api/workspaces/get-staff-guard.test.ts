@@ -22,41 +22,17 @@ const listTerminal = vi.fn()
 const detailTerminal = vi.fn()
 
 function buildSupabaseMock() {
-  // Generic chain that supports both:
-  //   from().select().is().order()   → list terminal
-  //   from().select().eq().is().single() → detail terminal
-  const orderChain = { then: undefined } as unknown
-  const listChain = {
-    select: vi.fn().mockReturnValue({
-      is: vi.fn().mockReturnValue({
-        order: vi.fn().mockImplementation(() => listTerminal()),
-      }),
-    }),
+  const query = {
+    select: vi.fn().mockReturnThis(),
+    eq: vi.fn().mockReturnThis(),
+    is: vi.fn().mockReturnThis(),
+    order: vi.fn(() => listTerminal()),
+    single: detailTerminal,
   }
-  // For detail: select().eq().is().single()
-  const detailChain = {
-    select: vi.fn().mockReturnValue({
-      eq: vi.fn().mockReturnValue({
-        is: vi.fn().mockReturnValue({
-          single: detailTerminal,
-        }),
-      }),
-    }),
-  }
-  // Route both shapes through a `from` that returns an object exposing both.
-  // The list route calls .select(...).is(...).order(...); the detail route
-  // calls .select(...).eq(...).is(...).single(). Merging shapes is safe
-  // because each route only touches its own subset.
   return {
     auth: { getUser },
     rpc,
-    from: vi.fn().mockReturnValue({
-      select: vi.fn().mockReturnValue({
-        is: listChain.select().is,
-        eq: detailChain.select().eq,
-      }),
-    }),
-    _orderChain: orderChain,
+    from: vi.fn(() => query),
   }
 }
 

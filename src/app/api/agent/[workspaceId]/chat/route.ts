@@ -107,17 +107,17 @@ export async function POST(
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 })
 
+  const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, {
+    requireOnboarded: true,
+  })
+  if (!actor.ok) return workspaceActorErrorResponse(actor)
+
   let parsed
   try {
     parsed = parseWorkflowChatRequest(await request.json().catch(() => null))
   } catch (error) {
     return Response.json({ error: safeErrorMessage(error) }, { status: 400 })
   }
-
-  const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, {
-    requireOnboarded: true,
-  })
-  if (!actor.ok) return workspaceActorErrorResponse(actor)
 
   const attachments: ChatAttachmentRef[] = []
   for (const attachment of parsed.attachments) {
