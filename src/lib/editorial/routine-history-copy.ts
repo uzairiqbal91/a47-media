@@ -1,4 +1,5 @@
 import type { Json } from '@/types/database'
+import { AUDIENCE_REGION_LABELS, isAudienceRegion } from './brand-audience'
 
 import { OFF_LIMITS_KEYS } from './types'
 import type { RoutineChangeEntry } from './routine-history'
@@ -28,6 +29,9 @@ const FIELD_LABELS: Readonly<Record<string, string>> = Object.freeze({
   slot_times: 'Posting times',
   max_pieces: 'Pieces a day',
   weekend_max_pieces: 'Pieces on a weekend day',
+  // ENG-641 — step 1's "Your audience". Two columns, two lines in the trail.
+  audience_label: 'Who the newsroom writes for',
+  audience_region: 'Where the readers are',
   silence_cap: 'How many go out if nobody answers',
   publish_enabled: 'Publishing',
   platforms: 'Where it posts',
@@ -113,7 +117,11 @@ export function changeSentence(entry: RoutineChangeEntry): string {
   if (entry.eventType === 'routine_created') return 'The newsroom routine was set up.'
   if (entry.eventType === 'routine_reset') return 'Setup was run again from the start.'
 
-  return `${fieldLabel(entry.field)}: was ${valueLabel(entry.before)}, now ${valueLabel(entry.after)}.`
+  // ENG-641 — a region is stored as its code; the trail says "United Kingdom", not "UK", and
+  // "nothing" for a routine that had never set one (it was reading the inference).
+  const value = (side: Json | null) =>
+    entry.field === 'audience_region' && isAudienceRegion(side) ? AUDIENCE_REGION_LABELS[side] : valueLabel(side)
+  return `${fieldLabel(entry.field)}: was ${value(entry.before)}, now ${value(entry.after)}.`
 }
 
 /** "Andre", or an honest statement that the name is gone. */

@@ -25,6 +25,8 @@ import {
   readUnverifiedSocialCount,
   statusLine,
 } from './today-copy'
+import { readThinReason } from '@/lib/editorial/morning-pack'
+import { plainReason } from '@/lib/editorial/plain-reason'
 import { useTodayPlan } from './useTodayPlan'
 import { TodayResearchReceipt } from './TodayResearchReceipt'
 import { TodayUnreportedStories } from './TodayUnreportedStories'
@@ -370,8 +372,14 @@ export function TodayCard({
    *
    * Only `nothing_worth_posting` means "we read them and none of it fit".
    */
-  const thinRunIsAboutCoverage =
-    (plan?.context as { thin_reason?: string } | null)?.thin_reason === 'nothing_worth_posting'
+  const thinReason = readThinReason(plan?.context)
+  const thinRunIsAboutCoverage = thinReason === 'nothing_worth_posting'
+  /**
+   * ENG-611 — the feeds have not been OPENED yet. A first card made the moment setup is saved
+   * (ENG-603) lands here for up to thirty minutes. It is a wait, not a quiet day and not a problem:
+   * the screen says so and sends the client nowhere, because there is nothing for them to fix.
+   */
+  const feedsNotYetRead = thinReason === 'feeds_not_yet_read'
 
   /**
    * ENG-606 — stories the watch list found that no news source has reported.
@@ -494,12 +502,23 @@ export function TodayCard({
           not, and telling them "nothing worth posting" is a claim about the world they can
           personally disprove — THR's client got exactly that over three Deadline exclusives.
           Both facts, in the order the client cares about them. */}
-      {!feedsUnreadable && plan?.status === 'empty' && (
+      {!feedsUnreadable && feedsNotYetRead && plan?.status === 'empty' && (
+        <EmptyState
+          title="Your news sources haven’t been read yet"
+          body={
+            plan.thin_day_reason?.trim()
+            || 'The publications you added are waiting for their first read. The next read is within 30 minutes; tomorrow’s card will have stories in it.'
+          }
+        />
+      )}
+
+      {!feedsUnreadable && !feedsNotYetRead && plan?.status === 'empty' && (
         <EmptyState
           title={unreportedCount > 0 ? 'Nothing I can make today' : 'Nothing worth posting today'}
           body={
-            (plan.thin_day_reason?.trim() ||
-              'The morning run read the feeds and the trending scan and found nothing that clears this client’s own tests. A day off is a real result.')
+            // ENG-608 — translated again on render, for the rows written before the validator did it.
+            (plainReason(plan.thin_day_reason?.trim() ||
+              'The morning run read the feeds and the trending scan and found nothing that clears this client’s own tests. A day off is a real result.'))
             + (unreportedCount > 0
               ? ` Your accounts are not quiet, though — ${unreportedCount} ${
                   unreportedCount === 1 ? 'story' : 'stories'
@@ -696,7 +715,7 @@ export function TodayCard({
                     </p>
                   )}
                   <p className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
-                    {item.rejection_reason?.trim() || item.reason}
+                    {plainReason(item.rejection_reason?.trim() || item.reason)}
                   </p>
                   {/* "Read it", not "Sources": the caveat above says this list is a judgement the
                       client is entitled to disagree with, and they cannot disagree with a headline
@@ -751,7 +770,9 @@ export function TodayCard({
                   </span>
                   <span className="flex-1 text-muted-foreground">
                     {entry.thinDay || entry.status === 'empty'
-                      ? 'Nothing worth posting'
+                      ? entry.thinReason === 'feeds_not_yet_read'
+                        ? 'Sources not read yet'
+                        : 'Nothing worth posting'
                       : `${entry.pieces} ${entry.pieces === 1 ? 'piece' : 'pieces'}`}
                     {entry.confirmationKind === 'silence'
                       ? ' · nobody answered'

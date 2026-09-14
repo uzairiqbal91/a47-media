@@ -113,14 +113,16 @@ describe('ROUTINE_FEED_SUGGESTIONS', () => {
   })
 
   it('pins every suggestion to one side or the other', () => {
-    // Neither list may quietly grow a member nobody decided about.
-    expect(ROUTINE_FEED_SUGGESTIONS).toHaveLength(13)
+    // Neither list may quietly grow a member nobody decided about. 13 until 2026-09-14, when AGBI
+    // moved to the unavailable list (HTTP 405 since 09-11).
+    expect(ROUTINE_FEED_SUGGESTIONS).toHaveLength(12)
   })
 
   it('keeps every regional feed OUT of the UAE pool', () => {
     // The explicit list is the point: a feed added here is a decision someone made about which
     // workspaces should see its stories, not a default that drifted.
-    const regional = ['AGBI', 'Economy Middle East', 'Wamda', 'Arab News']
+    // AGBI left this list on 2026-09-14 (HTTP 405 since 09-11); see ROUTINE_FEEDS_NOT_AVAILABLE.
+    const regional = ['Economy Middle East', 'Wamda', 'Arab News']
     for (const name of regional) {
       const feed = ROUTINE_FEED_SUGGESTIONS.find((s) => s.name === name)
       expect(feed, `${name} is missing from the suggestions`).toBeDefined()

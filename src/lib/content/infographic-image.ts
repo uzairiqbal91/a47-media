@@ -31,7 +31,11 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
-import { INFOGRAPHIC_COMPLETE_PROMPT, type ReservedTextZone } from '@/lib/ai/infographic-prompts'
+import {
+  hasOperatorInfographicPalette,
+  INFOGRAPHIC_COMPLETE_PROMPT,
+  type ReservedTextZone,
+} from '@/lib/ai/infographic-prompts'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { generateGraphicImage, GraphicModerationError } from '@/lib/ai/generate-graphic-image'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
@@ -377,6 +381,7 @@ export async function generateInfographicImage(
     graphicStructure, newsTitle, newsSummary, ratio,
     brand.paletteDirective || undefined,
     styleGuidance,
+    brand.colorOverrides,
   )
 
   // #347 — a non-moderation failure THROWS (the caller refunds, per the wizard's
@@ -456,13 +461,20 @@ export async function generateInfographicImage(
     // CREDIT ONLY. The copy is already inside the generated image; all that is stamped here is the
     // masthead credit, which is deliberately still ours — a misspelled client name is a different
     // order of mistake from a misspelled headline, and it costs one small composite to be sure of.
+    const overridePalette = Object.values(brand.colorOverrides ?? {}).filter(
+      (value): value is string => Boolean(value),
+    )
     const composed = await overlayInfographicText(raw, {
       graphicStructure,
       width: dims.width,
       height: dims.height,
-      palette: brand.palette.length
-        ? brand.palette
-        : (graphicStructure.design_specs?.color_palette ?? []),
+      palette: overridePalette.length
+        ? overridePalette
+        : brand.palette.length
+          ? brand.palette
+          : hasOperatorInfographicPalette(brand.paletteDirective, brand.colorOverrides)
+            ? []
+            : (graphicStructure.design_specs?.color_palette ?? []),
       credit: brand.name,
       creditOnly: true,
     })

@@ -343,6 +343,8 @@ describe('U7 — the storyboard seam filters before the artifacts row is written
     // The graphics queue re-reads that row out of band to letter the image; filtering an in-memory
     // storyboard later would reach the derived caption and never the on-image copy.
     expect(firstIndex("seam: 'graphic-storyboard'")).toBeLessThan(firstIndex("artifact_type: 'storyboard'"))
+    expect(firstIndex('sanitizeGraphicStoryboardQuestions')).toBeLessThan(firstIndex("artifact_type: 'storyboard'"))
+    expect(PIPELINE).not.toMatch(/seam: 'graphic-storyboard'[\s\S]{0,900}lensConstraints/)
   })
 
   it('persists the filtered structure rather than the parsed one', () => {

@@ -37,6 +37,8 @@ const HAPPY: RoutineReviewInput = {
   feedNames: ['Khaleej Times — UAE', 'Gulf News', 'The National — UAE'],
   scanPlatforms: ['x', 'reddit'],
   primaryBeats: ['UAE business', 'fintech'],
+  audienceLabel: 'UAE residents',
+  audienceRegion: 'UAE',
   instagramConnected: true,
   publishEnabled: true,
   hasGuideline: true,
@@ -158,18 +160,39 @@ describe('the beat', () => {
   })
 })
 
-describe('what it reads', () => {
-  it('warns when there are no publications, and names what is left', () => {
-    const input = { ...HAPPY, feedNames: [] }
-    expect(sentence(input, 'reading')).toBe(
-      'You have not picked any publications, so I will have only X and Reddit to go on.',
+describe('who it writes for (ENG-641)', () => {
+  it('says the audience and the region in one line, on step 1', () => {
+    expect(sentence(HAPPY, 'audience')).toBe('I write for UAE residents, in the UAE.')
+    expect(sentence({ ...HAPPY, audienceLabel: 'Product people at banks and fintechs', audienceRegion: 'UK' }, 'audience')).toBe(
+      'I write for Product people at banks and fintechs, in the UK.',
     )
+    expect(sentence({ ...HAPPY, audienceLabel: 'A general audience', audienceRegion: 'GLOBAL' }, 'audience')).toBe('I write for A general audience, worldwide.')
+    // A label the resolver trimmed with an ellipsis reads as a sentence, not a fragment with dots.
+    expect(sentence({ ...HAPPY, audienceLabel: 'Professionals, marketers…', audienceRegion: 'US' }, 'audience')).toBe('I write for Professionals, marketers, in the US.')
+  })
+})
+
+describe('what it reads', () => {
+  it('⚠ zero publications is "nothing to read" even with the scans on (ENG-612)', () => {
+    /**
+     * "I will have only X and Reddit to go on" promised a morning that cannot happen: a trending
+     * scan makes leads, never a pick, so the card says "add a feed" the next day. Both branches
+     * have to say what the morning will actually do — nothing.
+     */
+    const input = { ...HAPPY, feedNames: [] }
+    const text = sentence(input, 'reading') ?? ''
+    expect(text).toMatch(/nothing for the morning to read — add at least one/)
+    expect(text).not.toMatch(/to go on/)
+    // The scans stay as colour, and are honest about what they are.
+    expect(text).toMatch(/X and Reddit only tell me what people are talking about/)
     expect(tone(input, 'reading')).toBe('warn')
   })
 
-  it('warns harder when there is nothing to read at all', () => {
+  it('says the same with no scan switched on, without the colour', () => {
     const input = { ...HAPPY, feedNames: [], scanPlatforms: [] }
-    expect(sentence(input, 'reading')).toMatch(/nothing to read/)
+    const text = sentence(input, 'reading') ?? ''
+    expect(text).toMatch(/nothing for the morning to read — add at least one/)
+    expect(text).not.toMatch(/Reddit/)
     expect(tone(input, 'reading')).toBe('warn')
   })
 

@@ -101,7 +101,7 @@ function req(authHeader: string | null = `Bearer ${SECRET}`) {
 function rss(items = 1, prefix = 'a') {
   const entries = Array.from({ length: items }, (_, i) =>
     `<item><title>Story ${i}</title><link>https://example.test/${prefix}/${i}</link>
-     <description>Body</description><pubDate>Tue, 26 Aug 2026 09:00:00 GMT</pubDate></item>`,
+     <description>Body</description><pubDate>${new Date().toUTCString()}</pubDate></item>`,
   ).join('')
   return `<?xml version="1.0"?><rss version="2.0"><channel>${entries}</channel></rss>`
 }
@@ -320,7 +320,8 @@ describe('GET /api/cron/feed-ingest — ENG-551 union with client feeds', () => 
     expect(body.workspaceFeedRows).toBe(3)
     expect(stampWrites).toHaveLength(1)
     expect(stampWrites[0].ids).toEqual(['r1', 'r2', 'r3'])
-    expect(stampWrites[0].patch.last_fetch_status).toBe('ok: 2 items')
+    // ENG-640 — the newest item's age rides along with the count.
+    expect(stampWrites[0].patch.last_fetch_status).toBe('ok: 2 items, newest today')
     expect(stampWrites[0].patch.last_fetch_error).toBeNull()
   })
 
@@ -347,7 +348,7 @@ describe('GET /api/cron/feed-ingest — ENG-551 union with client feeds', () => 
     expect(dead.patch.last_fetch_status).toBe('failed')
     expect(String(dead.patch.last_fetch_error)).toContain('not a feed')
     const live = stampWrites.find((w) => (w.ids as string[])[0] === 'live')!
-    expect(live.patch.last_fetch_status).toBe('ok: 3 items')
+    expect(live.patch.last_fetch_status).toBe('ok: 3 items, newest today')
   })
 
   it('reports a run where ONLY the client feeds died — a non-zero healthy must not hide it', async () => {

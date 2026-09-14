@@ -33,7 +33,7 @@ import { failureDetail } from '@/lib/editorial/types'
 // ENG-556 — the read's OWN constants, not a spelled-out copy. `morning-pack.ts` is the deliberately
 // Node-free half of the pack (its docblock: "NO Node imports and no Supabase client"), so a client
 // component can import it; `morning-pack-loader.ts` is the half that never may.
-import { CANDIDATE_WINDOW_HOURS, MAX_CANDIDATES } from '@/lib/editorial/morning-pack'
+import { CANDIDATE_WINDOW_HOURS, MAX_CANDIDATES, readThinReason } from '@/lib/editorial/morning-pack'
 import type {
   DailyPlanItemRow,
   DailyPlanRow,
@@ -289,6 +289,13 @@ export function statusLine(input: StatusLineInput): string {
         return `Nothing I can make today — ${unreported} ${
           unreported === 1 ? 'story' : 'stories'
         } on your watch list nobody has reported.`
+      }
+      // ENG-611 — a first card whose feeds have not been opened yet is a wait, not a verdict. The
+      // header said "Nothing worth posting today" above a box saying the sources had not been read;
+      // a client then has two statements to compare. Different words, same rule as above: the
+      // header names the state, the box below carries the sentence.
+      if (readThinReason(plan.context) === 'feeds_not_yet_read') {
+        return 'Waiting for the first read of your news sources.'
       }
       return 'Nothing worth posting today.'
     }

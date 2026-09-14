@@ -53,7 +53,7 @@ import {
   type PlannedFeedFetch,
   type WorkspaceFeedSourceForIngest,
 } from '@/lib/feed/sources'
-import { feedFetchStamp, stampWorkspaceFeedFetch } from '@/lib/feed/workspace-feeds'
+import { feedFetchStamp, newestItemDate, stampWorkspaceFeedFetch } from '@/lib/feed/workspace-feeds'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -178,7 +178,7 @@ export async function GET(request: NextRequest) {
   /** Stamp every workspace row sharing this feed. Never throws; a lost status line is not a failure. */
   const stamp = async (
     entry: PlannedFeedFetch,
-    outcome: { ok: true; items: number } | { ok: false; reason: string },
+    outcome: { ok: true; items: number; newestAt?: string | null } | { ok: false; reason: string },
   ): Promise<number> => {
     if (entry.workspaceFeedIds.length === 0) return 0
     return stampWorkspaceFeedFetch(serviceClient, entry.workspaceFeedIds, feedFetchStamp(outcome))
@@ -249,7 +249,8 @@ export async function GET(request: NextRequest) {
       continue
     }
     inserted += data?.length ?? 0
-    stamped += await stamp(entry, { ok: true, items: rows.length })
+    // ENG-640 — the newest item's date rides along, so the status can say how fresh the feed is.
+    stamped += await stamp(entry, { ok: true, items: rows.length, newestAt: newestItemDate(items) })
   }
 
   const healthy = baselineHealthy + workspaceHealthy

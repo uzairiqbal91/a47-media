@@ -11,6 +11,7 @@ import {
   type MorningPick,
   type MorningResponse,
 } from './morning-prompt'
+import { plainReason, plainReasonOrNull } from './plain-reason'
 import { CAROUSEL_ONLY_SPRINT, MAX_BACKUPS } from './types'
 import type { ItemFormat, PlanItemDraft, PlanSource } from './types'
 
@@ -110,9 +111,12 @@ export function validateMorningPlan(
       rejected: rejectionDrafts(response, byId, notes),
       parked: parkedDrafts(response, byId, notes),
       thinDay: true,
+      // ENG-608 — the model's sentence, with our gate and score labels translated out. Done HERE,
+      // where the prose enters our data, so the plan row, the card and the notification all carry
+      // the same words. The prompt is untouched: the labels stay load-bearing in `rejection_gate`.
       thinDayReason:
-        response.thin_day_reason?.trim()
-        || 'Nothing published in the last 48 hours cleared the bar today.',
+        plainReasonOrNull(response.thin_day_reason)
+        ?? 'Nothing published in the last 48 hours cleared the bar today.',
       notes,
     }
   }
@@ -488,13 +492,14 @@ function rejectionDrafts(
       slide_count: null,
       slot_time: null,
       sources: sourcesForCandidate(candidate),
-      reason: rejection.reason.trim(),
+      // ENG-608 — 3 of 139 passed-over reasons on production were score dumps ("P1:0 P2:0 …").
+      reason: plainReason(rejection.reason.trim()),
       scores: null,
       risk_flag: false,
       risk_note: null,
       material: {},
       rejection_gate: rejection.gate,
-      rejection_reason: rejection.reason.trim(),
+      rejection_reason: plainReason(rejection.reason.trim()),
     })
   }
   return drafts.slice(0, MAX_REJECTED)

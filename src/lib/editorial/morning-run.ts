@@ -273,7 +273,12 @@ async function planTheDay(
     await finishRoutineRun(client, runId, {
       status: 'failed',
       error: asked.reason,
-      summary: { outcome: 'failed', attempts: asked.attempts, scan_summaries: pack.scanSummaries },
+      summary: {
+        outcome: 'failed',
+        attempts: asked.attempts,
+        model_refusals: asked.refusals,
+        scan_summaries: pack.scanSummaries,
+      },
       cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts },
     })
     await notifyRoutine(client, {
@@ -297,7 +302,7 @@ async function planTheDay(
   }
 
   const validated = validateMorningPlan(pack, asked.response, routine)
-  const context = buildPlanContext(pack, validated, asked.attempts)
+  const context = buildPlanContext(pack, validated, asked)
 
   if (validated.thinDay || validated.picks.length === 0) {
     /**
@@ -427,8 +432,19 @@ async function planTheDay(
 }
 
 type AskResult =
-  | { ok: true; response: MorningResponse; attempts: number }
-  | { ok: false; reason: string; attempts: number }
+  | { ok: true; response: MorningResponse; attempts: number; refusals: string[] }
+  | { ok: false; reason: string; attempts: number; refusals: string[] }
+
+/**
+ * ENG-642 — how many of a refused answer's problems the plan row keeps.
+ *
+ * Every production run on 2026-09-14 (A47 News, Fintech Futures, THR, Saqib, andre-trungphan)
+ * needed TWO model attempts, and nothing recorded what was wrong with the first: the zod issues
+ * went into the retry prompt and nowhere else. A prompt change cannot be measured against a
+ * failure nobody can see, so the first attempt's issues now ride on `daily_plans.context` as
+ * `model_refusals` — one line per attempt, the first few issues each.
+ */
+const REFUSAL_ISSUES_KEPT = 6
 
 /**
  * The one model call, with ONE retry.
@@ -487,6 +503,7 @@ async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Promise<As
 
   let retryErrors: string[] | undefined
   let lastReason = 'the model produced no usable answer'
+  const refusals: string[] = []
 
   for (let attempt = 1; attempt <= MORNING_MODEL_ATTEMPTS; attempt += 1) {
     let raw: string
@@ -496,7 +513,7 @@ async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Promise<As
       // A vendor failure is not a schema failure, and retrying it with "your last answer was
       // rejected" would be a lie. Report it as it is.
       const message = error instanceof Error ? error.message : String(error)
-      return { ok: false, reason: `the model call failed: ${message}`, attempts: attempt }
+      return { ok: false, reason: `the model call failed: ${message}`, attempts: attempt, refusals }
     }
 
     /**
@@ -510,6 +527,7 @@ async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Promise<As
     const parsed = parseAIResponse<unknown>(raw)
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       lastReason = 'the model did not return a JSON object'
+      refusals.push(`attempt ${attempt}: not a JSON object (${raw.length} chars)`)
       retryErrors = [
         'Your last answer was not a JSON object. Return one JSON object and nothing else — no '
         + 'prose, no apology, no array.',
@@ -518,15 +536,18 @@ async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Promise<As
     }
 
     const checked = morningResponseSchema.safeParse(parsed)
-    if (checked.success) return { ok: true, response: checked.data, attempts: attempt }
+    if (checked.success) return { ok: true, response: checked.data, attempts: attempt, refusals }
 
     lastReason = 'the model\'s answer did not match the required shape'
     retryErrors = checked.error.issues
       .slice(0, 20)
       .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+    refusals.push(
+      `attempt ${attempt}: ${checked.error.issues.length} shape issue(s) — ${retryErrors.slice(0, REFUSAL_ISSUES_KEPT).join('; ')}`,
+    )
   }
 
-  return { ok: false, reason: lastReason, attempts: 2 }
+  return { ok: false, reason: lastReason, attempts: 2, refusals }
 }
 
 /**
@@ -593,11 +614,13 @@ function buildPackContext(pack: MorningPack): PlanContext {
 function buildPlanContext(
   pack: MorningPack,
   validated: ValidatedPlan,
-  modelAttempts: number,
+  asked: { attempts: number; refusals: string[] },
 ): PlanContext {
   return {
     ...buildPackContext(pack),
-    model_attempts: modelAttempts,
+    model_attempts: asked.attempts,
+    // Only when an answer was refused: an empty list would say nothing and cost a key.
+    ...(asked.refusals.length > 0 ? { model_refusals: asked.refusals } : {}),
     validator_notes: validated.notes,
   }
 }

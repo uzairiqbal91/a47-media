@@ -25,7 +25,7 @@
  * know the viewport.
  */
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Check, Info, Loader2, Plus, X } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
@@ -44,8 +44,17 @@ import {
 // From `primary-beats.ts`, NOT `routine-setup.ts`: the latter reaches `node:dns` and a value
 // import of these two numbers from there puts an SSRF-safe fetch client in the browser bundle.
 import { PRIMARY_BEATS_MAX, PRIMARY_BEAT_MAX_CHARS } from '@/lib/editorial/primary-beats'
+import {
+  AUDIENCE_LABEL_MAX_CHARS,
+  AUDIENCE_REGION_LABELS,
+  AUDIENCE_REGIONS,
+  type AudienceRegion,
+  type AudienceSource,
+} from '@/lib/editorial/brand-audience'
+import { joinPlainList } from '@/lib/editorial/routine-review'
 import type { RoutineSetupContext } from '@/lib/editorial/routine-setup'
 import {
+  draftSuggestions,
   storableFootageAccounts,
   type ClearedFootageDraft,
   type RoutineDraft,
@@ -271,8 +280,77 @@ export function StepBeat({ draft, patch, context }: StepProps) {
           </Button>
         </div>
       </div>
+
+      {/* ENG-641 — who this newsroom writes for, and where. Inferred from the brand book, shown so
+          a wrong inference is visible today and fixable here, not discovered weeks later in a
+          Dubai-shaped morning for a London title (ENG-595's lesson, applied to the region). */}
+      <div>
+        <label htmlFor="routine-audience-label" className="mb-1 block text-sm font-medium text-foreground">
+          Your audience
+        </label>
+        <p className="mb-3 text-xs text-muted-foreground">
+          {audienceSourceNote(context.audience.inferred.source)} This decides which publications I
+          suggest and whose day a story has to matter to.
+        </p>
+        <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
+          <Input
+            id="routine-audience-label"
+            aria-label="Who the newsroom writes for"
+            value={draft.audienceLabel}
+            maxLength={AUDIENCE_LABEL_MAX_CHARS}
+            placeholder="e.g. UK and global fintech professionals"
+            onChange={(event) => patch({ audienceLabel: event.target.value })}
+            onBlur={() => {
+              // An emptied box goes back to what the brand book says rather than saving nothing.
+              if (!draft.audienceLabel.trim()) patch({ audienceLabel: context.audience.inferred.label })
+            }}
+          />
+          <select
+            id="routine-audience-region"
+            aria-label="Where the readers are"
+            value={draft.audienceRegion}
+            onChange={(event) => patch({ audienceRegion: event.target.value as AudienceRegion })}
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {AUDIENCE_REGIONS.map((region) => (
+              <option key={region} value={region}>
+                {AUDIENCE_REGION_LABELS[region]}
+              </option>
+            ))}
+          </select>
+        </div>
+        {(draft.audienceLabel !== context.audience.inferred.label
+          || draft.audienceRegion !== context.audience.inferred.region) && (
+          <button
+            type="button"
+            className="mt-2 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+            onClick={() =>
+              patch({
+                audienceLabel: context.audience.inferred.label,
+                audienceRegion: context.audience.inferred.region,
+              })
+            }
+          >
+            Back to what your brand book says
+          </button>
+        )}
+      </div>
     </div>
   )
+}
+
+/** ENG-641 — one honest sentence about where the pre-filled answer came from. */
+function audienceSourceNote(source: AudienceSource): string {
+  switch (source) {
+    case 'lens':
+      return 'Read from your brand book.'
+    case 'guideline':
+      return 'Read from the sources your brand book trusts.'
+    case 'timezone':
+      return 'Your brand book does not say where your readers are, so this is a guess from your time zone — check it.'
+    default:
+      return 'Your brand book does not say who this is for — tell me.'
+  }
 }
 
 // ─── Step 2 — What to read ───────────────────────────────────────────────────────────────────────
@@ -290,6 +368,8 @@ export interface StepReadingProps extends StepProps {
     error?: string
     /** The PAGE the client pasted, when we followed the feed it advertised. */
     discoveredFrom?: string | null
+    /** ENG-640 — "Bloomberg (Markets)" when the feed came from the known-publisher catalogue. */
+    discoveredTitle?: string | null
     /** The feed we actually stored. */
     feedUrl?: string | null
   }>
@@ -301,16 +381,58 @@ export interface StepReadingProps extends StepProps {
  * `tier` decides how the morning run's G2 source-strength gate weighs a story; `jurisdiction` is a
  * pool boundary rather than a label. The blurbs say the consequence rather than the field name,
  * because "tier 2" means nothing to the person choosing.
+ *
+ * ENG-638 — the labels say what the choice DOES, not where the paper is from. They read "A UAE
+ * paper of record / UAE lifestyle or listings / An international wire" until 2026-09-14, and only
+ * the first put a publication in the story pool — so THR's Hollywood trades are stored on
+ * production as `jurisdiction: 'UAE'`, the only answer that worked. The pool tag itself moves to
+ * the brand's region in U4 (ENG-642); this is the words.
  */
 const FEED_KIND_CHOICES: {
   value: 'tier1' | 'tier2' | 'global'
   label: string
   blurb: string
 }[] = [
-  { value: 'tier1', label: 'A UAE paper of record', blurb: 'Strong enough to carry a hard news story on its own.' },
-  { value: 'tier2', label: 'UAE lifestyle or listings', blurb: 'Good for colour and weekend pieces, not for a lead.' },
-  { value: 'global', label: 'An international wire', blurb: 'World news. Kept out of the UAE story pool, and used for the global slot.' },
+  { value: 'tier1', label: 'Main news source', blurb: 'Strong enough to carry a story on its own.' },
+  { value: 'tier2', label: 'Lifestyle & listings', blurb: 'Colour and weekend pieces, never the lead.' },
+  { value: 'global', label: 'World news', blurb: 'For the global slot, when a world story has a local angle.' },
 ]
+
+/** "Variety, Deadline and Screen International", or "A, B, C, D, E and 3 more" past five. */
+function namedPublications(names: readonly string[]): string {
+  const shown = 5
+  if (names.length <= shown) return joinPlainList(names)
+  return `${names.slice(0, shown).join(', ')} and ${names.length - shown} more`
+}
+
+/** "bloomberg.com" for a pasted address; the address itself when it will not parse. */
+function siteName(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '')
+  } catch {
+    return url
+  }
+}
+
+/**
+ * ENG-640 — what a feed's last read said, in the client's words: "54 items, newest today",
+ * "could not be read", "not read yet". The status is `ok: N items[, newest …]` from
+ * `feedFetchStamp`; only the part after `ok: ` is shown.
+ */
+function feedFreshness(status: string | null): string {
+  if (!status) return 'not read yet'
+  if (status.startsWith('ok: ')) return status.slice(4)
+  if (status.startsWith('empty')) return 'read, no stories in it'
+  if (status.startsWith('failed')) return 'could not be read'
+  return status
+}
+
+/** A site the client pasted on THIS visit that could not be read. Session state, not a record. */
+interface FailedAdd {
+  name: string
+  url: string
+  reason: string
+}
 
 export function StepReading({ draft, patch, context, onAddFeed }: StepReadingProps) {
   const [name, setName] = useState('')
@@ -339,6 +461,16 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
    * can correct it. Null when nothing was followed.
    */
   const [addNote, setAddNote] = useState<string | null>(null)
+  /**
+   * ENG-638 — "Couldn't read", for the sites THIS client pasted and we refused.
+   *
+   * Replaces a hard-coded list of seven UAE outlets (with HTTP status codes) that step 2 showed to
+   * every workspace as "Asked for, but not available". Nobody had asked. Only what the person in
+   * front of the screen tried belongs here, with the reason the feeds route gave them — and it is
+   * kept for this visit only: a refusal is not a record, and a site that works tomorrow must not
+   * carry today's verdict.
+   */
+  const [failedAdds, setFailedAdds] = useState<FailedAdd[]>([])
 
   const toggleSuggestion = (feedUrl: string) => {
     const on = draft.suggestionFeedUrls.includes(feedUrl)
@@ -349,10 +481,21 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
     })
   }
 
-  const groups: { tier: 'tier1' | 'tier2' | 'global'; heading: string; blurb: string }[] = [
-    { tier: 'tier1', heading: 'Papers of record', blurb: 'The dailies your readers already read.' },
-    { tier: 'tier2', heading: 'Lifestyle and listings', blurb: 'Colour and weekend stories, not the lead.' },
-    { tier: 'global', heading: 'International wires', blurb: 'For the global slot, when a world story has a local angle.' },
+  // ENG-610 — the list for THIS draft: the beat chips and region as they stand now, not as they
+  // were saved. The recommended ones first, each with its reason; then the rest a tap away, in the
+  // same three groups as the kind picker below so a client adding a paper is choosing between the
+  // groups they have just read.
+  const suggestions = useMemo(() => draftSuggestions(draft, context), [draft, context])
+  const groups: { key: string; heading: string; blurb: string; items: typeof suggestions }[] = [
+    {
+      key: 'recommended',
+      heading: 'Recommended for you',
+      blurb: 'Chosen from your brand book, your beat and where your readers are. Untick anything; add anything below.',
+      items: suggestions.filter((s) => s.recommended),
+    },
+    { key: 'tier1', heading: 'More main news sources', blurb: 'Strong enough to carry a story on their own.', items: suggestions.filter((s) => !s.recommended && s.tier === 'tier1') },
+    { key: 'tier2', heading: 'Lifestyle & listings', blurb: 'Colour and weekend stories, never the lead.', items: suggestions.filter((s) => !s.recommended && s.tier === 'tier2') },
+    { key: 'global', heading: 'World news', blurb: 'For the global slot, when a world story has a local angle.', items: suggestions.filter((s) => !s.recommended && s.tier === 'global') },
   ]
 
   const submitFeed = async () => {
@@ -375,54 +518,65 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
       jurisdiction: feedKind === 'global' ? 'GLOBAL' : undefined,
     })
     setAdding(false)
+    const attempted = { name: name.trim(), url: url.trim() }
     if (result.ok) {
+      // ENG-640 — "Added: Bloomberg (Markets), from bloomberg.com" when the catalogue knew the
+      // site; the ENG-559 sentence when we followed the page's own feed tag.
       setAddNote(
-        result.discoveredFrom && result.feedUrl
-          ? `That address is a web page, so we followed the feed it points at: ${result.feedUrl}`
-          : null,
+        result.discoveredTitle && result.discoveredFrom
+          ? `Added: ${result.discoveredTitle}, from ${siteName(result.discoveredFrom)}.`
+          : result.discoveredFrom && result.feedUrl
+            ? `That address is a web page, so we followed the feed it points at: ${result.feedUrl}`
+            : null,
       )
+      // A retry that worked leaves the "Couldn't read" box.
+      setFailedAdds((prev) => prev.filter((entry) => entry.url !== attempted.url))
       setName('')
       setUrl('')
       setFeedKind('tier1')
       return
     }
     setAddNote(null)
-    // The feeds route answers with a sentence a client can act on ("that address is a web page, not
-    // a feed"), and it is shown verbatim. Replacing it with our own wording would lose the only part
-    // that tells them whether to try a different link or a different site.
-    setAddError(result.error ?? 'Could not add that link.')
+    // The feeds route answers with a sentence a client can act on ("wsj.com blocks automated
+    // readers…"), and it is shown verbatim. Replacing it with our own wording would lose the only
+    // part that tells them whether to try a different link or a different site.
+    const reason = result.error ?? 'Could not add that link.'
+    setAddError(reason)
+    setFailedAdds((prev) => [
+      ...prev.filter((entry) => entry.url !== attempted.url),
+      { ...attempted, reason },
+    ])
   }
 
   return (
     <div className="grid gap-5">
-      {context.tier1SourcesHint && (
-        <KnownBlock label="Your brand notes mention">
-          {/* A HINT, never a source. Nothing here is fetched: these are outlets the client told us
-              they trust, which raises a source's ranking in research and is a different thing from
-              a feed we can read every morning. */}
-          <p className="whitespace-pre-line">{context.tier1SourcesHint}</p>
+      {context.tier1Publications.length > 0 && (
+        <KnownBlock label="From your brand book">
+          {/* A HINT, never a source. Nothing here is fetched: these are the PUBLICATIONS the brand
+              book names as trusted — the server has already dropped the regulators and registries
+              that sit beside them (ENG-638). Offering them as feeds is U3; until then, the sentence. */}
+          <p>Your brand book names {namedPublications(context.tier1Publications)} as trusted.</p>
           <p className="mt-2 text-xs text-muted-foreground">
-            These raise a source’s ranking when I research a story. They are not feeds — tick below
-            what I should read each morning.
+            They’re offered below where we can read them.
           </p>
         </KnownBlock>
       )}
 
       {groups.map((group) => {
-        const items = context.suggestions.filter((suggestion) => suggestion.tier === group.tier)
-        if (items.length === 0) return null
+        if (group.items.length === 0) return null
         return (
-          <div key={group.tier}>
+          <div key={group.key}>
             <p className="text-sm font-medium text-foreground">{group.heading}</p>
             <p className="mb-3 text-xs text-muted-foreground">{group.blurb}</p>
             <div className="grid gap-2">
-              {items.map((suggestion) => (
+              {group.items.map((suggestion) => (
                 <PickCard
                   key={suggestion.feedUrl}
                   selected={draft.suggestionFeedUrls.includes(suggestion.feedUrl)}
                   onClick={() => toggleSuggestion(suggestion.feedUrl)}
                   title={suggestion.name}
-                  note={suggestion.note}
+                  // A recommended paper carries its reason; the rest carry the catalogue's note.
+                  note={suggestion.recommended ? suggestion.reason : suggestion.note}
                 />
               ))}
             </div>
@@ -446,7 +600,7 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
                   })
                 }
                 title={feed.name}
-                note={feed.homepage_url ?? feed.feed_url}
+                note={`${feed.homepage_url ?? feed.feed_url} · ${feedFreshness(feed.last_fetch_status)}`}
               />
             ))}
           </div>
@@ -521,16 +675,14 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
         </Button>
       </div>
 
-      {context.unavailableFeeds.length > 0 && (
+      {failedAdds.length > 0 && (
         <div className="rounded-lg border border-dashed border-border p-4">
-          <p className="mb-2 text-sm font-medium text-muted-foreground">
-            Asked for, but not available
-          </p>
-          {/* Shown as unavailable WITH the reason, never as a tickable option. A dead feed offered
-              as a choice is a source the client believes they read and never see a story from. */}
+          <p className="mb-2 text-sm font-medium text-muted-foreground">Couldn’t read</p>
+          {/* Shown WITH the reason, never as a tickable option. A dead feed offered as a choice is a
+              source the client believes they read and never see a story from. */}
           <ul className="grid gap-2">
-            {context.unavailableFeeds.map((entry) => (
-              <li key={entry.name} className="text-xs leading-relaxed text-muted-foreground">
+            {failedAdds.map((entry) => (
+              <li key={entry.url} className="text-xs leading-relaxed text-muted-foreground">
                 <span className="font-medium text-foreground">{entry.name}</span> — {entry.reason}
               </li>
             ))}

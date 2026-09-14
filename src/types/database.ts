@@ -1091,6 +1091,10 @@ export interface EditorialRoutineRow {
   off_limits: Json
   cleared_footage_accounts: Json
   weekend_max_pieces: number
+  /** ENG-641 — who the newsroom writes for, in the client's words. NULL: read the inference. */
+  audience_label: string | null
+  /** ENG-641 — where the audience is (`AUDIENCE_REGIONS`). NULL: read the inference. */
+  audience_region: string | null
   paused_at: string | null
   paused_by: string | null
   pause_reason: string | null
@@ -1120,6 +1124,8 @@ export interface EditorialRoutineInsert {
   off_limits?: Json
   cleared_footage_accounts?: Json
   weekend_max_pieces?: number
+  audience_label?: string | null
+  audience_region?: string | null
   paused_at?: string | null
   paused_by?: string | null
   pause_reason?: string | null

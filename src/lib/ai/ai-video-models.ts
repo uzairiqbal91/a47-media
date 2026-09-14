@@ -626,14 +626,12 @@ export const AI_VIDEO_MODELS = {
   // rate is resolution-only and integer — 480P would bill identically to 720P at 1 cr/s, which
   // prices a draft tier as a delivery tier. Needs a rate decision before it ships.
   //
-  // Hidden until the live-validation runbook passes through OUR pipeline (submit route → poll
-  // cron → storage → credits). The raw provider call is proven; the pipeline is not.
-  // Un-hiding is a separate PR, per the Kling precedent.
+  // Visible as of ENG-633. `hidden` remains the only exposure lever: a compile-time
+  // literal with no env or DB switch. Re-hiding costs a code change and a redeploy.
   'wan3.0-t2v': {
     label: 'Wan 3.0 T2V',
     provider: 'dashscope' as const,
     modelId: 'wan3.0-video',
-    hidden: true as const,
     description: 'DashScope — text to video with native audio, 5000 char prompts',
     maxPromptChars: 5000,
     maxNegativePromptChars: 500,
@@ -685,7 +683,6 @@ export const AI_VIDEO_MODELS = {
     label: 'Wan 3.0 I2V',
     provider: 'dashscope' as const,
     modelId: 'wan3.0-video',
-    hidden: true as const,
     description: 'DashScope — image to video, animate any image',
     maxPromptChars: 5000,
     maxNegativePromptChars: 500,
@@ -723,7 +720,6 @@ export const AI_VIDEO_MODELS = {
     label: 'Wan 3.0 R2V',
     provider: 'dashscope' as const,
     modelId: 'wan3.0-video',
-    hidden: true as const,
     description: 'DashScope — reference to video, character-consistent generation',
     maxPromptChars: 5000,
     maxNegativePromptChars: 500,

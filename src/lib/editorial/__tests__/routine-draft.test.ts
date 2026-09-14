@@ -12,12 +12,19 @@ import {
   draftFeedNames,
   draftForStartOver,
   draftFromContext,
+  draftSuggestions,
   draftToRequestBody,
   draftToReviewInput,
-  suggestedTiersForBeat,
+  followRecommendation,
+  restoreRoutineDraft,
+  ROUTINE_DRAFT_MAX_AGE_MS,
+  routineDraftFingerprint,
+  routineDraftIsDirty,
+  serializeRoutineDraft,
 } from '../routine-draft'
 import { ROUTINE_DEFAULTS, offLimitsSchema } from '../types'
 import type { RoutineSetupContext } from '../routine-setup'
+import { ALL_FEED_SUGGESTIONS } from '@/lib/feed/recommend-feeds'
 import type { EditorialRoutineRow } from '@/types/database'
 
 const WS = '11111111-1111-1111-1111-111111111111'
@@ -33,6 +40,9 @@ const SUGGESTIONS: RoutineSetupContext['suggestions'] = [
     note: 'The UAE daily.',
     feedId: null,
     enabled: false,
+    recommended: true,
+    reason: 'One of the UAE dailies your readers already read.',
+    why: 'region',
   },
   {
     name: "What's On Dubai",
@@ -43,6 +53,9 @@ const SUGGESTIONS: RoutineSetupContext['suggestions'] = [
     note: 'Listings and lifestyle.',
     feedId: null,
     enabled: false,
+    recommended: false,
+    reason: 'Colour, never the lead.',
+    why: 'available',
   },
   {
     name: 'BBC News — World',
@@ -53,6 +66,9 @@ const SUGGESTIONS: RoutineSetupContext['suggestions'] = [
     note: 'International wire.',
     feedId: null,
     enabled: false,
+    recommended: false,
+    reason: 'International wire.',
+    why: 'available',
   },
 ]
 
@@ -61,10 +77,13 @@ function context(overrides: Partial<RoutineSetupContext> = {}): RoutineSetupCont
     routine: null,
     beat: 'UAE business and fintech · Readers: founders and finance teams',
     primaryBeats: ['UAE business'],
+    audience: {
+      resolved: { region: 'UAE', label: 'UAE residents', source: 'lens' },
+      inferred: { region: 'UAE', label: 'UAE residents', source: 'lens' },
+    },
     suggestions: SUGGESTIONS,
     customFeeds: [],
-    unavailableFeeds: [],
-    tier1SourcesHint: null,
+    tier1Publications: [],
     hasGuideline: true,
     ownBannedBeats: [],
     offLimitsExtra: null,
@@ -118,22 +137,6 @@ function routine(overrides: Partial<EditorialRoutineRow> = {}): EditorialRoutine
   } as EditorialRoutineRow
 }
 
-describe('suggestedTiersForBeat', () => {
-  it('adds the lifestyle group only when the beat argues for it', () => {
-    expect(suggestedTiersForBeat('UAE business and fintech').tier2).toBe(false)
-    expect(suggestedTiersForBeat('Dubai dining and travel').tier2).toBe(true)
-  })
-
-  it('adds the international wires only when the beat argues for them', () => {
-    expect(suggestedTiersForBeat('UAE retail').global).toBe(false)
-    expect(suggestedTiersForBeat('global markets and cross-border trade').global).toBe(true)
-  })
-
-  it('answers no to both for a workspace with no beat at all', () => {
-    expect(suggestedTiersForBeat(null)).toEqual({ tier2: false, global: false })
-  })
-})
-
 describe('the FIRST RUN — every step opens already answered', () => {
   const draft = draftFromContext(context())
 
@@ -143,9 +146,12 @@ describe('the FIRST RUN — every step opens already answered', () => {
     expect(draft.suggestionFeedUrls).toEqual(['https://kt.example/uae.rss'])
   })
 
-  it('ticks the lifestyle and global groups when the beat asks for them', () => {
-    const wide = draftFromContext(context({ beat: 'Dubai dining, travel and world markets' }))
-    expect(wide.suggestionFeedUrls).toHaveLength(3)
+  it('ticks exactly what the recommender marked, whatever the tier (ENG-610)', () => {
+    // The two beat regexes that used to decide this live in `suggestedTiersForBeat`; the
+    // recommender decides now, per brand, and the draft only reads its verdict.
+    const marked = SUGGESTIONS.map((s, i) => ({ ...s, recommended: i !== 0 }))
+    const wide = draftFromContext(context({ suggestions: marked, beat: 'Dubai dining, travel and world markets' }))
+    expect(wide.suggestionFeedUrls).toEqual([SUGGESTIONS[1].feedUrl, SUGGESTIONS[2].feedUrl])
   })
 
   it('starts with all four topic limits ON', () => {
@@ -319,6 +325,35 @@ describe('the review and the save read the SAME object', () => {
   it('calls a workspace with no routine active, because it is about to be', () => {
     const fresh = context()
     expect(draftToReviewInput(draftFromContext(fresh), fresh).status).toBe('active')
+  })
+})
+
+describe('the audience on the draft (ENG-641)', () => {
+  it('pre-fills from the RESOLVED audience — the saved answer, else the inference — on both branches', () => {
+    const ctx = context({
+      audience: {
+        resolved: { region: 'UK', label: 'Product people at banks', source: 'routine' },
+        inferred: { region: 'MY', label: 'Founders', source: 'timezone' },
+      },
+    })
+    expect(draftFromContext(ctx)).toMatchObject({ audienceLabel: 'Product people at banks', audienceRegion: 'UK' })
+    expect(draftFromContext({ ...ctx, routine: routine() })).toMatchObject({ audienceLabel: 'Product people at banks', audienceRegion: 'UK' })
+  })
+
+  it('sends both halves on Save, so what the client was shown is what is stored', () => {
+    const body = draftToRequestBody({ ...draftFromContext(context()), audienceLabel: 'Traders', audienceRegion: 'US' })
+    expect(body).toMatchObject({ audience_label: 'Traders', audience_region: 'US' })
+  })
+
+  it('"start again" goes back to the INFERENCE, not the last edit', () => {
+    const ctx = context({
+      routine: routine(),
+      audience: {
+        resolved: { region: 'US', label: 'Traders', source: 'routine' },
+        inferred: { region: 'UAE', label: 'UAE residents', source: 'lens' },
+      },
+    })
+    expect(draftForStartOver(ctx)).toMatchObject({ audienceLabel: 'UAE residents', audienceRegion: 'UAE' })
   })
 })
 
@@ -523,5 +558,193 @@ describe('the review names each watched account’s platform (ENG-598)', () => {
     const legacy = { handle: '@old', permissionNote: '', readForIdeas: true, clipsAllowed: false }
     const draft = { ...draftFromContext(context()), clearedFootage: [legacy] }
     expect(draftToReviewInput(draft, context()).watchedAccountHandles).toEqual(['@old on Instagram'])
+  })
+})
+
+describe('the unsaved draft survives leaving the page (ENG-639)', () => {
+  /**
+   * Found 2026-09-14: a beat set on step 1 and a closed tab left `primary_beats = []` and no
+   * routine row. The browser keeps a stamped copy; these pin what comes back and what does not.
+   */
+  const NOW = new Date('2026-09-14T10:00:00.000Z')
+
+  it('round-trips the answers, laid over the baseline', () => {
+    const ctx = context()
+    const baseline = draftFromContext(ctx)
+    const edited = { ...baseline, primaryBeats: ['football and the Premier League'], maxPieces: 2 }
+
+    const stored = JSON.parse(JSON.stringify(serializeRoutineDraft(edited, ctx, NOW))) as unknown
+    const restored = restoreRoutineDraft(stored, ctx, baseline, new Date(NOW.getTime() + 60_000))
+
+    expect(restored?.primaryBeats).toEqual(['football and the Premier League'])
+    expect(restored?.maxPieces).toBe(2)
+    expect(restored?.slotTimes).toEqual(baseline.slotTimes)
+    expect(routineDraftIsDirty(restored!, baseline)).toBe(true)
+  })
+
+  it('⚠ is dropped when the routine was saved since — a stale draft must not overwrite a newer save', () => {
+    const before = context({ routine: routine({ updated_at: '2026-09-14T09:00:00.000Z' }) })
+    const stored = serializeRoutineDraft({ ...draftFromContext(before), maxPieces: 4 }, before, NOW)
+
+    const after = context({ routine: routine({ updated_at: '2026-09-14T09:30:00.000Z' }) })
+    expect(restoreRoutineDraft(stored, after, draftFromContext(after), NOW)).toBeNull()
+    // And the first Save changes the fingerprint from "no routine" to the row.
+    expect(routineDraftFingerprint(context())).toBe('no-routine')
+    expect(routineDraftFingerprint(before)).not.toBe(routineDraftFingerprint(after))
+  })
+
+  it('expires', () => {
+    const ctx = context()
+    const stored = serializeRoutineDraft({ ...draftFromContext(ctx), maxPieces: 4 }, ctx, NOW)
+    const later = new Date(NOW.getTime() + ROUTINE_DRAFT_MAX_AGE_MS + 1)
+    expect(restoreRoutineDraft(stored, ctx, draftFromContext(ctx), later)).toBeNull()
+  })
+
+  it('drops a feed the workspace no longer offers rather than sending it', () => {
+    const ctx = context()
+    const baseline = draftFromContext(ctx)
+    const stored = serializeRoutineDraft(
+      {
+        ...baseline,
+        suggestionFeedUrls: ['https://kt.example/uae.rss', 'https://gone.example/feed'],
+        customFeedIds: ['feed-that-was-deleted'],
+      },
+      ctx,
+      NOW,
+    )
+    const restored = restoreRoutineDraft(stored, ctx, baseline, NOW)
+    expect(restored?.suggestionFeedUrls).toEqual(['https://kt.example/uae.rss'])
+    expect(restored?.customFeedIds).toEqual([])
+  })
+
+  it('a missing field falls back; a present-but-unreadable one drops the copy; so does garbage', () => {
+    const ctx = context()
+    const baseline = draftFromContext(ctx)
+    const stored = serializeRoutineDraft({ ...baseline, primaryBeats: ['fintech'] }, ctx, NOW) as unknown as {
+      draft: Record<string, unknown>
+    }
+    // A field the copy lacks falls back to the baseline for that field.
+    delete stored.draft.slotTimes
+    expect(restoreRoutineDraft(stored, ctx, baseline, NOW)?.slotTimes).toEqual(baseline.slotTimes)
+    expect(restoreRoutineDraft(stored, ctx, baseline, NOW)?.primaryBeats).toEqual(['fintech'])
+    // A field that is present and unreadable drops the copy: a value we cannot read is not laid
+    // over a real default, and the page opens as it would have with nothing stored.
+    stored.draft.morningTime = 'half past eight'
+    expect(restoreRoutineDraft(stored, ctx, baseline, NOW)).toBeNull()
+
+    expect(restoreRoutineDraft(null, ctx, baseline, NOW)).toBeNull()
+    expect(restoreRoutineDraft('not json', ctx, baseline, NOW)).toBeNull()
+    expect(restoreRoutineDraft({ v: 99, fingerprint: 'no-routine', savedAt: NOW.toISOString(), draft: {} }, ctx, baseline, NOW)).toBeNull()
+  })
+
+  it('a copy with nothing changed is not "resumed"', () => {
+    const ctx = context()
+    const baseline = draftFromContext(ctx)
+    const restored = restoreRoutineDraft(serializeRoutineDraft(baseline, ctx, NOW), ctx, baseline, NOW)
+    expect(restored).not.toBeNull()
+    expect(routineDraftIsDirty(restored!, baseline)).toBe(false)
+  })
+})
+
+/**
+ * ENG-610 — step 2 follows the DRAFT. These run the real recommender over the real pool, on the
+ * Fintech Futures shape (UK, a fintech lens beat, no brand-book publications), because a fixture
+ * spelled the way a reader guesses would check nothing here.
+ */
+describe('draftSuggestions — the list step 2 shows for this draft', () => {
+  const pool = (name: string) => {
+    const found = ALL_FEED_SUGGESTIONS.find((s) => s.name === name)
+    if (!found) throw new Error(`not in the pool: ${name}`)
+    return found
+  }
+  const GUARDIAN_PL = pool('The Guardian (Premier League)').feedUrl
+  const FINEXTRA = pool('Finextra').feedUrl
+  const KHALEEJ = pool('Khaleej Times — UAE').feedUrl
+
+  function fintechFutures(overrides: Partial<RoutineSetupContext> = {}): RoutineSetupContext {
+    // What the server would have listed for the saved state: the recommendation, nothing held yet.
+    const base = context({
+      beat: 'Payments; Banking licences; Stablecoins · Readers: Mid-career product and strategy professionals at banks and fintechs',
+      primaryBeats: ['fintech and digital banking'],
+      audience: {
+        resolved: { region: 'UK', label: 'Product people at banks', source: 'guideline' },
+        inferred: { region: 'UK', label: 'Product people at banks', source: 'guideline' },
+      },
+      suggestions: [],
+      ...overrides,
+    })
+    const draft = draftFromContext(base)
+    return { ...base, suggestions: draftSuggestions(draft, base) }
+  }
+
+  it('⚠ typing "football and the Premier League" on step 1 brings The Guardian\'s Premier League feed, ticked, before any save', () => {
+    const ctx = fintechFutures()
+    const before = draftFromContext(ctx)
+    expect(draftSuggestions(before, ctx).map((s) => s.name)).not.toContain('The Guardian (Premier League)')
+    expect(before.suggestionFeedUrls).toContain(FINEXTRA)
+
+    const after = followRecommendation(before, { ...before, primaryBeats: [...before.primaryBeats, 'football and the Premier League'] }, ctx)
+    const shown = draftSuggestions(after, ctx)
+    const pl = shown.find((s) => s.feedUrl === GUARDIAN_PL)
+    expect(pl?.recommended).toBe(true)
+    expect(pl?.reason).toBe('Covers football — your beat.')
+    expect(pl?.feedId).toBeNull()
+    expect(after.suggestionFeedUrls).toContain(GUARDIAN_PL)
+    // The recommended ones come first, and nothing the server listed has gone missing.
+    expect(shown.findIndex((s) => s.recommended)).toBe(0)
+    for (const listed of ctx.suggestions) expect(shown.some((s) => s.feedUrl === listed.feedUrl), listed.name).toBe(true)
+  })
+
+  it('changing the region moves the ticks with it, and never lists the UAE set for a UK brand', () => {
+    const ctx = fintechFutures()
+    const before = draftFromContext(ctx)
+    const after = followRecommendation(before, { ...before, audienceRegion: 'US' }, ctx)
+    const recommended = draftSuggestions(after, ctx).filter((s) => s.recommended).map((s) => s.name)
+    expect(recommended).toContain('NPR (News)')
+    expect(recommended).not.toContain('BBC News (UK)')
+    expect(after.suggestionFeedUrls).not.toContain(pool('BBC News (UK)').feedUrl)
+    expect(draftSuggestions(before, ctx).map((s) => s.feedUrl)).not.toContain(KHALEEJ)
+  })
+
+  it('a feed the workspace holds switched on stays ticked when the recommendation moves away from it', () => {
+    const base = fintechFutures()
+    const ctx = { ...base, suggestions: base.suggestions.map((s) => (s.feedUrl === pool('BBC News (UK)').feedUrl ? { ...s, feedId: 'row-bbc-uk', enabled: true } : s)) }
+    const before = draftFromContext(ctx)
+    const after = followRecommendation(before, { ...before, audienceRegion: 'US' }, ctx)
+    expect(after.suggestionFeedUrls).toContain(pool('BBC News (UK)').feedUrl)
+  })
+
+  it('the client\'s own tick and untick survive a beat change', () => {
+    const ctx = fintechFutures()
+    const before = draftFromContext(ctx)
+    const cnbc = pool('CNBC (Top news)').feedUrl
+    const handEdited = { ...before, suggestionFeedUrls: [...before.suggestionFeedUrls.filter((u) => u !== FINEXTRA), cnbc] }
+    const after = followRecommendation(handEdited, { ...handEdited, primaryBeats: [...handEdited.primaryBeats, 'football and the Premier League'] }, ctx)
+    expect(after.suggestionFeedUrls).toContain(cnbc)
+    expect(after.suggestionFeedUrls).not.toContain(FINEXTRA)
+  })
+
+  it('a change to any other field leaves the ticks alone', () => {
+    const ctx = fintechFutures()
+    const before = draftFromContext(ctx)
+    const after = followRecommendation(before, { ...before, maxPieces: 1, offLimitsExtra: 'no crypto' }, ctx)
+    expect(after.suggestionFeedUrls).toEqual(before.suggestionFeedUrls)
+  })
+
+  it('the review names a feed the beat brought in, and a restored draft keeps it', () => {
+    const ctx = fintechFutures()
+    const before = draftFromContext(ctx)
+    const after = followRecommendation(before, { ...before, primaryBeats: [...before.primaryBeats, 'football and the Premier League'] }, ctx)
+    expect(draftFeedNames(after, ctx)).toContain('The Guardian (Premier League)')
+    const stored = serializeRoutineDraft(after, ctx, new Date())
+    expect(restoreRoutineDraft(stored, ctx, before, new Date())?.suggestionFeedUrls).toContain(GUARDIAN_PL)
+  })
+
+  it('"start setup again" ticks the recommendation for no chips and the brand book\'s region', () => {
+    const ctx = fintechFutures({ routine: routine() })
+    const fresh = draftForStartOver(ctx)
+    expect(fresh.primaryBeats).toEqual([])
+    expect(fresh.suggestionFeedUrls).toContain(FINEXTRA)
+    expect(fresh.suggestionFeedUrls).not.toContain(GUARDIAN_PL)
   })
 })

@@ -100,6 +100,8 @@ describe('Auto capability policy', () => {
       ['happyhorse-1.1-r2v', ['image'], 'reference_guided'],
       ['wan2.7-t2v', ['audio'], 'attach_audio'], ['wan2.7-i2v', ['image'], 'animate_image'],
       ['wan2.7-r2v', ['image'], 'reference_guided'],
+      ['wan3.0-t2v', ['audio'], 'attach_audio'], ['wan3.0-i2v', ['image'], 'animate_image'],
+      ['wan3.0-r2v', ['image'], 'reference_guided'],
       ['kling-3-0', [], 'create'], ['kling-3-0-turbo', [], 'create'],
       ['kling-3-0-omni', ['image'], 'reference_guided'], ['kling-3-0-motion', ['image', 'video'], 'motion_transfer'],
     ] as const

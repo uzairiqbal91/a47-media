@@ -62,6 +62,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { stripPromptTags } from '@/lib/ai/prompt-safety'
+import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { getCurrentLiveVersion } from '@/lib/clients/editorial-guideline-persistence'
 import { saveGuidelineInPlace } from '@/lib/clients/editorial-guideline-saver'
 import { loadWorkspaceBeat } from '@/lib/agent/workspace-beat-loader'
@@ -71,11 +72,8 @@ import {
   setWorkspaceFeedEnabled,
   type WorkspaceFeedSource,
 } from '@/lib/feed/workspace-feeds'
-import {
-  ROUTINE_FEED_SUGGESTIONS,
-  ROUTINE_FEEDS_NOT_AVAILABLE,
-  type RoutineFeedSuggestion,
-} from '@/lib/feed/routine-feed-suggestions'
+import { ALL_FEED_SUGGESTIONS, recommendFeeds, type RecommendedFeed } from '@/lib/feed/recommend-feeds'
+import { type RoutineFeedSuggestion } from '@/lib/feed/routine-feed-suggestions'
 import { baselineSourceForFeedUrl } from '@/lib/feed/sources'
 import { sourceSlugForFeedUrl } from '@/lib/feed/source-slug'
 import type { EditorialRoutineRow } from '@/types/database'
@@ -95,6 +93,8 @@ import {
   type RoutineChangeEntry,
 } from './routine-history'
 import { getRoutineForWorkspace, upsertRoutine } from './routine-store'
+import { inferBrandAudience, resolveBrandAudience, type BrandAudience } from './brand-audience'
+import { publicationsFromTier1Note } from './tier1-publications'
 import { offLimitsSchema, ROUTINE_DEFAULTS, type OffLimits, type RoutinePatch } from './types'
 
 /** `section_3.banned_beats` — spelled once, because a typo here is a silently ignored patch key. */
@@ -120,7 +120,7 @@ export {
 // ─── Reading what the interview needs ────────────────────────────────────────────────────────────
 
 /** A suggested feed plus whether this workspace already has it, so the UI matches nothing itself. */
-export interface RoutineFeedSuggestionState extends RoutineFeedSuggestion {
+export interface RoutineFeedSuggestionState extends RecommendedFeed {
   /** The `workspace_feed_sources` row id when this workspace has already added it. */
   feedId: string | null
   /** True when the workspace has it AND it is switched on. */
@@ -135,9 +135,18 @@ export interface RoutineSetupContext {
   suggestions: RoutineFeedSuggestionState[]
   /** Feeds this workspace added that are not on the suggestion list. */
   customFeeds: WorkspaceFeedSource[]
-  unavailableFeeds: typeof ROUTINE_FEEDS_NOT_AVAILABLE
-  /** `section_9.region_specific_tier1_sources`, verbatim. A HINT on step 2, never a source. */
-  tier1SourcesHint: string | null
+  /**
+   * The PUBLICATIONS named in `section_9.region_specific_tier1_sources`, and only those. A hint on
+   * step 2, never a source. Empty when the field names none — Fintech Futures' lists regulators
+   * (ENG-638), and printing "FCA, PRA, EBA… they are not feeds" told a client nothing.
+   */
+  tier1Publications: string[]
+  /**
+   * ENG-641 — who this newsroom writes for, and where. `resolved` is what the morning will read:
+   * the routine's saved answer when there is one, the inference otherwise. `inferred` is always
+   * the inference, so the screen can offer "back to what your brand book says" after an edit.
+   */
+  audience: { resolved: BrandAudience; inferred: BrandAudience }
   hasGuideline: boolean
   /**
    * The client's OWN `banned_beats` lines — the routine's generated ones are filtered out.
@@ -177,12 +186,21 @@ export async function loadRoutineSetupContext(
   client: SupabaseClient,
   workspaceId: string,
 ): Promise<RoutineSetupContext> {
-  const [routine, feeds, beat, workspace, guidelineVersion] = await Promise.all([
+  const [routine, feeds, beat, workspace, guidelineVersion, brand] = await Promise.all([
     getRoutineForWorkspace(client, workspaceId),
     listWorkspaceFeeds(client, workspaceId),
     loadWorkspaceBeat(workspaceId, client),
     readWorkspaceBasics(client, workspaceId),
     getCurrentLiveVersion(client, { workspaceId }),
+    // ENG-641 — the lens payload, for the audience inference. A READ: no image branding, and no
+    // "generation ran without the approved guideline" alert for opening a settings screen.
+    loadBrandIdentity(workspaceId, client, { withImageBranding: false, suppressGuidelineApprovalAlert: true })
+      .then((identity) => identity.lensPayload)
+      .catch((error: unknown) => {
+        // The inference degrades to the brand book and the time zone; the screen still opens.
+        console.warn('[routine-setup] lens unavailable for audience inference', { workspaceId, error: (error as Error).message })
+        return null
+      }),
   ])
 
   // The history's only dependency is `routine.id`, which the `Promise.all` above already resolved —
@@ -196,21 +214,47 @@ export async function loadRoutineSetupContext(
   const suggestionSlugs = new Map<string, WorkspaceFeedSource>()
   for (const feed of feeds) suggestionSlugs.set(feed.source_slug, feed)
 
-  const suggestions: RoutineFeedSuggestionState[] = ROUTINE_FEED_SUGGESTIONS.map((suggestion) => {
+  const payload = (guidelineVersion?.json_payload ?? null) as GuidelinePayloadShape | null
+  const storedBannedBeats = readFieldValue(payload, BANNED_BEATS_SECTION, BANNED_BEATS_FIELD)
+  const tier1Hint = readFieldValue(payload, TIER1_SOURCES_SECTION, TIER1_SOURCES_FIELD)
+  const tier1Publications = publicationsFromTier1Note(typeof tier1Hint === 'string' ? tier1Hint : null)
+  const inferredAudience = inferBrandAudience({
+    lensPayload: brand,
+    guidelinePayload: payload as Record<string, unknown> | null,
+    timezone: routine?.timezone ?? workspace.publisherTimezone ?? ROUTINE_DEFAULTS.timezone,
+  })
+  const audience = { resolved: resolveBrandAudience(routine, inferredAudience), inferred: inferredAudience }
+
+  // ENG-610 (U3) — the list is BUILT for this brand: its region (U2), its beat, the publications
+  // its book names, all from the verified catalogue (U1). Matched to the rows the workspace already
+  // holds by SLUG, so a paper the client pasted by hand that is also a catalogue feed shows as one
+  // ticked recommendation, not as a duplicate under "Publications you added".
+  const recommended = recommendFeeds({
+    region: audience.resolved.region,
+    beat,
+    primaryBeats: workspace.primaryBeats,
+    tier1Publications,
+  })
+  // Every catalogue feed the workspace holds is on the screen whether or not today's recommendation
+  // names it — this is the screen that switches a row off, so a row cannot be hidden from it.
+  const recommendedSlugs = new Set(recommended.map(slugForSuggestion))
+  const heldUnlisted: RecommendedFeed[] = ALL_FEED_SUGGESTIONS.filter(
+    (suggestion) => !recommendedSlugs.has(slugForSuggestion(suggestion)) && suggestionSlugs.has(slugForSuggestion(suggestion)),
+  ).map((suggestion) => ({ ...suggestion, recommended: false, reason: suggestion.note, why: 'available' }))
+
+  const suggestions: RoutineFeedSuggestionState[] = [...recommended, ...heldUnlisted].map((suggestion) => {
     const existing = suggestionSlugs.get(slugForSuggestion(suggestion))
     return {
       ...suggestion,
       feedId: existing?.id ?? null,
-      enabled: existing?.enabled === true,
+      enabled: existing?.enabled ?? false,
     }
   })
 
-  const suggestionSlugSet = new Set(ROUTINE_FEED_SUGGESTIONS.map(slugForSuggestion))
-  const customFeeds = feeds.filter((feed) => !suggestionSlugSet.has(feed.source_slug))
-
-  const payload = (guidelineVersion?.json_payload ?? null) as GuidelinePayloadShape | null
-  const storedBannedBeats = readFieldValue(payload, BANNED_BEATS_SECTION, BANNED_BEATS_FIELD)
-  const tier1Hint = readFieldValue(payload, TIER1_SOURCES_SECTION, TIER1_SOURCES_FIELD)
+  // The split is by the POOL, not by today's list: a row is a suggestion when the catalogue knows
+  // its slug and "a publication you added" otherwise, so it sits in the same list on every visit.
+  const poolSlugs = new Set(ALL_FEED_SUGGESTIONS.map(slugForSuggestion))
+  const customFeeds = feeds.filter((feed) => !poolSlugs.has(feed.source_slug))
 
   return {
     routine,
@@ -218,8 +262,8 @@ export async function loadRoutineSetupContext(
     primaryBeats: workspace.primaryBeats,
     suggestions,
     customFeeds,
-    unavailableFeeds: ROUTINE_FEEDS_NOT_AVAILABLE,
-    tier1SourcesHint: typeof tier1Hint === 'string' && tier1Hint.trim() ? tier1Hint.trim() : null,
+    tier1Publications,
+    audience,
     hasGuideline: guidelineVersion !== null,
     ownBannedBeats: Array.isArray(storedBannedBeats)
       ? storedBannedBeats
@@ -575,42 +619,47 @@ async function applyFeedDelta(
 
   const feeds = await listWorkspaceFeeds(client, args.workspaceId)
   const bySlug = new Map(feeds.map((feed) => [feed.source_slug, feed]))
-  const suggestionSlugs = new Set(ROUTINE_FEED_SUGGESTIONS.map(slugForSuggestion))
-
-  for (const suggestion of ROUTINE_FEED_SUGGESTIONS) {
-    const existing = bySlug.get(slugForSuggestion(suggestion))
-    const desired = wanted.has(suggestion.feedUrl)
-
-    if (desired && !existing) {
-      // The URL comes from the shipped allowlist, never from the request body — the probe is still
-      // an outbound fetch, but it can only ever reach one of six addresses this repo verified.
-      const added = await addWorkspaceFeed(client, {
-        workspaceId: args.workspaceId,
-        name: suggestion.name,
-        feedUrl: suggestion.feedUrl,
-        homepageUrl: suggestion.homepageUrl,
-        tier: suggestion.tier,
-        jurisdiction: suggestion.jurisdiction,
-        createdBy: args.actorUserId,
-      })
-      changes.push(
-        added.ok
-          ? { name: suggestion.name, action: 'added' }
-          : { name: suggestion.name, action: 'failed', reason: added.reason },
-      )
-      continue
-    }
-
-    if (!existing) continue
-    if (existing.enabled === desired) continue
-    changes.push(await flipFeed(client, args.workspaceId, existing.id, suggestion.name, desired))
+  // ENG-610 — the allowlist is the recommender's whole pool: the hand-written UAE list plus every
+  // live catalogue feed, each verified with the ingest User-Agent before it was written down. A
+  // ticked URL is looked up here, never fetched from the request body.
+  const allowlistBySlug = new Map(ALL_FEED_SUGGESTIONS.map((suggestion) => [slugForSuggestion(suggestion), suggestion]))
+  const wantedSlugs = new Set<string>()
+  for (const suggestion of ALL_FEED_SUGGESTIONS) {
+    if (wanted.has(suggestion.feedUrl)) wantedSlugs.add(slugForSuggestion(suggestion))
   }
 
+  // Ticked suggestions the workspace does not hold yet are ADDED.
+  for (const slug of wantedSlugs) {
+    if (bySlug.has(slug)) continue
+    const suggestion = allowlistBySlug.get(slug)!
+    const added = await addWorkspaceFeed(client, {
+      workspaceId: args.workspaceId,
+      name: suggestion.name,
+      feedUrl: suggestion.feedUrl,
+      homepageUrl: suggestion.homepageUrl,
+      tier: suggestion.tier,
+      jurisdiction: suggestion.jurisdiction,
+      createdBy: args.actorUserId,
+    })
+    changes.push(
+      added.ok
+        ? { name: suggestion.name, action: 'added' }
+        : { name: suggestion.name, action: 'failed', reason: added.reason },
+    )
+  }
+
+  // Every row the workspace holds sits on the screen in exactly one list — as a suggestion (by
+  // slug) or under "Publications you added" (by id) — so each is wanted by one of the two, or off.
+  // ⚠ Deciding per ROW rather than per allowlist entry is what stops a paper the client pasted
+  // months ago, which the catalogue also knows but this brand's screen did not list, from being
+  // switched off by a save that never mentioned it.
   for (const feed of feeds) {
-    if (suggestionSlugs.has(feed.source_slug)) continue
-    const desired = wantedCustom.has(feed.id)
+    const desired = wantedSlugs.has(feed.source_slug) || wantedCustom.has(feed.id)
     if (feed.enabled === desired) continue
-    changes.push(await flipFeed(client, args.workspaceId, feed.id, feed.name, desired))
+    // Named as the screen named it: the allowlist's name for a suggestion, the row's for a paper
+    // the client added and named themselves.
+    const name = allowlistBySlug.get(feed.source_slug)?.name ?? feed.name
+    changes.push(await flipFeed(client, args.workspaceId, feed.id, name, desired))
   }
 
   return changes

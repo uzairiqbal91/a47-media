@@ -39,6 +39,9 @@ const SUGGESTIONS = [
     note: 'The UAE daily most of the team already reads.',
     feedId: null,
     enabled: false,
+    recommended: true,
+    reason: 'One of the UAE dailies your readers already read.',
+    why: 'region',
   },
   {
     name: "What's On Dubai",
@@ -49,6 +52,9 @@ const SUGGESTIONS = [
     note: 'Dubai listings and lifestyle.',
     feedId: null,
     enabled: false,
+    recommended: false,
+    reason: 'Colour, never the lead.',
+    why: 'available',
   },
 ]
 
@@ -57,12 +63,13 @@ function context(overrides: Record<string, unknown> = {}) {
     routine: null,
     beat: 'UAE business and fintech · Readers: founders and finance teams',
     primaryBeats: ['UAE business'],
+    audience: {
+      resolved: { region: 'UAE', label: 'UAE residents', source: 'lens' },
+      inferred: { region: 'UAE', label: 'UAE residents', source: 'lens' },
+    },
     suggestions: SUGGESTIONS,
     customFeeds: [],
-    unavailableFeeds: [
-      { name: 'WAM (Emirates News Agency)', reason: 'WAM’s RSS is not public.' },
-    ],
-    tier1SourcesHint: 'The National, Khaleej Times',
+    tier1Publications: ['The National', 'Khaleej Times'],
     hasGuideline: true,
     ownBannedBeats: ['gambling — house rule'],
     offLimitsExtra: null,
@@ -144,7 +151,7 @@ function mockFetch(ctx: Record<string, unknown>) {
       return runNowResponse ?? { ok: true, json: async () => ({ outcome: 'proposed' }) }
     }
     if (init?.method === 'POST') {
-      return { ok: true, json: async () => ({ feed: { id: 'new-feed' } }) }
+      return feedAddResponse ?? { ok: true, json: async () => ({ feed: { id: 'new-feed' } }) }
     }
     return { ok: true, json: async () => ctx }
   })
@@ -158,6 +165,9 @@ function normaliseTestHandle(raw: string): string {
 
 /** ENG-603 — override for `POST /today/run-now`. Null means "it worked". Cleared between tests. */
 let runNowResponse: { ok: boolean; status?: number; json: () => Promise<unknown> } | null = null
+
+/** ENG-638 — override for `POST /feeds` (add a publication). Null means "it was added". */
+let feedAddResponse: { ok: boolean; status?: number; json: () => Promise<unknown> } | null = null
 
 /** Per-handle overrides for the check endpoint. Cleared between tests. */
 const checkResponses = new Map<string, { ok?: boolean; body: Record<string, unknown> }>()
@@ -207,6 +217,9 @@ beforeEach(() => {
   vi.clearAllMocks()
   checkResponses.clear()
   runNowResponse = null
+  feedAddResponse = null
+  // ENG-639 — the draft lives in the browser between visits; a test must not inherit another's.
+  window.localStorage.clear()
   setViewport(false)
   mockFetch(context())
 })
@@ -491,29 +504,98 @@ describe('every step shows what the platform already knows', () => {
     expect(screen.getByText('UAE business')).toBeInTheDocument()
   })
 
-  it('shows the brand notes’ trusted outlets as a HINT, never as a tickable source', async () => {
+  it('names the brand book’s trusted publications as a HINT, never as a tickable source', async () => {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
     fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'What to read' })
 
-    expect(screen.getByText('The National, Khaleej Times')).toBeInTheDocument()
-    expect(screen.getByText(/They are not feeds/)).toBeInTheDocument()
+    // ENG-638 — a sentence a client can act on, not the field verbatim plus "they are not feeds".
+    expect(
+      screen.getByText(/Your brand book names The National and Khaleej Times as trusted/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/They are not feeds/)).not.toBeInTheDocument()
     // And it is not one of the checkboxes.
     const boxes = screen.getAllByRole('checkbox').map((el) => el.textContent ?? '')
-    expect(boxes.some((text) => text.includes('The National, Khaleej Times'))).toBe(false)
+    expect(boxes.some((text) => text.includes('The National and Khaleej Times'))).toBe(false)
   })
 
-  it('shows an unavailable publication WITH its reason, and not as an option', async () => {
+  it('hides the brand-book line when the book names no publication (regulators, registries)', async () => {
+    // Fintech Futures' book lists FCA, PRA, EBA, OCC, MAS — the server sends an empty list.
+    mockFetch(context({ tier1Publications: [] }))
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
     fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'What to read' })
 
-    expect(screen.getByText('Asked for, but not available')).toBeInTheDocument()
-    expect(screen.getByText(/WAM’s RSS is not public/)).toBeInTheDocument()
+    expect(screen.queryByText(/Your brand book names/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/brand notes mention/)).not.toBeInTheDocument()
+  })
+
+  it('the kind picker says what each choice DOES, without "UAE" (ENG-638)', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'What to read' })
+
+    expect(screen.getByRole('radio', { name: /Main news source/ })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /Lifestyle & listings/ })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /World news/ })).toBeInTheDocument()
+    // The PICKER, not the page: Al Jazeera's own card calls itself a "second international wire".
+    expect(screen.queryByRole('radio', { name: /UAE paper of record/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('radio', { name: /international wire/i })).not.toBeInTheDocument()
+  })
+
+  it('says "Added: Bloomberg (Markets), from bloomberg.com" when the catalogue knew the site (ENG-640)', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'What to read' })
+
+    feedAddResponse = {
+      ok: true,
+      json: async () => ({
+        feed: { id: 'new-feed', feed_url: 'https://www.bloomberg.com/feeds/markets/news.rss' },
+        discoveredFrom: 'https://www.bloomberg.com/',
+        discoveredTitle: 'Bloomberg (Markets)',
+      }),
+    }
+    fireEvent.change(screen.getByLabelText('Publication name'), { target: { value: 'Bloomberg' } })
+    fireEvent.change(screen.getByLabelText('Feed link'), { target: { value: 'https://www.bloomberg.com/' } })
+    fireEvent.click(screen.getByRole('button', { name: /Add publication/ }))
+
+    expect(await screen.findByText('Added: Bloomberg (Markets), from bloomberg.com.')).toBeInTheDocument()
+    expect(screen.queryByText('Couldn’t read')).not.toBeInTheDocument()
+  })
+
+  it('⚠ "Couldn’t read" lists only the sites THIS client pasted, with the reason (ENG-638)', async () => {
+    /**
+     * Until 2026-09-14 this box was a hard-coded list of seven UAE outlets — Zawya, Arabian
+     * Business, WAM… — with HTTP status codes, shown as "Asked for, but not available" to every
+     * workspace. Nobody had asked. It opens empty now and fills only with what the person in front
+     * of the screen tried.
+     */
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'What to read' })
+
+    expect(screen.queryByText('Asked for, but not available')).not.toBeInTheDocument()
+    expect(screen.queryByText('Couldn’t read')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Zawya|Arabian Business/)).not.toBeInTheDocument()
+
+    const refusal =
+      'wsj.com blocks automated readers. Paste its feed address if you know it, or pick a similar publication below.'
+    feedAddResponse = { ok: false, status: 422, json: async () => ({ error: refusal }) }
+    fireEvent.change(screen.getByLabelText('Publication name'), { target: { value: 'Wall Street Journal' } })
+    fireEvent.change(screen.getByLabelText('Feed link'), { target: { value: 'https://www.wsj.com' } })
+    fireEvent.click(screen.getByRole('button', { name: /Add publication/ }))
+
+    expect(await screen.findByText('Couldn’t read')).toBeInTheDocument()
+    expect(screen.getAllByText(new RegExp(refusal.slice(0, 30))).length).toBeGreaterThan(0)
+    expect(screen.getByText('Wall Street Journal')).toBeInTheDocument()
     const boxes = screen.getAllByRole('checkbox').map((el) => el.textContent ?? '')
-    expect(boxes.some((text) => text.includes('WAM'))).toBe(false)
+    expect(boxes.some((text) => text.includes('Wall Street Journal'))).toBe(false)
   })
 
   it('shows the brand book’s existing banned beats before asking about the four classes', async () => {
@@ -955,5 +1037,210 @@ describe('the first card is made on Save (ENG-603)', () => {
       fetchMock.mock.calls.some(([u, i]) =>
         (i as RequestInit | undefined)?.method === 'POST' && String(u).includes('/today/run-now')),
     ).toBe(false)
+  })
+})
+
+describe('who the newsroom writes for, on step 1 (ENG-641)', () => {
+  it('shows the inferred audience with where it came from, and saves what the client was shown', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+
+    expect(screen.getByLabelText('Who the newsroom writes for')).toHaveValue('UAE residents')
+    expect(screen.getByLabelText('Where the readers are')).toHaveValue('UAE')
+    expect(screen.getByText(/Read from your brand book\./)).toBeInTheDocument()
+    // Untouched, so no way back to offer.
+    expect(screen.queryByText(/Back to what your brand book says/)).not.toBeInTheDocument()
+
+    for (const name of [/^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Review$/]) {
+      fireEvent.click(screen.getByRole('button', { name }))
+    }
+    expect(await screen.findByText('I write for UAE residents, in the UAE.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Save and start$/ }))
+    await screen.findByRole('heading', { name: 'Your newsroom is set up' })
+
+    const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')!
+    const body = JSON.parse(put[1].body as string)
+    expect(body).toMatchObject({ audience_label: 'UAE residents', audience_region: 'UAE' })
+  })
+
+  it('⚠ an edit is visible, reversible, and reaches the save — a wrong inference is a one-click fix', async () => {
+    mockFetch(
+      context({
+        audience: {
+          resolved: { region: 'MY', label: 'Founders', source: 'timezone' },
+          inferred: { region: 'MY', label: 'Founders', source: 'timezone' },
+        },
+      }),
+    )
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+
+    // A time-zone guess says so, in words that ask to be checked.
+    expect(screen.getByText(/guess from your time zone — check it/)).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Who the newsroom writes for'), { target: { value: 'UK and global fintech professionals' } })
+    fireEvent.change(screen.getByLabelText('Where the readers are'), { target: { value: 'UK' } })
+    expect(screen.getByText(/Back to what your brand book says/)).toBeInTheDocument()
+
+    for (const name of [/^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Review$/]) {
+      fireEvent.click(screen.getByRole('button', { name }))
+    }
+    expect(await screen.findByText('I write for UK and global fintech professionals, in the UK.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Save and start$/ }))
+    await screen.findByRole('heading', { name: 'Your newsroom is set up' })
+
+    const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')!
+    expect(JSON.parse(put[1].body as string)).toMatchObject({ audience_label: 'UK and global fintech professionals', audience_region: 'UK' })
+  })
+
+  it('"Back to what your brand book says" restores the inference', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.change(screen.getByLabelText('Who the newsroom writes for'), { target: { value: 'Someone else' } })
+    fireEvent.click(screen.getByText(/Back to what your brand book says/))
+    expect(screen.getByLabelText('Who the newsroom writes for')).toHaveValue('UAE residents')
+    expect(screen.queryByText(/Back to what your brand book says/)).not.toBeInTheDocument()
+  })
+})
+
+describe('leaving before Save keeps the answers (ENG-639)', () => {
+  /**
+   * Found 2026-09-14: Andre walked all six steps on Fintech Futures, set a beat, closed the tab,
+   * and `primary_beats` was `[]` with no routine row. The draft lived in component state and was
+   * written once, at the end.
+   */
+  async function addBeat(text: string) {
+    fireEvent.change(screen.getByLabelText('Anything the beat is missing?'), { target: { value: text } })
+    fireEvent.click(screen.getByRole('button', { name: /^Add$/ }))
+    expect(await screen.findByText(text)).toBeInTheDocument()
+  }
+
+  it('⚠ set a beat, close the tab, come back: the beat is there and the flow is on step 1', async () => {
+    const first = render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    await addBeat('football and the Premier League')
+    // Walk on a step, so "resumes at step 1" is a claim and not the default.
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'What to read' })
+    first.unmount()
+
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    expect(screen.getByText('football and the Premier League')).toBeInTheDocument()
+    expect(screen.getByText('UAE business')).toBeInTheDocument()
+    expect(screen.getByTestId('routine-setup-resumed')).toHaveTextContent(/Picked up where you left off/)
+    expect(screen.getByText(/Step 1 of 6/)).toBeInTheDocument()
+  })
+
+  it('⚠ a draft never creates a routine, a plan or a run — only Save talks to the server', async () => {
+    const first = render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    await addBeat('football and the Premier League')
+    first.unmount()
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+
+    const writes = fetchMock.mock.calls.filter(([, init]) => init && (init as RequestInit).method && (init as RequestInit).method !== 'GET')
+    expect(writes).toEqual([])
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/today/run-now'))).toBe(false)
+  })
+
+  it('a successful Save clears the browser copy, so the next visit opens from the saved routine', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    await addBeat('football and the Premier League')
+    expect(window.localStorage.getItem(`a47:routine-draft:${WS}`)).not.toBeNull()
+
+    for (const name of [/^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Review$/, /^Save and start$/]) {
+      fireEvent.click(screen.getByRole('button', { name }))
+    }
+    await screen.findByRole('heading', { name: 'Your newsroom is set up' })
+    expect(window.localStorage.getItem(`a47:routine-draft:${WS}`)).toBeNull()
+  })
+
+  it('a copy drafted against an older save is not laid over the newer one', async () => {
+    const older = { ...savedRoutine, updated_at: '2026-09-01T00:00:00Z' }
+    mockFetch(context({ routine: older }))
+    const first = render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    await addBeat('football and the Premier League')
+    first.unmount()
+
+    // Saved from another device in between: `updated_at` moved on.
+    mockFetch(context({ routine: { ...savedRoutine, updated_at: '2026-09-02T00:00:00Z' } }))
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    expect(screen.queryByText('football and the Premier League')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('routine-setup-resumed')).not.toBeInTheDocument()
+  })
+
+  it('opens without the draft when storage is unavailable', async () => {
+    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('SecurityError')
+    })
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError')
+    })
+    try {
+      render(<RoutineSetupFlow workspaceId={WS} />)
+      await ready()
+      await addBeat('football and the Premier League')
+      expect(screen.getByText('football and the Premier League')).toBeInTheDocument()
+    } finally {
+      getItem.mockRestore()
+      setItem.mockRestore()
+    }
+  })
+})
+
+describe('step 2 recommends what to read, from the beat as typed (ENG-610)', () => {
+  const GUARDIAN_PL = 'https://www.theguardian.com/football/premierleague/rss'
+
+  /** Fintech Futures as the server would send it: UK, a fintech beat, no feeds held yet. */
+  function fintechFutures() {
+    return context({
+      beat: 'Payments; Banking licences; Stablecoins · Readers: Mid-career product and strategy professionals at banks and fintechs',
+      primaryBeats: ['fintech and digital banking'],
+      audience: {
+        resolved: { region: 'UK', label: 'Product people at banks', source: 'guideline' },
+        inferred: { region: 'UK', label: 'Product people at banks', source: 'guideline' },
+      },
+      tier1Publications: [],
+      // The server's list is the recommendation for the saved state; the flow re-judges it live.
+      suggestions: [
+        { name: 'Finextra', feedUrl: 'https://www.finextra.com/rss/headlines.aspx', homepageUrl: 'https://www.finextra.com', tier: 'tier1', jurisdiction: 'GLOBAL', note: 'Finextra.', feedId: null, enabled: false, recommended: true, reason: 'Covers fintech and banking — your beat.', why: 'beat' },
+      ],
+    })
+  }
+
+  it('⚠ add "football and the Premier League" on step 1 → The Guardian\'s Premier League feed is on step 2, ticked, with its reason — before any save', async () => {
+    mockFetch(fintechFutures())
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+
+    fireEvent.change(screen.getByLabelText('Anything the beat is missing?'), { target: { value: 'football and the Premier League' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Add$/ }))
+    expect(await screen.findByText('football and the Premier League')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'What to read' })
+    const card = screen.getByText('The Guardian (Premier League)').closest('button')!
+    expect(card).toHaveAttribute('aria-checked', 'true')
+    expect(within(card).getByText('Covers football — your beat.')).toBeInTheDocument()
+    expect(screen.getByText('Finextra').closest('button')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByText(/Khaleej Times/)).not.toBeInTheDocument()
+
+    // And the save asks for it by its allowlisted URL, so the server adds the row.
+    for (const heading of ['Accounts we watch', 'Off limits', 'Formats', 'When']) {
+      fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+      await screen.findByRole('heading', { name: heading })
+    }
+    fireEvent.click(screen.getByRole('button', { name: /^Review$/ }))
+    await screen.findByRole('heading', { name: 'Here is what I will do' })
+    expect(screen.getByText(/Each morning I will read/)).toHaveTextContent('The Guardian (Premier League)')
+    fireEvent.click(screen.getByRole('button', { name: /^Save and start$/ }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true))
+    const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')!
+    expect(JSON.parse(put[1].body as string).suggestion_feed_urls).toContain(GUARDIAN_PL)
   })
 })

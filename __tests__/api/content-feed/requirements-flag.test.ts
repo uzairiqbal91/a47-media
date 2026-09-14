@@ -127,6 +127,7 @@ function makeFeedClient(options: {
         }
         builder.order = chain
         builder.lt = chain
+        builder.or = chain
         builder.not = chain
         builder.limit = (n: number) => {
           attempt.limit = n

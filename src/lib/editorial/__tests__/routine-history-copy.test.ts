@@ -131,4 +131,21 @@ describe('the watch-list label does not claim a footage licence (ENG-597)', () =
     // records the wrong site. Second wrong thing this one label has written to the trail.
     expect(fieldLabel('cleared_footage_accounts')).not.toMatch(/instagram|tiktok/i)
   })
+
+  it('ENG-641 — the audience columns have labels, and a region reads as its name, not its code', () => {
+    expect(fieldLabel('audience_label')).toBe('Who the newsroom writes for')
+    expect(fieldLabel('audience_region')).toBe('Where the readers are')
+    expect(
+      changeSentence({
+        id: 'e1',
+        eventType: 'setting_changed',
+        field: 'audience_region',
+        before: null,
+        after: 'UK',
+        actorKind: 'human',
+        actorName: 'Andre',
+        createdAt: '2026-09-14T12:00:00.000Z',
+      } as never),
+    ).toBe('Where the readers are: was nothing, now United Kingdom.')
+  })
 })

@@ -515,6 +515,36 @@ describe('validateMorningPlan — thin days and the passed-over list', () => {
     expect(result.rejected[0].rejection_gate).toBe('G1')
   })
 
+  it('⚠ translates our gate and score labels out of the model\'s prose, and leaves the gate CODE alone (ENG-608)', () => {
+    /**
+     * Saqib, a live client, read "P5+P6 under 3" on 09-13; THR's card read "fail G2
+     * source-strength" on 09-11. The sentence is the product — it keeps every other word. The
+     * `rejection_gate` code is load-bearing (the PASSED OVER chip is derived from it) and is not
+     * prose, so it is untouched.
+     */
+    const result = validateMorningPlan(
+      pack(),
+      response({
+        thin_day: true,
+        thin_day_reason: 'Only vendor stories survive, and they fail the weekend bar (P5+P6 under 3).',
+        picks: [],
+        rejected: [
+          { candidate_id: 'c2', gate: 'G2', reason: 'Social repost only — fails G2 source-strength.' },
+          { candidate_id: 'c3', gate: 'G1', reason: 'Scores P1:0 P2:0 P3:2 P4:2 P5:0 P6:0 P7:0 = 4, below the bar.' },
+        ],
+      }),
+      ROUTINE,
+    )
+
+    expect(result.thinDayReason).toBe('Only vendor stories survive, and they fail the weekend bar (season plus saveability under 3).')
+    expect(result.rejected[0].rejection_gate).toBe('G2')
+    expect(result.rejected[0].rejection_reason).toBe('Social repost only — fails the sourcing test.')
+    expect(result.rejected[0].reason).toBe('Social repost only — fails the sourcing test.')
+    expect(result.rejected[1].rejection_reason).toBe(
+      'Scores resident impact:0 buzz:0 diaspora relevance:2 depth:2 season:0 saveability:0 brand fit:0 = 4, below the bar.',
+    )
+  })
+
   it('reports a thin day when every pick was dropped', () => {
     const result = validateMorningPlan(pack(), response({ picks: [pick('c98')] }), ROUTINE)
 

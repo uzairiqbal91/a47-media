@@ -21,12 +21,18 @@
  * is a client component and imports this directly.
  */
 
+import { z } from 'zod'
+
+import { ALL_FEED_SUGGESTIONS, recommendFeeds, type RecommendedFeed } from '@/lib/feed/recommend-feeds'
 import type { EditorialRoutineRow } from '@/types/database'
 
+import { AUDIENCE_LABEL_MAX_CHARS, AUDIENCE_REGIONS, type AudienceRegion } from './brand-audience'
 import {
   formatPreferencesSchema,
   offLimitsSchema,
   ROUTINE_DEFAULTS,
+  timeOfDaySchema,
+  WATCHED_ACCOUNT_PLATFORMS,
   type OffLimits,
   type WatchedAccountPlatform,
 } from './types'
@@ -96,37 +102,106 @@ export interface RoutineDraft {
    * publishing for a client who had deliberately stopped it.
    */
   publishEnabled: boolean
+  /**
+   * ENG-641 — who this newsroom writes for, and where. Pre-filled from the context's RESOLVED
+   * audience (the saved answer, else the inference) so the screen always shows something true, and
+   * sent back on Save — so a client who never touched it saves exactly what they were shown.
+   */
+  audienceLabel: string
+  audienceRegion: AudienceRegion
 }
 
 /**
- * A beat that mentions lifestyle or the wider world, so the tier-2 and global feeds start ticked.
+ * ENG-610 — the recommendation for what the DRAFT says, not for what was saved.
  *
- * Pre-ticking every feed would be the wrong default in the expensive direction: the more feeds a
- * workspace reads, the more the same three stories arrive from three angles and crowd a three-piece
- * day. Tier 1 is the papers of record and is always on; the other two groups are on only when the
- * client's own beat says they are relevant, and are one tap away either way.
+ * `context.suggestions` is the server's recommendation for the beat chips and region as they were
+ * when the page loaded. A client who types "football and the Premier League" on step 1 must see The
+ * Guardian's Premier League feed on step 2 before saving anything — so the same pure recommender
+ * runs again here, over the draft. The lens beat and the brand book's publications do not change
+ * between load and save; the chips and the region can.
  */
-const LIFESTYLE_BEAT = /lifestyle|leisure|food|dining|restaurant|travel|event|entertainment|culture|fashion|retail|hospitality|weekend/i
-const GLOBAL_BEAT = /world|global|international|geopolit|foreign|abroad|cross[- ]border|worldwide|overseas/i
-
-/** Which suggestion groups a beat argues for, beyond the always-on tier 1. */
-export function suggestedTiersForBeat(beat: string | null): { tier2: boolean; global: boolean } {
-  const text = beat ?? ''
-  return { tier2: LIFESTYLE_BEAT.test(text), global: GLOBAL_BEAT.test(text) }
+function liveRecommendation(
+  draft: Pick<RoutineDraft, 'primaryBeats' | 'audienceRegion'>,
+  context: RoutineSetupContext,
+): RecommendedFeed[] {
+  return recommendFeeds({
+    region: draft.audienceRegion,
+    beat: context.beat,
+    primaryBeats: draft.primaryBeats,
+    tier1Publications: context.tier1Publications,
+  })
 }
 
-function defaultSuggestionUrls(
-  suggestions: readonly RoutineFeedSuggestionState[],
-  beat: string | null,
-): string[] {
-  const wanted = suggestedTiersForBeat(beat)
-  return suggestions
-    .filter((suggestion) => {
-      if (suggestion.tier === 'tier1') return true
-      if (suggestion.tier === 'tier2') return wanted.tier2
-      return wanted.global
-    })
-    .map((suggestion) => suggestion.feedUrl)
+function recommendedUrls(draft: Pick<RoutineDraft, 'primaryBeats' | 'audienceRegion'>, context: RoutineSetupContext): string[] {
+  return liveRecommendation(draft, context)
+    .filter((feed) => feed.recommended)
+    .map((feed) => feed.feedUrl)
+}
+
+/**
+ * The publications step 2 shows for this draft, in the order it shows them.
+ *
+ * Every feed the server listed stays on the screen — a row the workspace holds cannot be hidden by
+ * a recompute, because this is the screen that switches it off — re-judged by the live
+ * recommendation: recommended with its reason, or not. A feed the live recommendation names that
+ * the server did not (the beat typed after the page loaded) is appended, not yet held by the
+ * workspace; the save adds it from the allowlist like any other ticked suggestion.
+ */
+export function draftSuggestions(draft: RoutineDraft, context: RoutineSetupContext): RoutineFeedSuggestionState[] {
+  const live = liveRecommendation(draft, context)
+  const verdicts = new Map(live.map((feed) => [feed.feedUrl, feed]))
+  const listed = new Set(context.suggestions.map((suggestion) => suggestion.feedUrl))
+
+  const kept = context.suggestions.map((suggestion) => {
+    const verdict = verdicts.get(suggestion.feedUrl)
+    return verdict
+      ? { ...suggestion, recommended: verdict.recommended, reason: verdict.reason, why: verdict.why }
+      : { ...suggestion, recommended: false, reason: suggestion.note, why: 'available' as const }
+  })
+  const added = live
+    .filter((feed) => !listed.has(feed.feedUrl))
+    .map((feed) => ({ ...feed, feedId: null, enabled: false }))
+
+  // Recommended first, in the recommender's order; then the rest, the live ones in its order and
+  // the server-only ones after them in the server's (the sort is stable).
+  const position = new Map(live.map((feed, index) => [feed.feedUrl, index]))
+  const rank = (feed: RoutineFeedSuggestionState): [number, number] => [
+    feed.recommended ? 0 : 1,
+    position.get(feed.feedUrl) ?? live.length,
+  ]
+  return [...kept, ...added].sort((a, b) => {
+    const [groupA, positionA] = rank(a)
+    const [groupB, positionB] = rank(b)
+    return groupA - groupB || positionA - positionB
+  })
+}
+
+/**
+ * The ticks follow the recommendation until the client saves.
+ *
+ * Applied to every draft change and acting only when the beat chips or the region moved: a feed the
+ * new recommendation adds is ticked; one it drops is unticked — unless the workspace already holds
+ * it switched on, which is a choice somebody made and only a tap on step 2 may undo. A feed the
+ * client ticked or unticked by hand is not in either delta and keeps their answer.
+ */
+export function followRecommendation(before: RoutineDraft, after: RoutineDraft, context: RoutineSetupContext): RoutineDraft {
+  const sameBeats =
+    before.primaryBeats.length === after.primaryBeats.length &&
+    before.primaryBeats.every((beat, index) => beat === after.primaryBeats[index])
+  if (sameBeats && before.audienceRegion === after.audienceRegion) return after
+
+  const was = new Set(recommendedUrls(before, context))
+  const now = new Set(recommendedUrls(after, context))
+  const heldOn = new Set(context.suggestions.filter((suggestion) => suggestion.enabled).map((suggestion) => suggestion.feedUrl))
+
+  const ticks = after.suggestionFeedUrls.filter((url) => now.has(url) || !was.has(url) || heldOn.has(url))
+  for (const url of now) if (!was.has(url) && !ticks.includes(url)) ticks.push(url)
+  return { ...after, suggestionFeedUrls: ticks }
+}
+
+/** What starts ticked on a first run: exactly what the server recommended for the loaded state. */
+function defaultSuggestionUrls(suggestions: readonly RoutineFeedSuggestionState[]): string[] {
+  return suggestions.filter((suggestion) => suggestion.recommended).map((suggestion) => suggestion.feedUrl)
 }
 
 /**
@@ -147,7 +222,7 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
   if (!routine) {
     return {
       primaryBeats: [...context.primaryBeats],
-      suggestionFeedUrls: defaultSuggestionUrls(context.suggestions, context.beat),
+      suggestionFeedUrls: defaultSuggestionUrls(context.suggestions),
       customFeedIds: context.customFeeds.filter((feed) => feed.enabled).map((feed) => feed.id),
       offLimits: offLimitsSchema.parse({}),
       offLimitsExtra: context.offLimitsExtra ?? '',
@@ -160,6 +235,8 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
       deadlineTime: ROUTINE_DEFAULTS.deadline_time,
       slotTimes: [...ROUTINE_DEFAULTS.slot_times],
       publishEnabled: ROUTINE_DEFAULTS.publish_enabled,
+      audienceLabel: context.audience.resolved.label,
+      audienceRegion: context.audience.resolved.region,
     }
   }
 
@@ -201,6 +278,8 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
     deadlineTime: displayTime(routine.deadline_time),
     slotTimes: (routine.slot_times ?? []).map(displayTime),
     publishEnabled: routine.publish_enabled,
+    audienceLabel: context.audience.resolved.label,
+    audienceRegion: context.audience.resolved.region,
   }
 }
 
@@ -244,11 +323,17 @@ export function draftForStartOver(context: RoutineSetupContext): RoutineDraft {
     // default" and names exactly two exceptions; the beat going stale is the case the button exists
     // for, and a client who pressed it found their old beat still typed in on step 1.
     primaryBeats: [],
+    // ENG-641 — likewise: "start again" means back to what the brand book says, not the last edit.
+    audienceLabel: context.audience.inferred.label,
+    audienceRegion: context.audience.inferred.region,
     offLimitsExtra: '',
     // Carried, not defaulted. See the docblock — this list is a licence record.
     clearedFootage: current?.clearedFootage ?? [],
     // A hand-added publication survives; the SUGGESTED ones go back to the default tick set, which
-    // is what "start again" means for a choice the interview re-asks.
+    // is what "start again" means for a choice the interview re-asks. ENG-610: that set is the
+    // recommendation for the answers a fresh start opens with — no chips, the brand book's region —
+    // not for the chips this reset has just cleared.
+    suggestionFeedUrls: recommendedUrls({ primaryBeats: [], audienceRegion: context.audience.inferred.region }, context),
     customFeedIds: current?.customFeedIds ?? [...fresh.customFeedIds],
   }
 }
@@ -258,7 +343,7 @@ export function draftFeedNames(draft: RoutineDraft, context: RoutineSetupContext
   const wanted = new Set(draft.suggestionFeedUrls)
   const wantedCustom = new Set(draft.customFeedIds)
   return [
-    ...context.suggestions.filter((s) => wanted.has(s.feedUrl)).map((s) => s.name),
+    ...draftSuggestions(draft, context).filter((s) => wanted.has(s.feedUrl)).map((s) => s.name),
     ...context.customFeeds.filter((feed) => wantedCustom.has(feed.id)).map((feed) => feed.name),
   ]
 }
@@ -328,6 +413,8 @@ export function draftToReviewInput(
     feedNames: draftFeedNames(draft, context),
     scanPlatforms: context.routine?.scan_platforms ?? [...ROUTINE_DEFAULTS.scan_platforms],
     primaryBeats: draft.primaryBeats,
+    audienceLabel: draft.audienceLabel,
+    audienceRegion: draft.audienceRegion,
     instagramConnected: context.instagramConnected,
     publishEnabled: draft.publishEnabled,
     hasGuideline: context.hasGuideline,
@@ -346,6 +433,8 @@ export function draftToRequestBody(
     slot_times: draft.slotTimes,
     max_pieces: draft.maxPieces,
     weekend_max_pieces: draft.weekendMaxPieces,
+    audience_label: draft.audienceLabel,
+    audience_region: draft.audienceRegion,
     publish_enabled: draft.publishEnabled,
     prefer_clip_reel: draft.preferClipReel,
     off_limits: draft.offLimits,
@@ -370,4 +459,139 @@ export function draftToRequestBody(
     // wording claimed a guarantee the schema does not give.
     was_reset: options.wasReset === true,
   }
+}
+
+// ─── ENG-639 — the unsaved draft survives leaving the page ──────────────────────────────────────
+
+/**
+ * Found 2026-09-14: Andre walked all six steps on Fintech Futures, set a beat, closed the tab, and
+ * none of it reached the database — only "Add a publication" and the account check persist as you
+ * go; everything else waited for the final Save. Four steps of answers, gone silently.
+ *
+ * The draft is kept in the BROWSER (`localStorage`, one key per workspace), not on the routine row:
+ *   • it is the person's unsaved answers, not the workspace's state — a staff member's half-finished
+ *     setup must not appear on the client's screen, and vice versa;
+ *   • there is no routine row to hang it on before the first Save, and no schema change is needed;
+ *   • nothing here is ever live: the morning cron reads the real columns only, and a draft can never
+ *     create a routine, a plan or a run (ENG-603's first card is made by the Save, and only by it).
+ *
+ * The stored copy is stamped with a FINGERPRINT of what it was drafted against — the routine's
+ * `updated_at`, or "no routine yet" — and is dropped when that changes: a routine saved from another
+ * device since must not have stale answers laid back over it. It also expires, and any feed it
+ * names that the workspace no longer offers is dropped rather than sent.
+ */
+
+export const ROUTINE_DRAFT_VERSION = 1
+/** A week. Longer and a draft from a setup the client abandoned outlives the reason they left. */
+export const ROUTINE_DRAFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+
+export function routineDraftStorageKey(workspaceId: string): string {
+  return `a47:routine-draft:${workspaceId}`
+}
+
+/** What the draft was written against. Changes when the routine is saved anywhere. */
+export function routineDraftFingerprint(context: Pick<RoutineSetupContext, 'routine'>): string {
+  return context.routine ? `routine:${context.routine.updated_at}` : 'no-routine'
+}
+
+export interface StoredRoutineDraft {
+  v: typeof ROUTINE_DRAFT_VERSION
+  fingerprint: string
+  savedAt: string
+  draft: RoutineDraft
+}
+
+export function serializeRoutineDraft(
+  draft: RoutineDraft,
+  context: Pick<RoutineSetupContext, 'routine'>,
+  now: Date,
+): StoredRoutineDraft {
+  return { v: ROUTINE_DRAFT_VERSION, fingerprint: routineDraftFingerprint(context), savedAt: now.toISOString(), draft }
+}
+
+/**
+ * Every field optional: one the stored copy LACKS falls back to the baseline for that field. One
+ * that is present and unreadable drops the whole copy — a value we cannot read is not laid over a
+ * real default, and the page opens exactly as it would have with nothing stored.
+ */
+const storedFieldsSchema = z
+  .object({
+    primaryBeats: z.array(z.string()).optional(),
+    suggestionFeedUrls: z.array(z.string()).optional(),
+    customFeedIds: z.array(z.string()).optional(),
+    offLimits: offLimitsSchema.optional(),
+    offLimitsExtra: z.string().optional(),
+    preferClipReel: z.boolean().optional(),
+    maxPieces: z.number().int().min(1).optional(),
+    weekendMaxPieces: z.number().int().min(0).optional(),
+    clearedFootage: z
+      .array(
+        z.object({
+          handle: z.string(),
+          platform: z.enum(WATCHED_ACCOUNT_PLATFORMS).optional(),
+          permissionNote: z.string(),
+          readForIdeas: z.boolean(),
+          clipsAllowed: z.boolean(),
+        }),
+      )
+      .optional(),
+    timezone: z.string().optional(),
+    morningTime: timeOfDaySchema.optional(),
+    deadlineTime: timeOfDaySchema.optional(),
+    slotTimes: z.array(timeOfDaySchema).optional(),
+    publishEnabled: z.boolean().optional(),
+    audienceLabel: z.string().min(1).max(AUDIENCE_LABEL_MAX_CHARS).optional(),
+    audienceRegion: z.enum(AUDIENCE_REGIONS).optional(),
+  })
+  .partial()
+
+const storedDraftSchema = z.object({
+  v: z.literal(ROUTINE_DRAFT_VERSION),
+  fingerprint: z.string(),
+  savedAt: z.string(),
+  draft: z.unknown(),
+})
+
+/**
+ * The stored draft laid over the baseline, or `null` when it should not be used.
+ *
+ * `null` for: nothing stored, an unreadable copy, a different fingerprint (the routine was saved
+ * since), or a copy older than {@link ROUTINE_DRAFT_MAX_AGE_MS}.
+ */
+export function restoreRoutineDraft(
+  stored: unknown,
+  context: RoutineSetupContext,
+  baseline: RoutineDraft,
+  now: Date,
+): RoutineDraft | null {
+  const envelope = storedDraftSchema.safeParse(stored)
+  if (!envelope.success) return null
+  if (envelope.data.fingerprint !== routineDraftFingerprint(context)) return null
+  const savedAt = Date.parse(envelope.data.savedAt)
+  if (!Number.isFinite(savedAt) || now.getTime() - savedAt > ROUTINE_DRAFT_MAX_AGE_MS) return null
+
+  const fields = storedFieldsSchema.safeParse(envelope.data.draft)
+  if (!fields.success) return null
+  const kept = fields.data
+
+  // A feed nothing offers is dropped, never sent: the save ignores a URL outside its allowlist, and a
+  // custom feed id that has been deleted names nothing. The allowlist is the whole pool, not only
+  // what the server listed — a feed the draft's own beat brought in (ENG-610) is offered too.
+  const offered = new Set([
+    ...context.suggestions.map((suggestion) => suggestion.feedUrl),
+    ...ALL_FEED_SUGGESTIONS.map((suggestion) => suggestion.feedUrl),
+  ])
+  const owned = new Set(context.customFeeds.map((feed) => feed.id))
+
+  return {
+    ...baseline,
+    ...kept,
+    suggestionFeedUrls: (kept.suggestionFeedUrls ?? baseline.suggestionFeedUrls).filter((url) => offered.has(url)),
+    customFeedIds: (kept.customFeedIds ?? baseline.customFeedIds).filter((id) => owned.has(id)),
+  }
+}
+
+/** True when the draft differs from what the page would have opened with — i.e. there is work to keep. */
+export function routineDraftIsDirty(draft: RoutineDraft, baseline: RoutineDraft): boolean {
+  return JSON.stringify(draft) !== JSON.stringify(baseline)
 }

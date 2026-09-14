@@ -18,6 +18,16 @@ vi.mock('@/lib/clients/editorial-guideline-persistence', () => ({
   getCurrentLiveVersion: vi.fn(),
 }))
 vi.mock('@/lib/clients/editorial-guideline-saver', () => ({ saveGuidelineInPlace: vi.fn() }))
+// ENG-641 — the lens payload the audience inference reads. Null by default: a workspace with no
+// lens still opens its settings.
+vi.mock('@/lib/brand/brand-identity', () => ({
+  loadBrandIdentity: vi.fn(async () => ({ lensPayload: null })),
+}))
+// The change history is its own module with its own tests; here it only has to answer.
+vi.mock('../routine-history', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../routine-history')>()),
+  listRoutineChanges: vi.fn(async () => []),
+}))
 vi.mock('../routine-store', () => ({
   getRoutineForWorkspace: vi.fn(),
   upsertRoutine: vi.fn(),
@@ -180,7 +190,7 @@ beforeEach(() => {
   vi.mocked(getRoutineForWorkspace).mockResolvedValue(null)
   vi.mocked(upsertRoutine).mockResolvedValue({ ok: true, routine: ROUTINE_ROW })
   vi.mocked(listWorkspaceFeeds).mockResolvedValue([])
-  vi.mocked(addWorkspaceFeed).mockResolvedValue({ ok: true, feed: feedRow(KT.feedUrl), discoveredFrom: null })
+  vi.mocked(addWorkspaceFeed).mockResolvedValue({ ok: true, feed: feedRow(KT.feedUrl), discoveredFrom: null, discoveredTitle: null })
   vi.mocked(setWorkspaceFeedEnabled).mockResolvedValue(null)
   vi.mocked(loadWorkspaceBeat).mockResolvedValue('UAE business')
   vi.mocked(getCurrentLiveVersion).mockResolvedValue(null)
@@ -338,6 +348,40 @@ describe('saveRoutineSetup — the feed delta', () => {
     const result = await saveRoutineSetup(client, { ...base, suggestionFeedUrls: [] })
     expect(vi.mocked(setWorkspaceFeedEnabled).mock.calls[0][1]).toMatchObject({ enabled: false })
     expect(result.ok && result.feedChanges).toEqual([{ name: KT.name, action: 'disabled' }])
+  })
+
+  it('⚠ a catalogue paper the client pasted long ago, not on this brand’s screen, is NOT switched off by a save that never mentioned it (ENG-610)', async () => {
+    /**
+     * The allowlist is now every catalogue feed. A UAE brand's screen does not list Finextra, so
+     * the client sees their old Finextra row under "Publications you added" and keeps it ticked
+     * there. Deciding per allowlist entry ("Finextra was not in suggestion_feed_urls → disable")
+     * would have switched it off; deciding per row (wanted by URL OR by custom id) keeps it.
+     */
+    vi.mocked(listWorkspaceFeeds).mockResolvedValue([
+      feedRow(KT.feedUrl),
+      feedRow('https://www.finextra.com/rss/headlines.aspx', { id: 'finextra-row', name: 'Finextra' }),
+    ])
+    const { client } = fakeClient()
+    const result = await saveRoutineSetup(client, { ...base, suggestionFeedUrls: [KT.feedUrl], customFeedIds: ['finextra-row'] })
+    expect(result.ok && result.feedChanges).toEqual([])
+    expect(vi.mocked(setWorkspaceFeedEnabled)).not.toHaveBeenCalled()
+
+    // And when the client does untick it there, off it goes — named as they named it.
+    vi.mocked(setWorkspaceFeedEnabled).mockClear()
+    const second = await saveRoutineSetup(client, { ...base, suggestionFeedUrls: [KT.feedUrl], customFeedIds: [] })
+    expect(second.ok && second.feedChanges).toEqual([{ name: 'Finextra', action: 'disabled' }])
+  })
+
+  it('adds a ticked CATALOGUE feed from the allowlist, never from the request (ENG-610)', async () => {
+    vi.mocked(addWorkspaceFeed).mockResolvedValue({ ok: true, feed: feedRow('https://www.finextra.com/rss/headlines.aspx'), discoveredFrom: null, discoveredTitle: null })
+    const { client } = fakeClient()
+    const result = await saveRoutineSetup(client, { ...base, suggestionFeedUrls: ['https://www.finextra.com/rss/headlines.aspx'] })
+    expect(vi.mocked(addWorkspaceFeed).mock.calls[0][1]).toMatchObject({ name: 'Finextra', feedUrl: 'https://www.finextra.com/rss/headlines.aspx', tier: 'tier1', jurisdiction: 'GLOBAL' })
+    expect(result.ok && result.feedChanges).toEqual([{ name: 'Finextra', action: 'added' }])
+    // A URL outside the allowlist is ignored, not fetched.
+    vi.mocked(addWorkspaceFeed).mockClear()
+    await saveRoutineSetup(client, { ...base, suggestionFeedUrls: ['https://attacker.example/feed'] })
+    expect(vi.mocked(addWorkspaceFeed)).not.toHaveBeenCalled()
   })
 
   it('reports a feed that would not answer WITHOUT failing the interview', async () => {
@@ -585,6 +629,53 @@ describe('loadRoutineSetupContext', () => {
     expect(context.customFeeds).toEqual([])
   })
 
+  it('⚠ infers the audience from the lens and the brand book, and the saved routine wins over it (ENG-641)', async () => {
+    const { loadBrandIdentity } = await import('@/lib/brand/brand-identity')
+    vi.mocked(loadBrandIdentity).mockResolvedValue({
+      lensPayload: { card_summary: { audience: 'Mid-career product and strategy professionals at banks and fintechs', summary: 'Regulatory analysis', topics: '[]' } },
+    } as never)
+    vi.mocked(getCurrentLiveVersion).mockResolvedValue({
+      id: 'ver-2',
+      version: 8,
+      json_payload: {
+        sections: {
+          section_9: { fields: { 'section_9.region_specific_tier1_sources': { value: 'Financial Conduct Authority (FCA) — filings\nPrudential Regulation Authority (PRA)' } } },
+        },
+      },
+    } as never)
+
+    // Nothing saved: the inference is what the screen shows and what the morning would read.
+    const { client } = fakeClient()
+    const fresh = await loadRoutineSetupContext(client, WS)
+    expect(fresh.audience.inferred).toEqual({ region: 'UK', source: 'guideline', label: 'Mid-career product and strategy professionals at banks and fintechs' })
+    expect(fresh.audience.resolved).toEqual(fresh.audience.inferred)
+
+    // The client's own answer, once saved, is what resolves — and the inference is still offered.
+    vi.mocked(getRoutineForWorkspace).mockResolvedValue({
+      ...(ROUTINE_ROW as unknown as Record<string, unknown>),
+      audience_label: 'Traders on Wall Street',
+      audience_region: 'US',
+    } as never)
+    const saved = await loadRoutineSetupContext(client, WS)
+    expect(saved.audience.resolved).toEqual({ region: 'US', label: 'Traders on Wall Street', source: 'routine' })
+    expect(saved.audience.inferred.region).toBe('UK')
+  })
+
+  it('⚠ a catalogue feed the workspace holds is on the screen even when today’s recommendation does not name it (ENG-610)', async () => {
+    // The default fixture is a UAE brand; The Guardian's Premier League feed is nowhere in its
+    // recommendation. A workspace that reads it must still see it here, as a suggestion by slug —
+    // this is the screen that switches it off, and a row cannot be hidden from it.
+    const PL = 'https://www.theguardian.com/football/premierleague/rss'
+    vi.mocked(listWorkspaceFeeds).mockResolvedValue([feedRow(PL, { id: 'pl-row' })])
+    const { client } = fakeClient()
+    const context = await loadRoutineSetupContext(client, WS)
+    const pl = context.suggestions.find((s) => s.feedUrl === PL)
+    expect(pl).toMatchObject({ feedId: 'pl-row', enabled: true, recommended: false, why: 'available' })
+    expect(context.customFeeds).toEqual([])
+    // And the recommended ones still come first.
+    expect(context.suggestions[0]?.recommended).toBe(true)
+  })
+
   it('lists a feed that is not a suggestion as a custom feed', async () => {
     vi.mocked(listWorkspaceFeeds).mockResolvedValue([
       feedRow('https://client.example/blog.rss', { id: 'custom-1' }),
@@ -622,7 +713,7 @@ describe('loadRoutineSetupContext', () => {
     expect(context.hasGuideline).toBe(true)
     expect(context.ownBannedBeats).toEqual(['gambling — house rule'])
     expect(context.offLimitsExtra).toBe('our own funding rounds')
-    expect(context.tier1SourcesHint).toBe('The National')
+    expect(context.tier1Publications).toEqual(['The National'])
   })
 
   it('prefers the publisher’s timezone and falls back to the routine default', async () => {

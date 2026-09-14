@@ -1,3 +1,4 @@
+import type { BrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 import type { GraphicStructure } from '@/types/database'
 
 /** A rectangle the typesetter will cover with an opaque card, in normalized canvas fractions
@@ -18,10 +19,10 @@ export interface ReservedTextZone {
  * failed Arm A on 2 of 3 text densities: headline misspellings ("Capulal") and body pseudo-text with
  * a wrong digit ("2.1%" → "21%").
  *
- * Palette precedence (R7): when the client has a brand kit, `paletteDirective` REPLACES the
- * storyboard's AI-invented `design_specs.color_palette` — the brand's real look wins over what the
- * storyboard model made up. Seedream 5.0 has no working `negative_prompt`, so stray-text suppression
- * rides in the positive prompt.
+ * Palette precedence (R7 / ENG-636): `paletteDirective` or hand-set `color_overrides` REPLACES the
+ * storyboard's AI-invented `design_specs.color_palette`. An operator/brand palette that exists must
+ * be the only palette line — never fall back to navy/cyan the storyboard invented. Seedream 5.0 has
+ * no working `negative_prompt`, so stray-text suppression rides in the positive prompt.
  *
  * U4 hardening: the old single-sentence "ABSOLUTE RULE: NO text" was not enough — verified outputs
  * still carried gibberish logos, badge-like marks, and literal objects (the model reads "no text"
@@ -172,6 +173,40 @@ STRICT REQUIREMENTS:
  * guidance still steer; the masthead credit is still stamped by us afterwards rather than drawn,
  * because a misspelled client name is a different order of mistake from a misspelled headline.
  */
+export function hasOperatorInfographicPalette(
+  paletteDirective?: string | null,
+  colorOverrides?: BrandColorOverrides | null,
+): boolean {
+  if (paletteDirective?.trim()) return true
+  return Boolean(colorOverrides && Object.keys(colorOverrides).length > 0)
+}
+
+/**
+ * The single palette line for an infographic image prompt.
+ *
+ * Hand-set `color_overrides` beat a style-ref `paletteDirective`. `design_specs.color_palette`
+ * is the storyboard model's invention and must not appear once either operator palette exists.
+ */
+export function resolveInfographicPaletteLine(args: {
+  paletteDirective?: string | null
+  colorOverrides?: BrandColorOverrides | null
+  designSpecsPalette?: string[] | null
+}): string | null {
+  const directive = args.paletteDirective?.trim() ?? ''
+  const overrides = args.colorOverrides
+  const overrideValues = overrides
+    ? Object.values(overrides).filter((value): value is string => Boolean(value?.trim()))
+    : []
+
+  if (overrides && Object.keys(overrides).length > 0) {
+    return overrideValues.length > 0 ? `\nBrand palette: ${overrideValues.join(', ')}` : null
+  }
+  if (directive) return `\nBrand palette: ${directive}`
+
+  const invented = args.designSpecsPalette ?? []
+  return invented.length > 0 ? `\nPalette: ${invented.join(', ')}` : null
+}
+
 export const INFOGRAPHIC_COMPLETE_PROMPT = (
   graphicStructure: GraphicStructure,
   articleTitle: string,
@@ -181,10 +216,16 @@ export const INFOGRAPHIC_COMPLETE_PROMPT = (
   paletteDirective?: string,
   /** The operator's free-form format/style request, when this is an agent free-form run. */
   styleGuidance?: string,
+  /** Hand-set Brand Setup colours. Presence blocks the storyboard-invented palette fallback. */
+  colorOverrides?: BrandColorOverrides | null,
 ): string => {
   const sections = graphicStructure.slides_or_sections ?? []
-  const palette = graphicStructure.design_specs?.color_palette ?? []
   const typography = graphicStructure.design_specs?.typography
+  const paletteLine = resolveInfographicPaletteLine({
+    paletteDirective,
+    colorOverrides,
+    designSpecsPalette: graphicStructure.design_specs?.color_palette,
+  })
 
   // The copy, verbatim and numbered, so the model has no reason to invent or reorder it.
   const copyBlock = sections
@@ -211,7 +252,7 @@ export const INFOGRAPHIC_COMPLETE_PROMPT = (
     '- Illustration and lettering are ONE artwork. Do not paint a background and drop plain rectangles of text on top of it.',
     '- Leave the very bottom edge clear: a small masthead credit is stamped there afterwards.',
     '- No logos, wordmarks, watermarks, UI chrome, or stock-photo faces.',
-    paletteDirective ? `\nBrand palette: ${paletteDirective}` : palette.length ? `\nPalette: ${palette.join(', ')}` : null,
+    paletteLine,
     typography ? `Typography feel: ${typography}` : null,
     styleGuidance ? `\nOperator's request — this outranks the defaults above: ${styleGuidance}` : null,
     '\nIf reference images are supplied, match their style closely: linework, palette, lettering, character and composition. Reproduce the STYLE, never their words.',

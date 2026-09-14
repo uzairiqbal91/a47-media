@@ -115,7 +115,7 @@ beforeEach(() => {
   )
   vi.mocked(checkRateLimit).mockReturnValue({ allowed: true, retryAfterSec: 0 })
   vi.mocked(listWorkspaceFeeds).mockResolvedValue([FEED])
-  vi.mocked(addWorkspaceFeed).mockResolvedValue({ ok: true, feed: FEED, discoveredFrom: null })
+  vi.mocked(addWorkspaceFeed).mockResolvedValue({ ok: true, feed: FEED, discoveredFrom: null, discoveredTitle: null })
   vi.mocked(setWorkspaceFeedEnabled).mockResolvedValue(FEED)
   vi.mocked(removeWorkspaceFeed).mockResolvedValue(true)
 })

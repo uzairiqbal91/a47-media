@@ -163,7 +163,7 @@ export async function POST(req: NextRequest, { params }: Params) {
   // their own chosen name with nothing anywhere saying a substitution happened. That was the whole
   // stated safety property of following an advertised link.
   return NextResponse.json(
-    { feed: result.feed, discoveredFrom: result.discoveredFrom },
+    { feed: result.feed, discoveredFrom: result.discoveredFrom, discoveredTitle: result.discoveredTitle },
     { status: 201 },
   )
 }

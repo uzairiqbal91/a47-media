@@ -198,6 +198,39 @@ describe('generateInfographicImage', () => {
     expect(prompt).toContain('#0E2A47')
   })
 
+  it('hand-set colours beat a style-ref paletteDirective in the image prompt', async () => {
+    loadBrandIdentity.mockResolvedValue(
+      brand({
+        paletteDirective: 'BRAND LOOK (match this client): #768050 olive, #ede6dd cream.',
+        palette: ['#768050', '#ede6dd'],
+        colorOverrides: { accent: '#e85d04', background: '#fff3e0' },
+      }),
+    )
+    await generateInfographicImage(callParams())
+    const prompt = graphicOpts().prompt
+    expect(prompt).toContain('#e85d04')
+    expect(prompt).toContain('#fff3e0')
+    expect(prompt).not.toContain('#768050')
+    expect(prompt).not.toContain('#0E2A47')
+    expect(prompt).not.toContain('#1a1a2e')
+  })
+
+  it('does not send the storyboard-invented palette when only hand-set colours exist', async () => {
+    loadBrandIdentity.mockResolvedValue(
+      brand({
+        paletteDirective: '',
+        palette: [],
+        colorOverrides: { accent: '#c45c26', background: '#111111' },
+      }),
+    )
+    await generateInfographicImage(callParams())
+    const prompt = graphicOpts().prompt
+    expect(prompt).toContain('#c45c26')
+    expect(prompt).toContain('#111111')
+    expect(prompt).not.toContain('#0E2A47')
+    expect(prompt).not.toContain('#1a1a2e')
+  })
+
   it('passes the probe-proven exact pixel size for the ratio', async () => {
     await generateInfographicImage(callParams({ ratio: '16:9' }))
     expect(graphicOpts().seedreamSize).toBe('3840x2160')

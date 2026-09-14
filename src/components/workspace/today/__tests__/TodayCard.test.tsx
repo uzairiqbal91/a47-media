@@ -1165,6 +1165,7 @@ describe('a run of thin days', () => {
         confirmedByName: null,
         pieces: i < count ? 0 : 3,
         thinDay: i < count,
+        thinReason: i < count ? ('nothing_worth_posting' as const) : null,
       }
     })
 
@@ -1183,6 +1184,29 @@ describe('a run of thin days', () => {
       preview: null,
       history: thinHistory(runLength),
     })
+
+  it('⚠ translates a stored reason that still carries our labels — rows written before ENG-608', async () => {
+    const leaked = view({
+      today: {
+        plan: plan({
+          status: 'empty',
+          thin_day: true,
+          thin_day_reason: 'Nothing clears the weekend bar — P5+P6 falls short across the board.',
+          context: { thin_reason: 'model_declined' },
+        } as never),
+        items: [],
+        events: [],
+      },
+      preview: null,
+      history: thinHistory(1),
+    })
+    serve(leaked)
+    await renderCard(leaked)
+
+    await screen.findByText('Nothing worth posting today')
+    expect(screen.getByText(/season plus saveability falls short across the board/)).toBeInTheDocument()
+    expect(screen.queryByText(/P5\+P6/)).toBeNull()
+  })
 
   it('says nothing extra on the FIRST thin day — a quiet day is a real result', async () => {
     const one = thinDayView(1)
@@ -1259,6 +1283,49 @@ describe('a run of thin days', () => {
 
     await screen.findByText('Your news feeds could not be read')
     expect(screen.queryByText(/days running with nothing to post/)).toBeNull()
+  })
+
+  it('⚠ a first card whose feeds have not been READ yet says so, and sends the client nowhere (ENG-611)', async () => {
+    /**
+     * ENG-603 makes the first card the moment setup is saved; every feed the client just added
+     * sits at `last_fetch_status: null` until the next ingest tick. That is a wait — not "nothing
+     * worth posting" (a claim about the world), not "could not be read" (our problem), and not a
+     * reason to change publications.
+     */
+    const waiting = view({
+      today: {
+        plan: plan({
+          status: 'empty',
+          thin_day: true,
+          thin_day_reason:
+            'Your 3 news sources were added too recently to have been read yet. The next read is within 30 minutes; tomorrow\'s card will have stories in it.',
+          context: { thin_reason: 'feeds_not_yet_read' },
+        } as never),
+        items: [],
+        events: [],
+      },
+      preview: null,
+      history: [
+        { ...thinHistory(1)[0], thinReason: 'feeds_not_yet_read' as const },
+        ...thinHistory(5).slice(1),
+      ],
+    })
+    serve(waiting)
+    await renderCard(waiting)
+
+    await screen.findByText('Your news sources haven’t been read yet')
+    expect(screen.getByText(/added too recently to have been read yet/)).toBeInTheDocument()
+    expect(screen.queryByText('Nothing worth posting today')).toBeNull()
+    // The header and the history strip are two MORE renderers of the same day. On production the
+    // first version of this screen sat under a header reading "Nothing worth posting today." and
+    // above a strip row reading "Nothing worth posting" — two statements a client has to compare.
+    expect(screen.getByText('Waiting for the first read of your news sources.')).toBeInTheDocument()
+    expect(screen.queryByText('Nothing worth posting today.')).toBeNull()
+    expect(screen.getByText('Sources not read yet')).toBeInTheDocument()
+    expect(screen.queryByText('Your news feeds could not be read')).toBeNull()
+    // Five thin days in the history and still no "check which publications you read".
+    expect(screen.queryByText(/days running with nothing to post/)).toBeNull()
+    expect(screen.queryByRole('link', { name: /Check which publications you read/ })).toBeNull()
   })
 })
 
@@ -1439,9 +1506,9 @@ describe('the history strip', () => {
   it('lists past days with who confirmed them, linking through ?date=', async () => {
     const withHistory = view({
       history: [
-        { planDate: '2026-09-04', status: 'completed', confirmationKind: 'human', confirmedByName: 'Amna', pieces: 3, thinDay: false },
-        { planDate: '2026-09-03', status: 'completed', confirmationKind: 'silence', confirmedByName: null, pieces: 2, thinDay: false },
-        { planDate: '2026-09-02', status: 'empty', confirmationKind: null, confirmedByName: null, pieces: 0, thinDay: true },
+        { planDate: '2026-09-04', status: 'completed', confirmationKind: 'human', confirmedByName: 'Amna', pieces: 3, thinDay: false, thinReason: null },
+        { planDate: '2026-09-03', status: 'completed', confirmationKind: 'silence', confirmedByName: null, pieces: 2, thinDay: false, thinReason: null },
+        { planDate: '2026-09-02', status: 'empty', confirmationKind: null, confirmedByName: null, pieces: 0, thinDay: true, thinReason: 'nothing_worth_posting' },
       ],
     })
     serve(withHistory)
