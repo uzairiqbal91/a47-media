@@ -15,54 +15,9 @@ export type AgentApprovalStoreClient = Pick<
 
 type StoreResult<T> = { data: T | null; error: { code?: string; message: string } | null }
 
-/**
- * Postgres / PostgREST retry only serialization_failure (40001) and
- * deadlock_detected (40P01). Application wait conflicts must not use those.
- */
-export function isRetryablePostgresSqlstate(code: string | undefined | null): boolean {
-  return code === '40001' || code === '40P01'
-}
-
-export function isTaskInputWaitConflict(error: { message: string }): boolean {
-  return error.message.includes('already been consumed')
-    || error.message.includes('wait sequence is stale')
-}
-
-/** Same-request replay is success in SQL. Consumed / stale waits are terminal. */
-export function isRetryableTaskInputFailure(error: { code?: string; message: string }): boolean {
-  if (isTaskInputWaitConflict(error)) return false
-  return isRetryablePostgresSqlstate(error.code)
-}
-
-export class TaskInputConflictError extends Error {
-  readonly retryable = false as const
-
-  constructor(
-    message: string,
-    readonly code: string,
-  ) {
-    super(message)
-    this.name = 'TaskInputConflictError'
-  }
-}
-
 function assertResult<T>(result: StoreResult<T>, operation: string): T {
   if (result.error) throw new Error(`${operation}: ${result.error.message}`)
   if (result.data === null) throw new Error(`${operation}: no row returned`)
-  return result.data
-}
-
-function assertTaskInputResult(result: StoreResult<Record<string, unknown>>): Record<string, unknown> {
-  if (result.error) {
-    if (isTaskInputWaitConflict(result.error)) {
-      throw new TaskInputConflictError(
-        `record task input: ${result.error.message}`,
-        result.error.code ?? '22023',
-      )
-    }
-    throw new Error(`record task input: ${result.error.message}`)
-  }
-  if (result.data === null) throw new Error('record task input: no row returned')
   return result.data
 }
 
@@ -261,7 +216,7 @@ export function createApprovalStore(client?: AgentApprovalStoreClient) {
         p_wait_sequence: parsed.waitSequence,
         p_content: parsed.content,
       }) as StoreResult<Record<string, unknown>>
-      return assertTaskInputResult(result)
+      return assertResult(result, 'record task input')
     },
 
     /**

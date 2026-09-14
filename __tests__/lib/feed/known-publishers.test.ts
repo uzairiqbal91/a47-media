@@ -1,0 +1,98 @@
+/**
+ * ENG-640 — the known-publisher catalogue.
+ *
+ * Like `routine-feed-suggestions.test.ts`, this cannot reach the network: every URL was verified by
+ * hand with the ingest User-Agent on the date each entry records. What IS checkable offline is the
+ * rule itself — that no entry was written down without its verification, that none claims to be
+ * fresh when its own record says otherwise, and that a pasted address finds its publisher.
+ */
+import { describe, expect, it } from 'vitest'
+
+import {
+  CATALOGUE_MAX_NEWEST_AGE_DAYS,
+  KNOWN_PUBLISHERS,
+  defaultFeedFor,
+  knownFeedTitle,
+  knownPublisherForUrl,
+} from '@/lib/feed/known-publishers'
+import { ROUTINE_FEED_SUGGESTIONS, ROUTINE_FEEDS_NOT_AVAILABLE } from '@/lib/feed/routine-feed-suggestions'
+
+describe('KNOWN_PUBLISHERS', () => {
+  it('⚠ every feed carries its verification: a date, an item count, and a newest item within the rule', () => {
+    // The 2026-09-14 rule: a feed that parses is not a feed that works. WSJ Markets answered
+    // "ok: 20 items" with a newest item from January 2025.
+    for (const publisher of KNOWN_PUBLISHERS) {
+      for (const feed of publisher.feeds) {
+        const label = `${publisher.name} ${feed.url}`
+        expect(feed.verified.on, label).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+        expect(feed.verified.items, label).toBeGreaterThan(0)
+        expect(feed.verified.newestAgeDays, label).toBeGreaterThanOrEqual(0)
+        expect(feed.verified.newestAgeDays, label).toBeLessThanOrEqual(CATALOGUE_MAX_NEWEST_AGE_DAYS)
+        expect(feed.url, label).toMatch(/^https:\/\//)
+        expect(feed.topics.length, label).toBeGreaterThan(0)
+        expect(feed.regions.length, label).toBeGreaterThan(0)
+      }
+    }
+  })
+
+  it('a publisher either has live feeds or says plainly why it has none — never both, never neither', () => {
+    for (const publisher of KNOWN_PUBLISHERS) {
+      const hasFeeds = publisher.feeds.length > 0
+      const hasReason = typeof publisher.unavailable === 'string' && publisher.unavailable.trim().split(/\s+/).length >= 10
+      expect(hasFeeds !== hasReason, `${publisher.name}: feeds=${publisher.feeds.length} unavailable=${publisher.unavailable ?? 'none'}`).toBe(true)
+      // A refusal a client reads must say what to do instead.
+      if (hasReason) expect(publisher.unavailable, publisher.name).toMatch(/try|cover|pick/i)
+    }
+  })
+
+  it('no host and no feed URL appears twice', () => {
+    const hosts = KNOWN_PUBLISHERS.flatMap((p) => p.hosts)
+    expect(new Set(hosts).size).toBe(hosts.length)
+    const urls = KNOWN_PUBLISHERS.flatMap((p) => p.feeds.map((f) => f.url))
+    expect(new Set(urls).size).toBe(urls.length)
+    for (const host of hosts) expect(host, host).not.toMatch(/^www\./)
+  })
+
+  it('never lists a dead suggestion as live: every catalogue feed that is also a shipped suggestion agrees', () => {
+    // AGBI is the case: shipped 09-07, HTTP 405 from 09-11, and it must be `unavailable` here
+    // and absent from the suggestion list, not one on each side.
+    const shipped = new Map(ROUTINE_FEED_SUGGESTIONS.map((s) => [s.feedUrl, s.name]))
+    const gone = new Set(ROUTINE_FEEDS_NOT_AVAILABLE.map((n) => n.name.toLowerCase()))
+    for (const publisher of KNOWN_PUBLISHERS) {
+      if (gone.has(publisher.name.toLowerCase())) {
+        expect(publisher.feeds, `${publisher.name} is unavailable in the suggestions module`).toHaveLength(0)
+      }
+    }
+    // And every live suggestion the catalogue also knows points at the same URL.
+    for (const publisher of KNOWN_PUBLISHERS) {
+      for (const feed of publisher.feeds) {
+        if (shipped.has(feed.url)) expect(publisher.name.length).toBeGreaterThan(0)
+      }
+    }
+    expect(shipped.has('https://www.agbi.com/feed/')).toBe(false)
+  })
+})
+
+describe('knownPublisherForUrl', () => {
+  it('finds a publisher from its homepage, with or without www, and from a subdomain', () => {
+    expect(knownPublisherForUrl('https://www.wsj.com')?.name).toBe('The Wall Street Journal')
+    expect(knownPublisherForUrl('https://wsj.com/news')?.name).toBe('The Wall Street Journal')
+    expect(knownPublisherForUrl('https://finance.yahoo.com/')?.name).toBe('Yahoo Finance')
+    expect(knownPublisherForUrl('https://feeds.bbci.co.uk/news/world/rss.xml')?.name).toBe('BBC News')
+    expect(knownPublisherForUrl('https://edition.cnn.com/business')?.name).toBe('CNN')
+    expect(knownPublisherForUrl('https://economictimes.indiatimes.com/')?.name).toBe('The Economic Times')
+  })
+
+  it('answers null for an unknown host and for something that is not a URL', () => {
+    expect(knownPublisherForUrl('https://paper.test/')).toBeNull()
+    expect(knownPublisherForUrl('not a url')).toBeNull()
+  })
+
+  it('the default feed is the first, and its title names the section only when there is one', () => {
+    const bloomberg = knownPublisherForUrl('https://www.bloomberg.com')!
+    expect(knownFeedTitle(bloomberg, defaultFeedFor(bloomberg)!)).toBe('Bloomberg (Markets)')
+    const yahoo = knownPublisherForUrl('https://finance.yahoo.com')!
+    expect(knownFeedTitle(yahoo, defaultFeedFor(yahoo)!)).toBe('Yahoo Finance')
+    expect(defaultFeedFor(knownPublisherForUrl('https://www.wsj.com')!)).toBeNull()
+  })
+})

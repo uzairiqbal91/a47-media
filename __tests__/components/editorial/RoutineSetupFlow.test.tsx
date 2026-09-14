@@ -535,6 +535,28 @@ describe('every step shows what the platform already knows', () => {
     expect(screen.queryByText(/international wire/i)).not.toBeInTheDocument()
   })
 
+  it('says "Added: Bloomberg (Markets), from bloomberg.com" when the catalogue knew the site (ENG-640)', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'What to read' })
+
+    feedAddResponse = {
+      ok: true,
+      json: async () => ({
+        feed: { id: 'new-feed', feed_url: 'https://feeds.bloomberg.com/markets/news.rss' },
+        discoveredFrom: 'https://www.bloomberg.com/',
+        discoveredTitle: 'Bloomberg (Markets)',
+      }),
+    }
+    fireEvent.change(screen.getByLabelText('Publication name'), { target: { value: 'Bloomberg' } })
+    fireEvent.change(screen.getByLabelText('Feed link'), { target: { value: 'https://www.bloomberg.com/' } })
+    fireEvent.click(screen.getByRole('button', { name: /Add publication/ }))
+
+    expect(await screen.findByText('Added: Bloomberg (Markets), from bloomberg.com.')).toBeInTheDocument()
+    expect(screen.queryByText('Couldn’t read')).not.toBeInTheDocument()
+  })
+
   it('⚠ "Couldn’t read" lists only the sites THIS client pasted, with the reason (ENG-638)', async () => {
     /**
      * Until 2026-09-14 this box was a hard-coded list of seven UAE outlets — Zawya, Arabian

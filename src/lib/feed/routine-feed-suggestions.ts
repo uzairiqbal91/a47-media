@@ -142,18 +142,11 @@ export const ROUTINE_FEED_SUGGESTIONS: RoutineFeedSuggestion[] = [
   // `jurisdiction = 'UAE'` for every UAE workspace, so tagging a Gulf-wide business wire as UAE
   // would push Saudi and Qatari stories into the idea-card pool of every workspace on the platform.
   // The routine reaches these by `source_slug` regardless, so nothing it needs is lost.
-  {
-    // Named as the masthead brands itself. The full "Arabian Gulf Business Insight" contains the
-    // string "Gulf Business", which is a DIFFERENT publication sitting in the unavailable list
-    // below — a client reading both would think we had contradicted ourselves.
-    name: 'AGBI',
-    // HTTP 200, looksLikeFeed, 10 items, title "AGBI". Verified 2026-09-07 with the ingest UA.
-    feedUrl: 'https://www.agbi.com/feed/',
-    homepageUrl: 'https://www.agbi.com',
-    tier: 'tier1',
-    jurisdiction: FEED_JURISDICTION_GLOBAL,
-    note: 'Gulf business and economics daily — projects, funding, energy, aviation. The closest thing to a regional FT, and the strongest single addition for a business beat.',
-  },
+  // AGBI was here until 2026-09-14: verified 2026-09-07 (HTTP 200, 10 items), it began answering
+  // HTTP 405 to the ingest User-Agent on 2026-09-11 and has been `failed` on every workspace that
+  // reads it since. Moved to `ROUTINE_FEEDS_NOT_AVAILABLE` below under the module's own rule — a
+  // dead feed offered as a choice is a source the client believes they read and never see a story
+  // from. Re-probe before restoring it.
   {
     name: 'Economy Middle East',
     // HTTP 200, looksLikeFeed, 10 items. Verified 2026-09-07.
@@ -235,6 +228,16 @@ export const ROUTINE_FEED_SUGGESTIONS: RoutineFeedSuggestion[] = [
  * Re-probe before adding any of these: a publication that withdrew a feed can restore one.
  */
 export const ROUTINE_FEEDS_NOT_AVAILABLE: Array<{ name: string; reason: string }> = [
+  {
+    // Named as the masthead brands itself. The full "Arabian Gulf Business Insight" contains the
+    // string "Gulf Business", which is a DIFFERENT publication in this same list.
+    name: 'AGBI',
+    reason:
+      'ENG-640, probed 2026-09-14. Was a shipped tier-1 suggestion, verified 2026-09-07 (HTTP 200, 10 items). '
+      + 'From 2026-09-11 https://www.agbi.com/feed/ answers HTTP 405 Method Not Allowed to the ingest '
+      + 'User-Agent, and the one production workspace reading it has been `failed` since; its last '
+      + 'article landed 2026-09-10. A wall, not an outage. Re-probe before restoring.',
+  },
   {
     name: 'Zawya',
     reason:

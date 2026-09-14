@@ -222,7 +222,12 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
         }),
       })
       const body = (await res.json().catch(() => null)) as
-        | { feed?: { id: string; feed_url?: string }; error?: string; discoveredFrom?: string | null }
+        | {
+            feed?: { id: string; feed_url?: string }
+            error?: string
+            discoveredFrom?: string | null
+            discoveredTitle?: string | null
+          }
         | null
       if (!res.ok || !body?.feed) {
         return { ok: false as const, error: body?.error }
@@ -252,6 +257,7 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
       return {
         ok: true as const,
         discoveredFrom: body.discoveredFrom ?? null,
+        discoveredTitle: body.discoveredTitle ?? null,
         feedUrl: body.feed.feed_url ?? null,
       }
     },

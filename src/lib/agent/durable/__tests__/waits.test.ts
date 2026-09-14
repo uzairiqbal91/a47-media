@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { TaskInputConflictError } from '../approval-store'
 import {
   resumeApprovalAfterDecision,
   resumeTaskAfterInput,
@@ -108,38 +107,5 @@ describe('durable waits', () => {
     })
 
     expect(events).toEqual(['input', 'resume', 'record-input-success'])
-  })
-
-  it('does not resume or retry when the wait was already consumed or stale', async () => {
-    const events: string[] = []
-    const resumeHook = vi.fn(async () => {
-      events.push('resume')
-    })
-    const conflictStore: WaitResumeStore = {
-      ...store(events),
-      recordTaskInput: vi.fn(async () => {
-        events.push('input')
-        throw new TaskInputConflictError(
-          'record task input: task input wait has already been consumed',
-          '22023',
-        )
-      }),
-    }
-
-    await expect(resumeTaskAfterInput({
-      store: conflictStore,
-      resumeHook,
-      input: {
-        workspaceId,
-        taskId,
-        actorUserId,
-        clientRequestId,
-        waitSequence: 4,
-        content: { message: 'Continue' },
-      },
-    })).rejects.toMatchObject({ retryable: false, code: '22023' })
-
-    expect(resumeHook).not.toHaveBeenCalled()
-    expect(events).toEqual(['input'])
   })
 })

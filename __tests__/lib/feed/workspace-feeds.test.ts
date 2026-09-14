@@ -32,11 +32,17 @@ import {
 const WS = '11111111-1111-1111-1111-111111111111'
 const USER = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 
-/** A well-formed RSS body with `items` entries. */
-function rss(items = 2) {
+/**
+ * A well-formed RSS body with `items` entries, dated NOW unless told otherwise.
+ *
+ * ENG-640 — dated relative to the clock on purpose: the probe now refuses a feed whose newest item
+ * is older than `FROZEN_FEED_MAX_AGE_DAYS`, and a fixture with a fixed date would start failing
+ * every test in this file sixty days after it was written.
+ */
+function rss(items = 2, pubDate: string | null = new Date().toUTCString()) {
   const entries = Array.from({ length: items }, (_, i) =>
     `<item><title>Story ${i}</title><link>https://paper.test/a/${i}</link>
-     <description>Body</description><pubDate>Tue, 01 Sep 2026 09:00:00 GMT</pubDate></item>`,
+     <description>Body</description>${pubDate ? `<pubDate>${pubDate}</pubDate>` : ''}</item>`,
   ).join('')
   return `<?xml version="1.0"?><rss version="2.0"><channel>${entries}</channel></rss>`
 }
@@ -269,17 +275,20 @@ describe('addWorkspaceFeed — what it refuses', () => {
      * Andre pasted wsj.com on 2026-09-14 and read "Could not reach it — the site answered 401.
      * Check the link." A status code tells a client nothing about whether to try another link or
      * another site. A 401/403 is a bot wall; the feed address may still work, so that is the ask.
+     *
+     * (wsj.com itself is now in the known-publisher catalogue and answers with its own sentence —
+     * see the ENG-640 block — so this uses a host the catalogue does not know.)
      */
     vi.mocked(safeFetch).mockResolvedValue(response('', { status: 401 }))
     const client = fakeClient({})
 
-    const result = await addWorkspaceFeed(client, { ...base, feedUrl: 'https://www.wsj.com/' })
+    const result = await addWorkspaceFeed(client, { ...base, feedUrl: 'https://www.arabianbusiness.com/' })
 
     expect(result.ok).toBe(false)
     if (result.ok) throw new Error('unreachable')
     expect(result.code).toBe('unreachable')
     expect(result.reason).toBe(
-      'wsj.com blocks automated readers. Paste its feed address if you know it, or pick a similar publication below.',
+      'arabianbusiness.com blocks automated readers. Paste its feed address if you know it, or pick a similar publication below.',
     )
     expect(result.reason).not.toMatch(/401/)
   })
@@ -698,5 +707,153 @@ describe('stampWorkspaceFeedFetch', () => {
     const client = fakeClient({})
     expect(await stampWorkspaceFeedFetch(client, [], stamp)).toBe(0)
     expect(client.calls).toHaveLength(0)
+  })
+})
+
+describe('ENG-640 — paste a homepage and it just works', () => {
+  const base = { workspaceId: WS, name: 'Paper', tier: 'tier1' as const, createdBy: USER }
+  const page = (html = '<!DOCTYPE html><html><head><title>Home</title></head><body>hello</body></html>') =>
+    response(html, { contentType: 'text/html' })
+
+  beforeEach(() => vi.mocked(safeFetch).mockReset())
+
+  it('⚠ a bot-walled homepage of a KNOWN publisher resolves to its catalogue feed', async () => {
+    // bloomberg.com answers 403 to our reader and publishes a live feed. Before this, the client
+    // read "blocks automated readers. Paste its feed address if you know it".
+    vi.mocked(safeFetch)
+      .mockResolvedValueOnce(response('', { status: 403 }))
+      .mockResolvedValueOnce(response(rss(20)))
+    const client = fakeClient({})
+
+    const result = await addWorkspaceFeed(client, { ...base, feedUrl: 'https://www.bloomberg.com/' })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('unreachable')
+    expect(result.discoveredFrom).toBe('https://www.bloomberg.com/')
+    expect(result.discoveredTitle).toBe('Bloomberg (Markets)')
+    const probed = vi.mocked(safeFetch).mock.calls.map(([url]) => String(url))
+    expect(probed[1]).toBe('https://feeds.bloomberg.com/markets/news.rss')
+  })
+
+  it('⚠ wsj.com refuses with the catalogue’s reason, not "paste its feed address"', async () => {
+    vi.mocked(safeFetch).mockResolvedValueOnce(response('', { status: 401 }))
+    const client = fakeClient({})
+
+    const result = await addWorkspaceFeed(client, { ...base, feedUrl: 'https://www.wsj.com' })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) throw new Error('unreachable')
+    expect(result.reason).toMatch(/stopped updating in January 2025/)
+    expect(result.reason).toMatch(/MarketWatch/)
+    expect(result.reason).not.toMatch(/Paste its feed address/)
+    // No guessing on a wall: one fetch, nothing more.
+    expect(vi.mocked(safeFetch)).toHaveBeenCalledTimes(1)
+  })
+
+  it('⚠ a page with no feed tag on a KNOWN host uses the catalogue — finance.yahoo.com', async () => {
+    vi.mocked(safeFetch)
+      .mockResolvedValueOnce(page())
+      .mockResolvedValueOnce(response(rss(50)))
+    const client = fakeClient({})
+
+    const result = await addWorkspaceFeed(client, { ...base, feedUrl: 'https://finance.yahoo.com' })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('unreachable')
+    expect(result.discoveredTitle).toBe('Yahoo Finance')
+    expect(String(vi.mocked(safeFetch).mock.calls[1][0])).toBe('https://finance.yahoo.com/news/rssindex')
+  })
+
+  it('a page with no feed tag on an UNKNOWN host tries the usual paths, in order, and stops at the first hit', async () => {
+    vi.mocked(safeFetch)
+      .mockResolvedValueOnce(page()) // https://paper.test/
+      .mockResolvedValueOnce(response('', { status: 404 })) // /feed
+      .mockResolvedValueOnce(response(rss(3))) // /feed/
+    const client = fakeClient({})
+
+    const result = await addWorkspaceFeed(client, { ...base, feedUrl: 'https://paper.test/' })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('unreachable')
+    expect(result.discoveredFrom).toBe('https://paper.test/')
+    expect(result.discoveredTitle).toBeNull()
+    const probed = vi.mocked(safeFetch).mock.calls.map(([url]) => String(url))
+    expect(probed).toEqual(['https://paper.test/', 'https://paper.test/feed', 'https://paper.test/feed/'])
+  })
+
+  it('common-path probing stops at the first wall', async () => {
+    vi.mocked(safeFetch)
+      .mockResolvedValueOnce(page())
+      .mockResolvedValueOnce(response('', { status: 403 })) // /feed → a wall
+    const client = fakeClient({})
+
+    const result = await addWorkspaceFeed(client, { ...base, feedUrl: 'https://walled.test/' })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) throw new Error('unreachable')
+    expect(result.code).toBe('not_a_feed')
+    // The page, one guess, no more — a host that walls /feed walls /rss.
+    expect(vi.mocked(safeFetch)).toHaveBeenCalledTimes(2)
+  })
+
+  it('never probes more than the listed paths', async () => {
+    vi.mocked(safeFetch).mockResolvedValue(response('', { status: 404 }))
+    vi.mocked(safeFetch).mockResolvedValueOnce(page())
+    const client = fakeClient({})
+
+    await addWorkspaceFeed(client, { ...base, feedUrl: 'https://nothing.test/' })
+
+    // 1 page + 6 paths.
+    expect(vi.mocked(safeFetch)).toHaveBeenCalledTimes(7)
+  })
+
+  it('⚠ a feed that parses but stopped publishing is refused as abandoned — WSJ Markets', async () => {
+    // HTTP 200, a feed root, 20 items, newest 2025-01-27. It used to be accepted and contribute
+    // nothing to a morning, forever, with a status of "ok: 20 items".
+    vi.mocked(safeFetch).mockResolvedValueOnce(response(rss(20, 'Mon, 27 Jan 2025 19:26:00 GMT')))
+    const client = fakeClient({})
+
+    const result = await addWorkspaceFeed(client, { ...base, feedUrl: 'https://feeds.a.dj.com/rss/RSSMarketsMain.xml' })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) throw new Error('unreachable')
+    expect(result.code).toBe('frozen_feed')
+    expect(result.reason).toBe(
+      'This feed hasn’t published anything since January 2025 — it looks abandoned. Try the site’s newer feed address, or pick a similar publication below.',
+    )
+    expect(client.inserted).toHaveLength(0)
+  })
+
+  it('a feed whose items carry NO dates is not judged abandoned — "no dates" is not "old"', async () => {
+    // Wamda writes "EEST", which parses to nothing; Mint leaves <pubDate> empty. The ingest reads
+    // them through created_at. Refusing them here would tell a client a live paper is dead.
+    vi.mocked(safeFetch).mockResolvedValueOnce(response(rss(20, null)))
+    const client = fakeClient({})
+
+    const result = await addWorkspaceFeed(client, { ...base, feedUrl: 'https://www.wamda.com/feed' })
+    expect(result.ok).toBe(true)
+  })
+
+  it('an item dated in the future counts as fresh, not as an error', async () => {
+    // Finextra's feed carried an event dated two months ahead on 2026-09-14.
+    vi.mocked(safeFetch).mockResolvedValueOnce(
+      response(rss(5, new Date(Date.now() + 50 * 86_400_000).toUTCString())),
+    )
+    const result = await addWorkspaceFeed(fakeClient({}), { ...base, feedUrl: 'https://www.finextra.com/rss/headlines.aspx' })
+    expect(result.ok).toBe(true)
+  })
+
+  it('the fetch stamp says how fresh the newest item is', () => {
+    const now = new Date('2026-09-14T10:00:00.000Z')
+    expect(feedFetchStamp({ ok: true, items: 20, newestAt: '2025-01-27T19:26:00.000Z' }, now).last_fetch_status)
+      .toBe('ok: 20 items, newest 19 months ago')
+    expect(feedFetchStamp({ ok: true, items: 54, newestAt: '2026-09-14T08:00:00.000Z' }, now).last_fetch_status)
+      .toBe('ok: 54 items, newest today')
+    expect(feedFetchStamp({ ok: true, items: 9, newestAt: '2026-09-13T08:00:00.000Z' }, now).last_fetch_status)
+      .toBe('ok: 9 items, newest yesterday')
+    expect(feedFetchStamp({ ok: true, items: 9, newestAt: '2026-09-09T08:00:00.000Z' }, now).last_fetch_status)
+      .toBe('ok: 9 items, newest 5 days ago')
+    // Unknown stays as it was — every reader matches on the prefix.
+    expect(feedFetchStamp({ ok: true, items: 3, newestAt: null }, now).last_fetch_status).toBe('ok: 3 items')
   })
 })

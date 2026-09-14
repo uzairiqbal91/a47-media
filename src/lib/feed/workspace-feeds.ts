@@ -36,6 +36,7 @@ import {
   readFeedBody,
   type FeedTier,
 } from './sources'
+import { defaultFeedFor, knownFeedTitle, knownPublisherForUrl } from './known-publishers'
 
 /** How long we will wait for a client-typed URL to answer. */
 const PROBE_TIMEOUT_MS = 10_000
@@ -125,6 +126,8 @@ export type AddWorkspaceFeedFailure =
   | 'unreachable'
   | 'not_a_feed'
   | 'empty_feed'
+  /** ENG-640 — a feed that parses but whose newest item is months old. WSJ's, since January 2025. */
+  | 'frozen_feed'
   | 'duplicate'
   | 'store_failed'
 
@@ -141,6 +144,12 @@ export type AddWorkspaceFeedResult =
        * worked. This is the field that makes the hop visible enough to correct.
        */
       discoveredFrom: string | null
+      /**
+       * ENG-640 — set when the feed came from the known-publisher catalogue rather than the page's
+       * own tags: "Bloomberg (Markets)". The step can then say "Added: Bloomberg (Markets), from
+       * bloomberg.com" instead of only naming a URL the client never typed.
+       */
+      discoveredTitle: string | null
     }
   | { ok: false; code: AddWorkspaceFeedFailure; reason: string }
 
@@ -266,12 +275,36 @@ export async function addWorkspaceFeed(
     ok: true,
     feed: data as unknown as WorkspaceFeedSource,
     discoveredFrom: probe.discoveredFrom ?? null,
+    discoveredTitle: probe.discoveredTitle ?? null,
   }
 }
 
 type ProbeResult =
-  | { ok: true; finalUrl: string; sourceSlug: string; itemCount: number; discoveredFrom?: string }
+  | {
+      ok: true
+      finalUrl: string
+      sourceSlug: string
+      itemCount: number
+      /** ISO timestamp of the newest dated item, or null when the feed dates nothing. */
+      newestAt: string | null
+      discoveredFrom?: string
+      discoveredTitle?: string
+    }
   | { ok: false; code: AddWorkspaceFeedFailure; reason: string }
+
+/**
+ * ENG-640 — the usual places a feed lives when the page does not say and the catalogue does not
+ * know. Bounded: this many probes at most, each through the same SSRF-safe client, and never on a
+ * host that answered 401/403 to the page — that is a wall, not a missing path.
+ */
+const COMMON_FEED_PATHS = ['/feed', '/feed/', '/rss', '/rss.xml', '/feeds/all.rss', '/index.xml'] as const
+
+/**
+ * ENG-640 — older than this and a feed is treated as abandoned, not merely quiet. WSJ's public
+ * feeds froze in January 2025 (595 days on 2026-09-14) and still answer "ok: 20 items"; a monthly
+ * publication is well inside this. A feed whose items carry NO dates is never judged by it.
+ */
+export const FROZEN_FEED_MAX_AGE_DAYS = 60
 
 /**
  * ENG-638 — a refusal names the SITE, the way the client would: "wsj.com", not "the site" and not
@@ -332,7 +365,15 @@ async function probeFeedUrl(feedUrl: string, allowDiscovery = true): Promise<Pro
      * code on a client's screen and told them nothing about whether to try another link or another
      * site. A 401/403 is a bot wall (wsj.com's homepage, Arabian Business): the feed address may
      * still work, so that is the suggestion. Anything else is most likely a wrong link.
+     *
+     * ENG-640 — and before asking the client for that address, look it up. bloomberg.com and
+     * ft.com wall their homepages and publish live feeds; wsj.com walls its homepage and its feeds
+     * are frozen. The catalogue knows both, and says which.
      */
+    if (allowDiscovery && BOT_WALL_STATUSES.has(res.status)) {
+      const viaCatalogue = await probeKnownPublisher(finalUrl)
+      if (viaCatalogue) return viaCatalogue
+    }
     const site = siteNameFor(finalUrl)
     return {
       ok: false,
@@ -369,6 +410,12 @@ async function probeFeedUrl(feedUrl: string, allowDiscovery = true): Promise<Pro
         lastFailure = viaDiscovery
       }
 
+      // ENG-640 — the page said nothing useful; does the catalogue know this publisher? Tried
+      // BEFORE reporting a dead advertised feed: a page can advertise a stale section feed while
+      // the publisher's main one is live and known.
+      const viaCatalogue = await probeKnownPublisher(finalUrl)
+      if (viaCatalogue) return viaCatalogue
+
       // We DID find a feed link and it was dead or empty. "We couldn't find a feed on this page"
       // would be false, and would hand back the research task we had just done for them.
       if (lastFailure && !lastFailure.ok) {
@@ -378,9 +425,17 @@ async function probeFeedUrl(feedUrl: string, allowDiscovery = true): Promise<Pro
           reason: `This page points at a feed we couldn’t use — ${lastFailure.reason}`,
         }
       }
+
+      // ENG-640 — last, the usual paths. Bounded to COMMON_FEED_PATHS, and stopped at the first
+      // wall: a host that answers 401/403 to /feed will answer it to /rss too.
+      const origin = new URL(finalUrl).origin
+      for (const path of COMMON_FEED_PATHS) {
+        const guess = await probeFeedUrl(`${origin}${path}`, false)
+        if (guess.ok) return { ...guess, discoveredFrom: finalUrl }
+        if (guess.code === 'unreachable' && /blocks automated readers/.test(guess.reason)) break
+      }
     }
-    // ENG-638 — plain words, and what to do next. U1 (ENG-640) will make most of these succeed
-    // instead; this is the wording for the ones that still fail.
+    // ENG-638 — plain words, and what to do next.
     return {
       ok: false,
       code: 'not_a_feed',
@@ -389,7 +444,8 @@ async function probeFeedUrl(feedUrl: string, allowDiscovery = true): Promise<Pro
     }
   }
 
-  const itemCount = parseFeed(body).length
+  const items = parseFeed(body)
+  const itemCount = items.length
   if (itemCount === 0) {
     // A well-formed feed with no items. Real, and a trap: The National's `category/uae/` path answers
     // exactly this, so an operator would save a source that can never produce a story.
@@ -397,6 +453,23 @@ async function probeFeedUrl(feedUrl: string, allowDiscovery = true): Promise<Pro
       ok: false,
       code: 'empty_feed',
       reason: 'That is a feed, but it has no stories in it right now. Check the link, or try again later.',
+    }
+  }
+
+  /**
+   * ENG-640 — a feed that parses is not a feed that works. WSJ Markets passed every check above
+   * (HTTP 200, a feed root, 20 items) and contributed nothing to a morning: its newest item was
+   * dated January 2025. Refused plainly, with the month, so the client knows it is the feed and
+   * not the link. Judged only when the feed DATES its items — Wamda's "EEST" and Mint's empty
+   * `<pubDate>` parse to nothing, and "no dates" is not "old".
+   */
+  const newestAt = newestItemDate(items)
+  if (newestAt && ageInDays(newestAt) > FROZEN_FEED_MAX_AGE_DAYS) {
+    const since = new Date(newestAt).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+    return {
+      ok: false,
+      code: 'frozen_feed',
+      reason: `This feed hasn’t published anything since ${since} — it looks abandoned. Try the site’s newer feed address, or pick a similar publication below.`,
     }
   }
 
@@ -418,7 +491,60 @@ async function probeFeedUrl(feedUrl: string, allowDiscovery = true): Promise<Pro
     // the articles the cron actually stored.
     sourceSlug: baselineSourceForFeedUrl(finalUrl)?.id ?? sourceSlugForFeedUrl(finalUrl),
     itemCount,
+    newestAt,
   }
+}
+
+/**
+ * ENG-640 — the catalogue's answer for a pasted address, probed like any other URL.
+ *
+ * `null` when the catalogue does not know the host, so the caller carries on. A known publisher
+ * marked `unavailable` answers the plain refusal the catalogue records for it — "Dow Jones froze
+ * its public feeds… try MarketWatch" — which beats "paste its feed address" for a site that has
+ * none. A known live feed is probed through {@link probeFeedUrl} with discovery OFF: the catalogue
+ * names a feed, and a feed that stopped being one since verification fails the same gates.
+ */
+async function probeKnownPublisher(pageUrl: string): Promise<ProbeResult | null> {
+  const publisher = knownPublisherForUrl(pageUrl)
+  if (!publisher) return null
+  const feed = defaultFeedFor(publisher)
+  if (!feed) {
+    return {
+      ok: false,
+      code: 'unreachable',
+      reason: publisher.unavailable ?? `${publisher.name} cannot be read by us. Pick a similar publication below.`,
+    }
+  }
+  const probe = await probeFeedUrl(feed.url, false)
+  if (!probe.ok) return probe
+  return { ...probe, discoveredFrom: pageUrl, discoveredTitle: knownFeedTitle(publisher, feed) }
+}
+
+/** The newest dated item's timestamp, or null when the feed dates nothing. Future dates count as now. */
+export function newestItemDate(items: readonly { publishedAt: string | null }[]): string | null {
+  let newest: number | null = null
+  for (const item of items) {
+    if (!item.publishedAt) continue
+    const ms = Date.parse(item.publishedAt)
+    if (!Number.isFinite(ms)) continue
+    if (newest === null || ms > newest) newest = ms
+  }
+  return newest === null ? null : new Date(newest).toISOString()
+}
+
+/** Whole days between an ISO timestamp and now; never negative — an item dated tomorrow is fresh. */
+export function ageInDays(iso: string, now: Date = new Date()): number {
+  return Math.max(0, Math.floor((now.getTime() - Date.parse(iso)) / 86_400_000))
+}
+
+/** "today", "yesterday", "5 days ago", "20 months ago" — how a client would say it. */
+export function describeAge(iso: string, now: Date = new Date()): string {
+  const days = ageInDays(iso, now)
+  if (days === 0) return 'today'
+  if (days === 1) return 'yesterday'
+  if (days < 60) return `${days} days ago`
+  const months = Math.floor(days / 30)
+  return `${months} months ago`
 }
 
 // ── Enable / disable / remove ──────────────────────────────────────────────
@@ -572,14 +698,18 @@ export interface FeedFetchStamp {
  */
 export function feedFetchStamp(
   outcome:
-    | { ok: true; items: number }
+    | { ok: true; items: number; newestAt?: string | null }
     | { ok: false; reason: string },
   now: Date = new Date(),
 ): FeedFetchStamp {
   const last_fetched_at = now.toISOString()
   if (outcome.ok) {
+    // ENG-640 — "ok: 20 items" was the whole status of a feed frozen since January 2025. The
+    // newest item's age travels with the count, so step 2 and the morning's receipt can say
+    // "20 items, newest 20 months ago" and never plain "ok". Readers match on the `ok:` prefix.
+    const newest = outcome.newestAt ? `, newest ${describeAge(outcome.newestAt, now)}` : ''
     return outcome.items > 0
-      ? { last_fetched_at, last_fetch_status: `ok: ${outcome.items} items`, last_fetch_error: null }
+      ? { last_fetched_at, last_fetch_status: `ok: ${outcome.items} items${newest}`, last_fetch_error: null }
       : {
           last_fetched_at,
           last_fetch_status: 'empty: 0 items',

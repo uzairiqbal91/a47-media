@@ -291,6 +291,8 @@ export interface StepReadingProps extends StepProps {
     error?: string
     /** The PAGE the client pasted, when we followed the feed it advertised. */
     discoveredFrom?: string | null
+    /** ENG-640 — "Bloomberg (Markets)" when the feed came from the known-publisher catalogue. */
+    discoveredTitle?: string | null
     /** The feed we actually stored. */
     feedUrl?: string | null
   }>
@@ -324,6 +326,28 @@ function namedPublications(names: readonly string[]): string {
   const shown = 5
   if (names.length <= shown) return joinPlainList(names)
   return `${names.slice(0, shown).join(', ')} and ${names.length - shown} more`
+}
+
+/** "bloomberg.com" for a pasted address; the address itself when it will not parse. */
+function siteName(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '')
+  } catch {
+    return url
+  }
+}
+
+/**
+ * ENG-640 — what a feed's last read said, in the client's words: "54 items, newest today",
+ * "could not be read", "not read yet". The status is `ok: N items[, newest …]` from
+ * `feedFetchStamp`; only the part after `ok: ` is shown.
+ */
+function feedFreshness(status: string | null): string {
+  if (!status) return 'not read yet'
+  if (status.startsWith('ok: ')) return status.slice(4)
+  if (status.startsWith('empty')) return 'read, no stories in it'
+  if (status.startsWith('failed')) return 'could not be read'
+  return status
 }
 
 /** A site the client pasted on THIS visit that could not be read. Session state, not a record. */
@@ -410,10 +434,14 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
     setAdding(false)
     const attempted = { name: name.trim(), url: url.trim() }
     if (result.ok) {
+      // ENG-640 — "Added: Bloomberg (Markets), from bloomberg.com" when the catalogue knew the
+      // site; the ENG-559 sentence when we followed the page's own feed tag.
       setAddNote(
-        result.discoveredFrom && result.feedUrl
-          ? `That address is a web page, so we followed the feed it points at: ${result.feedUrl}`
-          : null,
+        result.discoveredTitle && result.discoveredFrom
+          ? `Added: ${result.discoveredTitle}, from ${siteName(result.discoveredFrom)}.`
+          : result.discoveredFrom && result.feedUrl
+            ? `That address is a web page, so we followed the feed it points at: ${result.feedUrl}`
+            : null,
       )
       // A retry that worked leaves the "Couldn't read" box.
       setFailedAdds((prev) => prev.filter((entry) => entry.url !== attempted.url))
@@ -486,7 +514,7 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
                   })
                 }
                 title={feed.name}
-                note={feed.homepage_url ?? feed.feed_url}
+                note={`${feed.homepage_url ?? feed.feed_url} · ${feedFreshness(feed.last_fetch_status)}`}
               />
             ))}
           </div>

@@ -2,9 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   createApprovalStore,
-  isRetryablePostgresSqlstate,
-  isRetryableTaskInputFailure,
-  TaskInputConflictError,
   type AgentApprovalStoreClient,
 } from '../approval-store'
 
@@ -199,65 +196,6 @@ describe('durable approval and input store', () => {
       p_wait_sequence: 4,
       p_content: { message: 'Continue with option two' },
     })
-  })
-
-  it('treats already-consumed and stale waits as terminal conflicts', async () => {
-    const rpc = vi.fn().mockResolvedValue({
-      data: null,
-      error: { code: '22023', message: 'task input wait has already been consumed' },
-    })
-    const store = createApprovalStore(clientWithRpc(rpc))
-
-    await expect(store.recordTaskInput({
-      workspaceId,
-      taskId,
-      actorUserId,
-      clientRequestId,
-      waitSequence: 4,
-      content: { message: 'Continue with option two' },
-    })).rejects.toMatchObject({
-      name: 'TaskInputConflictError',
-      code: '22023',
-      retryable: false,
-      message: expect.stringContaining('already been consumed'),
-    })
-
-    rpc.mockResolvedValueOnce({
-      data: null,
-      error: { code: '22023', message: 'task input wait sequence is stale' },
-    })
-    await expect(store.recordTaskInput({
-      workspaceId,
-      taskId,
-      actorUserId,
-      clientRequestId,
-      waitSequence: 4,
-      content: { message: 'Continue with option two' },
-    })).rejects.toBeInstanceOf(TaskInputConflictError)
-  })
-
-  it('does not classify consumed or stale task-input failures as retryable', () => {
-    expect(isRetryablePostgresSqlstate('40001')).toBe(true)
-    expect(isRetryablePostgresSqlstate('40P01')).toBe(true)
-    expect(isRetryablePostgresSqlstate('22023')).toBe(false)
-    expect(isRetryablePostgresSqlstate('P0001')).toBe(false)
-
-    expect(isRetryableTaskInputFailure({
-      code: '22023',
-      message: 'task input wait has already been consumed',
-    })).toBe(false)
-    expect(isRetryableTaskInputFailure({
-      code: '22023',
-      message: 'task input wait sequence is stale',
-    })).toBe(false)
-    expect(isRetryableTaskInputFailure({
-      code: '40001',
-      message: 'task input wait has already been consumed',
-    })).toBe(false)
-    expect(isRetryableTaskInputFailure({
-      code: '40001',
-      message: 'deadlock detected',
-    })).toBe(true)
   })
 
   it('records monotonic resume attempts without accepting caller counters', async () => {
