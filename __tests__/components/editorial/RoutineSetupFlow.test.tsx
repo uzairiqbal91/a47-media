@@ -19,6 +19,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
 
 import { RoutineSetupFlow } from '@/components/editorial/RoutineSetupFlow'
 import {
+  MAX_PIECES_PER_DAY,
   ROUTINE_DEFAULTS,
   OFF_LIMITS_KEYS,
   WATCHED_ACCOUNTS_MAX,
@@ -88,8 +89,9 @@ const savedRoutine = {
   timezone: 'Asia/Riyadh',
   morning_time: '07:15:00',
   deadline_time: '10:45:00',
+  // One slot per piece — the rule the Save button enforces (ENG-645).
   slot_times: ['12:00:00'],
-  max_pieces: 4,
+  max_pieces: 1,
   silence_cap: 2,
   publish_enabled: true,
   platforms: ['instagram'],
@@ -749,6 +751,78 @@ describe('the off-limits step', () => {
     expect(screen.queryByText('What your brand book says never to cover')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Standard safeguards/ })).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS.war_conflict.title })).toBeChecked()
+  })
+})
+
+describe('pieces a day, and the posting times that follow (ENG-645)', () => {
+  async function toFormats() {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    for (let i = 0; i < 4; i += 1) fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'Formats' })
+  }
+
+  it('offers 1 to the ceiling with what each day costs, from the balance', async () => {
+    await toFormats()
+    const pieces = screen.getByLabelText('Pieces a day') as HTMLSelectElement
+    expect(pieces).toHaveValue(String(ROUTINE_DEFAULTS.max_pieces))
+    expect(pieces.options).toHaveLength(MAX_PIECES_PER_DAY)
+    // The default routine scans x and reddit: 3 × 6 + 2.
+    expect(within(pieces).getByRole('option', { name: '3 — about 20 credits a day' })).toBeInTheDocument()
+    expect(within(pieces).getByRole('option', { name: `${MAX_PIECES_PER_DAY} — about ${MAX_PIECES_PER_DAY * 6 + 2} credits a day` })).toBeInTheDocument()
+    expect(pieces).toHaveAccessibleDescription(/taken from your balance, not the workspace/)
+
+    const weekend = screen.getByLabelText('Pieces on Saturday and Sunday') as HTMLSelectElement
+    expect(weekend.options).toHaveLength(MAX_PIECES_PER_DAY + 1)
+    expect(within(weekend).getByRole('option', { name: '0 — nothing that day' })).toBeInTheDocument()
+  })
+
+  it('⚠ picking more pieces fills the When step with one time per piece, spread between the first and last, each editable', async () => {
+    await toFormats()
+    fireEvent.change(screen.getByLabelText('Pieces a day'), { target: { value: String(MAX_PIECES_PER_DAY) } })
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'When' })
+
+    const slots = screen.getAllByLabelText(/^Posting time \d+$/) as HTMLInputElement[]
+    expect(slots).toHaveLength(MAX_PIECES_PER_DAY)
+    expect(slots[0]).toHaveValue('13:00')
+    expect(slots[MAX_PIECES_PER_DAY - 1]).toHaveValue('21:00')
+    // The list is full, so there is nothing more to add — and every time is a control.
+    expect(screen.queryByRole('button', { name: /Add a posting time/ })).not.toBeInTheDocument()
+    fireEvent.change(slots[1], { target: { value: '14:30' } })
+    expect(slots[1]).toHaveValue('14:30')
+
+    fireEvent.click(screen.getByRole('button', { name: /^Review$/ }))
+    await screen.findByRole('heading', { name: 'Here is what I will do' })
+    expect(screen.getByText(new RegExp(`I will propose up to ${MAX_PIECES_PER_DAY} pieces a day`))).toBeInTheDocument()
+    expect(screen.queryByText(/You asked for .* but gave/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Save and start$/ }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true))
+    const body = JSON.parse(fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')![1].body as string)
+    expect(body.max_pieces).toBe(MAX_PIECES_PER_DAY)
+    expect(body.slot_times).toHaveLength(MAX_PIECES_PER_DAY)
+    expect(body.slot_times[1]).toBe('14:30')
+  })
+
+  it('⚠ refuses to save more pieces than posting times, in plain English, on the review and on the button', async () => {
+    await toFormats()
+    fireEvent.change(screen.getByLabelText('Pieces a day'), { target: { value: '5' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'When' })
+    expect(screen.getAllByLabelText(/^Posting time \d+$/)).toHaveLength(5)
+    // The client removes two by hand. Nothing puts them back.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove posting time 5' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove posting time 4' }))
+    expect(screen.getAllByLabelText(/^Posting time \d+$/)).toHaveLength(3)
+
+    fireEvent.click(screen.getByRole('button', { name: /^Review$/ }))
+    await screen.findByRole('heading', { name: 'Here is what I will do' })
+    const sentence = 'You asked for 5 pieces a day but gave 3 posting times. Add 2 more, or ask for fewer pieces.'
+    expect(screen.getByText(sentence)).toBeInTheDocument()
+    const save = screen.getByRole('button', { name: /^Save and start$/ })
+    expect(save).toBeDisabled()
+    expect(save).toHaveAttribute('title', sentence)
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
   })
 })
 

@@ -10,10 +10,12 @@ import { describe, it, expect } from 'vitest'
 
 import {
   buildRoutineReview,
+  dailyCreditEstimate,
   displayTime,
   displayTimezone,
   joinPlainList,
   ROUTINE_SETUP_STEP_TITLES,
+  slotShortfall,
   type RoutineReviewInput,
   type RoutineReviewSentenceId,
 } from '../routine-review'
@@ -243,6 +245,37 @@ describe('what silence does', () => {
 
   it('adds no cap clause when the cap cannot bite', () => {
     expect(sentence({ ...HAPPY, maxPieces: 3, silenceCap: 3 }, 'silence')).not.toMatch(/At most/)
+  })
+})
+
+describe('one posting time per piece (ENG-645)', () => {
+  it('⚠ names the shortfall, in the words the Save button and the route use', () => {
+    const short = slotShortfall(10, ['19:00:00', '21:00:00'])
+    expect(short).toMatchObject({ asked: 10, have: 2, missing: 8 })
+    expect(short?.sentence).toBe('You asked for 10 pieces a day but gave 2 posting times. Add 8 more, or ask for fewer pieces.')
+    expect(slotShortfall(1, [])?.sentence).toBe('You asked for 1 piece a day but gave 0 posting times. Add 1 more, or ask for fewer pieces.')
+    // Enough, or more than enough, is not a shortfall.
+    expect(slotShortfall(3, ['13:00', '17:00', '21:00'])).toBeNull()
+    expect(slotShortfall(2, ['13:00', '17:00', '21:00'])).toBeNull()
+  })
+
+  it('is a warning on the review, on the step where the times are set, and absent when the day is covered', () => {
+    const input = { ...HAPPY, maxPieces: 5 }
+    expect(sentence(input, 'slot_shortfall')).toMatch(/You asked for 5 pieces a day but gave 3 posting times\. Add 2 more/)
+    expect(tone(input, 'slot_shortfall')).toBe('warn')
+    expect(buildRoutineReview(input).find((line) => line.id === 'slot_shortfall')?.step).toBe(6)
+    expect(sentence(HAPPY, 'slot_shortfall')).toBeUndefined()
+  })
+})
+
+describe('what a day costs (ENG-645)', () => {
+  it('prices a day from the ledger’s own numbers: six images a piece and one credit per trend scan', () => {
+    // Measured on production 2026-09-14: 1 credit per rendered image, a carousel of six, one trend
+    // scan per platform — and nothing for the morning card itself.
+    expect(dailyCreditEstimate(3, ['x', 'reddit'])).toBe(20)
+    expect(dailyCreditEstimate(10, ['x', 'reddit'])).toBe(62)
+    expect(dailyCreditEstimate(1, [])).toBe(6)
+    expect(dailyCreditEstimate(0, ['x'])).toBe(1)
   })
 })
 

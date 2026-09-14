@@ -866,6 +866,24 @@ export function readScanLines(context: unknown): string[] {
  * list (rows with no url or title are dropped) while the cap is measured on the raw read, so the
  * two numbers can differ and naming one as the other was a contradiction inside a single sentence.
  */
+/**
+ * ENG-645 — the day asked for more than it got, said plainly.
+ *
+ * Both numbers are already on the plan: `max_pieces` in the context (the cap the run was given)
+ * and the picks on the row — the candidate line above it says how many stories were read. The
+ * line is owed whenever picks fall short of the ask, whether the pack was thin or the editor
+ * declined, because "you asked for 10" and "here are 6" are otherwise two facts a client has to
+ * put together by counting. Null when the day was filled, or when the run recorded no cap (a plan
+ * from before U7).
+ */
+export function readPickShortfallLine(context: unknown, pickCount: number): string | null {
+  const ctx = asRecord(context)
+  const asked = typeof ctx.max_pieces === 'number' ? ctx.max_pieces : null
+  if (asked === null || pickCount >= asked) return null
+  const gave = pickCount === 0 ? 'nothing' : `${pickCount}`
+  return `You asked for ${asked} ${asked === 1 ? 'piece' : 'pieces'}; today’s sources gave ${gave} that ${pickCount <= 1 ? 'clears' : 'clear'} the bar.`
+}
+
 export function readCandidateLine(context: unknown): string | null {
   const ctx = asRecord(context)
   const count = typeof ctx.candidate_count === 'number' ? ctx.candidate_count : null

@@ -42,12 +42,14 @@ import { loadRoutineSetupContext, saveRoutineSetup } from '@/lib/editorial/routi
 import { PRIMARY_BEATS_MAX } from '@/lib/editorial/primary-beats'
 import {
   ianaTimezoneSchema,
+  MAX_PIECES_PER_DAY,
   offLimitsSchema,
   timeOfDaySchema,
   WATCHED_ACCOUNT_PLATFORMS,
   type RoutinePatch,
 } from '@/lib/editorial/types'
 import { AUDIENCE_LABEL_MAX_CHARS, AUDIENCE_REGIONS } from '@/lib/editorial/brand-audience'
+import { slotShortfall } from '@/lib/editorial/routine-review'
 import { BANNED_BEAT_MAX_CHARS, BANNED_BEATS_MAX, OFF_LIMITS_EXTRA_MAX_CHARS } from '@/lib/editorial/off-limits'
 
 export const dynamic = 'force-dynamic'
@@ -135,11 +137,12 @@ const bodySchema = z
     timezone: ianaTimezoneSchema,
     morning_time: timeOfDaySchema,
     deadline_time: timeOfDaySchema,
-    // 1-4 rather than the store's 1-8: the interview offers at most one slot per piece and the
-    // daily cap is 4. A routine with more slots than pieces is not expressible from this screen.
-    slot_times: z.array(timeOfDaySchema).min(1).max(4),
-    max_pieces: z.number().int().min(1).max(4),
-    weekend_max_pieces: z.number().int().min(0).max(4),
+    // ENG-645 — one ceiling, `MAX_PIECES_PER_DAY`, for the pieces and for the posting times (one
+    // slot per piece). The rule that there are at least as many slots as pieces is a sentence
+    // below, not a schema shape.
+    slot_times: z.array(timeOfDaySchema).min(1).max(MAX_PIECES_PER_DAY),
+    max_pieces: z.number().int().min(1).max(MAX_PIECES_PER_DAY),
+    weekend_max_pieces: z.number().int().min(0).max(MAX_PIECES_PER_DAY),
     // ENG-641 — step 1's "Your audience". Optional on the wire so a client that never opened the
     // edit sends nothing and the routine keeps reading the inference; `null` clears a saved answer.
     audience_label: z.string().trim().min(1).max(AUDIENCE_LABEL_MAX_CHARS).nullish(),
@@ -227,6 +230,13 @@ export async function PUT(req: NextRequest, { params }: Params) {
       { error: 'The answer-by time has to be later in the day than the morning card time.' },
       { status: 422 },
     )
+  }
+
+  // ENG-645 — a piece past the last posting time is made, charged and never posted. The review
+  // screen and the Save button say this with the same words; a client cannot normally reach here.
+  const shortfall = slotShortfall(body.max_pieces, body.slot_times)
+  if (shortfall) {
+    return NextResponse.json({ error: shortfall.sentence }, { status: 422 })
   }
 
   const limit = checkRateLimit(`workspace-routine-save:${user.id}`, SAVE_MAX_PER_WINDOW, SAVE_WINDOW_MS)

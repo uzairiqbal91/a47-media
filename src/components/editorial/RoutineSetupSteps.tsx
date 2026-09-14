@@ -43,8 +43,10 @@ import {
 } from '@/lib/editorial/off-limits'
 import {
   CAROUSEL_ONLY_SPRINT,
+  MAX_PIECES_PER_DAY,
   WATCHED_ACCOUNTS_READ_PER_MORNING,
   OFF_LIMITS_KEYS,
+  ROUTINE_DEFAULTS,
   WATCHED_ACCOUNTS_MAX,
 } from '@/lib/editorial/types'
 // From `primary-beats.ts`, NOT `routine-setup.ts`: the latter reaches `node:dns` and a value
@@ -57,7 +59,7 @@ import {
   type AudienceRegion,
   type AudienceSource,
 } from '@/lib/editorial/brand-audience'
-import { joinPlainList } from '@/lib/editorial/routine-review'
+import { dailyCreditEstimate, joinPlainList } from '@/lib/editorial/routine-review'
 import { FEED_JURISDICTION_GLOBAL, feedPoolTagForRegion } from '@/lib/feed/sources'
 import type { RoutineSetupContext } from '@/lib/editorial/routine-setup'
 import {
@@ -88,8 +90,6 @@ const TIMEZONE_CHOICES = [
   'Europe/London',
   'UTC',
 ]
-
-const MAX_SLOTS = 4
 
 // ─── Shared furniture ────────────────────────────────────────────────────────────────────────────
 
@@ -162,44 +162,55 @@ function PickCard({
   )
 }
 
-/** One number from a short range, as chips. One tap, no keyboard, no stepper to hold down. */
-function NumberChips({
+/**
+ * ENG-645 — pieces a day, with what a day costs beside each number.
+ *
+ * A native select rather than chips: ten chips wrap into three rows on a phone, and a select opens
+ * the OS picker and reads the whole option to a screen reader. The cost is an ESTIMATE from
+ * `dailyCreditEstimate` — the same numbers the ledger charges — and it comes off the owner's
+ * balance, not the workspace's, which the helper line says in so many words.
+ */
+function PiecesSelect({
+  id,
   label,
   value,
   min,
-  max,
+  scanPlatforms,
   onChange,
 }: {
+  id: string
   label: string
   value: number
   min: number
-  max: number
+  scanPlatforms: readonly string[]
   onChange: (next: number) => void
 }) {
   const options = []
-  for (let n = min; n <= max; n += 1) options.push(n)
+  for (let n = min; n <= MAX_PIECES_PER_DAY; n += 1) options.push(n)
   return (
     <div>
-      <p className="mb-2 text-sm font-medium text-foreground">{label}</p>
-      <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={label}>
+      <label htmlFor={id} className="mb-1 block text-sm font-medium text-foreground">
+        {label}
+      </label>
+      <select
+        id={id}
+        value={value}
+        aria-describedby={`${id}-cost`}
+        onChange={(event) => onChange(Number.parseInt(event.target.value, 10))}
+        className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
         {options.map((option) => (
-          <button
-            key={option}
-            type="button"
-            role="radio"
-            aria-checked={value === option}
-            onClick={() => onChange(option)}
-            className={cn(
-              'min-w-11 rounded-md border px-3 py-2 text-sm transition-colors',
-              value === option
-                ? 'border-primary bg-primary text-primary-foreground'
-                : 'border-border bg-card hover:bg-muted/50',
-            )}
-          >
-            {option}
-          </button>
+          <option key={option} value={option}>
+            {option === 0
+              ? '0 — nothing that day'
+              : `${option} — about ${dailyCreditEstimate(option, scanPlatforms)} credits a day`}
+          </option>
         ))}
-      </div>
+      </select>
+      <p id={`${id}-cost`} className="mt-1 text-xs text-muted-foreground">
+        An estimate — about {dailyCreditEstimate(1, [])} credits a piece plus the day’s trend scans — taken from
+        your balance, not the workspace’s.
+      </p>
     </div>
   )
 }
@@ -881,7 +892,10 @@ export function StepOffLimits({ draft, patch, context }: StepProps) {
 
 // ─── Step 5 — Formats ────────────────────────────────────────────────────────────────
 
-export function StepFormats({ draft, patch }: StepProps) {
+export function StepFormats({ draft, patch, context }: StepProps) {
+  // The scans the routine actually runs price the day; a workspace without a routine yet gets the
+  // defaults, which is what its first save will store.
+  const scanPlatforms = context.routine?.scan_platforms ?? ROUTINE_DEFAULTS.scan_platforms
   return (
     <div className="grid gap-5">
       <div className="flex items-start justify-between gap-4 rounded-lg border border-border bg-card p-4">
@@ -912,18 +926,20 @@ export function StepFormats({ draft, patch }: StepProps) {
         />
       </div>
 
-      <NumberChips
+      <PiecesSelect
+        id="routine-max-pieces"
         label="Pieces a day"
         value={draft.maxPieces}
         min={1}
-        max={4}
+        scanPlatforms={scanPlatforms}
         onChange={(next) => patch({ maxPieces: next })}
       />
-      <NumberChips
+      <PiecesSelect
+        id="routine-weekend-max-pieces"
         label="Pieces on Saturday and Sunday"
         value={draft.weekendMaxPieces}
         min={0}
-        max={4}
+        scanPlatforms={scanPlatforms}
         onChange={(next) => patch({ weekendMaxPieces: next })}
       />
 
@@ -1345,7 +1361,10 @@ export function StepWhen({ workspaceId, draft, patch, context }: StepProps) {
 
       <div>
         <p className="mb-1 text-sm font-medium text-foreground">Posting times</p>
-        <p className="mb-3 text-xs text-muted-foreground">One slot per piece. Up to {MAX_SLOTS}.</p>
+        <p className="mb-3 text-xs text-muted-foreground">
+          One slot per piece, up to {MAX_PIECES_PER_DAY}. Choosing more pieces on the Formats step spreads new
+          times between your first and last; change any of them here.
+        </p>
         <div className="grid gap-2">
           {draft.slotTimes.map((slot, index) => (
             <div key={index} className="flex gap-2">
@@ -1370,7 +1389,7 @@ export function StepWhen({ workspaceId, draft, patch, context }: StepProps) {
             </div>
           ))}
         </div>
-        {draft.slotTimes.length < MAX_SLOTS && (
+        {draft.slotTimes.length < MAX_PIECES_PER_DAY && (
           <Button
             type="button"
             variant="outline"

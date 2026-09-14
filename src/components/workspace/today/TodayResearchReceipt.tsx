@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react'
 import {
   readAudienceLine,
   readCandidateLine,
+  readPickShortfallLine,
   readFeedsRead,
   readScanLines,
   readUnsearched,
@@ -38,20 +39,21 @@ import {
  * feeds at lunchtime must not find that this morning's card has started explaining this morning's
  * picks with this afternoon's settings.
  */
-export function TodayResearchReceipt({ context }: { context: unknown }) {
+export function TodayResearchReceipt({ context, pickCount }: { context: unknown; pickCount: number }) {
   const [open, setOpen] = useState(false)
 
   // Memoised on `context`: the parent polls every 15 seconds AND re-renders on every keystroke in
   // the pause-reason box, and these four walk the raw jsonb whether or not the block is open.
-  const { feeds, scans, unsearched, candidateLine, audienceLine } = useMemo(
+  const { feeds, scans, unsearched, candidateLine, audienceLine, shortfallLine } = useMemo(
     () => ({
       feeds: readFeedsRead(context),
       scans: readScanLines(context),
       unsearched: readUnsearched(context),
       candidateLine: readCandidateLine(context),
       audienceLine: readAudienceLine(context),
+      shortfallLine: readPickShortfallLine(context, pickCount),
     }),
-    [context],
+    [context, pickCount],
   )
 
   // A plan written before this shipped carries none of these keys. Nothing to account for is not
@@ -79,6 +81,10 @@ export function TodayResearchReceipt({ context }: { context: unknown }) {
 
           {candidateLine && (
             <p className="text-[12px] leading-relaxed text-muted-foreground">{candidateLine}</p>
+          )}
+
+          {shortfallLine && (
+            <p className="text-[12px] leading-relaxed text-muted-foreground">{shortfallLine}</p>
           )}
 
           {feeds.length > 0 && (

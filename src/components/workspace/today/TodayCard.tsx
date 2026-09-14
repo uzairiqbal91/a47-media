@@ -643,7 +643,7 @@ export function TodayCard({
         />
       )}
 
-      {plan && <TodayResearchReceipt context={plan.context} />}
+      {plan && <TodayResearchReceipt context={plan.context} pickCount={picks.length} />}
 
       {backups.length > 0 && (
         <section className="mt-5" aria-label="Backups">

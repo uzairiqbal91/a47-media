@@ -63,7 +63,7 @@ import {
 } from './morning-pack'
 import { normalizeFootageHandle } from './footage-accounts'
 import { isWeekendInTz, maxPiecesForDay, resolveRoutineTimezone } from './time'
-import type { ClearedFootageAccount, PlanScanSummary } from './types'
+import { TREND_SCAN_CREDITS, type ClearedFootageAccount, type PlanScanSummary } from './types'
 
 /**
  * ENG-532 (ENG-529 U2) — the reads behind the morning pack. The NODE half.
@@ -578,7 +578,7 @@ async function runScans(
       })
       continue
     }
-    if (outcome.charged) creditsCharged += 1
+    if (outcome.charged) creditsCharged += TREND_SCAN_CREDITS
 
     summaries.push({
       platform,
