@@ -7,6 +7,7 @@ import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { accountDisplayName, formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
+import { PreviewSessionProvider } from '@/components/mission-control/preview/PreviewSessionProvider'
 
 export default async function MissionControlPreviewLayout({
   children,
@@ -42,7 +43,9 @@ export default async function MissionControlPreviewLayout({
           <DashboardNav user={user} avatarUrl={avatarUrl} publisherName={publisherName} isStaff={isStaff} />
           <div className="flex h-dvh flex-1 flex-col overflow-hidden transition-[padding] duration-200 lg:pl-48 lg:peer-data-[collapsed=true]:pl-20">
             <DashboardHeader user={user} avatarUrl={avatarUrl} publisherName={publisherName} isStaff={isStaff} />
-            <main className="flex-1 overflow-y-auto px-3 py-4 mobile-nav-clearance sm:px-4 lg:px-6 lg:py-5">{children}</main>
+            <main className="flex-1 overflow-y-auto px-3 py-4 mobile-nav-clearance sm:px-4 lg:px-6 lg:py-5">
+              <PreviewSessionProvider>{children}</PreviewSessionProvider>
+            </main>
           </div>
           <MobileTabBar isStaff={isStaff} />
           <AppToaster />
