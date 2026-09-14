@@ -274,6 +274,21 @@ type ProbeResult =
   | { ok: false; code: AddWorkspaceFeedFailure; reason: string }
 
 /**
+ * ENG-638 — a refusal names the SITE, the way the client would: "wsj.com", not "the site" and not
+ * the full URL they pasted. Falls back to the plain word when the address will not parse.
+ */
+function siteNameFor(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '') || 'The site'
+  } catch {
+    return 'The site'
+  }
+}
+
+/** HTTP answers that mean "we are being kept out", not "the link is wrong". */
+const BOT_WALL_STATUSES = new Set([401, 403, 429])
+
+/**
  * Fetch a candidate URL and decide whether it is a feed we can ingest. Never throws.
  *
  * ENG-559 — `allowDiscovery` follows a page's advertised feed ONCE. The recursive call passes
@@ -312,10 +327,19 @@ async function probeFeedUrl(feedUrl: string, allowDiscovery = true): Promise<Pro
   }
 
   if (!res.ok) {
+    /**
+     * ENG-638 — say what to DO, not what the server said. "The site answered 401" put a status
+     * code on a client's screen and told them nothing about whether to try another link or another
+     * site. A 401/403 is a bot wall (wsj.com's homepage, Arabian Business): the feed address may
+     * still work, so that is the suggestion. Anything else is most likely a wrong link.
+     */
+    const site = siteNameFor(finalUrl)
     return {
       ok: false,
       code: 'unreachable',
-      reason: `Could not reach it — the site answered ${res.status}. Check the link.`,
+      reason: BOT_WALL_STATUSES.has(res.status)
+        ? `${site} blocks automated readers. Paste its feed address if you know it, or pick a similar publication below.`
+        : `${site} answered with an error (${res.status}). Check the link, or try again in a moment.`,
     }
   }
 
@@ -345,21 +369,23 @@ async function probeFeedUrl(feedUrl: string, allowDiscovery = true): Promise<Pro
         lastFailure = viaDiscovery
       }
 
-      // We DID find a feed link and it was dead or empty. "The page does not say where its feed is"
+      // We DID find a feed link and it was dead or empty. "We couldn't find a feed on this page"
       // would be false, and would hand back the research task we had just done for them.
       if (lastFailure && !lastFailure.ok) {
         return {
           ok: false,
           code: lastFailure.code,
-          reason: `That address is a web page. The feed it points at could not be used — ${lastFailure.reason}`,
+          reason: `This page points at a feed we couldn’t use — ${lastFailure.reason}`,
         }
       }
     }
+    // ENG-638 — plain words, and what to do next. U1 (ENG-640) will make most of these succeed
+    // instead; this is the wording for the ones that still fail.
     return {
       ok: false,
       code: 'not_a_feed',
       reason:
-        'That address is a web page, not a feed, and the page does not say where its feed is. Look for an RSS or feed link on the site and paste that instead.',
+        'We couldn’t find a feed on this page. Try the site’s RSS page, or paste the feed address.',
     }
   }
 

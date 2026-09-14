@@ -221,6 +221,12 @@ export const ROUTINE_FEED_SUGGESTIONS: RoutineFeedSuggestion[] = [
 /**
  * Publications asked for that have NO usable public feed, and why.
  *
+ * ⚠ A DEVELOPER RECORD, never a client screen (ENG-638). Until 2026-09-14 step 2 rendered this list
+ * as "Asked for, but not available" for EVERY workspace — seven UAE outlets with HTTP status codes
+ * and User-Agent talk, shown to a UK fintech client who had asked for none of them. The screen now
+ * shows only the sites the client themselves pasted that could not be read. Nothing in `src/` reads
+ * this constant; its test does, to keep "shipped" and "unavailable" from ever naming one paper.
+ *
  * Kept in the module rather than deleted, because "we forgot" and "we checked and it does not exist"
  * are different answers and the next person will otherwise re-run the same four dead ends. A URL
  * that cannot be ingested is never shipped as a suggestion — a dead feed in this list would show a

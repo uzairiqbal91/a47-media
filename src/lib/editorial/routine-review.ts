@@ -241,10 +241,17 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
           id: 'reading',
           step: 2,
           tone: 'warn',
+          /**
+           * ENG-612 (folded into ENG-638) — zero publications is "nothing to read" whatever the
+           * scans say. "I will have only X and Reddit to go on" promised a morning that cannot
+           * happen: a trending scan makes LEADS, which can steer a pick and can never be one, so
+           * `assessPackThinness` answers `no_feeds` every morning and the card says "add a feed".
+           * The scan clause stays as colour, after the warning, never as a substitute.
+           */
           text:
             scans.length > 0
-              ? `You have not picked any publications, so I will have only ${joinPlainList(scans)} to go on.`
-              : 'You have not picked any publications and no trending scan is switched on, so I will have nothing to read.',
+              ? `You haven’t ticked any publications, so there is nothing for the morning to read — add at least one. ${joinPlainList(scans)} only tell me what people are talking about; they never give me a story I can make.`
+              : 'You haven’t ticked any publications, so there is nothing for the morning to read — add at least one.',
         },
   )
 

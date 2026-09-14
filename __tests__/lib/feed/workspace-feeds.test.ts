@@ -224,8 +224,8 @@ describe('addWorkspaceFeed — following a page to its feed', () => {
 
     expect(result.ok).toBe(false)
     if (result.ok) throw new Error('unreachable')
-    expect(result.reason).toMatch(/could not be used/i)
-    expect(result.reason).not.toMatch(/does not say where its feed is/i)
+    expect(result.reason).toMatch(/points at a feed we couldn’t use/i)
+    expect(result.reason).not.toMatch(/couldn’t find a feed on this page/i)
   })
 })
 
@@ -241,7 +241,9 @@ describe('addWorkspaceFeed — what it refuses', () => {
     expect(result.ok).toBe(false)
     if (result.ok) throw new Error('unreachable')
     expect(result.code).toBe('not_a_feed')
-    expect(result.reason).toMatch(/web page, not a feed/i)
+    // ENG-638 — plain words and what to do next, not "web page, not a feed".
+    expect(result.reason).toMatch(/couldn’t find a feed on this page/i)
+    expect(result.reason).toMatch(/paste the feed address/i)
     // Nothing was stored. A 200 must never become a row on its own.
     expect(client.inserted).toHaveLength(0)
   })
@@ -260,6 +262,37 @@ describe('addWorkspaceFeed — what it refuses', () => {
     // what resolves inside our network.
     expect(result.reason).not.toMatch(/ENOTFOUND|private|169\.254/i)
     expect(client.inserted).toHaveLength(0)
+  })
+
+  it('⚠ names the site and says what to do when it blocks automated readers (ENG-638)', async () => {
+    /**
+     * Andre pasted wsj.com on 2026-09-14 and read "Could not reach it — the site answered 401.
+     * Check the link." A status code tells a client nothing about whether to try another link or
+     * another site. A 401/403 is a bot wall; the feed address may still work, so that is the ask.
+     */
+    vi.mocked(safeFetch).mockResolvedValue(response('', { status: 401 }))
+    const client = fakeClient({})
+
+    const result = await addWorkspaceFeed(client, { ...base, feedUrl: 'https://www.wsj.com/' })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) throw new Error('unreachable')
+    expect(result.code).toBe('unreachable')
+    expect(result.reason).toBe(
+      'wsj.com blocks automated readers. Paste its feed address if you know it, or pick a similar publication below.',
+    )
+    expect(result.reason).not.toMatch(/401/)
+  })
+
+  it('a wrong link still names the site and the status, and says to check it', async () => {
+    vi.mocked(safeFetch).mockResolvedValue(response('', { status: 404 }))
+    const client = fakeClient({})
+
+    const result = await addWorkspaceFeed(client, { ...base, feedUrl: 'https://paper.test/nope' })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) throw new Error('unreachable')
+    expect(result.reason).toBe('paper.test answered with an error (404). Check the link, or try again in a moment.')
   })
 
   it('refuses an HTTP error status, naming the status so the operator can act', async () => {

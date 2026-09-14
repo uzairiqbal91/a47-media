@@ -59,10 +59,7 @@ function context(overrides: Record<string, unknown> = {}) {
     primaryBeats: ['UAE business'],
     suggestions: SUGGESTIONS,
     customFeeds: [],
-    unavailableFeeds: [
-      { name: 'WAM (Emirates News Agency)', reason: 'WAM’s RSS is not public.' },
-    ],
-    tier1SourcesHint: 'The National, Khaleej Times',
+    tier1Publications: ['The National', 'Khaleej Times'],
     hasGuideline: true,
     ownBannedBeats: ['gambling — house rule'],
     offLimitsExtra: null,
@@ -144,7 +141,7 @@ function mockFetch(ctx: Record<string, unknown>) {
       return runNowResponse ?? { ok: true, json: async () => ({ outcome: 'proposed' }) }
     }
     if (init?.method === 'POST') {
-      return { ok: true, json: async () => ({ feed: { id: 'new-feed' } }) }
+      return feedAddResponse ?? { ok: true, json: async () => ({ feed: { id: 'new-feed' } }) }
     }
     return { ok: true, json: async () => ctx }
   })
@@ -158,6 +155,9 @@ function normaliseTestHandle(raw: string): string {
 
 /** ENG-603 — override for `POST /today/run-now`. Null means "it worked". Cleared between tests. */
 let runNowResponse: { ok: boolean; status?: number; json: () => Promise<unknown> } | null = null
+
+/** ENG-638 — override for `POST /feeds` (add a publication). Null means "it was added". */
+let feedAddResponse: { ok: boolean; status?: number; json: () => Promise<unknown> } | null = null
 
 /** Per-handle overrides for the check endpoint. Cleared between tests. */
 const checkResponses = new Map<string, { ok?: boolean; body: Record<string, unknown> }>()
@@ -207,6 +207,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   checkResponses.clear()
   runNowResponse = null
+  feedAddResponse = null
   setViewport(false)
   mockFetch(context())
 })
@@ -491,29 +492,75 @@ describe('every step shows what the platform already knows', () => {
     expect(screen.getByText('UAE business')).toBeInTheDocument()
   })
 
-  it('shows the brand notes’ trusted outlets as a HINT, never as a tickable source', async () => {
+  it('names the brand book’s trusted publications as a HINT, never as a tickable source', async () => {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
     fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'What to read' })
 
-    expect(screen.getByText('The National, Khaleej Times')).toBeInTheDocument()
-    expect(screen.getByText(/They are not feeds/)).toBeInTheDocument()
+    // ENG-638 — a sentence a client can act on, not the field verbatim plus "they are not feeds".
+    expect(
+      screen.getByText(/Your brand book names The National and Khaleej Times as trusted/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/They are not feeds/)).not.toBeInTheDocument()
     // And it is not one of the checkboxes.
     const boxes = screen.getAllByRole('checkbox').map((el) => el.textContent ?? '')
-    expect(boxes.some((text) => text.includes('The National, Khaleej Times'))).toBe(false)
+    expect(boxes.some((text) => text.includes('The National and Khaleej Times'))).toBe(false)
   })
 
-  it('shows an unavailable publication WITH its reason, and not as an option', async () => {
+  it('hides the brand-book line when the book names no publication (regulators, registries)', async () => {
+    // Fintech Futures' book lists FCA, PRA, EBA, OCC, MAS — the server sends an empty list.
+    mockFetch(context({ tier1Publications: [] }))
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
     fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'What to read' })
 
-    expect(screen.getByText('Asked for, but not available')).toBeInTheDocument()
-    expect(screen.getByText(/WAM’s RSS is not public/)).toBeInTheDocument()
+    expect(screen.queryByText(/Your brand book names/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/brand notes mention/)).not.toBeInTheDocument()
+  })
+
+  it('the kind picker says what each choice DOES, without "UAE" (ENG-638)', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'What to read' })
+
+    expect(screen.getByRole('radio', { name: /Main news source/ })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /Lifestyle & listings/ })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /World news/ })).toBeInTheDocument()
+    expect(screen.queryByText(/UAE paper of record/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/international wire/i)).not.toBeInTheDocument()
+  })
+
+  it('⚠ "Couldn’t read" lists only the sites THIS client pasted, with the reason (ENG-638)', async () => {
+    /**
+     * Until 2026-09-14 this box was a hard-coded list of seven UAE outlets — Zawya, Arabian
+     * Business, WAM… — with HTTP status codes, shown as "Asked for, but not available" to every
+     * workspace. Nobody had asked. It opens empty now and fills only with what the person in front
+     * of the screen tried.
+     */
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'What to read' })
+
+    expect(screen.queryByText('Asked for, but not available')).not.toBeInTheDocument()
+    expect(screen.queryByText('Couldn’t read')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Zawya|Arabian Business/)).not.toBeInTheDocument()
+
+    const refusal =
+      'wsj.com blocks automated readers. Paste its feed address if you know it, or pick a similar publication below.'
+    feedAddResponse = { ok: false, status: 422, json: async () => ({ error: refusal }) }
+    fireEvent.change(screen.getByLabelText('Publication name'), { target: { value: 'Wall Street Journal' } })
+    fireEvent.change(screen.getByLabelText('Feed link'), { target: { value: 'https://www.wsj.com' } })
+    fireEvent.click(screen.getByRole('button', { name: /Add publication/ }))
+
+    expect(await screen.findByText('Couldn’t read')).toBeInTheDocument()
+    expect(screen.getAllByText(new RegExp(refusal.slice(0, 30))).length).toBeGreaterThan(0)
+    expect(screen.getByText('Wall Street Journal')).toBeInTheDocument()
     const boxes = screen.getAllByRole('checkbox').map((el) => el.textContent ?? '')
-    expect(boxes.some((text) => text.includes('WAM'))).toBe(false)
+    expect(boxes.some((text) => text.includes('Wall Street Journal'))).toBe(false)
   })
 
   it('shows the brand book’s existing banned beats before asking about the four classes', async () => {

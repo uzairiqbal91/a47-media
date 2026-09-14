@@ -44,6 +44,7 @@ import {
 // From `primary-beats.ts`, NOT `routine-setup.ts`: the latter reaches `node:dns` and a value
 // import of these two numbers from there puts an SSRF-safe fetch client in the browser bundle.
 import { PRIMARY_BEATS_MAX, PRIMARY_BEAT_MAX_CHARS } from '@/lib/editorial/primary-beats'
+import { joinPlainList } from '@/lib/editorial/routine-review'
 import type { RoutineSetupContext } from '@/lib/editorial/routine-setup'
 import {
   storableFootageAccounts,
@@ -301,16 +302,36 @@ export interface StepReadingProps extends StepProps {
  * `tier` decides how the morning run's G2 source-strength gate weighs a story; `jurisdiction` is a
  * pool boundary rather than a label. The blurbs say the consequence rather than the field name,
  * because "tier 2" means nothing to the person choosing.
+ *
+ * ENG-638 — the labels say what the choice DOES, not where the paper is from. They read "A UAE
+ * paper of record / UAE lifestyle or listings / An international wire" until 2026-09-14, and only
+ * the first put a publication in the story pool — so THR's Hollywood trades are stored on
+ * production as `jurisdiction: 'UAE'`, the only answer that worked. The pool tag itself moves to
+ * the brand's region in U4 (ENG-642); this is the words.
  */
 const FEED_KIND_CHOICES: {
   value: 'tier1' | 'tier2' | 'global'
   label: string
   blurb: string
 }[] = [
-  { value: 'tier1', label: 'A UAE paper of record', blurb: 'Strong enough to carry a hard news story on its own.' },
-  { value: 'tier2', label: 'UAE lifestyle or listings', blurb: 'Good for colour and weekend pieces, not for a lead.' },
-  { value: 'global', label: 'An international wire', blurb: 'World news. Kept out of the UAE story pool, and used for the global slot.' },
+  { value: 'tier1', label: 'Main news source', blurb: 'Strong enough to carry a story on its own.' },
+  { value: 'tier2', label: 'Lifestyle & listings', blurb: 'Colour and weekend pieces, never the lead.' },
+  { value: 'global', label: 'World news', blurb: 'For the global slot, when a world story has a local angle.' },
 ]
+
+/** "Variety, Deadline and Screen International", or "A, B, C, D, E and 3 more" past five. */
+function namedPublications(names: readonly string[]): string {
+  const shown = 5
+  if (names.length <= shown) return joinPlainList(names)
+  return `${names.slice(0, shown).join(', ')} and ${names.length - shown} more`
+}
+
+/** A site the client pasted on THIS visit that could not be read. Session state, not a record. */
+interface FailedAdd {
+  name: string
+  url: string
+  reason: string
+}
 
 export function StepReading({ draft, patch, context, onAddFeed }: StepReadingProps) {
   const [name, setName] = useState('')
@@ -339,6 +360,16 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
    * can correct it. Null when nothing was followed.
    */
   const [addNote, setAddNote] = useState<string | null>(null)
+  /**
+   * ENG-638 — "Couldn't read", for the sites THIS client pasted and we refused.
+   *
+   * Replaces a hard-coded list of seven UAE outlets (with HTTP status codes) that step 2 showed to
+   * every workspace as "Asked for, but not available". Nobody had asked. Only what the person in
+   * front of the screen tried belongs here, with the reason the feeds route gave them — and it is
+   * kept for this visit only: a refusal is not a record, and a site that works tomorrow must not
+   * carry today's verdict.
+   */
+  const [failedAdds, setFailedAdds] = useState<FailedAdd[]>([])
 
   const toggleSuggestion = (feedUrl: string) => {
     const on = draft.suggestionFeedUrls.includes(feedUrl)
@@ -349,10 +380,12 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
     })
   }
 
+  // The same three names as the kind picker below, so a client adding a paper is choosing between
+  // the groups they have just read.
   const groups: { tier: 'tier1' | 'tier2' | 'global'; heading: string; blurb: string }[] = [
-    { tier: 'tier1', heading: 'Papers of record', blurb: 'The dailies your readers already read.' },
-    { tier: 'tier2', heading: 'Lifestyle and listings', blurb: 'Colour and weekend stories, not the lead.' },
-    { tier: 'global', heading: 'International wires', blurb: 'For the global slot, when a world story has a local angle.' },
+    { tier: 'tier1', heading: 'Main news sources', blurb: 'The dailies your readers already read.' },
+    { tier: 'tier2', heading: 'Lifestyle & listings', blurb: 'Colour and weekend stories, never the lead.' },
+    { tier: 'global', heading: 'World news', blurb: 'For the global slot, when a world story has a local angle.' },
   ]
 
   const submitFeed = async () => {
@@ -375,35 +408,42 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
       jurisdiction: feedKind === 'global' ? 'GLOBAL' : undefined,
     })
     setAdding(false)
+    const attempted = { name: name.trim(), url: url.trim() }
     if (result.ok) {
       setAddNote(
         result.discoveredFrom && result.feedUrl
           ? `That address is a web page, so we followed the feed it points at: ${result.feedUrl}`
           : null,
       )
+      // A retry that worked leaves the "Couldn't read" box.
+      setFailedAdds((prev) => prev.filter((entry) => entry.url !== attempted.url))
       setName('')
       setUrl('')
       setFeedKind('tier1')
       return
     }
     setAddNote(null)
-    // The feeds route answers with a sentence a client can act on ("that address is a web page, not
-    // a feed"), and it is shown verbatim. Replacing it with our own wording would lose the only part
-    // that tells them whether to try a different link or a different site.
-    setAddError(result.error ?? 'Could not add that link.')
+    // The feeds route answers with a sentence a client can act on ("wsj.com blocks automated
+    // readers…"), and it is shown verbatim. Replacing it with our own wording would lose the only
+    // part that tells them whether to try a different link or a different site.
+    const reason = result.error ?? 'Could not add that link.'
+    setAddError(reason)
+    setFailedAdds((prev) => [
+      ...prev.filter((entry) => entry.url !== attempted.url),
+      { ...attempted, reason },
+    ])
   }
 
   return (
     <div className="grid gap-5">
-      {context.tier1SourcesHint && (
-        <KnownBlock label="Your brand notes mention">
-          {/* A HINT, never a source. Nothing here is fetched: these are outlets the client told us
-              they trust, which raises a source's ranking in research and is a different thing from
-              a feed we can read every morning. */}
-          <p className="whitespace-pre-line">{context.tier1SourcesHint}</p>
+      {context.tier1Publications.length > 0 && (
+        <KnownBlock label="From your brand book">
+          {/* A HINT, never a source. Nothing here is fetched: these are the PUBLICATIONS the brand
+              book names as trusted — the server has already dropped the regulators and registries
+              that sit beside them (ENG-638). Offering them as feeds is U3; until then, the sentence. */}
+          <p>Your brand book names {namedPublications(context.tier1Publications)} as trusted.</p>
           <p className="mt-2 text-xs text-muted-foreground">
-            These raise a source’s ranking when I research a story. They are not feeds — tick below
-            what I should read each morning.
+            They’re offered below where we can read them.
           </p>
         </KnownBlock>
       )}
@@ -521,16 +561,14 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
         </Button>
       </div>
 
-      {context.unavailableFeeds.length > 0 && (
+      {failedAdds.length > 0 && (
         <div className="rounded-lg border border-dashed border-border p-4">
-          <p className="mb-2 text-sm font-medium text-muted-foreground">
-            Asked for, but not available
-          </p>
-          {/* Shown as unavailable WITH the reason, never as a tickable option. A dead feed offered
-              as a choice is a source the client believes they read and never see a story from. */}
+          <p className="mb-2 text-sm font-medium text-muted-foreground">Couldn’t read</p>
+          {/* Shown WITH the reason, never as a tickable option. A dead feed offered as a choice is a
+              source the client believes they read and never see a story from. */}
           <ul className="grid gap-2">
-            {context.unavailableFeeds.map((entry) => (
-              <li key={entry.name} className="text-xs leading-relaxed text-muted-foreground">
+            {failedAdds.map((entry) => (
+              <li key={entry.url} className="text-xs leading-relaxed text-muted-foreground">
                 <span className="font-medium text-foreground">{entry.name}</span> — {entry.reason}
               </li>
             ))}

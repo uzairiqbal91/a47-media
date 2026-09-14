@@ -622,7 +622,7 @@ describe('loadRoutineSetupContext', () => {
     expect(context.hasGuideline).toBe(true)
     expect(context.ownBannedBeats).toEqual(['gambling — house rule'])
     expect(context.offLimitsExtra).toBe('our own funding rounds')
-    expect(context.tier1SourcesHint).toBe('The National')
+    expect(context.tier1Publications).toEqual(['The National'])
   })
 
   it('prefers the publisher’s timezone and falls back to the routine default', async () => {

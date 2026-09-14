@@ -159,17 +159,26 @@ describe('the beat', () => {
 })
 
 describe('what it reads', () => {
-  it('warns when there are no publications, and names what is left', () => {
+  it('⚠ zero publications is "nothing to read" even with the scans on (ENG-612)', () => {
+    /**
+     * "I will have only X and Reddit to go on" promised a morning that cannot happen: a trending
+     * scan makes leads, never a pick, so the card says "add a feed" the next day. Both branches
+     * have to say what the morning will actually do — nothing.
+     */
     const input = { ...HAPPY, feedNames: [] }
-    expect(sentence(input, 'reading')).toBe(
-      'You have not picked any publications, so I will have only X and Reddit to go on.',
-    )
+    const text = sentence(input, 'reading') ?? ''
+    expect(text).toMatch(/nothing for the morning to read — add at least one/)
+    expect(text).not.toMatch(/to go on/)
+    // The scans stay as colour, and are honest about what they are.
+    expect(text).toMatch(/X and Reddit only tell me what people are talking about/)
     expect(tone(input, 'reading')).toBe('warn')
   })
 
-  it('warns harder when there is nothing to read at all', () => {
+  it('says the same with no scan switched on, without the colour', () => {
     const input = { ...HAPPY, feedNames: [], scanPlatforms: [] }
-    expect(sentence(input, 'reading')).toMatch(/nothing to read/)
+    const text = sentence(input, 'reading') ?? ''
+    expect(text).toMatch(/nothing for the morning to read — add at least one/)
+    expect(text).not.toMatch(/Reddit/)
     expect(tone(input, 'reading')).toBe('warn')
   })
 

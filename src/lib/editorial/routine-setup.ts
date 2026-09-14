@@ -73,7 +73,6 @@ import {
 } from '@/lib/feed/workspace-feeds'
 import {
   ROUTINE_FEED_SUGGESTIONS,
-  ROUTINE_FEEDS_NOT_AVAILABLE,
   type RoutineFeedSuggestion,
 } from '@/lib/feed/routine-feed-suggestions'
 import { baselineSourceForFeedUrl } from '@/lib/feed/sources'
@@ -95,6 +94,7 @@ import {
   type RoutineChangeEntry,
 } from './routine-history'
 import { getRoutineForWorkspace, upsertRoutine } from './routine-store'
+import { publicationsFromTier1Note } from './tier1-publications'
 import { offLimitsSchema, ROUTINE_DEFAULTS, type OffLimits, type RoutinePatch } from './types'
 
 /** `section_3.banned_beats` — spelled once, because a typo here is a silently ignored patch key. */
@@ -135,9 +135,12 @@ export interface RoutineSetupContext {
   suggestions: RoutineFeedSuggestionState[]
   /** Feeds this workspace added that are not on the suggestion list. */
   customFeeds: WorkspaceFeedSource[]
-  unavailableFeeds: typeof ROUTINE_FEEDS_NOT_AVAILABLE
-  /** `section_9.region_specific_tier1_sources`, verbatim. A HINT on step 2, never a source. */
-  tier1SourcesHint: string | null
+  /**
+   * The PUBLICATIONS named in `section_9.region_specific_tier1_sources`, and only those. A hint on
+   * step 2, never a source. Empty when the field names none — Fintech Futures' lists regulators
+   * (ENG-638), and printing "FCA, PRA, EBA… they are not feeds" told a client nothing.
+   */
+  tier1Publications: string[]
   hasGuideline: boolean
   /**
    * The client's OWN `banned_beats` lines — the routine's generated ones are filtered out.
@@ -218,8 +221,7 @@ export async function loadRoutineSetupContext(
     primaryBeats: workspace.primaryBeats,
     suggestions,
     customFeeds,
-    unavailableFeeds: ROUTINE_FEEDS_NOT_AVAILABLE,
-    tier1SourcesHint: typeof tier1Hint === 'string' && tier1Hint.trim() ? tier1Hint.trim() : null,
+    tier1Publications: publicationsFromTier1Note(typeof tier1Hint === 'string' ? tier1Hint : null),
     hasGuideline: guidelineVersion !== null,
     ownBannedBeats: Array.isArray(storedBannedBeats)
       ? storedBannedBeats
