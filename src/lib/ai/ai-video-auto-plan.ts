@@ -57,6 +57,10 @@ export const AUTO_VIDEO_CAPABILITIES = {
   'wan2.7-t2v': { operations: { create: [], attach_audio: ['audio_track'] }, creativePriority: 90 },
   'wan2.7-i2v': { operations: { animate_image: ['source_image'], attach_audio: ['source_image', 'audio_track'] }, creativePriority: 100 },
   'wan2.7-r2v': { operations: imageReferences, creativePriority: 110 },
+  // Mirror Wan 2.7 operations. Priorities stay after 2.7 so Auto does not reroute existing jobs.
+  'wan3.0-t2v': { operations: { create: [], attach_audio: ['audio_track'] }, creativePriority: 115 },
+  'wan3.0-i2v': { operations: { animate_image: ['source_image'], attach_audio: ['source_image', 'audio_track'] }, creativePriority: 116 },
+  'wan3.0-r2v': { operations: imageReferences, creativePriority: 117 },
   'kling-3-0': { operations: { create: [] }, creativePriority: 120 },
   'kling-3-0-turbo': { operations: { create: [] }, creativePriority: 130 },
   'kling-3-0-omni': { operations: { create: [], ...imageReferences }, creativePriority: 140 },

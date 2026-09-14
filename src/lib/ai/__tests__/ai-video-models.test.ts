@@ -40,6 +40,27 @@ describe('model family presentation', () => {
       'wan2.7-t2v',
       'wan2.7-i2v',
       'wan2.7-r2v',
+      'wan3.0-t2v',
+      'wan3.0-i2v',
+      'wan3.0-r2v',
+    ])
+    expect(groups.find(group => group.family === 'wan')?.variants).toEqual([
+      {
+        version: '2.7',
+        modes: [
+          { mode: 't2v', label: 'Text to video', modelId: 'wan2.7-t2v' },
+          { mode: 'i2v', label: 'Image to video', modelId: 'wan2.7-i2v' },
+          { mode: 'r2v', label: 'Reference to video', modelId: 'wan2.7-r2v' },
+        ],
+      },
+      {
+        version: '3.0',
+        modes: [
+          { mode: 't2v', label: 'Text to video', modelId: 'wan3.0-t2v' },
+          { mode: 'i2v', label: 'Image to video', modelId: 'wan3.0-i2v' },
+          { mode: 'r2v', label: 'Reference to video', modelId: 'wan3.0-r2v' },
+        ],
+      },
     ])
     expect(groups.find(group => group.family === 'happyhorse')?.models).toEqual([
       'happyhorse-1.1-t2v',
@@ -260,6 +281,9 @@ describe('Kling registry entries (ENG-205)', () => {
       'wan2.7-t2v',
       'wan2.7-i2v',
       'wan2.7-r2v',
+      'wan3.0-t2v',
+      'wan3.0-i2v',
+      'wan3.0-r2v',
       'kling-3-0',
       'kling-3-0-turbo',
       'kling-3-0-omni',
