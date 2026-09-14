@@ -4,6 +4,7 @@ import { createContext, useContext, useState, useCallback, useEffect, useMemo, u
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import type { WorkspaceWithRelations, WorkspaceContentStats } from '@/lib/workspace/workspace-types'
+import { useActiveRunsPoller, type ActiveRun } from './useActiveRunsPoller'
 import { useInFlightRunWatcher } from './useInFlightRunWatcher'
 
 export interface WorkspaceContextValue {
@@ -65,6 +66,17 @@ export interface WorkspaceContextValue {
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)
+
+/**
+ * Isolated from WorkspaceContext so a 15s in-flight snapshot does not re-render ChatPanel.
+ * ENG-625: one shared `/active-runs` poller; ContentFeed reads snapshots here.
+ */
+interface ActiveRunsContextValue {
+  runs: ActiveRun[] | null
+  wakeActiveRuns: () => void
+}
+
+const ActiveRunsContext = createContext<ActiveRunsContextValue | null>(null)
 
 /** Trailing-edge debounce on realtime INSERT bumps — a burst of feed-signal inserts
  *  (cron automation cycle) collapses to one feed refetch instead of one per event per tab. */
@@ -268,8 +280,17 @@ export function WorkspaceProvider({
     }
   }, [refreshWorkspaceStats])
 
-  useInFlightRunWatcher({
+  const { runs: activeRuns, requestPoll: wakeActiveRuns } = useActiveRunsPoller({
     workspaceId: workspace.id,
+    keepAlive: pendingGeneration,
+  })
+  const activeRunsValue = useMemo(
+    () => ({ runs: activeRuns, wakeActiveRuns }),
+    [activeRuns, wakeActiveRuns],
+  )
+
+  useInFlightRunWatcher({
+    runs: activeRuns,
     onGenerationLanded: bumpFeedRefresh,
     setPendingGeneration: adoptRunGeneration,
   })
@@ -295,7 +316,7 @@ export function WorkspaceProvider({
         refreshWorkspaceStats,
       }}
     >
-      {children}
+      <ActiveRunsContext.Provider value={activeRunsValue}>{children}</ActiveRunsContext.Provider>
     </WorkspaceContext.Provider>
   )
 }
@@ -304,6 +325,14 @@ export function useWorkspace() {
   const ctx = useContext(WorkspaceContext)
   if (!ctx) {
     throw new Error('useWorkspace must be used within a WorkspaceProvider')
+  }
+  return ctx
+}
+
+export function useActiveRuns() {
+  const ctx = useContext(ActiveRunsContext)
+  if (!ctx) {
+    throw new Error('useActiveRuns must be used within a WorkspaceProvider')
   }
   return ctx
 }

@@ -381,4 +381,36 @@ describe('U7 — in-flight state comes from the server, scoped to this conversat
     await new Promise((r) => setTimeout(r, 60))
     expect(screen.queryByText(/Creating content…/)).toBeTruthy()
   })
+
+  it('ENG-625 — idle feed does not keep hitting /active-runs', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      renderFeed()
+      await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/active-runs'))).toBe(true))
+      const idleCalls = () => fetchMock.mock.calls.filter(([u]) => String(u).includes('/active-runs')).length
+      expect(idleCalls()).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(45_000)
+      expect(idleCalls()).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ENG-625 — ContentFeed and the watcher share one poller (no double fetch)', async () => {
+    activeRuns = [{ id: 'run-1', status: 'generating', createdAt: '2026-07-26T00:00:00Z', conversationId: null }]
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      renderFeed()
+      await waitFor(() => expect(screen.getByText(/Creating content…/)).toBeTruthy())
+      const runCalls = () => fetchMock.mock.calls.filter(([u]) => String(u).includes('/active-runs')).length
+      expect(runCalls()).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(16_000)
+      await waitFor(() => expect(runCalls()).toBe(2))
+      expect(runCalls()).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

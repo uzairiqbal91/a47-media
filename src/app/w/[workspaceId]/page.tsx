@@ -19,7 +19,7 @@ export default function WorkspaceChatFeedPage() {
   // chat gets the full width instead of half of it.
   // Two returns, not one condition. `isPhone` reads false until the effect resolves, so
   // `isResolved && isPhone` let the DESKTOP feed mount on a phone for that frame — firing its
-  // /api/content-feed fetch and its active-runs poll on every phone visit before throwing it away.
+  // /api/content-feed fetch on every phone visit before throwing it away.
   //
   // The unresolved branch renders a desktop-only spacer rather than `null`: `<main>` carries
   // `empty:hidden`, so returning nothing here would collapse the column on DESKTOP too and snap the
