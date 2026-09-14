@@ -59,6 +59,7 @@ import {
   workflowToolResultEventKey,
   type AgentHistoryRow,
 } from '@/lib/agent/durable/workflow-messages'
+import { stripHeadlessOperatorBlock } from '@/lib/automation/client-visible-instruction'
 import { callOpenRouter } from '@/lib/ai'
 import { createOpenRouterWorkflowModel } from '@/lib/ai/openrouter-workflow-model'
 import { createServiceClient } from '@/lib/supabase/service'
@@ -1337,6 +1338,8 @@ async function loadProductionAgentTurn(
   if (!instruction.trim() || instruction.length > 10_000) {
     throw new Error('Agent task instruction is invalid')
   }
+  const visibleInstruction = stripHeadlessOperatorBlock(instruction)
+  const persistedUserContent = visibleInstruction.trim() ? visibleInstruction : instruction
   const ownAttachments = Array.isArray(task.input?.attachments)
     ? task.input.attachments.flatMap((value): ChatAttachmentRef[] => {
         if (!value || typeof value !== 'object') return []
@@ -1378,7 +1381,7 @@ async function loadProductionAgentTurn(
   const historyAlreadyHasTurn =
     lastHistory?.role === 'user'
     && typeof lastHistory.content === 'string'
-    && lastHistory.content === instruction
+    && (lastHistory.content === instruction || lastHistory.content === persistedUserContent)
   const messages: ModelMessage[] = [
     ...(historyAlreadyHasTurn ? historyMessages.slice(0, -1) : historyMessages),
     { role: 'user', content: modelInstruction },
@@ -1387,13 +1390,15 @@ async function loadProductionAgentTurn(
   if (task.conversationId) {
     // Same event_key as the RPC insert so upsert is idempotent under
     // agent_messages_task_event_key_unique — a task-scoped key used to create a second row.
+    // Persist the client-visible brief only; the model still receives `modelInstruction`
+    // (full standing order) on this turn.
     await runtime.upsertMessage({
       taskId: task.id,
       workspaceId: task.workspaceId,
       conversationId: task.conversationId,
       eventKey: 'user:initial',
       role: 'user',
-      content: instruction,
+      content: persistedUserContent,
       senderId: task.actorUserId,
       metadata: { taskId: task.id },
     })
@@ -1405,7 +1410,7 @@ async function loadProductionAgentTurn(
     enabledTools: promptBundle.enabledTools,
     messages,
     inputMessageCount: messages.length,
-    userInstruction: instruction,
+    userInstruction: persistedUserContent,
   }
 }
 

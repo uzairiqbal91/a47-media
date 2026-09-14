@@ -41,7 +41,22 @@ function client() {
     }],
     error: null,
   })
-  return { value: { rpc } as never, rpc }
+  const updates: Array<{ content?: string; metadata?: Record<string, unknown> }> = []
+  const from = vi.fn(() => ({
+    select: vi.fn(() => ({
+      eq: vi.fn(() => ({
+        maybeSingle: vi.fn().mockResolvedValue({
+          data: { metadata: { clientRequestId: REQUEST } },
+          error: null,
+        }),
+      })),
+    })),
+    update: vi.fn((payload: { content?: string; metadata?: Record<string, unknown> }) => {
+      updates.push(payload)
+      return { eq: vi.fn().mockResolvedValue({ error: null }) }
+    }),
+  }))
+  return { value: { rpc, from } as never, rpc, from, updates }
 }
 
 beforeEach(() => vi.clearAllMocks())
@@ -169,6 +184,26 @@ describe('runWorkspaceAgentTurn', () => {
       const sent = await dispatchedInstruction(brief)
       expect(sent.startsWith(brief)).toBe(true)
       expect(sent).toBe(`${brief}\n\n${HEADLESS_DIRECTIVE}`)
+    })
+
+    it('persists only the client brief on the user bubble, keeping the standing order on the task', async () => {
+      actorOk()
+      const c = client()
+      const brief = 'Produce a roughly 600-word evergreen piece on GCC currency pegs.'
+      await runWorkspaceAgentTurn({
+        workspaceId: WS,
+        ownerUserId: OWNER,
+        instruction: brief,
+        clientRequestId: REQUEST,
+        serviceClient: c.value,
+        dispatchTask: vi.fn().mockResolvedValue({ taskId: TASK, started: true, won: true }),
+      })
+      const [, args] = c.rpc.mock.calls[0] as [string, { p_instruction: string }]
+      expect(args.p_instruction).toBe(`${brief}\n\n${HEADLESS_DIRECTIVE}`)
+      expect(c.updates).toEqual([{
+        content: brief,
+        metadata: { clientRequestId: REQUEST, fromAutomation: true },
+      }])
     })
 
     it('keeps the pre-existing guardrails that were already load-bearing', async () => {

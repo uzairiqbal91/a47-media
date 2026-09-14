@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { clientVisibleUserContent } from '@/lib/automation/client-visible-instruction'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveChatAttachmentReference } from '@/lib/workspace/workspace-references'
 
@@ -71,10 +72,17 @@ export async function GET(
     }
   }
 
-  const messages = displayable.map(({ sender_id, ...m }) => ({
-    ...m,
-    senderName: sender_id ? nameById.get(sender_id) || 'Unknown' : null,
-  }))
+  const messages = displayable.map(({ sender_id, ...m }) => {
+    const visible = m.role === 'user'
+      ? clientVisibleUserContent(m.content, m.metadata as { fromAutomation?: unknown } | null)
+      : { content: m.content, fromAutomation: false }
+    return {
+      ...m,
+      content: visible.content,
+      fromAutomation: visible.fromAutomation,
+      senderName: sender_id ? nameById.get(sender_id) || 'Unknown' : null,
+    }
+  })
 
   // U4: sign chat-attachment previews. Persisted metadata carries `{bucket}/{path}` only (the
   // bucket is private with zero storage policies), so the browser can't render the chips

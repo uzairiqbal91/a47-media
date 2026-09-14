@@ -18,6 +18,7 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
 })
 
 import { GET } from './route'
+import { HEADLESS_DIRECTIVE } from '@/lib/automation/agent-runner'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { TRANSIENT_ATTACHMENT_BUCKET } from '@/lib/workspace/workspace-references'
 
@@ -93,5 +94,49 @@ describe('messages route — attachment signing re-validates against the workspa
     const allSignedPaths = signedCalls.flatMap((c) => c.paths)
     expect(allSignedPaths).toContain(`${WS}/mine.png`)
     expect(allSignedPaths).not.toContain(`${OTHER_WS}/stolen.png`)
+  })
+})
+
+describe('messages route — ENG-492 strips the automation standing order', () => {
+  it('returns the client brief only and flags fromAutomation on a leaked historical row', async () => {
+    const messages = [
+      {
+        id: 'm-auto',
+        role: 'user',
+        message_type: 'text',
+        content: `Write a carousel about rates.\n\n${HEADLESS_DIRECTIVE}`,
+        created_at: '2026-09-14T00:00:00Z',
+        sender_id: USER,
+        metadata: { clientRequestId: '33333333-3333-4333-8333-333333333333' },
+      },
+      {
+        id: 'm-human',
+        role: 'user',
+        message_type: 'text',
+        content: 'Also make the cover punchier.',
+        created_at: '2026-09-14T00:01:00Z',
+        sender_id: USER,
+        metadata: null,
+      },
+    ]
+    const { client } = makeClient(messages)
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client } as never)
+
+    const res = await GET({} as unknown as NextRequest, { params })
+    const body = await res.json() as {
+      messages: Array<{ id: string; content: string; fromAutomation: boolean }>
+    }
+
+    const leaked = body.messages.find((m) => m.id === 'm-auto')
+    const typed = body.messages.find((m) => m.id === 'm-human')
+    expect(leaked).toMatchObject({
+      content: 'Write a carousel about rates.',
+      fromAutomation: true,
+    })
+    expect(leaked?.content).not.toMatch(/complete_task|research_topic|no human is watching/)
+    expect(typed).toMatchObject({
+      content: 'Also make the cover punchier.',
+      fromAutomation: false,
+    })
   })
 })

@@ -1,5 +1,6 @@
 'use client'
 
+import { STARTED_BY_AUTOMATION_LABEL } from '@/lib/automation/client-visible-instruction'
 import { cn } from '@/lib/utils'
 import {
   Check,
@@ -117,6 +118,8 @@ export interface ChatMessageData {
   createdAt?: string
   /** Human sender's display name (R11) — set on 'user' messages, null on agent/tool/system. */
   senderName?: string | null
+  /** ENG-492 — automation-triggered turn; chrome is "Started by automation", not the owner name. */
+  fromAutomation?: boolean
 }
 
 interface ChatMessageProps {
@@ -204,10 +207,13 @@ function UserMessage({
   const atts = Array.isArray((message.metadata as { attachments?: unknown } | undefined)?.attachments)
     ? ((message.metadata as { attachments: Array<{ path?: string; name?: string; url?: string }> }).attachments)
     : []
+  const senderLabel = message.fromAutomation
+    ? STARTED_BY_AUTOMATION_LABEL
+    : message.senderName
   return (
     <div className="flex flex-col items-end gap-1" data-message-id={message.id}>
-      {message.senderName && (
-        <span className="text-[11px] text-muted-foreground pr-1.5">{message.senderName}</span>
+      {senderLabel && (
+        <span className="text-[11px] text-muted-foreground pr-1.5">{senderLabel}</span>
       )}
       {message.content && (
         <div className="max-w-[85%] px-4 py-3 bg-primary text-white rounded-2xl rounded-br-sm text-[13px] leading-relaxed">

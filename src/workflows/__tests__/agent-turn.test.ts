@@ -40,6 +40,7 @@ import { createWorkflowToolAdapters } from '../agent-tool-adapters'
 import { agentMessageMetadataSchema } from '@/lib/agent/durable/message-store'
 import { agentTaskEventMetadataSchema } from '@/lib/agent/durable/task-event-store'
 import { classifyArticleShape } from '@/lib/content/article-shape'
+import { HEADLESS_DIRECTIVE } from '@/lib/automation/agent-runner'
 
 const taskId = '11111111-1111-4111-8111-111111111111'
 const workspaceId = '22222222-2222-4222-8222-222222222222'
@@ -309,6 +310,39 @@ describe('production agent turn', () => {
     expect(deps.runAgentStream).toHaveBeenCalledWith(expect.objectContaining({
       messages: [
         { role: 'user', content: 'Write the story' },
+      ],
+    }))
+  })
+
+  it('ENG-492: keeps the standing order on the model turn when history stored the stripped brief', async () => {
+    const full = `Write the story\n\n${HEADLESS_DIRECTIVE}`
+    const deps = runtime({
+      loadTask: vi.fn(async () => ({
+        id: taskId,
+        workspaceId,
+        actorUserId,
+        conversationId,
+        triggerType: 'automation',
+        input: { message: full },
+        status: 'dispatching',
+      })),
+      loadHistory: vi.fn(async () => [
+        { role: 'user', message_type: 'text', content: 'Write the story' },
+      ]),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+
+    expect(deps.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      eventKey: 'user:initial',
+      role: 'user',
+      content: 'Write the story',
+    }))
+    expect(deps.runAgentStream).toHaveBeenCalledWith(expect.objectContaining({
+      messages: [
+        { role: 'user', content: full },
       ],
     }))
   })

@@ -55,6 +55,7 @@ import {
   type ChatAttachmentRef,
 } from '@/lib/agent/chat-attachments'
 import { formatAgentTaskProgress, streamingHeaderActivityLabel } from '@/lib/agent/progress-labels'
+import { clientVisibleUserContent } from '@/lib/automation/client-visible-instruction'
 
 import { AgentTaskStatus } from './AgentTaskStatus'
 import { AgentApprovalCard } from './AgentApprovalCard'
@@ -79,17 +80,24 @@ interface DbMessage {
   content: string
   metadata: Record<string, unknown> | null
   senderName?: string | null
+  fromAutomation?: boolean
 }
 
-function mapDbMessage(m: DbMessage): ChatMessageData {
+export function mapDbMessage(m: DbMessage): ChatMessageData {
   const messageType = m.message_type as ChatMessageData['messageType']
   const metadata = m.metadata || undefined
+  const visible = m.role === 'user'
+    ? clientVisibleUserContent(m.content, {
+      fromAutomation: m.fromAutomation ?? metadata?.fromAutomation,
+    })
+    : { content: m.content, fromAutomation: false }
   return {
     id: m.id,
     role: m.role === 'agent' ? 'agent' : m.role === 'user' ? 'user' : 'system',
     messageType,
-    content: m.content,
+    content: visible.content,
     senderName: m.senderName ?? null,
+    fromAutomation: visible.fromAutomation,
     // A tool_call loaded from history is a COMPLETED past action — flag it done so it never renders
     // as a perpetual spinner after a page refresh (the persisted content is "Calling <tool>").
     metadata:

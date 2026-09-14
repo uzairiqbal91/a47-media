@@ -14,6 +14,7 @@ import { dispatchAgentTask } from '@/lib/agent/durable/dispatcher'
 import { createTaskStore } from '@/lib/agent/durable/task-store'
 import { HEADLESS_FORBIDDEN_TOOLS } from '@/lib/agent/tool-registry'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { clientVisibleUserContent } from '@/lib/automation/client-visible-instruction'
 
 export { HEADLESS_FORBIDDEN_TOOLS }
 
@@ -108,6 +109,49 @@ function buildHeadlessMessage(instruction: string): string {
   return `${instruction}\n\n${HEADLESS_DIRECTIVE}`
 }
 
+/**
+ * ENG-492 — the agent still receives `fullInstruction` on `agent_tasks.input.message`.
+ * The user bubble is rewritten to the brief only, plus `metadata.fromAutomation` for chrome.
+ * Failure here must not block dispatch: the messages API strips at render for history.
+ */
+async function persistClientVisibleUserMessage(
+  client: SupabaseClient,
+  messageId: string,
+  fullInstruction: string,
+): Promise<void> {
+  const visible = clientVisibleUserContent(fullInstruction)
+  if (!visible.fromAutomation) return
+  try {
+    const { data: row } = await client
+      .from('agent_messages')
+      .select('metadata')
+      .eq('id', messageId)
+      .maybeSingle()
+    const existing = row?.metadata
+    const metadata = {
+      ...(existing && typeof existing === 'object' && !Array.isArray(existing)
+        ? existing as Record<string, unknown>
+        : {}),
+      fromAutomation: true,
+    }
+    const { error } = await client
+      .from('agent_messages')
+      .update({ content: visible.content, metadata })
+      .eq('id', messageId)
+    if (error) {
+      console.warn('[automation] client-visible instruction persist failed; render-time strip remains', {
+        messageId,
+        error: error.message,
+      })
+    }
+  } catch (error) {
+    console.warn('[automation] client-visible instruction persist failed; render-time strip remains', {
+      messageId,
+      error: error instanceof Error ? error.message : 'unknown_error',
+    })
+  }
+}
+
 export async function runWorkspaceAgentTurn(
   params: RunWorkspaceAgentTurnParams,
 ): Promise<AgentTurnOutcome> {
@@ -136,14 +180,16 @@ export async function runWorkspaceAgentTurn(
   }
 
   try {
+    const fullInstruction = buildHeadlessMessage(instruction)
     const task = await createTaskStore(serviceClient as never).createAgentTurn({
       workspaceId: params.workspaceId,
       actorUserId: params.ownerUserId,
       clientRequestId: params.clientRequestId ?? randomUUID(),
-      instruction: buildHeadlessMessage(instruction),
+      instruction: fullInstruction,
       triggerType: 'automation',
       forbiddenTools: HEADLESS_FORBIDDEN_TOOLS,
     })
+    await persistClientVisibleUserMessage(serviceClient, task.messageId, fullInstruction)
     await (params.dispatchTask ?? dispatchAgentTask)(task.id)
     return {
       ok: true,

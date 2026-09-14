@@ -8,7 +8,8 @@
  * the live turn now, and nothing on the client creates a trailing `status-*` bubble to strip.
  */
 import { describe, it, expect } from 'vitest'
-import { reconcileMessages } from '@/components/workspace/ChatPanel'
+import { HEADLESS_DIRECTIVE } from '@/lib/automation/agent-runner'
+import { mapDbMessage, reconcileMessages } from '@/components/workspace/ChatPanel'
 import type { ChatMessageData } from '@/components/workspace/ChatMessage'
 
 const msg = (over: Partial<ChatMessageData> & { id: string }): ChatMessageData => ({
@@ -68,5 +69,37 @@ describe('reconcileMessages (U7)', () => {
     ]
     const out = reconcileMessages(prev, dbMessages)
     expect(out.map((m) => m.id)).toEqual(['db-user', 'db-tool', 'db-agent'])
+  })
+})
+
+describe('mapDbMessage (ENG-492)', () => {
+  it('strips the leaked automation block and marks the bubble as automation', () => {
+    const mapped = mapDbMessage({
+      id: 'm-auto',
+      role: 'user',
+      message_type: 'text',
+      content: `Write a carousel.\n\n${HEADLESS_DIRECTIVE}`,
+      metadata: null,
+      senderName: 'Hana',
+    })
+    expect(mapped.content).toBe('Write a carousel.')
+    expect(mapped.fromAutomation).toBe(true)
+    expect(mapped.content).not.toMatch(/complete_task|research_topic|no human is watching/)
+  })
+
+  it('leaves a human-typed user bubble unmarked', () => {
+    const mapped = mapDbMessage({
+      id: 'm-human',
+      role: 'user',
+      message_type: 'text',
+      content: 'Write a carousel.',
+      metadata: null,
+      senderName: 'Hana',
+    })
+    expect(mapped).toMatchObject({
+      content: 'Write a carousel.',
+      fromAutomation: false,
+      senderName: 'Hana',
+    })
   })
 })
