@@ -871,7 +871,7 @@ export function StepOffLimits({ draft, patch, context }: StepProps) {
           maxLength={OFF_LIMITS_EXTRA_MAX_CHARS}
           value={draft.offLimitsExtra}
           disabled={!context.hasGuideline}
-          placeholder="e.g. nothing about the CEO\u2019s family"
+          placeholder="e.g. nothing about the CEO’s family"
           onChange={(event) => patch({ offLimitsExtra: event.target.value })}
         />
       </div>
