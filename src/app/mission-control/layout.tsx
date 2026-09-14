@@ -1,6 +1,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { AppToaster } from '@/components/shell/AppToaster'
+import { AnalyticsIdentity } from '@/components/analytics/AnalyticsIdentity'
 import { WorkspaceSidebar } from '@/components/workspace/WorkspaceSidebar'
 import { MissionControlHeader } from '@/components/mission-control/MissionControlHeader'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
@@ -75,6 +76,7 @@ export default async function MissionControlLayout({
           (docs/solutions/ui-bugs/mobile-sidebar-blank-column-flex-layout.md). */}
       <MobileTabBar isStaff={isStaff} />
 
+      <AnalyticsIdentity userId={user.id} isStaff={isStaff} />
       <AppToaster />
     </div>
   )

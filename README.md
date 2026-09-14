@@ -240,6 +240,8 @@ CRON_SECRET=
 
 See [critical invariants](docs/engineering/critical-invariants.md) for provider and media-billing safety constraints.
 
+**Analytics.** Vercel Analytics (page views) and Google Analytics 4 both run from the root layout. The GA tag renders only when `VERCEL_ENV=production`, so previews and local dev never report. The measurement ID, the event vocabulary (`login`, `sign_up`, `contact_request`, `demo_booked`) and the `user_id` / `account_type` (staff vs client) identity live in `src/lib/analytics/gtag.ts`; adding an event means calling `trackEvent` from a client component. The CSP in `next.config.js` must keep the `googletagmanager.com` / `google-analytics.com` hosts or the tag is blocked silently.
+
 ---
 
 ## 💻 Development

@@ -1,8 +1,25 @@
 'use client'
 
-import Cal from '@calcom/embed-react'
+import { useEffect } from 'react'
+import Cal, { getCalApi } from '@calcom/embed-react'
+import { trackEvent } from '@/lib/analytics/gtag'
 
 export function CalEmbed() {
+  useEffect(() => {
+    let cancelled = false
+    let cal: Awaited<ReturnType<typeof getCalApi>> | undefined
+    const onBooked = () => trackEvent('demo_booked', { method: 'cal_embed' })
+    void getCalApi().then((api) => {
+      if (cancelled) return
+      cal = api
+      cal('on', { action: 'bookingSuccessfulV2', callback: onBooked })
+    })
+    return () => {
+      cancelled = true
+      cal?.('off', { action: 'bookingSuccessfulV2', callback: onBooked })
+    }
+  }, [])
+
   return (
     <div className="w-full min-h-[600px]">
       <Cal

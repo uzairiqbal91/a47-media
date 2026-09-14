@@ -10,6 +10,7 @@ import { AuthLayout } from '@/components/auth/AuthLayout'
 import { createClient } from '@/lib/supabase/client'
 import { Loader2, Eye, EyeOff } from 'lucide-react'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
+import { trackEvent } from '@/lib/analytics/gtag'
 
 function LoginForm() {
   const router = useRouter()
@@ -77,6 +78,7 @@ function LoginForm() {
       }
 
       if (data.user) {
+        trackEvent('login', { method: 'password' })
         router.push(DEFAULT_DASHBOARD_ROUTE)
         router.refresh()
       }

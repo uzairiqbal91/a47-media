@@ -1,6 +1,7 @@
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect, notFound } from 'next/navigation'
 import { AppToaster } from '@/components/shell/AppToaster'
+import { AnalyticsIdentity } from '@/components/analytics/AnalyticsIdentity'
 import { WorkspaceSidebar } from '@/components/workspace/WorkspaceSidebar'
 import { MissionControlHeader } from '@/components/mission-control/MissionControlHeader'
 import { WorkspaceProvider } from '@/components/workspace/WorkspaceProvider'
@@ -202,6 +203,7 @@ export default async function WorkspaceLayout({
           shells: a non-fixed sibling of `<main>` becomes a flex item and eats a column. */}
       <MobileTabBar isStaff={isStaffViewer} />
 
+      <AnalyticsIdentity userId={user.id} isStaff={isStaffViewer} />
       <AppToaster />
     </div>
   )

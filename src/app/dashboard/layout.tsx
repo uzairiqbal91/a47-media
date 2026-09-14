@@ -1,6 +1,7 @@
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { AppToaster } from '@/components/shell/AppToaster'
+import { AnalyticsIdentity } from '@/components/analytics/AnalyticsIdentity'
 import { DashboardNav } from '@/components/dashboard/DashboardNav'
 import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
 import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
@@ -129,6 +130,7 @@ export default async function DashboardLayout({
           item and eats a whole column (mobile-sidebar-blank-column-flex-layout). */}
       <MobileTabBar isStaff={isStaff} />
 
+      <AnalyticsIdentity userId={user.id} isStaff={isStaff} />
       <DashboardRouteGuard isUnlocked={isUnlocked} />
 
       <AppToaster />
