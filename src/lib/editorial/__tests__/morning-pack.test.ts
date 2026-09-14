@@ -1000,29 +1000,118 @@ describe('prefersClipReel', () => {
   })
 })
 
-describe('the head start names the publication, not the feed slug (ENG-606)', () => {
-  it('⚠ resolves the publisher through feedsRead', async () => {
-    /**
-     * Found on production 2026-09-11. A candidate's `publisher` is `feed_articles.source` — the
-     * SLUG — so the credit read:
-     *
-     *   "…had this 2 days before thenationalnews-com-arc-outboundfeeds-rss-category-aca8169e."
-     *
-     * A client-facing sentence naming a publication has to name the publication. `feedsRead`
-     * already holds the pairing the client typed at setup.
-     *
-     * Asserted through the real pack because the mapping only exists there: `resolveLeads` sees a
-     * candidate and knows nothing about feeds, which is exactly why the bug survived its own unit
-     * tests.
-     */
+describe('a candidate names the publication, not the feed slug (ENG-613)', () => {
+  /**
+   * Found on production 2026-09-11, on every workspace. A candidate's `publisher` was
+   * `feed_articles.source` — the SLUG — so every SOURCES chip read `gulfnews-com-stories-rss`, and
+   * The National's read `thenationalnews-com-arc-outboundfeeds-rss-category-aca8169e`.
+   *
+   * The 09-11 fix resolved the name for ONE renderer (the head-start credit) and left the chip, the
+   * prompt block and the reel's source name reading the slug. The name is now resolved where the
+   * candidate is built, so these assert the CANDIDATE — the one place every reader draws from.
+   *
+   * Asserted through the real pack because the mapping only exists there: `resolveLeads` and the
+   * validator see a candidate and know nothing about feeds, which is why the bug survived their
+   * own unit tests.
+   */
+  const feedRow = (over: Record<string, unknown>) => ({
+    tier: 'tier1',
+    enabled: true,
+    last_fetch_status: 'ok: 8 items',
+    ...over,
+  })
+  const articleRow = (over: Record<string, unknown>) => ({
+    id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+    source: 'gulfnews-com-stories-rss',
+    source_url: 'https://gulfnews.com/one',
+    title: 'Jenny Slate joins Dylan O’Brien in Hulu comedy pilot Lex',
+    summary: 'The pilot has cast Jenny Slate as the female lead opposite Dylan O’Brien, the studio confirmed.',
+    published_at: '2026-09-07T02:00:00.000Z',
+    credibility: 0.9,
+    tier: 'tier1',
+    ...over,
+  })
+  const packOf = (client: unknown) =>
+    assembleMorningPack(client as never, {
+      routine: routine(),
+      planDate: '2026-09-07',
+      now: NOW,
+      planId: 'plan-1',
+      attempt: 1,
+    })
+
+  it('⚠ the candidate carries the feed NAME the client typed at setup', async () => {
+    listWorkspaceFeeds.mockResolvedValue([
+      feedRow({ source_slug: 'gulfnews-com-stories-rss', name: 'Gulf News' }),
+      feedRow({
+        source_slug: 'thenationalnews-com-arc-outboundfeeds-rss-category-aca8169e',
+        name: 'The National — UAE',
+      }),
+    ])
+    listFeedArticlesForWorkspace.mockResolvedValue([
+      articleRow({}),
+      articleRow({
+        id: 'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+        source: 'thenationalnews-com-arc-outboundfeeds-rss-category-aca8169e',
+        source_url: 'https://thenationalnews.com/two',
+        title: 'Petrol prices to rise across the UAE in October',
+      }),
+    ])
+
+    const pack = await packOf(stubClient())
+
+    expect(pack.candidates.map((candidate) => candidate.publisher)).toEqual([
+      'Gulf News',
+      'The National — UAE',
+    ])
+    // And the validator's `sources[].publisher` — what the chip renders — inherits it.
+    expect(sourcesForCandidate(pack.candidates[0])[0].publisher).toBe('Gulf News')
+  })
+
+  it('names a feed the client has since DISABLED — its articles are still in the window', async () => {
+    listWorkspaceFeeds.mockResolvedValue([
+      feedRow({ source_slug: 'gulfnews-com-stories-rss', name: 'Gulf News', enabled: false }),
+    ])
+    listFeedArticlesForWorkspace.mockResolvedValue([articleRow({})])
+
+    const pack = await packOf(stubClient())
+    expect(pack.candidates[0].publisher).toBe('Gulf News')
+  })
+
+  it('falls back to the slug, never to "unknown", when no feed row matches', async () => {
+    // An ugly name beats an unattributed source: the chip can still be traced to a feed.
+    listWorkspaceFeeds.mockResolvedValue([])
+    listFeedArticlesForWorkspace.mockResolvedValue([articleRow({ source: 'orphan-feed-rss' })])
+
+    const pack = await packOf(stubClient())
+    expect(pack.candidates[0].publisher).toBe('orphan-feed-rss')
+  })
+
+  it('⚠ the head-start credit still names the publication (the 09-11 fix, without its special case)', async () => {
+    listWorkspaceFeeds.mockResolvedValue([
+      feedRow({ source_slug: 'gulfnews-com-stories-rss', name: 'Gulf News' }),
+    ])
+    listFeedArticlesForWorkspace.mockResolvedValue([articleRow({})])
     const { headStartLine } = await import('@/components/workspace/today/today-copy')
-    expect(
-      headStartLine({ accounts: ['@a'], firstBy: '@a', hours: 48, publisher: 'The National — UAE' }),
-    ).toBe('@a had this 2 days before The National — UAE.')
-    // And the slug form, which is what shipped, reads as machinery on a client's card.
-    expect(
-      headStartLine({ accounts: ['@a'], firstBy: '@a', hours: 48, publisher: 'thenationalnews-com-arc-outboundfeeds' }),
-    ).toMatch(/thenationalnews-com/)
+
+    const pack = await packOf(
+      stubClient({
+        watched_story_leads: [
+          {
+            id: 'lead-1',
+            title: 'Jenny Slate has been tapped as the female lead opposite Dylan O’Brien in the Hulu comedy pilot ‘Lex’',
+            post_url: 'https://www.instagram.com/p/DAbc123/',
+            accounts: ['@deadline'],
+            first_posted_at: '2026-09-05T02:00:00.000Z',
+            first_seen_at: '2026-09-05T04:30:00.000Z',
+          },
+        ],
+      }),
+    )
+
+    const credited = pack.candidates.find((candidate) => candidate.headStart)
+    expect(credited?.headStart?.publisher).toBe('Gulf News')
+    expect(headStartLine(credited!.headStart!)).toBe('@deadline had this 2 days before Gulf News.')
   })
 })
 

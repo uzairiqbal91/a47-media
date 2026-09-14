@@ -246,13 +246,28 @@ export async function assembleMorningPack(
     }),
   ])
 
+  /**
+   * ⚠ A candidate's `publisher` is the feed's NAME, resolved here, once.
+   *
+   * `feed_articles.source` is the feed SLUG — `gulfnews-com-stories-rss`,
+   * `thenationalnews-com-arc-outboundfeeds-rss-category-aca8169e`. Found on production 2026-09-11
+   * (ENG-613): the slug reached every SOURCES chip on every card, on every workspace, because the
+   * candidate carried it and four readers downstream (the chip, the prompt's candidate block, the
+   * head-start credit, the reel's source name) each trusted it as a name. Resolving at the one
+   * place the candidate is built means no renderer has to know the column was ever a slug.
+   *
+   * Looked up across ALL of the workspace's feeds, not only the enabled ones: an article read two
+   * days ago from a feed disabled since still names its publication. Falls back to the slug rather
+   * than to 'unknown' — an ugly name beats an unattributed source.
+   */
+  const feedNameBySlug = new Map(feeds.map((feed) => [feed.source_slug, feed.name]))
   const candidates: MorningCandidate[] = articles
     .filter((article) => article.source_url && article.title)
     .map((article, index) => ({
       id: `c${index + 1}`,
       title: article.title ?? '',
       summary: (article.summary ?? '').trim().slice(0, CANDIDATE_SUMMARY_CHARS),
-      publisher: article.source ?? 'unknown',
+      publisher: (article.source && feedNameBySlug.get(article.source)) || article.source || 'unknown',
       url: article.source_url ?? '',
       tier: article.tier ?? 'unknown',
       publishedAt: article.published_at,
@@ -381,27 +396,12 @@ export async function assembleMorningPack(
    * matched the story to an article in the first place.
    *
    * ⚠ The leads are CLOSED after the plan row is written, not here. See `closeResolvedLeads`.
+   *
+   * The credit's `publisher` is the feed's NAME because the candidate's already is — see
+   * `feedNameBySlug` where the candidates are built. A per-renderer lookup used to live here; it
+   * fixed this one sentence on 2026-09-11 and left the SOURCES chip reading the slug (ENG-613).
    */
-  const resolvedLeads = resolveLeads(openLeads, candidates, now).map((resolved) => ({
-    ...resolved,
-    headStart: {
-      ...resolved.headStart,
-      /**
-       * ⚠ The feed's NAME, not its slug.
-       *
-       * Found on production 2026-09-11: a candidate's `publisher` is `feed_articles.source`, which
-       * is the slug — so the credit read "…had this 2 days before
-       * thenationalnews-com-arc-outboundfeeds-rss-category-aca8169e." A client-facing sentence
-       * naming a publication has to name the publication.
-       *
-       * `feedsRead` already holds the pairing the client themselves typed at setup. Falls back to
-       * the slug rather than to nothing: an ugly name beats an unattributed claim.
-       */
-      publisher:
-        feedsRead.find((feed) => feed.slug === resolved.headStart.publisher)?.name
-        ?? resolved.headStart.publisher,
-    },
-  }))
+  const resolvedLeads = resolveLeads(openLeads, candidates, now)
   const headStarts = new Map(resolvedLeads.map((r) => [r.candidateId, r.headStart]))
 
   // Today's stories are remembered so they can be resolved on a later morning. Recorded AFTER the
