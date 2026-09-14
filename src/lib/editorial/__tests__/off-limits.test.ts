@@ -191,6 +191,8 @@ describe('the brand book\'s own lines are the list (ENG-644)', () => {
   it('⚠ "covered by your brand book" is conservative: whole words for the class, and a beat is not a ban', () => {
     expect([...safeguardsCoveredByBrandBook(['War and armed conflict of any kind'])]).toEqual(['war_conflict'])
     expect([...safeguardsCoveredByBrandBook(['Party politics and elections', 'Religious debate'])]).toEqual(['politics_elections', 'religion_beyond_practical'])
+    // A47 News's real brand book line, 2026-09-14: the adverb covers politics too.
+    expect([...safeguardsCoveredByBrandBook(['politically opinionated', 'religion'])]).toEqual(['politics_elections', 'religion_beyond_practical'])
     expect([...safeguardsCoveredByBrandBook(['Naming the accused in criminal cases'])]).toEqual(['private_individuals_crime'])
     // Not covered: a sports court, a launch party, "warm", "political" inside a longer word.
     expect(safeguardsCoveredByBrandBook(['court-side seats', 'launch parties', 'warm weather', 'apolitical lifestyle']).size).toBe(0)

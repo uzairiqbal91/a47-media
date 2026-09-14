@@ -225,7 +225,7 @@ export const BANNED_BEATS_MAX = 30
  */
 const COVERED_BY: Readonly<Record<OffLimitsKey, RegExp>> = Object.freeze({
   war_conflict: /\b(war|wars|warfare|armed conflict|military conflict|terror(?:ism|ist)?)\b/i,
-  politics_elections: /\b(politics|political|elections?|electoral|partisan)\b/i,
+  politics_elections: /\b(politics|political(?:ly)?|elections?|electoral|partisan)\b/i,
   religion_beyond_practical: /\b(religion|religious|sectarian)\b/i,
   private_individuals_crime: /\b(crime|criminal|court cases?|accused|defendants?|suspects?)\b/i,
 })
