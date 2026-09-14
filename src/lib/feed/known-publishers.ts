@@ -31,6 +31,16 @@
  * different slugs and fill a three-pick cap with one story, so a section is only offered when the
  * beat asks for it (U3, ENG-610) — the `topics` tags are for that.
  *
+ * ── Every URL is the FINAL address ──
+ *
+ * `addWorkspaceFeed` stores the address a feed answers from AFTER redirects and derives the row's
+ * `source_slug` from it; the setup screen matches a suggestion to a row by that slug. So a URL
+ * written here as `feeds.bloomberg.com/…` — which answers 301 to `www.bloomberg.com/feeds/…` —
+ * was stored under a slug the suggestion never matched, and Fintech Futures' step 2 showed
+ * "Bloomberg (Markets)" unticked beside a ticked "Bloomberg" it had added from that very entry
+ * (found on production 2026-09-14). Seven entries redirected; every URL here is now where the
+ * chain ends. Check with `curl -sIL -A 'A47-Media-Workbench-FeedIngest/1.0' <url>` before adding one.
+ *
  * Re-probe before touching an entry: a publisher that withdrew a feed can restore one, and one
  * that had one can wall it (AGBI answered HTTP 405 from 2026-09-11; see `unavailable`).
  */
@@ -102,7 +112,7 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     name: 'Financial Times',
     homepage: 'https://www.ft.com',
     feeds: [
-      { url: 'https://www.ft.com/rss/home', section: null, topics: ['business', 'markets', 'economics', 'world', 'uk'], regions: ['UK', 'global'], verified: { on: ON, items: 11, newestAgeDays: 0 } },
+      { url: 'https://www.ft.com/rss/home/international', section: null, topics: ['business', 'markets', 'economics', 'world', 'uk'], regions: ['UK', 'global'], verified: { on: ON, items: 11, newestAgeDays: 0 } },
       { url: 'https://www.ft.com/companies?format=rss', section: 'Companies', topics: ['business'], regions: ['UK', 'global'], verified: { on: ON, items: 25, newestAgeDays: 0 } },
       { url: 'https://www.ft.com/markets?format=rss', section: 'Markets', topics: ['markets'], regions: ['UK', 'global'], verified: { on: ON, items: 25, newestAgeDays: 0 } },
       { url: 'https://www.ft.com/technology?format=rss', section: 'Technology', topics: ['tech'], regions: ['UK', 'global'], verified: { on: ON, items: 25, newestAgeDays: 0 } },
@@ -113,9 +123,9 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     name: 'Bloomberg',
     homepage: 'https://www.bloomberg.com',
     feeds: [
-      { url: 'https://feeds.bloomberg.com/markets/news.rss', section: 'Markets', topics: ['markets', 'business', 'economics'], regions: ['global', 'US'], verified: { on: ON, items: 20, newestAgeDays: 0 } },
-      { url: 'https://feeds.bloomberg.com/technology/news.rss', section: 'Technology', topics: ['tech'], regions: ['global', 'US'], verified: { on: ON, items: 20, newestAgeDays: 0 } },
-      { url: 'https://feeds.bloomberg.com/politics/news.rss', section: 'Politics', topics: ['politics'], regions: ['global', 'US'], verified: { on: ON, items: 20, newestAgeDays: 0 } },
+      { url: 'https://www.bloomberg.com/feeds/markets/news.rss', section: 'Markets', topics: ['markets', 'business', 'economics'], regions: ['global', 'US'], verified: { on: ON, items: 20, newestAgeDays: 0 } },
+      { url: 'https://www.bloomberg.com/feeds/technology/news.rss', section: 'Technology', topics: ['tech'], regions: ['global', 'US'], verified: { on: ON, items: 20, newestAgeDays: 0 } },
+      { url: 'https://www.bloomberg.com/feeds/politics/news.rss', section: 'Politics', topics: ['politics'], regions: ['global', 'US'], verified: { on: ON, items: 20, newestAgeDays: 0 } },
     ],
   },
   {
@@ -177,7 +187,7 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     name: 'CoinDesk',
     homepage: 'https://www.coindesk.com',
     feeds: [
-      { url: 'https://www.coindesk.com/arc/outboundfeeds/rss/', section: null, topics: ['crypto', 'markets'], regions: ['global', 'US'], verified: { on: ON, items: 25, newestAgeDays: 0 } },
+      { url: 'https://www.coindesk.com/arc/outboundfeeds/rss', section: null, topics: ['crypto', 'markets'], regions: ['global', 'US'], verified: { on: ON, items: 25, newestAgeDays: 0 } },
     ],
   },
   {
@@ -394,7 +404,7 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     name: 'South China Morning Post',
     homepage: 'https://www.scmp.com',
     feeds: [
-      { url: 'https://www.scmp.com/rss/91/feed', section: 'News', topics: ['asia', 'hong-kong', 'world'], regions: ['HK', 'global'], verified: { on: ON, items: 50, newestAgeDays: 0 } },
+      { url: 'https://www.scmp.com/rss/91/feed/', section: 'News', topics: ['asia', 'hong-kong', 'world'], regions: ['HK', 'global'], verified: { on: ON, items: 50, newestAgeDays: 0 } },
     ],
   },
   {
@@ -444,7 +454,7 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     name: 'ESPNcricinfo',
     homepage: 'https://www.espncricinfo.com',
     feeds: [
-      { url: 'https://www.espncricinfo.com/rss/content/story/feeds/0.xml', section: null, topics: ['cricket', 'sport'], regions: ['global', 'IN', 'PK'], verified: { on: ON, items: 100, newestAgeDays: 0 } },
+      { url: 'https://www.cricinfo.com/rss/content/story/feeds/0.xml', section: null, topics: ['cricket', 'sport'], regions: ['global', 'IN', 'PK'], verified: { on: ON, items: 100, newestAgeDays: 0 } },
     ],
   },
   {

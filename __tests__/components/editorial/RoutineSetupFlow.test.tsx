@@ -555,7 +555,7 @@ describe('every step shows what the platform already knows', () => {
     feedAddResponse = {
       ok: true,
       json: async () => ({
-        feed: { id: 'new-feed', feed_url: 'https://feeds.bloomberg.com/markets/news.rss' },
+        feed: { id: 'new-feed', feed_url: 'https://www.bloomberg.com/feeds/markets/news.rss' },
         discoveredFrom: 'https://www.bloomberg.com/',
         discoveredTitle: 'Bloomberg (Markets)',
       }),

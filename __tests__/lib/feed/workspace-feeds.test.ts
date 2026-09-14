@@ -732,7 +732,7 @@ describe('ENG-640 — paste a homepage and it just works', () => {
     expect(result.discoveredFrom).toBe('https://www.bloomberg.com/')
     expect(result.discoveredTitle).toBe('Bloomberg (Markets)')
     const probed = vi.mocked(safeFetch).mock.calls.map(([url]) => String(url))
-    expect(probed[1]).toBe('https://feeds.bloomberg.com/markets/news.rss')
+    expect(probed[1]).toBe('https://www.bloomberg.com/feeds/markets/news.rss')
   })
 
   it('⚠ wsj.com refuses with the catalogue’s reason, not "paste its feed address"', async () => {

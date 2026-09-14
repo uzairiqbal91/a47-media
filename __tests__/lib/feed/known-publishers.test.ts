@@ -96,3 +96,28 @@ describe('knownPublisherForUrl', () => {
     expect(defaultFeedFor(knownPublisherForUrl('https://www.wsj.com')!)).toBeNull()
   })
 })
+
+describe('every catalogue URL is the address the feed answers from', () => {
+  /**
+   * Found on production 2026-09-14: `feeds.bloomberg.com/markets/news.rss` answers 301 to
+   * `www.bloomberg.com/feeds/markets/news.rss`, the row was stored under the final address's slug,
+   * and step 2 showed two Bloombergs. The network is not available here, so this pins the seven
+   * addresses the live probe corrected; re-probe with the ingest User-Agent before adding an entry.
+   */
+  it('holds the post-redirect address for the publishers that redirect', () => {
+    const urls = KNOWN_PUBLISHERS.flatMap((publisher) => publisher.feeds.map((feed) => feed.url))
+    for (const stale of [
+      'https://feeds.bloomberg.com/markets/news.rss',
+      'https://feeds.bloomberg.com/politics/news.rss',
+      'https://feeds.bloomberg.com/technology/news.rss',
+      'https://www.coindesk.com/arc/outboundfeeds/rss/',
+      'https://www.espncricinfo.com/rss/content/story/feeds/0.xml',
+      'https://www.ft.com/rss/home',
+      'https://www.scmp.com/rss/91/feed',
+    ]) {
+      expect(urls, stale).not.toContain(stale)
+    }
+    expect(urls).toContain('https://www.bloomberg.com/feeds/markets/news.rss')
+    expect(urls).toContain('https://www.ft.com/rss/home/international')
+  })
+})
