@@ -79,6 +79,11 @@ export interface ClearedFootageDraft {
 
 export interface RoutineDraft {
   primaryBeats: string[]
+  /**
+   * ENG-644 — the brand book's own "never cover" lines, as step 4 now edits them (a chip removed is
+   * a rule removed from `section_3.banned_beats`). The routine's generated lines are never in here.
+   */
+  bannedBeats: string[]
   /** Suggestion feed URLs that should be ON. */
   suggestionFeedUrls: string[]
   /** Ids of this workspace's own added feeds that should be ON. */
@@ -222,6 +227,7 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
   if (!routine) {
     return {
       primaryBeats: [...context.primaryBeats],
+      bannedBeats: [...context.ownBannedBeats],
       suggestionFeedUrls: defaultSuggestionUrls(context.suggestions),
       customFeedIds: context.customFeeds.filter((feed) => feed.enabled).map((feed) => feed.id),
       offLimits: offLimitsSchema.parse({}),
@@ -248,6 +254,7 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
 
   return {
     primaryBeats: [...context.primaryBeats],
+    bannedBeats: [...context.ownBannedBeats],
     suggestionFeedUrls: context.suggestions
       .filter((suggestion) => suggestion.enabled)
       .map((suggestion) => suggestion.feedUrl),
@@ -323,6 +330,9 @@ export function draftForStartOver(context: RoutineSetupContext): RoutineDraft {
     // default" and names exactly two exceptions; the beat going stale is the case the button exists
     // for, and a client who pressed it found their old beat still typed in on step 1.
     primaryBeats: [],
+    // ENG-644 — the brand book's own rules are not an answer the interview asks; a reset that
+    // emptied them would delete a client's editorial policy behind a "start again" button.
+    bannedBeats: [...context.ownBannedBeats],
     // ENG-641 — likewise: "start again" means back to what the brand book says, not the last edit.
     audienceLabel: context.audience.inferred.label,
     audienceRegion: context.audience.inferred.region,
@@ -396,6 +406,7 @@ export function draftToReviewInput(
     preferClipReel: draft.preferClipReel,
     offLimits: draft.offLimits,
     offLimitsExtra: normalizeOffLimitsExtra(draft.offLimitsExtra),
+    bannedBeats: draft.bannedBeats,
     // ENG-596 — the LICENSED ones only. Naming a read-only account here made the review claim a §8
     // permission that was never recorded, on the last screen before the client commits.
     clearedFootageHandles: storableFootageAccounts(draft.clearedFootage)
@@ -439,6 +450,7 @@ export function draftToRequestBody(
     prefer_clip_reel: draft.preferClipReel,
     off_limits: draft.offLimits,
     off_limits_extra: normalizeOffLimitsExtra(draft.offLimitsExtra),
+    banned_beats: draft.bannedBeats,
     cleared_footage_accounts: storableFootageAccounts(draft.clearedFootage)
       .map((account) => ({
         handle: account.handle.trim(),
@@ -517,6 +529,7 @@ export function serializeRoutineDraft(
 const storedFieldsSchema = z
   .object({
     primaryBeats: z.array(z.string()).optional(),
+    bannedBeats: z.array(z.string()).optional(),
     suggestionFeedUrls: z.array(z.string()).optional(),
     customFeedIds: z.array(z.string()).optional(),
     offLimits: offLimitsSchema.optional(),

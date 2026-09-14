@@ -48,7 +48,7 @@ import {
   type RoutinePatch,
 } from '@/lib/editorial/types'
 import { AUDIENCE_LABEL_MAX_CHARS, AUDIENCE_REGIONS } from '@/lib/editorial/brand-audience'
-import { OFF_LIMITS_EXTRA_MAX_CHARS } from '@/lib/editorial/off-limits'
+import { BANNED_BEAT_MAX_CHARS, BANNED_BEATS_MAX, OFF_LIMITS_EXTRA_MAX_CHARS } from '@/lib/editorial/off-limits'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -150,6 +150,9 @@ const bodySchema = z
     // truncated body fails toward covering less rather than toward covering a war.
     off_limits: offLimitsSchema,
     off_limits_extra: z.string().trim().max(OFF_LIMITS_EXTRA_MAX_CHARS).nullish(),
+    // ENG-644 — the brand book's own lines as step 4 leaves them. Optional: an older client that
+    // never showed the list must not empty it.
+    banned_beats: z.array(z.string().trim().max(BANNED_BEAT_MAX_CHARS)).max(BANNED_BEATS_MAX).optional(),
     cleared_footage_accounts: z.array(footageAccountInputSchema).max(20),
     primary_beats: z.array(z.string()).max(PRIMARY_BEATS_MAX),
     /** The suggestions that should be ON. Matched against the shipped allowlist, never fetched raw. */
@@ -279,6 +282,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
       routine,
       primaryBeats: body.primary_beats,
       offLimitsExtra: body.off_limits_extra ?? null,
+      bannedBeats: body.banned_beats,
       suggestionFeedUrls: body.suggestion_feed_urls,
       customFeedIds: body.custom_feed_ids,
       wasReset: body.was_reset,

@@ -612,7 +612,9 @@ describe('every step shows what the platform already knows', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'Off limits' })
 
-    expect(screen.getByText('Your brand book already says never to cover')).toBeInTheDocument()
+    // ENG-644 — the lines are chips now, editable; still shown before the safeguards, and the save
+    // still stamps `confirmed by AM` on a field the person saving has seen in full.
+    expect(screen.getByText('What your brand book says never to cover')).toBeInTheDocument()
     expect(screen.getByText('gambling — house rule')).toBeInTheDocument()
   })
 
@@ -632,7 +634,60 @@ describe('every step shows what the platform already knows', () => {
   })
 })
 
+/** ENG-644 — the four safeguards sit collapsed under the brand book's own rules; open them. */
+function openSafeguards() {
+  const toggle = screen.getByRole('button', { name: /Standard safeguards/ })
+  if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle)
+}
+
 describe('the off-limits step', () => {
+  it('⚠ opens with the brand book\'s own rules as editable chips, and removing one is sent to the save (ENG-644)', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'Off limits' })
+
+    expect(screen.getByText('What your brand book says never to cover')).toBeInTheDocument()
+    expect(screen.getByText('gambling — house rule')).toBeInTheDocument()
+    // The safeguards are there, collapsed; the brand's list is what the step opens on.
+    expect(screen.getByRole('button', { name: /Standard safeguards/ })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('switch', { name: OFF_LIMITS_PROMPTS.war_conflict.title })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove rule gambling — house rule' }))
+    fireEvent.change(screen.getByLabelText('What your brand book says never to cover'), { target: { value: 'our own funding rounds' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Add$/ }))
+    expect(screen.getByText('our own funding rounds')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Review$/ }))
+    expect(screen.getByText(/Your brand book says never to cover our own funding rounds/)).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: /^Save and start$/ }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true))
+    const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')!
+    expect(JSON.parse(put[1].body as string).banned_beats).toEqual(['our own funding rounds'])
+  })
+
+  it('a safeguard the brand book already states shows as covered, not as a second switch (ENG-644)', async () => {
+    mockFetch(context({ ownBannedBeats: ['War and armed conflict of any kind', 'gambling — house rule'] }))
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'Off limits' })
+    openSafeguards()
+
+    expect(screen.queryByRole('switch', { name: OFF_LIMITS_PROMPTS.war_conflict.title })).not.toBeInTheDocument()
+    expect(screen.getByText('Covered by your brand book')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS.politics_elections.title })).toBeChecked()
+    // Removing the covering rule brings the switch back.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove rule War and armed conflict of any kind' }))
+    expect(screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS.war_conflict.title })).toBeChecked()
+  })
+
   it('opens with all four classes ON, each with its plain explanation', async () => {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
@@ -641,6 +696,7 @@ describe('the off-limits step', () => {
     // ENG-596 — a third Next: the watch list is its own step between "What to read" and "Off limits".
     fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'Off limits' })
+    openSafeguards()
 
     for (const key of OFF_LIMITS_KEYS) {
       const toggle = screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS[key].title })
@@ -657,6 +713,7 @@ describe('the off-limits step', () => {
     // ENG-596 — a third Next: the watch list is its own step between "What to read" and "Off limits".
     fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'Off limits' })
+    openSafeguards()
 
     fireEvent.click(screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS.politics_elections.title }))
     fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
@@ -686,8 +743,12 @@ describe('the off-limits step', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'Off limits' })
 
-    expect(screen.getByLabelText('Anything else we should never cover?')).toBeDisabled()
+    expect(screen.getByLabelText('A rule just for this routine')).toBeDisabled()
     expect(screen.getByText(/no brand book yet, so there is nowhere to keep it/)).toBeInTheDocument()
+    // No brand book: no chips, and the safeguards are open rather than folded under nothing.
+    expect(screen.queryByText('What your brand book says never to cover')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Standard safeguards/ })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS.war_conflict.title })).toBeChecked()
   })
 })
 
@@ -745,6 +806,7 @@ describe('the EDIT path', () => {
     // ENG-596 — a third Next: the watch list is its own step between "What to read" and "Off limits".
     fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'Off limits' })
+    openSafeguards()
 
     // The stored object has only `war_conflict: false`; the three it does not mention default to ON.
     expect(screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS.war_conflict.title })).not.toBeChecked()
@@ -752,7 +814,7 @@ describe('the EDIT path', () => {
       screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS.politics_elections.title }),
     ).toBeChecked()
     // The free line comes back out of the brand book — otherwise saving would delete it.
-    expect(screen.getByLabelText('Anything else we should never cover?')).toHaveValue(
+    expect(screen.getByLabelText('A rule just for this routine')).toHaveValue(
       'our own funding rounds',
     )
 

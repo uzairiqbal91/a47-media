@@ -34,7 +34,13 @@ import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
-import { OFF_LIMITS_PROMPTS, OFF_LIMITS_EXTRA_MAX_CHARS } from '@/lib/editorial/off-limits'
+import {
+  BANNED_BEAT_MAX_CHARS,
+  BANNED_BEATS_MAX,
+  OFF_LIMITS_EXTRA_MAX_CHARS,
+  OFF_LIMITS_PROMPTS,
+  safeguardsCoveredByBrandBook,
+} from '@/lib/editorial/off-limits'
 import {
   CAROUSEL_ONLY_SPRINT,
   WATCHED_ACCOUNTS_READ_PER_MORNING,
@@ -698,70 +704,165 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
 // ─── Step 4 — Off limits ─────────────────────────────────────────────────────────────────────────
 
 /**
- * The four classes, ON by default, each with one plain sentence saying what turning it on stops.
+ * ENG-644 — off limits starts from the house lens.
  *
- * The workspace's EXISTING banned beats are shown read-only above them, and that block is not
- * decoration: saving here writes the merged list through the guideline saver as an `am_inline` edit,
- * which stamps `confirmed by AM` on the whole field. That claim is only honest if the person saving
- * has seen every line it covers. Remove this block and the save must drop to `editSource: 'system'`
- * — see `mirrorOffLimitsToGuideline`.
+ * Until 2026-09-14 the step was four fixed switches (war, politics, religion, named private
+ * individuals) for every brand, with the brand book's own "never cover" lines shown read-only
+ * above them. Andre: "If I'm a culinary publication, none of these would be relevant to me… plus
+ * we've already named the off-limit items in the house lens." So the brand's list IS the list:
+ * editable chips, saved to `section_3.banned_beats` through the guideline saver — the path the
+ * free line already takes — so the writer, the claim gate and the morning obey one list.
+ *
+ * The four switches stay, collapsed as "Standard safeguards", ON by default: they feed gate G4 as
+ * four booleans the morning cannot misread, and `off_limits` is a column of exactly those four —
+ * the brand's lines are never folded into it. A safeguard the brand book already states in its own
+ * words shows as "covered by your brand book" rather than a second switch; the match is a short,
+ * whole-word list and shows the switch when unsure (`safeguardsCoveredByBrandBook`).
+ *
+ * The chips are what makes the guideline write honest: saving stamps `confirmed by AM` on the whole
+ * field (`am_inline`), and that claim holds because the person saving has seen — and can edit —
+ * every line it covers. See `mirrorOffLimitsToGuideline`.
  */
 export function StepOffLimits({ draft, patch, context }: StepProps) {
+  const [typed, setTyped] = useState('')
+  const [safeguardsOpen, setSafeguardsOpen] = useState(!context.hasGuideline || draft.bannedBeats.length === 0)
+  const covered = safeguardsCoveredByBrandBook(draft.bannedBeats)
+
+  const addRule = () => {
+    const rule = typed.replace(/\s+/g, ' ').trim().slice(0, BANNED_BEAT_MAX_CHARS)
+    if (!rule) return
+    if (draft.bannedBeats.some((existing) => existing.toLowerCase() === rule.toLowerCase())) {
+      setTyped('')
+      return
+    }
+    if (draft.bannedBeats.length >= BANNED_BEATS_MAX) return
+    patch({ bannedBeats: [...draft.bannedBeats, rule] })
+    setTyped('')
+  }
+
   return (
     <div className="grid gap-5">
-      {context.hasGuideline && context.ownBannedBeats.length > 0 && (
-        <KnownBlock label="Your brand book already says never to cover">
-          <ul className="grid gap-1.5">
-            {context.ownBannedBeats.map((line) => (
-              <li key={line} className="leading-relaxed">
-                {line}
-              </li>
-            ))}
-          </ul>
-          <p className="mt-2 text-xs text-muted-foreground">
-            These stay exactly as they are. What you choose below is added alongside them.
+      {context.hasGuideline ? (
+        <div>
+          <label htmlFor="off-limits-add" className="mb-1 block text-sm font-medium text-foreground">
+            What your brand book says never to cover
+          </label>
+          <p className="mb-3 text-xs text-muted-foreground">
+            Stories on these are rejected at the morning gate and never made, and the writer sees the
+            same list. Remove a rule, or add one in plain words. Up to {BANNED_BEATS_MAX}.
           </p>
-        </KnownBlock>
+
+          {draft.bannedBeats.length > 0 ? (
+            <div className="mb-3 flex flex-wrap gap-2">
+              {draft.bannedBeats.map((rule) => (
+                <Badge key={rule} variant="secondary" className="gap-1.5 py-1 pl-3 pr-1.5 text-sm">
+                  {rule}
+                  <button
+                    type="button"
+                    aria-label={`Remove rule ${rule}`}
+                    onClick={() => patch({ bannedBeats: draft.bannedBeats.filter((item) => item !== rule) })}
+                    className="rounded-full p-0.5 hover:bg-foreground/10"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </Badge>
+              ))}
+            </div>
+          ) : (
+            <p className="mb-3 text-xs text-muted-foreground">Your brand book names no topics to avoid yet.</p>
+          )}
+
+          <div className="flex gap-2">
+            <Input
+              id="off-limits-add"
+              value={typed}
+              maxLength={BANNED_BEAT_MAX_CHARS}
+              placeholder="e.g. anything about our own funding rounds"
+              onChange={(event) => setTyped(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter') return
+                event.preventDefault()
+                addRule()
+              }}
+            />
+            <Button type="button" variant="outline" onClick={addRule} disabled={!typed.trim()}>
+              <Plus className="mr-1 h-4 w-4" aria-hidden="true" />
+              Add
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          This workspace has no brand book yet, so there is no list of topics to start from — set one
+          up first if you need your own rules. The safeguards below still apply.
+        </p>
       )}
 
-      <div className="grid gap-2">
-        {OFF_LIMITS_KEYS.map((key) => {
-          const prompt = OFF_LIMITS_PROMPTS[key]
-          return (
-            <div
-              key={key}
-              className="flex items-start justify-between gap-4 rounded-lg border border-border bg-card p-4"
-            >
-              <label htmlFor={`off-limits-${key}`} className="min-w-0 flex-1 cursor-pointer">
-                <span className="block text-sm font-medium text-foreground">{prompt.title}</span>
-                <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
-                  {prompt.explanation}
-                </span>
-              </label>
-              <Switch
-                id={`off-limits-${key}`}
-                // `<label for>` names form controls; Radix's switch is a `<button>`, which it does
-                // not name. Without this the control is announced as "switch, unchecked" with no
-                // way to tell which of the four it is.
-                aria-label={prompt.title}
-                checked={draft.offLimits[key]}
-                onCheckedChange={(checked) =>
-                  patch({ offLimits: { ...draft.offLimits, [key]: checked } })
-                }
-              />
-            </div>
-          )
-        })}
+      <div className="rounded-lg border border-border">
+        <button
+          type="button"
+          onClick={() => setSafeguardsOpen((open) => !open)}
+          aria-expanded={safeguardsOpen}
+          className="flex w-full items-center justify-between gap-3 p-4 text-left"
+        >
+          <span>
+            <span className="block text-sm font-medium text-foreground">Standard safeguards</span>
+            <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
+              Stories on these topics are rejected at the morning gate and never made. They protect
+              you legally; leave them on unless your beat needs one.
+            </span>
+          </span>
+          <span className="shrink-0 text-xs text-muted-foreground">{safeguardsOpen ? 'Hide' : 'Show'}</span>
+        </button>
+
+        {safeguardsOpen && (
+          <div className="grid gap-2 border-t border-border p-3">
+            {OFF_LIMITS_KEYS.map((key) => {
+              const prompt = OFF_LIMITS_PROMPTS[key]
+              const coveredByBook = covered.has(key)
+              return (
+                <div
+                  key={key}
+                  className="flex items-start justify-between gap-4 rounded-lg border border-border bg-card p-4"
+                >
+                  <label htmlFor={`off-limits-${key}`} className="min-w-0 flex-1 cursor-pointer">
+                    <span className="block text-sm font-medium text-foreground">{prompt.title}</span>
+                    <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
+                      {prompt.explanation}
+                    </span>
+                  </label>
+                  {coveredByBook ? (
+                    // The book states it in its own words; a second switch for the same rule is a
+                    // control that can disagree with the list above it. The boolean stays as it is.
+                    <span className="shrink-0 pt-1 text-xs font-medium text-foreground">Covered by your brand book</span>
+                  ) : (
+                    <Switch
+                      id={`off-limits-${key}`}
+                      // `<label for>` names form controls; Radix's switch is a `<button>`, which it
+                      // does not name. Without this the control is announced as "switch, unchecked"
+                      // with no way to tell which of the four it is.
+                      aria-label={prompt.title}
+                      checked={draft.offLimits[key]}
+                      onCheckedChange={(checked) =>
+                        patch({ offLimits: { ...draft.offLimits, [key]: checked } })
+                      }
+                    />
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
       </div>
 
       <div>
         <label htmlFor="off-limits-extra" className="mb-1 block text-sm font-medium text-foreground">
-          Anything else we should never cover?
+          A rule just for this routine
         </label>
         <p className="mb-2 text-xs text-muted-foreground">
           Optional, one line.{' '}
           {context.hasGuideline
-            ? 'This goes into your brand book so the writer sees it too.'
+            ? 'This goes into your brand book so the writer sees it too, marked as the routine\u2019s own.'
             : 'This workspace has no brand book yet, so there is nowhere to keep it — set one up first if you need this rule.'}
         </p>
         <Textarea
@@ -770,7 +871,7 @@ export function StepOffLimits({ draft, patch, context }: StepProps) {
           maxLength={OFF_LIMITS_EXTRA_MAX_CHARS}
           value={draft.offLimitsExtra}
           disabled={!context.hasGuideline}
-          placeholder="e.g. anything about our own funding rounds"
+          placeholder="e.g. nothing about the CEO\u2019s family"
           onChange={(event) => patch({ offLimitsExtra: event.target.value })}
         />
       </div>

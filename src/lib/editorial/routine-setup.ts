@@ -81,6 +81,7 @@ import type { EditorialRoutineRow } from '@/types/database'
 import {
   isRoutineOffLimitsLine,
   mergeRoutineOffLimitsLines,
+  ownBannedBeatLines,
   normalizeOffLimitsExtra,
   readRoutineOffLimitsExtra,
   sameBannedBeats,
@@ -265,11 +266,7 @@ export async function loadRoutineSetupContext(
     tier1Publications,
     audience,
     hasGuideline: guidelineVersion !== null,
-    ownBannedBeats: Array.isArray(storedBannedBeats)
-      ? storedBannedBeats
-          .filter((line): line is string => typeof line === 'string')
-          .filter((line) => line.trim().length > 0 && !isRoutineOffLimitsLine(line))
-      : [],
+    ownBannedBeats: ownBannedBeatLines(storedBannedBeats),
     offLimitsExtra: readRoutineOffLimitsExtra(storedBannedBeats),
     instagramConnected: instagram.connected,
     instagramUsername: instagram.username,
@@ -374,6 +371,8 @@ export interface SaveRoutineSetupParams {
   routine: RoutinePatch
   primaryBeats: readonly string[]
   offLimitsExtra: string | null
+  /** ENG-644 — the brand book's own "never cover" lines as step 4 leaves them; absent = keep stored. */
+  bannedBeats?: readonly string[]
   /** The suggestions that should be ON. Everything else on the suggestion list is switched off. */
   suggestionFeedUrls: readonly string[]
   /** Ids of the workspace's non-suggestion feeds that should be ON. */
@@ -401,7 +400,7 @@ export type FeedChange =
 export type PrimaryBeatsOutcome = 'written' | 'unchanged' | 'failed'
 
 export type GuidelineMirrorOutcome =
-  | { status: 'mirrored'; lines: number }
+  | { status: 'mirrored'; lines: number; ownLinesBefore?: string[]; ownLinesAfter?: string[] }
   | { status: 'unchanged' }
   | { status: 'no_guideline' }
   | { status: 'failed'; reason: string }
@@ -507,9 +506,23 @@ export async function saveRoutineSetup(
     workspaceId: params.workspaceId,
     offLimits,
     extra: params.offLimitsExtra,
+    ownLines: params.bannedBeats,
     actorUserId: params.actorUserId,
     actorDisplayName: params.actorDisplayName ?? null,
   })
+
+  // ENG-644 — a rule removed from or added to the brand book on step 4 is a change the client made,
+  // and the history panel promises to list every one. One row for the list, before and after.
+  if (guideline.status === 'mirrored' && guideline.ownLinesBefore && guideline.ownLinesAfter) {
+    await recordRoutineChanges(client, {
+      routineId: upserted.routine.id,
+      workspaceId: params.workspaceId,
+      eventType: 'setting_changed',
+      actorKind: 'human',
+      actorUserId: params.actorUserId,
+      changes: [{ field: 'banned_beats', before: guideline.ownLinesBefore, after: guideline.ownLinesAfter }],
+    })
+  }
 
   // ENG-560 review finding — FEEDS ARE THE CHANGE ANDRE ASKED ABOUT.
   //
@@ -724,6 +737,8 @@ export async function mirrorOffLimitsToGuideline(
     workspaceId: string
     offLimits: OffLimits
     extra: string | null
+    /** ENG-644 — the client's own lines as step 4 leaves them; undefined keeps what is stored. */
+    ownLines?: readonly string[]
     actorUserId: string
     actorDisplayName: string | null
   },
@@ -736,15 +751,21 @@ export async function mirrorOffLimitsToGuideline(
 
   // The free line is stripped of role/wrapper tags HERE, at the boundary where it stops being a form
   // field and becomes part of a document that reaches a model prompt unwrapped. See the module
-  // docblock: there is no read-time wrap on the guideline path to add it to.
+  // docblock: there is no read-time wrap on the guideline path to add it to. The client's own
+  // lines cross the same boundary and get the same strip.
   const extra = normalizeOffLimitsExtra(args.extra)
+  const ownLines = args.ownLines?.map((line) => stripPromptTags(line.trim())).filter(Boolean)
   const next = mergeRoutineOffLimitsLines(
     existing,
     args.offLimits,
     extra ? stripPromptTags(extra) : null,
+    ownLines,
   )
 
   if (sameBannedBeats(existing, next)) return { status: 'unchanged' }
+  const ownLinesBefore = ownBannedBeatLines(existing)
+  const ownLinesAfter = ownBannedBeatLines(next)
+  const ownLinesChanged = !sameBannedBeats(ownLinesBefore, ownLinesAfter)
 
   const saved = await saveGuidelineInPlace(client, {
     versionId: version.id,
@@ -760,7 +781,11 @@ export async function mirrorOffLimitsToGuideline(
   })
 
   if (saved.status === 'ok') {
-    return { status: 'mirrored', lines: next.filter(isRoutineOffLimitsLine).length }
+    return {
+      status: 'mirrored',
+      lines: next.filter(isRoutineOffLimitsLine).length,
+      ...(ownLinesChanged ? { ownLinesBefore, ownLinesAfter } : {}),
+    }
   }
   return { status: 'failed', reason: saved.status }
 }
