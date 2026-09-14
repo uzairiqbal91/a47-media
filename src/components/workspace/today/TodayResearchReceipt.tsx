@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react'
 
 import {
+  readAudienceLine,
   readCandidateLine,
   readFeedsRead,
   readScanLines,
@@ -42,12 +43,13 @@ export function TodayResearchReceipt({ context }: { context: unknown }) {
 
   // Memoised on `context`: the parent polls every 15 seconds AND re-renders on every keystroke in
   // the pause-reason box, and these four walk the raw jsonb whether or not the block is open.
-  const { feeds, scans, unsearched, candidateLine } = useMemo(
+  const { feeds, scans, unsearched, candidateLine, audienceLine } = useMemo(
     () => ({
       feeds: readFeedsRead(context),
       scans: readScanLines(context),
       unsearched: readUnsearched(context),
       candidateLine: readCandidateLine(context),
+      audienceLine: readAudienceLine(context),
     }),
     [context],
   )
@@ -71,6 +73,10 @@ export function TodayResearchReceipt({ context }: { context: unknown }) {
 
       {open && (
         <div className="mt-2 space-y-3 rounded-lg border border-black/10 bg-background p-3">
+          {audienceLine && (
+            <p className="text-[12px] leading-relaxed text-muted-foreground">{audienceLine}</p>
+          )}
+
           {candidateLine && (
             <p className="text-[12px] leading-relaxed text-muted-foreground">{candidateLine}</p>
           )}

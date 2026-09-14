@@ -1083,6 +1083,12 @@ export const weeklyReviewWindowSchema = z
       })),
     /** True when the plan read hit its cap — the counts below it are a floor, not a total. */
     truncated: z.boolean().default(false),
+    /**
+     * ENG-642 — the region the newest plan in the window was judged under, so the bucket labels
+     * the review reads match the cards it summarises. Null for a window of plans made before the
+     * key existed (every reader treats null as the UAE).
+     */
+    audience_region: z.string().nullable().default(null),
   })
   .loose()
 export type WeeklyReviewWindow = z.infer<typeof weeklyReviewWindowSchema>

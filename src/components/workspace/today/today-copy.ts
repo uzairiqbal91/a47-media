@@ -29,6 +29,8 @@
  * unit adds. Nothing here may return an empty string for an input it does not recognise.
  */
 
+import { IN_REGION, isAudienceRegion, type AudienceRegion } from '@/lib/editorial/brand-audience'
+import { morningRegionProfile } from '@/lib/editorial/morning-region'
 import { failureDetail } from '@/lib/editorial/types'
 // ENG-556 — the read's OWN constants, not a spelled-out copy. `morning-pack.ts` is the deliberately
 // Node-free half of the pack (its docblock: "NO Node imports and no Supabase client"), so a client
@@ -42,17 +44,51 @@ import type {
 
 // ─── Chips and labels ────────────────────────────────────────────────────────────────────────────
 
-/** The playbook's four buckets, in the words the team uses for them. */
-export const BUCKET_LABELS: Record<string, string> = {
-  daily_brief: 'Daily brief',
-  gcc_hustle: 'GCC hustle',
-  global_footprint: 'Global footprint',
-  local_flavor: 'Local flavour',
+/**
+ * The playbook's four buckets, in the words the team uses for them — for the region the plan was
+ * made under (ENG-642). The UAE reads "GCC hustle"; a London desk reads "Business & money" for the
+ * same code. Read the region off the PLAN with {@link readAudienceRegion}, never off the routine:
+ * a client who moves the region on step 1 must not relabel last week's cards.
+ */
+export function bucketLabel(bucket: string | null | undefined, region?: AudienceRegion | null): string | null {
+  if (!bucket) return null
+  const profile = morningRegionProfile({ region: region ?? 'UAE', label: '' })
+  const known = (profile.buckets as Record<string, { label: string } | undefined>)[bucket]
+  return known?.label ?? bucket.replace(/_/g, ' ')
 }
 
-export function bucketLabel(bucket: string | null | undefined): string | null {
-  if (!bucket) return null
-  return BUCKET_LABELS[bucket] ?? bucket.replace(/_/g, ' ')
+/**
+ * ENG-642 — the region the run rendered its rulebook for, as recorded on `daily_plans.context`.
+ * Null for a plan made before the key existed, which every reader treats as the UAE — the only
+ * rulebook there was.
+ */
+export function readAudienceRegion(context: unknown): AudienceRegion | null {
+  const value = (context as { audience_region?: unknown } | null)?.audience_region
+  return isAudienceRegion(value) ? value : null
+}
+
+/**
+ * "Judged for Mid-career product and strategy professionals at banks and fintechs, in the UK —
+ * from your brand book." The receipt's one line on WHO the morning was judged for, so a wrong
+ * inference is visible on the card the day it happens (ENG-595's lesson: the beat a client typed
+ * was never the beat the system searched, and nothing on screen said so for weeks). Null for a plan
+ * made before the key existed.
+ */
+export function readAudienceLine(context: unknown): string | null {
+  const region = readAudienceRegion(context)
+  if (!region) return null
+  const ctx = asRecord(context)
+  const label = typeof ctx.audience_label === 'string' ? ctx.audience_label.trim() : ''
+  const source = typeof ctx.audience_source === 'string' ? ctx.audience_source : ''
+  const who = label || 'the readers'
+  const where = region === 'GLOBAL' ? 'worldwide' : `in ${IN_REGION[region]}`
+  const from =
+    source === 'routine' ? ' — as you set it on step 1.'
+    : source === 'lens' ? ' — from your brand voice.'
+    : source === 'guideline' ? ' — from your brand book.'
+    : source === 'timezone' ? ' — a guess from your time zone; set it on step 1.'
+    : '.'
+  return `Judged for ${who}, ${where}${from}`
 }
 
 /** What the piece will be. `slide_count` is folded in by {@link formatLine}, not here. */

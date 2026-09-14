@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import { weeklyReviewWindowSchema, type WeeklyReviewWindow } from '@/lib/editorial/types'
 
-import { HELD_REASON_SENTENCES, planDateShort } from '../today-copy'
+import { bucketLabel, HELD_REASON_SENTENCES, planDateShort, readAudienceLine, readAudienceRegion } from '../today-copy'
 import {
+  bucketSentence,
   costSentence,
   cumulativeSentence,
   failureSentences,
@@ -212,5 +213,35 @@ describe('small formatters', () => {
     )
     expect(weekHeading('2026-08-31', null)).toBe(planDateShort('2026-08-31'))
     expect(weekHeading(null, null)).toBe('Weekly review')
+  })
+})
+
+describe('bucket labels follow the region the plan was made under (ENG-642)', () => {
+  it('the UAE reads the labels it always has; a London desk reads "Business & money" for the same code', () => {
+    expect(bucketLabel('gcc_hustle')).toBe('GCC hustle')
+    expect(bucketLabel('gcc_hustle', null)).toBe('GCC hustle')
+    expect(bucketLabel('gcc_hustle', 'UAE')).toBe('GCC hustle')
+    expect(bucketLabel('gcc_hustle', 'UK')).toBe('Business & money')
+    expect(bucketLabel('daily_brief', 'US')).toBe('Daily brief')
+    // A code nobody has heard of still renders, whatever the region.
+    expect(bucketLabel('something_new', 'UK')).toBe('something new')
+  })
+
+  it('the weekly review labels by the region recorded on its window, not the routine', () => {
+    const uk = window({ pieces_planned: 4, by_bucket: [{ key: 'gcc_hustle', planned: 3, published: 2 }, { key: 'daily_brief', planned: 1, published: 1 }], audience_region: 'UK' })
+    expect(bucketSentence(uk)).toBe('Most of it was Business & money — 3 of 4.')
+    const older = window({ pieces_planned: 4, by_bucket: [{ key: 'gcc_hustle', planned: 4, published: 2 }] })
+    expect(bucketSentence(older)).toBe('Everything was GCC hustle.')
+  })
+
+  it('reads the region off a plan context, and says who the morning was judged for', () => {
+    expect(readAudienceRegion({ audience_region: 'UK' })).toBe('UK')
+    expect(readAudienceRegion({ audience_region: 'MARS' })).toBeNull()
+    expect(readAudienceRegion({})).toBeNull()
+    expect(readAudienceLine({ audience_region: 'UK', audience_label: 'Mid-career product and strategy professionals at banks and fintechs', audience_source: 'guideline' }))
+      .toBe('Judged for Mid-career product and strategy professionals at banks and fintechs, in the UK — from your brand book.')
+    expect(readAudienceLine({ audience_region: 'UAE', audience_label: 'UAE residents', audience_source: 'routine' })).toBe('Judged for UAE residents, in the UAE — as you set it on step 1.')
+    expect(readAudienceLine({ audience_region: 'GLOBAL', audience_label: '', audience_source: 'none' })).toBe('Judged for the readers, worldwide.')
+    expect(readAudienceLine({})).toBeNull()
   })
 })

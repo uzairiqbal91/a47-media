@@ -22,6 +22,7 @@ import {
   SOURCE_LABELS,
   shortTime,
   THIN_RUN_BEFORE_WARNING,
+  readAudienceRegion,
   readUnverifiedSocialCount,
   statusLine,
 } from './today-copy'
@@ -131,6 +132,8 @@ export function TodayCard({
   const rejected = useMemo(() => items.filter((item) => item.kind === 'rejected'), [items])
   const parked = useMemo(() => items.filter((item) => item.kind === 'parked'), [items])
   const byId = useMemo(() => new Map(items.map((item) => [item.id, item])), [items])
+  // ENG-642 — the region this plan was judged under. Off the plan, not the routine.
+  const planRegion = readAudienceRegion(plan?.context)
 
   /** Which pick holds each backup, for the swap sheet's "already standing in for…" line. */
   const picksByBackupId = useMemo(() => {
@@ -575,6 +578,7 @@ export function TodayCard({
                 answerable={Boolean(answerable)}
                 deadline={deadline}
                 timezone={plan?.timezone ?? routine.timezone}
+                region={planRegion}
                 willBeHeldOnSilence={heldOnSilence.has(item.id)}
                 swappedInHeadline={
                   item.decision === 'swap' ? swappedIn?.headline ?? 'a backup' : null
@@ -855,6 +859,7 @@ export function TodayCard({
         pick={swapFor ? byId.get(swapFor) ?? null : null}
         backups={backups}
         picksByBackupId={picksByBackupId}
+        region={planRegion}
         onSwap={async (backupId) => {
           const pick = swapFor ? byId.get(swapFor) : null
           if (!pick) return { ok: false, error: DECISIONS_LOCKED }

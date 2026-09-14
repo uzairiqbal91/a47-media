@@ -7,7 +7,7 @@ import {
   SCAN_PLATFORM_SPECS,
   type ScanPlatform,
 } from '@/lib/agent/scan-trending'
-import { loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
+import { loadApprovedEditorialGuideline, loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { generatedContentTitle } from '@/lib/content/article-title'
 import { listFeedArticlesForWorkspace, listWorkspaceFeeds } from '@/lib/feed/workspace-feeds'
@@ -31,6 +31,7 @@ import {
 } from '@/lib/clip-reel/fetch-instagram-clip'
 import type { DailyPlanItemRow, EditorialRoutineRow } from '@/types/database'
 
+import { inferBrandAudience, resolveBrandAudience, type BrandAudience } from './brand-audience'
 import type { MorningFeedRead, MorningUnsearchedPlatform } from './morning-pack'
 import {
   CANDIDATE_SUMMARY_CHARS,
@@ -221,7 +222,7 @@ export async function assembleMorningPack(
   const { routine, planDate, now, planId, attempt } = input
   const sinceIso = new Date(now.getTime() - CANDIDATE_WINDOW_HOURS * 3_600_000).toISOString()
 
-  const [feeds, articles, beat, guardrails, regulated] = await Promise.all([
+  const [feeds, articles, beat, guardrails, regulated, audience] = await Promise.all([
     // Read alongside the articles rather than derived from them: `listFeedArticlesForWorkspace`
     // reads the same small table internally, but only returns the ARTICLES. The feed rows are what
     // carry `last_fetch_status`, and without them "nothing came back" cannot be told apart from
@@ -244,6 +245,7 @@ export async function assembleMorningPack(
       })
       return true
     }),
+    readBrandAudience(client, routine),
   ])
 
   /**
@@ -416,6 +418,7 @@ export async function assembleMorningPack(
   return {
     routineId: routine.id,
     workspaceId: routine.client_workspace_id,
+    audience,
     candidates: originated.candidates.map((candidate) => {
       const headStart = headStarts.get(candidate.id)
       return headStart ? { ...candidate, headStart } : candidate
@@ -924,6 +927,56 @@ async function readRecentPicks(
  * raising the never-approved ops alert every morning for every un-onboarded workspace would bury
  * the alert that means something.
  */
+/**
+ * ENG-642 — who this newsroom writes for, resolved the way step 1 resolves it.
+ *
+ * The saved answer wins (`editorial_routines.audience_region/label`); with nothing saved, the same
+ * inference the setup screen shows — the lens, then the brand book's tier-1 sources, then the
+ * time zone — so the region a client sees on step 1 is the region the morning runs with. One
+ * known difference: step 1 reads the brand book's LIVE version and the morning reads the APPROVED
+ * one, like every other morning read of it. They disagree only while an edit to the tier-1 sources
+ * awaits approval AND the client has never saved a region; the plan records `audience_source` so
+ * that case is diagnosable from the row.
+ *
+ * ONE `loadBrandIdentity` call, which returns the lens payload AND the approved guideline's payload
+ * from the same read (its docblock: "a second read is a second version"). `alertNeverApproved` is
+ * OFF for the same reason `loadWorkspaceBeat` turns it off: a morning is a read, and raising the
+ * "generation ran without the approved guideline" alert every day for an un-onboarded workspace
+ * would be noise the alert was not built for.
+ *
+ * NEVER THROWS. With nothing readable the inference falls to the routine's time zone — for every
+ * live UAE routine that is Asia/Dubai, i.e. the same UAE rulebook as before — and the error is
+ * logged. Silently running a brand as a different region is the failure this guards against, so
+ * the fallback prefers the brand's own saved answer over anything inferred.
+ */
+async function readBrandAudience(
+  client: SupabaseClient,
+  routine: EditorialRoutineRow,
+): Promise<BrandAudience> {
+  const timezone = routine.timezone ?? null
+  try {
+    const brand = await loadBrandIdentity(routine.client_workspace_id, client, {
+      withImageBranding: false,
+      suppressGuidelineApprovalAlert: true,
+    })
+    const inferred = inferBrandAudience({
+      lensPayload: brand.lensPayload,
+      guidelinePayload: (brand.editorialGuidelineResult.guideline?.payload ?? null) as Record<string, unknown> | null,
+      timezone,
+    })
+    return resolveBrandAudience(routine, inferred)
+  } catch (error) {
+    console.error('[morning-pack] brand audience read failed; falling back to the time zone', {
+      workspaceId: routine.client_workspace_id,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return resolveBrandAudience(
+      routine,
+      inferBrandAudience({ lensPayload: null, guidelinePayload: null, timezone }),
+    )
+  }
+}
+
 async function readGuidelineGuardrails(
   client: SupabaseClient,
   workspaceId: string,

@@ -52,6 +52,7 @@ import {
   type AudienceSource,
 } from '@/lib/editorial/brand-audience'
 import { joinPlainList } from '@/lib/editorial/routine-review'
+import { FEED_JURISDICTION_GLOBAL, feedPoolTagForRegion } from '@/lib/feed/sources'
 import type { RoutineSetupContext } from '@/lib/editorial/routine-setup'
 import {
   draftSuggestions,
@@ -385,8 +386,8 @@ export interface StepReadingProps extends StepProps {
  * ENG-638 — the labels say what the choice DOES, not where the paper is from. They read "A UAE
  * paper of record / UAE lifestyle or listings / An international wire" until 2026-09-14, and only
  * the first put a publication in the story pool — so THR's Hollywood trades are stored on
- * production as `jurisdiction: 'UAE'`, the only answer that worked. The pool tag itself moves to
- * the brand's region in U4 (ENG-642); this is the words.
+ * production as `jurisdiction: 'UAE'`, the only answer that worked. ENG-642 moved the pool tag to
+ * the brand's region; see the `jurisdiction` note in `submitFeed`.
  */
 const FEED_KIND_CHOICES: {
   value: 'tier1' | 'tier2' | 'global'
@@ -506,16 +507,17 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
       name: name.trim(),
       feedUrl: url.trim(),
       tier: feedKind,
-      // Only the GLOBAL answer names a jurisdiction. "Not global" is not the same claim as "UAE":
-      // the tag is a POOL BOUNDARY, and hardcoding `'UAE'` here would tag a non-AE client's own
-      // local paper with a jurisdiction their feed-build never selects — accepted, ingesting
-      // nightly, producing zero idea cards, silently. Left off, the server derives it from the
-      // workspace's own jurisdiction, which is the value the read side translates against.
+      // The tag is a POOL BOUNDARY, not a label. A world feed matches no pool; a main or lifestyle
+      // paper takes the brand's own pool tag (ENG-642) — UAE for a UAE brand, GLOBAL for anyone
+      // else. Until 2026-09-14 this was left to the server, which derived it from the compliance
+      // code and answered UAE for every unregulated brand: THR's Hollywood trades were stored as
+      // UAE and sat in a Gulf broker's idea-card pool. The region comes from the draft, because the
+      // draft is what Save writes.
       //
       // Tier and jurisdiction still co-vary for a hand-added feed because the client is answering
       // ONE question. They are separate axes on the SHIPPED list — ENG-559 has four regional feeds
       // that are tier1 and GLOBAL — and nothing here stops a suggestion using them independently.
-      jurisdiction: feedKind === 'global' ? 'GLOBAL' : undefined,
+      jurisdiction: feedKind === 'global' ? FEED_JURISDICTION_GLOBAL : feedPoolTagForRegion(draft.audienceRegion),
     })
     setAdding(false)
     const attempted = { name: name.trim(), url: url.trim() }

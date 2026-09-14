@@ -58,6 +58,7 @@ function pack(over: Partial<MorningPack> = {}): MorningPack {
   return {
     routineId: 'routine-1',
     workspaceId: 'ws-1',
+    audience: { region: 'UAE', label: 'UAE residents', source: 'lens' },
     candidates: [candidate('c1'), candidate('c2'), candidate('c3'), candidate('c4')],
     leads: [],
     footage: [],

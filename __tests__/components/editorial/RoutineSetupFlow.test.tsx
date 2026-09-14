@@ -566,6 +566,9 @@ describe('every step shows what the platform already knows', () => {
 
     expect(await screen.findByText('Added: Bloomberg (Markets), from bloomberg.com.')).toBeInTheDocument()
     expect(screen.queryByText('Couldn’t read')).not.toBeInTheDocument()
+    // A UAE brand's main paper goes into the UAE pool — the tag this fixture's region decides.
+    const post = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/feeds') && init?.method === 'POST')!
+    expect(JSON.parse(post[1].body as string)).toMatchObject({ jurisdiction: 'UAE' })
   })
 
   it('⚠ "Couldn’t read" lists only the sites THIS client pasted, with the reason (ENG-638)', async () => {
@@ -1212,6 +1215,22 @@ describe('step 2 recommends what to read, from the beat as typed (ENG-610)', () 
       ],
     })
   }
+
+  it('⚠ a paper a UK brand pastes is tagged GLOBAL, never UAE — the pool boundary follows the region (ENG-642)', async () => {
+    mockFetch(fintechFutures())
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'What to read' })
+
+    fireEvent.change(screen.getByLabelText('Publication name'), { target: { value: 'City A.M.' } })
+    fireEvent.change(screen.getByLabelText('Feed link'), { target: { value: 'https://www.cityam.com/feed/' } })
+    fireEvent.click(screen.getByRole('button', { name: /Add publication/ }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) => String(url).endsWith('/feeds') && init?.method === 'POST')).toBe(true))
+
+    const post = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/feeds') && init?.method === 'POST')!
+    expect(JSON.parse(post[1].body as string)).toMatchObject({ tier: 'tier1', jurisdiction: 'GLOBAL' })
+  })
 
   it('⚠ add "football and the Premier League" on step 1 → The Guardian\'s Premier League feed is on step 2, ticked, with its reason — before any save', async () => {
     mockFetch(fintechFutures())

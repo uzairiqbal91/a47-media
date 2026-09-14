@@ -1,4 +1,5 @@
 import type { EditorialRoutineRow } from '@/types/database'
+import type { BrandAudience } from './brand-audience'
 import type { UnreportedStory } from './social-origin'
 import type { HeadStart, ResolvedLead } from './watched-story-leads'
 
@@ -258,6 +259,13 @@ export interface MorningPack {
 
   routineId: string
   workspaceId: string
+  /**
+   * ENG-642 — who this newsroom writes for and where: the saved answer from step 1, else the
+   * inference from the lens and brand book (U2). The system prompt's place-and-readers lines are
+   * rendered from it, and it is recorded on the plan so the card labels a day the way the run
+   * judged it, not the way the routine reads after a later edit.
+   */
+  audience: BrandAudience
   candidates: MorningCandidate[]
   leads: MorningLead[]
   footage: MorningFootageCandidate[]

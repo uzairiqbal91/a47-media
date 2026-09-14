@@ -9,6 +9,7 @@ const listFeedArticlesForWorkspace = vi.fn()
 const scanTrendingForWorkspace = vi.fn()
 const loadWorkspaceBeat = vi.fn()
 const loadApprovedEditorialGuideline = vi.fn()
+const loadBrandIdentity = vi.fn()
 const isRegulatedWorkspace = vi.fn()
 
 vi.mock('@/lib/feed/workspace-feeds', () => ({
@@ -23,6 +24,7 @@ vi.mock('@/lib/agent/workspace-beat-loader', () => ({
 }))
 vi.mock('@/lib/brand/brand-identity', () => ({
   loadApprovedEditorialGuideline: (...args: unknown[]) => loadApprovedEditorialGuideline(...args),
+  loadBrandIdentity: (...args: unknown[]) => loadBrandIdentity(...args),
 }))
 vi.mock('@/lib/ingest/instagram-account-posts', () => ({
   listRecentPostsForAccount: vi.fn(async () => []),
@@ -162,6 +164,10 @@ beforeEach(() => {
   scanTrendingForWorkspace.mockResolvedValue(scanOk(0, { status: 'nothing_found', topics: [] }))
   loadWorkspaceBeat.mockResolvedValue('UAE business and daily life')
   loadApprovedEditorialGuideline.mockResolvedValue({ outcome: 'none', guideline: null })
+  loadBrandIdentity.mockResolvedValue({
+    lensPayload: { card_summary: { audience: 'South Asian and multi-national expats in UAE', summary: '', topics: '[]' } },
+    editorialGuidelineResult: { outcome: 'none', guideline: null },
+  })
   isRegulatedWorkspace.mockResolvedValue(false)
 })
 
@@ -902,6 +908,7 @@ describe('assessPackThinness — three different screens, not one', () => {
   const base = {
     routineId: 'r',
     workspaceId: 'w',
+    audience: { region: 'UAE' as const, label: 'UAE residents', source: 'lens' as const },
     candidates: [],
     leads: [],
     footage: [],
@@ -1243,5 +1250,31 @@ describe('an unreadable account records WHY, for whoever has to diagnose it (ENG
   it('stays absent when every account read', () => {
     const parsed = planScanSummarySchema.parse({ platform: 'instagram_watch', status: 'found' })
     expect(parsed.unreadable).toBeUndefined()
+  })
+})
+
+describe('assembleMorningPack — the brand audience (ENG-642)', () => {
+  it('reads the lens once, with the never-approved alert OFF, and carries the inference on the pack', async () => {
+    const pack = await assembleMorningPack(stubClient(), { routine: routine(), planDate: '2026-09-14', now: NOW, planId: 'plan-1', attempt: 1 })
+    expect(pack.audience).toEqual({ region: 'UAE', label: 'South Asian and multi-national expats in UAE', source: 'lens' })
+    expect(loadBrandIdentity).toHaveBeenCalledTimes(1)
+    expect(loadBrandIdentity.mock.calls[0][2]).toMatchObject({ withImageBranding: false, suppressGuidelineApprovalAlert: true })
+  })
+
+  it('the saved answer on the routine wins over the inference', async () => {
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({ audience_region: 'UK', audience_label: 'UK and global fintech professionals' } as Partial<EditorialRoutineRow>),
+      planDate: '2026-09-14', now: NOW, planId: 'plan-1', attempt: 1,
+    })
+    expect(pack.audience).toEqual({ region: 'UK', label: 'UK and global fintech professionals', source: 'routine' })
+  })
+
+  it('⚠ a failed brand read falls back to the time zone and never throws — Asia/Dubai stays the UAE rulebook', async () => {
+    loadBrandIdentity.mockRejectedValue(new Error('brand store down'))
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const pack = await assembleMorningPack(stubClient(), { routine: routine({ timezone: 'Asia/Dubai' }), planDate: '2026-09-14', now: NOW, planId: 'plan-1', attempt: 1 })
+    expect(pack.audience).toEqual({ region: 'UAE', label: 'Readers in the UAE', source: 'timezone' })
+    expect(errors).toHaveBeenCalledWith('[morning-pack] brand audience read failed; falling back to the time zone', expect.objectContaining({ workspaceId: 'ws-1' }))
+    errors.mockRestore()
   })
 })

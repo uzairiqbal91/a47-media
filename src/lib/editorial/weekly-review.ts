@@ -138,6 +138,8 @@ interface Tally {
   gates: Map<string, number>
   mismatches: { plan_date: string; headline: string; planned: string | null; delivered: string | null }[]
   runs: Map<string, { succeeded: number; failed: number; skipped: number; running: number }>
+  /** ENG-642 — the region off the newest plan's context seen so far, for the bucket labels. */
+  audienceRegion: string | null
   credits: number
   vendorUsd: number
   vendorCalls: number
@@ -174,6 +176,7 @@ function emptyTally(): Tally {
     gates: new Map(),
     mismatches: [],
     runs: new Map(),
+    audienceRegion: null,
     credits: 0,
     vendorUsd: 0,
     vendorCalls: 0,
@@ -222,6 +225,11 @@ export function medianOf(values: readonly number[]): number | null {
 /** One plan's days-side counters. */
 function tallyPlan(tally: Tally, plan: DailyPlanRow): void {
   tally.days_planned += 1
+  // Plans arrive newest first, so the first region seen is the newest plan's.
+  if (tally.audienceRegion === null) {
+    const region = (plan.context as { audience_region?: unknown } | null)?.audience_region
+    if (typeof region === 'string' && region) tally.audienceRegion = region
+  }
   if (plan.proposed_at) tally.days_proposed += 1
   if (plan.status === 'empty' || plan.thin_day) tally.days_empty += 1
   if (plan.status === 'failed') tally.days_failed += 1
@@ -366,6 +374,7 @@ function finaliseWindow(tally: Tally, from: string, to: string): WeeklyReviewWin
     pieces_swapped_in: tally.pieces_swapped_in,
     pieces_cancelled: tally.pieces_cancelled,
     pieces_in_flight: tally.pieces_in_flight,
+    audience_region: tally.audienceRegion,
     by_bucket: [...tally.bucket.entries()]
       .map(([key, counts]) => ({ key, ...counts }))
       .sort((a, b) => b.planned - a.planned || a.key.localeCompare(b.key)),

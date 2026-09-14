@@ -1,6 +1,7 @@
 'use client'
 
 import { useRef, useState } from 'react'
+import type { AudienceRegion } from '@/lib/editorial/brand-audience'
 import { Loader2 } from 'lucide-react'
 
 import type { DailyPlanItemRow } from '@/types/database'
@@ -93,6 +94,7 @@ export function TodayPickCard({
   answerable,
   deadline,
   timezone,
+  region,
   willBeHeldOnSilence,
   swappedInHeadline,
   busy,
@@ -108,6 +110,8 @@ export function TodayPickCard({
   /** `HH:MM` in the routine's zone, for the footage sentence's "before 11:00". */
   deadline: string | null
   timezone: string
+  /** ENG-642 — the region the plan was made under; null for older plans (read as the UAE). */
+  region: AudienceRegion | null
   /** From `decideConfirmation`, not from `risk_flag` — the cap holds pieces that carry no flag. */
   willBeHeldOnSilence: boolean
   /** Set on a pick whose decision is `swap`: the backup now standing in for it. */
@@ -139,7 +143,7 @@ export function TodayPickCard({
   const fileRef = useRef<HTMLInputElement | null>(null)
 
   const footage = readFootage(item.material)
-  const bucket = bucketLabel(item.bucket)
+  const bucket = bucketLabel(item.bucket, region)
   const slot = shortTime(item.slot_time)
   const execution = executionSentence(item, timezone)
   const mismatch = formatMismatchSentence(item)

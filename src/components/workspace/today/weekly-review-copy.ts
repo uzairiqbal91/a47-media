@@ -2,6 +2,7 @@ import type { WeeklyReviewPiece, WeeklyReviewReport, WeeklyReviewWindow } from '
 
 import {
   bucketLabel,
+  readAudienceRegion,
   formatLabel,
   HELD_REASON_SENTENCES,
   planDateShort,
@@ -270,7 +271,7 @@ export function formatFallbackSentence(entry: {
 export function bucketSentence(week: WeeklyReviewWindow): string | null {
   const top = week.by_bucket[0]
   if (!top || week.pieces_planned === 0) return null
-  const label = bucketLabel(top.key) ?? top.key
+  const label = bucketLabel(top.key, readAudienceRegion(week)) ?? top.key
   if (week.by_bucket.length === 1) {
     return `Everything was ${label}.`
   }
