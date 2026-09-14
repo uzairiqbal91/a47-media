@@ -40,13 +40,20 @@ describe('nav partition', () => {
   })
 
   it('does not expose account destinations in the mobile More drawer', () => {
-    expect(partitionNavItems(false).overflow).toEqual([])
+    const labels = partitionNavItems(false).overflow.map((item) => item.label)
+    expect(labels).not.toContain('Settings')
+    expect(labels).not.toContain('Help Center')
   })
 
-  it('moves Mission Control into More for staff and withholds it otherwise', () => {
+  it('moves role-correct Mission Control into More for both roles', () => {
     expect(partitionNavItems(true).pinned.map((i) => i.label)).not.toContain('Mission Control')
-    expect(partitionNavItems(true).overflow.map((i) => i.label)).toContain('Mission Control')
+    expect(partitionNavItems(true).overflow).toContainEqual(
+      expect.objectContaining({ label: 'Mission Control', href: '/mission-control' })
+    )
     expect(partitionNavItems(false).pinned.map((i) => i.label)).not.toContain('Mission Control')
+    expect(partitionNavItems(false).overflow).toContainEqual(
+      expect.objectContaining({ label: 'Mission Control', href: '/mission-control/preview' })
+    )
   })
 
   it('loses no destination in the split', () => {
@@ -62,10 +69,12 @@ describe('nav partition', () => {
 })
 
 describe('AE8 — the gated-route allowlist covers every non-staff destination', () => {
-  it('allows every href the bar and its More sheet expose to a default user', () => {
+  it('allows every dashboard href the bar exposes to a default user', () => {
     const { pinned, overflow } = partitionNavItems(false)
 
     for (const item of [...pinned, ...overflow]) {
+      if (!item.href.startsWith('/dashboard')) continue
+
       const allowed = ALLOWED_ROUTES_FOR_GATED_USERS.some(
         (route) => item.href === route || item.href.startsWith(route + '/')
       )
@@ -75,9 +84,7 @@ describe('AE8 — the gated-route allowlist covers every non-staff destination',
     }
   })
 
-  it('leaves Mission Control out — it is gated server-side on is_staff, outside /dashboard', () => {
-    // R20 excludes it deliberately: the client route guard only ever sees /dashboard
-    // paths, so allowlisting /mission-control would be theatre.
+  it('leaves the staff Mission Control route out — the client route guard only covers /dashboard', () => {
     expect(ALLOWED_ROUTES_FOR_GATED_USERS).not.toContain('/mission-control')
   })
 })
@@ -176,15 +183,24 @@ describe('MobileTabBar', () => {
     expect(within(sheet).queryByRole('link', { name: /Help Center/ })).not.toBeInTheDocument()
   })
 
-  it('reserves More for the staff-only Mission Control destination', async () => {
+  it('keeps role-correct Mission Control in More', async () => {
     const { unmount } = render(<MobileTabBar isStaff />)
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
     const staffSheet = await screen.findByRole('dialog')
-    expect(within(staffSheet).getByRole('link', { name: /Mission Control/ })).toBeInTheDocument()
+    expect(within(staffSheet).getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
+      'href',
+      '/mission-control'
+    )
     unmount()
 
     render(<MobileTabBar isStaff={false} />)
-    expect(screen.queryByRole('button', { name: 'More' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'More' }))
+    const previewSheet = await screen.findByRole('dialog')
+    expect(within(previewSheet).getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
+      'href',
+      '/mission-control/preview'
+    )
+    expect(within(previewSheet).queryByText('Preview')).not.toBeInTheDocument()
   })
 
   it('closes the More sheet on a route change', async () => {

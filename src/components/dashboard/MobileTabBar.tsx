@@ -22,7 +22,9 @@ function isRouteActive(pathname: string | null, href: string): boolean {
   // The Mission Control tab also covers `/w/*` (ENG-436): from a phone, the launchpad and the client
   // workspace you launched into are one place. The rule lives in `nav-items.ts` rather than in the
   // shared `isDashboardRouteActive`, so the desktop sidebar's highlighting is untouched.
-  if (href === '/mission-control') return isMissionControlTabActive(pathname)
+  if (href === '/mission-control' || href === '/mission-control/preview') {
+    return isMissionControlTabActive(pathname)
+  }
   return isDashboardRouteActive(pathname, href)
 }
 

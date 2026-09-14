@@ -4,10 +4,8 @@
  * Lives here rather than inside `NavSheetContent` (a `'use client'` module) so server-side
  * consumers can read the live nav without dragging a client component across the boundary.
  *
- * Two-tier persona model (dashboard-consolidation, Jul 2026):
- *   - Every user sees `navItems`.
- *   - Staff additionally see `staffOnlyNavItems`, keyed on `is_staff` ALONE, independent of the
- *     dormant `full_platform_access` flag.
+ * Role-aware navigation keeps the shared creator rows intact while giving Mission Control a
+ * role-correct destination.
  */
 import {
   HelpCircle,
@@ -23,6 +21,7 @@ export interface NavItem {
   label: string
   href: string
   icon: LucideIcon
+  badge?: 'Preview'
 }
 
 /**
@@ -39,10 +38,29 @@ export const accountMenuItems = [
   { label: 'Help Center', href: '/dashboard/help', icon: HelpCircle },
 ] as const
 
-/** Staff-only nav entries — appended to the visible list when `isStaff` is true. */
-export const staffOnlyNavItems: readonly NavItem[] = [
-  { label: 'Mission Control', href: '/mission-control', icon: LayoutDashboard },
-]
+/** The live Mission Control destination used for staff. */
+const staffMissionControlNavItem: NavItem = {
+  label: 'Mission Control',
+  href: '/mission-control',
+  icon: LayoutDashboard,
+}
+
+/** The single role-aware primary-navigation model consumed by desktop and mobile chrome. */
+export function navItemsForRole(isStaff: boolean): readonly NavItem[] {
+  const missionControl = isStaff
+    ? staffMissionControlNavItem
+    : {
+        label: 'Mission Control',
+        href: '/mission-control/preview',
+        icon: LayoutDashboard,
+        badge: 'Preview' as const,
+      }
+
+  return [...navItems, missionControl]
+}
+
+/** Staff-only contextual navigation retained for help content. */
+export const staffOnlyNavItems: readonly NavItem[] = [staffMissionControlNavItem]
 
 /** The direct destinations pinned ahead of the fourth, More tab on mobile. */
 export const PINNED_NAV_HREFS: readonly string[] = [
@@ -55,9 +73,9 @@ export function partitionNavItems(isStaff: boolean): {
   pinned: NavItem[]
   overflow: NavItem[]
 } {
-  // Account destinations remain in the account menu. More is reserved for the
-  // staff-only workbench destination, rather than duplicating Settings and Help.
-  const all = isStaff ? [...navItems, ...staffOnlyNavItems] : [...navItems]
+  // Account destinations remain in the account menu. More holds Mission Control
+  // for both roles, rather than duplicating Settings and Help.
+  const all = navItemsForRole(isStaff)
 
   return {
     pinned: PINNED_NAV_HREFS.map((href) => all.find((item) => item.href === href)).filter(

@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/tooltip'
 // The nav arrays live in a plain data module so server-side consumers can read the live nav
 // without importing this `'use client'` component.
-import { navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
+import { navItemsForRole } from '@/lib/dashboard/nav-items'
 import { DEFAULT_DASHBOARD_ROUTE, isDashboardRouteActive } from '@/lib/dashboard/routes'
 
 function isRouteActive(pathname: string | null, href: string): boolean {
@@ -28,7 +28,7 @@ interface NavSheetContentProps {
   isStaff?: boolean
 }
 
-/** Staff get one additional primary destination without changing the creator rows. */
+/** Every role gets Mission Control without changing the shared creator rows. */
 export function NavSheetContent({
   onClose,
   showLabels = true,
@@ -37,7 +37,7 @@ export function NavSheetContent({
   isStaff = false,
 }: NavSheetContentProps) {
   const pathname = usePathname()
-  const visibleNavItems = isStaff ? [...navItems, ...staffOnlyNavItems] : navItems
+  const visibleNavItems = navItemsForRole(isStaff)
 
   return (
     <TooltipProvider delayDuration={150}>
@@ -83,6 +83,11 @@ export function NavSheetContent({
                     >
                       <Icon className="h-5 w-5 flex-shrink-0" aria-hidden="true" />
                       {showLabels && <span className="whitespace-nowrap">{item.label}</span>}
+                      {showLabels && item.badge && (
+                        <span className="ml-auto rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                          {item.badge}
+                        </span>
+                      )}
                     </Link>
                   </TooltipTrigger>
                   {!showLabels && <TooltipContent side="right">{item.label}</TooltipContent>}

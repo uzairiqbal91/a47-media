@@ -1,11 +1,9 @@
 /**
- * U1 — the two-tier sidebar (dashboard-consolidation). The load-bearing regression: the staff Mission
- * Control entry is keyed on `isStaff` ALONE, independent of the now-dormant `full_platform_access`
- * flag — a staff account with a false flag must still see Mission Control. And the retired ops entries
- * (Dashboard / Create / Templates / Automations / Clients) are gone for everyone.
+ * The load-bearing regression: both roles see Mission Control at their role-correct destination,
+ * while the retired ops entries (Dashboard / Create / Templates / Automations / Clients) remain gone.
  */
 import { beforeEach, describe, it, expect, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { NavSheetContent } from '../NavSheetContent'
 
 let pathname = '/dashboard'
@@ -32,7 +30,9 @@ describe('NavSheetContent — simplified navigation', () => {
     expect(screen.getByRole('link', { name: 'Home' })).toHaveAttribute('href', '/dashboard')
     expect(screen.getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page')
     expect(screen.queryByRole('link', { name: 'Help Center' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'Mission Control' })).not.toBeInTheDocument()
+    const missionControl = screen.getByRole('link', { name: /Mission Control/ })
+    expect(missionControl).toHaveAttribute('href', '/mission-control/preview')
+    expect(within(missionControl).getByText('Preview')).toBeInTheDocument()
 
     for (const label of REMOVED_FROM_SIDEBAR) {
       expect(screen.queryByRole('link', { name: label })).not.toBeInTheDocument()
@@ -53,9 +53,28 @@ describe('NavSheetContent — simplified navigation', () => {
     expect(screen.getByRole('link', { name: 'Home' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Create' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Library' })).toBeInTheDocument()
+    expect(screen.queryByText('Preview')).not.toBeInTheDocument()
   })
 
-  it('adds staff Mission Control as the fourth primary row', () => {
+  it('shows the preview destination to non-staff', () => {
+    render(<NavSheetContent isStaff={false} />)
+
+    const link = screen.getByRole('link', { name: /Mission Control/ })
+    expect(link).toHaveAttribute('href', '/mission-control/preview')
+    expect(within(link).getByText('Preview')).toBeInTheDocument()
+  })
+
+  it('keeps the live destination for staff', () => {
+    render(<NavSheetContent isStaff />)
+
+    expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
+      'href',
+      '/mission-control'
+    )
+    expect(screen.queryByText('Preview')).not.toBeInTheDocument()
+  })
+
+  it('adds role-correct Mission Control as the fourth primary row', () => {
     render(<NavSheetContent isStaff />)
 
     const navLinks = screen
@@ -86,5 +105,22 @@ describe('NavSheetContent — simplified navigation', () => {
 
     expect(screen.getByRole('link', { name: 'Create' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Home' })).not.toHaveAttribute('aria-current')
+  })
+
+  it('marks nested preview routes active without matching the mission-controlx prefix trap', () => {
+    pathname = '/mission-control/preview/clients/acme'
+    const { rerender } = render(<NavSheetContent isStaff={false} />)
+
+    expect(screen.getByRole('link', { name: /Mission Control/ })).toHaveAttribute(
+      'aria-current',
+      'page'
+    )
+
+    pathname = '/mission-controlx'
+    rerender(<NavSheetContent isStaff={false} />)
+
+    expect(screen.getByRole('link', { name: /Mission Control/ })).not.toHaveAttribute(
+      'aria-current'
+    )
   })
 })
