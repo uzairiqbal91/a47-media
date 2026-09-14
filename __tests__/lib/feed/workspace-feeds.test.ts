@@ -23,6 +23,7 @@ import {
   feedTierForSlug,
   listFeedArticlesForWorkspace,
   listWorkspaceFeeds,
+  recordFeedAddRefusal,
   removeWorkspaceFeed,
   setWorkspaceFeedEnabled,
   stampWorkspaceFeedFetch,
@@ -232,6 +233,41 @@ describe('addWorkspaceFeed — following a page to its feed', () => {
     if (result.ok) throw new Error('unreachable')
     expect(result.reason).toMatch(/points at a feed we couldn’t use/i)
     expect(result.reason).not.toMatch(/couldn’t find a feed on this page/i)
+  })
+})
+
+describe('recordFeedAddRefusal — the count that gates the front-page reader (ENG-646)', () => {
+  it('writes the host and the code, never the address', async () => {
+    const client = fakeClient({})
+    await recordFeedAddRefusal(client, {
+      workspaceId: WS,
+      feedUrl: 'https://www.fintechfutures.com/search?q=revolut&session=abc123',
+      code: 'unreachable',
+    })
+    expect(client.inserted).toEqual([{ client_workspace_id: WS, host: 'fintechfutures.com', code: 'unreachable' }])
+  })
+
+  it('records only a site we could not read — not a bad address, a duplicate, or our own failure', async () => {
+    const client = fakeClient({})
+    for (const code of ['invalid_url', 'duplicate', 'store_failed'] as const) {
+      await recordFeedAddRefusal(client, { workspaceId: WS, feedUrl: 'https://paper.test/feed', code })
+    }
+    await recordFeedAddRefusal(client, { workspaceId: WS, feedUrl: 'not a url', code: 'not_a_feed' })
+    expect(client.inserted).toHaveLength(0)
+    for (const code of ['not_a_feed', 'empty_feed', 'frozen_feed'] as const) {
+      await recordFeedAddRefusal(client, { workspaceId: WS, feedUrl: 'https://paper.test/feed', code })
+    }
+    expect(client.inserted.map((row) => (row as { code: string }).code)).toEqual(['not_a_feed', 'empty_feed', 'frozen_feed'])
+  })
+
+  it('never throws — a failed count must not turn a 422 into a 500', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const client = fakeClient({ workspace_feed_add_refusals: { data: null, error: { message: 'permission denied' } } })
+    await expect(
+      recordFeedAddRefusal(client, { workspaceId: WS, feedUrl: 'https://paper.test/', code: 'empty_feed' }),
+    ).resolves.toBeUndefined()
+    expect(warn).toHaveBeenCalledWith('[feeds] refusal not recorded', expect.objectContaining({ host: 'paper.test' }))
+    warn.mockRestore()
   })
 })
 
