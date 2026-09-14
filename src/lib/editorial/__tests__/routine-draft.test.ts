@@ -66,6 +66,10 @@ function context(overrides: Partial<RoutineSetupContext> = {}): RoutineSetupCont
     routine: null,
     beat: 'UAE business and fintech · Readers: founders and finance teams',
     primaryBeats: ['UAE business'],
+    audience: {
+      resolved: { region: 'UAE', label: 'UAE residents', source: 'lens' },
+      inferred: { region: 'UAE', label: 'UAE residents', source: 'lens' },
+    },
     suggestions: SUGGESTIONS,
     customFeeds: [],
     tier1Publications: [],
@@ -323,6 +327,35 @@ describe('the review and the save read the SAME object', () => {
   it('calls a workspace with no routine active, because it is about to be', () => {
     const fresh = context()
     expect(draftToReviewInput(draftFromContext(fresh), fresh).status).toBe('active')
+  })
+})
+
+describe('the audience on the draft (ENG-641)', () => {
+  it('pre-fills from the RESOLVED audience — the saved answer, else the inference — on both branches', () => {
+    const ctx = context({
+      audience: {
+        resolved: { region: 'UK', label: 'Product people at banks', source: 'routine' },
+        inferred: { region: 'MY', label: 'Founders', source: 'timezone' },
+      },
+    })
+    expect(draftFromContext(ctx)).toMatchObject({ audienceLabel: 'Product people at banks', audienceRegion: 'UK' })
+    expect(draftFromContext({ ...ctx, routine: routine() })).toMatchObject({ audienceLabel: 'Product people at banks', audienceRegion: 'UK' })
+  })
+
+  it('sends both halves on Save, so what the client was shown is what is stored', () => {
+    const body = draftToRequestBody({ ...draftFromContext(context()), audienceLabel: 'Traders', audienceRegion: 'US' })
+    expect(body).toMatchObject({ audience_label: 'Traders', audience_region: 'US' })
+  })
+
+  it('"start again" goes back to the INFERENCE, not the last edit', () => {
+    const ctx = context({
+      routine: routine(),
+      audience: {
+        resolved: { region: 'US', label: 'Traders', source: 'routine' },
+        inferred: { region: 'UAE', label: 'UAE residents', source: 'lens' },
+      },
+    })
+    expect(draftForStartOver(ctx)).toMatchObject({ audienceLabel: 'UAE residents', audienceRegion: 'UAE' })
   })
 })
 

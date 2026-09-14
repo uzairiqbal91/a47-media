@@ -25,6 +25,7 @@ import { z } from 'zod'
 
 import type { EditorialRoutineRow } from '@/types/database'
 
+import { AUDIENCE_LABEL_MAX_CHARS, AUDIENCE_REGIONS, type AudienceRegion } from './brand-audience'
 import {
   formatPreferencesSchema,
   offLimitsSchema,
@@ -100,6 +101,13 @@ export interface RoutineDraft {
    * publishing for a client who had deliberately stopped it.
    */
   publishEnabled: boolean
+  /**
+   * ENG-641 — who this newsroom writes for, and where. Pre-filled from the context's RESOLVED
+   * audience (the saved answer, else the inference) so the screen always shows something true, and
+   * sent back on Save — so a client who never touched it saves exactly what they were shown.
+   */
+  audienceLabel: string
+  audienceRegion: AudienceRegion
 }
 
 /**
@@ -164,6 +172,8 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
       deadlineTime: ROUTINE_DEFAULTS.deadline_time,
       slotTimes: [...ROUTINE_DEFAULTS.slot_times],
       publishEnabled: ROUTINE_DEFAULTS.publish_enabled,
+      audienceLabel: context.audience.resolved.label,
+      audienceRegion: context.audience.resolved.region,
     }
   }
 
@@ -205,6 +215,8 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
     deadlineTime: displayTime(routine.deadline_time),
     slotTimes: (routine.slot_times ?? []).map(displayTime),
     publishEnabled: routine.publish_enabled,
+    audienceLabel: context.audience.resolved.label,
+    audienceRegion: context.audience.resolved.region,
   }
 }
 
@@ -248,6 +260,9 @@ export function draftForStartOver(context: RoutineSetupContext): RoutineDraft {
     // default" and names exactly two exceptions; the beat going stale is the case the button exists
     // for, and a client who pressed it found their old beat still typed in on step 1.
     primaryBeats: [],
+    // ENG-641 — likewise: "start again" means back to what the brand book says, not the last edit.
+    audienceLabel: context.audience.inferred.label,
+    audienceRegion: context.audience.inferred.region,
     offLimitsExtra: '',
     // Carried, not defaulted. See the docblock — this list is a licence record.
     clearedFootage: current?.clearedFootage ?? [],
@@ -332,6 +347,8 @@ export function draftToReviewInput(
     feedNames: draftFeedNames(draft, context),
     scanPlatforms: context.routine?.scan_platforms ?? [...ROUTINE_DEFAULTS.scan_platforms],
     primaryBeats: draft.primaryBeats,
+    audienceLabel: draft.audienceLabel,
+    audienceRegion: draft.audienceRegion,
     instagramConnected: context.instagramConnected,
     publishEnabled: draft.publishEnabled,
     hasGuideline: context.hasGuideline,
@@ -350,6 +367,8 @@ export function draftToRequestBody(
     slot_times: draft.slotTimes,
     max_pieces: draft.maxPieces,
     weekend_max_pieces: draft.weekendMaxPieces,
+    audience_label: draft.audienceLabel,
+    audience_region: draft.audienceRegion,
     publish_enabled: draft.publishEnabled,
     prefer_clip_reel: draft.preferClipReel,
     off_limits: draft.offLimits,
@@ -455,6 +474,8 @@ const storedFieldsSchema = z
     deadlineTime: timeOfDaySchema.optional(),
     slotTimes: z.array(timeOfDaySchema).optional(),
     publishEnabled: z.boolean().optional(),
+    audienceLabel: z.string().min(1).max(AUDIENCE_LABEL_MAX_CHARS).optional(),
+    audienceRegion: z.enum(AUDIENCE_REGIONS).optional(),
   })
   .partial()
 

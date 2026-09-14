@@ -47,6 +47,7 @@ import {
   WATCHED_ACCOUNT_PLATFORMS,
   type RoutinePatch,
 } from '@/lib/editorial/types'
+import { AUDIENCE_LABEL_MAX_CHARS, AUDIENCE_REGIONS } from '@/lib/editorial/brand-audience'
 import { OFF_LIMITS_EXTRA_MAX_CHARS } from '@/lib/editorial/off-limits'
 
 export const dynamic = 'force-dynamic'
@@ -139,6 +140,10 @@ const bodySchema = z
     slot_times: z.array(timeOfDaySchema).min(1).max(4),
     max_pieces: z.number().int().min(1).max(4),
     weekend_max_pieces: z.number().int().min(0).max(4),
+    // ENG-641 — step 1's "Your audience". Optional on the wire so a client that never opened the
+    // edit sends nothing and the routine keeps reading the inference; `null` clears a saved answer.
+    audience_label: z.string().trim().min(1).max(AUDIENCE_LABEL_MAX_CHARS).nullish(),
+    audience_region: z.enum(AUDIENCE_REGIONS).nullish(),
     publish_enabled: z.boolean(),
     prefer_clip_reel: z.boolean(),
     // All four classes, always. `offLimitsSchema` defaults a missing one to TRUE (off limits), so a
@@ -245,6 +250,8 @@ export async function PUT(req: NextRequest, { params }: Params) {
     slot_times: body.slot_times,
     max_pieces: body.max_pieces,
     weekend_max_pieces: body.weekend_max_pieces,
+    ...(body.audience_label !== undefined ? { audience_label: body.audience_label } : {}),
+    ...(body.audience_region !== undefined ? { audience_region: body.audience_region } : {}),
     publish_enabled: body.publish_enabled,
     // A PATCH of the one preference this screen owns. `format_preferences` is shallow-merged by the
     // store, so a slide-count set elsewhere survives a save from here.

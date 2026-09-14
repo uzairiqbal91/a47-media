@@ -37,6 +37,8 @@ const HAPPY: RoutineReviewInput = {
   feedNames: ['Khaleej Times — UAE', 'Gulf News', 'The National — UAE'],
   scanPlatforms: ['x', 'reddit'],
   primaryBeats: ['UAE business', 'fintech'],
+  audienceLabel: 'UAE residents',
+  audienceRegion: 'UAE',
   instagramConnected: true,
   publishEnabled: true,
   hasGuideline: true,
@@ -155,6 +157,18 @@ describe('the beat', () => {
     const text = sentence({ ...HAPPY, primaryBeats: [] }, 'beat') ?? ''
     expect(text).toMatch(/work from your brand voice/)
     expect(tone({ ...HAPPY, primaryBeats: [] }, 'beat')).toBe('note')
+  })
+})
+
+describe('who it writes for (ENG-641)', () => {
+  it('says the audience and the region in one line, on step 1', () => {
+    expect(sentence(HAPPY, 'audience')).toBe('I write for UAE residents, in the UAE.')
+    expect(sentence({ ...HAPPY, audienceLabel: 'Product people at banks and fintechs', audienceRegion: 'UK' }, 'audience')).toBe(
+      'I write for Product people at banks and fintechs, in the UK.',
+    )
+    expect(sentence({ ...HAPPY, audienceLabel: 'A general audience', audienceRegion: 'GLOBAL' }, 'audience')).toBe('I write for A general audience, worldwide.')
+    // A label the resolver trimmed with an ellipsis reads as a sentence, not a fragment with dots.
+    expect(sentence({ ...HAPPY, audienceLabel: 'Professionals, marketers…', audienceRegion: 'US' }, 'audience')).toBe('I write for Professionals, marketers, in the US.')
   })
 })
 

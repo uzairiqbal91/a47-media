@@ -38,6 +38,8 @@ export function routine(patch: Partial<EditorialRoutineRow> = {}): EditorialRout
     off_limits: {},
     cleared_footage_accounts: [],
     weekend_max_pieces: 2,
+    audience_label: null,
+    audience_region: null,
     paused_at: null,
     paused_by: null,
     pause_reason: null,

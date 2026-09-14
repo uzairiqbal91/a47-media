@@ -24,6 +24,7 @@ const day = (planDate: string, thinDay: boolean): TodayHistoryEntry => ({
   confirmedByName: null,
   pieces: thinDay ? 0 : 3,
   thinDay,
+  thinReason: thinDay ? 'nothing_worth_posting' : null,
 })
 
 describe('countThinRun', () => {

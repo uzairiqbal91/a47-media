@@ -44,6 +44,13 @@ import {
 // From `primary-beats.ts`, NOT `routine-setup.ts`: the latter reaches `node:dns` and a value
 // import of these two numbers from there puts an SSRF-safe fetch client in the browser bundle.
 import { PRIMARY_BEATS_MAX, PRIMARY_BEAT_MAX_CHARS } from '@/lib/editorial/primary-beats'
+import {
+  AUDIENCE_LABEL_MAX_CHARS,
+  AUDIENCE_REGION_LABELS,
+  AUDIENCE_REGIONS,
+  type AudienceRegion,
+  type AudienceSource,
+} from '@/lib/editorial/brand-audience'
 import { joinPlainList } from '@/lib/editorial/routine-review'
 import type { RoutineSetupContext } from '@/lib/editorial/routine-setup'
 import {
@@ -272,8 +279,77 @@ export function StepBeat({ draft, patch, context }: StepProps) {
           </Button>
         </div>
       </div>
+
+      {/* ENG-641 — who this newsroom writes for, and where. Inferred from the brand book, shown so
+          a wrong inference is visible today and fixable here, not discovered weeks later in a
+          Dubai-shaped morning for a London title (ENG-595's lesson, applied to the region). */}
+      <div>
+        <label htmlFor="routine-audience-label" className="mb-1 block text-sm font-medium text-foreground">
+          Your audience
+        </label>
+        <p className="mb-3 text-xs text-muted-foreground">
+          {audienceSourceNote(context.audience.inferred.source)} This decides which publications I
+          suggest and whose day a story has to matter to.
+        </p>
+        <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
+          <Input
+            id="routine-audience-label"
+            aria-label="Who the newsroom writes for"
+            value={draft.audienceLabel}
+            maxLength={AUDIENCE_LABEL_MAX_CHARS}
+            placeholder="e.g. UK and global fintech professionals"
+            onChange={(event) => patch({ audienceLabel: event.target.value })}
+            onBlur={() => {
+              // An emptied box goes back to what the brand book says rather than saving nothing.
+              if (!draft.audienceLabel.trim()) patch({ audienceLabel: context.audience.inferred.label })
+            }}
+          />
+          <select
+            id="routine-audience-region"
+            aria-label="Where the readers are"
+            value={draft.audienceRegion}
+            onChange={(event) => patch({ audienceRegion: event.target.value as AudienceRegion })}
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {AUDIENCE_REGIONS.map((region) => (
+              <option key={region} value={region}>
+                {AUDIENCE_REGION_LABELS[region]}
+              </option>
+            ))}
+          </select>
+        </div>
+        {(draft.audienceLabel !== context.audience.inferred.label
+          || draft.audienceRegion !== context.audience.inferred.region) && (
+          <button
+            type="button"
+            className="mt-2 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+            onClick={() =>
+              patch({
+                audienceLabel: context.audience.inferred.label,
+                audienceRegion: context.audience.inferred.region,
+              })
+            }
+          >
+            Back to what your brand book says
+          </button>
+        )}
+      </div>
     </div>
   )
+}
+
+/** ENG-641 — one honest sentence about where the pre-filled answer came from. */
+function audienceSourceNote(source: AudienceSource): string {
+  switch (source) {
+    case 'lens':
+      return 'Read from your brand book.'
+    case 'guideline':
+      return 'Read from the sources your brand book trusts.'
+    case 'timezone':
+      return 'Your brand book does not say where your readers are, so this is a guess from your time zone — check it.'
+    default:
+      return 'Your brand book does not say who this is for — tell me.'
+  }
 }
 
 // ─── Step 2 — What to read ───────────────────────────────────────────────────────────────────────

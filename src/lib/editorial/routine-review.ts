@@ -23,6 +23,7 @@
  * here would be a client bundle carrying a database driver.
  */
 
+import { IN_REGION, type AudienceRegion } from './brand-audience'
 import { OFF_LIMITS_KEYS, type OffLimits, type RoutineStatus } from './types'
 import { normalizeOffLimitsExtra, OFF_LIMITS_PROMPTS } from './off-limits'
 
@@ -59,6 +60,8 @@ export const ROUTINE_SETUP_STEP_TITLES: Record<RoutineSetupStep, string> = {
 export type RoutineReviewSentenceId =
   | 'paused'
   | 'beat'
+  /** ENG-641 — who the newsroom writes for, and where. */
+  | 'audience'
   | 'reading'
   | 'volume'
   | 'clock'
@@ -114,6 +117,9 @@ export interface RoutineReviewInput {
   feedNames: readonly string[]
   scanPlatforms: readonly string[]
   primaryBeats: readonly string[]
+  /** ENG-641 — who the newsroom writes for, and where. */
+  audienceLabel: string
+  audienceRegion: AudienceRegion
   instagramConnected: boolean
   publishEnabled: boolean
   /** False when the workspace has no editorial guideline record to mirror the off-limits lines into. */
@@ -222,6 +228,17 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
           text: 'You have not listed any beats, so I will work from your brand voice alone.',
         },
   )
+
+  // ENG-641 — the audience, on the review because it is what U3 and U4 will act on: the feeds
+  // recommended and the morning's whole sense of "impact" follow from this one line.
+  sentences.push({
+    id: 'audience',
+    step: 1,
+    tone: 'note',
+    text: `I write for ${input.audienceLabel.replace(/…$/, '')}${
+      input.audienceRegion === 'GLOBAL' ? ', worldwide.' : `, in ${IN_REGION[input.audienceRegion]}.`
+    }`,
+  })
 
   // ── Step 2: what I read ──
   const scans = input.scanPlatforms.map(scanLabel).filter(Boolean)

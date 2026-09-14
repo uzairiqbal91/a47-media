@@ -47,6 +47,7 @@ const ROUTINE_COLUMNS = `
   id, client_workspace_id, owner_user_id, status, timezone,
   morning_time, deadline_time, slot_times,
   max_pieces, silence_cap, weekend_max_pieces,
+  audience_label, audience_region,
   publish_enabled, platforms, scan_platforms,
   format_preferences, off_limits, cleared_footage_accounts,
   paused_at, paused_by, pause_reason,
@@ -172,6 +173,10 @@ export async function upsertRoutine(
       max_pieces: parsed.max_pieces ?? ROUTINE_DEFAULTS.max_pieces,
       silence_cap: parsed.silence_cap ?? ROUTINE_DEFAULTS.silence_cap,
       weekend_max_pieces: parsed.weekend_max_pieces ?? ROUTINE_DEFAULTS.weekend_max_pieces,
+      // ENG-641 — no default: NULL means "read the inference", which is what a routine created
+      // before the columns existed also does.
+      audience_label: parsed.audience_label ?? null,
+      audience_region: parsed.audience_region ?? null,
       publish_enabled: parsed.publish_enabled ?? ROUTINE_DEFAULTS.publish_enabled,
       platforms: parsed.platforms ?? [...ROUTINE_DEFAULTS.platforms],
       scan_platforms: parsed.scan_platforms ?? [...ROUTINE_DEFAULTS.scan_platforms],

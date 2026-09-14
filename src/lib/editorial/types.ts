@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+import { AUDIENCE_LABEL_MAX_CHARS, AUDIENCE_REGIONS } from './brand-audience'
+
 /**
  * ENG-531 (ENG-529 U1) — the daily editorial routine's vocabulary, in one pure module.
  *
@@ -1309,6 +1311,10 @@ export const routinePatchSchema = z
     max_pieces: z.number().int().min(1).max(4).optional(),
     silence_cap: z.number().int().min(0).max(4).optional(),
     weekend_max_pieces: z.number().int().min(0).max(4).optional(),
+    // ENG-641 — the client's answer to "who is this for, and where". `null` clears it back to the
+    // inference; absent leaves it alone, like every other key here.
+    audience_label: z.string().trim().min(1).max(AUDIENCE_LABEL_MAX_CHARS).nullable().optional(),
+    audience_region: z.enum(AUDIENCE_REGIONS).nullable().optional(),
     publish_enabled: z.boolean().optional(),
     platforms: z.array(z.string().min(1).max(40)).min(1).optional(),
     scan_platforms: z.array(z.string().min(1).max(40)).optional(),

@@ -57,6 +57,10 @@ function context(overrides: Record<string, unknown> = {}) {
     routine: null,
     beat: 'UAE business and fintech · Readers: founders and finance teams',
     primaryBeats: ['UAE business'],
+    audience: {
+      resolved: { region: 'UAE', label: 'UAE residents', source: 'lens' },
+      inferred: { region: 'UAE', label: 'UAE residents', source: 'lens' },
+    },
     suggestions: SUGGESTIONS,
     customFeeds: [],
     tier1Publications: ['The National', 'Khaleej Times'],
@@ -1026,6 +1030,69 @@ describe('the first card is made on Save (ENG-603)', () => {
       fetchMock.mock.calls.some(([u, i]) =>
         (i as RequestInit | undefined)?.method === 'POST' && String(u).includes('/today/run-now')),
     ).toBe(false)
+  })
+})
+
+describe('who the newsroom writes for, on step 1 (ENG-641)', () => {
+  it('shows the inferred audience with where it came from, and saves what the client was shown', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+
+    expect(screen.getByLabelText('Who the newsroom writes for')).toHaveValue('UAE residents')
+    expect(screen.getByLabelText('Where the readers are')).toHaveValue('UAE')
+    expect(screen.getByText(/Read from your brand book\./)).toBeInTheDocument()
+    // Untouched, so no way back to offer.
+    expect(screen.queryByText(/Back to what your brand book says/)).not.toBeInTheDocument()
+
+    for (const name of [/^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Review$/]) {
+      fireEvent.click(screen.getByRole('button', { name }))
+    }
+    expect(await screen.findByText('I write for UAE residents, in the UAE.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Save and start$/ }))
+    await screen.findByRole('heading', { name: 'Your newsroom is set up' })
+
+    const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')!
+    const body = JSON.parse(put[1].body as string)
+    expect(body).toMatchObject({ audience_label: 'UAE residents', audience_region: 'UAE' })
+  })
+
+  it('⚠ an edit is visible, reversible, and reaches the save — a wrong inference is a one-click fix', async () => {
+    mockFetch(
+      context({
+        audience: {
+          resolved: { region: 'MY', label: 'Founders', source: 'timezone' },
+          inferred: { region: 'MY', label: 'Founders', source: 'timezone' },
+        },
+      }),
+    )
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+
+    // A time-zone guess says so, in words that ask to be checked.
+    expect(screen.getByText(/guess from your time zone — check it/)).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Who the newsroom writes for'), { target: { value: 'UK and global fintech professionals' } })
+    fireEvent.change(screen.getByLabelText('Where the readers are'), { target: { value: 'UK' } })
+    expect(screen.getByText(/Back to what your brand book says/)).toBeInTheDocument()
+
+    for (const name of [/^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Review$/]) {
+      fireEvent.click(screen.getByRole('button', { name }))
+    }
+    expect(await screen.findByText('I write for UK and global fintech professionals, in the UK.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Save and start$/ }))
+    await screen.findByRole('heading', { name: 'Your newsroom is set up' })
+
+    const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')!
+    expect(JSON.parse(put[1].body as string)).toMatchObject({ audience_label: 'UK and global fintech professionals', audience_region: 'UK' })
+  })
+
+  it('"Back to what your brand book says" restores the inference', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.change(screen.getByLabelText('Who the newsroom writes for'), { target: { value: 'Someone else' } })
+    fireEvent.click(screen.getByText(/Back to what your brand book says/))
+    expect(screen.getByLabelText('Who the newsroom writes for')).toHaveValue('UAE residents')
+    expect(screen.queryByText(/Back to what your brand book says/)).not.toBeInTheDocument()
   })
 })
 

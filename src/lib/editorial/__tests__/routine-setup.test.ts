@@ -18,6 +18,16 @@ vi.mock('@/lib/clients/editorial-guideline-persistence', () => ({
   getCurrentLiveVersion: vi.fn(),
 }))
 vi.mock('@/lib/clients/editorial-guideline-saver', () => ({ saveGuidelineInPlace: vi.fn() }))
+// ENG-641 — the lens payload the audience inference reads. Null by default: a workspace with no
+// lens still opens its settings.
+vi.mock('@/lib/brand/brand-identity', () => ({
+  loadBrandIdentity: vi.fn(async () => ({ lensPayload: null })),
+}))
+// The change history is its own module with its own tests; here it only has to answer.
+vi.mock('../routine-history', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../routine-history')>()),
+  listRoutineChanges: vi.fn(async () => []),
+}))
 vi.mock('../routine-store', () => ({
   getRoutineForWorkspace: vi.fn(),
   upsertRoutine: vi.fn(),
@@ -180,7 +190,7 @@ beforeEach(() => {
   vi.mocked(getRoutineForWorkspace).mockResolvedValue(null)
   vi.mocked(upsertRoutine).mockResolvedValue({ ok: true, routine: ROUTINE_ROW })
   vi.mocked(listWorkspaceFeeds).mockResolvedValue([])
-  vi.mocked(addWorkspaceFeed).mockResolvedValue({ ok: true, feed: feedRow(KT.feedUrl), discoveredFrom: null })
+  vi.mocked(addWorkspaceFeed).mockResolvedValue({ ok: true, feed: feedRow(KT.feedUrl), discoveredFrom: null, discoveredTitle: null })
   vi.mocked(setWorkspaceFeedEnabled).mockResolvedValue(null)
   vi.mocked(loadWorkspaceBeat).mockResolvedValue('UAE business')
   vi.mocked(getCurrentLiveVersion).mockResolvedValue(null)
@@ -583,6 +593,38 @@ describe('loadRoutineSetupContext', () => {
     expect(kt?.feedId).toBe('kt-row')
     expect(kt?.enabled).toBe(true)
     expect(context.customFeeds).toEqual([])
+  })
+
+  it('⚠ infers the audience from the lens and the brand book, and the saved routine wins over it (ENG-641)', async () => {
+    const { loadBrandIdentity } = await import('@/lib/brand/brand-identity')
+    vi.mocked(loadBrandIdentity).mockResolvedValue({
+      lensPayload: { card_summary: { audience: 'Mid-career product and strategy professionals at banks and fintechs', summary: 'Regulatory analysis', topics: '[]' } },
+    } as never)
+    vi.mocked(getCurrentLiveVersion).mockResolvedValue({
+      id: 'ver-2',
+      version: 8,
+      json_payload: {
+        sections: {
+          section_9: { fields: { 'section_9.region_specific_tier1_sources': { value: 'Financial Conduct Authority (FCA) — filings\nPrudential Regulation Authority (PRA)' } } },
+        },
+      },
+    } as never)
+
+    // Nothing saved: the inference is what the screen shows and what the morning would read.
+    const { client } = fakeClient()
+    const fresh = await loadRoutineSetupContext(client, WS)
+    expect(fresh.audience.inferred).toEqual({ region: 'UK', source: 'guideline', label: 'Mid-career product and strategy professionals at banks and fintechs' })
+    expect(fresh.audience.resolved).toEqual(fresh.audience.inferred)
+
+    // The client's own answer, once saved, is what resolves — and the inference is still offered.
+    vi.mocked(getRoutineForWorkspace).mockResolvedValue({
+      ...(ROUTINE_ROW as unknown as Record<string, unknown>),
+      audience_label: 'Traders on Wall Street',
+      audience_region: 'US',
+    } as never)
+    const saved = await loadRoutineSetupContext(client, WS)
+    expect(saved.audience.resolved).toEqual({ region: 'US', label: 'Traders on Wall Street', source: 'routine' })
+    expect(saved.audience.inferred.region).toBe('UK')
   })
 
   it('lists a feed that is not a suggestion as a custom feed', async () => {

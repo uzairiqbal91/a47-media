@@ -62,6 +62,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { stripPromptTags } from '@/lib/ai/prompt-safety'
+import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { getCurrentLiveVersion } from '@/lib/clients/editorial-guideline-persistence'
 import { saveGuidelineInPlace } from '@/lib/clients/editorial-guideline-saver'
 import { loadWorkspaceBeat } from '@/lib/agent/workspace-beat-loader'
@@ -94,6 +95,7 @@ import {
   type RoutineChangeEntry,
 } from './routine-history'
 import { getRoutineForWorkspace, upsertRoutine } from './routine-store'
+import { inferBrandAudience, resolveBrandAudience, type BrandAudience } from './brand-audience'
 import { publicationsFromTier1Note } from './tier1-publications'
 import { offLimitsSchema, ROUTINE_DEFAULTS, type OffLimits, type RoutinePatch } from './types'
 
@@ -141,6 +143,12 @@ export interface RoutineSetupContext {
    * (ENG-638), and printing "FCA, PRA, EBA… they are not feeds" told a client nothing.
    */
   tier1Publications: string[]
+  /**
+   * ENG-641 — who this newsroom writes for, and where. `resolved` is what the morning will read:
+   * the routine's saved answer when there is one, the inference otherwise. `inferred` is always
+   * the inference, so the screen can offer "back to what your brand book says" after an edit.
+   */
+  audience: { resolved: BrandAudience; inferred: BrandAudience }
   hasGuideline: boolean
   /**
    * The client's OWN `banned_beats` lines — the routine's generated ones are filtered out.
@@ -180,12 +188,21 @@ export async function loadRoutineSetupContext(
   client: SupabaseClient,
   workspaceId: string,
 ): Promise<RoutineSetupContext> {
-  const [routine, feeds, beat, workspace, guidelineVersion] = await Promise.all([
+  const [routine, feeds, beat, workspace, guidelineVersion, brand] = await Promise.all([
     getRoutineForWorkspace(client, workspaceId),
     listWorkspaceFeeds(client, workspaceId),
     loadWorkspaceBeat(workspaceId, client),
     readWorkspaceBasics(client, workspaceId),
     getCurrentLiveVersion(client, { workspaceId }),
+    // ENG-641 — the lens payload, for the audience inference. A READ: no image branding, and no
+    // "generation ran without the approved guideline" alert for opening a settings screen.
+    loadBrandIdentity(workspaceId, client, { withImageBranding: false, suppressGuidelineApprovalAlert: true })
+      .then((identity) => identity.lensPayload)
+      .catch((error: unknown) => {
+        // The inference degrades to the brand book and the time zone; the screen still opens.
+        console.warn('[routine-setup] lens unavailable for audience inference', { workspaceId, error: (error as Error).message })
+        return null
+      }),
   ])
 
   // The history's only dependency is `routine.id`, which the `Promise.all` above already resolved —
@@ -214,6 +231,11 @@ export async function loadRoutineSetupContext(
   const payload = (guidelineVersion?.json_payload ?? null) as GuidelinePayloadShape | null
   const storedBannedBeats = readFieldValue(payload, BANNED_BEATS_SECTION, BANNED_BEATS_FIELD)
   const tier1Hint = readFieldValue(payload, TIER1_SOURCES_SECTION, TIER1_SOURCES_FIELD)
+  const inferredAudience = inferBrandAudience({
+    lensPayload: brand,
+    guidelinePayload: payload as Record<string, unknown> | null,
+    timezone: routine?.timezone ?? workspace.publisherTimezone ?? ROUTINE_DEFAULTS.timezone,
+  })
 
   return {
     routine,
@@ -222,6 +244,7 @@ export async function loadRoutineSetupContext(
     suggestions,
     customFeeds,
     tier1Publications: publicationsFromTier1Note(typeof tier1Hint === 'string' ? tier1Hint : null),
+    audience: { resolved: resolveBrandAudience(routine, inferredAudience), inferred: inferredAudience },
     hasGuideline: guidelineVersion !== null,
     ownBannedBeats: Array.isArray(storedBannedBeats)
       ? storedBannedBeats

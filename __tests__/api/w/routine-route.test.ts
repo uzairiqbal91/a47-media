@@ -56,6 +56,10 @@ const CONTEXT = {
   routine: null,
   beat: 'UAE business',
   primaryBeats: ['UAE business'],
+  audience: {
+    resolved: { region: 'UAE', label: 'UAE residents', source: 'lens' },
+    inferred: { region: 'UAE', label: 'UAE residents', source: 'lens' },
+  },
   suggestions: [],
   customFeeds: [],
   tier1Publications: [],
