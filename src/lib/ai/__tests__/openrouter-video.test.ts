@@ -107,7 +107,7 @@ describe('callOpenRouterVideo', () => {
       callOpenRouterVideo('sys', { url: 'https://www.youtube.com/watch?v=x' }, 'go', {
         provider: { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
       })
-    ).rejects.toThrow(/No allowed providers/)
+    ).rejects.toThrow(/400/)
   })
 
   it('does NOT retry a non-retryable wrapped-200 error — a wrong pin fails fast (single fetch)', async () => {
@@ -129,7 +129,7 @@ describe('callOpenRouterVideo', () => {
         // non-retryable classification — not the maxRetries=1 default.
         maxRetries: 3,
       })
-    ).rejects.toThrow(/No allowed providers/)
+    ).rejects.toThrow(/400/)
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 

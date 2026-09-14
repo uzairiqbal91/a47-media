@@ -37,6 +37,8 @@ export const HELD_REASON_NOTES: Record<HeldReason, string> = {
     'publishing is switched off for this newsroom, so it was made but not posted',
   [HELD_REASONS.connectionAmbiguous]:
     'more than one Instagram account is connected and we will not guess which one you meant',
+  [HELD_REASONS.templateFallbackNeedsReview]:
+    'the image tool would not draw one slide, so we used your template for it — have a look before it goes out',
 }
 
 /** `<headline> — <why it is waiting>`, for a notification body. */

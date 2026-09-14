@@ -21,7 +21,7 @@ describe('ModelTabSelector', () => {
     expect(fastRow).toBeInTheDocument()
     expect(screen.getByRole('option', { name: /Kling 3\.0 Omni/i })).toBeInTheDocument()
     expect(screen.queryByRole('option', { name: /^Kling$/i })).not.toBeInTheDocument()
-    expect(screen.getAllByRole('option')).toHaveLength(15)
+    expect(screen.getAllByRole('option')).toHaveLength(16)
     expect(fastRow.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
   })
 
@@ -34,6 +34,25 @@ describe('ModelTabSelector', () => {
 
     expect(onSelect).toHaveBeenCalledWith('wan2.7-i2v')
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
+
+  it('offers Auto first and reports it as a router selection', () => {
+    const onSelect = vi.fn()
+    render(<ModelTabSelector selectedModel="seedance-2-5" onSelect={onSelect} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Choose video model' }))
+    fireEvent.click(screen.getByRole('option', { name: /Auto.*chooses the model and settings/i }))
+
+    expect(onSelect).toHaveBeenCalledWith('auto')
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
+
+  it('hides Auto when the router is unavailable', () => {
+    render(<ModelTabSelector selectedModel="seedance-2-5" onSelect={vi.fn()} showAuto={false} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Choose video model' }))
+
+    expect(screen.queryByRole('option', { name: /Auto.*chooses the model and settings/i })).not.toBeInTheDocument()
   })
 
   it('keeps the hot marker on Seedance 2.5', () => {

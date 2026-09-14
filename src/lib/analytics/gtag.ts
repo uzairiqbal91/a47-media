@@ -1,0 +1,107 @@
+/**
+ * Google Analytics 4 (gtag.js) — the one place the measurement ID and the event vocabulary live.
+ *
+ * The tag itself is rendered by `components/analytics/GoogleAnalytics` and only on the
+ * production deployment, so preview links and laptops never report. The browser helpers below
+ * push onto `window.dataLayer` unconditionally: when the tag is absent nothing drains the queue,
+ * so they are safe to call from any client component.
+ */
+
+export const GA_MEASUREMENT_ID = 'G-3SD951GNQR'
+
+/** Server-side switch: the tag renders only on the live a47media.com deployment. */
+export function isGoogleAnalyticsEnabled(): boolean {
+  return process.env.VERCEL_ENV === 'production'
+}
+
+/** Names GA receives. `login` / `sign_up` are GA4's recommended events; the rest are ours. */
+export type AnalyticsEventName = 'login' | 'sign_up' | 'contact_request' | 'demo_booked'
+
+export type AuthEvent = { name: 'login' | 'sign_up'; method: string }
+
+/**
+ * The OAuth round trip ends on the server (`/auth/callback`), where nothing can call gtag, so the
+ * callback hands the event to the next page in this short-lived cookie. Value: `login:google`.
+ */
+export const GA_AUTH_EVENT_COOKIE = 'a47_ga_auth'
+
+const NEW_ACCOUNT_WINDOW_MS = 5 * 60 * 1000
+
+/**
+ * Classifies a user arriving at the OAuth callback. An account created in the last few minutes
+ * is a sign-up; anything older is a login. Email/password accounts return null: the sign-up page
+ * already reported them and this callback is only their confirmation link.
+ */
+export function authEventForUser(
+  user: { created_at: string; app_metadata?: { provider?: string } },
+  now: number = Date.now(),
+): AuthEvent | null {
+  const method = user.app_metadata?.provider
+  if (!method || method === 'email') return null
+  const ageMs = now - new Date(user.created_at).getTime()
+  const isNew = Number.isFinite(ageMs) && ageMs >= 0 && ageMs < NEW_ACCOUNT_WINDOW_MS
+  return { name: isNew ? 'sign_up' : 'login', method }
+}
+
+export function encodeAuthEvent(event: AuthEvent): string {
+  return `${event.name}:${event.method}`
+}
+
+export function decodeAuthEvent(value: string | undefined): AuthEvent | null {
+  if (!value) return null
+  const [name, method] = value.split(':')
+  if ((name !== 'login' && name !== 'sign_up') || !method) return null
+  return { name, method }
+}
+
+/**
+ * Which "contact us" channel a link opens, or null for an ordinary link. GA's automatic
+ * outbound-click tracking ignores `mailto:` entirely and files cal.com under generic clicks,
+ * so both are reported by name as `contact_request`.
+ */
+export function contactMethodForHref(href: string | null | undefined): 'email' | 'cal_link' | null {
+  if (!href) return null
+  if (href.startsWith('mailto:')) return 'email'
+  try {
+    const host = new URL(href, 'https://a47media.com').hostname
+    if (host === 'cal.com' || host.endsWith('.cal.com')) return 'cal_link'
+  } catch {
+    // not a URL — an anchor like `#pricing`; fall through
+  }
+  return null
+}
+
+// ---- browser only below ----
+
+declare global {
+  interface Window {
+    dataLayer?: unknown[]
+  }
+}
+
+/**
+ * Same shim as the tag snippet. gtag.js only recognises `arguments` objects on the dataLayer —
+ * pushing a plain array is silently ignored — so this must stay a `function` using `arguments`.
+ */
+function gtag(..._args: unknown[]): void {
+  window.dataLayer = window.dataLayer ?? []
+  window.dataLayer.push(arguments)
+}
+
+export function trackEvent(
+  name: AnalyticsEventName,
+  params: Record<string, string | number | boolean> = {},
+): void {
+  if (typeof window === 'undefined') return
+  gtag('event', name, params)
+}
+
+/**
+ * Ties the session to the logged-in account (the Supabase user id — never an email) and labels it
+ * staff or client so the team's own usage can be filtered out with one GA comparison.
+ */
+export function identifyUser(userId: string, isStaff: boolean): void {
+  if (typeof window === 'undefined') return
+  gtag('set', 'user_properties', { account_type: isStaff ? 'staff' : 'client' })
+  gtag('set', { user_id: userId })
+}

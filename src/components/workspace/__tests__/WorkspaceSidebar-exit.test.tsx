@@ -9,8 +9,9 @@
  * The assertion that matters is the DESTINATION, on BOTH surfaces: a test that only
  * checks "a Home link renders" would pass against a Home link pointing back here.
  */
-import { describe, it, expect, vi } from 'vitest'
+import { beforeEach, describe, it, expect, vi } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { WorkspaceSidebar } from '../WorkspaceSidebar'
 
 let pathname = '/mission-control'
@@ -26,6 +27,10 @@ function hrefsHome(name: string | RegExp) {
 }
 
 describe('WorkspaceSidebar — exit to the creator tools', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+  })
+
   it.each([
     ['Mission Control', '/mission-control'],
     ['a client workspace', '/w/ws-1'],
@@ -48,6 +53,16 @@ describe('WorkspaceSidebar — exit to the creator tools', () => {
         '/mission-control'
       )
     }
+  })
+
+  it('keeps those exits when the rail is collapsed', async () => {
+    pathname = '/w/ws-1'
+    render(<WorkspaceSidebar workspaces={WORKSPACES} />)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }))
+
+    hrefsHome('Home')
+    hrefsHome(/Media Workbench/)
   })
 
   it('keeps Mission Control and the client list reachable', () => {

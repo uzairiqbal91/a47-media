@@ -15,17 +15,18 @@
  */
 
 import { SupabaseClient } from '@supabase/supabase-js'
-import { submitSeedanceJob, submitSeedance2Job } from '@/lib/ai/ai-video-providers'
+import { seedance2OptionsFromStored, submitSeedanceJob, submitSeedance2Job, withSeedanceRuntimeOptions, type SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { withConstraintTail } from '@/lib/ai/seedance-prompt-kit'
-import type { SeedanceOptions, Seedance2Options } from '@/lib/ai/ai-video-providers'
 import { isModelReadyForSubmission, isSeedance2, isValidModelId, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { submitWanJob, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
 import type { WanModel } from '@/lib/ai/dashscope-video-provider'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
+import { FalKlingApiError, falKlingEndpointFromStored, getKlingTransport, submitFalKlingJob } from '@/lib/ai/fal-kling-video-provider'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { countActiveByProvider, getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
+import { hasGoogleNonterminalJobs, hasPendingUnsubmittedJobs } from '@/lib/ai/video-generation-idle'
 
 export interface DrainResult {
   submitted: number
@@ -47,6 +48,10 @@ const GOOGLE_STALE_MS = 10 * 60 * 1000
  * cron. CAS-claims each still-non-terminal row before refunding, so it can't race or double-refund.
  */
 export async function recoverStuckGoogleJobs(serviceClient: SupabaseClient): Promise<{ recovered: number }> {
+  if (!(await hasGoogleNonterminalJobs(serviceClient))) {
+    return { recovered: 0 }
+  }
+
   const cutoff = new Date(Date.now() - GOOGLE_STALE_MS).toISOString()
   const { data: stuck } = await serviceClient
     .from('ai_video_generations')
@@ -88,10 +93,15 @@ export async function recoverStuckGoogleJobs(serviceClient: SupabaseClient): Pro
 // Max concurrent DashScope submissions per drain cycle to avoid rate limits
 const MAX_DASHSCOPE_PER_DRAIN = 3
 
-const DRAINED_PROVIDERS = ['byteplus', 'dashscope', 'kling'] as const
+const DRAINED_PROVIDERS = ['byteplus', 'dashscope', 'kling', 'fal'] as const
 
 export async function drainPendingJobs(client: SupabaseClient): Promise<DrainResult> {
   const result: DrainResult = { submitted: 0, failed: 0, skipped: 0 }
+
+  // ENG-623: skip the global status=ANY count when the pending FIFO is empty.
+  if (!(await hasPendingUnsubmittedJobs(client))) {
+    return result
+  }
 
   // 1. Count active (slot-holding) jobs PER PROVIDER (ENG-205 KTD1). One shared counter
   // cannot express both Kling's 5-slot package ceiling and BytePlus's hundreds — a global
@@ -121,7 +131,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
   // slots is skipped below and stays pending for the next cycle.
   const { data: pendingRows, error } = await client
     .from('ai_video_generations')
-    .select('id, publisher_id, prompt, negative_prompt, model, provider, options, credit_cost, fallback_stage')
+    .select('id, publisher_id, media_request_id, prompt, negative_prompt, model, provider, options, credit_cost, fallback_stage')
     .eq('status', 'pending')
     .is('external_task_id', null)
     .order('created_at', { ascending: true })
@@ -182,7 +192,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       }
 
       const opts = (row.options && typeof row.options === 'object')
-        ? row.options as Record<string, unknown>
+        ? { ...(row.options as Record<string, unknown>) }
         : {}
 
       // Ensure a webhook callback. NOTHING stores callbackUrl in options any more — the AI
@@ -208,7 +218,16 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           if (!modelConfig) {
             throw new Error(`Unknown Seedance 2.0 model slug: ${row.model}`)
           }
-          taskId = await submitSeedance2Job(modelConfig.modelId, withConstraintTail(row.prompt), opts as unknown as Seedance2Options, apiKey)
+          taskId = await submitSeedance2Job(
+            modelConfig.modelId,
+            withConstraintTail(row.prompt),
+            withSeedanceRuntimeOptions(
+              seedance2OptionsFromStored(opts),
+              row.publisher_id,
+              typeof opts.callbackUrl === 'string' ? opts.callbackUrl : undefined,
+            ),
+            apiKey,
+          )
         } else {
           const seedanceOpts = { ratio: '16:9', duration: 5, resolution: '720p', generate_audio: true, watermark: false, ...opts } as SeedanceOptions
           taskId = await submitSeedanceJob(row.prompt, seedanceOpts, row.negative_prompt, apiKey)
@@ -326,7 +345,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         result.failed++
         console.error(`[drain] Failed DashScope job ${row.id}:`, message)
       }
-    } else if (rowProvider === 'kling') {
+    } else if (rowProvider === 'kling' || rowProvider === 'fal') {
       // Kling (ENG-205 U6): single key, package-level slot ceiling. CAS claim mirrors the
       // other branches; Kling is deliberately NOT in the moderation-fallback chain (R16).
       const { data: claimed } = await client
@@ -343,10 +362,11 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       }
 
       const opts = (row.options && typeof row.options === 'object') ? row.options as Record<string, unknown> : {}
+      const klingTransport = getKlingTransport(opts)
 
       // Ensure a webhook callback (same reason as the BytePlus block: a row created without
       // one could otherwise only ever complete via the poll cron).
-      if (!opts.callbackUrl) {
+      if (klingTransport === 'direct' && !opts.callbackUrl) {
         const webhookSecret = process.env.KLING_WEBHOOK_SECRET
         const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
           || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
@@ -356,6 +376,9 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       }
 
       try {
+        if (rowProvider === 'fal' && klingTransport !== 'fal') {
+          throw new Error(`FAL row ${row.id} is missing FAL transport metadata`)
+        }
         const modelConfig = AI_VIDEO_MODELS[row.model as keyof typeof AI_VIDEO_MODELS]
         if (!modelConfig || modelConfig.provider !== 'kling') {
           throw new Error(`Unknown Kling model slug: ${row.model}`)
@@ -363,19 +386,42 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         // Shared stored→client mapper (same one the POST dispatch uses) — field-name drift
         // between the DB shape and KlingSubmitOptions must not diverge per caller.
         const klingOptions = klingSubmitOptionsFromStored(opts, { externalTaskId: row.id })
-
-        const taskId = await submitKlingJob(modelConfig.modelId as KlingModelId, row.prompt, klingOptions, row.negative_prompt)
+        const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
+          || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
+        const taskId = klingTransport === 'fal'
+          ? await submitFalKlingJob({
+              endpointId: falKlingEndpointFromStored(opts),
+              prompt: row.prompt,
+              options: klingOptions,
+              negativePrompt: row.negative_prompt,
+              webhookUrl: siteUrl ? `${siteUrl}/api/webhook/fal-kling-video` : undefined,
+            })
+          : await submitKlingJob(modelConfig.modelId as KlingModelId, row.prompt, klingOptions, row.negative_prompt)
         await client
           .from('ai_video_generations')
           .update({ external_task_id: taskId })
           .eq('id', row.id)
 
-        remaining.set('kling', (remaining.get('kling') ?? 1) - 1)
+        remaining.set(rowProvider, (remaining.get(rowProvider) ?? 1) - 1)
         result.submitted++
         console.log(`[drain] Submitted Kling job ${row.id} → task ${taskId}`)
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
-        const failureClass = classifyKlingFailure({
+        if (err instanceof FalKlingApiError && err.failureClass === 'indeterminate') {
+          await client
+            .from('ai_video_generations')
+            .update({
+              status: 'processing',
+              error_message: 'FAL submission outcome is uncertain; automatic resubmission disabled',
+              options: { ...opts, falSubmissionIndeterminate: true },
+            })
+            .eq('id', row.id)
+          remaining.set(rowProvider, 0)
+          result.skipped++
+          console.error(`[drain] FAL submission outcome indeterminate for ${row.id}; resubmission disabled`)
+          continue
+        }
+        const failureClass = err instanceof FalKlingApiError ? err.failureClass : classifyKlingFailure({
           message,
           serviceCode: (err as { serviceCode?: number })?.serviceCode,
           httpStatus: (err as { httpStatus?: number })?.httpStatus,
@@ -388,7 +434,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
             .from('ai_video_generations')
             .update({ status: 'pending' })
             .eq('id', row.id)
-          remaining.set('kling', 0)
+          remaining.set(rowProvider, 0)
           result.skipped++
           console.warn(`[drain] Kling transient failure for job ${row.id}, deferring: ${message.slice(0, 120)}`)
           continue

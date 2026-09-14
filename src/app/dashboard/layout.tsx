@@ -1,6 +1,7 @@
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { AppToaster } from '@/components/shell/AppToaster'
+import { AnalyticsIdentity } from '@/components/analytics/AnalyticsIdentity'
 import { DashboardNav } from '@/components/dashboard/DashboardNav'
 import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
 import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
@@ -8,6 +9,7 @@ import { DashboardRouteGuard } from '@/components/dashboard/DashboardRouteGuard'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
+import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
 
 export default async function DashboardLayout({
   children,
@@ -49,7 +51,9 @@ export default async function DashboardLayout({
       )
 
     if (!repairResult.error) {
-      publisherResult = await supabase
+      // The preceding authenticated read returned no profile. Read the repaired row with the
+      // service client so an RLS/cache mismatch cannot turn a successful repair into a 500.
+      publisherResult = await serviceClient
         .from('publishers')
         .select('full_platform_access, is_staff, creator_onboarding_completed_at, avatar_url, name, display_name, updated_at')
         .eq('id', user.id)
@@ -75,7 +79,7 @@ export default async function DashboardLayout({
   // route to Home now that the ops pages are gone.
   const isUnlocked = publisherResult.data.full_platform_access
   const isStaff = publisherResult.data.is_staff
-  const publisherName = publisherResult.data.name || publisherResult.data.display_name
+  const publisherName = formatPublisherDisplayName(publisherResult.data)
   const avatarUrl = publisherResult.data.avatar_url && publisherResult.data.updated_at
     ? `${publisherResult.data.avatar_url}${publisherResult.data.avatar_url.includes('?') ? '&' : '?'}v=${new Date(publisherResult.data.updated_at).getTime()}`
     : publisherResult.data.avatar_url
@@ -126,6 +130,7 @@ export default async function DashboardLayout({
           item and eats a whole column (mobile-sidebar-blank-column-flex-layout). */}
       <MobileTabBar isStaff={isStaff} />
 
+      <AnalyticsIdentity userId={user.id} isStaff={isStaff} />
       <DashboardRouteGuard isUnlocked={isUnlocked} />
 
       <AppToaster />

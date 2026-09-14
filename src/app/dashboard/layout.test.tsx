@@ -3,14 +3,22 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const USER_ID = '11111111-1111-4111-8111-111111111111'
 
 let publisher: Record<string, unknown> | null
+let rejectAuthenticatedReadAfterRepair = false
+let publisherReadCount = 0
 
 function publisherQuery() {
   const builder = {
     select: vi.fn(() => builder),
     eq: vi.fn(() => builder),
-    single: vi.fn(async () => publisher
+    single: vi.fn(async () => {
+      publisherReadCount += 1
+      if (rejectAuthenticatedReadAfterRepair && publisherReadCount > 1) {
+        return { data: null, error: { code: '42501', message: 'permission denied' } }
+      }
+      return publisher
       ? { data: publisher, error: null }
-      : { data: null, error: { code: 'PGRST116', message: 'The result contains 0 rows' } }),
+      : { data: null, error: { code: 'PGRST116', message: 'The result contains 0 rows' } }
+    }),
   }
   return builder
 }
@@ -40,20 +48,26 @@ vi.mock('@/lib/supabase/server', () => ({
     from: vi.fn((table: string) => table === 'publishers' ? publisherQuery() : creditsQuery()),
   })),
   createServiceClient: vi.fn(async () => ({
-    from: vi.fn(() => ({
-      upsert: vi.fn(async (values: Record<string, unknown>) => {
-        publisher = {
-          ...values,
-          full_platform_access: false,
-          is_staff: false,
-          creator_onboarding_completed_at: null,
-          avatar_url: null,
-          name: null,
-          updated_at: null,
-        }
-        return { error: null }
-      }),
-    })),
+    from: vi.fn(() => {
+      const builder = {
+        upsert: vi.fn(async (values: Record<string, unknown>) => {
+          publisher = {
+            ...values,
+            full_platform_access: false,
+            is_staff: false,
+            creator_onboarding_completed_at: null,
+            avatar_url: null,
+            name: null,
+            updated_at: null,
+          }
+          return { error: null }
+        }),
+        select: vi.fn(() => builder),
+        eq: vi.fn(() => builder),
+        single: vi.fn(async () => ({ data: publisher, error: null })),
+      }
+      return builder
+    }),
   })),
 }))
 
@@ -80,6 +94,8 @@ import DashboardLayout from './layout'
 describe('DashboardLayout publisher recovery', () => {
   beforeEach(() => {
     publisher = null
+    rejectAuthenticatedReadAfterRepair = false
+    publisherReadCount = 0
   })
 
   it('recreates a missing publisher profile before sending the creator through onboarding', async () => {
@@ -91,5 +107,12 @@ describe('DashboardLayout publisher recovery', () => {
       display_name: 'Creator Name',
       creator_onboarding_completed_at: null,
     })
+  })
+
+  it('uses the service-role read after recovery when the authenticated reread is denied', async () => {
+    rejectAuthenticatedReadAfterRepair = true
+
+    await expect(DashboardLayout({ children: <div />, modal: <div /> }))
+      .rejects.toThrow('NEXT_REDIRECT:/onboarding')
   })
 })

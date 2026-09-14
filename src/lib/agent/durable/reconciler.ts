@@ -324,6 +324,25 @@ export const RECONCILER_CANDIDATE_STATUSES = [
   'needs_reconciliation',
 ] as const satisfies readonly AgentTaskStatus[]
 
+/**
+ * ENG-624 — cheap existence probe before the 12-column candidate load + slot join.
+ * Fail open toward work. Mirrors `loadCandidates` status + origin-env filters.
+ */
+export async function hasReconcilerCandidates(): Promise<boolean> {
+  const service = await createServiceClient()
+  const ownEnvironment = ownEnvironmentFilter()
+  const statusScoped = service
+    .from('agent_tasks')
+    .select('id')
+    .in('status', RECONCILER_CANDIDATE_STATUSES as unknown as string[])
+  const { data, error } = await (ownEnvironment ? statusScoped.or(ownEnvironment) : statusScoped).limit(1)
+  if (error) {
+    console.error('[agent-reconcile] idle probe failed:', error.message)
+    return true
+  }
+  return (data?.length ?? 0) > 0
+}
+
 async function createDefaultReconcilerDeps(): Promise<ReconcilerDeps> {
   const service = await createServiceClient()
 

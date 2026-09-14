@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next'
 import { Analytics } from '@vercel/analytics/next'
+import { GoogleAnalytics } from '@/components/analytics/GoogleAnalytics'
 import { inter, newsreader } from './fonts'
 import { THEME_COLOR } from '@/lib/constants/theme-color'
 import './globals.css'
@@ -59,6 +60,7 @@ export default function RootLayout({
       <body className={`${inter.className} antialiased`}>
         {children}
         <Analytics />
+        <GoogleAnalytics />
       </body>
     </html>
   )

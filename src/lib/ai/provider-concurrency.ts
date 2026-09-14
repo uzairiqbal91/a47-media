@@ -36,6 +36,10 @@ export function getKlingMaxConcurrent(): number {
   return parseIntEnv('KLING_MAX_CONCURRENT_JOBS', 5)
 }
 
+export function getFalKlingMaxConcurrent(): number {
+  return parseIntEnv('FAL_KLING_MAX_CONCURRENT_JOBS', 20)
+}
+
 /**
  * The queue-admission cap for a provider, or null when the provider does not queue.
  *
@@ -49,6 +53,7 @@ export function getKlingMaxConcurrent(): number {
 export function getProviderConcurrencyCap(provider: string): number | null {
   switch (provider) {
     case 'byteplus': return getMaxGlobalConcurrent()
+    case 'fal': return getFalKlingMaxConcurrent()
     case 'kling': return getKlingMaxConcurrent()
     case 'dashscope': return getMaxGlobalConcurrent()
     default: return null

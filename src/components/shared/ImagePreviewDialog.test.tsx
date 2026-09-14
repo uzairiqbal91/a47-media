@@ -106,6 +106,20 @@ describe("ImagePreviewDialog", () => {
     );
   });
 
+  it("fits the complete generated image inside the preview without cropping", () => {
+    renderDialog();
+
+    expect(screen.getByTestId("image-preview-media")).toHaveClass(
+      "h-full",
+      "overflow-hidden",
+    );
+    expect(screen.getByRole("img", { name: image.alt })).toHaveClass(
+      "max-h-full",
+      "max-w-full",
+      "object-contain",
+    );
+  });
+
   it("places infrequent actions in the More menu", async () => {
     const user = userEvent.setup();
     renderDialog();

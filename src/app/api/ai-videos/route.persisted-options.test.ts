@@ -7,7 +7,7 @@
  * subject of two opposite failures — a secret that must never appear in it, and media URLs that
  * must always appear in it — neither of which any status-code assertion can see.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
 const USER_ID = 'user-1'
@@ -20,7 +20,16 @@ const { state, mockCreateServiceClient } = vi.hoisted(() => {
   // set before the route's import graph is evaluated, not in beforeEach.
   process.env.ARK_API_KEYS = 'ark-key-1'
   return {
-    state: { inserted: [] as Array<Record<string, unknown>>, mediaRequests: [] as Array<Record<string, unknown>>, submitted: [] as unknown[] },
+    state: {
+      inserted: [] as Array<Record<string, unknown>>,
+      mediaRequests: [] as Array<Record<string, unknown>>,
+      submitted: [] as unknown[],
+      submittedKeys: [] as Array<string | undefined>,
+      missingUpload: false,
+      storagePaths: [] as string[],
+      tablesTouched: [] as string[],
+      rpc: vi.fn(async () => ({ error: null })),
+    },
     mockCreateServiceClient: vi.fn(),
   }
 })
@@ -39,7 +48,11 @@ vi.mock('@/lib/storage/upload-video', () => ({
 
 vi.mock('@/lib/ai/ai-video-providers', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  submitSeedanceJob: vi.fn(async (_p: unknown, opts: unknown) => { state.submitted.push(opts); return 'task-1' }),
+  submitSeedanceJob: vi.fn(async (_p: unknown, opts: unknown, _n: unknown, apiKey: string | undefined) => {
+    state.submitted.push(opts)
+    state.submittedKeys.push(apiKey)
+    return 'task-1'
+  }),
   submitSeedance2Job: vi.fn(async (_m: unknown, _p: unknown, opts: unknown) => { state.submitted.push(opts); return 'task-2' }),
 }))
 
@@ -49,6 +62,11 @@ vi.mock('@/lib/ai/gemini-video-provider', () => ({
 }))
 
 import { POST } from './route'
+import { autoVideoInputFingerprint, normalizeAutoVideoCandidate, submissionDraftFromAutoPlan } from '@/lib/ai/ai-video-auto-plan'
+import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
+import type { AutoVideoInputs } from '@/lib/ai/ai-video-auto-contracts'
+
+vi.mock('server-only', () => ({}))
 
 function serviceClient() {
   const countChain = {
@@ -61,6 +79,7 @@ function serviceClient() {
   }
   return {
     from(table: string) {
+      state.tablesTouched.push(table)
       return {
         select(_cols: string, opts?: { count?: string; head?: boolean }) {
           if (opts?.head) return countChain
@@ -92,8 +111,22 @@ function serviceClient() {
         },
       }
     },
-    rpc: async () => ({ error: null }),
-    storage: { from: () => ({ remove: async () => ({ error: null }) }) },
+    rpc: state.rpc,
+    storage: { from: () => ({
+      remove: async () => ({ error: null }),
+      info: async (path: string) => {
+        state.storagePaths.push(path)
+        return state.missingUpload ? { data: null, error: new Error('Missing object') } : {
+          data: { name: path, bucketId: 'ai_videos', size: 20, contentType: path.endsWith('.mp4') ? 'video/mp4' : 'image/png' }, error: null,
+        }
+      },
+      download: () => ({ asStream: async () => ({ error: null, data: new ReadableStream({
+        start(controller) {
+          controller.enqueue(Buffer.from('000000146674797069736f6d0000000069736f6d', 'hex'))
+          controller.close()
+        },
+      }) }) }),
+    }) },
   }
 }
 
@@ -113,6 +146,7 @@ async function storedOptions(body: Record<string, unknown>): Promise<Record<stri
 }
 
 describe('POST /api/ai-videos persisted options', () => {
+  afterEach(() => vi.unstubAllEnvs())
   beforeEach(() => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
     process.env.NEXT_PUBLIC_SITE_URL = 'https://app.test'
@@ -123,6 +157,11 @@ describe('POST /api/ai-videos persisted options', () => {
     state.inserted.length = 0
     state.mediaRequests.length = 0
     state.submitted.length = 0
+    state.submittedKeys.length = 0
+    state.missingUpload = false
+    state.storagePaths.length = 0
+    state.tablesTouched.length = 0
+    state.rpc.mockClear()
     mockCreateServiceClient.mockReset()
     mockCreateServiceClient.mockImplementation(async () => serviceClient())
   })
@@ -149,6 +188,19 @@ describe('POST /api/ai-videos persisted options', () => {
     expect(state.submitted).toHaveLength(1)
     expect((state.submitted[0] as Record<string, unknown>).callbackUrl)
       .toBe('https://app.test/api/webhook/byteplus-video?token=byteplus-shared-secret')
+    expect((state.submitted[0] as Record<string, unknown>).safetyIdentifier).toBe('user1')
+  })
+
+  it('does not persist Seedance safety metadata', async () => {
+    const options = await storedOptions({ model: 'seedance-2-0', options: {} })
+
+    expect(options.safetyIdentifier).toBeUndefined()
+  })
+
+  it('uses the selected account key for a direct Seedance 1.5 submit', async () => {
+    await storedOptions({ model: 'seedance-1-5', options: {} })
+
+    expect(state.submittedKeys).toEqual(['ark-key-1'])
   })
 
   it('persists validated reference-video duration as estimate metadata', async () => {
@@ -227,5 +279,90 @@ describe('POST /api/ai-videos persisted options', () => {
     // last-write-wins, so `img_url` — never ownership-checked — is what buildWanInput submitted.
     expect(options.imgUrl).toBe(OWN('checked.png'))
     expect(JSON.stringify(options)).not.toContain('attacker.example')
+  })
+
+  it.each(['ai', 'deterministic'] as const)('persists only the safe %s Auto receipt and materialized options', async source => {
+    vi.stubEnv('AI_VIDEO_AUTO_ROUTER_ENABLED', 'true')
+    const autoInputs: AutoVideoInputs = { prompt: 'A newsroom establishing shot', references: [] }
+    const availability = { byteplus: true, dashscope: false, google: false, kling: false }
+    const autoPlan = normalizeAutoVideoCandidate({ model: 'seedance-2-0', operation: 'create', referenceUses: [] }, autoInputs, availability, source)
+    const expected = normalizeVideoSubmission(submissionDraftFromAutoPlan(autoPlan, autoInputs, availability), { pricingMode: 'auto_conservative' })
+    if (!expected.ok) throw new Error(expected.message)
+    if (source === 'deterministic') autoPlan.warnings.push('Automatic recommendation fallback was used.')
+    const response = await POST(new NextRequest('http://localhost/api/ai-videos', { method: 'POST', body: JSON.stringify({ autoPlan, autoInputs }) }))
+    expect(response.status).toBeLessThan(400)
+    expect(state.inserted).toHaveLength(1)
+    expect(state.mediaRequests).toHaveLength(1)
+    expect(state.mediaRequests[0].settings).toEqual({
+      model: 'seedance-2-0', modelLabel: 'Seedance 2.0', provider: 'byteplus',
+      duration: expected.value.duration, resolution: expected.value.resolution, quantity: 1,
+      routingMode: 'auto', routerPolicyVersion: autoPlan.policyVersion, routerSource: source,
+      routerOperation: 'create', routerReasonCode: 'text_generation',
+    })
+    expect(state.inserted[0].options).toEqual(expected.value.providerOptions)
+    expect(state.inserted[0].negative_prompt).toBeNull()
+    expect(state.rpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({ p_amount: autoPlan.estimatedCredits }))
+    expect(JSON.stringify(state.mediaRequests)).not.toContain('inputFingerprint')
+    expect(JSON.stringify(state.mediaRequests)).not.toContain('warnings')
+    expect(JSON.stringify(state.inserted)).not.toContain('byteplus-shared-secret')
+  })
+
+  it.each(['seedance-2-0', 'seedance-2-0-fast', 'seedance-2-0-mini', 'seedance-2-5'] as const)('rejects an Auto %s video plan before billing even with plausible client dimensions', async model => {
+    vi.stubEnv('AI_VIDEO_AUTO_ROUTER_ENABLED', 'true')
+    const autoInputs: AutoVideoInputs = { prompt: 'Use the video as a reference', references: [
+      { id: '00000000-0000-4000-8000-000000000001', type: 'video', url: OWN('reference.mp4'), durationSec: 2, width: 1280, height: 720 },
+    ] }
+    const availability = { byteplus: true, dashscope: false, google: false, kling: false }
+    const normalized = normalizeVideoSubmission({ prompt: autoInputs.prompt, model, options: {
+      references: [{ type: 'video', role: 'reference_video', url: OWN('reference.mp4'), durationSec: 2 }],
+    } }, { pricingMode: 'auto_conservative' })
+    if (!normalized.ok) throw new Error('Invalid test fixture')
+    const autoPlan = {
+      ...normalizeAutoVideoCandidate({ model, operation: 'create', referenceUses: [] }, { ...autoInputs, references: [] }, availability),
+      operation: 'reference_guided', referenceUses: [{ referenceIndex: 0, use: 'reference_video' }],
+      inputFingerprint: autoVideoInputFingerprint(autoInputs), estimatedCredits: normalized.value.totalCost,
+      estimateKind: model === 'seedance-2-5' ? 'provider_reconciled' : 'maximum_hold',
+      reasonCode: 'reference_guidance', reason: 'Use every supplied reference to guide a new video.',
+      warnings: ['Credits shown are the upfront hold. Final usage is reconciled through the existing billing process.'],
+    }
+    const response = await POST(new NextRequest('http://localhost/api/ai-videos', { method: 'POST', body: JSON.stringify({ autoPlan, autoInputs }) }))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ code: 'AUTO_PLAN_STALE', error: 'Video configuration changed. Configure it again.' })
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+    expect(state.storagePaths).toEqual([])
+    expect(state.inserted).toEqual([])
+    expect(state.mediaRequests).toEqual([])
+    expect(state.rpc).not.toHaveBeenCalled()
+    expect(state.submitted).toEqual([])
+  })
+
+  it.each([['seedance-2-0', 16], ['seedance-2-0-fast', 13], ['seedance-2-0-mini', 8]] as const)('reserves the full Manual %s reference-video hold despite a two-second claim', async (model, credits) => {
+    const response = await POST(new NextRequest('http://localhost/api/ai-videos', { method: 'POST', body: JSON.stringify({
+      prompt: 'Use the video as a reference', model, options: { duration: 5, resolution: '720p', quantity: 1,
+        references: [{ type: 'video', role: 'reference_video', url: OWN('reference.mp4'), durationSec: 2 }],
+      },
+    }) }))
+    expect(response.status).toBeLessThan(400)
+    expect(state.inserted).toHaveLength(1)
+    expect(state.inserted[0].credit_cost).toBe(credits)
+    expect(state.rpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({ p_amount: credits }))
+  })
+
+  it('refuses a missing storage object before any request, deduction, or dispatch', async () => {
+    vi.stubEnv('AI_VIDEO_AUTO_ROUTER_ENABLED', 'true')
+    state.missingUpload = true
+    const autoInputs: AutoVideoInputs = { prompt: 'Animate this image', references: [
+      { id: '00000000-0000-4000-8000-000000000001', type: 'image', url: OWN('missing.png') },
+    ] }
+    const autoPlan = normalizeAutoVideoCandidate({ model: 'seedance-2-0', operation: 'reference_guided', referenceUses: [{ referenceIndex: 0, use: 'visual_reference' }] }, autoInputs, { byteplus: true, dashscope: false, google: false, kling: false })
+    const response = await POST(new NextRequest('http://localhost/api/ai-videos', { method: 'POST', body: JSON.stringify({ autoPlan, autoInputs }) }))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ code: 'AUTO_PLAN_STALE', error: 'Video configuration changed. Configure it again.' })
+    expect(state.storagePaths).toEqual(['user-1/uploads/missing.png'])
+    expect(state.tablesTouched).toEqual([])
+    expect(state.mediaRequests).toEqual([])
+    expect(state.inserted).toEqual([])
+    expect(state.rpc).not.toHaveBeenCalled()
+    expect(state.submitted).toEqual([])
   })
 })

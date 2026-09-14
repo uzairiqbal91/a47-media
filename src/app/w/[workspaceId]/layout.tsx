@@ -1,6 +1,7 @@
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect, notFound } from 'next/navigation'
 import { AppToaster } from '@/components/shell/AppToaster'
+import { AnalyticsIdentity } from '@/components/analytics/AnalyticsIdentity'
 import { WorkspaceSidebar } from '@/components/workspace/WorkspaceSidebar'
 import { MissionControlHeader } from '@/components/mission-control/MissionControlHeader'
 import { WorkspaceProvider } from '@/components/workspace/WorkspaceProvider'
@@ -10,8 +11,10 @@ import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
+import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
 import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
+import { workspaceWorkbenchMetadata } from '@/lib/workspace/workbench-title'
 
 const WORKSPACE_DETAIL_SELECT = `
   *,
@@ -24,6 +27,15 @@ const WORKSPACE_DETAIL_SELECT = `
     published_count
   )
 `
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ workspaceId: string }>
+}) {
+  const { workspaceId } = await params
+  return workspaceWorkbenchMetadata(workspaceId)
+}
 
 export default async function WorkspaceLayout({
   children,
@@ -68,8 +80,9 @@ export default async function WorkspaceLayout({
     supabase.rpc('is_staff', { uid: user.id }),
   ])
 
-  const viewer = viewerResult.data as { display_name?: string | null; name?: string | null } | null
-  const viewerName = viewer?.display_name || viewer?.name || null
+  const viewerName = formatPublisherDisplayName(
+    viewerResult.data as { display_name?: string | null; name?: string | null } | null,
+  )
 
   let workspace = workspaceResult.data
 
@@ -152,6 +165,7 @@ export default async function WorkspaceLayout({
           <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
             <MissionControlHeader
               user={user}
+              publisherName={viewerName}
               title={workspace.name}
               subtitle="Client Workspace"
             />
@@ -189,6 +203,7 @@ export default async function WorkspaceLayout({
           shells: a non-fixed sibling of `<main>` becomes a flex item and eats a column. */}
       <MobileTabBar isStaff={isStaffViewer} />
 
+      <AnalyticsIdentity userId={user.id} isStaff={isStaffViewer} />
       <AppToaster />
     </div>
   )

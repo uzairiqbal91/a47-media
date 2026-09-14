@@ -1,5 +1,6 @@
 'use client'
 
+import { STARTED_BY_AUTOMATION_LABEL } from '@/lib/automation/client-visible-instruction'
 import { cn } from '@/lib/utils'
 import {
   Check,
@@ -14,6 +15,8 @@ import { memo, useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { timeAgo } from '@/components/ai-videos/utils'
+import { bufferIncompleteMarkdown } from '@/lib/format/buffer-incomplete-markdown'
+import { userBubbleLabel } from './chat-ui-messages'
 import {
   sourcesFromToolResult,
   toolStepFromMessage,
@@ -76,7 +79,7 @@ function MarkdownText({ content }: { content: string }) {
           a: ({ node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
         }}
       >
-        {content}
+        {bufferIncompleteMarkdown(content)}
       </ReactMarkdown>
     </div>
   )
@@ -117,6 +120,10 @@ export interface ChatMessageData {
   createdAt?: string
   /** Human sender's display name (R11) — set on 'user' messages, null on agent/tool/system. */
   senderName?: string | null
+  /** True when this human turn was sent by the current viewer. */
+  isOwn?: boolean
+  /** Unattended automation/cron user row — chrome is "Started by automation", never "You". */
+  fromAutomation?: boolean
 }
 
 interface ChatMessageProps {
@@ -125,6 +132,8 @@ interface ChatMessageProps {
   progressLabel?: string | null
   /** U5: promote an attached image to the brand kit. Absent → no promote affordance. */
   onPromoteAttachment?: (path: string) => void | Promise<unknown>
+  /** 1:1 agent chat: the viewer's own bubbles say "You". Multi-human threads keep names. */
+  soloOperatorThread?: boolean
 }
 
 /**
@@ -142,7 +151,7 @@ interface ChatMessageProps {
  * matched message by querying for it, and a variant that forgets the attribute becomes silently
  * un-jumpable — the search result would open the chat and do nothing.
  */
-export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachment, progressLabel }: ChatMessageProps) {
+export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachment, progressLabel, soloOperatorThread }: ChatMessageProps) {
   if (message.messageType === 'status') {
     return <StatusMessage messageId={message.id} content={message.content} />
   }
@@ -172,7 +181,13 @@ export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachm
   // Interview rows are `structured_choice` so they do not join model history as assistant text.
   // They still read as a normal agent bubble.
   if (message.role === 'user') {
-    return <UserMessage message={message} onPromoteAttachment={onPromoteAttachment} />
+    return (
+      <UserMessage
+        message={message}
+        onPromoteAttachment={onPromoteAttachment}
+        soloOperatorThread={soloOperatorThread}
+      />
+    )
   }
 
   // Agent text message — rendered as markdown (links, lists, bold, code) so it reads like a real
@@ -196,18 +211,27 @@ export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachm
 function UserMessage({
   message,
   onPromoteAttachment,
+  soloOperatorThread,
 }: {
   message: ChatMessageData
   onPromoteAttachment?: (path: string) => void | Promise<unknown>
+  soloOperatorThread?: boolean
 }) {
   const [promotingPath, setPromotingPath] = useState<string | null>(null)
   const atts = Array.isArray((message.metadata as { attachments?: unknown } | undefined)?.attachments)
     ? ((message.metadata as { attachments: Array<{ path?: string; name?: string; url?: string }> }).attachments)
     : []
+  const label = message.fromAutomation
+    ? STARTED_BY_AUTOMATION_LABEL
+    : userBubbleLabel({
+        senderName: message.senderName,
+        isOwn: message.isOwn,
+        soloOperatorThread,
+      })
   return (
     <div className="flex flex-col items-end gap-1" data-message-id={message.id}>
-      {message.senderName && (
-        <span className="text-[11px] text-muted-foreground pr-1.5">{message.senderName}</span>
+      {label && (
+        <span className="text-[11px] text-muted-foreground pr-1.5">{label}</span>
       )}
       {message.content && (
         <div className="max-w-[85%] px-4 py-3 bg-primary text-white rounded-2xl rounded-br-sm text-[13px] leading-relaxed">

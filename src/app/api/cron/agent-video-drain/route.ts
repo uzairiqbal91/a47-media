@@ -17,6 +17,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { AGENT_VIDEO_STORYBOARD_KIND } from '@/lib/agent/media-bridge'
 import { renderApprovedScenes, reconcileAgentVideoScenes } from '@/lib/agent/video/render-scenes'
 import { reclaimStalledStitches, recoverStitchFailures } from '@/lib/agent/video/stitch'
+import { hasAgentVideoDrainWork } from '@/lib/agent/video/drain-idle'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
 
 // Keyframe generation is synchronous (GPT Image 2) → give the tick room. Bounded work per tick keeps
@@ -51,6 +52,17 @@ export async function GET(request: NextRequest) {
   }
 
   const serviceClient = await createServiceClient()
+
+  if (!(await hasAgentVideoDrainWork(serviceClient))) {
+    console.log('[agent-video-drain] skipped_idle')
+    return NextResponse.json({
+      processed: 0,
+      stitchReverted: 0,
+      stitchRecovered: 0,
+      skipped_idle: true,
+      items: [],
+    })
+  }
 
   // #380 — recover any storyboard stranded at `stitching` by a worker restart: revert it to `rendering`
   // so the reconcile leg below re-triggers the stitch. Runs before the main sweep and never throws.

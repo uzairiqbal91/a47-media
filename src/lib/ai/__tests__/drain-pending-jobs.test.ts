@@ -8,20 +8,28 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-const { submitKlingJob, submitSeedanceJob, submitSeedance2Job, submitWanJob, refundVideoCredits, attemptModerationFallback } = vi.hoisted(() => ({
+const { submitKlingJob, submitSeedanceJob, submitSeedance2Job, submitWanJob, refundVideoCredits, attemptModerationFallback, withSeedanceRuntimeOptions } = vi.hoisted(() => ({
   submitKlingJob: vi.fn<(...args: unknown[]) => Promise<string>>(),
   submitSeedanceJob: vi.fn(),
   submitSeedance2Job: vi.fn(),
   submitWanJob: vi.fn(),
   refundVideoCredits: vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true),
-  attemptModerationFallback: vi.fn(async () => false),
+  attemptModerationFallback: vi.fn<typeof import('@/lib/ai/moderation-fallback').attemptModerationFallback>(),
+  withSeedanceRuntimeOptions: (options: Record<string, unknown>, publisherId: string, callbackUrl?: string) => ({
+    ...options,
+    safetyIdentifier: publisherId.replace(/-/g, '').slice(0, 64),
+    ...(callbackUrl ? { callbackUrl } : {}),
+  }),
 }))
 
 vi.mock('@/lib/ai/kling-video-provider', async (importOriginal) => {
   const real = await importOriginal<typeof import('@/lib/ai/kling-video-provider')>()
   return { ...real, submitKlingJob }
 })
-vi.mock('@/lib/ai/ai-video-providers', () => ({ submitSeedanceJob, submitSeedance2Job }))
+vi.mock('@/lib/ai/ai-video-providers', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/lib/ai/ai-video-providers')>()
+  return { ...real, submitSeedanceJob, submitSeedance2Job, withSeedanceRuntimeOptions }
+})
 vi.mock('@/lib/ai/dashscope-video-provider', () => ({
   submitWanJob,
   buildWanInput: vi.fn(() => ({})),
@@ -36,7 +44,7 @@ vi.mock('@/lib/ai/byteplus-accounts', () => ({
   getMaxGlobalConcurrent: vi.fn(() => 200),
 }))
 
-import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
+import { drainPendingJobs, recoverStuckGoogleJobs } from '@/lib/ai/drain-pending-jobs'
 import { KlingApiError, KLING_OVER_LIMIT_MESSAGE } from '@/lib/ai/kling-video-provider'
 
 interface Scenario {
@@ -46,6 +54,7 @@ interface Scenario {
   pending?: Array<Record<string, unknown>>
   /** Row ids whose CAS claim should LOSE (another drain already claimed them). */
   casLosers?: string[]
+  receipt?: { id: string; publisher_id: string; settings: unknown }
 }
 
 function makeClient(scenario: Scenario) {
@@ -63,8 +72,20 @@ function makeClient(scenario: Scenario) {
     const b: any = {}
     const resolve = () => {
       if (state.verb === 'select') {
+        if (table === 'media_generation_requests') {
+          const matches = scenario.receipt && Object.entries(state.eqs).every(
+            ([column, value]) => scenario.receipt?.[column as 'id' | 'publisher_id'] === value,
+          )
+          return { data: matches ? { settings: scenario.receipt?.settings } : null, error: null }
+        }
         if (state.selectArg === 'provider') return { data: scenario.active ?? [], error: null }
-        if (state.eqs.status === 'pending') return { data: scenario.pending ?? [], error: null }
+        if (state.eqs.status === 'pending') {
+          const columns = state.selectArg.split(',').map(column => column.trim())
+          return {
+            data: (scenario.pending ?? []).map(row => Object.fromEntries(columns.map(column => [column, row[column]]))),
+            error: null,
+          }
+        }
         return { data: [], error: null }
       }
       // update
@@ -105,16 +126,29 @@ const klingRow = (id: string, over: Record<string, unknown> = {}) => ({
   ...over,
 })
 
+const seedanceRow = (id: string) => ({
+  id,
+  publisher_id: '123e4567-e89b-12d3-a456-426614174000',
+  prompt: 'a quiet street',
+  negative_prompt: null,
+  model: 'seedance-2-0',
+  provider: 'byteplus',
+  options: { duration: 5, resolution: '720p', ratio: '16:9', generate_audio: true, watermark: false },
+  credit_cost: 5,
+  fallback_stage: 0,
+})
+
 const klingActive = (n: number) => Array.from({ length: n }, () => ({ provider: 'kling' }))
 const byteplusActive = (n: number) => Array.from({ length: n }, () => ({ provider: 'byteplus' }))
 
-beforeEach(() => {
+beforeEach(async () => {
   submitKlingJob.mockReset().mockResolvedValue('kling-task-1')
   submitSeedanceJob.mockReset()
   submitSeedance2Job.mockReset()
   submitWanJob.mockReset()
   refundVideoCredits.mockClear()
-  attemptModerationFallback.mockClear()
+  const real = await vi.importActual<typeof import('@/lib/ai/moderation-fallback')>('@/lib/ai/moderation-fallback')
+  attemptModerationFallback.mockReset().mockImplementation(real.attemptModerationFallback)
 })
 
 afterEach(() => {
@@ -122,6 +156,53 @@ afterEach(() => {
 })
 
 describe('drainPendingJobs — provider-scoped admission (KTD1)', () => {
+  it.each(['auto', 'manual'])('uses the saved %s receipt on a Seedance face-block', async (routingMode) => {
+    const row = {
+      ...seedanceRow('s1'),
+      media_request_id: 'request-1',
+      options: { duration: 5, references: [{ url: 'https://example.test/frame.png', role: 'first_frame' }] },
+    }
+    submitSeedance2Job.mockRejectedValueOnce(new Error('InputImageSensitiveContentDetected.PrivacyInformation'))
+    const { client, updates } = makeClient({
+      pending: [row],
+      receipt: { id: 'request-1', publisher_id: row.publisher_id, settings: { routingMode } },
+    })
+
+    const result = await drainPendingJobs(client)
+
+    expect(attemptModerationFallback).toHaveBeenCalledWith(client, expect.objectContaining({
+      publisher_id: row.publisher_id,
+      media_request_id: 'request-1',
+    }), expect.any(String))
+    if (routingMode === 'auto') {
+      expect(result).toEqual({ submitted: 0, failed: 1, skipped: 0 })
+      expect(updates.map(update => update.payload.status)).toEqual(['processing', 'failed'])
+      expect(updates.every(update => !('model' in update.payload) && !('provider' in update.payload))).toBe(true)
+      expect(refundVideoCredits).toHaveBeenCalledExactlyOnceWith(client, 's1', row.publisher_id, 5, 'queue submission failed')
+    } else {
+      expect(result).toEqual({ submitted: 0, failed: 0, skipped: 1 })
+      expect(updates[1].payload).toMatchObject({ status: 'pending', provider: 'dashscope', fallback_stage: 1 })
+      expect(refundVideoCredits).not.toHaveBeenCalled()
+    }
+  })
+
+  it('adds Seedance safety metadata to a queued submit without writing it to stored options', async () => {
+    submitSeedance2Job.mockResolvedValue('seedance-task-1')
+    vi.stubEnv('BYTEPLUS_WEBHOOK_SECRET', 'shared-secret')
+    vi.stubEnv('NEXT_PUBLIC_SITE_URL', 'https://app.test')
+    const row = seedanceRow('s1')
+    const { client } = makeClient({ active: [], pending: [row] })
+
+    await drainPendingJobs(client)
+
+    expect(submitSeedance2Job.mock.calls[0][2]).toMatchObject({
+      safetyIdentifier: '123e4567e89b12d3a456426614174000',
+      callbackUrl: 'https://app.test/api/webhook/byteplus-video?token=shared-secret',
+    })
+    expect(row.options).not.toHaveProperty('safetyIdentifier')
+    expect(row.options).not.toHaveProperty('callbackUrl')
+  })
+
   it('does not submit a Kling row when Kling is at its cap, even with BytePlus idle', async () => {
     const { client } = makeClient({ active: klingActive(5), pending: [klingRow('k1')] })
     const result = await drainPendingJobs(client)
@@ -240,5 +321,20 @@ describe('drainPendingJobs — Kling failure handling', () => {
     const result = await drainPendingJobs(client)
     expect(submitWanJob).toHaveBeenCalledTimes(1)
     expect(result.submitted).toBe(5)
+  })
+
+  it('skips the global active count when the pending FIFO is empty (ENG-623)', async () => {
+    const { client, updates } = makeClient({ active: [{ provider: 'kling' }], pending: [] })
+    const result = await drainPendingJobs(client)
+    expect(result).toEqual({ submitted: 0, failed: 0, skipped: 0 })
+    expect(updates).toEqual([])
+    expect(submitKlingJob).not.toHaveBeenCalled()
+  })
+
+  it('skips google recovery when no non-terminal google rows exist (ENG-623)', async () => {
+    const { client, updates } = makeClient({})
+    await expect(recoverStuckGoogleJobs(client)).resolves.toEqual({ recovered: 0 })
+    expect(updates).toEqual([])
+    expect(refundVideoCredits).not.toHaveBeenCalled()
   })
 })

@@ -1,6 +1,12 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
+import {
+  GA_AUTH_EVENT_COOKIE,
+  authEventForUser,
+  encodeAuthEvent,
+  isGoogleAnalyticsEnabled,
+} from '@/lib/analytics/gtag'
 
 export async function GET(request: NextRequest) {
   const { searchParams, origin } = request.nextUrl
@@ -19,10 +25,21 @@ export async function GET(request: NextRequest) {
 
   if (code) {
     const supabase = await createClient()
-    const { error } = await supabase.auth.exchangeCodeForSession(code)
+    const { data, error } = await supabase.auth.exchangeCodeForSession(code)
 
     if (!error) {
-      return NextResponse.redirect(`${origin}${next}`)
+      const response = NextResponse.redirect(`${origin}${next}`)
+      // Google Analytics only runs in the browser, and the OAuth round trip ends here on the
+      // server — so the login / sign_up event rides to the next page in a short-lived cookie.
+      const authEvent = isGoogleAnalyticsEnabled() && data.user ? authEventForUser(data.user) : null
+      if (authEvent) {
+        response.cookies.set(GA_AUTH_EVENT_COOKIE, encodeAuthEvent(authEvent), {
+          path: '/',
+          maxAge: 60,
+          sameSite: 'lax',
+        })
+      }
+      return response
     }
   }
 

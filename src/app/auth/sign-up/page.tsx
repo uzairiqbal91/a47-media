@@ -10,6 +10,7 @@ import { AuthLayout } from '@/components/auth/AuthLayout'
 import { createClient } from '@/lib/supabase/client'
 import { Loader2, Eye, EyeOff, CheckCircle2 } from 'lucide-react'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
+import { trackEvent } from '@/lib/analytics/gtag'
 import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 
 export default function SignUpPage() {
@@ -85,6 +86,7 @@ export default function SignUpPage() {
           return
         }
 
+        trackEvent('sign_up', { method: 'password' })
         setSuccess(true)
         setLoading(false)
 

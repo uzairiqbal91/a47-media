@@ -235,8 +235,11 @@ export interface TextBoxOptions {
   textAlign?: 'left' | 'center' | 'right'
   /** Line-height multiplier (as in CSS). */
   lineHeight?: number
+  letterSpacingEm?: number
   opacity?: number
   background?: { color: string; borderRadius?: number }
+  /** Registered face to render first. Falls back through the normal multilingual stack. */
+  fontFamily?: string
 }
 
 /**
@@ -275,11 +278,12 @@ export async function renderTextBox(
         key: i,
         style: {
           display: 'flex',
-          fontFamily: OVERLAY_FONT_STACK,
+          fontFamily: opts.fontFamily ? `${opts.fontFamily}, ${OVERLAY_FONT_STACK}` : OVERLAY_FONT_STACK,
           fontSize: opts.fontSize,
           fontWeight: overlayWeight(opts.fontWeight),
           color: opts.color,
           lineHeight,
+          letterSpacing: `${opts.letterSpacingEm ?? 0}em`,
           whiteSpace: 'pre',
         } as React.CSSProperties,
       },

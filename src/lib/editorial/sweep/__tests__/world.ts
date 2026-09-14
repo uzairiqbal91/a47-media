@@ -137,6 +137,7 @@ export interface WorldSeed {
   agentTasks?: FakeRow[]
   runs?: FakeRow[]
   contentOutputs?: FakeRow[]
+  renderVariants?: FakeRow[]
   posts?: FakeRow[]
   regulated?: boolean
 }
@@ -153,6 +154,7 @@ export function buildDb(seed: WorldSeed = {}): FakeSupabase {
     agent_tasks: seed.agentTasks ?? [],
     runs: seed.runs ?? [],
     content_outputs: seed.contentOutputs ?? [],
+    content_render_variants: seed.renderVariants ?? [],
     content_output_posts: seed.posts ?? [],
     compliance_workspace_config: seed.regulated
       ? [{ id: 'cfg-1', client_workspace_id: WS, jurisdiction: 'UAE' }]

@@ -3,6 +3,9 @@ const { withWorkflow } = require('workflow/next')
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: false, // Disabled to prevent double-calling effects during angle generation
+  // Next 16 defaults the `N` badge to bottom-left, which covers the dashboard sidebar avatar
+  // on `next dev`. Production/Vercel preview never shows this badge. ENG-508 finding 3.
+  devIndicators: false,
   images: {
     remotePatterns: [
       { protocol: 'https', hostname: '**' },
@@ -109,15 +112,15 @@ const nextConfig = {
             key: 'Content-Security-Policy',
             value: [
               "default-src 'self'",
-              "script-src 'self' 'unsafe-eval' 'unsafe-inline' https://va.vercel-scripts.com https://app.cal.com",
+              "script-src 'self' 'unsafe-eval' 'unsafe-inline' https://va.vercel-scripts.com https://app.cal.com https://*.googletagmanager.com",
               "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
               "img-src 'self' data: blob: https:",
               "font-src 'self' data: https://fonts.gstatic.com https://r2cdn.perplexity.ai",
               // Kling wildcards (ENG-205): output CDN is a numbered pool (v15-kling-fdl.klingai.com
               // observed; docs show other numbers) so both Kling-operated domains ride wildcards —
               // keep in lockstep with ALLOWED_VIDEO_HOSTS in ai-video-providers.ts.
-              "media-src 'self' blob: https://*.supabase.co https://*.volces.com https://*.bytepluses.com https://*.aliyuncs.com https://*.heygen.ai https://static.heygen.ai https://resource.heygen.ai https://resource2.heygen.ai https://storage.googleapis.com https://*.klingai.com https://*.kechuangai.com",
-              "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.volces.com https://*.bytepluses.com https://*.aliyuncs.com https://openrouter.ai https://app.cal.com https://*.klingai.com https://*.kechuangai.com",
+              "media-src 'self' blob: https://*.supabase.co https://*.volces.com https://*.bytepluses.com https://*.aliyuncs.com https://*.heygen.ai https://static.heygen.ai https://resource.heygen.ai https://resource2.heygen.ai https://storage.googleapis.com https://*.klingai.com https://*.kechuangai.com https://*.fal.media",
+              "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.volces.com https://*.bytepluses.com https://*.aliyuncs.com https://openrouter.ai https://app.cal.com https://*.klingai.com https://*.kechuangai.com https://*.fal.media https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com",
               "frame-src 'self' https://app.cal.com https://www.youtube.com https://a47news.ai https://www.a47news.ai",
               "frame-ancestors 'none'",
             ].join('; '),

@@ -115,9 +115,14 @@ export async function runSettlementWatch(ctx: SweepContext): Promise<SettlementW
   })
   summary.making = items.length
 
+  // ENG-620 — one bulk read for tasks / runs / outputs for the whole tick. The previous shape did
+  // two `content_outputs` (and two `runs`) round-trips PER making item; on a busy minute that was
+  // up to `MAX_MAKING_SCANNED` near-full heap walks of a table the planner often seq-scans.
+  const lookups = await loadSettlementLookups(ctx.service, items)
+
   for (const entry of items) {
     if (sliceSpent(ctx, 'settlement')) break
-    const outcome = await settleOne(ctx, entry)
+    const outcome = await settleOne(ctx, entry, lookups)
 
     // `waiting` is not written to the ledger: a run row per tick per routine that merely LOOKED at a
     // piece still being made would bury the ticks where something actually happened.
@@ -150,7 +155,23 @@ export async function runSettlementWatch(ctx: SweepContext): Promise<SettlementW
 
 type SettleOutcome = 'made' | 'failed' | 'format_mismatch' | 'stale' | 'waiting'
 
-async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOutcome> {
+/**
+ * Prefetched task + output rows for one settlement tick (ENG-620).
+ *
+ * Absence from either map means the same thing the per-item readers used to return as `null`:
+ * the row is not there. Callers must not fall back to a second query — that would reintroduce the
+ * scan storm this exists to remove.
+ */
+interface SettlementLookups {
+  tasksById: Map<string, AgentTaskProbe>
+  outputByTaskId: Map<string, OutputProbe>
+}
+
+async function settleOne(
+  ctx: SweepContext,
+  entry: SweepItem,
+  lookups: SettlementLookups,
+): Promise<SettleOutcome> {
   const { item } = entry
   const ageMs = ctx.now.getTime() - new Date(item.updated_at).getTime()
 
@@ -163,7 +184,7 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
     return failStale(ctx, entry, 'no agent run was ever recorded for it')
   }
 
-  const task = await readTask(ctx.service, item.agent_task_id)
+  const task = lookups.tasksById.get(item.agent_task_id) ?? null
 
   if (!task) {
     if (ageMs < STALE_MAKING_MS) return 'waiting'
@@ -202,7 +223,7 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
     return 'waiting'
   }
 
-  const output = await findOutputForTask(ctx.service, task.id, entry.plan.client_workspace_id)
+  const output = lookups.outputByTaskId.get(task.id) ?? null
   if (!output) {
     // The turn finished and made nothing. That is what the execution directive ASKS for when the
     // named format cannot be produced ("stop and say why"), so it is a real outcome and not an
@@ -223,6 +244,14 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
 
   const verdict = checkFormat(output, expected, slideCountFor(item))
   if (!verdict.ok) {
+    // ENG-615 — a carousel that failed because slides did not render gets the per-slide truth from
+    // the render variant, replacing "no rendered images" with "slide 2 was refused by the image
+    // model's safety filter". Lazy (only on failure) and best-effort — a read failure leaves the
+    // count-based `got` in place. The verdict CODE and the settle OUTCOME are unchanged.
+    const got =
+      (expected === 'carousel' || expected === 'single_card')
+        ? (await describeRenderShortfall(ctx.service, output.id)) ?? verdict.got
+        : verdict.got
     await recordEvent(ctx.service, {
       planId: entry.plan.id,
       itemId: item.id,
@@ -231,7 +260,7 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
       actorKind: 'system',
       payload: {
         expected: formatSentence(expected, slideCountFor(item)),
-        got: verdict.got,
+        got,
         content_output_id: output.id,
         headline: item.headline,
       },
@@ -240,7 +269,7 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
       ctx,
       entry,
       verdict.code,
-      `we asked for ${formatSentence(expected, slideCountFor(item))} and got ${verdict.got}`,
+      `we asked for ${formatSentence(expected, slideCountFor(item))} and got ${got}`,
     )
     return failed === 'failed' ? 'format_mismatch' : failed
   }
@@ -273,24 +302,6 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
         requested: verdict.slideCountDivergence.requested,
         plan_slide_count: item.slide_count ?? null,
         delivered: verdict.slideCountDivergence.delivered,
-        content_output_id: output.id,
-        headline: item.headline,
-      },
-    })
-  }
-
-  // ENG-609 — the same shape as the divergence above: recorded, and the piece goes out. See
-  // `FormatVerdict.endCardMissing` for why this does not fail yet. Reachable by SQL only, like
-  // `slide_count_divergence`.
-  if (verdict.endCardMissing) {
-    await recordEvent(ctx.service, {
-      planId: entry.plan.id,
-      itemId: item.id,
-      workspaceId: entry.plan.client_workspace_id,
-      eventType: 'end_card_missing',
-      actorKind: 'system',
-      payload: {
-        delivered_role: verdict.endCardMissing.delivered_role,
         content_output_id: output.id,
         headline: item.headline,
       },
@@ -338,54 +349,97 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
   return 'made'
 }
 
-async function readTask(service: SupabaseClient, taskId: string): Promise<AgentTaskProbe | null> {
-  const { data, error } = await service
+/**
+ * ENG-620 — load every task + output this tick needs, in three queries total.
+ *
+ * Preserves the per-item semantics of the old readers:
+ *   - a missing task row is "gone" (same as `maybeSingle` returning null)
+ *   - runs are the newest 10 for that task pointer, then filtered to the item's workspace
+ *   - the output is the newest `is_current` row among those runs, also workspace-scoped
+ *
+ * A read failure still THROWS. Reporting absence on our own outage would let the 45-minute reaper
+ * fail live pieces (ENG-421 R8).
+ */
+async function loadSettlementLookups(
+  service: SupabaseClient,
+  entries: SweepItem[],
+): Promise<SettlementLookups> {
+  const tasksById = new Map<string, AgentTaskProbe>()
+  const outputByTaskId = new Map<string, OutputProbe>()
+
+  const workspaceByTaskId = new Map<string, string>()
+  for (const entry of entries) {
+    if (!entry.item.agent_task_id) continue
+    workspaceByTaskId.set(entry.item.agent_task_id, entry.plan.client_workspace_id)
+  }
+  const taskIds = [...workspaceByTaskId.keys()]
+  if (taskIds.length === 0) return { tasksById, outputByTaskId }
+
+  const { data: taskRows, error: taskError } = await service
     .from('agent_tasks')
     .select(TASK_COLUMNS)
-    .eq('id', taskId)
-    .maybeSingle()
+    .in('id', taskIds)
+  if (taskError) throw new Error(`agent_tasks bulk read failed: ${taskError.message}`)
+  for (const row of (taskRows ?? []) as AgentTaskProbe[]) {
+    tasksById.set(row.id, row)
+  }
 
-  // A read failure is NOT "the task is gone". Reporting it as absent would let the 45-minute reaper
-  // fail a piece over our own outage, which is the ENG-421 R8 rule applied to a run.
-  if (error) throw new Error(`agent_tasks read failed: ${error.message}`)
-  return (data as AgentTaskProbe | null) ?? null
-}
-
-/**
- * The `content_outputs` row an agent turn produced.
- *
- * Two hops: `runs` by the task pointer, then the current output on those runs, newest first. Scoped
- * to the WORKSPACE as well, so a pointer that somehow named another client's run cannot hand this
- * plan an output that is not its own.
- */
-async function findOutputForTask(
-  service: SupabaseClient,
-  taskId: string,
-  workspaceId: string,
-): Promise<OutputProbe | null> {
+  // Newest-first, then trim to 10 per task in memory — same bound the per-item reader used.
+  //
+  // No shared LIMIT: PostgREST cannot LIMIT PER GROUP. A global `limit(n * 10)` would let one
+  // chatty task's runs crowd quieter tasks out of the window and change settlement outcomes.
+  // A making tick has ≤ MAX_MAKING_SCANNED task ids, each with a handful of pointer rows, so the
+  // unscoped IN(...) stays small.
   const { data: runRows, error: runError } = await service
     .from('runs')
-    .select('id, client_workspace_id, created_at')
-    .eq('metadata->>agent_task_id', taskId)
+    .select('id, client_workspace_id, created_at, metadata')
+    .in('metadata->>agent_task_id', taskIds)
     .order('created_at', { ascending: false })
-    .limit(10)
+  if (runError) throw new Error(`runs task-pointer bulk read failed: ${runError.message}`)
 
-  if (runError) throw new Error(`runs task-pointer read failed: ${runError.message}`)
-  const runIds = ((runRows ?? []) as { id: string; client_workspace_id: string | null }[])
-    .filter((run) => run.client_workspace_id === workspaceId)
-    .map((run) => run.id)
-  if (runIds.length === 0) return null
+  type RunProbe = {
+    id: string
+    client_workspace_id: string | null
+    created_at: string
+    metadata: { agent_task_id?: unknown } | null
+  }
 
-  const { data, error } = await service
+  const runIdsByTask = new Map<string, string[]>()
+  const seenPerTask = new Map<string, number>()
+  for (const run of (runRows ?? []) as RunProbe[]) {
+    const rawTaskId = run.metadata?.agent_task_id
+    const taskId = typeof rawTaskId === 'string' ? rawTaskId : null
+    if (!taskId || !workspaceByTaskId.has(taskId)) continue
+    const seen = seenPerTask.get(taskId) ?? 0
+    if (seen >= 10) continue
+    seenPerTask.set(taskId, seen + 1)
+    if (run.client_workspace_id !== workspaceByTaskId.get(taskId)) continue
+    const list = runIdsByTask.get(taskId) ?? []
+    list.push(run.id)
+    runIdsByTask.set(taskId, list)
+  }
+
+  const runIds = [...new Set([...runIdsByTask.values()].flat())]
+  if (runIds.length === 0) return { tasksById, outputByTaskId }
+
+  const workspaceIds = [...new Set(workspaceByTaskId.values())]
+  const { data: outputRows, error: outputError } = await service
     .from('content_outputs')
     .select(OUTPUT_COLUMNS)
     .in('run_id', runIds)
+    .in('client_workspace_id', workspaceIds)
     .eq('is_current', true)
     .order('created_at', { ascending: false })
-    .limit(1)
+  if (outputError) throw new Error(`content_outputs bulk read failed: ${outputError.message}`)
 
-  if (error) throw new Error(`content_outputs task read failed: ${error.message}`)
-  return (((data ?? []) as unknown as OutputProbe[])[0]) ?? null
+  const outputs = (outputRows ?? []) as unknown as Array<OutputProbe & { run_id: string }>
+  for (const [taskId, taskRunIds] of runIdsByTask) {
+    const allowed = new Set(taskRunIds)
+    const match = outputs.find((row) => allowed.has(row.run_id))
+    if (match) outputByTaskId.set(taskId, match)
+  }
+
+  return { tasksById, outputByTaskId }
 }
 
 export interface FormatVerdict {
@@ -405,18 +459,6 @@ export interface FormatVerdict {
    * "as asked" from "close enough" without re-deriving it.
    */
   slideCountDivergence?: { requested: number; delivered: number }
-  /**
-   * ENG-609 — a single card whose second slide is not the brand end card.
-   *
-   * RECORDED, NOT FAILED — for now. The gate is right to fail a shape the client did not approve,
-   * and this will fail once a prod run has shown the end card arriving through the routine (ENG-609
-   * step 2b). Failing it in the same change that first asks the model for the flag is the ENG-601
-   * U7b shape: the directive permits, the gate prohibits, the gate wins, and the client gets a
-   * blank day. Six single cards already made carry no end card; none is re-checked (`held` is
-   * never re-gated), and a new one made without it goes out as it would have last week, with THIS
-   * on record. Absent when the end card was delivered.
-   */
-  endCardMissing?: { delivered_role: string | null }
 }
 
 /**
@@ -454,7 +496,6 @@ export function checkFormat(
   const slideRows = Array.isArray(copy?.slides) ? (copy.slides as unknown[]) : []
   const slides = slideRows.length
 
-  let endCardMissing: FormatVerdict['endCardMissing']
   if (expected === 'single_card') {
     if (images.length !== 2 || slides !== 2) {
       return {
@@ -463,13 +504,28 @@ export function checkFormat(
         code: FAILURE_REASONS.formatMismatch,
       }
     }
-    // The DELIVERED contract, read from the row: the copy pass persists the end card as the
-    // `close_cta` archetype role on the last slide, and the renderer selects the closer from the
-    // same field. A request echo would only say what was asked for.
+    /**
+     * ENG-609 — a single card IS the card plus the brand end card, and two story slides are a
+     * different shape from the one the client approved.
+     *
+     * The DELIVERED contract, read from the row: the copy pass persists the end card as the
+     * `close_cta` archetype role on the last slide, and the renderer selects the closer from the
+     * same field. A request echo would only say what was asked for.
+     *
+     * This FAILS, like every other wrong shape. It recorded for one deploy first (#894) so that the
+     * flag, the words and the recipe could be seen arriving on prod before the gate could blank a
+     * client's day — the ENG-601 U7b lesson. They arrived: the first routine single card after the
+     * deploy (Saqib, 2026-09-11 07:06 UTC) and the chat one both carried the closer, and no
+     * `end_card_missing` event was ever written. Andre, 09-11: "flip it now."
+     */
     const lastRole = (slideRows[1] as { copy_policy?: { archetype_role?: unknown } } | null)
       ?.copy_policy?.archetype_role
     if (lastRole !== 'close_cta') {
-      endCardMissing = { delivered_role: typeof lastRole === 'string' ? lastRole : null }
+      return {
+        ok: false,
+        got: `2 slides with no brand end card (slide 2 is ${typeof lastRole === 'string' ? lastRole.replace(/_/g, ' ') : 'unclassified'})`,
+        code: FAILURE_REASONS.formatMismatch,
+      }
     }
   } else if (images.length < 2 || slides < 2) {
     return {
@@ -511,7 +567,6 @@ export function checkFormat(
     got: `${images.length} rendered slides`,
     code: FAILURE_REASONS.formatMismatch,
     ...(divergence ? { slideCountDivergence: divergence } : {}),
-    ...(endCardMissing ? { endCardMissing } : {}),
   }
 }
 
@@ -520,6 +575,69 @@ function describeOutput(images: number, slides: number, videoUrl: string | null)
   if (images === 0 && slides === 0) return 'a piece with no slides at all'
   if (images === 0) return `${slides} written slides but no rendered images`
   return images === 1 ? 'a single image' : `${images} rendered slides`
+}
+
+/**
+ * ENG-615 — when a carousel is short, name WHICH slide and WHY, from the render variant's own record.
+ *
+ * `describeOutput` can only count: "2 written slides but no rendered images" is what a client read
+ * over a card whose slide 2 was refused by the image model's safety filter while slide 1 rendered
+ * fine. The truth is per-slide and lives in `content_render_variants.qa_snapshot.slides[i]`, which
+ * `content_outputs` does not carry until a variant is SELECTED — and a short render is never
+ * selected. So this reads it directly and turns the failed slides into a sentence.
+ *
+ * Read lazily (only on a failed verdict) and off the SELECTED variant, newest as the fallback: the
+ * regenerate-slide route re-renders through the html path and overwrites `content_outputs` WITHOUT
+ * creating a variant row, so a repaired carousel keeps the failed ai_reference row as its newest —
+ * `is_selected` is what tracks the shipped one.
+ */
+async function describeRenderShortfall(
+  service: SupabaseClient,
+  contentOutputId: string,
+): Promise<string | null> {
+  // Best-effort, as the caller documents: a PostgREST `{error}` returns null, and a network-level
+  // rejection is caught here rather than thrown out of the settlement tick.
+  let data: unknown
+  try {
+    const res = await service
+      .from('content_render_variants')
+      .select('qa_snapshot, is_selected, created_at')
+      .eq('content_output_id', contentOutputId)
+      .order('created_at', { ascending: false })
+    if (res.error) return null
+    data = res.data
+  } catch {
+    return null
+  }
+  if (!Array.isArray(data) || data.length === 0) return null
+
+  const rows = data as Array<{ qa_snapshot?: unknown; is_selected?: boolean }>
+  const chosen = rows.find((row) => row.is_selected) ?? rows[0]
+  const snapshot = (chosen.qa_snapshot ?? null) as
+    | { renderedCount?: unknown; expectedCount?: unknown; slides?: unknown }
+    | null
+  if (!snapshot) return null
+
+  const slides = Array.isArray(snapshot.slides) ? (snapshot.slides as Array<Record<string, unknown>>) : []
+  const failed = slides.filter((slide) => slide?.status === 'failed')
+  if (failed.length === 0) return null
+
+  const rendered = Number(snapshot.renderedCount)
+  const expected = Number(snapshot.expectedCount)
+  const head =
+    Number.isFinite(rendered) && Number.isFinite(expected)
+      ? `${rendered} of ${expected} slides rendered`
+      : `${slides.length - failed.length} of ${slides.length} slides rendered`
+
+  const reasons = failed.map((slide) => {
+    const position = Number(slide.position)
+    const codes = Array.isArray(slide.reason_codes) ? (slide.reason_codes as unknown[]) : []
+    const label = codes.includes('image_model_refused')
+      ? 'was refused by the image model’s safety filter'
+      : 'could not be rendered'
+    return `slide ${Number.isFinite(position) ? position : '?'} ${label}`
+  })
+  return `${head} — ${reasons.join('; ')}`
 }
 
 async function failStale(ctx: SweepContext, entry: SweepItem, detail: string): Promise<SettleOutcome> {

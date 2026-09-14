@@ -7,22 +7,28 @@
  * and belong to the viewport sweep.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { AiVideoStudio } from '@/components/ai-videos/AiVideoStudio'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
+import type { AutoVideoPlan } from '@/lib/ai/ai-video-auto-contracts'
 
 // The generator form is 1,300 lines of model-specific controls and is not what this
 // suite is about; stub it down to the one thing that matters here — its submit contract.
 vi.mock('@/components/ai-videos/VideoGeneratorForm', () => ({
   VideoGeneratorForm: ({
     onSubmit,
+    prefillData,
   }: {
     onSubmit: (data: unknown) => Promise<{ accepted: boolean }>
+    prefillData?: unknown
   }) => (
-    <button type="button" onClick={() => onSubmit({ prompt: 'a newsroom', model: 'm', options: {} })}>
-      Generate
-    </button>
+    <>
+      <output data-testid="manual-prefill">{JSON.stringify(prefillData)}</output>
+      <button type="button" onClick={() => onSubmit({ prompt: 'a newsroom', model: 'm', options: {} })}>
+        Generate
+      </button>
+    </>
   ),
 }))
 
@@ -58,8 +64,90 @@ const processing = {
 } as unknown as AiVideoGeneration
 
 beforeEach(() => {
+  sessionStorage.clear()
   toastError.mockClear()
   vi.stubGlobal('fetch', vi.fn())
+})
+
+const autoPlan: AutoVideoPlan = {
+  version: 1, policyVersion: 1, inputFingerprint: 'a'.repeat(64), model: 'wan2.7-t2v',
+  operation: 'create', referenceUses: [], settings: { duration: 5, ratio: '16:9', resolution: '720P', audio: 'generated' },
+  quantity: 1, estimatedCredits: 40, estimateKind: 'maximum_hold', reasonCode: 'text_generation',
+  reason: 'Create a new video from your prompt.', warnings: [], source: 'ai',
+}
+
+describe('Auto studio integration', () => {
+  it('does not transfer a dismissed Auto prompt after reopening the phone sheet', async () => {
+    setViewport(true)
+    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} autoRouterEnabled />)
+    await userEvent.click(screen.getByRole('button', { name: 'Create video' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Prompt' }), { target: { value: 'A discarded prompt' } })
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await userEvent.click(screen.getByRole('button', { name: 'Create video' }))
+    expect(screen.getByRole('textbox', { name: 'Prompt' })).toHaveValue('')
+    await userEvent.click(screen.getByRole('button', { name: 'Choose model' }))
+    expect(JSON.parse(screen.getByTestId('manual-prefill').textContent!)).toEqual({ prompt: '' })
+  })
+
+  it.each([false, true])('switches a gallery retry to Manual before opening the form (phone=%s)', async isPhone => {
+    setViewport(isPhone)
+    render(<AiVideoStudio initialVideos={[{ ...processing, status: 'completed', video_url: 'https://storage.test/video.mp4' }]} maxConcurrent={2} autoRouterEnabled />)
+    await userEvent.click(screen.getByRole('button', { name: 'Open video: A newsroom at dawn' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Refine video' }))
+    await waitFor(() => expect(screen.getByTestId('manual-prefill')).toHaveTextContent('A newsroom at dawn'))
+    expect(screen.getByRole('button', { name: 'Choose model' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByRole('region', { name: 'Automatic video generator' })).not.toBeInTheDocument()
+    if (isPhone) expect(screen.getByRole('dialog', { name: 'New video' })).toBeInTheDocument()
+  })
+
+  it.each([false, true])('serializes only the Auto body and shows one optimistic row (phone=%s)', async isPhone => {
+    setViewport(isPhone)
+    let acknowledge!: (response: unknown) => void
+    const fetch = globalThis.fetch as ReturnType<typeof vi.fn>
+    fetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/api/ai-videos/configure') return Promise.resolve({ ok: true, json: async () => ({ plan: autoPlan }) })
+      if (init?.method === 'POST') return new Promise(resolve => { acknowledge = resolve })
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ ...processing, id: 'auto-video', prompt: 'A forest at dawn' }) })
+    })
+    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} autoRouterEnabled />)
+    if (isPhone) {
+      expect(screen.queryByRole('region', { name: 'Automatic video generator' })).not.toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'Create video' }))
+    }
+    expect(screen.getAllByRole('group', { name: 'Video creation mode' })).toHaveLength(1)
+    expect(screen.getAllByRole('region', { name: 'Automatic video generator' })).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: 'Generate' })).not.toBeInTheDocument()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Prompt' }), { target: { value: 'A forest at dawn' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Configure' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Generate' }))
+    const post = fetch.mock.calls.find(([url, init]) => url === '/api/ai-videos' && init?.method === 'POST')!
+    expect(JSON.parse(post[1].body)).toEqual({ autoPlan, autoInputs: { prompt: 'A forest at dawn', references: [] } })
+    expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Choose model' })).toBeDisabled()
+    await act(async () => { acknowledge({ ok: true, status: 200, json: async () => ({ ids: ['auto-video'] }) }) })
+    await waitFor(() => expect(document.querySelectorAll('[data-processing]')).toHaveLength(1))
+    if (isPhone) await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('keeps the phone sheet and prompt open but invalidates a stale Auto plan', async () => {
+    setViewport(true)
+    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockImplementation(async (url: string) => url.endsWith('/configure')
+      ? { ok: true, json: async () => ({ plan: autoPlan }) }
+      : { ok: false, status: 409, json: async () => ({ error: 'Configure again to refresh this plan.', code: 'AUTO_PLAN_STALE' }) })
+    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} autoRouterEnabled />)
+    await userEvent.click(screen.getByRole('button', { name: 'Create video' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Prompt' }), { target: { value: 'Keep this prompt' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Configure' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Generate' }))
+    await screen.findByRole('button', { name: 'Configure' })
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Prompt' })).toHaveValue('Keep this prompt')
+    expect(screen.queryByRole('button', { name: 'Generate' })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('dialog')).getAllByRole('alert').some(alert => alert.textContent?.includes('Configure again'))).toBe(true)
+    expect(document.querySelectorAll('[data-processing]')).toHaveLength(0)
+    expect(toastError).not.toHaveBeenCalled()
+  })
 })
 
 afterEach(() => {

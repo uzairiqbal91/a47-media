@@ -1,8 +1,23 @@
 import { fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { ImageModelSelector } from './ImageModelSelector'
 
 describe('ImageModelSelector', () => {
+  it('offers Auto first and selects it as the recommended default', async () => {
+    const user = userEvent.setup()
+    const onSelect = vi.fn()
+    render(<ImageModelSelector selectedModel="auto" onSelect={onSelect} />)
+
+    expect(screen.getByRole('button', { name: 'Choose image model' })).toHaveTextContent('Auto')
+    await user.click(screen.getByRole('button', { name: 'Choose image model' }))
+
+    const options = screen.getAllByRole('option')
+    expect(options[0]).toHaveTextContent('Auto')
+    expect(options[0]).toHaveTextContent('Chooses the model and settings for you')
+    expect(options).toHaveLength(7)
+  })
+
   it('shows monochrome provider marks beside the selected model and menu options', () => {
     render(<ImageModelSelector selectedModel="seedream" onSelect={vi.fn()} />)
 
@@ -10,7 +25,7 @@ describe('ImageModelSelector', () => {
     expect(trigger.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
 
     fireEvent.click(trigger)
-    const gptRow = screen.getByRole('option', { name: /GPT Image 2/i })
+    const gptRow = screen.getByRole('option', { name: 'GPT Image 2' })
     expect(gptRow.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
   })
 
@@ -21,6 +36,20 @@ describe('ImageModelSelector', () => {
 
     const flashRow = screen.getByRole('option', { name: /Nano Banana Flash/i })
     expect(flashRow.querySelector('img')).toHaveAttribute('src', '/provider-marks/gemini.svg')
+  })
+
+  it('offers one GPT Image 2.5 entry and keeps its selected variant', () => {
+    const onSelect = vi.fn()
+    render(<ImageModelSelector selectedModel="gpt-image-2.5-sunburst" onSelect={onSelect} />)
+    expect(screen.getByRole('button', { name: 'Choose image model' })).toHaveTextContent('GPT Image 2.5')
+    fireEvent.click(screen.getByRole('button', { name: 'Choose image model' }))
+
+    const row = screen.getByRole('option', { name: 'GPT Image 2.5' })
+    expect(row.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
+    expect(screen.queryByRole('option', { name: /Flare/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /Sunburst/i })).not.toBeInTheDocument()
+    fireEvent.click(row)
+    expect(onSelect).toHaveBeenCalledWith('gpt-image-2.5-sunburst')
   })
 
   it('lists Nano Banana Flash immediately before Nano Banana Pro', () => {

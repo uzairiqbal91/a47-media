@@ -54,7 +54,13 @@ import {
   MAX_CHAT_VIDEO_BYTES,
   type ChatAttachmentRef,
 } from '@/lib/agent/chat-attachments'
-import { formatAgentTaskProgress, streamingHeaderActivityLabel } from '@/lib/agent/progress-labels'
+import {
+  formatAgentTaskProgress,
+  isChatChromeIdleStatus,
+  resolveChatStopChrome,
+  streamingHeaderActivityLabel,
+} from '@/lib/agent/progress-labels'
+import { clientVisibleUserContent } from '@/lib/automation/client-visible-instruction'
 
 import { AgentTaskStatus } from './AgentTaskStatus'
 import { AgentApprovalCard } from './AgentApprovalCard'
@@ -68,6 +74,7 @@ import {
   CONTENT_PRODUCING_TOOLS,
   settleRunningToolParts,
   retainUnpersistedStreamedMessages,
+  isSoloOperatorThread,
   type ChatUserMessageMetadata,
 } from './chat-ui-messages'
 import { groupToolMessagesForDisplay, type ToolGroupStep } from './chat-tool-group'
@@ -79,17 +86,26 @@ interface DbMessage {
   content: string
   metadata: Record<string, unknown> | null
   senderName?: string | null
+  isOwn?: boolean
+  fromAutomation?: boolean
 }
 
-function mapDbMessage(m: DbMessage): ChatMessageData {
+export function mapDbMessage(m: DbMessage): ChatMessageData {
   const messageType = m.message_type as ChatMessageData['messageType']
   const metadata = m.metadata || undefined
+  const visible = m.role === 'user'
+    ? clientVisibleUserContent(m.content, {
+      fromAutomation: m.fromAutomation ?? metadata?.fromAutomation,
+    })
+    : { content: m.content, fromAutomation: false }
   return {
     id: m.id,
     role: m.role === 'agent' ? 'agent' : m.role === 'user' ? 'user' : 'system',
     messageType,
-    content: m.content,
+    content: visible.content,
     senderName: m.senderName ?? null,
+    fromAutomation: visible.fromAutomation,
+    ...(typeof m.isOwn === 'boolean' ? { isOwn: m.isOwn && !visible.fromAutomation } : {}),
     // A tool_call loaded from history is a COMPLETED past action — flag it done so it never renders
     // as a perpetual spinner after a page refresh (the persisted content is "Calling <tool>").
     metadata:
@@ -213,6 +229,20 @@ export function mergePolledTaskSnapshot(
   return sameTaskSnapshot(current, next) ? (current as ActiveAgentTaskSnapshot) : next
 }
 
+/**
+ * ENG-495 — after Stop, the next active-task poll still returns the same row as `cancelling`
+ * (non-terminal on the server). Re-adopting it put the chip back on "Stopping".
+ */
+export function shouldAdoptPolledTaskAfterStop(
+  stopRequested: boolean,
+  stoppedTaskId: string | null,
+  snapshot: { taskId: string } | null,
+): boolean {
+  if (!stopRequested) return true
+  if (!snapshot) return false
+  return snapshot.taskId !== stoppedTaskId
+}
+
 /** Field-wise compare of the parts the panel renders. Cheap, and avoids a per-tick re-render. */
 function sameTaskSnapshot(
   a: ActiveAgentTaskSnapshot | null,
@@ -285,7 +315,7 @@ const MAX_STREAM_REATTACHES = 5
 /** Statuses where "Online" is the honest badge — the task is over. Mirrors `AgentTaskStatus`. */
 const TERMINAL_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled'])
 
-export const ACTIVE_TASK_POLL_MS = 8_000
+export const ACTIVE_TASK_POLL_MS = 15_000
 export const ACTIVE_TASK_GONE_POLLS = 2
 const DEAD_TURN_NOTICE =
   "This turn stopped before it finished. If the article already appeared in the feed, it's saved — you can keep going."
@@ -570,6 +600,8 @@ export function ChatPanel() {
   const [jumpNote, setJumpNote] = useState<string | null>(null)
   const [pendingJump, setPendingJump] = useState<{ convId: string; messageId: string } | null>(null)
   const [activeTask, setActiveTask] = useState<ActiveAgentTaskSnapshot | null>(null)
+  /** ENG-495 — operator asked this tab to stop; chrome goes idle even if the row is still cancelling. */
+  const [stopRequested, setStopRequested] = useState(false)
   // ENG-478 — the clarifying-question walk-through's transient UI state.
   const [answeringQuestions, setAnsweringQuestions] = useState(false)
   const [questionError, setQuestionError] = useState<string | null>(null)
@@ -651,6 +683,8 @@ export function ChatPanel() {
   }, [workspace.id])
   const activeTaskRef = useRef(activeTask)
   activeTaskRef.current = activeTask
+  const stopRequestedRef = useRef(false)
+  const stoppedTaskIdRef = useRef<string | null>(null)
   /** ENG-491 — approvals decided here; the poll's snapshot has not seen the decision yet. */
   const decidedApprovalsRef = useRef<string[]>([])
   /** ENG-491 — one-shot re-check after a finish, for the race where the row flips late. */
@@ -664,6 +698,9 @@ export function ChatPanel() {
     answeredWaitRef.current = null
     pendingResumeRef.current = null
     decidedApprovalsRef.current = []
+    stopRequestedRef.current = false
+    stoppedTaskIdRef.current = null
+    setStopRequested(false)
     setStartedTaskId(null)
     setAnsweredInterviews([])
     if (parkRecheckRef.current) {
@@ -1271,6 +1308,7 @@ export function ChatPanel() {
       ]),
     [chat.messages, dbMessages, notes],
   )
+  const soloOperatorThread = useMemo(() => isSoloOperatorThread(messages), [messages])
 
   /**
    * ENG-212 / ENG-213 — header badge tracks the newest tool_group's running step
@@ -1306,7 +1344,7 @@ export function ChatPanel() {
     if (
       !activeTask
       || activeTask.status === 'waiting'
-      || TERMINAL_TASK_STATUSES.has(activeTask.status)
+      || isChatChromeIdleStatus(activeTask.status)
     ) return
     setElapsedNow(Date.now())
     const timer = setInterval(() => setElapsedNow(Date.now()), 1_000)
@@ -1333,7 +1371,7 @@ export function ChatPanel() {
    */
   const headerTaskLabel = useMemo(() => {
     if (streaming || !activeTask) return null
-    if (TERMINAL_TASK_STATUSES.has(activeTask.status)) return null
+    if (isChatChromeIdleStatus(activeTask.status)) return null
     const { primary } = formatAgentTaskProgress({
       status: activeTask.status,
       currentStage: activeTask.currentStage,
@@ -1341,6 +1379,14 @@ export function ChatPanel() {
     })
     return primary ? `${primary}...` : null
   }, [activeTask, streaming])
+
+  const stopChrome = useMemo(() => resolveChatStopChrome({
+    streaming,
+    activityLabel,
+    taskStatus: activeTask?.status ?? null,
+    headerTaskLabel,
+    stopRequested,
+  }), [activeTask?.status, activityLabel, headerTaskLabel, stopRequested, streaming])
 
   /**
    * ENG-540 — the composer is locked while a send is held, EXCEPT when a question is on screen.
@@ -1509,11 +1555,19 @@ export function ChatPanel() {
         }
         const snapshot = snapshotFromActiveTask(body)
         if (snapshot) {
+          if (!shouldAdoptPolledTaskAfterStop(
+            stopRequestedRef.current,
+            stoppedTaskIdRef.current,
+            snapshot,
+          )) {
+            setActiveTask(null)
+            return
+          }
           misses = 0
           seenTaskId = snapshot.taskId
           // ENG-491 — APPLY it. This poll was already fetching the payload that carries the
           // clarifying question set and using it only as a liveness ping, so the one component
-          // that learns a task has parked on a question threw that away every eight seconds. The
+          // that learns a task has parked on a question threw that away every poll tick. The
           // card could not appear until a reload re-ran `loadActiveTask`.
           setActiveTask((current) => mergePolledTaskSnapshot(current, snapshot, {
             answered: answeredWaitRef.current,
@@ -1719,6 +1773,9 @@ export function ChatPanel() {
     setCanReply(true) // a fresh chat is always yours to type in
     setLoadedArchived(false)
     setActiveTask(null)
+    stopRequestedRef.current = false
+    stoppedTaskIdRef.current = null
+    setStopRequested(false)
     setChatKey(`new-${crypto.randomUUID()}`)
     resumeTaskIdRef.current = null
     setDbMessages([])
@@ -2003,6 +2060,9 @@ export function ChatPanel() {
     setAttachments([])
     setActiveTask(null)
     setNotes([])
+    stopRequestedRef.current = false
+    stoppedTaskIdRef.current = null
+    setStopRequested(false)
 
     const displayText = text || `Attached ${readyAttachments.length} reference image${
       readyAttachments.length === 1 ? '' : 's'
@@ -2057,29 +2117,30 @@ export function ChatPanel() {
   const handleStop = useCallback(async () => {
     const taskId = activeTask?.taskId
     const stopScope = ++streamScopeRef.current
+    stopRequestedRef.current = true
+    stoppedTaskIdRef.current = taskId ?? null
+    setStopRequested(true)
     resumeAbortRef.current?.abort()
     resumeAbortRef.current = null
-    void chat.stop()
+    const live = chatRef.current ?? chat
+    const settled = settleRunningToolParts(live.messages, 'all-failed')
+    if (settled !== live.messages) live.setMessages(settled)
+    void live.stop()
     setPendingGeneration(false)
-    if (taskId) {
-      setActiveTask((current) => current ? { ...current, status: 'cancelling', currentStage: 'cancelling' } : current)
-      const response = await fetch(`/api/agent/${workspace.id}/tasks/${taskId}/cancel`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-      }).catch(() => null)
-      if (response?.ok) {
-        const result = await response.json().catch(() => null) as {
-          status?: string
-        } | null
-        if (
-          streamScopeRef.current === stopScope
-          && (result?.status === 'cancelled' || result?.status === 'failed')
-        ) {
-          setActiveTask(null)
-        }
-      }
+    if (!taskId) {
+      setActiveTask(null)
+      return
     }
+    setActiveTask((current) => current ? { ...current, status: 'cancelling', currentStage: 'cancelling' } : current)
+    await fetch(`/api/agent/${workspace.id}/tasks/${taskId}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    }).catch(() => null)
+    if (streamScopeRef.current !== stopScope) return
+    // ENG-495 — 202 `cancelling` is the normal ack. Waiting for `cancelled` left Stopping
+    // on screen while the header already read Online.
+    setActiveTask(null)
   }, [activeTask?.taskId, chat, setPendingGeneration, workspace.id])
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -2250,9 +2311,7 @@ export function ChatPanel() {
             </span>
             <ChevronDown className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
             <span className="bg-teal-600/10 text-teal-600 text-[10px] font-semibold px-1.5 py-0.5 rounded flex-shrink-0 max-w-[9rem] truncate">
-              {streaming && activityLabel
-                ? `${activityLabel}...`
-                : headerTaskLabel ?? 'Online'}
+              {stopChrome.headerBadge}
             </span>
           </button>
 
@@ -2337,6 +2396,7 @@ export function ChatPanel() {
                 message={msg}
                 onPromoteAttachment={handlePromoteAttachment}
                 progressLabel={msg.id === activity.runningToolGroupId ? elapsedLabel : null}
+                soloOperatorThread={soloOperatorThread}
               />
             ))
           )}
@@ -2578,7 +2638,7 @@ export function ChatPanel() {
               streaming || queueLocksComposer || !canReply || loadedArchived || loadingMessages
             }
           />
-          {streaming || activeTask ? (
+          {stopChrome.showStopControl ? (
             <button
               onClick={handleStop}
               className="w-11 h-11 lg:w-9 lg:h-9 rounded-full bg-muted-foreground text-white flex items-center justify-center hover:bg-foreground transition-colors flex-shrink-0"

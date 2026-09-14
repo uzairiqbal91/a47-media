@@ -51,6 +51,20 @@ const video = (id: string, prompt: string, createdAt: string): AiVideoGeneration
 afterEach(() => vi.unstubAllGlobals())
 
 describe('AiVideoStudio results controls', () => {
+  it.each([
+    [402, { error: 'Insufficient credits', required: 40 }, 'Insufficient credits', 'This generation requires 40 credits.'],
+    [413, {}, 'Upload too large', 'One of your files exceeds the size limit. Compress or resize it and try again.'],
+    [429, { error: 'Too many requests' }, 'Too many requests', 'Check your active videos in the gallery above.'],
+  ])('preserves Manual request serialization and removes optimistic rows on %s', async (status, body, reason, description) => {
+    const fetch = vi.fn().mockResolvedValue({ ok: false, status, json: async () => body })
+    vi.stubGlobal('fetch', fetch)
+    const { container } = render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Submit test video' }))
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ prompt: 'A newsroom at night', model: 'seedance-2-0', options: {} })
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(reason, { description }))
+    expect(container.querySelectorAll('[data-processing]')).toHaveLength(0)
+  })
+
   it('removes a failed generation and explains an audio copyright refund', async () => {
     const processing = {
       ...video('video-1', 'A cat crosses the room', '2026-09-07T03:15:08.000Z'),

@@ -43,6 +43,7 @@ beforeEach(() => {
     skipped_paused: 0,
     deferred: 0,
     reaped: 3,
+    skipped_idle: false,
   })
 })
 

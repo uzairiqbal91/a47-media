@@ -12,7 +12,7 @@ Code, database schemas, and tests remain authoritative. Do not add a rule here w
 - Never query `brand_kits` directly. Use `resolvePersonalBrandKit` for reads and `getOrCreatePersonalBrandKitId` for writes in `src/lib/brand/personal-brand-kit.ts`; direct legacy `publisher_id` filtering breaks after workspace migration.
 - `news` RLS (ENG-340) enforces `source_type = 'editorial' OR publisher_id = auth.uid()` for authenticated reads. Keep the matching app-code `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` on user-facing queries as explicit product scope; service-role pipelines bypass RLS by design.
 - Validate cursor timestamps and UUIDs before interpolation.
-- Every `credits` column is shipped to browsers through Supabase Realtime; never add sensitive columns.
+- Every `credits` column is shipped to browsers through Supabase Realtime; never add sensitive columns. (ENG-619 moved live feed bumps off `content_outputs` onto `content_output_feed_signals`; do not re-add `content_outputs` to `supabase_realtime`.)
 - The writer reads the current saved editorial guideline, not the last approved version. Approval is a recorded milestone, not a switch; never restore an `is_approved` read filter.
 - A master-lens save must carry all fifteen writer-constraint columns, including `writer_constraints_confirmed_at`; otherwise ordinary edits silently reset the client to `HOUSE_DEFAULT_CONSTRAINTS`.
 - Brand visuals come from `brand_kits.visual_identity`; do not guess colours or fonts. `loadResolvedVisualSystem()` is unwired and intentionally throws, so do not wire it without repairing its deleted-contract dependency.

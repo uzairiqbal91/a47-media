@@ -14,6 +14,7 @@ import {
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { accountMenuItems } from '@/lib/dashboard/nav-items'
+import { accountDisplayName } from '@/lib/clients/publisher-display-name'
 import { initials } from '@/lib/format/initials'
 import { cn } from '@/lib/utils'
 
@@ -33,7 +34,8 @@ export function DashboardAccountMenu({
   showLabel = false,
 }: DashboardAccountMenuProps) {
   const router = useRouter()
-  const displayName = publisherName || user.user_metadata?.display_name || user.user_metadata?.full_name || user.email?.split('@')[0] || 'User'
+  const displayName = accountDisplayName(publisherName, user)
+  const mark = initials(displayName)
 
   const handleSignOut = async () => {
     const supabase = createClient()
@@ -58,11 +60,12 @@ export function DashboardAccountMenu({
           <Avatar
             data-testid="account-avatar"
             data-avatar-url={avatarUrl || ''}
+            data-initials={mark}
             className="h-9 w-9 cursor-pointer border border-border"
           >
             <AvatarImage src={avatarUrl || undefined} alt={`Profile photo for ${displayName}`} />
             <AvatarFallback className="bg-secondary text-xs font-bold text-white">
-              {initials(displayName)}
+              {mark}
             </AvatarFallback>
           </Avatar>
           {showLabel && <span className="min-w-0 truncate text-sm font-medium">{displayName}</span>}

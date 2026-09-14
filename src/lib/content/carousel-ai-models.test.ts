@@ -1,12 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import {
+  CAROUSEL_AI_IMAGE_MODEL_OPTIONS,
   DEFAULT_CAROUSEL_AI_IMAGE_MODEL,
+  DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL,
   carouselAiPerSlideBudgetMs,
 } from '@/lib/content/carousel-ai-models'
 
 describe('carousel AI model defaults', () => {
   it('uses Seedream 5.0 Pro for reference-guided carousel generation', () => {
     expect(DEFAULT_CAROUSEL_AI_IMAGE_MODEL).toBe('seedream-pro')
+  })
+
+  it('keeps raw and automatic defaults unchanged while exposing both GPT Image 2.5 choices', () => {
+    expect(DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL).toBe('gpt-image-2')
+    expect(CAROUSEL_AI_IMAGE_MODEL_OPTIONS[0].value).toBe('auto')
+    expect(CAROUSEL_AI_IMAGE_MODEL_OPTIONS.map(option => option.value)).toEqual(expect.arrayContaining([
+      'gpt-image-2.5-flare',
+      'gpt-image-2.5-sunburst',
+    ]))
   })
 })
 
@@ -19,6 +30,11 @@ describe('carousel AI per-slide budgets', () => {
   it('gives selected GPT Image 2 more time for small carousels', () => {
     expect(carouselAiPerSlideBudgetMs(1, 'gpt-image-2')).toBe(180_000)
     expect(carouselAiPerSlideBudgetMs(5, 'gpt-image-2')).toBe(180_000)
+  })
+
+  it('gives both selected GPT Image 2.5 models the same bounded foreground window', () => {
+    expect(carouselAiPerSlideBudgetMs(1, 'gpt-image-2.5-flare')).toBe(180_000)
+    expect(carouselAiPerSlideBudgetMs(1, 'gpt-image-2.5-sunburst')).toBe(180_000)
   })
 
   it('divides the foreground provider window across five-slide waves', () => {

@@ -1,13 +1,18 @@
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { AppToaster } from '@/components/shell/AppToaster'
+import { AnalyticsIdentity } from '@/components/analytics/AnalyticsIdentity'
 import { WorkspaceSidebar } from '@/components/workspace/WorkspaceSidebar'
 import { MissionControlHeader } from '@/components/mission-control/MissionControlHeader'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
+import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
+import { workbenchTitle } from '@/lib/workspace/workbench-title'
 import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
+
+export const metadata = { title: workbenchTitle('Mission Control') }
 
 export default async function MissionControlLayout({
   children,
@@ -32,10 +37,14 @@ export default async function MissionControlLayout({
   // list rather than from a second `is_staff` round trip: the list already asks the same question to
   // decide what it may return, and it cannot be inferred from the result — a staff member with no
   // Definitive-lens clients gets an empty list too.
-  const [{ isStaff, workspaces: sidebarRows }, creditBalance] = await Promise.all([
+  const [{ isStaff, workspaces: sidebarRows }, creditBalance, publisherResult] = await Promise.all([
     listStaffClientWorkspaces(user.id),
     getCreditsWithAutoInit(user.id, supabase),
+    supabase.from('publishers').select('display_name, name').eq('id', user.id).maybeSingle(),
   ])
+  const publisherName = formatPublisherDisplayName(
+    publisherResult.data as { display_name?: string | null; name?: string | null } | null,
+  )
 
   const workspaces = sidebarRows.map((ws) => ({
     ...ws,
@@ -49,7 +58,7 @@ export default async function MissionControlLayout({
       <div className="flex-1 flex flex-col h-screen overflow-hidden">
         <CreditBalanceErrorBoundary>
           <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
-            <MissionControlHeader user={user} />
+            <MissionControlHeader user={user} publisherName={publisherName} />
 
             {/* `mobile-nav-clearance` reserves the bottom tab bar + the home indicator below `lg`
                 (globals.css). Necessary but not sufficient: a child that pins its own
@@ -67,6 +76,7 @@ export default async function MissionControlLayout({
           (docs/solutions/ui-bugs/mobile-sidebar-blank-column-flex-layout.md). */}
       <MobileTabBar isStaff={isStaff} />
 
+      <AnalyticsIdentity userId={user.id} isStaff={isStaff} />
       <AppToaster />
     </div>
   )

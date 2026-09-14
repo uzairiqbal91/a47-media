@@ -9,7 +9,15 @@ import type { SubmitResult } from '@/lib/dashboard/submit-result'
  * Wraps a studio's real submit call. Returns the same result so the caller can still
  * branch on it — the sheet reads it, it does not swallow it.
  */
-export type CreationSubmit = (run: () => Promise<SubmitResult>) => Promise<SubmitResult>
+interface CreationSubmitOptions {
+  /** Intermediate accepted steps can keep the form open for a later final submission. */
+  dismissOnAccepted?: boolean
+}
+
+export type CreationSubmit = (
+  run: () => Promise<SubmitResult>,
+  options?: CreationSubmitOptions,
+) => Promise<SubmitResult>
 
 interface CreationSheetProps {
   open: boolean
@@ -55,12 +63,14 @@ export function CreationSheet({
   }, [open])
 
   const submit = useCallback<CreationSubmit>(
-    async (run) => {
+    async (run, options) => {
       setRefusal(null)
       const result = await run()
       if (result.accepted) {
-        // R9 — hand the results view back with the new job already pending in it.
-        onOpenChange(false)
+        if (options?.dismissOnAccepted !== false) {
+          // R9 — hand the results view back with the new job already pending in it.
+          onOpenChange(false)
+        }
       } else {
         // R25 — stay open. The reason renders inside the sheet, where the on-screen
         // keyboard cannot cover it, and it does not time out.

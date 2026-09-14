@@ -42,6 +42,7 @@ export default async function AiVideosPage() {
       <CreationModeNav />
       <LowCreditBanner />
       <AiVideoStudio
+        autoRouterEnabled={process.env.AI_VIDEO_AUTO_ROUTER_ENABLED === 'true'}
         initialVideos={mergeAiVideoMetadata(videoRows, (metadataRows ?? []) as AiVideoMetadataRow[])}
         initialHasMore={(totalCount ?? 0) > PAGE_SIZE}
         initialTotalCount={totalCount ?? 0}

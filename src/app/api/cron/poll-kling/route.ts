@@ -16,12 +16,14 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
-import { pollKlingJobs } from '@/lib/ai/kling-video-provider'
+import { pollKlingJobs, type KlingTaskState } from '@/lib/ai/kling-video-provider'
+import { falKlingEndpointFromStored, getKlingTransport, pollFalKlingJob } from '@/lib/ai/fal-kling-video-provider'
 import { reconcileKlingCompletion, resolutionFromOptions } from '@/lib/ai/kling-reconcile'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
+import { hasProviderProcessingPolls } from '@/lib/ai/video-generation-idle'
 
 export const maxDuration = 120
 
@@ -34,13 +36,26 @@ export async function GET(request: NextRequest) {
 
   const client = await createServiceClient()
 
+  if (!(await hasProviderProcessingPolls(client, ['kling', 'fal']))) {
+    console.log('[poll-kling] skipped_idle')
+    return NextResponse.json({
+      success: true,
+      skipped_idle: true,
+      polled: 0,
+      completed: 0,
+      failed: 0,
+      requeued: 0,
+      pending: 0,
+    })
+  }
+
   // processing Kling jobs with a task id, idle ≥30s (give the webhook first crack;
   // the CAS below makes a webhook/poll race harmless either way)
   const cutoff = new Date(Date.now() - 30_000).toISOString()
   const { data: rows } = await client
     .from('ai_video_generations')
     .select('id, publisher_id, model, provider, status, external_task_id, credit_cost, client_workspace_id, options')
-    .eq('provider', 'kling')
+    .in('provider', ['kling', 'fal'])
     .eq('status', 'processing')
     .not('external_task_id', 'is', null)
     .lt('updated_at', cutoff)
@@ -50,11 +65,30 @@ export async function GET(request: NextRequest) {
   let completed = 0, failed = 0, requeued = 0, pending = 0
 
   if (rows && rows.length > 0) {
-    let states: Awaited<ReturnType<typeof pollKlingJobs>>
+    let states = new Map<string, KlingTaskState>()
     try {
-      states = await pollKlingJobs(rows.map(r => r.external_task_id as string))
+      const directRows = rows.filter(row => row.provider === 'kling'
+        && getKlingTransport((row.options ?? {}) as Record<string, unknown>) === 'direct')
+      if (directRows.length > 0) {
+        states = await pollKlingJobs(directRows.map(r => r.external_task_id as string))
+      }
+      const falRows = rows.filter(row => row.provider === 'fal'
+        || getKlingTransport((row.options ?? {}) as Record<string, unknown>) === 'fal')
+      const falStates = await Promise.allSettled(falRows.map(async row => {
+        const options = (row.options ?? {}) as Record<string, unknown>
+        const state = await pollFalKlingJob(falKlingEndpointFromStored(options), row.external_task_id as string)
+        return [row.external_task_id as string, state] as const
+      }))
+      for (const result of falStates) {
+        if (result.status === 'fulfilled') {
+          const [taskId, state] = result.value
+          states.set(taskId, state)
+        } else {
+          console.error('[poll-kling] isolated FAL poll failed:', result.reason)
+        }
+      }
     } catch (err) {
-      console.error('[poll-kling] batch poll failed:', err instanceof Error ? err.message : err)
+      console.error('[poll-kling] provider poll failed:', err instanceof Error ? err.message : err)
       return NextResponse.json({ success: false, polled: rows.length, error: 'poll failed' }, { status: 502 })
     }
 
@@ -83,7 +117,10 @@ export async function GET(request: NextRequest) {
             // returns -1 forever after). Reconciling a row whose completion failed would spend
             // that single refund on the duration delta, and the later failure/stale refund of
             // the remaining `credit_cost` would silently no-op — the user eats the difference.
-            await reconcileKlingCompletion(client, row, row.model as string, resolutionFromOptions(row.options), state.durationSec)
+            const storedOptions = (row.options ?? {}) as Record<string, unknown>
+            const observedSeconds = state.durationSec
+              ?? (typeof storedOptions.motionObservedDurationSec === 'number' ? storedOptions.motionObservedDurationSec : undefined)
+            await reconcileKlingCompletion(client, row, row.model as string, resolutionFromOptions(row.options), observedSeconds)
             completed++
           } else if (completion.retryable) {
             // Hand the row back so the next cycle (or the webhook) can retry it. Guarded by
@@ -119,17 +156,20 @@ export async function GET(request: NextRequest) {
             .update({ status: 'failed', error_message: errMsg })
             .eq('id', row.id).eq('status', 'processing')
             .select('id').maybeSingle()
-          await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, errMsg)
-          // Same guard as poll-byteplus: only the CAS winner backfills the feed row.
-          if (claimedFail && row.client_workspace_id) {
-            await syncGenerationFeedRow(client, {
-              table: 'ai_video_generations',
-              id: row.id as string,
-              workspaceId: row.client_workspace_id as string,
-              actorUserId: row.publisher_id as string,
-            }).catch((e) => console.warn('[poll-kling] feed sync (failed) miss', row.id, e instanceof Error ? e.message : e))
+          if (claimedFail) {
+            await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, errMsg)
+            if (row.client_workspace_id) {
+              await syncGenerationFeedRow(client, {
+                table: 'ai_video_generations',
+                id: row.id as string,
+                workspaceId: row.client_workspace_id as string,
+                actorUserId: row.publisher_id as string,
+              }).catch((e) => console.warn('[poll-kling] feed sync (failed) miss', row.id, e instanceof Error ? e.message : e))
+            }
+            failed++
+          } else {
+            pending++
           }
-          failed++
         }
       } catch (err) {
         console.error('[poll-kling] reconcile error for', row.id, err instanceof Error ? err.message : err)
@@ -142,5 +182,13 @@ export async function GET(request: NextRequest) {
     drainPendingJobs(client).catch(e => console.error('[poll-kling] drain failed:', e))
   }
   console.log('[poll-kling] done:', { polled: rows?.length ?? 0, completed, failed, requeued, pending })
-  return NextResponse.json({ success: true, polled: rows?.length ?? 0, completed, failed, requeued, pending })
+  return NextResponse.json({
+    success: true,
+    skipped_idle: false,
+    polled: rows?.length ?? 0,
+    completed,
+    failed,
+    requeued,
+    pending,
+  })
 }

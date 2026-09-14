@@ -151,6 +151,8 @@ export type PublishRefusalCode =
   | 'caption_too_long'
   | 'caption_required'
   | 'qa_gate'
+  /** ENG-615 — an unattended routine publish of a carousel with a template-fallback slide; held for a human. */
+  | 'template_fallback_review'
   | 'not_postable'
   | 'no_connection'
   | 'connection_ambiguous'
@@ -455,6 +457,20 @@ export async function preparePublish(
           code: !qa ? 'carousel_qa_required' : 'carousel_qa_blocked',
           reasons: qa?.reasonCodes ?? ['qa_snapshot_unavailable'],
         },
+      })
+    }
+
+    // ─── ENG-615 — an unattended routine publish holds a template-fallback carousel for a human ───
+    // A refused slide was drawn with the brand template (ENG-615). That is not a hard QA blocker —
+    // the piece is shippable — but the routine confirmed the STORY at 08:30, before the piece was
+    // made, so nobody has seen that one slide is a template render rather than an AI whole-slide.
+    // An unattended routine publish stops here for a person; an operator (or an agent tool) is
+    // acting deliberately on the piece in front of them and is not gated.
+    if (qa.reasonCodes.includes('html_fallback') && input.reason.kind === 'daily_routine') {
+      const message = 'One slide was drawn with your template because the image tool would not draw it — have a look before it publishes.'
+      return refuse('template_fallback_review', 'carousel_qa', message, {
+        status: 409,
+        body: { error: message, code: 'template_fallback_review', reasons: qa.reasonCodes },
       })
     }
   }

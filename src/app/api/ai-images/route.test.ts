@@ -1,0 +1,441 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest } from 'next/server'
+import { createHash } from 'crypto'
+
+const mocks = vi.hoisted(() => {
+  const concurrencyQuery: Record<string, ReturnType<typeof vi.fn>> = {}
+  concurrencyQuery.select = vi.fn(() => concurrencyQuery)
+  concurrencyQuery.eq = vi.fn(() => concurrencyQuery)
+  concurrencyQuery.in = vi.fn(async () => ({ count: 0 }))
+
+  const mediaRequestQuery: Record<string, ReturnType<typeof vi.fn>> = {}
+  mediaRequestQuery.insert = vi.fn(() => mediaRequestQuery)
+  mediaRequestQuery.select = vi.fn(() => mediaRequestQuery)
+  mediaRequestQuery.single = vi.fn(async () => ({ data: { id: 'media-request-1' }, error: null }))
+
+  const generationQuery = {
+    insert: vi.fn(() => ({
+      select: vi.fn(async () => ({
+        data: [{ id: 'generation-1' }],
+        error: null,
+      })),
+    })),
+    update: vi.fn(() => ({ eq: vi.fn(async () => ({ error: null })) })),
+  }
+
+  const serviceClient = {
+    from: vi.fn((table: string) => table === 'media_generation_requests'
+      ? mediaRequestQuery
+      : generationQuery),
+    rpc: vi.fn(async () => ({ error: null })),
+  }
+
+  return {
+    concurrencyQuery,
+    mediaRequestQuery,
+    generationQuery,
+    serviceClient,
+    getUser: vi.fn(),
+    createServiceClient: vi.fn(async () => serviceClient),
+    isSeedreamConfigured: vi.fn(() => true),
+    generateSingleImage: vi.fn(),
+    downloadAndReupload: vi.fn(),
+    generateGptImage: vi.fn(),
+    callGeminiImageGen: vi.fn(),
+    routeAutoImagePlan: vi.fn(),
+    uploadImageToStorage: vi.fn(),
+  }
+})
+
+vi.mock('@/lib/supabase/server', () => ({
+  createClient: vi.fn(async () => ({
+    auth: { getUser: mocks.getUser },
+    from: vi.fn(() => mocks.concurrencyQuery),
+  })),
+  createServiceClient: mocks.createServiceClient,
+}))
+vi.mock('@/lib/ai/seedream', () => ({
+  isSeedreamConfigured: mocks.isSeedreamConfigured,
+  generateSingleImage: mocks.generateSingleImage,
+  downloadAndReupload: mocks.downloadAndReupload,
+}))
+vi.mock('@/lib/ai/gpt-image', () => ({ generateGptImage: mocks.generateGptImage }))
+vi.mock('@/lib/ai/gemini-image', () => ({ callGeminiImageGen: mocks.callGeminiImageGen }))
+vi.mock('@/lib/ai/ai-image-auto-router', () => ({ routeAutoImagePlan: mocks.routeAutoImagePlan }))
+vi.mock('@/lib/ai/image-storage', () => ({ uploadImageToStorage: mocks.uploadImageToStorage }))
+vi.mock('@/lib/ops/report-refund-failure', () => ({ reportRefundFailure: vi.fn() }))
+
+import { POST } from './route'
+
+const USER_ID = 'publisher-1'
+const ownReference = `https://project.supabase.co/storage/v1/object/public/ai-generated-images/${USER_ID}/reference.png`
+const secondOwnReference = `https://project.supabase.co/storage/v1/object/public/ai-generated-images/${USER_ID}/second.png`
+
+function inputFingerprint(prompt: string, referenceImages: string[], imageCount: number): string {
+  return createHash('sha256').update(JSON.stringify({
+    prompt: prompt.trim(),
+    referenceImages,
+    imageCount,
+  })).digest('hex')
+}
+
+function autoPlan(overrides: Record<string, unknown> = {}) {
+  const prompt = 'A detailed landscape poster'
+  const referenceImages: string[] = []
+  const imageCount = 1
+  return {
+    version: 1,
+    inputFingerprint: inputFingerprint(prompt, referenceImages, imageCount),
+    model: 'gpt-image-2',
+    aspectRatio: '16:9',
+    quality: 'high',
+    size: '16:9',
+    imageCount,
+    reasonCode: 'prompt_fidelity',
+    reason: 'Best for precise prompt following and detailed single images.',
+    warnings: [],
+    estimatedCredits: 1,
+    source: 'ai',
+    ...overrides,
+  }
+}
+
+function postBody(body: Record<string, unknown>) {
+  return POST(new NextRequest('http://localhost/api/ai-images', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  }))
+}
+
+function expectNoPaidSideEffects() {
+  expect(mocks.createServiceClient).not.toHaveBeenCalled()
+  expect(mocks.serviceClient.from).not.toHaveBeenCalled()
+  expect(mocks.serviceClient.rpc).not.toHaveBeenCalled()
+  expect(mocks.generateSingleImage).not.toHaveBeenCalled()
+  expect(mocks.generateGptImage).not.toHaveBeenCalled()
+  expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://project.supabase.co'
+  process.env.OPENROUTER_API_KEY = 'openrouter-key'
+  process.env.GEMINI_API_KEY = 'gemini-key'
+  mocks.getUser.mockResolvedValue({ data: { user: { id: USER_ID } }, error: null })
+  mocks.isSeedreamConfigured.mockReturnValue(true)
+  mocks.generateSingleImage.mockResolvedValue({ tempUrl: 'https://seedream.test/image.png' })
+  mocks.downloadAndReupload.mockResolvedValue('https://project.supabase.co/generated.png')
+  mocks.generateGptImage.mockResolvedValue({
+    buffer: Buffer.from('generated image'),
+    contentType: 'image/png',
+  })
+  mocks.callGeminiImageGen.mockResolvedValue({
+    base64Data: Buffer.from('generated image').toString('base64'),
+    mimeType: 'image/png',
+  })
+  mocks.uploadImageToStorage.mockResolvedValue('https://project.supabase.co/generated.png')
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  vi.spyOn(console, 'info').mockImplementation(() => undefined)
+})
+
+describe('POST /api/ai-images Auto plan enforcement', () => {
+  it('generates with the exact approved normalized model and settings', async () => {
+    const response = await postBody({
+      prompt: '  A detailed landscape poster  ',
+      count: 1,
+      reference_image_urls: [],
+      model: 'seedream',
+      size: '2K',
+      quality: 'low',
+      gpt_size: '1:1',
+      autoPlan: autoPlan(),
+    })
+
+    expect(response.status).toBe(200)
+    expect(mocks.generateGptImage).toHaveBeenCalledWith(
+      'A detailed landscape poster',
+      'gpt-image-2',
+      'high',
+      '16:9',
+      undefined,
+    )
+    expect(mocks.generateSingleImage).not.toHaveBeenCalled()
+    expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
+    expect(mocks.routeAutoImagePlan).not.toHaveBeenCalled()
+    expect(mocks.mediaRequestQuery.insert).toHaveBeenCalledWith(expect.objectContaining({
+      prompt: 'A detailed landscape poster',
+      settings: {
+        model: 'gpt-image-2',
+        size: '16:9',
+        quality: 'high',
+        imageCount: 1,
+      },
+    }))
+    expect(mocks.generationQuery.insert).toHaveBeenCalledWith([
+      expect.objectContaining({
+        prompt: 'A detailed landscape poster',
+        model: 'gpt-image-2',
+        size: '16:9',
+        quality: 'high',
+      }),
+    ])
+    expect(console.info).toHaveBeenCalledWith('[ai-image-auto-generation]', {
+      outcome: 'completed',
+      selectedModel: 'gpt-image-2',
+      successfulImages: 1,
+    })
+  })
+
+  it('does not let hidden Manual-only options alter an Auto generation', async () => {
+    const response = await postBody({
+      prompt: 'A detailed landscape poster',
+      count: 1,
+      reference_image_urls: [],
+      model: 'gpt-image-2',
+      negative_prompt: 'Hidden negative prompt',
+      watermark: true,
+      autoPlan: autoPlan({
+        model: 'seedream',
+        aspectRatio: '',
+        quality: '',
+        size: '2K',
+        reasonCode: 'general_quality',
+        reason: 'Best for fast, high-quality image generation.',
+      }),
+    })
+
+    expect(response.status).toBe(200)
+    expect(mocks.generateSingleImage).toHaveBeenCalledWith(
+      'A detailed landscape poster',
+      '2K',
+      false,
+      undefined,
+      undefined,
+      undefined,
+    )
+    expect(mocks.generateGptImage).not.toHaveBeenCalled()
+    expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['changed prompt', {
+      prompt: 'A changed landscape poster',
+      count: 1,
+      reference_image_urls: [],
+      autoPlan: autoPlan(),
+    }],
+    ['changed reference order', {
+      prompt: 'A detailed landscape poster',
+      count: 1,
+      reference_image_urls: [secondOwnReference, ownReference],
+      autoPlan: autoPlan({
+        inputFingerprint: inputFingerprint(
+          'A detailed landscape poster',
+          [ownReference, secondOwnReference],
+          1,
+        ),
+      }),
+    }],
+    ['changed reference count', {
+      prompt: 'A detailed landscape poster',
+      count: 1,
+      reference_image_urls: [ownReference],
+      autoPlan: autoPlan(),
+    }],
+    ['changed image count', {
+      prompt: 'A detailed landscape poster',
+      count: 2,
+      reference_image_urls: [],
+      autoPlan: autoPlan(),
+    }],
+  ])('returns 409 before paid side effects for a stale plan with %s', async (_name, body) => {
+    const response = await postBody(body)
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ error: 'Image configuration is stale. Configure again.' })
+    expect(console.info).toHaveBeenCalledWith('[ai-image-auto-generation]', {
+      outcome: 'stale_plan_rejected',
+      source: null,
+      selectedModel: null,
+    })
+    expectNoPaidSideEffects()
+  })
+
+  it.each([
+    ['tampered model', autoPlan({ model: 'attacker-model' })],
+    ['tampered settings', autoPlan({ size: '2K' })],
+  ])('returns 400 before paid side effects for a %s', async (_name, plan) => {
+    const response = await postBody({
+      prompt: 'A detailed landscape poster',
+      count: 1,
+      reference_image_urls: [],
+      autoPlan: plan,
+    })
+
+    expect(response.status).toBe(400)
+    expect(console.info).toHaveBeenCalledWith('[ai-image-auto-generation]', {
+      outcome: 'validation_rejected',
+      source: null,
+      selectedModel: null,
+    })
+    expectNoPaidSideEffects()
+  })
+
+  it('does not use combined source and reason-code tampering in paid completion telemetry', async () => {
+    const response = await postBody({
+      prompt: 'A detailed landscape poster',
+      count: 1,
+      reference_image_urls: [],
+      autoPlan: autoPlan({
+        reasonCode: 'automatic_fallback',
+        source: 'deterministic',
+      }),
+    })
+
+    expect(response.status).toBe(200)
+    expect(console.info).toHaveBeenCalledWith('[ai-image-auto-generation]', {
+      outcome: 'completed',
+      selectedModel: 'gpt-image-2',
+      successfulImages: 1,
+    })
+    const completionEvent = vi.mocked(console.info).mock.calls.find(
+      ([label, fields]) => label === '[ai-image-auto-generation]'
+        && (fields as { outcome?: unknown }).outcome === 'completed',
+    )
+    expect(completionEvent?.[1]).not.toHaveProperty('source')
+    expect(JSON.stringify(completionEvent)).not.toContain('automatic_fallback')
+    expect(JSON.stringify(completionEvent)).not.toContain('deterministic')
+  })
+
+  it('records a redacted validation rejection for a cross-user Auto reference', async () => {
+    const foreignReference = 'https://project.supabase.co/storage/v1/object/public/ai-generated-images/victim/PRIVATE_REFERENCE_CANARY.png'
+    const response = await postBody({
+      prompt: 'PRIVATE_PROMPT_CANARY',
+      count: 1,
+      reference_image_urls: [foreignReference],
+      autoPlan: autoPlan({
+        inputFingerprint: inputFingerprint('PRIVATE_PROMPT_CANARY', [foreignReference], 1),
+      }),
+    })
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'All reference images must be from your own storage' })
+    expect(console.info).toHaveBeenCalledWith('[ai-image-auto-generation]', {
+      outcome: 'validation_rejected',
+      source: null,
+      selectedModel: null,
+    })
+    const logged = vi.mocked(console.info).mock.calls.flat().map(value => JSON.stringify(value)).join(' ')
+    expect(logged).not.toContain('PRIVATE_PROMPT_CANARY')
+    expect(logged).not.toContain('PRIVATE_REFERENCE_CANARY')
+    expectNoPaidSideEffects()
+  })
+
+  it('returns 400 before paid side effects when the approved model is no longer available', async () => {
+    delete process.env.OPENROUTER_API_KEY
+
+    const response = await postBody({
+      prompt: 'A detailed landscape poster',
+      count: 1,
+      reference_image_urls: [],
+      autoPlan: autoPlan(),
+    })
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'Approved image configuration is no longer available.' })
+    expect(console.info).toHaveBeenCalledWith('[ai-image-auto-generation]', {
+      outcome: 'validation_rejected',
+      source: null,
+      selectedModel: null,
+    })
+    expectNoPaidSideEffects()
+  })
+
+  it.each([
+    ['moderation refusal', new Error('Content policy refusal')],
+    ['generation failure', new Error('Provider unavailable')],
+  ])('does not try another provider after a %s', async (_name, providerError) => {
+    mocks.generateGptImage.mockRejectedValue(providerError)
+
+    const response = await postBody({
+      prompt: 'A detailed landscape poster',
+      count: 1,
+      reference_image_urls: [],
+      autoPlan: autoPlan(),
+    })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      images: [{
+        id: 'generation-1',
+        status: 'failed',
+        error_message: providerError.message,
+      }],
+    })
+    expect(mocks.generateGptImage).toHaveBeenCalledTimes(1)
+    expect(mocks.generateSingleImage).not.toHaveBeenCalled()
+    expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
+  })
+
+  it('preserves a valid legacy Manual submission', async () => {
+    const response = await postBody({
+      prompt: 'A manual square image',
+      model: 'gpt-image-2',
+      quality: 'medium',
+      gpt_size: '1:1',
+      count: 1,
+    })
+
+    expect(response.status).toBe(200)
+    expect(mocks.generateGptImage).toHaveBeenCalledWith(
+      'A manual square image',
+      'gpt-image-2',
+      'medium',
+      '1:1',
+      undefined,
+    )
+  })
+
+  it('preserves Manual validation precedence when model and prompt are invalid', async () => {
+    const response = await postBody({ prompt: '', model: 'auto' })
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'Invalid model' })
+    expectNoPaidSideEffects()
+  })
+})
+
+describe('POST /api/ai-images paid reference loading', () => {
+  it('rejects a storage redirect before calling the image provider', async () => {
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      if (init?.redirect === 'error') throw new TypeError('redirect mode is set to error')
+      return new Response('safe-looking redirected bytes', { headers: { 'content-type': 'image/png' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const response = await POST(new NextRequest('http://localhost/api/ai-images', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        prompt: 'A product poster',
+        model: 'gpt-image-2',
+        quality: 'medium',
+        gpt_size: '1:1',
+        count: 1,
+        reference_image_urls: [ownReference],
+      }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(fetchMock).toHaveBeenCalledWith(ownReference, { redirect: 'error' })
+    expect(mocks.generateGptImage).not.toHaveBeenCalled()
+    expect(await response.json()).toEqual({
+      images: [{
+        id: 'generation-1',
+        status: 'failed',
+        error_message: 'redirect mode is set to error',
+      }],
+    })
+  })
+})

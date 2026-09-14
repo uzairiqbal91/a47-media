@@ -71,7 +71,7 @@ export function HealthLine({
           onClick={onOpenNeedsYou}
           className={cn(TAP_TARGET, 'font-medium text-primary hover:text-primary/80 focus-visible:text-primary/80')}
         >
-          <span className="tabular-nums">{needsYou.toLocaleString()}</span> need you
+          <span className="tabular-nums">{`${needsYou.toLocaleString()} need you`}</span>
         </button>
       ) : (
         <span>nothing needs you</span>

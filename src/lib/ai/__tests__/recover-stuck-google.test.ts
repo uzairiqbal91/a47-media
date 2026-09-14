@@ -9,14 +9,20 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const refundSpy = vi.fn().mockResolvedValue(undefined)
+const generateSpy = vi.fn()
+vi.mock('@/lib/ai/gemini-video-provider', () => ({
+  generateGeminiVideo: (...args: unknown[]) => generateSpy(...args),
+}))
 vi.mock('@/lib/credits/refund-video-credits', () => ({
   refundVideoCredits: (...args: unknown[]) => refundSpy(...args),
 }))
 
 import { recoverStuckGoogleJobs } from '@/lib/ai/drain-pending-jobs'
+import { submitGoogleFallbackJobs } from '@/lib/ai/submit-google-fallback'
 
 /**
- * Chainable Supabase mock. The SELECT chain (.from().select().eq().in().or()) is a thenable that
+ * Chainable Supabase mock. The ENG-623 idle probe ends at `.limit(1)` and over-includes.
+ * The recovery SELECT chain (.from().select().eq().in().or()) is a thenable that
  * resolves to `selectRows`; it records the `.or()` filter string. The CAS UPDATE chain resolves via
  * .maybeSingle() to a claimed row so any returned row would be refunded.
  */
@@ -28,6 +34,8 @@ function mockClient(selectRows: Array<Record<string, unknown>>) {
   b.eq = () => b
   b.in = () => b
   b.update = () => b
+  // Probe always finds a row so the recovery query still runs (over-include, not skip).
+  b.limit = () => Promise.resolve({ data: [{ id: 'probe' }], error: null })
   b.or = (f: string) => { orFilter = f; return b }
   // The SELECT is awaited directly (no maybeSingle): make the builder a thenable.
   b.then = (resolve: (v: { data: unknown; error: null }) => unknown) =>
@@ -59,5 +67,56 @@ describe('recoverStuckGoogleJobs query contract', () => {
     const { recovered } = await recoverStuckGoogleJobs(client)
     expect(recovered).toBe(1)
     expect(refundSpy).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('submitGoogleFallbackJobs receipt contract', () => {
+  it('carries the request and owner into fallback policy lookup and refunds a terminal failure', async () => {
+    refundSpy.mockClear()
+    generateSpy.mockRejectedValueOnce(new Error('Gemini render failed'))
+    const row: Record<string, unknown> = {
+      id: 'google-1', publisher_id: 'publisher-1', media_request_id: 'request-1',
+      prompt: 'A street', model: 'gemini-omni-flash', provider: 'google',
+      options: { keyframeUrl: 'https://example.test/frame.png' }, credit_cost: 6, fallback_stage: 2,
+    }
+    const receiptReads: Array<Record<string, unknown>> = []
+    const updates: Array<Record<string, unknown>> = []
+    const client = {
+      from(table: string) {
+        let columns: string[] = []
+        let update: Record<string, unknown> | undefined
+        const eqs: Record<string, unknown> = {}
+        const resolve = () => {
+          if (table === 'media_generation_requests') {
+            receiptReads.push({ columns, eqs })
+            return { data: { settings: { routingMode: 'manual' } }, error: null }
+          }
+          if (update) {
+            updates.push(update)
+            return { data: { id: row.id }, error: null }
+          }
+          return { data: [Object.fromEntries(columns.map(column => [column, row[column]]))], error: null }
+        }
+        const b = {
+          select: (selected: string) => { columns = selected.split(',').map(column => column.trim()); return b },
+          eq: (column: string, value: unknown) => { eqs[column] = value; return b },
+          gte: () => b,
+          is: () => b,
+          order: () => b,
+          limit: () => b,
+          update: (payload: Record<string, unknown>) => { update = payload; return b },
+          maybeSingle: async () => resolve(),
+          then: (onFulfilled: (value: unknown) => unknown) => Promise.resolve(resolve()).then(onFulfilled),
+        }
+        return b
+      },
+    }
+
+    const result = await submitGoogleFallbackJobs(client as never)
+
+    expect(receiptReads).toEqual([{ columns: ['settings'], eqs: { id: 'request-1', publisher_id: 'publisher-1' } }])
+    expect(updates.map(update => update.status)).toEqual(['processing', 'failed'])
+    expect(result).toEqual({ rendered: 0, failed: 1 })
+    expect(refundSpy).toHaveBeenCalledExactlyOnceWith(client, 'google-1', 'publisher-1', 6, 'gemini fallback failed')
   })
 })

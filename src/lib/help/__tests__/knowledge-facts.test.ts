@@ -17,6 +17,7 @@ import {
   renderImageModels,
   renderImageCapabilities,
   renderImageCosts,
+  renderImageAutoMode,
   renderVoiceModels,
   renderVoiceCosts,
   renderNewAccountBalance,
@@ -28,7 +29,12 @@ import {
 import { PRICING_TIERS, DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 import { CONTENT_CREDIT_COSTS } from '@/lib/credits/content-costs'
 import { AI_VIDEO_MODELS, calculateVideoCreditCost, PROVIDER_LABELS } from '@/lib/ai/ai-video-models'
-import { AI_IMAGE_MODELS, IMAGE_CREDITS_PER_IMAGE, MAX_BATCH_SIZE } from '@/lib/ai/ai-image-models'
+import {
+  AI_IMAGE_MODELS,
+  IMAGE_CREDITS_PER_IMAGE,
+  MAX_BATCH_SIZE,
+  MAX_REFERENCE_IMAGES,
+} from '@/lib/ai/ai-image-models'
 import { AI_VOICE_MODELS, calculateVoiceCreditCost } from '@/lib/ai/ai-voice-models'
 import { accountMenuItems, navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
 
@@ -155,6 +161,21 @@ describe('renderImageCapabilities — derived from the image registry', () => {
     expect(out).toContain('Quality: Low, Medium, High')
     expect(out).toContain('Up to 4 images per request')
     expect(out).toContain('Up to 1 image per request')
+  })
+})
+
+describe('renderImageAutoMode — plain-language configuration guidance', () => {
+  it('recommends Auto and explains its free, reviewable, exact configuration', () => {
+    const out = renderImageAutoMode()
+
+    expect(out).toMatch(/Auto.*recommended.*unsure/i)
+    expect(out).toMatch(/plain-language prompt/i)
+    expect(out).toContain(`${MAX_REFERENCE_IMAGES} reference images`)
+    expect(out).toMatch(/Configure is free/i)
+    expect(out).toMatch(/selected model, format, quality, reason, warnings, and expected credits/i)
+    expect(out).toMatch(/exact configuration shown/i)
+    expect(out).toMatch(/not silently switch models/i)
+    expect(out).toMatch(/Manual.*direct control/i)
   })
 })
 

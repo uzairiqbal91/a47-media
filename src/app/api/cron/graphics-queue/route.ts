@@ -13,7 +13,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
-import { drainGraphicsQueue } from '@/lib/content/graphics-queue'
+import { drainGraphicsQueue, hasAwaitingGraphics } from '@/lib/content/graphics-queue'
 
 /**
  * 300s, matching the AI-video queue. `generateInfographicImage` bounds itself to 270s (210s render +
@@ -35,11 +35,25 @@ export async function GET(request: NextRequest) {
   }
 
   const client = await createServiceClient()
+  if (!(await hasAwaitingGraphics(client))) {
+    console.log('[graphics-queue] skipped_idle')
+    return NextResponse.json({
+      success: true,
+      skipped_idle: true,
+      claimed: 0,
+      rendered: 0,
+      requeued: 0,
+      failed: 0,
+      skipped: 0,
+      unresolved: 0,
+    })
+  }
+
   const result = await drainGraphicsQueue(client)
 
   if (result.claimed || result.skipped) {
     console.log('[graphics-queue] drain complete:', result)
   }
 
-  return NextResponse.json({ success: true, ...result })
+  return NextResponse.json({ success: true, skipped_idle: false, ...result })
 }

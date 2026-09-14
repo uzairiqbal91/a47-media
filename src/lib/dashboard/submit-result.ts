@@ -16,11 +16,11 @@ export type SubmitResult =
    * requires 40 credits."). It travels with the reason so the desktop toast can be
    * rebuilt from this result exactly as it was, rather than flattened into one line.
    */
-  | { accepted: false; reason: string; detail?: string }
+  | { accepted: false; reason: string; detail?: string; code?: string }
 
 export const submitAccepted = (): SubmitResult => ({ accepted: true })
 
-export function submitRefused(reason: unknown, detail?: string): SubmitResult {
+export function submitRefused(reason: unknown, detail?: string, code?: string): SubmitResult {
   const message = typeof reason === 'string' ? reason.trim() : ''
   return {
     accepted: false,
@@ -28,5 +28,6 @@ export function submitRefused(reason: unknown, detail?: string): SubmitResult {
     // back to `accepted: true` on an empty message would dismiss the sheet and lose it.
     reason: message || 'Something went wrong. Please try again.',
     ...(detail ? { detail } : {}),
+    ...(code ? { code } : {}),
   }
 }

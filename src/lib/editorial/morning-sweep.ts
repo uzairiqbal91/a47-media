@@ -27,6 +27,12 @@ import { STALE_PLANNING_MS } from './types'
  * It is stamped only AFTER a claim succeeds, and it is read only to avoid re-entering a routine
  * that has already planned today. If it were the guard, a crash between the stamp and the claim
  * would lose the day; because the claim is the guard, a lost stamp costs one wasted read.
+ *
+ * ── Idle minutes (ENG-621 / ENG-624) ──
+ * Before the reaper loop and before any morning run, a thin stale-planning existence check plus a
+ * schedule-only due probe decide whether this minute has work. The full routine projection loads
+ * only when something is due. Off-peak the response carries `skipped_idle: true` and no plan claim
+ * is attempted.
  */
 
 /** Total wall-clock the sweep may use. The route's `maxDuration` is 300; this leaves the margin. */
@@ -66,6 +72,11 @@ export interface MorningSweepSummary {
   deferred: number
   /** Plans stuck in `planning` past {@link STALE_PLANNING_MS} that this sweep failed. */
   reaped: number
+  /**
+   * ENG-621 — true when nothing was due and no stale planning row needed reaping.
+   * Present on every response so Vercel cron logs can filter off-peak no-ops.
+   */
+  skipped_idle: boolean
 }
 
 export interface RunMorningSweepInput {
@@ -92,16 +103,38 @@ export async function runMorningSweep(
     skipped_paused: 0,
     deferred: 0,
     reaped: 0,
+    skipped_idle: false,
   }
 
-  // The reaper runs FIRST and unconditionally. A plan stuck in `planning` blocks its own day's
-  // retry, so freeing it before the sweep chooses routines means a routine whose earlier attempt
-  // died can be reclaimed in this same invocation rather than tomorrow.
-  summary.reaped = await reapStalePlanning(client, now)
+  // Thin existence check first (indexed `daily_plans_stale_planning_idx`). Avoids the reaper's
+  // fuller select when there is nothing stuck — the common off-peak case.
+  const hasStale = await hasStalePlanning(client, now)
 
-  const routines = await listActiveRoutines(client)
-  const due = routines.filter((routine) => isDueThisMinute(routine, now))
-  summary.considered = due.length
+  // Schedule-only columns + archived-workspace inner join. The full ROUTINE_COLUMNS projection
+  // (format prefs, off-limits, platforms, …) loads only when a hint is actually due.
+  const dueHintIds = (await listActiveRoutineDueHints(client))
+    .filter((routine) => isDueThisMinute(routine, now))
+    .map((routine) => routine.id)
+  summary.considered = dueHintIds.length
+
+  if (!hasStale && dueHintIds.length === 0) {
+    summary.skipped_idle = true
+    return summary
+  }
+
+  // The reaper runs before planning when there is something to free. A plan stuck in `planning`
+  // blocks its own day's retry, so freeing it before the sweep chooses routines means a routine
+  // whose earlier attempt died can be reclaimed in this same invocation rather than tomorrow.
+  if (hasStale) {
+    summary.reaped = await reapStalePlanning(client, now)
+  }
+
+  if (dueHintIds.length === 0) {
+    return summary
+  }
+
+  const dueHintSet = new Set(dueHintIds)
+  const due = (await listActiveRoutines(client)).filter((routine) => dueHintSet.has(routine.id))
 
   for (const routine of due) {
     if (clock() - startedAt > SWEEP_BUDGET_MS - MIN_MS_PER_ROUTINE) {
@@ -134,6 +167,56 @@ export async function runMorningSweep(
   return summary
 }
 
+/** Schedule columns only — enough for `isDueThisMinute` without the full routine projection. */
+const DUE_HINT_COLUMNS = 'id, status, timezone, morning_time, last_morning_run_date'
+
+type RoutineDueHint = Pick<
+  EditorialRoutineRow,
+  'id' | 'status' | 'timezone' | 'morning_time' | 'last_morning_run_date'
+>
+
+/**
+ * ENG-624 — cheap due-probe before plan work. Same archived-workspace inner join as
+ * `listActiveRoutines`, but only the five columns the due filter reads.
+ */
+async function listActiveRoutineDueHints(client: SupabaseClient): Promise<RoutineDueHint[]> {
+  const { data, error } = await client
+    .from('editorial_routines')
+    .select(`${DUE_HINT_COLUMNS}, client_workspaces!inner(archived_at)`)
+    .eq('status', 'active')
+    .is('client_workspaces.archived_at', null)
+
+  if (error) throw new Error(`editorial_routines due-hint list failed: ${error.message}`)
+
+  return ((data ?? []) as (RoutineDueHint & { client_workspaces?: unknown })[]).map((row) => {
+    const { client_workspaces: _joined, ...hint } = row
+    return hint
+  })
+}
+
+/**
+ * Indexed existence probe for the reaper. `select id … limit 1` on the partial planning index —
+ * not the fuller column projection `reapStalePlanning` uses when it actually has work.
+ */
+export async function hasStalePlanning(client: SupabaseClient, now: Date): Promise<boolean> {
+  const cutoff = new Date(now.getTime() - STALE_PLANNING_MS).toISOString()
+
+  const { data, error } = await client
+    .from('daily_plans')
+    .select('id')
+    .eq('status', 'planning')
+    .lt('updated_at', cutoff)
+    .limit(1)
+
+  if (error) {
+    console.error('[morning-sweep] stale-planning idle probe failed', { error: error.message })
+    // Fail open into the reaper: a probe error must not hide a stuck day.
+    return true
+  }
+
+  return (data?.length ?? 0) > 0
+}
+
 function countOutcome(summary: MorningSweepSummary, outcome: MorningRunOutcome): void {
   switch (outcome) {
     case 'proposed':
@@ -160,7 +243,10 @@ function countOutcome(summary: MorningSweepSummary, outcome: MorningRunOutcome):
  * comparing it against a UTC "today" would let a Gulf routine skip its own morning for the four
  * hours either side of midnight.
  */
-export function isDueThisMinute(routine: EditorialRoutineRow, now: Date): boolean {
+export function isDueThisMinute(
+  routine: Pick<EditorialRoutineRow, 'status' | 'timezone' | 'morning_time' | 'last_morning_run_date'>,
+  now: Date,
+): boolean {
   if (routine.status !== 'active') return false
   if (!isMorningWindow(routine, now)) return false
   return routine.last_morning_run_date !== localDateFor(routine, now)

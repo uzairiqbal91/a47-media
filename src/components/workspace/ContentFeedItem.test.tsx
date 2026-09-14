@@ -310,6 +310,24 @@ describe('renderPlaceholderLabel', () => {
   })
 })
 
+describe('text-format thumbnail placeholder (ENG-508)', () => {
+  it('shows an icon and title initials instead of a blank grey box', () => {
+    renderCard({ format: 'text', formatName: 'Article', title: 'Held Back Piece', thumbnailUrl: null })
+    expect(screen.getByTestId('text-format-placeholder')).toBeTruthy()
+    expect(screen.getByText('HB')).toBeTruthy()
+  })
+
+  it('keeps carousel cover-missing labels — not the text placeholder', () => {
+    renderCard({
+      format: 'carousel',
+      formatName: 'Carousel',
+      hasCarousel: true,
+      thumbnailUrl: null,
+      title: 'Slide Deck',
+    })
+    expect(screen.queryByTestId('text-format-placeholder')).toBeNull()
+  })
+})
 
 /**
  * ENG-552 item 3 — a piece the routine posted is LIVE, and the card used to say "Approved".

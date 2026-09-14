@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useRef, useEffect } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, Sparkles } from 'lucide-react'
 import { ProviderMark } from '@/components/shared/ProviderMark'
 import { cn } from '@/lib/utils'
 import {
@@ -10,9 +10,13 @@ import {
   type ModelId,
 } from '@/lib/ai/ai-video-models'
 
+export type VideoModelSelection = ModelId | 'auto'
+
 interface ModelTabSelectorProps {
-  selectedModel: ModelId
-  onSelect: (model: ModelId) => void
+  selectedModel: VideoModelSelection
+  onSelect: (model: VideoModelSelection) => void
+  showAuto?: boolean
+  autoEnabled?: boolean
 }
 
 const MODEL_ORDER = (Object.keys(AI_VIDEO_MODELS) as ModelId[]).filter(id => {
@@ -20,17 +24,23 @@ const MODEL_ORDER = (Object.keys(AI_VIDEO_MODELS) as ModelId[]).filter(id => {
   return !('hidden' in model && model.hidden)
 })
 
+const AUTO_MODEL = {
+  label: 'Auto',
+  provider: '',
+  description: 'Chooses the model and settings for you.',
+}
+
 function modelDescription(model: (typeof AI_VIDEO_MODELS)[ModelId]): string {
   const prefix = `${providerLabel(model.provider)} — `
   return model.description.startsWith(prefix) ? model.description.slice(prefix.length) : model.description
 }
 
-export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorProps) {
+export function ModelTabSelector({ selectedModel, onSelect, showAuto = true, autoEnabled = true }: ModelTabSelectorProps) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
 
-  const selected = AI_VIDEO_MODELS[selectedModel]
-  const selectedIsVisible = MODEL_ORDER.includes(selectedModel)
+  const selected = selectedModel === 'auto' ? AUTO_MODEL : AI_VIDEO_MODELS[selectedModel]
+  const selectedIsVisible = selectedModel === 'auto' || MODEL_ORDER.includes(selectedModel)
 
   // Close on outside click
   useEffect(() => {
@@ -76,13 +86,17 @@ export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorPr
         )}
       >
         <div className="flex items-center gap-2 min-w-0">
-          <ProviderMark provider={selected.provider} />
+          {selectedModel === 'auto'
+            ? <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm border border-border bg-card"><Sparkles className="h-4 w-4 text-primary" aria-hidden="true" /></span>
+            : <ProviderMark provider={selected.provider} />}
           <span className="text-sm font-medium text-foreground truncate">
             {selected.label}
           </span>
-          <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
-            {providerLabel(selected.provider)}
-          </span>
+          {(selectedModel === 'auto' ? selected.provider : providerLabel(selected.provider)) && (
+            <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
+              {selectedModel === 'auto' ? selected.provider : providerLabel(selected.provider)}
+            </span>
+          )}
         </div>
         <ChevronDown
           aria-hidden="true"
@@ -97,6 +111,33 @@ export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorPr
           aria-label="Video models"
           className="absolute z-50 mt-1 max-h-[min(24rem,60vh)] w-full overflow-y-auto rounded-2xl border border-border bg-card lg:rounded-lg"
         >
+          {showAuto && <button
+            type="button"
+            role="option"
+            aria-selected={selectedModel === 'auto'}
+            disabled={!autoEnabled}
+            onClick={() => {
+              if (!autoEnabled) return
+              onSelect('auto')
+              setOpen(false)
+            }}
+            className={cn(
+              'w-full flex items-start gap-3 border-b border-border px-3 py-2.5 text-left transition-colors',
+              selectedModel === 'auto' ? 'bg-primary/5' : 'hover:bg-muted/50',
+            )}
+          >
+            <div className="pt-1 shrink-0"><div className={cn('h-2 w-2 rounded-full', selectedModel === 'auto' ? 'bg-primary' : 'bg-transparent')} /></div>
+            <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm border border-border bg-card">
+              <Sparkles className="h-4 w-4 text-primary" aria-hidden="true" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <span className={cn('text-sm font-medium', selectedModel === 'auto' ? 'text-foreground' : 'text-foreground/80')}>{AUTO_MODEL.label}</span>
+                {AUTO_MODEL.provider && <span className="shrink-0 text-[10px] font-medium text-muted-foreground">{AUTO_MODEL.provider}</span>}
+              </div>
+              <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{AUTO_MODEL.description}</p>
+            </div>
+          </button>}
           {MODEL_ORDER.map(id => {
             const model = AI_VIDEO_MODELS[id]
             const isActive = selectedModel === id

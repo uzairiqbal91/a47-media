@@ -13,6 +13,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { drainPendingJobs, recoverStuckGoogleJobs } from '@/lib/ai/drain-pending-jobs'
 import { submitGoogleFallbackJobs } from '@/lib/ai/submit-google-fallback'
+import { hasGoogleNonterminalJobs, hasPendingUnsubmittedJobs } from '@/lib/ai/video-generation-idle'
 
 // 300s (was 120): the stage-2 Gemini Omni fallback renders synchronously in-request (~generate +
 // reupload), like the AI-videos route (also 300). CAS claims mean overlapping cron runs never
@@ -29,23 +30,46 @@ export async function GET(request: NextRequest) {
   }
 
   const client = await createServiceClient()
+  const hasPending = await hasPendingUnsubmittedJobs(client)
+  const hasGoogle = await hasGoogleNonterminalJobs(client)
+  if (!hasPending && !hasGoogle) {
+    console.log('[ai-video-queue] skipped_idle')
+    return NextResponse.json({
+      success: true,
+      skipped_idle: true,
+      submitted: 0,
+      failed: 0,
+      skipped: 0,
+      googleFallbackRendered: 0,
+      googleFallbackFailed: 0,
+      googleRecovered: 0,
+    })
+  }
+
   console.log('[ai-video-queue] Cron drain starting')
 
-  const result = await drainPendingJobs(client)
+  const result = hasPending
+    ? await drainPendingJobs(client)
+    : { submitted: 0, failed: 0, skipped: 0 }
 
   // Stage-2 moderation fallback: render the Gemini Omni rows the drain loop skips (synchronous, no
   // submit/poll leg). Bounded to one per run. Runs BEFORE the recovery leg so a fresh Omni row is
   // rendered, not mistaken for a stranded one.
-  const googleFallback = await submitGoogleFallbackJobs(client)
+  const googleFallback = hasGoogle
+    ? await submitGoogleFallbackJobs(client)
+    : { rendered: 0, failed: 0 }
 
   // Recovery leg for synchronous google (Gemini) rows the drain loop intentionally skips —
   // fail + refund any that were orphaned 'pending' by a hard-killed request (never a live one).
-  const googleRecovery = await recoverStuckGoogleJobs(client)
+  const googleRecovery = hasGoogle
+    ? await recoverStuckGoogleJobs(client)
+    : { recovered: 0 }
 
   console.log('[ai-video-queue] Cron drain complete:', { ...result, ...googleFallback, ...googleRecovery })
 
   return NextResponse.json({
     success: true,
+    skipped_idle: false,
     ...result,
     googleFallbackRendered: googleFallback.rendered,
     googleFallbackFailed: googleFallback.failed,

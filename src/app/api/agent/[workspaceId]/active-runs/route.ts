@@ -20,8 +20,10 @@ export const maxDuration = 30
  * operator reloads mid-run — which a silent ~2-minute wait invites — the
  * stream dies with the old document, and nothing on the new one ever learns
  * the run landed: no feed refresh, no notification, until a second manual
- * reload. `runs` and `content_outputs` are not in the realtime publication
- * (only `credits` is), so polling this route is the recovery path.
+ * reload. `runs` is not in the realtime publication (ENG-619: feed live-bumps
+ * use `content_output_feed_signals`; `credits` / `notifications` remain
+ * published). Polling this route is the recovery path for a reload mid-run.
+ * ENG-622 slowed the client poll to 15s.
  *
  * ─── Why a freshness window, not just status='generating' ───
  *

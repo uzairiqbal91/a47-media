@@ -13,10 +13,13 @@ import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Zap, Settings, LogOut } from 'lucide-react'
 import { NotificationBell } from '@/components/notifications/NotificationBell'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { accountDisplayName } from '@/lib/clients/publisher-display-name'
+import { initials } from '@/lib/format/initials'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
 
 interface MissionControlHeaderProps {
   user: SupabaseUser
+  publisherName?: string | null
   title?: string
   subtitle?: string
 }
@@ -27,6 +30,7 @@ const creditFormatter = new Intl.NumberFormat(
 
 export function MissionControlHeader({
   user,
+  publisherName,
   title,
   subtitle,
 }: MissionControlHeaderProps) {
@@ -42,9 +46,8 @@ export function MissionControlHeader({
     router.push('/auth/login')
   }
 
-  const initials = user.email
-    ? user.email.slice(0, 2).toUpperCase()
-    : 'U'
+  const displayName = accountDisplayName(publisherName, user)
+  const mark = initials(displayName)
 
   return (
     <header className="bg-card border-b border-black/10 px-4 lg:px-8 h-16 flex items-center justify-between gap-3 flex-shrink-0">
@@ -79,9 +82,13 @@ export function MissionControlHeader({
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button className="focus:outline-none">
-              <Avatar className="h-9 w-9 border-2 border-gray-200">
+              <Avatar
+                data-testid="account-avatar"
+                data-initials={mark}
+                className="h-9 w-9 border-2 border-gray-200"
+              >
                 <AvatarFallback className="bg-primary text-white text-xs font-bold">
-                  {initials}
+                  {mark}
                 </AvatarFallback>
               </Avatar>
             </button>

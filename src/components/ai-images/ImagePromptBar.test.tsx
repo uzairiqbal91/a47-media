@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { ImagePromptBar } from './ImagePromptBar'
@@ -10,6 +10,7 @@ const props = {
   gptSize: '1:1' as const,
   onQualityChange: vi.fn(),
   onSizeChange: vi.fn(),
+  onModelChange: vi.fn(),
   referenceImages: [],
   onAddReference: vi.fn(),
   onRemoveReference: vi.fn(),
@@ -17,6 +18,79 @@ const props = {
 }
 
 describe('ImagePromptBar model limits', () => {
+  it('configures one image in Auto mode without exposing quantity controls', async () => {
+    const user = userEvent.setup()
+    const onGenerate = vi.fn().mockResolvedValue({ accepted: true })
+    render(<ImagePromptBar {...props} onGenerate={onGenerate} model="seedream" isAuto />)
+
+    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'An editorial portrait')
+
+    expect(screen.getByRole('button', { name: 'Configure' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Advanced settings' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Quantity')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '2' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/Generates 1 image per request/)).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Configure' }))
+
+    expect(onGenerate).toHaveBeenCalledWith(expect.objectContaining({ count: 1 }))
+  })
+
+  it('reports prompt and ordered reference changes through one invalidation callback', async () => {
+    const user = userEvent.setup()
+    const onFingerprintInputChange = vi.fn()
+    const { rerender } = render(
+      <ImagePromptBar
+        {...props}
+        model="seedream"
+        isAuto
+        referenceImages={[{ url: 'https://example.test/one.png' }, { url: 'https://example.test/two.png' }]}
+        onFingerprintInputChange={onFingerprintInputChange}
+      />,
+    )
+    onFingerprintInputChange.mockClear()
+
+    await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A')
+    expect(onFingerprintInputChange).toHaveBeenCalled()
+    onFingerprintInputChange.mockClear()
+
+    rerender(
+      <ImagePromptBar
+        {...props}
+        model="seedream"
+        isAuto
+        referenceImages={[{ url: 'https://example.test/two.png' }, { url: 'https://example.test/one.png' }]}
+        onFingerprintInputChange={onFingerprintInputChange}
+      />,
+    )
+    expect(onFingerprintInputChange).toHaveBeenCalled()
+  })
+
+  it('disables an approved Auto plan immediately while a new reference uploads', async () => {
+    const user = userEvent.setup()
+    let resolveUpload: ((response: Response) => void) | undefined
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => new Promise<Response>(resolve => {
+      resolveUpload = resolve
+    })))
+    const { container } = render(
+      <ImagePromptBar {...props} model="seedream" isAuto hasAutoPlan initialPrompt="A configured image" />,
+    )
+    const generate = screen.getByRole('button', { name: /^Generate 1 image/ })
+    expect(generate).toBeEnabled()
+
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')
+    expect(input).not.toBeNull()
+    fireEvent.change(input!, {
+      target: { files: [new File(['reference'], 'reference.png', { type: 'image/png' })] },
+    })
+
+    await waitFor(() => expect(generate).toBeDisabled())
+    await user.click(generate)
+    expect(props.onGenerate).not.toHaveBeenCalled()
+
+    resolveUpload?.(new Response(JSON.stringify({ url: 'https://media.example/reference.png' }), { status: 200 }))
+  })
+
   it('keeps model-specific advanced settings collapsed until requested', async () => {
     const user = userEvent.setup()
     render(<ImagePromptBar {...props} model="gpt-image-2" />)
@@ -47,6 +121,26 @@ describe('ImagePromptBar model limits', () => {
 
     expect(screen.getByText(/Generates 1 image per request/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '2' })).not.toBeInTheDocument()
+  })
+
+  it('puts GPT Image 2.5 variants under Advanced settings', async () => {
+    const user = userEvent.setup()
+    const onModelChange = vi.fn()
+    render(
+      <ImagePromptBar
+        {...props}
+        model="gpt-image-2.5-flare"
+        onModelChange={onModelChange}
+      />,
+    )
+
+    expect(screen.queryByRole('button', { name: 'Sunburst' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Advanced settings' }))
+    expect(screen.getByText(/Flare is faster for quick iterations/)).toBeInTheDocument()
+    expect(screen.getByText(/Sunburst prioritizes visual quality/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Sunburst' }))
+
+    expect(onModelChange).toHaveBeenCalledWith('gpt-image-2.5-sunburst')
   })
 
   it('caps Nano Banana Flash at one image and ten reference images', () => {

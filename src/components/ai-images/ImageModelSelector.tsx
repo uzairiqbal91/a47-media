@@ -1,31 +1,49 @@
 'use client'
 
 import { useState, useRef, useEffect } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, Sparkles } from 'lucide-react'
 import { ProviderMark } from '@/components/shared/ProviderMark'
 import { cn } from '@/lib/utils'
-import { AI_IMAGE_MODELS, type ImageModelId } from '@/lib/ai/ai-image-models'
+import { AI_IMAGE_MODELS, type ImageModelSelection } from '@/lib/ai/ai-image-models'
 
 interface Props {
-  selectedModel: ImageModelId
-  onSelect: (model: ImageModelId) => void
+  selectedModel: ImageModelSelection
+  onSelect: (model: ImageModelSelection) => void
 }
 
-const MODEL_ORDER: ImageModelId[] = ['seedream', 'seedream-pro', 'gpt-image-2', 'nano-banana-flash', 'nano-banana-pro']
+const MODEL_ORDER: ImageModelSelection[] = [
+  'auto',
+  'seedream',
+  'seedream-pro',
+  'gpt-image-2',
+  'gpt-image-2.5-flare',
+  'nano-banana-flash',
+  'nano-banana-pro',
+]
 
-function providerColor(provider: string) {
-  switch (provider) {
-    case 'BytePlus': return 'bg-blue-500/10 text-blue-600'
-    case 'OpenAI': return 'bg-emerald-500/10 text-emerald-600'
-    case 'Google': return 'bg-amber-500/10 text-amber-600'
-    default: return 'bg-muted text-muted-foreground'
-  }
+const GPT_IMAGE_25_SELECTOR_ID = 'gpt-image-2.5-flare'
+const GPT_IMAGE_25_LABEL = 'GPT Image 2.5'
+const GPT_IMAGE_25_DESCRIPTION = 'Choose the variant in Advanced settings.'
+
+const AUTO_MODEL = {
+  label: 'Auto',
+  provider: '',
+  description: 'Chooses the model and settings for you.',
 }
+
+function isGptImage25Selection(model: ImageModelSelection): boolean {
+  return model === 'gpt-image-2.5-flare' || model === 'gpt-image-2.5-sunburst'
+}
+
 export function ImageModelSelector({ selectedModel, onSelect }: Props) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
 
-  const selected = AI_IMAGE_MODELS[selectedModel]
+  const isSelectedGptImage25 = isGptImage25Selection(selectedModel)
+  const selected = selectedModel === 'auto'
+    ? AUTO_MODEL
+    : AI_IMAGE_MODELS[isSelectedGptImage25 ? GPT_IMAGE_25_SELECTOR_ID : selectedModel]
+  const selectedLabel = isSelectedGptImage25 ? GPT_IMAGE_25_LABEL : selected.label
 
   // Close on outside click
   useEffect(() => {
@@ -65,11 +83,17 @@ export function ImageModelSelector({ selectedModel, onSelect }: Props) {
         )}
       >
         <div className="flex items-center gap-2 min-w-0">
-          <ProviderMark provider={selected.provider} />
-          <span className="text-sm font-medium text-foreground truncate">{selected.label}</span>
-          <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
-            {selected.provider}
+          {selectedModel === 'auto'
+            ? <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm border border-border bg-card"><Sparkles className="h-4 w-4 text-primary" aria-hidden="true" /></span>
+            : <ProviderMark provider={selected.provider} />}
+          <span className="text-sm font-medium text-foreground truncate">
+            {selectedLabel}
           </span>
+          {selected.provider && (
+            <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
+              {selected.provider}
+            </span>
+          )}
         </div>
         <ChevronDown
           aria-hidden="true"
@@ -81,15 +105,22 @@ export function ImageModelSelector({ selectedModel, onSelect }: Props) {
       {open && (
         <div role="listbox" aria-label="Image models" className="absolute z-50 mt-1 w-full overflow-hidden rounded-2xl border border-border bg-card lg:rounded-lg">
           {MODEL_ORDER.map(id => {
-            const model = AI_IMAGE_MODELS[id]
-            const isActive = selectedModel === id
+            const model = id === 'auto' ? AUTO_MODEL : AI_IMAGE_MODELS[id]
+            const isGptImage25 = id === GPT_IMAGE_25_SELECTOR_ID
+            const isActive = isGptImage25 ? isSelectedGptImage25 : selectedModel === id
+            const label = isGptImage25 ? GPT_IMAGE_25_LABEL : model.label
+            const description = isGptImage25 ? GPT_IMAGE_25_DESCRIPTION : model.description
             return (
               <button
                 key={id}
                 type="button"
                 role="option"
+                aria-label={label}
                 aria-selected={isActive}
-                onClick={() => { onSelect(id); setOpen(false) }}
+                onClick={() => {
+                  onSelect(isGptImage25 && isSelectedGptImage25 ? selectedModel : id)
+                  setOpen(false)
+                }}
                 className={cn(
                   'w-full flex items-start gap-3 px-3 py-2.5 text-left transition-colors',
                   isActive ? 'bg-primary/5' : 'hover:bg-muted/50',
@@ -101,18 +132,22 @@ export function ImageModelSelector({ selectedModel, onSelect }: Props) {
                     isActive ? 'bg-primary' : 'bg-transparent',
                   )} />
                 </div>
-                <ProviderMark provider={model.provider} />
+                {id === 'auto'
+                  ? <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm border border-border bg-card"><Sparkles className="h-4 w-4 text-primary" aria-hidden="true" /></span>
+                  : <ProviderMark provider={model.provider} />}
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className={cn('text-sm font-medium', isActive ? 'text-foreground' : 'text-foreground/80')}>
-                      {model.label}
+                      {label}
                     </span>
-                    <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
-                      {model.provider}
-                    </span>
+                    {model.provider && (
+                      <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
+                        {model.provider}
+                      </span>
+                    )}
                   </div>
                   <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
-                    {model.description}
+                    {description}
                   </p>
                 </div>
               </button>

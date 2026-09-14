@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { AgentTaskStatus } from '@/components/workspace/AgentTaskStatus'
 
 describe('AgentTaskStatus', () => {
-  it('renders as an in-chat reply bubble, not raw enums', () => {
+  it('hides cancelling — that is idle chrome, not a live Stopping chip (ENG-495)', () => {
     const { container } = render(<AgentTaskStatus task={{
       taskId: 'task-1',
       status: 'cancelling',
@@ -15,10 +15,9 @@ describe('AgentTaskStatus', () => {
       approvals: [],
     }} />)
 
-    expect(screen.getAllByText('Stopping')).toHaveLength(1)
+    expect(container).toBeEmptyDOMElement()
+    expect(screen.queryByText('Stopping')).not.toBeInTheDocument()
     expect(screen.queryByText('cancelling')).not.toBeInTheDocument()
-    expect(container.querySelector('[data-message-id="task-status-task-1"]')).toBeTruthy()
-    expect(container.querySelector('.rounded-xl')).toBeTruthy()
   })
 
   it('shows a tool phrase instead of raw running / publish_content enums', () => {

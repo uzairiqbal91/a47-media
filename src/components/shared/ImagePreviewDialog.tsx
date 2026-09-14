@@ -85,7 +85,7 @@ export function ImagePreviewDialog({
   const imageMedia = (
     <div
       data-testid="image-preview-media"
-      className="relative flex max-h-full w-full max-w-4xl items-center justify-center overflow-hidden rounded-[20px]"
+      className="relative flex h-full w-full max-w-4xl items-center justify-center overflow-hidden rounded-[20px]"
     >
       {image.src ? (
         // eslint-disable-next-line @next/next/no-img-element

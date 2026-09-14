@@ -146,6 +146,39 @@ export function streamingHeaderActivityLabel(args: {
   return 'Thinking'
 }
 
+/**
+ * ENG-495 — header / stop-square / idle badge share one decision.
+ *
+ * `cancelling` is a server settlement, not a live turn. Treating it as live left the chip on
+ * "Stopping" while the header fell through to "Online" and the composer kept the stop square.
+ */
+export function isChatChromeIdleStatus(status: AgentTaskStatus | null | undefined): boolean {
+  return status == null
+    || status === 'completed'
+    || status === 'failed'
+    || status === 'cancelled'
+    || status === 'cancelling'
+}
+
+export function resolveChatStopChrome(input: {
+  streaming: boolean
+  activityLabel: string | null
+  taskStatus: AgentTaskStatus | null
+  headerTaskLabel: string | null
+  stopRequested: boolean
+}): { headerBadge: string; showStopControl: boolean } {
+  if (input.stopRequested || input.taskStatus === 'cancelling') {
+    return { headerBadge: 'Online', showStopControl: false }
+  }
+  if (input.streaming && input.activityLabel) {
+    return { headerBadge: `${input.activityLabel}...`, showStopControl: true }
+  }
+  return {
+    headerBadge: input.headerTaskLabel ?? 'Online',
+    showStopControl: input.streaming || !isChatChromeIdleStatus(input.taskStatus),
+  }
+}
+
 function humanizeToken(value: string): string {
   const words = value
     .replace(/[_-]+/g, ' ')

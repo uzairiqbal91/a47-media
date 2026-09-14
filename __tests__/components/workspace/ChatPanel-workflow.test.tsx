@@ -37,7 +37,12 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
 }))
 
-import { ChatPanel, ACTIVE_TASK_POLL_MS, ACTIVE_TASK_GONE_POLLS } from '@/components/workspace/ChatPanel'
+import {
+  ChatPanel,
+  ACTIVE_TASK_POLL_MS,
+  ACTIVE_TASK_GONE_POLLS,
+  shouldAdoptPolledTaskAfterStop,
+} from '@/components/workspace/ChatPanel'
 
 let activeTaskPayload: unknown
 let cancelStatus: 'cancelling' | 'failed'
@@ -129,6 +134,7 @@ describe('ChatPanel durable workflow integration', () => {
           content: 'Existing',
           metadata: null,
           senderName: 'Ada',
+          isOwn: true,
         }] })
       }
       if (url.endsWith('/conversations/conversation-1/active-task')) {
@@ -855,6 +861,74 @@ describe('ChatPanel durable workflow integration', () => {
     expect(screen.getByTitle('Send')).toBeInTheDocument()
   })
 
+  it('leaves Stopping after a 202 cancel ack so header, chip, and composer agree (ENG-495)', async () => {
+    cancelStatus = 'cancelling'
+    activeTaskPayload = {
+      task: {
+        id: 'task-1',
+        status: 'running',
+        waitReason: null,
+        currentStage: 'ask_operator',
+        waitSequence: 0,
+        pendingApprovals: [],
+      },
+    }
+    mocks.reconnectToStream.mockImplementation(async () => {
+      const signal = transportOptions().reconnectSignal?.()
+      return new ReadableStream({
+        start(controller) {
+          controller.enqueue({
+            type: 'tool-input-start',
+            toolCallId: 'ask-1',
+            toolName: 'ask_operator',
+          })
+          controller.enqueue({
+            type: 'tool-input-available',
+            toolCallId: 'ask-1',
+            toolName: 'ask_operator',
+            input: { question: 'Need a source' },
+          })
+          signal?.addEventListener(
+            'abort',
+            () => controller.error(new DOMException('aborted', 'AbortError')),
+            { once: true },
+          )
+        },
+      })
+    })
+
+    render(<ChatPanel />)
+    await openExistingConversation()
+
+    expect(await screen.findByText('Asking you')).toBeInTheDocument()
+    fireEvent.click(screen.getByTitle('Stop'))
+
+    // Server still reports cancelling — the poll that used to keep the chip forever.
+    activeTaskPayload = {
+      task: {
+        id: 'task-1',
+        status: 'cancelling',
+        waitReason: null,
+        currentStage: 'cancelling',
+        waitSequence: 0,
+        pendingApprovals: [],
+      },
+    }
+
+    await waitFor(() => expect(screen.queryByTitle('Stop')).not.toBeInTheDocument())
+    expect(screen.getByTitle('Send')).toBeInTheDocument()
+    expect(screen.queryByText('Stopping')).not.toBeInTheDocument()
+    expect(screen.getByText('Online')).toBeInTheDocument()
+    expect(screen.getByText('This step stopped before it finished.')).toBeInTheDocument()
+  })
+
+  it('does not re-adopt the stopped task from a later cancelling poll (ENG-495)', () => {
+    expect(shouldAdoptPolledTaskAfterStop(true, 'task-1', { taskId: 'task-1' })).toBe(false)
+    expect(shouldAdoptPolledTaskAfterStop(true, 'task-1', { taskId: 'task-2' })).toBe(true)
+    expect(shouldAdoptPolledTaskAfterStop(false, 'task-1', { taskId: 'task-1' })).toBe(true)
+    expect(shouldAdoptPolledTaskAfterStop(true, 'task-1', null)).toBe(false)
+  })
+
   /**
    * ENG-214 — `useChat` owns the live turn and the panel owns the persisted rows, so end-of-turn has
    * to hand the turn over: adopt the DB rows, then clear the SDK's copy. Getting this wrong renders
@@ -1058,7 +1132,8 @@ describe('ChatPanel durable workflow integration', () => {
       { path: 'agent-chat-attachments/workspace-1/att-1.png', name: 'ref.png' },
     ])
     expect(await screen.findByText('Use this reference')).toBeInTheDocument()
-    expect(screen.getAllByText('Ada').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('You').length).toBeGreaterThan(0)
+    expect(screen.queryByText('Ada')).toBeNull()
   })
 
   it('does not let an old Stop response clear a newly opened task', async () => {

@@ -205,6 +205,26 @@ export interface ChatUserMessageMetadata {
   attachments?: unknown
 }
 
+export function isSoloOperatorThread(
+  messages: ReadonlyArray<{ role: string; isOwn?: boolean; fromAutomation?: boolean }>,
+): boolean {
+  const humans = messages.filter((message) => message.role === 'user' && !message.fromAutomation)
+  return humans.length > 0 && humans.every((message) => message.isOwn === true)
+}
+
+export function userBubbleLabel({
+  senderName,
+  isOwn,
+  soloOperatorThread,
+}: {
+  senderName?: string | null
+  isOwn?: boolean
+  soloOperatorThread?: boolean
+}): string | null | undefined {
+  if (soloOperatorThread && isOwn === true) return 'You'
+  return senderName
+}
+
 /**
  * Flattens the SDK's message list into the panel's rows.
  *
@@ -232,6 +252,7 @@ export function uiMessagesToChatMessages(
           role: 'user',
           messageType: 'text',
           content: text,
+          isOwn: true,
           ...(meta?.senderName === undefined ? {} : { senderName: meta.senderName }),
           ...(meta?.attachments ? { metadata: { attachments: meta.attachments } } : {}),
         })

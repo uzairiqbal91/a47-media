@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_CAROUSEL_LOGO_BOX } from '@/lib/content/carousel-safe-areas'
+import { carouselBoxesOverlap, DEFAULT_CAROUSEL_LOGO_BOX } from '@/lib/content/carousel-safe-areas'
 import type { CarouselRenderInput } from './carousel-render-contract'
 import type { ReferenceSlideAnalysis } from './eval/carousel-reference-analysis'
 import {
@@ -82,6 +82,40 @@ describe('post-render editable reconstruction', () => {
     expect(headline?.type === 'text' && headline.spans).toEqual([
       { text: 'Ranking ' }, { text: 'Differential', color: '#2468ee' }, { text: ' Shapes Match' },
     ])
+  })
+
+  it('persists a visual font match on the reconstructed editable headline', () => {
+    const result = compilePostRenderEditableManifest({
+      input: input(), slide, total: 7, analysis,
+      cleanBackgroundUrl: 'https://assets.example/clean.png', sourceVariantId: 'variant-1',
+      fontMatches: {
+        headline: {
+          family: 'Bebas Neue', weight: 400, score: 0.88, confidence: 'high', source: 'visual_match',
+          alternatives: [{ family: 'Saira SemiCondensed', weight: 800, score: 0.71 }],
+        },
+      },
+    })
+    expect(result.manifest.elements.find((element) => element.id === 'slide-1-headline')).toMatchObject({
+      fontFamily: 'Bebas Neue', detectedFontFamily: 'Bebas Neue', fontSelection: 'exact',
+      fontMatchScore: 0.88, fontMatchSource: 'visual_match',
+    })
+  })
+
+  it('surfaces a low-confidence font substitution instead of claiming an exact match', () => {
+    const result = compilePostRenderEditableManifest({
+      input: input(), slide, total: 7, analysis,
+      cleanBackgroundUrl: 'https://assets.example/clean.png', sourceVariantId: 'variant-1',
+      fontMatches: {
+        headline: {
+          family: 'Saira SemiCondensed', weight: 800, score: 0.42, confidence: 'low', source: 'category_fallback',
+          alternatives: [{ family: 'Bebas Neue', weight: 400, score: 0.38 }],
+        },
+      },
+    })
+    const headline = result.manifest.elements.find((element) => element.id === 'slide-1-headline')
+    expect(result.reasonCodes).toContain('headline_font_match_low_confidence')
+    expect(headline).toMatchObject({ fontSelection: 'substituted' })
+    expect(headline?.warnings.join(' ')).toContain('Closest approved font is Saira SemiCondensed')
   })
 
   it('derives a slide counter and rejects a tiny low-confidence detected logo slot', () => {
@@ -195,6 +229,70 @@ describe('post-render editable reconstruction', () => {
     expect(headline?.zIndex).toBeGreaterThan(media?.zIndex ?? 0)
   })
 
+  it('places the original stylized headline above its editable fallback', () => {
+    const result = compilePostRenderEditableManifest({
+      input: input(), slide, total: 7, analysis,
+      cleanBackgroundUrl: 'https://assets.example/base.png',
+      stylizedHeadline: {
+        url: 'https://assets.example/stylized-headline.png',
+        box: analysis.components[0].box,
+        confidence: 0.94,
+      },
+      sourceVariantId: 'variant-1',
+    })
+    const editable = result.manifest.elements.find((element) => element.id === 'slide-1-headline')
+    const stylized = result.manifest.elements.find((element) => element.id === 'slide-1-stylized-headline')
+    expect(stylized).toMatchObject({
+      name: 'Original stylized headline', type: 'image', locked: false,
+      src: 'https://assets.example/stylized-headline.png', box: analysis.components[0].box,
+    })
+    expect(editable).toMatchObject({
+      name: 'Editable headline fallback', type: 'text', visibility: 'hidden', locked: false,
+      text: slide.headline,
+    })
+    expect(stylized?.zIndex).toBeGreaterThan(editable?.zIndex ?? 0)
+  })
+
+  it('shows a passing editable reconstruction and hides its original reference image', () => {
+    const result = compilePostRenderEditableManifest({
+      input: input(), slide, total: 7, analysis,
+      cleanBackgroundUrl: 'https://assets.example/base.png',
+      stylizedHeadline: {
+        url: 'https://assets.example/stylized-headline.png',
+        box: analysis.components[0].box,
+        confidence: 0.94,
+      },
+      headlineReconstruction: {
+        mode: 'editable_reconstruction', lines: ['Ranking Differential', 'Shapes Match'],
+        fontFamily: 'Bebas Neue', fontWeight: 700, fontSizePx: 59, lineHeight: 1,
+        letterSpacingEm: 0.01, align: 'left', fontMatchScore: 0.87,
+        layoutSimilarity: 0.83, reasonCodes: [],
+      },
+      sourceVariantId: 'variant-1',
+    })
+    expect(result.manifest.elements.find((element) => element.id === 'slide-1-headline')).toMatchObject({
+      name: 'Editable reconstructed headline', type: 'text',
+      text: 'Ranking Differential\nShapes Match', fontFamily: 'Bebas Neue',
+      fontSizePx: 59,
+      reconstruction: { mode: 'editable_reconstruction', layoutSimilarity: 0.83 },
+    })
+    expect(result.manifest.elements.find((element) => element.id === 'slide-1-headline')?.visibility)
+      .not.toBe('hidden')
+    expect(result.manifest.elements.find((element) => element.id === 'slide-1-stylized-headline'))
+      .toMatchObject({ visibility: 'hidden' })
+  })
+
+  it('keeps the editable headline visible when no stylized extraction is available', () => {
+    const result = compilePostRenderEditableManifest({
+      input: input(), slide, total: 7, analysis,
+      cleanBackgroundUrl: 'https://assets.example/base.png', sourceVariantId: 'variant-1',
+    })
+    expect(result.manifest.elements.find((element) => element.id === 'slide-1-headline'))
+      .toMatchObject({ name: 'headline', type: 'text' })
+    expect(result.manifest.elements.find((element) => element.id === 'slide-1-headline')?.visibility)
+      .not.toBe('hidden')
+  })
+
   it('uses an inferred editable box when Gemini and OCR miss required copy geometry', () => {
     const missed = { ...analysis, components: analysis.components.filter((component) => component.role !== 'headline') }
     const result = compilePostRenderEditableManifest({
@@ -204,6 +302,91 @@ describe('post-render editable reconstruction', () => {
     expect(result.reasonCodes).toContain('required_headline_geometry_missing')
     expect(result.manifest.elements.find((element) => element.id === 'slide-1-headline'))
       .toMatchObject({ text: slide.headline, origin: 'inferred' })
+  })
+
+  it('repairs overlapping MMA text detections into separate editable slots', () => {
+    const mmaOverlap: ReferenceSlideAnalysis = {
+      ...analysis,
+      components: analysis.components.map((component) => {
+        if (component.role === 'headline') {
+          return { ...component, box: { x: 0.07, y: 0.72, width: 0.86, height: 0.11 } }
+        }
+        if (component.role === 'body') {
+          return { ...component, box: { x: 0.062, y: 0.725, width: 0.41, height: 0.205 } }
+        }
+        return component
+      }),
+    }
+    const result = compilePostRenderEditableManifest({
+      input: input(), slide, total: 7, analysis: mmaOverlap,
+      cleanBackgroundUrl: 'https://assets.example/clean.png', sourceVariantId: 'variant-1',
+    })
+    const headline = result.manifest.elements.find((element) => element.id === 'slide-1-headline')
+    const body = result.manifest.elements.find((element) => element.id === 'slide-1-body')
+
+    expect(headline?.type).toBe('text')
+    expect(body?.type).toBe('text')
+    expect(carouselBoxesOverlap(headline!.box, body!.box, 0.0005)).toBe(false)
+    expect(result.reasonCodes).toEqual(expect.arrayContaining([
+      'headline_geometry_repaired',
+      'body_geometry_repaired',
+      'text_overlap_repaired',
+    ]))
+    expect(headline?.warnings.join(' ')).toContain('repaired')
+    expect(body?.warnings.join(' ')).toContain('repaired')
+  })
+
+  it('preserves large valid MMA text regions instead of replacing them with generic slots', () => {
+    const mmaDetected: ReferenceSlideAnalysis = {
+      ...analysis,
+      components: analysis.components.map((component) => {
+        if (component.role === 'headline') {
+          return { ...component, box: { x: 0.059, y: 0.22, width: 0.463, height: 0.457 } }
+        }
+        if (component.role === 'body') {
+          return { ...component, box: { x: 0.061, y: 0.724, width: 0.413, height: 0.199 } }
+        }
+        return component
+      }),
+    }
+    const result = compilePostRenderEditableManifest({
+      input: input(), slide, total: 7, analysis: mmaDetected,
+      cleanBackgroundUrl: 'https://assets.example/clean.png', sourceVariantId: 'variant-1',
+    })
+
+    const headline = result.manifest.elements.find((element) => element.id === 'slide-1-headline')!
+    const body = result.manifest.elements.find((element) => element.id === 'slide-1-body')!
+    expect(headline.box).toMatchObject({ x: 0.059, y: 0.22, width: 0.463 })
+    expect(headline.box.height).toBeCloseTo(0.457)
+    expect(body.box).toMatchObject({ x: 0.061, y: 0.724, width: 0.413 })
+    expect(body.box.height).toBeCloseTo(0.199)
+    expect(result.reasonCodes).not.toContain('headline_detection_box_narrowed_to_slot')
+    expect(result.reasonCodes).not.toContain('text_overlap_repaired')
+  })
+
+  it('clamps a slight safe-area miss without moving the text to a generic slot', () => {
+    const result = compilePostRenderEditableManifest({
+      input: input(),
+      slide: { ...slide, eyebrow: 'The receipt' },
+      total: 7,
+      analysis: {
+        ...analysis,
+        components: [...analysis.components.filter((component) => (
+          component.role !== 'headline' && component.role !== 'body'
+        )), {
+          role: 'headline', text: 'The receipt',
+          box: { x: 0.047, y: 0.222, width: 0.21, height: 0.038 },
+          evidence: { source: 'vision_classification', confidence: 0.95 },
+        }],
+      },
+      cleanBackgroundUrl: 'https://assets.example/clean.png', sourceVariantId: 'variant-1',
+    })
+    const eyebrow = result.manifest.elements.find((element) => element.id === 'slide-1-eyebrow')!
+
+    expect(eyebrow.box.x).toBeCloseTo(0.05)
+    expect(eyebrow.box.y).toBeCloseTo(0.222)
+    expect(eyebrow.box.width).toBeCloseTo(0.207)
+    expect(result.reasonCodes).toContain('eyebrow_geometry_repaired')
   })
 
   it('replaces an unreadable detected text colour using the actual clean background', async () => {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildEditableCarouselDocument } from './build-editable-carousel-document'
 import type { CarouselRenderInput } from './carousel-render-contract'
-import { resolveCarouselSafeAreaContract } from './carousel-safe-areas'
+import { carouselBoxesOverlap, resolveCarouselSafeAreaContract } from './carousel-safe-areas'
 
 function input(photo = 'https://assets.example/photo.webp', logo = 'https://assets.example/logo.png'): CarouselRenderInput {
   return {
@@ -92,6 +92,49 @@ describe('buildEditableCarouselDocument', () => {
     expect(document.warnings).toContain('editable_reconstruction_slide_fallback')
   })
 
+  it('repairs overlapping text in an already persisted reconstruction', () => {
+    const value = input()
+    value.slides[0].body = 'The party will elect a new leader.'
+    const textElement = (field: 'headline' | 'body', text: string, box: { x: number; y: number; width: number; height: number }) => ({
+      id: `slide-1-${field}`, name: field, type: 'text' as const, box,
+      zIndex: field === 'headline' ? 30 : 31, locked: false, origin: 'detected' as const,
+      warnings: [], text, spans: [], color: '#ffffff', fontFamily: 'Montserrat',
+      fontSizePx: field === 'headline' ? 56 : 21, fontWeight: 700, lineHeight: 1.1,
+      align: 'left' as const, paddingPx: 0, borderRadiusPx: 0,
+    })
+    const manifest = {
+      manifestVersion: 1 as const, revision: 1,
+      canvas: { width: 1080, height: 1350, background: '#09080a' },
+      provenance: { fixture: 'post_render_reconstruction_v1', sourceVariantId: 'variant-1', sourceMethod: 'ai_reference' },
+      elements: [
+        textElement('headline', value.slides[0].headline, { x: 0.07, y: 0.72, width: 0.86, height: 0.11 }),
+        textElement('body', value.slides[0].body, { x: 0.062, y: 0.725, width: 0.41, height: 0.205 }),
+      ],
+    }
+    const document = buildEditableCarouselDocument({
+      input: value,
+      variant: {
+        ...variant,
+        renderMetadata: {
+          editable_reconstruction: {
+            version: 2, status: 'ready', requestedAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z', completedSlides: 1, expectedSlides: 1,
+            slides: [{ position: 1, status: 'ready', sourceImageUrl: variant.imageUrls[0],
+              cleanBackgroundUrl: 'https://assets.example/clean.png', sourceBindings: [], reasonCodes: [], manifest }],
+          },
+        },
+      },
+    })
+    const headline = document.slides[0].elements.find((element) => element.id === 'slide-1-headline')!
+    const body = document.slides[0].elements.find((element) => element.id === 'slide-1-body')!
+
+    expect(carouselBoxesOverlap(headline.box, body.box, 0.0005)).toBe(false)
+    expect(document.classification).toBe('partial')
+    expect(document.reasonCodes).toEqual(expect.arrayContaining([
+      'headline_geometry_repaired', 'body_geometry_repaired', 'text_overlap_repaired',
+    ]))
+  })
+
   it('U4: prefers the persisted clean background over the flattened fallback for layered variants', () => {
     const base = input('', '')
     base.slides[0].resolvedImageUrl = undefined
@@ -145,18 +188,18 @@ describe('buildEditableCarouselDocument', () => {
     })
   })
 
-  it('exports the detected font instead of applying a Canva-specific remap', () => {
+  it('exports the resolved native font when the detected font is unavailable', () => {
     const value = input()
     value.theme.headingFont = 'Arial Black, Impact, Arial, sans-serif'
     value.theme.headingFontResolvedName = 'Saira SemiCondensed'
     value.theme.headingFontMatched = false
     const document = buildEditableCarouselDocument({ input: value, variant })
     expect(document.classification).toBe('layered')
-    expect(document.warnings).not.toContain('heading_font_substitution')
+    expect(document.warnings).toContain('heading_font_substitution')
     expect(document.slides[0].elements.find((element) => element.name === 'Headline')).toMatchObject({
       detectedFontFamily: 'Arial Black',
-      fontFamily: 'Arial Black',
-      fontSelection: 'exact',
+      fontFamily: 'Saira SemiCondensed',
+      fontSelection: 'substituted',
       requestedFontSizePx: 64,
     })
   })

@@ -61,6 +61,24 @@ export function isWorkspaceUnlocked(status: string | null | undefined): boolean 
   return status === 'onboarded'
 }
 
+/**
+ * Mission Control's "live client" rule — the grid, the health-check count, and the staff sidebar
+ * all use this. Unlocked, not a personal scratch workspace, and not a Test client.
+ *
+ * Personal and test workspaces stay reachable from the Test / Onboarding folds; they are not live.
+ */
+export function isLiveClientWorkspace(row: {
+  onboarding_status?: string | null
+  is_personal?: boolean | null
+  is_test?: boolean | null
+}): boolean {
+  return (
+    row.is_personal !== true &&
+    row.is_test !== true &&
+    isWorkspaceUnlocked(row.onboarding_status)
+  )
+}
+
 // ─── Workspace Row (matches DB schema) ───
 
 export interface WorkspaceRow {

@@ -103,4 +103,12 @@ describe('DashboardNav — collapsible desktop creator rail', () => {
       'https://cdn.example/publisher.png',
     )
   })
+
+  it('renders two-letter initials from display_name/name (Preview Smoke Operator → PS)', () => {
+    render(<DashboardNav user={user} publisherName="Preview Smoke Operator" />)
+
+    const avatar = screen.getByTestId('account-avatar')
+    expect(avatar).toHaveAttribute('data-initials', 'PS')
+    expect(avatar).toHaveTextContent('PS')
+  })
 })

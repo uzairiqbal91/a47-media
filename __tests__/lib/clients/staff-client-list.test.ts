@@ -118,6 +118,24 @@ describe('listStaffClientWorkspaces', () => {
     expect((await listStaffClientWorkspaces(USER)).workspaces).toEqual([])
   })
 
+  it('hides an onboarded test client from the sidebar — same live rule as the grid', async () => {
+    const service = makeService({
+      workspaces: [ws({ id: 'w-test', name: 'Sandbox', is_test: true })],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    expect((await listStaffClientWorkspaces(USER)).workspaces).toEqual([])
+  })
+
+  it('hides a personal scratch workspace from the sidebar', async () => {
+    const service = makeService({
+      workspaces: [ws({ id: 'w-me', name: 'My scratch', is_personal: true })],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    expect((await listStaffClientWorkspaces(USER)).workspaces).toEqual([])
+  })
+
   it('fails CLOSED on an unrecognised status', async () => {
     // `isWorkspaceUnlocked` is an equality on 'onboarded'. A null, a typo or a future third value
     // must keep the client out of the sidebar rather than into it.

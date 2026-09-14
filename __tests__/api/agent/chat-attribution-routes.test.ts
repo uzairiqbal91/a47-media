@@ -86,9 +86,99 @@ describe('messages route — senderName (U11, R11)', () => {
     const user = messages.find((m: { id: string }) => m.id === 'm1')
     const agent = messages.find((m: { id: string }) => m.id === 'm2')
     expect(user.senderName).toBe('Alice Staff')
+    expect(user.isOwn).toBe(true)
+    expect(user.fromAutomation).toBe(false)
     expect(agent.senderName).toBeNull()
-    // sender_id (the raw uuid) is not leaked to the client.
+    expect(agent.isOwn).toBe(false)
+    // sender_id / task_id (raw uuids) are not leaked to the client.
     expect(user).not.toHaveProperty('sender_id')
+    expect(user).not.toHaveProperty('task_id')
+  })
+
+  it('does not mark an owner-sender automation turn as the viewer', async () => {
+    const taskId = '22222222-2222-2222-2222-222222222222'
+    const client = makeClient({ id: 'c1' }, (table) => {
+      if (table === 'agent_messages') {
+        return [
+          {
+            id: 'm-auto',
+            role: 'user',
+            message_type: 'text',
+            content: 'Nightly brief',
+            metadata: {},
+            created_at: 't1',
+            sender_id: STAFF,
+            task_id: taskId,
+          },
+        ]
+      }
+      if (table === 'publishers') return [{ id: STAFF, display_name: 'Alice Staff', name: null }]
+      if (table === 'agent_tasks') return [{ id: taskId, trigger_type: 'automation' }]
+      return []
+    })
+    mockActor('staff', client)
+    const res = await getMessages(new NextRequest('http://localhost/x'), {
+      params: Promise.resolve({ workspaceId: WS, conversationId: 'c1' }),
+    })
+    expect(res.status).toBe(200)
+    const { messages } = await res.json()
+    expect(messages).toHaveLength(1)
+    expect(messages[0]).toMatchObject({
+      id: 'm-auto',
+      senderName: 'Alice Staff',
+      isOwn: false,
+      fromAutomation: true,
+    })
+    expect(messages[0]).not.toHaveProperty('sender_id')
+    expect(messages[0]).not.toHaveProperty('task_id')
+  })
+
+  it('treats cron the same as automation and leaves a chat task as the viewer', async () => {
+    const cronId = '33333333-3333-3333-3333-333333333333'
+    const chatId = '44444444-4444-4444-4444-444444444444'
+    const client = makeClient({ id: 'c1' }, (table) => {
+      if (table === 'agent_messages') {
+        return [
+          {
+            id: 'm-cron',
+            role: 'user',
+            message_type: 'text',
+            content: 'Cron brief',
+            metadata: {},
+            created_at: 't1',
+            sender_id: STAFF,
+            task_id: cronId,
+          },
+          {
+            id: 'm-chat',
+            role: 'user',
+            message_type: 'text',
+            content: 'hi',
+            metadata: {},
+            created_at: 't2',
+            sender_id: STAFF,
+            task_id: chatId,
+          },
+        ]
+      }
+      if (table === 'publishers') return [{ id: STAFF, display_name: 'Alice Staff', name: null }]
+      if (table === 'agent_tasks') {
+        return [
+          { id: cronId, trigger_type: 'cron' },
+          { id: chatId, trigger_type: 'chat' },
+        ]
+      }
+      return []
+    })
+    mockActor('staff', client)
+    const res = await getMessages(new NextRequest('http://localhost/x'), {
+      params: Promise.resolve({ workspaceId: WS, conversationId: 'c1' }),
+    })
+    const { messages } = await res.json()
+    const cron = messages.find((m: { id: string }) => m.id === 'm-cron')
+    const chat = messages.find((m: { id: string }) => m.id === 'm-chat')
+    expect(cron).toMatchObject({ isOwn: false, fromAutomation: true })
+    expect(chat).toMatchObject({ isOwn: true, fromAutomation: false })
   })
 })
 

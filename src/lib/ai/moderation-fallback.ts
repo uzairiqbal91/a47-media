@@ -21,6 +21,8 @@ import { routeShot, isFaceBlockError, type StoryRenderModel } from '@/lib/story-
 
 export interface FallbackRow {
   id: string
+  publisher_id: string
+  media_request_id?: string | null
   model: string
   provider: string
   options: Record<string, unknown> | null
@@ -94,6 +96,28 @@ export async function attemptModerationFallback(
 ): Promise<boolean> {
   const stage = row.fallback_stage ?? 0
   if (stage === 0 && !isFaceBlockError(message)) return false
+
+  // Auto's saved model is the approved model. Only a confirmed Manual/legacy receipt may switch it.
+  if (row.media_request_id != null) {
+    let allowsFallback = false
+    try {
+      const { data, error } = await client
+        .from('media_generation_requests')
+        .select('settings')
+        .eq('id', row.media_request_id)
+        .eq('publisher_id', row.publisher_id)
+        .maybeSingle()
+      const settings: unknown = data?.settings
+      allowsFallback = !error && settings !== null && typeof settings === 'object' && !Array.isArray(settings)
+        && (!('routingMode' in settings) || settings.routingMode === 'manual')
+    } catch {
+      // A failed policy read cannot authorize a provider switch.
+    }
+    if (!allowsFallback) {
+      console.warn('[moderation-fallback] Receipt policy does not authorize provider fallback')
+      return false
+    }
+  }
 
   const next = nextFallback(stage)
   if (!next) return false // chain exhausted → caller fails + refunds

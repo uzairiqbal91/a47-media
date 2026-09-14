@@ -3,7 +3,8 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { toast } from 'sonner'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { useWorkspace } from './WorkspaceProvider'
+import { useActiveRuns, useWorkspace } from './WorkspaceProvider'
+import { ACTIVE_RUNS_POLL_MS } from './useActiveRunsPoller'
 import { OPEN_PIECE_PARAM } from './open-piece-param'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 import { ContentFeedItem, type FeedItem } from './ContentFeedItem'
@@ -51,9 +52,8 @@ interface ContentFeedProps {
  * how a queued graphic ends up with no spinner here, or reaped alive over there.
  */
 
-// Cadence for the workspace-wide in-flight poll. Matches `useInFlightRunWatcher`'s: generation is
-// ~2 minutes, so this is a couple of dozen polls and not a busy loop.
-const ACTIVE_RUN_POLL_MS = 5000
+// Image-status poll shares the in-flight cadence. `/active-runs` lives in `useActiveRunsPoller`.
+const ACTIVE_RUN_POLL_MS = ACTIVE_RUNS_POLL_MS
 /**
  * The budget for a carousel whose render state we do not KNOW — ENG-475.
  *
@@ -125,6 +125,7 @@ function FeedGroupHeading({ label, count }: { label: string; count: number }) {
 export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, pinConversationId, viewMode = 'list' }: ContentFeedProps) {
   const { workspace, feedRefreshKey, bumpFeedRefresh, pendingGeneration, pendingGenerationConversationId, refreshWorkspaceStats } =
     useWorkspace()
+  const { runs: activeRuns, wakeActiveRuns } = useActiveRuns()
   const scoped = conversationId !== undefined
   const [items, setItems] = useState<FeedItem[]>([])
   // #399: regulated workspaces decide content through the compliance gate — the review route 403s
@@ -607,20 +608,29 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    * operator's report was "there's nothing to tell me content is being generated" — and on that
    * surface there genuinely was not.
    *
-   * `/api/agent/{id}/active-runs` already exists (`useInFlightRunWatcher` polls it to recover a
-   * stream lost to a reload) and answers exactly this question, workspace-wide and independent of
-   * any stream. Polling it here is also what makes a COUNT possible rather than a single anonymous
-   * "creating…" line: the operator asked to know HOW MANY pieces are in the pipeline.
-   *
-   * Chat-scoped feeds keep their own conversation-scoped placeholder and do NOT poll — a workspace
-   * run started elsewhere is not this chat's business, which is the R5 leak that scoping fixed.
+   * `/api/agent/{id}/active-runs` answers this workspace-wide. ENG-625: ContentFeed does not fetch
+   * it. `useActiveRunsPoller` is the only client; we filter the shared snapshot. Chat-scoped feeds
+   * still FILTER on conversation — a workspace run started elsewhere is not this chat's business
+   * (the R5 leak that scoping fixed).
    */
   const [activeRunCount, setActiveRunCount] = useState(0)
-  // The in-flight run ids the last poll saw. A ref, not state: it is read and written inside the
-  // poll and must not restart the interval when it changes.
+  // The in-flight run ids the last snapshot saw. A ref: it must not restart the effect when it changes.
   const trackedRunIdsRef = useRef<Set<string>>(new Set())
+  const hasQueuedGraphic = items.some(
+    (item) => item.graphicStatus === 'pending' || item.graphicStatus === 'rendering',
+  )
   useEffect(() => {
-    // ENG-179 R12/R13 — the chat-scoped feed polls too, and FILTERS on the run's conversation.
+    if (hasQueuedGraphic) wakeActiveRuns()
+  }, [hasQueuedGraphic, wakeActiveRuns])
+  useEffect(() => {
+    // A fresh scope watches fresh runs. Carrying the previous conversation's ids across a switch
+    // made the first snapshot see them "finished" — they are simply not this conversation's — and
+    // fire a refetch for work that had not landed.
+    trackedRunIdsRef.current = new Set()
+    if (scoped && !conversationId) setActiveRunCount(0)
+  }, [scoped, conversationId])
+  useEffect(() => {
+    // ENG-179 R12/R13 — the chat-scoped feed reads the same snapshot and FILTERS on conversation.
     //
     // It used to derive in-flight state from `pendingGeneration` alone, which is this tab's own SSE
     // stream. Reload during a render and the stream dies with the old document: the library still
@@ -630,83 +640,43 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     // Filtering is the fix, NOT widening the scope. ENG-117 R5 scoped this feed because a generation
     // in chat A painted a placeholder into chat B and suppressed B's empty state; `conversationId`
     // on the active-runs response restores one source of truth without reopening that leak.
-    // A fresh scope watches fresh runs. Carrying the previous conversation's ids across a switch
-    // made the first poll see them "finished" — they are simply not this conversation's — and fire a
-    // refetch for work that had not landed.
-    trackedRunIdsRef.current = new Set()
+    if (activeRuns === null) return
     if (scoped && !conversationId) {
       setActiveRunCount(0)
       return
     }
-    let cancelled = false
-    // `setInterval` fires on a fixed cadence regardless of whether the previous request has returned,
-    // so two polls overlap whenever one is slower than ACTIVE_RUN_POLL_MS — and then the response
-    // that LANDS last wins, not the one that was REQUESTED last. A slow poll resolving after a fast
-    // newer one would restore a stale count and put skeletons back under finished work. The sibling
-    // `useInFlightRunWatcher` avoids this structurally with a self-rescheduling timeout chain; this
-    // one keeps the interval and orders explicitly, which is equivalent for a read-only counter.
-    let latest = 0
-    const poll = async () => {
-      const seq = ++latest
-      try {
-        const res = await fetch(`/api/agent/${workspace.id}/active-runs`)
-        if (!res.ok) return
-        const body = (await res.json()) as {
-          runs?: { id: string; status?: string; conversationId?: string | null }[]
-        }
-        if (seq !== latest) return // a newer poll was issued while this one was in flight
-        // FILTER BY STATUS. The endpoint deliberately returns every run inside its freshness window
-        // "whatever their status", so the watcher can see a run FINISH. Counting them all told the
-        // operator four pieces were generating when three chats had already completed — a count that
-        // is wrong in the alarming direction. Only genuinely in-flight statuses belong in a spinner.
-        const mine = (body.runs ?? []).filter(
-          (r) =>
-            r.status &&
-            // …and, on a chat-scoped feed, only THIS conversation's work (R13). A run belonging to
-            // another chat — or to an automation, which belongs to no chat — stays in the library.
-            (!scoped || r.conversationId === conversationId),
-        )
-        // A SKELETON stands in for a piece that has no card yet, so it counts only the runs with no
-        // row: a graphic parked at `awaiting_image` already has its card (that is the point of
-        // ENG-179 U1), and counting it as in-flight drew a second, empty "Creating content…" tile
-        // directly above the real one.
-        const withoutARowYet = mine.filter((r) => r.status && RUN_STATUSES_WITHOUT_A_ROW_YET.has(r.status))
-        // TRACKED is the wider question — "is any of my work still moving?" — and it includes the
-        // queued-graphic statuses, because the transition out of them is what this poll watches for.
-        const trackedIds = new Set(mine.filter((r) => r.status && IN_FLIGHT_RUN_STATUSES.has(r.status)).map((r) => r.id))
+    const mine = activeRuns.filter(
+      (r) =>
+        r.status &&
+        // …and, on a chat-scoped feed, only THIS conversation's work (R13). A run belonging to
+        // another chat — or to an automation, which belongs to no chat — stays in the library.
+        (!scoped || r.conversationId === conversationId),
+    )
+    // A SKELETON stands in for a piece that has no card yet, so it counts only the runs with no
+    // row: a graphic parked at `awaiting_image` already has its card (that is the point of
+    // ENG-179 U1), and counting it as in-flight drew a second, empty "Creating content…" tile
+    // directly above the real one.
+    const withoutARowYet = mine.filter((r) => r.status && RUN_STATUSES_WITHOUT_A_ROW_YET.has(r.status))
+    // TRACKED is the wider question — "is any of my work still moving?" — and it includes the
+    // queued-graphic statuses, because the transition out of them is what this snapshot watches for.
+    const trackedIds = new Set(mine.filter((r) => r.status && IN_FLIGHT_RUN_STATUSES.has(r.status)).map((r) => r.id))
 
-        if (!cancelled && seq === latest) {
-          setActiveRunCount(withoutARowYet.length)
+    setActiveRunCount(withoutARowYet.length)
 
-          // A run we were tracking is no longer in flight → its content changed on the server, so
-          // refetch the list.
-          //
-          // Without this the card's own promise was false. The graphics queue only ever UPDATEs the
-          // existing `content_outputs` row, and the workspace realtime channel subscribes to INSERT
-          // only (WorkspaceProvider — deliberately, to dodge an UPDATE firehose), so nothing
-          // observed the picture landing: the card sat on "Image queued — it will appear here when
-          // it is rendered" until an unrelated event or a reload happened to refresh the feed.
-          const previouslyTracked = trackedRunIdsRef.current
-          const finished = Array.from(previouslyTracked).some((id) => !trackedIds.has(id))
-          trackedRunIdsRef.current = trackedIds
-          if (finished) bumpFeedRefresh()
-        }
-      } catch {
-        // Transient. Leave the last known count rather than flashing the skeletons away — a blip
-        // should not make in-flight work look finished.
-      }
-    }
-    void poll()
-    const timer = setInterval(poll, ACTIVE_RUN_POLL_MS)
-    return () => {
-      cancelled = true
-      clearInterval(timer)
-    }
-    // `feedRefreshKey` is deliberately NOT a dependency. It changes on every realtime INSERT and
-    // every completed turn, and each change would tear down the interval and fire an immediate
-    // poll — measured 2026-07-26 as a request every 2-3 seconds instead of every 5. The interval
-    // already re-reads the server on its own cadence; a refresh signal is not new information to it.
-  }, [scoped, conversationId, workspace.id, bumpFeedRefresh])
+    // A run we were tracking is no longer in flight → its content changed on the server, so
+    // refetch the list.
+    //
+    // Without this the card's own promise was false. The graphics queue only ever UPDATEs the
+    // existing `content_outputs` row, and the workspace realtime channel subscribes to INSERT
+    // beacons on `content_output_feed_signals` only (WorkspaceProvider / ENG-619 — deliberately,
+    // to keep content_outputs UPDATEs out of the Realtime WAL reader), so nothing observed the
+    // picture landing: the card sat on "Image queued — it will appear here when it is rendered"
+    // until an unrelated event or a reload happened to refresh the feed.
+    const previouslyTracked = trackedRunIdsRef.current
+    const finished = Array.from(previouslyTracked).some((id) => !trackedIds.has(id))
+    trackedRunIdsRef.current = trackedIds
+    if (finished) bumpFeedRefresh()
+  }, [activeRuns, scoped, conversationId, bumpFeedRefresh])
 
   /**
    * ENG-429 — keep refetching while a carousel card is still waiting for its pictures.
@@ -769,16 +739,11 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
    *    class of it. Folding the two polls into one request would halve it and is the obvious next
    *    step, but it changes a surface this PR does not otherwise touch.
    *
-   * 3. The right long-term shape is to OBSERVE the write instead of polling for it, and it is
-   *    cheaper than it looks: `content_outputs` is ALREADY in the realtime publication — the
-   *    provider above subscribes to INSERT on it — so an UPDATE subscription filtered to the
-   *    pending ids needs no migration, only a resubscribe as the set changes. Every constant in
-   *    this block (the age window, the attempt budget, the batch cap, the epoch counter, the clock
-   *    correction) exists solely to bound a poll, and all of them would go. The reason it is not
-   *    this PR: the INSERT-only choice above is deliberate and documented — an UPDATE subscription
-   *    re-ships the large `content` jsonb on every `video_progress` heartbeat — so scoping it
-   *    safely is real work, and swapping the mechanism at round seven would discard the hardening
-   *    these rounds bought and start a fresh one.
+   * 3. The right long-term shape is to OBSERVE the write instead of polling for it. ENG-619 moved
+   *    Realtime off `content_outputs` onto `content_output_feed_signals` (INSERT beacon only) so
+   *    an UPDATE subscription on content_outputs is no longer free — it would re-introduce the WAL
+   *    firehose this ticket removed. A dedicated progress channel or polling stays the safer path
+   *    for carousel/image completion until a scoped signal exists.
    *
    * 4. `awaitingAttemptsRef` is never pruned, so an id exhausted under one filter is still
    *    exhausted after switching filters and back, and both Maps grow for the life of the mount.

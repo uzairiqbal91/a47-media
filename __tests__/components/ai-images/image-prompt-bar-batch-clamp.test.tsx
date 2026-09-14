@@ -22,6 +22,7 @@ function props(model: ImageModelId, onGenerate: Generate) {
     onGenerate,
     availableSlots: 4,
     model,
+    onModelChange: vi.fn(),
     gptQuality: 'medium' as const,
     gptSize: '1:1' as const,
     onQualityChange: vi.fn(),

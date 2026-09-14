@@ -54,7 +54,11 @@ import {
   generateGraphicImage,
   GraphicModerationError,
 } from '@/lib/ai/generate-graphic-image'
-import { GPT_IMAGE_2_OPENROUTER_MODEL } from '@/lib/ai/openrouter'
+import {
+  GPT_IMAGE_2_OPENROUTER_MODEL,
+  GPT_IMAGE_25_FLARE_OPENROUTER_MODEL,
+  GPT_IMAGE_25_SUNBURST_OPENROUTER_MODEL,
+} from '@/lib/ai/openrouter'
 
 /** A 1x1 PNG, base64 — real bytes so the magic-byte-shaped assertions stay honest. */
 const PNG_B64 =
@@ -104,6 +108,18 @@ describe('the ladder picks GPT Image 2 first', () => {
 })
 
 describe('an explicit model choice is exclusive', () => {
+  it.each([
+    ['gpt-image-2.5-flare', GPT_IMAGE_25_FLARE_OPENROUTER_MODEL],
+    ['gpt-image-2.5-sunburst', GPT_IMAGE_25_SUNBURST_OPENROUTER_MODEL],
+  ] as const)('routes %s exclusively to its OpenRouter slug', async (model, providerModel) => {
+    const result = await generateGraphicImage({ prompt: 'a doodle', model })
+
+    expect(result.model).toBe(model)
+    expect(modelOf(imageGenMock.mock.calls[0])).toBe(providerModel)
+    expect(geminiImageGenMock).not.toHaveBeenCalled()
+    expect(seedreamMock).not.toHaveBeenCalled()
+  })
+
   it('runs only Nano Banana Pro when selected', async () => {
     const result = await generateGraphicImage({ prompt: 'a doodle', model: 'nano-banana-pro' })
     expect(result.model).toBe('nano-banana-pro')

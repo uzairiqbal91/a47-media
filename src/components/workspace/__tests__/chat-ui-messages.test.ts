@@ -54,7 +54,7 @@ describe('uiMessagesToChatMessages', () => {
     ])
 
     expect(rows).toEqual([
-      { id: 'user-u1', role: 'user', messageType: 'text', content: 'Hello there' },
+      { id: 'user-u1', role: 'user', messageType: 'text', content: 'Hello there', isOwn: true },
     ])
   })
 

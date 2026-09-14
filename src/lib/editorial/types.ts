@@ -320,16 +320,6 @@ export const PLAN_EVENT_TYPES = [
    * carousel. This one changes nothing a client needs to act on.
    */
   'slide_count_divergence',
-  /**
-   * ENG-609: a single card went out whose second slide is a story slide, not the brand end card.
-   *
-   * Recorded, not failed, for the same reason as `slide_count_divergence` — and for one more: the
-   * end card is asked of the model through a flag and the words "single card", and a gate that
-   * FAILED on their absence in the same change that introduced them would give a client a blank
-   * day the first time the model forgot (ENG-601 U7b, reverted). Step 2b of ENG-609 turns this
-   * into a `format_mismatch` once a prod run has shown the end card arriving.
-   */
-  'end_card_missing',
   'format_mismatch',
   /**
    * ENG-534: `content_outputs.review_status` was stamped `approved` from the decision ALREADY on
@@ -399,6 +389,14 @@ export const HELD_REASONS = {
   complianceApprovalRequired: 'compliance_approval_required',
   /** ENG-534. The routine's `publish_enabled` is off — pieces are made but nothing goes out. */
   publishingDisabled: 'publishing_disabled',
+  /**
+   * ENG-615. One slide was refused by the image model (or failed to render) and was drawn with the
+   * brand template instead. The piece is FINE and shippable, but nobody has seen the mixed-look
+   * carousel — the routine confirmed the story before it was made — so an unattended publish stops
+   * here for a person to look. An operator publishing from the workspace has seen it and is not
+   * gated.
+   */
+  templateFallbackNeedsReview: 'template_fallback_needs_review',
   /**
    * ENG-534. The connected-account lookup matched MORE than one row. "We could not tell" is not
    * "not connected", and an unattended publisher must not guess which account a client meant.

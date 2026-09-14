@@ -43,6 +43,9 @@ export async function GET(request: Request) {
 
   const client = await createServiceClient()
   const summary = await runEditorialSweep(client)
+  if (summary.skipped_idle) {
+    console.log('[editorial-sweep] skipped_idle')
+  }
 
   return NextResponse.json(summary)
 }

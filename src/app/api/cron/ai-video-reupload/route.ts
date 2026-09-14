@@ -12,6 +12,7 @@ import { downloadAndUploadVideo, deleteVideoFromStorage } from '@/lib/storage/up
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { pollWanJob } from '@/lib/ai/dashscope-video-provider'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
+import { hasReuploadWork } from '@/lib/ai/video-generation-idle'
 
 export const maxDuration = 120
 
@@ -33,41 +34,72 @@ export async function GET(request: NextRequest) {
 
   const serviceClient = await createServiceClient()
 
-  // Stale cleanup: reset stuck 'uploading' rows (>10 min) back to 'pending'
-  const { data: staleRows } = await serviceClient
-    .from('ai_video_generations')
-    .update({ reupload_status: 'pending' })
-    .eq('reupload_status', REUPLOAD_UPLOADING)
-    .lt('updated_at', new Date(Date.now() - 10 * 60 * 1000).toISOString())
-    .select('id')
+  if (!(await hasReuploadWork(serviceClient))) {
+    console.log('[reupload] skipped_idle')
+    return NextResponse.json({ ok: true, processed: 0, skipped_idle: true })
+  }
 
-  if (staleRows?.length) {
-    console.log(`[reupload] stale_reset: ${staleRows.length}`)
+  // ENG-622: probe with SELECT before UPDATE. PostgREST still records an UPDATE in
+  // pg_stat_statements when zero rows match — every empty cron tick was paying that tax twice.
+  const staleCutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString()
+  const { data: staleCandidates } = await serviceClient
+    .from('ai_video_generations')
+    .select('id')
+    .eq('reupload_status', REUPLOAD_UPLOADING)
+    .lt('updated_at', staleCutoff)
+    .limit(50)
+
+  if (staleCandidates?.length) {
+    const { data: staleRows } = await serviceClient
+      .from('ai_video_generations')
+      .update({ reupload_status: 'pending' })
+      .in(
+        'id',
+        staleCandidates.map((r) => r.id),
+      )
+      .eq('reupload_status', REUPLOAD_UPLOADING)
+      .select('id')
+
+    if (staleRows?.length) {
+      console.log(`[reupload] stale_reset: ${staleRows.length}`)
+    }
   }
 
   // Expire old pending reuploads — CDN URLs are stale after 12h, no point retrying
   const reuploadCutoff = new Date(Date.now() - MAX_REUPLOAD_AGE_MS).toISOString()
-  const { data: expiredRows } = await serviceClient
+  const { data: expiredCandidates } = await serviceClient
     .from('ai_video_generations')
-    .update({ reupload_status: 'failed' })
+    .select('id, publisher_id, client_workspace_id')
     .eq('reupload_status', 'pending')
     .lt('completed_at', reuploadCutoff)
-    .select('id, publisher_id, client_workspace_id')
+    .limit(50)
 
-  if (expiredRows?.length) {
-    console.warn(`[reupload] expired: ${expiredRows.length} rows past ${MAX_REUPLOAD_AGE_MS / 3600000}h cutoff`)
-    // The render completed but the permanent-storage reupload gave up → the deliverable is lost.
-    // Mark the agent feed row + its anchor run terminally failed (markFailed) so it can't sit at
-    // 'processing' forever (the run was created 'processing' and only a sync advances it).
-    for (const ex of expiredRows) {
-      if (ex.client_workspace_id) {
-        await syncGenerationFeedRow(serviceClient, {
-          table: 'ai_video_generations',
-          id: ex.id as string,
-          workspaceId: ex.client_workspace_id as string,
-          actorUserId: ex.publisher_id as string,
-          markFailed: true,
-        }).catch((e) => console.warn('[reupload] feed sync (expired) miss', ex.id, e instanceof Error ? e.message : e))
+  if (expiredCandidates?.length) {
+    const { data: expiredRows } = await serviceClient
+      .from('ai_video_generations')
+      .update({ reupload_status: 'failed' })
+      .in(
+        'id',
+        expiredCandidates.map((r) => r.id),
+      )
+      .eq('reupload_status', 'pending')
+      .select('id, publisher_id, client_workspace_id')
+
+    if (expiredRows?.length) {
+      console.warn(`[reupload] expired: ${expiredRows.length} rows past ${MAX_REUPLOAD_AGE_MS / 3600000}h cutoff`)
+      // The render completed but the permanent-storage reupload gave up → the deliverable is lost.
+      // Mark the agent feed row + its anchor run terminally failed (markFailed) so it can't sit at
+      // 'processing' forever (the run was created 'processing' and only a sync advances it).
+      for (const ex of expiredRows) {
+        if (ex.client_workspace_id) {
+          await syncGenerationFeedRow(serviceClient, {
+            table: 'ai_video_generations',
+            id: ex.id as string,
+            workspaceId: ex.client_workspace_id as string,
+            actorUserId: ex.publisher_id as string,
+            markFailed: true,
+          }).catch((e) => console.warn('[reupload] feed sync (expired) miss', ex.id, e instanceof Error ? e.message : e))
+        }
       }
     }
   }
@@ -222,7 +254,22 @@ export async function GET(request: NextRequest) {
     for (const row of failedDashscope ?? []) {
       if (!row.external_task_id) continue // Defensive guard (query filters null but TS doesn't narrow)
 
-      // CAS: claim row before re-polling (prevents duplicate work on overlapping cron invocations)
+      // ENG-622: poll BEFORE claiming. Claiming failed→uploading then writing failed again on a
+      // no-URL miss rewrote already-terminal rows every minute. Leave `failed` alone until a fresh
+      // URL exists; then CAS so overlapping crons still cannot double-upload.
+      let pollResult: Awaited<ReturnType<typeof pollWanJob>>
+      try {
+        pollResult = await pollWanJob(row.external_task_id)
+      } catch (err) {
+        console.error(`[reupload] retry ${row.id} error:`, err instanceof Error ? err.message : err)
+        continue
+      }
+
+      if (pollResult.status !== 'completed' || !pollResult.videoUrl) {
+        console.log(`[reupload] retry ${row.id}: no fresh URL (status=${pollResult.status})`)
+        continue
+      }
+
       const { data: claimed } = await serviceClient
         .from('ai_video_generations')
         .update({ reupload_status: REUPLOAD_UPLOADING })
@@ -234,15 +281,6 @@ export async function GET(request: NextRequest) {
       if (!claimed) continue
 
       try {
-        const pollResult = await pollWanJob(row.external_task_id)
-        if (pollResult.status !== 'completed' || !pollResult.videoUrl) {
-          console.log(`[reupload] retry ${row.id}: no fresh URL (status=${pollResult.status})`)
-          // Reset back to failed for next cycle
-          await serviceClient.from('ai_video_generations').update({ reupload_status: 'failed' }).eq('id', row.id)
-          continue
-        }
-
-        // Got a fresh URL — attempt download + reupload
         const result = await downloadAndUploadVideo({
           videoUrl: pollResult.videoUrl,
           publisherId: row.publisher_id,
@@ -272,7 +310,7 @@ export async function GET(request: NextRequest) {
         retryRecovered++
       } catch (err) {
         console.error(`[reupload] retry ${row.id} error:`, err instanceof Error ? err.message : err)
-        // Reset back to failed for next cycle
+        // We claimed uploading — restore failed so the next cycle can try again.
         await serviceClient.from('ai_video_generations').update({ reupload_status: 'failed' }).eq('id', row.id)
       }
     }

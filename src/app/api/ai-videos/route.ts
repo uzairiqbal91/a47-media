@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { classifySeedance25InputTier, submitSeedanceJob, submitSeedance2Job } from '@/lib/ai/ai-video-providers'
+import { classifySeedance25InputTier, seedance2OptionsFromStored, submitSeedanceJob, submitSeedance2Job, withSeedanceRuntimeOptions } from '@/lib/ai/ai-video-providers'
 import { withConstraintTail, foldNegativeIntoPrompt } from '@/lib/ai/seedance-prompt-kit'
 import type { Seedance2Options, Seedance2Reference, Seedance2ReferenceRole } from '@/lib/ai/ai-video-providers'
 import { submitWanJob, getDashScopeUserMessage, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
@@ -15,16 +16,37 @@ import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
+import { FalKlingApiError, inspectFalMotionVideoDuration, resolveFalKlingEndpoint, submitFalKlingJob, useFalForNewKlingJobs, validateFalKlingImageAspectRatios } from '@/lib/ai/fal-kling-video-provider'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { calculateSeedance25ReservationCredits, SEEDANCE_25_PRICING_POLICY_VERSION } from '@/lib/ai/seedance-2-5-pricing'
 import { mergeAiVideoMetadata, type AiVideoMetadataRow } from '@/lib/ai/ai-video-metadata'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
+import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
+import { autoVideoInputsSchema, autoVideoPlanSchema } from '@/lib/ai/ai-video-auto-contracts'
+import { getAutoVideoModelAvailability, submissionDraftFromAutoPlan } from '@/lib/ai/ai-video-auto-plan'
+import { verifyAutoVideoUploads } from '@/lib/ai/ai-video-auto-media'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
 // (~34s measured) + up to a 60s file-poll. generateGeminiVideo self-bounds to OVERALL_BUDGET_MS
 // (280s) so it always returns before this ceiling (a hard kill would skip the refund path).
 // Async BytePlus/DashScope submits return in ~1-2s, unaffected by the higher ceiling.
 export const maxDuration = 300
+
+const autoEnvelopeSchema = z.object({
+  // Validate version shape here; the shared materializer rejects unsupported versions as stale.
+  autoPlan: autoVideoPlanSchema.extend({
+    version: z.number().int().nonnegative(),
+    policyVersion: z.number().int().nonnegative(),
+  }),
+  autoInputs: autoVideoInputsSchema,
+}).strict()
+
+function autoPlanStale() {
+  return NextResponse.json({
+    code: 'AUTO_PLAN_STALE',
+    error: 'Video configuration changed. Configure it again.',
+  }, { status: 409 })
+}
 
 function parseIntEnv(name: string, fallback: number): number {
   const raw = process.env[name]
@@ -191,7 +213,30 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
   }
 
-  const { prompt, negativePrompt, model, options, parentVideoId } = body as Record<string, unknown>
+  const raw = body as Record<string, unknown>
+  const hasAutoField = 'autoPlan' in raw || 'autoInputs' in raw
+  const hasManualField = ['prompt', 'negativePrompt', 'model', 'options', 'parentVideoId'].some(key => key in raw)
+  if (hasAutoField && hasManualField) {
+    return NextResponse.json({ error: 'Auto and Manual fields cannot be combined' }, { status: 400 })
+  }
+
+  let autoEnvelope: z.infer<typeof autoEnvelopeSchema> | undefined
+  let draft = raw
+  if (hasAutoField) {
+    if (process.env.AI_VIDEO_AUTO_ROUTER_ENABLED !== 'true') {
+      return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    }
+    const parsed = autoEnvelopeSchema.safeParse(raw)
+    if (!parsed.success) {
+      return NextResponse.json({ error: 'Invalid Auto video request' }, { status: 400 })
+    }
+    autoEnvelope = parsed.data
+    if (autoEnvelope.autoInputs.references.some(ref => !isOwnSupabaseUpload(ref.url, user.id))) return autoPlanStale()
+    try {
+      draft = { ...submissionDraftFromAutoPlan(autoEnvelope.autoPlan, autoEnvelope.autoInputs, getAutoVideoModelAvailability()) }
+    } catch { return autoPlanStale() }
+  }
+  const { prompt, negativePrompt, model, options, parentVideoId } = draft
 
   // Server-side validation
   if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
@@ -203,6 +248,8 @@ export async function POST(req: NextRequest) {
 
   const modelConfig = AI_VIDEO_MODELS[model]
   const provider = modelConfig.provider
+  const klingUsesFal = provider === 'kling' && useFalForNewKlingJobs()
+  const executionProvider = klingUsesFal ? 'fal' : provider
 
   if (!isModelReadyForSubmission(model)) {
     return NextResponse.json({ error: 'This video model is not ready for submission' }, { status: 409 })
@@ -228,6 +275,26 @@ export async function POST(req: NextRequest) {
   let wan3ReferenceVideoDurationSec = 0
 
   const negativePromptStr = (typeof negativePrompt === 'string' ? negativePrompt : undefined)
+
+  const normalizedResult = normalizeVideoSubmission({
+    prompt,
+    negativePrompt: negativePromptStr,
+    model,
+    options: safeOptions,
+  }, { pricingMode: autoEnvelope ? 'auto_conservative' : 'manual' })
+  if (!normalizedResult.ok) {
+    if (autoEnvelope) return autoPlanStale()
+    return NextResponse.json({ error: normalizedResult.message }, {
+      status: normalizedResult.code === 'model_not_ready' ? 409 : 400,
+    })
+  }
+  const submission = normalizedResult.value
+
+  // The pure normalizer only describes request shape. Every provider input must still be
+  // re-authorized against the submitting user before a credit-capable client is created.
+  if (submission.referencedUploads.some(upload => !isOwnSupabaseUpload(upload.url, user.id))) {
+    return NextResponse.json({ error: 'Input files must be uploaded through the upload endpoint' }, { status: 400 })
+  }
 
   const mediaShapeError = validateVideoModelMediaShape(model, safeOptions)
   if (mediaShapeError) {
@@ -428,6 +495,7 @@ export async function POST(req: NextRequest) {
   // and supportsReferenceImages/maxReferenceImages come off the registry entry, never model-ID
   // string comparisons.
   const isKlingMotion = 'motionControl' in modelConfig && modelConfig.motionControl === true
+  let motionObservedDurationSec: number | undefined
 
   if (provider === 'kling' && isKlingMotion) {
     // Motion Control: required appearance image + required motion video, both the user's
@@ -448,6 +516,17 @@ export async function POST(req: NextRequest) {
     const orientation = safeOptions.characterOrientation
     if (orientation !== 'video' && orientation !== 'image') {
       return NextResponse.json({ error: 'Character orientation must be "video" or "image"' }, { status: 400 })
+    }
+    if (klingUsesFal) {
+      try {
+        motionObservedDurationSec = await inspectFalMotionVideoDuration(motionVideo)
+      } catch (error) {
+        return NextResponse.json({ error: error instanceof Error ? error.message : 'Unable to inspect Motion Control video' }, { status: 400 })
+      }
+      const cap = klingMotionCapSeconds(orientation)
+      if (motionObservedDurationSec < 3 || motionObservedDurationSec > cap) {
+        return NextResponse.json({ error: `Motion Control video must be between 3 and ${cap} seconds for ${orientation} orientation` }, { status: 400 })
+      }
     }
   }
 
@@ -482,12 +561,24 @@ export async function POST(req: NextRequest) {
     if (klingRefs.length > maxRefImages) {
       return NextResponse.json({ error: `Maximum ${maxRefImages} reference images allowed` }, { status: 400 })
     }
+
+    if (klingUsesFal) {
+      const aspectError = await validateFalKlingImageAspectRatios(
+        [klingFirst, klingLast, ...klingRefs].filter((url): url is string => Boolean(url)),
+      )
+      if (aspectError) return NextResponse.json({ error: aspectError }, { status: 400 })
+    }
+  }
+
+  if (provider === 'kling' && isKlingMotion && klingUsesFal) {
+    const aspectError = await validateFalKlingImageAspectRatios([safeOptions.motionImageUrl as string])
+    if (aspectError) return NextResponse.json({ error: aspectError }, { status: 400 })
   }
 
   // Reject unsupported requested resolutions before service-role access or credit deduction.
   // Casing differences are harmless (for example 720P vs 720p), but silently replacing 1080p
   // with 720p makes the receipt disagree with the operator's request and hides capability drift.
-  const resolution = resolveModelResolution(model, safeOptions.resolution)
+  let resolution = resolveModelResolution(model, safeOptions.resolution)
   if (!resolution) {
     return NextResponse.json(
       { error: `Resolution must be one of: ${getModelResolutionChoices(model).join(', ')}` },
@@ -511,13 +602,19 @@ export async function POST(req: NextRequest) {
   }
 
   const serviceClient = await createServiceClient()
+  if (autoEnvelope) {
+    try {
+      const verified = await verifyAutoVideoUploads(serviceClient, user.id, autoEnvelope.autoInputs.references)
+      if (!verified.ok) return autoPlanStale()
+    } catch { return autoPlanStale() }
+  }
 
   // Clean up stale jobs
   await cleanupStaleJobs(user.id, serviceClient)
 
   // Extract and clamp quantity (model-aware max)
   const maxQuantityForModel = (modelConfig.options as Record<string, { max?: number }>).quantity?.max ?? 2
-  const quantity = Math.min(Math.max(Number(safeOptions.quantity ?? 1), 1), maxQuantityForModel)
+  let quantity = Math.min(Math.max(Number(safeOptions.quantity ?? 1), 1), maxQuantityForModel)
 
   // Per-user concurrency + hourly rate limits
   const maxConcurrent = parseIntEnv('MAX_USER_CONCURRENT_JOBS', 2)
@@ -542,7 +639,7 @@ export async function POST(req: NextRequest) {
     serviceClient
       .from('ai_video_generations')
       .select('*', { count: 'exact', head: true })
-      .eq('provider', provider)
+      .eq('provider', executionProvider)
       .in('status', ['processing', 'downloading']),
   ])
 
@@ -582,8 +679,8 @@ export async function POST(req: NextRequest) {
   // is a free slot is the exact over-admission R9 warns about — and for Kling it is invisible,
   // because past the ceiling Kling accepts the submit and kills the task asynchronously.
   // Queueing on an unknown count is free: the drain re-counts and releases the row next cycle.
-  const providerCap = getProviderConcurrencyCap(provider)
-  const shouldQueue = (provider === 'byteplus' || provider === 'kling')
+  const providerCap = getProviderConcurrencyCap(executionProvider)
+  const shouldQueue = (executionProvider === 'byteplus' || executionProvider === 'kling' || executionProvider === 'fal')
     && providerCap !== null
     && (providerActiveCount === null || providerActiveCount >= providerCap)
 
@@ -606,7 +703,7 @@ export async function POST(req: NextRequest) {
   // Kling bills BY OUTPUT — so charge the ORIENTATION CAP upfront (image→10s, video→30s,
   // server-pinned, never the client's duration) and reconcile down to the observed output on
   // completion. Same secure shape as Gemini's cap-then-refund.
-  const duration = isKlingMotion
+  let duration = isKlingMotion
     ? klingMotionCapSeconds(safeOptions.characterOrientation)
     : (isSeedance2Model && rawDuration === -1)
       ? -1
@@ -619,22 +716,26 @@ export async function POST(req: NextRequest) {
   if (hasWan3VideoReference && wan3ReferenceVideoDurationSec + billableDuration > 30) {
     return NextResponse.json({ error: 'WAN 3.0 input and output video duration must not exceed 30 seconds' }, { status: 400 })
   }
-  const seedance25Tier = model === 'seedance-2-5'
+  let seedance25Tier = model === 'seedance-2-5'
     ? classifySeedance25InputTier(validatedReferences)
     : undefined
   const referenceVideoDurationSec = validatedReferences.reduce(
     (sum, reference) => reference.role === 'reference_video' ? sum + (reference.durationSec ?? 0) : sum,
     0,
   )
-  const perVideoCost = seedance25Tier
+  let perVideoCost = seedance25Tier
     ? calculateSeedance25ReservationCredits(billableDuration, seedance25Tier, referenceVideoDurationSec)
-    : calculateVideoCreditCost(
-      model,
-      billableDuration,
-      resolution,
-      hasWan3VideoReference ? WAN3_REFERENCE_VIDEO_HOLD_SECONDS : hasSeedanceVideoReference ? 15 : 0,
-    )
-  const totalCost = perVideoCost * quantity
+    : calculateVideoCreditCost(model, billableDuration, resolution, hasWan3VideoReference ? WAN3_REFERENCE_VIDEO_HOLD_SECONDS : hasSeedanceVideoReference ? 15 : 0)
+  let totalCost = perVideoCost * quantity
+
+  // Route-level billing, persistence, and dispatch all consume the single normalized result.
+  // The preceding checks are retained temporarily as defense-in-depth while callers migrate.
+  duration = submission.duration
+  resolution = submission.resolution
+  quantity = submission.quantity
+  seedance25Tier = submission.seedance25Tier
+  perVideoCost = submission.perVideoCost
+  totalCost = submission.totalCost
 
   // Upfront credit deduction
   const modelLabel = AI_VIDEO_MODELS[model].label
@@ -653,6 +754,13 @@ export async function POST(req: NextRequest) {
         duration,
         resolution,
         quantity,
+        ...(autoEnvelope && {
+          routingMode: 'auto',
+          routerPolicyVersion: autoEnvelope.autoPlan.policyVersion,
+          routerSource: autoEnvelope.autoPlan.source,
+          routerOperation: autoEnvelope.autoPlan.operation,
+          routerReasonCode: autoEnvelope.autoPlan.reasonCode,
+        }),
       },
     })
     .select('id')
@@ -767,6 +875,7 @@ export async function POST(req: NextRequest) {
             motionVideoUrl: safeOptions.motionVideoUrl as string,
             motionImageUrl: safeOptions.motionImageUrl as string,
             characterOrientation: safeOptions.characterOrientation as 'video' | 'image',
+            ...(motionObservedDurationSec !== undefined && { motionObservedDurationSec }),
             // The reference clip's length is persisted for display and reuse.
             // VideoGeneratorForm sends it; without this spread the round-trip is broken.
             // Display-only: it is
@@ -780,6 +889,15 @@ export async function POST(req: NextRequest) {
             ...(typeof safeOptions.lastFrameUrl === 'string' && safeOptions.lastFrameUrl && { lastFrameUrl: safeOptions.lastFrameUrl }),
             ...(klingRefs.length > 0 && { referenceImageUrls: klingRefs }),
           }),
+    }
+    if (klingUsesFal) {
+      const falEndpointId = resolveFalKlingEndpoint(
+        model,
+        klingSubmitOptionsFromStored(providerOpts),
+      )
+      providerOpts = { ...providerOpts, transport: 'fal', falEndpointId }
+    } else {
+      providerOpts = { ...providerOpts, transport: 'direct' }
     }
   } else if (provider === 'google') {
     const referenceUrls = Array.isArray(safeOptions.referenceUrls)
@@ -830,13 +948,17 @@ export async function POST(req: NextRequest) {
     providerOpts = opts
   }
 
+  // The stored object is safe to return to the browser. Seedance callback/safety metadata is
+  // derived only in-memory immediately before submission.
+  providerOpts = submission.providerOptions
+
   // Insert rows
   const rows = Array.from({ length: quantity }, () => ({
     publisher_id: user.id,
     prompt: prompt.trim(),
     negative_prompt: negativePromptStr?.trim() || null,
     model,
-    provider,
+    provider: executionProvider,
     options: providerOpts,
     status: 'pending' as const,
     credit_cost: perVideoCost,
@@ -920,12 +1042,22 @@ export async function POST(req: NextRequest) {
           const apiKey = getKeyForAccount(accountIndex)
           // Secret-bearing callback is added HERE, not in the stored `providerOpts` — see the
           // note where callbackUrl is built.
-          const submitOpts = { ...providerOpts, ...(callbackUrl && { callbackUrl }) }
           let taskId: string
           if (isSeedance2Model) {
-            taskId = await submitSeedance2Job(modelConfig.modelId, withConstraintTail(prompt.trim()), submitOpts as unknown as Seedance2Options, apiKey)
+            taskId = await submitSeedance2Job(
+              modelConfig.modelId,
+              withConstraintTail(prompt.trim()),
+              withSeedanceRuntimeOptions(seedance2OptionsFromStored(providerOpts), user.id, callbackUrl),
+              apiKey,
+            )
           } else {
-            taskId = await submitSeedanceJob(prompt.trim(), submitOpts as unknown as SeedanceOptions, negativePromptStr, apiKey)
+            const submitOpts = { ...providerOpts, ...(callbackUrl && { callbackUrl }) }
+            taskId = await submitSeedanceJob(
+              submission.prompt,
+              submitOpts as unknown as SeedanceOptions,
+              submission.negativePrompt,
+              apiKey,
+            )
           }
           await serviceClient
             .from('ai_video_generations')
@@ -957,7 +1089,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ids: rowIds, status: 'pending' }, { status: 202 })
     }
 
-    // Callback URL is built here, at submit time — never persisted (see providerOpts above).
+    const useFal = providerOpts.transport === 'fal'
+    // Callback URLs are built here, at submit time — never persisted (see providerOpts above).
     let klingCallbackUrl: string | undefined
     const klingSecret = process.env.KLING_WEBHOOK_SECRET
     if (klingSecret) {
@@ -967,18 +1100,23 @@ export async function POST(req: NextRequest) {
         klingCallbackUrl = `${siteUrl}/api/webhook/kling-video?token=${klingSecret}`
       }
     }
+    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
+      || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
+    const falCallbackUrl = siteUrl ? `${siteUrl}/api/webhook/fal-kling-video` : undefined
 
     await Promise.allSettled(
       rowIds.map(async (rowId) => {
         try {
-          const taskId = await submitKlingJob(
-            modelConfig.modelId as KlingModelId,
-            prompt.trim(),
-            // Stored options ride the DB shape (ratio, …); the mapper converts to the client
-            // shape (aspectRatio, …). Spreading raw here is the bug that dropped aspect_ratio.
-            klingSubmitOptionsFromStored(providerOpts, { callbackUrl: klingCallbackUrl, externalTaskId: rowId }),
-            negativePromptStr
-          )
+          const klingOptions = klingSubmitOptionsFromStored(providerOpts, { callbackUrl: klingCallbackUrl, externalTaskId: rowId })
+          const taskId = useFal
+            ? await submitFalKlingJob({
+                endpointId: providerOpts.falEndpointId as import('@/lib/ai/fal-kling-video-provider').FalKlingEndpointId,
+                prompt: prompt.trim(),
+                options: klingOptions,
+                negativePrompt: negativePromptStr,
+                webhookUrl: falCallbackUrl,
+              })
+            : await submitKlingJob(modelConfig.modelId as KlingModelId, prompt.trim(), klingOptions, negativePromptStr)
           await serviceClient
             .from('ai_video_generations')
             .update({ status: 'processing', external_task_id: taskId, processing_started_at: new Date().toISOString() })
@@ -986,7 +1124,19 @@ export async function POST(req: NextRequest) {
         } catch (err) {
           console.error('[ai-videos] Kling submission error for row', rowId, ':', err)
           const message = err instanceof Error ? err.message : 'Unknown error'
-          const failureClass = classifyKlingFailure({
+          if (err instanceof FalKlingApiError && err.failureClass === 'indeterminate') {
+            await serviceClient
+              .from('ai_video_generations')
+              .update({
+                status: 'processing',
+                processing_started_at: new Date().toISOString(),
+                error_message: 'FAL submission outcome is uncertain; automatic resubmission disabled',
+                options: { ...providerOpts, falSubmissionIndeterminate: true },
+              })
+              .eq('id', rowId)
+            return
+          }
+          const failureClass = err instanceof FalKlingApiError ? err.failureClass : classifyKlingFailure({
             message,
             serviceCode: (err as { serviceCode?: number })?.serviceCode,
             httpStatus: (err as { httpStatus?: number })?.httpStatus,
@@ -1014,8 +1164,6 @@ export async function POST(req: NextRequest) {
     // Gemini Omni Flash is SYNCHRONOUS — generate + reupload to Supabase, then mark
     // completed HERE (no webhook/poll leg). The key-bearing Google URL never touches
     // the DB or client; reupload_status:'completed' tells the reupload cron to skip it.
-    // Omni has no negative-prompt API field — fold the user's negatives INTO the prompt
-    // as an embedded negation (Google's documented pattern), so the field isn't a no-op.
     // Omni has no negative-prompt API field — fold the user's negatives INTO the prompt as an
     // inline `Avoid:` line via the shared kit helper (one source of truth for the convention).
     const geminiPrompt = foldNegativeIntoPrompt(prompt, negativePromptStr)

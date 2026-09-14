@@ -77,4 +77,45 @@ describe('VideoGeneratorForm settings hierarchy', () => {
 
     expect(screen.getByRole('slider', { name: 'Duration' })).toBeInTheDocument()
   })
+
+  it('keeps Manual text, first/last frame, and reference modes in the form', async () => {
+    const user = userEvent.setup()
+    render(<VideoGeneratorForm onSubmit={vi.fn()} isSubmitting={false} availableSlots={2} />)
+
+    expect(screen.getByRole('button', { name: 'Text only' })).toBeInTheDocument()
+    expect(screen.queryByLabelText('Upload references')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Text only' }))
+    await user.click(screen.getByRole('button', { name: /First & last frame/ }))
+    expect(screen.getByLabelText('Upload first frame')).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp')
+    expect(screen.getByLabelText('Upload last frame')).toBeInTheDocument()
+    expect(screen.getByText('Guide start and end frames. Prompt is optional.')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'First & last frame' }))
+    await user.click(screen.getByRole('button', { name: /Reference generation/ }))
+    expect(screen.getByLabelText('Upload references')).toBeInTheDocument()
+    expect(screen.getByText(/480p–720p/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Upload first frame')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Auto$/ })).not.toBeInTheDocument()
+  })
+
+  it('preserves first/last frame retry previews and clears them on mode change', async () => {
+    const user = userEvent.setup()
+    render(<VideoGeneratorForm onSubmit={vi.fn()} isSubmitting={false} availableSlots={2}
+      prefillData={{ model: 'seedance-2-0', prompt: 'A calm scene', options: {
+        references: [
+          { type: 'image', url: 'https://storage.test/first.png', role: 'first_frame' },
+          { type: 'image', url: 'https://storage.test/last.png', role: 'last_frame' },
+        ],
+      } }}
+    />)
+    expect(await screen.findByRole('img', { name: 'First frame' })).toHaveAttribute('src', 'https://storage.test/first.png')
+    expect(screen.getByRole('img', { name: 'Last frame' })).toHaveAttribute('src', 'https://storage.test/last.png')
+    await user.click(screen.getByRole('button', { name: 'Remove first frame' }))
+    expect(screen.queryByRole('img', { name: 'First frame' })).not.toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Last frame' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'First & last frame' }))
+    await user.click(screen.getByRole('button', { name: /Reference generation/ }))
+    expect(screen.queryByRole('img', { name: 'Last frame' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument()
+  })
 })

@@ -73,7 +73,7 @@ Prose that has the structure of a finished article — markdown headings plus re
 ### Mission Control
 The staff cockpit for every client workspace. Its front page is a **launchpad** for account managers: a tile per live client that opens the workspace in one tap, a one-line health check above it, four fold-away rows with counts below it (Needs you, Onboarding, Test clients, Platform alerts), and a by-the-numbers strip last. The folds sit below the tiles rather than above them — the clients are what people come for.
 
-**Live** means the workspace is unlocked — the same rule its own front door enforces — and not archived, not a personal scratch workspace, and not a Test client. It deliberately does *not* mean "Master Lens is Definitive": the two can disagree, and a Definitive-but-locked client would get a tile that bounces. The desktop sidebar's client list still uses the Definitive rule, so the two lists can differ; the broader Clients CRM lists all client workspaces regardless of either.
+**Live** means the workspace is unlocked — the same rule its own front door enforces — and not archived, not a personal scratch workspace, and not a Test client. It deliberately does *not* mean "Master Lens is Definitive": the two can disagree, and a Definitive-but-locked client would get a tile that bounces. The desktop sidebar's client list uses this same live rule, so the count and the grid agree; the broader Clients CRM lists all client workspaces regardless of either.
 
 Below 1024px it shares the dashboard's bottom tab bar, with Mission Control pinned for staff.
 

@@ -4,6 +4,8 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { toast } from 'sonner'
 
 import { VideoGeneratorForm, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
+import { AutoVideoGeneratorForm, type OptimisticVideoDraft, type VideoGenerationEnvelope } from './AutoVideoGeneratorForm'
+import { manualVideoPrefillFromAutoPlan } from './auto-video-manual-prefill'
 import { VideoHistoryList } from './VideoHistoryList'
 import {
   CreationResultsToolbar,
@@ -11,7 +13,7 @@ import {
   type CreationResultView,
 } from '@/components/creation/CreationResultsToolbar'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
-import { CreationSheet } from '@/components/dashboard/CreationSheet'
+import { CreationSheet, type CreationSubmit } from '@/components/dashboard/CreationSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 import { consumeCreationPrefill, importCreationReference, importInspirationReference, sanitizeVideoCreationPrefill } from '@/lib/dashboard/creation-prefill'
@@ -50,11 +52,14 @@ interface AiVideoStudioProps {
   initialHasMore?: boolean
   initialTotalCount?: number
   maxConcurrent: number
+  autoRouterEnabled?: boolean
   initialDraft?: Extract<OnboardingDraft, { mode: 'video' }>
 }
 
-export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTotalCount = initialVideos.length, maxConcurrent, initialDraft }: AiVideoStudioProps) {
+export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTotalCount = initialVideos.length, maxConcurrent, initialDraft, autoRouterEnabled = false }: AiVideoStudioProps) {
   const isPhone = useIsPhoneViewport()
+  const [creationMode, setCreationMode] = useState<'auto' | 'manual'>(autoRouterEnabled && !initialDraft ? 'auto' : 'manual')
+  const [autoPrompt, setAutoPrompt] = useState('')
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [videos, setVideos] = useState<AiVideoGeneration[]>(initialVideos)
   const [hasMore, setHasMore] = useState(initialHasMore)
@@ -68,6 +73,10 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
   const [retryData, setRetryData] = useState<Partial<SubmitFormData> | null>(null)
   const [creationPrefill, setCreationPrefill] = useState<Partial<SubmitFormData> | null>(null)
   const [hasInitialCreationPrefill, setHasInitialCreationPrefill] = useState(false)
+  const [referenceImport, setReferenceImport] = useState<{
+    draft: Extract<OnboardingDraft, { mode: 'video' }>
+    prefill: Partial<SubmitFormData>
+  } | null>(null)
   // Derive available slots from local video state — always in sync
   const activeJobCount = videos.filter(v => ['pending', 'processing', 'downloading'].includes(v.status)).length
   const availableSlots = Math.max(0, maxConcurrent - activeJobCount)
@@ -82,6 +91,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
   useEffect(() => {
     const draft = sanitizeVideoCreationPrefill(initialDraft ?? consumeCreationPrefill('video'))
     if (!draft) return
+    setCreationMode('manual')
     const prefill = {
       prompt: draft.prompt,
       model: draft.model,
@@ -90,10 +100,16 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     }
     setCreationPrefill(prefill)
     setHasInitialCreationPrefill(true)
-    if (!draft.referenceUrl && !draft.sourceImageId) return
+    const needsReference = Boolean(draft.referenceUrl || draft.sourceImageId)
+    setIsImportingReference(needsReference)
+    setReferenceImport(needsReference ? { draft, prefill } : null)
+  }, [initialDraft])
 
+  // Commit the switch to Manual before starting an imported reference request.
+  useEffect(() => {
+    if (!referenceImport) return
+    const { draft, prefill } = referenceImport
     let cancelled = false
-    setIsImportingReference(true)
     const sourceIsCreation = Boolean(draft.sourceImageId)
     const importReference = draft.sourceImageId
       ? importCreationReference(draft.sourceImageId, '/api/ai-videos/upload-frame')
@@ -125,7 +141,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
       })
 
     return () => { cancelled = true }
-  }, [initialDraft])
+  }, [referenceImport])
 
   useEffect(() => {
     if (!isPhone || !hasInitialCreationPrefill || prefillAutoOpenedRef.current) return
@@ -227,7 +243,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
   // sheet has to render it inside itself: the toast corner is exactly where the on-screen
   // keyboard and the tab bar both sit. `submitAndToast` below restores the toast for every
   // caller that has no sheet to render into, so desktop is unchanged.
-  async function submitGeneration(formData: SubmitFormData, meta?: SubmitMetadata): Promise<SubmitResult> {
+  async function submitGeneration(envelope: VideoGenerationEnvelope, optimistic: SubmitFormData | OptimisticVideoDraft, meta?: SubmitMetadata): Promise<SubmitResult> {
     if (isSubmitting) return submitRefused('A generation is already being submitted.')
     setIsSubmitting(true)
     setRetryData(null)
@@ -235,17 +251,18 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     // Show the existing processing animation as soon as the operator submits. The POST can
     // take several seconds before it returns its persistent ids, which previously left the
     // creations panel empty during that interval.
-    const requestedQuantity = Number(formData.options.quantity)
+    const requestedQuantity = envelope.mode === 'auto' ? 1 : Number(optimistic.options.quantity)
     const quantity = Number.isInteger(requestedQuantity) && requestedQuantity > 0 ? requestedQuantity : 1
+    const negativePrompt = 'negativePrompt' in optimistic ? optimistic.negativePrompt : undefined
     const now = new Date().toISOString()
     const optimisticVideos: AiVideoGeneration[] = Array.from({ length: quantity }, (_, index) => ({
       id: `optimistic-${Date.now()}-${index}`,
       publisher_id: '',
       status: 'processing' as const,
-      prompt: formData.prompt,
-      negative_prompt: formData.negativePrompt || null,
-      model: formData.model,
-      options: formData.options,
+      prompt: optimistic.prompt,
+      negative_prompt: negativePrompt || null,
+      model: optimistic.model,
+      options: optimistic.options,
       created_at: now,
       updated_at: now,
       credit_cost: 0,
@@ -265,42 +282,45 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
       const res = await fetch('/api/ai-videos', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...formData,
-          ...(meta?.parentVideoId && { parentVideoId: meta.parentVideoId }),
-        }),
+        body: JSON.stringify(envelope.mode === 'manual' && meta?.parentVideoId
+          ? { ...envelope.body, parentVideoId: meta.parentVideoId }
+          : envelope.body),
       })
 
       if (res.status === 402) {
-        const { error, required } = await res.json()
+        const { error, required, code } = await res.json()
         removeOptimisticVideos()
         return submitRefused(
           error ?? 'Insufficient credits',
-          required ? `This generation requires ${required} credits.` : undefined
+          required ? `This generation requires ${required} credits.` : undefined,
+          code,
         )
       }
 
       if (res.status === 429) {
-        const { error } = await res.json().catch(() => ({ error: 'Too many requests' }))
+        const { error, code } = await res.json().catch(() => ({ error: 'Too many requests' }))
         removeOptimisticVideos()
         return submitRefused(
           error ?? 'Too many requests',
-          'Check your active videos in the gallery above.'
+          'Check your active videos in the gallery above.',
+          code,
         )
       }
 
       if (res.status === 413) {
+        const { code } = await res.json().catch(() => ({}))
         removeOptimisticVideos()
         return submitRefused(
           'Upload too large',
-          'One of your files exceeds the size limit. Compress or resize it and try again.'
+          'One of your files exceeds the size limit. Compress or resize it and try again.',
+          code,
         )
       }
 
       if (!res.ok) {
-        const { error } = await res.json().catch(() => ({ error: 'Unknown error' }))
+        const { error, code } = await res.json().catch(() => ({ error: 'Unknown error' }))
         removeOptimisticVideos()
-        return submitRefused(error ?? 'Failed to start generation')
+        return submitRefused(error ?? 'Failed to start generation', undefined, code)
       }
 
       const body = await res.json()
@@ -316,10 +336,10 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
         id,
         publisher_id: '',
         status: 'processing' as const,
-        prompt: formData.prompt,
-        negative_prompt: formData.negativePrompt || null,
-        model: formData.model,
-        options: formData.options,
+        prompt: optimistic.prompt,
+        negative_prompt: negativePrompt || null,
+        model: optimistic.model,
+        options: optimistic.options,
         created_at: now,
         updated_at: now,
         credit_cost: 0,
@@ -352,8 +372,8 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
    */
   // Deliberately not memoised: it closes over `isSubmitting`, and a `useCallback([])`
   // here would freeze that at `false` and let a double-tap submit twice.
-  async function submitAndToast(formData: SubmitFormData, meta?: SubmitMetadata): Promise<SubmitResult> {
-    const result = await submitGeneration(formData, meta)
+  async function submitAndToast(envelope: VideoGenerationEnvelope, optimistic: SubmitFormData | OptimisticVideoDraft, meta?: SubmitMetadata): Promise<SubmitResult> {
+    const result = await submitGeneration(envelope, optimistic, meta)
     if (!result.accepted) toast.error(result.reason, { description: result.detail })
     return result
   }
@@ -393,6 +413,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
       options: video.options,
     })
     if (!prefill) throw new Error('Could not prepare this video.')
+    setCreationMode('manual')
     setRetryData({
       prompt: prefill.prompt,
       negativePrompt: prefill.negativePrompt,
@@ -505,6 +526,42 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     />
   )
 
+  function renderCreationControls(submit?: CreationSubmit) {
+    const generate = (envelope: VideoGenerationEnvelope, optimistic: SubmitFormData | OptimisticVideoDraft) => submit
+      ? submit(() => submitGeneration(envelope, optimistic))
+      : submitAndToast(envelope, optimistic)
+
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        {creationMode === 'auto' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+            <AutoVideoGeneratorForm onGenerate={generate} onPromptChange={setAutoPrompt}
+              isSubmitting={isSubmitting} availableSlots={availableSlots} onChooseModel={model => {
+                setRetryData(null)
+                setCreationPrefill({ prompt: autoPrompt, model })
+                setCreationMode('manual')
+              }} onChangeSettings={(plan, inputs) => {
+                setRetryData(null)
+                setCreationPrefill(manualVideoPrefillFromAutoPlan(plan, inputs))
+                setCreationMode('manual')
+              }} />
+          </div>
+        ) : (
+          <div className="min-h-0 flex-1">
+            <VideoGeneratorForm ref={formRef} onSubmit={data => generate({ mode: 'manual', body: data }, data)}
+              isSubmitting={isSubmitting} isImportingReference={isImportingReference}
+              prefillData={retryData ?? creationPrefill} availableSlots={availableSlots}
+              onAutoSelect={autoRouterEnabled ? () => {
+                if (isImportingReference) return
+                setAutoPrompt('')
+                setCreationMode('auto')
+              } : undefined} />
+          </div>
+        )}
+      </div>
+    )
+  }
+
   // ── PHONE: results first, creation in a sheet over them (R7, R8, KD1) ──
   //
   // A branch, not a `lg:` class: the desktop split-pane's 380px control panel must not
@@ -531,16 +588,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
           description="Describe the shot you want."
           triggerLabel="Create video"
         >
-          {(submit) => (
-            <VideoGeneratorForm
-              ref={formRef}
-              onSubmit={(formData) => submit(() => submitGeneration(formData))}
-              isSubmitting={isSubmitting}
-              isImportingReference={isImportingReference}
-              prefillData={retryData ?? creationPrefill}
-              availableSlots={availableSlots}
-            />
-          )}
+          {renderCreationControls}
         </CreationSheet>
       </div>
     )
@@ -558,14 +606,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
             </h2>
           </div>
           <div className="min-h-0 flex-1">
-            <VideoGeneratorForm
-              ref={formRef}
-              onSubmit={submitAndToast}
-              isSubmitting={isSubmitting}
-              isImportingReference={isImportingReference}
-              prefillData={retryData ?? creationPrefill}
-              availableSlots={availableSlots}
-            />
+            {renderCreationControls()}
           </div>
         </section>
 

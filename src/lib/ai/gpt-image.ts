@@ -1,20 +1,33 @@
 /**
- * GPT Image 2 provider wrapper.
- * Calls OpenRouter's openai/gpt-image-2 through the dedicated Images API and normalises the response
+ * GPT Image provider wrapper.
+ * Calls the selected OpenRouter GPT Image model through the dedicated Images API and normalises the response
  * to { buffer, contentType } for upload via image-storage.ts.
  */
 
-import { GPT_IMAGE_2_OPENROUTER_MODEL, callOpenRouterImageGen } from './openrouter'
-import type { GptImage2Quality, GptImage2Size } from './ai-image-models'
+import {
+  GPT_IMAGE_2_OPENROUTER_MODEL,
+  GPT_IMAGE_25_FLARE_OPENROUTER_MODEL,
+  GPT_IMAGE_25_SUNBURST_OPENROUTER_MODEL,
+  callOpenRouterImageGen,
+  type OpenRouterGptImageModel,
+} from './openrouter'
+import type { GptImage2Quality, GptImage2Size, GptImageModelId } from './ai-image-models'
 
-export async function generateGptImage2(
+const OPENROUTER_MODEL_BY_IMAGE_ID: Record<GptImageModelId, OpenRouterGptImageModel> = {
+  'gpt-image-2': GPT_IMAGE_2_OPENROUTER_MODEL,
+  'gpt-image-2.5-flare': GPT_IMAGE_25_FLARE_OPENROUTER_MODEL,
+  'gpt-image-2.5-sunburst': GPT_IMAGE_25_SUNBURST_OPENROUTER_MODEL,
+}
+
+export async function generateGptImage(
   prompt: string,
+  model: GptImageModelId,
   quality: GptImage2Quality = 'medium',
   aspectRatio: GptImage2Size = '1:1',
   referenceImageBase64s?: Array<{ base64: string; mimeType: string }>,
 ): Promise<{ buffer: Buffer; contentType: string }> {
   const { base64Data, mimeType } = await callOpenRouterImageGen(prompt, {
-    model: GPT_IMAGE_2_OPENROUTER_MODEL,
+    model: OPENROUTER_MODEL_BY_IMAGE_ID[model],
     quality,
     aspectRatio,
     referenceImageBase64s,
@@ -22,10 +35,16 @@ export async function generateGptImage2(
 
   validateBase64Image(base64Data, mimeType)
 
-  return {
-    buffer: Buffer.from(base64Data, 'base64'),
-    contentType: mimeType,
-  }
+  return { buffer: Buffer.from(base64Data, 'base64'), contentType: mimeType }
+}
+
+export async function generateGptImage2(
+  prompt: string,
+  quality: GptImage2Quality = 'medium',
+  aspectRatio: GptImage2Size = '1:1',
+  referenceImageBase64s?: Array<{ base64: string; mimeType: string }>,
+): Promise<{ buffer: Buffer; contentType: string }> {
+  return generateGptImage(prompt, 'gpt-image-2', quality, aspectRatio, referenceImageBase64s)
 }
 
 /** Guard against oversized or unexpected payloads from the provider. */

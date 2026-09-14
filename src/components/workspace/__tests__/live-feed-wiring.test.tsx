@@ -1,7 +1,7 @@
 /**
  * ENG-40 (plan 2026-07-22-001, U4) — the live-delivery loop, end to end in jsdom:
  *
- *   realtime INSERT event (content_outputs, this workspace)
+ *   realtime INSERT event (content_output_feed_signals, this workspace)
  *     → WorkspaceProvider's subscription callback
  *     → (debounced) bumpFeedRefresh()
  *     → ContentFeed refetches page 1 via /api/content-feed
@@ -44,7 +44,7 @@ const WS = 'ws-1'
 const EXPECTED_SUBSCRIPTION = {
   event: 'INSERT',
   schema: 'public',
-  table: 'content_outputs',
+  table: 'content_output_feed_signals',
   filter: `client_workspace_id=eq.${WS}`,
 }
 
@@ -159,7 +159,7 @@ function installIntersectingObserver() {
 }
 
 describe('live feed wiring (U4)', () => {
-  it('subscribes to content_outputs INSERTs for THIS workspace — the loop’s fragile joint', async () => {
+  it('subscribes to content_output_feed_signals INSERTs for THIS workspace — the loop’s fragile joint', async () => {
     feedPages = [page([feedItem()])]
     renderFeed()
     expect(await screen.findByText('My earlier piece')).toBeInTheDocument()

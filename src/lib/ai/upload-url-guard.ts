@@ -1,5 +1,5 @@
 /**
- * Ownership guards for user-supplied storage URLs handed to AI-video providers.
+ * Ownership guards for user-supplied storage URLs handed to media and analysis providers.
  *
  * `isOwnSupabaseUpload` is the STRICT, parse-based check: a raw `startsWith` prefix test is
  * bypassable — `.../{me}/uploads/../../{victim}/uploads/x` (or a percent-encoded variant)
@@ -11,27 +11,117 @@
 
 import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
 
-/** Where the user's own AI-video uploads live: `<supabase>/storage/v1/object/public/ai_videos/<uid>/uploads/`. */
-export function isOwnSupabaseUpload(url: string, userId: string): boolean {
-  // Resolve the expected origin at call time (mirrors the original in-route behaviour, and
-  // keeps the guard honest if NEXT_PUBLIC_SUPABASE_URL is unset/malformed → reject).
+const MAX_PATH_DECODE_PASSES = 10
+
+function rawPathname(url: string): string | null {
+  const schemeEnd = url.indexOf('://')
+  if (schemeEnd < 0) return null
+  const pathStart = url.indexOf('/', schemeEnd + 3)
+  if (pathStart < 0) return '/'
+  const queryStart = url.indexOf('?', pathStart)
+  const hashStart = url.indexOf('#', pathStart)
+  const end = [queryStart, hashStart]
+    .filter(index => index >= 0)
+    .reduce((lowest, index) => Math.min(lowest, index), url.length)
+  return url.slice(pathStart, end)
+}
+
+function fullyDecodedPath(rawPath: string): string | null {
+  let decoded = rawPath
+  try {
+    for (let attempt = 0; attempt < MAX_PATH_DECODE_PASSES; attempt += 1) {
+      const next = decodeURIComponent(decoded)
+      if (next === decoded) return decoded
+      decoded = next
+    }
+  } catch {
+    return null
+  }
+
+  // Still changing at the cap means a deeper decoder could reveal different path semantics.
+  return null
+}
+
+/**
+ * Accept an AI-image reference only when it resolves to this project's configured image bucket
+ * and the object path is rooted at the authenticated user's exact path segment.
+ */
+export function isOwnAiImageReferenceUrl(url: string, userId: string): boolean {
+  if (!userId || userId.includes('/') || userId.includes('\\')) return false
+
   let expectedOrigin: string
   try {
-    expectedOrigin = new URL(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/`).origin
+    expectedOrigin = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL ?? '').origin
   } catch {
     return false
   }
 
   let parsed: URL
   try { parsed = new URL(url) } catch { return false }
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false
-  if (parsed.origin !== expectedOrigin) return false
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.origin !== expectedOrigin) {
+    return false
+  }
+
+  const rawPath = rawPathname(url)
+  if (!rawPath) return false
+  const decodedRawPath = fullyDecodedPath(rawPath)
+  const decodedPath = fullyDecodedPath(parsed.pathname)
+  if (!decodedRawPath || !decodedPath ||
+    decodedRawPath.includes('\\') || decodedPath.includes('\\') ||
+    decodedRawPath.includes('//') || decodedPath.includes('//')) return false
+
+  const rawSegments = decodedRawPath.split('/')
+  const normalizedSegments = decodedPath.split('/')
+  if ([...rawSegments, ...normalizedSegments].some(segment => segment === '.' || segment === '..')) return false
+
+  const publicPrefix = `/storage/v1/object/public/${AI_IMAGE_BUCKET}/`
+  const signedPrefix = `/storage/v1/object/sign/${AI_IMAGE_BUCKET}/`
+  const storagePrefix = decodedPath.startsWith(publicPrefix)
+    ? publicPrefix
+    : decodedPath.startsWith(signedPrefix)
+      ? signedPrefix
+      : null
+  if (!storagePrefix) return false
+
+  const objectPath = decodedPath.slice(storagePrefix.length)
+  return objectPath.startsWith(`${userId}/`) && objectPath.length > userId.length + 1
+}
+
+/** Where the user's own AI-video uploads live: `<supabase>/storage/v1/object/public/ai_videos/<uid>/uploads/`. */
+export function isOwnSupabaseUpload(url: string, userId: string): boolean {
+  return ownAiVideoStoragePath(url, userId) !== null
+}
+
+/** Resolve only an exact object in the authenticated user's AI-video upload directory. */
+export function ownAiVideoStoragePath(url: string, userId: string): string | null {
+  if (!userId || userId.includes('/') || userId.includes('\\') || userId.includes('..')) return null
+  // Resolve the expected origin at call time (mirrors the original in-route behaviour, and
+  // keeps the guard honest if NEXT_PUBLIC_SUPABASE_URL is unset/malformed → reject).
+  let expectedOrigin: string
+  try {
+    expectedOrigin = new URL(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/`).origin
+  } catch {
+    return null
+  }
+
+  let parsed: URL
+  try { parsed = new URL(url) } catch { return null }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null
+  if (parsed.origin !== expectedOrigin) return null
 
   let decodedPath: string
-  try { decodedPath = decodeURIComponent(parsed.pathname) } catch { return false }
-  if (decodedPath.includes('..') || decodedPath.includes('//')) return false
+  try { decodedPath = decodeURIComponent(parsed.pathname) } catch { return null }
+  const rawPath = rawPathname(url)
+  const decodedRawPath = rawPath && fullyDecodedPath(rawPath)
+  if (!decodedRawPath || decodedRawPath !== decodedPath ||
+    decodedPath.includes('..') || decodedPath.includes('//') || decodedPath.includes('\\') ||
+    /[\u0000-\u001f\u007f?#]/.test(decodedPath) || decodedPath.split('/').includes('.')) return null
 
-  return decodedPath.startsWith(`/storage/v1/object/public/ai_videos/${userId}/uploads/`)
+  const bucketPrefix = '/storage/v1/object/public/ai_videos/'
+  const ownerPrefix = `${bucketPrefix}${userId}/uploads/`
+  return decodedPath.startsWith(ownerPrefix) && decodedPath.length > ownerPrefix.length && !decodedPath.endsWith('/')
+    ? decodedPath.slice(bucketPrefix.length)
+    : null
 }
 
 /** Resolve a persisted AI image to its bucket path only when it belongs to the caller. */

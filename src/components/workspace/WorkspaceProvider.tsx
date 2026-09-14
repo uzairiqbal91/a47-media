@@ -4,6 +4,7 @@ import { createContext, useContext, useState, useCallback, useEffect, useMemo, u
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import type { WorkspaceWithRelations, WorkspaceContentStats } from '@/lib/workspace/workspace-types'
+import { useActiveRunsPoller, type ActiveRun } from './useActiveRunsPoller'
 import { useInFlightRunWatcher } from './useInFlightRunWatcher'
 
 export interface WorkspaceContextValue {
@@ -66,7 +67,18 @@ export interface WorkspaceContextValue {
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)
 
-/** Trailing-edge debounce on realtime INSERT bumps — a burst of content_outputs inserts
+/**
+ * Isolated from WorkspaceContext so a 15s in-flight snapshot does not re-render ChatPanel.
+ * ENG-625: one shared `/active-runs` poller; ContentFeed reads snapshots here.
+ */
+interface ActiveRunsContextValue {
+  runs: ActiveRun[] | null
+  wakeActiveRuns: () => void
+}
+
+const ActiveRunsContext = createContext<ActiveRunsContextValue | null>(null)
+
+/** Trailing-edge debounce on realtime INSERT bumps — a burst of feed-signal inserts
  *  (cron automation cycle) collapses to one feed refetch instead of one per event per tab. */
 const LIVE_BUMP_DEBOUNCE_MS = 400
 
@@ -135,19 +147,22 @@ export function WorkspaceProvider({
   const supabase = useMemo(() => createClient(), [])
   const workspaceId = workspace.id
 
-  // #348 (R5) + ENG-40: per-workspace live feed. Subscribe to INSERTs on content_outputs for
-  // THIS workspace so new content appears without a manual refresh — the fourth trigger for
+  // #348 (R5) + ENG-40 + ENG-619: per-workspace live feed.
+  //
+  // Subscribe to INSERTs on `content_output_feed_signals` (not `content_outputs`) for THIS
+  // workspace so new content appears without a manual refresh — the fourth trigger for
   // ContentFeed's `feedRefreshKey` refetch (alongside chat SSE, useInFlightRunWatcher, manual).
   //
-  // INSERT-only on purpose: it avoids the video_progress heartbeat UPDATE firehose and re-shipping
-  // the large `content` jsonb. Delivery boundary: browser realtime runs as `authenticated`, so
-  // Supabase evaluates `content_outputs_select_own` PER EVENT. Since migration
-  // 20260722_content_outputs_select_workspace_staff_arm (ENG-40, the formerly-deferred "Option B")
-  // that policy carries the resolver predicate — is_staff / workspace-owner / run-owner — so a
-  // colleague's or a cron automation's INSERT IS delivered to an authorized staff co-viewer, and
-  // the refetch (via the actor-client feed route) returns it. In an environment where that
-  // migration is not yet applied this degrades gracefully to own-rows-only. No leak: the policy
-  // fails closed for non-members even against a forged filter (pinned in rls-smoke.test.ts).
+  // ENG-619 moved Realtime off `content_outputs` because every UPDATE on that table
+  // (video_progress, stitch_heartbeat, settlement, review) was decoded by the WAL reader even
+  // though this channel has always been INSERT-only. The beacon table is written once per
+  // content_outputs INSERT and carries only id/workspace/run — never the content jsonb.
+  //
+  // Delivery boundary: browser realtime runs as `authenticated`, so Supabase evaluates
+  // `content_output_feed_signals_select` PER EVENT (mirrors content_outputs_select_own /
+  // ENG-40: is_staff / workspace-owner / run-owner). A colleague's or cron automation's INSERT
+  // still reaches an authorized staff co-viewer; the refetch goes through the actor-client feed
+  // route. No leak: the policy fails closed for non-members even against a forged filter.
   useEffect(() => {
     // Coalesce a burst of INSERTs (one cron cycle can land several automation outputs at once)
     // into ONE feed refetch — a raw per-event bump refetches page 1 per event per open tab.
@@ -165,7 +180,7 @@ export function WorkspaceProvider({
         {
           event: 'INSERT',
           schema: 'public',
-          table: 'content_outputs',
+          table: 'content_output_feed_signals',
           filter: `client_workspace_id=eq.${workspaceId}`,
         },
         scheduleFeedBump,
@@ -222,13 +237,13 @@ export function WorkspaceProvider({
   // ─── Keeping the awaiting-review count honest (R4) ───
   //
   // Three signals already bump `feedRefreshKey` — the chat's SSE turn end, the debounced realtime
-  // content_outputs INSERT, and useInFlightRunWatcher's adoption. All three mean WORK ARRIVED. None
-  // of them observes a DECISION: the realtime subscription is INSERT-only by deliberate design
-  // (see the channel above) and a review is an UPDATE. So arrivals are covered here, the viewer's
-  // own decisions are covered by ContentFeed calling refreshWorkspaceStats directly, and what is
-  // left — a decision taken in another tab, by a colleague, or on desktop — is covered by the
-  // interval below. That interval is the MECHANISM for those, not a backstop; deleting it as
-  // redundant would leave the count wrong until the next arrival.
+  // content_output_feed_signals INSERT (ENG-619), and useInFlightRunWatcher's adoption. All three
+  // mean WORK ARRIVED. None of them observes a DECISION: the realtime subscription is INSERT-only
+  // by deliberate design (see the channel above) and a review is an UPDATE. So arrivals are covered
+  // here, the viewer's own decisions are covered by ContentFeed calling refreshWorkspaceStats
+  // directly, and what is left — a decision taken in another tab, by a colleague, or on desktop —
+  // is covered by the interval below. That interval is the MECHANISM for those, not a backstop;
+  // deleting it as redundant would leave the count wrong until the next arrival.
   useEffect(() => {
     if (feedRefreshKey === 0) return
     refreshWorkspaceStats()
@@ -265,8 +280,17 @@ export function WorkspaceProvider({
     }
   }, [refreshWorkspaceStats])
 
-  useInFlightRunWatcher({
+  const { runs: activeRuns, requestPoll: wakeActiveRuns } = useActiveRunsPoller({
     workspaceId: workspace.id,
+    keepAlive: pendingGeneration,
+  })
+  const activeRunsValue = useMemo(
+    () => ({ runs: activeRuns, wakeActiveRuns }),
+    [activeRuns, wakeActiveRuns],
+  )
+
+  useInFlightRunWatcher({
+    runs: activeRuns,
     onGenerationLanded: bumpFeedRefresh,
     setPendingGeneration: adoptRunGeneration,
   })
@@ -292,7 +316,7 @@ export function WorkspaceProvider({
         refreshWorkspaceStats,
       }}
     >
-      {children}
+      <ActiveRunsContext.Provider value={activeRunsValue}>{children}</ActiveRunsContext.Provider>
     </WorkspaceContext.Provider>
   )
 }
@@ -301,6 +325,14 @@ export function useWorkspace() {
   const ctx = useContext(WorkspaceContext)
   if (!ctx) {
     throw new Error('useWorkspace must be used within a WorkspaceProvider')
+  }
+  return ctx
+}
+
+export function useActiveRuns() {
+  const ctx = useContext(ActiveRunsContext)
+  if (!ctx) {
+    throw new Error('useActiveRuns must be used within a WorkspaceProvider')
   }
   return ctx
 }
