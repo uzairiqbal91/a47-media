@@ -127,6 +127,17 @@ describe('production task stream route', () => {
     expect(mocks.getRun).not.toHaveBeenCalled()
   })
 
+  it.each([
+    [null, 404, 'Task not found'],
+    [{ id: taskId, conversation_id: 'conv-1', external_run_id: null }, 409, 'Task workflow has not started'],
+  ])('preserves missing and unstarted task responses', async (task, status, error) => {
+    mocks.maybeSingle.mockResolvedValue({ data: task, error: null })
+    const response = await get('')
+    expect(response.status).toBe(status)
+    expect(await response.json()).toEqual({ error })
+    expect(mocks.getRun).not.toHaveBeenCalled()
+  })
+
   it('maps the A47 task id to the private vendor run and never exposes the vendor id', async () => {
     const response = await get('?startIndex=-50')
 

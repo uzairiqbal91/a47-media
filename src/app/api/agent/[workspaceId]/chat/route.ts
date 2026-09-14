@@ -1,6 +1,3 @@
-import { createModelCallToUIChunkTransform } from '@ai-sdk/workflow'
-import { createUIMessageStreamResponse } from 'ai'
-import { getRun } from 'workflow/api'
 import { z, ZodError } from 'zod'
 
 import { AGENT_BUSY_CODE } from '@/lib/agent/client/chat-send-errors'
@@ -10,7 +7,7 @@ import {
   MAX_CHAT_ATTACHMENTS_PER_TURN,
   type ChatAttachmentRef,
 } from '@/lib/agent/chat-attachments'
-import { stampFinishReason } from '@/lib/agent/durable/ui-stream-finish'
+import { createDurableUIStreamResponse } from '@/lib/agent/durable/ui-stream-response'
 import { createClient } from '@/lib/supabase/server'
 import { resolveChatAttachmentReference } from '@/lib/workspace/workspace-references'
 import {
@@ -159,21 +156,9 @@ export async function POST(
       ...(attachments.length > 0 ? { attachments } : {}),
     })
     const dispatch = await dispatchAgentTask(task.id)
-    const readable = getRun(dispatch.runId).getReadable({ startIndex: -50 })
-
-    return createUIMessageStreamResponse({
-      // ENG-424: without this the closing chunk carries no `finishReason`, so the panel reads
-      // every completed turn as one that was cut off and spends a reconnect on it.
-      stream: readable
-        .pipeThrough(createModelCallToUIChunkTransform())
-        .pipeThrough(stampFinishReason()),
-      headers: {
-        'x-workflow-run-id': task.id,
-        'x-a47-agent-task-id': task.id,
-        'x-a47-task-id': task.id,
-        'x-a47-conversation-id': task.conversationId,
-        'x-a47-agent-task-created': String(task.created),
-      },
+    return await createDurableUIStreamResponse({
+      mode: 'initial', runId: dispatch.runId, taskId: task.id,
+      conversationId: task.conversationId, created: task.created,
     })
   } catch (error) {
     const status = errorStatus(error)
