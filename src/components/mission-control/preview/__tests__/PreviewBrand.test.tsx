@@ -1,0 +1,44 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { PreviewBrand } from '../PreviewBrand'
+import { PREVIEW_CLIENTS } from '@/lib/mission-control/preview/fixtures'
+import { PreviewSessionProvider, usePreviewSession } from '../PreviewSessionProvider'
+
+let session: ReturnType<typeof usePreviewSession>
+const fetchGuard = vi.fn(() => { throw new Error('Preview brand must not call fetch') })
+beforeEach(() => { fetchGuard.mockClear(); vi.stubGlobal('fetch', fetchGuard) })
+afterEach(() => { cleanup(); expect(fetchGuard).not.toHaveBeenCalled(); vi.unstubAllGlobals() })
+
+it('saves voice and audience only to the visual session draft with success feedback', async () => {
+  const originalBrand = structuredClone(PREVIEW_CLIENTS[0].brand)
+  function Capture() { session = usePreviewSession(); return <PreviewBrand clientSlug="meranti-coffee" /> }
+  render(<PreviewSessionProvider><Capture /></PreviewSessionProvider>)
+  expect(screen.getByLabelText('Voice')).toHaveValue(originalBrand.voice)
+  expect(screen.getByLabelText('Audience')).toHaveValue(originalBrand.audience)
+  fireEvent.change(screen.getByLabelText('Voice'), { target: { value: 'Friendly and direct.' } })
+  fireEvent.change(screen.getByLabelText('Audience'), { target: { value: 'Weekend home brewers.' } })
+  expect(session.state.brandDrafts['meranti-coffee']).toEqual(originalBrand)
+  fireEvent.click(screen.getByRole('button', { name: 'Save brand setup' }))
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Brand setup saved for this session.'))
+  expect(session.state.brandDrafts['meranti-coffee']).toEqual({ voice: 'Friendly and direct.', audience: 'Weekend home brewers.' })
+  expect(session.state.clients['meranti-coffee'].brand).toEqual(originalBrand)
+  expect(PREVIEW_CLIENTS[0].brand).toEqual(originalBrand)
+  expect(session.state.brandDrafts['lumen-health']).toEqual(PREVIEW_CLIENTS[1].brand)
+})
+
+it('restores saved drafts after switching clients without carrying unsaved edits across clients', async () => {
+  function Capture({ slug }: { slug: 'meranti-coffee' | 'lumen-health' }) {
+    session = usePreviewSession()
+    return <PreviewBrand clientSlug={slug} />
+  }
+  const view = render(<PreviewSessionProvider><Capture slug="meranti-coffee" /></PreviewSessionProvider>)
+  fireEvent.change(screen.getByLabelText('Voice'), { target: { value: 'Saved voice' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save brand setup' }))
+  await screen.findByText('Brand setup saved for this session.')
+  fireEvent.change(screen.getByLabelText('Voice'), { target: { value: 'Unsaved voice' } })
+  view.rerender(<PreviewSessionProvider><Capture slug="lumen-health" /></PreviewSessionProvider>)
+  expect(screen.getByLabelText('Voice')).toHaveValue(PREVIEW_CLIENTS[1].brand.voice)
+  expect(screen.queryByText('Brand setup saved for this session.')).not.toBeInTheDocument()
+  view.rerender(<PreviewSessionProvider><Capture slug="meranti-coffee" /></PreviewSessionProvider>)
+  expect(screen.getByLabelText('Voice')).toHaveValue('Saved voice')
+})
