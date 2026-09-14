@@ -344,6 +344,25 @@ describe('MORNING_SYSTEM_PROMPT — the playbook\'s rules, in the playbook\'s or
 })
 
 describe('morningResponseSchema', () => {
+  it('⚠ accepts the example answer the prompt itself shows — nulls where there is nothing to say', () => {
+    /**
+     * The system prompt's reply example writes `"thin_day_reason": null`, `"risk_note": null` and
+     * `"footage_candidate_id": null`. Until 2026-09-14 the schema said `.optional()` — undefined
+     * allowed, null refused — and every production morning spent a second model call on it: the
+     * first answer failed on fourteen `expected string, received null`, the retry said to leave the
+     * keys out, the second passed. The example and the schema must agree.
+     */
+    const example = JSON.parse(MORNING_SYSTEM_PROMPT.slice(MORNING_SYSTEM_PROMPT.indexOf('{"thin_day": false')).replace(/\[ \.\.\. same shape \.\.\. \]/, '[]'))
+    const parsed = morningResponseSchema.safeParse(example)
+    expect(parsed.success).toBe(true)
+    if (!parsed.success) return
+    // Folded to undefined: nothing downstream learns a new value.
+    expect(parsed.data.thin_day_reason).toBeUndefined()
+    expect(parsed.data.picks[0].risk_note).toBeUndefined()
+    expect(parsed.data.picks[0].footage_candidate_id).toBeUndefined()
+    expect(morningResponseSchema.safeParse({ ...example, parked: [{ candidate_id: 'c11', target_day: null, reason: 'Saturday piece' }] }).success).toBe(true)
+  })
+
   it('refuses a pick with no reason — the reason is the product', () => {
     const parsed = morningResponseSchema.safeParse({
       thin_day: false,

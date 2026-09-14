@@ -199,14 +199,27 @@ const scoreSchema = z.number().int().min(0).max(3)
  * did not ask, and zod's default strip is the right response. What is NOT acceptable is a missing
  * `candidate_id` or a missing `reason` — the first makes the pick unverifiable against the pack and
  * the second leaves the card with nothing for a client to disagree with, which is the product.
+ *
+ * ⚠ The "nothing here" fields ACCEPT `null`, because the prompt's own example answer writes them as
+ * `null` (`"risk_note": null, "footage_candidate_id": null`, `"thin_day_reason": null`). Found
+ * 2026-09-14 the first time a refused answer was recorded (PR #938): every production morning that
+ * day — A47 News, Fintech Futures, THR, Saqib, andre-trungphan — had spent a second model call, and
+ * the first answer's fourteen "issues" were all `expected string, received null` on exactly those
+ * three keys. The model did what the example showed; the schema refused it; the retry told it to
+ * leave the keys out, and the second answer passed. Forty to sixty seconds and a second full-price
+ * call, every morning, for a contradiction between two lines of our own file. `absent` folds
+ * `null` to `undefined` so nothing downstream learns a new value.
  */
+const absent = <T extends z.ZodTypeAny>(schema: T) =>
+  schema.nullish().transform((value) => (value === null ? undefined : value))
+
 export const morningPickSchema = z.object({
   candidate_id: z.string().min(1).max(40),
   headline: z.string().min(1).max(300),
-  angle: z.string().max(2000).optional(),
+  angle: absent(z.string().max(2000)),
   bucket: z.enum(ITEM_BUCKETS),
   format: z.enum(ITEM_FORMATS),
-  slide_count: z.number().int().optional(),
+  slide_count: absent(z.number().int()),
   reason: z.string().min(1).max(2000),
   scores: z.object({
     p1: scoreSchema,
@@ -218,9 +231,9 @@ export const morningPickSchema = z.object({
     p7: scoreSchema,
   }),
   risk_flag: z.boolean(),
-  risk_note: z.string().max(2000).optional(),
+  risk_note: absent(z.string().max(2000)),
   /** Must name a footage candidate from the pack. Required for `clip_reel`; ignored otherwise. */
-  footage_candidate_id: z.string().max(80).optional(),
+  footage_candidate_id: absent(z.string().max(80)),
 })
 export type MorningPick = z.infer<typeof morningPickSchema>
 
@@ -234,13 +247,13 @@ export const morningRejectionSchema = z.object({
 export const morningParkedSchema = z.object({
   candidate_id: z.string().min(1).max(40),
   /** A weekday name or a date. Free text: the card shows it, nothing branches on it. */
-  target_day: z.string().max(60).optional(),
+  target_day: absent(z.string().max(60)),
   reason: z.string().min(1).max(1000),
 })
 
 export const morningResponseSchema = z.object({
   thin_day: z.boolean(),
-  thin_day_reason: z.string().max(1000).optional(),
+  thin_day_reason: absent(z.string().max(1000)),
   picks: z.array(morningPickSchema),
   backups: z.array(morningPickSchema),
   rejected: z.array(morningRejectionSchema),
