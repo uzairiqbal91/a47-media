@@ -31,6 +31,18 @@ const story = (over: Record<string, unknown> = {}) => ({
 const ctx = (stories: unknown[]) => ({ unreported_social: stories })
 
 describe('TodayUnreportedStories', () => {
+  it('⚠ a story the press has, at an outlet the client does not read, says so — and the opening line stops claiming nobody has it (ENG-643)', () => {
+    render(<TodayUnreportedStories context={ctx([story({ reportedBy: { publisher: 'Reuters', url: 'https://www.reuters.com/x', publishedAt: null } }), story({ title: 'Another one', postUrl: 'https://www.instagram.com/p/two/' })])} now={NOW} />)
+
+    expect(screen.getByText(/None of the publications you read has these yet/)).toBeInTheDocument()
+    expect(screen.queryByText(/Nobody has reported these yet/)).not.toBeInTheDocument()
+    const outlet = screen.getByRole('link', { name: 'Reuters' })
+    expect(outlet).toHaveAttribute('href', 'https://www.reuters.com/x')
+    expect(screen.getByText(/not a publication you read, so I cannot make it from there/)).toBeInTheDocument()
+    // Still in the list, still dismissable, still linked to the post: the story did not move.
+    expect(screen.getAllByRole('link', { name: /Open the post/ })).toHaveLength(2)
+  })
+
   it('renders the story, who had it, and a link to the post', () => {
     render(<TodayUnreportedStories context={ctx([story()])} now={NOW} />)
 

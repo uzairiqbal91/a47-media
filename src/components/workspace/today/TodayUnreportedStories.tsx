@@ -134,9 +134,13 @@ export function TodayUnreportedStories({
         </span>
       </div>
 
-      {/* ⚠ Unconditional. See the module docblock — the header alone vouches for a rumour. */}
+      {/* ⚠ Unconditional. See the module docblock — the header alone vouches for a rumour.
+          ENG-643: when the web found one of these at an outlet the client does not read, "nobody
+          has reported these" would be contradicted two lines down by "Reported by Reuters". */}
       <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
-        Nobody has reported these yet. I can’t make them, but you should know they’re happening.
+        {shown.some((story) => story.reportedBy)
+          ? 'None of the publications you read has these yet. I can’t make them from elsewhere, but you should know they’re happening.'
+          : 'Nobody has reported these yet. I can’t make them, but you should know they’re happening.'}
       </p>
 
       <ul className="mt-3 space-y-3">
