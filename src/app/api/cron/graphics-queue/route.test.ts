@@ -9,8 +9,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const drainMock = vi.fn(async () => ({ claimed: 1, rendered: 1, requeued: 0, failed: 0, skipped: 0 }))
+const hasWorkMock = vi.fn(async () => true)
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: async () => ({}) }))
-vi.mock('@/lib/content/graphics-queue', () => ({ drainGraphicsQueue: () => drainMock() }))
+vi.mock('@/lib/content/graphics-queue', () => ({
+  drainGraphicsQueue: () => drainMock(),
+  hasAwaitingGraphics: () => hasWorkMock(),
+}))
 
 import { GET } from './route'
 
@@ -22,6 +26,8 @@ function req(authHeader: string | null) {
 
 beforeEach(() => {
   drainMock.mockClear()
+  hasWorkMock.mockReset()
+  hasWorkMock.mockResolvedValue(true)
   process.env.CRON_SECRET = SECRET
 })
 afterEach(() => {
@@ -45,6 +51,14 @@ describe('GET /api/cron/graphics-queue', () => {
   it('refuses a wrong secret', async () => {
     const res = await GET(req('Bearer not-the-secret'))
     expect(res.status).toBe(401)
+    expect(drainMock).not.toHaveBeenCalled()
+  })
+
+  it('skips the drain when the idle probe finds no awaiting_image row', async () => {
+    hasWorkMock.mockResolvedValue(false)
+    const res = await GET(req(`Bearer ${SECRET}`))
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toMatchObject({ success: true, skipped_idle: true, claimed: 0 })
     expect(drainMock).not.toHaveBeenCalled()
   })
 

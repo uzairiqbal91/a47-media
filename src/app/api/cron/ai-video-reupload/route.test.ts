@@ -106,6 +106,14 @@ function makeClient(opts: {
         return Promise.resolve().then(() => {
           record()
           const status = state.filters.reupload_status
+          const inStatus = state.filters['in:reupload_status'] as string[] | undefined
+          if (state.mode === 'select' && inStatus?.includes('pending')) {
+            const hasWork =
+              (opts.staleIds?.length ?? 0) > 0 ||
+              (opts.expired?.length ?? 0) > 0 ||
+              (opts.pending?.length ?? 0) > 0
+            return { data: hasWork ? [{ id: 'probe' }] : [], error: null }
+          }
           if (state.mode === 'select' && status === 'uploading') {
             return { data: (opts.staleIds ?? []).map((id) => ({ id })), error: null }
           }
@@ -171,11 +179,12 @@ describe('GET ai-video-reupload (ENG-622)', () => {
 
     const res = await GET(req(`Bearer ${SECRET}`))
     expect(res.status).toBe(200)
-    await expect(res.json()).resolves.toEqual({ ok: true, processed: 0 })
+    await expect(res.json()).resolves.toEqual({ ok: true, processed: 0, skipped_idle: true })
 
     expect(ops.filter((o) => o.op === 'update')).toEqual([])
-    // Still probes for stale + expired + pending via SELECT
-    expect(ops.filter((o) => o.op === 'select').length).toBeGreaterThanOrEqual(3)
+    // ENG-624: two existence probes (active reupload + DashScope retry), then exit
+    expect(ops.filter((o) => o.op === 'select').length).toBe(2)
+    expect(ops.every((o) => o.filters.limit === 1 || o.op === 'update')).toBe(true)
   })
 
   it('does not rewrite failed DashScope rows when poll returns no fresh URL', async () => {

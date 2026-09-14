@@ -33,6 +33,7 @@ import {
   type SocialPlatform,
 } from '@/lib/social/post-helpers'
 import { reconcileLostSubmissions } from '@/lib/social/reconcile-lost-submissions'
+import { hasPostformePollWork } from '@/lib/social/postforme-poll-idle'
 
 export const maxDuration = 60
 
@@ -98,6 +99,28 @@ export async function GET(request: NextRequest) {
 
   const serviceClient = await createServiceClient()
   const startedAt = Date.now()
+
+  if (!(await hasPostformePollWork(serviceClient, PFM_PLATFORMS, startedAt))) {
+    console.log('[poll-postforme] skipped_idle')
+    return NextResponse.json({
+      success: true,
+      skipped_idle: true,
+      polled: 0,
+      scanned: 0,
+      completed: 0,
+      failed: 0,
+      stillWaiting: 0,
+      errors: 0,
+      lostSubmissions: {
+        scanned: 0,
+        adopted: 0,
+        confirmedAbsent: 0,
+        stillUnknown: 0,
+        lookupErrors: 0,
+        escalated: 0,
+      },
+    })
+  }
 
   // ENG-536 — resolve submissions whose provider response was LOST before scanning the rows that
   // have a post id, for two reasons. Any row this pass adopts becomes eligible for the ordinary

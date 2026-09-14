@@ -202,6 +202,23 @@ function withQueueMeta(metadata: unknown, next: GraphicsQueueMeta): Record<strin
  * Never throws: one bad run must not stop the tick from draining the next one, and a cron that 500s
  * is a cron nobody notices has stopped working.
  */
+/**
+ * ENG-624 — cheap existence probe before the wide queue select. Fail open toward work.
+ */
+export async function hasAwaitingGraphics(client: SupabaseClient): Promise<boolean> {
+  const { data, error } = await client
+    .from('runs')
+    .select('id')
+    .eq('status', RUN_STATUS_AWAITING_IMAGE)
+    .limit(1)
+
+  if (error) {
+    console.error('[graphics-queue] idle probe failed:', error.message)
+    return true
+  }
+  return (data?.length ?? 0) > 0
+}
+
 export async function drainGraphicsQueue(client: SupabaseClient): Promise<GraphicsQueueResult> {
   const result: GraphicsQueueResult = { claimed: 0, rendered: 0, requeued: 0, failed: 0, skipped: 0, unresolved: 0 }
 

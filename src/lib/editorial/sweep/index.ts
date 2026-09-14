@@ -30,9 +30,10 @@ import { createSweepContext, type SweepContext, type SweepName } from './sweep-c
  * or for finished pieces to stay uncounted; the errors are returned in the response so a red sweep
  * is visible rather than merely quiet.
  *
- * ── Idle minutes (ENG-621) ──
- * Before loading the routine index or entering any sweep, an indexed existence probe answers "is
- * anything due?". Off-peak the response is `{ skipped_idle: true }` and the six sweeps do not run.
+ * ── Idle minutes (ENG-621 / ENG-624) ──
+ * Before loading the routine index or entering any sweep, indexed existence probes answer "is
+ * anything due this minute?". A confirmed/executing plan is not itself work. Off-peak the response
+ * is `{ skipped_idle: true }` and the six sweeps do not run.
  */
 
 export interface EditorialSweepDeps extends ExecutionDispatchDeps, PublishDispatchDeps {}
@@ -55,7 +56,7 @@ export interface EditorialSweepSummary {
   errors: EditorialSweepError[]
   durationMs: number
   /**
-   * ENG-621 — true when indexed probes found nothing due and the six sweeps did not run.
+   * ENG-621 / ENG-624 — true when indexed probes found nothing due this minute and the six sweeps did not run.
    * Present on every response so Vercel cron logs can filter off-peak no-ops.
    */
   skipped_idle: boolean
@@ -90,8 +91,8 @@ export async function runEditorialSweep(
   const startedAtMs = clock()
   const now = options.now ?? new Date()
 
-  // Cheap probes first. A proposed card still inside its silence window is not work for this cron;
-  // entering the sweeps would still pay for a pending-item repair scan of up to 500 rows.
+  // Cheap probes first. A proposed card still inside its silence window, or a confirmed day whose
+  // next slot has not arrived, is not work for this cron.
   if (!(await hasEditorialSweepWork(service, now))) {
     return idleEditorialSweepSummary(now, clock() - startedAtMs)
   }

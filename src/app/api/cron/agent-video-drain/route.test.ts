@@ -28,6 +28,7 @@ function makeServiceClient(rows: unknown[]) {
   b.select = () => b
   b.in = (col: string, vals: unknown) => { filters.in[col] = vals; return b }
   b.eq = (col: string, val: unknown) => { filters.eq[col] = val; return b }
+  b.like = () => b
   b.not = () => b
   b.order = () => b
   b.limit = async () => ({ data: rows, error: null })
@@ -77,6 +78,20 @@ describe('GET agent-video-drain', () => {
     expect(renderMock).toHaveBeenCalledTimes(1)
     expect(reconcileMock).toHaveBeenCalledTimes(1)
     expect((renderMock.mock.calls[0][0] as Record<string, unknown>).actorUserId).toBe('pub-1')
+  })
+
+  it('skips reclaim/render when the idle probe finds nothing drainable', async () => {
+    serviceClient = makeServiceClient([])
+    const res = await GET(req(`Bearer ${SECRET}`))
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toMatchObject({
+      processed: 0,
+      skipped_idle: true,
+      stitchReverted: 0,
+      items: [],
+    })
+    expect(reclaimMock).not.toHaveBeenCalled()
+    expect(renderMock).not.toHaveBeenCalled()
   })
 
   it('a per-item render throw is isolated (still 200, reconcile of that item skipped, watchdog still ran)', async () => {

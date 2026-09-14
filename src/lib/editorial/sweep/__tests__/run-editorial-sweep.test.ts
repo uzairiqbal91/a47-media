@@ -141,6 +141,33 @@ describe('one tick of the editorial sweep (ENG-534 + ENG-537)', () => {
     expect(db.rows('editorial_routine_runs')).toHaveLength(0)
   })
 
+  it('skips idle minutes while a confirmed plan is waiting for a later slot', async () => {
+    const db = buildDb({
+      plans: [planRow({ status: 'confirmed', confirmation_kind: 'silence' })],
+      items: [
+        itemRow({
+          id: 'item-1',
+          execution_status: 'made',
+          slot_at: '2026-09-06T18:00:00.000Z',
+          decision: 'keep',
+          auto_approved: true,
+        } as never),
+      ],
+    })
+    const deps = {
+      runAgentTurn: vi.fn(async (_params: RunWorkspaceAgentTurnParams) => okTurn),
+      publish: vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) => okPublish),
+    }
+
+    const summary = await runEditorialSweep(fakeClient(db), { now: NOW, clock: () => 0, deps })
+
+    expect(summary.skipped_idle).toBe(true)
+    expect(summary.deadline).toBeNull()
+    expect(deps.runAgentTurn).not.toHaveBeenCalled()
+    expect(deps.publish).not.toHaveBeenCalled()
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'made' })
+  })
+
   it('does not idle-skip when a proposed plan is past its deadline', async () => {
     const db = buildDb({ plans: [planRow()], items: [itemRow({ id: 'item-1' } as never)] })
     const deps = {

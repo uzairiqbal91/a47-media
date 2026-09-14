@@ -5,6 +5,7 @@ import {
   hasGoogleNonterminalJobs,
   hasPendingUnsubmittedJobs,
   hasProviderProcessingPolls,
+  hasReuploadWork,
   hasUsageSettlementWork,
 } from '@/lib/ai/video-generation-idle'
 
@@ -39,6 +40,10 @@ function makeClient(opts: {
       }
       b.is = (col: string, val: unknown) => {
         filters[`is:${col}`] = val
+        return b
+      }
+      b.gt = (col: string, val: unknown) => {
+        filters[`gt:${col}`] = val
         return b
       }
       b.limit = (n: number) => {
@@ -106,6 +111,21 @@ describe('video-generation idle probes (ENG-623)', () => {
     expect(ops[0].filters).toMatchObject({
       provider: 'google',
       'in:status': ['pending', 'processing', 'downloading'],
+      limit: 1,
+    })
+  })
+
+  it('reupload probe is false when no pending/uploading/retry rows exist', async () => {
+    const { client, ops } = makeClient({ rows: [] })
+    expect(await hasReuploadWork(client, new Date('2026-09-14T00:00:00.000Z'))).toBe(false)
+    expect(ops[0]).toMatchObject({
+      columns: 'id',
+      filters: { 'in:reupload_status': ['pending', 'uploading'], limit: 1 },
+    })
+    expect(ops[1].filters).toMatchObject({
+      provider: 'dashscope',
+      reupload_status: 'failed',
+      status: 'completed',
       limit: 1,
     })
   })

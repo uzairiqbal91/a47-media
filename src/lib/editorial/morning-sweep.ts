@@ -28,10 +28,11 @@ import { STALE_PLANNING_MS } from './types'
  * that has already planned today. If it were the guard, a crash between the stamp and the claim
  * would lose the day; because the claim is the guard, a lost stamp costs one wasted read.
  *
- * ── Idle minutes (ENG-621) ──
- * Before the reaper loop and before any morning run, a thin stale-planning existence check plus the
- * active-routine due filter decide whether this minute has work. Off-peak the response carries
- * `skipped_idle: true` and no plan claim is attempted.
+ * ── Idle minutes (ENG-621 / ENG-624) ──
+ * Before the reaper loop and before any morning run, a thin stale-planning existence check plus a
+ * schedule-only due probe decide whether this minute has work. The full routine projection loads
+ * only when something is due. Off-peak the response carries `skipped_idle: true` and no plan claim
+ * is attempted.
  */
 
 /** Total wall-clock the sweep may use. The route's `maxDuration` is 300; this leaves the margin. */
@@ -109,11 +110,14 @@ export async function runMorningSweep(
   // fuller select when there is nothing stuck — the common off-peak case.
   const hasStale = await hasStalePlanning(client, now)
 
-  const routines = await listActiveRoutines(client)
-  const due = routines.filter((routine) => isDueThisMinute(routine, now))
-  summary.considered = due.length
+  // Schedule-only columns + archived-workspace inner join. The full ROUTINE_COLUMNS projection
+  // (format prefs, off-limits, platforms, …) loads only when a hint is actually due.
+  const dueHintIds = (await listActiveRoutineDueHints(client))
+    .filter((routine) => isDueThisMinute(routine, now))
+    .map((routine) => routine.id)
+  summary.considered = dueHintIds.length
 
-  if (!hasStale && due.length === 0) {
+  if (!hasStale && dueHintIds.length === 0) {
     summary.skipped_idle = true
     return summary
   }
@@ -124,6 +128,13 @@ export async function runMorningSweep(
   if (hasStale) {
     summary.reaped = await reapStalePlanning(client, now)
   }
+
+  if (dueHintIds.length === 0) {
+    return summary
+  }
+
+  const dueHintSet = new Set(dueHintIds)
+  const due = (await listActiveRoutines(client)).filter((routine) => dueHintSet.has(routine.id))
 
   for (const routine of due) {
     if (clock() - startedAt > SWEEP_BUDGET_MS - MIN_MS_PER_ROUTINE) {
@@ -154,6 +165,33 @@ export async function runMorningSweep(
   }
 
   return summary
+}
+
+/** Schedule columns only — enough for `isDueThisMinute` without the full routine projection. */
+const DUE_HINT_COLUMNS = 'id, status, timezone, morning_time, last_morning_run_date'
+
+type RoutineDueHint = Pick<
+  EditorialRoutineRow,
+  'id' | 'status' | 'timezone' | 'morning_time' | 'last_morning_run_date'
+>
+
+/**
+ * ENG-624 — cheap due-probe before plan work. Same archived-workspace inner join as
+ * `listActiveRoutines`, but only the five columns the due filter reads.
+ */
+async function listActiveRoutineDueHints(client: SupabaseClient): Promise<RoutineDueHint[]> {
+  const { data, error } = await client
+    .from('editorial_routines')
+    .select(`${DUE_HINT_COLUMNS}, client_workspaces!inner(archived_at)`)
+    .eq('status', 'active')
+    .is('client_workspaces.archived_at', null)
+
+  if (error) throw new Error(`editorial_routines due-hint list failed: ${error.message}`)
+
+  return ((data ?? []) as (RoutineDueHint & { client_workspaces?: unknown })[]).map((row) => {
+    const { client_workspaces: _joined, ...hint } = row
+    return hint
+  })
 }
 
 /**
@@ -205,7 +243,10 @@ function countOutcome(summary: MorningSweepSummary, outcome: MorningRunOutcome):
  * comparing it against a UTC "today" would let a Gulf routine skip its own morning for the four
  * hours either side of midnight.
  */
-export function isDueThisMinute(routine: EditorialRoutineRow, now: Date): boolean {
+export function isDueThisMinute(
+  routine: Pick<EditorialRoutineRow, 'status' | 'timezone' | 'morning_time' | 'last_morning_run_date'>,
+  now: Date,
+): boolean {
   if (routine.status !== 'active') return false
   if (!isMorningWindow(routine, now)) return false
   return routine.last_morning_run_date !== localDateFor(routine, now)

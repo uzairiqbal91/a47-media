@@ -4,9 +4,11 @@ import vercelConfig from '../../../../../vercel.json'
 const reconcileMock = vi.fn(async () => [
   { taskId: 'task-1', action: 'dispatch_task', outcome: 'repaired' },
 ])
+const hasCandidatesMock = vi.fn(async () => true)
 
 vi.mock('@/lib/agent/durable/reconciler', () => ({
   reconcileAgentTasks: (arg: unknown) => (reconcileMock as unknown as (value: unknown) => unknown)(arg),
+  hasReconcilerCandidates: () => hasCandidatesMock(),
 }))
 
 import { GET } from './route'
@@ -19,6 +21,7 @@ function req(authHeader: string | null) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  hasCandidatesMock.mockResolvedValue(true)
   process.env.CRON_SECRET = SECRET
 })
 
@@ -53,8 +56,20 @@ describe('GET /api/cron/agent-reconcile', () => {
       repaired: 1,
       escalated: 0,
       unchanged: 0,
+      skipped_idle: false,
       results: [{ taskId: 'task-1', action: 'dispatch_task', outcome: 'repaired' }],
     })
+  })
+
+  it('skips reconciliation when the idle probe finds no candidates', async () => {
+    hasCandidatesMock.mockResolvedValueOnce(false)
+
+    const response = await GET(req(`Bearer ${SECRET}`))
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(reconcileMock).not.toHaveBeenCalled()
+    expect(body).toMatchObject({ processed: 0, skipped_idle: true, results: [] })
   })
 
   it('is registered as a once-per-minute Vercel cron', () => {

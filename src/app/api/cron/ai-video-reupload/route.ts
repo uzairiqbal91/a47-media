@@ -12,6 +12,7 @@ import { downloadAndUploadVideo, deleteVideoFromStorage } from '@/lib/storage/up
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { pollWanJob } from '@/lib/ai/dashscope-video-provider'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
+import { hasReuploadWork } from '@/lib/ai/video-generation-idle'
 
 export const maxDuration = 120
 
@@ -32,6 +33,11 @@ export async function GET(request: NextRequest) {
   }
 
   const serviceClient = await createServiceClient()
+
+  if (!(await hasReuploadWork(serviceClient))) {
+    console.log('[reupload] skipped_idle')
+    return NextResponse.json({ ok: true, processed: 0, skipped_idle: true })
+  }
 
   // ENG-622: probe with SELECT before UPDATE. PostgREST still records an UPDATE in
   // pg_stat_statements when zero rows match — every empty cron tick was paying that tax twice.

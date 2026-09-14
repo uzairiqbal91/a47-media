@@ -37,6 +37,9 @@ export async function GET(request: Request) {
 
   const client = await createServiceClient()
   const summary = await runMorningSweep(client)
+  if (summary.skipped_idle) {
+    console.log('[editorial-morning] skipped_idle')
+  }
 
   return NextResponse.json(summary)
 }

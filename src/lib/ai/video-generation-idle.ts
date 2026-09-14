@@ -90,3 +90,35 @@ export async function hasGoogleNonterminalJobs(client: SupabaseClient): Promise<
       .limit(1),
   )
 }
+
+const REUPLOAD_ACTIVE = ['pending', 'uploading'] as const
+
+/**
+ * ENG-624 — ai-video-reupload has work: a pending/uploading transfer, or a DashScope failed
+ * row still inside the 7-day URL-retry window.
+ */
+export async function hasReuploadWork(client: SupabaseClient, now: Date = new Date()): Promise<boolean> {
+  const active = await probeExists(
+    'reupload-active',
+    client
+      .from('ai_video_generations')
+      .select('id')
+      .in('reupload_status', [...REUPLOAD_ACTIVE])
+      .limit(1),
+  )
+  if (active) return true
+
+  const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString()
+  return probeExists(
+    'reupload-dashscope-retry',
+    client
+      .from('ai_video_generations')
+      .select('id')
+      .eq('provider', 'dashscope')
+      .eq('reupload_status', 'failed')
+      .eq('status', 'completed')
+      .not('external_task_id', 'is', null)
+      .gt('completed_at', sevenDaysAgo)
+      .limit(1),
+  )
+}
