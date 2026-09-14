@@ -363,7 +363,7 @@ describe('R29 — no operator-facing string says approval unlocks', () => {
     // subject is a page under `mission-control/onboard/` — the path itself co-occurs "onboard" with
     // the "guideline" and "approv*" its assertions name, in an IDENTIFIER no rewording can avoid.
     // The shipped copy is scanned as normal and is clean.
-    'src/app/mission-control/onboard/__tests__/guideline-approval-banner.test.tsx',
+    'src/app/mission-control/(staff)/onboard/__tests__/guideline-approval-banner.test.tsx',
   ])
 
   /**

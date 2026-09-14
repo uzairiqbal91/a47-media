@@ -51,7 +51,7 @@ describe('the Definitive badge describes the displayed version', () => {
   it('the page actually compares IDENTITY, not mere existence', () => {
     // Guards the gap between the rule above and the page that has to apply it.
     const src = readFileSync(
-      join(process.cwd(), 'src/app/mission-control/onboard/[workspaceId]/page.tsx'),
+      join(process.cwd(), 'src/app/mission-control/(staff)/onboard/[workspaceId]/page.tsx'),
       'utf8',
     )
     expect(src).toContain('masterLensDefinitiveSet = masterLens?.versionId === approvedResolution.version.id')

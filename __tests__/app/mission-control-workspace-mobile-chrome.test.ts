@@ -21,7 +21,8 @@ function read(path: string): string {
 }
 
 const LAYOUTS = [
-  ['Mission Control', 'src/app/mission-control/layout.tsx'],
+  ['Mission Control staff', 'src/app/mission-control/(staff)/layout.tsx'],
+  ['Mission Control preview', 'src/app/mission-control/preview/layout.tsx'],
   ['workspace', 'src/app/w/[workspaceId]/layout.tsx'],
 ] as const
 
@@ -162,10 +163,33 @@ describe('AppToaster — the toast config all three bottom-bar shells share', ()
     // The extraction is only worth anything if nobody keeps a private copy.
     for (const layout of [
       'src/app/dashboard/layout.tsx',
-      'src/app/mission-control/layout.tsx',
+      'src/app/mission-control/(staff)/layout.tsx',
+      'src/app/mission-control/preview/layout.tsx',
       'src/app/w/[workspaceId]/layout.tsx',
     ]) {
       expect(read(layout), layout).toMatch(/<AppToaster\s*\/>/)
+    }
+  })
+})
+
+describe('Mission Control preview — isolated creator shell', () => {
+  it('uses creator chrome without live workspace loaders or dashboard redirect guards', () => {
+    const source = read('src/app/mission-control/preview/layout.tsx')
+    expect(source).toMatch(/className="theme-creator flex h-dvh/)
+    expect(source).toContain('<DashboardNav ')
+    expect(source).toContain('<DashboardHeader ')
+    expect(source).not.toMatch(/WorkspaceSidebar|MissionControlHeader|listStaffClientWorkspaces|DashboardRouteGuard/)
+    expect(source).not.toMatch(/createServiceClient|getCreditsWithAutoInit|\.upsert\(|\.insert\(/)
+  })
+
+  it('keeps both credit consumers and mobile chrome inside the credit provider', () => {
+    const source = read('src/app/mission-control/preview/layout.tsx')
+    const providerStart = source.indexOf('<CreditBalanceProvider ')
+    const providerEnd = source.indexOf('</CreditBalanceProvider>')
+    expect(source.indexOf('<CreditBalanceErrorBoundary>')).toBeLessThan(providerStart)
+    for (const component of ['<DashboardNav ', '<DashboardHeader ', '<MobileTabBar ', '<AppToaster ']) {
+      expect(source.indexOf(component)).toBeGreaterThan(providerStart)
+      expect(source.indexOf(component)).toBeLessThan(providerEnd)
     }
   })
 })

@@ -295,7 +295,7 @@ describe('R35 — the confirmation never gates', () => {
     // the ones already stored are preserved. The UI is retired; the data is not.
   ]
 
-  const COMPOSITION_ROOT = 'src/app/mission-control/onboard/[workspaceId]/page.tsx'
+  const COMPOSITION_ROOT = 'src/app/mission-control/(staff)/onboard/[workspaceId]/page.tsx'
 
   const ROOTS = ['src', 'scripts']
 
@@ -413,7 +413,7 @@ describe('R35 is RETIRED — the client-confirmation card is gone from both surf
 
   it('no longer asks the onboarding page to read a confirmation nothing displays', () => {
     const page = readFileSync(
-      join(process.cwd(), 'src/app/mission-control/onboard/[workspaceId]/page.tsx'),
+      join(process.cwd(), 'src/app/mission-control/(staff)/onboard/[workspaceId]/page.tsx'),
       'utf8',
     )
     expect(page).not.toMatch(/clientConfirmation=\{/)

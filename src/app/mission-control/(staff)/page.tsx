@@ -47,9 +47,9 @@ export default async function MissionControlPage() {
 
   if (!user) redirect('/auth/login')
 
-  const { data: isStaff } = await supabase.rpc('is_staff', { uid: user.id })
-
-  if (!isStaff) redirect('/dashboard')
+  const { data: isStaff, error: staffError } = await supabase.rpc('is_staff', { uid: user.id })
+  if (staffError) throw new Error('Unable to verify Mission Control access')
+  if (!isStaff) redirect('/mission-control/preview')
 
   const service = await createServiceClient()
 

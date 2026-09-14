@@ -48,7 +48,7 @@ vi.mock('@/lib/mission-control/roster-compliance', () => ({
 import type { ReactElement } from 'react'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { listExceptions } from '@/lib/mission-control/exceptions'
-import MissionControlPage from '@/app/mission-control/page'
+import MissionControlPage from '@/app/mission-control/(staff)/page'
 import type { LaunchpadModel } from '@/lib/mission-control/launchpad'
 
 type PageProps = {
@@ -307,18 +307,22 @@ describe('/mission-control — access', () => {
     getUser.mockResolvedValue({ data: { user: { id: NON_STAFF } } })
     userRpc.mockResolvedValue({ data: false, error: null })
 
-    await expect(MissionControlPage()).rejects.toThrow('__REDIRECT__:/dashboard')
+    await expect(MissionControlPage()).rejects.toThrow('__REDIRECT__:/mission-control/preview')
 
     expect(createServiceClient).not.toHaveBeenCalled()
+    expect(serviceClient.from).not.toHaveBeenCalled()
+    expect(listExceptions).not.toHaveBeenCalled()
   })
 
-  it('redirects when the is_staff RPC fails — the gate fails closed', async () => {
+  it('throws an infrastructure error when the is_staff RPC fails', async () => {
     getUser.mockResolvedValue({ data: { user: { id: NON_STAFF } } })
     userRpc.mockResolvedValue({ data: null, error: { message: 'connection reset' } })
 
-    await expect(MissionControlPage()).rejects.toThrow('__REDIRECT__:/dashboard')
+    await expect(MissionControlPage()).rejects.toThrow('Unable to verify Mission Control access')
 
     expect(createServiceClient).not.toHaveBeenCalled()
+    expect(serviceClient.from).not.toHaveBeenCalled()
+    expect(listExceptions).not.toHaveBeenCalled()
   })
 
   it('redirects a signed-out visitor to login', async () => {
