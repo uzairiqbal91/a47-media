@@ -2935,6 +2935,7 @@ export type Database = {
           updated_by: string | null
           version: number
           website_url: string | null
+          workspace_kind: string
         }
         Insert: {
           agent_config?: Json | null
@@ -2963,6 +2964,7 @@ export type Database = {
           updated_by?: string | null
           version?: number
           website_url?: string | null
+          workspace_kind?: string
         }
         Update: {
           agent_config?: Json | null
@@ -2991,6 +2993,7 @@ export type Database = {
           updated_by?: string | null
           version?: number
           website_url?: string | null
+          workspace_kind?: string
         }
         Relationships: [
           {
@@ -4318,6 +4321,80 @@ export type Database = {
             foreignKeyName: "lenses_publisher_id_fkey"
             columns: ["publisher_id"]
             referencedRelation: "publishers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      mission_control_preview_mutations: {
+        Row: {
+          committed_revision: number
+          created_at: string
+          mutation_key: string
+          patch: Json
+          session_id: string
+        }
+        Insert: {
+          committed_revision: number
+          created_at?: string
+          mutation_key: string
+          patch: Json
+          session_id: string
+        }
+        Update: {
+          committed_revision?: number
+          created_at?: string
+          mutation_key?: string
+          patch?: Json
+          session_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "mission_control_preview_mutations_session_id_fkey"
+            columns: ["session_id"]
+            referencedRelation: "mission_control_preview_sessions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      mission_control_preview_sessions: {
+        Row: {
+          actor_user_id: string
+          created_at: string
+          expires_at: string
+          id: string
+          revision: number
+          seed_version: string
+          state: Json
+          updated_at: string
+          workspace_id: string
+        }
+        Insert: {
+          actor_user_id: string
+          created_at?: string
+          expires_at: string
+          id?: string
+          revision?: number
+          seed_version: string
+          state: Json
+          updated_at?: string
+          workspace_id: string
+        }
+        Update: {
+          actor_user_id?: string
+          created_at?: string
+          expires_at?: string
+          id?: string
+          revision?: number
+          seed_version?: string
+          state?: Json
+          updated_at?: string
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "mission_control_preview_sessions_workspace_id_fkey"
+            columns: ["workspace_id"]
+            referencedRelation: "client_workspaces"
             referencedColumns: ["id"]
           },
         ]
@@ -6798,6 +6875,21 @@ export type Database = {
           balance: number
           billing_id: string
           outcome: string
+        }[]
+      }
+      commit_mission_control_preview_state: {
+        Args: {
+          p_actor_user_id: string
+          p_expected_revision: number
+          p_mutation_key: string
+          p_next_state: Json
+          p_patch: Json
+          p_session_id: string
+        }
+        Returns: {
+          revision: number
+          patch: Json
+          created: boolean
         }[]
       }
       commit_voice_clone_charge: {

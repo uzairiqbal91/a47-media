@@ -1,5 +1,8 @@
 import { z } from 'zod'
 
+export const WORKSPACE_KINDS = ['standard', 'mission_control_preview'] as const
+export type WorkspaceKind = (typeof WORKSPACE_KINDS)[number]
+
 // ─── Agent Config (stored as JSONB on client_workspaces) ───
 
 export const agentConfigSchema = z.object({
