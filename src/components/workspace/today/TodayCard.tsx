@@ -25,6 +25,7 @@ import {
   readUnverifiedSocialCount,
   statusLine,
 } from './today-copy'
+import { readThinReason } from '@/lib/editorial/morning-pack'
 import { useTodayPlan } from './useTodayPlan'
 import { TodayResearchReceipt } from './TodayResearchReceipt'
 import { TodayUnreportedStories } from './TodayUnreportedStories'
@@ -370,7 +371,7 @@ export function TodayCard({
    *
    * Only `nothing_worth_posting` means "we read them and none of it fit".
    */
-  const thinReason = (plan?.context as { thin_reason?: string } | null)?.thin_reason
+  const thinReason = readThinReason(plan?.context)
   const thinRunIsAboutCoverage = thinReason === 'nothing_worth_posting'
   /**
    * ENG-611 — the feeds have not been OPENED yet. A first card made the moment setup is saved
@@ -767,7 +768,9 @@ export function TodayCard({
                   </span>
                   <span className="flex-1 text-muted-foreground">
                     {entry.thinDay || entry.status === 'empty'
-                      ? 'Nothing worth posting'
+                      ? entry.thinReason === 'feeds_not_yet_read'
+                        ? 'Sources not read yet'
+                        : 'Nothing worth posting'
                       : `${entry.pieces} ${entry.pieces === 1 ? 'piece' : 'pieces'}`}
                     {entry.confirmationKind === 'silence'
                       ? ' · nobody answered'

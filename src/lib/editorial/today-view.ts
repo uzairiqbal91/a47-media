@@ -16,6 +16,7 @@ import {
   listPlansForRoutine,
   type PlanWithItems,
 } from './plan-store'
+import { readThinReason } from './morning-pack'
 import { getRoutineForWorkspace } from './routine-store'
 import { isDismissedNow, listStoryDismissals, type StoryDismissal } from './watched-story-dismissals'
 
@@ -73,6 +74,8 @@ export interface TodayHistoryEntry {
   confirmedByName: string | null
   pieces: number
   thinDay: boolean
+  /** ENG-611 — `context.thin_reason`, so the strip can tell a wait from a verdict. Null when unrecorded. */
+  thinReason: ReturnType<typeof readThinReason>
 }
 
 /**
@@ -331,6 +334,7 @@ async function loadHistory(client: SupabaseClient, routineId: string): Promise<T
     confirmedByName: plan.confirmed_by ? names.get(plan.confirmed_by) ?? null : null,
     pieces: counts.get(plan.id) ?? 0,
     thinDay: plan.thin_day,
+    thinReason: readThinReason(plan.context),
   }))
 }
 

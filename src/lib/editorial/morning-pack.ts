@@ -326,6 +326,28 @@ export type ThinPackReason =
 /** How often the ingest cron opens each feed. Quoted to the client, so it lives in one place. */
 export const FEED_INGEST_INTERVAL_MINUTES = 30
 
+/**
+ * The reason a plan's `context` recorded for a thin day, or null when it recorded none. Every
+ * screen that names a thin day picks its words from THIS, never from the English in
+ * `thin_day_reason` — the header, the history strip and the card's own box all read it (ENG-611
+ * found the first two still saying "Nothing worth posting" above a box saying the feeds had never
+ * been opened).
+ */
+export function readThinReason(context: unknown): ThinPackReason | 'model_declined' | null {
+  if (!context || typeof context !== 'object') return null
+  const value = (context as { thin_reason?: unknown }).thin_reason
+  switch (value) {
+    case 'no_feeds':
+    case 'feeds_unreadable':
+    case 'feeds_not_yet_read':
+    case 'nothing_worth_posting':
+    case 'model_declined':
+      return value
+    default:
+      return null
+  }
+}
+
 /** "The Guardian, BBC Business and 2 more" — the not-yet-read feeds, by the names the client typed. */
 function namedFeeds(feeds: readonly MorningFeedRead[]): string {
   const names = feeds.map((feed) => feed.name)

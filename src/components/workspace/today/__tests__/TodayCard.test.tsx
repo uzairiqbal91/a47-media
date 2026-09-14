@@ -1165,6 +1165,7 @@ describe('a run of thin days', () => {
         confirmedByName: null,
         pieces: i < count ? 0 : 3,
         thinDay: i < count,
+        thinReason: i < count ? ('nothing_worth_posting' as const) : null,
       }
     })
 
@@ -1281,7 +1282,10 @@ describe('a run of thin days', () => {
         events: [],
       },
       preview: null,
-      history: thinHistory(5),
+      history: [
+        { ...thinHistory(1)[0], thinReason: 'feeds_not_yet_read' as const },
+        ...thinHistory(5).slice(1),
+      ],
     })
     serve(waiting)
     await renderCard(waiting)
@@ -1289,6 +1293,12 @@ describe('a run of thin days', () => {
     await screen.findByText('Your news sources haven’t been read yet')
     expect(screen.getByText(/added too recently to have been read yet/)).toBeInTheDocument()
     expect(screen.queryByText('Nothing worth posting today')).toBeNull()
+    // The header and the history strip are two MORE renderers of the same day. On production the
+    // first version of this screen sat under a header reading "Nothing worth posting today." and
+    // above a strip row reading "Nothing worth posting" — two statements a client has to compare.
+    expect(screen.getByText('Waiting for the first read of your news sources.')).toBeInTheDocument()
+    expect(screen.queryByText('Nothing worth posting today.')).toBeNull()
+    expect(screen.getByText('Sources not read yet')).toBeInTheDocument()
     expect(screen.queryByText('Your news feeds could not be read')).toBeNull()
     // Five thin days in the history and still no "check which publications you read".
     expect(screen.queryByText(/days running with nothing to post/)).toBeNull()
@@ -1473,9 +1483,9 @@ describe('the history strip', () => {
   it('lists past days with who confirmed them, linking through ?date=', async () => {
     const withHistory = view({
       history: [
-        { planDate: '2026-09-04', status: 'completed', confirmationKind: 'human', confirmedByName: 'Amna', pieces: 3, thinDay: false },
-        { planDate: '2026-09-03', status: 'completed', confirmationKind: 'silence', confirmedByName: null, pieces: 2, thinDay: false },
-        { planDate: '2026-09-02', status: 'empty', confirmationKind: null, confirmedByName: null, pieces: 0, thinDay: true },
+        { planDate: '2026-09-04', status: 'completed', confirmationKind: 'human', confirmedByName: 'Amna', pieces: 3, thinDay: false, thinReason: null },
+        { planDate: '2026-09-03', status: 'completed', confirmationKind: 'silence', confirmedByName: null, pieces: 2, thinDay: false, thinReason: null },
+        { planDate: '2026-09-02', status: 'empty', confirmationKind: null, confirmedByName: null, pieces: 0, thinDay: true, thinReason: 'nothing_worth_posting' },
       ],
     })
     serve(withHistory)
