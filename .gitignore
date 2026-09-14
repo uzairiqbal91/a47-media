@@ -125,3 +125,7 @@ scripts/test-output/**
 # HyperFrames video renders — generated .mp4/.jpg output plus a local Python venv.
 # Render artifacts, not source; keep them out of the repo.
 hyperframes/
+
+# Infra usage snapshots — backups of PROD rows taken before destructive ops (e.g. the 2026-08-30
+# orphan-automation delete). They carry staff emails and live ids; keep them local.
+docs/Infra-usage/
