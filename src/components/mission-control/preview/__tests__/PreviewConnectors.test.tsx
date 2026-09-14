@@ -14,7 +14,7 @@ function Capture({ slug = 'meranti-coffee' }: { slug?: 'meranti-coffee' | 'lumen
 }
 
 it('connects a fictional LinkedIn account without a request or credentials', async () => {
-  render(<PreviewSessionProvider><Capture /></PreviewSessionProvider>)
+  render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   fireEvent.click(screen.getByRole('button', { name: 'Connect LinkedIn' }))
   const dialog = screen.getByRole('dialog')
   expect(within(dialog).getByText(/fictional/i)).toBeInTheDocument()
@@ -30,7 +30,7 @@ it('connects a fictional LinkedIn account without a request or credentials', asy
 })
 
 it('disconnects and reconnects the fixture Instagram account', async () => {
-  render(<PreviewSessionProvider><Capture /></PreviewSessionProvider>)
+  render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   fireEvent.click(screen.getByRole('button', { name: 'Disconnect Instagram' }))
   await waitFor(() => expect(session.state.clients['meranti-coffee'].connectors.instagram).toMatchObject({ connected: false, accountName: null }))
   const instagram = screen.getByRole('region', { name: 'Instagram' })
@@ -42,7 +42,7 @@ it('disconnects and reconnects the fixture Instagram account', async () => {
 })
 
 it('closing the fictional account chooser leaves the connector disconnected', () => {
-  render(<PreviewSessionProvider><Capture /></PreviewSessionProvider>)
+  render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   fireEvent.click(screen.getByRole('button', { name: 'Connect LinkedIn' }))
   fireEvent.click(screen.getByRole('button', { name: 'Close' }))
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -50,9 +50,9 @@ it('closing the fictional account chooser leaves the connector disconnected', ()
 })
 
 it('clears an open chooser when navigating to another client', () => {
-  const view = render(<PreviewSessionProvider><Capture /></PreviewSessionProvider>)
+  const view = render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   fireEvent.click(screen.getByRole('button', { name: 'Connect LinkedIn' }))
-  view.rerender(<PreviewSessionProvider><Capture slug="lumen-health" /></PreviewSessionProvider>)
+  view.rerender(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture slug="lumen-health" /></PreviewSessionProvider>)
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Connect Instagram' }))
   expect(screen.getByRole('button', { name: 'Use @lumenhealth' })).toBeInTheDocument()
@@ -60,7 +60,7 @@ it('clears an open chooser when navigating to another client', () => {
 })
 
 it('restores fixture connections after reset and provider remount', async () => {
-  const view = render(<PreviewSessionProvider><Capture /></PreviewSessionProvider>)
+  const view = render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   fireEvent.click(screen.getByRole('button', { name: 'Connect LinkedIn' }))
   fireEvent.click(screen.getByRole('button', { name: 'Use Meranti Coffee' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
@@ -69,7 +69,7 @@ it('restores fixture connections after reset and provider remount', async () => 
   fireEvent.click(screen.getByRole('button', { name: 'Disconnect Instagram' }))
   await waitFor(() => expect(session.state.clients['meranti-coffee'].connectors.instagram.connected).toBe(false))
   view.unmount()
-  render(<PreviewSessionProvider><Capture /></PreviewSessionProvider>)
+  render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   expect(screen.getByRole('button', { name: 'Connect LinkedIn' })).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Disconnect Instagram' })).toBeInTheDocument()
   expect(screen.getByText('@meranticoffee')).toBeInTheDocument()

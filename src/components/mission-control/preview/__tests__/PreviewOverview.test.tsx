@@ -6,7 +6,7 @@ import { PreviewSessionProvider, usePreviewSession } from '../PreviewSessionProv
 afterEach(cleanup)
 
 it('links every client only into the preview tree', () => {
-  render(<PreviewSessionProvider><PreviewOverview /></PreviewSessionProvider>)
+  render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><PreviewOverview /></PreviewSessionProvider>)
   expect(screen.getByRole('heading', { name: 'Mission Control is coming soon' })).toBeInTheDocument()
   const links = screen.getAllByRole('link', { name: /Open client/i })
   expect(links).toHaveLength(4)
@@ -22,7 +22,7 @@ it('links every client only into the preview tree', () => {
 it('derives overview totals from the current session after a content change', async () => {
   let session!: ReturnType<typeof usePreviewSession>
   function Capture() { session = usePreviewSession(); return <PreviewOverview /> }
-  render(<PreviewSessionProvider><Capture /></PreviewSessionProvider>)
+  render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   const totals = within(screen.getByRole('region', { name: 'At a glance' }))
   expect(totals.getByText('4')).toBeInTheDocument()
   expect(totals.getByText('8')).toBeInTheDocument()

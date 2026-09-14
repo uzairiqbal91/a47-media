@@ -12,8 +12,8 @@ interface PreviewSessionContextValue {
 
 const PreviewSessionContext = createContext<PreviewSessionContextValue | null>(null)
 
-export function PreviewSessionProvider({ children }: { children: React.ReactNode }) {
-  const [state, dispatch] = useReducer(applyPreviewPatch, undefined, createPreviewSessionState)
+export function PreviewSessionProvider({ children, initialStartedAt }: { children: React.ReactNode; initialStartedAt: string }) {
+  const [state, dispatch] = useReducer(applyPreviewPatch, initialStartedAt, (clock) => createPreviewSessionState(new Date(clock)))
   const commitPatch = useCallback(async (patch: PreviewSessionPatch) => { dispatch(patch) }, [])
   const reset = useCallback(() => dispatch({ type: 'session.reset' }), [])
   const value = useMemo(() => ({ state, commitPatch, reset }), [state, commitPatch, reset])

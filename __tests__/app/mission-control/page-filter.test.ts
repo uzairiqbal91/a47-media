@@ -49,6 +49,10 @@ import type { ReactElement } from 'react'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { listExceptions } from '@/lib/mission-control/exceptions'
 import MissionControlPage from '@/app/mission-control/(staff)/page'
+import MissionControlLayout from '@/app/mission-control/(staff)/layout'
+import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
+import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
+import { readFileSync } from 'node:fs'
 import type { LaunchpadModel } from '@/lib/mission-control/launchpad'
 
 type PageProps = {
@@ -91,6 +95,12 @@ const runsChain = {
 }
 
 const userClient = { auth: { getUser }, rpc: userRpc }
+
+vi.mock('@/lib/clients/staff-client-list', () => ({ listStaffClientWorkspaces: vi.fn(async () => ({ isStaff: true, workspaces: [] })) }))
+vi.mock('@/lib/workspace/init-credits', () => ({ getCreditsWithAutoInit: vi.fn(async () => 37) }))
+vi.mock('@/components/workspace/WorkspaceSidebar', () => ({ WorkspaceSidebar: () => null }))
+vi.mock('@/components/mission-control/MissionControlHeader', () => ({ MissionControlHeader: () => null }))
+vi.mock('@/components/analytics/AnalyticsIdentity', () => ({ AnalyticsIdentity: () => null }))
 
 const serviceClient = {
   from: vi.fn((table: string) => {
@@ -303,6 +313,44 @@ describe('/mission-control — the launchpad query', () => {
 })
 
 describe('/mission-control — access', () => {
+  it.each([
+    [false, null, '__REDIRECT__:/mission-control/preview'],
+    [null, { message: 'connection reset' }, 'Unable to verify Mission Control access'],
+  ])('guards both concurrently rendered route boundaries before staff reads (%s)', async (data, error, expected) => {
+    getUser.mockResolvedValue({ data: { user: { id: NON_STAFF } } })
+    userRpc.mockResolvedValue({ data, error })
+    const results = await Promise.allSettled([
+      MissionControlLayout({ children: null }),
+      MissionControlPage(),
+    ])
+    for (const result of results) {
+      expect(result.status).toBe('rejected')
+      if (result.status === 'rejected') expect(result.reason.message).toBe(expected)
+    }
+    expect(listStaffClientWorkspaces).not.toHaveBeenCalled()
+    expect(getCreditsWithAutoInit).not.toHaveBeenCalled()
+    expect(createServiceClient).not.toHaveBeenCalled()
+    expect(listExceptions).not.toHaveBeenCalled()
+  })
+
+  it('retains the staff layout loaders after the successful role check', async () => {
+    asStaff()
+    const from = vi.fn(() => ({ select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), maybeSingle: vi.fn(async () => ({ data: null })) }))
+    vi.mocked(createClient).mockResolvedValue({ ...userClient, from } as never)
+    await MissionControlLayout({ children: null })
+    expect(listStaffClientWorkspaces).toHaveBeenCalledWith(STAFF_A)
+    expect(getCreditsWithAutoInit).toHaveBeenCalledWith(STAFF_A, expect.objectContaining({ auth: { getUser } }))
+    expect(userRpc.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(listStaffClientWorkspaces).mock.invocationCallOrder[0])
+    expect(userRpc.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(getCreditsWithAutoInit).mock.invocationCallOrder[0])
+  })
+
+  it('places the layout redirect before starting parallel staff loaders', () => {
+    const source = readFileSync('src/app/mission-control/(staff)/layout.tsx', 'utf8')
+    const gate = source.indexOf("if (!isStaff) redirect('/mission-control/preview')")
+    expect(gate).toBeGreaterThan(-1)
+    expect(gate).toBeLessThan(source.indexOf('await Promise.all'))
+  })
+
   it('redirects a non-staff user before any service-client lookup', async () => {
     getUser.mockResolvedValue({ data: { user: { id: NON_STAFF } } })
     userRpc.mockResolvedValue({ data: false, error: null })

@@ -14,7 +14,7 @@ function Capture({ slug = 'meranti-coffee' }: { slug?: 'meranti-coffee' | 'lumen
 }
 
 it('disables and enables an automation only in the selected client session', async () => {
-  render(<PreviewSessionProvider><Capture /></PreviewSessionProvider>)
+  render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   const control = screen.getByRole('switch', { name: 'Enable Weekly content ideas' })
   expect(control).toBeChecked()
   fireEvent.click(control)
@@ -27,7 +27,7 @@ it('disables and enables an automation only in the selected client session', asy
 })
 
 it('creates an automation using a trimmed name, catalogue cadence, channel and enabled state', async () => {
-  render(<PreviewSessionProvider><Capture /></PreviewSessionProvider>)
+  render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   fireEvent.click(screen.getByRole('button', { name: 'New automation' }))
   const dialog = screen.getByRole('dialog')
   fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: '  Morning brew ideas  ' } })
@@ -45,7 +45,7 @@ it('creates an automation using a trimmed name, catalogue cadence, channel and e
 })
 
 it('edits all automation fields without creating a duplicate', async () => {
-  render(<PreviewSessionProvider><Capture /></PreviewSessionProvider>)
+  render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   fireEvent.click(screen.getByRole('button', { name: 'Edit Weekly content ideas' }))
   expect(screen.getByLabelText('Name')).toHaveValue('Weekly content ideas')
   expect(screen.getByLabelText('Cadence')).toHaveValue('weekly')
@@ -66,7 +66,7 @@ it.each([
   ['Cadence', 'hourly'],
   ['Channel', 'unknown-channel'],
 ])('rejects invalid %s before saving', (label, value) => {
-  render(<PreviewSessionProvider><Capture /></PreviewSessionProvider>)
+  render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   fireEvent.click(screen.getByRole('button', { name: 'Edit Weekly content ideas' }))
   fireEvent.change(screen.getByLabelText(label), { target: { value } })
   const save = screen.getByRole('button', { name: 'Save automation' })
@@ -77,16 +77,16 @@ it.each([
 })
 
 it('discards an unsaved editor on client navigation', () => {
-  const view = render(<PreviewSessionProvider><Capture /></PreviewSessionProvider>)
+  const view = render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   fireEvent.click(screen.getByRole('button', { name: 'Edit Weekly content ideas' }))
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Unsaved coffee plan' } })
-  view.rerender(<PreviewSessionProvider><Capture slug="lumen-health" /></PreviewSessionProvider>)
+  view.rerender(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture slug="lumen-health" /></PreviewSessionProvider>)
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   expect(screen.queryByText('Unsaved coffee plan')).not.toBeInTheDocument()
 })
 
 it('resets changes and restores fixture automations after provider remount', async () => {
-  const view = render(<PreviewSessionProvider><Capture /></PreviewSessionProvider>)
+  const view = render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   fireEvent.click(screen.getByRole('switch', { name: 'Enable Weekly content ideas' }))
   await waitFor(() => expect(session.state.clients['meranti-coffee'].automations[0].enabled).toBe(false))
   act(() => session.reset())
@@ -96,7 +96,7 @@ it('resets changes and restores fixture automations after provider remount', asy
   fireEvent.click(screen.getByRole('button', { name: 'Save automation' }))
   await screen.findByText('Temporary automation')
   view.unmount()
-  render(<PreviewSessionProvider><Capture /></PreviewSessionProvider>)
+  render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   expect(screen.queryByText('Temporary automation')).not.toBeInTheDocument()
   expect(session.state.clients['meranti-coffee'].automations).toHaveLength(2)
   expect(screen.getByRole('switch', { name: 'Enable Weekly content ideas' })).toBeChecked()

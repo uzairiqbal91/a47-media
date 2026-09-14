@@ -17,7 +17,7 @@ it.each([
   { Component: PreviewClientTabs, trigger: 'Setup' },
 ])('returns keyboard focus to $trigger after Escape', async ({ Component, trigger }) => {
   const user = userEvent.setup()
-  render(<PreviewSessionProvider><Component clientSlug="meranti-coffee" /></PreviewSessionProvider>)
+  render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Component clientSlug="meranti-coffee" /></PreviewSessionProvider>)
   const opener = screen.getByRole('button', { name: trigger })
   await user.click(opener)
   expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement)

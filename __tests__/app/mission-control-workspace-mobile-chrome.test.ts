@@ -184,8 +184,8 @@ describe('Mission Control preview — isolated creator shell', () => {
 
   it('keeps both credit consumers and mobile chrome inside the credit provider', () => {
     const source = read('src/app/mission-control/preview/layout.tsx')
-    const providerStart = source.indexOf('<CreditBalanceProvider ')
-    const providerEnd = source.indexOf('</CreditBalanceProvider>')
+    const providerStart = source.indexOf('<CreditBalanceSnapshotProvider ')
+    const providerEnd = source.indexOf('</CreditBalanceSnapshotProvider>')
     expect(source.indexOf('<CreditBalanceErrorBoundary>')).toBeLessThan(providerStart)
     for (const component of ['<DashboardNav ', '<DashboardHeader ', '<MobileTabBar ', '<AppToaster ']) {
       expect(source.indexOf(component)).toBeGreaterThan(providerStart)

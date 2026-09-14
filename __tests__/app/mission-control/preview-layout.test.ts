@@ -12,7 +12,7 @@ vi.mock('next/navigation', () => ({
 }))
 
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
+import { CreditBalanceSnapshotProvider } from '@/components/credits/CreditBalanceProvider'
 import { DashboardNav } from '@/components/dashboard/DashboardNav'
 import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
 import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
@@ -65,7 +65,7 @@ describe('Mission Control preview layout', () => {
   it('mounts one preview session around route children', async () => {
     const layout = await renderLayout()
 
-    expect(findProps(layout, PreviewSessionProvider)).toMatchObject({ children: 'preview content' })
+    expect(findProps(layout, PreviewSessionProvider)).toMatchObject({ children: 'preview content', initialStartedAt: expect.any(String) })
   })
 
   it('preserves the preview destination at login before reading account data', async () => {
@@ -81,7 +81,7 @@ describe('Mission Control preview layout', () => {
 
     expect(credits.eq).toHaveBeenCalledWith('publisher_id', 'preview-user')
     expect(publishers.eq).toHaveBeenCalledWith('id', 'preview-user')
-    expect(findProps(layout, CreditBalanceProvider)).toMatchObject({ userId: 'preview-user', initialBalance: 37 })
+    expect(findProps(layout, CreditBalanceSnapshotProvider)).toMatchObject({ balance: 37 })
     for (const component of [DashboardNav, DashboardHeader]) {
       expect(findProps(layout, component)).toMatchObject({
         user, publisherName: 'Publisher Name', avatarUrl: '/publisher.png', isStaff: true,
@@ -100,7 +100,7 @@ describe('Mission Control preview layout', () => {
 
     const layout = await renderLayout()
 
-    expect(findProps(layout, CreditBalanceProvider)).toMatchObject({ initialBalance: null })
+    expect(findProps(layout, CreditBalanceSnapshotProvider)).toMatchObject({ balance: null })
     expect(findProps(layout, DashboardHeader)).toMatchObject({
       publisherName: 'Metadata Name', avatarUrl: '/metadata-avatar.png', isStaff: false,
     })

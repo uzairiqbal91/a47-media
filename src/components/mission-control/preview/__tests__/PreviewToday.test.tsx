@@ -8,7 +8,7 @@ afterEach(cleanup)
 it('shows only the current client’s review and scheduled work with preview links', async () => {
   let session!: ReturnType<typeof usePreviewSession>
   function Capture() { session = usePreviewSession(); return <PreviewToday clientSlug="meranti-coffee" /> }
-  render(<PreviewSessionProvider><Capture /></PreviewSessionProvider>)
+  render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   expect(screen.getByRole('heading', { name: 'Today' })).toBeInTheDocument()
   const review = within(screen.getByRole('region', { name: 'Needs review' }))
   const scheduled = within(screen.getByRole('region', { name: 'Scheduled' }))

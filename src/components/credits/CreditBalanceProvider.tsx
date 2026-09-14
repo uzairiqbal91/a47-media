@@ -132,18 +132,19 @@ export function useCreditBalance(): CreditBalanceContextValue {
   return ctx
 }
 
-/**
- * Fallback context used by CreditBalanceErrorBoundary when the provider crashes.
- * Keeps the dashboard functional with a null balance instead of white-screening.
- */
-export function CreditBalanceFallbackProvider({ children }: { children: React.ReactNode }) {
+/** Read-only account snapshot; never subscribes or calls the provisioning credits endpoint. */
+export function CreditBalanceSnapshotProvider({ balance, children }: { balance: number | null; children: React.ReactNode }) {
   const value = useMemo<CreditBalanceContextValue>(
-    () => ({ balance: null, refresh: async () => {} }),
-    []
+    () => ({ balance, refresh: async () => {} }),
+    [balance]
   )
   return (
     <CreditBalanceContext.Provider value={value}>
       {children}
     </CreditBalanceContext.Provider>
   )
+}
+
+export function CreditBalanceFallbackProvider({ children }: { children: React.ReactNode }) {
+  return <CreditBalanceSnapshotProvider balance={null}>{children}</CreditBalanceSnapshotProvider>
 }

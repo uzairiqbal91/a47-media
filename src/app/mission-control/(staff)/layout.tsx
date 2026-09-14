@@ -28,16 +28,17 @@ export default async function MissionControlLayout({
     redirect('/auth/login')
   }
 
+  // Layouts and pages can render concurrently; each gates its own privileged loaders.
+  const { data: isStaff, error: staffError } = await supabase.rpc('is_staff', { uid: user.id })
+  if (staffError) throw new Error('Unable to verify Mission Control access')
+  if (!isStaff) redirect('/mission-control/preview')
+
   // Sidebar client list = the cross-staff Definitive set (same rows the
   // Mission Control main panel renders), NOT a single-owner RLS query. The old
   // `client_workspaces` select here was bound by the owner-only RLS policy AND
   // had no Definitive gate, so the sidebar showed the current user's lens-less
   // workspaces while hiding colleagues' live clients. See `staff-client-list.ts`.
-  // The bar needs to know whether to pin Mission Control. That answer comes back with the sidebar
-  // list rather than from a second `is_staff` round trip: the list already asks the same question to
-  // decide what it may return, and it cannot be inferred from the result — a staff member with no
-  // Definitive-lens clients gets an empty list too.
-  const [{ isStaff, workspaces: sidebarRows }, creditBalance, publisherResult] = await Promise.all([
+  const [{ workspaces: sidebarRows }, creditBalance, publisherResult] = await Promise.all([
     listStaffClientWorkspaces(user.id),
     getCreditsWithAutoInit(user.id, supabase),
     supabase.from('publishers').select('display_name, name').eq('id', user.id).maybeSingle(),

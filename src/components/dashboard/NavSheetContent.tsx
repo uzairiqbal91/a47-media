@@ -82,10 +82,14 @@ export function NavSheetContent({
                       )}
                     >
                       <Icon className="h-5 w-5 flex-shrink-0" aria-hidden="true" />
-                      {showLabels && <span className="whitespace-nowrap">{item.label}</span>}
-                      {showLabels && item.badge && (
-                        <span className="ml-auto rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
-                          {item.badge}
+                      {showLabels && (
+                        <span className="flex min-w-0 flex-col items-start gap-1">
+                          <span className="max-w-full truncate">{item.label}</span>
+                          {item.badge && (
+                            <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                              {item.badge}
+                            </span>
+                          )}
                         </span>
                       )}
                     </Link>

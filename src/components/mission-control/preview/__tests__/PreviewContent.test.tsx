@@ -11,7 +11,7 @@ afterEach(() => { cleanup(); expect(fetchGuard).not.toHaveBeenCalled(); vi.unstu
 
 function setup() {
   function Capture() { session = usePreviewSession(); return <PreviewContent clientSlug="meranti-coffee" /> }
-  render(<PreviewSessionProvider><Capture /></PreviewSessionProvider>)
+  render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
 }
 
 it('filters this client’s content by status and shows an empty search result', () => {

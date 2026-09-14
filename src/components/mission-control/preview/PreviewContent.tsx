@@ -48,7 +48,7 @@ function ContentList({ clientSlug }: { clientSlug: PreviewClientSlug }) {
                 <button type="button" onClick={() => setSelectedId(item.id)} className="min-h-11 text-left text-sm font-medium text-foreground hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{item.title}</button>
                 <p className="text-xs text-muted-foreground">
                   {item.channel === 'linkedin' ? 'LinkedIn' : 'Instagram'}
-                  {item.scheduledFor && <> · <time dateTime={item.scheduledFor}>{new Date(item.scheduledFor).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}</time></>}
+                  {item.scheduledFor && <> · <time dateTime={item.scheduledFor}>{new Date(item.scheduledFor).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' })} UTC</time></>}
                 </p>
               </div>
               <span className="rounded-full bg-muted px-3 py-1 text-xs font-medium text-foreground">{previewStatusLabels[item.status]}</span>

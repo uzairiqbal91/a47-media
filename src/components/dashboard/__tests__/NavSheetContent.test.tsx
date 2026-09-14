@@ -74,6 +74,17 @@ describe('NavSheetContent — simplified navigation', () => {
     expect(screen.queryByText('Preview')).not.toBeInTheDocument()
   })
 
+  it('stacks the badge below a shrinkable label within the 192px sidebar', () => {
+    render(<NavSheetContent isStaff={false} />)
+    const link = screen.getByRole('link', { name: /Mission Control/ })
+    const label = within(link).getByText('Mission Control')
+    const badge = within(link).getByText('Preview')
+    expect(label.parentElement).toBe(badge.parentElement)
+    expect(label.parentElement).toHaveClass('min-w-0', 'flex', 'flex-col', 'items-start')
+    expect(label).toHaveClass('truncate', 'max-w-full')
+    expect(badge).not.toHaveClass('ml-auto')
+  })
+
   it('adds role-correct Mission Control as the fourth primary row', () => {
     render(<NavSheetContent isStaff />)
 

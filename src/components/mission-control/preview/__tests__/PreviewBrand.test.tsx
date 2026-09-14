@@ -12,7 +12,7 @@ afterEach(() => { cleanup(); expect(fetchGuard).not.toHaveBeenCalled(); vi.unstu
 it('saves voice and audience only to the visual session draft with success feedback', async () => {
   const originalBrand = structuredClone(PREVIEW_CLIENTS[0].brand)
   function Capture() { session = usePreviewSession(); return <PreviewBrand clientSlug="meranti-coffee" /> }
-  render(<PreviewSessionProvider><Capture /></PreviewSessionProvider>)
+  render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   expect(screen.getByLabelText('Voice')).toHaveValue(originalBrand.voice)
   expect(screen.getByLabelText('Audience')).toHaveValue(originalBrand.audience)
   fireEvent.change(screen.getByLabelText('Voice'), { target: { value: 'Friendly and direct.' } })
@@ -31,14 +31,14 @@ it('restores saved drafts after switching clients without carrying unsaved edits
     session = usePreviewSession()
     return <PreviewBrand clientSlug={slug} />
   }
-  const view = render(<PreviewSessionProvider><Capture slug="meranti-coffee" /></PreviewSessionProvider>)
+  const view = render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture slug="meranti-coffee" /></PreviewSessionProvider>)
   fireEvent.change(screen.getByLabelText('Voice'), { target: { value: 'Saved voice' } })
   fireEvent.click(screen.getByRole('button', { name: 'Save brand setup' }))
   await screen.findByText('Brand setup saved for this session.')
   fireEvent.change(screen.getByLabelText('Voice'), { target: { value: 'Unsaved voice' } })
-  view.rerender(<PreviewSessionProvider><Capture slug="lumen-health" /></PreviewSessionProvider>)
+  view.rerender(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture slug="lumen-health" /></PreviewSessionProvider>)
   expect(screen.getByLabelText('Voice')).toHaveValue(PREVIEW_CLIENTS[1].brand.voice)
   expect(screen.queryByText('Brand setup saved for this session.')).not.toBeInTheDocument()
-  view.rerender(<PreviewSessionProvider><Capture slug="meranti-coffee" /></PreviewSessionProvider>)
+  view.rerender(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture slug="meranti-coffee" /></PreviewSessionProvider>)
   expect(screen.getByLabelText('Voice')).toHaveValue('Saved voice')
 })
