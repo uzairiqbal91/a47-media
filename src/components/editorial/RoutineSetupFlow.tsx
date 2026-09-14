@@ -40,6 +40,7 @@ import {
   draftFromContext,
   draftToRequestBody,
   draftToReviewInput,
+  followRecommendation,
   restoreRoutineDraft,
   routineDraftIsDirty,
   routineDraftStorageKey,
@@ -187,9 +188,18 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
     }
   }, [context, draft, saved, workspaceId])
 
-  const patch = useCallback((next: Partial<RoutineDraft>) => {
-    setDraft((current) => (current ? { ...current, ...next } : current))
-  }, [])
+  // ENG-610 — a change to the beat chips or the region re-runs the recommendation, and the ticks on
+  // step 2 follow it (see `followRecommendation`); every other field is a plain merge.
+  const patch = useCallback(
+    (next: Partial<RoutineDraft>) => {
+      setDraft((current) => {
+        if (!current) return current
+        const merged = { ...current, ...next }
+        return context ? followRecommendation(current, merged, context) : merged
+      })
+    },
+    [context],
+  )
 
   /**
    * Add a publication through the EXISTING feeds route.

@@ -23,6 +23,7 @@
 
 import { z } from 'zod'
 
+import { ALL_FEED_SUGGESTIONS, recommendFeeds, type RecommendedFeed } from '@/lib/feed/recommend-feeds'
 import type { EditorialRoutineRow } from '@/types/database'
 
 import { AUDIENCE_LABEL_MAX_CHARS, AUDIENCE_REGIONS, type AudienceRegion } from './brand-audience'
@@ -111,34 +112,96 @@ export interface RoutineDraft {
 }
 
 /**
- * A beat that mentions lifestyle or the wider world, so the tier-2 and global feeds start ticked.
+ * ENG-610 — the recommendation for what the DRAFT says, not for what was saved.
  *
- * Pre-ticking every feed would be the wrong default in the expensive direction: the more feeds a
- * workspace reads, the more the same three stories arrive from three angles and crowd a three-piece
- * day. Tier 1 is the papers of record and is always on; the other two groups are on only when the
- * client's own beat says they are relevant, and are one tap away either way.
+ * `context.suggestions` is the server's recommendation for the beat chips and region as they were
+ * when the page loaded. A client who types "football and the Premier League" on step 1 must see The
+ * Guardian's Premier League feed on step 2 before saving anything — so the same pure recommender
+ * runs again here, over the draft. The lens beat and the brand book's publications do not change
+ * between load and save; the chips and the region can.
  */
-const LIFESTYLE_BEAT = /lifestyle|leisure|food|dining|restaurant|travel|event|entertainment|culture|fashion|retail|hospitality|weekend/i
-const GLOBAL_BEAT = /world|global|international|geopolit|foreign|abroad|cross[- ]border|worldwide|overseas/i
-
-/** Which suggestion groups a beat argues for, beyond the always-on tier 1. */
-export function suggestedTiersForBeat(beat: string | null): { tier2: boolean; global: boolean } {
-  const text = beat ?? ''
-  return { tier2: LIFESTYLE_BEAT.test(text), global: GLOBAL_BEAT.test(text) }
+function liveRecommendation(
+  draft: Pick<RoutineDraft, 'primaryBeats' | 'audienceRegion'>,
+  context: RoutineSetupContext,
+): RecommendedFeed[] {
+  return recommendFeeds({
+    region: draft.audienceRegion,
+    beat: context.beat,
+    primaryBeats: draft.primaryBeats,
+    tier1Publications: context.tier1Publications,
+  })
 }
 
-function defaultSuggestionUrls(
-  suggestions: readonly RoutineFeedSuggestionState[],
-  beat: string | null,
-): string[] {
-  const wanted = suggestedTiersForBeat(beat)
-  return suggestions
-    .filter((suggestion) => {
-      if (suggestion.tier === 'tier1') return true
-      if (suggestion.tier === 'tier2') return wanted.tier2
-      return wanted.global
-    })
-    .map((suggestion) => suggestion.feedUrl)
+function recommendedUrls(draft: Pick<RoutineDraft, 'primaryBeats' | 'audienceRegion'>, context: RoutineSetupContext): string[] {
+  return liveRecommendation(draft, context)
+    .filter((feed) => feed.recommended)
+    .map((feed) => feed.feedUrl)
+}
+
+/**
+ * The publications step 2 shows for this draft, in the order it shows them.
+ *
+ * Every feed the server listed stays on the screen — a row the workspace holds cannot be hidden by
+ * a recompute, because this is the screen that switches it off — re-judged by the live
+ * recommendation: recommended with its reason, or not. A feed the live recommendation names that
+ * the server did not (the beat typed after the page loaded) is appended, not yet held by the
+ * workspace; the save adds it from the allowlist like any other ticked suggestion.
+ */
+export function draftSuggestions(draft: RoutineDraft, context: RoutineSetupContext): RoutineFeedSuggestionState[] {
+  const live = liveRecommendation(draft, context)
+  const verdicts = new Map(live.map((feed) => [feed.feedUrl, feed]))
+  const listed = new Set(context.suggestions.map((suggestion) => suggestion.feedUrl))
+
+  const kept = context.suggestions.map((suggestion) => {
+    const verdict = verdicts.get(suggestion.feedUrl)
+    return verdict
+      ? { ...suggestion, recommended: verdict.recommended, reason: verdict.reason, why: verdict.why }
+      : { ...suggestion, recommended: false, reason: suggestion.note, why: 'available' as const }
+  })
+  const added = live
+    .filter((feed) => !listed.has(feed.feedUrl))
+    .map((feed) => ({ ...feed, feedId: null, enabled: false }))
+
+  // Recommended first, in the recommender's order; then the rest, the live ones in its order and
+  // the server-only ones after them in the server's (the sort is stable).
+  const position = new Map(live.map((feed, index) => [feed.feedUrl, index]))
+  const rank = (feed: RoutineFeedSuggestionState): [number, number] => [
+    feed.recommended ? 0 : 1,
+    position.get(feed.feedUrl) ?? live.length,
+  ]
+  return [...kept, ...added].sort((a, b) => {
+    const [groupA, positionA] = rank(a)
+    const [groupB, positionB] = rank(b)
+    return groupA - groupB || positionA - positionB
+  })
+}
+
+/**
+ * The ticks follow the recommendation until the client saves.
+ *
+ * Applied to every draft change and acting only when the beat chips or the region moved: a feed the
+ * new recommendation adds is ticked; one it drops is unticked — unless the workspace already holds
+ * it switched on, which is a choice somebody made and only a tap on step 2 may undo. A feed the
+ * client ticked or unticked by hand is not in either delta and keeps their answer.
+ */
+export function followRecommendation(before: RoutineDraft, after: RoutineDraft, context: RoutineSetupContext): RoutineDraft {
+  const sameBeats =
+    before.primaryBeats.length === after.primaryBeats.length &&
+    before.primaryBeats.every((beat, index) => beat === after.primaryBeats[index])
+  if (sameBeats && before.audienceRegion === after.audienceRegion) return after
+
+  const was = new Set(recommendedUrls(before, context))
+  const now = new Set(recommendedUrls(after, context))
+  const heldOn = new Set(context.suggestions.filter((suggestion) => suggestion.enabled).map((suggestion) => suggestion.feedUrl))
+
+  const ticks = after.suggestionFeedUrls.filter((url) => now.has(url) || !was.has(url) || heldOn.has(url))
+  for (const url of now) if (!was.has(url) && !ticks.includes(url)) ticks.push(url)
+  return { ...after, suggestionFeedUrls: ticks }
+}
+
+/** What starts ticked on a first run: exactly what the server recommended for the loaded state. */
+function defaultSuggestionUrls(suggestions: readonly RoutineFeedSuggestionState[]): string[] {
+  return suggestions.filter((suggestion) => suggestion.recommended).map((suggestion) => suggestion.feedUrl)
 }
 
 /**
@@ -159,7 +222,7 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
   if (!routine) {
     return {
       primaryBeats: [...context.primaryBeats],
-      suggestionFeedUrls: defaultSuggestionUrls(context.suggestions, context.beat),
+      suggestionFeedUrls: defaultSuggestionUrls(context.suggestions),
       customFeedIds: context.customFeeds.filter((feed) => feed.enabled).map((feed) => feed.id),
       offLimits: offLimitsSchema.parse({}),
       offLimitsExtra: context.offLimitsExtra ?? '',
@@ -267,7 +330,10 @@ export function draftForStartOver(context: RoutineSetupContext): RoutineDraft {
     // Carried, not defaulted. See the docblock — this list is a licence record.
     clearedFootage: current?.clearedFootage ?? [],
     // A hand-added publication survives; the SUGGESTED ones go back to the default tick set, which
-    // is what "start again" means for a choice the interview re-asks.
+    // is what "start again" means for a choice the interview re-asks. ENG-610: that set is the
+    // recommendation for the answers a fresh start opens with — no chips, the brand book's region —
+    // not for the chips this reset has just cleared.
+    suggestionFeedUrls: recommendedUrls({ primaryBeats: [], audienceRegion: context.audience.inferred.region }, context),
     customFeedIds: current?.customFeedIds ?? [...fresh.customFeedIds],
   }
 }
@@ -277,7 +343,7 @@ export function draftFeedNames(draft: RoutineDraft, context: RoutineSetupContext
   const wanted = new Set(draft.suggestionFeedUrls)
   const wantedCustom = new Set(draft.customFeedIds)
   return [
-    ...context.suggestions.filter((s) => wanted.has(s.feedUrl)).map((s) => s.name),
+    ...draftSuggestions(draft, context).filter((s) => wanted.has(s.feedUrl)).map((s) => s.name),
     ...context.customFeeds.filter((feed) => wantedCustom.has(feed.id)).map((feed) => feed.name),
   ]
 }
@@ -508,9 +574,13 @@ export function restoreRoutineDraft(
   if (!fields.success) return null
   const kept = fields.data
 
-  // A feed the workspace no longer offers is dropped, never sent: the save would refuse an unknown
-  // suggestion URL, and a custom feed id that has been deleted names nothing.
-  const offered = new Set(context.suggestions.map((suggestion) => suggestion.feedUrl))
+  // A feed nothing offers is dropped, never sent: the save ignores a URL outside its allowlist, and a
+  // custom feed id that has been deleted names nothing. The allowlist is the whole pool, not only
+  // what the server listed — a feed the draft's own beat brought in (ENG-610) is offered too.
+  const offered = new Set([
+    ...context.suggestions.map((suggestion) => suggestion.feedUrl),
+    ...ALL_FEED_SUGGESTIONS.map((suggestion) => suggestion.feedUrl),
+  ])
   const owned = new Set(context.customFeeds.map((feed) => feed.id))
 
   return {

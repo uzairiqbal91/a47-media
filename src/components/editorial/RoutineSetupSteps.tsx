@@ -25,7 +25,7 @@
  * know the viewport.
  */
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Check, Info, Loader2, Plus, X } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
@@ -54,6 +54,7 @@ import {
 import { joinPlainList } from '@/lib/editorial/routine-review'
 import type { RoutineSetupContext } from '@/lib/editorial/routine-setup'
 import {
+  draftSuggestions,
   storableFootageAccounts,
   type ClearedFootageDraft,
   type RoutineDraft,
@@ -480,12 +481,21 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
     })
   }
 
-  // The same three names as the kind picker below, so a client adding a paper is choosing between
-  // the groups they have just read.
-  const groups: { tier: 'tier1' | 'tier2' | 'global'; heading: string; blurb: string }[] = [
-    { tier: 'tier1', heading: 'Main news sources', blurb: 'The dailies your readers already read.' },
-    { tier: 'tier2', heading: 'Lifestyle & listings', blurb: 'Colour and weekend stories, never the lead.' },
-    { tier: 'global', heading: 'World news', blurb: 'For the global slot, when a world story has a local angle.' },
+  // ENG-610 — the list for THIS draft: the beat chips and region as they stand now, not as they
+  // were saved. The recommended ones first, each with its reason; then the rest a tap away, in the
+  // same three groups as the kind picker below so a client adding a paper is choosing between the
+  // groups they have just read.
+  const suggestions = useMemo(() => draftSuggestions(draft, context), [draft, context])
+  const groups: { key: string; heading: string; blurb: string; items: typeof suggestions }[] = [
+    {
+      key: 'recommended',
+      heading: 'Recommended for you',
+      blurb: 'Chosen from your brand book, your beat and where your readers are. Untick anything; add anything below.',
+      items: suggestions.filter((s) => s.recommended),
+    },
+    { key: 'tier1', heading: 'More main news sources', blurb: 'Strong enough to carry a story on their own.', items: suggestions.filter((s) => !s.recommended && s.tier === 'tier1') },
+    { key: 'tier2', heading: 'Lifestyle & listings', blurb: 'Colour and weekend stories, never the lead.', items: suggestions.filter((s) => !s.recommended && s.tier === 'tier2') },
+    { key: 'global', heading: 'World news', blurb: 'For the global slot, when a world story has a local angle.', items: suggestions.filter((s) => !s.recommended && s.tier === 'global') },
   ]
 
   const submitFeed = async () => {
@@ -553,20 +563,20 @@ export function StepReading({ draft, patch, context, onAddFeed }: StepReadingPro
       )}
 
       {groups.map((group) => {
-        const items = context.suggestions.filter((suggestion) => suggestion.tier === group.tier)
-        if (items.length === 0) return null
+        if (group.items.length === 0) return null
         return (
-          <div key={group.tier}>
+          <div key={group.key}>
             <p className="text-sm font-medium text-foreground">{group.heading}</p>
             <p className="mb-3 text-xs text-muted-foreground">{group.blurb}</p>
             <div className="grid gap-2">
-              {items.map((suggestion) => (
+              {group.items.map((suggestion) => (
                 <PickCard
                   key={suggestion.feedUrl}
                   selected={draft.suggestionFeedUrls.includes(suggestion.feedUrl)}
                   onClick={() => toggleSuggestion(suggestion.feedUrl)}
                   title={suggestion.name}
-                  note={suggestion.note}
+                  // A recommended paper carries its reason; the rest carry the catalogue's note.
+                  note={suggestion.recommended ? suggestion.reason : suggestion.note}
                 />
               ))}
             </div>

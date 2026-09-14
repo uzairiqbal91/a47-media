@@ -12,17 +12,19 @@ import {
   draftFeedNames,
   draftForStartOver,
   draftFromContext,
+  draftSuggestions,
   draftToRequestBody,
   draftToReviewInput,
+  followRecommendation,
   restoreRoutineDraft,
   ROUTINE_DRAFT_MAX_AGE_MS,
   routineDraftFingerprint,
   routineDraftIsDirty,
   serializeRoutineDraft,
-  suggestedTiersForBeat,
 } from '../routine-draft'
 import { ROUTINE_DEFAULTS, offLimitsSchema } from '../types'
 import type { RoutineSetupContext } from '../routine-setup'
+import { ALL_FEED_SUGGESTIONS } from '@/lib/feed/recommend-feeds'
 import type { EditorialRoutineRow } from '@/types/database'
 
 const WS = '11111111-1111-1111-1111-111111111111'
@@ -38,6 +40,9 @@ const SUGGESTIONS: RoutineSetupContext['suggestions'] = [
     note: 'The UAE daily.',
     feedId: null,
     enabled: false,
+    recommended: true,
+    reason: 'One of the UAE dailies your readers already read.',
+    why: 'region',
   },
   {
     name: "What's On Dubai",
@@ -48,6 +53,9 @@ const SUGGESTIONS: RoutineSetupContext['suggestions'] = [
     note: 'Listings and lifestyle.',
     feedId: null,
     enabled: false,
+    recommended: false,
+    reason: 'Colour, never the lead.',
+    why: 'available',
   },
   {
     name: 'BBC News — World',
@@ -58,6 +66,9 @@ const SUGGESTIONS: RoutineSetupContext['suggestions'] = [
     note: 'International wire.',
     feedId: null,
     enabled: false,
+    recommended: false,
+    reason: 'International wire.',
+    why: 'available',
   },
 ]
 
@@ -126,22 +137,6 @@ function routine(overrides: Partial<EditorialRoutineRow> = {}): EditorialRoutine
   } as EditorialRoutineRow
 }
 
-describe('suggestedTiersForBeat', () => {
-  it('adds the lifestyle group only when the beat argues for it', () => {
-    expect(suggestedTiersForBeat('UAE business and fintech').tier2).toBe(false)
-    expect(suggestedTiersForBeat('Dubai dining and travel').tier2).toBe(true)
-  })
-
-  it('adds the international wires only when the beat argues for them', () => {
-    expect(suggestedTiersForBeat('UAE retail').global).toBe(false)
-    expect(suggestedTiersForBeat('global markets and cross-border trade').global).toBe(true)
-  })
-
-  it('answers no to both for a workspace with no beat at all', () => {
-    expect(suggestedTiersForBeat(null)).toEqual({ tier2: false, global: false })
-  })
-})
-
 describe('the FIRST RUN — every step opens already answered', () => {
   const draft = draftFromContext(context())
 
@@ -151,9 +146,12 @@ describe('the FIRST RUN — every step opens already answered', () => {
     expect(draft.suggestionFeedUrls).toEqual(['https://kt.example/uae.rss'])
   })
 
-  it('ticks the lifestyle and global groups when the beat asks for them', () => {
-    const wide = draftFromContext(context({ beat: 'Dubai dining, travel and world markets' }))
-    expect(wide.suggestionFeedUrls).toHaveLength(3)
+  it('ticks exactly what the recommender marked, whatever the tier (ENG-610)', () => {
+    // The two beat regexes that used to decide this live in `suggestedTiersForBeat`; the
+    // recommender decides now, per brand, and the draft only reads its verdict.
+    const marked = SUGGESTIONS.map((s, i) => ({ ...s, recommended: i !== 0 }))
+    const wide = draftFromContext(context({ suggestions: marked, beat: 'Dubai dining, travel and world markets' }))
+    expect(wide.suggestionFeedUrls).toEqual([SUGGESTIONS[1].feedUrl, SUGGESTIONS[2].feedUrl])
   })
 
   it('starts with all four topic limits ON', () => {
@@ -645,5 +643,108 @@ describe('the unsaved draft survives leaving the page (ENG-639)', () => {
     const restored = restoreRoutineDraft(serializeRoutineDraft(baseline, ctx, NOW), ctx, baseline, NOW)
     expect(restored).not.toBeNull()
     expect(routineDraftIsDirty(restored!, baseline)).toBe(false)
+  })
+})
+
+/**
+ * ENG-610 — step 2 follows the DRAFT. These run the real recommender over the real pool, on the
+ * Fintech Futures shape (UK, a fintech lens beat, no brand-book publications), because a fixture
+ * spelled the way a reader guesses would check nothing here.
+ */
+describe('draftSuggestions — the list step 2 shows for this draft', () => {
+  const pool = (name: string) => {
+    const found = ALL_FEED_SUGGESTIONS.find((s) => s.name === name)
+    if (!found) throw new Error(`not in the pool: ${name}`)
+    return found
+  }
+  const GUARDIAN_PL = pool('The Guardian (Premier League)').feedUrl
+  const FINEXTRA = pool('Finextra').feedUrl
+  const KHALEEJ = pool('Khaleej Times — UAE').feedUrl
+
+  function fintechFutures(overrides: Partial<RoutineSetupContext> = {}): RoutineSetupContext {
+    // What the server would have listed for the saved state: the recommendation, nothing held yet.
+    const base = context({
+      beat: 'Payments; Banking licences; Stablecoins · Readers: Mid-career product and strategy professionals at banks and fintechs',
+      primaryBeats: ['fintech and digital banking'],
+      audience: {
+        resolved: { region: 'UK', label: 'Product people at banks', source: 'guideline' },
+        inferred: { region: 'UK', label: 'Product people at banks', source: 'guideline' },
+      },
+      suggestions: [],
+      ...overrides,
+    })
+    const draft = draftFromContext(base)
+    return { ...base, suggestions: draftSuggestions(draft, base) }
+  }
+
+  it('⚠ typing "football and the Premier League" on step 1 brings The Guardian\'s Premier League feed, ticked, before any save', () => {
+    const ctx = fintechFutures()
+    const before = draftFromContext(ctx)
+    expect(draftSuggestions(before, ctx).map((s) => s.name)).not.toContain('The Guardian (Premier League)')
+    expect(before.suggestionFeedUrls).toContain(FINEXTRA)
+
+    const after = followRecommendation(before, { ...before, primaryBeats: [...before.primaryBeats, 'football and the Premier League'] }, ctx)
+    const shown = draftSuggestions(after, ctx)
+    const pl = shown.find((s) => s.feedUrl === GUARDIAN_PL)
+    expect(pl?.recommended).toBe(true)
+    expect(pl?.reason).toBe('Covers football — your beat.')
+    expect(pl?.feedId).toBeNull()
+    expect(after.suggestionFeedUrls).toContain(GUARDIAN_PL)
+    // The recommended ones come first, and nothing the server listed has gone missing.
+    expect(shown.findIndex((s) => s.recommended)).toBe(0)
+    for (const listed of ctx.suggestions) expect(shown.some((s) => s.feedUrl === listed.feedUrl), listed.name).toBe(true)
+  })
+
+  it('changing the region moves the ticks with it, and never lists the UAE set for a UK brand', () => {
+    const ctx = fintechFutures()
+    const before = draftFromContext(ctx)
+    const after = followRecommendation(before, { ...before, audienceRegion: 'US' }, ctx)
+    const recommended = draftSuggestions(after, ctx).filter((s) => s.recommended).map((s) => s.name)
+    expect(recommended).toContain('NPR (News)')
+    expect(recommended).not.toContain('BBC News (UK)')
+    expect(after.suggestionFeedUrls).not.toContain(pool('BBC News (UK)').feedUrl)
+    expect(draftSuggestions(before, ctx).map((s) => s.feedUrl)).not.toContain(KHALEEJ)
+  })
+
+  it('a feed the workspace holds switched on stays ticked when the recommendation moves away from it', () => {
+    const base = fintechFutures()
+    const ctx = { ...base, suggestions: base.suggestions.map((s) => (s.feedUrl === pool('BBC News (UK)').feedUrl ? { ...s, feedId: 'row-bbc-uk', enabled: true } : s)) }
+    const before = draftFromContext(ctx)
+    const after = followRecommendation(before, { ...before, audienceRegion: 'US' }, ctx)
+    expect(after.suggestionFeedUrls).toContain(pool('BBC News (UK)').feedUrl)
+  })
+
+  it('the client\'s own tick and untick survive a beat change', () => {
+    const ctx = fintechFutures()
+    const before = draftFromContext(ctx)
+    const cnbc = pool('CNBC (Top news)').feedUrl
+    const handEdited = { ...before, suggestionFeedUrls: [...before.suggestionFeedUrls.filter((u) => u !== FINEXTRA), cnbc] }
+    const after = followRecommendation(handEdited, { ...handEdited, primaryBeats: [...handEdited.primaryBeats, 'football and the Premier League'] }, ctx)
+    expect(after.suggestionFeedUrls).toContain(cnbc)
+    expect(after.suggestionFeedUrls).not.toContain(FINEXTRA)
+  })
+
+  it('a change to any other field leaves the ticks alone', () => {
+    const ctx = fintechFutures()
+    const before = draftFromContext(ctx)
+    const after = followRecommendation(before, { ...before, maxPieces: 1, offLimitsExtra: 'no crypto' }, ctx)
+    expect(after.suggestionFeedUrls).toEqual(before.suggestionFeedUrls)
+  })
+
+  it('the review names a feed the beat brought in, and a restored draft keeps it', () => {
+    const ctx = fintechFutures()
+    const before = draftFromContext(ctx)
+    const after = followRecommendation(before, { ...before, primaryBeats: [...before.primaryBeats, 'football and the Premier League'] }, ctx)
+    expect(draftFeedNames(after, ctx)).toContain('The Guardian (Premier League)')
+    const stored = serializeRoutineDraft(after, ctx, new Date())
+    expect(restoreRoutineDraft(stored, ctx, before, new Date())?.suggestionFeedUrls).toContain(GUARDIAN_PL)
+  })
+
+  it('"start setup again" ticks the recommendation for no chips and the brand book\'s region', () => {
+    const ctx = fintechFutures({ routine: routine() })
+    const fresh = draftForStartOver(ctx)
+    expect(fresh.primaryBeats).toEqual([])
+    expect(fresh.suggestionFeedUrls).toContain(FINEXTRA)
+    expect(fresh.suggestionFeedUrls).not.toContain(GUARDIAN_PL)
   })
 })

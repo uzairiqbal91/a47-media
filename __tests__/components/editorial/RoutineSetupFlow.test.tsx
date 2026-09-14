@@ -39,6 +39,9 @@ const SUGGESTIONS = [
     note: 'The UAE daily most of the team already reads.',
     feedId: null,
     enabled: false,
+    recommended: true,
+    reason: 'One of the UAE dailies your readers already read.',
+    why: 'region',
   },
   {
     name: "What's On Dubai",
@@ -49,6 +52,9 @@ const SUGGESTIONS = [
     note: 'Dubai listings and lifestyle.',
     feedId: null,
     enabled: false,
+    recommended: false,
+    reason: 'Colour, never the lead.',
+    why: 'available',
   },
 ]
 
@@ -535,8 +541,9 @@ describe('every step shows what the platform already knows', () => {
     expect(screen.getByRole('radio', { name: /Main news source/ })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: /Lifestyle & listings/ })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: /World news/ })).toBeInTheDocument()
-    expect(screen.queryByText(/UAE paper of record/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/international wire/i)).not.toBeInTheDocument()
+    // The PICKER, not the page: Al Jazeera's own card calls itself a "second international wire".
+    expect(screen.queryByRole('radio', { name: /UAE paper of record/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('radio', { name: /international wire/i })).not.toBeInTheDocument()
   })
 
   it('says "Added: Bloomberg (Markets), from bloomberg.com" when the catalogue knew the site (ENG-640)', async () => {
@@ -1183,5 +1190,57 @@ describe('leaving before Save keeps the answers (ENG-639)', () => {
       getItem.mockRestore()
       setItem.mockRestore()
     }
+  })
+})
+
+describe('step 2 recommends what to read, from the beat as typed (ENG-610)', () => {
+  const GUARDIAN_PL = 'https://www.theguardian.com/football/premierleague/rss'
+
+  /** Fintech Futures as the server would send it: UK, a fintech beat, no feeds held yet. */
+  function fintechFutures() {
+    return context({
+      beat: 'Payments; Banking licences; Stablecoins · Readers: Mid-career product and strategy professionals at banks and fintechs',
+      primaryBeats: ['fintech and digital banking'],
+      audience: {
+        resolved: { region: 'UK', label: 'Product people at banks', source: 'guideline' },
+        inferred: { region: 'UK', label: 'Product people at banks', source: 'guideline' },
+      },
+      tier1Publications: [],
+      // The server's list is the recommendation for the saved state; the flow re-judges it live.
+      suggestions: [
+        { name: 'Finextra', feedUrl: 'https://www.finextra.com/rss/headlines.aspx', homepageUrl: 'https://www.finextra.com', tier: 'tier1', jurisdiction: 'GLOBAL', note: 'Finextra.', feedId: null, enabled: false, recommended: true, reason: 'Covers fintech and banking — your beat.', why: 'beat' },
+      ],
+    })
+  }
+
+  it('⚠ add "football and the Premier League" on step 1 → The Guardian\'s Premier League feed is on step 2, ticked, with its reason — before any save', async () => {
+    mockFetch(fintechFutures())
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+
+    fireEvent.change(screen.getByLabelText('Anything the beat is missing?'), { target: { value: 'football and the Premier League' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Add$/ }))
+    expect(await screen.findByText('football and the Premier League')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'What to read' })
+    const card = screen.getByText('The Guardian (Premier League)').closest('button')!
+    expect(card).toHaveAttribute('aria-checked', 'true')
+    expect(within(card).getByText('Covers football — your beat.')).toBeInTheDocument()
+    expect(screen.getByText('Finextra').closest('button')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByText(/Khaleej Times/)).not.toBeInTheDocument()
+
+    // And the save asks for it by its allowlisted URL, so the server adds the row.
+    for (const heading of ['Accounts we watch', 'Off limits', 'Formats', 'When']) {
+      fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+      await screen.findByRole('heading', { name: heading })
+    }
+    fireEvent.click(screen.getByRole('button', { name: /^Review$/ }))
+    await screen.findByRole('heading', { name: 'Here is what I will do' })
+    expect(screen.getByText(/Each morning I will read/)).toHaveTextContent('The Guardian (Premier League)')
+    fireEvent.click(screen.getByRole('button', { name: /^Save and start$/ }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true))
+    const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')!
+    expect(JSON.parse(put[1].body as string).suggestion_feed_urls).toContain(GUARDIAN_PL)
   })
 })

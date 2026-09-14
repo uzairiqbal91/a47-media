@@ -350,6 +350,40 @@ describe('saveRoutineSetup — the feed delta', () => {
     expect(result.ok && result.feedChanges).toEqual([{ name: KT.name, action: 'disabled' }])
   })
 
+  it('⚠ a catalogue paper the client pasted long ago, not on this brand’s screen, is NOT switched off by a save that never mentioned it (ENG-610)', async () => {
+    /**
+     * The allowlist is now every catalogue feed. A UAE brand's screen does not list Finextra, so
+     * the client sees their old Finextra row under "Publications you added" and keeps it ticked
+     * there. Deciding per allowlist entry ("Finextra was not in suggestion_feed_urls → disable")
+     * would have switched it off; deciding per row (wanted by URL OR by custom id) keeps it.
+     */
+    vi.mocked(listWorkspaceFeeds).mockResolvedValue([
+      feedRow(KT.feedUrl),
+      feedRow('https://www.finextra.com/rss/headlines.aspx', { id: 'finextra-row', name: 'Finextra' }),
+    ])
+    const { client } = fakeClient()
+    const result = await saveRoutineSetup(client, { ...base, suggestionFeedUrls: [KT.feedUrl], customFeedIds: ['finextra-row'] })
+    expect(result.ok && result.feedChanges).toEqual([])
+    expect(vi.mocked(setWorkspaceFeedEnabled)).not.toHaveBeenCalled()
+
+    // And when the client does untick it there, off it goes — named as they named it.
+    vi.mocked(setWorkspaceFeedEnabled).mockClear()
+    const second = await saveRoutineSetup(client, { ...base, suggestionFeedUrls: [KT.feedUrl], customFeedIds: [] })
+    expect(second.ok && second.feedChanges).toEqual([{ name: 'Finextra', action: 'disabled' }])
+  })
+
+  it('adds a ticked CATALOGUE feed from the allowlist, never from the request (ENG-610)', async () => {
+    vi.mocked(addWorkspaceFeed).mockResolvedValue({ ok: true, feed: feedRow('https://www.finextra.com/rss/headlines.aspx'), discoveredFrom: null, discoveredTitle: null })
+    const { client } = fakeClient()
+    const result = await saveRoutineSetup(client, { ...base, suggestionFeedUrls: ['https://www.finextra.com/rss/headlines.aspx'] })
+    expect(vi.mocked(addWorkspaceFeed).mock.calls[0][1]).toMatchObject({ name: 'Finextra', feedUrl: 'https://www.finextra.com/rss/headlines.aspx', tier: 'tier1', jurisdiction: 'GLOBAL' })
+    expect(result.ok && result.feedChanges).toEqual([{ name: 'Finextra', action: 'added' }])
+    // A URL outside the allowlist is ignored, not fetched.
+    vi.mocked(addWorkspaceFeed).mockClear()
+    await saveRoutineSetup(client, { ...base, suggestionFeedUrls: ['https://attacker.example/feed'] })
+    expect(vi.mocked(addWorkspaceFeed)).not.toHaveBeenCalled()
+  })
+
   it('reports a feed that would not answer WITHOUT failing the interview', async () => {
     // A completed interview thrown away because Gulf News was down for thirty seconds is worse than
     // a save that says so and can be repeated.
@@ -625,6 +659,21 @@ describe('loadRoutineSetupContext', () => {
     const saved = await loadRoutineSetupContext(client, WS)
     expect(saved.audience.resolved).toEqual({ region: 'US', label: 'Traders on Wall Street', source: 'routine' })
     expect(saved.audience.inferred.region).toBe('UK')
+  })
+
+  it('⚠ a catalogue feed the workspace holds is on the screen even when today’s recommendation does not name it (ENG-610)', async () => {
+    // The default fixture is a UAE brand; The Guardian's Premier League feed is nowhere in its
+    // recommendation. A workspace that reads it must still see it here, as a suggestion by slug —
+    // this is the screen that switches it off, and a row cannot be hidden from it.
+    const PL = 'https://www.theguardian.com/football/premierleague/rss'
+    vi.mocked(listWorkspaceFeeds).mockResolvedValue([feedRow(PL, { id: 'pl-row' })])
+    const { client } = fakeClient()
+    const context = await loadRoutineSetupContext(client, WS)
+    const pl = context.suggestions.find((s) => s.feedUrl === PL)
+    expect(pl).toMatchObject({ feedId: 'pl-row', enabled: true, recommended: false, why: 'available' })
+    expect(context.customFeeds).toEqual([])
+    // And the recommended ones still come first.
+    expect(context.suggestions[0]?.recommended).toBe(true)
   })
 
   it('lists a feed that is not a suggestion as a custom feed', async () => {
