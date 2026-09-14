@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
+vi.mock('@/lib/supabase/service', () => ({
+  createServiceClient: vi.fn(async () => ({ from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { execution_profile: 'workspace' }, error: null }) }) }) }) })),
+}))
 
 import { assertTaskNotCancelling } from '@/lib/agent/durable/cancellation'
 import type { WaitResumeStore } from '@/lib/agent/durable/waits'

@@ -118,6 +118,7 @@ function reconciliationRequired(result?: unknown): AgentEffectExecutorError {
 }
 
 export type AgentEffectTask = Readonly<{
+  executionProfile?: string
   id: string
   workspaceId: string
   actorUserId: string
@@ -245,7 +246,7 @@ async function loadTaskFromDatabase(
   const { data, error } = await client
     .from('agent_tasks')
     .select(
-      'id, workspace_id, triggered_by, conversation_id, runtime, status, cancel_requested_at, input',
+      'id, workspace_id, triggered_by, conversation_id, runtime, status, cancel_requested_at, input, execution_profile',
     )
     .eq('id', taskId)
     .single()
@@ -256,6 +257,7 @@ async function loadTaskFromDatabase(
   if (!data) return null
   return {
     id: data.id,
+    executionProfile: data.execution_profile,
     workspaceId: data.workspace_id,
     actorUserId: data.triggered_by,
     conversationId: data.conversation_id,
@@ -647,6 +649,7 @@ export async function executeAgentEffectCommand(
   if (!task || task.id !== command.taskId || task.runtime !== 'workflow-agent-v1') {
     throw new AgentEffectExecutorError('TASK_NOT_FOUND', 404)
   }
+  if (task.executionProfile === 'mission_control_preview') throw new AgentEffectExecutorError('TOOL_DISABLED', 403)
   try {
     assertTaskNotCancelling(task)
   } catch {

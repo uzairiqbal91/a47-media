@@ -62,6 +62,19 @@ function makeDeps(tasks: ReconciliationTask[]): ReconcilerDeps & {
 }
 
 describe('reconcileAgentTasks', () => {
+  it('repairs preview failures without a live platform alert, including exception paths', async () => {
+    const task = { ...baseTask, executionProfile: 'mission_control_preview' as const, status: 'running' as const, externalRunId: 'run-1' }
+    const deps = makeDeps([task])
+    deps.getWorkflowRunStatus.mockResolvedValueOnce({ status: 'failed' })
+    await reconcileAgentTasks({ deps })
+    expect(deps.mirrorWorkflowTerminal).toHaveBeenCalledWith('task-1', { status: 'failed' })
+    expect(deps.recordDeadTurnNotice).toHaveBeenCalled()
+    expect(deps.reportAlert).not.toHaveBeenCalled()
+    deps.getWorkflowRunStatus.mockRejectedValueOnce(new Error('unavailable'))
+    await reconcileAgentTasks({ deps })
+    expect(deps.markReconciliationAttempted).toHaveBeenCalled()
+    expect(deps.reportAlert).not.toHaveBeenCalled()
+  })
   it('dispatches committed queued tasks without a workflow run idempotently', async () => {
     const deps = makeDeps([{ ...baseTask, status: 'queued', externalRunId: null }])
 

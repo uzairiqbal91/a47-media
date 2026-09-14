@@ -59,6 +59,7 @@ function makeClient(accessibleArticleIds: string[]) {
     ? { data: { lens_id: 'lens-1', agent_config: {} }, error: null }
     : { data: null, error: null })
   b.maybeSingle = async () => {
+    if (table === 'agent_tasks') return { data: { execution_profile: 'workspace' }, error: null }
     if (table === 'format_specs') return { data: { id: 'custom-text-id' }, error: null }
     if (table === 'lenses') return { data: { id: 'canonical-master' }, error: null }
     if (table === 'news') {

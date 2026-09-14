@@ -3,6 +3,7 @@ import { isStepCount, type ModelMessage, type StepResult } from 'ai'
 import { FatalError, getWorkflowMetadata, getWritable, RetryableError, sleep } from 'workflow'
 import { start } from 'workflow/api'
 import { z } from 'zod'
+import { executionPolicyFor, meterTagFor, previewStepBudget, assertWorkspaceExecutionTask, type AgentExecutionProfile } from '@/lib/agent/execution-profile'
 
 import {
   AGENT_RUNTIME,
@@ -81,6 +82,7 @@ import { countConversationUserMessages } from '@/lib/chat-preferences/store'
 import type { PreferenceNapInput } from '@/lib/chat-preferences/types'
 import {
   createWorkflowToolAdapters,
+  createPreviewWorkflowToolAdapters,
   type AskWorkflowOperator,
   type ExecuteLocalWorkflowTool,
   type PrepareWorkflowApproval,
@@ -98,7 +100,6 @@ import {
   type ToolInputRejection,
 } from '@/lib/agent/durable/tool-input-rejections'
 
-const AGENT_MODEL = 'anthropic/claude-sonnet-4.5'
 const MAX_CONVERSATION_MESSAGES = 20
 const ACTIVE_LEASE_SECONDS = 120
 const MAX_ACTIVE_EXECUTION_MS = 30 * 60 * 1_000
@@ -114,6 +115,9 @@ export type AgentTurnResult =
   | { status: 'completed'; taskId: string }
 
 export interface ProductionTaskRow {
+  executionProfile?: AgentExecutionProfile
+  previewSessionId?: string | null
+  previewClientSlug?: string | null
   id: string
   workspaceId: string
   actorUserId: string
@@ -180,7 +184,8 @@ export interface ProductionAgentRuntime {
     workspaceId: string,
     actorUserId: string,
   ) => Promise<LoadedAgentSystemPrompt>
-  loadHistory: (conversationId: string | null) => Promise<AgentHistoryRow[]>
+  loadHistory: (conversationId: string | null, limit?: number) => Promise<AgentHistoryRow[]>
+  buildPreviewPrompt: (task: ProductionTaskRow) => Promise<string>
   /** The most recent attachments from EARLIER in this conversation, for the carry-forward. */
   loadPriorAttachments: (
     conversationId: string | null,
@@ -472,12 +477,16 @@ async function loadTaskFromDatabase(taskId: string): Promise<ProductionTaskRow |
   const service = await createServiceClient()
   const { data, error } = await service
     .from('agent_tasks')
-    .select('id, workspace_id, conversation_id, triggered_by, trigger_type, status, input')
+    .select('id, workspace_id, conversation_id, triggered_by, trigger_type, status, input, execution_profile, preview_session_id, preview_client_slug')
     .eq('id', taskId)
     .maybeSingle()
   if (error) throw new Error(`Failed to load agent task: ${error.message}`)
   if (!data) return null
+  executionPolicyFor(data.execution_profile as AgentExecutionProfile)
   return {
+    executionProfile: data.execution_profile as AgentExecutionProfile,
+    previewSessionId: data.preview_session_id,
+    previewClientSlug: data.preview_client_slug,
     id: data.id,
     workspaceId: data.workspace_id,
     actorUserId: data.triggered_by,
@@ -516,7 +525,16 @@ async function buildSystemPromptFromDatabase(
   return { prompt, enabledTools: [...enabled] }
 }
 
-async function loadHistoryFromDatabase(conversationId: string | null): Promise<AgentHistoryRow[]> {
+async function buildPreviewPromptFromStep(task: ProductionTaskRow): Promise<string> {
+  'use step'
+  const { validatePreviewTask } = await import('@/lib/mission-control/preview/agent-tools')
+  const { buildPreviewAgentPrompt } = await import('@/lib/mission-control/preview/agent-prompt')
+  const { client } = await validatePreviewTask(task)
+  if (!executionPolicyFor('mission_control_preview').modelId) throw new Error('PREVIEW_MODEL_NOT_CONFIGURED')
+  return buildPreviewAgentPrompt(client)
+}
+
+async function loadHistoryFromDatabase(conversationId: string | null, limit = 20): Promise<AgentHistoryRow[]> {
   'use step'
   if (!conversationId) return []
   const service = await createServiceClient()
@@ -525,7 +543,7 @@ async function loadHistoryFromDatabase(conversationId: string | null): Promise<A
     .select('role, content, message_type')
     .eq('conversation_id', conversationId)
     .order('created_at', { ascending: false })
-    .limit(MAX_CONVERSATION_MESSAGES)
+    .limit(limit)
   if (error) throw new Error(`Failed to load conversation history: ${error.message}`)
   return ([...(data ?? [])].reverse()) as AgentHistoryRow[]
 }
@@ -647,6 +665,9 @@ async function runWorkflowAgentStream(
     askOperator?: AskWorkflowOperator
   },
 ): Promise<{ messages: ModelMessage[]; inputMessageCount: number }> {
+  const policy = executionPolicyFor(loaded.task.executionProfile ?? 'workspace')
+  const preview = loaded.task.executionProfile === 'mission_control_preview'
+  if (!policy.modelId) throw new Error('PREVIEW_MODEL_NOT_CONFIGURED')
   const forbiddenTools = Array.isArray(loaded.task.input?.forbiddenTools)
     ? loaded.task.input.forbiddenTools.filter(
         (value): value is string => typeof value === 'string',
@@ -654,22 +675,23 @@ async function runWorkflowAgentStream(
     : []
   const agent = new WorkflowAgent({
     id: 'a47-agent-turn',
-    model: createOpenRouterWorkflowModel(AGENT_MODEL, {
+    model: createOpenRouterWorkflowModel(policy.modelId, {
       // 'agent.chat' | 'agent.automation' | 'agent.cron' — automations run through this same loop
       // (788 of 1,145 turns in the 30 days to 2026-09-07), so the trigger is the cut that matters.
-      meter: { tag: `agent.${loaded.task.triggerType}`, workspaceId: loaded.task.workspaceId, taskId: loaded.task.id },
+      meter: { tag: meterTagFor(loaded.task), workspaceId: loaded.task.workspaceId, taskId: loaded.task.id },
       // ENG-571 — the brief and the 21 tool schemas are ~19k tokens re-sent on every step, and
       // 90.5% of non-first steps land inside the 5-minute cache window. Measured: $0.0607 → $0.0105
       // per repeated step.
-      cachePrompt: true,
+      cachePrompt: policy.cachePrompt,
     }),
     instructions: loaded.systemPrompt,
-    tools: createWorkflowToolAdapters({
+    tools: (preview ? createPreviewWorkflowToolAdapters(loaded.task) : createWorkflowToolAdapters({
       task: {
         id: loaded.task.id,
         workspaceId: loaded.task.workspaceId,
         actorUserId: loaded.task.actorUserId,
         conversationId: loaded.task.conversationId,
+        executionProfile: loaded.task.executionProfile,
       },
       enabledTools: new Set(loaded.enabledTools),
       forbiddenTools,
@@ -679,10 +701,17 @@ async function runWorkflowAgentStream(
       waitForSubmittedEffect: loaded.waitForSubmittedEffect,
       requestApproval: loaded.requestApproval,
       askOperator: loaded.askOperator,
-    }) as any,
-    stopWhen: isStepCount(15),
+    })) as any,
+    stopWhen: preview ? ({ steps }) => previewStepBudget(steps).stop : isStepCount(policy.stepLimit),
+    ...(preview ? {
+      prepareStep: ({ steps }: { steps: WorkflowAgentStep[] }) => {
+        const budget = previewStepBudget(steps)
+        if (budget.stop) throw new Error('PREVIEW_TURN_BUDGET_EXHAUSTED')
+        return { maxOutputTokens: budget.maxOutputTokens }
+      },
+    } : {}),
     temperature: 0.7,
-    maxOutputTokens: 4_096,
+    maxOutputTokens: policy.maxOutputTokensPerCall,
   })
   const result = await agent.stream({
     messages: loaded.messages,
@@ -864,6 +893,7 @@ async function executeLocalWorkflowToolFromStep(
     saveAgentTurnState,
   } = await import('@/lib/agent/durable/turn-state-store')
   const service = await createServiceClient()
+  await assertWorkspaceExecutionTask(service, input.taskId)
   const turnState = await loadAgentTurnState(service, input.taskId, input.workspaceId)
   const result = await executeAgentTool(
     input.toolName,
@@ -1276,7 +1306,8 @@ export function createProductionAgentRuntime(): ProductionAgentRuntime {
       resolveActorFromDatabase(workspaceId, actorUserId),
     buildSystemPrompt: (workspaceId, actorUserId) =>
       buildSystemPromptFromDatabase(workspaceId, actorUserId),
-    loadHistory: (conversationId) => loadHistoryFromDatabase(conversationId),
+    buildPreviewPrompt: (task) => buildPreviewPromptFromStep(task),
+    loadHistory: (conversationId, limit) => loadHistoryFromDatabase(conversationId, limit),
     loadPriorAttachments: (conversationId, beforeTaskId) =>
       loadPriorAttachmentsFromDatabase(conversationId, beforeTaskId),
     generateConversationTitle: (conversationId, userInstruction) =>
@@ -1332,15 +1363,20 @@ async function loadProductionAgentTurn(
   if (task.status !== 'dispatching' && task.status !== 'running') {
     throw new Error(`Agent task is not executable (${task.status})`)
   }
-  const actor = await runtime.resolveActor(task.workspaceId, task.actorUserId)
-  if (!actor.ok) throw new Error('Workspace access denied')
+  const policy = executionPolicyFor(task.executionProfile ?? 'workspace')
+  const preview = task.executionProfile === 'mission_control_preview'
+  const previewPrompt = preview ? await runtime.buildPreviewPrompt(task) : null
+  if (!preview) {
+    const actor = await runtime.resolveActor(task.workspaceId, task.actorUserId)
+    if (!actor.ok) throw new Error('Workspace access denied')
+  }
   const instruction = typeof task.input?.message === 'string' ? task.input.message : ''
   if (!instruction.trim() || instruction.length > 10_000) {
     throw new Error('Agent task instruction is invalid')
   }
   const visibleInstruction = stripHeadlessOperatorBlock(instruction)
   const persistedUserContent = visibleInstruction.trim() ? visibleInstruction : instruction
-  const ownAttachments = Array.isArray(task.input?.attachments)
+  const ownAttachments = policy.allowAttachments && Array.isArray(task.input?.attachments)
     ? task.input.attachments.flatMap((value): ChatAttachmentRef[] => {
         if (!value || typeof value !== 'object') return []
         const row = value as Record<string, unknown>
@@ -1356,7 +1392,7 @@ async function loadProductionAgentTurn(
   // style" — left the model with no path on the second turn, so it invented one, the workspace
   // guard refused it, and the run died. Only looked up when this message brought none of its own:
   // re-attaching is how the operator swaps the reference.
-  const prior = ownAttachments.length > 0
+  const prior = !policy.allowAttachments || ownAttachments.length > 0
     ? null
     : await runtime.loadPriorAttachments(task.conversationId, task.id)
   const { attachments, carried } = attachmentsForTurn({
@@ -1364,11 +1400,11 @@ async function loadProductionAgentTurn(
     prior: prior?.attachments,
     priorUploadedAt: prior?.uploadedAt,
   })
-  const modelInstruction = attachmentManifestFor(instruction, attachments, carried)
+  const modelInstruction = policy.allowAttachments ? attachmentManifestFor(instruction, attachments, carried) : instruction
 
   const [promptBundle, historyRows] = await Promise.all([
-    runtime.buildSystemPrompt(task.workspaceId, task.actorUserId),
-    runtime.loadHistory(task.conversationId),
+    preview ? Promise.resolve({ prompt: previewPrompt!, enabledTools: [] }) : runtime.buildSystemPrompt(task.workspaceId, task.actorUserId),
+    preview ? runtime.loadHistory(task.conversationId, policy.historyLimit) : runtime.loadHistory(task.conversationId),
   ])
   const systemPrompt = promptBundle.prompt
   // `create_agent_turn` already inserts this turn's plain user row as `user:initial` before the
@@ -1376,7 +1412,7 @@ async function loadProductionAgentTurn(
   // the (possibly attachment-enriched) modelInstruction exactly once. Without this the model saw
   // the same user text twice, and a second persist under `${taskId}:user` duplicated the bubble
   // when the conversation was reopened (ENG-214 video QA).
-  const historyMessages = historyToModelMessages(historyRows)
+  const historyMessages = historyToModelMessages(preview ? historyRows.slice(-policy.historyLimit) : historyRows)
   const lastHistory = historyMessages[historyMessages.length - 1]
   const historyAlreadyHasTurn =
     lastHistory?.role === 'user'
@@ -1695,6 +1731,7 @@ export async function runProductionAgent(input: {
         })
       },
       waitForSubmittedEffect: async (effect) => {
+        if (loaded.task.executionProfile === 'mission_control_preview') throw new Error('PREVIEW_EFFECT_WAIT_FORBIDDEN')
         accountActiveExecution()
         await runtime.beginWait({
           taskId: input.taskId,
@@ -1706,8 +1743,14 @@ export async function runProductionAgent(input: {
         await sleep(`${EXTERNAL_EFFECT_SLEEP_SECONDS}s`)
         await reacquireAfterWait()
       },
-      requestApproval: async (approval) => await requestApproval(loaded, approval),
-      askOperator: async (ask) => await requestOperatorAnswers(loaded, ask),
+      requestApproval: async (approval) => {
+        if (loaded.task.executionProfile === 'mission_control_preview') throw new Error('PREVIEW_APPROVAL_FORBIDDEN')
+        return requestApproval(loaded, approval)
+      },
+      askOperator: async (ask) => {
+        if (loaded.task.executionProfile === 'mission_control_preview') throw new Error('PREVIEW_APPROVAL_FORBIDDEN')
+        return requestOperatorAnswers(loaded, ask)
+      },
     })
     accountActiveExecution()
     // BEFORE any message is persisted: whatever the model said after a failed ask is a guess the
@@ -1738,7 +1781,7 @@ export async function runProductionAgent(input: {
       })
       persistedAssistantCount += 1
     }
-    if (loaded.task.conversationId) {
+    if (executionPolicyFor(loaded.task.executionProfile ?? 'workspace').generateTitle && loaded.task.conversationId) {
       await runtime.generateConversationTitle(
         loaded.task.conversationId,
         loaded.userInstruction,
@@ -1750,7 +1793,7 @@ export async function runProductionAgent(input: {
       messages: result.messages,
       fingerprintSteps: rejectionFingerprintSteps,
     })
-    if (!rememberDeskHabitHandledInMessages(result.messages)) {
+    if (executionPolicyFor(loaded.task.executionProfile ?? 'workspace').distillPreferences && !rememberDeskHabitHandledInMessages(result.messages)) {
       await runtime.enqueuePreferenceNap({
         workspaceId: loaded.task.workspaceId,
         actorUserId: loaded.task.actorUserId,
@@ -1775,7 +1818,8 @@ export async function runProductionAgent(input: {
     await runtime.markTaskTerminal({
       taskId: input.taskId,
       status: 'failed',
-      errorCode: 'workflow_agent_failed',
+      errorCode: error instanceof Error && error.message === 'PREVIEW_SESSION_RESET_REQUIRED'
+        ? 'PREVIEW_SESSION_RESET_REQUIRED' : 'workflow_agent_failed',
       errorMessage: safeErrorMessage(error),
     })
     if (computeSlotHeld) {

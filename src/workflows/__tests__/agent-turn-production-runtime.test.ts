@@ -1,9 +1,16 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   resolveWorkspaceActor: vi.fn(),
   createServiceClient: vi.fn(),
+  model: vi.fn(() => ({})),
+  agent: vi.fn(),
 }))
+vi.mock('@/lib/ai/openrouter-workflow-model', () => ({ createOpenRouterWorkflowModel: mocks.model }))
+vi.mock('@ai-sdk/workflow', () => ({ WorkflowAgent: class {
+  constructor(config: unknown) { mocks.agent(config) }
+  async stream() { return { messages: [] } }
+} }))
 
 vi.mock('workflow', () => ({
   getWorkflowMetadata: vi.fn(() => ({ workflowRunId: 'run-1' })),
@@ -23,6 +30,108 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
 }))
 
 import { createProductionAgentRuntime } from '../agent-turn'
+import { createPreviewSessionState } from '@/lib/mission-control/preview/state'
+import { PREVIEW_SEED_VERSION } from '@/lib/mission-control/preview/types'
+import { createWorkflowToolAdapters } from '../agent-tool-adapters'
+
+const previewTask = {
+  id: '10000000-0000-4000-8000-000000000001', workspaceId: '20000000-0000-4000-8000-000000000001',
+  actorUserId: '30000000-0000-4000-8000-000000000001', conversationId: '40000000-0000-4000-8000-000000000001',
+  previewSessionId: '50000000-0000-4000-8000-000000000001', previewClientSlug: 'meranti-coffee',
+  executionProfile: 'mission_control_preview' as const, triggerType: 'chat', input: { message: 'Help with a draft' }, status: 'running',
+}
+function previewDatabase() {
+  const rows: Record<string, Record<string, unknown>> = {
+    agent_tasks: { id: previewTask.id, workspace_id: previewTask.workspaceId, triggered_by: previewTask.actorUserId, conversation_id: previewTask.conversationId, execution_profile: previewTask.executionProfile, preview_session_id: previewTask.previewSessionId, preview_client_slug: previewTask.previewClientSlug, status: 'running', trigger_type: 'chat', input: previewTask.input },
+    client_workspaces: { id: previewTask.workspaceId, created_by: previewTask.actorUserId, workspace_kind: 'mission_control_preview', archived_at: null },
+    agent_conversations: { id: previewTask.conversationId, workspace_id: previewTask.workspaceId, started_by: previewTask.actorUserId, execution_profile: previewTask.executionProfile, preview_session_id: previewTask.previewSessionId, preview_client_slug: previewTask.previewClientSlug },
+    mission_control_preview_sessions: { id: previewTask.previewSessionId, actor_user_id: previewTask.actorUserId, workspace_id: previewTask.workspaceId, seed_version: PREVIEW_SEED_VERSION, state: createPreviewSessionState(new Date()), revision: 0, expires_at: '2099-01-01T00:00:00Z' },
+  }
+  mocks.createServiceClient.mockResolvedValue({ from: (table: string) => { const query = { select: () => query, eq: () => query, is: () => query, single: async () => ({ data: rows[table], error: null }), maybeSingle: async () => ({ data: rows[table], error: null }) }; return query } })
+  return rows
+}
+beforeEach(() => { vi.clearAllMocks(); vi.stubEnv('MISSION_CONTROL_PREVIEW_AGENT_ENABLED', 'true') })
+afterEach(() => { vi.unstubAllEnvs(); vi.doUnmock('@/lib/mission-control/preview/agent-model') })
+
+describe('persisted preview runtime boundary', () => {
+  it('loads persisted profile and linkage and refuses an unpinned model before construction', async () => {
+    previewDatabase()
+    const runtime = createProductionAgentRuntime()
+    expect(await runtime.loadTask(previewTask.id)).toMatchObject(previewTask)
+    await expect(runtime.buildPreviewPrompt(previewTask)).rejects.toThrow('PREVIEW_MODEL_NOT_CONFIGURED')
+    expect(mocks.model).not.toHaveBeenCalled()
+    expect(mocks.agent).not.toHaveBeenCalled()
+  })
+  it.each([
+    ['agent_tasks', 'triggered_by', 'other', 'INVALID_PREVIEW_TASK'],
+    ['agent_tasks', 'preview_session_id', 'other', 'INVALID_PREVIEW_TASK'],
+    ['agent_tasks', 'workspace_id', 'other', 'INVALID_PREVIEW_TASK'],
+    ['agent_tasks', 'preview_client_slug', 'lumen-health', 'INVALID_PREVIEW_TASK'],
+    ['mission_control_preview_sessions', 'seed_version', 'old-seed', 'PREVIEW_SESSION_RESET_REQUIRED'],
+    ['mission_control_preview_sessions', 'actor_user_id', '30000000-0000-4000-8000-000000000002', 'Preview session is unavailable'],
+  ])('rejects %s.%s before any model construction', async (table, key, value, reason) => {
+    previewDatabase()[table][key] = value
+    await expect(createProductionAgentRuntime().buildPreviewPrompt(previewTask)).rejects.toThrow(reason)
+    expect(mocks.model).not.toHaveBeenCalled()
+  })
+  it('honors the kill switch before session or model access', async () => {
+    vi.stubEnv('MISSION_CONTROL_PREVIEW_AGENT_ENABLED', 'false')
+    await expect(createProductionAgentRuntime().buildPreviewPrompt(previewTask)).rejects.toThrow('PREVIEW_AGENT_DISABLED')
+    expect(mocks.createServiceClient).not.toHaveBeenCalled()
+    expect(mocks.model).not.toHaveBeenCalled()
+  })
+  it('rejects a forged production adapter dispatch using the persisted profile', async () => {
+    previewDatabase()
+    const executeLocalTool = vi.fn()
+    const tools = createWorkflowToolAdapters({ task: { ...previewTask, executionProfile: 'workspace' }, executeLocalTool })
+    await expect(tools.get_workspace_status.execute({}, { toolCallId: 'call' })).rejects.toThrow('PREVIEW_PRODUCTION_DISPATCH_FORBIDDEN')
+    expect(executeLocalTool).not.toHaveBeenCalled()
+  })
+  it('rejects a preview task in the local executor before loading turn state', async () => {
+    previewDatabase()
+    await expect(createProductionAgentRuntime().executeLocalTool({ taskId: previewTask.id, toolCallId: 'call', toolName: 'get_workspace_status', args: {}, workspaceId: previewTask.workspaceId, actorUserId: previewTask.actorUserId, conversationId: previewTask.conversationId })).rejects.toThrow('PREVIEW_PRODUCTION_DISPATCH_FORBIDDEN')
+  })
+  it('rejects preview tasks in the direct local and effect tool dispatchers', async () => {
+    previewDatabase()
+    const { executeAgentTool, executeAgentEffectTool } = await import('@/lib/agent/agent-tools')
+    const service = await mocks.createServiceClient()
+    await expect(executeAgentTool('get_workspace_status', {}, previewTask.workspaceId, previewTask.actorUserId, service, previewTask.conversationId, { agentTaskId: previewTask.id })).rejects.toThrow('PREVIEW_PRODUCTION_DISPATCH_FORBIDDEN')
+    await expect(executeAgentEffectTool('publish_content', {}, previewTask.workspaceId, previewTask.actorUserId, service, previewTask.conversationId, { agentTaskId: previewTask.id })).rejects.toThrow('PREVIEW_PRODUCTION_DISPATCH_FORBIDDEN')
+  })
+  it('rejects a workspace profile targeting a preview workspace before model creation', async () => {
+    const rows = previewDatabase()
+    rows.agent_tasks.execution_profile = 'workspace'
+    const { resolveWorkspaceActor } = await vi.importActual<typeof import('@/lib/workspace/resolve-workspace-actor')>('@/lib/workspace/resolve-workspace-actor')
+    mocks.resolveWorkspaceActor.mockImplementationOnce(resolveWorkspaceActor)
+    const { runProductionAgent } = await import('../agent-turn')
+    await expect(runProductionAgent({ taskId: previewTask.id, runtime: { ...createProductionAgentRuntime(), markTaskTerminal: vi.fn(async () => true) } })).rejects.toThrow('Workspace access denied')
+    expect(mocks.model).not.toHaveBeenCalled()
+  })
+  it('keeps production model settings and metering unchanged', async () => {
+    await createProductionAgentRuntime().runAgentStream({ task: { ...previewTask, executionProfile: 'workspace', triggerType: 'automation' }, systemPrompt: 'Production', enabledTools: [], messages: [], inputMessageCount: 0, userInstruction: 'Help' })
+    expect(mocks.model).toHaveBeenCalledWith('anthropic/claude-sonnet-4.5', expect.objectContaining({ cachePrompt: true, meter: { tag: 'agent.automation', workspaceId: previewTask.workspaceId, taskId: previewTask.id } }))
+    const config = mocks.agent.mock.calls[0][0]
+    expect(config.maxOutputTokens).toBe(4096)
+    expect(config.prepareStep).toBeUndefined()
+    expect(config.stopWhen({ steps: Array(14) })).toBe(false)
+    expect(config.stopWhen({ steps: Array(15) })).toBe(true)
+  })
+  it('configures a cumulative preview budget and exclusively preview tools when an evaluated model is supplied by the test', async () => {
+    vi.resetModules()
+    vi.doMock('@/lib/mission-control/preview/agent-model', () => ({ MISSION_CONTROL_PREVIEW_MODEL: 'evaluation-test-model' }))
+    const { createProductionAgentRuntime: createRuntime } = await import('../agent-turn')
+    await createRuntime().runAgentStream({ task: previewTask, systemPrompt: 'Preview', enabledTools: [], messages: [], inputMessageCount: 0, userInstruction: 'Help' })
+    const config = mocks.agent.mock.calls[0][0]
+    expect(Object.keys(config.tools)).toHaveLength(9)
+    expect(Object.keys(config.tools).every((name) => name.startsWith('preview_'))).toBe(true)
+    expect(config.maxOutputTokens).toBe(1024)
+    expect(config.prepareStep({ steps: [{ usage: { outputTokens: 600 } }] })).toEqual({ maxOutputTokens: 424 })
+    expect(() => config.prepareStep({ steps: [{ usage: { outputTokens: 1024 } }] })).toThrow('PREVIEW_TURN_BUDGET_EXHAUSTED')
+    expect(config.stopWhen({ steps: [{ usage: { outputTokens: 1024 } }] })).toBe(true)
+    expect(config.stopWhen({ steps: Array.from({ length: 5 }, () => ({ usage: { outputTokens: 1 } })) })).toBe(true)
+    expect(mocks.model).toHaveBeenCalledWith('evaluation-test-model', expect.objectContaining({ cachePrompt: false, meter: expect.objectContaining({ tag: 'agent.preview' }) }))
+  })
+})
 
 describe('production workflow step serialization', () => {
   it('returns only serializable authorization state from the actor step', async () => {

@@ -281,6 +281,13 @@ function executorDeps(overrides: Partial<AgentEffectExecutorDependencies> = {}) 
 }
 
 describe('executeAgentEffectCommand', () => {
+  it('rejects a persisted preview task before authorization, handler execution, or ledger claim', async () => {
+    const current = executorDeps({ loadTask: async () => ({ ...task, executionProfile: 'mission_control_preview' }) })
+    await expect(executeAgentEffectCommand(researchCommand, current.dependencies)).rejects.toMatchObject({ code: 'TOOL_DISABLED' })
+    expect(current.dependencies.resolveActor).not.toHaveBeenCalled()
+    expect(current.effectLedger.claimEffectOperationCommand).not.toHaveBeenCalled()
+    expect(current.handler).not.toHaveBeenCalled()
+  })
   it('rejects whitespace-only v2 format intent before claiming or invoking the pipeline handler', async () => {
     const handler = vi.fn()
     const current = executorDeps({ handlers: { generate_full_pipeline: handler } })

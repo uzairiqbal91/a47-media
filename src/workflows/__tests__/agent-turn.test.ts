@@ -28,6 +28,9 @@ vi.mock('workflow', () => ({
 vi.mock('workflow/api', () => ({
   start: vi.fn(async () => ({ runId: 'nap-run-1' })),
 }))
+vi.mock('@/lib/supabase/service', () => ({
+  createServiceClient: vi.fn(async () => ({ from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { execution_profile: 'workspace' }, error: null }) }) }) }) })),
+}))
 
 import {
   bindAndLoadTask,
@@ -84,6 +87,7 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
     bindWorkflowRun: vi.fn(async () => ({ won: true, runId: 'run-1' })),
     loadTask: vi.fn(async () => ({
       id: taskId,
+      triggerType: 'chat',
       workspaceId,
       actorUserId,
       conversationId,
@@ -91,6 +95,7 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
       status: 'dispatching',
     })),
     resolveActor: vi.fn(async () => ({ ok: true as const })),
+    buildPreviewPrompt: vi.fn(async () => 'Preview prompt'),
     buildSystemPrompt: vi.fn(async () => ({
       prompt: 'System prompt',
       enabledTools: [],
@@ -224,6 +229,31 @@ function approvalClient() {
 }
 
 describe('production agent turn', () => {
+  it('persists the preview reset-required code before running the model', async () => {
+    const deps = runtime({ buildPreviewPrompt: vi.fn(async () => { throw new Error('PREVIEW_SESSION_RESET_REQUIRED') }) })
+    const task = (await deps.loadTask(taskId))!
+    vi.mocked(deps.loadTask).mockResolvedValue({ ...task, executionProfile: 'mission_control_preview', previewSessionId: 'session', previewClientSlug: 'meranti-coffee' })
+    await expect(runProductionAgent({ taskId, runtime: deps })).rejects.toThrow('PREVIEW_SESSION_RESET_REQUIRED')
+    expect(deps.runAgentStream).not.toHaveBeenCalled()
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', errorCode: 'PREVIEW_SESSION_RESET_REQUIRED' }))
+  })
+  it('shares preview persistence and compute lifecycle while omitting production side behaviors', async () => {
+    const deps = runtime()
+    const task = (await deps.loadTask(taskId))!
+    vi.mocked(deps.loadTask).mockResolvedValue({ ...task, executionProfile: 'mission_control_preview', previewSessionId: 'session', previewClientSlug: 'meranti-coffee', input: { message: 'Write the story', attachments: [{ path: 'private.png' }] } })
+    await runProductionAgent({ taskId, runtime: deps })
+    expect(deps.buildPreviewPrompt).toHaveBeenCalled()
+    expect(deps.buildSystemPrompt).not.toHaveBeenCalled()
+    expect(deps.loadHistory).toHaveBeenCalledWith(conversationId, 8)
+    expect(deps.loadPriorAttachments).not.toHaveBeenCalled()
+    expect(deps.generateConversationTitle).not.toHaveBeenCalled()
+    expect(deps.enqueuePreferenceNap).not.toHaveBeenCalled()
+    expect(deps.createApprovalRequest).not.toHaveBeenCalled()
+    expect(deps.upsertMessage).toHaveBeenCalled()
+    expect(deps.acquireComputeSlot).toHaveBeenCalled()
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed' }))
+    expect(deps.runAgentStream).toHaveBeenCalledWith(expect.objectContaining({ messages: [{ role: 'user', content: 'Write the story' }] }))
+  })
   it('exposes production I/O steps through receiver-free delegators', () => {
     const production = createProductionAgentRuntime()
     const ioAdapters = [
@@ -382,6 +412,7 @@ describe('production agent turn', () => {
     const deps = runtime({
       loadTask: vi.fn(async () => ({
         id: taskId,
+        triggerType: 'chat',
         workspaceId,
         actorUserId,
         conversationId,

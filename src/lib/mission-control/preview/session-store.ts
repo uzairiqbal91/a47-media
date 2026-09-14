@@ -25,6 +25,7 @@ const commitResult = z.array(z.strictObject({ revision, patch: PreviewSessionPat
 const mutationRow = z.strictObject({ session_id: z.uuid(), mutation_key: z.string().min(1).max(200), patch: PreviewSessionPatchSchema, committed_revision: revision.min(1) })
 
 function snapshotFromRow(data: unknown, actorUserId: string, sessionId?: string): PreviewSessionSnapshot {
+  if (data && typeof data === 'object' && 'seed_version' in data && data.seed_version !== PREVIEW_SEED_VERSION) throw new Error('PREVIEW_SESSION_RESET_REQUIRED')
   const row = sessionRow.parse(data)
   if (row.actor_user_id !== actorUserId || (sessionId !== undefined && row.id !== sessionId) || Date.parse(row.expires_at) <= Date.now()) {
     throw new Error('Preview session is unavailable')

@@ -28,6 +28,7 @@ export interface ReconciliationResult {
 }
 
 export interface ReconciliationTask {
+  executionProfile?: string
   id: string
   workspaceId: string
   conversationId: string | null
@@ -259,11 +260,17 @@ export async function reconcileAgentTasks(
   const results: ReconciliationResult[] = []
 
   for (const task of tasks) {
+    const taskDeps = task.executionProfile === 'mission_control_preview' ? {
+      ...deps,
+      reportAlert: async (report: Parameters<ReconcilerDeps['reportAlert']>[0]) => {
+        console.info('[agent.preview.reconciliation]', report)
+      },
+    } : deps
     try {
-      results.push(await reconcileOne(task, deps))
+      results.push(await reconcileOne(task, taskDeps))
     } catch (error) {
       const errorId = randomUUID()
-      await deps.reportAlert({
+      await taskDeps.reportAlert({
         taskId: task.id,
         action: 'escalate',
         errorId,
@@ -286,6 +293,7 @@ export async function reconcileAgentTasks(
 
 function mapTaskRow(row: Record<string, unknown>): ReconciliationTask {
   return {
+    executionProfile: typeof row.execution_profile === 'string' ? row.execution_profile : undefined,
     id: String(row.id),
     workspaceId: String(row.workspace_id),
     conversationId: typeof row.conversation_id === 'string' ? row.conversation_id : null,
@@ -359,6 +367,7 @@ async function createDefaultReconcilerDeps(): Promise<ReconcilerDeps> {
         .from('agent_tasks')
         .select([
           'id',
+          'execution_profile',
           'workspace_id',
           'conversation_id',
           'status',

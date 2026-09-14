@@ -11,6 +11,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { assertWorkspaceExecutionTask } from './execution-profile'
 import { randomUUID } from 'node:crypto'
 import {
   resolveWorkspaceActor,
@@ -771,6 +772,7 @@ export async function executeAgentTool(
   context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
   const registration = getAgentToolRegistration(toolName)
+  if (context?.agentTaskId) await assertWorkspaceExecutionTask(serviceClient, context.agentTaskId)
   try {
     if (!registration) return finalizeToolFailure(undefined, 'unknown_tool')
 
@@ -971,6 +973,7 @@ export async function executeAgentEffectTool(
   context?: AgentToolContext,
 ): Promise<ToolExecutionResult> {
   const registration = getAgentToolRegistration(toolName)
+  if (context?.agentTaskId) await assertWorkspaceExecutionTask(serviceClient, context.agentTaskId)
   try {
     if (!registration) return finalizeToolFailure(undefined, 'unknown_tool')
 

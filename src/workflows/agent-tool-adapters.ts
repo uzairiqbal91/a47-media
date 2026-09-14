@@ -1,4 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { PREVIEW_AGENT_TOOL_REGISTRATIONS } from '@/lib/mission-control/preview/agent-tool-registrations'
+import type { PreviewAgentTask } from '@/lib/mission-control/preview/agent-tools'
+import type { AgentExecutionProfile } from '@/lib/agent/execution-profile'
 
 import type { ToolExecutionResult } from '@/lib/agent/agent-tools'
 import type { ClarifyingQuestion } from '@/lib/agent/clarifying-questions'
@@ -21,6 +24,7 @@ import {
 } from '@/lib/agent/pipeline-failure-notice'
 
 export interface WorkflowToolTaskContext {
+  executionProfile?: AgentExecutionProfile
   id: string
   workspaceId: string
   actorUserId: string
@@ -178,6 +182,7 @@ export function createWorkflowToolAdapters(
     options: { toolCallId: string },
   ) => Promise<unknown>
 }> {
+  if (dependencies.task.executionProfile === 'mission_control_preview') throw new Error('PREVIEW_PRODUCTION_DISPATCH_FORBIDDEN')
   const adapters = {} as Record<AgentToolName, {
     description: string
     inputSchema: any
@@ -199,6 +204,7 @@ export function createWorkflowToolAdapters(
       description: registration.description,
       inputSchema: registration.inputSchema,
       execute: async (args, options) => {
+        await assertProductionWorkflowTaskFromStep(dependencies.task.id)
         // WorkflowAgent serializes Zod schemas to JSON Schema before its durable step, so Zod
         // preprocessors do not run at the AJV boundary. Re-parse here to apply canonicalization
         // before args enter the effect ledger or its idempotency hash.
@@ -332,4 +338,26 @@ export function createWorkflowToolAdapters(
   }
 
   return adapters
+}
+
+async function assertProductionWorkflowTaskFromStep(taskId: string): Promise<void> {
+  'use step'
+  const { createServiceClient } = await import('@/lib/supabase/service')
+  const { assertWorkspaceExecutionTask } = await import('@/lib/agent/execution-profile')
+  await assertWorkspaceExecutionTask(await createServiceClient(), taskId)
+}
+
+async function executePreviewWorkflowToolFromStep(task: PreviewAgentTask, name: string, args: Record<string, unknown>, toolCallId: string) {
+  'use step'
+  const { executePreviewAgentTool } = await import('@/lib/mission-control/preview/agent-tools')
+  return executePreviewAgentTool(task, name, args, toolCallId)
+}
+
+export function createPreviewWorkflowToolAdapters(task: PreviewAgentTask) {
+  if (task.executionProfile !== 'mission_control_preview') throw new Error('INVALID_PREVIEW_TASK')
+  return Object.fromEntries(PREVIEW_AGENT_TOOL_REGISTRATIONS.map((registration) => [registration.name, {
+    description: registration.description,
+    inputSchema: registration.inputSchema,
+    execute: (args: Record<string, unknown>, options: { toolCallId: string }) => executePreviewWorkflowToolFromStep(task, registration.name, args, options.toolCallId),
+  }]))
 }
