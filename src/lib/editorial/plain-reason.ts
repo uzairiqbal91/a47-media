@@ -2,7 +2,7 @@
  * ENG-608 — the model's own prose, with our machinery translated out of it.
  *
  * `thin_day_reason` and each `rejection_reason` are sentences the morning model writes, and they
- * go to the client's card verbatim. The system prompt names its gates `G1`–`G6` and its scores
+ * go to the client's card verbatim. The system prompt names its gates `G0`–`G6` and its scores
  * `P1`–`P7`, and tells the model to "record the FIRST gate that fails" — so it writes the labels
  * into its prose: *"fail G2 source-strength since a social repost is never a source"*, *"P5+P6
  * under 3"*, *"scores P1:0 P2:0 P3:2 … = 4"*. Measured 2026-09-14: 2 of 5 thin-day reasons and 3 of
@@ -23,6 +23,7 @@
 
 /** What a gate DOES, in the words a client could repeat — not the chip label, which is a verdict. */
 const GATE_PHRASES: Record<string, string> = {
+  G0: 'the on-the-beat test',
   G1: 'the news-not-opinion test',
   G2: 'the sourcing test',
   G3: 'the freshness test',
@@ -47,10 +48,10 @@ const SCORE_PHRASES: Record<string, string> = {
  * "P5 season". The name is dropped with the code, or the sentence would read "the sourcing test
  * source-strength".
  */
-const GATE_NAME = '(?:\\s+(?:news-not-opinion|source-strength|freshness|brand-safety|not-a-repeat|material-exists))?'
+const GATE_NAME = '(?:\\s+(?:beat|news-not-opinion|source-strength|freshness|brand-safety|not-a-repeat|material-exists))?'
 const SCORE_NAME = '(?:\\s+(?:resident-impact|buzz|diaspora|depth|season|saveability|brand-fit))?'
 
-const GATE = new RegExp(`\\bG([1-6])${GATE_NAME}\\b`, 'g')
+const GATE = new RegExp(`\\bG([0-6])${GATE_NAME}\\b`, 'g')
 /** "P5+P6" and "P5 + P6" — the weekend bar's pair — read as one phrase, not two codes and a plus. */
 const SCORE_PAIR = /\bP([1-7])\s*\+\s*P([1-7])\b/g
 const SCORE = new RegExp(`\\bP([1-7])${SCORE_NAME}\\b`, 'g')

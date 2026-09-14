@@ -22,7 +22,7 @@ import { CAROUSEL_ONLY_SPRINT, ITEM_BUCKETS, ITEM_FORMATS, MAX_BACKUPS } from '.
  * chooses; it never fetches, never publishes, and never decides what is true.
  *
  * ── The system prompt is the playbook, in the playbook's own order ──
- * Gates G1–G6 in order, first failure recorded. Then P1–P7 with the weekday bar or the weekend bar.
+ * Gates G0–G6 in order, first failure recorded. Then P1–P7 with the weekday bar or the weekend bar.
  * Then format and bucket. The wording is the runbook's
  * (`docs/runbooks/daily-editorial-agent-playbook.md` §2.2–§2.3), because a paraphrase of an
  * editorial rule is a different editorial rule.
@@ -241,7 +241,7 @@ export type MorningPick = z.infer<typeof morningPickSchema>
 export const morningRejectionSchema = z.object({
   candidate_id: z.string().min(1).max(40),
   /** The FIRST gate that failed, or `score` when it passed every gate and missed the bar. */
-  gate: z.enum(['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'score']),
+  gate: z.enum(['G0', 'G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'score']),
   reason: z.string().min(1).max(1000),
 })
 
@@ -284,6 +284,16 @@ export function morningSystemPrompt(profile: MorningRegionProfile): string {
     '',
     'THE GATES. Apply them IN ORDER to every candidate. Record the FIRST gate that fails; do not',
     'look for a second reason.',
+    /**
+     * ENG-642 — the one line added for EVERY brand, the UAE included, since the fixture of
+     * 2026-09-14. Fintech Futures' card that afternoon filed a football match report, a cargo-plane
+     * crash and a UK AI-policy debate under G1 — "Opinion or a feature, not news" — because no gate
+     * said "not this brand's beat" and the model reached for the nearest one. A match report is not
+     * an opinion piece. The clause about an undeclared beat is what keeps a workspace with no lens
+     * from failing every story on a rule with nothing to compare against.
+     */
+    '  G0 beat — reject a story that is not what this brand covers (its beat is below). A match',
+    '     report on a fintech desk is off the beat, not opinion. No beat declared: nothing fails G0.',
     '  G1 news-not-opinion — reject opinion, features, sponsored or paid pieces, PR, corporate',
     '     announcements dressed as news, and competitions plugging a brand.',
     '  G2 source-strength — the facts must be carried by a tier-1 outlet or an official source',

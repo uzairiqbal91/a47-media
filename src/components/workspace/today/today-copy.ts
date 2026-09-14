@@ -143,6 +143,8 @@ export function formatLine(item: Pick<DailyPlanItemRow, 'format' | 'slide_count'
  * above it, and {@link rejectionGateLabel} still falls back to the raw code for anything unknown.
  */
 export const REJECTION_GATE_LABELS: Record<string, string> = {
+  /** G0 beat — not what this brand covers. ENG-642: a match report on a fintech desk is not opinion. */
+  G0: 'Not what this brand covers',
   /** G1 news-not-opinion — opinion, features, PR, sponsored pieces, corporate announcements. */
   G1: 'Opinion or a feature, not news',
   /** G2 source-strength — not carried by a tier-1 outlet or an official source. */

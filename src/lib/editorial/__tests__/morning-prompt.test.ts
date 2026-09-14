@@ -289,19 +289,30 @@ const A47_NEWS_PROMPT_2026_09_14 = readFileSync(
 )
 
 describe('morningSystemPrompt — the region profile (ENG-642)', () => {
-  it('⚠ the UAE profile renders BYTE-IDENTICAL to the prompt A47 News ran on 2026-09-14', () => {
+  it('⚠ the UAE profile renders BYTE-IDENTICAL to the prompt A47 News ran on 2026-09-14, plus exactly the G0 gate', () => {
     expect(CAROUSEL_ONLY_SPRINT).toBe(true)
-    expect(morningSystemPrompt(UAE_REGION_PROFILE)).toBe(A47_NEWS_PROMPT_2026_09_14)
-    expect(MORNING_SYSTEM_PROMPT).toBe(A47_NEWS_PROMPT_2026_09_14)
+    /**
+     * ENG-642's one recorded exception to "byte-identical": the off-beat gate G0, two lines, added
+     * for every brand and measured on its own (its own PR, its own before/after). Anything else
+     * that differs from the fixture is a change to A47 News's morning nobody signed off.
+     */
+    const G0_LINES = [
+      '  G0 beat — reject a story that is not what this brand covers (its beat is below). A match',
+      '     report on a fintech desk is off the beat, not opinion. No beat declared: nothing fails G0.',
+    ].join('\n') + '\n'
+    const expected = A47_NEWS_PROMPT_2026_09_14.replace('  G1 news-not-opinion', G0_LINES + '  G1 news-not-opinion')
+    expect(expected).not.toBe(A47_NEWS_PROMPT_2026_09_14)
+    expect(morningSystemPrompt(UAE_REGION_PROFILE)).toBe(expected)
+    expect(MORNING_SYSTEM_PROMPT).toBe(expected)
   })
 
   it('⚠ a UK brand differs from the UAE in exactly the lines that name a place or its readers', () => {
     const uk = morningSystemPrompt(morningRegionProfile({ region: 'UK', label: 'Mid-career product and strategy professionals at banks and fintechs' }))
     const uae = A47_NEWS_PROMPT_2026_09_14.split('\n')
     const ukLines = uk.split('\n')
-    // One line shorter: G4 loses the UAE clauses and nothing is added anywhere.
-    expect(ukLines.length).toBe(uae.length - 1)
-    expect(uk.length).toBeLessThan(A47_NEWS_PROMPT_2026_09_14.length)
+    // G4 loses the UAE clauses (one line fewer) and every brand gained the two G0 lines.
+    expect(ukLines.length).toBe(uae.length - 1 + 2)
+    expect(uk.length).toBeLessThan(MORNING_SYSTEM_PROMPT.length)
 
     const changed = uae.filter((line) => !ukLines.includes(line))
     expect(changed.map((line) => line.trimStart().slice(0, 24))).toEqual([

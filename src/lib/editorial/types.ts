@@ -1026,7 +1026,7 @@ export const weeklyReviewWindowSchema = z
     failure_reasons: z
       .array(z.object({ key: z.string(), count: z.number().int().min(0) }).loose())
       .default([]),
-    /** Which gate turned the most stories away — G1..G6 or `score`. */
+    /** Which gate turned the most stories away — G0..G6 or `score`. */
     rejection_gates: z
       .array(z.object({ key: z.string(), count: z.number().int().min(0) }).loose())
       .default([]),
