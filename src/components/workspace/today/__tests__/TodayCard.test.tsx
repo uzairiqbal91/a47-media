@@ -1185,6 +1185,29 @@ describe('a run of thin days', () => {
       history: thinHistory(runLength),
     })
 
+  it('⚠ translates a stored reason that still carries our labels — rows written before ENG-608', async () => {
+    const leaked = view({
+      today: {
+        plan: plan({
+          status: 'empty',
+          thin_day: true,
+          thin_day_reason: 'Nothing clears the weekend bar — P5+P6 falls short across the board.',
+          context: { thin_reason: 'model_declined' },
+        } as never),
+        items: [],
+        events: [],
+      },
+      preview: null,
+      history: thinHistory(1),
+    })
+    serve(leaked)
+    await renderCard(leaked)
+
+    await screen.findByText('Nothing worth posting today')
+    expect(screen.getByText(/season plus saveability falls short across the board/)).toBeInTheDocument()
+    expect(screen.queryByText(/P5\+P6/)).toBeNull()
+  })
+
   it('says nothing extra on the FIRST thin day — a quiet day is a real result', async () => {
     const one = thinDayView(1)
     serve(one)
