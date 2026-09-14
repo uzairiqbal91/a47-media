@@ -16,6 +16,8 @@ import {
   deriveConstraintsFromLens,
   renderConstraintsBlock,
   buildLensPromptBlock,
+  graphicStoryboardLensPrompt,
+  INFOGRAPHIC_QUESTION_COPY_RULE,
   lensPromptWithoutConstraints,
   HOUSE_RESOLVED_CONSTRAINTS,
   NO_LENS_SENTINEL,
@@ -341,6 +343,47 @@ describe('the honesty condition — the block claims provenance only when a pers
     expect(out).not.toContain('max_sentence_words: 8')
     expect(out.indexOf(CONFIRMED_HEADING)).toBeGreaterThanOrEqual(0)
     expect(out.indexOf(CONFIRMED_HEADING)).toBeLessThan(out.indexOf(lens))
+  })
+
+  it('graphic storyboard prompt includes the confirmed constraints block when one exists', () => {
+    const lens = '## Voice\nWrite short sentences. Never ask a question.'
+    const resolved = confirmed({
+      ...HOUSE_RESOLVED_CONSTRAINTS.constraints,
+      forbidBodyQuestions: true,
+    })
+    const prompt = graphicStoryboardLensPrompt(lens, resolved, true)
+    expect(prompt).toContain(CONFIRMED_HEADING)
+    expect(prompt).toContain('rhetorical_questions_in_body: forbidden in body')
+    expect(prompt).toContain(INFOGRAPHIC_QUESTION_COPY_RULE)
+    expect(prompt).toContain(lens)
+    expect(prompt.indexOf(CONFIRMED_HEADING)).toBeLessThan(prompt.indexOf(lens))
+    expect(prompt.indexOf('rhetorical_questions_in_body')).toBeLessThan(
+      prompt.indexOf(INFOGRAPHIC_QUESTION_COPY_RULE),
+    )
+  })
+
+  it('graphic storyboard prompt does not add the question-copy rule unless questions are forbidden', () => {
+    const lens = '## Voice\nWrite short sentences.'
+    const resolved = confirmed({
+      ...HOUSE_RESOLVED_CONSTRAINTS.constraints,
+      forbidBodyQuestions: false,
+    })
+    const prompt = graphicStoryboardLensPrompt(lens, resolved, true)
+    expect(prompt).toContain(CONFIRMED_HEADING)
+    expect(prompt).not.toContain(INFOGRAPHIC_QUESTION_COPY_RULE)
+  })
+
+  it('graphic storyboard prompt omits the block when constraints are unconfirmed or the seam is not infographic', () => {
+    const lens = '## Voice\nWrite short sentences.'
+    const confirmedRules = confirmed({
+      ...HOUSE_RESOLVED_CONSTRAINTS.constraints,
+      forbidBodyQuestions: true,
+    })
+    expect(graphicStoryboardLensPrompt(lens, confirmedRules, false)).toBe(lens)
+    expect(graphicStoryboardLensPrompt(lens, confirmedRules, false)).not.toContain(INFOGRAPHIC_QUESTION_COPY_RULE)
+    expect(graphicStoryboardLensPrompt(lens, asHouse(HOUSE_RESOLVED_CONSTRAINTS.constraints), true)).toBe(lens)
+    expect(graphicStoryboardLensPrompt(lens, asHouse(HOUSE_RESOLVED_CONSTRAINTS.constraints), true)).not.toContain('CONSTRAINTS')
+    expect(graphicStoryboardLensPrompt(lens, asHouse(HOUSE_RESOLVED_CONSTRAINTS.constraints), true)).not.toContain(INFOGRAPHIC_QUESTION_COPY_RULE)
   })
 
   it('lensPromptWithoutConstraints returns its argument and nothing else', () => {
@@ -804,7 +847,7 @@ describe('every CREATOR LENS site makes a deliberate choice (structural)', () =>
         // argument NAME is pinned with the helper name. A site passing something else — a freshly
         // derived value, say — is a site that stopped sharing the one resolution KTD4 requires, and
         // must not read as compliant here.
-        /\$\{(?:buildLensPromptBlock\(lensMarkdown, writerConstraints\)|lensPromptWithoutConstraints\(lensMarkdown\))\}/.test(
+        /\$\{(?:buildLensPromptBlock\(lensMarkdown, writerConstraints\)|lensPromptWithoutConstraints\(lensMarkdown\)|graphicStoryboardLensPrompt\(lensMarkdown, storyboardConstraints, isInfographicStoryboard\))\}/.test(
           firstLine,
         ),
         `CREATOR LENS site ${i + 1} interpolates the lens without choosing a helper: ${firstLine}`,
@@ -822,7 +865,7 @@ describe('every CREATOR LENS site makes a deliberate choice (structural)', () =>
    * operator, operand, or method chain fails here.
    */
   const isSingleCompliantCall = (expr: string): boolean => {
-    const prefix = expr.match(/^(?:buildLensPromptBlock|lensPromptWithoutConstraints)\(/)
+    const prefix = expr.match(/^(?:buildLensPromptBlock|lensPromptWithoutConstraints|graphicStoryboardLensPrompt)\(/)
     if (!prefix) return false
     let depth = 0
     for (let i = prefix[0].length - 1; i < expr.length; i++) {
@@ -932,6 +975,12 @@ describe('every CREATOR LENS site makes a deliberate choice (structural)', () =>
     )
     expect(constrained.interpolations).toBe(1)
     expect(constrained.offenders).toEqual([])
+
+    const graphic = scanForBareLensInterpolations(
+      'const p = `x ${graphicStoryboardLensPrompt(lensMarkdown, storyboardConstraints, isInfographicStoryboard)} y`',
+    )
+    expect(graphic.interpolations).toBe(1)
+    expect(graphic.offenders).toEqual([])
   })
 
   it('a compliant PREFIX does not clear the slot — the whole expression must be the call', () => {
@@ -950,12 +999,14 @@ describe('every CREATOR LENS site makes a deliberate choice (structural)', () =>
     expect(trailingChain.offenders).toHaveLength(1)
   })
 
-  it('only the two PROSE branches carry the constraints block', () => {
+  it('only the two PROSE branches plus the infographic storyboard carry the constraints block', () => {
     // The spike scored the free-form text writer branch and nothing else. The angle
     // stage emits a VERBATIM key_quote a word cap would corrupt; the audio stages emit spoken
-    // broadcast scripts where a paragraph-sentence cap is a category error. Applying the block to
-    // all eight generalised past the evidence, so the count is pinned here — raising it is a
-    // deliberate act that must come with a measurement.
+    // broadcast scripts where a paragraph-sentence cap is a category error.
+    //
+    // ENG-636 — infographic headlines are the on-image copy, written once at storyboard time.
+    // That seam uses `graphicStoryboardLensPrompt`, which prepends the confirmed block and
+    // leaves enforcement off. Carousel and the other storyboards stay unconstrained.
     //
     // ENG-549 — the two prose sites now reach the block through `buildWriterPromptSpine` instead of
     // interpolating it themselves, so the count moved rather than changed. The invariant is
@@ -973,10 +1024,26 @@ describe('every CREATOR LENS site makes a deliberate choice (structural)', () =>
     expect(prose, 'exactly two prose writer sites').toHaveLength(2)
 
     const plain = src.match(/\$\{lensPromptWithoutConstraints\(lensMarkdown\)\}/g) ?? []
-    expect(plain, 'six non-prose sites, unchanged').toHaveLength(6)
+    expect(plain, 'five non-prose sites stay unconstrained').toHaveLength(5)
+
+    const graphic = src.match(
+      /\$\{graphicStoryboardLensPrompt\(lensMarkdown, storyboardConstraints, isInfographicStoryboard\)\}/g,
+    ) ?? []
+    expect(graphic, 'one infographic-gated storyboard site').toHaveLength(1)
+    expect(src).toMatch(/isInfographicStoryboard\s*=/)
+    expect(src).toMatch(/storyboardModality === 'image'/)
+    expect(src).toContain("format.spec_name === 'Infographic'")
 
     const builtOnce = spine.match(/buildLensPromptBlock\(lensMarkdown, writerConstraints\)/g) ?? []
     expect(builtOnce, 'the spine builds the block exactly once').toHaveLength(1)
+  })
+
+  it('graphic-storyboard filter does not receive lensConstraints', () => {
+    const src = readFileSync(join(process.cwd(), 'src/lib/automation/pipeline.ts'), 'utf8')
+    const seamAt = src.indexOf("seam: 'graphic-storyboard'")
+    expect(seamAt, 'graphic-storyboard seam missing').toBeGreaterThan(-1)
+    const region = src.slice(seamAt, seamAt + 900)
+    expect(region).not.toContain('lensConstraints')
   })
 })
 

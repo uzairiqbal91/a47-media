@@ -778,7 +778,9 @@ Every sentence and paragraph you write must satisfy these before you consider th
  *     there, and rhetorical questions are ordinary broadcast device, not a defect.
  *   - The STORYBOARD and CAROUSEL stages emit structured JSON against their own length schemas;
  *     "Every sentence and paragraph you write must satisfy these" contradicts those schemas rather
- *     than adding to them.
+ *     than adding to them. Infographic is the exception: those section headlines are the on-image
+ *     copy, with no second writer pass, so {@link graphicStoryboardLensPrompt} prepends the
+ *     confirmed block. Enforcement stays off that seam.
  *
  * So `pipeline.ts` picks per site, and {@link lensPromptWithoutConstraints} exists so that choice is
  * NAMED rather than expressed as a bare interpolation. KTD10's argument survives: the transformation
@@ -916,4 +918,35 @@ function statesNoGuidance(lensText: string): boolean {
  */
 export function lensPromptWithoutConstraints(lensText: string): string {
   return lensText
+}
+
+/**
+ * The lens block for `generateStoryboardForRun`.
+ *
+ * Infographic headlines are written once here and lettered onto the image. When the workspace
+ * has confirmed writer constraints, the same block the text writer already gets must sit above
+ * the lens. Other storyboards (carousel, video, audio, text) keep {@link lensPromptWithoutConstraints}.
+ *
+ * `applyConfirmedConstraints` is that gate. The rewrite/enforcement loop stays off this seam.
+ *
+ * When questions are forbidden, a short graphic note follows the block. Infographic headlines
+ * are the lettered publication, and `rhetorical_questions_in_body: forbidden in body` does not
+ * by itself stop What/Where/Who openers or a Question Cascade framework.
+ */
+export const INFOGRAPHIC_QUESTION_COPY_RULE =
+  'INFOGRAPHIC COPY — headlines and body_text are lettered onto the image; they are the publication, not notes for a later writer. The question rule above applies to every headline and every body_text line. Write statements. No question marks. Do not open a line with What, Where, Who, Whose, Whom, Why, When, or How. Do not use a question-cascade narrative.'
+
+export function graphicStoryboardLensPrompt(
+  lensText: string,
+  resolved: ResolvedWriterConstraints,
+  applyConfirmedConstraints: boolean,
+): string {
+  if (applyConfirmedConstraints && resolved.provenance === 'confirmed') {
+    const block = buildLensPromptBlock(lensText, resolved)
+    if (!resolved.constraints.forbidBodyQuestions || block === lensText) {
+      return block
+    }
+    return `${block}\n${INFOGRAPHIC_QUESTION_COPY_RULE}`
+  }
+  return lensPromptWithoutConstraints(lensText)
 }

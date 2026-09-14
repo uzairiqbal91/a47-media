@@ -120,6 +120,7 @@ import {
 import {
   articleLengthPhrase,
   buildLengthLine,
+  graphicStoryboardLensPrompt,
   lensPromptWithoutConstraints,
   NO_LENS_SENTINEL,
   type ArticleRequirements,
@@ -166,6 +167,10 @@ import {
   writeSpokenScriptField,
   writeStoryboardField,
 } from '@/lib/content/slop/seam-fields'
+import {
+  sanitizeGraphicStoryboardQuestions,
+  shouldSanitizeGraphicQuestions,
+} from '@/lib/content/sanitize-graphic-questions'
 import { resolveCarouselStyleContract } from '@/lib/content/carousel-style-contract'
 import {
   referenceLedStyleProfile,
@@ -475,13 +480,18 @@ export async function generateStoryboardForRun(
   const formatType = format.format.toLowerCase()
   const specDetails = format.spec_details || {}
   // ONCE for this artifact, from the row already in hand — the same rule `generateContentForRun`
-  // follows, and the reason a structural guard counts the resolutions in this file. The storyboard
-  // needs only the target length; the four voice rules are the writer's and the filter's business.
+  // follows, and the reason a structural guard counts the resolutions in this file. Length is
+  // used for every storyboard; confirmed voice rules reach the infographic prompt only
+  // (graphicStoryboardLensPrompt). Enforcement stays off this seam.
   const storyboardConstraints = resolveWriterConstraints(lensVersion)
   // #369: a free-form run describes its own target; fall back to the spec.
   // readFormatIntent validates + clamps — runs.metadata is client-writable
   // (runs_update_own RLS), so this read must not trust the stored shape.
   const storyboardIntent = readFormatIntent(run.metadata)
+  const storyboardModality = storyboardIntent?.modality
+  const isInfographicStoryboard = storyboardModality
+    ? storyboardModality === 'image'
+    : format.spec_name === 'Infographic'
   // The operator's DESCRIPTION and the operator's LENGTH are two different facts and used to be
   // concatenated into one. Because the combined string was fed to a field labelled `Target Length:`,
   // a request with no word count put a paragraph of prose where a number belonged.
@@ -549,7 +559,7 @@ ${topicContext.prompt}
 ---
 
 ## CREATOR LENS
-${lensPromptWithoutConstraints(lensMarkdown)}
+${graphicStoryboardLensPrompt(lensMarkdown, storyboardConstraints, isInfographicStoryboard)}
 ${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
@@ -627,6 +637,8 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
         metadata: run.metadata,
         disclaimerTexts: [],
         outletNames: [],
+        // Prompt-only: the confirmed block sits in the storyboard user prompt.
+        // Enforcement stays off this seam.
       },
     )
     let structure: unknown = parsed.graphic_structure
@@ -638,6 +650,17 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
     })
     storyboardContent = { ...parsed, graphic_structure: structure }
     storyboardSlopMetadata = filtered.metadata as Record<string, unknown>
+  }
+
+  // ENG-636 — local interrogative rewrite for infographic section copy. Not the text-seam
+  // enforcement loop: the graphic-storyboard filter stays detect-only, and the rewrite loop
+  // is not called here.
+  if (isInfographicStoryboard && shouldSanitizeGraphicQuestions(storyboardConstraints)) {
+    const graphicStructure = (storyboardContent as { graphic_structure?: unknown }).graphic_structure
+    const sanitized = sanitizeGraphicStoryboardQuestions(graphicStructure, true)
+    if (sanitized !== graphicStructure) {
+      storyboardContent = { ...storyboardContent, graphic_structure: sanitized }
+    }
   }
 
   // This artifact is still entirely model-authored: no canonical verified footnote is ever added

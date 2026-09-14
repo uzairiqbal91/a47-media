@@ -6,7 +6,11 @@
  * U2 masks are the under-text backstop).
  */
 import { describe, it, expect } from 'vitest'
-import { INFOGRAPHIC_FIELD_PROMPT } from './infographic-prompts'
+import {
+  INFOGRAPHIC_COMPLETE_PROMPT,
+  INFOGRAPHIC_FIELD_PROMPT,
+  resolveInfographicPaletteLine,
+} from './infographic-prompts'
 import { computeInfographicLayout, reservedTextZones } from '@/lib/content/infographic-image'
 import type { GraphicStructure } from '@/types/database'
 
@@ -93,5 +97,88 @@ describe('reservedTextZones (U4 layout → prompt bridge)', () => {
     const empty: GraphicStructure = { ...STRUCTURE, slides_or_sections: [] }
     const layout = computeInfographicLayout({ graphicStructure: empty, width: 1080, height: 1920 })
     expect(reservedTextZones(layout, 1080, 1920)).toEqual([])
+  })
+})
+
+describe('INFOGRAPHIC_COMPLETE_PROMPT palette precedence (ENG-636)', () => {
+  const invented = ['#1a1a2e', '#e94560', '#ffffff']
+
+  it('uses paletteDirective and drops the storyboard-invented palette', () => {
+    const prompt = INFOGRAPHIC_COMPLETE_PROMPT(
+      STRUCTURE,
+      'Budget 2027',
+      'Summary.',
+      '9:16',
+      'BRAND LOOK: #c45c26 #111111',
+    )
+    expect(prompt).toContain('Brand palette: BRAND LOOK: #c45c26 #111111')
+    expect(prompt).not.toContain('#1a1a2e')
+    expect(prompt).not.toMatch(/\nPalette: /)
+  })
+
+  it('uses hand-set color_overrides when paletteDirective is empty', () => {
+    const prompt = INFOGRAPHIC_COMPLETE_PROMPT(
+      STRUCTURE,
+      'Budget 2027',
+      'Summary.',
+      '9:16',
+      '',
+      undefined,
+      { accent: '#c45c26', background: '#111111' },
+    )
+    expect(prompt).toContain('#c45c26')
+    expect(prompt).toContain('#111111')
+    expect(prompt).not.toContain('#1a1a2e')
+    expect(prompt).not.toContain('#e94560')
+  })
+
+  it('hand-set color_overrides beat a style-ref paletteDirective', () => {
+    const prompt = INFOGRAPHIC_COMPLETE_PROMPT(
+      STRUCTURE,
+      'Budget 2027',
+      'Summary.',
+      '9:16',
+      'BRAND LOOK (match this client): #768050 olive, #ede6dd cream.',
+      undefined,
+      { accent: '#e85d04', background: '#fff3e0' },
+    )
+    expect(prompt).toContain('#e85d04')
+    expect(prompt).toContain('#fff3e0')
+    expect(prompt).not.toContain('#768050')
+    expect(prompt).not.toContain('#1a1a2e')
+  })
+
+  it('falls back to design_specs only when no operator palette exists', () => {
+    const prompt = INFOGRAPHIC_COMPLETE_PROMPT(STRUCTURE, 'Budget 2027', 'Summary.', '9:16')
+    expect(prompt).toContain('Palette: #1a1a2e, #e94560, #ffffff')
+  })
+
+  it('resolveInfographicPaletteLine never returns design_specs once an operator palette exists', () => {
+    expect(
+      resolveInfographicPaletteLine({
+        paletteDirective: '',
+        colorOverrides: { primary: '#112233' },
+        designSpecsPalette: invented,
+      }),
+    ).toBe('\nBrand palette: #112233')
+    expect(
+      resolveInfographicPaletteLine({
+        paletteDirective: 'BRAND LOOK: #aabbcc',
+        colorOverrides: { primary: '#112233' },
+        designSpecsPalette: invented,
+      }),
+    ).toBe('\nBrand palette: #112233')
+    expect(
+      resolveInfographicPaletteLine({
+        paletteDirective: '',
+        colorOverrides: { primary: '#112233' },
+        designSpecsPalette: invented,
+      }),
+    ).not.toContain('#1a1a2e')
+    expect(
+      resolveInfographicPaletteLine({
+        designSpecsPalette: invented,
+      }),
+    ).toBe('\nPalette: #1a1a2e, #e94560, #ffffff')
   })
 })
