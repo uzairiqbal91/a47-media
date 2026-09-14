@@ -450,4 +450,3 @@ export function prefersClipReel(routine: EditorialRoutineRow): boolean {
   const parsed = z.boolean().safeParse(raw?.prefer_clip_reel)
   return parsed.success ? parsed.data : ROUTINE_DEFAULTS.format_preferences.prefer_clip_reel
 }
-

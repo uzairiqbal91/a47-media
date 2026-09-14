@@ -101,7 +101,13 @@ import {
   presetSpecNameForMediaModality,
   type FormatIntent,
 } from '@/lib/content/format-intent'
-import { editSeedreamCarouselVariant } from '@/lib/content/edit-seedream-carousel-variant'
+import { queueCarouselSeedreamImageEdit } from '@/lib/ai/seedream-image-edit-jobs'
+import {
+  describeSeedreamLayerJobStatus,
+  queueCarouselSlideLayerJob,
+  SEEDREAM_LAYER_MAX_RESERVED_CREDITS,
+  type SeedreamLayerJobSize,
+} from '@/lib/ai/seedream-layer-jobs'
 import type {
   SeedreamBoundingBoxSelection,
   SeedreamEditSelection,
@@ -297,9 +303,28 @@ export interface ContentEffectCapabilities {
     },
   ) => Promise<{
     checkpoint: {
+      editId: string
       contentOutputId: string
       sourceVariantId: string
-      variantId: string
+      slideNumber: number
+    }
+    result: unknown
+  }>
+  decomposeCarouselImage: (
+    input: {
+      contentOutputId: string
+      sourceVariantId: string
+      slideNumber: number
+      prompt?: string
+      size: SeedreamLayerJobSize
+      client: SupabaseClient
+      context: AgentEffectHandlerContext
+    },
+  ) => Promise<{
+    checkpoint: {
+      decompositionId: string
+      contentOutputId: string
+      sourceVariantId: string
       slideNumber: number
     }
     result: unknown
@@ -925,7 +950,7 @@ function withArticleIdRescueDisclosure(result: unknown, rescue: ArticleIdRescue 
 
 export function createContentEffectHandlers(
   capabilities: ContentEffectCapabilities,
-): Partial<Record<'generate_full_pipeline' | 'edit_carousel_image' | 'research_topic' | 'review_content', AgentEffectHandler>> {
+): Partial<Record<'generate_full_pipeline' | 'edit_carousel_image' | 'decompose_carousel_image' | 'research_topic' | 'review_content', AgentEffectHandler>> {
   return {
     async generate_full_pipeline(context) {
       const client = serviceClientFromContext(context)
@@ -1154,6 +1179,29 @@ export function createContentEffectHandlers(
         await context.effects.markSucceeded(edited.checkpoint)
         await context.effects.finalize(edited.result)
         return { state: 'succeeded', result: edited.result }
+      } catch (error) {
+        await context.effects.markFailed(error)
+        throw error
+      }
+    },
+
+    async decompose_carousel_image(context) {
+      const client = serviceClientFromContext(context)
+      const args = context.command.args
+      try {
+        await context.effects.beginSubmission()
+        const queued = await capabilities.decomposeCarouselImage({
+          contentOutputId: stringArg(args, 'content_output_id'),
+          sourceVariantId: stringArg(args, 'variant_id'),
+          slideNumber: Number(args.slide_number),
+          prompt: stringArg(args, 'prompt') || undefined,
+          size: (stringArg(args, 'size') || 'auto') as SeedreamLayerJobSize,
+          client,
+          context,
+        })
+        await context.effects.markSucceeded(queued.checkpoint)
+        await context.effects.finalize(queued.result)
+        return { state: 'succeeded', result: queued.result }
       } catch (error) {
         await context.effects.markFailed(error)
         throw error
@@ -1648,30 +1696,65 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       }
     },
     async editCarouselImage(input) {
-      const variant = await editSeedreamCarouselVariant({
+      const edit = await queueCarouselSeedreamImageEdit({
         client: input.client,
+        publisherId: input.context.actorUserId,
         workspaceId: input.context.workspaceId,
         contentOutputId: input.contentOutputId,
         sourceVariantId: input.sourceVariantId,
-        slideIndex: input.slideNumber - 1,
+        slideNumber: input.slideNumber,
         instruction: input.instruction,
         selection: input.selection,
-        protectedAreas: input.protectedAreas,
+        protectedAreas: input.protectedAreas ?? [],
+        requestKey: input.context.effect.id,
       })
       const data = {
+        editId: edit.id,
         contentOutputId: input.contentOutputId,
         sourceVariantId: input.sourceVariantId,
-        variantId: variant.id,
         slideNumber: input.slideNumber,
-        status: 'needs_review' as const,
-        selected: false as const,
+        status: 'queued' as const,
+        reservedCredits: 1 as const,
         model: 'seedream-pro' as const,
+        note: 'The targeted edit is queued in the background. It is not ready yet.',
       }
       return {
         checkpoint: {
+          editId: edit.id,
           contentOutputId: input.contentOutputId,
           sourceVariantId: input.sourceVariantId,
-          variantId: variant.id,
+          slideNumber: input.slideNumber,
+        },
+        result: { success: true, data },
+      }
+    },
+    async decomposeCarouselImage(input) {
+      const job = await queueCarouselSlideLayerJob({
+        client: input.client,
+        publisherId: input.context.actorUserId,
+        workspaceId: input.context.workspaceId,
+        contentOutputId: input.contentOutputId,
+        sourceVariantId: input.sourceVariantId,
+        slideNumber: input.slideNumber,
+        prompt: input.prompt,
+        size: input.size,
+        requestKey: input.context.effect.id,
+      })
+      const data = {
+        decompositionId: job.id,
+        contentOutputId: input.contentOutputId,
+        sourceVariantId: input.sourceVariantId,
+        slideNumber: input.slideNumber,
+        status: job.status,
+        size: job.size,
+        reservedCredits: SEEDREAM_LAYER_MAX_RESERVED_CREDITS,
+        note: describeSeedreamLayerJobStatus(job.status),
+      }
+      return {
+        checkpoint: {
+          decompositionId: job.id,
+          contentOutputId: input.contentOutputId,
+          sourceVariantId: input.sourceVariantId,
           slideNumber: input.slideNumber,
         },
         result: { success: true, data },

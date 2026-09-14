@@ -229,6 +229,16 @@ export async function GET(
       updatedAt: '',
     }]
   }
+  const persistedVariantIds = renderVariants
+    .map((variant) => variant.id)
+    .filter((id) => !id.startsWith('legacy-'))
+  const { data: seedreamImageEdits } = persistedVariantIds.length > 0
+    ? await service.from('seedream_image_edits')
+        .select('id,status,instruction,selection,protected_areas,source_variant_id,source_slide_number,result_variant_id,error_code,error_message,created_at,completed_at')
+        .in('source_variant_id', persistedVariantIds)
+        .order('created_at', { ascending: false })
+        .limit(100)
+    : { data: [] }
 
   /**
    * ENG-475 — the run, for the window BEFORE any variant row exists.
@@ -369,6 +379,7 @@ export async function GET(
     carouselQa,
     generatedImageUrls: (row.generated_image_urls as string[] | null) ?? [],
     renderVariants,
+    seedreamImageEdits: seedreamImageEdits ?? [],
     renderRun,
     infographicImage: row.infographic_image ?? null,
     heroImage: row.hero_image ?? null,

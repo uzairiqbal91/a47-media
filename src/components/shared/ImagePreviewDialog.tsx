@@ -49,6 +49,7 @@ export type ImagePreviewDialogProps = {
   headerActions?: ReactNode;
   titleContent?: ReactNode;
   mediaFallback?: ReactNode;
+  detailsContent?: ReactNode;
   error?: string | null;
   onDelete: () => Promise<void>;
   onCloseAutoFocus?: ComponentPropsWithoutRef<
@@ -74,6 +75,7 @@ export function ImagePreviewDialog({
   headerActions,
   titleContent,
   mediaFallback,
+  detailsContent,
   error,
   onDelete,
   onCloseAutoFocus,
@@ -239,6 +241,7 @@ export function ImagePreviewDialog({
           )}
         </div>
       </div>
+      {detailsContent}
       <PreviewDeleteControl
         identityKey={identityKey}
         noun="image"

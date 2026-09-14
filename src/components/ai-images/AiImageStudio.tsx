@@ -429,6 +429,21 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4 }
     } : candidate))
   }, [])
 
+  const refreshImagesAfterEdit = useCallback(async (sourceImageId: string) => {
+    const response = await fetch('/api/ai-images')
+    if (!response.ok) {
+      throw new Error('The edited image is ready, but the library could not refresh.')
+    }
+    const body = await response.json().catch(() => ({})) as { images?: AiImageGeneration[] }
+    if (!Array.isArray(body.images)) {
+      throw new Error('The edited image is ready, but the library returned an invalid response.')
+    }
+    setImages(body.images)
+    const sourceIndex = body.images.findIndex(image => image.id === sourceImageId)
+    setLightboxIndex(sourceIndex >= 0 ? sourceIndex : null)
+    toast.success('Edited image saved to your library.')
+  }, [])
+
   // Compute lightbox index safely (P2 #283)
   const resolvedLightboxIndex = useMemo(() => {
     if (lightboxIndex === null) return null
@@ -536,6 +551,7 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4 }
       onRegenerate={handleRetry}
       onAnimate={handleAnimate}
       onUpdate={handleUpdateMetadata}
+      onEditReady={refreshImagesAfterEdit}
     />
   )
 

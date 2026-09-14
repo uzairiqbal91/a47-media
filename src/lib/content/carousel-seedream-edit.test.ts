@@ -22,6 +22,8 @@ describe('Seedream carousel edit coordinates', () => {
     expect(prompt).toContain('Edit Image 1 <bbox>100 200 650 740</bbox>')
     expect(prompt).toContain('Image 1 <bbox>700 30 980 180</bbox>')
     expect(prompt).toContain('Preserve every pixel outside')
+    expect(prompt).toContain('As a best effort, preserve the following areas as closely as possible')
+    expect(prompt).not.toContain('must remain unchanged')
     expect(prompt).toContain('Return one flattened edited image')
   })
 

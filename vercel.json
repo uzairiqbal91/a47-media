@@ -33,6 +33,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/cron/image-layer-decompositions",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/agent-video-drain",
       "schedule": "* * * * *"
     },

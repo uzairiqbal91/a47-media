@@ -133,13 +133,42 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     gatedForApproval: false,
   },
   edit_carousel_image: {
+    editId: '00000000-0000-4000-8000-000000000004',
     contentOutputId: 'content-1',
     sourceVariantId: '00000000-0000-4000-8000-000000000001',
-    variantId: '00000000-0000-4000-8000-000000000002',
     slideNumber: 1,
-    status: 'needs_review',
-    selected: false,
+    status: 'queued',
+    reservedCredits: 1,
     model: 'seedream-pro',
+    note: 'The targeted edit is queued in the background. It is not ready yet.',
+  },
+  decompose_carousel_image: {
+    decompositionId: '00000000-0000-4000-8000-000000000003',
+    contentOutputId: 'content-1',
+    sourceVariantId: '00000000-0000-4000-8000-000000000001',
+    slideNumber: 1,
+    status: 'queued',
+    size: 'auto',
+    reservedCredits: 5,
+    note: 'Layer decomposition is queued in the background. It is not ready yet.',
+  },
+  get_carousel_layer_decompositions: {
+    contentOutputId: 'content-1',
+    sourceVariantId: '00000000-0000-4000-8000-000000000001',
+    slideNumber: 1,
+    decompositions: [{
+      decompositionId: '00000000-0000-4000-8000-000000000003',
+      status: 'ready',
+      prompt: 'Separate the presenter',
+      size: 'auto',
+      assetCount: 3,
+      createdAt: '2026-09-08T00:00:00.000Z',
+      completedAt: '2026-09-08T00:01:00.000Z',
+      errorMessage: null,
+      billingStatus: 'charged',
+      creditsCharged: 1,
+    }],
+    note: 'The selected layer bundle is ready in Mission Control.',
   },
   get_workspace_status: {
     stats: {
@@ -672,12 +701,21 @@ describe('production agent tool registry', () => {
       },
       edit_carousel_image: {
         edit_image: {
+          editId: 'edit-1',
           contentOutputId: 'content-1',
           sourceVariantId: 'variant-1',
-          variantId: 'variant-2',
           slideNumber: 1,
         },
       },
+      decompose_carousel_image: {
+        queue_decomposition: {
+          decompositionId: 'decomposition-1',
+          contentOutputId: 'content-1',
+          sourceVariantId: 'variant-1',
+          slideNumber: 1,
+        },
+      },
+      get_carousel_layer_decompositions: {},
       review_content: {
         review_status: { contentOutputId: 'content-1', newStatus: 'approved' },
       },

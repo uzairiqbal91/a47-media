@@ -9,7 +9,7 @@ import type { AutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
 
 const { push } = vi.hoisted(() => ({ push: vi.fn() }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }))
+vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
 const failedImage: AiImageGeneration = {
   id: 'failed-1',
@@ -282,6 +282,7 @@ describe('AiImageStudio desktop generation', () => {
     expect(within(dialog).getByRole('button', { name: 'Regenerate' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Download' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Animate in Video' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Edit image' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Rename creation' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: `Favourite ${image.prompt}` })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Delete image' })).toBeInTheDocument()
@@ -325,7 +326,9 @@ describe('AiImageStudio desktop generation', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Delete service unavailable')
     expect(screen.getByRole('button', { name: 'Delete image' })).toBeInTheDocument()
-    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(fetch).toHaveBeenNthCalledWith(1, `/api/ai-images/${image.id}/edits`)
+    expect(fetch).toHaveBeenNthCalledWith(2, `/api/ai-images/${image.id}`, { method: 'DELETE' })
   })
 
   it('regenerates with the selected creation prompt, references, model, quality, and aspect ratio', async () => {

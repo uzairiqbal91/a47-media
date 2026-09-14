@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { ContentDetailPanel } from './ContentDetailPanel'
 import type { CarouselRenderVariant } from '@/lib/content/carousel-render-variants'
 
@@ -149,7 +149,10 @@ function mockDetailFetch(content: unknown) {
 }
 
 beforeEach(() => vi.clearAllMocks())
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
 
 describe('ContentDetailPanel text branch (U1)', () => {
   it('renders headings, bullets, and bold as elements — never literal ##, **, or - markers', async () => {
@@ -410,6 +413,133 @@ describe('ContentDetailPanel carousel review', () => {
     expect(screen.getByLabelText('Carousel image model')).toHaveValue('gpt-image-2')
   })
 
+  it('reopens a saved targeted edit in the full-screen comparison view', async () => {
+    const detail = carouselDetailResponse()
+    const sourceVariant: CarouselRenderVariant = {
+      id: 'variant-source', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
+      imageUrls: ['https://example.com/source-1.png'], qaSnapshot: null, renderMetadata: {},
+      model: 'gpt-image-2', promptVersion: 'v1',
+      createdAt: '2026-09-09T00:00:00Z', updatedAt: '2026-09-09T00:00:00Z',
+    }
+    const resultVariant: CarouselRenderVariant = {
+      ...sourceVariant,
+      id: 'variant-result',
+      attemptNumber: 2,
+      isSelected: false,
+      imageUrls: ['https://example.com/result-1.png'],
+    }
+    detail.renderVariants = [resultVariant, sourceVariant]
+    const detailWithEdit = {
+      ...detail,
+      seedreamImageEdits: [{
+        id: 'edit-1',
+        status: 'ready',
+        instruction: 'Replace the selected chart',
+        selection: { type: 'bbox', x1: 100, y1: 200, x2: 700, y2: 800 },
+        protected_areas: [],
+        source_variant_id: sourceVariant.id,
+        source_slide_number: 1,
+        result_variant_id: resultVariant.id,
+        error_message: null,
+        created_at: '2026-09-09T00:00:00Z',
+        completed_at: '2026-09-09T00:01:00Z',
+      }],
+    }
+    global.fetch = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detailWithEdit), { status: 200 })
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edited · slide 1' })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Edited · slide 1' }))
+
+    expect(await screen.findByRole('dialog', { name: 'Edit slide 1' })).toBeInTheDocument()
+    expect(screen.getByText('Original · unchanged')).toBeInTheDocument()
+    expect(screen.getByAltText('Edited result for Source slide 1')).toHaveAttribute(
+      'src',
+      'https://example.com/result-1.png',
+    )
+    expect(screen.getByRole('button', { name: 'Use edited carousel' })).toBeInTheDocument()
+  })
+
+  it('shows a targeted edit as ready when the carousel refresh fails after polling', async () => {
+    vi.useFakeTimers()
+    const detail = carouselDetailResponse()
+    const sourceVariant: CarouselRenderVariant = {
+      id: 'variant-source', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
+      imageUrls: ['https://example.com/source-1.png'], qaSnapshot: null, renderMetadata: {},
+      model: 'gpt-image-2', promptVersion: 'v1',
+      createdAt: '2026-09-09T00:00:00Z', updatedAt: '2026-09-09T00:00:00Z',
+    }
+    const resultVariant: CarouselRenderVariant = {
+      ...sourceVariant,
+      id: 'variant-result',
+      attemptNumber: 2,
+      isSelected: false,
+      imageUrls: ['https://example.com/result-1.png'],
+    }
+    const queuedEdit = {
+      id: 'edit-1',
+      status: 'processing' as const,
+      instruction: 'Change this to 55 years',
+      selection: { type: 'bbox' as const, x1: 100, y1: 200, x2: 700, y2: 800 },
+      protected_areas: [],
+      source_variant_id: sourceVariant.id,
+      source_slide_number: 1,
+      result_variant_id: null,
+      error_code: null,
+      error_message: null,
+      created_at: '2026-09-09T00:00:00Z',
+      completed_at: null,
+    }
+    const readyEdit = {
+      ...queuedEdit,
+      status: 'ready' as const,
+      result_variant_id: 'variant-result',
+      completed_at: '2026-09-09T00:01:00Z',
+    }
+    detail.renderVariants = [sourceVariant]
+    const detailWithActiveEdit = { ...detail, seedreamImageEdits: [queuedEdit] }
+    const detailWithReadyEdit = { ...detail, renderVariants: [resultVariant, sourceVariant], seedreamImageEdits: [readyEdit] }
+    let detailFetches = 0
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') {
+        detailFetches += 1
+        if (detailFetches === 1) return new Response(JSON.stringify(detailWithActiveEdit), { status: 200 })
+        if (detailFetches === 2) return new Response(JSON.stringify({ error: 'refresh failed' }), { status: 500 })
+        return new Response(JSON.stringify(detailWithReadyEdit), { status: 200 })
+      }
+      if (url === '/api/content-feed/co-1/render-variants/variant-source/edit?slide=1') {
+        return new Response(JSON.stringify({ edit: readyEdit }), { status: 200 })
+      }
+      return new Response(null, { status: 404 })
+    })
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Editing · slide 1' })).toBeInTheDocument())
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_000)
+    })
+
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Edited · slide 1' })).toBeInTheDocument())
+    expect(screen.getByText('Edited result ready · slide 1')).toBeInTheDocument()
+    expect(screen.getByText('The edited slide is ready, but its carousel could not refresh.')).toBeInTheDocument()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh carousel' }))
+    })
+
+    await vi.waitFor(() => expect(detailFetches).toBe(3))
+    expect(fetchMock).toHaveBeenCalledWith('/api/content-feed/co-1/detail', { cache: 'no-store' })
+    await vi.waitFor(() => expect(screen.getByAltText('ai_reference slide 1')).toHaveAttribute('src', 'https://example.com/result-1.png'))
+    expect(screen.getByRole('button', { name: 'Use this output' })).toBeInTheDocument()
+  })
+
   /**
    * ENG-454 — a gap in the URL array is a slide that FAILED, and the panel must say so.
    *
@@ -550,6 +680,14 @@ describe('ContentDetailPanel carousel review', () => {
 
     await waitFor(() => expect(screen.getByAltText('ai_reference slide 1')).toBeInTheDocument())
     expect(desktopSlideImages('Slide 1')).toHaveLength(1)
+    const firstSlide = screen.getByAltText('ai_reference slide 1').closest('[data-carousel-slide="1"]')
+    const secondSlide = screen.getByAltText('ai_reference slide 2').closest('[data-carousel-slide="2"]')
+    expect(firstSlide).not.toBeNull()
+    expect(secondSlide).not.toBeNull()
+    expect(within(firstSlide as HTMLElement).getByRole('button', { name: 'Layers · slide 1' })).toBeInTheDocument()
+    expect(within(firstSlide as HTMLElement).getByRole('button', { name: 'Edit · slide 1' })).toBeInTheDocument()
+    expect(within(secondSlide as HTMLElement).getByRole('button', { name: 'Layers · slide 2' })).toBeInTheDocument()
+    expect(within(secondSlide as HTMLElement).getByRole('button', { name: 'Edit · slide 2' })).toBeInTheDocument()
   })
 
   it('starts a Canva-ready PPTX download from the signed storage URL', async () => {

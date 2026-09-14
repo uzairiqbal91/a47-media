@@ -200,12 +200,21 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
   },
   edit_carousel_image: {
     edit_image: z.object({
+      editId: checkpointId,
       contentOutputId: checkpointId,
       sourceVariantId: checkpointId,
-      variantId: checkpointId,
       slideNumber: z.number().int().min(1).max(20),
     }).strict(),
   },
+  decompose_carousel_image: {
+    queue_decomposition: z.object({
+      decompositionId: checkpointId,
+      contentOutputId: checkpointId,
+      sourceVariantId: checkpointId,
+      slideNumber: z.number().int().min(1).max(20),
+    }).strict(),
+  },
+  get_carousel_layer_decompositions: {},
   get_workspace_status: {},
   // ENG-404 U8 — a pure read with no operationKeys, like get_workspace_status.
   get_writer_inputs: {},

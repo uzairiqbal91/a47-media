@@ -2,9 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
 
 import { SEEDREAM_PRO_MODEL } from '@/lib/ai/ai-image-models'
-import { generateSingleImage } from '@/lib/ai/seedream'
 import {
-  buildSeedreamCarouselEditPrompt,
   seedreamEditSelectionSchema,
   type SeedreamBoundingBoxSelection,
   type SeedreamEditSelection,
@@ -21,8 +19,9 @@ const WIDTH = 1080
 const HEIGHT = 1350
 const PROMPT_VERSION = 'carousel-seedream-edit-v1'
 
-export async function editSeedreamCarouselVariant(params: {
+export async function persistSeedreamCarouselEditResult(params: {
   client: SupabaseClient
+  resultVariantId?: string
   workspaceId: string
   contentOutputId: string
   sourceVariantId: string
@@ -30,53 +29,41 @@ export async function editSeedreamCarouselVariant(params: {
   instruction: string
   selection: SeedreamEditSelection
   protectedAreas?: SeedreamBoundingBoxSelection[]
+  resultUrl: string
+  source?: CarouselRenderVariant
 }): Promise<CarouselRenderVariant> {
   const selection = seedreamEditSelectionSchema.parse(params.selection)
-  if (!Number.isInteger(params.slideIndex) || params.slideIndex < 0 || params.slideIndex >= 20) {
-    throw new Error('Slide index must be between 0 and 19.')
-  }
   const instruction = params.instruction.trim().slice(0, 1_000)
   if (instruction.length < 3) throw new Error('Edit instruction must be at least 3 characters.')
-
-  const { data: sourceRow, error: sourceError } = await params.client
-    .from('content_render_variants')
-    .select('*')
-    .eq('id', params.sourceVariantId)
-    .eq('content_output_id', params.contentOutputId)
-    .eq('client_workspace_id', params.workspaceId)
-    .eq('method', 'ai_reference')
-    .single()
-  if (sourceError || !sourceRow) throw new Error('AI carousel render variant was not found.')
-
-  const source = mapCarouselRenderVariant(sourceRow as Record<string, unknown>)
-  const sourceUrl = source.imageUrls[params.slideIndex]
-  if (!sourceUrl) throw new Error(`Slide ${params.slideIndex + 1} has no editable image.`)
-
+  let source = params.source
+  if (!source) {
+    const { data, error } = await params.client.from('content_render_variants').select('*')
+      .eq('id', params.sourceVariantId)
+      .eq('content_output_id', params.contentOutputId)
+      .eq('client_workspace_id', params.workspaceId)
+      .eq('method', 'ai_reference')
+      .single()
+    if (error || !data) throw new Error('AI carousel render variant was not found.')
+    source = mapCarouselRenderVariant(data as Record<string, unknown>)
+  }
   const variant = await createCarouselRenderVariant({
     client: params.client,
+    id: params.resultVariantId,
     contentOutputId: params.contentOutputId,
     runId: source.runId,
     clientWorkspaceId: params.workspaceId,
     method: 'ai_reference',
     promptVersion: PROMPT_VERSION,
   })
-
-  const prompt = buildSeedreamCarouselEditPrompt({
-    selection,
-    instruction,
-    protectedAreas: params.protectedAreas,
-  })
-
+  if (
+    params.resultVariantId
+    && variant.status === 'needs_review'
+    && variant.renderMetadata.seedream_edit_id === params.resultVariantId
+  ) {
+    return variant
+  }
   try {
-    const generated = await generateSingleImage(
-      prompt,
-      `${WIDTH}x${HEIGHT}`,
-      false,
-      undefined,
-      [sourceUrl],
-      SEEDREAM_PRO_MODEL,
-    )
-    const response = await safeFetch(generated.tempUrl, {
+    const response = await safeFetch(params.resultUrl, {
       signal: AbortSignal.timeout(30_000),
     })
     if (!response.ok) throw new Error(`Edited image download failed (${response.status}).`)
@@ -112,6 +99,7 @@ export async function editSeedreamCarouselVariant(params: {
         renderer: 'seedream_targeted_edit',
         version: 1,
         parent_variant_id: source.id,
+        seedream_edit_id: params.resultVariantId ?? null,
         edited_slide_index: params.slideIndex,
         selection,
         protected_areas: params.protectedAreas ?? [],

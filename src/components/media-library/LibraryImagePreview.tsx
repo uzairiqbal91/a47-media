@@ -1,10 +1,10 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Download, Heart, ImageIcon, Pencil, RotateCcw, Video, WandSparkles } from 'lucide-react'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { GenerationStatePanel } from '@/components/shared/GenerationStatePanel'
-import { ImagePreviewDialog } from '@/components/shared/ImagePreviewDialog'
+import { ImagePreviewDialog, type ImagePreviewAction } from '@/components/shared/ImagePreviewDialog'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { cn } from '@/lib/utils'
 import { imageModelDisplay } from '@/lib/ai/ai-image-models'
@@ -22,6 +22,8 @@ type Props = {
   onCreate: (item: MediaLibraryItem, mode?: MediaLibraryItem['type']) => void
   onRegenerate?: (item: MediaLibraryItem) => void
   focusReturnKey?: string | null
+  additionalSecondaryActions?: ImagePreviewAction[]
+  detailsContent?: ReactNode
 }
 
 function filename(item: MediaLibraryItem) {
@@ -39,6 +41,8 @@ export function LibraryImagePreview({
   onCreate,
   onRegenerate,
   focusReturnKey,
+  additionalSecondaryActions = [],
+  detailsContent,
 }: Props) {
   const [editing, setEditing] = useState(false)
   const [title, setTitle] = useState(item.title)
@@ -198,7 +202,9 @@ export function LibraryImagePreview({
           icon: Video,
           onSelect: () => onCreate(item, 'video'),
         },
+        ...additionalSecondaryActions,
       ]}
+      detailsContent={detailsContent}
       headerActions={
         <button
           type="button"
