@@ -69,6 +69,7 @@ beforeEach(async () => {
   vi.mocked(isRegulatedWorkspace).mockResolvedValue(false)
   row.content = 'INFOGRAPHIC_FORMAT'
   row.infographic_image = { image_url: 'https://cdn.example/g.png', caption: CAPTION }
+  row.carousel_copy = null
   row.runs = null
 })
 
@@ -155,5 +156,22 @@ describe('non-text detail title fallback', () => {
     const body = (await res.json()) as { title: string }
 
     expect(body.title).toBe('Untitled')
+  })
+
+  it('names a carousel from its cover headline when the news title is missing', async () => {
+    row.content = 'CAROUSEL_FORMAT'
+    row.carousel_copy = {
+      slides: [{ source_content: { headline: 'E311 drops to 100km/h—101 gets you fined' } }],
+    }
+    row.runs = {
+      publisher_id: 'u1',
+      format_specs: { spec_name: 'Carousel 7', format: 'graphic' },
+      news: { title: null, summary: '' },
+    }
+
+    const res = await GET({} as never, { params })
+    const body = (await res.json()) as { title: string }
+
+    expect(body.title).toBe('E311 drops to 100km/h—101 gets you fined')
   })
 })

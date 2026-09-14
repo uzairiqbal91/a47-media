@@ -10,6 +10,7 @@ import {
   generatedContentTitle,
   protectedTopicFromRunMetadata,
   resolveArticleTextTitle,
+  resolveNonTextPieceTitle,
 } from '@/lib/content/article-title'
 import {
   ARTICLE_REQUIREMENTS_FLAGGED_STATUSES,
@@ -500,7 +501,11 @@ export async function GET(req: NextRequest) {
             protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
             sourceTitle: news?.title ?? null,
           })
-        : news?.title ?? content?.title ?? 'Untitled',
+        : resolveNonTextPieceTitle({
+            sourceTitle: news?.title ?? null,
+            carouselCopy: item.carousel_copy,
+            protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
+          }),
       summary: news?.summary ?? '',
       imageUrl: news?.image_scrape_url ?? null,
       thumbnailUrl,

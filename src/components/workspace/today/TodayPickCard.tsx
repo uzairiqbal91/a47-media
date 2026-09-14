@@ -4,6 +4,7 @@ import { useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 
 import type { DailyPlanItemRow } from '@/types/database'
+import { workspaceLibraryPieceHref } from '@/components/workspace/open-piece-param'
 import {
   itemFootageSchema,
   itemMaterialSchema,
@@ -87,6 +88,7 @@ function readFootage(material: unknown): FootageView | null {
 }
 
 export function TodayPickCard({
+  workspaceId,
   item,
   answerable,
   deadline,
@@ -99,6 +101,7 @@ export function TodayPickCard({
   onSupplyFootage,
   onDropAfterConfirm,
 }: {
+  workspaceId: string
   item: DailyPlanItemRow
   /** True while the plan is `proposed` — the only time Keep / Swap / Drop can be recorded. */
   answerable: boolean
@@ -413,6 +416,14 @@ export function TodayPickCard({
           )}
           {mismatch && (
             <p className="text-[11.5px] leading-relaxed text-muted-foreground">{mismatch}</p>
+          )}
+          {item.content_output_id && (
+            <a
+              href={workspaceLibraryPieceHref(workspaceId, item.content_output_id)}
+              className="inline-flex min-h-[44px] items-center text-[12.5px] font-semibold underline underline-offset-2"
+            >
+              See the piece
+            </a>
           )}
           {item.published_url && (
             <a

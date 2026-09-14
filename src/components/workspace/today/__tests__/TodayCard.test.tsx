@@ -463,6 +463,21 @@ describe('after confirmation, each piece shows what happened to it', () => {
     expect(await screen.findByText('Scheduled for 13:00.')).toBeInTheDocument()
   })
 
+  it('links a made piece into Library so the slides can be opened', async () => {
+    const made = withStatus({
+      id: 'pick-1',
+      execution_status: 'made',
+      content_output_id: 'e700c5cf-8206-41d2-a9d9-0115250eb581',
+    })
+    serve(made)
+    await renderCard(made)
+
+    expect(await screen.findByRole('link', { name: 'See the piece' })).toHaveAttribute(
+      'href',
+      `/w/${WORKSPACE_ID}/library?piece=e700c5cf-8206-41d2-a9d9-0115250eb581`,
+    )
+  })
+
   it('links a published piece and offers no Drop', async () => {
     const published = withStatus({
       id: 'pick-1',

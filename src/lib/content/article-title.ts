@@ -46,3 +46,46 @@ export function resolveArticleTextTitle(input: {
 
   return sourceTitle ?? 'Untitled'
 }
+
+/**
+ * Cover headline written on the first slide. Daily-routine carousels store
+ * `content: 'CAROUSEL_FORMAT'` and often have no `news.title`, so the feed
+ * otherwise labels them Untitled — the name nobody searches for.
+ */
+export function carouselCoverHeadline(carouselCopy: unknown): string | null {
+  if (!carouselCopy || typeof carouselCopy !== 'object' || Array.isArray(carouselCopy)) return null
+  const slides = (carouselCopy as { slides?: unknown }).slides
+  if (!Array.isArray(slides) || slides.length === 0) return null
+  const first = slides[0]
+  if (!first || typeof first !== 'object' || Array.isArray(first)) return null
+
+  const headlineOf = (block: unknown): string | null => {
+    if (!block || typeof block !== 'object' || Array.isArray(block)) return null
+    return nonEmptyString((block as { headline?: unknown }).headline)
+  }
+
+  const slide = first as { source_content?: unknown; content?: unknown }
+  return headlineOf(slide.source_content) ?? headlineOf(slide.content)
+}
+
+/**
+ * What a Library / detail card should say for a non-text piece.
+ *
+ * Does not use a nested `content.title`: that is writer scaffolding, and
+ * `resolveArticleTextTitle` plus the feed/detail Untitled tests keep it off
+ * those surfaces. Slide copy and the run's protected topic are the piece.
+ */
+export function resolveNonTextPieceTitle(input: {
+  reelTitle?: string | null
+  sourceTitle?: string | null
+  carouselCopy?: unknown
+  protectedTopic?: string | null
+}): string {
+  return (
+    nonEmptyString(input.reelTitle) ??
+    nonEmptyString(input.sourceTitle) ??
+    carouselCoverHeadline(input.carouselCopy) ??
+    nonEmptyString(input.protectedTopic) ??
+    'Untitled'
+  )
+}

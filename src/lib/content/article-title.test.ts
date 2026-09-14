@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { generatedContentTitles, resolveArticleTextTitle } from './article-title'
+import {
+  carouselCoverHeadline,
+  generatedContentTitles,
+  resolveArticleTextTitle,
+  resolveNonTextPieceTitle,
+} from './article-title'
 
 const OIL_UAE = 'Oil and the United Arab Emirates'
 const OPEC_EXIT = 'OPEC exit reshapes regional production outlook'
@@ -44,6 +49,36 @@ describe('resolveArticleTextTitle', () => {
       generatedTitle: OIL_UAE,
       sourceTitle: null,
     })).toBe('Untitled')
+  })
+})
+
+describe('carouselCoverHeadline', () => {
+  it('prefers the on-slide source headline', () => {
+    expect(carouselCoverHeadline({
+      slides: [{
+        source_content: { headline: 'E311 drops to 100km/h—101 gets you fined' },
+        content: { headline: 'Abu Dhabi\'s E311 Speed Crackdown: 100km/h Limit, Zero Tolerance' },
+      }],
+    })).toBe('E311 drops to 100km/h—101 gets you fined')
+  })
+
+  it('returns null when there is no slide copy', () => {
+    expect(carouselCoverHeadline({ slides: [] })).toBeNull()
+    expect(carouselCoverHeadline(null)).toBeNull()
+  })
+})
+
+describe('resolveNonTextPieceTitle', () => {
+  it('uses cover copy, then the protected topic, and ignores writer scaffolding', () => {
+    expect(resolveNonTextPieceTitle({
+      sourceTitle: null,
+      carouselCopy: { slides: [{ source_content: { headline: 'E311 drops to 100km/h' } }] },
+    })).toBe('E311 drops to 100km/h')
+    expect(resolveNonTextPieceTitle({
+      sourceTitle: null,
+      protectedTopic: 'Abu Dhabi E311 speed limit reduction to 100km/h',
+    })).toBe('Abu Dhabi E311 speed limit reduction to 100km/h')
+    expect(resolveNonTextPieceTitle({ sourceTitle: null })).toBe('Untitled')
   })
 })
 

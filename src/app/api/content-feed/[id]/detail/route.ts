@@ -9,6 +9,7 @@ import {
   generatedContentTitle,
   protectedTopicFromRunMetadata,
   resolveArticleTextTitle,
+  resolveNonTextPieceTitle,
 } from '@/lib/content/article-title'
 import { listCarouselRenderVariants, type CarouselRenderVariant } from '@/lib/content/carousel-render-variants'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
@@ -344,13 +345,9 @@ export async function GET(
     ? await isRegulatedWorkspace(service, row.client_workspace_id)
     : false
 
-  // ENG-535: a CLIP REEL carries its own title on `content` and has no `news` row behind it, so
-  // the media branch below rendered every one of them "Untitled" in the panel.
-  //
-  // Scoped to that one kind ON PURPOSE. Letting every non-text format prefer a generated title
-  // would change what a carousel or an audio piece shows, and `non-text detail title fallback` in
-  // `regulated-caption.test.ts` pins that legacy behaviour deliberately — including the case where
-  // a nested `content.content.title` exists and is still ignored.
+  // ENG-535: a CLIP REEL carries its own title on `content` and has no `news` row behind it.
+  // Nested `content.content.title` is still ignored (writer scaffolding). Carousel cover
+  // copy and the run's protected topic name the piece when `news.title` is missing.
   const reelTitle = (row.content as { kind?: unknown; title?: unknown } | null)?.kind === CLIP_REEL_KIND
     && typeof (row.content as { title?: unknown }).title === 'string'
     && (row.content as { title: string }).title.trim()
@@ -363,7 +360,12 @@ export async function GET(
         protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
         sourceTitle: news?.title ?? null,
       })
-    : reelTitle ?? news?.title ?? 'Untitled'
+    : resolveNonTextPieceTitle({
+        reelTitle,
+        sourceTitle: news?.title ?? null,
+        carouselCopy: row.carousel_copy,
+        protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
+      })
 
   return NextResponse.json({
     id: row.id,

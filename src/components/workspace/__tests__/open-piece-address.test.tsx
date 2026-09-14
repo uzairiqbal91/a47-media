@@ -9,7 +9,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { routerMockState, routerPush } from './fixtures/router-mock'
 import { WorkspaceProvider } from '../WorkspaceProvider'
 import { ContentFeed } from '../ContentFeed'
-import { OPEN_PIECE_PARAM, openPieceHref } from '../open-piece-param'
+import { OPEN_PIECE_PARAM, openPieceHref, workspaceLibraryPieceHref } from '../open-piece-param'
 
 vi.mock('next/navigation', async () => (await import('./fixtures/router-mock')).makeRouterMock())
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }))
@@ -151,5 +151,9 @@ describe('the address helper', () => {
 
   it('escapes an id rather than pasting it raw into a query string', () => {
     expect(openPieceHref('/w/ws-1', 'a b&c')).toBe('/w/ws-1?piece=a%20b%26c')
+  })
+
+  it('sends a made Today pick to Library, not the phone chat route', () => {
+    expect(workspaceLibraryPieceHref('ws-1', 'co-9')).toBe('/w/ws-1/library?piece=co-9')
   })
 })

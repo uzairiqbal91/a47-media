@@ -10,3 +10,12 @@ export const OPEN_PIECE_PARAM = 'piece'
 export function openPieceHref(pathname: string, id: string): string {
   return `${pathname}?${OPEN_PIECE_PARAM}=${encodeURIComponent(id)}`
 }
+
+/**
+ * Today has no piece viewer. The Library feed does, including on a phone, so a made
+ * pick must deep-link there — `/w/{id}?piece=` opens nothing on a phone (that route
+ * renders chat only).
+ */
+export function workspaceLibraryPieceHref(workspaceId: string, contentOutputId: string): string {
+  return openPieceHref(`/w/${encodeURIComponent(workspaceId)}/library`, contentOutputId)
+}

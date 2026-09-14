@@ -551,6 +551,7 @@ export function TodayCard({
             return (
               <TodayPickCard
                 key={item.id}
+                workspaceId={workspaceId}
                 item={item}
                 answerable={Boolean(answerable)}
                 deadline={deadline}

@@ -266,6 +266,26 @@ describe('GET /api/content-feed — cross-staff visibility (U1)', () => {
     expect(body.items[0].title).toBe('Untitled')
   })
 
+  it('names a carousel from its cover headline when the news title is missing', async () => {
+    const item = coItem({
+      content: 'CAROUSEL_FORMAT',
+      carousel_copy: {
+        slides: [{ source_content: { headline: 'E311 drops to 100km/h—101 gets you fined' } }],
+      },
+      runs: {
+        ...coItem().runs,
+        format_specs: { id: 'fs-1', spec_name: 'Carousel 7', format: 'graphic' },
+        news: { title: null, summary: '' },
+      },
+    })
+    const { client } = makeActorClient({ contentOutputs: [item] })
+    authorize(client)
+
+    const body = await (await GET(req())).json()
+
+    expect(body.items[0].title).toBe('E311 drops to 100km/h—101 gets you fined')
+  })
+
   it("R1: a staff co-viewer sees content whose run a colleague triggered", async () => {
     const { client } = makeActorClient({ contentOutputs: [coItem()] })
     authorize(client)
