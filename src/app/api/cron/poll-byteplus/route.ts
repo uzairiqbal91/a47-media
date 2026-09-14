@@ -20,6 +20,7 @@ import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { reconcileSeedanceCompletion } from '@/lib/ai/seedance-reconcile'
 import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
+import { hasProviderProcessingPolls, hasUsageSettlementWork } from '@/lib/ai/video-generation-idle'
 
 export const maxDuration = 120
 
@@ -32,18 +33,35 @@ export async function GET(request: NextRequest) {
 
   const client = await createServiceClient()
 
+  const hasProcessing = await hasProviderProcessingPolls(client, ['byteplus'])
+  const hasSettlement = await hasUsageSettlementWork(client, 'seedance-2-5')
+  if (!hasProcessing && !hasSettlement) {
+    console.log('[poll-byteplus] skipped_idle')
+    return NextResponse.json({
+      success: true,
+      skipped_idle: true,
+      polled: 0,
+      completed: 0,
+      failed: 0,
+      pending: 0,
+      reconciled: 0,
+    })
+  }
+
   // processing BytePlus jobs with a task id, idle ≥30s (give the webhook first
   // crack; the CAS below makes a webhook/poll race harmless either way)
   const cutoff = new Date(Date.now() - 30_000).toISOString()
-  const { data: rows } = await client
-    .from('ai_video_generations')
-    .select('id, publisher_id, model, provider, status, external_task_id, account_index, credit_cost, client_workspace_id, options, billing_input_tier')
-    .eq('provider', 'byteplus')
-    .eq('status', 'processing')
-    .not('external_task_id', 'is', null)
-    .lt('updated_at', cutoff)
-    .order('updated_at', { ascending: true })
-    .limit(25)
+  const { data: rows } = hasProcessing
+    ? await client
+      .from('ai_video_generations')
+      .select('id, publisher_id, model, provider, status, external_task_id, account_index, credit_cost, client_workspace_id, options, billing_input_tier')
+      .eq('provider', 'byteplus')
+      .eq('status', 'processing')
+      .not('external_task_id', 'is', null)
+      .lt('updated_at', cutoff)
+      .order('updated_at', { ascending: true })
+      .limit(25)
+    : { data: [] }
 
   let completed = 0, failed = 0, pending = 0
   for (const row of rows ?? []) {
@@ -95,15 +113,17 @@ export async function GET(request: NextRequest) {
 
   // A process can stop after media completion but before usage settlement. Completed 2.5 rows
   // remain recoverable by task id until they reach a terminal reconciliation status.
-  const { data: settlementRows } = await client
-    .from('ai_video_generations')
-    .select('id, publisher_id, model, external_task_id, account_index, credit_cost, billing_input_tier')
-    .eq('model', 'seedance-2-5')
-    .eq('status', 'completed')
-    .in('usage_reconciliation_status', ['pending', 'missing-usage', 'retryable-error'])
-    .not('external_task_id', 'is', null)
-    .order('updated_at', { ascending: true })
-    .limit(25)
+  const { data: settlementRows } = hasSettlement
+    ? await client
+      .from('ai_video_generations')
+      .select('id, publisher_id, model, external_task_id, account_index, credit_cost, billing_input_tier')
+      .eq('model', 'seedance-2-5')
+      .eq('status', 'completed')
+      .in('usage_reconciliation_status', ['pending', 'missing-usage', 'retryable-error'])
+      .not('external_task_id', 'is', null)
+      .order('updated_at', { ascending: true })
+      .limit(25)
+    : { data: [] }
 
   let reconciled = 0
   for (const row of settlementRows ?? []) {
@@ -123,5 +143,13 @@ export async function GET(request: NextRequest) {
     drainPendingJobs(client).catch(e => console.error('[poll-byteplus] drain failed:', e))
   }
   console.log('[poll-byteplus] done:', { polled: rows?.length ?? 0, completed, failed, pending, reconciled })
-  return NextResponse.json({ success: true, polled: rows?.length ?? 0, completed, failed, pending, reconciled })
+  return NextResponse.json({
+    success: true,
+    skipped_idle: false,
+    polled: rows?.length ?? 0,
+    completed,
+    failed,
+    pending,
+    reconciled,
+  })
 }

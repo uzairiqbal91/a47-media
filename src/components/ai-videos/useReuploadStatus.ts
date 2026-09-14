@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
 
-const POLL_INTERVAL_MS = 10_000
+const POLL_INTERVAL_MS = 15_000
 const POLL_TIMEOUT_MS = 120_000
 
 const SUPABASE_HOST = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
@@ -35,7 +35,7 @@ interface ReuploadStatusResult {
 /**
  * Polls reupload_status for a video until it's ready for frame capture.
  * Returns immediately if already ready (NULL, completed, or Supabase URL).
- * Polls every 10s, times out after 2 minutes.
+ * Polls every 15s, times out after 2 minutes.
  */
 export function useReuploadStatus(
   videoId: string,

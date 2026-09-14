@@ -44,7 +44,7 @@ vi.mock('@/lib/ai/byteplus-accounts', () => ({
   getMaxGlobalConcurrent: vi.fn(() => 200),
 }))
 
-import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
+import { drainPendingJobs, recoverStuckGoogleJobs } from '@/lib/ai/drain-pending-jobs'
 import { KlingApiError, KLING_OVER_LIMIT_MESSAGE } from '@/lib/ai/kling-video-provider'
 
 interface Scenario {
@@ -321,5 +321,20 @@ describe('drainPendingJobs — Kling failure handling', () => {
     const result = await drainPendingJobs(client)
     expect(submitWanJob).toHaveBeenCalledTimes(1)
     expect(result.submitted).toBe(5)
+  })
+
+  it('skips the global active count when the pending FIFO is empty (ENG-623)', async () => {
+    const { client, updates } = makeClient({ active: [{ provider: 'kling' }], pending: [] })
+    const result = await drainPendingJobs(client)
+    expect(result).toEqual({ submitted: 0, failed: 0, skipped: 0 })
+    expect(updates).toEqual([])
+    expect(submitKlingJob).not.toHaveBeenCalled()
+  })
+
+  it('skips google recovery when no non-terminal google rows exist (ENG-623)', async () => {
+    const { client, updates } = makeClient({})
+    await expect(recoverStuckGoogleJobs(client)).resolves.toEqual({ recovered: 0 })
+    expect(updates).toEqual([])
+    expect(refundVideoCredits).not.toHaveBeenCalled()
   })
 })

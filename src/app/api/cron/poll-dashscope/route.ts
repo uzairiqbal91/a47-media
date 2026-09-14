@@ -18,6 +18,7 @@ import { reconcileGenerationFailure, isTransientGenCode, MAX_GEN_RETRIES } from 
 import { attemptModerationFallback } from '@/lib/ai/moderation-fallback'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { reconcileWan3Completion } from '@/lib/ai/wan3-reconcile'
+import { hasProviderProcessingPolls, hasUsageSettlementWork } from '@/lib/ai/video-generation-idle'
 
 // Hard moderation/copyright codes: Gemini Omni is a STRICTER moderator, so escalating these wastes a
 // ~$1 paid call and only delays an owed refund. Refund immediately instead (#398 / KTD3).
@@ -38,21 +39,37 @@ export async function GET(request: NextRequest) {
   const client = await createServiceClient()
   console.log('[poll-dashscope] Cron starting')
 
+  const hasProcessing = await hasProviderProcessingPolls(client, ['dashscope'])
+  const hasSettlement = await hasUsageSettlementWork(client, 'wan3.0-r2v')
+  if (!hasProcessing && !hasSettlement) {
+    console.log('[poll-dashscope] skipped_idle')
+    return NextResponse.json({
+      success: true,
+      skipped_idle: true,
+      polled: 0,
+      completed: 0,
+      failed: 0,
+      stillRunning: 0,
+      reconciled: 0,
+    })
+  }
+
   // Fetch active DashScope tasks
-  const { data: activeRows, error } = await client
-    .from('ai_video_generations')
-    .select('id, publisher_id, media_request_id, prompt, model, provider, options, fallback_stage, external_task_id, status, credit_cost, created_at, gen_retry_count, usage_reconciliation_status')
-    .eq('provider', 'dashscope')
-    .in('status', ['processing'])
-    .not('external_task_id', 'is', null)
-    .order('created_at', { ascending: true })
-    .limit(100)
+  const { data: activeRows, error } = hasProcessing
+    ? await client
+      .from('ai_video_generations')
+      .select('id, publisher_id, media_request_id, prompt, model, provider, options, fallback_stage, external_task_id, status, credit_cost, created_at, gen_retry_count, usage_reconciliation_status')
+      .eq('provider', 'dashscope')
+      .in('status', ['processing'])
+      .not('external_task_id', 'is', null)
+      .order('created_at', { ascending: true })
+      .limit(100)
+    : { data: [], error: null }
 
   if (error) {
     console.error('[poll-dashscope] Active-task query failed:', error.message)
     return NextResponse.json({ success: false, polled: 0 }, { status: 500 })
   }
-
   const rows = activeRows ?? []
   if (rows.length === 0) {
     console.log('[poll-dashscope] No active tasks to poll')
@@ -164,12 +181,14 @@ export async function GET(request: NextRequest) {
   // keeps its old created_at (it ran on Seedance first), so a created_at-based cutoff would kill a
   // fresh HappyHorse render. Fall back to created_at for legacy rows with no processing_started_at.
   const thirtyMinAgo = new Date(Date.now() - 30 * 60 * 1000).toISOString()
-  const { data: staleRows } = await client
-    .from('ai_video_generations')
-    .select('id, publisher_id, credit_cost')
-    .eq('provider', 'dashscope')
-    .eq('status', 'processing')
-    .or(`processing_started_at.lt.${thirtyMinAgo},and(processing_started_at.is.null,created_at.lt.${thirtyMinAgo})`)
+  const { data: staleRows } = hasProcessing
+    ? await client
+      .from('ai_video_generations')
+      .select('id, publisher_id, credit_cost')
+      .eq('provider', 'dashscope')
+      .eq('status', 'processing')
+      .or(`processing_started_at.lt.${thirtyMinAgo},and(processing_started_at.is.null,created_at.lt.${thirtyMinAgo})`)
+    : { data: [] }
 
   if (staleRows && staleRows.length > 0) {
     console.log(`[poll-dashscope] Cleaning up ${staleRows.length} stale jobs`)
@@ -186,15 +205,17 @@ export async function GET(request: NextRequest) {
 
   // A process can stop after media completion but before usage settlement. Completed WAN 3.0
   // reference-video rows remain recoverable by task id until they reach a terminal status.
-  const { data: settlementRows } = await client
-    .from('ai_video_generations')
-    .select('id, publisher_id, model, options, credit_cost, external_task_id, usage_reconciliation_status')
-    .eq('model', 'wan3.0-r2v')
-    .eq('status', 'completed')
-    .in('usage_reconciliation_status', ['pending', 'missing-usage', 'retryable-error'])
-    .not('external_task_id', 'is', null)
-    .order('updated_at', { ascending: true })
-    .limit(25)
+  const { data: settlementRows } = hasSettlement
+    ? await client
+      .from('ai_video_generations')
+      .select('id, publisher_id, model, options, credit_cost, external_task_id, usage_reconciliation_status')
+      .eq('model', 'wan3.0-r2v')
+      .eq('status', 'completed')
+      .in('usage_reconciliation_status', ['pending', 'missing-usage', 'retryable-error'])
+      .not('external_task_id', 'is', null)
+      .order('updated_at', { ascending: true })
+      .limit(25)
+    : { data: [] }
 
   let reconciled = 0
   for (const row of settlementRows ?? []) {
@@ -225,6 +246,7 @@ export async function GET(request: NextRequest) {
 
   return NextResponse.json({
     success: true,
+    skipped_idle: false,
     polled: rows.length,
     completed,
     failed,

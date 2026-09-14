@@ -285,7 +285,7 @@ const MAX_STREAM_REATTACHES = 5
 /** Statuses where "Online" is the honest badge — the task is over. Mirrors `AgentTaskStatus`. */
 const TERMINAL_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled'])
 
-export const ACTIVE_TASK_POLL_MS = 8_000
+export const ACTIVE_TASK_POLL_MS = 15_000
 export const ACTIVE_TASK_GONE_POLLS = 2
 const DEAD_TURN_NOTICE =
   "This turn stopped before it finished. If the article already appeared in the feed, it's saved — you can keep going."
@@ -1513,7 +1513,7 @@ export function ChatPanel() {
           seenTaskId = snapshot.taskId
           // ENG-491 — APPLY it. This poll was already fetching the payload that carries the
           // clarifying question set and using it only as a liveness ping, so the one component
-          // that learns a task has parked on a question threw that away every eight seconds. The
+          // that learns a task has parked on a question threw that away every poll tick. The
           // card could not appear until a reload re-ran `loadActiveTask`.
           setActiveTask((current) => mergePolledTaskSnapshot(current, snapshot, {
             answered: answeredWaitRef.current,

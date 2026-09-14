@@ -23,6 +23,7 @@ import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
+import { hasProviderProcessingPolls } from '@/lib/ai/video-generation-idle'
 
 export const maxDuration = 120
 
@@ -34,6 +35,19 @@ export async function GET(request: NextRequest) {
   }
 
   const client = await createServiceClient()
+
+  if (!(await hasProviderProcessingPolls(client, ['kling', 'fal']))) {
+    console.log('[poll-kling] skipped_idle')
+    return NextResponse.json({
+      success: true,
+      skipped_idle: true,
+      polled: 0,
+      completed: 0,
+      failed: 0,
+      requeued: 0,
+      pending: 0,
+    })
+  }
 
   // processing Kling jobs with a task id, idle ≥30s (give the webhook first crack;
   // the CAS below makes a webhook/poll race harmless either way)
@@ -168,5 +182,13 @@ export async function GET(request: NextRequest) {
     drainPendingJobs(client).catch(e => console.error('[poll-kling] drain failed:', e))
   }
   console.log('[poll-kling] done:', { polled: rows?.length ?? 0, completed, failed, requeued, pending })
-  return NextResponse.json({ success: true, polled: rows?.length ?? 0, completed, failed, requeued, pending })
+  return NextResponse.json({
+    success: true,
+    skipped_idle: false,
+    polled: rows?.length ?? 0,
+    completed,
+    failed,
+    requeued,
+    pending,
+  })
 }

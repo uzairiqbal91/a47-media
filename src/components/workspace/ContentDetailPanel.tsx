@@ -68,12 +68,12 @@ const TextArticleEditor = dynamic(
 )
 
 /**
- * How often the open piece re-reads itself while its render is live (ENG-475).
+ * How often the open piece re-reads itself while its render is live (ENG-475 / ENG-623).
  *
- * Slower than the feed's 5s: this is one open piece, the render takes minutes (prod p50 3.2m), and
- * `/detail` is a heavier read than the narrow image-status question the feed asks.
+ * Matches the feed's 15s active-run cadence. This is one open piece, the render takes minutes
+ * (prod p50 3.2m), and `/detail` is a heavier read than the narrow image-status question.
  */
-const DETAIL_RENDER_POLL_MS = 10_000
+const DETAIL_RENDER_POLL_MS = 15_000
 
 function imageDownloadEndpoint(
   contentId: string,

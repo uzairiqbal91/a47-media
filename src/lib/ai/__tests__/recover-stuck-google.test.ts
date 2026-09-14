@@ -21,7 +21,8 @@ import { recoverStuckGoogleJobs } from '@/lib/ai/drain-pending-jobs'
 import { submitGoogleFallbackJobs } from '@/lib/ai/submit-google-fallback'
 
 /**
- * Chainable Supabase mock. The SELECT chain (.from().select().eq().in().or()) is a thenable that
+ * Chainable Supabase mock. The ENG-623 idle probe ends at `.limit(1)` and over-includes.
+ * The recovery SELECT chain (.from().select().eq().in().or()) is a thenable that
  * resolves to `selectRows`; it records the `.or()` filter string. The CAS UPDATE chain resolves via
  * .maybeSingle() to a claimed row so any returned row would be refunded.
  */
@@ -33,6 +34,8 @@ function mockClient(selectRows: Array<Record<string, unknown>>) {
   b.eq = () => b
   b.in = () => b
   b.update = () => b
+  // Probe always finds a row so the recovery query still runs (over-include, not skip).
+  b.limit = () => Promise.resolve({ data: [{ id: 'probe' }], error: null })
   b.or = (f: string) => { orFilter = f; return b }
   // The SELECT is awaited directly (no maybeSingle): make the builder a thenable.
   b.then = (resolve: (v: { data: unknown; error: null }) => unknown) =>

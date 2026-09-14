@@ -26,6 +26,7 @@ import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { countActiveByProvider, getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
+import { hasGoogleNonterminalJobs, hasPendingUnsubmittedJobs } from '@/lib/ai/video-generation-idle'
 
 export interface DrainResult {
   submitted: number
@@ -47,6 +48,10 @@ const GOOGLE_STALE_MS = 10 * 60 * 1000
  * cron. CAS-claims each still-non-terminal row before refunding, so it can't race or double-refund.
  */
 export async function recoverStuckGoogleJobs(serviceClient: SupabaseClient): Promise<{ recovered: number }> {
+  if (!(await hasGoogleNonterminalJobs(serviceClient))) {
+    return { recovered: 0 }
+  }
+
   const cutoff = new Date(Date.now() - GOOGLE_STALE_MS).toISOString()
   const { data: stuck } = await serviceClient
     .from('ai_video_generations')
@@ -92,6 +97,11 @@ const DRAINED_PROVIDERS = ['byteplus', 'dashscope', 'kling', 'fal'] as const
 
 export async function drainPendingJobs(client: SupabaseClient): Promise<DrainResult> {
   const result: DrainResult = { submitted: 0, failed: 0, skipped: 0 }
+
+  // ENG-623: skip the global status=ANY count when the pending FIFO is empty.
+  if (!(await hasPendingUnsubmittedJobs(client))) {
+    return result
+  }
 
   // 1. Count active (slot-holding) jobs PER PROVIDER (ENG-205 KTD1). One shared counter
   // cannot express both Kling's 5-slot package ceiling and BytePlus's hundreds — a global
