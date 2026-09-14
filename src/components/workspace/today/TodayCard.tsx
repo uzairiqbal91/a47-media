@@ -370,8 +370,14 @@ export function TodayCard({
    *
    * Only `nothing_worth_posting` means "we read them and none of it fit".
    */
-  const thinRunIsAboutCoverage =
-    (plan?.context as { thin_reason?: string } | null)?.thin_reason === 'nothing_worth_posting'
+  const thinReason = (plan?.context as { thin_reason?: string } | null)?.thin_reason
+  const thinRunIsAboutCoverage = thinReason === 'nothing_worth_posting'
+  /**
+   * ENG-611 — the feeds have not been OPENED yet. A first card made the moment setup is saved
+   * (ENG-603) lands here for up to thirty minutes. It is a wait, not a quiet day and not a problem:
+   * the screen says so and sends the client nowhere, because there is nothing for them to fix.
+   */
+  const feedsNotYetRead = thinReason === 'feeds_not_yet_read'
 
   /**
    * ENG-606 — stories the watch list found that no news source has reported.
@@ -494,7 +500,17 @@ export function TodayCard({
           not, and telling them "nothing worth posting" is a claim about the world they can
           personally disprove — THR's client got exactly that over three Deadline exclusives.
           Both facts, in the order the client cares about them. */}
-      {!feedsUnreadable && plan?.status === 'empty' && (
+      {!feedsUnreadable && feedsNotYetRead && plan?.status === 'empty' && (
+        <EmptyState
+          title="Your news sources haven’t been read yet"
+          body={
+            plan.thin_day_reason?.trim()
+            || 'The publications you added are waiting for their first read. The next read is within 30 minutes; tomorrow’s card will have stories in it.'
+          }
+        />
+      )}
+
+      {!feedsUnreadable && !feedsNotYetRead && plan?.status === 'empty' && (
         <EmptyState
           title={unreportedCount > 0 ? 'Nothing I can make today' : 'Nothing worth posting today'}
           body={

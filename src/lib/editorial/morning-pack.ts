@@ -4,6 +4,8 @@ import type { HeadStart, ResolvedLead } from './watched-story-leads'
 
 import { z } from 'zod'
 
+import { joinPlainList } from './routine-review'
+
 import {
   OFF_LIMITS_KEYS,
   ROUTINE_DEFAULTS,
@@ -312,9 +314,25 @@ export interface MorningPack {
 /**
  * Why a pack has nothing to offer. The card shows a DIFFERENT screen for each and the difference is
  * the whole point: "we could not read your feeds" is our problem, "nothing met the bar" is an
- * editorial judgement the client may disagree with, and "you have no feeds" is a setup step.
+ * editorial judgement the client may disagree with, "you have no feeds" is a setup step, and
+ * "we have not got to your feeds yet" (ENG-611) is a wait — not a problem and not a judgement.
  */
-export type ThinPackReason = 'no_feeds' | 'feeds_unreadable' | 'nothing_worth_posting'
+export type ThinPackReason =
+  | 'no_feeds'
+  | 'feeds_unreadable'
+  | 'feeds_not_yet_read'
+  | 'nothing_worth_posting'
+
+/** How often the ingest cron opens each feed. Quoted to the client, so it lives in one place. */
+export const FEED_INGEST_INTERVAL_MINUTES = 30
+
+/** "The Guardian, BBC Business and 2 more" — the not-yet-read feeds, by the names the client typed. */
+function namedFeeds(feeds: readonly MorningFeedRead[]): string {
+  const names = feeds.map((feed) => feed.name)
+  return names.length > 4
+    ? joinPlainList([...names.slice(0, 3), `${names.length - 3} more`])
+    : joinPlainList(names)
+}
 
 export interface ThinPackVerdict {
   thin: boolean
@@ -364,12 +382,55 @@ export function assessPackThinness(pack: MorningPack): ThinPackVerdict {
     }
   }
 
+  /**
+   * ENG-611 — a feed with `last_fetch_status: null` has never been OPENED. It is not failing (that
+   * would tell the client "our problem") and it was not read (so "your sources were read and
+   * nothing cleared the bar" is false). It is a wait: the ingest cron has not reached it yet.
+   *
+   * Reachable, not theoretical: ENG-603 makes the first card the moment setup is saved, and every
+   * feed the client just added sits at `null` until the next tick — up to thirty minutes in which
+   * the only sentence on their first card would be a false claim about the one thing they typed.
+   * Fintech Futures' five feeds sat there for 25 minutes on 2026-09-14.
+   *
+   * `feedsRead` is the enabled feeds with their status, so the count needs no new field. A feed
+   * that was read and returned nothing (`ok: 0 items`) is NOT this state — only `null` is.
+   */
+  const { enabled, failing } = pack.feedHealth
+  const notYetRead = pack.feedsRead.filter((feed) => feed.status === null)
+  const readOk = Math.max(0, enabled - failing - notYetRead.length)
+  const nextRead = `The next read is within ${FEED_INGEST_INTERVAL_MINUTES} minutes`
+
+  if (notYetRead.length > 0 && readOk === 0) {
+    const n = notYetRead.length
+    return {
+      thin: true,
+      reason: 'feeds_not_yet_read',
+      sentence:
+        failing === 0
+          ? `Your ${n} news source${n === 1 ? ' was' : 's were'} added too recently to have been `
+            + `read yet. ${nextRead}; tomorrow's card will have stories in it.`
+          : `${n} of your ${enabled} news sources were added too recently to have been read yet, `
+            + `and the other ${failing} could not be read. ${nextRead}.`,
+    }
+  }
+
+  // Some feeds WERE read and came back empty; if others are still waiting, say so by name rather
+  // than counting them among "your sources were read".
+  const waiting =
+    notYetRead.length > 0
+      ? ` ${namedFeeds(notYetRead)} ${notYetRead.length === 1 ? 'was' : 'were'} added too recently `
+        + `to have been read yet — ${nextRead.charAt(0).toLowerCase()}${nextRead.slice(1)}.`
+      : ''
   return {
     thin: true,
     reason: 'nothing_worth_posting',
     sentence:
-      'Your sources were read and nothing published in the last 48 hours cleared the bar for a '
-      + 'post today. A quiet day is a real outcome — nothing was padded to fill the slots.',
+      (notYetRead.length > 0
+        ? `${readOk} of your ${enabled} news sources were read`
+        : 'Your sources were read')
+      + ' and nothing published in the last 48 hours cleared the bar for a post today.'
+      + waiting
+      + ' A quiet day is a real outcome — nothing was padded to fill the slots.',
   }
 }
 

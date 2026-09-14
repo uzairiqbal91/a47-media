@@ -1260,6 +1260,40 @@ describe('a run of thin days', () => {
     await screen.findByText('Your news feeds could not be read')
     expect(screen.queryByText(/days running with nothing to post/)).toBeNull()
   })
+
+  it('⚠ a first card whose feeds have not been READ yet says so, and sends the client nowhere (ENG-611)', async () => {
+    /**
+     * ENG-603 makes the first card the moment setup is saved; every feed the client just added
+     * sits at `last_fetch_status: null` until the next ingest tick. That is a wait — not "nothing
+     * worth posting" (a claim about the world), not "could not be read" (our problem), and not a
+     * reason to change publications.
+     */
+    const waiting = view({
+      today: {
+        plan: plan({
+          status: 'empty',
+          thin_day: true,
+          thin_day_reason:
+            'Your 3 news sources were added too recently to have been read yet. The next read is within 30 minutes; tomorrow\'s card will have stories in it.',
+          context: { thin_reason: 'feeds_not_yet_read' },
+        } as never),
+        items: [],
+        events: [],
+      },
+      preview: null,
+      history: thinHistory(5),
+    })
+    serve(waiting)
+    await renderCard(waiting)
+
+    await screen.findByText('Your news sources haven’t been read yet')
+    expect(screen.getByText(/added too recently to have been read yet/)).toBeInTheDocument()
+    expect(screen.queryByText('Nothing worth posting today')).toBeNull()
+    expect(screen.queryByText('Your news feeds could not be read')).toBeNull()
+    // Five thin days in the history and still no "check which publications you read".
+    expect(screen.queryByText(/days running with nothing to post/)).toBeNull()
+    expect(screen.queryByRole('link', { name: /Check which publications you read/ })).toBeNull()
+  })
 })
 
 /**

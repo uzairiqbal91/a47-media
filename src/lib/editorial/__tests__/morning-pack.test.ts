@@ -954,6 +954,94 @@ describe('assessPackThinness — three different screens, not one', () => {
     const verdict = assessPackThinness({ ...base, feedHealth: { enabled: 3, failing: 1 } })
     expect(verdict.reason).toBe('nothing_worth_posting')
     expect(verdict.sentence).toMatch(/A quiet day is a real outcome/)
+    // Byte-for-byte the sentence every quiet day has carried since launch, when nothing is waiting.
+    expect(verdict.sentence).toBe(
+      'Your sources were read and nothing published in the last 48 hours cleared the bar for a '
+        + 'post today. A quiet day is a real outcome — nothing was padded to fill the slots.',
+    )
+  })
+
+  /**
+   * ENG-611 — the fourth state. Found on THR 2026-09-11: three trades added at step 2 sat at
+   * `last_fetch_status: null` (never opened), which is not "failing", so the verdict fell through
+   * to "your sources were read and nothing cleared the bar" — about feeds nobody had opened.
+   */
+  const feed = (name: string, status: string | null) => ({ name, slug: name.toLowerCase(), articles: 0, status })
+
+  it('⚠ says NOT YET READ when every enabled feed has never been opened — and never claims a read', () => {
+    const verdict = assessPackThinness({
+      ...base,
+      feedHealth: { enabled: 3, failing: 0 },
+      feedsRead: [feed('Variety', null), feed('Deadline', null), feed('THR', null)],
+    })
+    expect(verdict.reason).toBe('feeds_not_yet_read')
+    expect(verdict.sentence).toBe(
+      'Your 3 news sources were added too recently to have been read yet. The next read is within '
+        + "30 minutes; tomorrow's card will have stories in it.",
+    )
+    expect(verdict.sentence).not.toMatch(/were read and/)
+  })
+
+  it('a single feed reads in the singular', () => {
+    const verdict = assessPackThinness({
+      ...base,
+      feedHealth: { enabled: 1, failing: 0 },
+      feedsRead: [feed('Variety', null)],
+    })
+    expect(verdict.sentence).toMatch(/^Your 1 news source was added too recently/)
+  })
+
+  it('never-fetched does NOT count as failing: waiting plus an outage is still a wait, said honestly', () => {
+    // Two just added, one broken. Nothing has been read OK, so it is not "nothing met the bar";
+    // and it is not "none could be read" either — two of them have simply not been opened.
+    const verdict = assessPackThinness({
+      ...base,
+      feedHealth: { enabled: 3, failing: 1 },
+      feedsRead: [feed('Variety', null), feed('Deadline', null), feed('THR', 'failed: 403')],
+    })
+    expect(verdict.reason).toBe('feeds_not_yet_read')
+    expect(verdict.sentence).toBe(
+      '2 of your 3 news sources were added too recently to have been read yet, and the other 1 '
+        + 'could not be read. The next read is within 30 minutes.',
+    )
+  })
+
+  it('a feed read and EMPTY ("ok: 0 items") is not waiting — that is a quiet day', () => {
+    const verdict = assessPackThinness({
+      ...base,
+      feedHealth: { enabled: 2, failing: 0 },
+      feedsRead: [feed('Variety', 'ok: 0 items'), feed('Deadline', 'ok: 0 items')],
+    })
+    expect(verdict.reason).toBe('nothing_worth_posting')
+    expect(verdict.sentence).toMatch(/^Your sources were read/)
+  })
+
+  it('a quiet day with one feed still waiting counts the read ones and names the waiting one', () => {
+    const verdict = assessPackThinness({
+      ...base,
+      feedHealth: { enabled: 4, failing: 0 },
+      feedsRead: [
+        feed('Finextra', 'ok: 20 items'),
+        feed('BBC Business', 'ok: 12 items'),
+        feed('WSJ Markets', 'ok: 20 items'),
+        feed('The Guardian — Premier League', null),
+      ],
+    })
+    expect(verdict.reason).toBe('nothing_worth_posting')
+    expect(verdict.sentence).toBe(
+      '3 of your 4 news sources were read and nothing published in the last 48 hours cleared the '
+        + 'bar for a post today. The Guardian — Premier League was added too recently to have been '
+        + 'read yet — the next read is within 30 minutes. A quiet day is a real outcome — nothing '
+        + 'was padded to fill the slots.',
+    )
+  })
+
+  it('the three original states are untouched by the fourth', () => {
+    expect(assessPackThinness({ ...base, feedHealth: { enabled: 0, failing: 0 } }).reason).toBe('no_feeds')
+    expect(
+      assessPackThinness({ ...base, feedHealth: { enabled: 2, failing: 2 }, feedsRead: [feed('A', 'failed'), feed('B', 'failed')] }).reason,
+    ).toBe('feeds_unreadable')
+    expect(assessPackThinness({ ...base, feedHealth: { enabled: 2, failing: 0 }, feedsRead: [feed('A', 'ok: 3 items'), feed('B', 'ok: 1 items')] }).reason).toBe('nothing_worth_posting')
   })
 })
 
