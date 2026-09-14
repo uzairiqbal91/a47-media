@@ -24,7 +24,7 @@ describe('<HealthLine />', () => {
     render(<HealthLine {...base} />)
     expect(screen.getByText('3')).toBeTruthy()
     expect(screen.getByText(/live clients/)).toBeTruthy()
-    expect(screen.getByText('12')).toBeTruthy()
+    expect(screen.getByText('12 need you')).toBeTruthy()
     expect(screen.getByText('1,204')).toBeTruthy()
     expect(screen.getByText(/pieces produced/)).toBeTruthy()
   })
@@ -44,6 +44,13 @@ describe('<HealthLine />', () => {
     expect(screen.getByText(/nothing needs you/)).toBeTruthy()
     // Nothing to open, so nothing to click.
     expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it('keeps a space between a large count and "need you"', () => {
+    const { container } = render(<HealthLine {...base} needsYou={754} />)
+    expect(container.textContent).toContain('754 need you')
+    expect(container.textContent).not.toContain('754need you')
+    expect(screen.getByRole('button', { name: '754 need you' })).toBeTruthy()
   })
 
   it('makes "M need you" rust and clickable when M > 0', async () => {

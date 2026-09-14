@@ -40,6 +40,10 @@ describe('initials', () => {
     expect(initials('   ')).toBe('')
   })
 
+  it('gives Preview Smoke Operator the same two letters both shells render', () => {
+    expect(initials('Preview Smoke Operator')).toBe('PS')
+  })
+
   it('keeps a non-letter first character rather than skipping to a letter', () => {
     // "xyz-2 (test)" is a real workspace name here; the initial is what the name starts with.
     expect(initials('xyz-2 (test)')).toBe('X(')

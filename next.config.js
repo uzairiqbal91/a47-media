@@ -3,6 +3,9 @@ const { withWorkflow } = require('workflow/next')
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: false, // Disabled to prevent double-calling effects during angle generation
+  // Next 16 defaults the `N` badge to bottom-left, which covers the dashboard sidebar avatar
+  // on `next dev`. Production/Vercel preview never shows this badge. ENG-508 finding 3.
+  devIndicators: false,
   images: {
     remotePatterns: [
       { protocol: 'https', hostname: '**' },

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { isUnattendedAgentTrigger } from '@/lib/agent/durable/contracts'
 import { clientVisibleUserContent } from '@/lib/automation/client-visible-instruction'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveChatAttachmentReference } from '@/lib/workspace/workspace-references'
@@ -41,7 +42,7 @@ export async function GET(
   // Fetch last 200 messages in reverse, then flip for chronological order
   const { data: messagesDesc, error } = await client
     .from('agent_messages')
-    .select('id, role, message_type, content, metadata, created_at, sender_id')
+    .select('id, role, message_type, content, metadata, created_at, sender_id, task_id')
     .eq('conversation_id', conversationId)
     .order('created_at', { ascending: false })
     .limit(200)
@@ -72,15 +73,32 @@ export async function GET(
     }
   }
 
-  const messages = displayable.map(({ sender_id, ...m }) => {
+  const taskIds = Array.from(
+    new Set(displayable.map((m) => m.task_id).filter((id): id is string => Boolean(id))),
+  )
+  const triggerByTaskId = new Map<string, string>()
+  if (taskIds.length > 0) {
+    const { data: tasks } = await client
+      .from('agent_tasks')
+      .select('id, trigger_type')
+      .in('id', taskIds)
+    for (const task of tasks || []) {
+      triggerByTaskId.set(task.id, task.trigger_type)
+    }
+  }
+
+  const messages = displayable.map(({ sender_id, task_id, ...m }) => {
     const visible = m.role === 'user'
       ? clientVisibleUserContent(m.content, m.metadata as { fromAutomation?: unknown } | null)
       : { content: m.content, fromAutomation: false }
+    const fromAutomation =
+      visible.fromAutomation || isUnattendedAgentTrigger(triggerByTaskId.get(task_id ?? ''))
     return {
       ...m,
       content: visible.content,
-      fromAutomation: visible.fromAutomation,
+      fromAutomation,
       senderName: sender_id ? nameById.get(sender_id) || 'Unknown' : null,
+      isOwn: sender_id === user.id && !fromAutomation,
     }
   })
 

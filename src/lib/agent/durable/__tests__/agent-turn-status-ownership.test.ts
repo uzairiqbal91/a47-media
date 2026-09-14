@@ -4,6 +4,7 @@ import {
   AGENT_TASK_STATUSES,
   TERMINAL_AGENT_TASK_STATUSES,
   isTerminalAgentTaskStatus,
+  isUnattendedAgentTrigger,
   type AgentTaskStatus,
 } from '@/lib/agent/durable/contracts'
 import { RECONCILER_CANDIDATE_STATUSES } from '@/lib/agent/durable/reconciler'
@@ -75,4 +76,14 @@ describe('agent task status ownership', () => {
       expect((AGENT_TASK_STATUSES as readonly string[]).includes(retired)).toBe(false)
     },
   )
+})
+
+describe('isUnattendedAgentTrigger', () => {
+  it('treats automation and cron as unattended, and everything else as chat', () => {
+    expect(isUnattendedAgentTrigger('automation')).toBe(true)
+    expect(isUnattendedAgentTrigger('cron')).toBe(true)
+    expect(isUnattendedAgentTrigger('chat')).toBe(false)
+    expect(isUnattendedAgentTrigger(undefined)).toBe(false)
+    expect(isUnattendedAgentTrigger(null)).toBe(false)
+  })
 })

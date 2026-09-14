@@ -8,6 +8,7 @@ import { DashboardRouteGuard } from '@/components/dashboard/DashboardRouteGuard'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
+import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
 
 export default async function DashboardLayout({
   children,
@@ -77,7 +78,7 @@ export default async function DashboardLayout({
   // route to Home now that the ops pages are gone.
   const isUnlocked = publisherResult.data.full_platform_access
   const isStaff = publisherResult.data.is_staff
-  const publisherName = publisherResult.data.name || publisherResult.data.display_name
+  const publisherName = formatPublisherDisplayName(publisherResult.data)
   const avatarUrl = publisherResult.data.avatar_url && publisherResult.data.updated_at
     ? `${publisherResult.data.avatar_url}${publisherResult.data.avatar_url.includes('?') ? '&' : '?'}v=${new Date(publisherResult.data.updated_at).getTime()}`
     : publisherResult.data.avatar_url

@@ -129,6 +129,7 @@ describe('ChatPanel durable workflow integration', () => {
           content: 'Existing',
           metadata: null,
           senderName: 'Ada',
+          isOwn: true,
         }] })
       }
       if (url.endsWith('/conversations/conversation-1/active-task')) {
@@ -1058,7 +1059,8 @@ describe('ChatPanel durable workflow integration', () => {
       { path: 'agent-chat-attachments/workspace-1/att-1.png', name: 'ref.png' },
     ])
     expect(await screen.findByText('Use this reference')).toBeInTheDocument()
-    expect(screen.getAllByText('Ada').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('You').length).toBeGreaterThan(0)
+    expect(screen.queryByText('Ada')).toBeNull()
   })
 
   it('does not let an old Stop response clear a newly opened task', async () => {

@@ -52,6 +52,13 @@ export type CreateAgentTurnInput = Readonly<{
   forbiddenTools?: readonly string[]
 }>
 
+/** Unattended turns persist a user row with the workspace owner's `sender_id`. They are not chat. */
+export function isUnattendedAgentTrigger(
+  triggerType: string | null | undefined,
+): boolean {
+  return triggerType === 'automation' || triggerType === 'cron'
+}
+
 export type BindWorkflowRunResult = Readonly<{
   won: boolean
   runId: string

@@ -1,5 +1,27 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+export function formatPublisherDisplayName(
+  publisher: { display_name?: string | null; name?: string | null } | null | undefined,
+): string | null {
+  return publisher?.display_name || publisher?.name || null
+}
+
+export function accountDisplayName(
+  publisherName: string | null | undefined,
+  user: {
+    email?: string | null
+    user_metadata?: { display_name?: string; full_name?: string } | null
+  },
+): string {
+  return (
+    publisherName ||
+    user.user_metadata?.display_name ||
+    user.user_metadata?.full_name ||
+    user.email?.split('@')[0] ||
+    'User'
+  )
+}
+
 /**
  * The acting staff user's display name, for denormalising onto a record they are about to write.
  *
@@ -27,5 +49,5 @@ export async function resolvePublisherDisplayName(
     .maybeSingle()
 
   const publisher = data as { display_name?: string | null; name?: string | null } | null
-  return publisher?.display_name || publisher?.name || null
+  return formatPublisherDisplayName(publisher)
 }

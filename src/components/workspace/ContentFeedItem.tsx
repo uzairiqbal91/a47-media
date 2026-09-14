@@ -2,8 +2,10 @@
 
 import React from 'react'
 import Link from 'next/link'
+import { FileText } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
+import { initials } from '@/lib/format/initials'
 import type { FeedRenderStatus } from '@/lib/content/feed-image-status'
 
 /**
@@ -277,6 +279,41 @@ const BORDER_STYLES: Record<string, string> = {
   rejected: 'border-l-[3px] border-l-destructive opacity-70',
 }
 
+function FormatThumbnailFallback({
+  item,
+  fallbackLabel,
+}: {
+  item: FeedItem
+  fallbackLabel: string
+}) {
+  const slot = renderPlaceholderLabel(item, fallbackLabel)
+  const isText = getFormatKey(item.format) === 'text' && !item.hasCarousel
+
+  if (isText && !slot.failed) {
+    const mark = initials(item.title)
+    return (
+      <div
+        data-testid="text-format-placeholder"
+        className="flex flex-col items-center justify-center gap-1 text-muted-foreground"
+      >
+        <FileText className="h-5 w-5" aria-hidden="true" />
+        {mark ? <span className="text-[10px] font-semibold tracking-wide">{mark}</span> : null}
+      </div>
+    )
+  }
+
+  return (
+    <span
+      className={cn(
+        'text-[10px] font-medium uppercase tracking-wide text-center leading-tight',
+        slot.failed ? 'text-destructive' : 'text-muted-foreground',
+      )}
+    >
+      {slot.label}
+    </span>
+  )
+}
+
 function getFormatKey(format: string): string {
   const lower = format.toLowerCase()
   if (lower.includes('carousel')) return 'carousel'
@@ -528,19 +565,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             <img src={item.thumbnailUrl} alt="" loading="lazy" className="w-full aspect-[4/3] object-cover" />
           ) : (
             <div className="w-full aspect-[4/3] bg-muted flex items-center justify-center">
-              {(() => {
-                const slot = renderPlaceholderLabel(item, badge.label)
-                return (
-                  <span
-                    className={cn(
-                      'text-[11px] font-medium uppercase tracking-wide',
-                      slot.failed ? 'text-destructive' : 'text-muted-foreground',
-                    )}
-                  >
-                    {slot.label}
-                  </span>
-                )
-              })()}
+              <FormatThumbnailFallback item={item} fallbackLabel={badge.label} />
             </div>
           )}
           <div className="p-3">
@@ -628,19 +653,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           />
         ) : (
           <div className="w-16 h-16 lg:w-20 lg:h-20 rounded-lg flex-shrink-0 bg-muted flex items-center justify-center p-1">
-            {(() => {
-              const slot = renderPlaceholderLabel(item, badge.label)
-              return (
-                <span
-                  className={cn(
-                    'text-[10px] font-medium uppercase tracking-wide text-center leading-tight',
-                    slot.failed ? 'text-destructive' : 'text-muted-foreground',
-                  )}
-                >
-                  {slot.label}
-                </span>
-              )
-            })()}
+            <FormatThumbnailFallback item={item} fallbackLabel={badge.label} />
           </div>
         )}
 

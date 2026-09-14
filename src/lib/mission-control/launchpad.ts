@@ -1,6 +1,6 @@
 import type { ExceptionKind, WorkspaceException } from '@/lib/mission-control/exceptions'
 import type { RosterComplianceState } from '@/lib/mission-control/roster-compliance'
-import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
+import { isLiveClientWorkspace, isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 
 /**
  * The Mission Control launchpad, as data.
@@ -240,7 +240,7 @@ export function partitionClients({
     }
 
     if (client.isTest) test.push(client)
-    else if (unlocked) live.push(client)
+    else if (isLiveClientWorkspace(row)) live.push(client)
     else onboarding.push(client)
   }
 

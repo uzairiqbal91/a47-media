@@ -1,6 +1,5 @@
-import type { SupabaseClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/server'
-import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
+import { isLiveClientWorkspace } from '@/lib/workspace/workspace-types'
 
 export interface StaffClientWorkspace {
   id: string
@@ -38,9 +37,9 @@ export interface StaffClientList {
  * thing is that it should not feature on the sidebar until the go-live button on the last screen
  * has been clicked."*
  *
- * So the gate now asks the question it always meant. `isWorkspaceUnlocked` is the one reader of
- * `onboarding_status` (CLAUDE.md), it fails closed, and it is the same predicate the O6 gate uses —
- * so a client is listed here exactly when the product will let anyone do anything with them.
+ * So the gate now asks the question it always meant. `isLiveClientWorkspace` is the same live rule
+ * the Mission Control grid and health-check count use: unlocked, not personal, not a Test client.
+ * A sandbox that has gone live still belongs under Test, not in the sidebar next to real clients.
  *
  * Checked against prod before switching (2026-09-02): all 13 non-archived workspaces with a
  * Definitive master lens were `onboarded`, and all 4 `onboarding` workspaces had none. The two
@@ -75,7 +74,7 @@ export async function listStaffClientWorkspaces(
 
   const { data: rows, error } = await service
     .from('client_workspaces')
-    .select('id, name, slug, lens_id, onboarding_status')
+    .select('id, name, slug, lens_id, onboarding_status, is_personal, is_test')
     .is('archived_at', null)
     .order('created_at', { ascending: false })
 
@@ -87,7 +86,13 @@ export async function listStaffClientWorkspaces(
   return {
     isStaff: true,
     workspaces: (rows ?? [])
-      .filter((w) => isWorkspaceUnlocked((w as { onboarding_status?: string | null }).onboarding_status))
+      .filter((w) =>
+        isLiveClientWorkspace({
+          onboarding_status: (w as { onboarding_status?: string | null }).onboarding_status,
+          is_personal: (w as { is_personal?: boolean | null }).is_personal,
+          is_test: (w as { is_test?: boolean | null }).is_test,
+        }),
+      )
       .map((w) => ({
         id: w.id as string,
         name: w.name as string,

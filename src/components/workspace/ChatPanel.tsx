@@ -69,6 +69,7 @@ import {
   CONTENT_PRODUCING_TOOLS,
   settleRunningToolParts,
   retainUnpersistedStreamedMessages,
+  isSoloOperatorThread,
   type ChatUserMessageMetadata,
 } from './chat-ui-messages'
 import { groupToolMessagesForDisplay, type ToolGroupStep } from './chat-tool-group'
@@ -80,6 +81,7 @@ interface DbMessage {
   content: string
   metadata: Record<string, unknown> | null
   senderName?: string | null
+  isOwn?: boolean
   fromAutomation?: boolean
 }
 
@@ -98,6 +100,7 @@ export function mapDbMessage(m: DbMessage): ChatMessageData {
     content: visible.content,
     senderName: m.senderName ?? null,
     fromAutomation: visible.fromAutomation,
+    ...(typeof m.isOwn === 'boolean' ? { isOwn: m.isOwn && !visible.fromAutomation } : {}),
     // A tool_call loaded from history is a COMPLETED past action — flag it done so it never renders
     // as a perpetual spinner after a page refresh (the persisted content is "Calling <tool>").
     metadata:
@@ -1279,6 +1282,7 @@ export function ChatPanel() {
       ]),
     [chat.messages, dbMessages, notes],
   )
+  const soloOperatorThread = useMemo(() => isSoloOperatorThread(messages), [messages])
 
   /**
    * ENG-212 / ENG-213 — header badge tracks the newest tool_group's running step
@@ -2345,6 +2349,7 @@ export function ChatPanel() {
                 message={msg}
                 onPromoteAttachment={handlePromoteAttachment}
                 progressLabel={msg.id === activity.runningToolGroupId ? elapsedLabel : null}
+                soloOperatorThread={soloOperatorThread}
               />
             ))
           )}
