@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input'
 import { PREVIEW_CONTENT_STATUSES } from '@/lib/mission-control/preview/types'
 import type { PreviewContent, PreviewContentStatus } from '@/lib/mission-control/preview/types'
 import { usePreviewSession } from './PreviewSessionProvider'
+import { usePreviewDialogFocus } from './usePreviewDialogFocus'
 
 export const previewStatusLabels: Record<PreviewContentStatus, string> = {
   brief: 'Brief',
@@ -17,6 +18,7 @@ export const previewStatusLabels: Record<PreviewContentStatus, string> = {
 }
 
 export function PreviewContentDetail({ content, onClose }: { content: PreviewContent; onClose: () => void }) {
+  const dialogFocus = usePreviewDialogFocus()
   const { commitPatch } = usePreviewSession()
   const [title, setTitle] = useState(content.title)
   const [status, setStatus] = useState(content.status)
@@ -30,7 +32,7 @@ export function PreviewContentDetail({ content, onClose }: { content: PreviewCon
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
+      <DialogContent {...dialogFocus} className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>Content details</DialogTitle>
           <DialogDescription>Edit the title or move this content through preparation. Scheduling is for this preview session.</DialogDescription>

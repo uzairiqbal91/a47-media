@@ -31,7 +31,7 @@ export function PreviewToday({ clientSlug }: { clientSlug: PreviewClientSlug }) 
               <ul className="mt-4 divide-y divide-border">
                 {items.map((item) => (
                   <li key={item.id} className="py-4">
-                    <Link href={previewTabHref(clientSlug, 'content')} className="text-sm font-medium text-foreground hover:text-primary hover:underline">{item.title}</Link>
+                    <Link href={previewTabHref(clientSlug, 'content')} className="inline-flex min-h-11 items-center text-sm font-medium text-foreground hover:text-primary hover:underline">{item.title}</Link>
                     <p className="mt-1 text-xs text-muted-foreground">
                       {item.channel === 'linkedin' ? 'LinkedIn' : 'Instagram'}
                       {' · '}

@@ -8,6 +8,7 @@ import { Switch } from '@/components/ui/switch'
 import { PREVIEW_AUTOMATION_CADENCES, PREVIEW_CONNECTOR_PLATFORMS } from '@/lib/mission-control/preview/types'
 import type { PreviewAutomation, PreviewClientSlug } from '@/lib/mission-control/preview/types'
 import { usePreviewSession } from './PreviewSessionProvider'
+import { usePreviewDialogFocus } from './usePreviewDialogFocus'
 
 export function PreviewAutomations({ clientSlug }: { clientSlug: PreviewClientSlug }) {
   return <AutomationList key={clientSlug} clientSlug={clientSlug} />
@@ -39,7 +40,7 @@ function AutomationList({ clientSlug }: { clientSlug: PreviewClientSlug }) {
               <p className="mt-1 text-xs text-muted-foreground"><span className="capitalize">{automation.cadence}</span> · {automation.channel === 'linkedin' ? 'LinkedIn' : 'Instagram'} · {automation.enabled ? 'Enabled' : 'Disabled'}</p>
             </div>
             <div className="flex items-center gap-4">
-              <label className="flex min-h-11 items-center">
+              <label className="flex min-h-11 min-w-11 items-center justify-center">
                 <span className="sr-only">Enable {automation.name}</span>
                 <Switch checked={automation.enabled} onCheckedChange={(enabled) => {
                   void commitPatch({ type: 'automation.enabled.set', clientSlug, automationId: automation.id, enabled })
@@ -56,6 +57,7 @@ function AutomationList({ clientSlug }: { clientSlug: PreviewClientSlug }) {
 }
 
 function AutomationEditor({ automation, creating, onClose }: { automation: PreviewAutomation; creating: boolean; onClose: () => void }) {
+  const dialogFocus = usePreviewDialogFocus()
   const { commitPatch } = usePreviewSession()
   const [name, setName] = useState(automation.name)
   const [cadenceInput, setCadenceInput] = useState<string>(automation.cadence)
@@ -66,7 +68,7 @@ function AutomationEditor({ automation, creating, onClose }: { automation: Previ
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto">
+      <DialogContent {...dialogFocus} className="max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{creating ? 'New automation' : 'Edit automation'}</DialogTitle>
           <DialogDescription>Save a simulated automation for this preview session.</DialogDescription>

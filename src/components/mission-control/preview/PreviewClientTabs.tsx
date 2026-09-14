@@ -7,6 +7,7 @@ import { BottomSheet } from '@/components/dashboard/BottomSheet'
 import { previewTabHref } from '@/lib/mission-control/preview/fixtures'
 import type { PreviewClientSlug } from '@/lib/mission-control/preview/types'
 import { cn } from '@/lib/utils'
+import { usePreviewDialogFocus } from './usePreviewDialogFocus'
 
 export const PREVIEW_TABS = [
   { id: 'today', label: 'Today', suffix: '' },
@@ -18,6 +19,7 @@ export const PREVIEW_TABS = [
 ] as const
 
 export function PreviewClientTabs({ clientSlug }: { clientSlug: PreviewClientSlug }) {
+  const dialogFocus = usePreviewDialogFocus()
   const pathname = usePathname()
   const [setupOpen, setSetupOpen] = useState(false)
   const isActive = (tab: (typeof PREVIEW_TABS)[number]) => {
@@ -63,7 +65,7 @@ export function PreviewClientTabs({ clientSlug }: { clientSlug: PreviewClientSlu
           Setup
         </button>
       </nav>
-      <BottomSheet open={setupOpen} onOpenChange={setSetupOpen} title="Setup" description="Brand, automations, and connected accounts for this client.">
+      <BottomSheet {...dialogFocus} open={setupOpen} onOpenChange={setSetupOpen} title="Setup" description="Brand, automations, and connected accounts for this client.">
         {PREVIEW_TABS.slice(3).map((tab) => (
           <Link
             key={tab.id}

@@ -19,6 +19,8 @@ interface BottomSheetProps {
   footer?: React.ReactNode
   children: React.ReactNode
   className?: string
+  onOpenAutoFocus?: React.ComponentProps<typeof SheetContent>['onOpenAutoFocus']
+  onCloseAutoFocus?: React.ComponentProps<typeof SheetContent>['onCloseAutoFocus']
 }
 
 /**
@@ -43,10 +45,14 @@ export function BottomSheet({
   footer,
   children,
   className,
+  onOpenAutoFocus,
+  onCloseAutoFocus,
 }: BottomSheetProps) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
+        onOpenAutoFocus={onOpenAutoFocus}
+        onCloseAutoFocus={onCloseAutoFocus}
         side="bottom"
         className={cn(
           // `mobile-sheet-cap` (globals.css) supplies the real dvh-aware cap below
