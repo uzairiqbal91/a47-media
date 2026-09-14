@@ -40,6 +40,10 @@ import {
   draftFromContext,
   draftToRequestBody,
   draftToReviewInput,
+  restoreRoutineDraft,
+  routineDraftIsDirty,
+  routineDraftStorageKey,
+  serializeRoutineDraft,
   type RoutineDraft,
 } from '@/lib/editorial/routine-draft'
 import type { RoutineSetupContext } from '@/lib/editorial/routine-setup'
@@ -61,6 +65,33 @@ import { RoutineChangeHistory } from './RoutineChangeHistory'
 
 const STEPS: RoutineSetupStep[] = [1, 2, 3, 4, 5, 6]
 const LAST_STEP = STEPS[STEPS.length - 1]
+
+/**
+ * ENG-639 — the browser's copy of the unsaved draft. Every access is wrapped: a private window, a
+ * full quota or blocked site data throws, and a setup screen must open either way.
+ */
+function readStoredDraft(workspaceId: string): unknown {
+  try {
+    const raw = window.localStorage.getItem(routineDraftStorageKey(workspaceId))
+    return raw ? (JSON.parse(raw) as unknown) : null
+  } catch {
+    return null
+  }
+}
+function writeStoredDraft(workspaceId: string, stored: unknown): void {
+  try {
+    window.localStorage.setItem(routineDraftStorageKey(workspaceId), JSON.stringify(stored))
+  } catch {
+    // Nothing to do: the answers are still on screen, they just will not survive leaving.
+  }
+}
+function clearStoredDraft(workspaceId: string): void {
+  try {
+    window.localStorage.removeItem(routineDraftStorageKey(workspaceId))
+  } catch {
+    // See `writeStoredDraft`.
+  }
+}
 
 interface SaveOutcome {
   feedChanges: FeedChange[]
@@ -88,6 +119,11 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
   const [wasReset, setWasReset] = useState(false)
   const [confirmingReset, setConfirmingReset] = useState(false)
   const [saved, setSaved] = useState<SaveOutcome | null>(null)
+  /**
+   * ENG-639 — the page opened with answers from an earlier visit. Shown once so the client knows why
+   * fields they never touched today are filled in, and that none of it is saved yet.
+   */
+  const [resumed, setResumed] = useState(false)
 
   /**
    * The reload keeps the client's unsaved answers.
@@ -117,7 +153,12 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
         const next = await loadContext(controller.signal)
         if (cancelled || !next) return
         setContext(next)
-        setDraft(draftFromContext(next))
+        // ENG-639 — pick up the unsaved answers from an earlier visit, when there are any and they
+        // were drafted against THIS routine. See `restoreRoutineDraft` for what is dropped.
+        const baseline = draftFromContext(next)
+        const restored = restoreRoutineDraft(readStoredDraft(workspaceId), next, baseline, new Date())
+        setDraft(restored ?? baseline)
+        setResumed(restored !== null && routineDraftIsDirty(restored, baseline))
       } catch (err) {
         if (cancelled || controller.signal.aborted) return
         setLoadError(err instanceof Error ? err.message : 'Could not load your newsroom settings.')
@@ -127,7 +168,24 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
       cancelled = true
       controller.abort()
     }
-  }, [loadContext])
+  }, [loadContext, workspaceId])
+
+  /**
+   * ENG-639 — every change is written to the browser as it happens. Until 2026-09-14 the whole draft
+   * lived in this component and one navigation, reload or closed tab lost every answer, silently.
+   * Cleared by a successful Save (the answers are real now) and by "start setup again".
+   *
+   * Nothing stored here is live. The routine, the plan and the first card come from the Save alone.
+   */
+  useEffect(() => {
+    if (!draft || !context || saved) return
+    const baseline = draftFromContext(context)
+    if (routineDraftIsDirty(draft, baseline)) {
+      writeStoredDraft(workspaceId, serializeRoutineDraft(draft, context, new Date()))
+    } else {
+      clearStoredDraft(workspaceId)
+    }
+  }, [context, draft, saved, workspaceId])
 
   const patch = useCallback((next: Partial<RoutineDraft>) => {
     setDraft((current) => (current ? { ...current, ...next } : current))
@@ -227,6 +285,8 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
         setSaveError(body?.error ?? 'Could not save your newsroom settings.')
         return
       }
+      // The answers are saved; the browser copy would only resurrect them over a later edit.
+      clearStoredDraft(workspaceId)
       setSaved({
         feedChanges: body?.feedChanges ?? [],
         guideline: body?.guideline ?? { status: 'no_guideline' },
@@ -333,6 +393,22 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
         </div>
       </div>
 
+      {resumed && (
+        <p
+          className="mb-4 rounded-lg border border-border bg-muted/40 px-3 py-2 text-[13px] text-muted-foreground"
+          data-testid="routine-setup-resumed"
+        >
+          Picked up where you left off. Nothing is saved until you press Save at the end.{' '}
+          <button
+            type="button"
+            className="underline underline-offset-2 hover:text-foreground"
+            onClick={() => setResumed(false)}
+          >
+            Got it
+          </button>
+        </p>
+      )}
+
       {step !== 'review' && (
         <>
           <h2 className="mb-4 font-display text-xl font-semibold text-foreground">
@@ -437,6 +513,8 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
                       type="button"
                       variant="destructive"
                       onClick={() => {
+                        clearStoredDraft(workspaceId)
+                        setResumed(false)
                         setDraft(draftForStartOver(context))
                         setWasReset(true)
                         setConfirmingReset(false)

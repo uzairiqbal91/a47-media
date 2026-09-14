@@ -21,12 +21,16 @@
  * is a client component and imports this directly.
  */
 
+import { z } from 'zod'
+
 import type { EditorialRoutineRow } from '@/types/database'
 
 import {
   formatPreferencesSchema,
   offLimitsSchema,
   ROUTINE_DEFAULTS,
+  timeOfDaySchema,
+  WATCHED_ACCOUNT_PLATFORMS,
   type OffLimits,
   type WatchedAccountPlatform,
 } from './types'
@@ -370,4 +374,133 @@ export function draftToRequestBody(
     // wording claimed a guarantee the schema does not give.
     was_reset: options.wasReset === true,
   }
+}
+
+// ─── ENG-639 — the unsaved draft survives leaving the page ──────────────────────────────────────
+
+/**
+ * Found 2026-09-14: Andre walked all six steps on Fintech Futures, set a beat, closed the tab, and
+ * none of it reached the database — only "Add a publication" and the account check persist as you
+ * go; everything else waited for the final Save. Four steps of answers, gone silently.
+ *
+ * The draft is kept in the BROWSER (`localStorage`, one key per workspace), not on the routine row:
+ *   • it is the person's unsaved answers, not the workspace's state — a staff member's half-finished
+ *     setup must not appear on the client's screen, and vice versa;
+ *   • there is no routine row to hang it on before the first Save, and no schema change is needed;
+ *   • nothing here is ever live: the morning cron reads the real columns only, and a draft can never
+ *     create a routine, a plan or a run (ENG-603's first card is made by the Save, and only by it).
+ *
+ * The stored copy is stamped with a FINGERPRINT of what it was drafted against — the routine's
+ * `updated_at`, or "no routine yet" — and is dropped when that changes: a routine saved from another
+ * device since must not have stale answers laid back over it. It also expires, and any feed it
+ * names that the workspace no longer offers is dropped rather than sent.
+ */
+
+export const ROUTINE_DRAFT_VERSION = 1
+/** A week. Longer and a draft from a setup the client abandoned outlives the reason they left. */
+export const ROUTINE_DRAFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+
+export function routineDraftStorageKey(workspaceId: string): string {
+  return `a47:routine-draft:${workspaceId}`
+}
+
+/** What the draft was written against. Changes when the routine is saved anywhere. */
+export function routineDraftFingerprint(context: Pick<RoutineSetupContext, 'routine'>): string {
+  return context.routine ? `routine:${context.routine.updated_at}` : 'no-routine'
+}
+
+export interface StoredRoutineDraft {
+  v: typeof ROUTINE_DRAFT_VERSION
+  fingerprint: string
+  savedAt: string
+  draft: RoutineDraft
+}
+
+export function serializeRoutineDraft(
+  draft: RoutineDraft,
+  context: Pick<RoutineSetupContext, 'routine'>,
+  now: Date,
+): StoredRoutineDraft {
+  return { v: ROUTINE_DRAFT_VERSION, fingerprint: routineDraftFingerprint(context), savedAt: now.toISOString(), draft }
+}
+
+/**
+ * Every field optional: one the stored copy LACKS falls back to the baseline for that field. One
+ * that is present and unreadable drops the whole copy — a value we cannot read is not laid over a
+ * real default, and the page opens exactly as it would have with nothing stored.
+ */
+const storedFieldsSchema = z
+  .object({
+    primaryBeats: z.array(z.string()).optional(),
+    suggestionFeedUrls: z.array(z.string()).optional(),
+    customFeedIds: z.array(z.string()).optional(),
+    offLimits: offLimitsSchema.optional(),
+    offLimitsExtra: z.string().optional(),
+    preferClipReel: z.boolean().optional(),
+    maxPieces: z.number().int().min(1).optional(),
+    weekendMaxPieces: z.number().int().min(0).optional(),
+    clearedFootage: z
+      .array(
+        z.object({
+          handle: z.string(),
+          platform: z.enum(WATCHED_ACCOUNT_PLATFORMS).optional(),
+          permissionNote: z.string(),
+          readForIdeas: z.boolean(),
+          clipsAllowed: z.boolean(),
+        }),
+      )
+      .optional(),
+    timezone: z.string().optional(),
+    morningTime: timeOfDaySchema.optional(),
+    deadlineTime: timeOfDaySchema.optional(),
+    slotTimes: z.array(timeOfDaySchema).optional(),
+    publishEnabled: z.boolean().optional(),
+  })
+  .partial()
+
+const storedDraftSchema = z.object({
+  v: z.literal(ROUTINE_DRAFT_VERSION),
+  fingerprint: z.string(),
+  savedAt: z.string(),
+  draft: z.unknown(),
+})
+
+/**
+ * The stored draft laid over the baseline, or `null` when it should not be used.
+ *
+ * `null` for: nothing stored, an unreadable copy, a different fingerprint (the routine was saved
+ * since), or a copy older than {@link ROUTINE_DRAFT_MAX_AGE_MS}.
+ */
+export function restoreRoutineDraft(
+  stored: unknown,
+  context: RoutineSetupContext,
+  baseline: RoutineDraft,
+  now: Date,
+): RoutineDraft | null {
+  const envelope = storedDraftSchema.safeParse(stored)
+  if (!envelope.success) return null
+  if (envelope.data.fingerprint !== routineDraftFingerprint(context)) return null
+  const savedAt = Date.parse(envelope.data.savedAt)
+  if (!Number.isFinite(savedAt) || now.getTime() - savedAt > ROUTINE_DRAFT_MAX_AGE_MS) return null
+
+  const fields = storedFieldsSchema.safeParse(envelope.data.draft)
+  if (!fields.success) return null
+  const kept = fields.data
+
+  // A feed the workspace no longer offers is dropped, never sent: the save would refuse an unknown
+  // suggestion URL, and a custom feed id that has been deleted names nothing.
+  const offered = new Set(context.suggestions.map((suggestion) => suggestion.feedUrl))
+  const owned = new Set(context.customFeeds.map((feed) => feed.id))
+
+  return {
+    ...baseline,
+    ...kept,
+    suggestionFeedUrls: (kept.suggestionFeedUrls ?? baseline.suggestionFeedUrls).filter((url) => offered.has(url)),
+    customFeedIds: (kept.customFeedIds ?? baseline.customFeedIds).filter((id) => owned.has(id)),
+  }
+}
+
+/** True when the draft differs from what the page would have opened with — i.e. there is work to keep. */
+export function routineDraftIsDirty(draft: RoutineDraft, baseline: RoutineDraft): boolean {
+  return JSON.stringify(draft) !== JSON.stringify(baseline)
 }

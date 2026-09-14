@@ -208,6 +208,8 @@ beforeEach(() => {
   checkResponses.clear()
   runNowResponse = null
   feedAddResponse = null
+  // ENG-639 — the draft lives in the browser between visits; a test must not inherit another's.
+  window.localStorage.clear()
   setViewport(false)
   mockFetch(context())
 })
@@ -1002,5 +1004,95 @@ describe('the first card is made on Save (ENG-603)', () => {
       fetchMock.mock.calls.some(([u, i]) =>
         (i as RequestInit | undefined)?.method === 'POST' && String(u).includes('/today/run-now')),
     ).toBe(false)
+  })
+})
+
+describe('leaving before Save keeps the answers (ENG-639)', () => {
+  /**
+   * Found 2026-09-14: Andre walked all six steps on Fintech Futures, set a beat, closed the tab,
+   * and `primary_beats` was `[]` with no routine row. The draft lived in component state and was
+   * written once, at the end.
+   */
+  async function addBeat(text: string) {
+    fireEvent.change(screen.getByLabelText('Anything the beat is missing?'), { target: { value: text } })
+    fireEvent.click(screen.getByRole('button', { name: /^Add$/ }))
+    expect(await screen.findByText(text)).toBeInTheDocument()
+  }
+
+  it('⚠ set a beat, close the tab, come back: the beat is there and the flow is on step 1', async () => {
+    const first = render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    await addBeat('football and the Premier League')
+    // Walk on a step, so "resumes at step 1" is a claim and not the default.
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'What to read' })
+    first.unmount()
+
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    expect(screen.getByText('football and the Premier League')).toBeInTheDocument()
+    expect(screen.getByText('UAE business')).toBeInTheDocument()
+    expect(screen.getByTestId('routine-setup-resumed')).toHaveTextContent(/Picked up where you left off/)
+    expect(screen.getByText(/Step 1 of 6/)).toBeInTheDocument()
+  })
+
+  it('⚠ a draft never creates a routine, a plan or a run — only Save talks to the server', async () => {
+    const first = render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    await addBeat('football and the Premier League')
+    first.unmount()
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+
+    const writes = fetchMock.mock.calls.filter(([, init]) => init && (init as RequestInit).method && (init as RequestInit).method !== 'GET')
+    expect(writes).toEqual([])
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/today/run-now'))).toBe(false)
+  })
+
+  it('a successful Save clears the browser copy, so the next visit opens from the saved routine', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    await addBeat('football and the Premier League')
+    expect(window.localStorage.getItem(`a47:routine-draft:${WS}`)).not.toBeNull()
+
+    for (const name of [/^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Review$/, /^Save and start$/]) {
+      fireEvent.click(screen.getByRole('button', { name }))
+    }
+    await screen.findByRole('heading', { name: 'Your newsroom is set up' })
+    expect(window.localStorage.getItem(`a47:routine-draft:${WS}`)).toBeNull()
+  })
+
+  it('a copy drafted against an older save is not laid over the newer one', async () => {
+    const older = { ...savedRoutine, updated_at: '2026-09-01T00:00:00Z' }
+    mockFetch(context({ routine: older }))
+    const first = render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    await addBeat('football and the Premier League')
+    first.unmount()
+
+    // Saved from another device in between: `updated_at` moved on.
+    mockFetch(context({ routine: { ...savedRoutine, updated_at: '2026-09-02T00:00:00Z' } }))
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    expect(screen.queryByText('football and the Premier League')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('routine-setup-resumed')).not.toBeInTheDocument()
+  })
+
+  it('opens without the draft when storage is unavailable', async () => {
+    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('SecurityError')
+    })
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError')
+    })
+    try {
+      render(<RoutineSetupFlow workspaceId={WS} />)
+      await ready()
+      await addBeat('football and the Premier League')
+      expect(screen.getByText('football and the Premier League')).toBeInTheDocument()
+    } finally {
+      getItem.mockRestore()
+      setItem.mockRestore()
+    }
   })
 })

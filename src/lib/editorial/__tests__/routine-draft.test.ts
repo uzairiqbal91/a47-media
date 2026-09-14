@@ -14,6 +14,11 @@ import {
   draftFromContext,
   draftToRequestBody,
   draftToReviewInput,
+  restoreRoutineDraft,
+  ROUTINE_DRAFT_MAX_AGE_MS,
+  routineDraftFingerprint,
+  routineDraftIsDirty,
+  serializeRoutineDraft,
   suggestedTiersForBeat,
 } from '../routine-draft'
 import { ROUTINE_DEFAULTS, offLimitsSchema } from '../types'
@@ -522,5 +527,90 @@ describe('the review names each watched account’s platform (ENG-598)', () => {
     const legacy = { handle: '@old', permissionNote: '', readForIdeas: true, clipsAllowed: false }
     const draft = { ...draftFromContext(context()), clearedFootage: [legacy] }
     expect(draftToReviewInput(draft, context()).watchedAccountHandles).toEqual(['@old on Instagram'])
+  })
+})
+
+describe('the unsaved draft survives leaving the page (ENG-639)', () => {
+  /**
+   * Found 2026-09-14: a beat set on step 1 and a closed tab left `primary_beats = []` and no
+   * routine row. The browser keeps a stamped copy; these pin what comes back and what does not.
+   */
+  const NOW = new Date('2026-09-14T10:00:00.000Z')
+
+  it('round-trips the answers, laid over the baseline', () => {
+    const ctx = context()
+    const baseline = draftFromContext(ctx)
+    const edited = { ...baseline, primaryBeats: ['football and the Premier League'], maxPieces: 2 }
+
+    const stored = JSON.parse(JSON.stringify(serializeRoutineDraft(edited, ctx, NOW))) as unknown
+    const restored = restoreRoutineDraft(stored, ctx, baseline, new Date(NOW.getTime() + 60_000))
+
+    expect(restored?.primaryBeats).toEqual(['football and the Premier League'])
+    expect(restored?.maxPieces).toBe(2)
+    expect(restored?.slotTimes).toEqual(baseline.slotTimes)
+    expect(routineDraftIsDirty(restored!, baseline)).toBe(true)
+  })
+
+  it('⚠ is dropped when the routine was saved since — a stale draft must not overwrite a newer save', () => {
+    const before = context({ routine: routine({ updated_at: '2026-09-14T09:00:00.000Z' }) })
+    const stored = serializeRoutineDraft({ ...draftFromContext(before), maxPieces: 4 }, before, NOW)
+
+    const after = context({ routine: routine({ updated_at: '2026-09-14T09:30:00.000Z' }) })
+    expect(restoreRoutineDraft(stored, after, draftFromContext(after), NOW)).toBeNull()
+    // And the first Save changes the fingerprint from "no routine" to the row.
+    expect(routineDraftFingerprint(context())).toBe('no-routine')
+    expect(routineDraftFingerprint(before)).not.toBe(routineDraftFingerprint(after))
+  })
+
+  it('expires', () => {
+    const ctx = context()
+    const stored = serializeRoutineDraft({ ...draftFromContext(ctx), maxPieces: 4 }, ctx, NOW)
+    const later = new Date(NOW.getTime() + ROUTINE_DRAFT_MAX_AGE_MS + 1)
+    expect(restoreRoutineDraft(stored, ctx, draftFromContext(ctx), later)).toBeNull()
+  })
+
+  it('drops a feed the workspace no longer offers rather than sending it', () => {
+    const ctx = context()
+    const baseline = draftFromContext(ctx)
+    const stored = serializeRoutineDraft(
+      {
+        ...baseline,
+        suggestionFeedUrls: ['https://kt.example/uae.rss', 'https://gone.example/feed'],
+        customFeedIds: ['feed-that-was-deleted'],
+      },
+      ctx,
+      NOW,
+    )
+    const restored = restoreRoutineDraft(stored, ctx, baseline, NOW)
+    expect(restored?.suggestionFeedUrls).toEqual(['https://kt.example/uae.rss'])
+    expect(restored?.customFeedIds).toEqual([])
+  })
+
+  it('a missing field falls back; a present-but-unreadable one drops the copy; so does garbage', () => {
+    const ctx = context()
+    const baseline = draftFromContext(ctx)
+    const stored = serializeRoutineDraft({ ...baseline, primaryBeats: ['fintech'] }, ctx, NOW) as unknown as {
+      draft: Record<string, unknown>
+    }
+    // A field the copy lacks falls back to the baseline for that field.
+    delete stored.draft.slotTimes
+    expect(restoreRoutineDraft(stored, ctx, baseline, NOW)?.slotTimes).toEqual(baseline.slotTimes)
+    expect(restoreRoutineDraft(stored, ctx, baseline, NOW)?.primaryBeats).toEqual(['fintech'])
+    // A field that is present and unreadable drops the copy: a value we cannot read is not laid
+    // over a real default, and the page opens as it would have with nothing stored.
+    stored.draft.morningTime = 'half past eight'
+    expect(restoreRoutineDraft(stored, ctx, baseline, NOW)).toBeNull()
+
+    expect(restoreRoutineDraft(null, ctx, baseline, NOW)).toBeNull()
+    expect(restoreRoutineDraft('not json', ctx, baseline, NOW)).toBeNull()
+    expect(restoreRoutineDraft({ v: 99, fingerprint: 'no-routine', savedAt: NOW.toISOString(), draft: {} }, ctx, baseline, NOW)).toBeNull()
+  })
+
+  it('a copy with nothing changed is not "resumed"', () => {
+    const ctx = context()
+    const baseline = draftFromContext(ctx)
+    const restored = restoreRoutineDraft(serializeRoutineDraft(baseline, ctx, NOW), ctx, baseline, NOW)
+    expect(restored).not.toBeNull()
+    expect(routineDraftIsDirty(restored!, baseline)).toBe(false)
   })
 })
