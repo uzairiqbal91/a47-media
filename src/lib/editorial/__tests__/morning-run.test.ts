@@ -546,6 +546,19 @@ describe('runMorningPlan — the model misbehaves', () => {
     expect(model.mock.calls[1][1]).toMatch(/YOUR PREVIOUS ANSWER WAS REJECTED/)
     expect(model.mock.calls[1][1]).toMatch(/picks:/)
     expect(db.rows('editorial_routine_runs')[0].summary).toMatchObject({ outcome: 'proposed' })
+    // ENG-642 — WHY the first answer was refused stays on the plan row. Every production run on
+    // 2026-09-14 needed two attempts and nothing recorded the reason; a prompt change cannot be
+    // measured against a failure nobody can see.
+    const context = db.rows('daily_plans')[0].context as Record<string, unknown>
+    expect(context.model_attempts).toBe(2)
+    expect(context.model_refusals).toEqual([expect.stringMatching(/^attempt 1: \d+ shape issue\(s\) — picks:/)])
+  })
+
+  it('a first answer that was accepted leaves no refusal on the row', async () => {
+    await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps({}) })
+    const context = db.rows('daily_plans')[0].context as Record<string, unknown>
+    expect(context.model_attempts).toBe(1)
+    expect(context).not.toHaveProperty('model_refusals')
   })
 
   it('fails the plan after a SECOND malformed answer — never a third call', async () => {
@@ -563,6 +576,11 @@ describe('runMorningPlan — the model misbehaves', () => {
     expect(plan.status).toBe('failed')
     expect(String(plan.failure_reason)).toMatch(/did not match the required shape/)
     expect(db.rows('editorial_routine_runs')[0].status).toBe('failed')
+    // Both refusals are on the run row, so a failed morning says what the model got wrong twice.
+    expect((db.rows('editorial_routine_runs')[0].summary as Record<string, unknown>).model_refusals).toEqual([
+      expect.stringMatching(/^attempt 1: /),
+      expect.stringMatching(/^attempt 2: /),
+    ])
     // `system`, NOT `morning_card_ready`: there is no card, and the four editorial types each
     // assert something a broken run cannot claim.
     expect(db.rows('notifications')[0].type).toBe('system')
