@@ -1,0 +1,18 @@
+import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
+
+export function safeNextPath(value: string | null | undefined): string {
+  if (!value || value.includes('\\') || value.includes('#') || /%2f|%5c/i.test(value)) {
+    return DEFAULT_DASHBOARD_ROUTE
+  }
+  try {
+    const parsed = new URL(value, 'https://a47.local')
+    if (parsed.origin !== 'https://a47.local') return DEFAULT_DASHBOARD_ROUTE
+    const path = parsed.pathname
+    if (path !== '/mission-control/preview' && !path.startsWith('/mission-control/preview/')) {
+      return DEFAULT_DASHBOARD_ROUTE
+    }
+    return `${path}${parsed.search}`
+  } catch {
+    return DEFAULT_DASHBOARD_ROUTE
+  }
+}

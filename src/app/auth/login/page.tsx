@@ -9,8 +9,8 @@ import { Label } from '@/components/ui/label'
 import { AuthLayout } from '@/components/auth/AuthLayout'
 import { createClient } from '@/lib/supabase/client'
 import { Loader2, Eye, EyeOff } from 'lucide-react'
-import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 import { trackEvent } from '@/lib/analytics/gtag'
+import { safeNextPath } from '@/lib/auth/safe-next-path'
 
 function LoginForm() {
   const router = useRouter()
@@ -21,6 +21,7 @@ function LoginForm() {
   const [loading, setLoading] = useState(false)
   const [resetSuccess, setResetSuccess] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
+  const next = safeNextPath(searchParams.get('next'))
 
   useEffect(() => {
     if (searchParams.get('reset') === 'success') {
@@ -33,10 +34,10 @@ function LoginForm() {
     if (oauthError) {
       setError(oauthError)
       setTimeout(() => {
-        router.replace('/auth/login')
+        router.replace(`/auth/login?next=${encodeURIComponent(next)}`)
       }, 100)
     }
-  }, [searchParams, router])
+  }, [next, searchParams, router])
 
   const handleGoogleSignIn = async () => {
     setError('')
@@ -46,7 +47,7 @@ function LoginForm() {
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
         options: {
-          redirectTo: `${window.location.origin}/auth/callback`,
+          redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}`,
         },
       })
       if (error) {
@@ -79,7 +80,7 @@ function LoginForm() {
 
       if (data.user) {
         trackEvent('login', { method: 'password' })
-        router.push(DEFAULT_DASHBOARD_ROUTE)
+        router.push(next)
         router.refresh()
       }
     } catch {
