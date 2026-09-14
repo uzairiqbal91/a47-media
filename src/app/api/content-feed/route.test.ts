@@ -45,6 +45,8 @@ type RecordedQuery = {
   lt: Array<[string, unknown]>
   limit: number[]
   or: string[]
+  order: Array<[string, { ascending?: boolean } | undefined]>
+  range: Array<[number, number]>
   /** Set when the route actually awaits the query — a built-but-never-awaited builder
    *  (e.g. the automation short-circuit's abandoned primary query) never hits the DB. */
   awaited: boolean
@@ -76,7 +78,14 @@ function makeQuery(data: unknown[], recorded: RecordedQuery, error: { message: s
     recorded.or.push(expr)
     return q
   }
-  q.order = () => q
+  q.order = (column: string, options?: { ascending?: boolean }) => {
+    recorded.order.push([column, options])
+    return q
+  }
+  q.range = (from: number, to: number) => {
+    recorded.range.push([from, to])
+    return q
+  }
   q.limit = (n: number) => {
     recorded.limit.push(n)
     return q
@@ -120,7 +129,18 @@ function makeActorClient(fixtures: {
             : table === 'content_output_posts'
               ? (fixtures.contentOutputPostsError ?? null)
               : null
-      const recorded: RecordedQuery = { table, eq: [], in: [], lt: [], limit: [], or: [], awaited: false, select: null }
+      const recorded: RecordedQuery = {
+        table,
+        eq: [],
+        in: [],
+        lt: [],
+        limit: [],
+        or: [],
+        order: [],
+        range: [],
+        awaited: false,
+        select: null,
+      }
       queries.push(recorded)
       return makeQuery(data, recorded, error)
     },
@@ -692,5 +712,83 @@ describe('GET /api/content-feed — the Published filter (ENG-552)', () => {
     expect(queries.some((q) => q.table === 'content_output_posts')).toBe(false)
     // `null` is "not checked on this request", never "no".
     expect((await res.json()).items[0].sociallyPublished).toBeNull()
+  })
+})
+
+describe('GET /api/content-feed — keyset pagination (ENG-651)', () => {
+  const CURSOR_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const CURSOR_TS = '2026-07-22T00:00:00Z'
+  const cursorToken = Buffer.from(`${CURSOR_TS}|${CURSOR_ID}`).toString('base64')
+  const offsetCursor = Buffer.from(`2026-07-22T00:00:00+00:00|${CURSOR_ID}`).toString('base64')
+
+  it('keeps the workspace + is_current boundary and never uses OFFSET', async () => {
+    const { client, queries } = makeActorClient({ contentOutputs: [coItem()] })
+    authorize(client)
+
+    const res = await GET(req())
+    expect(res.status).toBe(200)
+    const primary = queries.find((q) => q.table === 'content_outputs')
+    expect(primary!.eq).toContainEqual(['client_workspace_id', WS])
+    expect(primary!.eq).toContainEqual(['is_current', true])
+    expect(primary!.range).toEqual([])
+    expect(primary!.order).toEqual([
+      ['created_at', { ascending: false }],
+      ['id', { ascending: false }],
+    ])
+  })
+
+  it('seeks on (created_at, id), not a timestamp-only lt', async () => {
+    const { client, queries } = makeActorClient({
+      contentOutputs: [coItem(), coItem({ id: 'co-2', created_at: '2026-07-21T00:00:00Z' })],
+    })
+    authorize(client)
+
+    const res = await GET(req({ cursor: cursorToken, limit: '1' }))
+    expect(res.status).toBe(200)
+    const primary = queries.find((q) => q.table === 'content_outputs')
+    expect(primary!.lt).toEqual([])
+    expect(primary!.or).toContain(
+      `created_at.lt.${CURSOR_TS},and(created_at.eq.${CURSOR_TS},id.lt.${CURSOR_ID})`,
+    )
+    expect(primary!.range).toEqual([])
+  })
+
+  it('accepts a +00:00 cursor the old regex would ignore', async () => {
+    const { client, queries } = makeActorClient({ contentOutputs: [coItem()] })
+    authorize(client)
+
+    await GET(req({ cursor: offsetCursor }))
+    const primary = queries.find((q) => q.table === 'content_outputs')
+    expect(primary!.or).toContain(
+      `created_at.lt.${CURSOR_TS},and(created_at.eq.${CURSOR_TS},id.lt.${CURSOR_ID})`,
+    )
+  })
+
+  it('ignores an invalid cursor and still returns page 1', async () => {
+    const { client, queries } = makeActorClient({ contentOutputs: [coItem()] })
+    authorize(client)
+
+    const res = await GET(req({ cursor: '%%%not-base64%%%' }))
+    expect(res.status).toBe(200)
+    const primary = queries.find((q) => q.table === 'content_outputs')
+    expect(primary!.or).toEqual([])
+    expect(primary!.lt).toEqual([])
+    expect((await res.json()).items).toHaveLength(1)
+  })
+
+  it('returns a composite nextCursor from the last item on the page', async () => {
+    const { client } = makeActorClient({
+      contentOutputs: [
+        coItem({ id: '11111111-1111-4111-8111-111111111111', created_at: '2026-07-22T00:00:00Z' }),
+        coItem({ id: '22222222-2222-4222-8222-222222222222', created_at: '2026-07-21T00:00:00Z' }),
+      ],
+    })
+    authorize(client)
+
+    const body = await (await GET(req({ limit: '1' }))).json()
+    expect(body.hasMore).toBe(true)
+    expect(body.nextCursor).toBe(
+      Buffer.from('2026-07-22T00:00:00Z|11111111-1111-4111-8111-111111111111').toString('base64'),
+    )
   })
 })

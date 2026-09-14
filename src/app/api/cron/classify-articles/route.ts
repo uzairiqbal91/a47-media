@@ -9,6 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { classifyArticleTopics } from '@/lib/ai/article-classifier'
+import { applyCreatedAtIdKeysetDesc } from '@/lib/db/keyset'
 
 export const maxDuration = 120
 
@@ -23,13 +24,18 @@ export async function GET(request: NextRequest) {
 
   const serviceClient = await createServiceClient()
 
-  const { data: articles, error: fetchError } = await serviceClient
-    .from('news')
-    .select('news_id, title, summary')
-    .eq('source_type', 'editorial')
-    .is('topic_tags', null)
-    .order('created_at', { ascending: false })
-    .limit(BATCH_LIMIT)
+  // ENG-652 — shrinking IS NULL set, one page per tick. Keyset order
+  // `(created_at DESC, news_id DESC)` matches idx_news_unclassified_editorial;
+  // never `.range()` — OFFSET is wrong as classified rows leave the set.
+  const { data: articles, error: fetchError } = await applyCreatedAtIdKeysetDesc(
+    serviceClient
+      .from('news')
+      .select('news_id, title, summary')
+      .eq('source_type', 'editorial')
+      .is('topic_tags', null),
+    null,
+    'news_id',
+  ).limit(BATCH_LIMIT)
 
   if (fetchError) {
     console.error('[classify-articles-cron] Fetch error:', fetchError.message)

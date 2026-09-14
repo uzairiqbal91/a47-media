@@ -20,6 +20,11 @@ import {
 } from '@/lib/content/article-requirements-flag'
 import { guidelineCheckNeverRan } from '@/lib/content/guideline-verdict'
 import { resolveFeedThumbnailUrl } from '@/lib/content/feed-image-status'
+import {
+  applyCreatedAtIdKeysetDesc,
+  decodeCreatedAtIdCursor,
+  encodeCreatedAtIdCursor,
+} from '@/lib/db/keyset'
 
 export const maxDuration = 30
 
@@ -251,7 +256,6 @@ export async function GET(req: NextRequest) {
       .select(selectList)
       .eq('client_workspace_id', workspaceId)
       .eq('is_current', true)
-      .order('created_at', { ascending: false })
 
     // Apply status filter
     //
@@ -307,21 +311,10 @@ export async function GET(req: NextRequest) {
       query = query.in('runs.conversation_id', automationFilterIds)
     }
 
-    // Apply cursor pagination (composite key: created_at DESC, id DESC)
-    if (cursor) {
-      try {
-        const decoded = Buffer.from(cursor, 'base64').toString('utf-8')
-        const [cursorTs, cursorId] = decoded.split('|')
-        // Validate cursor values to prevent PostgREST filter injection
-        const isValidTs = cursorTs && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z?$/.test(cursorTs)
-        const isValidId = cursorId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cursorId)
-        if (isValidTs && isValidId) {
-          query = query.lt('created_at', cursorTs)
-        }
-      } catch {
-        // Invalid cursor — ignore and start from beginning
-      }
-    }
+    // ENG-651 — composite keyset (created_at DESC, id DESC). A timestamp-only
+    // `.lt('created_at')` skipped/duplicated ties; a rejected +00:00 cursor
+    // silently restarted page 1. Invalid tokens still start from the top.
+    query = applyCreatedAtIdKeysetDesc(query, decodeCreatedAtIdCursor(cursor))
 
     // Fetch one extra to determine hasMore
     return query.limit(limit + 1)
@@ -452,7 +445,7 @@ export async function GET(req: NextRequest) {
   let nextCursor: string | null = null
   if (hasMore && feedItems.length > 0) {
     const lastItem = feedItems[feedItems.length - 1]
-    nextCursor = Buffer.from(`${lastItem.created_at}|${lastItem.id}`).toString('base64')
+    nextCursor = encodeCreatedAtIdCursor({ createdAt: lastItem.created_at, id: lastItem.id })
   }
 
   // Format response
