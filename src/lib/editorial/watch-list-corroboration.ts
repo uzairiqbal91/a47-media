@@ -26,13 +26,16 @@
  *   • the head start uses the article's own date and is dropped when the search returns none — the
  *     usual fallback to "now" would inflate the credit for every undated result.
  *
- * ── Only an outlet the client reads becomes a pick ──
+ * ── An outlet the client reads, or one the catalogue knows, becomes a pick ──
  *
- * The catalogue carries no tiers and `research-ranking-config.ts` refuses an inferred tier list. An
- * article from a host that matches one of the workspace's own feeds takes THAT feed's tier — the
- * client ticked it — and becomes a candidate. Any other outlet's article is shown ON the watch-list
- * story ("the press has this: Reuters") and the story stays where it was, still recorded as a lead:
- * a guessed tier that G2 refused would leave the story neither in the watch list nor a pick — lost
+ * An article from a host that matches one of the workspace's own feeds takes THAT feed's tier —
+ * the client ticked it — and becomes a candidate. Andre's decision (2026-09-15): an article from a
+ * publisher in the verified catalogue (`known-publishers.ts` — Reuters, Bloomberg, BBC…) that the
+ * client does NOT read also becomes a candidate, with the tier the client would have got by ticking
+ * it (`knownPublisherTier`); the receipt counts those separately. Any other outlet — a blog, a site
+ * nobody verified — is shown ON the watch-list story ("Reported by …") and the story stays where it
+ * was, still recorded as a lead: `research-ranking-config.ts` refuses an inferred tier list, and a
+ * guessed tier that G2 refused would leave the story neither in the watch list nor a pick — lost
  * in both directions, the outcome `closeResolvedLeads` orders its writes around.
  *
  * ── The search is a vendor call inside a budget ──
@@ -51,6 +54,7 @@ import {
   PRESS_RELEASE_PATH_HINTS,
 } from '@/lib/ai/research-ranking-config'
 import { knownPublisherForUrl } from '@/lib/feed/known-publishers'
+import { knownPublisherTier } from '@/lib/feed/recommend-feeds'
 import { hostMatchesSuffixes, isSocialHost } from '@/lib/net/social-hosts'
 import type { WorkspaceFeedSource } from '@/lib/feed/workspace-feeds'
 
@@ -95,6 +99,8 @@ export interface CorroborationResult {
   reportedBy: Map<UnreportedStory, ReportedBy>
   /** Stories that became candidates and so leave the watch list. */
   confirmed: Set<UnreportedStory>
+  /** Of the confirmed, how many came from a catalogue publisher the client does not read. */
+  confirmedByKnownPublisher: number
   searched: number
   failed: number
   /** The receipt line, or null when nothing was searched. */
@@ -235,6 +241,7 @@ export async function corroborateWatchList(input: CorroborateInput): Promise<Cor
     candidates: [],
     reportedBy: new Map(),
     confirmed: new Set(),
+    confirmedByKnownPublisher: 0,
     searched: 0,
     failed: 0,
     summary: null,
@@ -271,30 +278,34 @@ export async function corroborateWatchList(input: CorroborateInput): Promise<Cor
 
     const publishedAt = source.published_date ?? null
     const feed = feedForUrl(source.url, input.feeds)
-    if (!feed) {
+    const known = feed ? null : knownPublisherForUrl(source.url)
+    if (!feed && !known) {
       result.reportedBy.set(story, {
-        publisher: knownPublisherForUrl(source.url)?.name ?? source.source_name ?? hostOf(source.url) ?? 'the press',
+        publisher: source.source_name ?? hostOf(source.url) ?? 'the press',
         url: source.url,
         publishedAt,
       })
       continue
     }
+    const publisher = feed ? feed.name : known!.name
+    const tier = feed ? feed.tier : knownPublisherTier(known!)
+    if (!feed) result.confirmedByKnownPublisher += 1
 
     // Only a dated article can be said to have come AFTER the post. Undated: no credit, no lie.
     const hours = publishedAt && story.firstPostedAt
       ? headStartHours({ firstPostedAt: story.firstPostedAt, firstSeenAt: input.now.toISOString() }, publishedAt, input.now)
       : null
     const headStart: HeadStart | undefined = hours
-      ? { accounts: [...story.accounts], firstBy: story.firstBy, hours, publisher: feed.name }
+      ? { accounts: [...story.accounts], firstBy: story.firstBy, hours, publisher }
       : undefined
 
     result.candidates.push({
       id: `c${number++}`,
       title: source.title.trim(),
       summary: (source.summary ?? '').slice(0, CANDIDATE_SUMMARY_CHARS),
-      publisher: feed.name,
+      publisher,
       url: source.url,
-      tier: feed.tier,
+      tier,
       publishedAt,
       feedArticleId: null,
       origin: 'corroborated',
@@ -305,6 +316,8 @@ export async function corroborateWatchList(input: CorroborateInput): Promise<Cor
   }
 
   const confirmed = result.candidates.length
+  const byOwn = confirmed - result.confirmedByKnownPublisher
+  const byKnown = result.confirmedByKnownPublisher
   const reported = result.reportedBy.size
   const everyFailed = result.failed === result.searched
   result.summary = {
@@ -316,7 +329,8 @@ export async function corroborateWatchList(input: CorroborateInput): Promise<Cor
       ? `${result.searched} watch-list ${plural(result.searched, 'story', 'stories')} could not be searched`
       : [
         `searched ${result.searched} watch-list ${plural(result.searched, 'story', 'stories')}`,
-        `${confirmed} confirmed by a publication you read`,
+        `${byOwn} confirmed by a publication you read`,
+        ...(byKnown > 0 ? [`${byKnown} by a known publisher you don’t read`] : []),
         ...(reported > 0 ? [`${reported} reported elsewhere`] : []),
         ...(result.failed > 0 ? [`${result.failed} ${plural(result.failed, 'search', 'searches')} failed`] : []),
       ].join('; '),

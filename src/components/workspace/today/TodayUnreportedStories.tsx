@@ -139,7 +139,7 @@ export function TodayUnreportedStories({
           has reported these" would be contradicted two lines down by "Reported by Reuters". */}
       <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
         {shown.some((story) => story.reportedBy)
-          ? 'None of the publications you read has these yet. I can’t make them from elsewhere, but you should know they’re happening.'
+          ? 'None of the publications I know has these yet. I can’t make them from a site nobody has verified, but you should know they’re happening.'
           : 'Nobody has reported these yet. I can’t make them, but you should know they’re happening.'}
       </p>
 
@@ -193,7 +193,7 @@ export function TodayUnreportedStories({
                 >
                   {story.reportedBy.publisher}
                 </a>
-                {' '}— not a publication you read, so I cannot make it from there.
+                {' '}— not a publication I know, so I cannot make it from there.
               </p>
             )}
           </li>

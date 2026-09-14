@@ -86,21 +86,36 @@ describe('corroborateWatchList', () => {
     expect(result.candidates[0].publishedAt).toBeNull()
   })
 
-  it('⚠ an outlet the client does not read annotates the story and does NOT make a candidate', async () => {
+  it('⚠ a catalogue publisher the client does not read (Reuters) makes a candidate, counted apart on the receipt', async () => {
+    // Andre, 2026-09-15: an outlet in the verified catalogue may become the source even when the
+    // client never ticked it. The tier is the one the client would have got by ticking it.
     const reuters = source({ url: 'https://www.reuters.com/markets/hedge-funds-greece-2026-09-14/', source_name: 'reuters.com' })
     const result = await corroborateWatchList({ stories: [GREECE], feeds: FEEDS, now: NOW, nextCandidateNumber: 5, search: searching(found(reuters)) })
+    expect(result.candidates).toHaveLength(1)
+    expect(result.candidates[0]).toMatchObject({ publisher: 'Reuters', tier: 'tier1', url: reuters.url, origin: 'corroborated' })
+    expect(result.confirmed.has(GREECE)).toBe(true)
+    expect(result.confirmedByKnownPublisher).toBe(1)
+    expect(result.reportedBy.size).toBe(0)
+    expect(result.summary?.note).toBe('searched 1 watch-list story; 0 confirmed by a publication you read; 1 by a known publisher you don’t read')
+  })
+
+  it('⚠ an outlet nobody has verified annotates the story and does NOT make a candidate', async () => {
+    const blog = source({ url: 'https://www.hedgefundwire.example/greece-offices', source_name: 'hedgefundwire.example' })
+    const result = await corroborateWatchList({ stories: [GREECE], feeds: FEEDS, now: NOW, nextCandidateNumber: 5, search: searching(found(blog)) })
     expect(result.candidates).toEqual([])
     expect(result.confirmed.size).toBe(0)
-    expect(result.reportedBy.get(GREECE)).toMatchObject({ url: reuters.url })
-    expect(result.reportedBy.get(GREECE)?.publisher).toMatch(/reuters/i)
+    expect(result.reportedBy.get(GREECE)).toMatchObject({ url: blog.url, publisher: 'hedgefundwire.example' })
     expect(result.summary?.note).toBe('searched 1 watch-list story; 0 confirmed by a publication you read; 1 reported elsewhere')
   })
 
-  it('a disabled feed does not count as a publication the client reads', async () => {
+  it('a disabled feed does not count as a publication the client reads — the catalogue still knows it', async () => {
     const kt = source({ url: 'https://www.khaleejtimes.com/business/hedge-funds-greece', title: 'Hedge funds open Greece offices as tax breaks draw top firms' })
     const result = await corroborateWatchList({ stories: [GREECE], feeds: FEEDS, now: NOW, nextCandidateNumber: 5, search: searching(found(kt)) })
-    expect(result.candidates).toEqual([])
-    expect(result.reportedBy.has(GREECE)).toBe(true)
+    // Khaleej Times is in the catalogue, so the article still becomes a candidate — as a known
+    // publisher the client does not read, not as one of their own.
+    expect(result.candidates[0]).toMatchObject({ publisher: 'Khaleej Times', tier: 'tier1' })
+    expect(result.confirmedByKnownPublisher).toBe(1)
+    expect(result.reportedBy.has(GREECE)).toBe(false)
   })
 
   it('⚠ a RELATED article from the same outlet is not a confirmation', async () => {

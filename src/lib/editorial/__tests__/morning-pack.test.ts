@@ -1449,12 +1449,23 @@ describe('a watch-list story the web proves (ENG-643 step 2)', () => {
     expect(search.mock.calls[0][0]).toMatch(/^bloombergbusiness Some of the world's top hedge funds/)
   })
 
-  it('an outlet the client does not read is said ON the story, which stays in the watch list', async () => {
+  it('a catalogue publisher the client does not read (Reuters) still makes the candidate — Andre, 2026-09-15', async () => {
     const reuters = { ...article, url: 'https://www.reuters.com/markets/hedge-funds-greece-2026-09-14/', source_name: 'reuters.com' }
     const pack = await assembleMorningPack(stubClient(), input(vi.fn(async () => ({ sources: [reuters], status: 'ok' as const }))))
+    expect(pack.candidates[0]).toMatchObject({ publisher: 'Reuters', tier: 'tier1', origin: 'corroborated' })
+    expect(pack.unreportedSocial).toEqual([])
+    expect(pack.corroboratedCount).toBe(1)
+    expect(pack.scanSummaries.find((s) => s.platform === 'web')?.note).toBe(
+      'searched 1 watch-list story; 0 confirmed by a publication you read; 1 by a known publisher you don’t read',
+    )
+  })
+
+  it('an outlet nobody has verified is said ON the story, which stays in the watch list', async () => {
+    const blog = { ...article, url: 'https://www.hedgefundwire.example/greece-offices', source_name: 'hedgefundwire.example' }
+    const pack = await assembleMorningPack(stubClient(), input(vi.fn(async () => ({ sources: [blog], status: 'ok' as const }))))
     expect(pack.candidates).toEqual([])
     expect(pack.unreportedSocial).toHaveLength(1)
-    expect(pack.unreportedSocial?.[0].reportedBy).toMatchObject({ url: reuters.url })
+    expect(pack.unreportedSocial?.[0].reportedBy).toMatchObject({ url: blog.url, publisher: 'hedgefundwire.example' })
     expect(pack.corroboratedCount).toBe(0)
   })
 
