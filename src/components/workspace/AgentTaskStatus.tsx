@@ -10,6 +10,9 @@ const HIDDEN_STATUSES = new Set<DurableTaskStatus>([
   'completed',
   'failed',
   'cancelled',
+  // ENG-495 — `cancelling` is settlement, not a live step. Showing it spun "Stopping"
+  // forever while the header read "Online".
+  'cancelling',
 ])
 
 /** In-thread progress bubble (ENG-213). Prefer `label` while streaming. */

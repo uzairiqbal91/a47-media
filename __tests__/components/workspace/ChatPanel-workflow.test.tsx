@@ -37,7 +37,12 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
 }))
 
-import { ChatPanel, ACTIVE_TASK_POLL_MS, ACTIVE_TASK_GONE_POLLS } from '@/components/workspace/ChatPanel'
+import {
+  ChatPanel,
+  ACTIVE_TASK_POLL_MS,
+  ACTIVE_TASK_GONE_POLLS,
+  shouldAdoptPolledTaskAfterStop,
+} from '@/components/workspace/ChatPanel'
 
 let activeTaskPayload: unknown
 let cancelStatus: 'cancelling' | 'failed'
@@ -854,6 +859,74 @@ describe('ChatPanel durable workflow integration', () => {
 
     await waitFor(() => expect(screen.queryByTitle('Stop')).not.toBeInTheDocument())
     expect(screen.getByTitle('Send')).toBeInTheDocument()
+  })
+
+  it('leaves Stopping after a 202 cancel ack so header, chip, and composer agree (ENG-495)', async () => {
+    cancelStatus = 'cancelling'
+    activeTaskPayload = {
+      task: {
+        id: 'task-1',
+        status: 'running',
+        waitReason: null,
+        currentStage: 'ask_operator',
+        waitSequence: 0,
+        pendingApprovals: [],
+      },
+    }
+    mocks.reconnectToStream.mockImplementation(async () => {
+      const signal = transportOptions().reconnectSignal?.()
+      return new ReadableStream({
+        start(controller) {
+          controller.enqueue({
+            type: 'tool-input-start',
+            toolCallId: 'ask-1',
+            toolName: 'ask_operator',
+          })
+          controller.enqueue({
+            type: 'tool-input-available',
+            toolCallId: 'ask-1',
+            toolName: 'ask_operator',
+            input: { question: 'Need a source' },
+          })
+          signal?.addEventListener(
+            'abort',
+            () => controller.error(new DOMException('aborted', 'AbortError')),
+            { once: true },
+          )
+        },
+      })
+    })
+
+    render(<ChatPanel />)
+    await openExistingConversation()
+
+    expect(await screen.findByText('Asking you')).toBeInTheDocument()
+    fireEvent.click(screen.getByTitle('Stop'))
+
+    // Server still reports cancelling — the poll that used to keep the chip forever.
+    activeTaskPayload = {
+      task: {
+        id: 'task-1',
+        status: 'cancelling',
+        waitReason: null,
+        currentStage: 'cancelling',
+        waitSequence: 0,
+        pendingApprovals: [],
+      },
+    }
+
+    await waitFor(() => expect(screen.queryByTitle('Stop')).not.toBeInTheDocument())
+    expect(screen.getByTitle('Send')).toBeInTheDocument()
+    expect(screen.queryByText('Stopping')).not.toBeInTheDocument()
+    expect(screen.getByText('Online')).toBeInTheDocument()
+    expect(screen.getByText('This step stopped before it finished.')).toBeInTheDocument()
+  })
+
+  it('does not re-adopt the stopped task from a later cancelling poll (ENG-495)', () => {
+    expect(shouldAdoptPolledTaskAfterStop(true, 'task-1', { taskId: 'task-1' })).toBe(false)
+    expect(shouldAdoptPolledTaskAfterStop(true, 'task-1', { taskId: 'task-2' })).toBe(true)
+    expect(shouldAdoptPolledTaskAfterStop(false, 'task-1', { taskId: 'task-1' })).toBe(true)
+    expect(shouldAdoptPolledTaskAfterStop(true, 'task-1', null)).toBe(false)
   })
 
   /**

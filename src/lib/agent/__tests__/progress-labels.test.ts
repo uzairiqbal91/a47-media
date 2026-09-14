@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import {
   formatAgentTaskProgress,
+  isChatChromeIdleStatus,
   labelForAgentStage,
+  resolveChatStopChrome,
   streamingHeaderActivityLabel,
 } from '@/lib/agent/progress-labels'
 
@@ -83,6 +85,40 @@ describe('formatAgentTaskProgress', () => {
       primary: 'Needs attention',
       secondary: null,
     })
+  })
+})
+
+describe('resolveChatStopChrome', () => {
+  it('treats a user stop and a cancelling task as idle Online, never a live stop square', () => {
+    expect(isChatChromeIdleStatus('cancelling')).toBe(true)
+    expect(isChatChromeIdleStatus('cancelled')).toBe(true)
+    expect(isChatChromeIdleStatus('running')).toBe(false)
+
+    expect(resolveChatStopChrome({
+      streaming: true,
+      activityLabel: 'Asking you',
+      taskStatus: 'cancelling',
+      headerTaskLabel: 'Stopping...',
+      stopRequested: true,
+    })).toEqual({ headerBadge: 'Online', showStopControl: false })
+
+    expect(resolveChatStopChrome({
+      streaming: false,
+      activityLabel: null,
+      taskStatus: 'cancelling',
+      headerTaskLabel: 'Stopping...',
+      stopRequested: false,
+    })).toEqual({ headerBadge: 'Online', showStopControl: false })
+  })
+
+  it('keeps the live badge and stop square while a turn is actually running', () => {
+    expect(resolveChatStopChrome({
+      streaming: true,
+      activityLabel: 'Asking you',
+      taskStatus: 'running',
+      headerTaskLabel: null,
+      stopRequested: false,
+    })).toEqual({ headerBadge: 'Asking you...', showStopControl: true })
   })
 })
 
