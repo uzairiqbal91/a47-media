@@ -589,6 +589,8 @@ function buildPackContext(pack: MorningPack): PlanContext {
     // `.loose()` on `planContextSchema` keeps these: they are the run's own working, not columns.
     lead_count: pack.leads.length,
     footage_count: pack.footage.length,
+    // ENG-643 — the meaning judge's count, so the step is measurable morning by morning.
+    matched_by_meaning: pack.storiesMatchedByMeaning ?? 0,
     feed_health: pack.feedHealth,
     video_allowed: pack.videoAllowed,
     // ENG-561 — recorded so "why was there no reel?" is answerable from the row. Without it,

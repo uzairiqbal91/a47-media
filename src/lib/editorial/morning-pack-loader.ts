@@ -19,10 +19,11 @@ import {
 } from '@/lib/ingest/instagram-account-posts'
 import { readRecentTikTokPostsForAccount } from '@/lib/ingest/tiktok-account-posts'
 import { clusterByStory, type StoryCluster } from './story-clusters'
-import { applySocialOrigin } from './social-origin'
+import { applySocialOrigin, type OriginatedCandidate, type SocialAgreement, type UnreportedStory } from './social-origin'
 import { dismissedFilter, listStoryDismissals } from './watched-story-dismissals'
-import { listOpenLeads, recordLeads, resolveLeads } from './watched-story-leads'
+import { headStartHours, listOpenLeads, recordLeads, resolveLeads, type HeadStart } from './watched-story-leads'
 import { filterStoriesToBeat } from './watched-story-beat'
+import { matchStoriesToPack } from './watched-story-match'
 import {
   isClearedFootageAccount,
   listRecentReelsForAccount,
@@ -374,9 +375,19 @@ export async function assembleMorningPack(
    * list.
    *
    * ⚠ Fails OPEN, and the count is reported rather than hidden. See `watched-story-beat.ts`.
+   *
+   * ENG-643 (U5, step 1) — beside it, the same shape of call asks a second question of the same
+   * stories: is this the same EVENT as a headline already in the pack? The word match above missed
+   * eight derby posts against a Guardian match report on 2026-09-14; the press had the story and
+   * the card said nobody did. Both judges run together — neither waits on the other — and only a
+   * story the beat judge KEPT can take a match. See `watched-story-match.ts`.
    */
-  const beatFiltered = await filterStoriesToBeat(onBeat, beat)
-  const unreportedSocial = beatFiltered.kept
+  const [beatFiltered, meaning] = await Promise.all([
+    filterStoriesToBeat(onBeat, beat),
+    matchStoriesToPack(onBeat, originated.candidates),
+  ])
+  const reported = reportedByMeaning(onBeat, beatFiltered.kept, meaning.matched, originated.candidates, now)
+  const unreportedSocial = beatFiltered.kept.filter((story) => !reported.stories.has(story))
 
   // ENG-599 — "your accounts were busy, just about other things". The requirement behind the count,
   // stated in the same sentence as the other two ways a morning can come back thin.
@@ -384,6 +395,14 @@ export async function assembleMorningPack(
     watched.summary.note = [
       watched.summary.note,
       `${beatFiltered.droppedCount} story(ies) were about something else`,
+    ]
+      .filter(Boolean)
+      .join('; ')
+  }
+  if (reported.stories.size > 0) {
+    watched.summary.note = [
+      watched.summary.note,
+      `${reported.stories.size} story(ies) matched a story the press had`,
     ]
       .filter(Boolean)
       .join('; ')
@@ -420,10 +439,15 @@ export async function assembleMorningPack(
     workspaceId: routine.client_workspace_id,
     audience,
     candidates: originated.candidates.map((candidate) => {
-      const headStart = headStarts.get(candidate.id)
-      return headStart ? { ...candidate, headStart } : candidate
+      const byMeaning = reported.byCandidate.get(candidate.id)
+      // A lead from a previous morning knows when WE first saw the story; a meaning match today
+      // knows only the post's own time. The lead's credit is the better-founded one when both exist.
+      const headStart = headStarts.get(candidate.id) ?? byMeaning?.headStart
+      const withAgreement = byMeaning && !candidate.agreement ? { ...candidate, agreement: byMeaning.agreement } : candidate
+      return headStart ? { ...withAgreement, headStart } : withAgreement
     }),
     unreportedSocial,
+    storiesMatchedByMeaning: reported.stories.size,
     resolvedLeads,
     feedsRead,
     unsearchedPlatforms,
@@ -927,6 +951,54 @@ async function readRecentPicks(
  * raising the never-approved ops alert every morning for every un-onboarded workspace would bury
  * the alert that means something.
  */
+/**
+ * ENG-643 (U5, step 1) — the stories the meaning judge tied to a pack candidate, as the candidate's
+ * evidence line and (when the watch list had it first) its head-start credit.
+ *
+ * Only a story the beat judge KEPT can take a match: an off-beat post that happens to describe a
+ * pack story is still off the beat, and crediting the pack story with "3 watched accounts posted
+ * this" from it would be the beat filter's work undone. One candidate takes one story (the judge's
+ * first), the same rule `applySocialOrigin` applies to a word match.
+ *
+ * The head start is computed from the post's own time against the article's; a story with no post
+ * time, or one the article predates, earns no credit — `headStartHours` answers null and nothing is
+ * written. Zero would render as a credit and is exactly the number the card hides.
+ */
+function reportedByMeaning(
+  onBeat: readonly UnreportedStory[],
+  kept: readonly UnreportedStory[],
+  matched: ReadonlyMap<number, string>,
+  candidates: readonly OriginatedCandidate[],
+  now: Date,
+): { stories: Set<UnreportedStory>; byCandidate: Map<string, { agreement: SocialAgreement; headStart?: HeadStart }> } {
+  const stories = new Set<UnreportedStory>()
+  const byCandidate = new Map<string, { agreement: SocialAgreement; headStart?: HeadStart }>()
+  const keptSet = new Set(kept)
+  const candidateById = new Map(candidates.map((candidate) => [candidate.id, candidate]))
+
+  for (const [index, candidateId] of matched) {
+    const story = onBeat[index]
+    const candidate = candidateById.get(candidateId)
+    if (!story || !candidate || !keptSet.has(story) || byCandidate.has(candidateId)) continue
+
+    const agreement: SocialAgreement = {
+      accounts: story.accounts,
+      firstBy: story.firstBy,
+      topEngagement: story.topEngagement,
+      postUrl: story.postUrl,
+    }
+    const hours = story.firstPostedAt
+      ? headStartHours({ firstPostedAt: story.firstPostedAt, firstSeenAt: now.toISOString() }, candidate.publishedAt, now)
+      : null
+    const headStart: HeadStart | undefined = hours
+      ? { accounts: [...story.accounts], firstBy: story.firstBy, hours, publisher: candidate.publisher }
+      : undefined
+    stories.add(story)
+    byCandidate.set(candidateId, headStart ? { agreement, headStart } : { agreement })
+  }
+  return { stories, byCandidate }
+}
+
 /**
  * ENG-642 — who this newsroom writes for, resolved the way step 1 resolves it.
  *

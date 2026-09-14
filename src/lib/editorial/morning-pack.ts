@@ -249,6 +249,13 @@ export interface MorningPack {
   unreportedSocial?: UnreportedStory[]
 
   /**
+   * ENG-643 (U5, step 1) — how many watch-list stories the meaning judge tied to a pack candidate
+   * this morning. They are reported stories now (the candidate carries the evidence line), so they
+   * are not in `unreportedSocial`; the count is what makes the step measurable on the plan row.
+   */
+  storiesMatchedByMeaning?: number
+
+  /**
    * ENG-606 step 4 — leads the press caught up with this morning.
    *
    * ⚠ Carried on the pack rather than closed during assembly so `morning-run` can close them AFTER

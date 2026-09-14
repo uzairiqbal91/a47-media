@@ -209,10 +209,12 @@ const scoreSchema = z.number().int().min(0).max(3)
  * three keys. The model did what the example showed; the schema refused it; the retry told it to
  * leave the keys out, and the second answer passed. Forty to sixty seconds and a second full-price
  * call, every morning, for a contradiction between two lines of our own file. `absent` folds
- * `null` to `undefined` so nothing downstream learns a new value.
+ * `null` to `undefined` BEFORE the optional schema sees it, so nothing downstream learns a new
+ * value and the key stays optional in the inferred type (a `.transform()` after `.nullish()` would
+ * make it required — a zod pipe takes its optionality from its OUTPUT side).
  */
 const absent = <T extends z.ZodTypeAny>(schema: T) =>
-  schema.nullish().transform((value) => (value === null ? undefined : value))
+  z.preprocess((value) => (value === null ? undefined : value), schema.optional())
 
 export const morningPickSchema = z.object({
   candidate_id: z.string().min(1).max(40),

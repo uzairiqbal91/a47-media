@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { sourcesForCandidate } from '../morning-validate'
 
 import type { EditorialRoutineRow } from '@/types/database'
+import type { OriginatedCandidate } from '../social-origin'
 import { planScanSummarySchema } from '../types'
 
 const listWorkspaceFeeds = vi.fn()
@@ -40,6 +41,16 @@ vi.mock('@/lib/clip-reel/fetch-instagram-clip', async (importOriginal) => ({
 }))
 vi.mock('@/lib/compliance/regulated', () => ({
   isRegulatedWorkspace: (...args: unknown[]) => isRegulatedWorkspace(...args),
+}))
+// The two small judges beside the watched-account read. Defaults are their fail-open answers —
+// keep everything, match nothing — which is also what the real ones do here with no model key.
+const filterStoriesToBeat = vi.fn()
+const matchStoriesToPack = vi.fn()
+vi.mock('../watched-story-beat', () => ({
+  filterStoriesToBeat: (...args: unknown[]) => filterStoriesToBeat(...args),
+}))
+vi.mock('../watched-story-match', () => ({
+  matchStoriesToPack: (...args: unknown[]) => matchStoriesToPack(...args),
 }))
 
 const { assessPackThinness, expandOffLimits } = await import('../morning-pack')
@@ -169,6 +180,8 @@ beforeEach(() => {
     editorialGuidelineResult: { outcome: 'none', guideline: null },
   })
   isRegulatedWorkspace.mockResolvedValue(false)
+  filterStoriesToBeat.mockImplementation(async (stories: unknown[]) => ({ kept: [...stories], droppedCount: 0, failedOpen: false }))
+  matchStoriesToPack.mockResolvedValue({ matched: new Map(), failedOpen: false })
 })
 
 describe('assembleMorningPack', () => {
@@ -1276,5 +1289,88 @@ describe('assembleMorningPack — the brand audience (ENG-642)', () => {
     expect(pack.audience).toEqual({ region: 'UAE', label: 'Readers in the UAE', source: 'timezone' })
     expect(errors).toHaveBeenCalledWith('[morning-pack] brand audience read failed; falling back to the time zone', expect.objectContaining({ workspaceId: 'ws-1' }))
     errors.mockRestore()
+  })
+})
+
+describe('a watch-list story the pack already carries, matched by meaning (ENG-643 step 1)', () => {
+  const NOW = new Date('2026-09-14T16:40:00.000Z')
+  const derbyPost = (caption: string, postedAt: string) => ({
+    account: '@premierleague',
+    ownerConfirmed: true,
+    caption,
+    postUrl: `https://instagram.com/p/${caption.slice(0, 5)}`,
+    postedAt,
+    postType: 'Video',
+    engagement: 390_000,
+    likes: 380_000,
+    comments: 10_000,
+    views: 2_000_000,
+  })
+  const guardian = {
+    id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+    source: 'theguardian-com-football-premierleague-rss',
+    source_url: 'https://www.theguardian.com/football/live/derby',
+    title: 'Manchester United 0-1 Manchester City: Premier League – as it happened',
+    summary: 'Haaland wins it.',
+    published_at: '2026-09-14T16:30:00.000Z',
+    credibility: 0.9,
+    tier: 'tier1',
+  }
+  const watching = () => routine({ cleared_footage_accounts: [{ platform: 'instagram', handle: '@premierleague', read_for_ideas: true, clips_allowed: false }] } as never)
+
+  beforeEach(() => {
+    listWorkspaceFeeds.mockResolvedValue([{ source_slug: guardian.source, name: 'The Guardian (Premier League)', tier: 'tier1', enabled: true, last_fetch_status: 'ok: 20 items' }])
+    listFeedArticlesForWorkspace.mockResolvedValue([guardian])
+    vi.mocked(readRecentPostsForAccount).mockReset()
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({
+      status: 'ok',
+      posts: [derbyPost('The moment that won the derby 🤩🩵', '2026-09-14T14:10:00.000Z')],
+    } as never)
+  })
+
+  it('⚠ the derby resolves as reported: the candidate carries the evidence line and the head start, and the story leaves the watch list', async () => {
+    matchStoriesToPack.mockResolvedValue({ matched: new Map([[0, 'c1']]), failedOpen: false })
+    const pack = await assembleMorningPack(stubClient(), { routine: watching(), planDate: '2026-09-14', planId: 'p1', attempt: 1, now: NOW })
+
+    expect(pack.unreportedSocial).toEqual([])
+    expect(pack.storiesMatchedByMeaning).toBe(1)
+    const match = pack.candidates.find((c) => c.id === 'c1') as OriginatedCandidate
+    expect(match.agreement).toMatchObject({ accounts: ['@premierleague'], firstBy: '@premierleague', topEngagement: 390_000 })
+    // Posted 14:10, the article at 16:30: two whole hours before The Guardian.
+    expect(match.headStart).toEqual({ accounts: ['@premierleague'], firstBy: '@premierleague', hours: 2, publisher: 'The Guardian (Premier League)' })
+    // The judge saw the story the word match left, and the pack.
+    expect(matchStoriesToPack.mock.calls[0][0]).toHaveLength(1)
+    expect(matchStoriesToPack.mock.calls[0][1]).toHaveLength(1)
+    expect(pack.scanSummaries.find((s) => s.platform === 'instagram_watch')?.note).toMatch(/1 story\(ies\) matched a story the press had/)
+  })
+
+  it('a match only counts for a story the beat judge KEPT', async () => {
+    filterStoriesToBeat.mockResolvedValue({ kept: [], droppedCount: 1, failedOpen: false })
+    matchStoriesToPack.mockResolvedValue({ matched: new Map([[0, 'c1']]), failedOpen: false })
+    const pack = await assembleMorningPack(stubClient(), { routine: watching(), planDate: '2026-09-14', planId: 'p1', attempt: 1, now: NOW })
+    expect(pack.storiesMatchedByMeaning).toBe(0)
+    expect(pack.candidates[0]).not.toHaveProperty('agreement')
+    expect(pack.candidates[0]).not.toHaveProperty('headStart')
+  })
+
+  it('the article predating the post earns no head start — the line, not a zero', async () => {
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({
+      status: 'ok',
+      posts: [derbyPost('The moment that won the derby 🤩🩵', '2026-09-14T16:35:00.000Z')],
+    } as never)
+    matchStoriesToPack.mockResolvedValue({ matched: new Map([[0, 'c1']]), failedOpen: false })
+    const pack = await assembleMorningPack(stubClient(), { routine: watching(), planDate: '2026-09-14', planId: 'p1', attempt: 1, now: NOW })
+    const match = pack.candidates.find((c) => c.id === 'c1') as OriginatedCandidate
+    expect(match.agreement).toBeDefined()
+    expect(match).not.toHaveProperty('headStart')
+    expect(pack.unreportedSocial).toEqual([])
+  })
+
+  it('the judge failing open changes nothing: the story stays on the watch list, the pack has no credit', async () => {
+    matchStoriesToPack.mockResolvedValue({ matched: new Map(), failedOpen: true })
+    const pack = await assembleMorningPack(stubClient(), { routine: watching(), planDate: '2026-09-14', planId: 'p1', attempt: 1, now: NOW })
+    expect(pack.unreportedSocial).toHaveLength(1)
+    expect(pack.storiesMatchedByMeaning).toBe(0)
+    expect(pack.candidates[0]).not.toHaveProperty('agreement')
   })
 })
