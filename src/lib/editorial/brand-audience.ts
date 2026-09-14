@@ -229,9 +229,19 @@ export function inferBrandAudience(signals: BrandAudienceSignals): BrandAudience
     const wider = WIDER_REGIONS.has(region)
     add(lensScores, region, countMatches(audienceText, pattern) * (wider ? 1 : 5))
     add(lensScores, region, countMatches(summaryText, pattern) * (wider ? 1 : 2))
-    add(guideScores, region, countMatches(tier1Text, pattern))
   }
-  for (const [region, pattern] of REGULATOR_WORDS) add(guideScores, region, countMatches(tier1Text, pattern))
+  /**
+   * The brand book's tier-1 field is a LIST — one publication or regulator per line or comma —
+   * and each entry is one vote for its region, however many words it uses. Counting words made
+   * "SEC EDGAR — US public company filings" worth three US votes against "Companies House (UK)"'s
+   * two, and Fintech Futures opened on production reading "United States" (2026-09-14).
+   */
+  for (const entry of tier1Text.split(/[\n,;]+/)) {
+    const seen = new Set<AudienceRegion>()
+    for (const [region, pattern] of REGION_WORDS) if (countMatches(entry, pattern) > 0) seen.add(region)
+    for (const [region, pattern] of REGULATOR_WORDS) if (countMatches(entry, pattern) > 0) seen.add(region)
+    for (const region of seen) add(guideScores, region, 1)
+  }
 
   // Highest score wins; a tie goes to the earlier region in AUDIENCE_REGIONS (UAE first — the
   // platform's home market, and the one the rest of the morning still assumes).

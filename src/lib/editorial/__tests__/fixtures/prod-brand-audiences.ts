@@ -4,8 +4,9 @@
  * the routine's time zone where one exists. The resolver is measured against THESE, not against
  * shapes guessed from the code — the ticket's condition for shipping.
  *
- * Trimmed to 300/400 characters as the extraction was; the resolver only reads the first clause of
- * the audience phrase and counts words in the rest.
+ * ⚠ The tier-1 texts are COMPLETE, not trimmed. The first version of this file cut them at 400
+ * characters, which hid "Companies House (UK)" and "SEC EDGAR — US public company filings" from
+ * Fintech Futures' entry — and the resolver passed its tests while production read "United States".
  */
 export interface ProdBrandAudienceFixture {
   name: string
@@ -52,7 +53,7 @@ export const PROD_BRAND_AUDIENCES: readonly ProdBrandAudienceFixture[] = [
     audience: 'Malaysian founders, IPO advisers, and listed-company teams who want plain answers without sales pitches',
     summary: "The definitive professional voice for Malaysia's IPO and capital-markets ecosystem, explaining the people, process, and disclosed public-market information behind listings with insider credibility and accessible clarity.",
     topics: '["Malaysian IPO Process", "Adviser Ecosystem", "Post-Listing Reality", "Capital Markets Education"]',
-    tier1: 'Malaysia:\n- Bursa Malaysia (official exchange announcements, prospectuses, quarterly reports, annual reports)\n- Securities Commission Malaysia (regulatory guidance, enforcement actions, policy statements)\n- The Edge Malaysia (corporate/investment/economic reporting)\n- BFM 89.9 (business interviews and policy coverage)\n- Official company announcements filed with Bursa Malaysia\n- Audited financial s',
+    tier1: 'Malaysia:\n- Bursa Malaysia (official exchange announcements, prospectuses, quarterly reports, annual reports)\n- Securities Commission Malaysia (regulatory guidance, enforcement actions, policy statements)\n- The Edge Malaysia (corporate/investment/economic reporting)\n- BFM 89.9 (business interviews and policy coverage)\n- Official company announcements filed with Bursa Malaysia\n- Audited financial statements in prospectuses and annual reports\n\nSoutheast Asia (future expansion):\n- Stock exchanges: SGX, SET, IDX, PSE, HOSE\n- Regional securities regulators\n- Regional business press (The Straits Times, Bangkok Post business section, Jakarta Post business section)\n\nGlobal (for cross-border capital-markets context only):\n- Bloomberg, Reuters (for Malaysian IPO/capital-markets coverage)\n- Financial Times (for Malaysian/ASEAN capital-markets coverage)',
   },
   {
     name: 'Daman Markets — QA Asad (test)', test: true, routine: false, timezone: null,
@@ -66,7 +67,7 @@ export const PROD_BRAND_AUDIENCES: readonly ProdBrandAudienceFixture[] = [
     audience: 'UAE and GCC-based traders, brokers, and economic advisors who already work with markets, plus newer traders building fluency — served through clarity rather than simplification, have interest in this subject',
     summary: 'An economist walking through a model, in simple language, rather than a reporter breaking news. Explains how markets interpret geopolitical events through oil, inflation, and risk pricing mechanisms relevant to Gulf-based portfolios.',
     topics: '["Geopolitical Risk", "Oil Markets", "Inflation Transmission", "GCC Macro Policy", "Mechanism explainer"]',
-    tier1: 'UAE: WAM (Emirates News Agency), U.AE (Official Portal of the UAE Government), UAE Ministry of Investment, Federal Competitiveness and Statistics Centre, Central Bank of the UAE\nGCC/Regional: Government of Dubai (Invest Dubai), Aletihad News Center\nGlobal economic data: U.S. Energy Information Administration (EIA), International Monetary Fund (IMF), Federal Reserve (including regional banks: St. L',
+    tier1: 'UAE: WAM (Emirates News Agency), U.AE (Official Portal of the UAE Government), UAE Ministry of Investment, Federal Competitiveness and Statistics Centre, Central Bank of the UAE\nGCC/Regional: Government of Dubai (Invest Dubai), Aletihad News Center\nGlobal economic data: U.S. Energy Information Administration (EIA), International Monetary Fund (IMF), Federal Reserve (including regional banks: St. Louis Fed/FRED, New York Fed), U.S. Bureau of Economic Analysis, U.S. Bureau of Labor Statistics, World Gold Council',
   },
   {
     name: 'Daman Markets_Amna (test)', test: true, routine: false, timezone: null,
@@ -80,7 +81,7 @@ export const PROD_BRAND_AUDIENCES: readonly ProdBrandAudienceFixture[] = [
     audience: 'Mid-career product and strategy professionals at banks and fintechs',
     summary: 'Rapid intelligence feed for fintech practitioners who need regulatory and balance-sheet analysis stripped of hype, written by a former FCA supervisor for readers who verify claims against filings.',
     topics: '["Payments", "Banking licences", "Buy-now-pay-later", "Stablecoins", "Regulatory frameworks"]',
-    tier1: 'Financial Conduct Authority (FCA) — regulatory filings and enforcement actions\nPrudential Regulation Authority (PRA) — licensing decisions and supervisory statements\nEuropean Banking Authority (EBA) — MiCA regime guidance and regulatory technical standards\nOffice of the Comptroller of the Currency (OCC) — US bank charter decisions\nMonetary Authority of Singapore (MAS) — fintech licensing and regul',
+    tier1: 'Financial Conduct Authority (FCA) — regulatory filings and enforcement actions\nPrudential Regulation Authority (PRA) — licensing decisions and supervisory statements\nEuropean Banking Authority (EBA) — MiCA regime guidance and regulatory technical standards\nOffice of the Comptroller of the Currency (OCC) — US bank charter decisions\nMonetary Authority of Singapore (MAS) — fintech licensing and regulatory frameworks\nCompanies House (UK) — corporate filings and accounts\nSEC EDGAR — US public company filings',
   },
   {
     name: 'MENA Fintech (prod)', test: false, routine: false, timezone: null,
@@ -94,14 +95,14 @@ export const PROD_BRAND_AUDIENCES: readonly ProdBrandAudienceFixture[] = [
     audience: 'Pakistani sports fans aged 16-60, primarily male, seeking quick updates or deeper match analysis',
     summary: "Myco Sports is the lead generation engine for a streaming service, delivering match recaps, player profiles, and controversy coverage that positions the publication as Pakistan's go-to cricket information source while driving readers toward free HD streaming on myco.",
     topics: '["Cricket", "Football (Soccer)", "Pakistani Athletes", "Combat Sports"]',
-    tier1: 'Pakistan: Dawn, The Express Tribune, Geo News, ARY News, Cricinfo Pakistan, Pakistan Cricket Board official communications\n\nIndia: Cricinfo, Cricbuzz, Times of India (sports), Indian Express (sports), BCCI official communications\n\nUK/International Football: BBC Sport, Sky Sports, The Guardian (sport), ESPN, official Premier League communications\n\nInternational Cricket: ICC official communications,',
+    tier1: 'Pakistan: Dawn, The Express Tribune, Geo News, ARY News, Cricinfo Pakistan, Pakistan Cricket Board official communications\n\nIndia: Cricinfo, Cricbuzz, Times of India (sports), Indian Express (sports), BCCI official communications\n\nUK/International Football: BBC Sport, Sky Sports, The Guardian (sport), ESPN, official Premier League communications\n\nInternational Cricket: ICC official communications, ESPN Cricinfo, Wisden, Reuters (cricket)\n\nCombat Sports: UFC official, ONE Championship official, Karate Combat official, ESPN MMA\n\nWire services (always tier-1): Reuters, Associated Press, Agence France-Presse',
   },
   {
     name: 'Saqib', test: true, routine: true, timezone: 'Asia/Dubai',
     audience: 'Operations managers and team leads who keep a chatbot tab open but use 5% of its capability',
     summary: 'A colleague who tested the tool this morning reports what actually breaks and provides the two-minute fix. No credentials claimed, no hype repeated, no filler.',
     topics: '["AI tool failure modes", "Practical prompts", "Team adoption", "Data hygiene"]',
-    tier1: "Primary source first: the vendor's own documentation, model card, changelog, pricing page, system card or filing. A company's own words about its own product outrank any write-up of them. Then: MIT Technology Review, Ars Technica, The Verge, Reuters, Financial Times, Bloomberg, Stanford HAI, arXiv and the NIST AI publications. UAE and GCC: WAM, Khaleej Times, Gulf News, The National, AGBI, Wamda, ",
+    tier1: "Primary source first: the vendor's own documentation, model card, changelog, pricing page, system card or filing. A company's own words about its own product outrank any write-up of them. Then: MIT Technology Review, Ars Technica, The Verge, Reuters, Financial Times, Bloomberg, Stanford HAI, arXiv and the NIST AI publications. UAE and GCC: WAM, Khaleej Times, Gulf News, The National, AGBI, Wamda, and the UAE Government portal (u.ae) or the regulator's own site for anything about rules. Not authoritative on their own: LinkedIn posts, X threads, vendor blogs about competitors, press releases restating a launch, and any outlet aggregating one of the above.",
   },
   {
     name: 'Shahroz Personal Branding', test: true, routine: true, timezone: 'Asia/Kuala_Lumpur',
@@ -122,7 +123,7 @@ export const PROD_BRAND_AUDIENCES: readonly ProdBrandAudienceFixture[] = [
     audience: 'Entertainment industry professionals and dedicated fans who track trades',
     summary: 'THR delivers authoritative, attribution-heavy entertainment industry news with trade reporter discipline — factual, insider-fluent, personality-neutral coverage serving decision-makers and superfans equally.',
     topics: '["Film & TV Business", "Box Office", "Casting & Production", "Industry Controversies"]',
-    tier1: 'United States: Wall Street Journal, New York Times, Bloomberg, Reuters, Associated Press, Washington Post, Variety, Deadline Hollywood\n\nUnited Kingdom: Financial Times, BBC, The Guardian, Reuters, The Economist, Screen International\n\nGlobal Entertainment Trade: Variety, Deadline, Box Office Mojo, IMDb Pro\n\nBox Office Data: Rentrak (primary), Box Office Mojo, The Numbers\n\nWire Services (always tier',
+    tier1: 'United States: Wall Street Journal, New York Times, Bloomberg, Reuters, Associated Press, Washington Post, Variety, Deadline Hollywood\n\nUnited Kingdom: Financial Times, BBC, The Guardian, Reuters, The Economist, Screen International\n\nGlobal Entertainment Trade: Variety, Deadline, Box Office Mojo, IMDb Pro\n\nBox Office Data: Rentrak (primary), Box Office Mojo, The Numbers\n\nWire Services (always tier-1): Reuters, Associated Press, Agence France-Presse, Bloomberg',
   },
 ]
 

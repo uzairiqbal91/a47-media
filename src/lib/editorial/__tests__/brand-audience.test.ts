@@ -80,6 +80,23 @@ describe('inferBrandAudience — the tiers', () => {
     ).toEqual({ region: 'UK', source: 'guideline', label: 'Product managers at banks' })
   })
 
+  it('⚠ a brand-book line counts once for its region, however many words it uses (found on production)', () => {
+    /**
+     * Fintech Futures' book: FCA, PRA, Companies House (UK) on one side; OCC and SEC EDGAR "— US
+     * bank charter decisions" / "— US public company filings" on the other. Word-counting gave
+     * US 5–4 and step 1 opened on production reading "United States". Three UK lines against two
+     * US lines is the right count.
+     */
+    expect(
+      inferBrandAudience({
+        lensPayload: null,
+        guidelinePayload: { sections: { section_9: { fields: { 'section_9.region_specific_tier1_sources': { value:
+          'Office of the Comptroller of the Currency (OCC) — US bank charter decisions\nSEC EDGAR — US public company filings\nCompanies House (UK) — corporate filings and accounts\nFCA — filings\nPRA — statements' } } } } },
+        timezone: null,
+      }).region,
+    ).toBe('UK')
+  })
+
   it('the time zone decides only when both are silent, and says so', () => {
     const inferred = inferBrandAudience({ lensPayload: { card_summary: { audience: 'Founders', summary: '', topics: '' } }, guidelinePayload: null, timezone: 'Europe/London' })
     expect(inferred).toEqual({ region: 'UK', source: 'timezone', label: 'Founders' })
