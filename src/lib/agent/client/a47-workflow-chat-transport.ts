@@ -46,6 +46,10 @@ export interface PendingClarifyingQuestions {
 
 export interface A47WorkflowChatTransportOptions {
   workspaceId: string
+  api?: string
+  streamApi?: (taskId: string) => string
+  taskPersistence?: 'session' | 'none'
+  onResponse?: (response: Response) => void
   /**
    * ENG-214 — accepts a getter because `useChat` holds ONE transport for the life of a chat while
    * the conversation id can arrive mid-turn (the server mints it and returns it in a header on the
@@ -152,13 +156,14 @@ export function createA47WorkflowChatTransport(
 ): WorkflowChatTransport<UIMessage> {
   const keys = a47AgentTaskStorageKeys(options.workspaceId)
   const fetchImpl = options.fetch ?? fetch.bind(globalThis)
-  const storage = typeof window === 'undefined' ? null : window.sessionStorage
+  const storage = options.taskPersistence === 'none' || typeof window === 'undefined' ? null : window.sessionStorage
 
   const captureHeaders: typeof fetch = async (input, init) => {
     // The send path already carries the SDK's own signal; only an unsignalled (reconnect) fetch
     // adopts the caller's.
     const signal = init?.signal ?? options.reconnectSignal?.()
     const response = await fetchImpl(input, { ...init, signal })
+    options.onResponse?.(response)
     const taskId = response.headers.get('x-a47-agent-task-id')
       ?? response.headers.get('x-workflow-run-id')
     const conversationId = response.headers.get('x-a47-conversation-id')
@@ -184,7 +189,7 @@ export function createA47WorkflowChatTransport(
     ? storedTail
     : options.initialStartIndex
   return new WorkflowChatTransport<UIMessage>({
-    api: `/api/agent/${options.workspaceId}/chat`,
+    api: options.api ?? `/api/agent/${options.workspaceId}/chat`,
     fetch: captureHeaders,
     initialStartIndex: Number.isInteger(initialStartIndex) ? initialStartIndex : -50,
     onChatEnd: () => {
@@ -215,7 +220,7 @@ export function createA47WorkflowChatTransport(
       const taskId = options.taskId?.() || id || storage?.getItem(keys.taskId)
       if (!taskId) throw new Error('No active A47 agent task id')
       return {
-        api: `/api/agent/${options.workspaceId}/tasks/${encodeURIComponent(taskId)}/stream`,
+        api: options.streamApi?.(taskId) ?? `/api/agent/${options.workspaceId}/tasks/${encodeURIComponent(taskId)}/stream`,
         headers,
         credentials,
       }

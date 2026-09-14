@@ -6,13 +6,15 @@ import { groupToolMessagesForDisplay } from '@/components/workspace/chat-tool-gr
 
 export interface PreviewAgentViewProps {
   messages: readonly ChatMessageData[]
-  status: 'ready' | 'submitted' | 'streaming' | 'error' | 'rate-limited' | 'unavailable'
+  status: 'ready' | 'submitted' | 'streaming' | 'error' | 'rate-limited' | 'unavailable' | 'blocked'
   error?: string | null
   remainingTurns: number
   onSend: (text: string) => void | Promise<void>
+  onResume?: () => void | Promise<void>
+  onStop?: () => void | Promise<void>
 }
 
-export function PreviewAgentConversationView({ messages, status, error, remainingTurns, onSend }: PreviewAgentViewProps) {
+export function PreviewAgentConversationView({ messages, status, error, remainingTurns, onSend, onResume, onStop }: PreviewAgentViewProps) {
   const [draft, setDraft] = useState('')
   const canSend = (status === 'ready' || status === 'error') && remainingTurns > 0
   const unavailable = status === 'unavailable'
@@ -48,9 +50,12 @@ export function PreviewAgentConversationView({ messages, status, error, remainin
           disabled={!canSend}
           placeholder={unavailable ? 'Agent preview is temporarily unavailable.' : 'Message your agent…'}
           rows={3}
+          maxLength={4000}
           className="w-full resize-none rounded-xl border border-border bg-background p-3 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-70"
         />
         <div className="mt-3 flex justify-end">
+          {onResume && <button type="button" onClick={() => void onResume()} className="min-h-11 px-5 text-sm font-semibold">Resume turn</button>}
+          {onStop && <button type="button" onClick={() => void onStop()} className="min-h-11 px-5 text-sm font-semibold">Stop response</button>}
           <button type="submit" disabled={!canSend || !draft.trim()} className="min-h-11 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground disabled:cursor-not-allowed disabled:opacity-50">
             Send message
           </button>

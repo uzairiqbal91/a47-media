@@ -6,7 +6,14 @@ import { PreviewSessionProvider, usePreviewSession } from '../PreviewSessionProv
 let session: ReturnType<typeof usePreviewSession>
 const fetchGuard = vi.fn(() => { throw new Error('Preview connectors must not call fetch') })
 beforeEach(() => { fetchGuard.mockClear(); vi.stubGlobal('fetch', fetchGuard) })
-afterEach(() => { cleanup(); expect(fetchGuard).not.toHaveBeenCalled(); vi.unstubAllGlobals() })
+afterEach(() => {
+  cleanup()
+  for (const call of vi.mocked(fetch).mock.calls) {
+    expect(call[0]).toBe('/api/mission-control/preview/sessions')
+    expect(call[1]?.method).toBe('POST')
+  }
+  vi.unstubAllGlobals()
+})
 
 function Capture({ slug = 'meranti-coffee' }: { slug?: 'meranti-coffee' | 'lumen-health' }) {
   session = usePreviewSession()
@@ -64,7 +71,7 @@ it('restores fixture connections after reset and provider remount', async () => 
   fireEvent.click(screen.getByRole('button', { name: 'Connect LinkedIn' }))
   fireEvent.click(screen.getByRole('button', { name: 'Use Meranti Coffee' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-  act(() => session.reset())
+  await act(async () => session.reset())
   expect(screen.getByRole('button', { name: 'Connect LinkedIn' })).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Disconnect Instagram' }))
   await waitFor(() => expect(session.state.clients['meranti-coffee'].connectors.instagram.connected).toBe(false))

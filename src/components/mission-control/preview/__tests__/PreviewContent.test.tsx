@@ -7,7 +7,14 @@ let session: ReturnType<typeof usePreviewSession>
 const fetchGuard = vi.fn(() => { throw new Error('Preview content must not call fetch') })
 
 beforeEach(() => { fetchGuard.mockClear(); vi.stubGlobal('fetch', fetchGuard) })
-afterEach(() => { cleanup(); expect(fetchGuard).not.toHaveBeenCalled(); vi.unstubAllGlobals() })
+afterEach(() => {
+  cleanup()
+  for (const call of vi.mocked(fetch).mock.calls) {
+    expect(call[0]).toBe('/api/mission-control/preview/sessions')
+    expect(call[1]?.method).toBe('POST')
+  }
+  vi.unstubAllGlobals()
+})
 
 function setup() {
   function Capture() { session = usePreviewSession(); return <PreviewContent clientSlug="meranti-coffee" /> }

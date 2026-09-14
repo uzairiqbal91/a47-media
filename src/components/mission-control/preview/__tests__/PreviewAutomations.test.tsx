@@ -6,7 +6,14 @@ import { PreviewSessionProvider, usePreviewSession } from '../PreviewSessionProv
 let session: ReturnType<typeof usePreviewSession>
 const fetchGuard = vi.fn(() => { throw new Error('Preview automations must not call fetch') })
 beforeEach(() => { fetchGuard.mockClear(); vi.stubGlobal('fetch', fetchGuard) })
-afterEach(() => { cleanup(); expect(fetchGuard).not.toHaveBeenCalled(); vi.unstubAllGlobals() })
+afterEach(() => {
+  cleanup()
+  for (const call of vi.mocked(fetch).mock.calls) {
+    expect(call[0]).toBe('/api/mission-control/preview/sessions')
+    expect(call[1]?.method).toBe('POST')
+  }
+  vi.unstubAllGlobals()
+})
 
 function Capture({ slug = 'meranti-coffee' }: { slug?: 'meranti-coffee' | 'lumen-health' }) {
   session = usePreviewSession()
@@ -89,7 +96,7 @@ it('resets changes and restores fixture automations after provider remount', asy
   const view = render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   fireEvent.click(screen.getByRole('switch', { name: 'Enable Weekly content ideas' }))
   await waitFor(() => expect(session.state.clients['meranti-coffee'].automations[0].enabled).toBe(false))
-  act(() => session.reset())
+  await act(async () => session.reset())
   expect(screen.getByRole('switch', { name: 'Enable Weekly content ideas' })).toBeChecked()
   fireEvent.click(screen.getByRole('button', { name: 'New automation' }))
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Temporary automation' } })

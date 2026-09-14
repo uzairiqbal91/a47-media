@@ -35,6 +35,26 @@ async function readAll(stream: ReadableStream<unknown> | null): Promise<unknown[
 }
 
 describe('A47 WorkflowChatTransport wrapper', () => {
+  it('supports preview URLs and response observation without touching task storage', async () => {
+    const read = vi.spyOn(Storage.prototype, 'getItem')
+    const write = vi.spyOn(Storage.prototype, 'setItem')
+    const observed = vi.fn()
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(sseStream([{ type: 'finish', finishReason: 'stop' }]), {
+      headers: { 'x-workflow-run-id': taskId, 'x-a47-agent-task-id': taskId, 'x-a47-conversation-id': conversationId, 'x-workflow-stream-tail-index': '0' },
+    }))
+    try {
+      const transport = createA47WorkflowChatTransport({ workspaceId, api: '/preview/chat', streamApi: id => `/preview/tasks/${id}`, taskPersistence: 'none', onResponse: observed, fetch: fetchImpl })
+      await readAll(await transport.sendMessages({ chatId: 'chat', messages: [{ id: 'u', role: 'user', parts: [{ type: 'text', text: 'hello' }] }], trigger: 'submit-message', messageId: undefined, abortSignal: undefined }))
+      await readAll(await transport.reconnectToStream({ chatId: taskId }))
+      expect(fetchImpl.mock.calls[0][0]).toBe('/preview/chat')
+      expect(String(fetchImpl.mock.calls[1][0])).toContain(`/preview/tasks/${taskId}`)
+      expect(observed).toHaveBeenCalledTimes(2)
+      expect(read).not.toHaveBeenCalled()
+      expect(write).not.toHaveBeenCalled()
+      const fresh = createA47WorkflowChatTransport({ workspaceId, taskPersistence: 'none', fetch: fetchImpl })
+      await expect(readAll(await fresh.reconnectToStream({ chatId: '' }))).rejects.toThrow('No active A47 agent task id')
+    } finally { read.mockRestore(); write.mockRestore() }
+  })
   beforeEach(() => {
     sessionStorage.clear()
     vi.clearAllMocks()

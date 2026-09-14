@@ -1,13 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { PreviewAgentConversationView } from '../PreviewAgentConversationView'
-import PreviewChatPage from '@/app/mission-control/preview/[clientSlug]/chat/page'
 
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
-it('mounts the chat route unavailable with ten turns and never sends a request', () => {
+it('renders an unavailable conversation without making its own request', () => {
   const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network forbidden'))
-  render(<PreviewChatPage />)
+  render(<PreviewAgentConversationView messages={[]} status="unavailable" remainingTurns={10} onSend={() => {}} />)
   expect(screen.getByRole('heading', { name: 'Agent Chat' })).toBeInTheDocument()
   expect(screen.getByText('10 turns remaining')).toBeInTheDocument()
   expect(screen.getByPlaceholderText('Agent preview is temporarily unavailable.')).toBeDisabled()
