@@ -102,7 +102,7 @@ function boundedJson(maxBytes: number) {
   })
 }
 
-const text = (max: number) => z.string().max(max).refine((value) => !/(?:\/\/[^\s/]|\bwww\.|\b(?:javascript|data|mailto):)/i.test(value), 'External URLs are not supported in preview state')
+const text = (max: number) => z.string().max(max).refine((value) => !/(?:\/\/[^\s/]|\bwww\.|\b(?:https?|ftp|javascript|data|mailto):)/i.test(value), 'External URLs are not supported in preview state')
 const label = (max: number) => text(max).refine((value) => value.trim().length > 0, 'Text cannot be blank')
 const slug = z.enum(PREVIEW_CLIENT_SLUGS)
 const platform = z.enum(PREVIEW_CONNECTOR_PLATFORMS)

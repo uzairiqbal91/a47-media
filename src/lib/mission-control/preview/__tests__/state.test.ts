@@ -51,6 +51,19 @@ describe('preview boundary validation', () => {
     expect(PreviewSessionPatchSchema.safeParse({ type: 'brandDraft.saved', clientSlug: 'unknown', brand: { voice: 'ok', audience: 'ok' } }).success).toBe(false)
   })
 
+  it.each(['https:example.com', 'http:/example.com', 'https:\\example.com', 'ftp:example.com', 'FTP:/example.com', 'HTTP:\\example.com'])('rejects external scheme spelling %s throughout editable text', (url) => {
+    const state = createPreviewSessionState(clock)
+    const client = state.clients['meranti-coffee']
+    const patches = [
+      ...['title', 'body'].map((field) => ({ type: 'content.saved', clientSlug: client.slug, content: { ...client.content[0], [field]: url } })),
+      { type: 'automation.saved', clientSlug: client.slug, automation: { ...client.automations[0], name: url } },
+      ...['voice', 'audience'].map((field) => ({ type: 'brandDraft.saved', clientSlug: client.slug, brand: { ...client.brand, [field]: url } })),
+    ]
+    for (const patch of patches) expect(PreviewSessionPatchSchema.safeParse(patch).success).toBe(false)
+    client.content[0].body = url
+    expect(PreviewSessionStateSchema.safeParse(state).success).toBe(false)
+  })
+
   it('bounds snapshot bytes, collection sizes and duplicate entity IDs', () => {
     for (const collection of ['content', 'automations'] as const) {
       const state = createPreviewSessionState(clock)
