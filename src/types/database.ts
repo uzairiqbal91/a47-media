@@ -1549,6 +1549,9 @@ export type Database = {
       }
       agent_conversations: {
         Row: {
+          execution_profile: string
+          preview_session_id: string | null
+          preview_client_slug: string | null
           archived_at: string | null
           created_at: string | null
           id: string
@@ -1557,6 +1560,9 @@ export type Database = {
           workspace_id: string
         }
         Insert: {
+          execution_profile?: string
+          preview_session_id?: string | null
+          preview_client_slug?: string | null
           archived_at?: string | null
           created_at?: string | null
           id?: string
@@ -1565,6 +1571,9 @@ export type Database = {
           workspace_id: string
         }
         Update: {
+          execution_profile?: string
+          preview_session_id?: string | null
+          preview_client_slug?: string | null
           archived_at?: string | null
           created_at?: string | null
           id?: string
@@ -1573,6 +1582,12 @@ export type Database = {
           workspace_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "agent_conversations_preview_session_id_fkey"
+            columns: ["preview_session_id"]
+            referencedRelation: "mission_control_preview_sessions"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "agent_conversations_started_by_fkey"
             columns: ["started_by"]
@@ -1778,6 +1793,9 @@ export type Database = {
       }
       agent_tasks: {
         Row: {
+          execution_profile: string
+          preview_session_id: string | null
+          preview_client_slug: string | null
           cancel_reason: string | null
           cancel_requested_at: string | null
           cancel_requested_by: string | null
@@ -1813,6 +1831,9 @@ export type Database = {
           workspace_id: string
         }
         Insert: {
+          execution_profile?: string
+          preview_session_id?: string | null
+          preview_client_slug?: string | null
           cancel_reason?: string | null
           cancel_requested_at?: string | null
           cancel_requested_by?: string | null
@@ -1848,6 +1869,9 @@ export type Database = {
           workspace_id: string
         }
         Update: {
+          execution_profile?: string
+          preview_session_id?: string | null
+          preview_client_slug?: string | null
           cancel_reason?: string | null
           cancel_requested_at?: string | null
           cancel_requested_by?: string | null
@@ -1883,6 +1907,12 @@ export type Database = {
           workspace_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "agent_tasks_preview_session_id_fkey"
+            columns: ["preview_session_id"]
+            referencedRelation: "mission_control_preview_sessions"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "agent_tasks_conversation_id_fkey"
             columns: ["conversation_id"]
@@ -4325,6 +4355,30 @@ export type Database = {
           },
         ]
       }
+      mission_control_preview_daily_usage: {
+        Row: {
+          actor_user_id: string
+          usage_date: string
+          accepted_messages: number
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          actor_user_id: string
+          usage_date: string
+          accepted_messages?: number
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          actor_user_id?: string
+          usage_date?: string
+          accepted_messages?: number
+          created_at?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       mission_control_preview_mutations: {
         Row: {
           committed_revision: number
@@ -6710,6 +6764,26 @@ export type Database = {
           p_tool_version: number
         }
         Returns: Json
+      }
+      create_mission_control_preview_turn: {
+        Args: {
+          p_workspace_id: string
+          p_session_id: string
+          p_client_slug: string
+          p_conversation_id: string | null
+          p_actor_user_id: string
+          p_client_request_id: string
+          p_instruction: string
+        }
+        Returns: {
+          task_id: string
+          conversation_id: string
+          message_id: string
+          created: boolean
+          accepted_messages: number
+          remaining_messages: number
+          resets_at: string
+        }[]
       }
       create_agent_turn: {
         Args: {
