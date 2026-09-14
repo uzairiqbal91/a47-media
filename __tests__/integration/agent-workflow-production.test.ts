@@ -519,7 +519,9 @@ describe('production WorkflowAgent task foundation', () => {
           JSON.stringify({ message: 'Use option one instead' }),
         ],
       ).then(() => null).catch((caught: unknown) => caught)
-      expect(pgErrorCode(consumed)).toBe('40001')
+      expect(pgErrorCode(consumed)).toBe('22023')
+      expect((consumed as { message?: string }).message)
+        .toMatch(/already been consumed/)
     })
 
     await asAdmin(async (db) => {
@@ -530,6 +532,44 @@ describe('production WorkflowAgent task foundation', () => {
       )
       expect(rows[0].count).toBe('1')
     })
+  })
+
+  it('rejects a stale wait sequence with a non-retryable SQLSTATE', async () => {
+    const fixture = await asAdmin(async (db) => {
+      const actor = await seedUser(db, { isStaff: true })
+      const workspace = await seedWorkspace(db, actor)
+      const conversation = await seedConversation(db, workspace, actor)
+      return { actor, workspace, conversation }
+    })
+    const turn = await serviceConnection((db) => createTurn(db, {
+      workspaceId: fixture.workspace,
+      conversationId: fixture.conversation,
+      actorUserId: fixture.actor,
+      clientRequestId: crypto.randomUUID(),
+    }))
+    const waitSequence = await serviceConnection(async (db) => {
+      await db.query(`SELECT public.acquire_agent_compute_slot($1, 'worker-stale', 120)`, [turn.task_id])
+      const { rows } = await db.query<{ begin_agent_wait: number }>(
+        `SELECT public.begin_agent_wait($1, 'running', 'user_input', 'input_requested')`,
+        [turn.task_id],
+      )
+      return rows[0].begin_agent_wait
+    })
+
+    const stale = await serviceConnection((db) => db.query(
+      `SELECT public.record_agent_task_input($1,$2,$3,$4,$5,$6::jsonb)`,
+      [
+        fixture.workspace,
+        turn.task_id,
+        fixture.actor,
+        crypto.randomUUID(),
+        waitSequence + 1,
+        JSON.stringify({ message: 'Too late for this wait' }),
+      ],
+    )).then(() => null).catch((caught: unknown) => caught)
+
+    expect(pgErrorCode(stale)).toBe('22023')
+    expect((stale as { message?: string }).message).toMatch(/wait sequence is stale/)
   })
 
   it('requires the conversation starter when recording task input', async () => {
