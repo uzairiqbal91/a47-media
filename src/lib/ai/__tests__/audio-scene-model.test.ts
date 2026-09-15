@@ -39,7 +39,7 @@ describe('calculateAudioSceneCredits', () => {
     (seconds, credits) => expect(calculateAudioSceneCredits(seconds)).toBe(credits),
   )
 
-  it.each([0, 4, 121])('rejects unsupported duration %i', seconds => {
+  it.each([0, 4, 5.5, NaN, 121])('rejects unsupported duration %s', seconds => {
     expect(() => calculateAudioSceneCredits(seconds)).toThrow('between 5 and 120 seconds')
   })
 })
@@ -86,4 +86,27 @@ it('never serializes storage coordinates or workflow ids', () => {
     outputUrl: 'signed-url',
     errorMessage: null,
   })
+})
+
+it('replaces provider error details with safe public text', () => {
+  const providerError = 'Seed Audio rejected sk-live-provider-secret at private/audio-scenes/input.mp3'
+
+  const generation = serializePublicAudioScene({
+    id: 'generation-2',
+    status: 'failed',
+    prompt: 'Rainy cafe',
+    requested_duration_sec: 30,
+    credits_charged: 1,
+    credits_refunded: false,
+    source_mode: 'text',
+    model: 'seed-audio-1.0',
+    created_at: '2026-09-15T00:00:00.000Z',
+    completed_at: '2026-09-15T00:00:10.000Z',
+    output_duration_sec: null,
+    error_message: providerError,
+  }, null)
+
+  expect(generation.errorMessage).toBe('Audio generation failed. Please try again.')
+  expect(JSON.stringify(generation)).not.toContain('sk-live-provider-secret')
+  expect(JSON.stringify(generation)).not.toContain('private/audio-scenes/input.mp3')
 })

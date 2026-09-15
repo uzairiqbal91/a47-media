@@ -41,6 +41,7 @@ export interface AudioSceneGenerationRecord {
   created_at: string
   completed_at: string | null
   output_duration_sec: number | null
+  error_code?: string | null
   error_message?: string | null
 }
 
@@ -73,6 +74,25 @@ export function parseAudioStudioMode(value: string | null, soundSceneEnabled: bo
   return soundSceneEnabled ? 'sound-scene' : 'voiceover'
 }
 
+function getSafeAudioSceneErrorMessage(generation: AudioSceneGenerationRecord): string | null {
+  if (generation.error_code === 'content_policy') {
+    return 'This request could not be completed because of content restrictions.'
+  }
+  if (generation.error_code === 'invalid_request') {
+    return 'This request could not be processed.'
+  }
+  if (generation.error_code === 'provider_unavailable' || generation.error_code === 'provider_timeout') {
+    return 'Audio generation is temporarily unavailable. Please try again.'
+  }
+  if (generation.status === 'indeterminate') {
+    return 'Audio generation is still being checked.'
+  }
+  if (generation.status === 'failed') {
+    return 'Audio generation failed. Please try again.'
+  }
+  return null
+}
+
 export function serializePublicAudioScene(
   generation: AudioSceneGenerationRecord,
   outputUrl: string | null,
@@ -90,6 +110,6 @@ export function serializePublicAudioScene(
     createdAt: generation.created_at,
     completedAt: generation.completed_at,
     outputUrl,
-    errorMessage: generation.error_message ?? null,
+    errorMessage: getSafeAudioSceneErrorMessage(generation),
   }
 }
