@@ -9,7 +9,7 @@ export function fakeStore() {
   const objects = new Map<string, Buffer>()
   const signed: { bucket: string; path: string; ttl: number }[] = []
   const removed: string[] = []
-  const state = { user: USER as string | null, insertError: false, uploadErrorAt: -1, uploaded: 0 }
+  const state = { user: USER as string | null, insertError: false, uploadErrorAt: -1, uploaded: 0, removeError: false }
   const service = {
     from(table: string) {
       const filters: ((row: TestRow) => boolean)[] = []
@@ -19,6 +19,7 @@ export function fakeStore() {
         }
       }
       let orderBy: string | null = null
+      let ascending = true
       let selectedColumns: string[] | null = null
       let mode = 'read'; let patch: TestRow = {}; let inserted: TestRow | null = null; let max = Infinity
       const run = () => {
@@ -28,24 +29,26 @@ export function fakeStore() {
           return { data: inserted, error: null }
         }
         const rows = (tables[table] ?? []).filter(row => filters.every(filter => filter(row)))
-        if (orderBy) rows.sort((a, b) => String(a[orderBy!]).localeCompare(String(b[orderBy!])))
+        if (orderBy) rows.sort((a, b) => String(a[orderBy!]).localeCompare(String(b[orderBy!])) * (ascending ? 1 : -1))
         const limitedRows = rows.slice(0, max)
         if (mode === 'update') limitedRows.forEach(row => Object.assign(row, patch))
+        if (mode === 'delete') tables[table] = (tables[table] ?? []).filter(row => !limitedRows.includes(row))
         const projectedRows = selectedColumns ? limitedRows.map(row => Object.fromEntries(selectedColumns!.map(column => [column, row[column]]))) : limitedRows
         return { data: projectedRows, error: null }
       }
       const query = {
         select: (columns?: string) => {
-          selectedColumns = columns ? columns.split(',').map(column => column.trim()) : null
+          selectedColumns = columns && columns !== '*' ? columns.split(',').map(column => column.trim()) : null
           if (selectedColumns) validateColumns(selectedColumns)
           return query
         },
         eq: (key: string, value: unknown) => { validateColumns([key]); filters.push(row => row[key] === value); return query },
         is: (key: string, value: unknown) => { filters.push(row => (row[key] ?? null) === value); return query },
-        order: (key: string) => { validateColumns([key]); orderBy = key; return query },
+        order: (key: string, options?: { ascending: boolean }) => { validateColumns([key]); orderBy = key; ascending = options?.ascending ?? true; return query },
         ilike: (key: string, value: string) => { validateColumns([key]); const needle = value.slice(1, -1).replace(/\\/g, '').toLowerCase(); filters.push(row => String(row[key]).toLowerCase().includes(needle)); return query },
         limit: (n: number) => { max = n; return query },
         update: (value: TestRow) => { mode = 'update'; patch = value; return query },
+        delete: () => { mode = 'delete'; return query },
         insert: (value: TestRow) => { inserted = { ...value }; return query },
         maybeSingle: async () => { const result = run(); return { ...result, data: Array.isArray(result.data) ? result.data[0] ?? null : result.data } },
         single: async () => { const result = run(); return { ...result, data: Array.isArray(result.data) ? result.data[0] ?? null : result.data } },
@@ -54,6 +57,16 @@ export function fakeStore() {
       return query
     },
     storage: { from: (bucket: string) => ({
+      list: async (prefix: string, options?: { limit?: number; offset?: number }) => {
+        const entries = new Map<string, { name: string; id: string | null }>()
+        for (const key of objects.keys()) {
+          if (!key.startsWith(`${bucket}/${prefix}/`)) continue
+          const suffix = key.slice(`${bucket}/${prefix}/`.length)
+          const name = suffix.split('/')[0]
+          entries.set(name, { name, id: suffix.includes('/') ? null : name })
+        }
+        return { data: [...entries.values()].sort((a, b) => a.name.localeCompare(b.name)).slice(options?.offset ?? 0, (options?.offset ?? 0) + (options?.limit ?? 100)), error: null }
+      },
       createSignedUrl: async (path: string, ttl: number) => {
         signed.push({ bucket, path, ttl })
         return objects.has(`${bucket}/${path}`)
@@ -64,7 +77,10 @@ export function fakeStore() {
         if (state.uploaded++ === state.uploadErrorAt || (!options.upsert && objects.has(`${bucket}/${path}`))) return { error: { message: 'upload failed' } }
         objects.set(`${bucket}/${path}`, bytes); return { error: null }
       },
-      remove: async (paths: string[]) => { paths.forEach(path => { removed.push(`${bucket}/${path}`); objects.delete(`${bucket}/${path}`) }); return { error: null } },
+      remove: async (paths: string[]) => {
+        if (state.removeError) return { error: { message: 'private storage detail' } }
+        paths.forEach(path => { removed.push(`${bucket}/${path}`); objects.delete(`${bucket}/${path}`) }); return { error: null }
+      },
     }) },
   }
   const client = { auth: { getUser: async () => ({ data: { user: state.user ? { id: state.user } : null }, error: null }) } }
