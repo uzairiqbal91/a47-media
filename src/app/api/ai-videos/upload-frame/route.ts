@@ -2,14 +2,29 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { STORAGE_BUCKET as IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { ownAiImageStoragePath } from '@/lib/ai/upload-url-guard'
+import { HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB } from '@/lib/ai/ai-video-models'
 
 const BUCKET = 'ai_videos'
 const MAX_FILE_SIZE = 4 * 1024 * 1024   // 4MB — matches Vercel body limit
+const MAX_HAPPYHORSE_REFERENCE_SIZE = HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB * 1024 * 1024
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 const EXT_MAP: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
   'image/webp': 'webp',
+}
+const signedUploadAttempts = new Map<string, number[]>()
+const MAX_SIGNED_IMAGE_UPLOADS_PER_HOUR = 60
+
+function canCreateSignedImageUpload(userId: string): boolean {
+  const cutoff = Date.now() - 3_600_000
+  const recent = (signedUploadAttempts.get(userId) ?? []).filter(timestamp => timestamp > cutoff)
+  signedUploadAttempts.set(userId, recent)
+  return recent.length < MAX_SIGNED_IMAGE_UPLOADS_PER_HOUR
+}
+
+function recordSignedImageUpload(userId: string): void {
+  signedUploadAttempts.set(userId, [...(signedUploadAttempts.get(userId) ?? []), Date.now()])
 }
 
 // Validate file content via magic bytes — prevents MIME spoofing on public bucket
@@ -29,7 +44,33 @@ export async function POST(request: NextRequest) {
     if (authError || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
     if (request.headers.get('content-type')?.includes('application/json')) {
-      const body = await request.json().catch(() => null) as { sourceImageId?: unknown } | null
+      const body = await request.json().catch(() => null) as Record<string, unknown> | null
+      if (body?.model === 'happyhorse-1.1-r2v') {
+        if (!canCreateSignedImageUpload(user.id)) {
+          return NextResponse.json({ error: 'Upload rate limit exceeded (60/hour). Please wait and try again.' }, { status: 429 })
+        }
+        if (typeof body.contentType !== 'string' || !ALLOWED_TYPES.includes(body.contentType)) {
+          return NextResponse.json({ error: 'File must be JPEG, PNG, or WebP.' }, { status: 400 })
+        }
+        if (typeof body.fileSize !== 'number' || !Number.isFinite(body.fileSize)
+          || body.fileSize <= 0 || body.fileSize > MAX_HAPPYHORSE_REFERENCE_SIZE) {
+          return NextResponse.json({ error: `File must be ${HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB} MB or smaller` }, { status: 400 })
+        }
+
+        const ext = EXT_MAP[body.contentType] || 'jpg'
+        const storagePath = `${user.id}/uploads/reference-${Date.now()}.${ext}`
+        const serviceClient = await createServiceClient()
+        const { data: signedData, error: signError } = await serviceClient.storage
+          .from(BUCKET)
+          .createSignedUploadUrl(storagePath)
+        if (signError || !signedData) {
+          console.error('[Upload Frame] Failed to create signed URL:', signError?.message)
+          return NextResponse.json({ error: 'Failed to create upload URL' }, { status: 500 })
+        }
+        recordSignedImageUpload(user.id)
+        const { data: publicUrlData } = serviceClient.storage.from(BUCKET).getPublicUrl(storagePath)
+        return NextResponse.json({ signedUrl: signedData.signedUrl, publicUrl: publicUrlData.publicUrl })
+      }
       if (!body || typeof body.sourceImageId !== 'string') {
         return NextResponse.json({ error: 'Invalid source image' }, { status: 400 })
       }

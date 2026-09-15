@@ -186,6 +186,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             prompt: prompt.trim(),
+            model: isAuto ? 'auto' : model,
             referenceImageUrls: referenceImages.length > 0 ? referenceImages.map(r => r.url) : undefined,
           }),
         })
@@ -275,8 +276,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             </div>
           )}
 
-          {/* Enhance prompt button — Seedream models only (tuned for Seedream 5.0, which Pro shares) */}
-          {!isAuto && (model === 'seedream' || model === 'seedream-pro') && prompt.trim().length > 0 && !pendingEnhancement && (
+          {prompt.trim().length > 0 && !pendingEnhancement && (
             <div className="flex justify-end mt-2">
               <button
                 type="button"

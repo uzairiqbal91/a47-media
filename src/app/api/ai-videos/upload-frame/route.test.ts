@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => {
     getUser: vi.fn(),
     download: vi.fn(),
     upload: vi.fn(),
+    createSignedUploadUrl: vi.fn(),
     getPublicUrl: vi.fn(),
   }
 })
@@ -25,7 +26,7 @@ vi.mock('@/lib/supabase/server', () => ({
     storage: {
       from: vi.fn((bucket: string) => bucket === 'ai-generated-images'
         ? { download: mocks.download }
-        : { upload: mocks.upload, getPublicUrl: mocks.getPublicUrl }),
+        : { upload: mocks.upload, createSignedUploadUrl: mocks.createSignedUploadUrl, getPublicUrl: mocks.getPublicUrl }),
     },
   })),
 }))
@@ -61,5 +62,58 @@ describe('POST /api/ai-videos/upload-frame with a source creation', () => {
       expect.any(Uint8Array),
       { contentType: 'image/png', upsert: false },
     )
+  })
+
+  it('creates a direct upload for a HappyHorse reference image up to 20 MB', async () => {
+    mocks.createSignedUploadUrl.mockResolvedValue({ data: { signedUrl: 'https://storage.test/signed', token: 'token' }, error: null })
+    mocks.getPublicUrl.mockReturnValue({ data: { publicUrl: 'https://project.supabase.co/storage/v1/object/public/ai_videos/publisher-1/uploads/reference.png' } })
+
+    const response = await POST(new NextRequest('http://localhost/api/ai-videos/upload-frame', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'happyhorse-1.1-r2v',
+        fileSize: 20 * 1024 * 1024,
+        contentType: 'image/png',
+      }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(mocks.createSignedUploadUrl).toHaveBeenCalledWith(expect.stringMatching(/^publisher-1\/uploads\/reference-\d+\.png$/))
+    expect(await response.json()).toEqual(expect.objectContaining({
+      signedUrl: 'https://storage.test/signed',
+      publicUrl: 'https://project.supabase.co/storage/v1/object/public/ai_videos/publisher-1/uploads/reference.png',
+    }))
+  })
+
+  it('rejects a HappyHorse reference image above 20 MB before creating a storage client', async () => {
+    const response = await POST(new NextRequest('http://localhost/api/ai-videos/upload-frame', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'happyhorse-1.1-r2v',
+        fileSize: 20 * 1024 * 1024 + 1,
+        contentType: 'image/png',
+      }),
+    }))
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'File must be 20 MB or smaller' })
+    expect(mocks.createSignedUploadUrl).not.toHaveBeenCalled()
+  })
+
+  it('rate-limits repeated HappyHorse signed-upload requests', async () => {
+    mocks.createSignedUploadUrl.mockResolvedValue({ data: { signedUrl: 'https://storage.test/signed' }, error: null })
+    mocks.getPublicUrl.mockReturnValue({ data: { publicUrl: 'https://storage.test/reference.png' } })
+    const makeRequest = () => POST(new NextRequest('http://localhost/api/ai-videos/upload-frame', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'happyhorse-1.1-r2v', fileSize: 1024, contentType: 'image/png' }),
+    }))
+
+    let response: Response | undefined
+    for (let index = 0; index < 61; index++) response = await makeRequest()
+
+    expect(response?.status).toBe(429)
   })
 })

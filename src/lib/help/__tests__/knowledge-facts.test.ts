@@ -110,11 +110,20 @@ describe('renderVideoCapabilities — derived from the model registry and form c
     expect(out).toContain('Kling 3.0 Omni (Kling) — Optional first/last frames')
     expect(out).toContain('Kling Motion Control (Kling) — Required motion video and appearance image')
     expect(out).toContain('Gemini Omni Flash (Google) — Optional images in Generate; required video in Edit video')
+    expect(out).toContain('HappyHorse 1.1 R2V (DashScope) — Required 1–9 reference images')
   })
 
   it('does not expose hidden legacy models in the user guide', () => {
     const out = renderVideoCapabilities()
     for (const label of hiddenLabels) expect(out).not.toContain(`- ${label} (`)
+  })
+
+  it('documents prompt enhancement for every selectable video model', () => {
+    const lines = renderVideoCapabilities().split('\n')
+
+    for (const model of visibleVideoModels()) {
+      expect(lines.find(line => line.includes(`- ${model.label} (`))).toContain('Prompt enhancement available')
+    }
   })
 })
 
@@ -161,6 +170,14 @@ describe('renderImageCapabilities — derived from the image registry', () => {
     expect(out).toContain('Quality: Low, Medium, High')
     expect(out).toContain('Up to 4 images per request')
     expect(out).toContain('Up to 1 image per request')
+  })
+
+  it('documents prompt enhancement for every image model', () => {
+    const lines = renderImageCapabilities().split('\n')
+
+    for (const model of Object.values(AI_IMAGE_MODELS)) {
+      expect(lines.find(line => line.includes(`- ${model.label} (`))).toContain('Prompt enhancement available')
+    }
   })
 })
 

@@ -16,6 +16,7 @@ import { CONTENT_CREDIT_COSTS } from '@/lib/credits/content-costs'
 import {
   AI_VIDEO_MODELS,
   calculateVideoCreditCost,
+  HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES,
   PROVIDER_LABELS,
   type ModelId,
   type Provider,
@@ -158,6 +159,9 @@ function videoInputSummary(model: (typeof AI_VIDEO_MODELS)[ModelId]): string {
     return 'Optional first/last frames'
   }
   if (model.requiresImage) return 'Required source image'
+  if (model.modelId === AI_VIDEO_MODELS['happyhorse-1.1-r2v'].modelId) {
+    return `Required 1–${HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES} reference images`
+  }
   if (model.requiresReferences) return 'Required 1–5 reference images'
   return 'No reference media'
 }
@@ -197,6 +201,7 @@ export function renderVideoCapabilities(): string {
         details.push('Native audio is always on; optional custom audio track')
       }
       if (options.promptExtend) details.push('Prompt Extend available')
+      details.push('Prompt enhancement available')
       return `- ${model.label} (${PROVIDER_LABELS[model.provider]}) — ${details.join('; ')}`
     })
     .join('\n')
@@ -248,7 +253,7 @@ export function renderImageCapabilities(): string {
       const quantity = maxBatchFor(id)
       details.push(`Up to ${quantity} image${quantity === 1 ? '' : 's'} per request`)
       if (id === 'seedream' || id === 'gpt-image-2') details.push('Negative prompt available')
-      if (id === 'seedream' || id === 'seedream-pro') details.push('Prompt enhancement available')
+      details.push('Prompt enhancement available')
       return `- ${model.label} (${model.provider}) — ${details.join('; ')}`
     })
     .join('\n')

@@ -185,9 +185,12 @@ describe('Auto capability policy', () => {
 describe('Auto plan materialization', () => {
   it.each([
     ['seedance-2-0', 'reference_guided', ['image', 'audio'], ['visual_reference', 'audio_reference'], { references: [{ type: 'image', role: 'reference_image' }, { type: 'audio', role: 'reference_audio' }] }],
-    ['wan2.7-i2v', 'animate_image', ['image'], ['source_image'], { imgUrl: expect.any(String) }],
+    ['wan2.7-i2v', 'animate_image', ['image'], ['source_image'], { media: [{ type: 'first_frame', url: expect.any(String), name: 'input.jpg' }] }],
     ['wan2.7-t2v', 'attach_audio', ['audio'], ['audio_track'], { audioUrl: expect.any(String) }],
-    ['wan2.7-i2v', 'attach_audio', ['image', 'audio'], ['source_image', 'audio_track'], { imgUrl: expect.any(String), audioUrl: expect.any(String) }],
+    ['wan2.7-i2v', 'attach_audio', ['image', 'audio'], ['source_image', 'audio_track'], { media: [
+      { type: 'first_frame', url: expect.any(String), name: 'input.jpg' },
+      { type: 'driving_audio', url: expect.any(String), name: 'driving-audio.wav' },
+    ] }],
     ['happyhorse-1.1-r2v', 'reference_guided', ['image'], ['character_reference'], { media: [{ type: 'image', url: expect.any(String) }] }],
     ['gemini-omni-flash', 'reference_guided', ['image'], ['visual_reference'], { referenceUrls: [expect.any(String)] }],
     ['gemini-omni-flash', 'edit_video', ['video'], ['edit_video'], { editVideoUrl: expect.any(String) }],

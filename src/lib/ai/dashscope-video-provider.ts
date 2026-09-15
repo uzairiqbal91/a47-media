@@ -9,6 +9,7 @@
  */
 
 import { AI_VIDEO_MODELS } from './ai-video-models'
+import { parseWan27Media, type WanI2vMedia, type WanR2vMedia } from './wan-video-inputs'
 
 const DASHSCOPE_BASE = 'https://dashscope-intl.aliyuncs.com/api/v1'
 
@@ -53,14 +54,16 @@ export interface WanT2VInput {
 export interface WanI2VInput {
   prompt: string
   negative_prompt?: string
-  audio_url?: string
-  media: Array<{ type: 'first_frame' | 'last_frame' | 'driving_audio'; url: string; name: string }>
+  media: WanI2vMedia[]
 }
 
 export interface WanR2VInput {
   prompt: string
   negative_prompt?: string
-  media: Array<{ type: 'reference_image' | 'reference_video' | 'first_frame' | string; url: string; name: string }>
+  media: Array<
+    | { type: 'first_frame'; url: string; name: string }
+    | { type: 'reference_image' | 'reference_video'; url: string; name: string; reference_voice?: string }
+  >
 }
 
 export type WanInput = WanT2VInput | WanI2VInput | WanR2VInput
@@ -115,6 +118,32 @@ export function buildWanInput(
   opts?: Record<string, unknown>
 ): WanInput {
   const safeOpts = opts ?? {}
+  const modelConfig = model in AI_VIDEO_MODELS
+    ? AI_VIDEO_MODELS[model as keyof typeof AI_VIDEO_MODELS]
+    : null
+  const hasWan27InputContract = modelConfig && 'wan27InputContract' in modelConfig && modelConfig.wan27InputContract === true
+
+  if (hasWan27InputContract && model === 'wan2.7-i2v') {
+    const parsedMedia = parseWan27Media('i2v', safeOpts.media)
+    if (parsedMedia.ok) return { prompt, negative_prompt: negativePrompt, media: parsedMedia.media }
+    if (typeof safeOpts.imgUrl === 'string') {
+      return { prompt, negative_prompt: negativePrompt, media: [{ type: 'first_frame', url: safeOpts.imgUrl, name: 'input.jpg' }] }
+    }
+  }
+
+  if (hasWan27InputContract && model === 'wan2.7-r2v') {
+    const parsedMedia = parseWan27Media('r2v', safeOpts.media)
+    if (parsedMedia.ok) {
+      return {
+        prompt,
+        negative_prompt: negativePrompt,
+        media: parsedMedia.media.map(({ type, url, name, reference_voice }) => type === 'first_frame'
+          ? { type, url, name }
+          : { type, url, name, ...(reference_voice && { reference_voice }) }),
+      }
+    }
+  }
+
   // First+last frame (continuous-seam handoff): media carries first_frame +
   // last_frame. Verified on wan2.7-i2v (DashScope). Short-circuits the normal
   // I2V/R2V branches; only triggers when a caller supplies a last_frame.
@@ -125,9 +154,6 @@ export function buildWanInput(
       return { prompt, negative_prompt: negativePrompt, media: m.filter(x => FL.includes(x.type)) }
     }
   }
-  const modelConfig = model in AI_VIDEO_MODELS
-    ? AI_VIDEO_MODELS[model as keyof typeof AI_VIDEO_MODELS]
-    : null
   const hasAudioSupport = modelConfig && 'supportsAudio' in modelConfig && modelConfig.supportsAudio === true
   const audioUrl = hasAudioSupport && typeof safeOpts.audioUrl === 'string'
     ? safeOpts.audioUrl : undefined

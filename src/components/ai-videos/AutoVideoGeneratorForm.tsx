@@ -1,8 +1,10 @@
 'use client'
 
 import { useEffect, useId, useRef, useState } from 'react'
+import { Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
+import { Spinner } from '@/components/ui/spinner'
 import { AI_VIDEO_MODELS, type ModelId } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { autoVideoInputsSchema, autoVideoPlanSchema, type AutoVideoInputs, type AutoVideoPlan } from '@/lib/ai/ai-video-auto-contracts'
@@ -46,13 +48,14 @@ export function AutoVideoGeneratorForm({ onGenerate, onPromptChange, isSubmittin
   const [isConfiguring, setIsConfiguring] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
   const [isGenerating, setIsGenerating] = useState(false)
+  const [isEnhancing, setIsEnhancing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const revision = useRef(0)
   const configureRequest = useRef<AbortController | null>(null)
   const uploading = useRef(false)
   const generating = useRef(false)
   const mounted = useRef(true)
-  const locked = isSubmitting || isGenerating
+  const locked = isSubmitting || isGenerating || isEnhancing
 
   useEffect(() => {
     onPromptChange?.(prompt)
@@ -86,6 +89,32 @@ export function AutoVideoGeneratorForm({ onGenerate, onPromptChange, isSubmittin
         ...(width === undefined ? {} : { width }), ...(height === undefined ? {} : { height }),
       })),
     })
+  }
+
+  async function enhancePrompt() {
+    if (locked || isConfiguring || uploading.current || !prompt.trim()) return
+    invalidate()
+    const requestRevision = revision.current
+    setIsEnhancing(true)
+    try {
+      const response = await fetch('/api/ai-videos/enhance-prompt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: prompt.trim(), model: 'auto' }),
+      })
+      const body: unknown = await response.json()
+      if (!mounted.current || revision.current !== requestRevision) return
+      if (!response.ok || !body || typeof body !== 'object' || !('enhancedPrompt' in body) || typeof body.enhancedPrompt !== 'string') {
+        throw new Error('Could not enhance this prompt. Try again.')
+      }
+      setPrompt(body.enhancedPrompt)
+    } catch (cause) {
+      if (mounted.current && revision.current === requestRevision) {
+        setError(cause instanceof Error ? cause.message : 'Could not enhance this prompt. Try again.')
+      }
+    } finally {
+      if (mounted.current) setIsEnhancing(false)
+    }
   }
 
   async function configure() {
@@ -178,6 +207,14 @@ export function AutoVideoGeneratorForm({ onGenerate, onPromptChange, isSubmittin
             setPrompt(event.target.value)
           }}
         />
+        {prompt.trim() && (
+          <div className="flex justify-end">
+            <Button type="button" variant="outline" size="sm" onClick={() => void enhancePrompt()}
+              disabled={locked || isConfiguring || isUploading} className="gap-1 text-[10px] h-6 px-1.5 text-primary border-primary/30 hover:bg-primary/10 hover:text-primary">
+              {isEnhancing ? <><Spinner className="h-3 w-3" />Enhancing...</> : <><Sparkles className="h-3 w-3" />Enhance prompt</>}
+            </Button>
+          </div>
+        )}
       </div>
       <VideoReferenceUploader references={references} requireVisualCompanionForAudio={false} disabled={locked}
         onChange={next => {

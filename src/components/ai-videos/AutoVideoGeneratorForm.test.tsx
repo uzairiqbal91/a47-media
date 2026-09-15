@@ -65,6 +65,20 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('AutoVideoGeneratorForm', () => {
+  it('enhances the prompt before Auto chooses a model', async () => {
+    fetchMock.mockResolvedValueOnce(response({ enhancedPrompt: 'A cinematic tracking shot through a misty forest' }))
+    const { user } = setup()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Prompt' }), { target: { value: 'A forest' } })
+
+    await user.click(screen.getByRole('button', { name: 'Enhance prompt' }))
+
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Prompt' })).toHaveValue('A cinematic tracking shot through a misty forest'))
+    expect(fetchMock).toHaveBeenCalledWith('/api/ai-videos/enhance-prompt', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ prompt: 'A forest', model: 'auto' }),
+    }))
+  })
+
   it('shows Auto in the model picker and switches directly to the chosen model', async () => {
     const { user, onChooseModel } = setup()
 

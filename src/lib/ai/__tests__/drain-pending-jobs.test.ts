@@ -30,10 +30,9 @@ vi.mock('@/lib/ai/ai-video-providers', async (importOriginal) => {
   const real = await importOriginal<typeof import('@/lib/ai/ai-video-providers')>()
   return { ...real, submitSeedanceJob, submitSeedance2Job, withSeedanceRuntimeOptions }
 })
-vi.mock('@/lib/ai/dashscope-video-provider', () => ({
+vi.mock('@/lib/ai/dashscope-video-provider', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ai/dashscope-video-provider')>()),
   submitWanJob,
-  buildWanInput: vi.fn(() => ({})),
-  buildWanOptions: vi.fn(() => ({})),
 }))
 vi.mock('@/lib/credits/refund-video-credits', () => ({ refundVideoCredits }))
 vi.mock('@/lib/ai/moderation-fallback', () => ({ attemptModerationFallback }))
@@ -321,6 +320,46 @@ describe('drainPendingJobs — Kling failure handling', () => {
     const result = await drainPendingJobs(client)
     expect(submitWanJob).toHaveBeenCalledTimes(1)
     expect(result.submitted).toBe(5)
+  })
+
+  it('submits persisted Wan R2V voice media through the real wire builder', async () => {
+    submitWanJob.mockResolvedValue('wan-task-1')
+    const { client } = makeClient({
+      active: [],
+      pending: [{
+        id: 'wan-r2v-1',
+        publisher_id: 'user-1',
+        prompt: 'Image 1 speaks to camera',
+        negative_prompt: null,
+        model: 'wan2.7-r2v',
+        provider: 'dashscope',
+        options: {
+          duration: 5,
+          resolution: '720P',
+          media: [{
+            type: 'reference_image',
+            url: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/presenter.png',
+            name: 'presenter.png',
+            reference_voice: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/presenter.wav',
+          }],
+        },
+        credit_cost: 5,
+        fallback_stage: 0,
+      }],
+    })
+
+    await drainPendingJobs(client)
+
+    expect(submitWanJob).toHaveBeenCalledWith('wan2.7-r2v', {
+      prompt: 'Image 1 speaks to camera',
+      negative_prompt: undefined,
+      media: [{
+        type: 'reference_image',
+        url: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/presenter.png',
+        name: 'presenter.png',
+        reference_voice: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/presenter.wav',
+      }],
+    }, expect.objectContaining({ duration: 5, resolution: '720P' }))
   })
 
   it('skips the global active count when the pending FIFO is empty (ENG-623)', async () => {

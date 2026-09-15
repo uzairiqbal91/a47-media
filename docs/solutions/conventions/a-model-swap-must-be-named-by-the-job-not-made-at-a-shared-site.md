@@ -59,7 +59,7 @@ per measured job, each carrying the measurement that chose it:
 
 - `WRITER_TEXT_MODEL` — the article writer, free-form text branch only
 - `CAPTION_FIT_MODEL` — the caption shortener
-- `VIDEO_PROMPT_MODEL` — the video prompt enhancer
+- `PROMPT_ENHANCER_MODEL` — the image and video prompt enhancers
 - `RELEVANCE_JUDGE_MODEL` — "is this page about the topic?"
 - `SMALL_JOB_MODEL` — three small background jobs previously on Haiku
 - `NO_REASONING` — `{ effort: 'none' }`, for models that bill thinking as output

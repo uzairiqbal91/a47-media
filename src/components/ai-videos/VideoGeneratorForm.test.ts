@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { UploadedReference } from './ReferenceUploadZone'
 import {
   lockedRatioForRequest,
   mediaReferencesBlockEnhance,
   requestHasFirstFrame,
+  uploadHappyHorseReferenceImage,
 } from './VideoGeneratorForm'
 
 const videoReference: UploadedReference = {
@@ -72,5 +73,39 @@ describe('locked-ratio caption', () => {
     expect(requestHasFirstFrame([frame('first_frame')])).toBe(true)
     expect(requestHasFirstFrame([frame('last_frame')])).toBe(false)
     expect(requestHasFirstFrame([])).toBe(false)
+  })
+})
+
+describe('HappyHorse reference image upload', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('uploads directly to storage through a signed URL', async () => {
+    const file = new File(['image'], 'reference.png', { type: 'image/png' })
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ signedUrl: 'https://storage.test/signed', publicUrl: 'https://storage.test/reference.png' }),
+      })
+      .mockResolvedValueOnce({ ok: true })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(uploadHappyHorseReferenceImage(file)).resolves.toBe('https://storage.test/reference.png')
+    expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/ai-videos/upload-frame', expect.objectContaining({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'happyhorse-1.1-r2v', fileSize: file.size, contentType: file.type }),
+    }))
+    expect(fetchMock).toHaveBeenNthCalledWith(2, 'https://storage.test/signed', {
+      method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: file,
+    })
+  })
+
+  it('rejects files above 20 MB before requesting a signed URL', async () => {
+    const file = new File([new Uint8Array(20 * 1024 * 1024 + 1)], 'too-large.png', { type: 'image/png' })
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(uploadHappyHorseReferenceImage(file)).rejects.toThrow('Image must be 20 MB or smaller')
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })

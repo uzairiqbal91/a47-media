@@ -11,33 +11,41 @@ interface FrameUploadSlotProps {
   isUploading: boolean
   onUpload: (file: File) => Promise<void>
   onClear: () => void
+  accept?: string
+  helpText?: string
 }
 
 /** A single 64×64 frame upload slot (Seedance 1.5 first/last frame guides). */
-export function FrameUploadSlot({ label, url, isUploading, onUpload, onClear }: FrameUploadSlotProps) {
+export function FrameUploadSlot({
+  label, url, isUploading, onUpload, onClear, accept = 'image/jpeg,image/png,image/webp', helpText,
+}: FrameUploadSlotProps) {
   const inputRef = useRef<HTMLInputElement>(null)
 
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file) return
-    await onUpload(file)
-    e.target.value = ''
+    try {
+      await onUpload(file)
+    } catch {
+      // Upload callers surface a specific toast; avoid an unhandled event-handler rejection.
+    } finally {
+      e.target.value = ''
+    }
   }
 
   return (
-    <div
-      className={cn(
-        'relative w-16 h-16 rounded-lg border-2 border-dashed transition-all duration-300',
-        url ? 'border-border cursor-default' : 'border-border/50 hover:border-primary/50 cursor-pointer',
-        isUploading ? 'opacity-60 pointer-events-none' : ''
-      )}
-      onClick={() => !url && inputRef.current?.click()}
-    >
+    <div className="space-y-1">
+      <div className={cn(
+        'relative h-16 w-16 rounded-lg border-2 border-dashed transition-all duration-300',
+        url ? 'border-border' : 'border-border/50 hover:border-primary/50',
+        isUploading && 'pointer-events-none opacity-60',
+      )}>
       <input
         ref={inputRef}
         type="file"
-        accept="image/jpeg,image/png,image/webp"
+        accept={accept}
         className="hidden"
+        aria-label={`Upload ${label}`}
         onChange={handleFileChange}
       />
       {isUploading ? (
@@ -56,11 +64,18 @@ export function FrameUploadSlot({ label, url, isUploading, onUpload, onClear }: 
           </button>
         </>
       ) : (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1">
+        <button
+          type="button"
+          onClick={() => inputRef.current?.click()}
+          className="absolute inset-0 flex w-full flex-col items-center justify-center gap-1 rounded-lg"
+          aria-label={`Upload ${label}`}
+        >
           <ImagePlus className="h-4 w-4 text-muted-foreground/50" />
           <span className="text-xs text-muted-foreground/50 leading-tight text-center">{label}</span>
-        </div>
+        </button>
       )}
+      </div>
+      {helpText && <p className="max-w-40 text-[10px] leading-snug text-muted-foreground/60">{helpText}</p>}
     </div>
   )
 }

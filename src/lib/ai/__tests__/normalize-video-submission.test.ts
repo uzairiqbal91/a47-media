@@ -109,8 +109,8 @@ describe('normalizeVideoSubmission', () => {
 
   it.each([
     ['wan2.7-t2v', { audioUrl: OWN('audio.mp3') }, { audioUrl: OWN('audio.mp3') }],
-    ['wan2.7-i2v', { imgUrl: OWN('frame.png') }, { imgUrl: OWN('frame.png') }],
-    ['wan2.7-r2v', { media: [{ url: OWN('reference.png') }] }, { media: [{ url: OWN('reference.png') }] }],
+    ['wan2.7-i2v', { imgUrl: OWN('frame.png') }, { media: [{ type: 'first_frame', url: OWN('frame.png'), name: 'input.jpg' }] }],
+    ['wan2.7-r2v', { media: [{ type: 'reference_image', url: OWN('reference.png'), name: 'reference.png' }] }, { media: [{ type: 'reference_image', url: OWN('reference.png'), name: 'reference.png' }] }],
     ['gemini-omni-flash', { firstFrameUrl: OWN('first.png'), referenceUrls: [OWN('reference.png')] }, { firstFrameUrl: OWN('first.png'), referenceUrls: [OWN('reference.png')] }],
     ['kling-3-0', {}, { generateAudio: false }],
     ['kling-3-0-omni', { referenceImageUrls: [OWN('reference.png')] }, { referenceImageUrls: [OWN('reference.png')] }],
@@ -118,6 +118,22 @@ describe('normalizeVideoSubmission', () => {
   ] as const)('normalizes %s provider options', (model, options, expectedOptions) => {
     const result = normalize({ prompt: 'A scene', model, options })
     expect(result).toMatchObject({ ok: true, value: { providerOptions: expect.objectContaining(expectedOptions) } })
+  })
+
+  it('puts I2V driving audio in media rather than input audio URL', () => {
+    const result = normalize({
+      prompt: 'The presenter speaks to camera',
+      model: 'wan2.7-i2v',
+      options: { media: [
+        { type: 'first_frame', url: OWN('presenter.png'), name: 'presenter.png' },
+        { type: 'driving_audio', url: OWN('line.wav'), name: 'line.wav', durationSec: 4 },
+      ] },
+    })
+
+    expect(result).toMatchObject({ ok: true, value: {
+      providerOptions: { media: expect.arrayContaining([expect.objectContaining({ type: 'driving_audio' })]) },
+    } })
+    if (result.ok) expect(result.value.providerOptions).not.toHaveProperty('audioUrl')
   })
 
   it('rejects invalid model media and invalid resolution', () => {

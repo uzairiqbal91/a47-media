@@ -11,6 +11,12 @@ import {
 } from '@/lib/ai/ai-video-auto-contracts'
 import type { AutoVideoRouterImage } from '@/lib/ai/ai-video-auto-router'
 import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
+import {
+  HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES,
+  HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB,
+  HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_PX,
+  HAPPYHORSE_R2V_MIN_REFERENCE_IMAGE_PX,
+} from '@/lib/ai/ai-video-models'
 
 export { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 
@@ -47,6 +53,7 @@ export type VerifiedAutoVideoReference = Omit<AutoVideoReference, 'durationSec' 
 }
 type VerifiedUploads = { ok: true; references: VerifiedAutoVideoReference[] } | MediaFailure
 type PreparedRouterMedia = { ok: true; references: VerifiedAutoVideoReference[]; media: AutoVideoRouterImage[] } | MediaFailure
+type VerifiedHappyHorseImages = { ok: true } | MediaFailure
 
 function parseReferences(references: unknown) {
   if (!Array.isArray(references) || references.length > 12 || references.some(ref =>
@@ -154,16 +161,76 @@ export async function verifyAutoVideoUploads(
   return { ok: true, references }
 }
 
-async function validateImage(bytes: Buffer, mime: string, thumbnail = false): Promise<boolean> {
-  const image = sharp(bytes, { limitInputPixels: MAX_IMAGE_PIXELS })
+async function validateImage(
+  bytes: Buffer,
+  mime: string,
+  thumbnail = false,
+  bounds?: { minPx: number; maxPx: number },
+): Promise<boolean> {
+  const limitInputPixels = bounds ? bounds.maxPx * bounds.maxPx : MAX_IMAGE_PIXELS
+  const image = sharp(bytes, { limitInputPixels })
   const metadata = await image.metadata()
   const valid = metadata.format === IMAGE_FORMATS[mime as keyof typeof IMAGE_FORMATS] &&
     !!metadata.width && !!metadata.height && (metadata.pages ?? 1) === 1 &&
+    (!bounds || (metadata.width >= bounds.minPx && metadata.height >= bounds.minPx &&
+      metadata.width <= bounds.maxPx && metadata.height <= bounds.maxPx)) &&
     (!thumbnail || (metadata.width <= 512 && metadata.height <= 512))
   if (!valid) return false
   // Decode the pixels too: a valid header alone cannot authorize an analysis fallback.
   await image.stats()
   return true
+}
+
+/** Verify HappyHorse's stored image contract; signed-upload request claims are never authority. */
+export async function verifyHappyHorseR2VImages(
+  supabase: StorageClient,
+  userId: string,
+  rawMedia: unknown,
+): Promise<VerifiedHappyHorseImages> {
+  if (!Array.isArray(rawMedia) || rawMedia.length < 1
+    || rawMedia.length > HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES) {
+    return { ok: false, reason: 'invalid_references' }
+  }
+  const media = rawMedia as Array<Record<string, unknown>>
+  if (media.some(item => !item || typeof item !== 'object' || Array.isArray(item)
+    || (item.type !== 'image' && item.type !== 'reference_image')
+    || typeof item.url !== 'string' || item.url.length > 4_096)) {
+    return { ok: false, reason: 'invalid_references' }
+  }
+  const paths = media.map(item => ownAiVideoStoragePath(item.url as string, userId))
+  if (paths.some(path => path === null)) return { ok: false, reason: 'unsafe_reference' }
+
+  const bucket = supabase.storage.from('ai_videos')
+  const maxBytes = HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB * 1024 * 1024
+  const verifiedPaths = new Set<string>()
+  for (const path of paths as string[]) {
+    if (verifiedPaths.has(path)) continue
+    let info
+    try { info = await bucket.info(path) } catch { return { ok: false, reason: 'metadata_failed' } }
+    if (info.error || !info.data) return { ok: false, reason: 'metadata_failed' }
+    const object = info.data
+    const sizeBytes: unknown = object.size ?? object.metadata?.size
+    const mimeType: unknown = object.contentType ?? object.metadata?.mimetype
+    if (object.name !== path || object.bucketId !== 'ai_videos'
+      || typeof sizeBytes !== 'number' || !Number.isSafeInteger(sizeBytes)
+      || sizeBytes <= 0 || sizeBytes > maxBytes
+      || typeof mimeType !== 'string' || !(LIMITS.image.mime as readonly string[]).includes(mimeType)) {
+      return { ok: false, reason: 'invalid_metadata' }
+    }
+    let bytes: Buffer
+    try { bytes = await downloadBytes(bucket, path, maxBytes) }
+    catch { return { ok: false, reason: 'download_failed' } }
+    try {
+      if (bytes.length !== sizeBytes || !await validateImage(bytes, mimeType, false, {
+        minPx: HAPPYHORSE_R2V_MIN_REFERENCE_IMAGE_PX,
+        maxPx: HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_PX,
+      })) {
+        return { ok: false, reason: 'invalid_image' }
+      }
+    } catch { return { ok: false, reason: 'invalid_image' } }
+    verifiedPaths.add(path)
+  }
+  return { ok: true }
 }
 
 /**

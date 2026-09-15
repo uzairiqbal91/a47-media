@@ -27,6 +27,7 @@ import {
   type Seedance25InputTier,
 } from '@/lib/ai/seedance-2-5-pricing'
 import type { WanOptions } from '@/lib/ai/dashscope-video-provider'
+import { getWanR2vDurationBounds, parseWan27Media, type WanI2vMedia, type WanR2vMedia } from '@/lib/ai/wan-video-inputs'
 
 export interface VideoSubmissionDraft {
   prompt: string
@@ -152,8 +153,32 @@ export function normalizeVideoSubmission(
     return invalid('invalid_negative_prompt', `Negative prompt exceeds ${modelConfig.maxNegativePromptChars} characters`)
   }
 
-  const mediaShapeError = validateVideoModelMediaShape(model, options)
-  if (mediaShapeError) return invalid('invalid_media', mediaShapeError)
+  const hasWan27InputContract = 'wan27InputContract' in modelConfig && modelConfig.wan27InputContract === true
+  let wan27Media: WanI2vMedia[] | WanR2vMedia[] | undefined
+  if (hasWan27InputContract && model === 'wan2.7-i2v') {
+    const legacyImageUrl = resolveModelImageUrl(options)
+    if (!Array.isArray(options.media) && !legacyImageUrl) {
+      const mediaShapeError = validateVideoModelMediaShape(model, options)
+      if (mediaShapeError) return invalid('invalid_media', mediaShapeError)
+    }
+    const media = Array.isArray(options.media)
+      ? options.media
+      : legacyImageUrl ? [{ type: 'first_frame', url: legacyImageUrl, name: 'input.jpg' }] : undefined
+    const parsed = parseWan27Media('i2v', media)
+    if (!parsed.ok) return invalid('invalid_media', parsed.error)
+    wan27Media = parsed.media
+  } else if (hasWan27InputContract && model === 'wan2.7-r2v') {
+    if (!Array.isArray(options.media)) {
+      const mediaShapeError = validateVideoModelMediaShape(model, options)
+      if (mediaShapeError) return invalid('invalid_media', mediaShapeError)
+    }
+    const parsed = parseWan27Media('r2v', options.media)
+    if (!parsed.ok) return invalid('invalid_media', parsed.error)
+    wan27Media = parsed.media
+  } else {
+    const mediaShapeError = validateVideoModelMediaShape(model, options)
+    if (mediaShapeError) return invalid('invalid_media', mediaShapeError)
+  }
 
   const isSeedance2Model = isSeedance2(model)
   const referencesResult = isSeedance2Model ? normalizeSeedanceReferences(options) : []
@@ -163,7 +188,9 @@ export function normalizeVideoSubmission(
   if (!resolution) return invalid('invalid_resolution', `Resolution must be one of: ${getModelResolutionChoices(model).join(', ')}`)
 
   const isKlingMotion = 'motionControl' in modelConfig && modelConfig.motionControl === true
-  const { min, max } = getModelDurationBounds(model)
+  const { min, max } = model === 'wan2.7-r2v' && wan27Media
+    ? getWanR2vDurationBounds(wan27Media as WanR2vMedia[])
+    : getModelDurationBounds(model)
   const rawDuration = Number(options.duration ?? 5)
   const duration = isKlingMotion
     ? klingMotionCapSeconds(options.characterOrientation)
@@ -242,6 +269,23 @@ export function normalizeVideoSubmission(
     if (firstFrameUrl) referencedUploads.push({ url: firstFrameUrl, type: 'image' })
     referencedUploads.push(...referenceUrls.map(url => ({ url, type: 'image' as const })))
     if (editVideoUrl) referencedUploads.push({ url: editVideoUrl, type: 'video' })
+  } else if (hasWan27InputContract) {
+    const wanOptions: WanOptions = { duration, resolution, watermark: false, prompt_extend: typeof options.promptExtend === 'boolean' ? options.promptExtend : false }
+    if (model !== 'wan2.7-i2v') wanOptions.ratio = ['16:9', '4:3', '1:1', '3:4', '9:16'].includes(options.ratio as string) ? options.ratio as string : '16:9'
+    providerOptions = { ...wanOptions, ...(wan27Media && { media: wan27Media }) }
+    const audioUrl = stringOption(options, 'audioUrl')
+    if (model === 'wan2.7-t2v' && audioUrl) providerOptions.audioUrl = audioUrl
+    if (wan27Media) {
+      for (const medium of wan27Media) {
+        const type = medium.type === 'driving_audio' ? 'audio'
+          : medium.type === 'first_clip' || medium.type === 'reference_video' ? 'video' : 'image'
+        referencedUploads.push({ url: medium.url, type, ...('durationSec' in medium && { durationSec: medium.durationSec }) })
+        if ('reference_voice' in medium && medium.reference_voice) {
+          referencedUploads.push({ url: medium.reference_voice, type: 'audio', ...('referenceVoiceDurationSec' in medium && medium.referenceVoiceDurationSec !== undefined && { durationSec: medium.referenceVoiceDurationSec }) })
+        }
+      }
+    }
+    if (model === 'wan2.7-t2v' && audioUrl) referencedUploads.push({ url: audioUrl, type: 'audio' })
   } else {
     const wanOptions: WanOptions = { duration, resolution, watermark: false, prompt_extend: typeof options.promptExtend === 'boolean' ? options.promptExtend : false }
     if (!modelConfig.requiresImage) wanOptions.ratio = ['16:9', '4:3', '1:1', '3:4', '9:16'].includes(options.ratio as string) ? options.ratio as string : '16:9'

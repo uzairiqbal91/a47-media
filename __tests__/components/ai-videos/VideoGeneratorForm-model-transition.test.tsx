@@ -39,13 +39,13 @@ describe('VideoGeneratorForm model transitions', () => {
       />,
     )
 
-    expect(await screen.findByRole('img', { name: 'Image 1' })).toHaveAttribute('src', 'https://example.test/source.png')
+    expect(await screen.findByRole('img', { name: 'Start image' })).toHaveAttribute('src', 'https://example.test/source.png')
     openAdvancedSettings()
 
     selectModel(/Wan 2\.7 T2V.*text to video/i)
 
-    await waitFor(() => expect(screen.queryByRole('img', { name: 'Image 1' })).not.toBeInTheDocument())
-    expect(screen.queryByText('Source image')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'Start image' })).not.toBeInTheDocument())
+    expect(screen.queryByLabelText('Upload Start image')).not.toBeInTheDocument()
   })
 
   it('preserves an upload when the active mode is selected again', async () => {
@@ -62,12 +62,12 @@ describe('VideoGeneratorForm model transitions', () => {
       />,
     )
 
-    const image = await screen.findByRole('img', { name: 'Image 1' })
+    const image = await screen.findByRole('img', { name: 'Start image' })
     openAdvancedSettings()
     selectModel(/Wan 2\.7 I2V.*image to video/i)
 
     expect(image).toBeInTheDocument()
-    expect(screen.getByRole('img', { name: 'Image 1' })).toHaveAttribute('src', 'https://example.test/source.png')
+    expect(screen.getByRole('img', { name: 'Start image' })).toHaveAttribute('src', 'https://example.test/source.png')
   })
 
   it('keeps configured options when switching mode inside one family', async () => {
@@ -93,7 +93,7 @@ describe('VideoGeneratorForm model transitions', () => {
 
     selectModel(/Wan 2\.7 I2V.*image to video/i)
 
-    await waitFor(() => expect(screen.getByText('Source image', { exact: false })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByLabelText('Upload Start image')).toHaveLength(2))
     expect(screen.getByRole('slider')).toHaveValue('10')
     expect(screen.getByRole('button', { name: '1080P' })).toHaveClass('border-primary')
   })
@@ -164,12 +164,12 @@ describe('VideoGeneratorForm model transitions', () => {
       />,
     )
 
-    await screen.findByRole('img', { name: 'Image 1' })
+    await screen.findByRole('img', { name: 'Start image' })
     fireEvent.click(screen.getByRole('button', { name: /Generate/i }))
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
     expect(promptField()).toHaveValue('Animate this newsroom portrait')
-    expect(screen.getByRole('img', { name: 'Image 1' })).toHaveAttribute('src', 'https://example.test/source.png')
+    expect(screen.getByRole('img', { name: 'Start image' })).toHaveAttribute('src', 'https://example.test/source.png')
 
     onSubmit.mockResolvedValue(submitAccepted())
     rerender(
@@ -182,7 +182,7 @@ describe('VideoGeneratorForm model transitions', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: /Generate/i }))
 
-    await waitFor(() => expect(screen.queryByRole('img', { name: 'Image 1' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'Start image' })).not.toBeInTheDocument())
     expect(promptField()).toHaveValue('')
   })
 

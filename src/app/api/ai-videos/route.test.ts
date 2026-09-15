@@ -22,6 +22,7 @@ import { POST } from './route'
 import { normalizeAutoVideoCandidate } from '@/lib/ai/ai-video-auto-plan'
 import type { AutoVideoInputs } from '@/lib/ai/ai-video-auto-contracts'
 import * as videoModels from '@/lib/ai/ai-video-models'
+import { __resetRateLimitForTests } from '@/lib/api/rate-limit'
 
 vi.mock('server-only', () => ({}))
 
@@ -41,6 +42,8 @@ describe('POST /api/ai-videos model media validation', () => {
     mockCreateServiceClient.mockReset()
   })
 
+  afterEach(() => __resetRateLimitForTests())
+
   it.each([
     {
       name: 'I2V without a source image',
@@ -57,12 +60,28 @@ describe('POST /api/ai-videos model media validation', () => {
       body: { model: 'wan2.7-t2v', options: { imgUrl: 'https://example.test/stale.png' } },
       error: 'A source image is not supported for this model mode',
     },
+    {
+      name: 'HappyHorse R2V with a video reference',
+      body: { model: 'happyhorse-1.1-r2v', options: { media: [{ type: 'video', url: OWN_UPLOAD }] } },
+      error: 'HappyHorse R2V supports reference images only',
+    },
   ])('rejects $name before creating the credit-capable service client', async ({ body, error }) => {
     const response = await POST(request(body))
 
     expect(response.status).toBe(400)
     expect(await response.json()).toEqual({ error })
     expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('rate-limits repeated HappyHorse storage verification attempts', async () => {
+    mockCreateServiceClient.mockRejectedValue(new Error('storage unavailable'))
+    const body = { model: 'happyhorse-1.1-r2v', options: { media: [{ type: 'image', url: OWN_UPLOAD }] } }
+
+    let response: Response | undefined
+    for (let attempt = 0; attempt < 6; attempt++) response = await POST(request(body))
+
+    expect(response?.status).toBe(429)
+    expect(mockCreateServiceClient).toHaveBeenCalledTimes(5)
   })
 
   it.each([
@@ -80,6 +99,33 @@ describe('POST /api/ai-videos model media validation', () => {
     expect(mockCreateServiceClient).not.toHaveBeenCalled()
   })
 
+  it.each([
+    {
+      name: 'an unowned R2V reference voice',
+      body: { model: 'wan2.7-r2v', options: { media: [{ type: 'reference_image', url: OWN_UPLOAD, name: 'person.png', reference_voice: 'https://attacker.example/voice.wav' }] } },
+    },
+    {
+      name: 'six R2V visual references',
+      body: { model: 'wan2.7-r2v', options: { media: Array.from({ length: 6 }, (_, index) => ({ type: 'reference_image', url: OWN_UPLOAD, name: `person-${index}.png` })) } },
+    },
+    {
+      name: 'a continuation clip with driving audio',
+      body: { model: 'wan2.7-i2v', options: { media: [
+        { type: 'first_clip', url: OWN_UPLOAD, name: 'clip.mp4', durationSec: 4 },
+        { type: 'driving_audio', url: OWN_UPLOAD, name: 'line.wav' },
+      ] } },
+    },
+    {
+      name: 'an R2V video duration outside 1..30 seconds',
+      body: { model: 'wan2.7-r2v', options: { media: [{ type: 'reference_video', url: OWN_UPLOAD, name: 'person.mp4', durationSec: 31 }] } },
+    },
+  ])('rejects $name before creating the credit-capable service client', async ({ body }) => {
+    const response = await POST(request(body))
+
+    expect(response.status).toBe(400)
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
+
   // Every case above asserts a 400, so a `return 'nope'` mutation in validateVideoModelMediaShape
   // — or a `return false` in isValidFrameUrl — would leave the whole suite green while refusing
   // every real generation. The newly-added cross-shape refusals can only turn accepted
@@ -88,12 +134,33 @@ describe('POST /api/ai-videos model media validation', () => {
     { name: 'T2V with no media at all', body: { model: 'wan2.7-t2v', options: {} } },
     { name: 'I2V with an owned source image', body: { model: 'wan2.7-i2v', options: { imgUrl: OWN_UPLOAD } } },
     { name: 'I2V using the img_url alias', body: { model: 'wan2.7-i2v', options: { img_url: OWN_UPLOAD } } },
-    { name: 'R2V with owned reference media', body: { model: 'wan2.7-r2v', options: { media: [{ type: 'image', url: OWN_UPLOAD }] } } },
+    { name: 'R2V with owned reference media', body: { model: 'wan2.7-r2v', options: { media: [{ type: 'reference_image', url: OWN_UPLOAD, name: 'reference.png' }] } } },
     { name: 'Seedance 2.0 with an owned reference', body: { model: 'seedance-2-0', options: { references: [{ type: 'image', role: 'reference_image', url: OWN_UPLOAD }] } } },
   ])('lets well-formed $name through to the credit path', async ({ body }) => {
     mockCreateServiceClient.mockRejectedValue(new Error('SERVICE_CLIENT_REACHED'))
 
     const response = await POST(request(body))
+
+    expect(mockCreateServiceClient).toHaveBeenCalled()
+    expect(response.status).not.toBe(400)
+  })
+
+  it.each([
+    {
+      name: 'a start image with driving audio',
+      media: [
+        { type: 'first_frame', url: OWN_UPLOAD, name: 'presenter.png' },
+        { type: 'driving_audio', url: OWN_UPLOAD, name: 'line.wav', durationSec: 4 },
+      ],
+    },
+    {
+      name: 'a continuation clip',
+      media: [{ type: 'first_clip', url: OWN_UPLOAD, name: 'clip.mp4', durationSec: 4 }],
+    },
+  ])('lets canonical Wan I2V $name through to the credit path', async ({ media }) => {
+    mockCreateServiceClient.mockRejectedValue(new Error('SERVICE_CLIENT_REACHED'))
+
+    const response = await POST(request({ model: 'wan2.7-i2v', options: { media } }))
 
     expect(mockCreateServiceClient).toHaveBeenCalled()
     expect(response.status).not.toBe(400)

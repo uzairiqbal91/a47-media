@@ -164,4 +164,4 @@ try {
 - `docs/solutions/integration-issues/openrouter-model-format-mismatch.md` — OpenRouter model ID format
 - `docs/solutions/integration-issues/gemini-openrouter-video-analysis-hallucination-fallback-to-transcript.md` — Gemini vision limitations
 - `docs/solutions/integration-issues/openrouter-model-format-mismatch.md` — the model-id format any pin here must obey
-- ⚠ **Live drift worth knowing:** `refine-prompt/route.ts` still hardcodes `maxTokens: 2048` and a 1500-character limit and names no model, so it inherits `DEFAULT_TEXT_MODEL` while `enhance-prompt` moved to `VIDEO_PROMPT_MODEL`. The shared-rule registry this doc argues for is only half built.
+- ⚠ **Live drift worth knowing:** `refine-prompt/route.ts` still hardcodes `maxTokens: 2048` and a 1500-character limit and names no model, so it inherits `DEFAULT_TEXT_MODEL` while `enhance-prompt` uses `PROMPT_ENHANCER_MODEL`. The shared-rule registry this doc argues for is only half built.

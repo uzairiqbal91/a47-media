@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterVision, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
-import { VIDEO_PROMPT_MODEL } from '@/lib/ai/text-models'
+import { PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
 import { buildKlingEnhanceSystemPrompt } from '@/lib/ai/kling-enhance-prompt'
 import { buildSeedanceEnhanceSystemPrompt } from '@/lib/ai/seedance-enhance-prompt'
 import { AI_VIDEO_MODELS, getModelProvider, getModelAudioDefault, isValidModelId, type ModelId } from '@/lib/ai/ai-video-models'
@@ -41,6 +41,17 @@ ${model === 'wan2.7-r2v' ? '8. **Character Consistency**: The user has uploaded 
 Return ONLY the enhanced prompt text. No explanations, no markdown, no quotes.`
 }
 
+function buildGenericVideoEnhanceSystemPrompt(model: string, charLimit: number): string {
+  const target = isValidModelId(model)
+    ? `${AI_VIDEO_MODELS[model].label} by ${AI_VIDEO_MODELS[model].provider}`
+    : 'the video model that Auto will select after enhancement'
+  return `You are an expert video prompt engineer for ${target}.
+
+Enhance the user's idea into a clear, production-quality video prompt. Preserve the original intent. Describe the subject, motion, setting, lighting, shot size, and at most one purposeful camera movement. Keep the action achievable within the requested duration, include sound only when the request enables it, and avoid contradictory styles or unnecessary complexity.
+
+Return ONLY the enhanced prompt text, under ${charLimit} characters. No explanations, markdown, or quotes.`
+}
+
 export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -62,6 +73,7 @@ export async function POST(request: NextRequest) {
   const { prompt, model, generateAudio, duration, firstFrameUrl, lastFrameUrl, referenceImageUrl, references, motionImageUrl, referenceImageUrls } = body as Record<string, unknown>
   const modelStr = typeof model === 'string' ? model : 'seedance-1-5'
   const isWanModel = modelStr.startsWith('wan')
+  const isSeedanceModel = modelStr.startsWith('seedance')
   const isSeedance25 = modelStr === 'seedance-2-5'
   const isSeedance2 = modelStr.startsWith('seedance-2-0')
   const isSeedanceMultimodal = isSeedance2 || isSeedance25
@@ -76,7 +88,11 @@ export async function POST(request: NextRequest) {
   // re-enhancing because enhance could OUTPUT up to 5000 but only ACCEPT 2000).
   // Kling: 2500 (its hard cap is 3072 and the negative tail folds in after validation) —
   // before the Kling arm existed, Kling fell through to the Seedance guide at 1500.
-  const charLimit = isWanModel ? 5000 : isSeedanceMultimodal ? 5000 : isKlingModel ? 2500 : 1500
+  const charLimit = modelStr === 'auto'
+    ? 5000
+    : isValidModelId(modelStr)
+      ? AI_VIDEO_MODELS[modelStr].maxPromptChars
+      : 1500
 
   if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
     return NextResponse.json({ error: 'Prompt is required' }, { status: 400 })
@@ -106,7 +122,9 @@ export async function POST(request: NextRequest) {
       ? buildKlingEnhanceSystemPrompt(modelStr, charLimit)
       : isWanModel
         ? buildWanEnhanceSystemPrompt(modelStr, charLimit)
-        : buildSeedanceEnhanceSystemPrompt(isSeedance25 ? '2.5' : isSeedance2 ? '2.0' : '1.5')
+        : isSeedanceModel
+          ? buildSeedanceEnhanceSystemPrompt(isSeedance25 ? '2.5' : isSeedance2 ? '2.0' : '1.5')
+          : buildGenericVideoEnhanceSystemPrompt(modelStr, charLimit)
 
     // Wan models: off-the-shelf — just pass the raw prompt, no pre-passes
     let userPrompt: string
@@ -225,25 +243,10 @@ export async function POST(request: NextRequest) {
     }
     let enhanced = await callOpenRouter(systemPrompt, userPrompt, {
       temperature: 0.7,
-      maxTokens: isWanModel || isKlingModel ? 800 : 600, // 2500+ char budgets need the headroom
+      maxTokens: isWanModel || isKlingModel ? 800 : 600,
       timeout: 25_000,
       tag: 'utility.enhance-video-prompt',
-      // ENG-571 — 31% of the cost, the same typical speed, a better tail, and preferred 31-5 by two
-      // independent judges as the more filmable prompt. Measured on the Seedance shape; Kling and
-      // Wan differ in their system prompt, not in the job, and move with it.
-      //
-      // ⚠ NO `reasoning: NO_REASONING` here, unlike the caption shortener and the article writer,
-      // which both attach it at a comparable budget. That is deliberate and measured, not an
-      // oversight: on 20 real briefs this model spent a MEDIAN OF 0 reasoning tokens and at most
-      // 130, wrote at most 1,448 characters (~360 tokens) into a 600-token budget, and finished
-      // with `stop` on 20 of 20. The arm that was judged 31-5 is this one, with thinking left on,
-      // so switching it off here would ship a configuration nothing measured.
-      //
-      // The comparison that makes the difference concrete: on the caption job the same model spent
-      // 238 reasoning tokens against a 600-token budget and lost a quarter of its answers to
-      // truncation. Same model, same budget, different job. Budget headroom is a property of the
-      // job's output length, not of the model.
-      model: VIDEO_PROMPT_MODEL,
+      model: PROMPT_ENHANCER_MODEL,
     })
 
     // Condense if the AI overshot the model's char limit (charLimit hoisted above).

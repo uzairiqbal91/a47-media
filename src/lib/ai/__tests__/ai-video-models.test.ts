@@ -112,6 +112,28 @@ describe('model family presentation', () => {
     expect(validateVideoModelMediaShape('wan2.7-t2v', { imgUrl: 'https://example.test/stale.png' })).toBe('A source image is not supported for this model mode')
   })
 
+  it('enforces HappyHorse 1.1 R2V’s image-only nine-reference contract', () => {
+    const images = Array.from({ length: 9 }, (_, index) => ({
+      type: 'image',
+      url: `https://example.test/reference-${index + 1}.png`,
+    }))
+
+    expect(validateVideoModelMediaShape('happyhorse-1.1-r2v', { media: images })).toBeNull()
+    expect(validateVideoModelMediaShape('happyhorse-1.1-r2v', {
+      media: [...images, { type: 'image', url: 'https://example.test/reference-10.png' }],
+    })).toBe('Maximum 9 reference images allowed')
+    expect(validateVideoModelMediaShape('happyhorse-1.1-r2v', {
+      media: [{ type: 'video', url: 'https://example.test/reference.mp4' }],
+    })).toBe('HappyHorse R2V supports reference images only')
+    expect(validateVideoModelMediaShape('happyhorse-1.1-r2v', {
+      media: [{ type: 'audio', url: 'https://example.test/reference.mp3' }],
+    })).toBe('HappyHorse R2V supports reference images only')
+    expect(validateVideoModelMediaShape('happyhorse-1.1-r2v', {
+      imgUrl: 'https://example.test/stale.png',
+      media: images,
+    })).toBe('A source image is not supported for Reference-to-Video')
+  })
+
   it('never resolves a picker tuple to a hidden model', () => {
     // Hidden entries are declared FIRST in the registry, so a first-match-wins scan hands the
     // picker a retired model the moment a live one reuses its version string.

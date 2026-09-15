@@ -96,23 +96,6 @@ export const WRITER_TEXT_MODEL = 'openai/gpt-5.6-terra'
 export const CAPTION_FIT_MODEL = 'openai/gpt-5.6-terra'
 
 /**
- * Turning an operator's idea into a video prompt. `src/app/api/ai-videos/enhance-prompt/route.ts`.
- *
- * Measured on 20 real operator briefs: same typical speed (6.1s against 5.5s), a better tail (7.5s
- * against 8.7s), **31% of the cost**, and preferred **31–5** by two independent judges — Opus 16–2,
- * Sol 15–3 — as the more filmable prompt, naming framing, timing, lighting and the closing beat
- * where Sonnet leaves the shot vague.
- *
- * This job was decided wrong twice before this. It first went to the cheapest model on deterministic
- * scores alone; reading the prose reversed that to "keep Sonnet"; and "keep Sonnet" was itself only
- * ever a verdict against that one cheap challenger. A keep is scoped to the challengers you ran.
- *
- * ⚠ Measured on the Seedance prompt shape. The same call also serves Kling and Wan, which differ in
- * their system prompt but not in the job, and they move with it.
- */
-export const VIDEO_PROMPT_MODEL = 'openai/gpt-5.6-terra'
-
-/**
  * "Is this page actually about the topic?" — `src/lib/ai/source-quality.ts`.
  *
  * Runs on every research source the platform keeps. Measured on 30 real sources: 1.4× faster, 71% of
@@ -147,6 +130,13 @@ export const RELEVANCE_JUDGE_MODEL = 'openai/gpt-5.6-terra'
  * shared constant would have moved all seven on evidence covering three.
  */
 export const SMALL_JOB_MODEL = 'google/gemini-3.5-flash-lite'
+
+/**
+ * Rewriting image and video prompts is an optional utility action, so cost is prioritized over the
+ * mid-tier prose quality previously measured for video enhancement. Keep both routes on the same
+ * explicit model so neither can silently inherit the default Claude model.
+ */
+export const PROMPT_ENHANCER_MODEL = SMALL_JOB_MODEL
 
 /*
  * ── Jobs deliberately NOT moved ──

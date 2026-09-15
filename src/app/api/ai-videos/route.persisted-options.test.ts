@@ -269,16 +269,34 @@ describe('POST /api/ai-videos persisted options', () => {
     expect((state.submitted[0] as Record<string, unknown>).ratio).toBe('9:16')
   })
 
-  it('persists the same image alias the ownership guard checked', async () => {
+  it('translates a legacy I2V image alias into the canonical first frame', async () => {
     const options = await storedOptions({
       model: 'wan2.7-i2v',
       options: { imgUrl: OWN('checked.png'), img_url: 'https://attacker.example/probe.jpg' },
     })
 
-    // Validation resolved the alias first-truthy-wins while persistence resolved it
-    // last-write-wins, so `img_url` — never ownership-checked — is what buildWanInput submitted.
-    expect(options.imgUrl).toBe(OWN('checked.png'))
+    expect(options.media).toEqual([{ type: 'first_frame', url: OWN('checked.png'), name: 'input.jpg' }])
+    expect(options.imgUrl).toBeUndefined()
     expect(JSON.stringify(options)).not.toContain('attacker.example')
+  })
+
+  it('persists every R2V reference voice beside its visual media', async () => {
+    const options = await storedOptions({
+      model: 'wan2.7-r2v',
+      options: { media: [{
+        type: 'reference_image',
+        url: OWN('presenter.png'),
+        name: 'presenter.png',
+        reference_voice: OWN('presenter.wav'),
+      }] },
+    })
+
+    expect(options.media).toEqual([{
+      type: 'reference_image',
+      url: OWN('presenter.png'),
+      name: 'presenter.png',
+      reference_voice: OWN('presenter.wav'),
+    }])
   })
 
   it.each(['ai', 'deterministic'] as const)('persists only the safe %s Auto receipt and materialized options', async source => {

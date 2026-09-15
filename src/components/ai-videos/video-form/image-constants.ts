@@ -4,7 +4,11 @@ export const MIN_IMAGE_PX = 300
 export const MAX_IMAGE_PX = 6000
 export const MAX_FILE_SIZE_MB_BYTEPLUS = 4
 export const MAX_FILE_SIZE_MB_DASHSCOPE = 10
+/** Current application ceiling for Wan image uploads (not the provider API maximum). */
+export const MAX_FILE_SIZE_MB_WAN = 4
 export const ACCEPTED_IMAGE_TYPES = 'image/jpeg,image/png,image/webp'
+export const ACCEPTED_VIDEO_TYPES = 'video/mp4,video/quicktime,.mp4,.mov'
+export const ACCEPTED_AUDIO_TYPES = 'audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav'
 
 /**
  * Validate an uploaded image's pixel dimensions against the min/max bounds.

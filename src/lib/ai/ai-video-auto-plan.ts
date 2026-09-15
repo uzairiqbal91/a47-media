@@ -129,17 +129,27 @@ function materializeCandidate(rawCandidate: unknown, inputs: AutoVideoInputs, av
       }
     })
   } else if (config.provider === 'dashscope') {
-    if (config.requiresImage) options.imgUrl = refsFor('source_image')[0].url
-    if (config.requiresReferences) options.media = assignments.map(({ referenceIndex }) => ({
-      type: 'image', url: inputs.references[referenceIndex].url, name: `reference-${referenceIndex + 1}.jpg`,
-    }))
     const track = refsFor('audio_track')[0]
+    const isWan27InputContract = 'wan27InputContract' in config && config.wan27InputContract === true
+    if (isWan27InputContract && config.requiresImage) {
+      options.media = [{ type: 'first_frame', url: refsFor('source_image')[0].url, name: 'input.jpg' }]
+      if (track) options.media.push({ type: 'driving_audio', url: track.url, name: 'driving-audio.wav' })
+    } else if (isWan27InputContract && config.requiresReferences) {
+      options.media = assignments.map(({ referenceIndex }) => ({
+        type: 'reference_image', url: inputs.references[referenceIndex].url, name: `reference-${referenceIndex + 1}.jpg`,
+      }))
+    } else {
+      if (config.requiresImage) options.imgUrl = refsFor('source_image')[0].url
+      if (config.requiresReferences) options.media = assignments.map(({ referenceIndex }) => ({
+        type: 'image', url: inputs.references[referenceIndex].url, name: `reference-${referenceIndex + 1}.jpg`,
+      }))
+    }
     if (track) {
       if (!('supportsAudio' in config) || !config.supportsAudio) throw new Error('This model does not support an audio track')
       if (track.durationSec !== undefined && (track.durationSec < config.audioMinDuration || track.durationSec > config.audioMaxDuration)) {
         throw new Error('Audio track duration is outside the model limits')
       }
-      options.audioUrl = track.url
+      if (!isWan27InputContract || !config.requiresImage) options.audioUrl = track.url
     }
   } else if (config.provider === 'google') {
     if (candidate.operation === 'edit_video') options.editVideoUrl = refsFor('edit_video')[0].url

@@ -24,7 +24,8 @@ import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
 import { autoVideoInputsSchema, autoVideoPlanSchema } from '@/lib/ai/ai-video-auto-contracts'
 import { getAutoVideoModelAvailability, submissionDraftFromAutoPlan } from '@/lib/ai/ai-video-auto-plan'
-import { verifyAutoVideoUploads } from '@/lib/ai/ai-video-auto-media'
+import { verifyAutoVideoUploads, verifyHappyHorseR2VImages } from '@/lib/ai/ai-video-auto-media'
+import { checkRateLimit } from '@/lib/api/rate-limit'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
 // (~34s measured) + up to a 60s file-poll. generateGeminiVideo self-bounds to OVERALL_BUDGET_MS
@@ -296,13 +297,17 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Input files must be uploaded through the upload endpoint' }, { status: 400 })
   }
 
-  const mediaShapeError = validateVideoModelMediaShape(model, safeOptions)
-  if (mediaShapeError) {
-    return NextResponse.json({ error: mediaShapeError }, { status: 400 })
+  const hasWan27InputContract = 'wan27InputContract' in modelConfig && modelConfig.wan27InputContract === true
+  if (!hasWan27InputContract) {
+    const mediaShapeError = validateVideoModelMediaShape(model, safeOptions)
+    if (mediaShapeError) {
+      return NextResponse.json({ error: mediaShapeError }, { status: 400 })
+    }
   }
 
-  // Validate Wan I2V/R2V image URLs — must be user's own Supabase uploads
-  if (provider === 'dashscope') {
+  // Hidden Wan 3.0 and non-Wan-2.7 DashScope models retain their existing guards. Wan 2.7
+  // canonicalizes every input (including reference voices) in the normalizer above.
+  if (provider === 'dashscope' && !hasWan27InputContract) {
     if (modelConfig.requiresImage) {
       // One alias precedence, shared with the persist step below — see resolveModelImageUrl.
       const imgUrl = resolveModelImageUrl(safeOptions) ?? ''
@@ -601,7 +606,27 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  if (model === 'happyhorse-1.1-r2v') {
+    const verificationLimit = checkRateLimit(`ai-videos:happyhorse-verify:${user.id}`, 5, 60_000)
+    if (!verificationLimit.allowed) {
+      return NextResponse.json(
+        { error: 'Too many HappyHorse reference checks. Please wait and try again.' },
+        { status: 429, headers: { 'Retry-After': String(verificationLimit.retryAfterSec) } },
+      )
+    }
+  }
+
   const serviceClient = await createServiceClient()
+  if (model === 'happyhorse-1.1-r2v') {
+    try {
+      const verified = await verifyHappyHorseR2VImages(serviceClient, user.id, safeOptions.media)
+      if (!verified.ok) {
+        return NextResponse.json({ error: 'A HappyHorse reference image failed storage validation' }, { status: 400 })
+      }
+    } catch {
+      return NextResponse.json({ error: 'A HappyHorse reference image failed storage validation' }, { status: 400 })
+    }
+  }
   if (autoEnvelope) {
     try {
       const verified = await verifyAutoVideoUploads(serviceClient, user.id, autoEnvelope.autoInputs.references)

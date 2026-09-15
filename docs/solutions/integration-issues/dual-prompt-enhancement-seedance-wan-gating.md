@@ -29,7 +29,7 @@ date: 2026-04-05
 
 The AI Video Generator has two separate prompt enhancement systems:
 
-1. **Our "Enhance prompt" button** — `VIDEO_PROMPT_MODEL` via OpenRouter (`openai/gpt-5.6-terra` since ENG-571; Sonnet 4.5 when this was written) with a Perplexity Sonar web-search pre-pass. Originally available for all models. Located in `/api/ai-videos/enhance-prompt/route.ts` with model-specific system prompts.
+1. **Our "Enhance prompt" button** — `PROMPT_ENHANCER_MODEL` via OpenRouter with a Perplexity Sonar web-search pre-pass. Available for all models and Auto. Located in `/api/ai-videos/enhance-prompt/route.ts` with model-specific system prompts.
 
 2. **DashScope's native `prompt_extend`** — Boolean parameter (default `true`). Their server-side LLM automatically rewrites prompts for Wan 2.7 models. Documented in [Alibaba Cloud API Reference](https://www.alibabacloud.com/help/en/model-studio/text-to-video-api-reference).
 
@@ -51,7 +51,7 @@ Two independent LLM-based prompt rewriting systems with overlapping scope:
 
 | System | Provider | Trigger | Scope |
 |--------|----------|---------|-------|
-| Our Enhance button | `VIDEO_PROMPT_MODEL` + Perplexity | User clicks button | All models (if not gated) |
+| Our Enhance button | `PROMPT_ENHANCER_MODEL` + Perplexity | User clicks button | All models and Auto |
 | DashScope `prompt_extend` | DashScope LLM | Automatic (default on) | Wan models only |
 
 Without explicit gating, both could run sequentially on the same prompt, causing double enhancement.
@@ -122,7 +122,7 @@ Reason: [why]
 
 | Model | Provider | Enhancement Path | Reason |
 |-------|----------|-----------------|--------|
-| Seedance 1.5 | BytePlus | Client-side (`VIDEO_PROMPT_MODEL`) | No native enhancement in BytePlus API |
+| Seedance 1.5 | BytePlus | Client-side (`PROMPT_ENHANCER_MODEL`) | No native enhancement in BytePlus API |
 | Wan 2.7 T2V | DashScope | Provider native (`prompt_extend`) | DashScope LLM optimized for their model |
 | Wan 2.7 I2V | DashScope | Provider native (`prompt_extend`) | Same as T2V |
 | Wan 2.7 R2V | DashScope | Provider native (`prompt_extend`) | Same as T2V |

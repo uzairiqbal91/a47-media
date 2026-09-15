@@ -5,6 +5,11 @@
 
 import { PRICING_TIERS } from '@/lib/credits/constants'
 
+export const HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES = 9
+export const HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB = 20
+export const HAPPYHORSE_R2V_MIN_REFERENCE_IMAGE_PX = 300
+export const HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_PX = 6000
+
 export const AI_VIDEO_MODELS = {
   'seedance-1-5': {
     label: 'Seedance 1.5',
@@ -486,6 +491,7 @@ export const AI_VIDEO_MODELS = {
     maxNegativePromptChars: 500,
     requiresImage: false as const,
     requiresReferences: false as const,
+    wan27InputContract: true as const,
     supportsAudio: true,
     audioMinDuration: 2,  // TODO: validate uploaded audio duration against these bounds (server-side)
     audioMaxDuration: 30,
@@ -538,6 +544,7 @@ export const AI_VIDEO_MODELS = {
     maxNegativePromptChars: 500,
     requiresImage: true as const,
     requiresReferences: false as const,
+    wan27InputContract: true as const,
     supportsAudio: true,
     audioMinDuration: 3,
     audioMaxDuration: 30,
@@ -575,6 +582,7 @@ export const AI_VIDEO_MODELS = {
     maxNegativePromptChars: 500,
     requiresImage: false as const,
     requiresReferences: true as const,
+    wan27InputContract: true as const,
     options: {
       ratio: {
         label: 'Aspect Ratio',
@@ -1160,6 +1168,19 @@ export function validateVideoModelMediaShape(
   if (model.requiresReferences) {
     if (!Array.isArray(references) || references.length === 0) {
       return 'At least one reference is required for Reference-to-Video'
+    }
+    if (modelId === 'happyhorse-1.1-r2v') {
+      if (references.length > HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES) {
+        return `Maximum ${HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES} reference images allowed`
+      }
+      const imagesOnly = references.every(reference => {
+        if (!reference || typeof reference !== 'object' || Array.isArray(reference)) return false
+        const type = (reference as Record<string, unknown>).type
+        return type === 'image' || type === 'reference_image'
+      })
+      if (!imagesOnly) return 'HappyHorse R2V supports reference images only'
+      if (imageUrl) return 'A source image is not supported for Reference-to-Video'
+      return null
     }
     if (references.length > 5) return 'Maximum 5 references allowed'
     if (imageUrl) return 'A source image is not supported for Reference-to-Video'

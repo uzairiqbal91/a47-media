@@ -28,12 +28,12 @@ The `enhance-prompt/route.ts` had two pre-passes (vision analysis + duration sca
 
 Added a **web search pre-pass** using Perplexity Sonar via OpenRouter, gated by a lightweight classifier to skip generic prompts.
 
-⚠ **Model names below are historical.** ENG-571 (PR #829, 2026-09-07) moved both models this doc names. The classifier runs on `SMALL_JOB_MODEL` and the enhancer on `VIDEO_PROMPT_MODEL`, both declared in `src/lib/ai/text-models.ts`. The architecture, the gating and the silent-degradation behaviour are unchanged.
+⚠ **Model names below are historical.** The classifier runs on `SMALL_JOB_MODEL` and the enhancer on `PROMPT_ENHANCER_MODEL`, both declared in `src/lib/ai/text-models.ts`. The architecture and silent-degradation behaviour are unchanged.
 
 ### Architecture
 
 ```
-User prompt → needs-search classifier (SMALL_JOB_MODEL, YES/NO) → [if YES] Perplexity Sonar search → inject context → enhancement (VIDEO_PROMPT_MODEL) → condense if needed
+User prompt → needs-search classifier (SMALL_JOB_MODEL, YES/NO) → [if YES] Perplexity Sonar search → inject context → enhancement (PROMPT_ENHANCER_MODEL) → condense if needed
 ```
 
 ### New Files

@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
+import { AI_IMAGE_MODELS } from '@/lib/ai/ai-image-models'
 import { ImagePromptBar } from './ImagePromptBar'
 
 const props = {
@@ -18,6 +19,18 @@ const props = {
 }
 
 describe('ImagePromptBar model limits', () => {
+  it.each(Object.keys(AI_IMAGE_MODELS))('offers prompt enhancement for %s', model => {
+    render(<ImagePromptBar {...props} model={model as keyof typeof AI_IMAGE_MODELS} initialPrompt="An editorial portrait" />)
+
+    expect(screen.getByRole('button', { name: 'Enhance prompt' })).toBeInTheDocument()
+  })
+
+  it('offers prompt enhancement in Auto mode', () => {
+    render(<ImagePromptBar {...props} model="seedream" isAuto initialPrompt="An editorial portrait" />)
+
+    expect(screen.getByRole('button', { name: 'Enhance prompt' })).toBeInTheDocument()
+  })
+
   it('configures one image in Auto mode without exposing quantity controls', async () => {
     const user = userEvent.setup()
     const onGenerate = vi.fn().mockResolvedValue({ accepted: true })

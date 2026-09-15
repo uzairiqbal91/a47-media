@@ -3,6 +3,8 @@ import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterVision, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
 import { needsWebSearch } from '@/lib/ai/topic-classifier'
 import { searchTopicContext } from '@/lib/ai/search-topic-context'
+import { AI_IMAGE_MODELS, isImageModelId } from '@/lib/ai/ai-image-models'
+import { PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
 
 export const maxDuration = 60
 
@@ -14,10 +16,13 @@ function isValidImageUrl(url: string | undefined, userId: string): boolean {
   return url.startsWith(`${IMAGE_URL_PREFIX}${userId}/`)
 }
 
-function buildEnhanceSystemPrompt(): string {
-  return `You are an expert image prompt engineer for BytePlus Seedream 5.0, a high-quality text-to-image generation model.
+function buildEnhanceSystemPrompt(model: string): string {
+  const target = isImageModelId(model)
+    ? `${AI_IMAGE_MODELS[model].label} by ${AI_IMAGE_MODELS[model].provider}`
+    : 'the image model that Auto will select after enhancement'
+  return `You are an expert image prompt engineer for ${target}.
 
-Your job is to take a user's basic image idea and enhance it into a detailed, production-quality prompt optimized for Seedream 5.0.
+Your job is to take a user's basic image idea and enhance it into a detailed, production-quality prompt optimized for that target.
 
 ## Prompt Structure
 Use natural, descriptive language following this formula:
@@ -35,7 +40,7 @@ Subject/Scene + Visual Qualities + Style/Aesthetic + Technical Specifications
 
 ## Anti-Patterns (NEVER do these)
 - Keyword stacking without purpose: "beautiful amazing stunning gorgeous incredible"
-- Emphasis syntax: No (word:weight), [word], or || operators — Seedream doesn't support them
+- Model-specific emphasis syntax such as (word:weight), [word], or || operators
 - Over-describing: Don't specify every detail — focus on what makes the image distinctive
 - Contradictory styles: "photorealistic watercolor painting" — pick one direction
 - Generic filler: "masterpiece, best quality, 8K" without visual context adds little
@@ -62,7 +67,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
   }
 
-  const { prompt, referenceImageUrl, referenceImageUrls } = body as Record<string, unknown>
+  const { prompt, model, referenceImageUrl, referenceImageUrls } = body as Record<string, unknown>
+  const modelStr = typeof model === 'string' ? model : 'seedream'
 
   if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
     return NextResponse.json({ error: 'Prompt is required' }, { status: 400 })
@@ -125,11 +131,12 @@ export async function POST(request: NextRequest) {
 
     const userPrompt = `${imageContext ? imageContext + '\n' : ''}${webSearchContext}\nUser's image idea:\n${prompt.trim()}`
 
-    const enhanced = await callOpenRouter(buildEnhanceSystemPrompt(), userPrompt, {
+    const enhanced = await callOpenRouter(buildEnhanceSystemPrompt(modelStr), userPrompt, {
       temperature: 0.7,
       maxTokens: 400,
       timeout: 25_000,
       tag: 'utility.enhance-image-prompt',
+      model: PROMPT_ENHANCER_MODEL,
     })
 
     // Trim to 1000 chars (MAX_PROMPT_LENGTH) if needed

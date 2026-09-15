@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, getVideoModelSelection, isSeedance2, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, getVideoModelSelection, isSeedance2, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import type { SubmitFormData } from './AiVideoStudio'
@@ -15,12 +15,16 @@ import type { SubmitResult } from '@/lib/dashboard/submit-result'
 import {
   MAX_FILE_SIZE_MB_BYTEPLUS,
   MAX_FILE_SIZE_MB_DASHSCOPE,
+  MAX_FILE_SIZE_MB_WAN,
   validateImageDimensions,
 } from './video-form/image-constants'
 import { FrameUploadSlot } from './video-form/FrameUploadSlot'
 import { ImageDropZone } from './video-form/ImageDropZone'
 import { ToggleSwitch } from './video-form/ToggleSwitch'
 import { RatioSelector, DurationSlider, ResolutionPills, QuantityPills } from './video-form/OptionControls'
+import { WanI2vInputSection, type WanInputUploads } from './video-form/WanI2vInputSection'
+import { WanR2vInputSection } from './video-form/WanR2vInputSection'
+import { getWanR2vDurationBounds, parseWan27Media, type WanI2vMedia, type WanR2vMedia } from '@/lib/ai/wan-video-inputs'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { classifySeedance25InputTier } from '@/lib/ai/ai-video-providers'
 
@@ -40,6 +44,36 @@ interface VideoGeneratorFormProps {
 
 export interface VideoGeneratorFormHandle {
   focusPrompt: () => void
+}
+
+export async function uploadHappyHorseReferenceImage(file: File): Promise<string> {
+  if (file.size > HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB * 1024 * 1024) {
+    throw new Error(`Image must be ${HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB} MB or smaller`)
+  }
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    throw new Error('Image must be JPEG, PNG, or WebP')
+  }
+  const signRes = await fetch('/api/ai-videos/upload-frame', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'happyhorse-1.1-r2v',
+      fileSize: file.size,
+      contentType: file.type,
+    }),
+  })
+  if (!signRes.ok) {
+    const data = await signRes.json().catch(() => ({})) as { error?: string }
+    throw new Error(data.error || 'Failed to start image upload')
+  }
+  const { signedUrl, publicUrl } = await signRes.json() as { signedUrl: string; publicUrl: string }
+  const uploadRes = await fetch(signedUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': file.type },
+    body: file,
+  })
+  if (!uploadRes.ok) throw new Error('Direct image upload failed')
+  return publicUrl
 }
 
 /**
@@ -94,6 +128,10 @@ export function requestHasFirstFrame(references: UploadedReference[]): boolean {
   return references.some(reference => reference.role === 'first_frame')
 }
 
+function hasWanI2vVisualAnchor(media: WanI2vMedia[]): boolean {
+  return media.some(item => item.type === 'first_frame' || item.type === 'first_clip')
+}
+
 // ── Main Component ───────────────────────────────────────────
 
 export const VideoGeneratorForm = forwardRef<VideoGeneratorFormHandle, VideoGeneratorFormProps>(
@@ -125,6 +163,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   // I2V image upload
   const [i2vImageUrl, setI2vImageUrl] = useState<string | null>(null)
   const [isUploadingI2v, setIsUploadingI2v] = useState(false)
+
+  // Visible Wan 2.7 models submit and restore the canonical typed media contract directly.
+  const [wanI2vMedia, setWanI2vMedia] = useState<WanI2vMedia[]>([])
+  const [wanR2vMedia, setWanR2vMedia] = useState<WanR2vMedia[]>([])
+  const [wanUploadCount, setWanUploadCount] = useState(0)
+  const isUploadingWanMedia = wanUploadCount > 0
 
   // R2V reference images (up to 5)
   const [r2vImageUrls, setR2vImageUrls] = useState<string[]>([])
@@ -185,7 +229,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const lockedRatio = lockedRatioForRequest(selectedModelId, s2References)
   const isI2V = 'requiresImage' in modelConfig && modelConfig.requiresImage === true
   const isR2V = 'requiresReferences' in modelConfig && modelConfig.requiresReferences === true
+  const isHappyHorseR2V = selectedModelId === 'happyhorse-1.1-r2v'
+  const r2vMaxReferences = isHappyHorseR2V ? HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES : 5
   const supportsAudio = 'supportsAudio' in modelConfig && modelConfig.supportsAudio === true
+  const hasWan27InputContract = 'wan27InputContract' in modelConfig && modelConfig.wan27InputContract === true
   // Kling capability flags (R12: config-driven, never model-ID comparisons). Provider-scoped
   // because seedance-2-0 also declares supportsFirstLastFrame but renders its own zone.
   const isKlingProvider = modelConfig.provider === 'kling'
@@ -199,6 +246,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     setFirstFrameUrl(null)
     setLastFrameUrl(null)
     setI2vImageUrl(null)
+    setWanI2vMedia([])
+    setWanR2vMedia([])
     setR2vImageUrls([])
     setR2vVideoUrl(null)
     setR2vVideoDurationSec(null)
@@ -264,10 +313,27 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       if (typeof prefillData.options?.motionVideoUrl === 'string') setMotionVideoUrl(prefillData.options.motionVideoUrl)
       if (typeof prefillData.options?.motionImageUrl === 'string') setMotionImageUrl(prefillData.options.motionImageUrl)
       if (typeof prefillData.options?.motionVideoDurationSec === 'number') setMotionVideoDurationSec(prefillData.options.motionVideoDurationSec)
-      // I2V
-      if (prefillData.options?.imgUrl) setI2vImageUrl(prefillData.options.imgUrl as string)
-      // R2V
-      if (Array.isArray(prefillData.options?.media)) {
+      const prefillModel = prefillData.model && prefillData.model in AI_VIDEO_MODELS
+        ? AI_VIDEO_MODELS[prefillData.model as ModelId]
+        : undefined
+      const prefillUsesWan27Contract = Boolean(prefillModel && 'wan27InputContract' in prefillModel && prefillModel.wan27InputContract)
+      if (prefillUsesWan27Contract && Array.isArray(prefillData.options?.media)) {
+        const kind = prefillModel && 'requiresImage' in prefillModel && prefillModel.requiresImage ? 'i2v' : 'r2v'
+        const parsed = parseWan27Media(kind, prefillData.options.media)
+        if (parsed.ok) {
+          if (kind === 'i2v') setWanI2vMedia(parsed.media as WanI2vMedia[])
+          else setWanR2vMedia(parsed.media as WanR2vMedia[])
+        }
+      }
+      // Legacy Wan I2V rows only stored imgUrl. Restore it as a first frame, never as an
+      // anonymous URL, so the visible typed section can submit the same semantic role.
+      if (prefillUsesWan27Contract && prefillModel && 'requiresImage' in prefillModel && prefillModel.requiresImage && typeof prefillData.options?.imgUrl === 'string') {
+        setWanI2vMedia([{ type: 'first_frame', url: prefillData.options.imgUrl, name: 'image (retry)' }])
+      } else if (prefillData.options?.imgUrl) {
+        setI2vImageUrl(prefillData.options.imgUrl as string)
+      }
+      // Hidden Wan 3.0 R2V continues to use its legacy state and controls unchanged.
+      if (!prefillUsesWan27Contract && Array.isArray(prefillData.options?.media)) {
         const media = prefillData.options.media as Array<{ type?: string; url: string; durationSec?: number }>
         setR2vImageUrls(media.filter(m => m.type !== 'video' && m.type !== 'reference_video').map(m => m.url))
         const video = media.find(m => m.type === 'video' || m.type === 'reference_video')
@@ -318,7 +384,20 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const isDashScopeModel = modelConfig.provider === 'dashscope'
   const isGoogleModel = modelConfig.provider === 'google'
   const isGoogleEdit = isGoogleModel && geminiMode === 'edit'
-  const maxFileSizeMB = isDashScopeModel ? MAX_FILE_SIZE_MB_DASHSCOPE : MAX_FILE_SIZE_MB_BYTEPLUS
+  const maxFileSizeMB = isHappyHorseR2V
+    ? HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB
+    : hasWan27InputContract ? MAX_FILE_SIZE_MB_WAN
+      : isDashScopeModel ? MAX_FILE_SIZE_MB_DASHSCOPE : MAX_FILE_SIZE_MB_BYTEPLUS
+
+  const wanR2vDurationBounds = hasWan27InputContract && isR2V
+    ? getWanR2vDurationBounds(wanR2vMedia)
+    : undefined
+
+  useEffect(() => {
+    if (!wanR2vDurationBounds || Number(options.duration ?? 5) <= wanR2vDurationBounds.max) return
+    toast.info('Reference video added: duration was reduced to 10 seconds.')
+    setOptions(current => ({ ...current, duration: wanR2vDurationBounds.max }))
+  }, [options.duration, wanR2vDurationBounds])
 
   // Multi-file upload handler for ImageDropZone (I2V + R2V + Kling refs)
   async function handleMultiFileUpload(slot: 'i2v' | 'r2v' | 'gimg' | 'kref', files: File[]) {
@@ -349,19 +428,30 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       : setIsUploadingR2v
     setUploading(true)
     try {
-      const formData = new FormData()
-      formData.append('file', file)
-      const res = await fetch('/api/ai-videos/upload-frame', { method: 'POST', body: formData })
-      if (!res.ok) {
-        if (res.status === 413) {
-          toast.error(`Image too large (${(file.size / 1024 / 1024).toFixed(1)}MB). Maximum is 4MB. Resize or compress the image.`)
+      let url: string
+      if (slot === 'r2v' && isHappyHorseR2V) {
+        try {
+          url = await uploadHappyHorseReferenceImage(file)
+        } catch (error) {
+          toast.error(error instanceof Error ? error.message : 'Failed to upload image')
           return
         }
-        const { error } = await res.json().catch(() => ({ error: 'Upload failed' }))
-        toast.error(error ?? 'Failed to upload image')
-        return
+      } else {
+        const formData = new FormData()
+        formData.append('file', file)
+        const res = await fetch('/api/ai-videos/upload-frame', { method: 'POST', body: formData })
+        if (!res.ok) {
+          if (res.status === 413) {
+            toast.error(`Image too large (${(file.size / 1024 / 1024).toFixed(1)}MB). Maximum is 4MB. Resize or compress the image.`)
+            return
+          }
+          const { error } = await res.json().catch(() => ({ error: 'Upload failed' }))
+          toast.error(error ?? 'Failed to upload image')
+          return
+        }
+        const data = await res.json() as { url: string }
+        url = data.url
       }
-      const { url } = await res.json()
       if (slot === 'first') setFirstFrameUrl(url)
       else if (slot === 'last') setLastFrameUrl(url)
       else if (slot === 'i2v') setI2vImageUrl(url)
@@ -403,6 +493,87 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       await new Promise(r => setTimeout(r, 800 * attempt)) // transient 5xx → back off + retry
     }
     return null
+  }
+
+  async function readMediaDuration(file: File, element: 'audio' | 'video'): Promise<number | undefined> {
+    return new Promise((resolve) => {
+      const objectUrl = URL.createObjectURL(file)
+      const media = document.createElement(element)
+      media.preload = 'metadata'
+      media.onloadedmetadata = () => {
+        URL.revokeObjectURL(objectUrl)
+        resolve(Number.isFinite(media.duration) ? media.duration : undefined)
+      }
+      media.onerror = () => {
+        URL.revokeObjectURL(objectUrl)
+        resolve(undefined)
+      }
+      media.src = objectUrl
+    })
+  }
+
+  const wanUploads: WanInputUploads = {
+    image: async (file) => {
+      setWanUploadCount(count => count + 1)
+      try {
+        if (file.size > maxFileSizeMB * 1024 * 1024) {
+          toast.error(`Image is too large. Maximum file size is ${maxFileSizeMB} MB.`)
+          throw new Error('Image too large')
+        }
+        const { valid, error } = await validateImageDimensions(file)
+        if (!valid) {
+          toast.error(error ?? 'Invalid image dimensions')
+          throw new Error('Invalid image dimensions')
+        }
+        const formData = new FormData()
+        formData.append('file', file)
+        const res = await fetch('/api/ai-videos/upload-frame', { method: 'POST', body: formData })
+        if (!res.ok) {
+          const { error: message } = await res.json().catch(() => ({ error: 'Upload failed' }))
+          toast.error(message ?? 'Failed to upload image')
+          throw new Error(message ?? 'Upload failed')
+        }
+        const { url } = await res.json()
+        return { url, name: file.name }
+      } finally {
+        setWanUploadCount(count => Math.max(0, count - 1))
+      }
+    },
+    video: async (file) => {
+      setWanUploadCount(count => count + 1)
+      try {
+        const [url, durationSec] = await Promise.all([uploadVideoViaSignedUrl(file), readMediaDuration(file, 'video')])
+        if (!url) throw new Error('Video upload failed')
+        return { url, name: file.name, ...(durationSec !== undefined && { durationSec }) }
+      } finally {
+        setWanUploadCount(count => Math.max(0, count - 1))
+      }
+    },
+    audio: async (file) => {
+      if (file.size > 15 * 1024 * 1024) {
+        toast.error('Audio file is too large. Maximum is 15 MB.')
+        throw new Error('Audio too large')
+      }
+      if (!['audio/mpeg', 'audio/wav', 'audio/x-wav'].includes(file.type)) {
+        toast.error('Audio must be WAV or MP3.')
+        throw new Error('Invalid audio type')
+      }
+      setWanUploadCount(count => count + 1)
+      try {
+        const formData = new FormData()
+        formData.append('file', file)
+        const res = await fetch('/api/ai-videos/upload-audio', { method: 'POST', body: formData })
+        if (!res.ok) {
+          const { error } = await res.json().catch(() => ({ error: 'Upload failed' }))
+          toast.error(error ?? 'Failed to upload audio')
+          throw new Error(error ?? 'Upload failed')
+        }
+        const [{ url }, durationSec] = await Promise.all([res.json(), readMediaDuration(file, 'audio')])
+        return { url, name: file.name, ...(durationSec !== undefined && { durationSec }) }
+      } finally {
+        setWanUploadCount(count => Math.max(0, count - 1))
+      }
+    },
   }
 
   // Gemini edit: upload a video via the shared signed-URL flow
@@ -532,16 +703,24 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (isSubmitting || isImportingReference || promptLength === 0 || promptLength > maxPromptChars) return
-    if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingR2vVideo || isUploadingAudio || isUploadingGemini || isUploadingEditVideo || isUploadingKlingRef || isUploadingMotionVideo || isUploadingMotionImage) return
+    if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingR2vVideo || isUploadingWanMedia || isUploadingAudio || isUploadingGemini || isUploadingEditVideo || isUploadingKlingRef || isUploadingMotionVideo || isUploadingMotionImage) return
 
     // I2V requires an image
-    if (isI2V && !i2vImageUrl) {
+    if (isI2V && hasWan27InputContract && !hasWanI2vVisualAnchor(wanI2vMedia)) {
+      toast.error('Please upload a start image or video to continue.')
+      return
+    }
+    if (isI2V && !hasWan27InputContract && !i2vImageUrl) {
       toast.error('Please upload an image to animate.')
       return
     }
 
     // R2V requires at least one reference
-    if (isR2V && r2vImageUrls.length === 0 && !r2vVideoUrl) {
+    if (isR2V && hasWan27InputContract && !wanR2vMedia.some(item => item.type === 'reference_image' || item.type === 'reference_video')) {
+      toast.error('Please upload at least one reference image or video.')
+      return
+    }
+    if (isR2V && !hasWan27InputContract && r2vImageUrls.length === 0 && !r2vVideoUrl) {
       toast.error('Please upload at least one reference image or video.')
       return
     }
@@ -612,12 +791,16 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     }
 
     // I2V image
-    if (isI2V && i2vImageUrl) {
+    if (isI2V && hasWan27InputContract) {
+      submitOptions.media = wanI2vMedia
+    } else if (isI2V && i2vImageUrl) {
       submitOptions.imgUrl = i2vImageUrl
     }
 
     // R2V references
-    if (isR2V && r2vImageUrls.length > 0) {
+    if (isR2V && hasWan27InputContract) {
+      submitOptions.media = wanR2vMedia
+    } else if (isR2V && r2vImageUrls.length > 0) {
       submitOptions.media = r2vImageUrls.map((url, i) => ({ type: 'image', url, name: `ref_${i + 1}.jpg` }))
     }
     if (selectedModelId === 'wan3.0-r2v' && r2vVideoUrl && r2vVideoDurationSec) {
@@ -636,7 +819,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     // Billed duration: 10 for generate, the source clip's length for edit
     if (isGoogleModel) submitOptions.duration = durationSec
 
-    // Audio (T2V + I2V)
+    // T2V audio is a soundtrack. Wan I2V driving audio is represented by typed media above.
     if (audioUrl && supportsAudio) {
       submitOptions.audioUrl = audioUrl
     }
@@ -823,6 +1006,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             isGoogleEdit ? 'Make the mirror ripple when she touches it. Keep everything else the same...'
             : klingMotion ? 'A man in an emerald green suit, dancing in a sunlit plaza, palm trees behind... (motion comes from your video)'
             : isI2V ? 'The subject slowly turns to face the camera, hair blowing in the wind...'
+            : isR2V && hasWan27InputContract ? 'Image 1, the orange cat, walks through a rainy neon street. Slow tracking shot.'
             : isR2V ? 'The character walks through a neon-lit cyberpunk street at night...'
             : isGoogleModel ? 'A cinematic aerial push-in over a newsroom at night, warm light, ambient hum — single unbroken shot...'
             : isKlingProvider ? 'One continuous take: a young chef in a white apron plates a dish in a warm bistro kitchen, camera slowly pushing in...'
@@ -850,10 +1034,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           maxLength={maxPromptChars + 100}
         />
 
-        {/* Enhance prompt button — Seedance + Kling (Wan uses DashScope's native prompt_extend).
-            Kling gets its own model-aware system prompt server-side: single-continuous-take
-            rules for 3.0/Turbo/Omni, wardrobe/scene-only rules for Motion Control. */}
-        {(isSeedance || isSeedance2Model || isKlingProvider) && prompt.trim().length > 0 && (() => {
+        {prompt.trim().length > 0 && !selectedModelId.startsWith('wan') && (() => {
           const mediaRefsBlockEnhance = mediaReferencesBlockEnhance(selectedModelId, s2References)
           return (
             <div className="flex items-center justify-end gap-2 mt-2">
@@ -905,7 +1086,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       {/* ── Settings ── */}
       <div className="px-6 py-5 space-y-4">
         {/* I2V: Image upload (required) — drag-and-drop */}
-        {isI2V && (
+        {isI2V && hasWan27InputContract && (
+          <WanI2vInputSection media={wanI2vMedia} onChange={setWanI2vMedia} uploads={wanUploads} />
+        )}
+
+        {isI2V && !hasWan27InputContract && (
           <div>
             <label className="text-xs text-muted-foreground mb-2 block">
               Source image <span className="text-destructive">*</span>
@@ -923,19 +1108,23 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         )}
 
         {/* R2V: reference images, plus one billed video reference for WAN 3.0. */}
-        {isR2V && (
+        {isR2V && hasWan27InputContract && (
+          <WanR2vInputSection media={wanR2vMedia} onChange={setWanR2vMedia} uploads={wanUploads} />
+        )}
+
+        {isR2V && !hasWan27InputContract && (
           <div>
             <label className="text-xs text-muted-foreground mb-2 block">
               Reference images <span className="text-destructive">*</span>
             </label>
             <ImageDropZone
               urls={r2vImageUrls}
-              maxFiles={5}
+              maxFiles={r2vMaxReferences}
               isUploading={isUploadingR2v}
               onUpload={(files) => handleMultiFileUpload('r2v', files)}
               onClear={(i) => setR2vImageUrls(prev => prev.filter((_, j) => j !== i))}
               maxSizeMB={maxFileSizeMB}
-              helpText="Upload 1–5 reference images for character-consistent generation."
+              helpText={`Upload 1–${r2vMaxReferences} reference images for character-consistent generation.`}
             />
             {selectedModelId === 'wan3.0-r2v' && (
               <div className="mt-3">
@@ -1232,7 +1421,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         )}
         {hasDuration && !isGoogleModel && !klingMotion && (
           <DurationSlider
-            option={modelOptions.duration}
+            option={wanR2vDurationBounds ? { ...modelOptions.duration, ...wanR2vDurationBounds } : modelOptions.duration}
             value={durationSec}
             onChange={(v) => handleOptionChange('duration', v)}
           />
@@ -1338,10 +1527,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                 </div>
               )}
 
-              {supportsAudio && (
+              {supportsAudio && !(isI2V && hasWan27InputContract) && (
                 <div>
-                  <label className="mb-1.5 block text-xs text-muted-foreground">Custom audio track</label>
-                  <p className="mb-2 text-[10px] text-muted-foreground/60">WAV or MP3, max 15 MB. Replaces AI-generated audio.</p>
+                  <label className="mb-1.5 block text-xs text-muted-foreground">Custom soundtrack</label>
+                  <p className="mb-2 text-[10px] text-muted-foreground/60">WAV or MP3, 2–30s. Replaces automatically generated audio.</p>
 
                   {audioUrl ? (
                     <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2">
@@ -1433,12 +1622,15 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             isUploadingI2v ||
             isUploadingR2v ||
             isUploadingR2vVideo ||
+            isUploadingWanMedia ||
             isUploadingAudio ||
             isUploadingGemini ||
             isUploadingEditVideo ||
             (isGoogleEdit && !geminiEditVideoUrl) ||
-            (isI2V && !i2vImageUrl) ||
-            (isR2V && r2vImageUrls.length === 0 && !r2vVideoUrl) ||
+            (isI2V && hasWan27InputContract && !hasWanI2vVisualAnchor(wanI2vMedia)) ||
+            (isI2V && !hasWan27InputContract && !i2vImageUrl) ||
+            (isR2V && hasWan27InputContract && !wanR2vMedia.some(item => item.type === 'reference_image' || item.type === 'reference_video')) ||
+            (isR2V && !hasWan27InputContract && r2vImageUrls.length === 0 && !r2vVideoUrl) ||
             availableSlots === 0
           }
           className="w-full gap-1.5 rounded-xl lg:rounded-sm"

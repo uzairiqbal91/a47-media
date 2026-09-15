@@ -5,6 +5,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import * as imagePreparation from '@/lib/ai/ai-image-auto-references'
 import {
   prepareAutoVideoRouterMedia,
+  verifyHappyHorseR2VImages,
   verifyAutoVideoUploads,
 } from '@/lib/ai/ai-video-auto-media'
 
@@ -168,6 +169,50 @@ describe('verifyAutoVideoUploads', () => {
       expect((await verifyAutoVideoUploads(store.client, USER, refs)).ok).toBe(false)
     }
     expect(store.from).not.toHaveBeenCalled()
+  })
+})
+
+describe('verifyHappyHorseR2VImages', () => {
+  it('accepts decoded owned images and rejects authoritative storage drift', async () => {
+    const valid = await png(300, 300)
+    const validStore = storage({ [key()]: { bytes: valid, mime: 'image/png' } })
+    expect(await verifyHappyHorseR2VImages(validStore.client, USER, [
+      { type: 'image', url: reference('image').url },
+    ])).toEqual({ ok: true })
+
+    const oversized = storage({ [key()]: { bytes: valid, mime: 'image/png', size: 20 * 1024 * 1024 + 1 } })
+    expect(await verifyHappyHorseR2VImages(oversized.client, USER, [
+      { type: 'image', url: reference('image').url },
+    ])).toEqual({ ok: false, reason: 'invalid_metadata' })
+    expect(oversized.download).not.toHaveBeenCalled()
+
+    const wrongMime = storage({ [key()]: { bytes: valid, mime: 'video/mp4' } })
+    expect(await verifyHappyHorseR2VImages(wrongMime.client, USER, [
+      { type: 'image', url: reference('image').url },
+    ])).toEqual({ ok: false, reason: 'invalid_metadata' })
+
+    const corrupt = storage({ [key()]: { bytes: Buffer.from('not an image'), mime: 'image/png' } })
+    expect(await verifyHappyHorseR2VImages(corrupt.client, USER, [
+      { type: 'image', url: reference('image').url },
+    ])).toEqual({ ok: false, reason: 'invalid_image' })
+  })
+
+  it('accepts an image above the generic decoder ceiling when it is within the UI 6000px bounds', async () => {
+    const large = await png(4097, 4097)
+    const store = storage({ [key()]: { bytes: large, mime: 'image/png' } })
+
+    expect(await verifyHappyHorseR2VImages(store.client, USER, [
+      { type: 'image', url: reference('image').url },
+    ])).toEqual({ ok: true })
+  })
+
+  it('decodes a repeated storage path only once per submission', async () => {
+    const valid = await png(300, 300)
+    const store = storage({ [key()]: { bytes: valid, mime: 'image/png' } })
+    const image = { type: 'image', url: reference('image').url }
+
+    expect(await verifyHappyHorseR2VImages(store.client, USER, [image, image])).toEqual({ ok: true })
+    expect(store.download).toHaveBeenCalledOnce()
   })
 })
 
