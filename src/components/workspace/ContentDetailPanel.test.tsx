@@ -922,6 +922,138 @@ describe('ContentDetailPanel carousel review', () => {
     expect(screen.queryByRole('button', { name: /pptx/i })).not.toBeInTheDocument()
   })
 
+  it('names which slides are not fully editable in a partial Canva export', async () => {
+    const detail = carouselDetailResponse()
+    detail.renderVariants = [{
+      id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
+      imageUrls: ['https://example.com/ai-1.png', 'https://example.com/ai-2.png', 'https://example.com/ai-3.png'],
+      qaSnapshot: detail.carouselQa, renderMetadata: {},
+      model: 'gpt-image-2', promptVersion: 'v4', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+    }]
+    global.fetch = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
+      if (url.endsWith('/export-canva')) {
+        return new Response(JSON.stringify({
+          classification: 'partial',
+          reasonCodes: ['clean_source_photo_missing'],
+          slideIssues: [
+            { slide: 2, issues: ['whole_slide_flattened'] },
+            { slide: 3, issues: ['text_kept_as_image', 'not_a_known_issue'] },
+          ],
+        }), { status: 200 })
+      }
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+
+    expect(await screen.findByText('2 slides won’t be fully editable in Canva')).toBeInTheDocument()
+    expect(document.querySelector('[data-slide-issue="2"]')).toHaveTextContent('Slide 2: The slide is one flat picture with the words baked in, so those words can’t be edited in Canva.')
+    expect(document.querySelector('[data-slide-issue="3"]')).toHaveTextContent('Slide 3: The headline is part of the picture, not a text box.')
+    expect(screen.getByText('The other slide is fully editable.')).toBeInTheDocument()
+    expect(screen.queryByText(/Flattened artwork remains/)).not.toBeInTheDocument()
+  })
+
+  it('does not warn when a partial Canva export only lacks a logo or nudged a text box', async () => {
+    const detail = carouselDetailResponse()
+    detail.renderVariants = [{
+      id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
+      imageUrls: ['https://example.com/ai-1.png', 'https://example.com/ai-2.png'],
+      qaSnapshot: detail.carouselQa, renderMetadata: {},
+      model: 'gpt-image-2', promptVersion: 'v4', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+    }]
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
+      if (url.endsWith('/export-canva') && !init) {
+        return new Response(JSON.stringify({
+          classification: 'partial',
+          reasonCodes: ['workspace_logo_missing', 'text_overlap_repaired', 'post_render_reconstruction_partial'],
+          slideIssues: [],
+        }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ error: 'stop' }), { status: 500 })
+    })
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+
+    const download = await screen.findByRole('button', { name: 'Download Canva export' })
+    await waitFor(() => expect(download).toBeEnabled())
+    expect(screen.getByText('No logo was added because this workspace doesn’t have one saved yet.')).toBeInTheDocument()
+    expect(screen.queryByText(/won’t be fully editable/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/baked in/)).not.toBeInTheDocument()
+
+    // The server still classifies it partial, so the download must keep asking for the partial file.
+    fireEvent.click(download)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      '/api/content-feed/co-1/render-variants/variant-ai/export-canva?allowPartial=1',
+      { method: 'POST', headers: { Accept: 'application/json' } },
+    ))
+  })
+
+  it('shows one message when every slide has the same Canva export problem', async () => {
+    const detail = carouselDetailResponse()
+    detail.renderVariants = [{
+      id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
+      imageUrls: ['https://example.com/ai-1.png', 'https://example.com/ai-2.png', 'https://example.com/ai-3.png'],
+      qaSnapshot: detail.carouselQa, renderMetadata: {},
+      model: 'gpt-image-2', promptVersion: 'v4', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+    }]
+    global.fetch = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
+      if (url.endsWith('/export-canva')) {
+        return new Response(JSON.stringify({
+          classification: 'partial',
+          reasonCodes: ['clean_source_photo_missing'],
+          slideIssues: [1, 2, 3].map((slide) => ({ slide, issues: ['whole_slide_flattened'] })),
+        }), { status: 200 })
+      }
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+
+    expect(await screen.findByText('None of the 3 slides will be fully editable in Canva')).toBeInTheDocument()
+    expect(screen.getByText(/^Each slide is one flat picture with the words baked in, so those words can’t be edited in Canva\.$/)).toBeInTheDocument()
+    expect(screen.getByText('To get editable text, open Advanced options, set Method to Layered, and render again.')).toBeInTheDocument()
+    expect(document.querySelectorAll('[data-slide-issue]')).toHaveLength(1)
+  })
+
+  it('asks for a closer look instead of claiming slides are uneditable when only fidelity notices apply', async () => {
+    const detail = carouselDetailResponse()
+    detail.renderVariants = [{
+      id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
+      imageUrls: ['https://example.com/ai-1.png', 'https://example.com/ai-2.png', 'https://example.com/ai-3.png'],
+      qaSnapshot: detail.carouselQa, renderMetadata: {},
+      model: 'gpt-image-2', promptVersion: 'v4', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+    }]
+    global.fetch = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
+      if (url.endsWith('/export-canva')) {
+        return new Response(JSON.stringify({
+          classification: 'partial',
+          reasonCodes: ['post_render_reconstruction_partial'],
+          slideIssues: [
+            { slide: 1, issues: ['artwork_changed'] },
+            { slide: 3, issues: ['background_traces', 'text_style_changed'] },
+          ],
+        }), { status: 200 })
+      }
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+
+    expect(await screen.findByText('2 slides need a closer look in Canva')).toBeInTheDocument()
+    expect(screen.queryByText(/won’t be fully editable/)).not.toBeInTheDocument()
+    expect(document.querySelector('[data-slide-issue="1"]')).toHaveTextContent('Slide 1: Part of the picture was repainted or may be cut off.')
+    expect(document.querySelector('[data-slide-issue="3"]')).toHaveTextContent('uses the closest matching font')
+  })
+
   it('keeps downloading a binary PPTX from an older route during rollout', async () => {
     const detail = carouselDetailResponse()
     detail.renderVariants = [{

@@ -8,12 +8,16 @@ import {
   parseAIResponse,
 } from '@/lib/ai/openrouter'
 import {
+  carouselArtworkBoxes,
+  compositeGeneratedRegions,
   createDeterministicCarouselPatch,
+  isCarouselArtworkMark,
   type CarouselCleanPlateBox,
 } from './create-carousel-clean-plate'
 import {
   extractCarouselMediaAlpha,
   type CarouselMediaAlphaDiagnostics,
+  type CarouselMediaAlphaResult,
 } from './extract-carousel-media-alpha'
 import type { ReferenceSlideAnalysis } from './eval/carousel-reference-analysis'
 
@@ -23,6 +27,12 @@ const MIN_MEDIA_AREA = 0.035
 const MAX_MEDIA_AREA = 0.82
 const MIN_CONFIDENCE = 0.76
 const MAX_REQUIRED_OVERLAP = 0.12
+// A cutout covering a quarter of a box edge that is not the slide edge suggests the detected box
+// stops short of the artwork. The box is widened on those sides once; the slide is flagged only if
+// the widened cutout still runs into its new edge.
+const EDGE_CLIP_MIN_CONTACT = 0.25
+const EDGE_CLIP_PAD_RATIO = 0.25
+const CANVAS_EDGE_TOLERANCE = 0.005
 
 const candidateSchema = z.object({
   found: z.boolean(),
@@ -76,9 +86,12 @@ function intersectionArea(left: CarouselCleanPlateBox, right: CarouselCleanPlate
   return width * height
 }
 
-function requiredEditableComponents(analysis: ReferenceSlideAnalysis) {
+function requiredEditableComponents(analysis: ReferenceSlideAnalysis, candidateBox: CarouselCleanPlateBox) {
+  // Marks printed inside the picture travel with the picture; they are not copy to keep editable.
+  const artworkBoxes = [...carouselArtworkBoxes(analysis), candidateBox]
   return analysis.components.filter((component) =>
-    component.evidence.confidence >= 0.62
+    !isCarouselArtworkMark(component, artworkBoxes)
+    && component.evidence.confidence >= 0.62
     && (component.role === 'headline'
       || component.role === 'body'
       || component.role === 'logo'
@@ -158,7 +171,7 @@ function rejectionReason(
   if (candidate.box.x + candidate.box.width > 1 || candidate.box.y + candidate.box.height > 1) {
     return 'media_region_out_of_bounds'
   }
-  const overlapsRequiredCopy = requiredEditableComponents(analysis).some((component) => {
+  const overlapsRequiredCopy = requiredEditableComponents(analysis, candidate.box).some((component) => {
     const overlap = intersectionArea(candidate.box, component.box)
     return overlap / Math.max(0.000001, area(component.box)) > MAX_REQUIRED_OVERLAP
   })
@@ -172,6 +185,92 @@ async function cropMedia(source: Buffer, box: CarouselCleanPlateBox): Promise<Bu
   const width = Math.min(WIDTH - left, Math.max(1, Math.ceil(box.width * WIDTH)))
   const height = Math.min(HEIGHT - top, Math.max(1, Math.ceil(box.height * HEIGHT)))
   return sharp(normalized).extract({ left, top, width, height }).png({ compressionLevel: 9 }).toBuffer()
+}
+
+type BoxSide = 'top' | 'right' | 'bottom' | 'left'
+
+function clippedSides(box: CarouselCleanPlateBox, diagnostics: CarouselMediaAlphaDiagnostics): BoxSide[] {
+  const contact = diagnostics.edgeContactBySide
+  if (!contact) return []
+  const atSlideEdge: Record<BoxSide, boolean> = {
+    top: box.y <= CANVAS_EDGE_TOLERANCE,
+    left: box.x <= CANVAS_EDGE_TOLERANCE,
+    bottom: box.y + box.height >= 1 - CANVAS_EDGE_TOLERANCE,
+    right: box.x + box.width >= 1 - CANVAS_EDGE_TOLERANCE,
+  }
+  return (['top', 'right', 'bottom', 'left'] as const)
+    .filter((side) => !atSlideEdge[side] && contact[side] >= EDGE_CLIP_MIN_CONTACT)
+}
+
+function padSides(box: CarouselCleanPlateBox, sides: BoxSide[]): CarouselCleanPlateBox {
+  const padX = box.width * EDGE_CLIP_PAD_RATIO
+  const padY = box.height * EDGE_CLIP_PAD_RATIO
+  const x = sides.includes('left') ? Math.max(0, box.x - padX) : box.x
+  const y = sides.includes('top') ? Math.max(0, box.y - padY) : box.y
+  const right = sides.includes('right') ? Math.min(1, box.x + box.width + padX) : box.x + box.width
+  const bottom = sides.includes('bottom') ? Math.min(1, box.y + box.height + padY) : box.y + box.height
+  return { x, y, width: right - x, height: bottom - y }
+}
+
+interface MediaExtraction {
+  candidate: CarouselPrimaryMediaCandidate
+  base: Buffer
+  opaqueMedia: Buffer
+  alpha: CarouselMediaAlphaResult
+}
+
+async function extractAt(
+  cleanBackground: Buffer,
+  candidate: CarouselPrimaryMediaCandidate,
+  base: Buffer,
+): Promise<MediaExtraction> {
+  const [opaqueMedia, alpha] = await Promise.all([
+    cropMedia(cleanBackground, candidate.box),
+    extractCarouselMediaAlpha({ mediaPresent: cleanBackground, mediaAbsent: base, box: candidate.box }),
+  ])
+  return { candidate, base, opaqueMedia, alpha }
+}
+
+async function extractWithEdgeRecovery(params: {
+  cleanBackground: Buffer
+  candidate: CarouselPrimaryMediaCandidate
+  analysis: ReferenceSlideAnalysis
+  baseFor: (box: CarouselCleanPlateBox) => Promise<Buffer | null>
+  firstBase: Buffer
+}): Promise<{ extraction: MediaExtraction; reasonCodes: string[] }> {
+  const first = await extractAt(params.cleanBackground, params.candidate, params.firstBase)
+  if (first.alpha.status !== 'masked') return { extraction: first, reasonCodes: [first.alpha.reasonCode] }
+  const sides = clippedSides(params.candidate.box, first.alpha.diagnostics)
+  if (sides.length === 0) return { extraction: first, reasonCodes: [] }
+  const padded = { ...params.candidate, box: padSides(params.candidate.box, sides) }
+  if (rejectionReason(padded, params.analysis)) return { extraction: first, reasonCodes: [] }
+  const paddedBase = await params.baseFor(padded.box)
+  if (!paddedBase) return { extraction: first, reasonCodes: [] }
+  const retried = await extractAt(params.cleanBackground, padded, paddedBase)
+  if (retried.alpha.status !== 'masked') return { extraction: first, reasonCodes: [] }
+  return {
+    extraction: retried,
+    reasonCodes: clippedSides(padded.box, retried.alpha.diagnostics).length > 0 ? ['media_edge_clipped'] : [],
+  }
+}
+
+function extractedRecovery(
+  result: { extraction: MediaExtraction; reasonCodes: string[] },
+  baseMethod: 'deterministic_patch' | 'gpt-image-2',
+): CarouselPrimaryMediaRecovery {
+  const { candidate, base, opaqueMedia, alpha } = result.extraction
+  return {
+    status: 'extracted',
+    candidate: alpha.status === 'masked' ? { ...candidate, fit: 'contain' } : candidate,
+    mediaBytes: alpha.status === 'masked' ? alpha.mediaBytes : opaqueMedia,
+    baseBackgroundBytes: base,
+    baseMethod,
+    mediaMethod: alpha.status === 'masked' ? 'alpha_matte' : 'rectangular_crop',
+    alphaDiagnostics: alpha.diagnostics,
+    alphaMaskBytes: alpha.status === 'masked' ? alpha.maskBytes : undefined,
+    alphaHeatmapBytes: alpha.status === 'masked' ? alpha.heatmapBytes : undefined,
+    reasonCodes: result.reasonCodes,
+  }
 }
 
 async function generatedBaseWithoutMedia(params: {
@@ -237,26 +336,17 @@ export async function recoverPrimaryCarouselMediaLayer(params: {
     reasonCodes: detectorFailed ? [rejected, 'media_detector_failed'] : [rejected],
   }
 
-  const deterministic = await createDeterministicCarouselPatch(params.cleanBackground, [candidate.box])
+  const cleanBackground = params.cleanBackground
+  const deterministicFor = (box: CarouselCleanPlateBox) => createDeterministicCarouselPatch(cleanBackground, [box])
+  const deterministic = await deterministicFor(candidate.box)
   if (deterministic) {
-    const opaqueMedia = await cropMedia(params.cleanBackground, candidate.box)
-    const alpha = await extractCarouselMediaAlpha({
-      mediaPresent: params.cleanBackground,
-      mediaAbsent: deterministic,
-      box: candidate.box,
-    })
-    return {
-      status: 'extracted',
-      candidate: alpha.status === 'masked' ? { ...candidate, fit: 'contain' } : candidate,
-      mediaBytes: alpha.status === 'masked' ? alpha.mediaBytes : opaqueMedia,
-      baseBackgroundBytes: deterministic,
-      baseMethod: 'deterministic_patch',
-      mediaMethod: alpha.status === 'masked' ? 'alpha_matte' : 'rectangular_crop',
-      alphaDiagnostics: alpha.diagnostics,
-      alphaMaskBytes: alpha.status === 'masked' ? alpha.maskBytes : undefined,
-      alphaHeatmapBytes: alpha.status === 'masked' ? alpha.heatmapBytes : undefined,
-      reasonCodes: alpha.status === 'fallback' ? [alpha.reasonCode] : [],
-    }
+    return extractedRecovery(await extractWithEdgeRecovery({
+      cleanBackground,
+      candidate,
+      analysis: params.analysis,
+      baseFor: deterministicFor,
+      firstBase: deterministic,
+    }), 'deterministic_patch')
   }
 
   try {
@@ -265,24 +355,16 @@ export async function recoverPrimaryCarouselMediaLayer(params: {
       candidate,
       headline: params.headline,
     })
-    const opaqueMedia = await cropMedia(params.cleanBackground, candidate.box)
-    const alpha = await extractCarouselMediaAlpha({
-      mediaPresent: params.cleanBackground,
-      mediaAbsent: generated,
-      box: candidate.box,
-    })
-    return {
-      status: 'extracted',
-      candidate: alpha.status === 'masked' ? { ...candidate, fit: 'contain' } : candidate,
-      mediaBytes: alpha.status === 'masked' ? alpha.mediaBytes : opaqueMedia,
-      baseBackgroundBytes: generated,
-      baseMethod: 'gpt-image-2',
-      mediaMethod: alpha.status === 'masked' ? 'alpha_matte' : 'rectangular_crop',
-      alphaDiagnostics: alpha.diagnostics,
-      alphaMaskBytes: alpha.status === 'masked' ? alpha.maskBytes : undefined,
-      alphaHeatmapBytes: alpha.status === 'masked' ? alpha.heatmapBytes : undefined,
-      reasonCodes: alpha.status === 'fallback' ? [alpha.reasonCode] : [],
-    }
+    // Only the picture's own rectangle takes generated pixels; the rest of the base stays the clean plate.
+    const generatedFor = (box: CarouselCleanPlateBox) =>
+      compositeGeneratedRegions({ original: cleanBackground, generated, boxes: [box] })
+    return extractedRecovery(await extractWithEdgeRecovery({
+      cleanBackground,
+      candidate,
+      analysis: params.analysis,
+      baseFor: generatedFor,
+      firstBase: await generatedFor(candidate.box),
+    }), 'gpt-image-2')
   } catch {
     return { status: 'fallback', candidate, reasonCodes: ['media_reconstruction_rejected'] }
   }

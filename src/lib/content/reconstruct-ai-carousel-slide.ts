@@ -21,7 +21,11 @@ import {
   type CarouselSafeAreaContract,
   type CarouselTextSlotName,
 } from './carousel-safe-areas'
-import { isNativeCarouselDecoration } from './create-carousel-clean-plate'
+import {
+  carouselArtworkBoxes,
+  isCarouselArtworkMark,
+  isNativeCarouselDecoration,
+} from './create-carousel-clean-plate'
 import type { CarouselFontMatch } from './match-carousel-font'
 import type { CarouselTextReconstruction } from './evaluate-carousel-text-reconstruction'
 
@@ -188,9 +192,12 @@ export function bindDetectedCarouselComponents(
 ): CarouselEditableSourceBinding[] {
   const candidates = fieldCandidates(slide)
   const bindings: CarouselEditableSourceBinding[] = []
+  const artworkBoxes = carouselArtworkBoxes(analysis)
 
   analysis.components.forEach((component, componentIndex) => {
     if (component.role === 'logo' || component.semantic === 'brand_mark') {
+      // An emblem inside a picture stays in the picture; placing the workspace logo there would cover it.
+      if (isCarouselArtworkMark(component, artworkBoxes)) return
       bindings.push({ componentIndex, sourceField: 'logo', confidence: component.evidence.confidence })
       return
     }
