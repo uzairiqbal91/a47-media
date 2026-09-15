@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { AudioLines, ChevronDown, Loader2, Play, Plus, Square, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -51,6 +51,8 @@ function stockVoiceProviderMark(voice: VoiceWithSample | undefined) {
 }
 
 interface VoiceStudioProps {
+  active?: boolean
+  modeSwitcher?: ReactNode
   stockVoices: VoiceWithSample[]
   initialClones: StudioClonedVoice[]
   initialGenerations: AiVoiceGeneration[]
@@ -86,7 +88,7 @@ function isAmbiguousCloneLifecycle(voice: StudioClonedVoice) {
 
 type PendingClone = { id: string; name: string; seenOnServer: boolean }
 
-export function VoiceStudio({ stockVoices, initialClones, initialGenerations, initialDraft }: VoiceStudioProps) {
+export function VoiceStudio({ stockVoices, initialClones, initialGenerations, initialDraft, active = true, modeSwitcher }: VoiceStudioProps) {
   const { balance: availableCredits, refresh: refreshCredits } = useCreditBalance()
   const isPhone = useIsPhoneViewport()
   const firstStock = useMemo<StudioVoiceSelection>(() => ({
@@ -606,6 +608,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
 
   const voiceLibrary = (
     <VoiceLibrary
+      active={active}
       voices={clones}
       pendingClones={pendingCloneList}
       availableCredits={availableCredits}
@@ -894,6 +897,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
     return (
       <>
         <div className="flex mobile-shell-min-height flex-col bg-background text-foreground">
+          {modeSwitcher && <div className="py-3">{modeSwitcher}</div>}
           <div className="sticky top-0 z-10 flex items-center gap-3 border-b border-border bg-background/95 py-3 backdrop-blur-sm">
             <h2 className="font-display text-lg font-semibold text-foreground">My voiceovers</h2>
             {generations.length > 0 && (
@@ -904,7 +908,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
             <VoiceHistoryList generations={visibleGenerations} voices={stockVoices} onDelete={handleDeleteGeneration} showHeading={false} />
           </div>
           <CreationSheet
-            open={creationOpen}
+            open={active && creationOpen}
             onOpenChange={(open) => {
               setCreationOpen(open)
               if (!open) setVoicePickerOpen(false)
@@ -913,7 +917,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
             description="Choose a voice and write the script you want to hear."
             triggerLabel="Create voiceover"
           >
-            {(submit) => <div className="space-y-6">{composerFields}{generateButton(() => submit(handleGenerate))}</div>}
+            {(submit) => <div className="space-y-6">{modeSwitcher}{composerFields}{generateButton(() => submit(handleGenerate))}</div>}
           </CreationSheet>
         </div>
         {backgroundVoiceLibrary}
@@ -927,7 +931,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
         <div className="mx-auto flex h-full min-h-0 w-full max-w-[96rem] gap-4 xl:gap-5">
           <section aria-label="Voice creation controls" className="flex w-[320px] flex-shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] xl:w-[360px]">
             <div className="border-b border-border px-6 py-5">
-              <h2 className="text-xl font-semibold tracking-[-0.02em] text-foreground">Create voiceover</h2>
+              {modeSwitcher ?? <h2 className="text-xl font-semibold tracking-[-0.02em] text-foreground">Create voiceover</h2>}
             </div>
             <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 py-5">{composerFields}</div>
             <div className="flex-shrink-0 border-t border-border px-6 py-4">{generateButton(generateAndToast)}</div>
