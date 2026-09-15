@@ -184,13 +184,58 @@ export function mergeRoutineOffLimitsLines(
   existing: unknown,
   offLimits: OffLimits,
   extra: string | null | undefined,
+  /**
+   * ENG-644 — the client's OWN lines as step 4 now edits them. When given, they replace the kept
+   * lines wholesale: a chip removed on the screen is a rule removed from the book. When absent
+   * (an older caller, or a save that never showed the list), the stored lines are kept as before.
+   */
+  ownLines?: readonly string[],
 ): string[] {
-  const kept = Array.isArray(existing)
+  const kept = ownLines
+    ? ownLines.map((line) => line.trim()).filter((line) => line.length > 0 && !isRoutineOffLimitsLine(line))
+    : Array.isArray(existing)
+      ? existing
+          .filter((line): line is string => typeof line === 'string')
+          .filter((line) => line.trim().length > 0 && !isRoutineOffLimitsLine(line))
+      : []
+  return [...kept, ...routineOffLimitsLines(offLimits, extra)]
+}
+
+/** The client's own `banned_beats` lines: what is stored, minus every line this module wrote. */
+export function ownBannedBeatLines(existing: unknown): string[] {
+  return Array.isArray(existing)
     ? existing
         .filter((line): line is string => typeof line === 'string')
-        .filter((line) => line.trim().length > 0 && !isRoutineOffLimitsLine(line))
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0 && !isRoutineOffLimitsLine(line))
     : []
-  return [...kept, ...routineOffLimitsLines(offLimits, extra)]
+}
+
+/** A chip is one line: bounded, and never a rule this module owns pretending to be the client's. */
+export const BANNED_BEAT_MAX_CHARS = 200
+export const BANNED_BEATS_MAX = 30
+
+/**
+ * ENG-644 — which of the four safeguards the brand book already states in its own words.
+ *
+ * ⚠ CONSERVATIVE, on purpose. A safeguard read as "covered" is shown as a note instead of a switch,
+ * so a match here quietly takes a control off the screen; the ticket's rule is "when unsure, show
+ * the switch". Whole words, the plainest ones a brand book would use for each class, and nothing
+ * that could be a beat rather than a ban ("court" alone is a sports word; "party" is a listing).
+ */
+const COVERED_BY: Readonly<Record<OffLimitsKey, RegExp>> = Object.freeze({
+  war_conflict: /\b(war|wars|warfare|armed conflict|military conflict|terror(?:ism|ist)?)\b/i,
+  politics_elections: /\b(politics|political(?:ly)?|elections?|electoral|partisan)\b/i,
+  religion_beyond_practical: /\b(religion|religious|sectarian)\b/i,
+  private_individuals_crime: /\b(crime|criminal|court cases?|accused|defendants?|suspects?)\b/i,
+})
+
+export function safeguardsCoveredByBrandBook(ownLines: readonly string[]): Set<OffLimitsKey> {
+  const covered = new Set<OffLimitsKey>()
+  for (const key of OFF_LIMITS_KEYS) {
+    if (ownLines.some((line) => COVERED_BY[key].test(line))) covered.add(key)
+  }
+  return covered
 }
 
 /** True when two `banned_beats` lists say the same thing in the same order. */

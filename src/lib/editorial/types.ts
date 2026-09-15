@@ -1026,7 +1026,7 @@ export const weeklyReviewWindowSchema = z
     failure_reasons: z
       .array(z.object({ key: z.string(), count: z.number().int().min(0) }).loose())
       .default([]),
-    /** Which gate turned the most stories away — G1..G6 or `score`. */
+    /** Which gate turned the most stories away — G0..G6 or `score`. */
     rejection_gates: z
       .array(z.object({ key: z.string(), count: z.number().int().min(0) }).loose())
       .default([]),
@@ -1083,6 +1083,12 @@ export const weeklyReviewWindowSchema = z
       })),
     /** True when the plan read hit its cap — the counts below it are a floor, not a total. */
     truncated: z.boolean().default(false),
+    /**
+     * ENG-642 — the region the newest plan in the window was judged under, so the bucket labels
+     * the review reads match the cards it summarises. Null for a window of plans made before the
+     * key existed (every reader treats null as the UAE).
+     */
+    audience_region: z.string().nullable().default(null),
   })
   .loose()
 export type WeeklyReviewWindow = z.infer<typeof weeklyReviewWindowSchema>
@@ -1186,6 +1192,30 @@ export type WeeklyReviewReport = z.infer<typeof weeklyReviewReportSchema>
  * would be indistinguishable in production until a client noticed their card arriving at the wrong
  * hour. `routine-defaults-match-the-migration` in `__tests__/types.test.ts` pins the pair.
  */
+/**
+ * ENG-645 (U7) — the most pieces a routine may ask for in a day, weekday or weekend.
+ *
+ * MEASURED, not chosen. Andre's decision was 1–20 for every brand, and the database allows 20
+ * (`20260915_01_editorial_routines_twenty_pieces.sql`). The morning answers in ONE model call under
+ * `MORNING_TIMEOUT_MS` (90 s) with no second attempt on a timeout, and on Fintech Futures
+ * (2026-09-14, claude-sonnet-5, effort low) the answer ran at ≈ 104 output tokens/s with ≈ 175 tokens
+ * per item and reasoning that grows with the ask (0.9k at 2, 2.7k at 10, 3.4k at 20). A day with
+ * twenty stories that all clear the bar projects to ≈ 9.8k tokens ≈ 94 s: a lost morning. Ten
+ * projects to ≈ 71 s. So ten is the ceiling until a prompt or throughput change is measured again;
+ * raising it is this constant plus a measurement recorded on the ticket, not a migration.
+ *
+ * Every limit on the number reads THIS: the setup screen, the interview route, the PATCH schema,
+ * and the number of posting times the screen offers (one slot per piece).
+ */
+export const MAX_PIECES_PER_DAY = 10
+
+/**
+ * ENG-645 — what one trend scan costs, per platform, in credits. Charged in
+ * `morning-pack-loader.ts` and quoted by the setup screen's "≈ N credits/day"; one name so the
+ * quote cannot drift from the charge.
+ */
+export const TREND_SCAN_CREDITS = 1
+
 export const ROUTINE_DEFAULTS = Object.freeze({
   timezone: 'Asia/Dubai',
   morning_time: '08:30',
@@ -1307,10 +1337,11 @@ export const routinePatchSchema = z
     timezone: ianaTimezoneSchema.optional(),
     morning_time: timeOfDaySchema.optional(),
     deadline_time: timeOfDaySchema.optional(),
-    slot_times: z.array(timeOfDaySchema).min(1).max(8).optional(),
-    max_pieces: z.number().int().min(1).max(4).optional(),
-    silence_cap: z.number().int().min(0).max(4).optional(),
-    weekend_max_pieces: z.number().int().min(0).max(4).optional(),
+    // One slot per piece, so the slot list is bounded by the same number as the pieces.
+    slot_times: z.array(timeOfDaySchema).min(1).max(MAX_PIECES_PER_DAY).optional(),
+    max_pieces: z.number().int().min(1).max(MAX_PIECES_PER_DAY).optional(),
+    silence_cap: z.number().int().min(0).max(MAX_PIECES_PER_DAY).optional(),
+    weekend_max_pieces: z.number().int().min(0).max(MAX_PIECES_PER_DAY).optional(),
     // ENG-641 — the client's answer to "who is this for, and where". `null` clears it back to the
     // inference; absent leaves it alone, like every other key here.
     audience_label: z.string().trim().min(1).max(AUDIENCE_LABEL_MAX_CHARS).nullable().optional(),

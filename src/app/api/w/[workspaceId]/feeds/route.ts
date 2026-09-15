@@ -43,7 +43,7 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { FEED_TIERS } from '@/lib/feed/sources'
-import { addWorkspaceFeed, listWorkspaceFeeds } from '@/lib/feed/workspace-feeds'
+import { addWorkspaceFeed, listWorkspaceFeeds, recordFeedAddRefusal } from '@/lib/feed/workspace-feeds'
 import { ROUTINE_FEED_SUGGESTIONS } from '@/lib/feed/routine-feed-suggestions'
 
 export const dynamic = 'force-dynamic'
@@ -155,6 +155,9 @@ export async function POST(req: NextRequest, { params }: Params) {
     // is a client deciding whether to paste a different link, and a bare status code tells them
     // nothing about which.
     const status = result.code === 'store_failed' ? 500 : 422
+    // ENG-646 — counted (host + code, never the address) so "how often does a pasted site still
+    // fail" has an answer when the front-page reader's turn comes. Never fails the response.
+    await recordFeedAddRefusal(actor.client, { workspaceId, feedUrl: parsed.data.feedUrl, code: result.code })
     return NextResponse.json({ error: result.reason, code: result.code }, { status })
   }
 

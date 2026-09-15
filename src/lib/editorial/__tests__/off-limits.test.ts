@@ -16,6 +16,8 @@ import {
   isRoutineOffLimitsLine,
   mergeRoutineOffLimitsLines,
   normalizeOffLimitsExtra,
+  ownBannedBeatLines,
+  safeguardsCoveredByBrandBook,
   readRoutineOffLimitsExtra,
   routineOffLimitsLines,
   sameBannedBeats,
@@ -163,5 +165,37 @@ describe('sameBannedBeats', () => {
   it('is what stops an unchanged save bumping the guideline version', () => {
     const merged = mergeRoutineOffLimitsLines(['house rule'], ALL_ON, null)
     expect(sameBannedBeats(merged, mergeRoutineOffLimitsLines(merged, ALL_ON, null))).toBe(true)
+  })
+})
+
+describe('the brand book\'s own lines are the list (ENG-644)', () => {
+  const on: OffLimits = offLimitsSchema.parse({})
+  const stored = ['gambling — house rule', `${ROUTINE_OFF_LIMITS_PREFIX}war`, 'our funding rounds', ' ']
+
+  it('reads the client\'s lines back without the routine\'s, trimmed', () => {
+    expect(ownBannedBeatLines(stored)).toEqual(['gambling — house rule', 'our funding rounds'])
+    expect(ownBannedBeatLines('not a list')).toEqual([])
+  })
+
+  it('⚠ a chip removed on the screen is a rule removed from the book', () => {
+    const next = mergeRoutineOffLimitsLines(stored, on, null, ['our funding rounds'])
+    expect(next[0]).toBe('our funding rounds')
+    expect(next).not.toContain('gambling — house rule')
+    expect(next.filter(isRoutineOffLimitsLine)).toHaveLength(OFF_LIMITS_KEYS.length)
+    // A caller that never showed the list keeps what was stored — the older contract, unchanged.
+    expect(mergeRoutineOffLimitsLines(stored, on, null)[0]).toBe('gambling — house rule')
+    // A routine line smuggled in as a chip is not the client's and is dropped.
+    expect(mergeRoutineOffLimitsLines(stored, on, null, [`${ROUTINE_OFF_LIMITS_PREFIX}religion`, 'x'])).toEqual(['x', ...routineOffLimitsLines(on, null)])
+  })
+
+  it('⚠ "covered by your brand book" is conservative: whole words for the class, and a beat is not a ban', () => {
+    expect([...safeguardsCoveredByBrandBook(['War and armed conflict of any kind'])]).toEqual(['war_conflict'])
+    expect([...safeguardsCoveredByBrandBook(['Party politics and elections', 'Religious debate'])]).toEqual(['politics_elections', 'religion_beyond_practical'])
+    // A47 News's real brand book line, 2026-09-14: the adverb covers politics too.
+    expect([...safeguardsCoveredByBrandBook(['politically opinionated', 'religion'])]).toEqual(['politics_elections', 'religion_beyond_practical'])
+    expect([...safeguardsCoveredByBrandBook(['Naming the accused in criminal cases'])]).toEqual(['private_individuals_crime'])
+    // Not covered: a sports court, a launch party, "warm", "political" inside a longer word.
+    expect(safeguardsCoveredByBrandBook(['court-side seats', 'launch parties', 'warm weather', 'apolitical lifestyle']).size).toBe(0)
+    expect(safeguardsCoveredByBrandBook([]).size).toBe(0)
   })
 })

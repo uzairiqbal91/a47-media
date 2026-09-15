@@ -7,7 +7,7 @@ import {
   SCAN_PLATFORM_SPECS,
   type ScanPlatform,
 } from '@/lib/agent/scan-trending'
-import { loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
+import { loadApprovedEditorialGuideline, loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { generatedContentTitle } from '@/lib/content/article-title'
 import { listFeedArticlesForWorkspace, listWorkspaceFeeds } from '@/lib/feed/workspace-feeds'
@@ -19,10 +19,12 @@ import {
 } from '@/lib/ingest/instagram-account-posts'
 import { readRecentTikTokPostsForAccount } from '@/lib/ingest/tiktok-account-posts'
 import { clusterByStory, type StoryCluster } from './story-clusters'
-import { applySocialOrigin } from './social-origin'
+import { applySocialOrigin, type OriginatedCandidate, type SocialAgreement, type UnreportedStory } from './social-origin'
 import { dismissedFilter, listStoryDismissals } from './watched-story-dismissals'
-import { listOpenLeads, recordLeads, resolveLeads } from './watched-story-leads'
+import { headStartHours, listOpenLeads, recordLeads, resolveLeads, type HeadStart } from './watched-story-leads'
 import { filterStoriesToBeat } from './watched-story-beat'
+import { matchStoriesToPack } from './watched-story-match'
+import { corroborateWatchList, type CorroborationSearch } from './watch-list-corroboration'
 import {
   isClearedFootageAccount,
   listRecentReelsForAccount,
@@ -31,6 +33,7 @@ import {
 } from '@/lib/clip-reel/fetch-instagram-clip'
 import type { DailyPlanItemRow, EditorialRoutineRow } from '@/types/database'
 
+import { inferBrandAudience, resolveBrandAudience, type BrandAudience } from './brand-audience'
 import type { MorningFeedRead, MorningUnsearchedPlatform } from './morning-pack'
 import {
   CANDIDATE_SUMMARY_CHARS,
@@ -60,7 +63,7 @@ import {
 } from './morning-pack'
 import { normalizeFootageHandle } from './footage-accounts'
 import { isWeekendInTz, maxPiecesForDay, resolveRoutineTimezone } from './time'
-import type { ClearedFootageAccount, PlanScanSummary } from './types'
+import { TREND_SCAN_CREDITS, type ClearedFootageAccount, type PlanScanSummary } from './types'
 
 /**
  * ENG-532 (ENG-529 U2) — the reads behind the morning pack. The NODE half.
@@ -211,7 +214,17 @@ export interface AssembleMorningPackInput {
   /** The plan's `id` and `attempt`, so each scan charges once per attempt and not once per retry. */
   planId: string
   attempt: number
+  /** Test seams. `search` replaces the Tavily call behind the watch-list corroboration. */
+  deps?: { search?: CorroborationSearch }
 }
+
+/**
+ * ENG-643 — the web search runs only while the pack is early enough for it. The pack allowance is
+ * 100 s (`MORNING_PACK_ALLOWANCE_MS`); the watched-account read alone may take 85 s. Past this
+ * point a search — up to three rounds of Tavily's 8 s — risks the route's ceiling for the whole
+ * card, and the card without it is the card every morning had until today.
+ */
+export const CORROBORATION_SKIP_AFTER_MS = 75_000
 
 /** Read everything the day's decision may rest on. See the file docblock for the posture. */
 export async function assembleMorningPack(
@@ -219,9 +232,10 @@ export async function assembleMorningPack(
   input: AssembleMorningPackInput,
 ): Promise<MorningPack> {
   const { routine, planDate, now, planId, attempt } = input
+  const startedAt = Date.now()
   const sinceIso = new Date(now.getTime() - CANDIDATE_WINDOW_HOURS * 3_600_000).toISOString()
 
-  const [feeds, articles, beat, guardrails, regulated] = await Promise.all([
+  const [feeds, articles, beat, guardrails, regulated, audience] = await Promise.all([
     // Read alongside the articles rather than derived from them: `listFeedArticlesForWorkspace`
     // reads the same small table internally, but only returns the ARTICLES. The feed rows are what
     // carry `last_fetch_status`, and without them "nothing came back" cannot be told apart from
@@ -244,6 +258,7 @@ export async function assembleMorningPack(
       })
       return true
     }),
+    readBrandAudience(client, routine),
   ])
 
   /**
@@ -372,9 +387,19 @@ export async function assembleMorningPack(
    * list.
    *
    * ⚠ Fails OPEN, and the count is reported rather than hidden. See `watched-story-beat.ts`.
+   *
+   * ENG-643 (U5, step 1) — beside it, the same shape of call asks a second question of the same
+   * stories: is this the same EVENT as a headline already in the pack? The word match above missed
+   * eight derby posts against a Guardian match report on 2026-09-14; the press had the story and
+   * the card said nobody did. Both judges run together — neither waits on the other — and only a
+   * story the beat judge KEPT can take a match. See `watched-story-match.ts`.
    */
-  const beatFiltered = await filterStoriesToBeat(onBeat, beat)
-  const unreportedSocial = beatFiltered.kept
+  const [beatFiltered, meaning] = await Promise.all([
+    filterStoriesToBeat(onBeat, beat),
+    matchStoriesToPack(onBeat, originated.candidates),
+  ])
+  const reported = reportedByMeaning(onBeat, beatFiltered.kept, meaning.matched, originated.candidates, now)
+  const unreportedSocial = beatFiltered.kept.filter((story) => !reported.stories.has(story))
 
   // ENG-599 — "your accounts were busy, just about other things". The requirement behind the count,
   // stated in the same sentence as the other two ways a morning can come back thin.
@@ -382,6 +407,14 @@ export async function assembleMorningPack(
     watched.summary.note = [
       watched.summary.note,
       `${beatFiltered.droppedCount} story(ies) were about something else`,
+    ]
+      .filter(Boolean)
+      .join('; ')
+  }
+  if (reported.stories.size > 0) {
+    watched.summary.note = [
+      watched.summary.note,
+      `${reported.stories.size} story(ies) matched a story the press had`,
     ]
       .filter(Boolean)
       .join('; ')
@@ -401,14 +434,46 @@ export async function assembleMorningPack(
    * `feedNameBySlug` where the candidates are built. A per-renderer lookup used to live here; it
    * fixed this one sentence on 2026-09-11 and left the SOURCES chip reading the slug (ENG-613).
    */
-  const resolvedLeads = resolveLeads(openLeads, candidates, now)
+  /**
+   * ENG-643 (U5, step 2) — the web proves it. For the on-beat stories still unreported after both
+   * matchers, one news search each; an article from one of the client's OWN publications becomes a
+   * candidate, any other outlet's is shown on the story. Skipped outright when the pack has already
+   * spent most of its allowance — a late search is a search that gets the whole card killed at the
+   * route's ceiling, and a card without it is the card every morning had until today.
+   */
+  const corroboration = Date.now() - startedAt <= CORROBORATION_SKIP_AFTER_MS
+    ? await corroborateWatchList({
+      stories: unreportedSocial,
+      feeds,
+      now,
+      nextCandidateNumber: candidates.length + 1,
+      search: input.deps?.search,
+    })
+    : null
+  if (corroboration === null) {
+    console.warn('[morning-pack] corroboration skipped — pack allowance nearly spent', {
+      workspaceId: routine.client_workspace_id,
+      elapsedMs: Date.now() - startedAt,
+    })
+  }
+  const corroborated = corroboration?.candidates ?? []
+  const stillUnreported = unreportedSocial
+    .filter((story) => !corroboration?.confirmed.has(story))
+    .map((story) => {
+      const reportedBy = corroboration?.reportedBy.get(story)
+      return reportedBy ? { ...story, reportedBy } : story
+    })
+
+  // Yesterday's open leads close against a corroborated article as readily as against a feed's.
+  const resolvedLeads = resolveLeads(openLeads, [...corroborated, ...candidates], now)
   const headStarts = new Map(resolvedLeads.map((r) => [r.candidateId, r.headStart]))
 
   // Today's stories are remembered so they can be resolved on a later morning. Recorded AFTER the
-  // dismissal filter: a story the client has put aside is not one we are waiting on.
+  // dismissal filter: a story the client has put aside is not one we are waiting on. A story the
+  // web confirmed from the client's own publication is reported — it is not waiting either.
   await recordLeads(client, {
     workspaceId: routine.client_workspace_id,
-    stories: unreportedSocial,
+    stories: stillUnreported,
     openLeads,
     now,
   })
@@ -416,11 +481,26 @@ export async function assembleMorningPack(
   return {
     routineId: routine.id,
     workspaceId: routine.client_workspace_id,
-    candidates: originated.candidates.map((candidate) => {
-      const headStart = headStarts.get(candidate.id)
-      return headStart ? { ...candidate, headStart } : candidate
-    }),
-    unreportedSocial,
+    audience,
+    candidates: [
+      // ⚠ FIRST. The prompt's candidate block is cut from the END when it is over budget, and a
+      // full feed pack fills it; appended, these would be exactly the stories dropped.
+      ...corroborated.map((candidate) => {
+        const headStart = headStarts.get(candidate.id) ?? candidate.headStart
+        return headStart ? { ...candidate, headStart } : candidate
+      }),
+      ...originated.candidates.map((candidate) => {
+        const byMeaning = reported.byCandidate.get(candidate.id)
+        // A lead from a previous morning knows when WE first saw the story; a meaning match today
+        // knows only the post's own time. The lead's credit is the better-founded one when both exist.
+        const headStart = headStarts.get(candidate.id) ?? byMeaning?.headStart
+        const withAgreement = byMeaning && !candidate.agreement ? { ...candidate, agreement: byMeaning.agreement } : candidate
+        return headStart ? { ...withAgreement, headStart } : withAgreement
+      }),
+    ],
+    unreportedSocial: stillUnreported,
+    storiesMatchedByMeaning: reported.stories.size,
+    corroboratedCount: corroborated.length,
     resolvedLeads,
     feedsRead,
     unsearchedPlatforms,
@@ -439,7 +519,7 @@ export async function assembleMorningPack(
       offLimits: expandOffLimits(routine.off_limits),
       regulated,
     },
-    scanSummaries: [...scans.summaries, watched.summary],
+    scanSummaries: [...scans.summaries, watched.summary, ...(corroboration?.summary ? [corroboration.summary] : [])],
     maxPieces: maxPiecesForDay(routine, now),
     videoAllowed: !regulated,
     // ENG-561 — the client's own reel preference, read for the first time. See MorningPack.
@@ -448,7 +528,7 @@ export async function assembleMorningPack(
     creditsCharged: scans.creditsCharged,
     // Counted, not `scanSummaries.length`: the watched step files a summary even when it made no
     // vendor call at all, and one of the two is a spend record.
-    vendorCalls: scans.summaries.length + watched.vendorCalls,
+    vendorCalls: scans.summaries.length + watched.vendorCalls + (corroboration?.searched ?? 0),
   }
 }
 
@@ -498,7 +578,7 @@ async function runScans(
       })
       continue
     }
-    if (outcome.charged) creditsCharged += 1
+    if (outcome.charged) creditsCharged += TREND_SCAN_CREDITS
 
     summaries.push({
       platform,
@@ -924,6 +1004,104 @@ async function readRecentPicks(
  * raising the never-approved ops alert every morning for every un-onboarded workspace would bury
  * the alert that means something.
  */
+/**
+ * ENG-643 (U5, step 1) — the stories the meaning judge tied to a pack candidate, as the candidate's
+ * evidence line and (when the watch list had it first) its head-start credit.
+ *
+ * Only a story the beat judge KEPT can take a match: an off-beat post that happens to describe a
+ * pack story is still off the beat, and crediting the pack story with "3 watched accounts posted
+ * this" from it would be the beat filter's work undone. One candidate takes one story (the judge's
+ * first), the same rule `applySocialOrigin` applies to a word match.
+ *
+ * The head start is computed from the post's own time against the article's; a story with no post
+ * time, or one the article predates, earns no credit — `headStartHours` answers null and nothing is
+ * written. Zero would render as a credit and is exactly the number the card hides.
+ */
+function reportedByMeaning(
+  onBeat: readonly UnreportedStory[],
+  kept: readonly UnreportedStory[],
+  matched: ReadonlyMap<number, string>,
+  candidates: readonly OriginatedCandidate[],
+  now: Date,
+): { stories: Set<UnreportedStory>; byCandidate: Map<string, { agreement: SocialAgreement; headStart?: HeadStart }> } {
+  const stories = new Set<UnreportedStory>()
+  const byCandidate = new Map<string, { agreement: SocialAgreement; headStart?: HeadStart }>()
+  const keptSet = new Set(kept)
+  const candidateById = new Map(candidates.map((candidate) => [candidate.id, candidate]))
+
+  for (const [index, candidateId] of matched) {
+    const story = onBeat[index]
+    const candidate = candidateById.get(candidateId)
+    if (!story || !candidate || !keptSet.has(story) || byCandidate.has(candidateId)) continue
+
+    const agreement: SocialAgreement = {
+      accounts: story.accounts,
+      firstBy: story.firstBy,
+      topEngagement: story.topEngagement,
+      postUrl: story.postUrl,
+    }
+    const hours = story.firstPostedAt
+      ? headStartHours({ firstPostedAt: story.firstPostedAt, firstSeenAt: now.toISOString() }, candidate.publishedAt, now)
+      : null
+    const headStart: HeadStart | undefined = hours
+      ? { accounts: [...story.accounts], firstBy: story.firstBy, hours, publisher: candidate.publisher }
+      : undefined
+    stories.add(story)
+    byCandidate.set(candidateId, headStart ? { agreement, headStart } : { agreement })
+  }
+  return { stories, byCandidate }
+}
+
+/**
+ * ENG-642 — who this newsroom writes for, resolved the way step 1 resolves it.
+ *
+ * The saved answer wins (`editorial_routines.audience_region/label`); with nothing saved, the same
+ * inference the setup screen shows — the lens, then the brand book's tier-1 sources, then the
+ * time zone — so the region a client sees on step 1 is the region the morning runs with. One
+ * known difference: step 1 reads the brand book's LIVE version and the morning reads the APPROVED
+ * one, like every other morning read of it. They disagree only while an edit to the tier-1 sources
+ * awaits approval AND the client has never saved a region; the plan records `audience_source` so
+ * that case is diagnosable from the row.
+ *
+ * ONE `loadBrandIdentity` call, which returns the lens payload AND the approved guideline's payload
+ * from the same read (its docblock: "a second read is a second version"). `alertNeverApproved` is
+ * OFF for the same reason `loadWorkspaceBeat` turns it off: a morning is a read, and raising the
+ * "generation ran without the approved guideline" alert every day for an un-onboarded workspace
+ * would be noise the alert was not built for.
+ *
+ * NEVER THROWS. With nothing readable the inference falls to the routine's time zone — for every
+ * live UAE routine that is Asia/Dubai, i.e. the same UAE rulebook as before — and the error is
+ * logged. Silently running a brand as a different region is the failure this guards against, so
+ * the fallback prefers the brand's own saved answer over anything inferred.
+ */
+async function readBrandAudience(
+  client: SupabaseClient,
+  routine: EditorialRoutineRow,
+): Promise<BrandAudience> {
+  const timezone = routine.timezone ?? null
+  try {
+    const brand = await loadBrandIdentity(routine.client_workspace_id, client, {
+      withImageBranding: false,
+      suppressGuidelineApprovalAlert: true,
+    })
+    const inferred = inferBrandAudience({
+      lensPayload: brand.lensPayload,
+      guidelinePayload: (brand.editorialGuidelineResult.guideline?.payload ?? null) as Record<string, unknown> | null,
+      timezone,
+    })
+    return resolveBrandAudience(routine, inferred)
+  } catch (error) {
+    console.error('[morning-pack] brand audience read failed; falling back to the time zone', {
+      workspaceId: routine.client_workspace_id,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return resolveBrandAudience(
+      routine,
+      inferBrandAudience({ lensPayload: null, guidelinePayload: null, timezone }),
+    )
+  }
+}
+
 async function readGuidelineGuardrails(
   client: SupabaseClient,
   workspaceId: string,

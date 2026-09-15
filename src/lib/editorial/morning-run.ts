@@ -10,15 +10,16 @@ import {
   MORNING_MAX_TOKENS,
   MORNING_MODEL,
   MORNING_REASONING,
-  MORNING_SYSTEM_PROMPT,
   MORNING_TEMPERATURE,
   MORNING_MODEL_ATTEMPTS,
   MORNING_TIMEOUT_MS,
   MORNING_VENDOR_RETRIES,
   buildMorningUserPrompt,
   morningResponseSchema,
+  morningSystemPrompt,
   type MorningResponse,
 } from './morning-prompt'
+import { morningRegionProfile } from './morning-region'
 import { validateMorningPlan, type ValidatedPlan } from './morning-validate'
 import { notifyRoutine } from './notify'
 import {
@@ -501,6 +502,9 @@ async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Promise<As
       return completion.content
     })
 
+  // ENG-642 — the rulebook rendered for THIS brand's region. The UAE renders the prompt every
+  // brand ran until then, byte for byte; see `morning-region.ts`.
+  const systemPrompt = morningSystemPrompt(morningRegionProfile(pack.audience))
   let retryErrors: string[] | undefined
   let lastReason = 'the model produced no usable answer'
   const refusals: string[] = []
@@ -508,7 +512,7 @@ async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Promise<As
   for (let attempt = 1; attempt <= MORNING_MODEL_ATTEMPTS; attempt += 1) {
     let raw: string
     try {
-      raw = await call(MORNING_SYSTEM_PROMPT, buildMorningUserPrompt(pack, { retryErrors }))
+      raw = await call(systemPrompt, buildMorningUserPrompt(pack, { retryErrors }))
     } catch (error) {
       // A vendor failure is not a schema failure, and retrying it with "your last answer was
       // rejected" would be a lie. Report it as it is.
@@ -566,7 +570,9 @@ function buildPackContext(pack: MorningPack): PlanContext {
     holiday_note: pack.calendar.holidayNote ?? undefined,
     scan_summaries: pack.scanSummaries,
     candidate_count: pack.candidates.length,
-    feed_article_count: pack.candidates.length,
+    // ENG-643 — the corroborated stories at the front are articles, not feed rows; the receipt's
+    // "N stories from your publications" must not count them.
+    feed_article_count: pack.candidates.length - (pack.corroboratedCount ?? 0),
     // ENG-556 — the research receipt. Recorded on the PLAN rather than re-derived by the card,
     // because it is a statement about one morning: the feeds may be edited an hour later and the
     // card would then explain today's picks with tomorrow's settings. `planContextSchema` is
@@ -576,9 +582,18 @@ function buildPackContext(pack: MorningPack): PlanContext {
     candidates_capped: pack.candidatesCapped,
     model: MORNING_MODEL,
     credits_charged: pack.creditsCharged,
+    // ENG-642 — the audience the rulebook was rendered for. On the PLAN, not re-read from the
+    // routine at render time, for the ENG-556 reason above: the card must label a day the way the
+    // run judged it, and a client who moves the region on step 1 must not relabel last week.
+    audience_region: pack.audience.region,
+    audience_label: pack.audience.label,
+    audience_source: pack.audience.source,
     // `.loose()` on `planContextSchema` keeps these: they are the run's own working, not columns.
     lead_count: pack.leads.length,
     footage_count: pack.footage.length,
+    // ENG-643 — the two steps' counts, so each is measurable morning by morning.
+    matched_by_meaning: pack.storiesMatchedByMeaning ?? 0,
+    corroborated_count: pack.corroboratedCount ?? 0,
     feed_health: pack.feedHealth,
     video_allowed: pack.videoAllowed,
     // ENG-561 — recorded so "why was there no reel?" is answerable from the row. Without it,

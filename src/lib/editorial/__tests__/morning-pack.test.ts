@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { sourcesForCandidate } from '../morning-validate'
 
 import type { EditorialRoutineRow } from '@/types/database'
+import type { OriginatedCandidate } from '../social-origin'
 import { planScanSummarySchema } from '../types'
 
 const listWorkspaceFeeds = vi.fn()
@@ -9,6 +10,7 @@ const listFeedArticlesForWorkspace = vi.fn()
 const scanTrendingForWorkspace = vi.fn()
 const loadWorkspaceBeat = vi.fn()
 const loadApprovedEditorialGuideline = vi.fn()
+const loadBrandIdentity = vi.fn()
 const isRegulatedWorkspace = vi.fn()
 
 vi.mock('@/lib/feed/workspace-feeds', () => ({
@@ -23,6 +25,7 @@ vi.mock('@/lib/agent/workspace-beat-loader', () => ({
 }))
 vi.mock('@/lib/brand/brand-identity', () => ({
   loadApprovedEditorialGuideline: (...args: unknown[]) => loadApprovedEditorialGuideline(...args),
+  loadBrandIdentity: (...args: unknown[]) => loadBrandIdentity(...args),
 }))
 vi.mock('@/lib/ingest/instagram-account-posts', () => ({
   listRecentPostsForAccount: vi.fn(async () => []),
@@ -38,6 +41,21 @@ vi.mock('@/lib/clip-reel/fetch-instagram-clip', async (importOriginal) => ({
 }))
 vi.mock('@/lib/compliance/regulated', () => ({
   isRegulatedWorkspace: (...args: unknown[]) => isRegulatedWorkspace(...args),
+}))
+// The two small judges beside the watched-account read. Defaults are their fail-open answers —
+// keep everything, match nothing — which is also what the real ones do here with no model key.
+const filterStoriesToBeat = vi.fn()
+const matchStoriesToPack = vi.fn()
+vi.mock('../watched-story-beat', () => ({
+  filterStoriesToBeat: (...args: unknown[]) => filterStoriesToBeat(...args),
+}))
+vi.mock('../watched-story-match', () => ({
+  matchStoriesToPack: (...args: unknown[]) => matchStoriesToPack(...args),
+}))
+// The web search behind the watch-list corroboration. Mocked at the module so the 2,700-line
+// research module never loads here; a test that wants a result injects `deps.search`.
+vi.mock('@/lib/ai/research-topic', () => ({
+  tavilySearchWithStatus: vi.fn(async () => ({ sources: null, status: 'empty' })),
 }))
 
 const { assessPackThinness, expandOffLimits } = await import('../morning-pack')
@@ -162,7 +180,13 @@ beforeEach(() => {
   scanTrendingForWorkspace.mockResolvedValue(scanOk(0, { status: 'nothing_found', topics: [] }))
   loadWorkspaceBeat.mockResolvedValue('UAE business and daily life')
   loadApprovedEditorialGuideline.mockResolvedValue({ outcome: 'none', guideline: null })
+  loadBrandIdentity.mockResolvedValue({
+    lensPayload: { card_summary: { audience: 'South Asian and multi-national expats in UAE', summary: '', topics: '[]' } },
+    editorialGuidelineResult: { outcome: 'none', guideline: null },
+  })
   isRegulatedWorkspace.mockResolvedValue(false)
+  filterStoriesToBeat.mockImplementation(async (stories: unknown[]) => ({ kept: [...stories], droppedCount: 0, failedOpen: false }))
+  matchStoriesToPack.mockResolvedValue({ matched: new Map(), failedOpen: false })
 })
 
 describe('assembleMorningPack', () => {
@@ -902,6 +926,7 @@ describe('assessPackThinness — three different screens, not one', () => {
   const base = {
     routineId: 'r',
     workspaceId: 'w',
+    audience: { region: 'UAE' as const, label: 'UAE residents', source: 'lens' as const },
     candidates: [],
     leads: [],
     footage: [],
@@ -1243,5 +1268,233 @@ describe('an unreadable account records WHY, for whoever has to diagnose it (ENG
   it('stays absent when every account read', () => {
     const parsed = planScanSummarySchema.parse({ platform: 'instagram_watch', status: 'found' })
     expect(parsed.unreadable).toBeUndefined()
+  })
+})
+
+describe('assembleMorningPack — the brand audience (ENG-642)', () => {
+  it('reads the lens once, with the never-approved alert OFF, and carries the inference on the pack', async () => {
+    const pack = await assembleMorningPack(stubClient(), { routine: routine(), planDate: '2026-09-14', now: NOW, planId: 'plan-1', attempt: 1 })
+    expect(pack.audience).toEqual({ region: 'UAE', label: 'South Asian and multi-national expats in UAE', source: 'lens' })
+    expect(loadBrandIdentity).toHaveBeenCalledTimes(1)
+    expect(loadBrandIdentity.mock.calls[0][2]).toMatchObject({ withImageBranding: false, suppressGuidelineApprovalAlert: true })
+  })
+
+  it('the saved answer on the routine wins over the inference', async () => {
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({ audience_region: 'UK', audience_label: 'UK and global fintech professionals' } as Partial<EditorialRoutineRow>),
+      planDate: '2026-09-14', now: NOW, planId: 'plan-1', attempt: 1,
+    })
+    expect(pack.audience).toEqual({ region: 'UK', label: 'UK and global fintech professionals', source: 'routine' })
+  })
+
+  it('⚠ a failed brand read falls back to the time zone and never throws — Asia/Dubai stays the UAE rulebook', async () => {
+    loadBrandIdentity.mockRejectedValue(new Error('brand store down'))
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const pack = await assembleMorningPack(stubClient(), { routine: routine({ timezone: 'Asia/Dubai' }), planDate: '2026-09-14', now: NOW, planId: 'plan-1', attempt: 1 })
+    expect(pack.audience).toEqual({ region: 'UAE', label: 'Readers in the UAE', source: 'timezone' })
+    expect(errors).toHaveBeenCalledWith('[morning-pack] brand audience read failed; falling back to the time zone', expect.objectContaining({ workspaceId: 'ws-1' }))
+    errors.mockRestore()
+  })
+})
+
+describe('a watch-list story the pack already carries, matched by meaning (ENG-643 step 1)', () => {
+  const NOW = new Date('2026-09-14T16:40:00.000Z')
+  const derbyPost = (caption: string, postedAt: string) => ({
+    account: '@premierleague',
+    ownerConfirmed: true,
+    caption,
+    postUrl: `https://instagram.com/p/${caption.slice(0, 5)}`,
+    postedAt,
+    postType: 'Video',
+    engagement: 390_000,
+    likes: 380_000,
+    comments: 10_000,
+    views: 2_000_000,
+  })
+  const guardian = {
+    id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+    source: 'theguardian-com-football-premierleague-rss',
+    source_url: 'https://www.theguardian.com/football/live/derby',
+    title: 'Manchester United 0-1 Manchester City: Premier League – as it happened',
+    summary: 'Haaland wins it.',
+    published_at: '2026-09-14T16:30:00.000Z',
+    credibility: 0.9,
+    tier: 'tier1',
+  }
+  const watching = () => routine({ cleared_footage_accounts: [{ platform: 'instagram', handle: '@premierleague', read_for_ideas: true, clips_allowed: false }] } as never)
+
+  beforeEach(() => {
+    listWorkspaceFeeds.mockResolvedValue([{ source_slug: guardian.source, name: 'The Guardian (Premier League)', tier: 'tier1', enabled: true, last_fetch_status: 'ok: 20 items' }])
+    listFeedArticlesForWorkspace.mockResolvedValue([guardian])
+    vi.mocked(readRecentPostsForAccount).mockReset()
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({
+      status: 'ok',
+      posts: [derbyPost('The moment that won the derby 🤩🩵', '2026-09-14T14:10:00.000Z')],
+    } as never)
+  })
+
+  it('⚠ the derby resolves as reported: the candidate carries the evidence line and the head start, and the story leaves the watch list', async () => {
+    matchStoriesToPack.mockResolvedValue({ matched: new Map([[0, 'c1']]), failedOpen: false })
+    const pack = await assembleMorningPack(stubClient(), { routine: watching(), planDate: '2026-09-14', planId: 'p1', attempt: 1, now: NOW })
+
+    expect(pack.unreportedSocial).toEqual([])
+    expect(pack.storiesMatchedByMeaning).toBe(1)
+    const match = pack.candidates.find((c) => c.id === 'c1') as OriginatedCandidate
+    expect(match.agreement).toMatchObject({ accounts: ['@premierleague'], firstBy: '@premierleague', topEngagement: 390_000 })
+    // Posted 14:10, the article at 16:30: two whole hours before The Guardian.
+    expect(match.headStart).toEqual({ accounts: ['@premierleague'], firstBy: '@premierleague', hours: 2, publisher: 'The Guardian (Premier League)' })
+    // The judge saw the story the word match left, and the pack.
+    expect(matchStoriesToPack.mock.calls[0][0]).toHaveLength(1)
+    expect(matchStoriesToPack.mock.calls[0][1]).toHaveLength(1)
+    expect(pack.scanSummaries.find((s) => s.platform === 'instagram_watch')?.note).toMatch(/1 story\(ies\) matched a story the press had/)
+  })
+
+  it('a match only counts for a story the beat judge KEPT', async () => {
+    filterStoriesToBeat.mockResolvedValue({ kept: [], droppedCount: 1, failedOpen: false })
+    matchStoriesToPack.mockResolvedValue({ matched: new Map([[0, 'c1']]), failedOpen: false })
+    const pack = await assembleMorningPack(stubClient(), { routine: watching(), planDate: '2026-09-14', planId: 'p1', attempt: 1, now: NOW })
+    expect(pack.storiesMatchedByMeaning).toBe(0)
+    expect(pack.candidates[0]).not.toHaveProperty('agreement')
+    expect(pack.candidates[0]).not.toHaveProperty('headStart')
+  })
+
+  it('the article predating the post earns no head start — the line, not a zero', async () => {
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({
+      status: 'ok',
+      posts: [derbyPost('The moment that won the derby 🤩🩵', '2026-09-14T16:35:00.000Z')],
+    } as never)
+    matchStoriesToPack.mockResolvedValue({ matched: new Map([[0, 'c1']]), failedOpen: false })
+    const pack = await assembleMorningPack(stubClient(), { routine: watching(), planDate: '2026-09-14', planId: 'p1', attempt: 1, now: NOW })
+    const match = pack.candidates.find((c) => c.id === 'c1') as OriginatedCandidate
+    expect(match.agreement).toBeDefined()
+    expect(match).not.toHaveProperty('headStart')
+    expect(pack.unreportedSocial).toEqual([])
+  })
+
+  it('the judge failing open changes nothing: the story stays on the watch list, the pack has no credit', async () => {
+    matchStoriesToPack.mockResolvedValue({ matched: new Map(), failedOpen: true })
+    const pack = await assembleMorningPack(stubClient(), { routine: watching(), planDate: '2026-09-14', planId: 'p1', attempt: 1, now: NOW })
+    expect(pack.unreportedSocial).toHaveLength(1)
+    expect(pack.storiesMatchedByMeaning).toBe(0)
+    expect(pack.candidates[0]).not.toHaveProperty('agreement')
+  })
+})
+
+describe('a watch-list story the web proves (ENG-643 step 2)', () => {
+  const NOW = new Date('2026-09-14T14:20:00.000Z')
+  const bloombergPost = {
+    account: '@bloombergbusiness',
+    ownerConfirmed: true,
+    caption: "Some of the world's top hedge funds are opening offices in Greece — new tax breaks are drawing them in",
+    postUrl: 'https://instagram.com/p/greece',
+    postedAt: '2026-09-14T09:00:00.000Z',
+    postType: 'Sidecar',
+    engagement: 12_400,
+    likes: 12_000,
+    comments: 400,
+    views: null,
+  }
+  const article = {
+    title: 'Hedge Funds Open Greece Offices as Tax Breaks Draw Top Firms',
+    url: 'https://www.bloomberg.com/news/articles/2026-09-14/hedge-funds-open-greece-offices',
+    summary: "Some of the world's top hedge funds are opening offices in Greece, drawn by new tax breaks for high earners.",
+    source_name: 'bloomberg.com',
+    published_date: '2026-09-14T12:30:00.000Z',
+    key_facts: [],
+  }
+  const feedRow = {
+    source_slug: 'bloomberg-com-feeds-markets-news-rss',
+    name: 'Bloomberg (Markets)',
+    feed_url: 'https://www.bloomberg.com/feeds/markets/news.rss',
+    homepage_url: 'https://www.bloomberg.com',
+    tier: 'tier1',
+    enabled: true,
+    last_fetch_status: 'ok: 20 items',
+  }
+  const watching = () => routine({ cleared_footage_accounts: [{ platform: 'instagram', handle: '@bloombergbusiness', read_for_ideas: true, clips_allowed: false }] } as never)
+  const input = (search: unknown) => ({ routine: watching(), planDate: '2026-09-14', planId: 'p1', attempt: 1, now: NOW, deps: { search } as never })
+
+  beforeEach(() => {
+    listWorkspaceFeeds.mockResolvedValue([feedRow])
+    listFeedArticlesForWorkspace.mockResolvedValue([])
+    vi.mocked(readRecentPostsForAccount).mockReset()
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'ok', posts: [bloombergPost] } as never)
+  })
+
+  it('⚠ becomes a candidate at the FRONT of the pack, with the head start, and leaves the watch list', async () => {
+    const search = vi.fn<(query: string) => Promise<{ sources: typeof article[]; status: 'ok' }>>(async () => ({ sources: [article], status: 'ok' as const }))
+    const pack = await assembleMorningPack(stubClient(), input(search))
+
+    expect(pack.candidates[0]).toMatchObject({
+      id: 'c1',
+      publisher: 'Bloomberg (Markets)',
+      tier: 'tier1',
+      origin: 'corroborated',
+      feedArticleId: null,
+      headStart: { firstBy: '@bloombergbusiness', hours: 3, publisher: 'Bloomberg (Markets)' },
+    })
+    expect(pack.unreportedSocial).toEqual([])
+    expect(pack.corroboratedCount).toBe(1)
+    // The search is a vendor call the run made, counted with the scans and the account reads.
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'nothing_in_window', posts: [] } as never)
+    const without = await assembleMorningPack(stubClient(), input(search))
+    expect(pack.vendorCalls).toBe(without.vendorCalls + 1)
+    expect(pack.scanSummaries.find((s) => s.platform === 'web')).toMatchObject({
+      platform_label: 'The web',
+      status: 'ok',
+      note: 'searched 1 watch-list story; 1 confirmed by a publication you read',
+    })
+    // The search was asked about the story, as news, inside the window.
+    expect(search).toHaveBeenCalledTimes(1)
+    expect(search.mock.calls[0][0]).toMatch(/^bloombergbusiness Some of the world's top hedge funds/)
+  })
+
+  it('a catalogue publisher the client does not read (Reuters) still makes the candidate — Andre, 2026-09-15', async () => {
+    const reuters = { ...article, url: 'https://www.reuters.com/markets/hedge-funds-greece-2026-09-14/', source_name: 'reuters.com' }
+    const pack = await assembleMorningPack(stubClient(), input(vi.fn(async () => ({ sources: [reuters], status: 'ok' as const }))))
+    expect(pack.candidates[0]).toMatchObject({ publisher: 'Reuters', tier: 'tier1', origin: 'corroborated' })
+    expect(pack.unreportedSocial).toEqual([])
+    expect(pack.corroboratedCount).toBe(1)
+    expect(pack.scanSummaries.find((s) => s.platform === 'web')?.note).toBe(
+      'searched 1 watch-list story; 0 confirmed by a publication you read; 1 by a known publisher you don’t read',
+    )
+  })
+
+  it('an outlet nobody has verified is said ON the story, which stays in the watch list', async () => {
+    const blog = { ...article, url: 'https://www.hedgefundwire.example/greece-offices', source_name: 'hedgefundwire.example' }
+    const pack = await assembleMorningPack(stubClient(), input(vi.fn(async () => ({ sources: [blog], status: 'ok' as const }))))
+    expect(pack.candidates).toEqual([])
+    expect(pack.unreportedSocial).toHaveLength(1)
+    expect(pack.unreportedSocial?.[0].reportedBy).toMatchObject({ url: blog.url, publisher: 'hedgefundwire.example' })
+    expect(pack.corroboratedCount).toBe(0)
+  })
+
+  it('a failed search is a failure on the receipt, never "nothing found", and the story stays', async () => {
+    const pack = await assembleMorningPack(stubClient(), input(vi.fn(async () => ({ sources: null, status: 'unavailable' as const }))))
+    expect(pack.unreportedSocial).toHaveLength(1)
+    expect(pack.scanSummaries.find((s) => s.platform === 'web')).toMatchObject({ status: 'error: the search was unavailable' })
+    expect(pack.scanSummaries.find((s) => s.platform === 'web')?.note).toBe('1 watch-list story could not be searched')
+  })
+
+  it('⚠ is skipped when the pack has already spent its allowance — no search, no line, nothing lost', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+    // The meaning judge is the last step before the search; while it "runs", the clock jumps.
+    matchStoriesToPack.mockImplementation(async () => {
+      vi.setSystemTime(new Date(NOW.getTime() + 80_000))
+      return { matched: new Map(), failedOpen: false }
+    })
+    const search = vi.fn(async () => ({ sources: [article], status: 'ok' as const }))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const pack = await assembleMorningPack(stubClient(), input(search))
+      expect(search).not.toHaveBeenCalled()
+      expect(pack.unreportedSocial).toHaveLength(1)
+      expect(pack.scanSummaries.some((s) => s.platform === 'web')).toBe(false)
+      expect(warn).toHaveBeenCalledWith('[morning-pack] corroboration skipped — pack allowance nearly spent', expect.objectContaining({ workspaceId: 'ws-1' }))
+    } finally {
+      warn.mockRestore()
+      vi.useRealTimers()
+    }
   })
 })

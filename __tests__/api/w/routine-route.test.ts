@@ -35,7 +35,7 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { loadRoutineSetupContext, saveRoutineSetup } from '@/lib/editorial/routine-setup'
-import { offLimitsSchema } from '@/lib/editorial/types'
+import { MAX_PIECES_PER_DAY, offLimitsSchema } from '@/lib/editorial/types'
 import { GET, PUT } from '@/app/api/w/[workspaceId]/routine/route'
 
 const WS = '11111111-1111-4111-8111-111111111111'
@@ -228,9 +228,12 @@ describe('PUT /api/w/[workspaceId]/routine', () => {
       expect((await PUT(putReq(body), PARAMS)).status).toBe(400)
     })
 
-    it('refuses more posting slots than the daily cap can use', async () => {
-      const body = { ...VALID_BODY, slot_times: ['09:00', '11:00', '13:00', '15:00', '17:00'] }
-      expect((await PUT(putReq(body), PARAMS)).status).toBe(400)
+    it('refuses more posting slots than the ceiling, and more pieces than the ceiling', async () => {
+      // ENG-645 — five slots for three pieces is fine now (more posting times than pieces is
+      // allowed); the ceiling is what a body cannot exceed.
+      const tooMany = Array.from({ length: MAX_PIECES_PER_DAY + 1 }, (_, i) => `${String(8 + i).padStart(2, '0')}:00`)
+      expect((await PUT(putReq({ ...VALID_BODY, slot_times: tooMany }), PARAMS)).status).toBe(400)
+      expect((await PUT(putReq({ ...VALID_BODY, max_pieces: MAX_PIECES_PER_DAY + 1 }), PARAMS)).status).toBe(400)
     })
 
     it('refuses a time the clock cannot read and a zone it cannot format', async () => {
@@ -246,6 +249,16 @@ describe('PUT /api/w/[workspaceId]/routine', () => {
       })
       expect((await PUT(req, PARAMS)).status).toBe(400)
     })
+  })
+
+  it('422s more pieces than posting times, in the sentence the review and the Save button use (ENG-645)', async () => {
+    // A pick past the last slot is made, charged and never posted — so the route refuses it even
+    // though the screen disables Save first.
+    const body = { ...VALID_BODY, max_pieces: 5, slot_times: ['13:00', '17:00', '21:00'] }
+    const res = await PUT(putReq(body), PARAMS)
+    expect(res.status).toBe(422)
+    expect((await res.json()).error).toBe('You asked for 5 pieces a day but gave 3 posting times. Add 2 more, or ask for fewer pieces.')
+    expect(saveRoutineSetup).not.toHaveBeenCalled()
   })
 
   it('422s a deadline that is not later in the day than the morning card', async () => {

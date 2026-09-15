@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import type { AudienceRegion } from '@/lib/editorial/brand-audience'
 import { Loader2 } from 'lucide-react'
 
 import { BottomSheet } from '@/components/dashboard/BottomSheet'
@@ -41,6 +42,7 @@ export function TodaySwapSheet({
   pick,
   backups,
   picksByBackupId,
+  region,
   onSwap,
 }: {
   open: boolean
@@ -50,6 +52,8 @@ export function TodaySwapSheet({
   backups: DailyPlanItemRow[]
   /** For a taken backup: the headline of the pick holding it. */
   picksByBackupId: Map<string, string>
+  /** ENG-642 — the region the plan was made under; null for older plans (read as the UAE). */
+  region: AudienceRegion | null
   onSwap: (backupId: string) => Promise<{ ok: boolean; error?: string }>
 }) {
   const [selected, setSelected] = useState<string | null>(null)
@@ -120,7 +124,7 @@ export function TodaySwapSheet({
               : null
             const takenByAnother = Boolean(takenBy) && backup.swapped_from_item_id !== pick.id
             const isSelected = selected === backup.id
-            const bucket = bucketLabel(backup.bucket)
+            const bucket = bucketLabel(backup.bucket, region)
 
             return (
               <li key={backup.id}>

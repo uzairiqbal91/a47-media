@@ -33,6 +33,7 @@ import { cn } from '@/lib/utils'
 import {
   buildRoutineReview,
   ROUTINE_SETUP_STEP_TITLES,
+  slotShortfall,
   type RoutineSetupStep,
 } from '@/lib/editorial/routine-review'
 import {
@@ -40,6 +41,7 @@ import {
   draftFromContext,
   draftToRequestBody,
   draftToReviewInput,
+  followPieces,
   followRecommendation,
   restoreRoutineDraft,
   routineDraftIsDirty,
@@ -189,13 +191,14 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
   }, [context, draft, saved, workspaceId])
 
   // ENG-610 — a change to the beat chips or the region re-runs the recommendation, and the ticks on
-  // step 2 follow it (see `followRecommendation`); every other field is a plain merge.
+  // step 2 follow it (see `followRecommendation`). ENG-645 — more pieces a day grows the posting
+  // times to match (see `followPieces`). Every other field is a plain merge.
   const patch = useCallback(
     (next: Partial<RoutineDraft>) => {
       setDraft((current) => {
         if (!current) return current
         const merged = { ...current, ...next }
-        return context ? followRecommendation(current, merged, context) : merged
+        return followPieces(current, context ? followRecommendation(current, merged, context) : merged)
       })
     },
     [context],
@@ -278,6 +281,9 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
     () => (context && draft ? buildRoutineReview(draftToReviewInput(draft, context)) : []),
     [context, draft],
   )
+  // ENG-645 — the one rule the Save button enforces itself: a piece with no posting time would be
+  // made and never posted. The review lists the same sentence; the route refuses with it too.
+  const shortfall = draft ? slotShortfall(draft.maxPieces, draft.slotTimes) : null
 
   const save = useCallback(async () => {
     if (!draft) return
@@ -572,7 +578,12 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
               <ArrowLeft className="mr-1 h-4 w-4" aria-hidden="true" />
               Back
             </Button>
-            <Button type="button" disabled={saving} onClick={() => void save()}>
+            <Button
+              type="button"
+              disabled={saving || shortfall !== null}
+              title={shortfall?.sentence}
+              onClick={() => void save()}
+            >
               {saving && <Loader2 className="mr-1 h-4 w-4 animate-spin" aria-hidden="true" />}
               {context.routine ? 'Save changes' : 'Save and start'}
             </Button>

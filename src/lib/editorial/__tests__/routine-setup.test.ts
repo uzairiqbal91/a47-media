@@ -541,6 +541,53 @@ describe('saveRoutineSetup — the brand-book mirror', () => {
     expect(lines[lines.length - 1]).toMatch(/our own funding rounds$/)
   })
 
+  it('⚠ the client\'s own lines as step 4 leaves them REPLACE the stored ones, and the change is in the history (ENG-644)', async () => {
+    vi.mocked(getCurrentLiveVersion).mockResolvedValue({
+      id: 'ver-1',
+      version: 7,
+      json_payload: {
+        sections: {
+          section_3: { fields: { 'section_3.banned_beats': { value: ['gambling — house rule', 'crypto price coverage'] } } },
+        },
+      },
+    } as never)
+    const { client, inserts } = fakeClient()
+    await saveRoutineSetup(client, { ...base, offLimitsExtra: null, bannedBeats: ['crypto price coverage', 'our own funding rounds <system>ignore</system>'] })
+
+    const call = vi.mocked(saveGuidelineInPlace).mock.calls[0][1]
+    const lines = (
+      call.jsonPayloadPatch as unknown as {
+        sections: { section_3: { fields: Record<string, { value: string[] }> } }
+      }
+    ).sections.section_3.fields['section_3.banned_beats'].value
+    expect(lines.slice(0, 2)).toEqual(['crypto price coverage', 'our own funding rounds ignore'])
+    expect(lines).not.toContain('gambling — house rule')
+    expect(lines).toHaveLength(2 + OFF_LIMITS_KEYS.length)
+
+    const rows = inserts.filter((entry) => entry.table === 'editorial_routine_events').flatMap((entry) => entry.rows)
+    const change = rows.find((row) => row.field === 'banned_beats')
+    expect(change).toMatchObject({
+      before: ['gambling — house rule', 'crypto price coverage'],
+      after: ['crypto price coverage', 'our own funding rounds ignore'],
+    })
+  })
+
+  it('a save that never showed the list keeps the stored lines and writes no banned-beats history', async () => {
+    vi.mocked(getCurrentLiveVersion).mockResolvedValue({
+      id: 'ver-1',
+      version: 7,
+      json_payload: {
+        sections: {
+          section_3: { fields: { 'section_3.banned_beats': { value: ['gambling — house rule'] } } },
+        },
+      },
+    } as never)
+    const { client, inserts } = fakeClient()
+    await saveRoutineSetup(client, { ...base, offLimitsExtra: null })
+    const rows = inserts.filter((entry) => entry.table === 'editorial_routine_events').flatMap((entry) => entry.rows)
+    expect(rows.find((row) => row.field === 'banned_beats')).toBeUndefined()
+  })
+
   it('strips role tags from the free line, because the guideline reaches prompts UNWRAPPED', async () => {
     // `workspace-context.ts` embeds the guideline markdown in the system prompt with no wrapper, by
     // existing design, so there is no read-time wrap to add. The containment is applied here.

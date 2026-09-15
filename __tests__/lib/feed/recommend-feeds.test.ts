@@ -12,7 +12,9 @@ import {
   RECOMMENDED_MIN,
   readBeat,
   recommendFeeds,
+  knownPublisherTier,
 } from '@/lib/feed/recommend-feeds'
+import { KNOWN_PUBLISHERS } from '@/lib/feed/known-publishers'
 import { ROUTINE_FEED_SUGGESTIONS } from '@/lib/feed/routine-feed-suggestions'
 
 const FINTECH_FUTURES = {
@@ -129,6 +131,17 @@ describe('recommendFeeds — shape', () => {
     const whatsOn = ALL_FEED_SUGGESTIONS.find((s) => s.name === "What's On Dubai")!
     expect(whatsOn.tier).toBe('tier2')
     expect(whatsOn.jurisdiction).toBe('UAE')
+  })
+})
+
+describe('knownPublisherTier — what a catalogue outlet counts as when it confirms a watch-list story (ENG-643)', () => {
+  it('is the best tier its feeds would be saved with; a publisher with no live feed is still tier-1', () => {
+    const byName = (name: string) => KNOWN_PUBLISHERS.find((publisher) => publisher.name === name)!
+    expect(knownPublisherTier(byName('Reuters'))).toBe('tier1')
+    expect(knownPublisherTier(byName('Bloomberg'))).toBe('tier1')
+    // Frozen feeds since January 2025, listed so the catalogue can say why — still a tier-1 outlet.
+    expect(byName('The Wall Street Journal').feeds).toHaveLength(0)
+    expect(knownPublisherTier(byName('The Wall Street Journal'))).toBe('tier1')
   })
 })
 

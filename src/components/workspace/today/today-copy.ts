@@ -29,6 +29,8 @@
  * unit adds. Nothing here may return an empty string for an input it does not recognise.
  */
 
+import { IN_REGION, isAudienceRegion, type AudienceRegion } from '@/lib/editorial/brand-audience'
+import { morningRegionProfile } from '@/lib/editorial/morning-region'
 import { failureDetail } from '@/lib/editorial/types'
 // ENG-556 — the read's OWN constants, not a spelled-out copy. `morning-pack.ts` is the deliberately
 // Node-free half of the pack (its docblock: "NO Node imports and no Supabase client"), so a client
@@ -42,17 +44,51 @@ import type {
 
 // ─── Chips and labels ────────────────────────────────────────────────────────────────────────────
 
-/** The playbook's four buckets, in the words the team uses for them. */
-export const BUCKET_LABELS: Record<string, string> = {
-  daily_brief: 'Daily brief',
-  gcc_hustle: 'GCC hustle',
-  global_footprint: 'Global footprint',
-  local_flavor: 'Local flavour',
+/**
+ * The playbook's four buckets, in the words the team uses for them — for the region the plan was
+ * made under (ENG-642). The UAE reads "GCC hustle"; a London desk reads "Business & money" for the
+ * same code. Read the region off the PLAN with {@link readAudienceRegion}, never off the routine:
+ * a client who moves the region on step 1 must not relabel last week's cards.
+ */
+export function bucketLabel(bucket: string | null | undefined, region?: AudienceRegion | null): string | null {
+  if (!bucket) return null
+  const profile = morningRegionProfile({ region: region ?? 'UAE', label: '' })
+  const known = (profile.buckets as Record<string, { label: string } | undefined>)[bucket]
+  return known?.label ?? bucket.replace(/_/g, ' ')
 }
 
-export function bucketLabel(bucket: string | null | undefined): string | null {
-  if (!bucket) return null
-  return BUCKET_LABELS[bucket] ?? bucket.replace(/_/g, ' ')
+/**
+ * ENG-642 — the region the run rendered its rulebook for, as recorded on `daily_plans.context`.
+ * Null for a plan made before the key existed, which every reader treats as the UAE — the only
+ * rulebook there was.
+ */
+export function readAudienceRegion(context: unknown): AudienceRegion | null {
+  const value = (context as { audience_region?: unknown } | null)?.audience_region
+  return isAudienceRegion(value) ? value : null
+}
+
+/**
+ * "Judged for Mid-career product and strategy professionals at banks and fintechs, in the UK —
+ * from your brand book." The receipt's one line on WHO the morning was judged for, so a wrong
+ * inference is visible on the card the day it happens (ENG-595's lesson: the beat a client typed
+ * was never the beat the system searched, and nothing on screen said so for weeks). Null for a plan
+ * made before the key existed.
+ */
+export function readAudienceLine(context: unknown): string | null {
+  const region = readAudienceRegion(context)
+  if (!region) return null
+  const ctx = asRecord(context)
+  const label = typeof ctx.audience_label === 'string' ? ctx.audience_label.trim() : ''
+  const source = typeof ctx.audience_source === 'string' ? ctx.audience_source : ''
+  const who = label || 'the readers'
+  const where = region === 'GLOBAL' ? 'worldwide' : `in ${IN_REGION[region]}`
+  const from =
+    source === 'routine' ? ' — as you set it on step 1.'
+    : source === 'lens' ? ' — from your brand voice.'
+    : source === 'guideline' ? ' — from your brand book.'
+    : source === 'timezone' ? ' — a guess from your time zone; set it on step 1.'
+    : '.'
+  return `Judged for ${who}, ${where}${from}`
 }
 
 /** What the piece will be. `slide_count` is folded in by {@link formatLine}, not here. */
@@ -107,6 +143,8 @@ export function formatLine(item: Pick<DailyPlanItemRow, 'format' | 'slide_count'
  * above it, and {@link rejectionGateLabel} still falls back to the raw code for anything unknown.
  */
 export const REJECTION_GATE_LABELS: Record<string, string> = {
+  /** G0 beat — not what this brand covers. ENG-642: a match report on a fintech desk is not opinion. */
+  G0: 'Not what this brand covers',
   /** G1 news-not-opinion — opinion, features, PR, sponsored pieces, corporate announcements. */
   G1: 'Opinion or a feature, not news',
   /** G2 source-strength — not carried by a tier-1 outlet or an official source. */
@@ -636,6 +674,8 @@ export interface UnreportedStoryView {
   topEngagement: number | null
   postUrl: string
   firstPostedAt: string | null
+  /** ENG-643 — an outlet the client does not read has this. Shown, never cited. */
+  reportedBy: { publisher: string; url: string } | null
 }
 
 /**
@@ -663,6 +703,7 @@ export function readUnreportedStories(context: unknown): UnreportedStoryView[] {
           : null,
       postUrl: safeHref(entry.postUrl),
       firstPostedAt: typeof entry.firstPostedAt === 'string' ? entry.firstPostedAt : null,
+      reportedBy: readReportedBy(entry.reportedBy),
     }))
     .filter((story) => story.title.length > 0 && (story.firstBy.length > 0 || story.accounts.length > 0))
     .map((story) => ({
@@ -670,6 +711,14 @@ export function readUnreportedStories(context: unknown): UnreportedStoryView[] {
       // A story whose accounts list survived but whose `firstBy` did not still has a name to show.
       firstBy: story.firstBy || story.accounts[0],
     }))
+}
+
+/** ENG-643 — who reported it, with a link a person can open. Null unless both halves are usable. */
+function readReportedBy(value: unknown): { publisher: string; url: string } | null {
+  const entry = asRecord(value)
+  const publisher = typeof entry.publisher === 'string' ? entry.publisher.trim() : ''
+  const url = safeHref(entry.url)
+  return publisher && url ? { publisher, url } : null
 }
 
 /** An http(s) url, or empty. Anything else never reaches an anchor. */
@@ -768,7 +817,16 @@ export function readScanLines(context: unknown): string[] {
           ? 'X'
           : platform.charAt(0).toUpperCase() + platform.slice(1)
 
-    if (status.startsWith('error:')) {
+    if (platform === 'web') {
+      // ENG-643 — the watch-list corroboration search. Its own branch, because every generic line
+      // below would misdescribe it: "read, nothing trending" for a morning that searched six
+      // stories and confirmed none is the silence-as-calm sentence ENG-599 exists to prevent.
+      lines.push(
+        status.startsWith('error:')
+          ? `${label}: could not be searched — ${note ?? status.slice(6).trim()}.`
+          : `${label}: ${note ?? 'searched the watch list'}.`,
+      )
+    } else if (status.startsWith('error:')) {
       lines.push(`${label}: could not be read (${status.slice(6)}).`)
     } else if (status === 'platform_unreadable') {
       lines.push(`${label}: not searched — ${note ?? 'this platform cannot be read for stories.'}`)
@@ -808,6 +866,24 @@ export function readScanLines(context: unknown): string[] {
  * list (rows with no url or title are dropped) while the cap is measured on the raw read, so the
  * two numbers can differ and naming one as the other was a contradiction inside a single sentence.
  */
+/**
+ * ENG-645 — the day asked for more than it got, said plainly.
+ *
+ * Both numbers are already on the plan: `max_pieces` in the context (the cap the run was given)
+ * and the picks on the row — the candidate line above it says how many stories were read. The
+ * line is owed whenever picks fall short of the ask, whether the pack was thin or the editor
+ * declined, because "you asked for 10" and "here are 6" are otherwise two facts a client has to
+ * put together by counting. Null when the day was filled, or when the run recorded no cap (a plan
+ * from before U7).
+ */
+export function readPickShortfallLine(context: unknown, pickCount: number): string | null {
+  const ctx = asRecord(context)
+  const asked = typeof ctx.max_pieces === 'number' ? ctx.max_pieces : null
+  if (asked === null || pickCount >= asked) return null
+  const gave = pickCount === 0 ? 'nothing' : `${pickCount}`
+  return `You asked for ${asked} ${asked === 1 ? 'piece' : 'pieces'}; today’s sources gave ${gave} that ${pickCount <= 1 ? 'clears' : 'clear'} the bar.`
+}
+
 export function readCandidateLine(context: unknown): string | null {
   const ctx = asRecord(context)
   const count = typeof ctx.candidate_count === 'number' ? ctx.candidate_count : null

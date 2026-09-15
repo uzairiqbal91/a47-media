@@ -134,9 +134,13 @@ export function TodayUnreportedStories({
         </span>
       </div>
 
-      {/* ⚠ Unconditional. See the module docblock — the header alone vouches for a rumour. */}
+      {/* ⚠ Unconditional. See the module docblock — the header alone vouches for a rumour.
+          ENG-643: when the web found one of these at an outlet the client does not read, "nobody
+          has reported these" would be contradicted two lines down by "Reported by Reuters". */}
       <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
-        Nobody has reported these yet. I can’t make them, but you should know they’re happening.
+        {shown.some((story) => story.reportedBy)
+          ? 'None of the publications I know has these yet. I can’t make them from a site nobody has verified, but you should know they’re happening.'
+          : 'Nobody has reported these yet. I can’t make them, but you should know they’re happening.'}
       </p>
 
       <ul className="mt-3 space-y-3">
@@ -174,6 +178,22 @@ export function TodayUnreportedStories({
             {story.accounts.length > 1 && (
               <p className="mt-0.5 text-[11.5px] text-muted-foreground">
                 {story.accounts.length} of your accounts have this
+              </p>
+            )}
+            {/* ENG-643 — the press has it, but not a publication this newsroom reads, so it cannot
+                be made from here. Said, with the link, rather than left looking unreported. */}
+            {story.reportedBy && (
+              <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+                Reported by{' '}
+                <a
+                  href={story.reportedBy.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-foreground underline underline-offset-2"
+                >
+                  {story.reportedBy.publisher}
+                </a>
+                {' '}— not a publication I know, so I cannot make it from there.
               </p>
             )}
           </li>

@@ -29,6 +29,7 @@ vi.mock('@/lib/api/rate-limit', () => ({ checkRateLimit: vi.fn() }))
 vi.mock('@/lib/feed/workspace-feeds', () => ({
   listWorkspaceFeeds: vi.fn(),
   addWorkspaceFeed: vi.fn(),
+  recordFeedAddRefusal: vi.fn(async () => undefined),
   setWorkspaceFeedEnabled: vi.fn(),
   removeWorkspaceFeed: vi.fn(),
 }))
@@ -41,6 +42,7 @@ import {
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import {
   addWorkspaceFeed,
+  recordFeedAddRefusal,
   listWorkspaceFeeds,
   removeWorkspaceFeed,
   setWorkspaceFeedEnabled,
@@ -215,6 +217,11 @@ describe('POST /api/w/[workspaceId]/feeds', () => {
     const body = await res.json()
     expect(body.error).toMatch(/web page, not a feed/)
     expect(body.code).toBe('not_a_feed')
+    // ENG-646 — the refusal is counted, with the address the client pasted and the code.
+    expect(recordFeedAddRefusal).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ feedUrl: VALID_BODY.feedUrl, code: 'not_a_feed' }),
+    )
   })
 
   it('422s an unreachable URL and a duplicate, each with its own reason', async () => {

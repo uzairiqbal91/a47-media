@@ -76,6 +76,19 @@ function tierFor(feed: KnownFeed): FeedTier {
 }
 
 /**
+ * ENG-643 (Andre, 2026-09-15) — the tier a catalogue PUBLISHER carries when one of its articles
+ * confirms a watch-list story and the client does not read it: the best tier any of its feeds
+ * would be saved with, which is what the client would have got by ticking it on step 2. A
+ * publisher listed without a live feed (The Wall Street Journal, frozen since 2025) is still a
+ * tier-1 outlet — the catalogue lists only real publications, and the article is real.
+ */
+export function knownPublisherTier(publisher: KnownPublisher): FeedTier {
+  const tiers = publisher.feeds.map(tierFor)
+  if (tiers.length === 0 || tiers.includes('tier1')) return 'tier1'
+  return tiers.includes('global') ? 'global' : 'tier2'
+}
+
+/**
  * A catalogue feed as a suggestion. The pool tag is a boundary, not a label: only a UAE feed's
  * articles may enter the UAE idea-card pool, so everything else is `GLOBAL` (the routine reads by
  * slug and is unaffected).

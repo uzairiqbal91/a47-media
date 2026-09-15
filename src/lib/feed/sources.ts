@@ -182,6 +182,22 @@ export const FEED_JURISDICTION_UAE = 'UAE'
 export const FEED_JURISDICTION_GLOBAL = 'GLOBAL'
 
 /**
+ * ENG-642 — the pool tag for a feed a brand adds by hand, from the brand's region (U2).
+ *
+ * Two values on purpose. The only idea-card pool on the platform is a UAE one (`feed-build` runs
+ * for regulated workspaces, and every regulated workspace is UAE), so a UAE brand's paper goes
+ * into it and everyone else's stays out — `'GLOBAL'` matches no pool. A per-country vocabulary
+ * ('UK', 'US', …) would have zero readers today and, because the tag is written per SOURCE from
+ * the first row in tick order, two brands' rows disagreeing about one feed would flip its
+ * articles' tag from tick to tick. THR's Hollywood trades were stored `'UAE'` by the server default
+ * (the compliance code, unset → UAE) and sat in Daman Markets' pool; this is the answer that keeps
+ * them out. The routine reads by `source_slug` and never sees the tag.
+ */
+export function feedPoolTagForRegion(region: string | null | undefined): string {
+  return region === 'UAE' ? FEED_JURISDICTION_UAE : FEED_JURISDICTION_GLOBAL
+}
+
+/**
  * Canonicalise an operator-supplied jurisdiction tag: trimmed, uppercased, or the UAE default when
  * absent. Deliberately NOT restricted to a closed set — `feedJurisdictionTag` already passes
  * unknown regulator codes through, and a second, stricter vocabulary here would reject a tag the

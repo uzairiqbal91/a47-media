@@ -15,14 +15,16 @@ import {
   draftSuggestions,
   draftToRequestBody,
   draftToReviewInput,
+  followPieces,
   followRecommendation,
   restoreRoutineDraft,
   ROUTINE_DRAFT_MAX_AGE_MS,
   routineDraftFingerprint,
   routineDraftIsDirty,
   serializeRoutineDraft,
+  spreadSlots,
 } from '../routine-draft'
-import { ROUTINE_DEFAULTS, offLimitsSchema } from '../types'
+import { MAX_PIECES_PER_DAY, ROUTINE_DEFAULTS, offLimitsSchema } from '../types'
 import type { RoutineSetupContext } from '../routine-setup'
 import { ALL_FEED_SUGGESTIONS } from '@/lib/feed/recommend-feeds'
 import type { EditorialRoutineRow } from '@/types/database'
@@ -558,6 +560,57 @@ describe('the review names each watched account’s platform (ENG-598)', () => {
     const legacy = { handle: '@old', permissionNote: '', readForIdeas: true, clipsAllowed: false }
     const draft = { ...draftFromContext(context()), clearedFootage: [legacy] }
     expect(draftToReviewInput(draft, context()).watchedAccountHandles).toEqual(['@old on Instagram'])
+  })
+})
+
+describe('the posting times follow the pieces (ENG-645)', () => {
+  it('spreadSlots spaces the times evenly from the first to the last, to the nearest five minutes', () => {
+    expect(spreadSlots(3, '13:00', '21:00')).toEqual(['13:00', '17:00', '21:00'])
+    expect(spreadSlots(5, '13:00', '21:00')).toEqual(['13:00', '15:00', '17:00', '19:00', '21:00'])
+    // 480 minutes over nine gaps is 53.3 — rounded to the five, never to the second.
+    expect(spreadSlots(10, '13:00', '21:00')).toEqual(['13:00', '13:55', '14:45', '15:40', '16:35', '17:25', '18:20', '19:15', '20:05', '21:00'])
+    expect(spreadSlots(1, '13:00', '21:00')).toEqual(['13:00'])
+    // A window of no width repeats the time; a last earlier than the first is read as no width.
+    expect(spreadSlots(3, '19:00', '19:00')).toEqual(['19:00', '19:00', '19:00'])
+    expect(spreadSlots(2, '21:00', '13:00')).toEqual(['21:00', '21:00'])
+    // Seconds from Postgres are fine; garbage falls back to the defaults, never to midnight.
+    expect(spreadSlots(2, '19:00:00', '21:00:00')).toEqual(['19:00', '21:00'])
+    expect(spreadSlots(2, 'noon', '')).toEqual(['13:00', '21:00'])
+  })
+
+  it('⚠ grows the slot list to one per piece when the number of pieces RISES past it, and only then', () => {
+    const before = { ...draftFromContext(context()), maxPieces: 3, slotTimes: ['13:00', '17:00', '21:00'] }
+
+    const up = followPieces(before, { ...before, maxPieces: 5 })
+    expect(up.slotTimes).toEqual(['13:00', '15:00', '17:00', '19:00', '21:00'])
+
+    // Down keeps every slot: more posting times than pieces is allowed.
+    const down = followPieces(up, { ...up, maxPieces: 2 })
+    expect(down.slotTimes).toEqual(up.slotTimes)
+
+    // A slot removed by hand at 5 pieces is NOT put back — the review names the shortfall instead.
+    const removed = followPieces(up, { ...up, slotTimes: up.slotTimes.slice(0, 4) })
+    expect(removed.slotTimes).toHaveLength(4)
+
+    // Enough slots already: an unrelated change to the pieces touches nothing.
+    const plenty = { ...before, maxPieces: 2 }
+    expect(followPieces(plenty, { ...plenty, maxPieces: 3 }).slotTimes).toEqual(before.slotTimes)
+
+    // Fintech Futures' real row: two slots 19:00–21:00 and ten pieces spreads inside that window,
+    // never ahead of the first slot (which already respects the answer-by time).
+    const ff = { ...before, maxPieces: 2, slotTimes: ['19:00', '21:00'] }
+    const ten = followPieces(ff, { ...ff, maxPieces: MAX_PIECES_PER_DAY })
+    expect(ten.slotTimes).toHaveLength(MAX_PIECES_PER_DAY)
+    expect(ten.slotTimes[0]).toBe('19:00')
+    expect(ten.slotTimes[MAX_PIECES_PER_DAY - 1]).toBe('21:00')
+  })
+
+  it('a stale draft above the ceiling is not restored', () => {
+    const NOW = new Date('2026-09-14T10:00:00.000Z')
+    const ctx = context()
+    const baseline = draftFromContext(ctx)
+    const stored = JSON.parse(JSON.stringify(serializeRoutineDraft({ ...baseline, maxPieces: MAX_PIECES_PER_DAY + 1 }, ctx, NOW))) as unknown
+    expect(restoreRoutineDraft(stored, ctx, baseline, new Date(NOW.getTime() + 60_000))).toBeNull()
   })
 })
 

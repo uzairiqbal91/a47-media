@@ -23,8 +23,11 @@
  * here would be a client bundle carrying a database driver.
  */
 
+import { IMAGE_CREDITS_PER_IMAGE } from '@/lib/ai/ai-image-models'
+
 import { IN_REGION, type AudienceRegion } from './brand-audience'
-import { OFF_LIMITS_KEYS, type OffLimits, type RoutineStatus } from './types'
+import { DEFAULT_SLIDES } from './morning-prompt'
+import { OFF_LIMITS_KEYS, TREND_SCAN_CREDITS, type OffLimits, type RoutineStatus } from './types'
 import { normalizeOffLimitsExtra, OFF_LIMITS_PROMPTS } from './off-limits'
 
 /** Which screen a sentence came from, so "change this" knows where to go. */
@@ -66,9 +69,13 @@ export type RoutineReviewSentenceId =
   | 'volume'
   | 'clock'
   | 'silence'
+  /** ENG-645 — fewer posting times than pieces: the extra pieces would be made and never posted. */
+  | 'slot_shortfall'
   | 'posting'
   | 'off_limits'
   | 'off_limits_extra'
+  /** ENG-644 — the brand book's own "never cover" lines, as step 4 leaves them. */
+  | 'banned_beats'
   | 'guideline_mirror'
   /** ENG-596 — accounts we READ. Kept apart from `footage`, which is a §8 licence claim. */
   | 'watched'
@@ -100,6 +107,8 @@ export interface RoutineReviewInput {
   silenceCap: number
   preferClipReel: boolean
   offLimits: OffLimits
+  /** ENG-644 — the brand book's own "never cover" lines as step 4 leaves them. */
+  bannedBeats?: readonly string[]
   /** The client's free "anything else" line, as typed. */
   offLimitsExtra: string | null
   /** Accounts whose CLIPS we may cut — `clips_allowed` with a recorded note. A §8 licence claim. */
@@ -153,6 +162,42 @@ export function joinPlainList(items: readonly string[]): string {
   if (clean.length === 0) return ''
   if (clean.length === 1) return clean[0]
   return `${clean.slice(0, -1).join(', ')} and ${clean[clean.length - 1]}`
+}
+
+/**
+ * ENG-645 — what a day of `pieces` costs, in credits, as the setup screen quotes it.
+ *
+ * Built from what the ledger actually charges (`credit_transactions`, read 2026-09-14): one credit
+ * per rendered image, a carousel being {@link DEFAULT_SLIDES} of them, and one trend scan per
+ * platform the routine watches. The morning card itself charges NO credits today — the model call
+ * is paid in dollars, not from the client's balance — so it is not in the sum; if that ever changes
+ * this is the one function to change. An estimate: a single card is fewer images, a clip reel none.
+ */
+export function dailyCreditEstimate(pieces: number, scanPlatforms: readonly string[]): number {
+  return pieces * DEFAULT_SLIDES * IMAGE_CREDITS_PER_IMAGE + scanPlatforms.length * TREND_SCAN_CREDITS
+}
+
+/**
+ * ENG-645 — the one rule about posting times, written once for the review screen, the Save
+ * button and the interview route: a routine needs at least one posting time per piece. A pick
+ * past the last slot gets no `slot_at` (`assignSlots` in `morning-validate.ts`), is still made and
+ * charged, and is never posted — `NULL slot_at` matches no sweep. Null when the routine is fine.
+ */
+export function slotShortfall(
+  maxPieces: number,
+  slotTimes: readonly string[],
+): { asked: number; have: number; missing: number; sentence: string } | null {
+  const have = slotTimes.length
+  if (have >= maxPieces) return null
+  const missing = maxPieces - have
+  return {
+    asked: maxPieces,
+    have,
+    missing,
+    sentence:
+      `You asked for ${maxPieces} ${plural(maxPieces, 'piece', 'pieces')} a day but gave `
+      + `${have} posting ${plural(have, 'time', 'times')}. Add ${missing} more, or ask for fewer pieces.`,
+  }
 }
 
 /** `x` → `X`, `reddit` → `Reddit`. The two platforms the trending scan can actually read. */
@@ -315,6 +360,12 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
       + `I have flagged as risky, which waits for you.${capClause}`,
   })
 
+  // ── Step 6: one posting time per piece ──
+  const shortfall = slotShortfall(input.maxPieces, input.slotTimes)
+  if (shortfall) {
+    sentences.push({ id: 'slot_shortfall', step: 6, tone: 'warn', text: shortfall.sentence })
+  }
+
   // ── Step 6: where it goes ──
   const slots = input.slotTimes.map(displayTime)
   if (!input.publishEnabled) {
@@ -369,6 +420,17 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
       step: 4,
       tone: 'note',
       text: `You have also asked me never to cover: ${extra}`,
+    })
+  }
+
+  // ENG-644 — the brand book's own rules, as the client leaves them on step 4.
+  const own = (input.bannedBeats ?? []).map((line) => line.trim()).filter(Boolean)
+  if (own.length > 0) {
+    sentences.push({
+      id: 'banned_beats',
+      step: 4,
+      tone: 'note',
+      text: `Your brand book says never to cover ${joinPlainList(own.slice(0, 5))}${own.length > 5 ? ` and ${own.length - 5} more` : ''}.`,
     })
   }
 

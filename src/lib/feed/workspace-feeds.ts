@@ -153,6 +153,48 @@ export type AddWorkspaceFeedResult =
     }
   | { ok: false; code: AddWorkspaceFeedFailure; reason: string }
 
+/**
+ * ENG-646 — the refusals that mean "a site we could not read as a feed", the class the front-page
+ * reader would exist for. A bad URL, a duplicate, or our own store failure is not a site that failed.
+ */
+export const UNREADABLE_SITE_CODES: ReadonlySet<AddWorkspaceFeedFailure> = new Set([
+  'unreachable',
+  'not_a_feed',
+  'empty_feed',
+  'frozen_feed',
+])
+
+/**
+ * ENG-646 — one row per refused paste, so the two-week count that gates U8 exists at all.
+ *
+ * The ticket's own rule: after the catalogue (ENG-640) and the recommendation (ENG-610), count how
+ * many pasted sites still fail before building a page reader. Nothing recorded a refusal until now.
+ * Stores the HOST only — a pasted address can carry a session token or a search the client typed —
+ * and never throws: a failed count must not turn a plain 422 into a 500. Codes outside
+ * {@link UNREADABLE_SITE_CODES} are not written.
+ */
+export async function recordFeedAddRefusal(
+  client: SupabaseClient,
+  args: { workspaceId: string; feedUrl: string; code: AddWorkspaceFeedFailure },
+): Promise<void> {
+  if (!UNREADABLE_SITE_CODES.has(args.code)) return
+  let host: string
+  try {
+    host = new URL(args.feedUrl.trim()).hostname.toLowerCase().replace(/^www\./, '')
+  } catch {
+    return
+  }
+  if (!host) return
+  try {
+    const { error } = await client
+      .from('workspace_feed_add_refusals')
+      .insert({ client_workspace_id: args.workspaceId, host, code: args.code })
+    if (error) console.warn('[feeds] refusal not recorded', { host, code: args.code, error: error.message })
+  } catch (err) {
+    console.warn('[feeds] refusal not recorded', { host, code: args.code, error: String(err) })
+  }
+}
+
 export interface AddWorkspaceFeedInput {
   workspaceId: string
   name: string

@@ -7,7 +7,7 @@ import {
   upsertRoutine,
   type UpsertRoutineResult,
 } from '../routine-store'
-import { ROUTINE_DEFAULTS } from '../types'
+import { MAX_PIECES_PER_DAY, ROUTINE_DEFAULTS } from '../types'
 import { FakeSupabase, fakeClient } from './fake-supabase'
 
 /**
@@ -123,7 +123,7 @@ describe('upsertRoutine', () => {
 
   it('refuses an unknown key, an out-of-range value, and a status or owner it must not set', async () => {
     await expect(upsertRoutine(fakeClient(db), 'ws-fresh', { maxPieces: 4 } as never, STAFF)).rejects.toThrow()
-    await expect(upsertRoutine(fakeClient(db), 'ws-fresh', { max_pieces: 9 } as never, STAFF)).rejects.toThrow()
+    await expect(upsertRoutine(fakeClient(db), 'ws-fresh', { max_pieces: MAX_PIECES_PER_DAY + 1 } as never, STAFF)).rejects.toThrow()
     // `status` moves only through setRoutineStatus (which records who and why); `owner_user_id` is
     // set once at create. Both are absent from the schema, so `.strict()` rejects them.
     await expect(upsertRoutine(fakeClient(db), 'ws-fresh', { status: 'archived' } as never, STAFF)).rejects.toThrow()

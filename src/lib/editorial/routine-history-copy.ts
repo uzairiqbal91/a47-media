@@ -47,6 +47,8 @@ const FIELD_LABELS: Readonly<Record<string, string>> = Object.freeze({
   // the client cannot correct — the second time this one label has recorded something untrue.
   cleared_footage_accounts: 'Accounts we watch',
   feeds: 'Publications this newsroom reads',
+  /** ENG-644 — the brand book's own "never cover" lines, edited on step 4. */
+  banned_beats: 'What the brand book says never to cover',
   'format_preferences.prefer_clip_reel': 'Prefer video reels',
   'off_limits.war_conflict': 'Off limits — war and conflict',
   'off_limits.politics_elections': 'Off limits — politics and elections',

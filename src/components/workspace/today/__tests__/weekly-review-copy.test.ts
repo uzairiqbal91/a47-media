@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import { weeklyReviewWindowSchema, type WeeklyReviewWindow } from '@/lib/editorial/types'
 
-import { HELD_REASON_SENTENCES, planDateShort } from '../today-copy'
+import { bucketLabel, HELD_REASON_SENTENCES, planDateShort, readAudienceLine, readAudienceRegion, readScanLines, readUnreportedStories } from '../today-copy'
 import {
+  bucketSentence,
   costSentence,
   cumulativeSentence,
   failureSentences,
@@ -212,5 +213,54 @@ describe('small formatters', () => {
     )
     expect(weekHeading('2026-08-31', null)).toBe(planDateShort('2026-08-31'))
     expect(weekHeading(null, null)).toBe('Weekly review')
+  })
+})
+
+describe('bucket labels follow the region the plan was made under (ENG-642)', () => {
+  it('the UAE reads the labels it always has; a London desk reads "Business & money" for the same code', () => {
+    expect(bucketLabel('gcc_hustle')).toBe('GCC hustle')
+    expect(bucketLabel('gcc_hustle', null)).toBe('GCC hustle')
+    expect(bucketLabel('gcc_hustle', 'UAE')).toBe('GCC hustle')
+    expect(bucketLabel('gcc_hustle', 'UK')).toBe('Business & money')
+    expect(bucketLabel('daily_brief', 'US')).toBe('Daily brief')
+    // A code nobody has heard of still renders, whatever the region.
+    expect(bucketLabel('something_new', 'UK')).toBe('something new')
+  })
+
+  it('the weekly review labels by the region recorded on its window, not the routine', () => {
+    const uk = window({ pieces_planned: 4, by_bucket: [{ key: 'gcc_hustle', planned: 3, published: 2 }, { key: 'daily_brief', planned: 1, published: 1 }], audience_region: 'UK' })
+    expect(bucketSentence(uk)).toBe('Most of it was Business & money — 3 of 4.')
+    const older = window({ pieces_planned: 4, by_bucket: [{ key: 'gcc_hustle', planned: 4, published: 2 }] })
+    expect(bucketSentence(older)).toBe('Everything was GCC hustle.')
+  })
+
+  it('reads the region off a plan context, and says who the morning was judged for', () => {
+    expect(readAudienceRegion({ audience_region: 'UK' })).toBe('UK')
+    expect(readAudienceRegion({ audience_region: 'MARS' })).toBeNull()
+    expect(readAudienceRegion({})).toBeNull()
+    expect(readAudienceLine({ audience_region: 'UK', audience_label: 'Mid-career product and strategy professionals at banks and fintechs', audience_source: 'guideline' }))
+      .toBe('Judged for Mid-career product and strategy professionals at banks and fintechs, in the UK — from your brand book.')
+    expect(readAudienceLine({ audience_region: 'UAE', audience_label: 'UAE residents', audience_source: 'routine' })).toBe('Judged for UAE residents, in the UAE — as you set it on step 1.')
+    expect(readAudienceLine({ audience_region: 'GLOBAL', audience_label: '', audience_source: 'none' })).toBe('Judged for the readers, worldwide.')
+    expect(readAudienceLine({})).toBeNull()
+  })
+})
+
+describe('the web line on the receipt, and a story the press has (ENG-643)', () => {
+  it('says what was searched and confirmed, and a failed search is a failure — never "nothing trending"', () => {
+    const ok = readScanLines({ scan_summaries: [{ platform: 'web', platform_label: 'The web', status: 'ok', topics_found: 1, note: 'searched 3 watch-list stories; 1 confirmed by a publication you read; 1 reported elsewhere' }] })
+    expect(ok).toEqual(['The web: searched 3 watch-list stories; 1 confirmed by a publication you read; 1 reported elsewhere.'])
+    const none = readScanLines({ scan_summaries: [{ platform: 'web', platform_label: 'The web', status: 'ok', topics_found: 0, note: 'searched 2 watch-list stories; 0 confirmed by a publication you read' }] })
+    expect(none[0]).not.toMatch(/nothing trending/)
+    expect(none[0]).toBe('The web: searched 2 watch-list stories; 0 confirmed by a publication you read.')
+    const failed = readScanLines({ scan_summaries: [{ platform: 'web', platform_label: 'The web', status: 'error: the search was unavailable', topics_found: 0, note: '2 watch-list stories could not be searched' }] })
+    expect(failed).toEqual(['The web: could not be searched — 2 watch-list stories could not be searched.'])
+  })
+
+  it('a story reported by an outlet the client does not read carries the outlet and a safe link', () => {
+    const [story] = readUnreportedStories({ unreported_social: [{ title: 'Hedge funds open offices in Greece', accounts: ['@bloombergbusiness'], firstBy: '@bloombergbusiness', topEngagement: 12400, postUrl: 'https://instagram.com/p/x', firstPostedAt: null, reportedBy: { publisher: 'Reuters', url: 'https://www.reuters.com/x', publishedAt: null } }] })
+    expect(story.reportedBy).toEqual({ publisher: 'Reuters', url: 'https://www.reuters.com/x' })
+    const [unsafe] = readUnreportedStories({ unreported_social: [{ title: 'x', accounts: ['@a'], firstBy: '@a', topEngagement: null, postUrl: '', firstPostedAt: null, reportedBy: { publisher: 'Reuters', url: 'javascript:alert(1)' } }] })
+    expect(unsafe.reportedBy).toBeNull()
   })
 })

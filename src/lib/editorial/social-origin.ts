@@ -51,10 +51,12 @@ export interface SocialAgreement {
 /** A candidate, plus where it came from and what backs it. */
 export interface OriginatedCandidate extends MorningCandidate {
   /**
-   * `social` means the watch list found this and no news article corroborated it. Such a candidate
-   * is displayed and cannot be made — see the module docblock for why that needs no new gate.
+   * `feed`: a feed article. `corroborated` (ENG-643): a watch-list story the web search found
+   * reported by one of the client's OWN publications — a real article with a citable URL, so it
+   * passes gate G2 on its own terms. `social` — a watch-list story with no article — is never
+   * produced any more (ENG-606); the value stays in the union so an old plan's material still reads.
    */
-  origin: 'feed' | 'social'
+  origin: 'feed' | 'social' | 'corroborated'
   /** Present when watched accounts were talking about this, whichever way it originated. */
   agreement?: SocialAgreement
 }
@@ -127,6 +129,11 @@ export interface UnreportedStory {
   title: string
   /** Distinct accounts that posted it. The number that ranks it. */
   accounts: readonly string[]
+  /**
+   * ENG-643 — the press has this, but not a publication the client reads. The story stays here
+   * (it cannot be made from an outlet nobody ticked) and the card says who reported it.
+   */
+  reportedBy?: { publisher: string; url: string; publishedAt: string | null }
   /** Who ran it first — a different fact from who did best, and the one worth showing. */
   firstBy: string
   /** Best engagement any one post saw. Null when none reported a number. */

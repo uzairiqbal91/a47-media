@@ -1,13 +1,19 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 import { describe, expect, it } from 'vitest'
 
+import { AUDIENCE_REGIONS, type AudienceRegion } from '../brand-audience'
 import type { MorningPack } from '../morning-pack'
 import { MAX_CANDIDATES } from '../morning-pack'
+import { morningRegionProfile, UAE_REGION_PROFILE } from '../morning-region'
 import { CAROUSEL_ONLY_SPRINT } from '../types'
 import {
   CANDIDATES_BLOCK_MAX_CHARS,
   MORNING_SYSTEM_PROMPT,
   buildMorningUserPrompt,
   morningResponseSchema,
+  morningSystemPrompt,
   renderUnderBudget,
 } from '../morning-prompt'
 
@@ -26,6 +32,7 @@ function pack(over: Partial<MorningPack> = {}): MorningPack {
   return {
     routineId: 'r',
     workspaceId: 'ws',
+    audience: { region: 'UAE', label: 'UAE residents', source: 'lens' },
     candidates: [],
     leads: [],
     footage: [],
@@ -268,6 +275,82 @@ describe('buildMorningUserPrompt — the reel preference reaches the model', () 
   })
 })
 
+/**
+ * ENG-642 — the prompt A47 News ran on 2026-09-14, captured from `main` with the constant still a
+ * literal (`npx tsx` → `process.stdout.write(MORNING_SYSTEM_PROMPT)`; 5,579 bytes, no trailing
+ * newline). Captured, not retyped: a fixture spelled the way the reader guesses checks nothing.
+ *
+ * ⚠ Rendered under `CAROUSEL_ONLY_SPRINT === true`. Flipping that flag changes the ladder block for
+ * every brand and must recapture the fixture on purpose.
+ */
+const A47_NEWS_PROMPT_2026_09_14 = readFileSync(
+  join(__dirname, 'fixtures', 'morning-system-prompt-2026-09-14.txt'),
+  'utf8',
+)
+
+describe('morningSystemPrompt — the region profile (ENG-642)', () => {
+  it('⚠ the UAE profile renders BYTE-IDENTICAL to the prompt A47 News ran on 2026-09-14, plus exactly the G0 gate', () => {
+    expect(CAROUSEL_ONLY_SPRINT).toBe(true)
+    /**
+     * ENG-642's one recorded exception to "byte-identical": the off-beat gate G0, two lines, added
+     * for every brand and measured on its own (its own PR, its own before/after). Anything else
+     * that differs from the fixture is a change to A47 News's morning nobody signed off.
+     */
+    const G0_LINES = [
+      '  G0 beat — reject a story that is not what this brand covers (its beat is below). A match',
+      '     report on a fintech desk is off the beat, not opinion. No beat declared: nothing fails G0.',
+    ].join('\n') + '\n'
+    const expected = A47_NEWS_PROMPT_2026_09_14.replace('  G1 news-not-opinion', G0_LINES + '  G1 news-not-opinion')
+    expect(expected).not.toBe(A47_NEWS_PROMPT_2026_09_14)
+    expect(morningSystemPrompt(UAE_REGION_PROFILE)).toBe(expected)
+    expect(MORNING_SYSTEM_PROMPT).toBe(expected)
+  })
+
+  it('⚠ a UK brand differs from the UAE in exactly the lines that name a place or its readers', () => {
+    const uk = morningSystemPrompt(morningRegionProfile({ region: 'UK', label: 'Mid-career product and strategy professionals at banks and fintechs' }))
+    const uae = A47_NEWS_PROMPT_2026_09_14.split('\n')
+    const ukLines = uk.split('\n')
+    // G4 loses the UAE clauses (one line fewer) and every brand gained the two G0 lines.
+    expect(ukLines.length).toBe(uae.length - 1 + 2)
+    expect(uk.length).toBeLessThan(MORNING_SYSTEM_PROMPT.length)
+
+    const changed = uae.filter((line) => !ukLines.includes(line))
+    expect(changed.map((line) => line.trimStart().slice(0, 24))).toEqual([
+      'You are the chair of a d',
+      'G4 brand-safety — no neg',
+      'about neighbouring state',
+      'celebration; no named pr',
+      'religious subjects only ',
+      'never as the video. The ',
+      'P1 resident-impact  mone',
+      'P3 diaspora         Sout',
+      'daily_brief      hard ne',
+      'gcc_hustle       busines',
+      'global_footprint UAE new',
+    ])
+    expect(uk).toContain('for a social-first newsroom in the UK.')
+    expect(uk).toContain('P1 resident-impact  what changes for Mid-career product and strategy professionals at banks and fintechs — money, rules, work, daily life; scale')
+    expect(uk).toContain('P3 diaspora         the readers’ own circle')
+    expect(uk).toContain('global_footprint UK news with an international lens, world news with a hook for the UK')
+    expect(uk).not.toMatch(/UAE|Gulf|GCC|expat/)
+    // The score NAMES, the bucket CODES, both bars and the ladder are the same rulebook.
+    for (const kept of ['P1 resident-impact', 'P3 diaspora', 'gcc_hustle', 'WEEKDAY BAR: total at least 8', 'WEEKEND BAR (Saturday and Sunday)', 'G4 brand-safety — politics only as a neutral explainer']) {
+      expect(uk).toContain(kept)
+    }
+  })
+
+  it('every region renders a prompt, and only the UAE says UAE', () => {
+    for (const region of AUDIENCE_REGIONS as readonly AudienceRegion[]) {
+      const prompt = morningSystemPrompt(morningRegionProfile({ region, label: 'Readers' }))
+      expect(prompt.length, region).toBeGreaterThan(5_000)
+      if (region !== 'UAE') expect(prompt, region).not.toMatch(/\bUAE\b/)
+    }
+    const global = morningSystemPrompt(morningRegionProfile({ region: 'GLOBAL', label: '' }))
+    expect(global).toContain('newsroom writing for a global audience.')
+    expect(global).toContain('what changes for the readers — money')
+  })
+})
+
 describe('MORNING_SYSTEM_PROMPT — the playbook\'s rules, in the playbook\'s order', () => {
   it('carries the gates in order, and the instruction to record the FIRST failure', () => {
     for (const gate of ['G1 news-not-opinion', 'G2 source-strength', 'G3 freshness', 'G4 brand-safety', 'G5 not-a-repeat', 'G6 material-exists']) {
@@ -344,6 +427,25 @@ describe('MORNING_SYSTEM_PROMPT — the playbook\'s rules, in the playbook\'s or
 })
 
 describe('morningResponseSchema', () => {
+  it('⚠ accepts the example answer the prompt itself shows — nulls where there is nothing to say', () => {
+    /**
+     * The system prompt's reply example writes `"thin_day_reason": null`, `"risk_note": null` and
+     * `"footage_candidate_id": null`. Until 2026-09-14 the schema said `.optional()` — undefined
+     * allowed, null refused — and every production morning spent a second model call on it: the
+     * first answer failed on fourteen `expected string, received null`, the retry said to leave the
+     * keys out, the second passed. The example and the schema must agree.
+     */
+    const example = JSON.parse(MORNING_SYSTEM_PROMPT.slice(MORNING_SYSTEM_PROMPT.indexOf('{"thin_day": false')).replace(/\[ \.\.\. same shape \.\.\. \]/, '[]'))
+    const parsed = morningResponseSchema.safeParse(example)
+    expect(parsed.success).toBe(true)
+    if (!parsed.success) return
+    // Folded to undefined: nothing downstream learns a new value.
+    expect(parsed.data.thin_day_reason).toBeUndefined()
+    expect(parsed.data.picks[0].risk_note).toBeUndefined()
+    expect(parsed.data.picks[0].footage_candidate_id).toBeUndefined()
+    expect(morningResponseSchema.safeParse({ ...example, parked: [{ candidate_id: 'c11', target_day: null, reason: 'Saturday piece' }] }).success).toBe(true)
+  })
+
   it('refuses a pick with no reason — the reason is the product', () => {
     const parsed = morningResponseSchema.safeParse({
       thin_day: false,

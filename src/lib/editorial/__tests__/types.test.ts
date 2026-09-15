@@ -11,6 +11,7 @@ import {
   ITEM_EXECUTION_STATUSES,
   ITEM_FORMATS,
   ITEM_KINDS,
+  MAX_PIECES_PER_DAY,
   OFF_LIMITS_KEYS,
   PLAN_STATUSES,
   ROUTINE_DEFAULTS,
@@ -37,6 +38,10 @@ import {
 
 const MIGRATION = fs.readFileSync(
   path.resolve(__dirname, '../../../../supabase/migrations/20260905_01_editorial_routines.sql'),
+  'utf8',
+)
+const TWENTY_PIECES_MIGRATION = fs.readFileSync(
+  path.resolve(__dirname, '../../../../supabase/migrations/20260915_01_editorial_routines_twenty_pieces.sql'),
   'utf8',
 )
 
@@ -114,7 +119,9 @@ describe('editorial vocabulary', () => {
     // stripped would be a setting the client believes they changed and nothing changed.
     expect(routinePatchSchema.safeParse({ max_pieces: 3 }).success).toBe(true)
     expect(routinePatchSchema.safeParse({ maxPieces: 3 }).success).toBe(false)
-    expect(routinePatchSchema.safeParse({ max_pieces: 9 }).success).toBe(false)
+    expect(routinePatchSchema.safeParse({ max_pieces: MAX_PIECES_PER_DAY }).success).toBe(true)
+    expect(routinePatchSchema.safeParse({ max_pieces: MAX_PIECES_PER_DAY + 1 }).success).toBe(false)
+    expect(routinePatchSchema.safeParse({ slot_times: Array.from({ length: MAX_PIECES_PER_DAY + 1 }, () => '13:00') }).success).toBe(false)
     expect(routinePatchSchema.safeParse({ silence_cap: -1 }).success).toBe(false)
     expect(routinePatchSchema.safeParse({ morning_time: '8:30am' }).success).toBe(false)
     expect(routinePatchSchema.safeParse({ morning_time: '08:30' }).success).toBe(true)
@@ -275,6 +282,12 @@ describe('the enums match the migration this repo will apply', () => {
     expect(MIGRATION).toMatch(/slot_times time\[\] NOT NULL DEFAULT '\{13:00,17:00,21:00\}'/)
     expect(MIGRATION).toMatch(/max_pieces int NOT NULL DEFAULT 3 CHECK \(max_pieces BETWEEN 1 AND 4\)/)
     expect(MIGRATION).toMatch(/silence_cap int NOT NULL DEFAULT 3 CHECK \(silence_cap BETWEEN 0 AND 4\)/)
+    // ENG-645 — the bounds moved to 20 in their own migration; the code's ceiling
+    // (`MAX_PIECES_PER_DAY`, measured) must sit inside what the database accepts.
+    expect(TWENTY_PIECES_MIGRATION).toMatch(/CHECK \(max_pieces BETWEEN 1 AND 20\)/)
+    expect(TWENTY_PIECES_MIGRATION).toMatch(/CHECK \(silence_cap BETWEEN 0 AND 20\)/)
+    expect(TWENTY_PIECES_MIGRATION).toMatch(/CHECK \(weekend_max_pieces BETWEEN 0 AND 20\)/)
+    expect(MAX_PIECES_PER_DAY).toBeLessThanOrEqual(20)
     expect(MIGRATION).toMatch(/weekend_max_pieces int NOT NULL DEFAULT 2/)
     expect(MIGRATION).toMatch(/publish_enabled boolean NOT NULL DEFAULT true/)
     expect(MIGRATION).toMatch(/platforms text\[\] NOT NULL DEFAULT '\{instagram\}'/)

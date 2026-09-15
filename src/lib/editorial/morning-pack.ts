@@ -1,4 +1,5 @@
 import type { EditorialRoutineRow } from '@/types/database'
+import type { BrandAudience } from './brand-audience'
 import type { UnreportedStory } from './social-origin'
 import type { HeadStart, ResolvedLead } from './watched-story-leads'
 
@@ -248,6 +249,19 @@ export interface MorningPack {
   unreportedSocial?: UnreportedStory[]
 
   /**
+   * ENG-643 (U5, step 1) — how many watch-list stories the meaning judge tied to a pack candidate
+   * this morning. They are reported stories now (the candidate carries the evidence line), so they
+   * are not in `unreportedSocial`; the count is what makes the step measurable on the plan row.
+   */
+  storiesMatchedByMeaning?: number
+  /**
+   * ENG-643 (U5, step 2) — how many candidates at the FRONT of the list are watch-list stories the
+   * web found reported by one of the client's own publications. They are real articles with
+   * citable URLs; they are not feed articles, and the receipt's feed count must not claim them.
+   */
+  corroboratedCount?: number
+
+  /**
    * ENG-606 step 4 — leads the press caught up with this morning.
    *
    * ⚠ Carried on the pack rather than closed during assembly so `morning-run` can close them AFTER
@@ -258,6 +272,13 @@ export interface MorningPack {
 
   routineId: string
   workspaceId: string
+  /**
+   * ENG-642 — who this newsroom writes for and where: the saved answer from step 1, else the
+   * inference from the lens and brand book (U2). The system prompt's place-and-readers lines are
+   * rendered from it, and it is recorded on the plan so the card labels a day the way the run
+   * judged it, not the way the routine reads after a later edit.
+   */
+  audience: BrandAudience
   candidates: MorningCandidate[]
   leads: MorningLead[]
   footage: MorningFootageCandidate[]

@@ -29,7 +29,9 @@ import type { EditorialRoutineRow } from '@/types/database'
 import { AUDIENCE_LABEL_MAX_CHARS, AUDIENCE_REGIONS, type AudienceRegion } from './brand-audience'
 import {
   formatPreferencesSchema,
+  MAX_PIECES_PER_DAY,
   offLimitsSchema,
+  parseTimeOfDay,
   ROUTINE_DEFAULTS,
   timeOfDaySchema,
   WATCHED_ACCOUNT_PLATFORMS,
@@ -79,6 +81,11 @@ export interface ClearedFootageDraft {
 
 export interface RoutineDraft {
   primaryBeats: string[]
+  /**
+   * ENG-644 — the brand book's own "never cover" lines, as step 4 now edits them (a chip removed is
+   * a rule removed from `section_3.banned_beats`). The routine's generated lines are never in here.
+   */
+  bannedBeats: string[]
   /** Suggestion feed URLs that should be ON. */
   suggestionFeedUrls: string[]
   /** Ids of this workspace's own added feeds that should be ON. */
@@ -199,6 +206,43 @@ export function followRecommendation(before: RoutineDraft, after: RoutineDraft, 
   return { ...after, suggestionFeedUrls: ticks }
 }
 
+/**
+ * ENG-645 — `count` posting times spread evenly from `first` to `last`, as `HH:MM`, minutes rounded
+ * to the nearest five. One slot returns `first`; a window of zero width repeats it. An unreadable
+ * time (nothing the clock can parse) falls back to the defaults' first and last slot rather than
+ * to midnight — a slot that silently became 00:00 would post a client's piece at midnight.
+ */
+export function spreadSlots(count: number, first: string, last: string): string[] {
+  const from = parseTimeOfDay(first) ?? parseTimeOfDay(ROUTINE_DEFAULTS.slot_times[0])!
+  const to = parseTimeOfDay(last) ?? parseTimeOfDay(ROUTINE_DEFAULTS.slot_times[ROUTINE_DEFAULTS.slot_times.length - 1])!
+  const fromMinutes = from.hour * 60 + from.minute
+  const toMinutes = Math.max(fromMinutes, to.hour * 60 + to.minute)
+  const slots: string[] = []
+  for (let index = 0; index < Math.max(1, count); index += 1) {
+    const fraction = count <= 1 ? 0 : index / (count - 1)
+    const minutes = Math.min(23 * 60 + 55, Math.round((fromMinutes + (toMinutes - fromMinutes) * fraction) / 5) * 5)
+    slots.push(`${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`)
+  }
+  return slots
+}
+
+/**
+ * ENG-645 — the posting times follow the number of pieces, upward only.
+ *
+ * Applied to every draft change like {@link followRecommendation}, and acting only when the number
+ * of pieces ROSE past the number of posting times: the list grows to one slot per piece, spread
+ * evenly between the times the client already had first and last — never before the first, so a
+ * slot cannot land ahead of the answer-by time the existing first slot already respects. Lowering
+ * the pieces keeps every slot (more posting times than pieces is allowed), and removing a slot by
+ * hand is a decision this never reverses — the review screen names the shortfall instead.
+ */
+export function followPieces(before: RoutineDraft, after: RoutineDraft): RoutineDraft {
+  if (after.maxPieces <= before.maxPieces || after.slotTimes.length >= after.maxPieces) return after
+  const first = after.slotTimes[0] ?? ROUTINE_DEFAULTS.slot_times[0]
+  const last = after.slotTimes[after.slotTimes.length - 1] ?? ROUTINE_DEFAULTS.slot_times[ROUTINE_DEFAULTS.slot_times.length - 1]
+  return { ...after, slotTimes: spreadSlots(after.maxPieces, first, last) }
+}
+
 /** What starts ticked on a first run: exactly what the server recommended for the loaded state. */
 function defaultSuggestionUrls(suggestions: readonly RoutineFeedSuggestionState[]): string[] {
   return suggestions.filter((suggestion) => suggestion.recommended).map((suggestion) => suggestion.feedUrl)
@@ -222,6 +266,7 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
   if (!routine) {
     return {
       primaryBeats: [...context.primaryBeats],
+      bannedBeats: [...context.ownBannedBeats],
       suggestionFeedUrls: defaultSuggestionUrls(context.suggestions),
       customFeedIds: context.customFeeds.filter((feed) => feed.enabled).map((feed) => feed.id),
       offLimits: offLimitsSchema.parse({}),
@@ -248,6 +293,7 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
 
   return {
     primaryBeats: [...context.primaryBeats],
+    bannedBeats: [...context.ownBannedBeats],
     suggestionFeedUrls: context.suggestions
       .filter((suggestion) => suggestion.enabled)
       .map((suggestion) => suggestion.feedUrl),
@@ -323,6 +369,9 @@ export function draftForStartOver(context: RoutineSetupContext): RoutineDraft {
     // default" and names exactly two exceptions; the beat going stale is the case the button exists
     // for, and a client who pressed it found their old beat still typed in on step 1.
     primaryBeats: [],
+    // ENG-644 — the brand book's own rules are not an answer the interview asks; a reset that
+    // emptied them would delete a client's editorial policy behind a "start again" button.
+    bannedBeats: [...context.ownBannedBeats],
     // ENG-641 — likewise: "start again" means back to what the brand book says, not the last edit.
     audienceLabel: context.audience.inferred.label,
     audienceRegion: context.audience.inferred.region,
@@ -396,6 +445,7 @@ export function draftToReviewInput(
     preferClipReel: draft.preferClipReel,
     offLimits: draft.offLimits,
     offLimitsExtra: normalizeOffLimitsExtra(draft.offLimitsExtra),
+    bannedBeats: draft.bannedBeats,
     // ENG-596 — the LICENSED ones only. Naming a read-only account here made the review claim a §8
     // permission that was never recorded, on the last screen before the client commits.
     clearedFootageHandles: storableFootageAccounts(draft.clearedFootage)
@@ -439,6 +489,7 @@ export function draftToRequestBody(
     prefer_clip_reel: draft.preferClipReel,
     off_limits: draft.offLimits,
     off_limits_extra: normalizeOffLimitsExtra(draft.offLimitsExtra),
+    banned_beats: draft.bannedBeats,
     cleared_footage_accounts: storableFootageAccounts(draft.clearedFootage)
       .map((account) => ({
         handle: account.handle.trim(),
@@ -517,13 +568,16 @@ export function serializeRoutineDraft(
 const storedFieldsSchema = z
   .object({
     primaryBeats: z.array(z.string()).optional(),
+    bannedBeats: z.array(z.string()).optional(),
     suggestionFeedUrls: z.array(z.string()).optional(),
     customFeedIds: z.array(z.string()).optional(),
     offLimits: offLimitsSchema.optional(),
     offLimitsExtra: z.string().optional(),
     preferClipReel: z.boolean().optional(),
-    maxPieces: z.number().int().min(1).optional(),
-    weekendMaxPieces: z.number().int().min(0).optional(),
+    // Bounded like the save schemas: a stale draft from a build with a higher ceiling must not
+    // restore a number the route will refuse.
+    maxPieces: z.number().int().min(1).max(MAX_PIECES_PER_DAY).optional(),
+    weekendMaxPieces: z.number().int().min(0).max(MAX_PIECES_PER_DAY).optional(),
     clearedFootage: z
       .array(
         z.object({

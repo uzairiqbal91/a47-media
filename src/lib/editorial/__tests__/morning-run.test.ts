@@ -4,7 +4,7 @@ import type { EditorialRoutineRow } from '@/types/database'
 
 import type { MorningPack } from '../morning-pack'
 import { runMorningPlan } from '../morning-run'
-import { MORNING_MODEL } from '../morning-prompt'
+import { MORNING_MODEL, MORNING_SYSTEM_PROMPT } from '../morning-prompt'
 import { FakeSupabase, fakeClient } from './fake-supabase'
 
 /**
@@ -58,6 +58,7 @@ function pack(over: Partial<MorningPack> = {}): MorningPack {
   return {
     routineId: 'routine-1',
     workspaceId: WS,
+    audience: { region: 'UAE', label: 'UAE residents', source: 'lens' },
     candidates: [
       {
         id: 'c1',
@@ -552,6 +553,31 @@ describe('runMorningPlan — the model misbehaves', () => {
     const context = db.rows('daily_plans')[0].context as Record<string, unknown>
     expect(context.model_attempts).toBe(2)
     expect(context.model_refusals).toEqual([expect.stringMatching(/^attempt 1: \d+ shape issue\(s\) — picks:/)])
+  })
+
+  it('⚠ the rulebook is rendered for the pack\'s audience, and the audience is on the plan row (ENG-642)', async () => {
+    const model = vi.fn<(system: string, user: string) => Promise<string>>(async () => GOOD_RESPONSE)
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: {
+        assemblePack: async () => pack({ audience: { region: 'UK', label: 'UK and global fintech professionals', source: 'routine' } }),
+        callModel: model,
+      },
+    })
+    const system = model.mock.calls[0][0]
+    expect(system).toContain('newsroom in the UK.')
+    expect(system).toContain('P1 resident-impact  what changes for UK and global fintech professionals')
+    expect(system).not.toMatch(/UAE/)
+    const context = db.rows('daily_plans')[0].context as Record<string, unknown>
+    expect(context).toMatchObject({ audience_region: 'UK', audience_label: 'UK and global fintech professionals', audience_source: 'routine' })
+  })
+
+  it('⚠ a UAE pack runs the prompt A47 News has always run, byte for byte', async () => {
+    const model = vi.fn<(system: string, user: string) => Promise<string>>(async () => GOOD_RESPONSE)
+    await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps({ model }) })
+    expect(model.mock.calls[0][0]).toBe(MORNING_SYSTEM_PROMPT)
+    expect((db.rows('daily_plans')[0].context as Record<string, unknown>).audience_region).toBe('UAE')
   })
 
   it('a first answer that was accepted leaves no refusal on the row', async () => {

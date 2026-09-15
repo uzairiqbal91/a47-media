@@ -19,6 +19,17 @@ describe('plainReason', () => {
     )
   })
 
+  it('⚠ translates G0 — the gate added for every brand on 2026-09-14 (ENG-642)', () => {
+    /**
+     * The GATE regex was `G([1-6])` and the name alternation had no `beat`; a G0 sentence would
+     * have reached the card raw — the ENG-608 defect, one code over. Caught in the U4 devil review.
+     */
+    expect(plainReason('football match report, fails G0 beat — outside the fintech beat')).toBe(
+      'football match report, fails the on-the-beat test — outside the fintech beat',
+    )
+    expect(plainReason('rejected under G0')).toBe('rejected under the on-the-beat test')
+  })
+
   it('⚠ translates the score pair Saqib read, twice, without losing the number', () => {
     expect(
       plainReason(

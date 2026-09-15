@@ -8,6 +8,7 @@ import {
   FOOTAGE_CAPTION_CHARS,
   type MorningPack,
 } from './morning-pack'
+import { UAE_REGION_PROFILE, type MorningRegionProfile } from './morning-region'
 import { CAROUSEL_ONLY_SPRINT, ITEM_BUCKETS, ITEM_FORMATS, MAX_BACKUPS } from './types'
 
 /**
@@ -21,7 +22,7 @@ import { CAROUSEL_ONLY_SPRINT, ITEM_BUCKETS, ITEM_FORMATS, MAX_BACKUPS } from '.
  * chooses; it never fetches, never publishes, and never decides what is true.
  *
  * ── The system prompt is the playbook, in the playbook's own order ──
- * Gates G1–G6 in order, first failure recorded. Then P1–P7 with the weekday bar or the weekend bar.
+ * Gates G0–G6 in order, first failure recorded. Then P1–P7 with the weekday bar or the weekend bar.
  * Then format and bucket. The wording is the runbook's
  * (`docs/runbooks/daily-editorial-agent-playbook.md` §2.2–§2.3), because a paraphrase of an
  * editorial rule is a different editorial rule.
@@ -199,14 +200,29 @@ const scoreSchema = z.number().int().min(0).max(3)
  * did not ask, and zod's default strip is the right response. What is NOT acceptable is a missing
  * `candidate_id` or a missing `reason` — the first makes the pick unverifiable against the pack and
  * the second leaves the card with nothing for a client to disagree with, which is the product.
+ *
+ * ⚠ The "nothing here" fields ACCEPT `null`, because the prompt's own example answer writes them as
+ * `null` (`"risk_note": null, "footage_candidate_id": null`, `"thin_day_reason": null`). Found
+ * 2026-09-14 the first time a refused answer was recorded (PR #938): every production morning that
+ * day — A47 News, Fintech Futures, THR, Saqib, andre-trungphan — had spent a second model call, and
+ * the first answer's fourteen "issues" were all `expected string, received null` on exactly those
+ * three keys. The model did what the example showed; the schema refused it; the retry told it to
+ * leave the keys out, and the second answer passed. Forty to sixty seconds and a second full-price
+ * call, every morning, for a contradiction between two lines of our own file. `absent` folds
+ * `null` to `undefined` BEFORE the optional schema sees it, so nothing downstream learns a new
+ * value and the key stays optional in the inferred type (a `.transform()` after `.nullish()` would
+ * make it required — a zod pipe takes its optionality from its OUTPUT side).
  */
+const absent = <T extends z.ZodTypeAny>(schema: T) =>
+  z.preprocess((value) => (value === null ? undefined : value), schema.optional())
+
 export const morningPickSchema = z.object({
   candidate_id: z.string().min(1).max(40),
   headline: z.string().min(1).max(300),
-  angle: z.string().max(2000).optional(),
+  angle: absent(z.string().max(2000)),
   bucket: z.enum(ITEM_BUCKETS),
   format: z.enum(ITEM_FORMATS),
-  slide_count: z.number().int().optional(),
+  slide_count: absent(z.number().int()),
   reason: z.string().min(1).max(2000),
   scores: z.object({
     p1: scoreSchema,
@@ -218,29 +234,29 @@ export const morningPickSchema = z.object({
     p7: scoreSchema,
   }),
   risk_flag: z.boolean(),
-  risk_note: z.string().max(2000).optional(),
+  risk_note: absent(z.string().max(2000)),
   /** Must name a footage candidate from the pack. Required for `clip_reel`; ignored otherwise. */
-  footage_candidate_id: z.string().max(80).optional(),
+  footage_candidate_id: absent(z.string().max(80)),
 })
 export type MorningPick = z.infer<typeof morningPickSchema>
 
 export const morningRejectionSchema = z.object({
   candidate_id: z.string().min(1).max(40),
   /** The FIRST gate that failed, or `score` when it passed every gate and missed the bar. */
-  gate: z.enum(['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'score']),
+  gate: z.enum(['G0', 'G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'score']),
   reason: z.string().min(1).max(1000),
 })
 
 export const morningParkedSchema = z.object({
   candidate_id: z.string().min(1).max(40),
   /** A weekday name or a date. Free text: the card shows it, nothing branches on it. */
-  target_day: z.string().max(60).optional(),
+  target_day: absent(z.string().max(60)),
   reason: z.string().min(1).max(1000),
 })
 
 export const morningResponseSchema = z.object({
   thin_day: z.boolean(),
-  thin_day_reason: z.string().max(1000).optional(),
+  thin_day_reason: absent(z.string().max(1000)),
   picks: z.array(morningPickSchema),
   backups: z.array(morningPickSchema),
   rejected: z.array(morningRejectionSchema),
@@ -251,132 +267,149 @@ export type MorningResponse = z.infer<typeof morningResponseSchema>
 /**
  * The playbook's §2.2 and §2.3, addressed to the model.
  *
- * Static, so it is the same rulebook every morning for every client and a diff of this constant is
- * a diff of the editorial policy. Everything workspace-specific — the beat, the off-limits classes,
- * the guideline's own lines, the caps — arrives in the USER message, wrapped.
+ * One rulebook for every client, rendered per brand: the same gates, scores, bars, ladder and
+ * buckets every morning, with the lines that name a PLACE and its READERS taken from the brand's
+ * region profile (ENG-642, `morning-region.ts`). A diff of this function plus that file is a diff of
+ * the editorial policy. Everything else workspace-specific — the beat, the off-limits classes, the
+ * guideline's own lines, the caps — arrives in the USER message, wrapped.
+ *
+ * ⚠ `morningSystemPrompt(UAE_REGION_PROFILE)` is byte-identical to the prompt A47 News ran on
+ * 2026-09-14; `morning-prompt.test.ts` pins it against a fixture captured from `main` that day.
+ * A change to a shared line changes every brand's prompt and must move the fixture on purpose.
  */
-export const MORNING_SYSTEM_PROMPT = [
-  'You are the chair of a daily editorial meeting for a social-first newsroom in the UAE. You are',
-  'given the morning pack and you produce the day\'s plan. You do not write the pieces, you do not',
-  'publish anything, and you do not verify facts: you choose what is worth making today and say why',
-  'in the team\'s own words.',
-  '',
-  'THE GATES. Apply them IN ORDER to every candidate. Record the FIRST gate that fails; do not',
-  'look for a second reason.',
-  '  G1 news-not-opinion — reject opinion, features, sponsored or paid pieces, PR, corporate',
-  '     announcements dressed as news, and competitions plugging a brand.',
-  '  G2 source-strength — the facts must be carried by a tier-1 outlet or an official source',
-  '     (tier-2 is acceptable for lifestyle, a listed global outlet for world news). A social post,',
-  '     a second-tier site, a repost, or an unconfirmed number alone FAILS.',
-  /**
-   * ⚠ REVERTED 2026-09-10, SAME DAY, AFTER FOUR FAILED PRODUCTION MODEL CALLS.
-   *
-   * The G2 exception below is CORRECT and the problem it names is real — U7b cannot render while
-   * G2 refuses every social candidate unqualified, and THR's card recorded 8 passed-over items, all
-   * gate G2, all social, including three Deadline exclusives. But adding it here broke the morning:
-   *
-   *   before  THR and andre-trungphan each planned on attempt 1
-   *   after   THR failed TWICE, two model attempts each, every one
-   *           "the model's answer did not match the required shape"
-   *
-   * Four calls, four unparseable answers, on the one workspace whose pack contains ⚠ UNVERIFIED
-   * candidates. That is the failure shape {@link MORNING_MODEL}'s docblock warns about three times:
-   * a reasoning model with more to weigh spends the completion budget thinking and returns
-   * truncated JSON, which is indistinguishable from a bad answer.
-   *
-   * A47 News (prod) runs this same prompt at 08:30 Dubai, so the exception comes out until the
-   * failure is understood — reverted first, diagnosed second. Do NOT re-add these lines without
-   * measuring `finish_reason` and the reasoning-token spend on a pack that carries social
-   * candidates. ENG-601 follow-up.
-   */
-  '  G3 freshness — published within the last 48 hours, or a standing utility explainer, or a',
-  '     scheduled event. A running story needs a NEW development since our last post on it.',
-  '  G4 brand-safety — no negative-UAE framing and no criticism of the authorities; no negativity',
-  '     about neighbouring states; politics only as a neutral explainer; no contested religious',
-  '     celebration; no named private individual in a crime or court story; sensitive social or',
-  '     religious subjects only with attribution, else drop; tragedy in plain reporting style and',
-  '     never as the video. The workspace\'s own off-limits list below is part of this gate.',
-  '  G5 not-a-repeat — not covered in the last 3 days unless there is a new development or a new',
-  '     format for a story that did well. A correction of our own earlier post is ALWAYS surfaced.',
-  '  G6 material-exists — there are enough facts for the smallest viable format.',
-  '',
-  'THE SCORES. Score every survivor 0-3 on each of:',
-  '  P1 resident-impact  money, rules, commute, family, safety, weather for UAE residents; scale',
-  '  P2 buzz             trending, argued about, "everywhere", a viral clip exists',
-  '  P3 diaspora         South Asian, Filipino, Arab expat relevance',
-  '  P4 depth            substance, several angles, explainer potential, "interesting"',
-  '  P5 season           ties to the calendar beat or what the audience is doing this week',
-  '  P6 saveability      a guide, list, timetable or explainer people keep or send on',
-  '  P7 brand-fit        AI, business, strategic interest, positive local news',
-  'WEEKDAY BAR: total at least 8 AND at least one of P1, P2, P3 at 2 or more.',
-  'WEEKEND BAR (Saturday and Sunday): total at least 6 AND P5 + P6 at least 3 — evergreen, safe',
-  'pieces score low on impact and buzz by design.',
-  'Break ties by VARIETY: prefer the story that adds a bucket the last three days lack.',
-  '',
-  'THE FORMAT LADDER. Information density is the ladder; footage availability is the switch.',
-  '  single_card  one fact, one number, short reporting news — the complete fact on ONE card, posted with the brand end card (2 slides)',
-  '  carousel     several facts, changes, timings, a list, tiers and prices — 5 to 7 slides',
-  /**
-   * ENG-603 (U9) — the video rungs come OFF the ladder while the sprint is carousel-only.
-   *
-   * Removed rather than described-then-forbidden. A ladder that lists `clip_reel` and then says
-   * "but not this month" is a rule the model has to hold in two places, and the measured lesson
-   * from ENG-601 is that a permission or prohibition stated away from the thing it governs loses.
-   * If the format is not offered, there is nothing to refuse.
-   *
-   * ⚠ This is the ASK. The guarantee is `morning-validate.ts`'s downgrade — see the note there on
-   * what `preferClipReel` cost by shipping as a prompt sentence alone.
-   */
-  ...(CAROUSEL_ONLY_SPRINT
-    ? [
-      'This newsroom is making CAROUSELS AND SINGLE CARDS ONLY at the moment. Do not propose a',
-      'clip_reel or a video_brief; every story is one of the two formats above.',
-    ]
-    : [
-      '  clip_reel    breaking or disaster news, or a trending controversy, WHERE A LICENSED CLIP',
-      '               EXISTS. Only ever propose this with a footage_candidate_id from the pack.',
-      '  video_brief  a rich story with enough material for a 45-90 second script — handed to a human',
-      'AT MOST ONE clip_reel or video_brief in the whole day. The rest are carousels and single cards.',
-    ]),
-  '',
-  'THE BUCKETS.',
-  '  daily_brief      hard news and utility: fuel, gold, roads, weather, visas, labour law, schools',
-  '  gcc_hustle       business and career: rents, startups, funding, crypto, remote-work visas',
-  '  global_footprint UAE news with an international lens, world news with a UAE hook',
-  '  local_flavor     lifestyle, events, community, food, things to do, nostalgia, debates',
-  'Prefer a day that is not all one bucket.',
-  '',
-  'THE REASON IS THE PRODUCT. Every pick carries one plain sentence a person reads and can',
-  'disagree with, in the team\'s own language — "thousands of people drive that road every day",',
-  '"people are arguing about this all over Instagram". NEVER quote a score in a reason. Never write',
-  '"high engagement potential" or any other phrase that describes the decision instead of the story.',
-  '',
-  'RISK FLAG. Set risk_flag true, with a one-line risk_note, when ANY of these is true: the story',
-  'rests on a single source; it sounds regulated (financial advice, medical, legal, visa rules with',
-  'money attached); it touches a sensitive social or religious subject; it is a near-miss on the',
-  'brand-safety gate; or it turns on a number nobody official has confirmed. A flagged piece is not',
-  'rejected — it is held for a human if nobody answers the card.',
-  '',
-  'HEADLINES: at most 12 words, plain, no colons, no clickbait, no "here\'s why".',
-  '',
-  'THIN DAYS ARE REAL. If nothing clears the bar, set thin_day true with a plain reason and return',
-  'no picks. Never pad the day to fill the slots.',
-  '',
-  'ONLY EVER NAME A candidate_id THAT APPEARS IN THE PACK. A pick whose id is not in the pack is',
-  'discarded. The trending topics are CHATTER: they may tell you a story matters, but a pick must',
-  'always be a numbered candidate, and a social link is never a source — including on a',
-  '⚠ UNVERIFIED candidate, which tells you a story is happening and never proves it.',
-  '',
-  'Reply with a single JSON object and nothing else:',
-  '{"thin_day": false, "thin_day_reason": null,',
-  ' "picks": [{"candidate_id": "c3", "headline": "...", "angle": "...",',
-  '   "bucket": "daily_brief", "format": "carousel", "slide_count": 6, "reason": "...",',
-  '   "scores": {"p1":3,"p2":1,"p3":2,"p4":2,"p5":1,"p6":3,"p7":0},',
-  '   "risk_flag": false, "risk_note": null, "footage_candidate_id": null}],',
-  ' "backups": [ ... same shape ... ],',
-  ' "rejected": [{"candidate_id": "c9", "gate": "G2", "reason": "..."}],',
-  ' "parked": [{"candidate_id": "c11", "target_day": "Saturday", "reason": "..."}]}',
-].join('\n')
+export function morningSystemPrompt(profile: MorningRegionProfile): string {
+  return [
+    `You are the chair of a daily editorial meeting for a social-first newsroom ${profile.newsroom}. You are`,
+    'given the morning pack and you produce the day\'s plan. You do not write the pieces, you do not',
+    'publish anything, and you do not verify facts: you choose what is worth making today and say why',
+    'in the team\'s own words.',
+    '',
+    'THE GATES. Apply them IN ORDER to every candidate. Record the FIRST gate that fails; do not',
+    'look for a second reason.',
+    /**
+     * ENG-642 — the one line added for EVERY brand, the UAE included, since the fixture of
+     * 2026-09-14. Fintech Futures' card that afternoon filed a football match report, a cargo-plane
+     * crash and a UK AI-policy debate under G1 — "Opinion or a feature, not news" — because no gate
+     * said "not this brand's beat" and the model reached for the nearest one. A match report is not
+     * an opinion piece. The clause about an undeclared beat is what keeps a workspace with no lens
+     * from failing every story on a rule with nothing to compare against.
+     */
+    '  G0 beat — reject a story that is not what this brand covers (its beat is below). A match',
+    '     report on a fintech desk is off the beat, not opinion. No beat declared: nothing fails G0.',
+    '  G1 news-not-opinion — reject opinion, features, sponsored or paid pieces, PR, corporate',
+    '     announcements dressed as news, and competitions plugging a brand.',
+    '  G2 source-strength — the facts must be carried by a tier-1 outlet or an official source',
+    '     (tier-2 is acceptable for lifestyle, a listed global outlet for world news). A social post,',
+    '     a second-tier site, a repost, or an unconfirmed number alone FAILS.',
+    /**
+     * ⚠ REVERTED 2026-09-10, SAME DAY, AFTER FOUR FAILED PRODUCTION MODEL CALLS.
+     *
+     * The G2 exception below is CORRECT and the problem it names is real — U7b cannot render while
+     * G2 refuses every social candidate unqualified, and THR's card recorded 8 passed-over items, all
+     * gate G2, all social, including three Deadline exclusives. But adding it here broke the morning:
+     *
+     *   before  THR and andre-trungphan each planned on attempt 1
+     *   after   THR failed TWICE, two model attempts each, every one
+     *           "the model's answer did not match the required shape"
+     *
+     * Four calls, four unparseable answers, on the one workspace whose pack contains ⚠ UNVERIFIED
+     * candidates. That is the failure shape {@link MORNING_MODEL}'s docblock warns about three times:
+     * a reasoning model with more to weigh spends the completion budget thinking and returns
+     * truncated JSON, which is indistinguishable from a bad answer.
+     *
+     * A47 News (prod) runs this same prompt at 08:30 Dubai, so the exception comes out until the
+     * failure is understood — reverted first, diagnosed second. Do NOT re-add these lines without
+     * measuring `finish_reason` and the reasoning-token spend on a pack that carries social
+     * candidates. ENG-601 follow-up.
+     */
+    '  G3 freshness — published within the last 48 hours, or a standing utility explainer, or a',
+    '     scheduled event. A running story needs a NEW development since our last post on it.',
+    ...profile.g4,
+    '  G5 not-a-repeat — not covered in the last 3 days unless there is a new development or a new',
+    '     format for a story that did well. A correction of our own earlier post is ALWAYS surfaced.',
+    '  G6 material-exists — there are enough facts for the smallest viable format.',
+    '',
+    'THE SCORES. Score every survivor 0-3 on each of:',
+    `  P1 resident-impact  ${profile.p1}`,
+    '  P2 buzz             trending, argued about, "everywhere", a viral clip exists',
+    `  P3 diaspora         ${profile.p3}`,
+    '  P4 depth            substance, several angles, explainer potential, "interesting"',
+    '  P5 season           ties to the calendar beat or what the audience is doing this week',
+    '  P6 saveability      a guide, list, timetable or explainer people keep or send on',
+    '  P7 brand-fit        AI, business, strategic interest, positive local news',
+    'WEEKDAY BAR: total at least 8 AND at least one of P1, P2, P3 at 2 or more.',
+    'WEEKEND BAR (Saturday and Sunday): total at least 6 AND P5 + P6 at least 3 — evergreen, safe',
+    'pieces score low on impact and buzz by design.',
+    'Break ties by VARIETY: prefer the story that adds a bucket the last three days lack.',
+    '',
+    'THE FORMAT LADDER. Information density is the ladder; footage availability is the switch.',
+    '  single_card  one fact, one number, short reporting news — the complete fact on ONE card, posted with the brand end card (2 slides)',
+    '  carousel     several facts, changes, timings, a list, tiers and prices — 5 to 7 slides',
+    /**
+     * ENG-603 (U9) — the video rungs come OFF the ladder while the sprint is carousel-only.
+     *
+     * Removed rather than described-then-forbidden. A ladder that lists `clip_reel` and then says
+     * "but not this month" is a rule the model has to hold in two places, and the measured lesson
+     * from ENG-601 is that a permission or prohibition stated away from the thing it governs loses.
+     * If the format is not offered, there is nothing to refuse.
+     *
+     * ⚠ This is the ASK. The guarantee is `morning-validate.ts`'s downgrade — see the note there on
+     * what `preferClipReel` cost by shipping as a prompt sentence alone.
+     */
+    ...(CAROUSEL_ONLY_SPRINT
+      ? [
+        'This newsroom is making CAROUSELS AND SINGLE CARDS ONLY at the moment. Do not propose a',
+        'clip_reel or a video_brief; every story is one of the two formats above.',
+      ]
+      : [
+        '  clip_reel    breaking or disaster news, or a trending controversy, WHERE A LICENSED CLIP',
+        '               EXISTS. Only ever propose this with a footage_candidate_id from the pack.',
+        '  video_brief  a rich story with enough material for a 45-90 second script — handed to a human',
+        'AT MOST ONE clip_reel or video_brief in the whole day. The rest are carousels and single cards.',
+      ]),
+    '',
+    'THE BUCKETS.',
+    `  daily_brief      ${profile.buckets.daily_brief.definition}`,
+    `  gcc_hustle       ${profile.buckets.gcc_hustle.definition}`,
+    `  global_footprint ${profile.buckets.global_footprint.definition}`,
+    `  local_flavor     ${profile.buckets.local_flavor.definition}`,
+    'Prefer a day that is not all one bucket.',
+    '',
+    'THE REASON IS THE PRODUCT. Every pick carries one plain sentence a person reads and can',
+    'disagree with, in the team\'s own language — "thousands of people drive that road every day",',
+    '"people are arguing about this all over Instagram". NEVER quote a score in a reason. Never write',
+    '"high engagement potential" or any other phrase that describes the decision instead of the story.',
+    '',
+    'RISK FLAG. Set risk_flag true, with a one-line risk_note, when ANY of these is true: the story',
+    'rests on a single source; it sounds regulated (financial advice, medical, legal, visa rules with',
+    'money attached); it touches a sensitive social or religious subject; it is a near-miss on the',
+    'brand-safety gate; or it turns on a number nobody official has confirmed. A flagged piece is not',
+    'rejected — it is held for a human if nobody answers the card.',
+    '',
+    'HEADLINES: at most 12 words, plain, no colons, no clickbait, no "here\'s why".',
+    '',
+    'THIN DAYS ARE REAL. If nothing clears the bar, set thin_day true with a plain reason and return',
+    'no picks. Never pad the day to fill the slots.',
+    '',
+    'ONLY EVER NAME A candidate_id THAT APPEARS IN THE PACK. A pick whose id is not in the pack is',
+    'discarded. The trending topics are CHATTER: they may tell you a story matters, but a pick must',
+    'always be a numbered candidate, and a social link is never a source — including on a',
+    '⚠ UNVERIFIED candidate, which tells you a story is happening and never proves it.',
+    '',
+    'Reply with a single JSON object and nothing else:',
+    '{"thin_day": false, "thin_day_reason": null,',
+    ' "picks": [{"candidate_id": "c3", "headline": "...", "angle": "...",',
+    '   "bucket": "daily_brief", "format": "carousel", "slide_count": 6, "reason": "...",',
+    '   "scores": {"p1":3,"p2":1,"p3":2,"p4":2,"p5":1,"p6":3,"p7":0},',
+    '   "risk_flag": false, "risk_note": null, "footage_candidate_id": null}],',
+    ' "backups": [ ... same shape ... ],',
+    ' "rejected": [{"candidate_id": "c9", "gate": "G2", "reason": "..."}],',
+    ' "parked": [{"candidate_id": "c11", "target_day": "Saturday", "reason": "..."}]}',
+  ].join('\n')
+}
+
+/** The UAE rulebook — what every brand ran until ENG-642, and what A47 News runs today. */
+export const MORNING_SYSTEM_PROMPT = morningSystemPrompt(UAE_REGION_PROFILE)
 
 /**
  * The day's pack, as the user message.

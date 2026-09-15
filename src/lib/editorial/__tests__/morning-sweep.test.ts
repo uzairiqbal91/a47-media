@@ -179,6 +179,7 @@ describe('runMorningSweep', () => {
   const THIN_PACK = {
     routineId: 'r',
     workspaceId: WS_A,
+    audience: { region: 'UAE', label: 'UAE residents', source: 'lens' },
     candidates: [],
     leads: [],
     footage: [],

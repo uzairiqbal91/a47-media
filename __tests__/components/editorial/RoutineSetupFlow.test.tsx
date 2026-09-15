@@ -19,6 +19,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
 
 import { RoutineSetupFlow } from '@/components/editorial/RoutineSetupFlow'
 import {
+  MAX_PIECES_PER_DAY,
   ROUTINE_DEFAULTS,
   OFF_LIMITS_KEYS,
   WATCHED_ACCOUNTS_MAX,
@@ -88,8 +89,9 @@ const savedRoutine = {
   timezone: 'Asia/Riyadh',
   morning_time: '07:15:00',
   deadline_time: '10:45:00',
+  // One slot per piece — the rule the Save button enforces (ENG-645).
   slot_times: ['12:00:00'],
-  max_pieces: 4,
+  max_pieces: 1,
   silence_cap: 2,
   publish_enabled: true,
   platforms: ['instagram'],
@@ -566,6 +568,9 @@ describe('every step shows what the platform already knows', () => {
 
     expect(await screen.findByText('Added: Bloomberg (Markets), from bloomberg.com.')).toBeInTheDocument()
     expect(screen.queryByText('Couldn’t read')).not.toBeInTheDocument()
+    // A UAE brand's main paper goes into the UAE pool — the tag this fixture's region decides.
+    const post = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/feeds') && init?.method === 'POST')!
+    expect(JSON.parse(post[1].body as string)).toMatchObject({ jurisdiction: 'UAE' })
   })
 
   it('⚠ "Couldn’t read" lists only the sites THIS client pasted, with the reason (ENG-638)', async () => {
@@ -609,7 +614,9 @@ describe('every step shows what the platform already knows', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'Off limits' })
 
-    expect(screen.getByText('Your brand book already says never to cover')).toBeInTheDocument()
+    // ENG-644 — the lines are chips now, editable; still shown before the safeguards, and the save
+    // still stamps `confirmed by AM` on a field the person saving has seen in full.
+    expect(screen.getByText('What your brand book says never to cover')).toBeInTheDocument()
     expect(screen.getByText('gambling — house rule')).toBeInTheDocument()
   })
 
@@ -629,7 +636,60 @@ describe('every step shows what the platform already knows', () => {
   })
 })
 
+/** ENG-644 — the four safeguards sit collapsed under the brand book's own rules; open them. */
+function openSafeguards() {
+  const toggle = screen.getByRole('button', { name: /Standard safeguards/ })
+  if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle)
+}
+
 describe('the off-limits step', () => {
+  it('⚠ opens with the brand book\'s own rules as editable chips, and removing one is sent to the save (ENG-644)', async () => {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'Off limits' })
+
+    expect(screen.getByText('What your brand book says never to cover')).toBeInTheDocument()
+    expect(screen.getByText('gambling — house rule')).toBeInTheDocument()
+    // The safeguards are there, collapsed; the brand's list is what the step opens on.
+    expect(screen.getByRole('button', { name: /Standard safeguards/ })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('switch', { name: OFF_LIMITS_PROMPTS.war_conflict.title })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove rule gambling — house rule' }))
+    fireEvent.change(screen.getByLabelText('What your brand book says never to cover'), { target: { value: 'our own funding rounds' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Add$/ }))
+    expect(screen.getByText('our own funding rounds')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Review$/ }))
+    expect(screen.getByText(/Your brand book says never to cover our own funding rounds/)).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: /^Save and start$/ }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true))
+    const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')!
+    expect(JSON.parse(put[1].body as string).banned_beats).toEqual(['our own funding rounds'])
+  })
+
+  it('a safeguard the brand book already states shows as covered, not as a second switch (ENG-644)', async () => {
+    mockFetch(context({ ownBannedBeats: ['War and armed conflict of any kind', 'gambling — house rule'] }))
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'Off limits' })
+    openSafeguards()
+
+    expect(screen.queryByRole('switch', { name: OFF_LIMITS_PROMPTS.war_conflict.title })).not.toBeInTheDocument()
+    expect(screen.getByText('Covered by your brand book')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS.politics_elections.title })).toBeChecked()
+    // Removing the covering rule brings the switch back.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove rule War and armed conflict of any kind' }))
+    expect(screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS.war_conflict.title })).toBeChecked()
+  })
+
   it('opens with all four classes ON, each with its plain explanation', async () => {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
@@ -638,6 +698,7 @@ describe('the off-limits step', () => {
     // ENG-596 — a third Next: the watch list is its own step between "What to read" and "Off limits".
     fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'Off limits' })
+    openSafeguards()
 
     for (const key of OFF_LIMITS_KEYS) {
       const toggle = screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS[key].title })
@@ -654,6 +715,7 @@ describe('the off-limits step', () => {
     // ENG-596 — a third Next: the watch list is its own step between "What to read" and "Off limits".
     fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'Off limits' })
+    openSafeguards()
 
     fireEvent.click(screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS.politics_elections.title }))
     fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
@@ -683,8 +745,84 @@ describe('the off-limits step', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'Off limits' })
 
-    expect(screen.getByLabelText('Anything else we should never cover?')).toBeDisabled()
+    expect(screen.getByLabelText('A rule just for this routine')).toBeDisabled()
     expect(screen.getByText(/no brand book yet, so there is nowhere to keep it/)).toBeInTheDocument()
+    // No brand book: no chips, and the safeguards are open rather than folded under nothing.
+    expect(screen.queryByText('What your brand book says never to cover')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Standard safeguards/ })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS.war_conflict.title })).toBeChecked()
+  })
+})
+
+describe('pieces a day, and the posting times that follow (ENG-645)', () => {
+  async function toFormats() {
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    for (let i = 0; i < 4; i += 1) fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'Formats' })
+  }
+
+  it('offers 1 to the ceiling with what each day costs, from the balance', async () => {
+    await toFormats()
+    const pieces = screen.getByLabelText('Pieces a day') as HTMLSelectElement
+    expect(pieces).toHaveValue(String(ROUTINE_DEFAULTS.max_pieces))
+    expect(pieces.options).toHaveLength(MAX_PIECES_PER_DAY)
+    // The default routine scans x and reddit: 3 × 6 + 2.
+    expect(within(pieces).getByRole('option', { name: '3 — about 20 credits a day' })).toBeInTheDocument()
+    expect(within(pieces).getByRole('option', { name: `${MAX_PIECES_PER_DAY} — about ${MAX_PIECES_PER_DAY * 6 + 2} credits a day` })).toBeInTheDocument()
+    expect(pieces).toHaveAccessibleDescription(/taken from your balance, not the workspace/)
+
+    const weekend = screen.getByLabelText('Pieces on Saturday and Sunday') as HTMLSelectElement
+    expect(weekend.options).toHaveLength(MAX_PIECES_PER_DAY + 1)
+    expect(within(weekend).getByRole('option', { name: '0 — nothing that day' })).toBeInTheDocument()
+  })
+
+  it('⚠ picking more pieces fills the When step with one time per piece, spread between the first and last, each editable', async () => {
+    await toFormats()
+    fireEvent.change(screen.getByLabelText('Pieces a day'), { target: { value: String(MAX_PIECES_PER_DAY) } })
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'When' })
+
+    const slots = screen.getAllByLabelText(/^Posting time \d+$/) as HTMLInputElement[]
+    expect(slots).toHaveLength(MAX_PIECES_PER_DAY)
+    expect(slots[0]).toHaveValue('13:00')
+    expect(slots[MAX_PIECES_PER_DAY - 1]).toHaveValue('21:00')
+    // The list is full, so there is nothing more to add — and every time is a control.
+    expect(screen.queryByRole('button', { name: /Add a posting time/ })).not.toBeInTheDocument()
+    fireEvent.change(slots[1], { target: { value: '14:30' } })
+    expect(slots[1]).toHaveValue('14:30')
+
+    fireEvent.click(screen.getByRole('button', { name: /^Review$/ }))
+    await screen.findByRole('heading', { name: 'Here is what I will do' })
+    expect(screen.getByText(new RegExp(`I will propose up to ${MAX_PIECES_PER_DAY} pieces a day`))).toBeInTheDocument()
+    expect(screen.queryByText(/You asked for .* but gave/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Save and start$/ }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true))
+    const body = JSON.parse(fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')![1].body as string)
+    expect(body.max_pieces).toBe(MAX_PIECES_PER_DAY)
+    expect(body.slot_times).toHaveLength(MAX_PIECES_PER_DAY)
+    expect(body.slot_times[1]).toBe('14:30')
+  })
+
+  it('⚠ refuses to save more pieces than posting times, in plain English, on the review and on the button', async () => {
+    await toFormats()
+    fireEvent.change(screen.getByLabelText('Pieces a day'), { target: { value: '5' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'When' })
+    expect(screen.getAllByLabelText(/^Posting time \d+$/)).toHaveLength(5)
+    // The client removes two by hand. Nothing puts them back.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove posting time 5' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove posting time 4' }))
+    expect(screen.getAllByLabelText(/^Posting time \d+$/)).toHaveLength(3)
+
+    fireEvent.click(screen.getByRole('button', { name: /^Review$/ }))
+    await screen.findByRole('heading', { name: 'Here is what I will do' })
+    const sentence = 'You asked for 5 pieces a day but gave 3 posting times. Add 2 more, or ask for fewer pieces.'
+    expect(screen.getByText(sentence)).toBeInTheDocument()
+    const save = screen.getByRole('button', { name: /^Save and start$/ })
+    expect(save).toBeDisabled()
+    expect(save).toHaveAttribute('title', sentence)
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
   })
 })
 
@@ -742,6 +880,7 @@ describe('the EDIT path', () => {
     // ENG-596 — a third Next: the watch list is its own step between "What to read" and "Off limits".
     fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
     await screen.findByRole('heading', { name: 'Off limits' })
+    openSafeguards()
 
     // The stored object has only `war_conflict: false`; the three it does not mention default to ON.
     expect(screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS.war_conflict.title })).not.toBeChecked()
@@ -749,7 +888,7 @@ describe('the EDIT path', () => {
       screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS.politics_elections.title }),
     ).toBeChecked()
     // The free line comes back out of the brand book — otherwise saving would delete it.
-    expect(screen.getByLabelText('Anything else we should never cover?')).toHaveValue(
+    expect(screen.getByLabelText('A rule just for this routine')).toHaveValue(
       'our own funding rounds',
     )
 
@@ -1212,6 +1351,22 @@ describe('step 2 recommends what to read, from the beat as typed (ENG-610)', () 
       ],
     })
   }
+
+  it('⚠ a paper a UK brand pastes is tagged GLOBAL, never UAE — the pool boundary follows the region (ENG-642)', async () => {
+    mockFetch(fintechFutures())
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'What to read' })
+
+    fireEvent.change(screen.getByLabelText('Publication name'), { target: { value: 'City A.M.' } })
+    fireEvent.change(screen.getByLabelText('Feed link'), { target: { value: 'https://www.cityam.com/feed/' } })
+    fireEvent.click(screen.getByRole('button', { name: /Add publication/ }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) => String(url).endsWith('/feeds') && init?.method === 'POST')).toBe(true))
+
+    const post = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/feeds') && init?.method === 'POST')!
+    expect(JSON.parse(post[1].body as string)).toMatchObject({ tier: 'tier1', jurisdiction: 'GLOBAL' })
+  })
 
   it('⚠ add "football and the Premier League" on step 1 → The Guardian\'s Premier League feed is on step 2, ticked, with its reason — before any save', async () => {
     mockFetch(fintechFutures())

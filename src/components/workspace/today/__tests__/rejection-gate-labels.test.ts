@@ -33,6 +33,7 @@ import { REJECTION_GATE_LABELS, rejectionGateLabel } from '../today-copy'
 
 /** The distinctive phrase each gate is defined by in `MORNING_SYSTEM_PROMPT`'s "THE GATES" block. */
 const GATE_DEFINITIONS = {
+  G0: 'beat',
   G1: 'news-not-opinion',
   G2: 'source-strength',
   G3: 'freshness',
@@ -48,6 +49,7 @@ const GATE_DEFINITIONS = {
  * re-introducing the exact pre-fix G4 string still passed its own row.
  */
 const LABEL_MUST_MENTION: Record<keyof typeof GATE_DEFINITIONS, RegExp> = {
+  G0: /this brand covers/i,
   G1: /opinion/i,
   G2: /sourcing/i,
   G3: /fresh/i,

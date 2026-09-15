@@ -1367,6 +1367,19 @@ export interface EditorialWeeklyReviewInsert {
 export type EditorialWeeklyReviewUpdate = Partial<EditorialWeeklyReviewInsert>
 
 /**
+ * `workspace_feed_add_refusals` — ENG-646. One row per pasted site the feeds route refused as
+ * unreadable: the HOST (never the address) and the refusal code. Exists so the two-week count that
+ * gates the front-page reader can be taken; written by `recordFeedAddRefusal`, read by hand.
+ */
+export interface WorkspaceFeedAddRefusalRow {
+  id: string
+  client_workspace_id: string
+  host: string
+  code: 'unreachable' | 'not_a_feed' | 'empty_feed' | 'frozen_feed'
+  created_at: string
+}
+
+/**
  * `editorial_routine_events` — ENG-560. One row per SETTING changed, not per save.
  *
  * `before`/`after` are `Json` because the settings they hold are a number (`max_pieces`), a string
