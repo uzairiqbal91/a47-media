@@ -452,8 +452,9 @@ describe('ContentDetailPanel carousel review', () => {
     }) as unknown as typeof fetch
 
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Edited · slide 1' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'Edited · slide 1' }))
+    const editedButtons = await screen.findAllByRole('button', { name: 'Edited · slide 1' })
+    expect(editedButtons.length).toBeGreaterThan(0)
+    fireEvent.click(editedButtons[0])
 
     expect(await screen.findByRole('dialog', { name: 'Edit slide 1' })).toBeInTheDocument()
     expect(screen.getByText('Original · unchanged')).toBeInTheDocument()
@@ -462,6 +463,60 @@ describe('ContentDetailPanel carousel review', () => {
       'https://example.com/result-1.png',
     )
     expect(screen.getByRole('button', { name: 'Use edited carousel' })).toBeInTheDocument()
+  })
+
+  it('opens compose from the status-strip Create another edit, not the saved job', async () => {
+    const detail = carouselDetailResponse()
+    const sourceVariant: CarouselRenderVariant = {
+      id: 'variant-source', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
+      imageUrls: ['https://example.com/source-1.png'], qaSnapshot: null, renderMetadata: {},
+      model: 'gpt-image-2', promptVersion: 'v1',
+      createdAt: '2026-09-09T00:00:00Z', updatedAt: '2026-09-09T00:00:00Z',
+    }
+    const resultVariant: CarouselRenderVariant = {
+      ...sourceVariant,
+      id: 'variant-result',
+      attemptNumber: 2,
+      isSelected: false,
+      imageUrls: ['https://example.com/result-1.png'],
+    }
+    detail.renderVariants = [resultVariant, sourceVariant]
+    const detailWithEdit = {
+      ...detail,
+      seedreamImageEdits: [{
+        id: 'edit-1',
+        status: 'ready',
+        instruction: 'Replace the selected chart',
+        selection: { type: 'bbox', x1: 100, y1: 200, x2: 700, y2: 800 },
+        protected_areas: [],
+        source_variant_id: sourceVariant.id,
+        source_slide_number: 1,
+        result_variant_id: resultVariant.id,
+        error_message: null,
+        created_at: '2026-09-09T00:00:00Z',
+        completed_at: '2026-09-09T00:01:00Z',
+      }],
+    }
+    global.fetch = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detailWithEdit), { status: 200 })
+      if (url.endsWith('/export-canva')) return new Response(JSON.stringify({ classification: 'layered' }), { status: 200 })
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Edited · slide 1' }))[0])
+    expect(await screen.findByRole('dialog', { name: 'Edit slide 1' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Use edited carousel' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close editor' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit slide 1' })).not.toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create another edit' }))
+    expect(await screen.findByRole('dialog', { name: 'Edit slide 1' })).toBeInTheDocument()
+    expect(screen.getByLabelText('What should change?')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Use edited carousel' })).not.toBeInTheDocument()
+    expect(screen.getByAltText('Source slide 1')).toHaveAttribute('src', 'https://example.com/result-1.png')
   })
 
   it('shows a targeted edit as ready when the carousel refresh fails after polling', async () => {
@@ -520,18 +575,18 @@ describe('ContentDetailPanel carousel review', () => {
     global.fetch = fetchMock as unknown as typeof fetch
 
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Editing · slide 1' })).toBeInTheDocument())
+    await vi.waitFor(() => expect(screen.getAllByRole('button', { name: 'Editing · slide 1' }).length).toBeGreaterThan(0))
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(4_000)
     })
 
-    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Edited · slide 1' })).toBeInTheDocument())
-    expect(screen.getByText('Edited result ready · slide 1')).toBeInTheDocument()
-    expect(screen.getByText('The edited slide is ready, but its carousel could not refresh.')).toBeInTheDocument()
+    await vi.waitFor(() => expect(screen.getAllByRole('button', { name: 'Edited · slide 1' }).length).toBeGreaterThan(0))
+    expect(screen.getAllByText('Edited result ready · slide 1').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('The edited slide is ready, but its carousel could not refresh.').length).toBeGreaterThan(0)
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Refresh carousel' }))
+      fireEvent.click(screen.getAllByRole('button', { name: 'Refresh carousel' })[0])
     })
 
     await vi.waitFor(() => expect(detailFetches).toBe(3))
@@ -631,6 +686,117 @@ describe('ContentDetailPanel carousel review', () => {
     expect(desktopSlideImages('Slide 1')).toHaveLength(1)
     expect(screen.queryByAltText('ai_reference slide 1')).not.toBeInTheDocument()
     expect(screen.getByText('AI + selected references')).toBeInTheDocument()
+  })
+
+  it('puts Layers and Edit on the selected-output desktop slides', async () => {
+    const detail = carouselDetailResponse()
+    detail.renderVariants = [{
+      id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
+      imageUrls: detail.generatedImageUrls, qaSnapshot: detail.carouselQa, renderMetadata: {},
+      model: 'gpt-image-2', promptVersion: 'v1', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+    }]
+    global.fetch = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
+      if (url.endsWith('/export-canva')) return new Response(JSON.stringify({ classification: 'layered' }), { status: 200 })
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+    await waitFor(() => expect(screen.getByText('Selected output · AI + references')).toBeInTheDocument())
+
+    const gallerySlide = document.querySelector('.hidden.lg\\:block [data-carousel-slide="1"]')
+    expect(gallerySlide).not.toBeNull()
+    expect(within(gallerySlide as HTMLElement).getByRole('button', { name: 'Layers · slide 1', hidden: true })).toBeInTheDocument()
+    expect(within(gallerySlide as HTMLElement).getByRole('button', { name: 'Edit · slide 1', hidden: true })).toBeInTheDocument()
+
+    const comparisonSlide = screen.getByText('AI + selected references')
+      .closest('section')
+      ?.querySelector('[data-carousel-slide="1"]')
+    expect(comparisonSlide).not.toBeNull()
+    const comparisonActions = comparisonSlide!.querySelector('.lg\\:hidden')
+    expect(comparisonActions).not.toBeNull()
+    expect(within(comparisonActions as HTMLElement).getByRole('button', { name: 'Layers · slide 1' })).toBeInTheDocument()
+    expect(within(comparisonActions as HTMLElement).getByRole('button', { name: 'Edit · slide 1' })).toBeInTheDocument()
+  })
+
+  it('copies selected variant images into the gallery after a targeted edit refresh', async () => {
+    vi.useFakeTimers()
+    const detail = carouselDetailResponse()
+    const sourceVariant: CarouselRenderVariant = {
+      id: 'variant-source', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
+      imageUrls: ['https://example.com/source-1.png', 'https://example.com/source-2.png'],
+      qaSnapshot: null, renderMetadata: {},
+      model: 'gpt-image-2', promptVersion: 'v1',
+      createdAt: '2026-09-09T00:00:00Z', updatedAt: '2026-09-09T00:00:00Z',
+    }
+    const resultVariant: CarouselRenderVariant = {
+      ...sourceVariant,
+      id: 'variant-result',
+      attemptNumber: 2,
+      isSelected: true,
+      imageUrls: ['https://example.com/result-1.png', 'https://example.com/result-2.png'],
+    }
+    const sourceAfter = { ...sourceVariant, isSelected: false }
+    const queuedEdit = {
+      id: 'edit-1',
+      status: 'processing' as const,
+      instruction: 'Replace the skyline',
+      selection: { type: 'bbox' as const, x1: 100, y1: 200, x2: 700, y2: 800 },
+      protected_areas: [],
+      source_variant_id: sourceVariant.id,
+      source_slide_number: 1,
+      result_variant_id: null,
+      error_code: null,
+      error_message: null,
+      created_at: '2026-09-09T00:00:00Z',
+      completed_at: null,
+    }
+    const readyEdit = {
+      ...queuedEdit,
+      status: 'ready' as const,
+      result_variant_id: resultVariant.id,
+      completed_at: '2026-09-09T00:01:00Z',
+    }
+    detail.generatedImageUrls = sourceVariant.imageUrls
+    detail.carouselCopy = {
+      ...detail.carouselCopy,
+      slides: [
+        { content: { headline: 'Cover', image_url: sourceVariant.imageUrls[0] } },
+        { content: { headline: 'Explainer', image_url: sourceVariant.imageUrls[1] } },
+      ],
+    }
+    detail.renderVariants = [sourceVariant]
+    const detailWithActiveEdit = { ...detail, seedreamImageEdits: [queuedEdit] }
+    const detailWithReadyEdit = {
+      ...detail,
+      renderVariants: [resultVariant, sourceAfter],
+      seedreamImageEdits: [readyEdit],
+    }
+    let detailFetches = 0
+    global.fetch = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') {
+        detailFetches += 1
+        if (detailFetches === 1) return new Response(JSON.stringify(detailWithActiveEdit), { status: 200 })
+        return new Response(JSON.stringify(detailWithReadyEdit), { status: 200 })
+      }
+      if (url === '/api/content-feed/co-1/render-variants/variant-source/edit?slide=1') {
+        return new Response(JSON.stringify({ edit: readyEdit }), { status: 200 })
+      }
+      if (url.endsWith('/export-canva')) return new Response(JSON.stringify({ classification: 'layered' }), { status: 200 })
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+    await vi.waitFor(() => expect(desktopSlideImages('Slide 1')[0]?.getAttribute('src')).toBe('https://example.com/source-1.png'))
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_000)
+    })
+
+    await vi.waitFor(() => expect(desktopSlideImages('Slide 1')[0]?.getAttribute('src')).toBe('https://example.com/result-1.png'))
+    expect(desktopSlideImages('Slide 2')[0]?.getAttribute('src')).toBe('https://example.com/result-2.png')
   })
 
   it('does not repeat the selected gallery when a failed HTML sibling is also listed', async () => {
