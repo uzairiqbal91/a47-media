@@ -44,7 +44,11 @@ function SceneDownload({ url, id }: { url: string; id: string }) {
       if (!controller.signal.aborted) setError('Could not download this audio. Refresh the page for a fresh link and try again.')
     } finally {
       anchor?.remove()
-      if (blobUrl) URL.revokeObjectURL(blobUrl)
+      if (blobUrl) {
+        const downloadUrl = blobUrl
+        // Firefox can start fetching the download after click() returns.
+        setTimeout(() => URL.revokeObjectURL(downloadUrl), 10_000)
+      }
       request.current = null
       if (!controller.signal.aborted) setDownloading(false)
     }

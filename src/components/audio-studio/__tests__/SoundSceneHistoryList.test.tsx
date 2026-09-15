@@ -1,11 +1,11 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PublicAudioScene } from '@/lib/ai/audio-scene-model'
 import { SoundSceneHistoryList } from '../SoundSceneHistoryList'
 
 const scene: PublicAudioScene = { id: 'd5c97bb5-5a7d-46f8-85ad-ffab3eb2d9d0', prompt: 'Rain', status: 'completed', requestedDurationSeconds: 30, outputDurationSeconds: 28,
   creditsCharged: 1, creditsRefunded: false, sourceMode: 'text', model: 'seed-audio-1.0', createdAt: '2026-09-15T00:00:00Z', completedAt: '2026-09-15T00:01:00Z', outputUrl: '/signed.mp3', errorMessage: null }
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 describe('SoundSceneHistoryList', () => {
   it('plays completed audio, downloads MP3 and deletes only settled rows', () => {
     const onDelete = vi.fn()
@@ -38,6 +38,7 @@ describe('SoundSceneHistoryList', () => {
     expect(pause).toHaveBeenCalled()
   })
   it('fetches signed cross-origin bytes and saves a local blob with the MP3 filename', async () => {
+    vi.useFakeTimers()
     const url = 'https://project.supabase.co/storage/v1/object/sign/audio-scenes/owned/output.mp3?token=signed'
     const blob = new Blob(['audio bytes'], { type: 'audio/mpeg' })
     const fetcher = vi.fn().mockResolvedValue({ ok: true, blob: async () => blob })
@@ -48,13 +49,18 @@ describe('SoundSceneHistoryList', () => {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
       downloaded = { href: this.href, filename: this.download, attached: this.isConnected }
     })
-    render(<SoundSceneHistoryList generations={[{ ...scene, outputUrl: url }]} onDelete={() => {}} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Download MP3' }))
-    await waitFor(() => expect(downloaded).toEqual({ href: 'blob:scene-download', filename: 'sound-scene-d5c97bb5.mp3', attached: true }))
+    const view = render(<SoundSceneHistoryList generations={[{ ...scene, outputUrl: url }]} onDelete={() => {}} />)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Download MP3' })) })
+    expect(downloaded).toEqual({ href: 'blob:scene-download', filename: 'sound-scene-d5c97bb5.mp3', attached: true })
     expect(fetcher).toHaveBeenCalledWith(url, expect.objectContaining({ credentials: 'omit', cache: 'no-store' }))
     expect(createObjectURL).toHaveBeenCalledWith(blob)
-    expect(revokeObjectURL).toHaveBeenCalledWith('blob:scene-download')
+    expect(revokeObjectURL).not.toHaveBeenCalled()
     expect(document.querySelector('a[download]')).toBeNull()
+    view.unmount()
+    await act(() => vi.advanceTimersByTimeAsync(9999))
+    expect(revokeObjectURL).not.toHaveBeenCalled()
+    await act(() => vi.advanceTimersByTimeAsync(1))
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:scene-download')
   })
   it('does not download an expired-link error response', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 403 }))
