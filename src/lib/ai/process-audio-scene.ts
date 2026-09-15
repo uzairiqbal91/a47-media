@@ -39,13 +39,29 @@ async function transition(client: Client, name: string, input: Input, extra = {}
   if (error) throw new Error('Sound Scene state could not be saved')
   return data === true || (Array.isArray(data) && data[0] === true)
 }
+export async function settleFailedAudioSceneGeneration(generationId: string): Promise<ProcessAudioSceneResult> {
+  const client = await createServiceClient()
+  const row = await generation(client, generationId)
+  if (row.status !== 'failed') return { status: 'duplicate', generationId }
+  if (row.credits_refunded) return { status: 'failed', generationId, refunded: true }
+  // Compensation uses the persisted owner and matching original debit, even if the owner can no longer generate.
+  // The RPC locks the failed row and ledger; this path never claims or calls the provider.
+  try {
+    const { data, error } = await client.rpc('refund_audio_scene_credits', { p_generation_id: generationId, p_publisher_id: row.publisher_id })
+    if (error) throw new Error('refund')
+    if (data === true) return { status: 'failed', generationId, refunded: true }
+    const current = await generation(client, generationId)
+    if (current.status === 'failed' && current.credits_refunded) return { status: 'failed', generationId, refunded: true }
+  } catch { throw new Error('Sound Scene refund settlement requires retry') }
+  throw new Error('Sound Scene refund settlement requires retry')
+}
 export async function markAudioSceneIndeterminate(input: Input): Promise<ProcessAudioSceneResult> {
   const client = await createServiceClient()
   if (await transition(client, 'mark_audio_scene_indeterminate', input)) return { status: 'indeterminate', generationId: input.generationId }
   // A lost completion response must not relabel a successfully persisted output.
   const row = await generation(client, input.generationId)
   if (row.status === 'completed') return { status: 'completed', generationId: input.generationId }
-  if (row.status === 'failed') return { status: 'failed', generationId: input.generationId, refunded: row.credits_refunded }
+  if (row.status === 'failed') return settleFailedAudioSceneGeneration(input.generationId)
   return { status: row.status === 'indeterminate' ? 'indeterminate' : 'duplicate', generationId: input.generationId }
 }
 function inputPaths(row: Generation): string[] {
@@ -72,6 +88,7 @@ async function cleanup(client: Client, row: Generation, paths: string[]) {
 export async function processAudioSceneGeneration(input: Input): Promise<ProcessAudioSceneResult> {
   const client = await createServiceClient()
   const row = await generation(client, input.generationId)
+  if (row.status === 'failed') return settleFailedAudioSceneGeneration(input.generationId)
   await authorize(client, row.publisher_id)
   if (!await transition(client, 'claim_audio_scene_generation', input)) return { status: 'duplicate', generationId: input.generationId }
   let phase: 'inputs' | 'provider' | 'storage' | 'persist' = 'inputs'
@@ -114,9 +131,8 @@ export async function processAudioSceneGeneration(input: Input): Promise<Process
       p_error_code: phase === 'storage' ? 'storage_failed' : error instanceof SeedAudioError ? error.code : 'invalid_request',
     })
     if (!failed) return markAudioSceneIndeterminate(input)
-    const { data, error: refundError } = await client.rpc('refund_audio_scene_credits', { p_generation_id: row.id, p_publisher_id: row.publisher_id })
-    if (refundError) console.error('[audio-scene] refund requires attention', { generationId: row.id })
+    const settled = await settleFailedAudioSceneGeneration(row.id)
     await cleanup(client, row, paths)
-    return { status: 'failed', generationId: row.id, refunded: !refundError && data === true }
+    return settled
   }
 }

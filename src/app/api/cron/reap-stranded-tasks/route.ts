@@ -32,6 +32,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { dispatchAudioSceneGeneration } from '@/lib/ai/audio-scene-dispatch'
+import { settleFailedAudioSceneGeneration } from '@/lib/ai/process-audio-scene'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
 import { refundImageCredits } from '@/lib/credits/refund-image-credits'
 import { IMAGE_CREDITS_PER_IMAGE } from '@/lib/ai/ai-image-models'
@@ -332,7 +333,27 @@ export async function GET(request: NextRequest) {
   const cutoff = new Date(Date.now() - STRANDED_AFTER_MS).toISOString()
   let audioScenesDispatched = 0
   let audioScenesAlerted = 0
+  let audioScenesRefunded = 0
   let audioSceneRecoveryFailed = false
+  try {
+    const { data: unsettled, error } = await client.from('audio_scene_generations')
+      .select('id').eq('status', 'failed').eq('credits_refunded', false)
+      .order('updated_at', { ascending: true }).order('id', { ascending: true }).limit(25)
+    if (error) throw new Error('refund read')
+    for (const row of unsettled ?? []) {
+      if (Date.now() >= cronDeadlineMs - 12_000) break
+      try {
+        const result = await settleFailedAudioSceneGeneration(row.id)
+        if (result.status === 'failed' && result.refunded) audioScenesRefunded += 1
+      } catch {
+        audioSceneRecoveryFailed = true
+        console.error('[audio-scene] refund settlement deferred', { generationId: row.id })
+      }
+    }
+  } catch {
+    audioSceneRecoveryFailed = true
+    console.error('[audio-scene] refund settlement sweep unavailable')
+  }
   try {
     const audioCutoff = new Date(Date.now() - 15 * 60_000).toISOString()
     const { data: alerts, error: alertError } = await client.rpc('claim_stale_audio_scene_indeterminate_alerts', {
@@ -1138,6 +1159,7 @@ export async function GET(request: NextRequest) {
     reaped: {
       audioScenesDispatched,
       audioScenesAlerted,
+      audioScenesRefunded,
       runsFailed,
       runsCompleted,
       graphicsFailed,

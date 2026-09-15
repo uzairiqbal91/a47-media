@@ -29,7 +29,9 @@ let sweeps: Sweep[] = []
 let audioScenes: Record<string, unknown>[] = []
 const audioAlerts = new Set<string>()
 const dispatchAudioScene = vi.fn()
+const settleAudioScene = vi.fn()
 vi.mock('@/lib/ai/audio-scene-dispatch', () => ({ dispatchAudioSceneGeneration: (...args: unknown[]) => dispatchAudioScene(...args) }))
+vi.mock('@/lib/ai/process-audio-scene', () => ({ settleFailedAudioSceneGeneration: (...args: unknown[]) => settleAudioScene(...args) }))
 let staleGenerating: { id: string }[] = []
 let staleRendering: Record<string, unknown>[] = []
 let staleAwaiting: Record<string, unknown>[] = []
@@ -740,6 +742,26 @@ import { GET } from './route'
 
 const SECRET = 'cron-sekret'
 describe('Sound Scene recovery', () => {
+  it('retries failed refunds on later ticks without redispatching paid generation work', async () => {
+    audioScenes = [
+      { id: 'failed-pending', status: 'failed', credits_refunded: false, updated_at: minutesAgo(30) },
+      { id: 'already-refunded', status: 'failed', credits_refunded: true, updated_at: minutesAgo(30) },
+      { id: 'unknown', status: 'indeterminate', credits_refunded: false, updated_at: minutesAgo(30) },
+    ]
+    settleAudioScene.mockRejectedValueOnce(new Error('private refund error')).mockImplementationOnce(async () => {
+      audioScenes[0].credits_refunded = true
+      return { status: 'failed', generationId: 'failed-pending', refunded: true }
+    })
+    const failed = await GET(req(`Bearer ${SECRET}`))
+    expect((await failed.json()).ok).toBe(false)
+    expect(audioScenes[0].credits_refunded).toBe(false)
+    const settled = await GET(req(`Bearer ${SECRET}`))
+    expect((await settled.json()).reaped.audioScenesRefunded).toBe(1)
+    await GET(req(`Bearer ${SECRET}`))
+    expect(settleAudioScene.mock.calls).toEqual([['failed-pending'], ['failed-pending']])
+    expect(dispatchAudioScene).not.toHaveBeenCalled()
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('private refund error')
+  })
   it('redispatches old queued rows including bound rows, but never generating or uncertain rows', async () => {
     audioScenes = [
       { id: 'unbound', status: 'queued', workflow_run_id: null, updated_at: minutesAgo(20) },
@@ -788,6 +810,7 @@ beforeEach(() => {
   audioScenes = []
   audioAlerts.clear()
   dispatchAudioScene.mockReset().mockResolvedValue({ started: true, bound: true })
+  settleAudioScene.mockReset()
   staleGenerating = []
   staleRendering = []
   staleAwaiting = []

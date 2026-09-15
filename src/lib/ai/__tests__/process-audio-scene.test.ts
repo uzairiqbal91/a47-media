@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SeedAudioError } from '../seed-audio-provider'
-import { processAudioSceneGeneration } from '../process-audio-scene'
+import { markAudioSceneIndeterminate, processAudioSceneGeneration, settleFailedAudioSceneGeneration } from '../process-audio-scene'
 
 const mocks = vi.hoisted(() => ({ service: vi.fn(), provider: vi.fn() }))
 vi.mock('@/lib/supabase/service', () => ({ createServiceClient: mocks.service }))
@@ -9,6 +9,7 @@ const id = '11111111-1111-4111-8111-111111111111'
 const owner = '22222222-2222-4222-8222-222222222222'
 let row: Record<string, unknown>
 let events: string[]
+let refundsApplied: number
 let rpc: ReturnType<typeof vi.fn<(name: string, args: Record<string, unknown>) => Promise<{ data: boolean | null; error: { message: string } | null }>>>
 let upload: ReturnType<typeof vi.fn>
 let remove: ReturnType<typeof vi.fn>
@@ -17,6 +18,7 @@ let authorize: ReturnType<typeof vi.fn>
 const run = (workflowRunId = 'original') => processAudioSceneGeneration({ generationId: id, workflowRunId })
 beforeEach(() => {
   events = []
+  refundsApplied = 0
   row = { id, publisher_id: owner, provider_request_id: id, status: 'queued', workflow_run_id: 'original', credits_refunded: false,
     source_mode: 'text', prompt_parts: [{ type: 'reference', referenceKey: 'upload:source' }, { type: 'text', text: ' ocean' }],
     reference_manifest: [{ referenceKey: 'upload:source', kind: 'upload' }], requested_duration_sec: 30,
@@ -29,6 +31,7 @@ beforeEach(() => {
     } else if (name === 'refund_audio_scene_credits') {
       if (row.status !== 'failed' || row.credits_refunded) return { data: false, error: null }
       row.credits_refunded = true
+      refundsApplied += 1
     } else {
       if (row.status !== 'generating' || row.workflow_run_id !== args.p_workflow_run_id) return { data: false, error: null }
       row.status = name === 'complete_audio_scene_generation' ? 'completed' : name === 'fail_audio_scene_generation' ? 'failed' : 'indeterminate'
@@ -44,6 +47,60 @@ beforeEach(() => {
   mocks.provider.mockReset().mockImplementation(async () => { events.push('provider'); return { audio: Buffer.from('ID3valid'), mimeType: 'audio/mpeg', durationSeconds: 31, originalDurationSeconds: 30 } })
 })
 describe('durable Sound Scene execution', () => {
+  it('settles an already failed unrefunded generation without claiming or signing again', async () => {
+    row.status = 'failed'
+    expect(await run()).toEqual({ status: 'failed', generationId: id, refunded: true })
+    expect(events).toEqual(['refund_audio_scene_credits'])
+    expect(mocks.provider).not.toHaveBeenCalled()
+    expect(sign).not.toHaveBeenCalled()
+  })
+  it('recovers a lost failure acknowledgement through the workflow catch without replaying the provider', async () => {
+    mocks.provider.mockRejectedValue(new SeedAudioError('rejected', 'provider_rejected', 'definite', false))
+    const original = rpc.getMockImplementation()!
+    rpc.mockImplementation(async (name, args) => {
+      const result = await original(name, args)
+      return name === 'fail_audio_scene_generation' ? { data: null, error: { message: 'lost failure acknowledgement' } } : result
+    })
+    await expect(run()).rejects.toThrow('Sound Scene state could not be saved')
+    expect(row.status).toBe('failed')
+    expect(await markAudioSceneIndeterminate({ generationId: id, workflowRunId: 'original' })).toEqual({ status: 'failed', generationId: id, refunded: true })
+    expect(mocks.provider).toHaveBeenCalledTimes(1)
+    expect(sign).toHaveBeenCalledTimes(1)
+  })
+  it('exposes transient refund failure for retry while retaining the definitive failed state', async () => {
+    mocks.provider.mockRejectedValue(new SeedAudioError('rejected', 'provider_rejected', 'definite', false))
+    const original = rpc.getMockImplementation()!
+    let rejectRefund = true
+    rpc.mockImplementation(async (name, args) => {
+      if (name === 'refund_audio_scene_credits' && rejectRefund) {
+        rejectRefund = false
+        return { data: null, error: { message: 'private database error' } }
+      }
+      return original(name, args)
+    })
+    await expect(run()).rejects.toThrow('Sound Scene refund settlement requires retry')
+    expect(row).toMatchObject({ status: 'failed', credits_refunded: false })
+    expect(await run('recovery')).toEqual({ status: 'failed', generationId: id, refunded: true })
+    expect(mocks.provider).toHaveBeenCalledTimes(1)
+    expect(sign).toHaveBeenCalledTimes(1)
+  })
+  it('settles racing terminal retries once and acknowledges an already refunded result', async () => {
+    row.status = 'failed'
+    const results = await Promise.all([settleFailedAudioSceneGeneration(id), settleFailedAudioSceneGeneration(id)])
+    expect(results).toEqual([{ status: 'failed', generationId: id, refunded: true }, { status: 'failed', generationId: id, refunded: true }])
+    expect(row.credits_refunded).toBe(true)
+    expect(await settleFailedAudioSceneGeneration(id)).toEqual({ status: 'failed', generationId: id, refunded: true })
+    expect(refundsApplied).toBe(1)
+    expect(mocks.provider).not.toHaveBeenCalled()
+    expect(sign).not.toHaveBeenCalled()
+  })
+  it.each(['queued', 'generating', 'indeterminate', 'completed'])('never refunds %s through terminal settlement', async status => {
+    row.status = status
+    await settleFailedAudioSceneGeneration(id)
+    expect(rpc).not.toHaveBeenCalled()
+    expect(mocks.provider).not.toHaveBeenCalled()
+    expect(sign).not.toHaveBeenCalled()
+  })
   it('claims before signing, uploads before completion, then cleans only inputs', async () => {
     expect(await run()).toEqual({ status: 'completed', generationId: id })
     expect(events.indexOf('claim_audio_scene_generation')).toBeLessThan(events.indexOf('sign'))
@@ -65,7 +122,7 @@ describe('durable Sound Scene execution', () => {
     if (kind === 'definite') mocks.provider.mockRejectedValue(new SeedAudioError('private', 'provider_rejected', 'definite', false))
     else upload.mockResolvedValue({ error: { message: 'private path' } })
     expect(await run()).toEqual({ status: 'failed', generationId: id, refunded: true })
-    expect(await run('recovery')).toEqual({ status: 'duplicate', generationId: id })
+    expect(await run('recovery')).toEqual({ status: 'failed', generationId: id, refunded: true })
     expect(events.indexOf('fail_audio_scene_generation')).toBeLessThan(events.indexOf('refund_audio_scene_credits'))
     expect(events.filter(x => x === 'refund_audio_scene_credits')).toHaveLength(1)
     expect(remove).toHaveBeenCalledTimes(1)
