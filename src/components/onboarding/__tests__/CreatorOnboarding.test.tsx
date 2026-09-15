@@ -20,7 +20,7 @@ beforeEach(() => {
 describe('CreatorOnboarding', () => {
   it('opens default Audio mode with the scene brief', async () => {
     const user = userEvent.setup()
-    render(<CreatorOnboarding />)
+    render(<CreatorOnboarding soundSceneEnabled />)
     await user.click(screen.getByRole('button', { name: 'Audio' }))
     await user.click(screen.getByRole('button', { name: 'Continue' }))
     await user.type(screen.getByRole('textbox', { name: 'Describe your sound scene' }), 'Rain over the city')

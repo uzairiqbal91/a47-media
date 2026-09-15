@@ -30,7 +30,7 @@ const MODE_OPTIONS = [
   { mode: 'voice' as const, label: 'Audio', icon: Mic2 },
 ]
 
-export function DashboardCreatorHome() {
+export function DashboardCreatorHome({ soundSceneEnabled = false }: { soundSceneEnabled?: boolean }) {
   const router = useRouter()
   const [mode, setMode] = useState<CreatorMode>('image')
   const [modeMenuOpen, setModeMenuOpen] = useState(false)
@@ -46,7 +46,7 @@ export function DashboardCreatorHome() {
 
   const createQuick = () => {
     if (mode === 'voice') {
-      saveCreationPrefill({ mode: 'sound-scene', prompt })
+      saveCreationPrefill(soundSceneEnabled ? { mode: 'sound-scene', prompt } : { mode: 'voice', script: prompt })
     } else {
       saveCreationPrefill({ mode, prompt })
     }
@@ -110,7 +110,7 @@ export function DashboardCreatorHome() {
               id="quick-creator-prompt"
               value={prompt}
               onChange={(event) => setPrompt(event.target.value)}
-              placeholder={mode === 'voice' ? 'Describe your sound scene...' : `Describe a ${mode}...`}
+              placeholder={mode === 'voice' ? (soundSceneEnabled ? 'Describe your sound scene...' : 'Write your voiceover script...') : `Describe a ${mode}...`}
               className="h-11 min-w-0 flex-1 rounded-full border border-transparent bg-transparent px-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 sm:px-4"
             />
             <Button

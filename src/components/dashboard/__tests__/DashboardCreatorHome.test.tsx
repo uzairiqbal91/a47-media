@@ -35,7 +35,7 @@ describe('DashboardCreatorHome', () => {
 
   it('saves a sound scene brief before routing to Audio Studio', async () => {
     const user = userEvent.setup()
-    render(<DashboardCreatorHome />)
+    render(<DashboardCreatorHome soundSceneEnabled />)
 
     await user.click(screen.getByRole('button', { name: 'Audio' }))
     await user.type(screen.getByLabelText('What do you want to make?'), 'A calm morning news briefing')
