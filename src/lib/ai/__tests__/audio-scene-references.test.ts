@@ -15,12 +15,26 @@ function seed() {
   s.tables.voice_samples = [{ id: ID, slug: 'ilmu-female-1', voice_label: 'Stock', storage_bucket: 'voice-samples', storage_path: 'stock.mp3' }]
   s.tables.cloned_voices = [{ id: ID, publisher_id: USER, name: 'Clone', status: 'ready', ref_audio_bucket: 'voice-clone-samples', ref_audio_path: `${USER}/clone.mp3`, sample_duration_seconds: 10 }]
   s.tables.audio_scene_assets = [{ id: ID, publisher_id: USER, kind: 'audio', display_name: 'Upload', storage_path: `${USER}/assets/${ID}/source.mp3`, duration_sec: 40, deleted_at: null }]
-  s.tables.ai_voice_generations = [{ id: ID, publisher_id: USER, status: 'completed', text: 'Voiceover', storage_path: `${USER}/voice.mp3`, duration_sec: 20 }]
+  s.tables.ai_voice_generations = [{ id: ID, publisher_id: USER, status: 'completed', input_text: 'Voiceover', storage_path: `${USER}/voice.mp3`, duration_sec: 20 }]
   s.tables.audio_scene_generations = [{ id: ID, publisher_id: USER, status: 'completed', prompt: 'Scene', output_path: `${USER}/scene.mp3`, output_duration_sec: 20 }]
   for (const path of ['voice-samples/stock.mp3', `voice-clone-samples/${USER}/clone.mp3`, `audio-scenes/${USER}/assets/${ID}/source.mp3`, `ai-voice/${USER}/voice.mp3`, `audio-scenes/${USER}/scene.mp3`]) s.objects.set(path, Buffer.from('ID3 sample'))
 }
 beforeEach(() => { mocks.store = fakeStore(); vi.stubGlobal('fetch', mocks.store.fetch); seed() })
 describe('audio scene reference ownership', () => {
+  it('uses persisted input_text for Voiceover discovery and snapshot labels', async () => {
+    mocks.store.tables.ai_voice_generations[0].input_text = 'Zulu Voiceover'
+    mocks.store.tables.ai_voice_generations.push({ id: GENERATION, publisher_id: USER, status: 'completed', input_text: 'Alpha Voiceover', storage_path: `${USER}/voice.mp3`, duration_sec: 20 })
+    const options = await listAudioSceneReferences(USER, 'voiceover')
+    expect(options.map(option => [option.referenceKey, option.label])).toEqual([
+      [`voiceover:${GENERATION}`, 'Alpha Voiceover'],
+      [`voiceover:${ID}`, 'Zulu Voiceover'],
+    ])
+    mocks.store.tables.ai_voice_generations.pop()
+    const result = await resolveAndSnapshotAudioSceneInputs({ userId: USER, generationId: GENERATION, sourceMode: 'text', imageAssetId: null,
+      references: [{ referenceKey: `voiceover:${ID}`, clipStartSeconds: 0, clipDurationSeconds: 10 }] })
+    expect(result.safeManifest).toEqual([{ referenceKey: `voiceover:${ID}`, kind: 'voiceover', sourceId: ID, label: 'Zulu Voiceover', clipStartSeconds: 0, clipDurationSeconds: 10 }])
+    expect(mocks.store.objects.get(`audio-scenes/${USER}/generations/${GENERATION}/inputs/0.mp3`)?.toString()).toBe('ID3 normalized')
+  })
   it('lists all five source kinds in grouped order with brief signed previews', async () => {
     const options = await listAudioSceneReferences(USER, '')
     expect(options.map(option => option.kind)).toEqual(['stock-voice', 'cloned-voice', 'upload', 'voiceover', 'sound-scene'])

@@ -3,6 +3,7 @@ export const USER = '11111111-1111-4111-8111-111111111111'
 export const ID = '22222222-2222-4222-8222-222222222222'
 export const GENERATION = '33333333-3333-4333-8333-333333333333'
 export type TestRow = Record<string, unknown>
+const voiceoverColumns = new Set(['id', 'publisher_id', 'status', 'input_text', 'storage_path', 'duration_sec'])
 export function fakeStore() {
   const tables: Record<string, TestRow[]> = {}
   const objects = new Map<string, Buffer>()
@@ -12,6 +13,13 @@ export function fakeStore() {
   const service = {
     from(table: string) {
       const filters: ((row: TestRow) => boolean)[] = []
+      const validateColumns = (columns: string[]) => {
+        if (table === 'ai_voice_generations' && columns.some(column => !voiceoverColumns.has(column))) {
+          throw new Error('Unknown ai_voice_generations column')
+        }
+      }
+      let orderBy: string | null = null
+      let selectedColumns: string[] | null = null
       let mode = 'read'; let patch: TestRow = {}; let inserted: TestRow | null = null; let max = Infinity
       const run = () => {
         if (inserted) {
@@ -19,16 +27,23 @@ export function fakeStore() {
           ;(tables[table] ??= []).push(inserted)
           return { data: inserted, error: null }
         }
-        const rows = (tables[table] ?? []).filter(row => filters.every(filter => filter(row))).slice(0, max)
-        if (mode === 'update') rows.forEach(row => Object.assign(row, patch))
-        return { data: rows, error: null }
+        const rows = (tables[table] ?? []).filter(row => filters.every(filter => filter(row)))
+        if (orderBy) rows.sort((a, b) => String(a[orderBy!]).localeCompare(String(b[orderBy!])))
+        const limitedRows = rows.slice(0, max)
+        if (mode === 'update') limitedRows.forEach(row => Object.assign(row, patch))
+        const projectedRows = selectedColumns ? limitedRows.map(row => Object.fromEntries(selectedColumns!.map(column => [column, row[column]]))) : limitedRows
+        return { data: projectedRows, error: null }
       }
       const query = {
-        select: (_columns?: string) => query,
-        eq: (key: string, value: unknown) => { filters.push(row => row[key] === value); return query },
+        select: (columns?: string) => {
+          selectedColumns = columns ? columns.split(',').map(column => column.trim()) : null
+          if (selectedColumns) validateColumns(selectedColumns)
+          return query
+        },
+        eq: (key: string, value: unknown) => { validateColumns([key]); filters.push(row => row[key] === value); return query },
         is: (key: string, value: unknown) => { filters.push(row => (row[key] ?? null) === value); return query },
-        order: () => query,
-        ilike: (key: string, value: string) => { const needle = value.slice(1, -1).replace(/\\/g, '').toLowerCase(); filters.push(row => String(row[key]).toLowerCase().includes(needle)); return query },
+        order: (key: string) => { validateColumns([key]); orderBy = key; return query },
+        ilike: (key: string, value: string) => { validateColumns([key]); const needle = value.slice(1, -1).replace(/\\/g, '').toLowerCase(); filters.push(row => String(row[key]).toLowerCase().includes(needle)); return query },
         limit: (n: number) => { max = n; return query },
         update: (value: TestRow) => { mode = 'update'; patch = value; return query },
         insert: (value: TestRow) => { inserted = { ...value }; return query },

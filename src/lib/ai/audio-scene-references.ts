@@ -46,7 +46,7 @@ const sources: Record<AudioSceneReferenceKind, { table: string; label: string; p
   'stock-voice': { table: 'voice_samples', label: 'voice_label', path: 'storage_path', bucket: 'voice-samples', group: 'My Voices' },
   'cloned-voice': { table: 'cloned_voices', label: 'name', path: 'ref_audio_path', duration: 'sample_duration_seconds', bucket: 'voice-clone-samples', group: 'My Voices', status: 'ready' },
   upload: { table: 'audio_scene_assets', label: 'display_name', path: 'storage_path', duration: 'duration_sec', bucket: AUDIO_SCENE_BUCKET, group: 'Uploads' },
-  voiceover: { table: 'ai_voice_generations', label: 'text', path: 'storage_path', duration: 'duration_sec', bucket: 'ai-voice', group: 'Previous Creations', status: 'completed' },
+  voiceover: { table: 'ai_voice_generations', label: 'input_text', path: 'storage_path', duration: 'duration_sec', bucket: 'ai-voice', group: 'Previous Creations', status: 'completed' },
   'sound-scene': { table: 'audio_scene_generations', label: 'prompt', path: 'output_path', duration: 'output_duration_sec', bucket: AUDIO_SCENE_BUCKET, group: 'Previous Creations', status: 'completed' },
 }
 const stockKeys = new Set(Object.values(AI_VOICE_MODELS).filter(model => model.available).flatMap(model => model.voices.map(voice => voice.slug)))
