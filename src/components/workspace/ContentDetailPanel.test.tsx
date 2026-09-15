@@ -415,6 +415,26 @@ describe('ContentDetailPanel carousel review', () => {
     expect(screen.getByLabelText('Carousel image model')).toHaveValue('gpt-image-2')
   })
 
+  it('leads the render strip with one Render action and tucks overrides into Advanced options', async () => {
+    const detail = carouselDetailResponse()
+    global.fetch = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+    await waitFor(() => expect(screen.getByText('Render slides')).toBeInTheDocument())
+    expect(screen.getByText('AI whole-slide · GPT Image 2')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Render' })).toBeEnabled()
+
+    const advanced = screen.getByText('Advanced options').closest('details')
+    expect(advanced).not.toBeNull()
+    expect(advanced).not.toHaveAttribute('open')
+    for (const label of ['Carousel render method', 'Carousel reference guidance', 'Carousel image model']) {
+      expect(advanced).toContainElement(screen.getByLabelText(label))
+    }
+  })
+
   it('reopens a saved targeted edit in the full-screen comparison view', async () => {
     const detail = carouselDetailResponse()
     const sourceVariant: CarouselRenderVariant = {

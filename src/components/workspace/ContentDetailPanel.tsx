@@ -1453,76 +1453,89 @@ function CarouselDetail({
         }
         return null
       })()}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-black/10 bg-muted/30 p-3">
-        <div>
-          <p className="text-[13px] font-medium">Carousel render method</p>
-          <p className="text-[11px] text-muted-foreground">AI whole-slide uses the selected style and article image directly with GPT Image 2. Layered remains available for immediately editable text.</p>
-        </div>
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <select
-            aria-label="Carousel render method"
-            value={method}
-            onChange={(event) => setMethod(event.target.value as CarouselRenderMethod)}
-            disabled={renderingAll}
-            className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
-          >
-            <option value="ai_reference">AI whole-slide — GPT Image 2 (default)</option>
-            <option value="html_css">Layered — GPT Image 2 + editable text</option>
-          </select>
-          {method !== 'html_css' && (
-            <>
-              <select
-                aria-label="Carousel reference guidance"
-                value={referenceMode}
-                onChange={(event) => setReferenceMode(event.target.value as CarouselAiReferenceMode)}
-                disabled={renderingAll}
-                className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
-              >
-                <option value="raw">Raw references — no layout scan</option>
-                <option value="structured">Structured — use detected layout</option>
-              </select>
-              {referenceMode === 'structured' && (
-                <select
-                  aria-label="Carousel typography source"
-                  value={typographyMode}
-                  onChange={(event) => setTypographyMode(event.target.value as CarouselTypographyMode)}
-                  disabled={renderingAll}
-                  className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
-                >
-                  <option value="adapt_brand_to_reference">Adapt brand fonts to reference</option>
-                  <option value="force_brand">Use brand fonts</option>
-                  <option value="match_reference">Match reference typography</option>
-                </select>
-              )}
-              <select
-                aria-label="Carousel image model"
-                value={imageModel}
-                onChange={(event) => setImageModel(event.target.value as CarouselAiImageModel)}
-                disabled={renderingAll}
-                className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
-              >
-                {CAROUSEL_AI_IMAGE_MODEL_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </select>
-            </>
-          )}
-          <Button size="sm" variant="outline" disabled={renderingAll} onClick={renderAll}>
+      <div className="rounded-xl border border-black/10 bg-muted/30 p-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[13px] font-medium">Render slides</p>
+            <p className="truncate text-[11px] text-muted-foreground">
+              {method === 'html_css'
+                ? 'Layered · GPT Image 2 + editable text'
+                : `AI whole-slide · ${carouselAiImageModelLabel(imageModel)}`}
+            </p>
+          </div>
+          <Button size="sm" disabled={renderingAll} onClick={renderAll}>
             {renderingAll ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <RefreshCw className="mr-1 h-3 w-3" />}
             Render
           </Button>
         </div>
+        <details className="mt-2">
+          <summary className="cursor-pointer select-none text-[11px] text-muted-foreground">Advanced options</summary>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Carousel render method"
+              value={method}
+              onChange={(event) => setMethod(event.target.value as CarouselRenderMethod)}
+              disabled={renderingAll}
+              className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
+            >
+              <option value="ai_reference">AI whole-slide — GPT Image 2 (default)</option>
+              <option value="html_css">Layered — GPT Image 2 + editable text</option>
+            </select>
+            {method !== 'html_css' && (
+              <>
+                <select
+                  aria-label="Carousel reference guidance"
+                  value={referenceMode}
+                  onChange={(event) => setReferenceMode(event.target.value as CarouselAiReferenceMode)}
+                  disabled={renderingAll}
+                  className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
+                >
+                  <option value="raw">Raw references — no layout scan</option>
+                  <option value="structured">Structured — use detected layout</option>
+                </select>
+                {referenceMode === 'structured' && (
+                  <select
+                    aria-label="Carousel typography source"
+                    value={typographyMode}
+                    onChange={(event) => setTypographyMode(event.target.value as CarouselTypographyMode)}
+                    disabled={renderingAll}
+                    className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
+                  >
+                    <option value="adapt_brand_to_reference">Adapt brand fonts to reference</option>
+                    <option value="force_brand">Use brand fonts</option>
+                    <option value="match_reference">Match reference typography</option>
+                  </select>
+                )}
+                <select
+                  aria-label="Carousel image model"
+                  value={imageModel}
+                  onChange={(event) => setImageModel(event.target.value as CarouselAiImageModel)}
+                  disabled={renderingAll}
+                  className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
+                >
+                  {CAROUSEL_AI_IMAGE_MODEL_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+              </>
+            )}
+          </div>
+          <div className="mt-2 space-y-0.5 text-[10px] text-muted-foreground">
+            {method === 'html_css' ? (
+              <p>Layered draws a text-free background and places real text on top, so the text is editable straight away.</p>
+            ) : (
+              <>
+                <p>{referenceMode === 'raw'
+                    ? 'Raw mode uses the selected image as visual evidence and does not require its Gemini/OCR layout scan.'
+                    : `${carouselTypographyModeLabel(typographyMode)} · the resolved choice is stored with this attempt.`}</p>
+                <p>{imageModel === 'auto'
+                    ? 'Automatic uses GPT Image 2 → Nano Banana Pro → Seedream 5.0.'
+                    : `${carouselAiImageModelLabel(imageModel)} only — no silent provider fallback.`}</p>
+              </>
+            )}
+          </div>
+        </details>
       </div>
-      {method !== 'html_css' && (
-        <div className="-mt-4 space-y-0.5 text-right text-[10px] text-muted-foreground">
-          <p>{referenceMode === 'raw'
-              ? 'Raw mode uses the selected image as visual evidence and does not require its Gemini/OCR layout scan.'
-              : `${carouselTypographyModeLabel(typographyMode)} · the resolved choice is stored with this attempt.`}</p>
-          <p>{imageModel === 'auto'
-              ? 'Automatic uses GPT Image 2 → Nano Banana Pro → Seedream 5.0.'
-              : `${carouselAiImageModelLabel(imageModel)} only — no silent provider fallback.`}</p>
-        </div>
-      )}
       {latestVariants.length > 0 && (
         <CarouselVariantComparison
           contentId={contentId}
