@@ -1,7 +1,8 @@
 # Audio Studio and Seed Audio Sound Scene Design
 
 **Date:** September 15, 2026  
-**Status:** Approved in product brainstorming; pending written-spec review  
+**Status:** Approved; implementation plan complete
+
 **Product:** A47 consumer generation platform (`/dashboard/**`)
 
 ## Summary
@@ -232,7 +233,7 @@ Sound Scene follows A47's media billing invariants:
 - Require the user to confirm they own each reference recording or have permission to use it. Reuse the current voice-cloning consent language where it covers one-shot voice reproduction.
 - Resolve every reference server-side from an authenticated, owned database record. Never accept arbitrary remote audio URLs from a browser request.
 - Use short-lived signed storage links only when the provider must fetch an object. Keep the raw provider API key server-side.
-- Add the BytePlus audio host to the provider SSRF allowlist and the necessary CSP `media-src` or `connect-src` declarations without widening them beyond required hosts.
+- Keep the BytePlus API endpoint as a fixed server-side constant and decode returned base64 directly. Do not fetch provider-returned URLs or add them to the generic SSRF allowlist. The existing narrow BytePlus CSP wildcard already covers the fixed host; retain it with a regression test rather than widening it.
 - Apply prompt and media validation before reservation. Record safe user-facing errors without leaking credentials, signed URLs, or provider payloads.
 - Preserve source ownership when a source is referenced by another generation. A generation may read a snapshot; it never acquires ownership of the source.
 - Keep storage private and authorize playback, download, and deletion on every request.
