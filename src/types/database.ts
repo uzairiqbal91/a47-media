@@ -2173,11 +2173,160 @@ export type Database = {
         }
         Relationships: []
       }
+      audio_scene_assets: {
+        Row: {
+          id: string
+          publisher_id: string
+          kind: 'audio' | 'image'
+          display_name: string
+          storage_path: string
+          mime_type: string
+          byte_size: number
+          duration_sec: number | null
+          audio_consent_at: string | null
+          created_at: string
+          deleted_at: string | null
+        }
+        Insert: {
+          id?: string
+          publisher_id: string
+          kind: 'audio' | 'image'
+          display_name: string
+          storage_path: string
+          mime_type: string
+          byte_size: number
+          duration_sec?: number | null
+          audio_consent_at?: string | null
+          created_at?: string
+          deleted_at?: string | null
+        }
+        Update: {
+          id?: string
+          publisher_id?: string
+          kind?: 'audio' | 'image'
+          display_name?: string
+          storage_path?: string
+          mime_type?: string
+          byte_size?: number
+          duration_sec?: number | null
+          audio_consent_at?: string | null
+          created_at?: string
+          deleted_at?: string | null
+        }
+        Relationships: []
+      }
+      audio_scene_generations: {
+        Row: {
+          id: string
+          publisher_id: string
+          media_request_id: string
+          source_mode: 'text' | 'image'
+          prompt: string
+          prompt_parts: Json
+          requested_duration_sec: number
+          reference_manifest: Json
+          output_config: Json
+          model: string
+          provider_request_id: string
+          workflow_run_id: string | null
+          status: 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate'
+          output_path: string | null
+          output_mime_type: string | null
+          output_byte_size: number | null
+          output_duration_sec: number | null
+          original_duration_sec: number | null
+          credits_charged: number
+          credits_refunded: boolean
+          error_code: string | null
+          error_message: string | null
+          reconciliation_resolution: 'retry-confirmed-not-accepted' | 'refund-confirmed-nondelivery' | null
+          reconciliation_evidence: string | null
+          reconciliation_operator: string | null
+          reconciled_at: string | null
+          created_at: string
+          updated_at: string
+          started_at: string | null
+          completed_at: string | null
+        }
+        Insert: {
+          id: string
+          publisher_id: string
+          media_request_id: string
+          source_mode: 'text' | 'image'
+          prompt: string
+          prompt_parts: Json
+          requested_duration_sec: number
+          reference_manifest: Json
+          output_config: Json
+          model: string
+          provider_request_id: string
+          workflow_run_id?: string | null
+          status?: 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate'
+          output_path?: string | null
+          output_mime_type?: string | null
+          output_byte_size?: number | null
+          output_duration_sec?: number | null
+          original_duration_sec?: number | null
+          credits_charged: number
+          credits_refunded?: boolean
+          error_code?: string | null
+          error_message?: string | null
+          reconciliation_resolution?: 'retry-confirmed-not-accepted' | 'refund-confirmed-nondelivery' | null
+          reconciliation_evidence?: string | null
+          reconciliation_operator?: string | null
+          reconciled_at?: string | null
+          created_at?: string
+          updated_at?: string
+          started_at?: string | null
+          completed_at?: string | null
+        }
+        Update: {
+          id?: string
+          publisher_id?: string
+          media_request_id?: string
+          source_mode?: 'text' | 'image'
+          prompt?: string
+          prompt_parts?: Json
+          requested_duration_sec?: number
+          reference_manifest?: Json
+          output_config?: Json
+          model?: string
+          provider_request_id?: string
+          workflow_run_id?: string | null
+          status?: 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate'
+          output_path?: string | null
+          output_mime_type?: string | null
+          output_byte_size?: number | null
+          output_duration_sec?: number | null
+          original_duration_sec?: number | null
+          credits_charged?: number
+          credits_refunded?: boolean
+          error_code?: string | null
+          error_message?: string | null
+          reconciliation_resolution?: 'retry-confirmed-not-accepted' | 'refund-confirmed-nondelivery' | null
+          reconciliation_evidence?: string | null
+          reconciliation_operator?: string | null
+          reconciled_at?: string | null
+          created_at?: string
+          updated_at?: string
+          started_at?: string | null
+          completed_at?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "audio_scene_media_request_owner_fk"
+            columns: ["media_request_id", "publisher_id"]
+            isOneToOne: false
+            referencedRelation: "media_generation_requests"
+            referencedColumns: ["id", "publisher_id"]
+          },
+        ]
+      }
       media_generation_requests: {
         Row: {
           created_at: string
           id: string
-          kind: string
+          kind: 'image' | 'video' | 'audio_scene'
           negative_prompt: string | null
           prompt: string
           publisher_id: string
@@ -2186,7 +2335,7 @@ export type Database = {
         Insert: {
           created_at?: string
           id?: string
-          kind: string
+          kind: 'image' | 'video' | 'audio_scene'
           negative_prompt?: string | null
           prompt: string
           publisher_id: string
@@ -2195,7 +2344,7 @@ export type Database = {
         Update: {
           created_at?: string
           id?: string
-          kind?: string
+          kind?: 'image' | 'video' | 'audio_scene'
           negative_prompt?: string | null
           prompt?: string
           publisher_id?: string
@@ -6668,6 +6817,81 @@ export type Database = {
       }
     }
     Functions: {
+      create_audio_scene_generation: {
+        Args: {
+          p_generation_id: string
+          p_publisher_id: string
+          p_media_request_id: string
+          p_source_mode: string
+          p_prompt: string
+          p_prompt_parts: Json
+          p_requested_duration_sec: number
+          p_reference_manifest: Json
+          p_output_config: Json
+          p_model: string
+          p_provider_request_id: string
+          p_credits: number
+        }
+        Returns: Database["public"]["Tables"]["audio_scene_generations"]["Row"]
+      }
+      bind_audio_scene_workflow_run: {
+        Args: {
+          p_generation_id: string
+          p_workflow_run_id: string
+        }
+        Returns: boolean
+      }
+      claim_audio_scene_generation: {
+        Args: {
+          p_generation_id: string
+          p_workflow_run_id: string
+        }
+        Returns: boolean
+      }
+      complete_audio_scene_generation: {
+        Args: {
+          p_generation_id: string
+          p_workflow_run_id: string
+          p_output_path: string
+          p_output_mime_type: string
+          p_output_byte_size: number
+          p_output_duration_sec: number
+          p_original_duration_sec: number | null
+        }
+        Returns: boolean
+      }
+      fail_audio_scene_generation: {
+        Args: {
+          p_generation_id: string
+          p_workflow_run_id: string | null
+          p_error_code: string
+        }
+        Returns: boolean
+      }
+      mark_audio_scene_indeterminate: {
+        Args: {
+          p_generation_id: string
+          p_workflow_run_id: string
+        }
+        Returns: boolean
+      }
+      refund_audio_scene_credits: {
+        Args: {
+          p_generation_id: string
+          p_publisher_id: string
+        }
+        Returns: boolean
+      }
+      resolve_indeterminate_audio_scene: {
+        Args: {
+          p_generation_id: string
+          p_provider_request_id: string
+          p_resolution: string
+          p_evidence_reference: string
+          p_operator_id: string
+        }
+        Returns: boolean
+      }
       acquire_agent_compute_slot: {
         Args: {
           p_claim_owner: string
