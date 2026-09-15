@@ -2243,6 +2243,7 @@ export type Database = {
           reconciliation_evidence: string | null
           reconciliation_operator: string | null
           reconciled_at: string | null
+          indeterminate_alerted_at: string | null
           created_at: string
           updated_at: string
           started_at: string | null
@@ -2275,6 +2276,7 @@ export type Database = {
           reconciliation_evidence?: string | null
           reconciliation_operator?: string | null
           reconciled_at?: string | null
+          indeterminate_alerted_at?: string | null
           created_at?: string
           updated_at?: string
           started_at?: string | null
@@ -2307,6 +2309,7 @@ export type Database = {
           reconciliation_evidence?: string | null
           reconciliation_operator?: string | null
           reconciled_at?: string | null
+          indeterminate_alerted_at?: string | null
           created_at?: string
           updated_at?: string
           started_at?: string | null
@@ -6891,6 +6894,10 @@ export type Database = {
           p_operator_id: string
         }
         Returns: boolean
+      }
+      claim_stale_audio_scene_indeterminate_alerts: {
+        Args: { p_stale_before: string; p_limit?: number }
+        Returns: { id: string; provider_request_id: string; updated_at: string }[]
       }
       acquire_agent_compute_slot: {
         Args: {

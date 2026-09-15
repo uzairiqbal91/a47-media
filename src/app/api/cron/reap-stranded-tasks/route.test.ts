@@ -26,6 +26,10 @@ interface Sweep {
 }
 
 let sweeps: Sweep[] = []
+let audioScenes: Record<string, unknown>[] = []
+const audioAlerts = new Set<string>()
+const dispatchAudioScene = vi.fn()
+vi.mock('@/lib/ai/audio-scene-dispatch', () => ({ dispatchAudioSceneGeneration: (...args: unknown[]) => dispatchAudioScene(...args) }))
 let staleGenerating: { id: string }[] = []
 let staleRendering: Record<string, unknown>[] = []
 let staleAwaiting: Record<string, unknown>[] = []
@@ -172,6 +176,12 @@ function makeClient() {
 
   return {
     async rpc(name: string, args: Record<string, unknown>) {
+      if (name === 'claim_stale_audio_scene_indeterminate_alerts') {
+        const rows = audioScenes.filter(row => row.status === 'indeterminate' && String(row.updated_at) < String(args.p_stale_before)
+          && !audioAlerts.has(String(row.id))).slice(0, Number(args.p_limit))
+        rows.forEach(row => audioAlerts.add(String(row.id)))
+        return { data: rows.map(row => ({ id: row.id, provider_request_id: row.provider_request_id, updated_at: row.updated_at, status: row.status })), error: null }
+      }
       if (name === 'mark_voice_clone_provider_unknown') {
         const row = strandedCloneAttempts.find((candidate) => candidate.id === args.p_clone_id)
         if (!row) return { data: null, error: { message: 'clone not found' } }
@@ -568,6 +578,16 @@ function makeClient() {
         },
         single: () => Promise.resolve({ data: singleRow(), error: null }),
         then: (onOk: (v: unknown) => unknown) => {
+          if (sweep.table === 'audio_scene_generations') {
+            let rows = audioScenes
+            for (const filter of sweep.filters) {
+              if (filter.op === 'eq') rows = rows.filter(row => row[filter.column] === filter.value)
+              if (filter.op === 'lt') rows = rows.filter(row => String(row[filter.column]) < String(filter.value))
+              if (filter.op === 'is') rows = rows.filter(row => row[filter.column] === filter.value)
+            }
+            rows = [...rows].sort((a, b) => String(a.updated_at).localeCompare(String(b.updated_at)))
+            return Promise.resolve(onOk({ data: applyLimit(rows), error: null }))
+          }
           if (sweep.table === 'cloned_voices') {
             let rows = [...strandedCloneAttempts, ...strandedCloneReaps]
             for (const filter of sweep.filters) {
@@ -719,6 +739,35 @@ vi.mock('@/lib/supabase/server', () => ({ createServiceClient: async () => makeC
 import { GET } from './route'
 
 const SECRET = 'cron-sekret'
+describe('Sound Scene recovery', () => {
+  it('redispatches old queued rows including bound rows, but never generating or uncertain rows', async () => {
+    audioScenes = [
+      { id: 'unbound', status: 'queued', workflow_run_id: null, updated_at: minutesAgo(20) },
+      { id: 'bound', status: 'queued', workflow_run_id: 'dead-run', updated_at: minutesAgo(20) },
+      { id: 'generating', status: 'generating', updated_at: minutesAgo(90) },
+      { id: 'indeterminate', status: 'indeterminate', updated_at: minutesAgo(90), provider_request_id: 'provider-id' },
+      { id: 'recent', status: 'queued', updated_at: minutesAgo(1) },
+    ]
+    await GET(req(`Bearer ${SECRET}`))
+    expect(dispatchAudioScene.mock.calls.map(call => call[1])).toEqual(['unbound', 'bound'])
+    expect(sweeps.filter(sweep => sweep.table === 'audio_scene_generations').every(sweep => sweep.update === null)).toBe(true)
+  })
+  it('bounds the oldest queued batch to five rows', async () => {
+    audioScenes = Array.from({ length: 8 }, (_, index) => ({ id: `queued-${index}`, status: 'queued', updated_at: minutesAgo(30 - index) }))
+    await GET(req(`Bearer ${SECRET}`))
+    expect(dispatchAudioScene.mock.calls.map(call => call[1])).toEqual(['queued-0', 'queued-1', 'queued-2', 'queued-3', 'queued-4'])
+  })
+  it('claims indeterminate alerts once across concurrent ticks and logs only safe fields', async () => {
+    audioScenes = [{ id: 'uncertain-id', status: 'indeterminate', updated_at: minutesAgo(30), provider_request_id: 'provider-id',
+      prompt: 'SECRET_PROMPT', reference_manifest: 'SECRET_REFERENCE', output_path: 'SECRET_PATH' }]
+    await Promise.all([GET(req(`Bearer ${SECRET}`)), GET(req(`Bearer ${SECRET}`))])
+    const calls = vi.mocked(console.error).mock.calls.filter(call => String(call[0]).includes('[audio-scene] outcome requires reconciliation'))
+    expect(calls).toHaveLength(1)
+    expect(calls[0][1]).toEqual({ generationId: 'uncertain-id', providerRequestId: 'provider-id', ageMs: expect.any(Number), status: 'indeterminate' })
+    expect(JSON.stringify(calls)).not.toContain('SECRET')
+    expect(dispatchAudioScene).not.toHaveBeenCalled()
+  })
+})
 function req(authHeader: string | null) {
   return { headers: { get: (h: string) => (h === 'authorization' ? authHeader : null) } } as never
 }
@@ -736,6 +785,9 @@ const queuedFailWrite = () =>
 
 beforeEach(() => {
   sweeps = []
+  audioScenes = []
+  audioAlerts.clear()
+  dispatchAudioScene.mockReset().mockResolvedValue({ started: true, bound: true })
   staleGenerating = []
   staleRendering = []
   staleAwaiting = []
