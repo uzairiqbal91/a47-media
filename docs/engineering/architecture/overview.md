@@ -11,7 +11,7 @@ One codebase hosts two products:
 
 | Product | Primary routes | Purpose |
 |---|---|---|
-| Consumer platform | `/dashboard/**` | Standalone AI Images, AI Videos, and AI Voice tools with a shared media library |
+| Consumer platform | `/dashboard/**` | Standalone AI Images, AI Videos, and Audio Studio with a shared media library |
 | Agency operating workbench | `/mission-control`, `/w/[workspaceId]/**` | Invite-only client operations, agent workflows, automations, approvals, and publishing |
 
 They share infrastructure but not product navigation, permissions, onboarding, or positioning.
@@ -47,9 +47,14 @@ Consumer pages live primarily under `src/app/dashboard/`. Supported generation d
 - `src/app/api/ai-images/` and image-generation code under `src/lib/ai/`
 - `src/app/api/ai-videos/` and the video provider/model registries under `src/lib/ai/`
 - `src/app/api/ai-voice/` and voice/billing modules under `src/lib/ai/`, `src/lib/audio/`, and `src/lib/credits/`
+- `src/app/api/audio-scenes/`, `src/lib/ai/audio-scene-*`, and `src/workflows/audio-scene-generation.ts` for separately billed, durable Sound Scene generation
 - `src/app/api/media-library/` and the shared dashboard library
 
 The registries and route implementations own the current provider list and generation contracts.
+
+Audio Studio lives at `/dashboard/ai-audio`; the legacy `/dashboard/ai-voice` route redirects to explicit Voiceover mode. Sound Scene is the default only for the enabled cohort. Voiceover retains its existing API and character billing. Sound Scene uses private reference snapshots and output storage, its own atomic charge/refund identity, and a claimed durable provider submission; an indeterminate provider outcome is observed without automatic resubmission or refund. Media Library keeps the `voice` type and distinguishes Sound Scene from Voiceover through `audioSourceKind`.
+
+Sound Scene requires both the server feature flag and user allowlist. Image and timing flags default off and require paid-provider acceptance before enablement; development tests do not satisfy that rollout gate.
 
 ### Agency operating workbench
 

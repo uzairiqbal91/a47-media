@@ -2,7 +2,7 @@
 
 *Last Updated: August 20, 2026*
 
-The **agentic newsroom for digital publishers**. A47 runs a publisher's content operation on a team of AI agents — source to verified, on-brand, multi-format story (video, audio, text, graphic) in the masthead's voice via the "House Lens" brand-voice system, with no editors in the loop. The supported self-serve generation tools are **AI Videos, AI Images, and AI Voice**.
+The **agentic newsroom for digital publishers**. A47 runs a publisher's content operation on a team of AI agents — source to verified, on-brand, multi-format story (video, audio, text, graphic) in the masthead's voice via the "House Lens" brand-voice system, with no editors in the loop. The supported self-serve generation tools are **AI Videos, AI Images, and Audio Studio**.
 
 > **Product retirement — August 20, 2026:** Story Studio, Reels (including Paper Explainer), and AI Avatars are retired and unsupported. Their routes, jobs, tables, provider integrations, and documentation remain temporarily as legacy implementation detail pending code and data removal. Do not onboard users, route new product work to them, fix or extend them as features, or describe them as part of the current product. Only incident containment, data preservation, security work, and removal work are in scope.
 
@@ -39,7 +39,7 @@ A47 is **two products sharing one editorial design language**:
   |---|---|
   | AI Videos (multi-provider T2V/I2V/R2V) | `/dashboard/ai-videos` |
   | AI Images (multi-model T2I) | `/dashboard/ai-images` |
-  | AI Voice | `/dashboard/ai-voice` |
+  | Audio Studio (Voiceover; Sound Scene for enabled users) | `/dashboard/ai-audio` |
   | Settings, Help, Notifications | `/dashboard/settings`, `/dashboard/help`, `/dashboard/notifications` |
 
   **Staff tier (`is_staff = true`, adds)** — the agentic newsroom:
@@ -63,7 +63,8 @@ src/
 │   ├── (marketing)/        # a47media.com — homepage, solutions, how-it-works, customers, investors, legal
 │   ├── auth/               # login, sign-up, password reset, OAuth callbacks
 │   ├── dashboard/          # Creator studio tools + staff client-detail routes
-│   │   ├── ai-videos/ ai-images/ ai-voice/   # supported studio tools
+│   │   ├── ai-videos/ ai-images/ ai-audio/   # supported studio tools
+│   │   ├── ai-voice/                       # redirects to Audio Studio Voiceover
 │   │   ├── ai-avatars/ story-studio/ reels/  # retired legacy surfaces pending removal
 │   │   ├── clients/[workspaceId]/   # staff: master/sample/qa lens, approvals, compliance
 │   │   ├── help/ settings/ notifications/ articles/
@@ -78,7 +79,7 @@ src/
 │   ├── compliance/         # approval queue, config form
 │   ├── workspace/          # WorkspaceTabs, persistent ChatPanel, content feed
 │   ├── automations/        # workspace-scoped automation cards + create dialog
-│   ├── ai-videos/ ai-images/ ai-voice/
+│   ├── ai-videos/ ai-images/ ai-voice/ audio-studio/
 │   ├── ai-avatars/ story-studio/ reels/ # retired legacy components
 │   ├── marketing/editorial/  # editorial component library (marketing surface)
 │   ├── articles/ help/ handbook/
@@ -123,6 +124,7 @@ README.md     # this file
 | `agent` | Per-workspace agentic chat — conversations, messages, active runs |
 | `automations` | Automation CRUD, run, toggle, run history |
 | `ai-videos` / `ai-images` / `ai-voice` | Supported studio generation CRUD, uploads, enhance/refine |
+| `audio-scenes` | Flagged Sound Scene generation, owned references, private assets, status, and deletion |
 | `ai-avatars` / `story-studio` / `reels` | **Retired legacy APIs** pending safe removal; unsupported except for incident containment, data preservation, security, and removal work |
 | `clients` | Client-workspace mgmt — brand research, editorial guidelines, master/sample/QA lens versioning, compliance config |
 | `compliance` | Compliance queue + per-piece submit/approve/reject/retract |
@@ -155,7 +157,7 @@ README.md     # this file
 **Supported self-serve AI studio** (every user):
 - **AI Videos** — multi-provider T2V/I2V/R2V (Seedance 2.0, Wan 2.7, HappyHorse 1.0, Gemini Omni Flash) with credit billing and webhook + polling reconciliation.
 - **AI Images** — multi-model T2I (Seedream 5.0 + Pro, GPT Image 2 via OpenRouter) with reference uploads and aspect-ratio config.
-- **AI Voice** — supported voice-generation surface.
+- **Audio Studio** — Voiceover retains character billing at `/dashboard/ai-audio?mode=voiceover`; `/dashboard/ai-voice` redirects there. Sound Scene is the default for enabled users and bills requested duration through its own generation records and durable workflow. Image and timing capabilities remain disabled until paid-provider acceptance passes.
 
 **Retired legacy media:** AI Avatars, Story Studio, and Reels/Paper Explainer are unsupported and excluded from the product. Their code and data structures remain only until safe removal.
 
