@@ -9,6 +9,7 @@ describe('creator route matching', () => {
     ['/dashboard/ai-images', true],
     ['/dashboard/ai-videos/run-1', true],
     ['/dashboard/ai-voice', true],
+    ['/dashboard/ai-audio', true],
     ['/dashboard/library', false],
   ])('classifies %s as Create: %s', (pathname, expected) => {
     expect(isCreateRoute(pathname)).toBe(expected)

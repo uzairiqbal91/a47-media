@@ -5,6 +5,7 @@ export const CREATOR_ROUTE_PREFIXES = [
   '/dashboard/ai-images',
   '/dashboard/ai-videos',
   '/dashboard/ai-voice',
+  '/dashboard/ai-audio',
 ] as const
 
 export function isCreateRoute(pathname: string | null): boolean {

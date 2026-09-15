@@ -9,8 +9,8 @@ describe('HelpSearch', () => {
     const user = userEvent.setup()
     render(<HelpSearch entries={FAQ_ENTRIES} />)
 
-    await user.type(screen.getByRole('searchbox', { name: 'Search guides and answers' }), 'script length')
-    expect(screen.getByRole('button', { name: /How do I generate voice/i })).toBeInTheDocument()
+    await user.type(screen.getByRole('searchbox', { name: 'Search guides and answers' }), 'character billing')
+    expect(screen.getByRole('button', { name: /How do I generate audio/i })).toBeInTheDocument()
 
     await user.clear(screen.getByRole('searchbox', { name: 'Search guides and answers' }))
     await user.type(screen.getByRole('searchbox', { name: 'Search guides and answers' }), 'credits for $')
@@ -25,9 +25,9 @@ describe('HelpSearch', () => {
     expect(screen.getByText('No help articles match that search.')).toBeInTheDocument()
 
     await user.clear(screen.getByRole('searchbox', { name: 'Search guides and answers' }))
-    await user.click(screen.getByRole('button', { name: /^Voice$/ }))
-    expect(screen.getByRole('heading', { name: 'Voice' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /How do I generate voice/i })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^Audio$/ }))
+    expect(screen.getByRole('heading', { name: 'Audio' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /How do I generate audio/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /How do I generate an AI image/i })).not.toBeInTheDocument()
   })
 

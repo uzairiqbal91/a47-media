@@ -11,7 +11,7 @@ let pathname = '/dashboard'
 vi.mock('next/navigation', () => ({ usePathname: () => pathname }))
 
 const PRIMARY_NAV = ['Home', 'Create', 'Library']
-const REMOVED_FROM_SIDEBAR = ['Settings', 'AI Avatars', 'Story Studio', 'Reels', 'Image', 'Video', 'Voice']
+const REMOVED_FROM_SIDEBAR = ['Settings', 'AI Avatars', 'Story Studio', 'Reels', 'Image', 'Video', 'Audio']
 const RETIRED_OPS = ['Dashboard', 'Templates', 'Automations', 'Clients']
 
 describe('NavSheetContent — simplified navigation', () => {

@@ -20,7 +20,7 @@ describe('CreationModeNav', () => {
     expect(heading.parentElement).toBe(navigation.parentElement)
     expect(screen.getByRole('link', { name: 'Image' })).toHaveAttribute('href', '/dashboard/ai-images')
     expect(screen.getByRole('link', { name: 'Video' })).toHaveAttribute('href', '/dashboard/ai-videos')
-    expect(screen.getByRole('link', { name: 'Voice' })).toHaveAttribute('href', '/dashboard/ai-voice')
+    expect(screen.getByRole('link', { name: 'Audio' })).toHaveAttribute('href', '/dashboard/ai-audio')
     expect(screen.getByRole('link', { name: 'Video' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Image' })).not.toHaveAttribute('aria-current')
   })

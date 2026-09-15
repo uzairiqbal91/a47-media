@@ -30,6 +30,34 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('MediaLibrary', () => {
+  it.each([
+    ['sound-scene', '/api/audio-scenes/', 'Edit scene', '/dashboard/ai-audio?mode=sound-scene'],
+    ['voiceover', '/api/ai-voice/', 'Edit script', '/dashboard/ai-audio?mode=voiceover'],
+  ] as const)('routes %s metadata, reuse, and deletion to the right source', async (audioSourceKind, endpoint, action, destination) => {
+    const user = userEvent.setup()
+    const item = { ...VOICE, audioSourceKind, key: `voice:${audioSourceKind}:${VOICE.id}` }
+    fetchMock().mockResolvedValue(response(libraryResponse([item])))
+    render(<MediaLibrary />)
+    await user.click(await screen.findByRole('button', { name: `Open voice: ${item.title}` }))
+    await user.click(screen.getByRole('button', { name: action }))
+    expect(push).toHaveBeenCalledWith(destination)
+    expect(consumeCreationPrefill(audioSourceKind === 'sound-scene' ? 'sound-scene' : 'voice')).toEqual(audioSourceKind === 'sound-scene' ? { mode: 'sound-scene', prompt: item.prompt } : { mode: 'voice', script: item.prompt })
+    await user.click(screen.getByRole('button', { name: 'Rename creation' }))
+    const input = screen.getByRole('textbox', { name: 'Creation title' })
+    await user.clear(input)
+    await user.type(input, 'Renamed{Enter}')
+    await waitFor(() => expect(fetchMock()).toHaveBeenCalledWith(`/api/media-library/voice/${item.id}/metadata`, expect.objectContaining({ body: JSON.stringify({ displayName: 'Renamed', audioSourceKind }) })))
+    await user.click(screen.getByRole('button', { name: 'Delete creation' }))
+    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    expect(fetchMock()).toHaveBeenCalledWith(`${endpoint}${item.id}`, { method: 'DELETE' })
+  })
+  it('uses Audio as the filter label while sending the voice query value', async () => {
+    fetchMock().mockResolvedValue(response(libraryResponse()))
+    render(<MediaLibrary />)
+    await screen.findByText(IMAGE.title)
+    fireEvent.click(screen.getByRole('tab', { name: 'Audio' }))
+    await waitFor(() => expect(fetchMock()).toHaveBeenCalledWith('/api/media-library?type=voice&favorite=false&query=&sort=newest', expect.anything()))
+  })
   it('loads the normalized mixed-media endpoint once with default filters', async () => {
     fetchMock().mockResolvedValueOnce(response(libraryResponse()))
     render(<MediaLibrary />)

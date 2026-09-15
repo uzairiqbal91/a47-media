@@ -20,6 +20,7 @@ import {
   renderImageAutoMode,
   renderVoiceModels,
   renderVoiceCosts,
+  renderAudioSceneCosts,
   renderNewAccountBalance,
   renderNav,
   knownRoutes,
@@ -198,7 +199,12 @@ describe('renderImageAutoMode — plain-language configuration guidance', () => 
   })
 })
 
-describe('AI Voice facts — derived from the model registry', () => {
+describe('Audio Studio facts — derived from the model registry', () => {
+  it('explains duration billing independently of voiceover character billing', () => {
+    expect(renderAudioSceneCosts()).toContain('1 credit per started 30 seconds of requested duration')
+    expect(renderAudioSceneCosts()).toContain('31 seconds cost 2 credits')
+    expect(renderVoiceCosts()).toContain('characters per credit')
+  })
   it('lists every selectable model and voice', () => {
     const out = renderVoiceModels()
     for (const model of Object.values(AI_VOICE_MODELS).filter((model) => model.available)) {

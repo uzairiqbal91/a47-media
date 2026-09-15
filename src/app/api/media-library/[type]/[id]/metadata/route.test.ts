@@ -9,6 +9,20 @@ const req = (body: unknown) => new NextRequest(`http://localhost/api/media-libra
 const params = { params: Promise.resolve({ type: 'image', id }) }
 beforeEach(() => { vi.clearAllMocks(); getUser.mockResolvedValue({ data: { user: { id: 'publisher-1' } }, error: null }) })
 describe('PATCH /api/media-library/:type/:id/metadata', () => {
+  it.each([['voiceover', 'ai_voice_generations'], ['sound-scene', 'audio_scene_generations'], ['story-voice', 'story_scenes'], ['reel-voice', 'ugc_reels']])('checks the %s owner in its server-selected table', async (audioSourceKind, table) => {
+    const lookup: any = { select: vi.fn(() => lookup), eq: vi.fn(() => lookup), maybeSingle: vi.fn(async () => ({ data: null })) }
+    from.mockReturnValue(lookup)
+    const response = await PATCH(req({ isFavorite: true, audioSourceKind }), { params: Promise.resolve({ type: 'voice', id }) })
+    expect(response.status).toBe(404)
+    expect(from).toHaveBeenCalledWith(table)
+    expect(lookup.eq).toHaveBeenCalledWith('publisher_id', 'publisher-1')
+    expect(from).not.toHaveBeenCalledWith('media_asset_metadata')
+  })
+  it.each(['__proto__', 'constructor', 'credits', 'audio_scene_generations'])('rejects an unrecognized audio source %s', async (audioSourceKind) => {
+    const response = await PATCH(req({ isFavorite: true, audioSourceKind }), { params: Promise.resolve({ type: 'voice', id }) })
+    expect(response.status).toBe(400)
+    expect(from).not.toHaveBeenCalled()
+  })
   it('rejects invalid types and payloads', async () => {
     expect((await PATCH(req({ isFavorite: true }), { params: Promise.resolve({ type: 'bad', id }) })).status).toBe(400)
     expect((await PATCH(req({ displayName: '' }), params)).status).toBe(400)

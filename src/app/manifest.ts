@@ -14,7 +14,7 @@ export default function manifest(): MetadataRoute.Manifest {
   return {
     name: 'A47 Media Workbench',
     short_name: 'A47',
-    description: 'Create AI videos, images, and voiceovers from your phone.',
+    description: 'Create AI videos, images, and audio from your phone.',
 
     // R17 — an installed launch must land on an authenticated page. `/` is the marketing
     // site; `/dashboard` is Creator Home, which is also where the sidebar logo points.

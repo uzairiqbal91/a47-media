@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { getUser, from, createSignedUrls } = vi.hoisted(() => ({ getUser: vi.fn(), from: vi.fn(), createSignedUrls: vi.fn() }))
+const { getUser, from, createSignedUrls, storageFrom } = vi.hoisted(() => ({ getUser: vi.fn(), from: vi.fn(), createSignedUrls: vi.fn(), storageFrom: vi.fn() }))
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({ auth: { getUser }, from }),
-  createServiceClient: async () => ({ storage: { from: () => ({ createSignedUrls }) } }),
+  createServiceClient: async () => ({ storage: { from: (bucket: string) => { storageFrom(bucket); return { createSignedUrls } } } }),
 }))
 import { GET } from './route'
 
@@ -15,11 +15,26 @@ function chain(data: unknown[]) {
 }
 beforeEach(() => { vi.clearAllMocks(); getUser.mockResolvedValue({ data: { user: { id: 'publisher-1' } }, error: null }); createSignedUrls.mockResolvedValue({ data: [{ path: 'publisher-1/voice.mp3', signedUrl: 'https://signed.example/voice.mp3' }] }) })
 describe('GET /api/media-library', () => {
+  it('queries owned completed scenes and signs their private output in the audio bucket', async () => {
+    const scene = chain([{ id: '11111111-1111-4111-8111-111111111111', prompt: 'Rain', created_at: '2026-09-15T00:00:00Z', status: 'completed', output_path: 'publisher-1/generations/11111111-1111-4111-8111-111111111111/output.mp3', output_duration_sec: 32, requested_duration_sec: 31, credits_charged: 2, credits_refunded: false, model: 'seed-audio-1.0' }])
+    from.mockImplementation((table: string) => table === 'audio_scene_generations' ? scene : chain([]))
+    createSignedUrls.mockResolvedValue({ data: [{ path: 'publisher-1/generations/11111111-1111-4111-8111-111111111111/output.mp3', signedUrl: 'https://signed.example/scene.mp3' }] })
+    const response = await GET(request('?type=voice'))
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.items).toHaveLength(1)
+    expect(body.items[0]).toMatchObject({ type: 'voice', audioSourceKind: 'sound-scene', key: 'voice:sound-scene:11111111-1111-4111-8111-111111111111', mediaUrl: 'https://signed.example/scene.mp3' })
+    expect(scene.eq).toHaveBeenCalledWith('publisher_id', 'publisher-1')
+    expect(scene.eq).toHaveBeenCalledWith('status', 'completed')
+    expect(storageFrom).toHaveBeenCalledWith('audio-scenes')
+    expect(createSignedUrls).toHaveBeenCalledWith(['publisher-1/generations/11111111-1111-4111-8111-111111111111/output.mp3'], 3600)
+    expect(JSON.stringify(body)).not.toContain('storage_path')
+  })
   it('rejects unauthenticated callers', async () => { getUser.mockResolvedValue({ data: { user: null }, error: null }); expect((await GET(request())).status).toBe(401) })
   it('rejects an invalid cursor before querying', async () => { expect((await GET(request('?cursor=bad'))).status).toBe(400); expect(from).not.toHaveBeenCalled() })
   it('keeps retired media sources in the archive and signs private voice paths', async () => {
     const image = chain([]), video = chain([]), avatar = chain([]), voice = chain([{ id: '11111111-1111-4111-8111-111111111111', input_text: 'Voice', created_at: '2026-08-01T00:00:00Z', status: 'completed', storage_path: 'publisher-1/voice.mp3', duration_sec: 2, credits_refunded: false, model: 'm' }]), story = chain([]), reel = chain([]), metadata = chain([])
-    from.mockImplementation((table: string) => ({ ai_image_generations: image, ai_video_generations: video, ai_avatar_generations: avatar, ai_voice_generations: voice, story_scenes: story, ugc_reels: reel, media_asset_metadata: metadata }[table]))
+    from.mockImplementation((table: string) => ({ audio_scene_generations: chain([]), ai_image_generations: image, ai_video_generations: video, ai_avatar_generations: avatar, ai_voice_generations: voice, story_scenes: story, ugc_reels: reel, media_asset_metadata: metadata }[table]))
     const body = await (await GET(request())).json()
     expect(image.is).toHaveBeenCalledWith('deleted_at', null)
     expect(image.is).not.toHaveBeenCalledWith('source', null)
@@ -28,7 +43,7 @@ describe('GET /api/media-library', () => {
   })
   it('excludes failed creations from every media source before pagination', async () => {
     const image = chain([]), video = chain([]), avatar = chain([]), voice = chain([]), story = chain([]), reel = chain([]), metadata = chain([])
-    from.mockImplementation((table: string) => ({ ai_image_generations: image, ai_video_generations: video, ai_avatar_generations: avatar, ai_voice_generations: voice, story_scenes: story, ugc_reels: reel, media_asset_metadata: metadata }[table]))
+    from.mockImplementation((table: string) => ({ audio_scene_generations: chain([]), ai_image_generations: image, ai_video_generations: video, ai_avatar_generations: avatar, ai_voice_generations: voice, story_scenes: story, ugc_reels: reel, media_asset_metadata: metadata }[table]))
 
     await GET(request())
 
@@ -50,7 +65,7 @@ describe('GET /api/media-library', () => {
     let page = 0
     from.mockImplementation((table: string) => {
       const current = page === 0 ? first : second
-      return ({ ai_image_generations: current.image, ai_video_generations: current.video, ai_avatar_generations: current.avatar, ai_voice_generations: current.voice, story_scenes: current.story, ugc_reels: current.reel, media_asset_metadata: current.metadata } as Record<string, any>)[table]
+      return ({ audio_scene_generations: chain([]), ai_image_generations: current.image, ai_video_generations: current.video, ai_avatar_generations: current.avatar, ai_voice_generations: current.voice, story_scenes: current.story, ugc_reels: current.reel, media_asset_metadata: current.metadata } as Record<string, any>)[table]
     })
     const one = await (await GET(request('?limit=2'))).json(); page = 1
     const two = await (await GET(request(`?limit=2&cursor=${one.nextCursor}`))).json()
@@ -85,7 +100,7 @@ describe('GET /api/media-library', () => {
   it('returns an empty favourite page with a continuation cursor', async () => {
     const row = (id: string, created_at: string) => ({ id, prompt: id, created_at, status: 'completed', image_url: `${id}.png`, model: 'm' })
     const image = chain([row('11111111-1111-4111-8111-111111111111', '2026-08-06T00:00:00Z'), row('11111111-1111-4111-8111-111111111112', '2026-08-04T00:00:00Z')])
-    from.mockImplementation((table: string) => ({ ai_image_generations: image, media_asset_metadata: chain([]) } as Record<string, any>)[table])
+    from.mockImplementation((table: string) => ({ audio_scene_generations: chain([]), ai_image_generations: image, media_asset_metadata: chain([]) } as Record<string, any>)[table])
     const body = await (await GET(request('?type=image&favorite=true&limit=1'))).json()
     expect(body.items).toEqual([])
     expect(body.nextCursor).toEqual(expect.any(String))

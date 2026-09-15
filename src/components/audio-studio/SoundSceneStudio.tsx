@@ -7,6 +7,7 @@ import type { SoundSceneStudioSlotProps } from './AudioStudio'
 import { AudioModeSwitcher } from './AudioModeSwitcher'
 import { SoundScenePromptEditor, type SoundScenePromptDraft } from './SoundScenePromptEditor'
 import { SoundSceneHistoryList } from './SoundSceneHistoryList'
+import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 
 const isPending = (scene: PublicAudioScene) => ['queued', 'generating', 'indeterminate'].includes(scene.status) || (scene.status === 'failed' && !scene.creditsRefunded)
 const tuningFields = [
@@ -19,6 +20,8 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
   const { balance, refresh } = useCreditBalance()
   const [sourceMode, setSourceMode] = useState<AudioSceneSourceMode>('text')
   const [draft, setDraft] = useState<SoundScenePromptDraft>({ parts: [], references: [], text: '' })
+  const [initialText, setInitialText] = useState<string | null>(null)
+  const prefillConsumed = useRef(false)
   const [imagePrompt, setImagePrompt] = useState('')
   const [imageAsset, setImageAsset] = useState<{ id: string; displayName: string } | null>(null)
   const [uploadingImage, setUploadingImage] = useState(false)
@@ -50,6 +53,14 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
   const checking = generations.some(scene => scene.status === 'indeterminate')
   const validPrompt = !!promptText.trim() && !overLimit && !promptParts.some(part => part.type === 'timing') && !/@Audio\d/i.test(promptParts.filter(part => part.type === 'text').map(part => part.text).join(''))
   const canGenerate = active && validPrompt && validConfig && cost !== null && balance !== null && balance >= cost && !submitting && !checking && !uploadingImage && (sourceMode === 'text' || (feature.imageMode && !!imageAsset))
+
+  useEffect(() => {
+    if (!active || prefillConsumed.current) return
+    prefillConsumed.current = true
+    const prompt = consumeCreationPrefill('sound-scene')?.prompt ?? ''
+    setInitialText(prompt)
+    setDraft({ parts: prompt ? [{ type: 'text', text: prompt }] : [], references: [], text: prompt })
+  }, [active])
 
   useEffect(() => {
     const update = () => setVisible(document.visibilityState !== 'hidden')
@@ -159,7 +170,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
         <button type="button" aria-pressed={sourceMode === 'image'} disabled={!feature.imageMode} onClick={() => setSourceMode('image')} className="rounded-lg border border-border px-4 py-2 text-sm aria-pressed:bg-muted disabled:opacity-40">Image</button>
       </div>
       {/* The creation endpoint rejects timing until its provider grammar is verified. */}
-      <div hidden={sourceMode !== 'text'}><SoundScenePromptEditor active={active && sourceMode === 'text'} onChange={setDraft} /></div>
+      <div hidden={sourceMode !== 'text'}>{initialText !== null && <SoundScenePromptEditor initialText={initialText} active={active && sourceMode === 'text'} onChange={setDraft} />}</div>
       {sourceMode === 'image' && <div className="space-y-3">
         <label className="block text-sm">Upload image<input type="file" accept="image/png,image/jpeg,image/webp" onChange={event => void uploadImage(event.target.files?.[0])} className="mt-2 block w-full" /></label>
         {uploadingImage && <p role="status" className="text-sm">Uploading image…</p>}

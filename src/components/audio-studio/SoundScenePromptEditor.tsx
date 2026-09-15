@@ -59,12 +59,13 @@ export interface SoundScenePromptDraft {
 }
 
 interface Props {
+  initialText?: string
   active?: boolean
   timingEnabled?: boolean
   onChange(draft: SoundScenePromptDraft): void
 }
 
-export function SoundScenePromptEditor({ active = true, timingEnabled = false, onChange }: Props) {
+export function SoundScenePromptEditor({ active = true, timingEnabled = false, initialText = '', onChange }: Props) {
   const [suggestion, setSuggestion] = useState<{ type: 'reference' | 'timing'; query: string; range: Range } | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [timingOpen, setTimingOpen] = useState(false)
@@ -89,7 +90,7 @@ export function SoundScenePromptEditor({ active = true, timingEnabled = false, o
         return [Suggestion({ editor: this.editor, pluginKey: timingPluginKey, char: '/', render: suggestionRenderer('timing') })]
       } }),
     ],
-    content: '<p></p>',
+    content: { type: 'doc', content: [{ type: 'paragraph', content: initialText ? [{ type: 'text', text: initialText }] : [] }] },
     editorProps: { attributes: { role: 'textbox', 'aria-label': 'Describe your sound scene', 'aria-multiline': 'true', class: 'min-h-44 p-4 text-sm outline-none' } },
     onUpdate: ({ editor: current }) => {
       const parts = editorToPromptParts(current.getJSON())

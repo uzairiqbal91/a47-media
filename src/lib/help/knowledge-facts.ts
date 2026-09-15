@@ -33,6 +33,7 @@ import {
   type ImageModelId,
 } from '@/lib/ai/ai-image-models'
 import { AI_VOICE_MODELS, calculateVoiceCreditCost } from '@/lib/ai/ai-voice-models'
+import { calculateAudioSceneCredits } from '@/lib/ai/audio-scene-model'
 import { accountMenuItems, navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 
@@ -279,7 +280,7 @@ export function renderImageAutoMode(): string {
 
 // ── Voice ─────────────────────────────────────────────────────────────────
 
-/** Selectable voice models and cost rules, derived from the same registry as Voice Studio. */
+/** Selectable voice models and cost rules, derived from the same registry as Audio Studio. */
 export function renderVoiceModels(): string {
   return Object.values(AI_VOICE_MODELS)
     .filter((model) => model.available)
@@ -297,9 +298,13 @@ export function renderVoiceCosts(): string {
       const rate = model.charsPerCredit
       if (rate === null) throw new Error(`Selectable voice model has no credit rate: ${model.id}`)
       const example = calculateVoiceCreditCost(model.id, rate)
-      return `- AI Voice (${model.name}): ${rate.toLocaleString()} characters per credit (${rate.toLocaleString()} characters cost ${example} ${example === 1 ? 'credit' : 'credits'})`
+      return `- Voiceover (${model.name}): ${rate.toLocaleString()} characters per credit (${rate.toLocaleString()} characters cost ${example} ${example === 1 ? 'credit' : 'credits'})`
     })
     .join('\n')
+}
+
+export function renderAudioSceneCosts(): string {
+  return `- Sound Scene (Seed Audio 1.0): 1 credit per started 30 seconds of requested duration (30 seconds cost ${calculateAudioSceneCredits(30)} credit; 31 seconds cost ${calculateAudioSceneCredits(31)} credits; 120 seconds cost ${calculateAudioSceneCredits(120)} credits)`
 }
 
 // ── Credits & pricing ───────────────────────────────────────────────────────

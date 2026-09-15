@@ -18,10 +18,20 @@ beforeEach(() => {
 })
 
 describe('CreatorOnboarding', () => {
+  it('opens default Audio mode with the scene brief', async () => {
+    const user = userEvent.setup()
+    render(<CreatorOnboarding />)
+    await user.click(screen.getByRole('button', { name: 'Audio' }))
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    await user.type(screen.getByRole('textbox', { name: 'Describe your sound scene' }), 'Rain over the city')
+    await user.click(screen.getByRole('button', { name: 'Start creating' }))
+    expect(replace).toHaveBeenCalledWith('/dashboard/ai-audio')
+    expect(JSON.parse(sessionStorage.getItem('a47.creator-creation-prefill')!)).toMatchObject({ draft: { mode: 'sound-scene', prompt: 'Rain over the city' } })
+  })
   it('uses responsive visual mode cards without changing their button semantics', () => {
     render(<CreatorOnboarding />)
 
-    const modeButtons = ['Image', 'Video', 'Voice'].map((name) =>
+    const modeButtons = ['Image', 'Video', 'Audio'].map((name) =>
       screen.getByRole('button', { name }),
     )
     expect(modeButtons[0].parentElement).toHaveClass('md:grid-cols-3')
@@ -44,7 +54,7 @@ describe('CreatorOnboarding', () => {
     expect(screen.getByText('Step 1 of 2')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Image' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Video' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Voice' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Audio' })).toBeInTheDocument()
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Image' }))

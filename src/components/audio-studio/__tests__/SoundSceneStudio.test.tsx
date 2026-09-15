@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SoundSceneStudio } from '../SoundSceneStudio'
 import type { PublicAudioScene } from '@/lib/ai/audio-scene-model'
+import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import { StrictMode } from 'react'
 
 const credits = vi.hoisted(() => ({ balance: 100 as number | null, refresh: vi.fn() }))
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({ useCreditBalance: () => credits }))
@@ -18,6 +20,22 @@ async function enterScene(text: string) {
 beforeEach(() => { credits.balance = 100; credits.refresh.mockClear() })
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 describe('SoundSceneStudio', () => {
+  it('preserves the saved brief when React replays mount effects', async () => {
+    saveCreationPrefill({ mode: 'sound-scene', prompt: 'Rain at dawn' })
+    render(<StrictMode><SoundSceneStudio {...props} /></StrictMode>)
+    expect(await screen.findByRole('textbox', { name: 'Describe your sound scene' })).toHaveTextContent('Rain at dawn')
+    expect(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' })).toBeEnabled()
+  })
+  it('loads a saved scene brief as plain editor text and submits it', async () => {
+    saveCreationPrefill({ mode: 'sound-scene', prompt: '<rain> & thunder' })
+    const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ generation: scene }) })
+    vi.stubGlobal('fetch', fetcher)
+    render(<SoundSceneStudio {...props} />)
+    expect(await screen.findByRole('textbox', { name: 'Describe your sound scene' })).toHaveTextContent('<rain> & thunder')
+    fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' }))
+    await waitFor(() => expect(fetcher).toHaveBeenCalled())
+    expect(JSON.parse(fetcher.mock.calls[0][1].body).promptParts).toEqual([{ type: 'text', text: '<rain> & thunder' }])
+  })
   it('prices duration live, validates bounds and disables insufficient credits', async () => {
     credits.balance = 2
     render(<SoundSceneStudio {...props} />)

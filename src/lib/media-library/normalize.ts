@@ -26,12 +26,23 @@ export const normalizeVoice = (row: Record<string, unknown>, metadata: MediaMeta
 
   return {
     ...item,
+    audioSourceKind: 'voiceover' as const,
     errorMessage: typeof row.error_message === 'string' ? row.error_message : null,
     modelLabel: configuredModel?.name ?? (isCloneModel ? 'Qwen Voice Clone' : 'Voice model'),
     provider: configuredModel?.provider ?? (isCloneModel ? 'qwen' : null),
     voiceLabel: savedVoiceLabel ?? getStockVoice(modelId, voiceId)?.label ?? 'Legacy voice',
   }
 }
+export const normalizeSoundScene = (row: Record<string, unknown>, metadata: MediaMetadata | null, signedUrl: string | null): MediaLibraryItem => ({
+  ...base('voice', row, metadata, String(row.prompt ?? 'Untitled sound scene'), signedUrl),
+  key: `voice:sound-scene:${row.id}`,
+  audioSourceKind: 'sound-scene',
+  provider: 'byteplus',
+  modelLabel: 'Seed Audio 1.0',
+  durationSeconds: typeof row.output_duration_sec === 'number' ? row.output_duration_sec : null,
+  requestedDurationSeconds: typeof row.requested_duration_sec === 'number' ? row.requested_duration_sec : null,
+  creditsCharged: typeof row.credits_charged === 'number' ? row.credits_charged : null,
+})
 export const mergeMediaItems = (items: MediaLibraryItem[], sort: 'newest' | 'oldest' = 'newest') => [...items].sort((a, b) => {
   const date = a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
   return sort === 'newest' ? -date : date

@@ -22,6 +22,7 @@ import {
   renderImageAutoMode,
   renderVoiceModels,
   renderVoiceCosts,
+  renderAudioSceneCosts,
   renderNewAccountBalance,
 } from '@/lib/help/knowledge-facts'
 
@@ -36,7 +37,7 @@ export interface HelpTopicMeta {
 export const HELP_TOPICS: readonly HelpTopicMeta[] = [
   { id: 'images', label: 'Images', description: 'Create, edit, and enhance images.' },
   { id: 'videos', label: 'Videos', description: 'Generate, refine, and export videos.' },
-  { id: 'voice', label: 'Voice', description: 'Create voiceovers and custom audio.' },
+  { id: 'voice', label: 'Audio', description: 'Create sound scenes and voiceovers.' },
   { id: 'library', label: 'Library', description: 'Manage and organize your creations.' },
   { id: 'credits', label: 'Plan & credits', description: 'Billing, credits, and plan management.' },
   { id: 'security', label: 'Account & security', description: 'Profile, sign-in, and data privacy.' },
@@ -140,33 +141,34 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
     question: 'What are credits and how do they work?',
     summary: 'Understand when credits are charged, returned, and topped up.',
     answer:
-      'Credits are the currency for generating images, videos, and voiceovers. Your balance appears in the navigation, and the creation form shows the exact cost before you submit. An eligible failed generation records its refund in credit activity. Review activity or top up from Settings → Credits.',
+      'Credits are the currency for generating images, videos, and audio. Your balance appears in the navigation, and the creation form shows the exact cost before you submit. An eligible failed generation records its refund in credit activity. Review activity or top up from Settings → Credits.',
     bullets: [renderNewAccountBalance()],
     action: { label: 'Manage credits', href: '/dashboard/settings?tab=credits' },
   },
   {
     id: 'generation-costs',
     topic: 'credits',
-    question: 'How much do images, videos, and voiceovers cost?',
+    question: 'How much do images, videos, and audio cost?',
     summary: 'Compare current generation costs before starting a request.',
     answer:
-      'Images are priced per image, video is priced per second and scales with resolution, and voice is priced by script length. The generate screen shows the exact figure before you confirm.',
+      'Images are priced per image, video is priced per second and scales with resolution, Voiceover is priced by characters, and Sound Scene is priced by requested duration. The generate screen shows the exact figure before you confirm.',
     bullets: [
       ...bulletsFrom(renderImageCosts()),
       ...bulletsFrom(renderVideoCosts()),
       ...bulletsFrom(renderVoiceCosts()),
+      ...bulletsFrom(renderAudioSceneCosts()),
     ],
     action: { label: 'View credit options', href: '/dashboard/settings?tab=credits' },
   },
   {
     id: 'generate-voice',
     topic: 'voice',
-    question: 'How do I generate voice?',
-    summary: 'Create a voiceover from your script and download the finished audio.',
+    question: 'How do I generate audio?',
+    summary: 'Use Audio Studio for Sound Scene or Voiceover and download the finished audio.',
     answer:
-      'Open Create and select Voice. Paste or write your script, choose a voice, and preview its sample when one is available. The credit estimate updates from the script length before you submit. When processing completes, play or download the finished audio from the studio or Library.',
-    bullets: [...bulletsFrom(renderVoiceModels()), ...bulletsFrom(renderVoiceCosts())],
-    action: { label: 'Create a voiceover', href: '/dashboard/ai-voice' },
+      'Open Create and select Audio. Audio Studio contains Sound Scene and Voiceover. Sound Scene opens by default when enabled for your account: describe what you want to hear and choose a duration. It costs 1 credit per started 30 seconds of requested duration. Switch to Voiceover to paste or write a script and choose a voice; Voiceover keeps character billing. The form shows the credit estimate before you submit. When processing completes, play or download the audio from the studio or Library.',
+    bullets: [...bulletsFrom(renderAudioSceneCosts()), ...bulletsFrom(renderVoiceModels()), ...bulletsFrom(renderVoiceCosts())],
+    action: { label: 'Create audio', href: '/dashboard/ai-audio' },
   },
   {
     id: 'buy-credits',
@@ -211,9 +213,9 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
     id: 'library-history',
     topic: 'library',
     question: 'Where can I find past generations?',
-    summary: 'Find completed images, videos, and voiceovers in one place.',
+    summary: 'Find completed images, videos, and audio in one place.',
     answer:
-      'Open Library from navigation to review your generated images, videos, and voiceovers in one place. Use the media tabs to switch type, then open or download an item.',
+      'Open Library from navigation to review your generated images, videos, and audio in one place. Use the media tabs to switch type, then open or download an item.',
     action: { label: 'Open Library', href: '/dashboard/library' },
   },
   {
@@ -271,9 +273,9 @@ export const GETTING_STARTED_STEPS: readonly GettingStartedStep[] = [
   },
   {
     step: 3,
-    title: 'Create voice',
-    description: 'Generate a voiceover from your script.',
-    link: '/dashboard/ai-voice',
+    title: 'Create audio',
+    description: 'Create a sound scene or switch to Voiceover.',
+    link: '/dashboard/ai-audio',
   },
   {
     step: 4,

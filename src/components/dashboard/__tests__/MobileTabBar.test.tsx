@@ -90,6 +90,11 @@ describe('AE8 — the gated-route allowlist covers every non-staff destination',
 })
 
 describe('MobileTabBar', () => {
+  it('keeps Create active when Audio Studio is open', () => {
+    mockPathname = '/dashboard/ai-audio'
+    render(<MobileTabBar />)
+    expect(screen.getByRole('link', { name: 'Create' })).toHaveAttribute('aria-current', 'page')
+  })
   it('renders inside a navigation landmark carrying an accessible label', () => {
     render(<MobileTabBar />)
     expect(screen.getByRole('navigation', { name: 'Primary' })).toBeInTheDocument()
@@ -109,7 +114,7 @@ describe('MobileTabBar', () => {
     render(<MobileTabBar isStaff />)
     const bar = screen.getByRole('navigation', { name: 'Primary' })
 
-    for (const label of ['Image', 'Video', 'Voice']) {
+    for (const label of ['Image', 'Video', 'Audio']) {
       expect(within(bar).queryByRole('link', { name: label })).not.toBeInTheDocument()
     }
   })

@@ -1,10 +1,10 @@
 import { MAX_PROMPT_LENGTH } from '@/lib/ai/ai-image-models'
+import { AUDIO_SCENE_MAX_PROMPT_CHARS } from '@/lib/ai/audio-scene-model'
 import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { ILMU_TTS_MODEL, maxCharsFor } from '@/lib/ai/ai-voice-models'
 import {
   CREATOR_ONBOARDING_PREFILL_STORAGE_KEY,
   isCreatorMode,
-  type CreatorMode,
   type OnboardingDraft,
 } from '@/lib/onboarding/creator-onboarding'
 import { inspirationCatalog } from '@/lib/dashboard/inspiration-catalog'
@@ -101,6 +101,11 @@ function sanitizeDraft(value: unknown): OnboardingDraft | null {
     negativePrompt?: unknown
     options?: unknown
   }
+  if (draft.mode === 'sound-scene') {
+    return typeof draft.prompt === 'string' && draft.prompt.length <= AUDIO_SCENE_MAX_PROMPT_CHARS
+      ? { mode: 'sound-scene', prompt: draft.prompt }
+      : null
+  }
   if (!isCreatorMode(draft.mode)) return null
 
   if (draft.mode === 'voice') {
@@ -130,7 +135,7 @@ export function saveCreationPrefill(draft: OnboardingDraft): void {
   )
 }
 
-export function consumeCreationPrefill<M extends CreatorMode>(mode: M): Extract<OnboardingDraft, { mode: M }> | null {
+export function consumeCreationPrefill<M extends OnboardingDraft['mode']>(mode: M): Extract<OnboardingDraft, { mode: M }> | null {
   const storage = getStorage()
   if (!storage) return null
 

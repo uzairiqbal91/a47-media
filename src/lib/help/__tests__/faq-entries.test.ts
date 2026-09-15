@@ -131,7 +131,7 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
   })
 
   it('offers voice and Library help without retired newsroom products', () => {
-    expect(FAQ_ENTRIES.some((entry) => entry.question === 'How do I generate voice?')).toBe(true)
+    expect(FAQ_ENTRIES.some((entry) => entry.question === 'How do I generate audio?')).toBe(true)
     expect(FAQ_ENTRIES.some((entry) => entry.question === 'Where can I find past generations?')).toBe(true)
     expect(allText).not.toMatch(/avatar|story studio|reels|house lens|content workflow/i)
   })
@@ -146,7 +146,7 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
 
   it('describes credits using only the three visible media types', () => {
     const entry = FAQ_ENTRIES.find((item) => item.question === 'What are credits and how do they work?')
-    expect(entry?.answer).toMatch(/images, videos, and voiceovers/i)
+    expect(entry?.answer).toMatch(/images, videos, and audio/i)
     expect(entry?.answer).not.toMatch(/avatar|stor(?:y|ies)|reels|content workflow/i)
   })
 
@@ -258,7 +258,7 @@ describe('FAQ entries — structural integrity after the extraction', () => {
     expect(GETTING_STARTED_STEPS.map((step) => step.link)).toEqual([
       '/dashboard/ai-images',
       '/dashboard/ai-videos',
-      '/dashboard/ai-voice',
+      '/dashboard/ai-audio',
       '/dashboard/library',
       '/dashboard/settings?tab=credits',
     ])

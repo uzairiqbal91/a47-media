@@ -14,7 +14,7 @@ export interface LibraryFilters {
 
 const tabs: Array<{ value: LibraryFilters['type']; label: string }> = [
   { value: 'all', label: 'All' }, { value: 'image', label: 'Images' },
-  { value: 'video', label: 'Videos' }, { value: 'voice', label: 'Voice' },
+  { value: 'video', label: 'Videos' }, { value: 'voice', label: 'Audio' },
 ]
 
 export function LibraryToolbar({ filters, onChange, view, onViewChange }: { filters: LibraryFilters; onChange: (next: LibraryFilters) => void; view: 'grid' | 'list'; onViewChange: (view: 'grid' | 'list') => void }) {

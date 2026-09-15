@@ -21,13 +21,13 @@ type CreatorMode = 'image' | 'video' | 'voice'
 const STUDIO_ROUTES: Record<CreatorMode, string> = {
   image: '/dashboard/ai-images',
   video: '/dashboard/ai-videos',
-  voice: '/dashboard/ai-voice',
+  voice: '/dashboard/ai-audio',
 }
 
 const MODE_OPTIONS = [
   { mode: 'image' as const, label: 'Image', icon: ImageIcon },
   { mode: 'video' as const, label: 'Video', icon: Video },
-  { mode: 'voice' as const, label: 'Voice', icon: Mic2 },
+  { mode: 'voice' as const, label: 'Audio', icon: Mic2 },
 ]
 
 export function DashboardCreatorHome() {
@@ -46,7 +46,7 @@ export function DashboardCreatorHome() {
 
   const createQuick = () => {
     if (mode === 'voice') {
-      saveCreationPrefill({ mode: 'voice', script: prompt })
+      saveCreationPrefill({ mode: 'sound-scene', prompt })
     } else {
       saveCreationPrefill({ mode, prompt })
     }
@@ -110,16 +110,16 @@ export function DashboardCreatorHome() {
               id="quick-creator-prompt"
               value={prompt}
               onChange={(event) => setPrompt(event.target.value)}
-              placeholder={mode === 'voice' ? 'What should the voice say?' : `Describe a ${mode}...`}
+              placeholder={mode === 'voice' ? 'Describe your sound scene...' : `Describe a ${mode}...`}
               className="h-11 min-w-0 flex-1 rounded-full border border-transparent bg-transparent px-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 sm:px-4"
             />
             <Button
               className="h-11 w-11 shrink-0 rounded-full p-0 sm:w-auto sm:px-5"
               onClick={createQuick}
-              aria-label={`Create ${mode}`}
+              aria-label={`Create ${mode === 'voice' ? 'audio' : mode}`}
             >
               <ArrowUp className="h-5 w-5 sm:hidden" aria-hidden="true" />
-              <span className="hidden sm:inline">Create {mode}</span>
+              <span className="hidden sm:inline">Create {mode === 'voice' ? 'audio' : mode}</span>
             </Button>
           </div>
         </div>

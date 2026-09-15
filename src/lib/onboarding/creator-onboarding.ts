@@ -1,6 +1,7 @@
 export type CreatorMode = 'image' | 'video' | 'voice'
 
 export type OnboardingDraft =
+  | { mode: 'sound-scene'; prompt: string }
   | { mode: 'image'; prompt: string; referenceUrl?: string; sourceImageId?: string }
   | { mode: 'video'; prompt: string; referenceUrl?: string; sourceImageId?: string; model?: string; negativePrompt?: string; options?: Record<string, unknown> }
   | { mode: 'voice'; script: string }

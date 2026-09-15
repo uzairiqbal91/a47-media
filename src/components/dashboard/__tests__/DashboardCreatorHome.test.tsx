@@ -33,16 +33,16 @@ describe('DashboardCreatorHome', () => {
     expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: 'A night train through rain' })
   })
 
-  it('saves a voice script before routing to the voice studio', async () => {
+  it('saves a sound scene brief before routing to Audio Studio', async () => {
     const user = userEvent.setup()
     render(<DashboardCreatorHome />)
 
-    await user.click(screen.getByRole('button', { name: 'Voice' }))
+    await user.click(screen.getByRole('button', { name: 'Audio' }))
     await user.type(screen.getByLabelText('What do you want to make?'), 'A calm morning news briefing')
-    await user.click(screen.getByRole('button', { name: 'Create voice' }))
+    await user.click(screen.getByRole('button', { name: 'Create audio' }))
 
-    expect(push).toHaveBeenCalledWith('/dashboard/ai-voice')
-    expect(consumeCreationPrefill('voice')).toEqual({ mode: 'voice', script: 'A calm morning news briefing' })
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-audio')
+    expect(consumeCreationPrefill('sound-scene')).toEqual({ mode: 'sound-scene', prompt: 'A calm morning news briefing' })
   })
 
   it('routes an inspiration variation with its prompt and visual reference', async () => {
