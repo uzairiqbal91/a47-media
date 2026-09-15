@@ -8,10 +8,12 @@
 
 Rename the consumer AI Voice studio to **Audio Studio** and add a **Sound Scene** mode powered by BytePlus Seed Audio 1.0. Audio Studio presents one light-mode dropdown switcher with two items:
 
-- **Voiceover** preserves the current text-to-speech and voice-cloning experience.
 - **Sound Scene** turns one direct natural-language brief into a finished mixed audio track containing speech, ambience, and sound effects.
+- **Voiceover** preserves the current text-to-speech and voice-cloning experience.
 
 Sound Scene supports text with reusable audio references or one reference image. It produces one finished mix, saves it to the existing consumer Media Library experience, and charges one credit per started 30 seconds of requested duration.
+
+Sound Scene is the default mode when a user opens Audio Studio from consumer navigation or visits the canonical route without an explicit mode.
 
 The user experience is unified, but Voiceover and Sound Scene remain separate generation and billing domains behind the interface.
 
@@ -41,7 +43,8 @@ The user experience is unified, but Voiceover and Sound Scene remain separate ge
 
 - Rename the consumer **Voice** creation destination to **Audio**.
 - Make `/dashboard/ai-audio` the canonical Audio Studio route.
-- Store the selected mode in the URL so Voiceover and Sound Scene can be linked directly.
+- Make Sound Scene the default when `/dashboard/ai-audio` is opened without an explicit mode.
+- Store an explicitly selected mode in the URL so Voiceover and Sound Scene can be linked directly.
 - Redirect existing `/dashboard/ai-voice` links to Audio Studio with Voiceover selected.
 - Preserve existing Voiceover drafts and behavior when moving the current feature into the shared studio shell.
 
@@ -52,7 +55,7 @@ The existing two-column studio layout remains:
 - The left card contains the active creation form.
 - The right card contains creations for the selected mode, sorted using the current controls.
 
-Replace the current “Create voiceover” card title with a full-width, light A47 dropdown. It shows the active mode's icon, name, and chevron. Its two launch items are Voiceover and Sound Scene. This control may gain more audio modes later, but the first release must not expose empty or speculative modes.
+Replace the current “Create voiceover” card title with a full-width, light A47 dropdown. It shows the active mode's icon, name, and chevron. Its two launch items are Sound Scene and Voiceover, with Sound Scene selected by default for new Audio Studio visits. This control may gain more audio modes later, but the first release must not expose empty or speculative modes.
 
 Switching modes changes the form and right-side creation history without navigating away from Audio Studio. Each mode keeps its own unsent draft for the current browser session.
 
@@ -285,6 +288,7 @@ Evaluate BytePlus prepaid packages only after real completed-minute volume makes
 ## Acceptance criteria
 
 - Audio Studio visibly offers Voiceover and Sound Scene through the approved light dropdown.
+- Audio Studio opens with Sound Scene selected unless the URL explicitly requests Voiceover; the legacy AI Voice route explicitly requests Voiceover.
 - Existing Voiceover functionality and bookmarks continue to work.
 - A user can create a finished scene directly from one brief and target duration.
 - A user can insert up to three compatible owned references through `@` and select a 30-second excerpt from a longer asset.
