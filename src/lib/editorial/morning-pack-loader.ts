@@ -35,6 +35,7 @@ import type { DailyPlanItemRow, EditorialRoutineRow } from '@/types/database'
 
 import { inferBrandAudience, resolveBrandAudience, type BrandAudience } from './brand-audience'
 import type { MorningFeedRead, MorningUnsearchedPlatform } from './morning-pack'
+import { MORNING_TIMEOUT_MS } from './morning-prompt'
 import {
   CANDIDATE_SUMMARY_CHARS,
   CANDIDATE_WINDOW_HOURS,
@@ -218,13 +219,22 @@ export interface AssembleMorningPackInput {
   deps?: { search?: CorroborationSearch }
 }
 
+/** The web check's own worst case: three rounds of Tavily's 8 s timeout (six stories, three at a time). */
+export const CORROBORATION_WORST_MS = 3 * 8_000
+
 /**
- * ENG-643 — the web search runs only while the pack is early enough for it. The pack allowance is
- * 100 s (`MORNING_PACK_ALLOWANCE_MS`); the watched-account read alone may take 85 s. Past this
- * point a search — up to three rounds of Tavily's 8 s — risks the route's ceiling for the whole
- * card, and the card without it is the card every morning had until today.
+ * ENG-643 — the web search runs only while ONE model attempt still fits after it.
+ *
+ * The first rule (2026-09-14) was 75 s: keep the pack inside its 100 s allowance. On A47 News's
+ * first real morning (2026-09-15) the pack reached the judges at 114 s — two of ten watched
+ * accounts hung to the read's 85 s cap — so the search was skipped and twenty-one watch-list stories
+ * went unchecked: the check never ran for the one production client. Re-derived from what has to
+ * come AFTER it: the sweep's 285 s, less one model attempt (`MORNING_TIMEOUT_MS`), less the search
+ * itself, less a margin — 161 s. The second, schema-repair attempt is not reserved: since #941 no
+ * run has needed one (0 of 8 on 09-14/15), and a pack past 105 s could not have afforded it anyway.
+ * The card without the search is still the card every morning had before U5.
  */
-export const CORROBORATION_SKIP_AFTER_MS = 75_000
+export const CORROBORATION_SKIP_AFTER_MS = 285_000 - MORNING_TIMEOUT_MS - CORROBORATION_WORST_MS - 10_000
 
 /** Read everything the day's decision may rest on. See the file docblock for the posture. */
 export async function assembleMorningPack(

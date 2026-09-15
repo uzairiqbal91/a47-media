@@ -59,7 +59,7 @@ vi.mock('@/lib/ai/research-topic', () => ({
 }))
 
 const { assessPackThinness, expandOffLimits } = await import('../morning-pack')
-const { assembleMorningPack, loadFootageCandidates } = await import('../morning-pack-loader')
+const { assembleMorningPack, CORROBORATION_SKIP_AFTER_MS, loadFootageCandidates } = await import('../morning-pack-loader')
 const { listRecentReelsForAccount } = await import('@/lib/clip-reel/fetch-instagram-clip')
 const { listRecentPostsForAccount, readRecentPostsForAccount } = await import('@/lib/ingest/instagram-account-posts')
 const { MAX_FOOTAGE_ACCOUNTS } = await import('../morning-pack')
@@ -1476,12 +1476,31 @@ describe('a watch-list story the web proves (ENG-643 step 2)', () => {
     expect(pack.scanSummaries.find((s) => s.platform === 'web')?.note).toBe('1 watch-list story could not be searched')
   })
 
-  it('⚠ is skipped when the pack has already spent its allowance — no search, no line, nothing lost', async () => {
+  it('⚠ still runs at 114 s — A47 News\'s real pack on 2026-09-15 — because one model attempt still fits after it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+    matchStoriesToPack.mockImplementation(async () => {
+      vi.setSystemTime(new Date(NOW.getTime() + 114_000))
+      return { matched: new Map(), failedOpen: false }
+    })
+    const search = vi.fn(async () => ({ sources: [article], status: 'ok' as const }))
+    try {
+      const pack = await assembleMorningPack(stubClient(), input(search))
+      expect(search).toHaveBeenCalledTimes(1)
+      expect(pack.corroboratedCount).toBe(1)
+      // The rule, in numbers: 285 s − one 90 s attempt − three 8 s search rounds − 10 s margin.
+      expect(CORROBORATION_SKIP_AFTER_MS).toBe(161_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('⚠ is skipped once a model attempt could no longer fit after it — no search, no line, nothing lost', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(NOW)
     // The meaning judge is the last step before the search; while it "runs", the clock jumps.
     matchStoriesToPack.mockImplementation(async () => {
-      vi.setSystemTime(new Date(NOW.getTime() + 80_000))
+      vi.setSystemTime(new Date(NOW.getTime() + CORROBORATION_SKIP_AFTER_MS + 1_000))
       return { matched: new Map(), failedOpen: false }
     })
     const search = vi.fn(async () => ({ sources: [article], status: 'ok' as const }))
