@@ -67,7 +67,7 @@ export default async function AiAudioPage() {
       .eq('publisher_id', user.id)
       .order('created_at', { ascending: false }),
     feature.soundScene
-      ? supabase.from('audio_scene_generations').select('*')
+      ? serviceClient.from('audio_scene_generations').select('*')
         .eq('publisher_id', user.id)
         .order('created_at', { ascending: false })
         .limit(50)

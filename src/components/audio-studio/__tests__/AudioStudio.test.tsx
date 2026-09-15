@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { render, screen, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AI_VOICE_MODELS, ILMU_TTS_MODEL, type AiVoiceGeneration } from '@/lib/ai/ai-voice-models'
 import { AudioStudio, type SoundSceneStudioSlotProps } from '../AudioStudio'
 import { AudioModeSwitcher } from '../AudioModeSwitcher'
 
@@ -34,6 +35,60 @@ const props = {
 
 describe('AudioStudio', () => {
   beforeEach(() => { navigation.mode = null; navigation.replace.mockClear() })
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  it.each(['stock', 'clone', 'history'] as const)('pauses playing %s audio when switching modes and preserves the script', async (source) => {
+    let playing = false
+    const play = vi.fn(async () => { playing = true })
+    const pause = vi.fn(() => { playing = false })
+    class AudioDouble {
+      onended = null
+      onerror = null
+      play = play
+      pause = pause
+    }
+    vi.stubGlobal('Audio', AudioDouble)
+    const generation: AiVoiceGeneration = {
+      id: 'voice-1', model: ILMU_TTS_MODEL, voice_id: 'voice_1', voice_label: 'Female 1',
+      input_text: 'Saved voiceover', word_count: 2, char_count: 15, credits_charged: 1,
+      credits_refunded: false, status: 'completed', audio_format: 'mp3', audioUrl: 'https://signed.example/history.mp3',
+      duration_sec: 3, error_code: null, error_message: null, created_at: '2026-09-15T00:00:00Z', completed_at: null,
+    }
+    const playbackProps = { ...props, voiceover: {
+      stockVoices: [{ ...AI_VOICE_MODELS[ILMU_TTS_MODEL].voices[0], sampleUrl: 'https://signed.example/stock.mp3' }],
+      initialClones: [{ id: 'clone-1', name: 'Maya', status: 'ready' as const, sampleDurationSeconds: 24,
+        sampleUrl: 'https://signed.example/clone.mp3', creditsCharged: 5, creditsRefunded: false,
+        errorCode: null, errorMessage: null, createdAt: '2026-09-15T00:00:00Z' }],
+      initialGenerations: source === 'history' ? [generation] : [],
+    } }
+    navigation.mode = 'voiceover'
+    const view = render(<AudioStudio {...playbackProps} />)
+    fireEvent.change(screen.getByPlaceholderText(/paste or write the script/i), { target: { value: 'Keep my draft' } })
+    if (source === 'history') {
+      const audio = view.container.querySelector('audio')!
+      vi.spyOn(audio, 'play').mockImplementation(play)
+      vi.spyOn(audio, 'pause').mockImplementation(pause)
+      await audio.play()
+    } else {
+      await userEvent.click(screen.getByRole('button', { name: /choose voice.*selected/i }))
+      await userEvent.click(screen.getByRole('tab', { name: source === 'stock' ? 'Stock voices' : 'My voices' }))
+      await userEvent.click(screen.getByRole('button', { name: source === 'stock'
+        ? `Play ${playbackProps.voiceover.stockVoices[0].label} sample` : 'Play Maya sample' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    }
+    expect(playing).toBe(true)
+    await userEvent.click(screen.getByRole('button', { name: /audio mode: voiceover/i }))
+    await userEvent.click(screen.getByRole('menuitemradio', { name: 'Sound Scene' }))
+    navigation.mode = 'sound-scene'
+    view.rerender(<AudioStudio {...playbackProps} />)
+    expect(playing).toBe(false)
+    expect(pause).toHaveBeenCalledOnce()
+    navigation.mode = 'voiceover'
+    view.rerender(<AudioStudio {...playbackProps} />)
+    expect(screen.getByPlaceholderText(/paste or write the script/i)).toHaveValue('Keep my draft')
+    expect(playing).toBe(false)
+    expect(play).toHaveBeenCalledOnce()
+  })
 
   it('defaults enabled users to Sound Scene and honors explicit Voiceover mode', () => {
     const view = render(<AudioStudio {...props} />)

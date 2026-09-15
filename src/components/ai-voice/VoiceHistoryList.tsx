@@ -1,19 +1,25 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Download, Loader2, Trash2 } from 'lucide-react'
 import type { AiVoiceGeneration, VoiceWithSample } from '@/lib/ai/ai-voice-models'
 
 interface VoiceHistoryListProps {
+  active?: boolean
   generations: AiVoiceGeneration[]
   voices: VoiceWithSample[]
   onDelete?: (id: string) => void
   showHeading?: boolean
 }
 
-export function VoiceHistoryList({ generations, voices, onDelete, showHeading = true }: VoiceHistoryListProps) {
+export function VoiceHistoryList({ active = true, generations, voices, onDelete, showHeading = true }: VoiceHistoryListProps) {
   // Declared above the empty-list early return — hooks cannot live after it.
   const [expired, setExpired] = useState<Record<string, boolean>>({})
+  const historyRef = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    if (!active) historyRef.current?.querySelectorAll('audio').forEach(audio => audio.pause())
+  }, [active])
 
   const visibleGenerations = generations.filter(generation => generation.status !== 'failed')
 
@@ -29,7 +35,7 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
   const legacyVoiceLabel = (id: string) => voices.find((v) => v.id === id)?.label ?? id
 
   return (
-    <section>
+    <section ref={historyRef}>
       {showHeading && <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">Library</div>}
       <ul className="space-y-3">
         {visibleGenerations.map((g) => {

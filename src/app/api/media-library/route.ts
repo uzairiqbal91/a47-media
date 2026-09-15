@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
 import { mergeMediaItems, normalizeImage, normalizeVideo, normalizeVoice, normalizeSoundScene } from '@/lib/media-library/normalize'
 import { AUDIO_SCENE_BUCKET } from '@/lib/ai/audio-scene-references'
+import { getAudioSceneFeature } from '@/lib/ai/audio-scene-feature'
 import { canonicalizeLibraryTimestamp, decodeCursor, encodeCursor, hasLibraryContinuation, parseMediaLibraryFilters } from '@/lib/media-library/query'
 import type { MediaLibraryItem, MediaMetadata, MediaType } from '@/lib/media-library/types'
 
@@ -61,10 +62,13 @@ export async function GET(request: NextRequest) {
       .neq('status', 'failed'))
   }
   if (active.includes('voice')) {
-    add('voice', 'sound-scene', supabase.from('audio_scene_generations')
-      .select('id,prompt,created_at,status,output_path,output_duration_sec,requested_duration_sec,credits_charged,credits_refunded,model')
-      .eq('publisher_id', user.id)
-      .eq('status', 'completed'))
+    if (getAudioSceneFeature(user.id).soundScene) {
+      const service = await createServiceClient()
+      add('voice', 'sound-scene', service.from('audio_scene_generations')
+        .select('id,prompt,created_at,status,output_path,output_duration_sec,requested_duration_sec,credits_charged,credits_refunded,model')
+        .eq('publisher_id', user.id)
+        .eq('status', 'completed'))
+    }
     add('voice', 'voice', (supabase.from('ai_voice_generations' as never) as any)
       .select('id,input_text,created_at,status,storage_path,duration_sec,credits_refunded,model,voice_id,voice_label')
       .eq('publisher_id', user.id)

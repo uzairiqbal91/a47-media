@@ -240,6 +240,10 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
   }, [stopStockPreview])
 
   useEffect(() => {
+    if (!active) stopStockPreview()
+  }, [active, stopStockPreview])
+
+  useEffect(() => {
     const handleAnotherPreview = (event: Event) => {
       const token = (event as CustomEvent<string>).detail
       if (playingSample && token !== `stock:${playingSample}`) stopStockPreview()
@@ -361,7 +365,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
   }
 
   const toggleSample = (voice: VoiceWithSample) => {
-    if (!voice.sampleUrl) return
+    if (!active || !voice.sampleUrl) return
     if (playingSample === voice.id) {
       stopStockPreview()
       return
@@ -905,7 +909,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
             )}
           </div>
           <div className="flex-1 py-4">
-            <VoiceHistoryList generations={visibleGenerations} voices={stockVoices} onDelete={handleDeleteGeneration} showHeading={false} />
+            <VoiceHistoryList active={active} generations={visibleGenerations} voices={stockVoices} onDelete={handleDeleteGeneration} showHeading={false} />
           </div>
           <CreationSheet
             open={active && creationOpen}
@@ -946,7 +950,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
               showViewToggle={false}
             />
             <div className="min-h-0 flex-1 overflow-y-auto bg-background/40 px-4 py-4 xl:px-6 xl:py-5">
-              <VoiceHistoryList generations={visibleGenerations} voices={stockVoices} onDelete={handleDeleteGeneration} showHeading={false} />
+              <VoiceHistoryList active={active} generations={visibleGenerations} voices={stockVoices} onDelete={handleDeleteGeneration} showHeading={false} />
             </div>
           </section>
         </div>

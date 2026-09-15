@@ -254,6 +254,13 @@ export function VoiceLibrary({
     }
   }, [releaseAudio])
 
+  useEffect(() => {
+    if (!active) {
+      releaseAudio()
+      setPreviewError(null)
+    }
+  }, [active, releaseAudio])
+
   const trackedIds = useMemo(() => {
     const ids = new Set(localVoices
       .filter(needsClonePolling)
@@ -348,6 +355,7 @@ export function VoiceLibrary({
   }, [onChanged, releaseAudio])
 
   const togglePreview = (voice: StudioClonedVoice) => {
+    if (!active) return
     setPreviewError(null)
     if (playingId === voice.id) {
       releaseAudio()

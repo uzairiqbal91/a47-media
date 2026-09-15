@@ -88,11 +88,7 @@ vi.mock('@/lib/supabase/server', () => ({
     auth: { getUser: vi.fn(async () => ({ data: { user: authenticated ? { id: USER_ID } : null } })) },
     from: vi.fn((table: string) => {
       if (table === 'audio_scene_generations') {
-        const builder = query({ data: sceneRows })
-        for (const key of ['select', 'eq', 'order', 'limit'] as const) {
-          builder[key] = (...args: unknown[]) => { sceneQuery[key](...args); return builder }
-        }
-        return builder
+        return query({ data: null, error: { code: '42501', message: 'permission denied for private scene columns' } })
       }
       return query({ data: table === 'ai_voice_generations' ? generationRows : [] })
     }),
@@ -150,9 +146,16 @@ describe('AI Voice server page clone loading', () => {
     signedResult = { data: [{ path: ownedPath, signedUrl: 'https://signed.example/maya' }], error: null }
     createSignedUrls.mockImplementation(async () => signedResult)
     createServiceClient.mockResolvedValue({
-      from: vi.fn((table: string) => query({
-        data: table === 'cloned_voices' ? cloneRows : table === 'voice_samples' ? sampleRows : [],
-      })),
+      from: vi.fn((table: string) => {
+        if (table === 'audio_scene_generations') {
+          const builder = query({ data: sceneRows, error: null })
+          for (const key of ['select', 'eq', 'order', 'limit'] as const) {
+            builder[key] = (...args: unknown[]) => { sceneQuery[key](...args); return builder }
+          }
+          return builder
+        }
+        return query({ data: table === 'cloned_voices' ? cloneRows : table === 'voice_samples' ? sampleRows : [] })
+      }),
       storage: { from: storageFrom.mockImplementation(() => ({ createSignedUrls, createSignedUrl })) },
     })
   })
@@ -164,7 +167,7 @@ describe('AI Voice server page clone loading', () => {
     expect(createServiceClient).not.toHaveBeenCalled()
   })
 
-  it('loads the newest 50 owned scenes and signs only completed output through the safe serializer', async () => {
+  it('loads the newest 50 owned scenes despite authenticated column grants and safely signs only completed output', async () => {
     vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'true')
     const base = {
       publisher_id: USER_ID, prompt: 'Rain', requested_duration_sec: 30, output_duration_sec: 29,

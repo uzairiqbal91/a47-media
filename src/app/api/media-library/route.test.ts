@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { getUser, from, createSignedUrls, storageFrom } = vi.hoisted(() => ({ getUser: vi.fn(), from: vi.fn(), createSignedUrls: vi.fn(), storageFrom: vi.fn() }))
+const { getUser, from, serviceFrom, createSignedUrls, storageFrom } = vi.hoisted(() => ({ getUser: vi.fn(), from: vi.fn(), serviceFrom: vi.fn(), createSignedUrls: vi.fn(), storageFrom: vi.fn() }))
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({ auth: { getUser }, from }),
-  createServiceClient: async () => ({ storage: { from: (bucket: string) => { storageFrom(bucket); return { createSignedUrls } } } }),
+  createServiceClient: async () => ({ from: serviceFrom, storage: { from: (bucket: string) => { storageFrom(bucket); return { createSignedUrls } } } }),
 }))
 import { GET } from './route'
 
@@ -14,10 +14,23 @@ function chain(data: unknown[]) {
   return api
 }
 beforeEach(() => { vi.clearAllMocks(); getUser.mockResolvedValue({ data: { user: { id: 'publisher-1' } }, error: null }); createSignedUrls.mockResolvedValue({ data: [{ path: 'publisher-1/voice.mp3', signedUrl: 'https://signed.example/voice.mp3' }] }) })
+beforeEach(() => {
+  vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'false')
+  vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_USERS', 'publisher-1')
+  serviceFrom.mockImplementation(() => chain([]))
+})
 describe('GET /api/media-library', () => {
-  it('queries owned completed scenes and signs their private output in the audio bucket', async () => {
+  it('queries owned completed scenes despite authenticated column grants and signs their private output', async () => {
+    vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'true')
     const scene = chain([{ id: '11111111-1111-4111-8111-111111111111', prompt: 'Rain', created_at: '2026-09-15T00:00:00Z', status: 'completed', output_path: 'publisher-1/generations/11111111-1111-4111-8111-111111111111/output.mp3', output_duration_sec: 32, requested_duration_sec: 31, credits_charged: 2, credits_refunded: false, model: 'seed-audio-1.0' }])
-    from.mockImplementation((table: string) => table === 'audio_scene_generations' ? scene : chain([]))
+    from.mockImplementation((table: string) => {
+      const query = chain([])
+      if (table === 'audio_scene_generations') {
+        query.limit.mockResolvedValue({ data: null, error: { code: '42501', message: 'permission denied for column output_path' } })
+      }
+      return query
+    })
+    serviceFrom.mockImplementation((table: string) => table === 'audio_scene_generations' ? scene : chain([]))
     createSignedUrls.mockResolvedValue({ data: [{ path: 'publisher-1/generations/11111111-1111-4111-8111-111111111111/output.mp3', signedUrl: 'https://signed.example/scene.mp3' }] })
     const response = await GET(request('?type=voice'))
     expect(response.status).toBe(200)
@@ -26,9 +39,17 @@ describe('GET /api/media-library', () => {
     expect(body.items[0]).toMatchObject({ type: 'voice', audioSourceKind: 'sound-scene', key: 'voice:sound-scene:11111111-1111-4111-8111-111111111111', mediaUrl: 'https://signed.example/scene.mp3' })
     expect(scene.eq).toHaveBeenCalledWith('publisher_id', 'publisher-1')
     expect(scene.eq).toHaveBeenCalledWith('status', 'completed')
+    expect(serviceFrom).toHaveBeenCalledWith('audio_scene_generations')
+    expect(from).not.toHaveBeenCalledWith('audio_scene_generations')
     expect(storageFrom).toHaveBeenCalledWith('audio-scenes')
     expect(createSignedUrls).toHaveBeenCalledWith(['publisher-1/generations/11111111-1111-4111-8111-111111111111/output.mp3'], 3600)
-    expect(JSON.stringify(body)).not.toContain('storage_path')
+    expect(JSON.stringify(body)).not.toMatch(/storage_path|output_path|publisher-1\/generations/)
+  })
+  it('does not query Sound Scenes when their feature gate is disabled', async () => {
+    from.mockImplementation(() => chain([]))
+    expect((await GET(request('?type=voice'))).status).toBe(200)
+    expect(from).not.toHaveBeenCalledWith('audio_scene_generations')
+    expect(serviceFrom).not.toHaveBeenCalled()
   })
   it('rejects unauthenticated callers', async () => { getUser.mockResolvedValue({ data: { user: null }, error: null }); expect((await GET(request())).status).toBe(401) })
   it('rejects an invalid cursor before querying', async () => { expect((await GET(request('?cursor=bad'))).status).toBe(400); expect(from).not.toHaveBeenCalled() })
