@@ -146,4 +146,33 @@ describe('SoundSceneStudio', () => {
     expect(screen.getByText('Checking generation')).toBeVisible()
     expect(fetcher).toHaveBeenCalledTimes(1)
   })
+  it('submits supported tuning values from the collapsed advanced controls', async () => {
+    const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ generation: scene }) })
+    vi.stubGlobal('fetch', fetcher)
+    render(<SoundSceneStudio {...props} />)
+    await enterScene('Rain')
+    const advanced = screen.getByText('Advanced settings').closest('details')!
+    expect(advanced).not.toHaveAttribute('open')
+    fireEvent.click(screen.getByText('Advanced settings'))
+    fireEvent.change(screen.getByLabelText('Speech rate (%)'), { target: { value: '-25' } })
+    fireEvent.change(screen.getByLabelText('Loudness (%)'), { target: { value: '75' } })
+    fireEvent.change(screen.getByLabelText('Pitch (semitones)'), { target: { value: '7' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' }))
+    await screen.findByText('Queued')
+    expect(JSON.parse(fetcher.mock.calls[0][1].body).config).toEqual({ speechRate: -25, loudness: 75, pitch: 7, format: 'mp3', sampleRate: 44100 })
+  })
+  it('blocks invalid tuning and permits the exact supported bounds', async () => {
+    render(<SoundSceneStudio {...props} />)
+    await enterScene('Rain')
+    fireEvent.click(screen.getByText('Advanced settings'))
+    for (const [label, invalid, valid] of [['Speech rate (%)', '-51', '-50'], ['Loudness (%)', '101', '100'], ['Pitch (semitones)', '12.5', '12']]) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value: invalid } })
+      expect(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' })).toBeDisabled()
+      fireEvent.change(screen.getByLabelText(label), { target: { value: valid } })
+      expect(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' })).toBeEnabled()
+    }
+    expect(screen.getByLabelText('Speech rate (%)')).toHaveAttribute('max', '100')
+    expect(screen.getByLabelText('Loudness (%)')).toHaveAttribute('min', '-50')
+    expect(screen.getByLabelText('Pitch (semitones)')).toHaveAttribute('min', '-12')
+  })
 })

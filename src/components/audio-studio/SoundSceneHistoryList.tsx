@@ -17,6 +17,46 @@ function ScenePlayback({ url, onError }: { url: string; onError(): void }) {
   return <audio ref={audio} controls preload="none" aria-label="Sound scene playback" src={url} onError={onError} className="h-9 min-w-0 flex-1" />
 }
 
+function SceneDownload({ url, id }: { url: string; id: string }) {
+  const [downloading, setDownloading] = useState(false)
+  const [error, setError] = useState('')
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [])
+  const download = async () => {
+    if (request.current) return
+    const controller = new AbortController()
+    request.current = controller
+    setDownloading(true); setError('')
+    let blobUrl: string | null = null
+    let anchor: HTMLAnchorElement | null = null
+    try {
+      const response = await fetch(url, { credentials: 'omit', cache: 'no-store', signal: controller.signal })
+      if (!response.ok) throw new Error('Download failed')
+      const blob = await response.blob()
+      if (controller.signal.aborted) return
+      blobUrl = URL.createObjectURL(blob)
+      anchor = document.createElement('a')
+      anchor.href = blobUrl
+      anchor.download = `sound-scene-${id.slice(0, 8)}.mp3`
+      document.body.appendChild(anchor)
+      anchor.click()
+    } catch {
+      if (!controller.signal.aborted) setError('Could not download this audio. Refresh the page for a fresh link and try again.')
+    } finally {
+      anchor?.remove()
+      if (blobUrl) URL.revokeObjectURL(blobUrl)
+      request.current = null
+      if (!controller.signal.aborted) setDownloading(false)
+    }
+  }
+  return <>
+    <button type="button" aria-label="Download MP3" disabled={downloading} onClick={() => void download()} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted disabled:opacity-50">
+      {downloading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+    </button>
+    {error && <p role="alert" className="w-full text-xs text-destructive">{error}</p>}
+  </>
+}
+
 export function SoundSceneHistoryList({ generations, onDelete, deletingId, active = true }: {
   generations: PublicAudioScene[]
   onDelete(id: string): void
@@ -41,9 +81,9 @@ export function SoundSceneHistoryList({ generations, onDelete, deletingId, activ
         <p role={pending ? 'status' : undefined} className="mt-3 flex items-center gap-2 text-sm">{pending && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}{statusLabels[scene.status]}</p>
         {scene.status === 'indeterminate' && <p className="mt-1 text-xs text-muted-foreground">We’re checking whether your audio finished. Your request is saved. Check back later; do not submit it again.</p>}
         {scene.status === 'failed' && <p className="mt-1 text-xs text-destructive">{scene.errorMessage ?? 'Audio generation failed.'} {scene.creditsRefunded ? `${scene.creditsCharged} credit${scene.creditsCharged === 1 ? '' : 's'} refunded.` : 'Your refund is being checked.'}</p>}
-        {scene.status === 'completed' && scene.outputUrl && active && <div className="mt-3 flex min-w-0 items-center gap-2">
+        {scene.status === 'completed' && scene.outputUrl && active && <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2">
           <ScenePlayback url={scene.outputUrl} onError={() => setExpired(value => ({ ...value, [scene.id]: true }))} />
-          <a href={scene.outputUrl} download={`sound-scene-${scene.id.slice(0, 8)}.mp3`} aria-label="Download MP3" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted"><Download className="h-4 w-4" /></a>
+          <SceneDownload url={scene.outputUrl} id={scene.id} />
         </div>}
         {scene.status === 'completed' && (!scene.outputUrl || expired[scene.id]) && <p className="mt-2 text-xs text-muted-foreground">This playback link has expired. Refresh the page to get a fresh one.</p>}
       </li>

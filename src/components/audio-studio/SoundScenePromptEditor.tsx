@@ -115,7 +115,7 @@ export function SoundScenePromptEditor({ active = true, timingEnabled = false, o
     {active && (pickerOpen || suggestion?.type === 'reference') && <AudioReferencePicker query={suggestion?.type === 'reference' ? suggestion.query : ''} onClose={closeSuggestions} onSelect={(option, selection) => {
       if (!editor) return
       if (!canInsertReference(editorToPromptParts(editor.getJSON()), option.referenceKey)) { setError('Use up to three unique audio references.'); return }
-      selections.current.set(option.referenceKey, selections.current.get(option.referenceKey) ?? selection)
+      selections.current.set(option.referenceKey, selection)
       const range = suggestion?.type === 'reference' ? suggestion.range : editor.state.selection
       editor.chain().focus().insertContentAt(range, [{ type: 'audioReference', attrs: { referenceKey: option.referenceKey, label: option.label } }, { type: 'text', text: ' ' }]).run()
       closeSuggestions()

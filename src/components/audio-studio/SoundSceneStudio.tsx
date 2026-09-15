@@ -2,13 +2,18 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
-import { AUDIO_SCENE_DURATION, AUDIO_SCENE_MAX_PROMPT_CHARS, AUDIO_SCENE_MAX_REFERENCE_BYTES, AUDIO_SCENE_MODEL, calculateAudioSceneCredits, type PublicAudioScene, type AudioSceneSourceMode } from '@/lib/ai/audio-scene-model'
+import { AUDIO_SCENE_DURATION, AUDIO_SCENE_MAX_PROMPT_CHARS, AUDIO_SCENE_MAX_REFERENCE_BYTES, AUDIO_SCENE_MODEL, calculateAudioSceneCredits, type PublicAudioScene, type AudioSceneSourceMode, type AudioSceneOutputConfig } from '@/lib/ai/audio-scene-model'
 import type { SoundSceneStudioSlotProps } from './AudioStudio'
 import { AudioModeSwitcher } from './AudioModeSwitcher'
 import { SoundScenePromptEditor, type SoundScenePromptDraft } from './SoundScenePromptEditor'
 import { SoundSceneHistoryList } from './SoundSceneHistoryList'
 
 const isPending = (scene: PublicAudioScene) => ['queued', 'generating', 'indeterminate'].includes(scene.status) || (scene.status === 'failed' && !scene.creditsRefunded)
+const tuningFields = [
+  { key: 'speechRate', label: 'Speech rate (%)', min: -50, max: 100 },
+  { key: 'loudness', label: 'Loudness (%)', min: -50, max: 100 },
+  { key: 'pitch', label: 'Pitch (semitones)', min: -12, max: 12 },
+] as const
 
 export function SoundSceneStudio({ active, mode, onModeChange, feature, initialGenerations }: SoundSceneStudioSlotProps) {
   const { balance, refresh } = useCreditBalance()
@@ -19,6 +24,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
   const [uploadingImage, setUploadingImage] = useState(false)
   const imageController = useRef<AbortController | null>(null)
   const [duration, setDuration] = useState(30)
+  const [config, setConfig] = useState<AudioSceneOutputConfig>({ speechRate: 0, loudness: 0, pitch: 0, format: 'mp3', sampleRate: 44100 })
   const [generations, setGenerations] = useState(initialGenerations)
   const generationRef = useRef(generations)
   generationRef.current = generations
@@ -33,6 +39,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
   const pollAttempts = useRef(new Map<string, number>())
   const pendingIds = generations.filter(isPending).map(scene => scene.id).join(',')
   const validDuration = Number.isInteger(duration) && duration >= 5 && duration <= 120
+  const validConfig = tuningFields.every(field => Number.isInteger(config[field.key]) && config[field.key] >= field.min && config[field.key] <= field.max)
   const cost = validDuration ? calculateAudioSceneCredits(duration) : null
   const promptText = sourceMode === 'text' ? draft.text : imagePrompt
   const promptParts = sourceMode === 'text' ? draft.parts : [{ type: 'text' as const, text: imagePrompt }]
@@ -42,7 +49,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
   const overLimit = promptText.length > AUDIO_SCENE_MAX_PROMPT_CHARS || providerLength > AUDIO_SCENE_MAX_PROMPT_CHARS
   const checking = generations.some(scene => scene.status === 'indeterminate')
   const validPrompt = !!promptText.trim() && !overLimit && !promptParts.some(part => part.type === 'timing') && !/@Audio\d/i.test(promptParts.filter(part => part.type === 'text').map(part => part.text).join(''))
-  const canGenerate = active && validPrompt && cost !== null && balance !== null && balance >= cost && !submitting && !checking && !uploadingImage && (sourceMode === 'text' || (feature.imageMode && !!imageAsset))
+  const canGenerate = active && validPrompt && validConfig && cost !== null && balance !== null && balance >= cost && !submitting && !checking && !uploadingImage && (sourceMode === 'text' || (feature.imageMode && !!imageAsset))
 
   useEffect(() => {
     const update = () => setVisible(document.visibilityState !== 'hidden')
@@ -96,7 +103,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
     try {
       const response = await fetch('/api/audio-scenes', { method: 'POST', signal: controller.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
         generationId, sourceMode, promptParts, references, imageAssetId: sourceMode === 'image' ? imageAsset!.id : null, requestedDurationSeconds: duration,
-        config: { speechRate: 0, loudness: 0, pitch: 0, format: 'mp3', sampleRate: 44100 },
+        config,
       }) })
       if (!response.ok && response.status < 500) {
         setGenerations(current => current.filter(scene => scene.id !== generationId))
@@ -166,7 +173,16 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
         <label className="flex items-center gap-3 text-sm">Duration (seconds)<input type="number" min={5} max={120} step={1} value={Number.isNaN(duration) ? '' : duration} onChange={event => setDuration(event.target.value === '' ? NaN : Number(event.target.value))} className="w-24 rounded-lg border border-border bg-background p-2" /></label>
         {!validDuration && <p role="alert" className="text-sm text-destructive">Choose a whole number from 5 to 120 seconds.</p>}
       </fieldset>
-      <details className="text-sm text-muted-foreground"><summary className="cursor-pointer">Advanced settings</summary><p className="mt-2">Output: MP3 audio. Natural speech speed, pitch, and volume.</p></details>
+      <details className="text-sm text-muted-foreground">
+        <summary className="cursor-pointer">Advanced settings</summary>
+        <p className="mt-2">Use 0 for natural speech speed, volume, and pitch. Output: MP3 audio.</p>
+        <div className="mt-3 space-y-3">{tuningFields.map(field => <label key={field.key} className="flex flex-wrap items-center justify-between gap-3">
+          {field.label}<input type="number" min={field.min} max={field.max} step={1} value={Number.isNaN(config[field.key]) ? '' : config[field.key]}
+            onChange={event => setConfig(current => ({ ...current, [field.key]: event.target.value === '' ? NaN : Number(event.target.value) }))}
+            className="w-24 rounded-lg border border-border bg-background p-2 text-foreground" />
+        </label>)}</div>
+      </details>
+      {!validConfig && <p role="alert" className="text-sm text-destructive">Use whole numbers: speech rate and loudness from −50 to 100, and pitch from −12 to 12.</p>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <button type="button" disabled={!canGenerate} onClick={() => void generate()} className="w-full rounded-xl bg-primary px-4 py-3 text-sm font-medium text-primary-foreground disabled:opacity-50">Generate sound scene · {cost ?? '—'} credits</button>
       {balance !== null && cost !== null && balance < cost && <p className="text-sm text-muted-foreground">You need {cost} credits. Your balance is {balance}.</p>}

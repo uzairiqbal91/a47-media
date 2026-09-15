@@ -101,4 +101,25 @@ describe('structured Sound Scene prompt', () => {
     fireEvent.keyDown(textbox, { key: 'z', ctrlKey: true })
     await waitFor(() => expect(onChange.mock.calls.at(-1)![0].references).toEqual([{ referenceKey: 'stock-voice:alice', clipStartSeconds: 0, clipDurationSeconds: 10 }]))
   })
+  it('replaces an earlier clip when the same reference is deleted and selected again', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ references: [{
+      referenceKey: 'stock-voice:alice', label: 'Alice', kind: 'stock-voice', group: 'My Voices', durationSeconds: 70, previewUrl: '/signed.mp3', requiresClip: true,
+    }] }) }))
+    const onChange = vi.fn()
+    render(<SoundScenePromptEditor onChange={onChange} />)
+    fireEvent.click(screen.getByRole('button', { name: '@ Add reference' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Use Alice' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Use clip' }))
+    expect(onChange.mock.calls.at(-1)![0].references).toEqual([{ referenceKey: 'stock-voice:alice', clipStartSeconds: 0, clipDurationSeconds: 30 }])
+    const textbox = screen.getByRole('textbox', { name: 'Describe your sound scene' })
+    textbox.innerHTML = '<p>Rain</p>'
+    fireEvent.input(textbox)
+    await waitFor(() => expect(onChange.mock.calls.at(-1)![0].references).toEqual([]))
+    fireEvent.click(screen.getByRole('button', { name: '@ Add reference' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Use Alice' }))
+    fireEvent.change(screen.getByLabelText('Clip start (seconds)'), { target: { value: '40' } })
+    fireEvent.change(screen.getByLabelText('Clip duration (seconds)'), { target: { value: '20' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Use clip' }))
+    expect(onChange.mock.calls.at(-1)![0].references).toEqual([{ referenceKey: 'stock-voice:alice', clipStartSeconds: 40, clipDurationSeconds: 20 }])
+  })
 })
