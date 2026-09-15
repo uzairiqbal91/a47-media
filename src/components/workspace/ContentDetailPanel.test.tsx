@@ -856,7 +856,7 @@ describe('ContentDetailPanel carousel review', () => {
     expect(within(secondSlide as HTMLElement).getByRole('button', { name: 'Edit · slide 2' })).toBeInTheDocument()
   })
 
-  it('starts a Canva-ready PPTX download from the signed storage URL', async () => {
+  it('starts a Canva export download from the signed storage URL', async () => {
     const detail = carouselDetailResponse()
     detail.renderVariants = [{
       id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
@@ -883,7 +883,7 @@ describe('ContentDetailPanel carousel review', () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
 
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-    const download = await screen.findByRole('button', { name: 'Download Canva-ready PPTX' })
+    const download = await screen.findByRole('button', { name: 'Download Canva export' })
     await waitFor(() => expect(download).toBeEnabled())
     fireEvent.click(download)
 
@@ -896,6 +896,8 @@ describe('ContentDetailPanel carousel review', () => {
     const clickedAnchor = click.mock.instances.at(-1) as HTMLAnchorElement | undefined
     expect(clickedAnchor?.href).toBe('https://storage.example/signed-deck')
     expect(objectUrl).not.toHaveBeenCalled()
+    expect(screen.getByText('PowerPoint file (.pptx) · import into Canva')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /pptx/i })).not.toBeInTheDocument()
   })
 
   it('keeps downloading a binary PPTX from an older route during rollout', async () => {
@@ -922,7 +924,7 @@ describe('ContentDetailPanel carousel review', () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
 
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-    const download = await screen.findByRole('button', { name: 'Download Canva-ready PPTX' })
+    const download = await screen.findByRole('button', { name: 'Download Canva export' })
     await waitFor(() => expect(download).toBeEnabled())
     fireEvent.click(download)
 
@@ -952,7 +954,7 @@ describe('ContentDetailPanel carousel review', () => {
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
-    expect(await screen.findByRole('button', { name: 'Download Canva-ready PPTX' })).toBeEnabled()
+    expect(await screen.findByRole('button', { name: 'Download Canva export' })).toBeEnabled()
     expect(screen.queryByText('Required editable assets could not be reconstructed safely.')).not.toBeInTheDocument()
   })
 
@@ -980,7 +982,7 @@ describe('ContentDetailPanel carousel review', () => {
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4), { timeout: 2_000 })
-    expect(await screen.findByRole('button', { name: 'Download Canva-ready PPTX' })).toBeEnabled()
+    expect(await screen.findByRole('button', { name: 'Download Canva export' })).toBeEnabled()
     expect(screen.queryByText('Required editable assets could not be reconstructed safely.')).not.toBeInTheDocument()
   })
 
@@ -1005,7 +1007,8 @@ describe('ContentDetailPanel carousel review', () => {
     global.fetch = fetchMock as unknown as typeof fetch
 
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-    const prepare = await screen.findByRole('button', { name: 'Prepare editable PPTX' })
+    const prepare = await screen.findByRole('button', { name: 'Prepare Canva export' })
+    expect(screen.getByText('PowerPoint file (.pptx) · import into Canva')).toBeInTheDocument()
     fireEvent.click(prepare)
     await waitFor(() => expect(fetchMock).toHaveBeenNthCalledWith(
       3,
@@ -1032,11 +1035,11 @@ describe('ContentDetailPanel carousel review', () => {
       }), { status: 422 })) as unknown as typeof fetch
 
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-    const download = await screen.findByRole('button', { name: 'Download Canva-ready PPTX' })
+    const download = await screen.findByRole('button', { name: 'Download Canva export' })
     await waitFor(() => expect(download).toBeEnabled())
     fireEvent.click(download)
-    await waitFor(() => expect(screen.getByRole('button', { name: 'PPTX export unavailable' })).toBeDisabled())
-    expect(screen.getByText('PPTX unavailable')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Canva export unavailable' })).toBeDisabled())
+    expect(screen.queryByText('PowerPoint file (.pptx) · import into Canva')).not.toBeInTheDocument()
   })
 })
 

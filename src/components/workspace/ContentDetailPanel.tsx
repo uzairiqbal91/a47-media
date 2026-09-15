@@ -1195,7 +1195,7 @@ function CarouselDetail({
           if (classification === 'partial') {
             setPartialExportVariants((current) => new Set(current).add(variant.id))
           }
-          toast.success(status === 'ready' ? 'Editable PPTX is ready' : 'Partially editable PPTX is ready for review')
+          toast.success(status === 'ready' ? 'Canva export is ready' : 'Partially editable Canva export is ready for review')
           return
         }
       }
@@ -1244,7 +1244,7 @@ function CarouselDetail({
         anchor.download = filename
         anchor.click()
         window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
-        toast.success('Canva-ready PPTX download started')
+        toast.success('Canva export download started')
         return
       }
       const data = await response.json().catch(() => ({}))
@@ -1258,7 +1258,7 @@ function CarouselDetail({
       anchor.href = data.downloadUrl
       anchor.download = filename
       anchor.click()
-      toast.success('Canva-ready PPTX download started')
+      toast.success('Canva export download started')
     } catch (exportError) {
       toast.error(exportError instanceof Error ? exportError.message : 'Canva export failed')
     } finally {
@@ -2225,12 +2225,12 @@ function CarouselVariantComparison({
                     className="h-7 text-[11px]"
                     disabled={exportingVariant !== null || preparingVariant !== null || exportChecking || (exportUnavailable && !preparationRequired)}
                     aria-label={preparationRequired
-                      ? 'Prepare editable PPTX'
+                      ? 'Prepare Canva export'
                       : exportUnavailable
-                      ? 'PPTX export unavailable'
+                      ? 'Canva export unavailable'
                       : partialExportVariants.has(variant.id)
-                        ? 'Download partially editable PPTX'
-                        : 'Download Canva-ready PPTX'}
+                        ? 'Download partially editable Canva export'
+                        : 'Download Canva export'}
                     onClick={() => preparationRequired
                       ? onPrepareExport(variant)
                       : onExport(variant, partialExportVariants.has(variant.id))}
@@ -2242,14 +2242,19 @@ function CarouselVariantComparison({
                       ? 'Checking editability…'
                       : preparationRequired
                         ? preparationActive
-                          ? `Preparing ${preparation?.completedSlides ?? 0}/${preparation?.expectedSlides ?? variant.imageUrls.length}…`
-                          : 'Prepare editable PPTX'
+                          ? `Preparing Canva export ${preparation?.completedSlides ?? 0}/${preparation?.expectedSlides ?? variant.imageUrls.length}…`
+                          : 'Prepare Canva export'
                       : exportUnavailable
-                        ? 'PPTX unavailable'
+                        ? 'Canva export unavailable'
                         : partialExportVariants.has(variant.id)
-                          ? 'Download partial PPTX'
-                          : 'Canva-ready PPTX'}
+                          ? 'Download partial Canva export'
+                          : 'Download Canva export'}
                   </Button>
+                  {(!exportUnavailable || preparationRequired) && (
+                    <span className="text-right text-[10px] leading-tight text-muted-foreground">
+                      PowerPoint file (.pptx) · import into Canva
+                    </span>
+                  )}
                   {partialExportVariants.has(variant.id) && (
                     <span className="max-w-[210px] text-right text-[10px] leading-tight text-amber-700">
                       {partialExportHint(exportReasonCodes[variant.id] ?? [])}
