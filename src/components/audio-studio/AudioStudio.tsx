@@ -6,6 +6,7 @@ import { VoiceStudio } from '@/components/ai-voice/VoiceStudio'
 import type { AudioSceneFeature } from '@/lib/ai/audio-scene-feature'
 import { parseAudioStudioMode, type AudioStudioMode, type PublicAudioScene } from '@/lib/ai/audio-scene-model'
 import { AudioModeSwitcher } from './AudioModeSwitcher'
+import { SoundSceneStudio } from './SoundSceneStudio'
 
 export interface SoundSceneStudioSlotProps {
   active: boolean
@@ -22,17 +23,7 @@ export interface AudioStudioProps {
   SoundSceneComponent?: ComponentType<SoundSceneStudioSlotProps>
 }
 
-// Task 8 replaces this slot with the composer; the shell owns mode lifetime.
-function SoundScenePlaceholder({ mode, onModeChange }: SoundSceneStudioSlotProps) {
-  return (
-    <div className="rounded-2xl border border-border bg-card p-6">
-      <AudioModeSwitcher mode={mode} onChange={onModeChange} />
-      <h2 className="mt-6 font-display text-xl font-semibold">Sound Scene</h2>
-    </div>
-  )
-}
-
-export function AudioStudio({ feature, voiceover, soundScene, SoundSceneComponent = SoundScenePlaceholder }: AudioStudioProps) {
+export function AudioStudio({ feature, voiceover, soundScene, SoundSceneComponent = SoundSceneStudio }: AudioStudioProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const mode = parseAudioStudioMode(searchParams.get('mode'), feature.soundScene)

@@ -1,0 +1,177 @@
+'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { AUDIO_SCENE_DURATION, AUDIO_SCENE_MAX_PROMPT_CHARS, AUDIO_SCENE_MAX_REFERENCE_BYTES, AUDIO_SCENE_MODEL, calculateAudioSceneCredits, type PublicAudioScene, type AudioSceneSourceMode } from '@/lib/ai/audio-scene-model'
+import type { SoundSceneStudioSlotProps } from './AudioStudio'
+import { AudioModeSwitcher } from './AudioModeSwitcher'
+import { SoundScenePromptEditor, type SoundScenePromptDraft } from './SoundScenePromptEditor'
+import { SoundSceneHistoryList } from './SoundSceneHistoryList'
+
+const isPending = (scene: PublicAudioScene) => ['queued', 'generating', 'indeterminate'].includes(scene.status) || (scene.status === 'failed' && !scene.creditsRefunded)
+
+export function SoundSceneStudio({ active, mode, onModeChange, feature, initialGenerations }: SoundSceneStudioSlotProps) {
+  const { balance, refresh } = useCreditBalance()
+  const [sourceMode, setSourceMode] = useState<AudioSceneSourceMode>('text')
+  const [draft, setDraft] = useState<SoundScenePromptDraft>({ parts: [], references: [], text: '' })
+  const [imagePrompt, setImagePrompt] = useState('')
+  const [imageAsset, setImageAsset] = useState<{ id: string; displayName: string } | null>(null)
+  const [uploadingImage, setUploadingImage] = useState(false)
+  const imageController = useRef<AbortController | null>(null)
+  const [duration, setDuration] = useState(30)
+  const [generations, setGenerations] = useState(initialGenerations)
+  const generationRef = useRef(generations)
+  generationRef.current = generations
+  const refreshRef = useRef(refresh)
+  refreshRef.current = refresh
+  const [submitting, setSubmitting] = useState(false)
+  const submissionLock = useRef(false)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [error, setError] = useState('')
+  const [visible, setVisible] = useState(true)
+  const pollStarted = useRef(new Map<string, number>())
+  const pollAttempts = useRef(new Map<string, number>())
+  const pendingIds = generations.filter(isPending).map(scene => scene.id).join(',')
+  const validDuration = Number.isInteger(duration) && duration >= 5 && duration <= 120
+  const cost = validDuration ? calculateAudioSceneCredits(duration) : null
+  const promptText = sourceMode === 'text' ? draft.text : imagePrompt
+  const promptParts = sourceMode === 'text' ? draft.parts : [{ type: 'text' as const, text: imagePrompt }]
+  const references = sourceMode === 'text' ? draft.references : []
+  // The API includes its duration instruction inside the provider's character budget.
+  const providerLength = promptParts.map(part => part.type === 'text' ? part.text : part.type === 'reference' ? '@Audio1' : '').join('').length + `\nTarget duration: ${duration} seconds.`.length
+  const overLimit = promptText.length > AUDIO_SCENE_MAX_PROMPT_CHARS || providerLength > AUDIO_SCENE_MAX_PROMPT_CHARS
+  const checking = generations.some(scene => scene.status === 'indeterminate')
+  const validPrompt = !!promptText.trim() && !overLimit && !promptParts.some(part => part.type === 'timing') && !/@Audio\d/i.test(promptParts.filter(part => part.type === 'text').map(part => part.text).join(''))
+  const canGenerate = active && validPrompt && cost !== null && balance !== null && balance >= cost && !submitting && !checking && !uploadingImage && (sourceMode === 'text' || (feature.imageMode && !!imageAsset))
+
+  useEffect(() => {
+    const update = () => setVisible(document.visibilityState !== 'hidden')
+    update()
+    document.addEventListener('visibilitychange', update)
+    return () => { document.removeEventListener('visibilitychange', update); imageController.current?.abort() }
+  }, [])
+
+  useEffect(() => {
+    if (!active || !visible || submitting || !pendingIds) return
+    const controller = new AbortController()
+    const deadline = setTimeout(() => controller.abort(), 5 * 60_000)
+    let timer: ReturnType<typeof setTimeout>
+    const ids = pendingIds.split(',')
+    const tick = async () => {
+      const pending = generationRef.current.filter(scene => ids.includes(scene.id) && isPending(scene)).filter(scene => {
+        if (!pollStarted.current.has(scene.id)) pollStarted.current.set(scene.id, Date.now())
+        return Date.now() - pollStarted.current.get(scene.id)! < 5 * 60_000
+      })
+      if (!pending.length || controller.signal.aborted) return
+      await Promise.all(pending.map(async scene => {
+        pollAttempts.current.set(scene.id, (pollAttempts.current.get(scene.id) ?? 0) + 1)
+        try {
+          const response = await fetch(`/api/audio-scenes/${scene.id}`, { cache: 'no-store', signal: controller.signal })
+          if (!response.ok) return
+          const data = await response.json() as { generation: PublicAudioScene }
+          if (controller.signal.aborted || data.generation.id !== scene.id) return
+          setGenerations(current => current.map(row => row.id === scene.id ? data.generation : row))
+          if (!isPending(data.generation)) void refreshRef.current()
+        } catch { /* Keep the persisted status until an observation succeeds. */ }
+      }))
+      if (!controller.signal.aborted) {
+        const attempts = Math.max(...pending.map(scene => pollAttempts.current.get(scene.id) ?? 1))
+        timer = setTimeout(() => void tick(), Math.min(30_000, 2000 * 2 ** Math.min(attempts, 4)))
+      }
+    }
+    timer = setTimeout(() => void tick(), 2000)
+    return () => { controller.abort(); clearTimeout(timer); clearTimeout(deadline) }
+  }, [active, visible, submitting, pendingIds])
+
+  const generate = async () => {
+    if (!canGenerate || submissionLock.current || cost === null) return
+    submissionLock.current = true
+    setSubmitting(true); setError('')
+    const generationId = crypto.randomUUID()
+    const optimistic: PublicAudioScene = { id: generationId, status: 'queued', prompt: promptText, requestedDurationSeconds: duration, outputDurationSeconds: null,
+      creditsCharged: cost, creditsRefunded: false, sourceMode, model: AUDIO_SCENE_MODEL, createdAt: new Date().toISOString(), completedAt: null, outputUrl: null, errorMessage: null }
+    setGenerations(current => [optimistic, ...current])
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 30_000)
+    try {
+      const response = await fetch('/api/audio-scenes', { method: 'POST', signal: controller.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+        generationId, sourceMode, promptParts, references, imageAssetId: sourceMode === 'image' ? imageAsset!.id : null, requestedDurationSeconds: duration,
+        config: { speechRate: 0, loudness: 0, pitch: 0, format: 'mp3', sampleRate: 44100 },
+      }) })
+      if (!response.ok && response.status < 500) {
+        setGenerations(current => current.filter(scene => scene.id !== generationId))
+        setError(response.status === 402 ? 'Not enough credits. Your balance has been refreshed.' : 'Could not submit this scene. Check your prompt and references.')
+        return
+      }
+      if (!response.ok) throw new Error()
+      const data = await response.json() as { generation: PublicAudioScene }
+      if (!data.generation?.id) throw new Error()
+      setGenerations(current => current.map(scene => scene.id === generationId ? data.generation : scene))
+    } catch {
+      setGenerations(current => current.map(scene => scene.id === generationId ? { ...scene, status: 'indeterminate' } : scene))
+    } finally {
+      clearTimeout(timeout)
+      void refreshRef.current()
+      setSubmitting(false); submissionLock.current = false
+    }
+  }
+
+  const uploadImage = async (file: File | undefined) => {
+    if (!file || !feature.imageMode) return
+    if (file.size > AUDIO_SCENE_MAX_REFERENCE_BYTES) { setError('Images must be no larger than 10 MB.'); return }
+    imageController.current?.abort()
+    const controller = new AbortController()
+    imageController.current = controller
+    setUploadingImage(true); setImageAsset(null); setError('')
+    const form = new FormData(); form.set('file', file)
+    try {
+      const response = await fetch('/api/audio-scenes/assets', { method: 'POST', body: form, signal: controller.signal })
+      if (!response.ok) throw new Error()
+      const data = await response.json() as { asset: { id: string; displayName: string } }
+      if (!controller.signal.aborted) setImageAsset(data.asset)
+    } catch { if (!controller.signal.aborted) setError('Could not upload the image. Choose a PNG, JPEG, or WebP file.') }
+    finally { if (!controller.signal.aborted) setUploadingImage(false) }
+  }
+  const deleteGeneration = async (id: string) => {
+    if (deletingId) return
+    setDeletingId(id); setError('')
+    try {
+      const response = await fetch(`/api/audio-scenes/${id}`, { method: 'DELETE' })
+      if (!response.ok) throw new Error()
+      setGenerations(current => current.filter(scene => scene.id !== id))
+    } catch { setError('Could not delete this sound scene. Please try again.') }
+    finally { setDeletingId(null) }
+  }
+
+  return <div className="grid min-h-0 flex-1 gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(280px,1fr)]">
+    <section className="space-y-5 rounded-2xl border border-border bg-card p-5 sm:p-6">
+      <AudioModeSwitcher mode={mode} onChange={onModeChange} />
+      <div><h1 className="font-display text-xl font-semibold">Create a sound scene</h1><p className="mt-1 text-sm text-muted-foreground">Describe what you want to hear.</p></div>
+      <div role="group" aria-label="Scene source" className="flex gap-2">
+        <button type="button" aria-pressed={sourceMode === 'text'} onClick={() => setSourceMode('text')} className="rounded-lg border border-border px-4 py-2 text-sm aria-pressed:bg-muted">Text</button>
+        <button type="button" aria-pressed={sourceMode === 'image'} disabled={!feature.imageMode} onClick={() => setSourceMode('image')} className="rounded-lg border border-border px-4 py-2 text-sm aria-pressed:bg-muted disabled:opacity-40">Image</button>
+      </div>
+      {/* The creation endpoint rejects timing until its provider grammar is verified. */}
+      <div hidden={sourceMode !== 'text'}><SoundScenePromptEditor active={active && sourceMode === 'text'} onChange={setDraft} /></div>
+      {sourceMode === 'image' && <div className="space-y-3">
+        <label className="block text-sm">Upload image<input type="file" accept="image/png,image/jpeg,image/webp" onChange={event => void uploadImage(event.target.files?.[0])} className="mt-2 block w-full" /></label>
+        {uploadingImage && <p role="status" className="text-sm">Uploading image…</p>}
+        {imageAsset && <p className="text-sm">{imageAsset.displayName}</p>}
+        <label className="block text-sm">Describe the image sound<textarea value={imagePrompt} onChange={event => setImagePrompt(event.target.value)} rows={6} className="mt-2 block w-full resize-y rounded-xl border border-border bg-background p-4" /></label>
+      </div>}
+      <p data-testid="scene-character-count" className={`text-right text-xs ${overLimit ? 'text-destructive' : 'text-muted-foreground'}`}>{promptText.length.toLocaleString()} / 3,000 characters</p>
+      {overLimit && <p role="alert" className="text-sm text-destructive">Shorten your scene to fit 3,000 characters, including references and the duration instruction.</p>}
+      <fieldset className="space-y-3"><legend className="mb-2 text-sm font-medium">Duration</legend>
+        <div className="flex flex-wrap gap-2">{AUDIO_SCENE_DURATION.presets.map(seconds => <button type="button" key={seconds} aria-pressed={duration === seconds} onClick={() => setDuration(seconds)} className="rounded-lg border border-border px-3 py-2 text-sm aria-pressed:bg-muted">{seconds}s</button>)}</div>
+        <label className="flex items-center gap-3 text-sm">Duration (seconds)<input type="number" min={5} max={120} step={1} value={Number.isNaN(duration) ? '' : duration} onChange={event => setDuration(event.target.value === '' ? NaN : Number(event.target.value))} className="w-24 rounded-lg border border-border bg-background p-2" /></label>
+        {!validDuration && <p role="alert" className="text-sm text-destructive">Choose a whole number from 5 to 120 seconds.</p>}
+      </fieldset>
+      <details className="text-sm text-muted-foreground"><summary className="cursor-pointer">Advanced settings</summary><p className="mt-2">Output: MP3 audio. Natural speech speed, pitch, and volume.</p></details>
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      <button type="button" disabled={!canGenerate} onClick={() => void generate()} className="w-full rounded-xl bg-primary px-4 py-3 text-sm font-medium text-primary-foreground disabled:opacity-50">Generate sound scene · {cost ?? '—'} credits</button>
+      {balance !== null && cost !== null && balance < cost && <p className="text-sm text-muted-foreground">You need {cost} credits. Your balance is {balance}.</p>}
+      {balance === null && <p className="text-sm text-muted-foreground">Checking your credit balance…</p>}
+    </section>
+    <div className="min-w-0 lg:max-h-[calc(100dvh-180px)] lg:overflow-y-auto"><SoundSceneHistoryList generations={generations} active={active} onDelete={id => void deleteGeneration(id)} deletingId={deletingId} /></div>
+  </div>
+}

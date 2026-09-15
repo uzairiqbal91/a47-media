@@ -1,0 +1,52 @@
+'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import { Download, Loader2, Trash2 } from 'lucide-react'
+import type { PublicAudioScene } from '@/lib/ai/audio-scene-model'
+import { releaseAudioPreview } from './AudioClipSelector'
+
+const statusLabels = { queued: 'Queued', generating: 'Generating', completed: 'Ready', indeterminate: 'Checking generation', failed: 'Failed' } as const
+
+function ScenePlayback({ url, onError }: { url: string; onError(): void }) {
+  const audio = useRef<HTMLAudioElement>(null)
+  useEffect(() => {
+    const element = audio.current
+    element?.setAttribute('src', url)
+    return () => releaseAudioPreview(element)
+  }, [url])
+  return <audio ref={audio} controls preload="none" aria-label="Sound scene playback" src={url} onError={onError} className="h-9 min-w-0 flex-1" />
+}
+
+export function SoundSceneHistoryList({ generations, onDelete, deletingId, active = true }: {
+  generations: PublicAudioScene[]
+  onDelete(id: string): void
+  deletingId?: string | null
+  active?: boolean
+}) {
+  const [expired, setExpired] = useState<Record<string, boolean>>({})
+  return <section aria-label="Sound scene library" className="space-y-3">
+    <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Library</h2>
+    {!generations.length && <p className="text-sm text-muted-foreground">Your generated sound scenes appear here.</p>}
+    <ul className="space-y-3">{generations.map(scene => {
+      const pending = ['queued', 'generating', 'indeterminate'].includes(scene.status)
+      const deletable = scene.status === 'completed' || (scene.status === 'failed' && scene.creditsRefunded)
+      return <li key={scene.id} className="rounded-xl border border-border bg-card p-4 shadow-sm">
+        <div className="flex items-start justify-between gap-3">
+          <p className="min-w-0 line-clamp-2 text-sm" title={scene.prompt}>{scene.prompt}</p>
+          {deletable && <button type="button" aria-label="Delete sound scene" disabled={!!deletingId} onClick={() => onDelete(scene.id)} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:opacity-50">
+            {deletingId === scene.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+          </button>}
+        </div>
+        <p className="mt-1 text-xs text-muted-foreground">{scene.outputDurationSeconds ? `${Math.round(scene.outputDurationSeconds)}s` : `${scene.requestedDurationSeconds}s requested`} · {scene.creditsCharged} credit{scene.creditsCharged === 1 ? '' : 's'} · {new Date(scene.createdAt).toLocaleString()}</p>
+        <p role={pending ? 'status' : undefined} className="mt-3 flex items-center gap-2 text-sm">{pending && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}{statusLabels[scene.status]}</p>
+        {scene.status === 'indeterminate' && <p className="mt-1 text-xs text-muted-foreground">We’re checking whether your audio finished. Your request is saved. Check back later; do not submit it again.</p>}
+        {scene.status === 'failed' && <p className="mt-1 text-xs text-destructive">{scene.errorMessage ?? 'Audio generation failed.'} {scene.creditsRefunded ? `${scene.creditsCharged} credit${scene.creditsCharged === 1 ? '' : 's'} refunded.` : 'Your refund is being checked.'}</p>}
+        {scene.status === 'completed' && scene.outputUrl && active && <div className="mt-3 flex min-w-0 items-center gap-2">
+          <ScenePlayback url={scene.outputUrl} onError={() => setExpired(value => ({ ...value, [scene.id]: true }))} />
+          <a href={scene.outputUrl} download={`sound-scene-${scene.id.slice(0, 8)}.mp3`} aria-label="Download MP3" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted"><Download className="h-4 w-4" /></a>
+        </div>}
+        {scene.status === 'completed' && (!scene.outputUrl || expired[scene.id]) && <p className="mt-2 text-xs text-muted-foreground">This playback link has expired. Refresh the page to get a fresh one.</p>}
+      </li>
+    })}</ul>
+  </section>
+}
