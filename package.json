@@ -16,6 +16,7 @@
     "export": "next export",
     "test": "vitest",
     "test:run": "vitest run",
+    "probe:seed-audio": "tsx -r ./scripts/model-bakeoff/server-only-shim.cjs scripts/probe-seed-audio.ts",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "staging:drift": "tsx scripts/check-staging-drift.ts",
     "preview:seed": "tsx scripts/seed-preview-operator.ts",
