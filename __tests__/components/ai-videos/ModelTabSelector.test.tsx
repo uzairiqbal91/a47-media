@@ -5,12 +5,12 @@ import { ModelTabSelector } from '@/components/ai-videos/ModelTabSelector'
 describe('ModelTabSelector', () => {
   it('lists visible models individually and emits the selected model', () => {
     const onSelect = vi.fn()
-    render(<ModelTabSelector selectedModel="wan2.7-t2v" onSelect={onSelect} />)
+    render(<ModelTabSelector selectedModel="wan3.0-t2v" onSelect={onSelect} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Choose video model' }))
 
     const models = screen.getByRole('listbox', { name: 'Video models' })
-    expect(within(models).getAllByRole('option')).toHaveLength(15)
+    expect(within(models).getAllByRole('option')).toHaveLength(16)
     fireEvent.click(within(models).getByRole('option', { name: /HappyHorse 1\.1 T2V/i }))
 
     expect(onSelect).toHaveBeenCalledWith('happyhorse-1.1-t2v')
@@ -18,13 +18,13 @@ describe('ModelTabSelector', () => {
 
   it('offers concrete generation modes as individual model choices', () => {
     const onSelect = vi.fn()
-    render(<ModelTabSelector selectedModel="wan2.7-t2v" onSelect={onSelect} />)
+    render(<ModelTabSelector selectedModel="wan3.0-t2v" onSelect={onSelect} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Choose video model' }))
     const models = screen.getByRole('listbox', { name: 'Video models' })
-    fireEvent.click(within(models).getByRole('option', { name: /Wan 2\.7 I2V.*image to video/i }))
+    fireEvent.click(within(models).getByRole('option', { name: /Wan 3\.0 I2V.*image to video/i }))
 
-    expect(onSelect).toHaveBeenCalledWith('wan2.7-i2v')
+    expect(onSelect).toHaveBeenCalledWith('wan3.0-i2v')
   })
 
   it('offers Kling variants as individual model choices', () => {
@@ -48,7 +48,7 @@ describe('ModelTabSelector', () => {
   })
 
   it('opens from the keyboard and exposes a viewport-bounded scroll container', () => {
-    render(<ModelTabSelector selectedModel="wan2.7-t2v" onSelect={vi.fn()} />)
+    render(<ModelTabSelector selectedModel="wan3.0-t2v" onSelect={vi.fn()} />)
 
     fireEvent.keyDown(screen.getByRole('button', { name: 'Choose video model' }), { key: 'ArrowDown' })
 
@@ -58,21 +58,21 @@ describe('ModelTabSelector', () => {
   })
 
   it('marks only the active model with the editorial accent', () => {
-    render(<ModelTabSelector selectedModel="wan2.7-t2v" onSelect={vi.fn()} />)
+    render(<ModelTabSelector selectedModel="wan3.0-t2v" onSelect={vi.fn()} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Choose video model' }))
 
     const models = screen.getByRole('listbox', { name: 'Video models' })
-    expect(within(models).getByRole('option', { name: /Wan 2\.7 T2V/i }).querySelector('.bg-primary')).toBeInTheDocument()
+    expect(within(models).getByRole('option', { name: /Wan 3\.0 T2V/i }).querySelector('.bg-primary')).toBeInTheDocument()
     expect(within(models).getByRole('option', { name: /Kling 3\.0 Turbo/i }).querySelector('.bg-primary')).not.toBeInTheDocument()
   })
 
   it('does not emit when the active model is selected again', () => {
     const onSelect = vi.fn()
-    render(<ModelTabSelector selectedModel="wan2.7-t2v" onSelect={onSelect} />)
+    render(<ModelTabSelector selectedModel="wan3.0-t2v" onSelect={onSelect} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Choose video model' }))
-    fireEvent.click(screen.getByRole('option', { name: /Wan 2\.7 T2V/i }))
+    fireEvent.click(screen.getByRole('option', { name: /Wan 3\.0 T2V/i }))
 
     expect(onSelect).not.toHaveBeenCalled()
   })

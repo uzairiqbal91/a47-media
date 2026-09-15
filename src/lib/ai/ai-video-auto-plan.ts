@@ -54,13 +54,10 @@ export const AUTO_VIDEO_CAPABILITIES = {
   // R2V stays image-only: the existing raw video and reference_video conversions disagree
   // between upload enumeration and provider materialization. Auto must never retype an input.
   'happyhorse-1.1-r2v': { operations: imageReferences, creativePriority: 80 },
-  'wan2.7-t2v': { operations: { create: [], attach_audio: ['audio_track'] }, creativePriority: 90 },
-  'wan2.7-i2v': { operations: { animate_image: ['source_image'], attach_audio: ['source_image', 'audio_track'] }, creativePriority: 100 },
-  'wan2.7-r2v': { operations: imageReferences, creativePriority: 110 },
-  // Mirror Wan 2.7 operations. Priorities stay after 2.7 so Auto does not reroute existing jobs.
-  'wan3.0-t2v': { operations: { create: [], attach_audio: ['audio_track'] }, creativePriority: 115 },
-  'wan3.0-i2v': { operations: { animate_image: ['source_image'], attach_audio: ['source_image', 'audio_track'] }, creativePriority: 116 },
-  'wan3.0-r2v': { operations: imageReferences, creativePriority: 117 },
+  // Wan 2.7 is hidden (ENG-654). Hidden entries have no Auto policy; 3.0 owns the Wan slots.
+  'wan3.0-t2v': { operations: { create: [], attach_audio: ['audio_track'] }, creativePriority: 90 },
+  'wan3.0-i2v': { operations: { animate_image: ['source_image'], attach_audio: ['source_image', 'audio_track'] }, creativePriority: 100 },
+  'wan3.0-r2v': { operations: imageReferences, creativePriority: 110 },
   'kling-3-0': { operations: { create: [] }, creativePriority: 120 },
   'kling-3-0-turbo': { operations: { create: [] }, creativePriority: 130 },
   'kling-3-0-omni': { operations: { create: [], ...imageReferences }, creativePriority: 140 },
@@ -130,26 +127,16 @@ function materializeCandidate(rawCandidate: unknown, inputs: AutoVideoInputs, av
     })
   } else if (config.provider === 'dashscope') {
     const track = refsFor('audio_track')[0]
-    const isWan27InputContract = 'wan27InputContract' in config && config.wan27InputContract === true
-    if (isWan27InputContract && config.requiresImage) {
-      options.media = [{ type: 'first_frame', url: refsFor('source_image')[0].url, name: 'input.jpg' }]
-      if (track) options.media.push({ type: 'driving_audio', url: track.url, name: 'driving-audio.wav' })
-    } else if (isWan27InputContract && config.requiresReferences) {
-      options.media = assignments.map(({ referenceIndex }) => ({
-        type: 'reference_image', url: inputs.references[referenceIndex].url, name: `reference-${referenceIndex + 1}.jpg`,
-      }))
-    } else {
-      if (config.requiresImage) options.imgUrl = refsFor('source_image')[0].url
-      if (config.requiresReferences) options.media = assignments.map(({ referenceIndex }) => ({
-        type: 'image', url: inputs.references[referenceIndex].url, name: `reference-${referenceIndex + 1}.jpg`,
-      }))
-    }
+    if (config.requiresImage) options.imgUrl = refsFor('source_image')[0].url
+    if (config.requiresReferences) options.media = assignments.map(({ referenceIndex }) => ({
+      type: 'image', url: inputs.references[referenceIndex].url, name: `reference-${referenceIndex + 1}.jpg`,
+    }))
     if (track) {
       if (!('supportsAudio' in config) || !config.supportsAudio) throw new Error('This model does not support an audio track')
       if (track.durationSec !== undefined && (track.durationSec < config.audioMinDuration || track.durationSec > config.audioMaxDuration)) {
         throw new Error('Audio track duration is outside the model limits')
       }
-      if (!isWan27InputContract || !config.requiresImage) options.audioUrl = track.url
+      options.audioUrl = track.url
     }
   } else if (config.provider === 'google') {
     if (candidate.operation === 'edit_video') options.editVideoUrl = refsFor('edit_video')[0].url

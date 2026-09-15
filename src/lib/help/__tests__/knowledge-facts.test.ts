@@ -51,6 +51,8 @@ describe('renderVideoModels — hidden models never reach help content', () => {
     const out = renderVideoModels()
     expect(out).toContain('Seedance 2.0')
     expect(out).not.toContain('Seedance 1.5')
+    expect(out).toContain('Wan 3.0')
+    expect(out).not.toContain('Wan 2.7')
   })
 
   it('excludes every `hidden: true` label — so a newly hidden model is covered automatically', () => {
@@ -106,7 +108,7 @@ describe('renderVideoCapabilities — derived from the model registry and form c
     }
 
     expect(out).toContain('Seedance 2.0 (BytePlus) — Optional multimodal references')
-    expect(out).toContain('Wan 2.7 I2V (DashScope) — Required source image')
+    expect(out).toContain('Wan 3.0 I2V (DashScope) — Required source image')
     expect(out).toContain('Kling 3.0 Omni (Kling) — Optional first/last frames')
     expect(out).toContain('Kling Motion Control (Kling) — Required motion video and appearance image')
     expect(out).toContain('Gemini Omni Flash (Google) — Optional images in Generate; required video in Edit video')

@@ -482,9 +482,12 @@ export const AI_VIDEO_MODELS = {
       },
     },
   },
+  // Hidden as of ENG-654. Wan 3.0 is the live Wan line. Keep the rows for historical
+  // retries, billing, and in-flight poll/settle. `hidden` is the only exposure lever.
   'wan2.7-t2v': {
     label: 'Wan 2.7 T2V',
     provider: 'dashscope' as const,
+    hidden: true as const,
     modelId: 'wan2.7-t2v',
     description: 'DashScope — text to video with native audio, 5000 char prompts',
     maxPromptChars: 5000,
@@ -538,6 +541,7 @@ export const AI_VIDEO_MODELS = {
   'wan2.7-i2v': {
     label: 'Wan 2.7 I2V',
     provider: 'dashscope' as const,
+    hidden: true as const,
     modelId: 'wan2.7-i2v',
     description: 'DashScope — image to video, animate any image',
     maxPromptChars: 5000,
@@ -576,6 +580,7 @@ export const AI_VIDEO_MODELS = {
   'wan2.7-r2v': {
     label: 'Wan 2.7 R2V',
     provider: 'dashscope' as const,
+    hidden: true as const,
     modelId: 'wan2.7-r2v',
     description: 'DashScope — reference to video, character-consistent generation',
     maxPromptChars: 5000,

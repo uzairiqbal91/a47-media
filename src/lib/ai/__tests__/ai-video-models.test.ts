@@ -37,22 +37,11 @@ describe('model family presentation', () => {
     const groups = getVisibleModelGroups()
     expect(groups.map(group => group.label)).toEqual(['Seedance', 'Gemini', 'HappyHorse', 'Wan', 'Kling'])
     expect(groups.find(group => group.family === 'wan')?.models).toEqual([
-      'wan2.7-t2v',
-      'wan2.7-i2v',
-      'wan2.7-r2v',
       'wan3.0-t2v',
       'wan3.0-i2v',
       'wan3.0-r2v',
     ])
     expect(groups.find(group => group.family === 'wan')?.variants).toEqual([
-      {
-        version: '2.7',
-        modes: [
-          { mode: 't2v', label: 'Text to video', modelId: 'wan2.7-t2v' },
-          { mode: 'i2v', label: 'Image to video', modelId: 'wan2.7-i2v' },
-          { mode: 'r2v', label: 'Reference to video', modelId: 'wan2.7-r2v' },
-        ],
-      },
       {
         version: '3.0',
         modes: [
@@ -90,11 +79,17 @@ describe('model family presentation', () => {
     expect(visible).toContain('seedance-2-0-fast')
     expect(visible).toContain('seedance-2-0-mini')
     expect(visible).not.toContain('happyhorse-1.0-t2v')
+    expect(visible).not.toContain('wan2.7-t2v')
+    expect(visible).not.toContain('wan2.7-i2v')
+    expect(visible).not.toContain('wan2.7-r2v')
+    expect(visible).toContain('wan3.0-t2v')
+    expect(isValidModelId('wan2.7-t2v')).toBe(true)
     expect(isValidModelId('seedance-2-0-fast')).toBe(true)
   })
 
   it('resolves supported tuples and reverse-maps stored slugs', () => {
-    expect(resolveVideoModelId('wan', '2.7', 'i2v')).toBe('wan2.7-i2v')
+    expect(resolveVideoModelId('wan', '2.7', 'i2v')).toBeNull()
+    expect(resolveVideoModelId('wan', '3.0', 'i2v')).toBe('wan3.0-i2v')
     expect(resolveVideoModelId('kling', '3.0', 'motion')).toBe('kling-3-0-motion')
     expect(resolveVideoModelId('wan', '2.7', 'motion')).toBeNull()
     expect(getVideoModelSelection('happyhorse-1.1-r2v')).toMatchObject({
@@ -300,9 +295,6 @@ describe('Kling registry entries (ENG-205)', () => {
       'happyhorse-1.1-t2v',
       'happyhorse-1.1-i2v',
       'happyhorse-1.1-r2v',
-      'wan2.7-t2v',
-      'wan2.7-i2v',
-      'wan2.7-r2v',
       'wan3.0-t2v',
       'wan3.0-i2v',
       'wan3.0-r2v',

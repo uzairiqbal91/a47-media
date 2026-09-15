@@ -326,7 +326,7 @@ describe('POST /api/ai-videos Auto envelope', () => {
   const inputs: AutoVideoInputs = { prompt: 'A newsroom establishing shot', references: [] }
   const envelope = (autoInputs = inputs) => ({
     autoInputs,
-    autoPlan: normalizeAutoVideoCandidate({ model: 'wan2.7-t2v', operation: 'create', referenceUses: [] }, autoInputs, availability),
+    autoPlan: normalizeAutoVideoCandidate({ model: 'wan3.0-t2v', operation: 'create', referenceUses: [] }, autoInputs, availability),
   })
   const autoRequest = (body: unknown) => new NextRequest('http://localhost/api/ai-videos', {
     method: 'POST', body: JSON.stringify(body),
@@ -412,7 +412,7 @@ describe('POST /api/ai-videos Auto envelope', () => {
 
   it('refuses a server default that changes after configuration', async () => {
     const body = envelope()
-    const defaults = videoModels.getDefaultOptions('wan2.7-t2v')
+    const defaults = videoModels.getDefaultOptions('wan3.0-t2v')
     vi.spyOn(videoModels, 'getDefaultOptions').mockReturnValue({ ...defaults, duration: 10 })
     const response = await POST(autoRequest(body))
     expect(response.status).toBe(409)
@@ -435,7 +435,7 @@ describe('POST /api/ai-videos Auto envelope', () => {
         { id: '00000000-0000-4000-8000-000000000001', type: 'image', url: OWN_UPLOAD },
         { id: '00000000-0000-4000-8000-000000000002', type: 'image', url: OWN_UPLOAD.replace('frame', 'second') },
       ] }
-      const autoPlan = normalizeAutoVideoCandidate({ model: 'wan2.7-r2v', operation: 'reference_guided', referenceUses: [
+      const autoPlan = normalizeAutoVideoCandidate({ model: 'wan3.0-r2v', operation: 'reference_guided', referenceUses: [
         { referenceIndex: 0, use: 'visual_reference' }, { referenceIndex: 1, use: 'visual_reference' },
       ] }, autoInputs, availability)
       if (field === 'prompt') autoInputs.prompt = 'A different prompt'
@@ -490,7 +490,7 @@ describe('POST /api/ai-videos Auto envelope', () => {
     const autoInputs: AutoVideoInputs = { ...inputs, references: [
       { id: '00000000-0000-4000-8000-000000000001', type: 'image', url: OWN_UPLOAD.replace('user-1', 'other-user') },
     ] }
-    const autoPlan = normalizeAutoVideoCandidate({ model: 'wan2.7-i2v', operation: 'animate_image', referenceUses: [
+    const autoPlan = normalizeAutoVideoCandidate({ model: 'wan3.0-i2v', operation: 'animate_image', referenceUses: [
       { referenceIndex: 0, use: 'source_image' },
     ] }, autoInputs, availability)
     const response = await POST(autoRequest({ autoInputs, autoPlan }))

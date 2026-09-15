@@ -20,6 +20,8 @@ describe('ModelTabSelector', () => {
     const fastRow = screen.getByRole('option', { name: /Seedance 2\.0 Fast.*BytePlus.*faster generation/i })
     expect(fastRow).toBeInTheDocument()
     expect(screen.getByRole('option', { name: /Kling 3\.0 Omni/i })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /Wan 3\.0 T2V/i })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /Wan 2\.7/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('option', { name: /^Kling$/i })).not.toBeInTheDocument()
     expect(screen.getAllByRole('option')).toHaveLength(16)
     expect(fastRow.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
@@ -30,9 +32,9 @@ describe('ModelTabSelector', () => {
     render(<ModelTabSelector selectedModel="seedance-2-5" onSelect={onSelect} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Choose video model' }))
-    fireEvent.click(screen.getByRole('option', { name: /Wan 2\.7 I2V.*image to video/i }))
+    fireEvent.click(screen.getByRole('option', { name: /Wan 3\.0 I2V.*image to video/i }))
 
-    expect(onSelect).toHaveBeenCalledWith('wan2.7-i2v')
+    expect(onSelect).toHaveBeenCalledWith('wan3.0-i2v')
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
   })
 

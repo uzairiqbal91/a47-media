@@ -134,12 +134,13 @@ export function buildWanInput(
   if (hasWan27InputContract && model === 'wan2.7-r2v') {
     const parsedMedia = parseWan27Media('r2v', safeOpts.media)
     if (parsedMedia.ok) {
+      const media = parsedMedia.media as WanR2vMedia[]
       return {
         prompt,
         negative_prompt: negativePrompt,
-        media: parsedMedia.media.map(({ type, url, name, reference_voice }) => type === 'first_frame'
-          ? { type, url, name }
-          : { type, url, name, ...(reference_voice && { reference_voice }) }),
+        media: media.map((item) => item.type === 'first_frame'
+          ? { type: 'first_frame' as const, url: item.url, name: item.name }
+          : { type: item.type, url: item.url, name: item.name, ...(item.reference_voice && { reference_voice: item.reference_voice }) }),
       }
     }
   }
@@ -150,8 +151,9 @@ export function buildWanInput(
   if (Array.isArray(safeOpts.media)) {
     const m = safeOpts.media as Array<{ type: string; url: string; name: string }>
     if (m.some(x => x.type === 'last_frame')) {
-      const FL = ['first_frame', 'last_frame']
-      return { prompt, negative_prompt: negativePrompt, media: m.filter(x => FL.includes(x.type)) }
+      const frames = m.filter((x): x is { type: 'first_frame' | 'last_frame'; url: string; name: string } =>
+        x.type === 'first_frame' || x.type === 'last_frame')
+      return { prompt, negative_prompt: negativePrompt, media: frames }
     }
   }
   const hasAudioSupport = modelConfig && 'supportsAudio' in modelConfig && modelConfig.supportsAudio === true
@@ -171,11 +173,9 @@ export function buildWanInput(
         : m.type === 'video' && model === 'wan3.0-r2v'
           ? 'reference_video'
           : m.type
-      return {
-        type: ALLOWED_R2V_TYPES.includes(mappedType) ? mappedType : 'reference_image',
-        url: m.url,
-        name: m.name,
-      }
+      const type = (ALLOWED_R2V_TYPES.includes(mappedType) ? mappedType : 'reference_image') as
+        'first_frame' | 'reference_image' | 'reference_video'
+      return { type, url: m.url, name: m.name }
     })
     return { prompt, negative_prompt: negativePrompt, media }
   }

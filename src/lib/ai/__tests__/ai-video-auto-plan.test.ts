@@ -98,8 +98,6 @@ describe('Auto capability policy', () => {
       ['gemini-omni-flash', ['video'], 'edit_video'],
       ['happyhorse-1.1-t2v', [], 'create'], ['happyhorse-1.1-i2v', ['image'], 'animate_image'],
       ['happyhorse-1.1-r2v', ['image'], 'reference_guided'],
-      ['wan2.7-t2v', ['audio'], 'attach_audio'], ['wan2.7-i2v', ['image'], 'animate_image'],
-      ['wan2.7-r2v', ['image'], 'reference_guided'],
       ['wan3.0-t2v', ['audio'], 'attach_audio'], ['wan3.0-i2v', ['image'], 'animate_image'],
       ['wan3.0-r2v', ['image'], 'reference_guided'],
       ['kling-3-0', [], 'create'], ['kling-3-0-turbo', [], 'create'],
@@ -112,7 +110,7 @@ describe('Auto capability policy', () => {
 
   it('excludes hidden, unconfigured, unknown, prototype, and unready models', () => {
     expect(eligibleAutoVideoCapabilities(inputs(), noneAvailable)).toEqual([])
-    for (const model of ['seedance-1-5', 'happyhorse-1.0-t2v', 'invented', '__proto__', 'constructor']) {
+    for (const model of ['seedance-1-5', 'happyhorse-1.0-t2v', 'wan2.7-t2v', 'invented', '__proto__', 'constructor']) {
       expect(() => normalizeAutoVideoCandidate(candidate(model, 'create'), inputs(), allAvailable)).toThrow()
     }
     expect(() => normalizeAutoVideoCandidate(candidate('seedance-2-0', 'create'), inputs(), noneAvailable)).toThrow()
@@ -158,25 +156,25 @@ describe('Auto capability policy', () => {
   })
 
   it('never offers R2V video references that existing media conversion would retype as images', () => {
-    for (const model of ['wan2.7-r2v', 'happyhorse-1.1-r2v']) {
+    for (const model of ['wan3.0-r2v', 'happyhorse-1.1-r2v']) {
       expect(() => normalizeAutoVideoCandidate(candidate(model, 'reference_guided', 'reference_video'), inputs('video'), allAvailable)).toThrow()
     }
   })
 
   it('derives media limits from existing model validation and enforces companion and duration contracts', () => {
-    for (const [model, count] of [['gemini-omni-flash', 5], ['kling-3-0-omni', 8], ['wan2.7-r2v', 6]] as const) {
+    for (const [model, count] of [['gemini-omni-flash', 5], ['kling-3-0-omni', 8], ['wan3.0-r2v', 6]] as const) {
       expect(() => normalizeAutoVideoCandidate(candidate(model, 'reference_guided', ...Array(count).fill('visual_reference')), inputs(...Array(count).fill('image')), allAvailable)).toThrow()
     }
     expect(() => normalizeAutoVideoCandidate(candidate('seedance-2-0', 'reference_guided', 'audio_reference'), inputs('audio'), allAvailable)).toThrow()
     expect(() => normalizeAutoVideoCandidate(candidate('seedance-2-0', 'reference_guided', 'reference_video', 'reference_video', 'reference_video'), { ...inputs('video', 'video', 'video'), references: inputs('video', 'video', 'video').references.map(ref => ({ ...ref, durationSec: 6 })) }, allAvailable)).toThrow()
-    expect(() => normalizeAutoVideoCandidate(candidate('wan2.7-t2v', 'attach_audio', 'audio_track'), { ...inputs('audio'), references: [{ ...inputs('audio').references[0], durationSec: 31 }] }, allAvailable)).toThrow()
+    expect(() => normalizeAutoVideoCandidate(candidate('wan3.0-t2v', 'attach_audio', 'audio_track'), { ...inputs('audio'), references: [{ ...inputs('audio').references[0], durationSec: 31 }] }, allAvailable)).toThrow()
   })
 
   it('admits complete reference sets at the supported limits', () => {
     const maximum = inputs(...Array(9).fill('image'), ...Array(3).fill('audio'))
     expect(deterministicAutoVideoPlan(maximum, allAvailable).referenceUses).toHaveLength(12)
     expect(() => deterministicAutoVideoPlan(inputs('video', 'video', 'video'), allAvailable)).toThrow()
-    for (const [model, count] of [['gemini-omni-flash', 4], ['kling-3-0-omni', 7], ['wan2.7-r2v', 5]] as const) {
+    for (const [model, count] of [['gemini-omni-flash', 4], ['kling-3-0-omni', 7], ['wan3.0-r2v', 5]] as const) {
       expect(normalizeAutoVideoCandidate(candidate(model, 'reference_guided', ...Array(count).fill('visual_reference')), inputs(...Array(count).fill('image')), allAvailable).referenceUses).toHaveLength(count)
     }
   })
@@ -185,12 +183,9 @@ describe('Auto capability policy', () => {
 describe('Auto plan materialization', () => {
   it.each([
     ['seedance-2-0', 'reference_guided', ['image', 'audio'], ['visual_reference', 'audio_reference'], { references: [{ type: 'image', role: 'reference_image' }, { type: 'audio', role: 'reference_audio' }] }],
-    ['wan2.7-i2v', 'animate_image', ['image'], ['source_image'], { media: [{ type: 'first_frame', url: expect.any(String), name: 'input.jpg' }] }],
-    ['wan2.7-t2v', 'attach_audio', ['audio'], ['audio_track'], { audioUrl: expect.any(String) }],
-    ['wan2.7-i2v', 'attach_audio', ['image', 'audio'], ['source_image', 'audio_track'], { media: [
-      { type: 'first_frame', url: expect.any(String), name: 'input.jpg' },
-      { type: 'driving_audio', url: expect.any(String), name: 'driving-audio.wav' },
-    ] }],
+    ['wan3.0-i2v', 'animate_image', ['image'], ['source_image'], { imgUrl: expect.any(String) }],
+    ['wan3.0-t2v', 'attach_audio', ['audio'], ['audio_track'], { audioUrl: expect.any(String) }],
+    ['wan3.0-i2v', 'attach_audio', ['image', 'audio'], ['source_image', 'audio_track'], { imgUrl: expect.any(String), audioUrl: expect.any(String) }],
     ['happyhorse-1.1-r2v', 'reference_guided', ['image'], ['character_reference'], { media: [{ type: 'image', url: expect.any(String) }] }],
     ['gemini-omni-flash', 'reference_guided', ['image'], ['visual_reference'], { referenceUrls: [expect.any(String)] }],
     ['gemini-omni-flash', 'edit_video', ['video'], ['edit_video'], { editVideoUrl: expect.any(String) }],

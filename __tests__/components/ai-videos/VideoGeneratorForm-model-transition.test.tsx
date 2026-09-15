@@ -42,7 +42,7 @@ describe('VideoGeneratorForm model transitions', () => {
     expect(await screen.findByRole('img', { name: 'Start image' })).toHaveAttribute('src', 'https://example.test/source.png')
     openAdvancedSettings()
 
-    selectModel(/Wan 2\.7 T2V.*text to video/i)
+    selectModel(/Wan 3\.0 T2V.*text to video/i)
 
     await waitFor(() => expect(screen.queryByRole('img', { name: 'Start image' })).not.toBeInTheDocument())
     expect(screen.queryByLabelText('Upload Start image')).not.toBeInTheDocument()
@@ -64,24 +64,24 @@ describe('VideoGeneratorForm model transitions', () => {
 
     const image = await screen.findByRole('img', { name: 'Start image' })
     openAdvancedSettings()
-    selectModel(/Wan 2\.7 I2V.*image to video/i)
+    fireEvent.click(screen.getByRole('button', { name: 'Choose video model' }))
+    expect(screen.queryByRole('option', { name: /Wan 2\.7/i })).not.toBeInTheDocument()
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Choose video model' }), { key: 'Escape' })
 
     expect(image).toBeInTheDocument()
     expect(screen.getByRole('img', { name: 'Start image' })).toHaveAttribute('src', 'https://example.test/source.png')
   })
 
   it('keeps configured options when switching mode inside one family', async () => {
-    // The Mode pill is presented as a sub-toggle of a single product ("Wan · 2.7 · …"), so a
-    // blanket reset to registry defaults silently downgrades the job the operator configured:
-    // 10s/1080P/×2 becomes 5s/720P/×1 with nothing on screen saying so, and the cost card moves
-    // in the direction that reads as good news.
+    // Switching T2V → I2V inside Wan 3.0 must keep the configured duration/resolution,
+    // not silently reset to registry defaults (10s/1080P → 5s/720P).
     render(
       <VideoGeneratorForm
         onSubmit={vi.fn()}
         isSubmitting={false}
         availableSlots={1}
         prefillData={{
-          model: 'wan2.7-t2v',
+          model: 'wan3.0-t2v',
           prompt: 'A newsroom at dawn',
           options: { duration: 10, resolution: '1080P', quantity: 2, ratio: '9:16' },
         }}
@@ -91,15 +91,15 @@ describe('VideoGeneratorForm model transitions', () => {
     openAdvancedSettings()
     expect(screen.getByRole('slider')).toHaveValue('10')
 
-    selectModel(/Wan 2\.7 I2V.*image to video/i)
+    selectModel(/Wan 3\.0 I2V.*image to video/i)
 
-    await waitFor(() => expect(screen.getAllByLabelText('Upload Start image')).toHaveLength(2))
+    await waitFor(() => expect(screen.getByText(/Source image/)).toBeInTheDocument())
     expect(screen.getByRole('slider')).toHaveValue('10')
     expect(screen.getByRole('button', { name: '1080P' })).toHaveClass('border-primary')
   })
 
   it('drops a carried option the destination model cannot accept', async () => {
-    // Carrying must never smuggle an illegal value: wan2.7-r2v caps duration at 10s where t2v
+    // Carrying must never smuggle an illegal value: wan3.0-r2v caps duration at 10s where t2v
     // allows 15, and declares no quantity option at all.
     render(
       <VideoGeneratorForm
@@ -107,7 +107,7 @@ describe('VideoGeneratorForm model transitions', () => {
         isSubmitting={false}
         availableSlots={1}
         prefillData={{
-          model: 'wan2.7-t2v',
+          model: 'wan3.0-t2v',
           prompt: 'A newsroom at dawn',
           options: { duration: 15, resolution: '1080P', quantity: 1, ratio: '16:9' },
         }}
@@ -117,9 +117,9 @@ describe('VideoGeneratorForm model transitions', () => {
     openAdvancedSettings()
     expect(screen.getByRole('slider')).toHaveValue('15')
 
-    selectModel(/Wan 2\.7 R2V.*reference to video/i)
+    selectModel(/Wan 3\.0 R2V.*reference to video/i)
 
-    // 15 is out of wan2.7-r2v's 2–10 range, so it falls back to that model's own default (5) —
+    // 15 is out of wan3.0-r2v's 2–10 range, so it falls back to that model's own default (5) —
     // never to a clamped-but-carried value, and never to the illegal 15.
     await waitFor(() => expect(screen.getByRole('slider')).toHaveValue('5'))
     // 1080P is legal on r2v too, so the carry still happened where it was allowed.

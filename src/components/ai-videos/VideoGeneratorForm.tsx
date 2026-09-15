@@ -164,7 +164,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const [i2vImageUrl, setI2vImageUrl] = useState<string | null>(null)
   const [isUploadingI2v, setIsUploadingI2v] = useState(false)
 
-  // Visible Wan 2.7 models submit and restore the canonical typed media contract directly.
+  // Hidden Wan 2.7 retries still submit and restore the canonical typed media contract.
   const [wanI2vMedia, setWanI2vMedia] = useState<WanI2vMedia[]>([])
   const [wanR2vMedia, setWanR2vMedia] = useState<WanR2vMedia[]>([])
   const [wanUploadCount, setWanUploadCount] = useState(0)
