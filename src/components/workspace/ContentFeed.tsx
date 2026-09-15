@@ -94,6 +94,25 @@ const UNKNOWN_RENDER_MAX_POLLS = (10 * 60 * 1000) / ACTIVE_RUN_POLL_MS
  */
 const AWAITING_IMAGE_MAX_WATCHED = IMAGE_STATUS_MAX_IDS
 
+/** WordPress or any social with `connected: true`. Failed reads stay unknown (`null`). */
+export function resolveHasConnectedDestination(input: {
+  wordpressOk: boolean
+  wordpressConnection: unknown
+  socialOk: boolean
+  socialConnections: unknown
+}): boolean | null {
+  const wordpressConnected = input.wordpressOk && input.wordpressConnection != null
+  const socialList = Array.isArray(input.socialConnections)
+    ? (input.socialConnections as Array<{ connected?: boolean }>)
+    : []
+  const socialConnected =
+    input.socialOk && socialList.some((connection) => connection.connected === true)
+
+  if (wordpressConnected || socialConnected) return true
+  if (input.wordpressOk && input.socialOk) return false
+  return null
+}
+
 function partitionPinnedFeedItems(
   items: FeedItem[],
   pinConversationId: string | null | undefined,
@@ -139,6 +158,13 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   const [actioningId, setActioningId] = useState<string | null>(null)
   const [rejectingId, setRejectingId] = useState<string | null>(null)
   const [publishingId, setPublishingId] = useState<string | null>(null)
+  /**
+   * ENG-496 — WordPress or any social connected for this workspace.
+   *
+   * `null` means we have not proven zero destinations (still loading, or a connector read failed).
+   * Disable Publish only on an explicit `false`. A failed read is not "not connected".
+   */
+  const [hasConnectedDestination, setHasConnectedDestination] = useState<boolean | null>(null)
   /**
    * Which piece is open — in the URL, not in state (ENG-439 U17, R24a).
    *
@@ -490,8 +516,39 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   }, [])
 
   const handlePublish = useCallback((id: string) => {
+    if (hasConnectedDestination === false) return
     setPublishingId(id)
-  }, [])
+  }, [hasConnectedDestination])
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const [wpRes, socialRes] = await Promise.all([
+          fetch(`/api/w/${workspace.id}/connectors/wordpress`),
+          fetch(`/api/w/${workspace.id}/connectors/social`),
+        ])
+        const [wpData, socialData] = await Promise.all([
+          wpRes.json().catch(() => ({})),
+          socialRes.json().catch(() => ({})),
+        ])
+        if (cancelled) return
+        setHasConnectedDestination(
+          resolveHasConnectedDestination({
+            wordpressOk: wpRes.ok,
+            wordpressConnection: wpData.connection ?? null,
+            socialOk: socialRes.ok,
+            socialConnections: socialData.connections,
+          }),
+        )
+      } catch {
+        if (!cancelled) setHasConnectedDestination(null)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [workspace.id])
 
   /**
    * ENG-179 R7/R11 — put a failed graphic back on the queue.
@@ -1156,6 +1213,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           onApprove={handleApprove}
           onReject={handleReject}
           onPublish={handlePublish}
+          hasConnectedDestination={hasConnectedDestination}
           onOpen={setOpenId}
           isActioning={actioningId === item.id}
           variant={viewMode}

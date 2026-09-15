@@ -186,6 +186,14 @@ interface ContentFeedItemProps {
   onApprove: (id: string) => void
   onReject: (id: string) => void
   onPublish?: (id: string) => void
+  /**
+   * ENG-496 — workspace has at least one connected destination (WordPress or a social).
+   *
+   * `false` disables Publish and points at Connectors. `true` / omitted / `null` keep the live
+   * button: a failed connector read is not "zero destinations", and existing call sites that
+   * never asked the question must not start hiding Publish.
+   */
+  hasConnectedDestination?: boolean | null
   onOpen: (id: string) => void
   isActioning?: boolean
   /** 'list' = horizontal row (default); 'grid' = vertical card with the thumbnail on top. */
@@ -451,8 +459,9 @@ function ItemActions({
   onApprove,
   onReject,
   onPublish,
+  hasConnectedDestination,
   isActioning,
-}: Pick<ContentFeedItemProps, 'item' | 'workspaceId' | 'regulated' | 'onApprove' | 'onReject' | 'onPublish' | 'isActioning'>) {
+}: Pick<ContentFeedItemProps, 'item' | 'workspaceId' | 'regulated' | 'onApprove' | 'onReject' | 'onPublish' | 'hasConnectedDestination' | 'isActioning'>) {
   // A multi-scene storyboard is reviewed on its own surface (per-scene edit + approve-and-render), not
   // via the generic Approve button (which would mark it approved WITHOUT starting the render). Route the
   // operator there instead.
@@ -510,9 +519,24 @@ function ItemActions({
           live Publish button beside it — and pressing it would have flipped `review_status` to
           `published`, creating the third writer for one fact that this unit exists to avoid. */}
       {item.reviewStatus === 'approved' && item.sociallyPublished !== true && onPublish && (
-        <Button size="sm" className="text-[11px] h-11 lg:h-7 px-3" onClick={() => onPublish(item.id)}>
-          Publish
-        </Button>
+        hasConnectedDestination === false ? (
+          <span className="flex flex-col items-end gap-0.5 text-[11px] text-muted-foreground">
+            <Button size="sm" className="text-[11px] h-11 lg:h-7 px-3" disabled>
+              Publish
+            </Button>
+            <span>Connect a destination first</span>
+            <Link
+              href={`/w/${workspaceId}/connectors`}
+              className="inline-flex h-11 items-center underline underline-offset-2 lg:h-auto"
+            >
+              Open Connectors
+            </Link>
+          </span>
+        ) : (
+          <Button size="sm" className="text-[11px] h-11 lg:h-7 px-3" onClick={() => onPublish(item.id)}>
+            Publish
+          </Button>
+        )
       )}
     </>
   )
@@ -526,6 +550,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
   onApprove,
   onReject,
   onPublish,
+  hasConnectedDestination,
   onOpen,
   isActioning,
   variant = 'list',
@@ -619,7 +644,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
         {graphicState && <div className="px-3 pb-2">{graphicState}</div>}
         <div className="px-3 pb-3 mt-auto flex items-center justify-between gap-2">
           <span className={cn('text-[11px] font-medium', statusLabel.className)}>{statusLabel.text}</span>
-          <ItemActions item={item} workspaceId={workspaceId} regulated={regulated} onApprove={onApprove} onReject={onReject} onPublish={onPublish} isActioning={isActioning} />
+          <ItemActions item={item} workspaceId={workspaceId} regulated={regulated} onApprove={onApprove} onReject={onReject} onPublish={onPublish} hasConnectedDestination={hasConnectedDestination} isActioning={isActioning} />
         </div>
       </div>
     )
@@ -730,6 +755,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           onApprove={onApprove}
           onReject={onReject}
           onPublish={onPublish}
+          hasConnectedDestination={hasConnectedDestination}
           isActioning={isActioning}
         />
       </div>
