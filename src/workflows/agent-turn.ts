@@ -4,6 +4,7 @@ import { FatalError, getWorkflowMetadata, getWritable, RetryableError, sleep } f
 import { start } from 'workflow/api'
 import { z } from 'zod'
 import { executionPolicyFor, meterTagFor, previewStepBudget, assertWorkspaceExecutionTask, type AgentExecutionProfile } from '@/lib/agent/execution-profile'
+import { shouldReplaceConversationTitle, usableGeneratedTitle } from '@/lib/agent/conversation-title'
 
 import {
   AGENT_RUNTIME,
@@ -610,14 +611,15 @@ async function generateConversationTitleFromDatabase(
     .select('title')
     .eq('id', conversationId)
     .single()
-  if (error || conversation?.title) return null
+  if (error) return null
+  if (!shouldReplaceConversationTitle(conversation?.title, userInstruction)) return null
 
   const result = await callOpenRouter(
     'You generate short conversation titles. Return ONLY the title, nothing else.',
     `Generate a 5-8 word title for this conversation:\n\n"${userInstruction.slice(0, 200)}"`,
     { maxTokens: 30, temperature: 0.3 },
   )
-  const title = result?.trim().slice(0, 100)
+  const title = usableGeneratedTitle(result, userInstruction)
   if (!title) return null
 
   await service
