@@ -158,7 +158,7 @@ function ContentImageDownloadButton({
       anchor.download = responseFilename(response, label.toLowerCase().replaceAll(' ', '-'))
       anchor.click()
       window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
-      toast.success(`${label} download started`)
+      toast.success(`${label} started`)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'The download could not be prepared.')
     } finally {
@@ -811,8 +811,8 @@ function PhoneSlideViewer({
               position: safeIndex + 1,
               variantId,
             })}
-            label={`Download slide ${safeIndex + 1}`}
-            ariaLabel={`Download current slide ${safeIndex + 1}`}
+            label="Download image"
+            ariaLabel={`Download image for current slide ${safeIndex + 1}`}
           />
         </div>
       )}
@@ -1609,7 +1609,8 @@ function CarouselDetail({
                     position: i + 1,
                     variantId: selectedDownloadVariantId,
                   })}
-                  label={`Download slide ${i + 1}`}
+                  label="Download image"
+                  ariaLabel={`Download image for slide ${i + 1}`}
                   className="h-7 px-2.5"
                 />
               )}
@@ -2184,8 +2185,8 @@ function CarouselVariantComparison({
                               position: slideNumber,
                               variantId: variant.id,
                             })}
-                            label={`Download slide ${slideNumber}`}
-                            ariaLabel={`Download ${variant.method} slide ${slideNumber}`}
+                            label="Download image"
+                            ariaLabel={`Download ${variant.method} image for slide ${slideNumber}`}
                           />
                         </div>
                       ) : (

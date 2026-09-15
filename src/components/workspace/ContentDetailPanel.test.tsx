@@ -333,8 +333,10 @@ describe('ContentDetailPanel carousel review', () => {
     const zip = await screen.findByRole('button', { name: 'Download all carousel images as ZIP' })
     await waitFor(() => expect(zip).toBeEnabled())
     fireEvent.click(zip)
-    fireEvent.click(screen.getByRole('button', { name: 'Download slide 1' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Download ai_reference slide 1' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Download image for slide 1' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Download ai_reference image for slide 1' }))
+    expect(screen.queryByRole('button', { name: /download slide/i })).not.toBeInTheDocument()
+    expect(screen.getAllByText('Download image').length).toBeGreaterThan(0)
 
     await waitFor(() => expect(downloadUrls).toHaveLength(3))
     expect(downloadUrls).toContain('/api/content-feed/co-1/images/download-all?variantId=variant-selected')
