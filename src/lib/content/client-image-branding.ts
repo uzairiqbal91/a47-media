@@ -1,4 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import {
+  detectedBrandColorRoles,
+  isBrandHex,
+  parseBrandColorOverrides,
+  type BrandColorOverrides,
+  type BrandColorRole,
+} from '@/lib/brand/brand-color-overrides'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
@@ -56,10 +63,15 @@ export async function loadClientImageBranding(
   try {
     const { data: kit } = await serviceClient
       .from('brand_kits')
-      .select('visual_identity')
+      .select('visual_identity, color_overrides')
       .eq('client_workspace_id', clientWorkspaceId)
       .maybeSingle()
-    const vi = (kit as { visual_identity?: VisualIdentity | null } | null)?.visual_identity ?? null
+    const row = kit as {
+      visual_identity?: VisualIdentity | null
+      color_overrides?: unknown
+    } | null
+    const vi = row?.visual_identity ?? null
+    const colorOverrides = safeColorOverrides(row?.color_overrides)
 
     // Reference QUALITY is the lever for whether the brand look actually lands (verified live: a
     // busy scraped YouTube thumbnail is a poor style ref). Selection order:
@@ -208,7 +220,9 @@ export async function loadClientImageBranding(
       // images say otherwise, and the operator would get a muddle of both. Replaced rather than
       // blanked: an empty directive leaves the model unguided, where this one names the reference
       // as the source of truth and protects the logo explicitly.
-      paletteDirective: adHocUrls.length > 0 ? REFERENCE_LED_DIRECTIVE : buildPaletteDirective(vi),
+      paletteDirective: adHocUrls.length > 0
+        ? REFERENCE_LED_DIRECTIVE
+        : buildPaletteDirective(vi, colorOverrides),
       referenceImageUrls,
       refTier,
       adHocCount: adHocUrls.length,
@@ -264,16 +278,67 @@ const REFERENCE_LED_DIRECTIVE =
   + 'client’s usual brand look — the operator chose this reference deliberately and it wins. The '
   + 'client’s logo is applied separately and must still appear correctly and unaltered.'
 
-function buildPaletteDirective(vi: VisualIdentity | null): string {
-  if (!vi) return ''
+function safeColorOverrides(raw: unknown): BrandColorOverrides | null {
+  try {
+    return parseBrandColorOverrides(raw)
+  } catch {
+    return null
+  }
+}
+
+const PROMPT_COLOR_ROLES = ['primary', 'accent', 'background'] as const satisfies readonly BrandColorRole[]
+
+/**
+ * ENG-473: operator `color_overrides` win as named roles. Without overrides the detected
+ * palette stays a flat list so existing no-override prompts do not change. Fill-in never
+ * invents a hex that is not in the detected palette (detectedBrandColorRoles can).
+ */
+function colourDirectiveLine(
+  palette: string[],
+  overrides: BrandColorOverrides | null,
+): string | null {
+  if (!overrides) {
+    return palette.length ? `Use this brand colour palette: ${palette.join(', ')}.` : null
+  }
+
+  const fill = detectedBrandColorRoles(palette)
+  const inPalette = new Set(palette.map((hex) => hex.toLowerCase()))
+  const pick = (role: BrandColorRole): string | undefined => {
+    const manual = overrides[role] ?? (role === 'accent' ? overrides.primary : undefined)
+    if (manual) return manual
+    const suggested = fill[role]
+    return isBrandHex(suggested) && inPalette.has(suggested.toLowerCase()) ? suggested : undefined
+  }
+
+  const roles: string[] = []
+  const seen = new Set<string>()
+  for (const role of PROMPT_COLOR_ROLES) {
+    const hex = pick(role)
+    if (!hex || seen.has(hex)) continue
+    seen.add(hex)
+    roles.push(`${role} ${hex}`)
+  }
+  const text = overrides.text
+  if (text && !seen.has(text)) roles.push(`text ${text}`)
+
+  if (roles.length) return `Use these brand colour roles: ${roles.join(', ')}.`
+  return palette.length ? `Use this brand colour palette: ${palette.join(', ')}.` : null
+}
+
+function buildPaletteDirective(
+  vi: VisualIdentity | null,
+  overrides: BrandColorOverrides | null,
+): string {
+  if (!vi && !overrides) return ''
   const cap = (s: string, n = 200) => s.trim().slice(0, n)
   const parts: string[] = []
 
-  const palette = (vi.palette ?? []).filter((c) => /^#[0-9a-fA-F]{6}$/.test(c)).slice(0, 6)
-  if (palette.length) parts.push(`Use this brand colour palette: ${palette.join(', ')}.`)
-  if (vi.photography_style?.trim()) parts.push(`Photography style: ${cap(vi.photography_style)}.`)
-  if (vi.mood?.trim()) parts.push(`Mood: ${cap(vi.mood)}.`)
-  if (vi.composition?.trim()) parts.push(`Composition: ${cap(vi.composition)}.`)
+  const palette = (vi?.palette ?? []).filter((c) => /^#[0-9a-fA-F]{6}$/.test(c)).slice(0, 6)
+  const colourLine = colourDirectiveLine(palette, overrides)
+  if (colourLine) parts.push(colourLine)
+  if (vi?.photography_style?.trim()) parts.push(`Photography style: ${cap(vi.photography_style)}.`)
+  if (vi?.mood?.trim()) parts.push(`Mood: ${cap(vi.mood)}.`)
+  if (vi?.composition?.trim()) parts.push(`Composition: ${cap(vi.composition)}.`)
 
   if (parts.length === 0) return ''
   return `BRAND LOOK (match this client's visual identity): ${parts.join(' ')}`
