@@ -13,7 +13,21 @@ import { isGptImageModelId } from '@/lib/ai/ai-image-models'
 import {
   GPT_IMAGE_PROVIDER_ASPECT,
   projectSafeMarginsOntoProviderCanvas,
+  resolveCarouselSafeAreaContract,
+  type CarouselSafeAreaContract,
 } from '@/lib/content/carousel-safe-areas'
+import {
+  auditPaintedText,
+  brandTokensFor,
+  chooseCarouselCropWindow,
+  collectPaintedWords,
+  shiftPaintedWords,
+  type CarouselCropWindow,
+  type PaintedTextVerdict,
+} from '@/lib/content/carousel-painted-text'
+import { createLazyCarouselOcrSession, type LazyCarouselOcrSession } from '@/lib/content/eval/carousel-ocr-worker'
+import type { CarouselOcrWorker } from '@/lib/content/eval/carousel-reference-analysis'
+import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 import {
   buildCarouselReferenceManifests,
   carouselBrandIsolationReasonCodes,
@@ -52,17 +66,22 @@ const HEIGHT = 1350
 /**
  * ENG-711 — the canvas a model really paints on, so the prompt's safe area is stated for THAT canvas.
  *
- * GPT Image has no 4:5: `openrouter.ts` sends 3:4 and the `.resize(..., { fit: 'cover' })` below
- * centre-crops the result to 1080x1350 — 45 rows off the top and 45 off the bottom of whatever was
- * painted. The prompt used to describe a 1080x1350 canvas with 54 px margins that the model never
+ * GPT Image has no 4:5: `openrouter.ts` sends 3:4, and 1080x1440 painted rows become a 1080x1350
+ * slide — 90 rows go. The prompt used to describe a 1080x1350 canvas with margins the model never
  * had, and 35% of a week's slides (343 measured, 2026-09-10 → 16) ended with text inside the bottom
- * margin, 15% cut through. Seedream paints 1080x1350 exactly and gets no projection.
+ * margin, 15% cut through. Telling the model the truth moved nothing (measured 2026-09-16: it keeps
+ * ~45–56 px above ITS bottom edge whatever number it is given), so ENG-712 chooses WHICH 90 rows go
+ * from the words themselves — see {@link normalizePaintedSlide}. Seedream paints 1080x1350 exactly.
  */
 function providerCanvasFor(model: string): CarouselAiProviderCanvas | undefined {
   return isGptImageModelId(model) ? { aspect: GPT_IMAGE_PROVIDER_ASPECT } : undefined
 }
 
-/** What the crop below removes for a given model, recorded per slide so a reviewer can see it. */
+/**
+ * Rows a symmetric crop would take off EACH end for a given model — the 45 of "45 top, 45 bottom".
+ * Recorded per slide beside `text_geometry.crop_offset_px`, the rows the chosen window really
+ * took off the top (the rest came off the bottom).
+ */
 function cropPxFor(model: string): number {
   const providerCanvas = providerCanvasFor(model)
   if (!providerCanvas) return 0
@@ -72,6 +91,123 @@ function cropPxFor(model: string): number {
     providerAspect: providerCanvas.aspect,
   }).cropPx
 }
+/**
+ * ENG-712 — what the measurement of one painted slide records on `qa_snapshot.slides[]`.
+ *
+ * `status` is the gate's answer; `crop_offset_px` is the row the kept window starts on (a blind
+ * centre crop is `crop_px`), so "which rows went" is on the record next to "what was read".
+ */
+interface PaintedTextGeometry {
+  status: PaintedTextVerdict['status'] | 'unmeasured'
+  words: number
+  brand_words: number
+  gaps_px: PaintedTextVerdict['gapsPx']
+  offenders: PaintedTextVerdict['offenders']
+  crop_offset_px: number
+  crop_range_px: number
+  crop_slack_px: number | null
+  provider_px: { width: number; height: number }
+  measured_ms: number
+  error?: string
+}
+
+interface NormalizedPaintedSlide {
+  /** The 1080x1350 slide, cropped where the words leave the most room. */
+  png: Buffer
+  verdict: PaintedTextVerdict | null
+  geometry: PaintedTextGeometry
+}
+
+/**
+ * Scale the provider's image to cover the slide, read its words, and keep the rows that serve them.
+ *
+ * The painting model does not follow pixel margins (ENG-711, measured), so the slide is made safe
+ * on this side: OCR on the FULL provider canvas — before any row is dropped — then the
+ * {@link chooseCarouselCropWindow} pick, then the crop, then the verdict on what was kept. One
+ * recognition per slide. When OCR is unavailable or times out (the ENG-427 bounds), the slide
+ * gets the centre crop it always had and is marked `unmeasured`; the gate never hangs a render.
+ */
+async function normalizePaintedSlide(params: {
+  bytes: Buffer
+  ocr: CarouselOcrWorker | null
+  contract: CarouselSafeAreaContract
+  brandTokens: Set<string>
+}): Promise<NormalizedPaintedSlide> {
+  const startedAt = Date.now()
+  const metadata = await sharp(params.bytes).metadata()
+  const sourceWidth = metadata.width ?? WIDTH
+  const sourceHeight = metadata.height ?? HEIGHT
+  const scale = Math.max(WIDTH / sourceWidth, HEIGHT / sourceHeight)
+  const provider = {
+    width: Math.max(WIDTH, Math.round(sourceWidth * scale)),
+    height: Math.max(HEIGHT, Math.round(sourceHeight * scale)),
+  }
+  // `fill` at dimensions computed from the source's own aspect is a cover-scale with no crop yet.
+  const scaled = await sharp(params.bytes).resize(provider.width, provider.height, { fit: 'fill' }).png().toBuffer()
+
+  let words: ReturnType<typeof collectPaintedWords> | null = null
+  let error: string | undefined
+  if (params.ocr) {
+    try {
+      words = collectPaintedWords(await params.ocr.recognize(scaled, {}, { blocks: true }))
+    } catch (caught) {
+      error = caught instanceof Error ? caught.message : String(caught)
+    }
+  } else {
+    error = 'OCR not available for this render'
+  }
+
+  const target = { width: WIDTH, height: HEIGHT }
+  const window: CarouselCropWindow = chooseCarouselCropWindow({
+    words: words ?? [],
+    provider,
+    target,
+    contract: params.contract,
+    brandTokens: params.brandTokens,
+  })
+  const left = Math.round((provider.width - WIDTH) / 2)
+  const png = await sharp(scaled)
+    .extract({ left, top: window.offsetPx, width: WIDTH, height: HEIGHT })
+    .png()
+    .toBuffer()
+  const verdict = words
+    ? auditPaintedText({
+        words: shiftPaintedWords(words, { x: left, y: window.offsetPx }),
+        canvas: target,
+        contract: params.contract,
+        brandTokens: params.brandTokens,
+      })
+    : null
+  return {
+    png,
+    verdict,
+    geometry: {
+      status: verdict?.status ?? 'unmeasured',
+      words: verdict?.wordCount ?? 0,
+      brand_words: verdict?.brandWordCount ?? 0,
+      gaps_px: verdict?.gapsPx ?? null,
+      offenders: verdict?.offenders ?? [],
+      crop_offset_px: window.offsetPx,
+      crop_range_px: window.rangePx,
+      crop_slack_px: window.slackPx,
+      provider_px: provider,
+      measured_ms: Date.now() - startedAt,
+      ...(error ? { error } : {}),
+    },
+  }
+}
+
+/** The reason codes a measured slide carries in place of `exact_copy_ocr_pending`. */
+function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] {
+  switch (geometry.status) {
+    case 'inside_safe_area': return ['text_inside_safe_area']
+    case 'outside_safe_area': return ['text_outside_safe_area']
+    // Nothing read, or nothing to read with — the copy check is still pending, and says so.
+    case 'no_text_detected': return ['exact_copy_ocr_pending', 'text_geometry_no_text']
+    case 'unmeasured': return ['exact_copy_ocr_pending', 'text_geometry_unmeasured']
+  }
+}
+
 // Five bounded workers keep even the 20-slide input ceiling inside a 300s request while avoiding
 // an unbounded provider burst. Each worker reuses the shared generated-graphic ladder below.
 
@@ -198,6 +334,7 @@ export async function renderAiReferenceCarouselForRun(params: {
     requestedModel,
   )
   let setupStage = 'materialize_content_references'
+  let ocr: LazyCarouselOcrSession | null = null
   try {
     const contentReferenceUrls = await materializeResolvedContentReferences({
       runId: params.runId,
@@ -231,6 +368,85 @@ export async function renderAiReferenceCarouselForRun(params: {
           : Promise.resolve(undefined)
       }
       return fallbackLogoPromise
+    }
+
+    // ENG-712 — one OCR worker for the whole render, started now so its cold start overlaps the
+    // first wave of image generation. Calls are serialised inside the session; a worker that dies
+    // fails every later call instantly instead of hanging (the ENG-427 bounds), and a failed call
+    // degrades that slide to `unmeasured` with the centre crop it always had.
+    ocr = createLazyCarouselOcrSession()
+    ocr.warmUp()
+    const brandTokens = brandTokensFor(context.input.theme.brandName)
+    const hasBrandMark = Boolean(context.input.theme.brandMarkUrl?.trim())
+
+    /**
+     * ENG-615 / ENG-712 — compose THIS slide with the brand template so the card completes with a
+     * template-styled slide in the gap: when the image model refused or failed (615), and now when
+     * it painted a word past the safe area (712). Uploads the composite (and its clean background
+     * for the Canva export), writes the slide's metadata, and throws only if the template itself
+     * could not be composed — the caller decides what an unrescued slide becomes.
+     */
+    const rescueWithTemplate = async (rescue: {
+      index: number
+      slide: CarouselRenderSlide
+      manifest: CarouselReferenceManifest
+      causeCode: 'image_model_refused' | 'ai_reference_render_failed' | 'text_outside_safe_area'
+      fellBackFrom: Array<{ model: string; error: string }>
+      guidance: ReturnType<typeof buildCarouselAiGuidanceContract> | undefined
+      typographyResolution: ReturnType<typeof resolveCarouselHeadingTypography> | undefined
+      extra?: Record<string, unknown>
+    }): Promise<void> => {
+      const { index, slide, manifest } = rescue
+      const fallback = await composeHtmlFallbackSlide({
+        context,
+        slide,
+        logo: await loadFallbackLogo(),
+      })
+      const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
+      const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, fallback.composite, {
+        contentType: 'image/png',
+        upsert: true,
+      })
+      if (uploadError) throw new Error(`fallback upload failed: ${uploadError.message}`)
+      urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
+      // The clean background beside the composite, so the editable export prefers it over the
+      // flattened composite (which carries baked text).
+      const bgPath = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}-bg.png`
+      const { error: bgError } = await params.serviceClient.storage.from('A47').upload(bgPath, fallback.background, {
+        contentType: 'image/png',
+        upsert: true,
+      })
+      if (!bgError) {
+        fallbackLayoutMetrics.push({
+          position: slide.position,
+          backgroundUrl: params.serviceClient.storage.from('A47').getPublicUrl(bgPath).data.publicUrl,
+        })
+      }
+      models.add('html')
+      slideMetadata[index] = {
+        position: slide.position,
+        status: 'needs_review',
+        reason_codes: [
+          'html_fallback',
+          rescue.causeCode,
+          ...carouselBrandIsolationReasonCodes(manifest),
+        ],
+        model: 'html',
+        requested_model: requestedModel,
+        // `fell_back_from` names the model that declined and why, so "why is this slide a
+        // template render?" is answerable from the row.
+        fell_back_from: rescue.fellBackFrom,
+        reference_manifest: sanitizeCarouselReferenceManifest(manifest),
+        content_asset: {
+          asset_type: slide.asset?.assetType,
+          reason_code: slide.asset?.reasonCode,
+          ...(slide.asset?.sourceUrl ? { source_url: slide.asset.sourceUrl } : {}),
+        },
+        ...(rescue.guidance ? { guidance_contract: rescue.guidance } : {}),
+        ...(rescue.typographyResolution ? { typography_resolution: rescue.typographyResolution } : {}),
+        reference_mode: referenceMode,
+        ...(rescue.extra ?? {}),
+      }
     }
 
     let nextIndex = 0
@@ -289,16 +505,101 @@ export async function renderAiReferenceCarouselForRun(params: {
             resolution: '1K',
           })
           models.add(result.model)
-          // ENG-711 — for a 3:4 provider this centre crop removes `cropPxFor(model)` rows top and
-          // bottom; the prompt above was built for that canvas, so the safe area survives the crop.
-          const png = await sharp(result.bytes)
-            .resize(WIDTH, HEIGHT, { fit: 'cover', position: 'centre' })
-            .png()
-            .toBuffer()
+          // ENG-711 — the prompt above was built for the provider's real canvas. ENG-712 — the model
+          // does not follow those margins anyway, so the slide is measured: OCR on the full
+          // provider image, the kept rows chosen from the word boxes, then the verdict on the crop.
+          const normalized = await normalizePaintedSlide({
+            bytes: result.bytes,
+            ocr: ocr?.worker ?? null,
+            contract: resolveCarouselSafeAreaContract({
+              profile: context.input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE,
+              slide,
+              canvas: { width: WIDTH, height: HEIGHT },
+              hasBrandMark,
+              copySample: `${slide.headline} ${slide.body ?? ''}`,
+            }),
+            brandTokens,
+          })
+          const paintedGeometry = {
+            // ENG-711 — the canvas the painting model was given and what the normalization cut.
+            provider_aspect: providerCanvasFor(result.model)
+              ? `${GPT_IMAGE_PROVIDER_ASPECT.width}:${GPT_IMAGE_PROVIDER_ASPECT.height}`
+              : '4:5',
+            crop_px: cropPxFor(result.model),
+            text_geometry: normalized.geometry,
+          }
+          if (normalized.verdict?.status === 'outside_safe_area') {
+            // A word is past the safe area on the best crop there is. The painted slide is kept
+            // beside the row as evidence (never as the slide), and the template draws this one —
+            // the compositor audits its own placement, so its words cannot leave the safe area.
+            const paintedPath = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}-painted.png`
+            const { error: paintedUploadError } = await params.serviceClient.storage.from('A47').upload(paintedPath, normalized.png, {
+              contentType: 'image/png',
+              upsert: true,
+            })
+            const offenders = normalized.verdict.offenders
+              .map((offender) => `"${offender.text}" ${offender.overshootPx}px past the ${offender.edge}`)
+              .join(', ')
+            try {
+              await rescueWithTemplate({
+                index,
+                slide,
+                manifest,
+                causeCode: 'text_outside_safe_area',
+                fellBackFrom: [{ model: result.model, error: `painted text left the safe area: ${offenders}` }],
+                guidance,
+                typographyResolution,
+                extra: {
+                  ...paintedGeometry,
+                  reference_trace: result.referenceTrace,
+                  ...(paintedUploadError
+                    ? {}
+                    : { painted_url: params.serviceClient.storage.from('A47').getPublicUrl(paintedPath).data.publicUrl }),
+                },
+              })
+            } catch (rescueError) {
+              // The template could not be composed. A hole fails the whole piece; the painted slide
+              // is a slide, cut word and all, and `text_outside_safe_area` holds a routine publish
+              // for a human (publish-headless). Ship it flagged rather than fail the card.
+              const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
+              const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, normalized.png, {
+                contentType: 'image/png',
+                upsert: true,
+              })
+              if (uploadError) throw new Error(`upload failed: ${uploadError.message}`)
+              urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
+              slideMetadata[index] = {
+                position: slide.position,
+                status: 'needs_review',
+                reason_codes: [
+                  'ai_generated_whole_slide',
+                  'text_outside_safe_area',
+                  'html_fallback_failed',
+                  ...carouselBrandIsolationReasonCodes(manifest),
+                ],
+                model: result.model,
+                requested_model: requestedModel,
+                fell_back_from: result.fellBackFrom,
+                fallback_error: rescueError instanceof Error ? rescueError.message : String(rescueError),
+                reference_manifest: sanitizeCarouselReferenceManifest(manifest),
+                reference_trace: result.referenceTrace,
+                content_asset: {
+                  asset_type: slide.asset?.assetType,
+                  reason_code: slide.asset?.reasonCode,
+                  ...(slide.asset?.sourceUrl ? { source_url: slide.asset.sourceUrl } : {}),
+                },
+                ...(guidance ? { guidance_contract: guidance } : {}),
+                ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
+                reference_mode: referenceMode,
+                ...paintedGeometry,
+              }
+            }
+            continue
+          }
           // Deliberately outside Graphic/{runId}: that namespace has a storage trigger which projects
           // uploads into the legacy selected output. A comparison render must remain isolated.
           const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
-          const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, png, {
+          const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, normalized.png, {
             contentType: 'image/png',
             upsert: true,
           })
@@ -309,7 +610,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             status: 'needs_review',
             reason_codes: [
               'ai_generated_whole_slide',
-              'exact_copy_ocr_pending',
+              ...paintedTextReasonCodes(normalized.geometry),
               ...carouselBrandIsolationReasonCodes(manifest),
               // ENG-422: surfaced as a reason code, not left buried in the trace, so a reviewer can
               // see at a glance that a likeness was removed from this slide's references.
@@ -338,11 +639,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             ...(guidance ? { guidance_contract: guidance } : {}),
             ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
             reference_mode: referenceMode,
-            // ENG-711 — the canvas the painting model was given and what the normalization cut.
-            provider_aspect: providerCanvasFor(result.model)
-              ? `${GPT_IMAGE_PROVIDER_ASPECT.width}:${GPT_IMAGE_PROVIDER_ASPECT.height}`
-              : '4:5',
-            crop_px: cropPxFor(result.model),
+            ...paintedGeometry,
           }
         } catch (error) {
           // ENG-615 — the image model refused this slide (safety) or failed to render it (timeout,
@@ -356,58 +653,18 @@ export async function renderAiReferenceCarouselForRun(params: {
             || (error as { name?: string } | null)?.name === 'GraphicModerationError'
           const causeCode = refused ? 'image_model_refused' : 'ai_reference_render_failed'
           try {
-            const fallback = await composeHtmlFallbackSlide({
-              context,
+            await rescueWithTemplate({
+              index,
               slide,
-              logo: await loadFallbackLogo(),
-            })
-            const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
-            const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, fallback.composite, {
-              contentType: 'image/png',
-              upsert: true,
-            })
-            if (uploadError) throw new Error(`fallback upload failed: ${uploadError.message}`)
-            urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
-            // The clean background beside the composite, so the editable export prefers it over the
-            // flattened composite (which carries baked text).
-            const bgPath = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}-bg.png`
-            const { error: bgError } = await params.serviceClient.storage.from('A47').upload(bgPath, fallback.background, {
-              contentType: 'image/png',
-              upsert: true,
-            })
-            if (!bgError) {
-              fallbackLayoutMetrics.push({
-                position: slide.position,
-                backgroundUrl: params.serviceClient.storage.from('A47').getPublicUrl(bgPath).data.publicUrl,
-              })
-            }
-            models.add('html')
-            slideMetadata[index] = {
-              position: slide.position,
-              status: 'needs_review',
-              reason_codes: [
-                'html_fallback',
-                causeCode,
-                ...carouselBrandIsolationReasonCodes(manifest),
-              ],
-              model: 'html',
-              requested_model: requestedModel,
-              // `fell_back_from` names the model that declined and why, so "why is this slide a
-              // template render?" is answerable from the row. `.model` is the refusing provider on a
-              // refusal, else the requested model.
-              fell_back_from: [
+              manifest,
+              causeCode,
+              // `.model` is the refusing provider on a refusal, else the requested model.
+              fellBackFrom: [
                 { model: refused ? (error as GraphicModerationError).model : requestedModel, error: message },
               ],
-              reference_manifest: sanitizeCarouselReferenceManifest(manifest),
-              content_asset: {
-                asset_type: slide.asset?.assetType,
-                reason_code: slide.asset?.reasonCode,
-                ...(slide.asset?.sourceUrl ? { source_url: slide.asset.sourceUrl } : {}),
-              },
-              ...(guidance ? { guidance_contract: guidance } : {}),
-              ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
-              reference_mode: referenceMode,
-            }
+              guidance,
+              typographyResolution,
+            })
           } catch (fallbackError) {
             // The template rescue itself failed (a satori error, say). This slide is a genuine gap;
             // it counts against `rendered` and the piece fails honestly, naming both causes.
@@ -478,10 +735,19 @@ export async function renderAiReferenceCarouselForRun(params: {
       variant: failed,
       error: message,
     }
+  } finally {
+    // Bounded (5 s) and never throws: a worker that never answered is abandoned, not awaited.
+    await ocr?.terminate()
   }
 
   const rendered = urls.filter(Boolean).length
   const complete = rendered === context.input.slides.length
+  // ENG-712 — the summary says what the per-slide text gate found, so the publish gate and the QA
+  // panel can read it without opening every slide: pending only while some slide is unmeasured,
+  // inside only when every painted slide measured inside, outside when any word left the area.
+  const slideReasonCodes = new Set(slideMetadata.flatMap((slideRecord) =>
+    Array.isArray(slideRecord?.reason_codes) ? slideRecord.reason_codes as string[] : [],
+  ))
   const final = await completeCarouselRenderVariant({
     client: params.serviceClient,
     variantId: variant.id,
@@ -508,7 +774,11 @@ export async function renderAiReferenceCarouselForRun(params: {
       reasonCodes: complete
         ? [
             'ai_generated_whole_slide',
-            'exact_copy_ocr_pending',
+            ...(slideReasonCodes.has('exact_copy_ocr_pending') ? ['exact_copy_ocr_pending'] : []),
+            ...(slideReasonCodes.has('text_outside_safe_area') ? ['text_outside_safe_area'] : []),
+            ...(slideReasonCodes.has('text_inside_safe_area') && !slideReasonCodes.has('exact_copy_ocr_pending')
+              ? ['text_inside_safe_area']
+              : []),
             // ENG-615 — surfaced at the SUMMARY level (not only per-slide) so the QA panel and the
             // publish gate can see the variant carries a template-rendered slide. Deliberately NOT a
             // hard-blocker: a fallback slide is a valid, shippable slide — the piece completing was

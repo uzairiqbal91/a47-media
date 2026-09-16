@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import sharp from 'sharp'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 
@@ -27,6 +28,20 @@ vi.mock('@/lib/ai/generate-graphic-image', () => ({
 vi.mock('@/lib/content/carousel-render-variants', () => ({
   createCarouselRenderVariant: (...args: unknown[]) => createVariantMock(...args),
   completeCarouselRenderVariant: (...args: unknown[]) => completeVariantMock(...args),
+}))
+// ENG-712 — the renderer reads every painted slide back through tesseract. Faked here: a real
+// worker would spawn a thread and download 15 MB of traineddata per test file. The default reads
+// NOTHING (`blocks: null`), which the gate treats as "no text detected" — the centre crop, and the
+// copy check still pending — so the older cases below keep their meaning.
+const ocrRecognizeMock = vi.fn(async () => ({ data: { blocks: null } }))
+const ocrWarmUpMock = vi.fn()
+const ocrTerminateMock = vi.fn(async () => {})
+vi.mock('@/lib/content/eval/carousel-ocr-worker', () => ({
+  createLazyCarouselOcrSession: () => ({
+    worker: { recognize: (...args: unknown[]) => ocrRecognizeMock(...(args as [])) },
+    warmUp: ocrWarmUpMock,
+    terminate: ocrTerminateMock,
+  }),
 }))
 
 import {
@@ -533,5 +548,229 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
     expect(failed[0].fallback_error).toBe('satori exploded')
     // No template background was persisted for a slide that never rendered.
     expect(lastVariant().renderMetadata.layout_metrics).toBeUndefined()
+  })
+})
+
+/**
+ * ENG-712 — every painted slide is read back, the crop follows the words, and a word past the
+ * safe area sends the slide to the template.
+ *
+ * ENG-711 told GPT Image the truth about its 3:4 canvas and measured no change: the model keeps a
+ * margin of its own (45–56 px above ITS bottom edge, told 54 or 113). The words were lost in OUR
+ * 45/45 centre crop. So: OCR the full provider image, keep the rows that serve the text, then
+ * audit what was kept against the slide's safe-area contract.
+ */
+describe('ENG-712 — painted text is measured and the crop follows the words', () => {
+  const onePixelPng = Buffer.from(ONE_PIXEL_PNG.split(',')[1], 'base64')
+  /** A 3:4 provider image, as GPT Image returns for a 4:5 request; scales to 1080x1440. */
+  const threeByFourPng = () => sharp({ create: { width: 30, height: 40, channels: 3, background: '#123456' } }).png().toBuffer()
+
+  /** One recognition with the given word boxes, in the coordinates of the SCALED provider image. */
+  const recognition = (words: Array<{ text: string; y0: number; y1: number; x0?: number; x1?: number; confidence?: number }>) => ({
+    data: {
+      blocks: [{
+        confidence: 90,
+        paragraphs: [{
+          confidence: 90,
+          text: words.map((w) => w.text).join(' '),
+          bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 },
+          lines: [{
+            text: words.map((w) => w.text).join(' '),
+            words: words.map((w) => ({
+              text: w.text,
+              confidence: w.confidence ?? 95,
+              bbox: { x0: w.x0 ?? 90, y0: w.y0, x1: w.x1 ?? 600, y1: w.y1 },
+            })),
+          }],
+        }],
+      }],
+    },
+  })
+
+  function harness(slideCount = 1) {
+    const slides: CarouselRenderSlide[] = Array.from({ length: slideCount }, (_, index) => ({
+      position: index + 1,
+      kind: 'body',
+      headline: `Headline ${index + 1}`,
+      body: `Body copy for slide ${index + 1}.`,
+      asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' },
+    } as CarouselRenderSlide))
+    loadContextMock.mockResolvedValue({
+      input: {
+        runId: 'run-712', contentOutputId: 'output-712', width: 1080, height: 1350,
+        theme: {
+          background: '#000', surface: '#111', foreground: '#fff', muted: '#888',
+          accent: '#0a8', headingFont: 'Inter', bodyFont: 'Inter', brandName: 'Example',
+        },
+        styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+        slides,
+      } as unknown as CarouselRenderInput,
+      styleReferenceAssetIds: [],
+      subjectRequirements: [],
+      semanticAssignments: [],
+      imageMatch: { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] },
+    })
+    createVariantMock.mockResolvedValue({ id: 'variant-712', status: 'rendering' })
+    completeVariantMock.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({
+      id: 'variant-712', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls,
+    }))
+    composeFallbackMock.mockReset()
+    composeFallbackMock.mockResolvedValue({ composite: onePixelPng, background: onePixelPng })
+    ocrRecognizeMock.mockReset()
+    ocrRecognizeMock.mockResolvedValue({ data: { blocks: null } })
+    ocrWarmUpMock.mockClear()
+    ocrTerminateMock.mockClear()
+
+    const uploaded = new Map<string, Buffer>()
+    const storageApi = {
+      upload: vi.fn().mockImplementation(async (path: string, bytes: Buffer) => {
+        uploaded.set(path, bytes)
+        return { error: null }
+      }),
+      getPublicUrl: vi.fn().mockImplementation((path: string) => ({
+        data: { publicUrl: `https://storage.example/${path}` },
+      })),
+      createSignedUrl: vi.fn(),
+    }
+    return { serviceClient: { storage: { from: () => storageApi } } as unknown as SupabaseClient, uploaded }
+  }
+
+  const lastVariant = () => completeVariantMock.mock.calls.at(-1)![0]
+  const slideMeta = () => (lastVariant().qaSnapshot.slides as Array<Record<string, unknown>>)
+  const render = (serviceClient: SupabaseClient) => renderAiReferenceCarouselForRun({
+    runId: 'run-712', serviceClient, expectedWorkspaceId: 'ws-712', referenceMode: 'raw',
+  })
+
+  it('keeps the bottom rows when the words are at the bottom, and the slide passes', async () => {
+    const { serviceClient, uploaded } = harness()
+    generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] })
+    // The ENG-711 shape: the last line ends low on the provider canvas. A centre crop would leave
+    // it inside the margin; a window slid down leaves room — and the headline higher up leaves
+    // room to spare, so the window is free to slide.
+    ocrRecognizeMock.mockResolvedValue(recognition([
+      { text: 'HEADLINE', y0: 1000, y1: 1080 },
+      { text: 'body', y0: 1180, y1: 1230 },
+    ]))
+
+    const result = await render(serviceClient)
+
+    expect(result.ok).toBe(true)
+    const [slide] = slideMeta()
+    expect(slide.model).toBe('gpt-image-2')
+    expect(slide.reason_codes).toContain('text_inside_safe_area')
+    expect(slide.reason_codes).not.toContain('exact_copy_ocr_pending')
+    expect(slide.text_geometry).toMatchObject({
+      status: 'inside_safe_area',
+      words: 2,
+      provider_px: { width: 1080, height: 1440 },
+      crop_range_px: 90,
+    })
+    // The window slid down: body ends at 1230 on the provider, 1230 - offset on the slide.
+    const geometry = slide.text_geometry as { crop_offset_px: number; gaps_px: { bottom: number; top: number } }
+    expect(geometry.crop_offset_px).toBeGreaterThan(45)
+    expect(geometry.gaps_px.bottom).toBe(1350 - (1230 - geometry.crop_offset_px))
+    // The delivered PNG is the slide size, cut from the scaled image at that offset.
+    const delivered = uploaded.get('CarouselVariants/run-712/variant-712/slide-1.png')
+    expect(delivered).toBeDefined()
+    const meta = await sharp(delivered!).metadata()
+    expect([meta.width, meta.height]).toEqual([1080, 1350])
+    // ENG-711's record stays; the summary now says the text was measured inside.
+    expect(slide).toMatchObject({ provider_aspect: '3:4', crop_px: 45 })
+    expect(lastVariant().qaSnapshot.reasonCodes).toContain('text_inside_safe_area')
+    expect(lastVariant().qaSnapshot.reasonCodes).not.toContain('exact_copy_ocr_pending')
+    // OCR was read on the FULL provider image, before any row was dropped.
+    const [recognised] = ocrRecognizeMock.mock.calls[0] as unknown as [Buffer]
+    const recognisedMeta = await sharp(recognised).metadata()
+    expect([recognisedMeta.width, recognisedMeta.height]).toEqual([1080, 1440])
+    expect(ocrWarmUpMock).toHaveBeenCalledTimes(1)
+    expect(ocrTerminateMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends a slide whose word is past the safe area on every window to the template', async () => {
+    const { serviceClient, uploaded } = harness()
+    generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] })
+    // Words at BOTH ends of the provider canvas: no window keeps both inside the margins.
+    ocrRecognizeMock.mockResolvedValue(recognition([
+      { text: 'TOP', y0: 20, y1: 70 },
+      { text: 'economically', y0: 1380, y1: 1430 },
+    ]))
+
+    const result = await render(serviceClient)
+
+    expect(result.ok).toBe(true)
+    expect(result.rendered).toBe(1)
+    const [slide] = slideMeta()
+    expect(slide.model).toBe('html')
+    expect(slide.reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'text_outside_safe_area']))
+    expect(slide.fell_back_from).toEqual([
+      { model: 'gpt-image-2', error: expect.stringContaining('painted text left the safe area') },
+    ])
+    expect(slide.text_geometry).toMatchObject({ status: 'outside_safe_area' })
+    expect((slide.text_geometry as { offenders: unknown[] }).offenders.length).toBeGreaterThan(0)
+    // The painted slide is kept beside the row as evidence, never as the slide.
+    expect(slide.painted_url).toBe('https://storage.example/CarouselVariants/run-712/variant-712/slide-1-painted.png')
+    expect(uploaded.has('CarouselVariants/run-712/variant-712/slide-1-painted.png')).toBe(true)
+    expect(uploaded.get('CarouselVariants/run-712/variant-712/slide-1.png')).toBe(onePixelPng)
+    expect(composeFallbackMock).toHaveBeenCalledTimes(1)
+    // The summary carries both, where the routine publish hold reads them.
+    expect(lastVariant().qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['html_fallback', 'text_outside_safe_area']))
+    // The painting model DID paint (and was paid); the row says so alongside the template.
+    expect(lastVariant().model).toBe('mixed')
+  })
+
+  it('ships the painted slide flagged when the template rescue ALSO fails, rather than a hole', async () => {
+    const { serviceClient, uploaded } = harness()
+    generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] })
+    ocrRecognizeMock.mockResolvedValue(recognition([{ text: 'TOP', y0: 20, y1: 70 }, { text: 'BOTTOM', y0: 1380, y1: 1430 }]))
+    composeFallbackMock.mockRejectedValue(new Error('satori exploded'))
+
+    const result = await render(serviceClient)
+
+    expect(result.ok).toBe(true)
+    const [slide] = slideMeta()
+    expect(slide.model).toBe('gpt-image-2')
+    expect(slide.status).toBe('needs_review')
+    expect(slide.reason_codes).toEqual(expect.arrayContaining(['text_outside_safe_area', 'html_fallback_failed']))
+    expect(slide.fallback_error).toBe('satori exploded')
+    expect(uploaded.get('CarouselVariants/run-712/variant-712/slide-1.png')).not.toBe(onePixelPng)
+    // No template slide, so no html_fallback — but the summary still says a word is outside.
+    expect(lastVariant().qaSnapshot.reasonCodes).toContain('text_outside_safe_area')
+    expect(lastVariant().qaSnapshot.reasonCodes).not.toContain('html_fallback')
+  })
+
+  it('a slide OCR could not read gets the centre crop it always had, still marked pending', async () => {
+    const { serviceClient } = harness()
+    generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] })
+    ocrRecognizeMock.mockRejectedValue(new Error('OCR disabled for the rest of this batch: tesseract recognize exceeded 45000ms'))
+
+    const result = await render(serviceClient)
+
+    expect(result.ok).toBe(true)
+    const [slide] = slideMeta()
+    expect(slide.model).toBe('gpt-image-2')
+    expect(slide.reason_codes).toEqual(expect.arrayContaining(['exact_copy_ocr_pending', 'text_geometry_unmeasured']))
+    expect(slide.text_geometry).toMatchObject({
+      status: 'unmeasured',
+      crop_offset_px: 45,
+      error: expect.stringContaining('recognize exceeded'),
+    })
+    expect(composeFallbackMock).not.toHaveBeenCalled()
+    expect(lastVariant().qaSnapshot.reasonCodes).toContain('exact_copy_ocr_pending')
+  })
+
+  it('a brand word in the margin does not fail the slide', async () => {
+    const { serviceClient } = harness()
+    generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] })
+    ocrRecognizeMock.mockResolvedValue(recognition([
+      { text: 'Example', y0: 1400, y1: 1430, x0: 40, x1: 200 },   // the brand name, in the bottom-left corner
+      { text: 'body', y0: 1100, y1: 1150 },
+    ]))
+
+    const result = await render(serviceClient)
+
+    expect(result.ok).toBe(true)
+    const [slide] = slideMeta()
+    expect(slide.model).toBe('gpt-image-2')
+    expect(slide.text_geometry).toMatchObject({ status: 'inside_safe_area', words: 1, brand_words: 1 })
   })
 })

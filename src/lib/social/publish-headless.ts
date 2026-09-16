@@ -477,12 +477,26 @@ export async function preparePublish(
     // made, so nobody has seen that one slide is a template render rather than an AI whole-slide.
     // An unattended routine publish stops here for a person; an operator (or an agent tool) is
     // acting deliberately on the piece in front of them and is not gated.
-    if (qa.reasonCodes.includes('html_fallback') && input.reason.kind === 'daily_routine') {
-      const message = 'One slide was drawn with your template because the image tool would not draw it — have a look before it publishes.'
-      return refuse('template_fallback_review', 'carousel_qa', message, {
-        status: 409,
-        body: { error: message, code: 'template_fallback_review', reasons: qa.reasonCodes },
-      })
+    //
+    // ENG-712 — the same hold when a painted slide's words left the safe area: usually that slide
+    // was redrawn with the template (`html_fallback`, above); when the template itself could not
+    // be composed the painted slide ships flagged `text_outside_safe_area`, and an unattended
+    // publish must not be the first pair of eyes on a cut word.
+    if (input.reason.kind === 'daily_routine') {
+      if (qa.reasonCodes.includes('html_fallback')) {
+        const message = 'One slide was drawn with your template because the image tool would not draw it, or drew its words off the edge — have a look before it publishes.'
+        return refuse('template_fallback_review', 'carousel_qa', message, {
+          status: 409,
+          body: { error: message, code: 'template_fallback_review', reasons: qa.reasonCodes },
+        })
+      }
+      if (qa.reasonCodes.includes('text_outside_safe_area')) {
+        const message = 'One slide has words too close to its edge — have a look before it publishes.'
+        return refuse('template_fallback_review', 'carousel_qa', message, {
+          status: 409,
+          body: { error: message, code: 'template_fallback_review', reasons: qa.reasonCodes },
+        })
+      }
     }
   }
 

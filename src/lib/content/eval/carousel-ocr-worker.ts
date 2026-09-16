@@ -8,6 +8,14 @@ import type { CarouselOcrWorker } from '@/lib/content/eval/carousel-reference-an
 
 export interface LazyCarouselOcrSession {
   worker: CarouselOcrWorker
+  /**
+   * ENG-712 — start the worker now so its startup (the wasm compile and, on a cold container, the
+   * ~15 MB `eng.traineddata` download) overlaps the image generation the caller is about to wait
+   * on anyway, instead of landing inside the first slide's OCR call. Never throws and never waits:
+   * a startup failure is latched exactly as it would be from `recognize`, and the first real call
+   * reports it.
+   */
+  warmUp(): void
   terminate(): Promise<void>
 }
 
@@ -529,7 +537,16 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
                 confidence: paragraph.confidence,
                 text: paragraph.text,
                 bbox: paragraph.bbox,
-                lines: paragraph.lines.map((line) => ({ text: line.text })),
+                lines: paragraph.lines.map((line) => ({
+                  text: line.text,
+                  // ENG-712 — the post-render text gate measures WORDS, not paragraphs: one word
+                  // at the edge is what it exists to catch, and a paragraph box would hide it.
+                  words: (line.words ?? []).map((word) => ({
+                    text: word.text,
+                    confidence: word.confidence,
+                    bbox: word.bbox,
+                  })),
+                })),
               })),
             })) ?? null,
           },
@@ -542,6 +559,12 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
 
   return {
     worker,
+    warmUp() {
+      if (deadReason) return
+      // The rejection is observed here so an unavailable runtime cannot surface as an unhandled
+      // rejection; `instance` keeps it, and the first `recognize` rejects with the same reason.
+      void getWorker().catch(() => undefined)
+    },
     async terminate() {
       await queue
       // Round 8, finding 7. A `recognize()` after `terminate()` used to pass the dead check, re-run

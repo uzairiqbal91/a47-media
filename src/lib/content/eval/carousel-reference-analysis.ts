@@ -296,6 +296,12 @@ export async function measureBackgroundTreatment(
   return { type: 'none', confidence: 0.62, source: 'pixel_measurement' }
 }
 
+export interface CarouselOcrWordBox {
+  text: string
+  confidence: number
+  bbox: { x0: number; y0: number; x1: number; y1: number }
+}
+
 export interface CarouselOcrWorker {
   recognize(
     image: Buffer,
@@ -309,7 +315,9 @@ export interface CarouselOcrWorker {
           confidence: number
           text: string
           bbox: { x0: number; y0: number; x1: number; y1: number }
-          lines: Array<{ text: string }>
+          /** ENG-712 — word boxes ride along so a post-render gate can measure each painted word;
+           *  optional because the style-analysis fakes predate them and read only `text`. */
+          lines: Array<{ text: string; words?: CarouselOcrWordBox[] }>
         }>
       }> | null
     }

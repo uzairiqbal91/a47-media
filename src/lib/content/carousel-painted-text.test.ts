@@ -1,0 +1,217 @@
+import { describe, expect, it } from 'vitest'
+import {
+  auditPaintedText,
+  brandTokensFor,
+  chooseCarouselCropWindow,
+  collectPaintedWords,
+  shiftPaintedWords,
+  type PaintedWordBox,
+} from '@/lib/content/carousel-painted-text'
+import { resolveCarouselSafeAreaContract } from '@/lib/content/carousel-safe-areas'
+import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
+
+const TARGET = { width: 1080, height: 1350 }
+/** GPT Image's 3:4 at 1080 wide — 90 rows more than the slide, 45 off each end in a centre crop. */
+const PROVIDER = { width: 1080, height: 1440 }
+
+function contract(hasBrandMark = false) {
+  return resolveCarouselSafeAreaContract({
+    profile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+    slide: { position: 2, kind: 'body' },
+    canvas: TARGET,
+    hasBrandMark,
+    copySample: 'Headline two Body copy',
+  })
+}
+
+function word(text: string, box: { x0: number; y0: number; x1: number; y1: number }, confidence = 90): PaintedWordBox {
+  return { text, confidence, ...box }
+}
+
+describe('ENG-712 — choosing the rows to keep from where the words are', () => {
+  it('a slide with no readable text crops from the centre, exactly as before', () => {
+    const window = chooseCarouselCropWindow({ words: [], provider: PROVIDER, target: TARGET, contract: contract() })
+    expect(window).toEqual({ offsetPx: 45, rangePx: 90, slackPx: null, centrePx: 45 })
+  })
+
+  it('a 4:5 provider has no rows to choose from', () => {
+    const window = chooseCarouselCropWindow({
+      words: [word('bottom', { x0: 100, y0: 1300, x1: 400, y1: 1340 })],
+      provider: TARGET,
+      target: TARGET,
+      contract: contract(),
+    })
+    expect(window.rangePx).toBe(0)
+    expect(window.offsetPx).toBe(0)
+  })
+
+  it('text along the bottom keeps the bottom rows — the ENG-711 measurement, reversed', () => {
+    // Measured on prod: the model paints its last line 45–56 px above the bottom of ITS canvas.
+    // A centre crop leaves 0–11 px; the window that starts 90 rows down leaves 90–101.
+    const words = [
+      word('HEADLINE', { x0: 90, y0: 1100, x1: 700, y1: 1180 }),
+      word('economically', { x0: 90, y0: 1350, x1: 500, y1: 1395 }),
+    ]
+    const window = chooseCarouselCropWindow({ words, provider: PROVIDER, target: TARGET, contract: contract() })
+    expect(window.offsetPx).toBe(90)
+    // 1440 - 90 = 1350 rows kept, the word ends at 1395 - 90 = 1305 → 45 px from the edge, still
+    // short of the 67.5 px (5%) margin. The slack says so; the audit will call it.
+    expect(window.slackPx).toBeLessThan(0)
+  })
+
+  it('text along the top keeps the top rows', () => {
+    const words = [word('THE', { x0: 90, y0: 40, x1: 300, y1: 100 }), word('QUESTION', { x0: 90, y0: 120, x1: 600, y1: 190 })]
+    const window = chooseCarouselCropWindow({ words, provider: PROVIDER, target: TARGET, contract: contract() })
+    expect(window.offsetPx).toBe(0)
+  })
+
+  it('text at both ends gets the window that balances the two margins', () => {
+    // Top word 100 px from the provider top, bottom word 100 px from the provider bottom: the
+    // symmetric window is the fair one and it is the centre crop.
+    const words = [
+      word('TOP', { x0: 90, y0: 100, x1: 300, y1: 160 }),
+      word('BOTTOM', { x0: 90, y0: 1280, x1: 400, y1: 1340 }),
+    ]
+    const window = chooseCarouselCropWindow({ words, provider: PROVIDER, target: TARGET, contract: contract() })
+    expect(window.offsetPx).toBe(45)
+    // Both ends land 55 px from the edge — 12.5 px short of the 67.5 px margin on each.
+    expect(window.slackPx).toBe(-12)
+  })
+
+  it('a brand mark may sit in the margin but must not be sliced', () => {
+    // The mark is painted 20 px from the provider's top edge, as a brand word by name. Body text
+    // wants the bottom rows (offset 90), which would cut the mark; the best window that keeps it
+    // whole is offset 20.
+    const words = [
+      word('Example', { x0: 900, y0: 20, x1: 1040, y1: 60 }),
+      word('body', { x0: 90, y0: 1330, x1: 400, y1: 1390 }),
+    ]
+    const window = chooseCarouselCropWindow({
+      words, provider: PROVIDER, target: TARGET, contract: contract(), brandTokens: brandTokensFor('Example'),
+    })
+    expect(window.offsetPx).toBe(20)
+  })
+})
+
+describe('ENG-712 — the verdict on the delivered slide', () => {
+  it('passes a slide whose words all sit inside the safe area, and reports the gaps', () => {
+    const verdict = auditPaintedText({
+      words: [word('HEADLINE', { x0: 90, y0: 900, x1: 700, y1: 980 }), word('body', { x0: 90, y0: 1200, x1: 500, y1: 1280 })],
+      canvas: TARGET,
+      contract: contract(),
+    })
+    expect(verdict.status).toBe('inside_safe_area')
+    expect(verdict.wordCount).toBe(2)
+    expect(verdict.gapsPx).toEqual({ top: 900, left: 90, bottom: 70, right: 380 })
+    expect(verdict.offenders).toEqual([])
+  })
+
+  it('fails a slide with one word past the bottom margin and names it', () => {
+    const verdict = auditPaintedText({
+      words: [word('HEADLINE', { x0: 90, y0: 900, x1: 700, y1: 980 }), word('SHIFTED', { x0: 90, y0: 1300, x1: 500, y1: 1346 })],
+      canvas: TARGET,
+      contract: contract(),
+    })
+    expect(verdict.status).toBe('outside_safe_area')
+    // The safe area ends at 1350 - 67.5 = 1282.5; the word reaches 1346.
+    expect(verdict.offenders).toEqual([{ text: 'SHIFTED', edge: 'bottom', overshootPx: 64 }])
+    expect(verdict.gapsPx?.bottom).toBe(4)
+  })
+
+  it('a word the crop sliced is an offender past the canvas edge itself', () => {
+    const words = shiftPaintedWords([word('economically', { x0: 90, y0: 1350, x1: 500, y1: 1395 })], { x: 0, y: 45 })
+    const verdict = auditPaintedText({ words, canvas: TARGET, contract: contract() })
+    expect(verdict.status).toBe('outside_safe_area')
+    expect(verdict.offenders[0]).toMatchObject({ text: 'economically', edge: 'bottom' })
+    expect(verdict.offenders[0].overshootPx).toBeGreaterThan(54)
+  })
+
+  it('tolerates the pixel or two an OCR box wobbles by, and no more', () => {
+    // Safe area ends at 1282.5; a box reaching 1286 is inside the 4 px tolerance, 1288 is not.
+    const inside = auditPaintedText({ words: [word('near', { x0: 90, y0: 1200, x1: 300, y1: 1286 })], canvas: TARGET, contract: contract() })
+    const outside = auditPaintedText({ words: [word('near', { x0: 90, y0: 1200, x1: 300, y1: 1288 })], canvas: TARGET, contract: contract() })
+    expect(inside.status).toBe('inside_safe_area')
+    expect(outside.status).toBe('outside_safe_area')
+  })
+
+  it('ignores the brand mark in the logo region and the brand name anywhere, but counts them', () => {
+    // The workspace mark sits in the default logo box (top-right, y 4%–16%), past the 5% margin.
+    const withMark = contract(true)
+    expect(withMark.protectedRegions.some((region) => region.kind === 'logo')).toBe(true)
+    const verdict = auditPaintedText({
+      words: [
+        word('A47', { x0: 900, y0: 80, x1: 1000, y1: 120 }),          // inside the logo box, 80 px from top: fine either way
+        word('MYCO', { x0: 900, y0: 40, x1: 1040, y1: 80 }),          // logo box, 40 px from the top edge — allowed there
+        word('Example', { x0: 30, y0: 1310, x1: 200, y1: 1340 }),     // brand name at the bottom-left corner — allowed
+        word('body', { x0: 90, y0: 1200, x1: 500, y1: 1280 }),
+      ],
+      canvas: TARGET,
+      contract: withMark,
+      brandTokens: brandTokensFor('Example'),
+    })
+    expect(verdict.status).toBe('inside_safe_area')
+    expect(verdict.wordCount).toBe(1)
+    expect(verdict.brandWordCount).toBe(3)
+  })
+
+  it('a slide with no usable words is "no text detected", not a pass', () => {
+    const verdict = auditPaintedText({ words: [], canvas: TARGET, contract: contract() })
+    expect(verdict).toEqual({ status: 'no_text_detected', wordCount: 0, brandWordCount: 0, gapsPx: null, offenders: [] })
+  })
+
+  it('checks the left and right edges too', () => {
+    const verdict = auditPaintedText({
+      words: [word('WIDE', { x0: 20, y0: 600, x1: 1070, y1: 680 })],
+      canvas: TARGET,
+      contract: contract(),
+    })
+    expect(verdict.status).toBe('outside_safe_area')
+    // 54 px side margins: 34 px past the left, 44 px past the right — the worse edge is reported.
+    expect(verdict.offenders).toEqual([{ text: 'WIDE', edge: 'right', overshootPx: 44 }])
+  })
+})
+
+describe('ENG-712 — reading words out of a recognition', () => {
+  it('keeps confident words of two or more letters and drops the rest', () => {
+    const words = collectPaintedWords({
+      data: {
+        blocks: [{
+          confidence: 90,
+          paragraphs: [{
+            confidence: 90,
+            text: 'THE $3B ROUND — • x',
+            bbox: { x0: 0, y0: 0, x1: 500, y1: 100 },
+            lines: [{
+              text: 'THE $3B ROUND — • x',
+              words: [
+                { text: 'THE', confidence: 96, bbox: { x0: 0, y0: 0, x1: 100, y1: 50 } },
+                { text: '$3B', confidence: 92, bbox: { x0: 110, y0: 0, x1: 180, y1: 50 } },
+                { text: 'ROUND', confidence: 40, bbox: { x0: 190, y0: 0, x1: 300, y1: 50 } },  // low confidence
+                { text: '—', confidence: 95, bbox: { x0: 310, y0: 0, x1: 330, y1: 50 } },      // no letters
+                { text: '•', confidence: 95, bbox: { x0: 340, y0: 0, x1: 350, y1: 50 } },
+                { text: 'x', confidence: 95, bbox: { x0: 360, y0: 0, x1: 370, y1: 50 } },      // one glyph
+                { text: 'flat', confidence: 95, bbox: { x0: 380, y0: 50, x1: 420, y1: 50 } },  // zero height
+              ],
+            }],
+          }],
+        }],
+      },
+    })
+    expect(words.map((entry) => entry.text)).toEqual(['THE', '$3B'])
+  })
+
+  it('reads nothing from a recognition with no blocks, and from lines that carry no words', () => {
+    expect(collectPaintedWords({ data: { blocks: null } })).toEqual([])
+    expect(collectPaintedWords({
+      data: { blocks: [{ confidence: 1, paragraphs: [{ confidence: 1, text: 'x', bbox: { x0: 0, y0: 0, x1: 1, y1: 1 }, lines: [{ text: 'x' }] }] }] },
+    })).toEqual([])
+  })
+})
+
+describe('brandTokensFor', () => {
+  it('splits a multi-word brand name and keeps the whole name too', () => {
+    expect([...brandTokensFor('Berita KS')].sort()).toEqual(['berita', 'beritaks', 'ks'])
+    expect(brandTokensFor(undefined).size).toBe(0)
+    expect(brandTokensFor('A').size).toBe(0)
+  })
+})
