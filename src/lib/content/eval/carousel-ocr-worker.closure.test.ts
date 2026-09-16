@@ -252,3 +252,44 @@ describe('the OCR preflight covers the whole worker require closure', () => {
     expect(phantom).toEqual([])
   })
 })
+
+/**
+ * ENG-712 — the core variant the thread will `require`, pinned against the INSTALLED package.
+ *
+ * Production 2026-09-16 22:06 UTC: `Cannot find module 'tesseract.js-core/tesseract-core-relaxedsimd'`.
+ * tesseract.js 7.0.0's worker script calls `getCore(lstmOnly, …)` with a BOOLEAN and the Node
+ * `getCore.js` compares it to the OEM numbers, so on Node it always loads a NON-lstm core — and
+ * `next.config.js` ships exactly those three `.js` + `.wasm` pairs, because all six are 43 MB and
+ * put the Workflow step function over Vercel's 250 MB limit. This test reads both files as they
+ * are installed and checked in, so a tesseract upgrade that fixes the quirk (or a config edit that
+ * trims the wrong trio) reds here rather than as a MODULE_NOT_FOUND inside the thread.
+ */
+describe('the shipped tesseract cores are the ones the Node worker actually loads (ENG-712)', () => {
+  const getCore = readFileSync(join(NODE_MODULES, 'tesseract.js/src/worker-script/node/getCore.js'), 'utf8')
+  const workerScript = readFileSync(join(NODE_MODULES, 'tesseract.js/src/worker-script/index.js'), 'utf8')
+  const nextConfig = readFileSync(resolve(process.cwd(), 'next.config.js'), 'utf8')
+
+  it('the worker still hands getCore a boolean the Node loader reads as an OEM', () => {
+    expect(workerScript).toMatch(/adapter\.getCore\(lstmOnly,/)
+    expect(getCore).toMatch(/\[OEM\.DEFAULT, OEM\.LSTM_ONLY\]\.includes\(oem\)/)
+  })
+
+  it('next.config.js ships the non-lstm .js + .wasm pair for every SIMD branch getCore can take', () => {
+    for (const variant of ['tesseract-core', 'tesseract-core-simd', 'tesseract-core-relaxedsimd']) {
+      expect(getCore).toContain(`require('tesseract.js-core/${variant}')`)
+      for (const ext of ['js', 'wasm']) {
+        const file = `./node_modules/tesseract.js-core/${variant}.${ext}`
+        expect(nextConfig, `${file} missing from OCR_RUNTIME_FILES`).toContain(`'${file}'`)
+        expect(existsSync(join(NODE_MODULES, 'tesseract.js-core', `${variant}.${ext}`)), `${file} not installed`).toBe(true)
+      }
+    }
+  })
+
+  it('reads the .wasm from disk in Node, so the browser-only .wasm.js twins are not shipped', () => {
+    const core = readFileSync(join(NODE_MODULES, 'tesseract.js-core/tesseract-core-relaxedsimd.js'), 'utf8')
+    expect(core).toContain('tesseract-core-relaxedsimd.wasm')
+    expect(core).toContain('readFileSync')
+    // An ENTRY ending in .wasm.js, not the prose that explains why there is none.
+    expect(nextConfig).not.toMatch(/\.wasm\.js'/)
+  })
+})

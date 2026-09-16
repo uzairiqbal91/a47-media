@@ -8,19 +8,28 @@ const { withWorkflow } = require('workflow/next')
  * The one exception is `tesseract.js-core`, on purpose. Its six variants are 43 MB and the first
  * attempt to ship them all put the Workflow step function at 268.69 MB, over Vercel's 250 MB
  * uncompressed limit (build GYSUEVNzyuu6FmWYnLQMNEAXr1Wx, 2026-09-16). `worker-script/node/
- * getCore.js` picks ONE by SIMD detection, and with the `OEM.LSTM_ONLY` the OCR session sets it is
- * always an `-lstm` variant; in Node the variant's `.js` reads its `.wasm` beside it with
- * `readFileSync`, and the `.wasm.js` base64 twins are browser-only. So: the three lstm `.js` +
- * `.wasm` pairs (≈9 MB), the manifest and the entry. ⚠ Change the OEM in
- * `carousel-ocr-worker.ts` and this list must follow, or the preflight passes and the thread
- * dies on a missing core — the ENG-427 shape.
+ * getCore.js` picks ONE by SIMD detection, and in Node the variant's `.js` reads its `.wasm`
+ * beside it with `readFileSync`; the `.wasm.js` base64 twins are browser-only.
+ *
+ * WHICH variant is a tesseract.js 7.0.0 quirk, measured on production 2026-09-16 22:06 UTC:
+ * `Cannot find module 'tesseract.js-core/tesseract-core-relaxedsimd'`. The worker script calls
+ * `getCore(lstmOnly, …)` with a BOOLEAN, and the Node `getCore.js` tests that argument against
+ * the OEM numbers (`[DEFAULT, LSTM_ONLY].includes(true)` is false), so on Node it always loads the
+ * NON-lstm core whatever OEM the session asked for. Hence the three plain `.js` + `.wasm` pairs
+ * (≈11 MB), not the `-lstm` ones a reading of the OEM would suggest.
+ * `carousel-ocr-worker.closure.test.ts` pins this quirk against the installed package, so a
+ * tesseract upgrade that fixes it reds here instead of dying in the thread — the ENG-427 shape.
  */
 const OCR_RUNTIME_FILES = [
   './node_modules/tesseract.js/**',
   './node_modules/tesseract.js-core/package.json',
   './node_modules/tesseract.js-core/index.js',
-  './node_modules/tesseract.js-core/tesseract-core*lstm.js',
-  './node_modules/tesseract.js-core/tesseract-core*lstm.wasm',
+  './node_modules/tesseract.js-core/tesseract-core.js',
+  './node_modules/tesseract.js-core/tesseract-core.wasm',
+  './node_modules/tesseract.js-core/tesseract-core-simd.js',
+  './node_modules/tesseract.js-core/tesseract-core-simd.wasm',
+  './node_modules/tesseract.js-core/tesseract-core-relaxedsimd.js',
+  './node_modules/tesseract.js-core/tesseract-core-relaxedsimd.wasm',
   './node_modules/bmp-js/**',
   './node_modules/is-url/**',
   './node_modules/wasm-feature-detect/**',
