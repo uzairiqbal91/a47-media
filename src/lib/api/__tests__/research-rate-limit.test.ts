@@ -1,6 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 import { checkRateLimit, __resetRateLimitForTests } from '@/lib/api/rate-limit'
+import {
+  RESEARCH_TOPIC_CALLS_PER_MINUTE,
+  RESEARCH_TOPIC_WINDOW_MS,
+  checkResearchTopicRateLimit,
+  researchTopicRateLimitKey,
+} from '@/lib/ai/research-rate-limit'
 
 // For the wiring test below: the route auth + the (expensive, fetch-fanning) engine are stubbed so
 // only the REAL rate limiter gates the calls.
@@ -12,19 +18,30 @@ import { researchTopicToArticle } from '@/lib/ai/research-topic'
 import { POST as topicPost } from '@/app/api/search/topic/route'
 
 /**
- * U12 / R24 — the research fan-out cap. Both entry points (the wizard route and the agent
- * `research_topic` executor) call `checkRateLimit('research:topic:<userId>', 5, 60_000)` BEFORE any
- * outbound fetch. These tests pin the shared contract both callers depend on: a per-user window that
- * refuses the 6th call, keyed so one user's spend never blocks another, and a refused call that
- * carries a Retry-After hint. The route/executor wiring is a thin `if (!allowed) return 429/error`
- * around this — asserting the primitive here proves both callers refuse before spending the fan-out.
+ * U12 / R24 — the research fan-out cap. Every entry point (the wizard route, the inline agent
+ * `research_topic` executor and the durable handler live chat runs) calls
+ * `checkResearchTopicRateLimit(userId)` BEFORE any outbound fetch. These tests pin the shared
+ * contract all callers depend on: a per-user window that refuses the 6th call, keyed so one user's
+ * spend never blocks another, and a refused call that carries a Retry-After hint. The wiring is a
+ * thin `if (!allowed) return 429/error` around this — asserting the primitive here proves every
+ * caller refuses before spending the fan-out.
+ *
+ * ENG-573 — the number, the window and the key are READ from `research-rate-limit.ts`, not retyped:
+ * a test on its own copy of `5` keeps passing after a caller drifts.
  */
 describe('research fan-out rate limit (U12/R24)', () => {
-  const KEY = (userId: string) => `research:topic:${userId}`
-  const MAX = 5
-  const WINDOW = 60_000
+  const KEY = researchTopicRateLimitKey
+  const MAX = RESEARCH_TOPIC_CALLS_PER_MINUTE
+  const WINDOW = RESEARCH_TOPIC_WINDOW_MS
 
   beforeEach(() => __resetRateLimitForTests())
+
+  it('the shared helper and a raw call on the shared key are one budget', () => {
+    for (let i = 0; i < MAX; i++) expect(checkResearchTopicRateLimit('u0').allowed).toBe(true)
+    // The same key, hit directly with the same number and window, sees the budget already spent.
+    expect(checkRateLimit(KEY('u0'), MAX, WINDOW).allowed).toBe(false)
+    expect(checkResearchTopicRateLimit('u0').allowed).toBe(false)
+  })
 
   it('allows up to the limit then refuses the next call for the same user', () => {
     for (let i = 0; i < MAX; i++) {
@@ -69,21 +86,21 @@ describe('research fan-out rate limit — WIRING at the wizard route', () => {
       body: JSON.stringify({ topic: 'a research topic' }),
     })
 
-  it('allows 5 then 429s the 6th, and does NOT reach researchTopicToArticle on the refused request', async () => {
-    // Proves the route actually WIRES checkRateLimit BEFORE the engine — not just that the primitive
+  it(`allows ${RESEARCH_TOPIC_CALLS_PER_MINUTE} then 429s the next, and does NOT reach researchTopicToArticle on the refused request`, async () => {
+    // Proves the route actually WIRES the limit BEFORE the engine — not just that the primitive
     // works. A regression that drops the route's rate-limit call (or moves it after the fetch fan-out)
-    // makes the 6th call a 200 that spent the fan-out, and this fails.
-    for (let i = 0; i < 5; i++) {
+    // makes the refused call a 200 that spent the fan-out, and this fails.
+    for (let i = 0; i < RESEARCH_TOPIC_CALLS_PER_MINUTE; i++) {
       const res = await topicPost(req())
       expect(res.status).toBe(200)
     }
-    expect(researchTopicToArticle).toHaveBeenCalledTimes(5)
+    expect(researchTopicToArticle).toHaveBeenCalledTimes(RESEARCH_TOPIC_CALLS_PER_MINUTE)
 
     const blocked = await topicPost(req())
     expect(blocked.status).toBe(429)
     expect(blocked.headers.get('Retry-After')).toBeTruthy()
     // The refused request never reached the expensive, fetch-fanning engine.
-    expect(researchTopicToArticle).toHaveBeenCalledTimes(5)
+    expect(researchTopicToArticle).toHaveBeenCalledTimes(RESEARCH_TOPIC_CALLS_PER_MINUTE)
   })
 })
 

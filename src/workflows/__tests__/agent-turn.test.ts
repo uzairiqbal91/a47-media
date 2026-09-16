@@ -136,6 +136,7 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
         }],
       },
     })),
+    releaseAskedUrls: vi.fn(async () => 0),
     waitForOperatorAnswers: vi.fn(async () => ({
       outcome: 'received' as const,
       inputId: '77777777-7777-4777-8777-777777777777',

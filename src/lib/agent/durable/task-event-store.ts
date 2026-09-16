@@ -74,6 +74,11 @@ export const agentTaskEventMetadataSchema = z.strictObject({
     optionAnswers: z.number().int().min(0).max(3),
     freeTextAnswers: z.number().int().min(0).max(3),
     skippedAnswers: z.number().int().min(0).max(3),
+    /**
+     * ENG-573 — how many pasted links the answer moved from `asked` back to `unresolved`. A count,
+     * never the URLs. Optional so an event written before the field existed still parses.
+     */
+    askedUrlsReleased: z.number().int().min(0).max(100).optional(),
   }).optional(),
   toolActivityCount: z.number().int().min(0).max(100).optional(),
   toolSourceCounts: z.strictObject({

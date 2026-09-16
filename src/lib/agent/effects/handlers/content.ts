@@ -48,6 +48,7 @@ import {
   markTurnUrl,
   recordEffectiveWindow,
   researchDeadlineMs,
+  researchTopicRefusal,
   turnRecencyDetection,
 } from '@/lib/agent/agent-tools'
 import {
@@ -1470,15 +1471,31 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       }
     },
     async research(input) {
-      const resolvedPosture = await resolveResearchPosture(
-        input.client,
-        input.context.workspaceId,
-        input.explicitPosture,
-      )
       const turnState = await loadAgentTurnState(
         input.client,
         input.context.task.id,
         input.context.workspaceId,
+      )
+      // ENG-573 — the asked-URL refusal and the per-operator rate limit, BEFORE any outbound fetch
+      // and before the posture's two lens reads, which a refused call would only throw away. Live
+      // chat runs THIS handler, and for six months only the inline twin carried these guards.
+      // Refused here means nothing was fetched, nothing was charged and no URL changed state, which
+      // is why the refusal is thrown before the turn state is touched. The thrown text is what the
+      // model reads, exactly as the inline executor's `{ success: false, error }` is.
+      // "Unattended" here MUST agree with the `ask_operator` refusal in `agent-turn.ts`
+      // (`triggerType !== 'chat'`): a turn that cannot ask must never be held to a refusal that
+      // waits on an answer. Same polarity, same default ('chat', as `task-store.ts` writes it).
+      const refusal = researchTopicRefusal({
+        sourceUrls: input.sourceUrls,
+        userId: input.context.actorUserId,
+        urls: turnState.urls,
+        unattended: (input.context.task.triggerType ?? 'chat') !== 'chat',
+      })
+      if (refusal) throw new Error(refusal)
+      const resolvedPosture = await resolveResearchPosture(
+        input.client,
+        input.context.workspaceId,
+        input.explicitPosture,
       )
       // ENG-335 KTD10 — the workspace-approved posture resolution above is UNCHANGED; what changes is
       // that the operator's own time words override its answer for this turn. "The latest X" has to

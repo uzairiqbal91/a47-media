@@ -1,18 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
-import { checkRateLimit } from '@/lib/api/rate-limit'
+import { checkResearchTopicRateLimit } from '@/lib/ai/research-rate-limit'
 import { studioSearchWindowDays } from '@/lib/ai/recency-window'
 
 /**
- * Research fan-out cap (U12/R24). A single research call now costs up to 8 outbound fetches of
- * attacker-chosen URLs plus 8 judge calls, on an authenticated but UNMETERED route — the exact
- * abuse shape rate-limit.ts was written for. Tighter than the reels routes' 8/min because each
- * call is far heavier. Best-effort per-instance (see rate-limit.ts caveat).
+ * Route budget. The research fan-out cap that used to sit here is `checkResearchTopicRateLimit`
+ * at the call site below; its number, window and key live in `research-rate-limit.ts` (ENG-573).
  */
-const RESEARCH_MAX_PER_WINDOW = 5
-const RESEARCH_WINDOW_MS = 60_000
-
 export const maxDuration = 120
 
 /**
@@ -46,8 +41,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Topic is required' }, { status: 400 })
     }
 
-    // Cap the research fan-out per user BEFORE any outbound fetch (U12/R24).
-    const rl = checkRateLimit(`research:topic:${user.id}`, RESEARCH_MAX_PER_WINDOW, RESEARCH_WINDOW_MS)
+    // Cap the research fan-out per user BEFORE any outbound fetch (U12/R24). A single research call
+    // costs up to 8 outbound fetches of attacker-chosen URLs plus 8 judge calls, on an authenticated
+    // but UNMETERED route — the exact abuse shape rate-limit.ts was written for. Tighter than the
+    // reels routes' 8/min because each call is far heavier. Best-effort per-instance.
+    const rl = checkResearchTopicRateLimit(user.id)
     if (!rl.allowed) {
       return NextResponse.json(
         { error: 'Too many research requests — please wait a moment and try again.' },

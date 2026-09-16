@@ -21,6 +21,13 @@ vi.mock('@/lib/ai/research-topic', async (importOriginal) => ({
   researchTopicToArticle: (...args: unknown[]) => researchTopicMock(...args),
 }))
 
+// ENG-573 — the durable handler now runs the per-operator rate limit for real. This suite makes
+// more research calls than one actor gets in a minute and is not about the limit; the limit's own
+// tests are in `content-research-guards.test.ts`, against the real limiter.
+vi.mock('@/lib/api/rate-limit', () => ({
+  checkRateLimit: vi.fn(() => ({ allowed: true, retryAfterSec: 0 })),
+}))
+
 const dbState: { turnState: Record<string, unknown> | undefined; saved: Record<string, unknown> | null } = {
   turnState: undefined,
   saved: null,

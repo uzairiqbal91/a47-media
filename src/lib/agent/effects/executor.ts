@@ -127,6 +127,13 @@ export type AgentEffectTask = Readonly<{
   status: string
   cancelRequestedAt: string | null
   forbiddenTools?: readonly string[]
+  /**
+   * ENG-573 — `agent_tasks.trigger_type` (`chat` | `automation` | `cron`; NOT NULL on prod). An
+   * unattended turn runs under the workspace owner's user id, and a handler that keys anything per
+   * operator must know the difference. Optional only for builders that never had it; the database
+   * loader fills `chat`, the same default `task-store.ts` writes.
+   */
+  triggerType?: string
 }>
 
 export type AgentEffectApproval = Readonly<{
@@ -246,7 +253,7 @@ async function loadTaskFromDatabase(
   const { data, error } = await client
     .from('agent_tasks')
     .select(
-      'id, workspace_id, triggered_by, conversation_id, runtime, status, cancel_requested_at, input, execution_profile',
+      'id, workspace_id, triggered_by, conversation_id, runtime, status, cancel_requested_at, input, execution_profile, trigger_type',
     )
     .eq('id', taskId)
     .single()
@@ -264,6 +271,7 @@ async function loadTaskFromDatabase(
     runtime: data.runtime,
     status: data.status,
     cancelRequestedAt: data.cancel_requested_at,
+    triggerType: typeof data.trigger_type === 'string' ? data.trigger_type : 'chat',
     forbiddenTools: Array.isArray((data.input as { forbiddenTools?: unknown } | null)?.forbiddenTools)
       ? ((data.input as { forbiddenTools: unknown[] }).forbiddenTools)
           .filter((value): value is string => typeof value === 'string')

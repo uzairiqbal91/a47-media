@@ -20,7 +20,7 @@ import {
 import { assertToolEnabled, ToolNotEnabledError } from './tool-policy'
 import { getAgentToolRegistration } from './tool-registry'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
-import { checkRateLimit } from '@/lib/api/rate-limit'
+import { checkResearchTopicRateLimit } from '@/lib/ai/research-rate-limit'
 import type { AgentToolName } from './tool-definitions'
 import { selectArticle } from '@/lib/automation/article-selector'
 import { resolveGenerationLanguage } from '@/lib/i18n/resolve-generation-language'
@@ -1119,6 +1119,90 @@ function toolInputError(toolName: AgentToolName, args: Record<string, unknown>, 
   return `Invalid input for ${toolName}: ${issue ?? 'arguments did not match the registered schema'}`
 }
 
+/**
+ * ENG-573 — the two guards that must run BEFORE `research_topic` fetches anything, shared by both
+ * producers: the inline executor below and the durable handler in `effects/handlers/content.ts`,
+ * which is the one live chat actually runs. They lived only in the inline copy, so production
+ * research was unthrottled and an `asked` URL could be pinned, charged and cited before the operator
+ * was asked anything. One helper, two callers — the "two producers, one contract" shape.
+ *
+ * Returns the refusal the model should read, or `null` when the call may proceed. The asked-URL
+ * check runs first so a refused pin does not consume a rate-limit slot.
+ *
+ * NOT a pure predicate: an allowed call RECORDS one of the operator's five slots for the minute.
+ * Call it exactly once per research call, immediately before the fetch — never to pre-check or log.
+ */
+export function researchTopicRefusal(input: {
+  sourceUrls: string[]
+  userId: string
+  /** The turn's tracked URLs. Absent for non-loop callers, which have no `asked` state to honour. */
+  urls: TurnUrlState | null | undefined
+  /**
+   * True for an automation or cron turn, where NEITHER guard applies.
+   *
+   * The rate limit is an OPERATOR's fan-out bound (U12/R24): unattended turns run under the
+   * workspace owner's user id and are dispatched in batches by the scheduler, so five morning
+   * routines for one owner would share — and exhaust — a budget meant for a person at a keyboard,
+   * with nobody there to "wait about 48s". The scheduler bounds those.
+   *
+   * The asked-URL refusal is a promise to ASK, and an unattended run cannot: `ask_operator` is
+   * refused for it, so nothing would ever release the link. Automation instructions do carry
+   * links (89 tracked in the 30 days to 2026-09-17), and the headless directive appended to every
+   * one contains the words "source" and "article", so an instruction with a link plus "same style"
+   * classifies as `asked` on its own. Refusing there would mean zero drafts, every run — the #733
+   * shape. An unattended run proceeds on its best assumption, which is what its directive says.
+   */
+  unattended?: boolean
+}): string | null {
+  if (input.unattended) return null
+
+  // ENG-176 R26 — a URL whose intent the operator's own wording did not settle must be ASKED about,
+  // not decided for them. The system prompt says exactly that ("ASK them and produce nothing until
+  // they answer — do not decide it yourself"). Refusing the pin here is what makes that rule true
+  // of the code on the research step: without it the model could call research_topic on the
+  // ambiguous link, pin it as a source, and cite it before the question was ever put. (The
+  // DRAFTING gate on `asked` runs only in the inline executor today — ENG-714.)
+  const askedUrls = input.sourceUrls.filter((u) => trackedUrlState(input.urls, u) === 'asked')
+  if (askedUrls.length > 0) {
+    return (
+      `Ask the operator first — their wording does not settle what ${askedUrls.length === 1 ? 'this link is' : 'these links are'}:\n` +
+      askedUrls.map((u) => `- ${u} — a SOURCE to write from, or a visual REFERENCE to copy the look of?`).join('\n') +
+      '\nProduce nothing until they answer, and do not decide it yourself.'
+    )
+  }
+
+  // Cap the research fan-out per operator BEFORE any outbound fetch (U12/R24). The key, the number
+  // and the window live in `research-rate-limit.ts`, shared with the wizard route.
+  const rl = checkResearchTopicRateLimit(input.userId)
+  if (!rl.allowed) {
+    return `Research is rate-limited right now — wait about ${rl.retryAfterSec}s before researching another topic.`
+  }
+  return null
+}
+
+/**
+ * ENG-573 / ENG-478 — the operator has answered, so a link parked in `asked` is no longer "theirs
+ * to settle": it goes back to `unresolved`, which lets `research_topic` read it. `ask_operator`
+ * pauses the SAME turn, so nothing else ever re-classifies the URL — without this the research the
+ * operator just approved would be refused for the rest of the turn. Returns how many were released.
+ *
+ * Released on ANY accepted answer, not only one that named the link: a question is capped at 120
+ * characters and rarely carries the URL, so matching on it would silently bring the deadlock back;
+ * and a skipped question already tells the model "proceed on your best assumption", which is the
+ * operator delegating the call. (`unresolved` re-arms the drafting gate only where that gate runs —
+ * the inline executor; the durable drafting handlers do not read it yet, ENG-714.)
+ */
+export function releaseAskedUrls(state: TurnUrlState | null | undefined): number {
+  if (!state) return 0
+  let released = 0
+  for (const tracked of state.urls) {
+    if (tracked.state !== 'asked') continue
+    tracked.state = 'unresolved'
+    released += 1
+  }
+  return released
+}
+
 // ─── Individual Tool Executors ───
 
 /**
@@ -1157,35 +1241,9 @@ async function executeResearchTopic(
     return { success: false, error: 'Provide a topic of at least 3 characters to research.' }
   }
 
-  // ENG-176 R26 — a URL whose intent the operator's own wording did not settle must be ASKED about,
-  // not decided for them. The system prompt says exactly that ("ASK them and produce nothing until
-  // they answer — do not decide it yourself"), but the drafting gate alone does not enforce it: the
-  // model could call research_topic on the ambiguous link, pin it as a source, and the successful
-  // read would mark it `read` and CLEAR the gate — the question the operator was promised never gets
-  // asked, and the ambiguity is resolved by the model rather than by them. Refusing the pin here is
-  // what makes the prompt's rule true of the code.
-  const askedUrls = sourceUrls.filter((u) => trackedUrlState(context?.urls, u) === 'asked')
-  if (askedUrls.length > 0) {
-    return {
-      success: false,
-      error:
-        `Ask the operator first — their wording does not settle what ${askedUrls.length === 1 ? 'this link is' : 'these links are'}:\n` +
-        askedUrls.map((u) => `- ${u} — a SOURCE to write from, or a visual REFERENCE to copy the look of?`).join('\n') +
-        '\nProduce nothing until they answer, and do not decide it yourself.',
-    }
-  }
-
-  // Cap the research fan-out per user BEFORE any outbound fetch (U12/R24). Shares the wizard route's
-  // per-user key so the 8-fetch + 8-judge fan-out is bounded across BOTH entry points, not each alone.
-  // NOTE this counts CALLS, not fetches — one call carrying ten URLs plus their followed links is
-  // twenty outbound requests, which is why `readOperatorUrls` carries its own fan-out bound (KTD25).
-  const rl = checkRateLimit(`research:topic:${userId}`, 5, 60_000)
-  if (!rl.allowed) {
-    return {
-      success: false,
-      error: `Research is rate-limited right now — wait about ${rl.retryAfterSec}s before researching another topic.`,
-    }
-  }
+  // ENG-573 — the same two pre-fetch guards the durable producer runs, from the same helper.
+  const refusal = researchTopicRefusal({ sourceUrls, userId, urls: context?.urls })
+  if (refusal) return { success: false, error: refusal }
 
   // ENG-335 KTD10 — the posture the search RUNS with, and the window it runs under, both come from
   // the turn state rather than from this executor's own resolution.

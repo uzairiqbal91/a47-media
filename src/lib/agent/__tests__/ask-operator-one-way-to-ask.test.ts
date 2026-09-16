@@ -119,6 +119,23 @@ describe('ENG-478 D9 · the measurement is declared before it is emitted', () =>
     expect(parsed.success).toBe(true)
   })
 
+  it('accepts the ENG-573 released-links count the answered event now carries — declared before emitted', () => {
+    // Same outage shape as above: `agent-turn.ts` writes `askedUrlsReleased` on every answered
+    // ask, and a strict schema that did not know the key would retry the step forever.
+    const parsed = agentTaskEventMetadataSchema.safeParse({
+      waitReason: 'user_input',
+      waitSequence: 1,
+      clarifyingAsk: {
+        questionCount: 1,
+        optionAnswers: 1,
+        freeTextAnswers: 0,
+        skippedAnswers: 0,
+        askedUrlsReleased: 1,
+      },
+    })
+    expect(parsed.success).toBe(true)
+  })
+
   it('carries counts only — never the operator’s own words', () => {
     // `agent_task_events` metadata is browser-readable through RLS.
     const parsed = agentTaskEventMetadataSchema.safeParse({
