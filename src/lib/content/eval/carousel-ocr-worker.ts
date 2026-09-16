@@ -42,8 +42,11 @@ export interface LazyCarouselOcrSession {
  *                 ends in `.catch(() => {})`, which is a second, independent reason a failed worker
  *                 never rejects.) It follows that 60s can be tight on a cold container with a slow
  *                 CDN, and a healthy install that trips it loses OCR for the batch. Recorded on
- *                 ENG-427 rather than retuned here: OCR is off in production, so nothing can hit it
- *                 until the runtime actually ships.
+ *                 ENG-427 rather than retuned here. (Until 2026-09-16 OCR was off in production —
+ *                 the preflight below reported 14 missing runtime files on the first ENG-712
+ *                 render — so nothing could hit it; `next.config.js` now ships the closure to the
+ *                 carousel functions, and `ENG-712`'s `warmUp()` starts this download under the
+ *                 first wave of image generation rather than inside a slide's own budget.)
  *   - terminate — the one that bit twice. Both call sites `await ocr.terminate()` from a `finally`,
  *                 so awaiting the raw worker promise there re-creates the identical hang in the exact
  *                 scenario the startup timeout exists for: give up at 60s, degrade the slide, then

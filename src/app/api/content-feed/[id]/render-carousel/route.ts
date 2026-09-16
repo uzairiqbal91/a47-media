@@ -17,7 +17,17 @@ import {
 } from '@/lib/content/carousel-typography-mode'
 import { DEFAULT_CAROUSEL_RENDER_METHOD } from '@/lib/content/format-intent'
 
-export const maxDuration = 300
+/**
+ * ENG-690 stopgap, raised from 300 on 2026-09-16. The manual button does everything in one request
+ * — load context, resolve a source image per slide (Seedream for the unmatched ones), then paint —
+ * and for a 6–7 slide deck the pre-paint work alone takes 2½–3 minutes, so at 300 the painting
+ * was killed with the variant left `rendering` forever (measured: 286 s to finish an ENG-711
+ * verification; 300 s exactly, twice, for ENG-712's). Vercel Pro allows 800 on Fluid Compute. The
+ * per-slide provider budgets in `carousel-ai-models.ts` stay sized for a 240 s painting window;
+ * the extra room is for the setup. The real fix — queue the variant and paint in the background —
+ * is ENG-690.
+ */
+export const maxDuration = 600
 
 export async function POST(
   request: NextRequest,
