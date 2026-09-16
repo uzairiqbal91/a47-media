@@ -22,6 +22,7 @@ import type {
 } from '@/lib/content/carousel-qa-snapshot'
 import {
   deriveFeedRenderState,
+  resolveVisibleCarouselSlideImage,
   type FeedRenderRunFacts,
   type FeedRenderStatus,
 } from '@/lib/content/feed-image-status'
@@ -1057,15 +1058,28 @@ function CarouselDetail({
   seedreamImageEdits: SeedreamSavedEdit[]
   renderRun: FeedRenderRunFacts | null
 }) {
-  // Slides are the source of truth (they carry copy + the aligned image_url). Fall back to the flat
-  // generated_image_urls for older content that predates per-slide alignment.
+  // The selected variant is what the piece actually is. Slide copy / generated_image_urls
+  // can still describe a later unselected HTML attempt (compacted leftover, empty slot 0).
+  const selectedUrls = renderVariants.find((variant) => variant.isSelected)?.imageUrls ?? []
   const initial =
     slides.length > 0
       ? slides.map((s, i) => ({
-          image: (s.content?.image_url as string) || fallbackUrls[i] || '',
+          image: resolveVisibleCarouselSlideImage({
+            selectedVariantUrl: selectedUrls[i],
+            slideImageUrl: s.content?.image_url,
+            fallbackUrl: fallbackUrls[i],
+          }),
           headline: (s.content?.headline as string) || '',
         }))
-      : fallbackUrls.map((u) => ({ image: u, headline: '' }))
+      : selectedUrls.length > 0
+        ? selectedUrls.map((url, i) => ({
+            image: resolveVisibleCarouselSlideImage({
+              selectedVariantUrl: url,
+              fallbackUrl: fallbackUrls[i],
+            }),
+            headline: '',
+          }))
+        : fallbackUrls.map((u) => ({ image: u, headline: '' }))
 
   const [items, setItems] = useState(initial)
   const [renderingAll, setRenderingAll] = useState(false)

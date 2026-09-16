@@ -233,3 +233,28 @@ export function resolveFeedThumbnailUrl(input: {
     null
   )
 }
+
+function nonEmptyImageUrl(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
+/**
+ * Which picture a carousel slide should show in the open piece.
+ *
+ * The selected variant is the piece. `carousel_copy` / compacted `generated_image_urls`
+ * can still describe a later unselected HTML attempt (empty slot at index 0, one
+ * leftover end-card). Reading those first is how a selected AI pair vanished behind
+ * "Slide 1 didn't render" on e700c5cf.
+ */
+export function resolveVisibleCarouselSlideImage(input: {
+  selectedVariantUrl?: string | null
+  slideImageUrl?: string | null
+  fallbackUrl?: string | null
+}): string {
+  return (
+    nonEmptyImageUrl(input.selectedVariantUrl) ??
+    nonEmptyImageUrl(input.slideImageUrl) ??
+    nonEmptyImageUrl(input.fallbackUrl) ??
+    ''
+  )
+}

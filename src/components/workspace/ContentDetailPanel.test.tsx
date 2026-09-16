@@ -710,6 +710,49 @@ describe('ContentDetailPanel carousel review', () => {
     expect(screen.getByText('AI + selected references')).toBeInTheDocument()
   })
 
+  it('opens the selected AI slides when HTML later compacted the row', async () => {
+    // e700c5cf: AI variant selected with two PNGs; HTML retry wrote '' at slide 1 and
+    // compacted generated_image_urls to the end-card. The open piece used to follow the
+    // leftover HTML and show "Slide 1 didn't render" instead of the selected pictures.
+    const detail = carouselDetailResponse()
+    detail.carouselCopy = {
+      slides: [
+        { content: { headline: 'E311 cover' } },
+        { content: { headline: 'End card', image_url: 'https://example.com/html-end-card.png' } },
+      ],
+      caption: 'Caption',
+    }
+    detail.generatedImageUrls = ['https://example.com/html-end-card.png']
+    const htmlVariant: CarouselRenderVariant = {
+      id: 'variant-html', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'html_css', status: 'failed', attemptNumber: 1, isSelected: false,
+      imageUrls: ['', 'https://example.com/html-end-card.png'], qaSnapshot: null, renderMetadata: {},
+      model: null, promptVersion: null, createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+    }
+    const aiVariant: CarouselRenderVariant = {
+      ...htmlVariant,
+      id: 'variant-ai', method: 'ai_reference', status: 'needs_review', isSelected: true,
+      imageUrls: ['https://example.com/ai-slide-1.png', 'https://example.com/ai-slide-2.png'],
+      qaSnapshot: null, renderMetadata: {},
+      model: 'gpt-image-2', promptVersion: 'v1',
+    }
+    detail.renderVariants = [htmlVariant, aiVariant]
+    global.fetch = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
+      if (url.endsWith('/export-canva')) return new Response(JSON.stringify({ classification: 'layered' }), { status: 200 })
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+
+    await waitFor(() => expect(screen.getByText('Selected output · AI + references')).toBeInTheDocument())
+    const cover = desktopSlideImages('Slide 1')
+    expect(cover).toHaveLength(1)
+    expect(cover[0]).toHaveAttribute('src', 'https://example.com/ai-slide-1.png')
+    expect(desktopSlideImages('Slide 2')[0]).toHaveAttribute('src', 'https://example.com/ai-slide-2.png')
+    expect(screen.getByText('Slide 1 didn’t render')).toBeInTheDocument()
+  })
+
   it('puts Layers and Edit on the selected-output desktop slides', async () => {
     const detail = carouselDetailResponse()
     detail.renderVariants = [{
