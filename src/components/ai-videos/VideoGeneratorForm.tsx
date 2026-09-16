@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, getVideoModelSelection, isSeedance2, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getVideoModelSelection, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import type { SubmitFormData } from './AiVideoStudio'
@@ -968,6 +968,30 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                 {m === 'generate' ? 'Generate' : 'Edit video'}
               </button>
             ))}
+          </div>
+        </div>
+      )}
+
+      {generationModeOptions(selectedModelId).length > 0 && (
+        <div className="px-6 pt-3 -mb-1">
+          <div className="flex w-fit gap-1 rounded-lg bg-muted p-0.5" role="group" aria-label="Generation mode">
+            {generationModeOptions(selectedModelId).map(choice => {
+              const selected = getVideoModelSelection(selectedModelId).mode === choice.mode
+              return (
+                <button
+                  key={choice.mode}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => handleModelChange(choice.modelId)}
+                  className={cn(
+                    'rounded-md px-3 py-1 text-xs font-medium transition-colors',
+                    selected ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {isVideoGenerationMode(choice.mode) ? GENERATION_MODE_TOGGLE_LABELS[choice.mode] : choice.label}
+                </button>
+              )
+            })}
           </div>
         </div>
       )}

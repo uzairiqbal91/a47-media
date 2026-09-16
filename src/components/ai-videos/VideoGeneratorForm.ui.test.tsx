@@ -97,7 +97,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     )
 
     await user.click(screen.getByRole('button', { name: 'Choose video model' }))
-    await user.click(screen.getByRole('option', { name: /Kling 3\.0Kling/ }))
+    await user.click(screen.getByRole('option', { name: /Kling 3\.0(?! Turbo| Omni).*first\+last/ }))
     await user.click(screen.getByRole('button', { name: 'Advanced settings' }))
 
     expect(screen.queryByText('Quantity')).not.toBeInTheDocument()

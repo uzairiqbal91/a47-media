@@ -6,6 +6,9 @@ import { ProviderMark } from '@/components/shared/ProviderMark'
 import { cn } from '@/lib/utils'
 import {
   AI_VIDEO_MODELS,
+  getVisibleProviderGroups,
+  modelIdForPickerProduct,
+  pickerSelectionLabel,
   providerLabel,
   type ModelId,
 } from '@/lib/ai/ai-video-models'
@@ -19,10 +22,8 @@ interface ModelTabSelectorProps {
   autoEnabled?: boolean
 }
 
-const MODEL_ORDER = (Object.keys(AI_VIDEO_MODELS) as ModelId[]).filter(id => {
-  const model = AI_VIDEO_MODELS[id]
-  return !('hidden' in model && model.hidden)
-})
+const PROVIDER_GROUPS = getVisibleProviderGroups()
+const VISIBLE_MODEL_IDS = PROVIDER_GROUPS.flatMap(group => group.products.flatMap(product => product.models))
 
 const AUTO_MODEL = {
   label: 'Auto',
@@ -30,19 +31,14 @@ const AUTO_MODEL = {
   description: 'Chooses the model and settings for you.',
 }
 
-function modelDescription(model: (typeof AI_VIDEO_MODELS)[ModelId]): string {
-  const prefix = `${providerLabel(model.provider)} — `
-  return model.description.startsWith(prefix) ? model.description.slice(prefix.length) : model.description
-}
-
 export function ModelTabSelector({ selectedModel, onSelect, showAuto = true, autoEnabled = true }: ModelTabSelectorProps) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
 
   const selected = selectedModel === 'auto' ? AUTO_MODEL : AI_VIDEO_MODELS[selectedModel]
-  const selectedIsVisible = selectedModel === 'auto' || MODEL_ORDER.includes(selectedModel)
+  const selectedLabel = selectedModel === 'auto' ? AUTO_MODEL.label : pickerSelectionLabel(selectedModel)
+  const selectedIsVisible = selectedModel === 'auto' || VISIBLE_MODEL_IDS.includes(selectedModel)
 
-  // Close on outside click
   useEffect(() => {
     if (!open) return
     function handleClick(e: MouseEvent) {
@@ -54,7 +50,6 @@ export function ModelTabSelector({ selectedModel, onSelect, showAuto = true, aut
     return () => document.removeEventListener('mousedown', handleClick)
   }, [open])
 
-  // Close on Escape
   useEffect(() => {
     if (!open) return
     function handleKey(e: KeyboardEvent) {
@@ -66,7 +61,6 @@ export function ModelTabSelector({ selectedModel, onSelect, showAuto = true, aut
 
   return (
     <div ref={containerRef} className="relative">
-      {/* Trigger */}
       <button
         type="button"
         onClick={() => setOpen(!open)}
@@ -90,7 +84,7 @@ export function ModelTabSelector({ selectedModel, onSelect, showAuto = true, aut
             ? <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm border border-border bg-card"><Sparkles className="h-4 w-4 text-primary" aria-hidden="true" /></span>
             : <ProviderMark provider={selected.provider} />}
           <span className="text-sm font-medium text-foreground truncate">
-            {selected.label}
+            {selectedLabel}
           </span>
           {(selectedModel === 'auto' ? selected.provider : providerLabel(selected.provider)) && (
             <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
@@ -104,7 +98,6 @@ export function ModelTabSelector({ selectedModel, onSelect, showAuto = true, aut
         />
       </button>
 
-      {/* Dropdown */}
       {open && (
         <div
           role="listbox"
@@ -133,54 +126,57 @@ export function ModelTabSelector({ selectedModel, onSelect, showAuto = true, aut
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
                 <span className={cn('text-sm font-medium', selectedModel === 'auto' ? 'text-foreground' : 'text-foreground/80')}>{AUTO_MODEL.label}</span>
-                {AUTO_MODEL.provider && <span className="shrink-0 text-[10px] font-medium text-muted-foreground">{AUTO_MODEL.provider}</span>}
               </div>
               <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{AUTO_MODEL.description}</p>
             </div>
           </button>}
-          {MODEL_ORDER.map(id => {
-            const model = AI_VIDEO_MODELS[id]
-            const isActive = selectedModel === id
-            return (
-              <button
-                key={id}
-                type="button"
-                role="option"
-                aria-selected={isActive}
-                onClick={() => {
-                  if (!isActive) onSelect(id)
-                  setOpen(false)
-                }}
-                className={cn(
-                  'w-full flex items-start gap-3 border-b border-border px-3 py-2.5 text-left transition-colors last:border-b-0',
-                  isActive ? 'bg-primary/5' : 'hover:bg-muted/50',
-                )}
-              >
-                <div className="pt-1 shrink-0">
-                  <div className={cn('h-2 w-2 rounded-full', isActive ? 'bg-primary' : 'bg-transparent')} />
-                </div>
-                <ProviderMark provider={model.provider} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className={cn('text-sm font-medium', isActive ? 'text-foreground' : 'text-foreground/80')}>
-                      {model.label}
-                    </span>
-                    {id === 'seedance-2-5' && (
-                      <span className="shrink-0 rounded-sm bg-red-600 px-1.5 py-0.5 text-[8px] font-bold leading-none text-white">
-                        HOT
-                      </span>
+          {PROVIDER_GROUPS.map(group => (
+            <div key={group.provider} role="group" aria-label={group.label}>
+              <div className="sticky top-0 z-10 border-b border-border bg-muted/80 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                {group.label}
+              </div>
+              {group.products.map(product => {
+                const isActive = selectedModel !== 'auto' && product.models.includes(selectedModel)
+                return (
+                  <button
+                    key={product.defaultModelId}
+                    type="button"
+                    role="option"
+                    aria-selected={isActive}
+                    onClick={() => {
+                      const next = modelIdForPickerProduct(product, selectedModel)
+                      if (next !== selectedModel) onSelect(next)
+                      setOpen(false)
+                    }}
+                    className={cn(
+                      'w-full flex items-start gap-3 border-b border-border px-3 py-2.5 text-left transition-colors last:border-b-0',
+                      isActive ? 'bg-primary/5' : 'hover:bg-muted/50',
                     )}
-                    <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
-                      {providerLabel(model.provider)}
-                    </span>
-                  </div>
-                  <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-                    {modelDescription(model)}
-                  </p>
-                </div>
-              </button>
-            )
-          })}
+                  >
+                    <div className="pt-1 shrink-0">
+                      <div className={cn('h-2 w-2 rounded-full', isActive ? 'bg-primary' : 'bg-transparent')} />
+                    </div>
+                    <ProviderMark provider={product.provider} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className={cn('text-sm font-medium', isActive ? 'text-foreground' : 'text-foreground/80')}>
+                          {product.label}
+                        </span>
+                        {product.models.includes('seedance-2-5') && (
+                          <span className="shrink-0 rounded-sm bg-red-600 px-1.5 py-0.5 text-[8px] font-bold leading-none text-white">
+                            HOT
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                        {product.description}
+                      </p>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          ))}
         </div>
       )}
 

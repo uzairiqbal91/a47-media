@@ -19,6 +19,10 @@ function selectModel(name: RegExp) {
   fireEvent.click(within(screen.getByRole('listbox', { name: 'Video models' })).getByRole('option', { name }))
 }
 
+function selectGenerationMode(name: 'Text' | 'Image' | 'Reference') {
+  fireEvent.click(within(screen.getByRole('group', { name: 'Generation mode' })).getByRole('button', { name }))
+}
+
 describe('VideoGeneratorForm model transitions', () => {
   it('clears an incompatible I2V upload when switching to T2V', async () => {
     render(
@@ -27,7 +31,7 @@ describe('VideoGeneratorForm model transitions', () => {
         isSubmitting={false}
         availableSlots={1}
         prefillData={{
-          model: 'wan2.7-i2v',
+          model: 'wan3.0-i2v',
           prompt: 'Animate this newsroom portrait',
           options: {
             imgUrl: 'https://example.test/source.png',
@@ -39,13 +43,13 @@ describe('VideoGeneratorForm model transitions', () => {
       />,
     )
 
-    expect(await screen.findByRole('img', { name: 'Start image' })).toHaveAttribute('src', 'https://example.test/source.png')
+    expect(await screen.findByRole('img', { name: 'Image 1' })).toHaveAttribute('src', 'https://example.test/source.png')
     openAdvancedSettings()
 
-    selectModel(/Wan 3\.0 T2V.*text to video/i)
+    selectGenerationMode('Text')
 
-    await waitFor(() => expect(screen.queryByRole('img', { name: 'Start image' })).not.toBeInTheDocument())
-    expect(screen.queryByLabelText('Upload Start image')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'Image 1' })).not.toBeInTheDocument())
+    expect(screen.queryByText('Source image')).not.toBeInTheDocument()
   })
 
   it('preserves an upload when the active mode is selected again', async () => {
@@ -91,7 +95,7 @@ describe('VideoGeneratorForm model transitions', () => {
     openAdvancedSettings()
     expect(screen.getByRole('slider')).toHaveValue('10')
 
-    selectModel(/Wan 3\.0 I2V.*image to video/i)
+    selectGenerationMode('Image')
 
     await waitFor(() => expect(screen.getByText(/Source image/)).toBeInTheDocument())
     expect(screen.getByRole('slider')).toHaveValue('10')
@@ -117,7 +121,7 @@ describe('VideoGeneratorForm model transitions', () => {
     openAdvancedSettings()
     expect(screen.getByRole('slider')).toHaveValue('15')
 
-    selectModel(/Wan 3\.0 R2V.*reference to video/i)
+    selectGenerationMode('Reference')
 
     // 15 is out of wan3.0-r2v's 2–10 range, so it falls back to that model's own default (5) —
     // never to a clamped-but-carried value, and never to the illegal 15.
@@ -141,7 +145,7 @@ describe('VideoGeneratorForm model transitions', () => {
     )
 
     openAdvancedSettings()
-    selectModel(/Kling 3\.0.*optional native audio/i)
+    selectModel(/Kling 3\.0(?! Turbo| Omni).*first\+last/i)
 
     await waitFor(() => expect(screen.getByRole('button', { name: '720p' })).toHaveClass('border-primary'))
   })

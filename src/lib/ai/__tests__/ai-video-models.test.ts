@@ -19,9 +19,14 @@ import {
   getModelProvider,
   getModelResolutionChoices,
   getModelResolutionDefault,
+  generationModeOptions,
+  getPickerProductForModel,
   getVideoModelSelection,
   getVisibleModelGroups,
+  getVisibleProviderGroups,
   isModelReadyForSubmission,
+  modelIdForPickerProduct,
+  pickerSelectionLabel,
   isSeedance2,
   isValidModelId,
   normalizeModelResolution,
@@ -105,6 +110,34 @@ describe('model family presentation', () => {
     expect(validateVideoModelMediaShape('wan2.7-r2v', { media: [] })).toBe('At least one reference is required for Reference-to-Video')
     expect(validateVideoModelMediaShape('wan2.7-r2v', { media: [{ url: 'https://example.test/ref.png' }] })).toBeNull()
     expect(validateVideoModelMediaShape('wan2.7-t2v', { imgUrl: 'https://example.test/stale.png' })).toBe('A source image is not supported for this model mode')
+  })
+
+  it('groups picker products by provider and collapses T2V/I2V/R2V', () => {
+    const groups = getVisibleProviderGroups()
+    expect(groups.map(group => group.provider)).toEqual(['byteplus', 'google', 'dashscope', 'kling'])
+    expect(groups.find(group => group.provider === 'dashscope')?.products.map(product => product.label)).toEqual([
+      'HappyHorse 1.1',
+      'Wan 3.0',
+    ])
+    expect(groups.find(group => group.provider === 'dashscope')?.products.find(product => product.label === 'Wan 3.0')?.models).toEqual([
+      'wan3.0-t2v',
+      'wan3.0-i2v',
+      'wan3.0-r2v',
+    ])
+    expect(getPickerProductForModel('kling-3-0')?.label).toBe('Kling 3.0')
+    expect(getPickerProductForModel('kling-3-0-motion')?.label).toBe('Kling Motion Control')
+    expect(getPickerProductForModel('wan2.7-i2v')).toBeUndefined()
+    expect(pickerSelectionLabel('wan3.0-i2v')).toBe('Wan 3.0')
+    expect(pickerSelectionLabel('wan2.7-i2v')).toBe('Wan 2.7 I2V')
+    expect(generationModeOptions('wan3.0-i2v').map(mode => mode.mode)).toEqual(['t2v', 'i2v', 'r2v'])
+    expect(generationModeOptions('wan2.7-i2v')).toEqual([])
+    expect(generationModeOptions('kling-3-0')).toEqual([])
+    expect(generationModeOptions('kling-3-0-omni')).toEqual([])
+
+    const visible = (Object.keys(AI_VIDEO_MODELS) as ModelId[])
+      .filter(id => !('hidden' in AI_VIDEO_MODELS[id] && AI_VIDEO_MODELS[id].hidden))
+    expect(groups.flatMap(group => group.products.flatMap(product => product.models))).toEqual(visible)
+    expect(modelIdForPickerProduct(getPickerProductForModel('wan3.0-t2v')!, 'wan2.7-i2v')).toBe('wan3.0-i2v')
   })
 
   it('enforces HappyHorse 1.1 R2V’s image-only nine-reference contract', () => {

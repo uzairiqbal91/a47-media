@@ -56,7 +56,7 @@ describe('AiVideoStudio creation prefill', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Prompt' }), { target: { value: 'A quiet forest' } })
     await user.click(screen.getByRole('button', { name: 'Attach Auto reference' }))
     await user.click(screen.getByRole('button', { name: 'Choose video model' }))
-    await user.click(screen.getByRole('option', { name: /Seedance 2\.5.*BytePlus/i }))
+    await user.click(screen.getByRole('option', { name: /Seedance 2\.5/i }))
     expect(screen.queryByRole('region', { name: 'Automatic video generator' })).not.toBeInTheDocument()
     expect(JSON.parse(screen.getByTestId('video-prefill').textContent ?? '{}')).toEqual({ prompt: 'A quiet forest', model: 'seedance-2-5' })
 

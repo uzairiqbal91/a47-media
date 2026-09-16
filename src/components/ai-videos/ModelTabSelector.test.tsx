@@ -1,41 +1,53 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ModelTabSelector } from './ModelTabSelector'
 
 describe('ModelTabSelector', () => {
-  it('shows the selected individual model and provider in the trigger', () => {
+  it('shows the selected product and provider in the trigger', () => {
     render(<ModelTabSelector selectedModel="seedance-2-5" onSelect={vi.fn()} />)
 
     expect(screen.getByRole('button', { name: 'Choose video model' })).toHaveTextContent('Seedance 2.5')
     expect(screen.getByRole('button', { name: 'Choose video model' })).toHaveTextContent('BytePlus')
   })
 
-  it('lists each visible model individually with provider and description', () => {
+  it('groups products by provider and lists collapsed Wan once', () => {
     render(<ModelTabSelector selectedModel="seedance-2-5" onSelect={vi.fn()} />)
 
     const trigger = screen.getByRole('button', { name: 'Choose video model' })
     expect(trigger.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
 
     fireEvent.click(trigger)
-    const fastRow = screen.getByRole('option', { name: /Seedance 2\.0 Fast.*BytePlus.*faster generation/i })
-    expect(fastRow).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: /Kling 3\.0 Omni/i })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: /Wan 3\.0 T2V/i })).toBeInTheDocument()
+    const menu = screen.getByRole('listbox', { name: 'Video models' })
+    expect(within(menu).getByRole('group', { name: 'BytePlus' })).toBeInTheDocument()
+    expect(within(menu).getByRole('group', { name: 'Google' })).toBeInTheDocument()
+    expect(within(menu).getByRole('group', { name: 'DashScope' })).toBeInTheDocument()
+    expect(within(menu).getByRole('group', { name: 'Kling' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /Seedance 2\.0 Fast.*faster generation/i })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /Wan 3\.0.*text, image, or reference/i })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /Wan 3\.0 I2V/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('option', { name: /Wan 2\.7/i })).not.toBeInTheDocument()
-    expect(screen.queryByRole('option', { name: /^Kling$/i })).not.toBeInTheDocument()
-    expect(screen.getAllByRole('option')).toHaveLength(16)
-    expect(fastRow.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
+    expect(screen.getAllByRole('option')).toHaveLength(12)
   })
 
-  it('selects the individual model and closes the menu', () => {
+  it('selects the product default and closes the menu', () => {
     const onSelect = vi.fn()
     render(<ModelTabSelector selectedModel="seedance-2-5" onSelect={onSelect} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Choose video model' }))
-    fireEvent.click(screen.getByRole('option', { name: /Wan 3\.0 I2V.*image to video/i }))
+    fireEvent.click(screen.getByRole('option', { name: /Wan 3\.0.*text, image, or reference/i }))
+
+    expect(onSelect).toHaveBeenCalledWith('wan3.0-t2v')
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
+
+  it('carries Image mode when switching Wan version', () => {
+    const onSelect = vi.fn()
+    render(<ModelTabSelector selectedModel="wan2.7-i2v" onSelect={onSelect} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Choose video model' }))
+    fireEvent.click(screen.getByRole('option', { name: /Wan 3\.0.*text, image, or reference/i }))
 
     expect(onSelect).toHaveBeenCalledWith('wan3.0-i2v')
-    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
   })
 
   it('offers Auto first and reports it as a router selection', () => {
@@ -70,7 +82,7 @@ describe('ModelTabSelector', () => {
     expect(screen.getByText('Historical model — available for this retry, but not for new generations.')).toBeInTheDocument()
   })
 
-  it('shows provider marks in the selected model and model menu', () => {
+  it('shows provider marks without repeating the provider chip on each row', () => {
     render(<ModelTabSelector selectedModel="seedance-2-5" onSelect={vi.fn()} />)
 
     const trigger = screen.getByRole('button', { name: 'Choose video model' })
@@ -79,5 +91,6 @@ describe('ModelTabSelector', () => {
     fireEvent.click(trigger)
     const klingRow = screen.getByRole('option', { name: /Kling 3\.0 Omni/i })
     expect(klingRow.querySelector('img')).toHaveAttribute('src', '/provider-marks/kling.svg')
+    expect(klingRow).not.toHaveTextContent(/^Kling 3\.0 OmniKling/)
   })
 })
