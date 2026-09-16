@@ -21,11 +21,19 @@ const { withWorkflow } = require('workflow/next')
  * tesseract upgrade that fixes it reds here instead of dying in the thread — the ENG-427 shape.
  */
 const OCR_RUNTIME_FILES = [
-  './node_modules/tesseract.js/**',
+  // `src/**` and the manifest, not the package: `dist/` is the browser bundle, `docs/` and
+  // `examples/` are prose, and the nested `node_modules/` is `node-fetch` for Node < 18. The step
+  // function sits at Vercel's 250 MB uncompressed ceiling (250.58 MB with the whole package, build
+  // J8i2hLE8YKAQ6UqXAvtwvTmiefKV, 2026-09-16) and every kilobyte here is one it cannot spend
+  // elsewhere. The durable answer is `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` on the project.
+  './node_modules/tesseract.js/package.json',
+  './node_modules/tesseract.js/src/**',
   './node_modules/tesseract.js-core/package.json',
   './node_modules/tesseract.js-core/index.js',
-  './node_modules/tesseract.js-core/tesseract-core.js',
-  './node_modules/tesseract.js-core/tesseract-core.wasm',
+  // The SIMD pairs only. Node 24's V8 has both SIMD and relaxed SIMD, so `getCore.js` never
+  // reaches its non-SIMD branch on Vercel (production asked for `relaxedsimd`); the plain core is
+  // 3.5 MB the ceiling cannot afford. A Node without SIMD would fail the load fast and loud
+  // (`Cannot find module`, per slide, no hang) — the ENG-427 shape, but reported.
   './node_modules/tesseract.js-core/tesseract-core-simd.js',
   './node_modules/tesseract.js-core/tesseract-core-simd.wasm',
   './node_modules/tesseract.js-core/tesseract-core-relaxedsimd.js',
@@ -108,7 +116,7 @@ const nextConfig = {
     //
     // Three keys, one per function that paints slides: the manual render button, the durable
     // effect executor (`/api/internal/agent-effects`, when AGENT_EFFECT_EXECUTOR_URL is set) and
-    // the Workflow step (when it is not). ≈12 MB per function, loaded lazily, only when a slide
+    // the Workflow step (when it is not). ≈8 MB per function, loaded lazily, only when a slide
     // is read back.
     '/api/content-feed/**': OCR_RUNTIME_FILES,
     '/api/internal/agent-effects/**': OCR_RUNTIME_FILES,

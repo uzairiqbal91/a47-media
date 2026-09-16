@@ -4,6 +4,7 @@ import {
   brandTokensFor,
   chooseCarouselCropWindow,
   collectPaintedWords,
+  paintedTextSafeArea,
   shiftPaintedWords,
   type PaintedWordBox,
 } from '@/lib/content/carousel-painted-text'
@@ -113,8 +114,8 @@ describe('ENG-712 — the verdict on the delivered slide', () => {
       contract: contract(),
     })
     expect(verdict.status).toBe('outside_safe_area')
-    // The safe area ends at 1350 - 67.5 = 1282.5; the word reaches 1346.
-    expect(verdict.offenders).toEqual([{ text: 'SHIFTED', edge: 'bottom', overshootPx: 64 }])
+    // The safe area ends at 1350 - 67.5 = 1282.5; the word reaches 1346, 4 px from the edge.
+    expect(verdict.offenders).toEqual([{ text: 'SHIFTED', edge: 'bottom', overshootPx: 64, edgeGapPx: 4 }])
     expect(verdict.gapsPx?.bottom).toBe(4)
   })
 
@@ -127,11 +128,13 @@ describe('ENG-712 — the verdict on the delivered slide', () => {
   })
 
   it('tolerates the pixel or two an OCR box wobbles by, and no more', () => {
-    // Safe area ends at 1282.5; a box reaching 1286 is inside the 4 px tolerance, 1288 is not.
+    // Safe area ends at 1282.5; a box reaching 1286 is inside the 4 px tolerance, 1288 is not —
+    // and at 62 px from the edge the word is whole, so it is "inside the margin", not cut.
     const inside = auditPaintedText({ words: [word('near', { x0: 90, y0: 1200, x1: 300, y1: 1286 })], canvas: TARGET, contract: contract() })
-    const outside = auditPaintedText({ words: [word('near', { x0: 90, y0: 1200, x1: 300, y1: 1288 })], canvas: TARGET, contract: contract() })
+    const tight = auditPaintedText({ words: [word('near', { x0: 90, y0: 1200, x1: 300, y1: 1288 })], canvas: TARGET, contract: contract() })
     expect(inside.status).toBe('inside_safe_area')
-    expect(outside.status).toBe('outside_safe_area')
+    expect(tight.status).toBe('inside_margin')
+    expect(tight.offenders).toEqual([{ text: 'near', edge: 'bottom', overshootPx: 6, edgeGapPx: 62 }])
   })
 
   it('ignores the brand mark in the logo region and the brand name anywhere, but counts them', () => {
@@ -154,6 +157,46 @@ describe('ENG-712 — the verdict on the delivered slide', () => {
     expect(verdict.brandWordCount).toBe(3)
   })
 
+  it('a whole word inside the margin keeps the painted slide; one within 20 px of the edge does not', () => {
+    // Measured 2026-09-16: the model paints its last line 38–63 px above its own bottom edge on
+    // most slides. Those are complete words — flagged, not redrawn. 19 px is a cut.
+    const tight = auditPaintedText({ words: [word('VIEWS.', { x0: 90, y0: 1260, x1: 400, y1: 1312 })], canvas: TARGET, contract: contract() })
+    const cut = auditPaintedText({ words: [word('VIEWS.', { x0: 90, y0: 1280, x1: 400, y1: 1331 })], canvas: TARGET, contract: contract() })
+    expect(tight.status).toBe('inside_margin')
+    expect(tight.offenders[0].edgeGapPx).toBe(38)
+    expect(cut.status).toBe('outside_safe_area')
+    expect(cut.offenders[0].edgeGapPx).toBe(19)
+  })
+
+  it('a word cut on one edge is cut even when its worst overshoot is on another', () => {
+    // 14 px from the right edge (cut) but 22 px from the bottom: the bottom overshoot is larger
+    // (67.5 px margin vs 54), so the worst edge is the bottom — the nearest edge still decides.
+    const verdict = auditPaintedText({
+      words: [word('EDGE', { x0: 900, y0: 1280, x1: 1066, y1: 1328 })],
+      canvas: TARGET,
+      contract: contract(),
+    })
+    expect(verdict.status).toBe('outside_safe_area')
+    expect(verdict.offenders).toEqual([{ text: 'EDGE', edge: 'bottom', overshootPx: 46, edgeGapPx: 14 }])
+  })
+
+  it('the gate holds text to the 5% floor, not the reference\'s own composition inset', () => {
+    // A reference that put its text block in the bottom quarter resolves a contract with a 15%
+    // top margin (the cap). A painter that puts its headline at y = 150 px is not unsafe for it.
+    const floor = paintedTextSafeArea({
+      protectedRegions: [{ id: 'logo', kind: 'logo', box: { x: 0.82, y: 0.04, width: 0.14, height: 0.12 }, source: 'workspace_logo_default', confidence: null }],
+    })
+    expect(floor.margins).toEqual({ top: 0.05, right: 0.05, bottom: 0.05, left: 0.05 })
+    expect(floor.safeArea).toEqual({ x: 0.05, y: 0.05, width: 0.9, height: 0.9 })
+    expect(floor.protectedRegions).toHaveLength(1)
+    const verdict = auditPaintedText({
+      words: [word('HEADLINE', { x0: 90, y0: 150, x1: 700, y1: 230 })],
+      canvas: TARGET,
+      contract: floor,
+    })
+    expect(verdict.status).toBe('inside_safe_area')
+  })
+
   it('a slide with no usable words is "no text detected", not a pass', () => {
     const verdict = auditPaintedText({ words: [], canvas: TARGET, contract: contract() })
     expect(verdict).toEqual({ status: 'no_text_detected', wordCount: 0, brandWordCount: 0, gapsPx: null, offenders: [] })
@@ -166,8 +209,9 @@ describe('ENG-712 — the verdict on the delivered slide', () => {
       contract: contract(),
     })
     expect(verdict.status).toBe('outside_safe_area')
-    // 54 px side margins: 34 px past the left, 44 px past the right — the worse edge is reported.
-    expect(verdict.offenders).toEqual([{ text: 'WIDE', edge: 'right', overshootPx: 44 }])
+    // 54 px side margins: 34 px past the left, 44 px past the right — the worse edge is reported,
+    // and 10 px from the canvas edge is a cut.
+    expect(verdict.offenders).toEqual([{ text: 'WIDE', edge: 'right', overshootPx: 44, edgeGapPx: 10 }])
   })
 })
 

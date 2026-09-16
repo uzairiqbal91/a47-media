@@ -689,10 +689,11 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
   it('sends a slide whose word is past the safe area on every window to the template', async () => {
     const { serviceClient, uploaded } = harness()
     generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] })
-    // Words at BOTH ends of the provider canvas: no window keeps both inside the margins.
+    // Words at BOTH ends of the provider canvas: no window keeps both clear of the edge — one of
+    // them is within 20 px of it on every offset.
     ocrRecognizeMock.mockResolvedValue(recognition([
-      { text: 'TOP', y0: 20, y1: 70 },
-      { text: 'economically', y0: 1380, y1: 1430 },
+      { text: 'TOP', y0: 10, y1: 60 },
+      { text: 'economically', y0: 1380, y1: 1435 },
     ]))
 
     const result = await render(serviceClient)
@@ -721,7 +722,7 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
   it('ships the painted slide flagged when the template rescue ALSO fails, rather than a hole', async () => {
     const { serviceClient, uploaded } = harness()
     generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] })
-    ocrRecognizeMock.mockResolvedValue(recognition([{ text: 'TOP', y0: 20, y1: 70 }, { text: 'BOTTOM', y0: 1380, y1: 1430 }]))
+    ocrRecognizeMock.mockResolvedValue(recognition([{ text: 'TOP', y0: 10, y1: 60 }, { text: 'BOTTOM', y0: 1380, y1: 1435 }]))
     composeFallbackMock.mockRejectedValue(new Error('satori exploded'))
 
     const result = await render(serviceClient)
@@ -736,6 +737,31 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
     // No template slide, so no html_fallback — but the summary still says a word is outside.
     expect(lastVariant().qaSnapshot.reasonCodes).toContain('text_outside_safe_area')
     expect(lastVariant().qaSnapshot.reasonCodes).not.toContain('html_fallback')
+  })
+
+  it('keeps a painted slide whose last line is whole but inside the margin, and says so', async () => {
+    const { serviceClient } = harness()
+    generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] })
+    // The measured production shape: headline high, last body line 40 px above the provider's
+    // bottom edge. The window slides down (offset 90) and the line lands 40 px from the slide's
+    // edge — whole, clear of the 20 px cut line, inside the 67.5 px margin.
+    ocrRecognizeMock.mockResolvedValue(recognition([
+      { text: 'HEADLINE', y0: 900, y1: 980 },
+      { text: 'VIEWS.', y0: 1350, y1: 1400 },
+    ]))
+
+    const result = await render(serviceClient)
+
+    expect(result.ok).toBe(true)
+    const [slide] = slideMeta()
+    expect(slide.model).toBe('gpt-image-2')
+    expect(slide.reason_codes).toContain('text_inside_margin')
+    expect(slide.reason_codes).not.toContain('html_fallback')
+    expect(slide.text_geometry).toMatchObject({ status: 'inside_margin', crop_offset_px: 90 })
+    expect((slide.text_geometry as { gaps_px: { bottom: number } }).gaps_px.bottom).toBe(40)
+    expect(composeFallbackMock).not.toHaveBeenCalled()
+    expect(lastVariant().qaSnapshot.reasonCodes).toContain('text_inside_margin')
+    expect(lastVariant().qaSnapshot.reasonCodes).not.toContain('text_inside_safe_area')
   })
 
   it('a slide OCR could not read gets the centre crop it always had, still marked pending', async () => {

@@ -274,8 +274,11 @@ describe('the shipped tesseract cores are the ones the Node worker actually load
     expect(getCore).toMatch(/\[OEM\.DEFAULT, OEM\.LSTM_ONLY\]\.includes\(oem\)/)
   })
 
-  it('next.config.js ships the non-lstm .js + .wasm pair for every SIMD branch getCore can take', () => {
-    for (const variant of ['tesseract-core', 'tesseract-core-simd', 'tesseract-core-relaxedsimd']) {
+  it('next.config.js ships the non-lstm .js + .wasm pair for both SIMD branches getCore can take on Node 24', () => {
+    // The non-SIMD branch exists in getCore but Vercel's V8 never takes it; the plain core is
+    // 3.5 MB the 250 MB step function cannot afford (see OCR_RUNTIME_FILES).
+    expect(getCore).toContain("require('tesseract.js-core/tesseract-core')")
+    for (const variant of ['tesseract-core-simd', 'tesseract-core-relaxedsimd']) {
       expect(getCore).toContain(`require('tesseract.js-core/${variant}')`)
       for (const ext of ['js', 'wasm']) {
         const file = `./node_modules/tesseract.js-core/${variant}.${ext}`
@@ -283,6 +286,14 @@ describe('the shipped tesseract cores are the ones the Node worker actually load
         expect(existsSync(join(NODE_MODULES, 'tesseract.js-core', `${variant}.${ext}`)), `${file} not installed`).toBe(true)
       }
     }
+  })
+
+  it('ships the worker source and manifest, not the browser bundle or the Node<18 fetch shim', () => {
+    expect(nextConfig).toContain("'./node_modules/tesseract.js/src/**'")
+    expect(nextConfig).toContain("'./node_modules/tesseract.js/package.json'")
+    expect(nextConfig).not.toContain("'./node_modules/tesseract.js/**'")
+    // Everything the preflight lists lives under src/ or is the manifest — nothing under dist/.
+    expect(existsSync(join(NODE_MODULES, 'tesseract.js/src/worker-script/node/index.js'))).toBe(true)
   })
 
   it('reads the .wasm from disk in Node, so the browser-only .wasm.js twins are not shipped', () => {

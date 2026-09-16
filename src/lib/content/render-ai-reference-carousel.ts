@@ -14,15 +14,16 @@ import {
   GPT_IMAGE_PROVIDER_ASPECT,
   projectSafeMarginsOntoProviderCanvas,
   resolveCarouselSafeAreaContract,
-  type CarouselSafeAreaContract,
 } from '@/lib/content/carousel-safe-areas'
 import {
   auditPaintedText,
   brandTokensFor,
   chooseCarouselCropWindow,
   collectPaintedWords,
+  paintedTextSafeArea,
   shiftPaintedWords,
   type CarouselCropWindow,
+  type PaintedTextBoundary,
   type PaintedTextVerdict,
 } from '@/lib/content/carousel-painted-text'
 import { createLazyCarouselOcrSession, type LazyCarouselOcrSession } from '@/lib/content/eval/carousel-ocr-worker'
@@ -130,7 +131,7 @@ interface NormalizedPaintedSlide {
 async function normalizePaintedSlide(params: {
   bytes: Buffer
   ocr: CarouselOcrWorker | null
-  contract: CarouselSafeAreaContract
+  contract: PaintedTextBoundary
   brandTokens: Set<string>
 }): Promise<NormalizedPaintedSlide> {
   const startedAt = Date.now()
@@ -201,6 +202,8 @@ async function normalizePaintedSlide(params: {
 function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] {
   switch (geometry.status) {
     case 'inside_safe_area': return ['text_inside_safe_area']
+    // Whole and clear of the edge, but inside the 5% margin: painted slide kept, reviewer told.
+    case 'inside_margin': return ['text_inside_margin']
     case 'outside_safe_area': return ['text_outside_safe_area']
     // Nothing read, or nothing to read with — the copy check is still pending, and says so.
     case 'no_text_detected': return ['exact_copy_ocr_pending', 'text_geometry_no_text']
@@ -511,13 +514,15 @@ export async function renderAiReferenceCarouselForRun(params: {
           const normalized = await normalizePaintedSlide({
             bytes: result.bytes,
             ocr: ocr?.worker ?? null,
-            contract: resolveCarouselSafeAreaContract({
+            // The 5% floor with the slide's protected regions — NOT the reference's composition
+            // inset (see `paintedTextSafeArea`; held to that, 10 of 10 slides went to the template).
+            contract: paintedTextSafeArea(resolveCarouselSafeAreaContract({
               profile: context.input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE,
               slide,
               canvas: { width: WIDTH, height: HEIGHT },
               hasBrandMark,
               copySample: `${slide.headline} ${slide.body ?? ''}`,
-            }),
+            })),
             brandTokens,
           })
           const paintedGeometry = {
@@ -776,7 +781,10 @@ export async function renderAiReferenceCarouselForRun(params: {
             'ai_generated_whole_slide',
             ...(slideReasonCodes.has('exact_copy_ocr_pending') ? ['exact_copy_ocr_pending'] : []),
             ...(slideReasonCodes.has('text_outside_safe_area') ? ['text_outside_safe_area'] : []),
-            ...(slideReasonCodes.has('text_inside_safe_area') && !slideReasonCodes.has('exact_copy_ocr_pending')
+            ...(slideReasonCodes.has('text_inside_margin') ? ['text_inside_margin'] : []),
+            ...(slideReasonCodes.has('text_inside_safe_area')
+              && !slideReasonCodes.has('exact_copy_ocr_pending')
+              && !slideReasonCodes.has('text_inside_margin')
               ? ['text_inside_safe_area']
               : []),
             // ENG-615 — surfaced at the SUMMARY level (not only per-slide) so the QA panel and the

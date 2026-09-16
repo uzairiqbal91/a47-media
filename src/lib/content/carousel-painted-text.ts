@@ -18,8 +18,42 @@
  *
  * Nothing here touches tesseract, sharp or storage; the renderer feeds it and acts on it.
  */
-import type { CarouselSafeAreaContract } from '@/lib/content/carousel-safe-areas'
+import {
+  DEFAULT_CAROUSEL_SAFE_MARGINS,
+  type CarouselSafeAreaContract,
+} from '@/lib/content/carousel-safe-areas'
 import type { CarouselOcrWorker } from '@/lib/content/eval/carousel-reference-analysis'
+
+/**
+ * What the gate reads of a contract: the boundary and the regions a brand mark may occupy.
+ * A `Pick`, so the renderer can hand it {@link paintedTextSafeArea} rather than the full contract.
+ */
+export type PaintedTextBoundary = Pick<CarouselSafeAreaContract, 'margins' | 'safeArea' | 'protectedRegions'>
+
+/**
+ * The boundary painted text is held to: the app's 5% FLOOR, with the contract's protected regions.
+ *
+ * Not the contract's own margins. Those are the selected reference's COMPOSITION — where that
+ * reference put its text block, clamped to 2.5%–15% — and they exist so the compositor lays copy
+ * where the reference did. On andre-trungphan they resolve to 15% top, 10.6% bottom, 15% right.
+ * Held to that, the first measured production run (2026-09-16 22:20 UTC) failed 10 of 10 painted
+ * slides and redrew every one with the template: a painter composes its own slide, and "your text
+ * is not where the reference's was" is not "your text is unsafe". The floor is the safety rule;
+ * the reference inset is a layout instruction.
+ */
+export function paintedTextSafeArea(contract: Pick<CarouselSafeAreaContract, 'protectedRegions'>): PaintedTextBoundary {
+  const margins = { ...DEFAULT_CAROUSEL_SAFE_MARGINS }
+  return {
+    margins,
+    safeArea: {
+      x: margins.left,
+      y: margins.top,
+      width: Number((1 - margins.left - margins.right).toFixed(6)),
+      height: Number((1 - margins.top - margins.bottom).toFixed(6)),
+    },
+    protectedRegions: contract.protectedRegions,
+  }
+}
 
 /** A recognised word, in pixels on the image that was measured. */
 export interface PaintedWordBox {
@@ -41,6 +75,15 @@ const PAINTED_WORD_MIN_CHARS = 2
  * word 40 px from the edge is still a failure.
  */
 export const PAINTED_TEXT_TOLERANCE_PX = 4
+/**
+ * Closer to the canvas edge than this and a word reads as cut, whether or not a pixel of it is
+ * actually gone: at 20 px (1.5%) descenders touch the frame and Instagram's rounded corners bite.
+ * Between here and the 5% margin the word is complete and merely tight — the slide keeps its
+ * painted look and carries `text_inside_margin` for a reviewer, because the model paints its last
+ * line 38–63 px above its own edge on most slides (measured 2026-09-16) and a template for each
+ * of those is the painted product gone.
+ */
+export const PAINTED_TEXT_CUT_PX = 20
 /** Enough offenders to explain a verdict; a slide with a whole paragraph past the edge has one cause. */
 const MAX_REPORTED_OFFENDERS = 5
 
@@ -49,12 +92,19 @@ export type PaintedTextEdge = 'top' | 'right' | 'bottom' | 'left'
 export interface PaintedTextOffender {
   text: string
   edge: PaintedTextEdge
-  /** How far past the safe-area boundary the word reaches; ≥ the canvas margin means it was cut. */
+  /** How far past the safe-area boundary the word reaches. */
   overshootPx: number
+  /** How far the word's box is from the NEAREST canvas edge; ≤ 0 means part of it is off the slide. */
+  edgeGapPx: number
 }
 
 export interface PaintedTextVerdict {
-  status: 'inside_safe_area' | 'outside_safe_area' | 'no_text_detected'
+  /**
+   * `outside_safe_area` — a word is cut or within {@link PAINTED_TEXT_CUT_PX} of the edge: redraw.
+   * `inside_margin` — every word is whole and clear of the edge, but one sits inside the 5% margin.
+   * `inside_safe_area` — every word inside the boundary.
+   */
+  status: 'inside_safe_area' | 'inside_margin' | 'outside_safe_area' | 'no_text_detected'
   /** Words that took part in the verdict (brand-mark words are counted separately). */
   wordCount: number
   brandWordCount: number
@@ -103,7 +153,7 @@ export function collectPaintedWords(
  */
 function isBrandWord(
   word: PaintedWordBox,
-  params: { canvas: { width: number; height: number }; contract: CarouselSafeAreaContract; brandTokens: Set<string> },
+  params: { canvas: { width: number; height: number }; contract: PaintedTextBoundary; brandTokens: Set<string> },
 ): boolean {
   if (params.brandTokens.has(normalizeToken(word.text))) return true
   const cx = (word.x0 + word.x1) / 2 / params.canvas.width
@@ -143,7 +193,7 @@ export function chooseCarouselCropWindow(params: {
   words: PaintedWordBox[]
   provider: { width: number; height: number }
   target: { width: number; height: number }
-  contract: CarouselSafeAreaContract
+  contract: PaintedTextBoundary
   brandTokens?: Set<string>
 }): CarouselCropWindow {
   const rangePx = Math.max(0, params.provider.height - params.target.height)
@@ -203,7 +253,7 @@ export function shiftPaintedWords(words: PaintedWordBox[], offset: { x: number; 
 export function auditPaintedText(params: {
   words: PaintedWordBox[]
   canvas: { width: number; height: number }
-  contract: CarouselSafeAreaContract
+  contract: PaintedTextBoundary
   brandTokens?: Set<string>
 }): PaintedTextVerdict {
   const { canvas, contract } = params
@@ -232,15 +282,23 @@ export function auditPaintedText(params: {
     minLeft = Math.min(minLeft, word.x0)
     maxBottom = Math.max(maxBottom, word.y1)
     maxRight = Math.max(maxRight, word.x1)
-    const overshoot: Array<[PaintedTextEdge, number]> = [
-      ['top', safe.top - word.y0],
-      ['left', safe.left - word.x0],
-      ['bottom', word.y1 - safe.bottom],
-      ['right', word.x1 - safe.right],
+    const overshoot: Array<[PaintedTextEdge, number, number]> = [
+      ['top', safe.top - word.y0, word.y0],
+      ['left', safe.left - word.x0, word.x0],
+      ['bottom', word.y1 - safe.bottom, canvas.height - word.y1],
+      ['right', word.x1 - safe.right, canvas.width - word.x1],
     ]
     const worst = overshoot.reduce((a, b) => (b[1] > a[1] ? b : a))
     if (worst[1] > PAINTED_TEXT_TOLERANCE_PX) {
-      offenders.push({ text: word.text, edge: worst[0], overshootPx: Math.round(worst[1]) })
+      offenders.push({
+        text: word.text,
+        edge: worst[0],
+        overshootPx: Math.round(worst[1]),
+        // The NEAREST edge, not the worst-overshoot one: the top/bottom margin is wider than the
+        // sides, so a word 14 px from the right edge can overshoot the bottom by more and would
+        // otherwise report a comfortable bottom gap and slip past the cut line.
+        edgeGapPx: Math.round(Math.min(...overshoot.map(([, , gap]) => gap))),
+      })
     }
   }
 
@@ -248,8 +306,9 @@ export function auditPaintedText(params: {
     return { status: 'no_text_detected', wordCount, brandWordCount, gapsPx: null, offenders: [] }
   }
   offenders.sort((a, b) => b.overshootPx - a.overshootPx)
+  const cut = offenders.some((offender) => offender.edgeGapPx < PAINTED_TEXT_CUT_PX)
   return {
-    status: offenders.length > 0 ? 'outside_safe_area' : 'inside_safe_area',
+    status: cut ? 'outside_safe_area' : offenders.length > 0 ? 'inside_margin' : 'inside_safe_area',
     wordCount,
     brandWordCount,
     gapsPx: {
