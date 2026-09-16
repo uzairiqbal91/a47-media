@@ -323,8 +323,9 @@ describe('safe-area enforcement (ENG-416)', () => {
    * ENG-416 pre-merge review, 2026-08-31. A `forbidden` eyebrow means the contract found no STRIP
    * above the headline — which it does for any reference layout whose headline is the topmost
    * measured box, since `margins.top` is derived from a union that includes the headline. Reading
-   * that as "this slide has no eyebrow" deleted copy: every non-cover slide is given one by
-   * default, and the compositor painted it above the headline before this contract existed.
+   * that as "this slide has no eyebrow" deleted copy: the compositor painted the eyebrow above the
+   * headline before this contract existed (and until ENG-685 every non-cover slide carried a
+   * renderer-invented one; now only a stored eyebrow reaches here, which must survive the same way).
    */
   it('still paints the eyebrow when the contract resolved no strip for it', async () => {
     const contract = resolveCarouselSafeAreaContract({
@@ -353,5 +354,23 @@ describe('safe-area enforcement (ENG-416)', () => {
     })
 
     expect(result.items.map((item) => item.text)).toContain('Why it matters')
+  })
+
+  it('ENG-685 / ENG-686 — a blank end card paints no headline and no eyebrow', async () => {
+    // Aurum Story 2026-09-15, variant ce83ceca: `closing_community_cta` — headline forbidden, body
+    // is the follow line. The loader used to hand the compositor `headline: 'Update 5'`, which
+    // `normalizeCarouselCopyForSlots` then merged into the body. Blank in, nothing painted.
+    const result = await layoutSatoriSlideText({
+      slide: { headline: '', body: 'Follow @aurumstory for the human side of every IPO', eyebrow: undefined },
+      archetype,
+      headlineSlot: slot({ presence: 'forbidden' }),
+      bodySlot: slot({ box: contract.slots.body.requestedBox }),
+      theme, width: PW, height: PH, safeArea: contract,
+    })
+
+    // Body lines are painted one item per wrapped line; joined, they are the follow line and
+    // nothing else.
+    expect(result.items.map((item) => item.text).join(' ')).toBe('Follow @aurumstory for the human side of every IPO')
+    expect(result.metrics.headline).toBeNull()
   })
 })

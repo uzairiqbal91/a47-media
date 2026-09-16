@@ -6,6 +6,7 @@ import {
   CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION,
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
 } from '@/lib/content/carousel-ai-reference-prompt'
+import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 
 describe('AI-reference carousel prompt', () => {
@@ -423,6 +424,45 @@ const baseSlide = () => ({
   body: 'Malaysia funds track preparation and resurfacing.',
   asset: { assetType: 'real_photo', reasonCode: 'matched' },
 }) as never
+
+describe('a blank end card reaches the picture model blank (ENG-685 / ENG-686)', () => {
+  // Saqib 2026-09-16, variant e649f230: the stored slide 5 was `{ headline: '', body: '' }` under
+  // a `closing-minimal-brand` layout that forbids both. The loader used to hand this path
+  // `headline: 'Update 5'` and the raw prompt listed it as visible copy — so gpt-image-2 painted
+  // "UPDATE 5" on a logo-only card. Both prompt shapes must list nothing for a blank field.
+  const blankEndCard = () => ({
+    position: 5,
+    kind: 'close',
+    styleArchetypeRole: 'close_cta',
+    headline: '',
+    body: '',
+    eyebrow: undefined,
+    highlightPhrase: undefined,
+    dateLabel: undefined,
+    attribution: undefined,
+    sourceLine: undefined,
+    asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' },
+  }) as never
+  const logoOnlyManifest: CarouselReferenceManifest = {
+    version: 1,
+    slidePosition: 5,
+    entries: [{ role: 'style', url: 'https://storage.example/closer.png' }, { role: 'logo', url: 'https://storage.example/logo.png' }],
+  }
+
+  it('the raw whole-slide prompt lists no headline and no eyebrow', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: blankEndCard(), manifest: logoOnlyManifest })
+    expect(prompt).not.toContain('Headline:')
+    expect(prompt).not.toContain('Eyebrow:')
+    expect(prompt).not.toContain('Update 5')
+  })
+
+  it('the structured prompt lists no headline and no eyebrow', () => {
+    const prompt = buildCarouselAiReferencePrompt({ input: baseInput(), slide: blankEndCard(), manifest: logoOnlyManifest })
+    expect(prompt).not.toContain('Headline:')
+    expect(prompt).not.toContain('Eyebrow:')
+    expect(prompt).not.toContain('Update 5')
+  })
+})
 
 describe('text safe area in the generation prompt (ENG-416)', () => {
   it('states the safe area in pixels as a hard constraint on the structured prompt', () => {

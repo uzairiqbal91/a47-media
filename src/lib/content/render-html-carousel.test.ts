@@ -7,6 +7,7 @@ import {
   selectContentReferenceUrls,
   formatCarouselReferenceDate,
   selectCarouselSlideArchetype,
+  storedSlideCopy,
   unresolvedCarouselPhotoReason,
 } from './render-html-carousel'
 import {
@@ -99,6 +100,44 @@ describe('formatCarouselReferenceDate', () => {
       locale: 'ms-MY',
       format: 'day_month_year',
     })).toBeUndefined()
+  })
+})
+
+describe('storedSlideCopy — the words on a slide are the words the copy pass stored', () => {
+  // Measured on prod 2026-09-02 → 09-16: 0 of 579 stored slides carried an eyebrow, so the old
+  // position-keyed fallback was the ONLY source of "What happened / The receipt / Why it matters /
+  // The takeaway", on 101 of 101 multi-slide carousels, in English on a Malay workspace.
+  it('ENG-685 — invents no eyebrow when none was stored, whatever the position', () => {
+    const stored = { headline: 'Jean Smart makes Emmy history', body: 'The Hacks star won.' }
+    expect(storedSlideCopy(stored, { isCover: true, articleTitle: 'Emmys 2026' }).eyebrow).toBeUndefined()
+    expect(storedSlideCopy(stored, { isCover: false, articleTitle: 'Emmys 2026' }).eyebrow).toBeUndefined()
+  })
+
+  it('shows the eyebrow the copy pass stored — the seam ENG-688 writes into', () => {
+    expect(storedSlideCopy(
+      { headline: 'Empat Undang isytihar pengganti', eyebrow: 'Apa yang berlaku' },
+      { isCover: false },
+    ).eyebrow).toBe('Apa yang berlaku')
+  })
+
+  it('ENG-686 — a headline the layout forbade stays blank instead of becoming "Update N"', () => {
+    // Saqib, 2026-09-16 10:20 UTC, slide 5 of 5: a `closing-minimal-brand` end card whose
+    // `copy_policy.headline.presence` is 'forbidden'. The copy pass stored '' on purpose; the
+    // renderer painted "UPDATE 5" onto a logo-only card.
+    const endCard = storedSlideCopy(
+      { headline: '', body: '' },
+      { isCover: false, articleTitle: 'Your bedroom is five degrees too warm' },
+    )
+    expect(endCard.headline).toBe('')
+    expect(endCard.eyebrow).toBeUndefined()
+  })
+
+  it('the cover alone falls back to the article title, and only when nothing was stored', () => {
+    expect(storedSlideCopy({ headline: '' }, { isCover: true, articleTitle: 'Jebel Jais opens 80km Grand Loop' }).headline)
+      .toBe('Jebel Jais opens 80km Grand Loop')
+    expect(storedSlideCopy({ headline: 'Size was never the real barrier.' }, { isCover: true, articleTitle: 'IPO myths' }).headline)
+      .toBe('Size was never the real barrier.')
+    expect(storedSlideCopy({ headline: '' }, { isCover: true, articleTitle: null }).headline).toBe('')
   })
 })
 

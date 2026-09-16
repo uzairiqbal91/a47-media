@@ -238,6 +238,34 @@ function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+/**
+ * ENG-685 / ENG-686 — the words on a slide are the words the copy pass stored. Nothing here
+ * invents text.
+ *
+ * Until 2026-09-16 two `||` fallbacks did. A missing eyebrow became a label keyed on the slide
+ * number ("What happened" / "The receipt" / "Why it matters" / "The takeaway") — and because the
+ * writer is never asked for an eyebrow it was never present: 0 of 579 stored slides had one, so
+ * the "fallback" was painted on every multi-slide carousel of every workspace, in English on a
+ * Malay one. A blank headline became `Update N` — and the only blank headlines that reach this
+ * function are blank ON PURPOSE, because the layout forbids a headline
+ * (`copy_policy.headline.presence === 'forbidden'`); a required-but-empty headline is a hard
+ * copy-gate failure (`headline_required`) and never gets here. Three brand end cards shipped
+ * reading "UPDATE 5".
+ *
+ * A fallback cannot tell "blank on purpose" from "missing", so there is none. The cover keeps the
+ * article title: it is the one slide whose headline has always been the story's own, and no
+ * stored cover has ever arrived blank.
+ */
+export function storedSlideCopy(
+  content: Record<string, unknown>,
+  options: { isCover: boolean; articleTitle?: string | null },
+): { eyebrow: string | undefined; headline: string } {
+  return {
+    eyebrow: text(content.eyebrow) || undefined,
+    headline: text(content.headline) || (options.isCover ? text(options.articleTitle) : ''),
+  }
+}
+
 function hasClosingIntent(slide: Pick<CarouselRenderSlide, 'headline' | 'body'>): boolean {
   const copy = `${slide.headline} ${slide.body ?? ''}`.toLocaleLowerCase()
   return /\b(follow|subscribe|save|share|swipe|comment|learn more|read more|visit|sign up|join us)\b/.test(copy)
@@ -856,14 +884,7 @@ export async function loadHtmlCarouselContext(
       kind,
       ...(isEndCard ? { styleArchetypeRole: 'close_cta' as const } : {}),
       dateLabel: formatCarouselReferenceDate(sourceDate, dateBadge),
-      eyebrow: text(content.eyebrow) || (
-        kind === 'cover' || isEndCard ? undefined
-          : kind === 'receipt' ? 'The receipt'
-            : kind === 'decode' ? 'Why it matters'
-              : kind === 'close' ? 'The takeaway'
-                : 'What happened'
-      ),
-      headline: text(content.headline) || (index === 0 ? text(news.title) : `Update ${index + 1}`),
+      ...storedSlideCopy(content, { isCover: index === 0, articleTitle: news.title }),
       highlightPhrase: text(content.highlight_phrase) || text(content.accent_text) || undefined,
       body: text(content.body) || text(content.caption) || text(content.description),
       attribution: text(content.credit) || text(content.attribution),

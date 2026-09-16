@@ -535,11 +535,12 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     // topmost measured box, because `margins.top` is derived from a union that includes the
     // headline itself, leaving `headline.box.y - safeArea.y === 0`.
     //
-    // Every non-cover slide is given an eyebrow by default ("What happened", "Why it matters",
-    // "The takeaway" — `render-html-carousel.ts`), and before ENG-416 the compositor always painted
-    // it above the headline box. Treating "no strip" as "no eyebrow" therefore deleted visible
-    // copy. Fall back to that legacy placement instead, and still record the placement so the
-    // audit reports the overlap rather than the render hiding it.
+    // Before ENG-416 the compositor always painted the eyebrow above the headline box, so treating
+    // "no strip" as "no eyebrow" deleted visible copy. (Until ENG-685 every non-cover slide
+    // carried a renderer-invented one; now an eyebrow is only what the copy pass stored, but a
+    // stored one must still not vanish on a layout with no measured strip.) Fall back to that
+    // legacy placement instead, and still record the placement so the audit reports the overlap
+    // rather than the render hiding it.
     const eyebrowSlot = rawEyebrowSlot?.presence === 'forbidden' ? undefined : rawEyebrowSlot
     if (eyebrow) {
       const eyebrowSize = eyebrowSlot?.typography.sizePx ?? 23
