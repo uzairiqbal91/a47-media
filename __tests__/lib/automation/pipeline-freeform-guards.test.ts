@@ -139,8 +139,10 @@ describe('generateContentForRun free-form guards (#369)', () => {
     expect(body).toMatch(/CONTENT_LANGUAGE_NAMES\[recordedLanguage\]/)
     // Bounded by the one seam helper, with the cover / end-card rule inside it.
     expect(body).toMatch(/const eyebrow = carouselEyebrowForPosition\(\{[\s\S]*?position: index \+ 1,[\s\S]*?endCard,[\s\S]*?\}\)/)
-    // Stored on both halves of the slide row, where the renderer already reads `content.eyebrow`.
-    expect(body).toMatch(/source_content: \{\s*eyebrow,/)
+    // Stored on both halves of the slide row: the writer's raw value on `source_content` (so a
+    // refused label can be told from an absent one) and the sanitised value on `content`, where
+    // the renderer already reads it.
+    expect(body).toMatch(/source_content: \{\s*eyebrow: writerEyebrow,/)
     expect(body).toMatch(/content: \{\s*eyebrow,/)
     // And NOT in the slop-filter field list: the positional reads keep their stride of two.
     expect(body).toMatch(/\{ value: String\(s\.headline \?\? ''\), charCap: CAROUSEL_HEADLINE_CAP \},\s*\{ value: String\(s\.body \?\? ''\), charCap: CAROUSEL_BODY_CAP \},\s*\]\)/)

@@ -1360,6 +1360,10 @@ ${selectedStyleRule}
         totalSlides: slideCount,
         endCard,
       })
+      // What the writer actually returned, bounded but unsanitised, so a label the rule refused can
+      // be told from one the writer never wrote. The first post-deploy deck (2026-09-16 14:33 UTC,
+      // a three-myths explainer) stored '' on every slide and nothing recorded why.
+      const writerEyebrow = typeof generated.eyebrow === 'string' ? generated.eyebrow.trim().slice(0, 120) : ''
       const prepared = await prepareCarouselCopyForSlots({
         source,
         position: index + 1,
@@ -1376,7 +1380,7 @@ ${selectedStyleRule}
       slides.push({
         position: index + 1,
         source_content: {
-          eyebrow,
+          eyebrow: writerEyebrow,
           headline: prepared.source.headline,
           highlight_phrase: prepared.source.highlightPhrase,
           body: prepared.source.body,
