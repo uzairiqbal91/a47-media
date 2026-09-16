@@ -3,9 +3,11 @@ import {
   CAROUSEL_SAFE_AREA_CONTRACT_VERSION,
   DEFAULT_CAROUSEL_LOGO_BOX,
   DEFAULT_CAROUSEL_SAFE_MARGINS,
+  GPT_IMAGE_PROVIDER_ASPECT,
   clampBoxToCarouselSafeArea,
   deriveCarouselCopyBudget,
   planCarouselSlotFit,
+  projectSafeMarginsOntoProviderCanvas,
   resolveCarouselCopyLanguage,
   resolveCarouselSafeAreaContract,
 } from '@/lib/content/carousel-safe-areas'
@@ -531,5 +533,56 @@ describe('language and long-copy budgets end to end', () => {
     expect(contract.slots.body.presence).toBe('required')
     expect(plan.action).toBe('rewrite')
     expect(plan.truncated).toBe(true)
+  })
+})
+
+describe('projectSafeMarginsOntoProviderCanvas (ENG-711)', () => {
+  const canvas = { width: 1080, height: 1350 }
+
+  it('a 3:4 provider canvas is 1440 tall at 1080 wide and loses 45 px top and bottom to the crop', () => {
+    const projected = projectSafeMarginsOntoProviderCanvas({
+      margins: DEFAULT_CAROUSEL_SAFE_MARGINS,
+      canvas,
+      providerAspect: GPT_IMAGE_PROVIDER_ASPECT,
+    })
+    expect(projected.canvasPx).toEqual({ width: 1080, height: 1440 })
+    expect(projected.cropPx).toBe(45)
+    expect(projected.cropShare).toBe(0.03125)
+  })
+
+  it('the vertical margins carry the crop plus the contract margin scaled to the kept height', () => {
+    const projected = projectSafeMarginsOntoProviderCanvas({
+      margins: DEFAULT_CAROUSEL_SAFE_MARGINS,
+      canvas,
+      providerAspect: GPT_IMAGE_PROVIDER_ASPECT,
+    })
+    // 1/32 (crop) + 0.05 × 15/16 (the 4:5 margin, on the taller canvas) = 0.078125 → 112.5 px of 1440.
+    expect(projected.margins.top).toBe(0.078125)
+    expect(projected.margins.bottom).toBe(0.078125)
+    // After the crop: 112.5 − 45 = 67.5 px of the delivered 1350 — the 5% the contract promised.
+    expect(projected.margins.top * 1440 - projected.cropPx).toBeCloseTo(0.05 * 1350, 5)
+    // Width is unchanged, so are the side margins.
+    expect(projected.margins.left).toBe(DEFAULT_CAROUSEL_SAFE_MARGINS.left)
+    expect(projected.margins.right).toBe(DEFAULT_CAROUSEL_SAFE_MARGINS.right)
+  })
+
+  it('a reference-measured margin is inflated additively, never replaced', () => {
+    const projected = projectSafeMarginsOntoProviderCanvas({
+      margins: { top: 0.025, right: 0.03, bottom: 0.12, left: 0.03 },
+      canvas,
+      providerAspect: GPT_IMAGE_PROVIDER_ASPECT,
+    })
+    expect(projected.margins.top).toBe(0.054688)
+    expect(projected.margins.bottom).toBe(0.14375)
+    expect(projected.margins.right).toBe(0.03)
+  })
+
+  it('a provider that paints 4:5 exactly gets the contract back unchanged with no crop', () => {
+    const projected = projectSafeMarginsOntoProviderCanvas({
+      margins: DEFAULT_CAROUSEL_SAFE_MARGINS,
+      canvas,
+      providerAspect: { width: 4, height: 5 },
+    })
+    expect(projected).toEqual({ canvasPx: canvas, margins: DEFAULT_CAROUSEL_SAFE_MARGINS, cropPx: 0, cropShare: 0 })
   })
 })

@@ -644,6 +644,64 @@ export function resolveCarouselSafeAreaContract(params: {
 }
 
 /**
+ * ENG-711 — the canvas a provider ACTUALLY paints on, when it cannot paint 4:5.
+ *
+ * GPT Image has no 4:5; the provider boundary sends 3:4 and the renderer centre-crops the result
+ * to 1080x1350 (`render-ai-reference-carousel.ts`). A 3:4 image scaled to 1080 wide is 1440 tall,
+ * so the crop removes 45 px from the top AND the bottom of whatever the model painted — while the
+ * prompt was describing a 1080x1350 canvas with 54 px margins that the model never had. A model
+ * that kept the promised 5% on its own canvas was left with ~13 px after the crop; measured over
+ * seven days (2026-09-10 → 16, 343 slides), 35% had text inside the bottom margin and 15% had a
+ * word cut through.
+ *
+ * This projects the contract's margins onto the taller provider canvas so that, AFTER the crop, the
+ * text lands inside the contract: each vertical margin becomes the crop share plus the contract
+ * margin scaled to the shorter height. The contract itself is untouched — the compositor, the audit
+ * and every export still read one boundary; only the sentence sent to a provider changes.
+ *
+ * A provider whose canvas is not taller than the target (Seedream paints 1080x1350 exactly) gets the
+ * contract back unchanged with a zero crop — the projection is the identity, and a prompt built for
+ * GPT Image that lands on a Seedream fallback is merely a little conservative, never wrong.
+ */
+export const GPT_IMAGE_PROVIDER_ASPECT = { width: 3, height: 4 } as const
+
+export interface ProviderCanvasProjection {
+  /** The provider canvas in pixels at the target's width (1080x1440 for 3:4). */
+  canvasPx: { width: number; height: number }
+  /** Margins expressed as fractions of the PROVIDER canvas. */
+  margins: CarouselSafeAreaContract['margins']
+  /** Rows removed from each of the top and bottom by the centre crop, in provider pixels. */
+  cropPx: number
+  /** The same crop as a fraction of the provider height. */
+  cropShare: number
+}
+
+export function projectSafeMarginsOntoProviderCanvas(params: {
+  margins: CarouselSafeAreaContract['margins']
+  canvas: { width: number; height: number }
+  providerAspect: { width: number; height: number }
+}): ProviderCanvasProjection {
+  const { margins, canvas, providerAspect } = params
+  const providerHeight = Math.round((canvas.width * providerAspect.height) / providerAspect.width)
+  if (providerHeight <= canvas.height) {
+    return { canvasPx: { ...canvas }, margins: { ...margins }, cropPx: 0, cropShare: 0 }
+  }
+  const heightShare = canvas.height / providerHeight
+  const cropShare = (1 - heightShare) / 2
+  return {
+    canvasPx: { width: canvas.width, height: providerHeight },
+    margins: {
+      top: round6(cropShare + margins.top * heightShare),
+      bottom: round6(cropShare + margins.bottom * heightShare),
+      left: margins.left,
+      right: margins.right,
+    },
+    cropPx: Math.round(cropShare * providerHeight),
+    cropShare: round6(cropShare),
+  }
+}
+
+/**
  * Resolve an arbitrary box — a detection rectangle, a legacy default — onto the same geometry the
  * renderer used. Exporters call this so an editable text box can never be a broad OCR rectangle
  * covering the artwork.

@@ -185,6 +185,10 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
       })
       expect(call[0].prompt).toContain('STYLE controls visual language only')
       expect(call[0].prompt).not.toContain('STRUCTURED GUIDANCE')
+      // ENG-711 — GPT Image paints 3:4 and the renderer crops to 4:5; the prompt must say so and
+      // state margins that survive the crop, not the 1080x1350 canvas the model never has.
+      expect(call[0].prompt).toContain('3:4 portrait, 1080 x 1440 pixels')
+      expect(call[0].prompt).toContain('113px from the top, 54px from the right, 113px from the bottom')
     }
     expect(maxInFlight).toBeLessThanOrEqual(CAROUSEL_AI_MAX_CONCURRENCY)
     expect(maxInFlight).toBeGreaterThan(1)
@@ -208,6 +212,8 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
         generation_strategy: 'raw_reference_first',
         guidance_mode: 'raw',
         requested_model: 'gpt-image-2',
+        // ENG-711 — what the normalization cut, on the record.
+        slides: expect.arrayContaining([expect.objectContaining({ provider_aspect: '3:4', crop_px: 45 })]),
       }),
     })
   })

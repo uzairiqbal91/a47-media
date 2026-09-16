@@ -7,7 +7,13 @@ import {
   buildCarouselAiReferencePrompt,
   CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION,
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
+  type CarouselAiProviderCanvas,
 } from '@/lib/content/carousel-ai-reference-prompt'
+import { isGptImageModelId } from '@/lib/ai/ai-image-models'
+import {
+  GPT_IMAGE_PROVIDER_ASPECT,
+  projectSafeMarginsOntoProviderCanvas,
+} from '@/lib/content/carousel-safe-areas'
 import {
   buildCarouselReferenceManifests,
   carouselBrandIsolationReasonCodes,
@@ -42,6 +48,30 @@ import {
 
 const WIDTH = 1080
 const HEIGHT = 1350
+
+/**
+ * ENG-711 — the canvas a model really paints on, so the prompt's safe area is stated for THAT canvas.
+ *
+ * GPT Image has no 4:5: `openrouter.ts` sends 3:4 and the `.resize(..., { fit: 'cover' })` below
+ * centre-crops the result to 1080x1350 — 45 rows off the top and 45 off the bottom of whatever was
+ * painted. The prompt used to describe a 1080x1350 canvas with 54 px margins that the model never
+ * had, and 35% of a week's slides (343 measured, 2026-09-10 → 16) ended with text inside the bottom
+ * margin, 15% cut through. Seedream paints 1080x1350 exactly and gets no projection.
+ */
+function providerCanvasFor(model: string): CarouselAiProviderCanvas | undefined {
+  return isGptImageModelId(model) ? { aspect: GPT_IMAGE_PROVIDER_ASPECT } : undefined
+}
+
+/** What the crop below removes for a given model, recorded per slide so a reviewer can see it. */
+function cropPxFor(model: string): number {
+  const providerCanvas = providerCanvasFor(model)
+  if (!providerCanvas) return 0
+  return projectSafeMarginsOntoProviderCanvas({
+    margins: { top: 0, right: 0, bottom: 0, left: 0 },
+    canvas: { width: WIDTH, height: HEIGHT },
+    providerAspect: providerCanvas.aspect,
+  }).cropPx
+}
 // Five bounded workers keep even the 20-slide input ceiling inside a 300s request while avoiding
 // an unbounded provider burst. Each worker reuses the shared generated-graphic ladder below.
 
@@ -232,12 +262,14 @@ export async function renderAiReferenceCarouselForRun(params: {
                   input: context.input,
                   slide,
                   manifest,
+                  providerCanvas: providerCanvasFor(requestedModel),
                 })
               : buildCarouselAiReferencePrompt({
                   input: context.input,
                   slide,
                   manifest,
                   guidance,
+                  providerCanvas: providerCanvasFor(requestedModel),
                 }),
             model: requestedModel,
             aspectRatio: '4:5',
@@ -257,6 +289,8 @@ export async function renderAiReferenceCarouselForRun(params: {
             resolution: '1K',
           })
           models.add(result.model)
+          // ENG-711 — for a 3:4 provider this centre crop removes `cropPxFor(model)` rows top and
+          // bottom; the prompt above was built for that canvas, so the safe area survives the crop.
           const png = await sharp(result.bytes)
             .resize(WIDTH, HEIGHT, { fit: 'cover', position: 'centre' })
             .png()
@@ -304,6 +338,11 @@ export async function renderAiReferenceCarouselForRun(params: {
             ...(guidance ? { guidance_contract: guidance } : {}),
             ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
             reference_mode: referenceMode,
+            // ENG-711 — the canvas the painting model was given and what the normalization cut.
+            provider_aspect: providerCanvasFor(result.model)
+              ? `${GPT_IMAGE_PROVIDER_ASPECT.width}:${GPT_IMAGE_PROVIDER_ASPECT.height}`
+              : '4:5',
+            crop_px: cropPxFor(result.model),
           }
         } catch (error) {
           // ENG-615 — the image model refused this slide (safety) or failed to render it (timeout,

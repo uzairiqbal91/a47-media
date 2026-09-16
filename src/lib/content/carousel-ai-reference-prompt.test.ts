@@ -7,6 +7,7 @@ import {
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
 } from '@/lib/content/carousel-ai-reference-prompt'
 import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
+import { GPT_IMAGE_PROVIDER_ASPECT } from '@/lib/content/carousel-safe-areas'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 
 describe('AI-reference carousel prompt', () => {
@@ -461,6 +462,49 @@ describe('a blank end card reaches the picture model blank (ENG-685 / ENG-686)',
     expect(prompt).not.toContain('Headline:')
     expect(prompt).not.toContain('Eyebrow:')
     expect(prompt).not.toContain('Update 5')
+  })
+})
+
+describe('the safe area is stated for the canvas the provider really paints (ENG-711)', () => {
+  // GPT Image paints 3:4; the renderer centre-crops it to 4:5, 45 rows off the top and the bottom.
+  // The prompt used to promise a 1080x1350 canvas with 54 px margins that the model never had —
+  // measured 2026-09-10 → 16: 35% of slides with text inside the bottom margin, 15% cut through.
+  const providerCanvas = { aspect: GPT_IMAGE_PROVIDER_ASPECT }
+  const noRefs: CarouselReferenceManifest = { version: 1, slidePosition: 1, entries: [] }
+
+  it('the raw prompt names the 3:4 canvas, the trim, and margins that survive the crop', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: noRefs, providerCanvas })
+    expect(prompt).toContain('3:4 portrait, 1080 x 1440 pixels')
+    expect(prompt).toContain('the top 45px and the bottom 45px of your canvas are trimmed after you paint')
+    expect(prompt).toContain('will be TRIMMED after you paint; the margins below already include those rows')
+    // 1/32 + 0.05 × 15/16 = 0.078125 of 1440 = 112.5 → ceil 113; the sides stay 54.
+    expect(prompt).toContain('at least 113px from the top, 54px from the right, 113px from the bottom and 54px from the left edge')
+    expect(prompt).not.toContain('1080 x 1350 pixels (4:5 portrait)')
+  })
+
+  it('the structured prompt says the same thing and keeps STRUCTURED GUIDANCE on the delivered canvas', () => {
+    const prompt = buildCarouselAiReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: noRefs, providerCanvas })
+    expect(prompt).toContain('Your canvas is 1080 x 1440 pixels (3:4). The top 45px and the bottom 45px are TRIMMED after you paint')
+    expect(prompt).toContain('STRUCTURED GUIDANCE below is stated on that delivered canvas')
+    expect(prompt).toContain('113px top, 54px right, 113px bottom and 54px left on YOUR canvas, the trimmed rows included')
+    expect(prompt).toContain('in normalized coordinates of the delivered canvas')
+  })
+
+  it('without a provider canvas both prompts are exactly what they were', () => {
+    const raw = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: noRefs })
+    expect(raw).toContain('at 1080 x 1350 pixels (4:5 portrait).')
+    expect(raw).not.toContain('TRIMMED')
+    const structured = buildCarouselAiReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: noRefs })
+    expect(structured).toContain('- The canvas is 1080 x 1350 pixels.')
+    expect(structured).not.toContain('TRIMMED')
+  })
+
+  it('a provider that paints 4:5 exactly gets the unchanged wording too', () => {
+    const raw = buildCarouselAiRawReferencePrompt({
+      input: baseInput(), slide: baseSlide(), manifest: noRefs, providerCanvas: { aspect: { width: 4, height: 5 } },
+    })
+    expect(raw).toContain('at 1080 x 1350 pixels (4:5 portrait).')
+    expect(raw).not.toContain('TRIMMED')
   })
 })
 
