@@ -229,3 +229,9 @@ export const BRAND_SECTION_META: Record<'voice' | 'rules' | 'look' | 'sound', { 
   look: { title: 'Look', lede: 'Colours, typefaces, logo, watermark.' },
   sound: { title: 'Sound', lede: 'The voice that narrates, and how video looks.' },
 }
+
+/** ENG-634 — Look is empty. Do not imply they must post or add Instagram first. */
+export const LOOK_UNSET_HEADLINE = 'Nothing saved yet.'
+export const LOOK_UNSET_DETAIL =
+  'Set colours, upload a logo, or add their website or Instagram and we will read the rest.'
+export const LOOK_HAND_SET_DETAIL = 'Set in Brand Setup.'

@@ -9,6 +9,9 @@ import { deriveBrandSetupStatus, type BrandSetupStatusInput } from '@/lib/client
 import type { RulesReviewState } from '@/lib/clients/rules-review-state'
 import type { BrandSoundSummary } from '@/lib/clients/brand-setup-summary'
 import {
+  LOOK_HAND_SET_DETAIL,
+  LOOK_UNSET_DETAIL,
+  LOOK_UNSET_HEADLINE,
   RULES_NEVER_REVIEWED,
   RULES_REGENERATED_SINCE_REVIEW,
   RULES_REVIEW_UNKNOWN,
@@ -35,6 +38,8 @@ function input(overrides: Partial<BrandSetupStatusInput> = {}): BrandSetupStatus
     visualIdentity: null,
     logoUrl: null,
     websiteUrl: null,
+    colorOverrides: null,
+    hasUploadedLogo: false,
     sound: SOUND_EMPTY,
     ...overrides,
   }
@@ -133,10 +138,11 @@ describe('Rules — reads the same state the Rules screen renders', () => {
 })
 
 describe('Look', () => {
-  it('is unset when nothing was read', () => {
+  it('is unset when nothing was saved, and does not demand a scrape first', () => {
     const s = section(deriveBrandSetupStatus(input()), 'look')
     expect(s.state).toBe('unset')
-    expect(s.headline).toMatch(/Nothing read yet/)
+    expect(s.headline).toBe(LOOK_UNSET_HEADLINE)
+    expect(s.detail).toBe(LOOK_UNSET_DETAIL)
   })
 
   it('is set on a logo alone, and names what it found', () => {
@@ -162,6 +168,59 @@ describe('Look', () => {
       'look',
     )
     expect(s.headline).toBe('Montserrat · Source Serif · 3 colours')
+  })
+
+  it('is set from hand-set colours with no scrape', () => {
+    const s = section(
+      deriveBrandSetupStatus(input({ colorOverrides: { primary: '#df5216', text: '#171717' } })),
+      'look',
+    )
+    expect(s.state).toBe('set')
+    expect(s.headline).toBe('2 colours')
+    expect(s.detail).toBe(LOOK_HAND_SET_DETAIL)
+  })
+
+  it('is set from an uploaded logo with no website-read logo', () => {
+    const s = section(deriveBrandSetupStatus(input({ hasUploadedLogo: true })), 'look')
+    expect(s.state).toBe('set')
+    expect(s.headline).toBe('logo')
+    expect(s.detail).toBe(LOOK_HAND_SET_DETAIL)
+  })
+
+  it('is set from Cover / Content / Ending assignments with no scrape', () => {
+    const s = section(
+      deriveBrandSetupStatus(
+        input({
+          visualIdentity: {
+            style_reference_assignments: [
+              { asset_id: 'a', slide_class: 'cover' },
+              { asset_id: 'b', slide_class: 'content' },
+              { asset_id: 'c', slide_class: 'closing' },
+            ],
+          } as never,
+        }),
+      ),
+      'look',
+    )
+    expect(s.state).toBe('set')
+    expect(s.headline).toBe('styles')
+    expect(s.detail).toBe(LOOK_HAND_SET_DETAIL)
+  })
+
+  it('keeps scrape copy when a website read sits alongside hand-set colours', () => {
+    const s = section(
+      deriveBrandSetupStatus(
+        input({
+          logoUrl: 'https://x/logo.png',
+          websiteUrl: 'https://www.takafulemarat.com',
+          colorOverrides: { primary: '#df5216' },
+        }),
+      ),
+      'look',
+    )
+    expect(s.state).toBe('set')
+    expect(s.headline).toBe('1 colour · logo')
+    expect(s.detail).toBe('Read from takafulemarat.com.')
   })
 })
 

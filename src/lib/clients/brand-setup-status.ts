@@ -1,7 +1,11 @@
 import type { RulesReviewState } from './rules-review-state'
 import type { BrandSoundSummary } from './brand-setup-summary'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
+import type { BrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 import {
+  LOOK_HAND_SET_DETAIL,
+  LOOK_UNSET_DETAIL,
+  LOOK_UNSET_HEADLINE,
   RULES_NEVER_REVIEWED,
   RULES_REBUILDING,
   RULES_REGENERATED_SINCE_REVIEW,
@@ -59,6 +63,13 @@ export interface BrandSetupStatusInput {
   /** The logo the website read persisted. */
   logoUrl: string | null
   websiteUrl: string | null
+  /**
+   * ENG-634 — operator colour roles from Brand Colors. Status only; generation is ENG-473.
+   * Null / empty means none saved.
+   */
+  colorOverrides: BrandColorOverrides | null
+  /** ENG-634 — a usable `brand_kit_assets` row with `kind = logo`. Not `website_signal.logoUrl`. */
+  hasUploadedLogo: boolean
   /** Null when the read failed — the Sound card must not claim "not set" over a failed read. */
   sound: BrandSoundSummary | null
 }
@@ -67,7 +78,7 @@ export function deriveBrandSetupStatus(input: BrandSetupStatusInput): BrandSetup
   const sections: BrandSetupStatus['sections'] = [
     voiceStatus(input.masterLens, input.live),
     rulesStatus(input.rulesReview),
-    lookStatus(input.visualIdentity, input.logoUrl, input.websiteUrl),
+    lookStatus(input),
     soundStatus(input.sound),
   ]
   return {
@@ -171,39 +182,64 @@ function writingRulesStatus(w: RulesReviewState['writingRules']): BrandSectionSt
   }
 }
 
-function lookStatus(
-  visual: VisualIdentity | null,
-  logoUrl: string | null,
-  websiteUrl: string | null,
-): BrandSectionStatus {
+function lookStatus(input: BrandSetupStatusInput): BrandSectionStatus {
+  const visual = input.visualIdentity
+  const logoUrl = input.logoUrl
+  const websiteUrl = input.websiteUrl
   const fonts = visual?.website_signal?.fonts ?? []
   const palette = visual?.palette ?? []
-  const hasAnything =
+  const overrideCount = countColorOverrides(input.colorOverrides)
+  const scraped =
     Boolean(logoUrl) ||
     palette.length > 0 ||
     fonts.length > 0 ||
     Boolean(visual?.typography || visual?.mood || visual?.composition || visual?.photography_style)
+  const styled = styleAssignmentCount(visual) > 0
+  const handed = overrideCount > 0 || input.hasUploadedLogo || styled
 
-  if (!hasAnything) {
+  if (!scraped && !handed) {
     return {
       id: 'look',
       state: 'unset',
-      headline: 'Nothing read yet.',
-      detail: 'Add their website or Instagram and we will read their colours, typefaces and logo.',
+      headline: LOOK_UNSET_HEADLINE,
+      detail: LOOK_UNSET_DETAIL,
     }
   }
 
   const parts: string[] = []
   if (fonts.length > 0) parts.push(fonts.slice(0, 2).join(' · '))
   if (palette.length > 0) parts.push(`${palette.length} colour${palette.length === 1 ? '' : 's'}`)
-  if (logoUrl) parts.push('logo')
+  else if (overrideCount > 0) parts.push(`${overrideCount} colour${overrideCount === 1 ? '' : 's'}`)
+  if (logoUrl || input.hasUploadedLogo) parts.push('logo')
+  if (styled && !scraped) parts.push('styles')
 
   return {
     id: 'look',
     state: 'set',
-    headline: parts.join(' · ') || 'Read.',
-    detail: websiteUrl ? `Read from ${hostOf(websiteUrl)}.` : 'Read from their sources.',
+    headline: parts.join(' · ') || (scraped ? 'Read.' : 'Set.'),
+    detail: scraped
+      ? websiteUrl
+        ? `Read from ${hostOf(websiteUrl)}.`
+        : 'Read from their sources.'
+      : LOOK_HAND_SET_DETAIL,
   }
+}
+
+function countColorOverrides(overrides: BrandColorOverrides | null): number {
+  if (!overrides) return 0
+  return Object.values(overrides).filter((value) => typeof value === 'string' && value.length > 0).length
+}
+
+/**
+ * Cover / Content / Ending roles live on the jsonb blob as `style_reference_assignments`
+ * (not on the Zod schema). Selected asset ids are the typed field.
+ */
+function styleAssignmentCount(visual: VisualIdentity | null): number {
+  if (!visual) return 0
+  const ids = visual.style_reference_asset_ids?.length ?? 0
+  const raw = (visual as { style_reference_assignments?: unknown }).style_reference_assignments
+  const assigned = Array.isArray(raw) ? raw.length : 0
+  return Math.max(ids, assigned)
 }
 
 function soundStatus(sound: BrandSoundSummary | null): BrandSectionStatus {
