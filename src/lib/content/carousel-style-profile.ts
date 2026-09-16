@@ -15,6 +15,8 @@ import {
   type CarouselSemanticPalette,
 } from '@/lib/content/carousel-semantic-palette'
 import {
+  MAX_OBSERVED_RUN_CHARS,
+  MAX_OBSERVED_TEXT_CHARS,
   referenceBackgroundTreatmentSchema,
   referenceCarouselAnalysisSchema,
 } from '@/lib/content/eval/carousel-reference-analysis'
@@ -205,7 +207,7 @@ export const carouselTextColorSemanticsSchema = z.object({
   confidence: z.number().min(0).max(1),
   /** Pixel evidence only. These words are retained for audit and never reused as copy. */
   observedRuns: z.array(z.object({
-    text: z.string().min(1).max(300),
+    text: z.string().min(1).max(MAX_OBSERVED_RUN_CHARS),
     color: z.string().regex(/^#[0-9a-f]{6}$/i),
     role: z.enum(['base', 'emphasis']),
   })).max(16).default([]),
@@ -340,7 +342,7 @@ const carouselReferenceSemanticElementSchema = z.object({
   ]),
   intent: z.enum(['identify', 'inform', 'qualify', 'promote', 'act', 'attribute']).optional(),
   entityType: z.enum(['person', 'organization', 'product', 'event', 'place']).optional(),
-  observedText: z.string().max(500).optional(),
+  observedText: z.string().max(MAX_OBSERVED_TEXT_CHARS).optional(),
   canonicalValue: z.string().max(300).optional(),
   relations: z.array(z.object({
     type: z.enum([
