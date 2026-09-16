@@ -314,6 +314,25 @@ const TAVILY_ENDPOINT = 'https://api.tavily.com/search'
  *  unbounded latency under the 120s route budget. A timeout aborts to `null` → the Grok fallback. */
 const TAVILY_TIMEOUT_MS = 8_000
 
+/**
+ * ENG-704 — the research path's own ceiling, and why it is not the shared 8 s.
+ *
+ * Measured 2026-09-16 19:08 UTC, the exact news request (`search_depth: advanced`,
+ * `include_raw_content`, dated window): a FRESH query answered in 7.1–13.8 s (5 of 6 over 8 s,
+ * English included); the same query moments later, from Tavily's cache, in 0.3–1.6 s. Under the 8 s
+ * ceiling a fresh query — which every research call is — was reported `unavailable`, and
+ * `unavailable` is the one status the ladder must not widen on (ENG-335: a DOWN provider), so the
+ * run fell straight to the Grok fallback and its two social candidates. Four of four `research_topic`
+ * calls on Berita KS that evening ended "temporarily unavailable" or "no reliable source" for topics
+ * Berita Harian, Sinar Harian, FMT and Bernama had all covered.
+ *
+ * 20 s clears the slowest measured fresh answer with margin and sits well inside the callers' caps
+ * (agent tool 180 s, Studio route 120 s). Paired with ONE retry on timeout (`retryOnTimeout`): the
+ * retry lands on the cache. Brand deep-research (`searchWeb`) keeps the 8 s and no retry — it fans
+ * out across many queries within a budget this does not model.
+ */
+export const RESEARCH_TAVILY_TIMEOUT_MS = 20_000
+
 /** The shipped result count for every ordinary search. Named so the refill's larger ask below reads
  *  as a deliberate deviation from a baseline rather than as two unrelated magic numbers. */
 const TAVILY_DEFAULT_MAX_RESULTS = 8
@@ -401,6 +420,17 @@ interface TavilySearchOptions {
    * full verify pass and the quality gate.
    */
   maxResults?: number
+  /**
+   * ENG-704 — per-caller request ceiling. Omitted keeps `TAVILY_TIMEOUT_MS`, so the brand-research
+   * request is byte-for-byte and second-for-second what it was.
+   */
+  timeoutMs?: number
+  /**
+   * ENG-704 — retry ONCE when the request itself times out (not on a non-2xx, not on a transport
+   * error, not on an empty window). A timed-out first attempt has usually primed Tavily's cache, so
+   * the second answers in ~1 s; without it a slow first answer is indistinguishable from an outage.
+   */
+  retryOnTimeout?: boolean
 }
 
 /**
@@ -457,22 +487,31 @@ export async function tavilySearchWithStatus(
 ): Promise<TavilySearchOutcome> {
   const key = process.env.TAVILY_API_KEY
   if (!key) return { sources: null, status: 'unavailable' }
+  const timeoutMs = options.timeoutMs ?? TAVILY_TIMEOUT_MS
+  const request = () => fetch(TAVILY_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      query,
+      search_depth: 'advanced',
+      max_results: options.maxResults ?? TAVILY_DEFAULT_MAX_RESULTS,
+      topic,
+      // Opt-in per caller — omit the key entirely when off so the brand-research request is byte-for-byte unchanged.
+      ...(options.includeRawContent ? { include_raw_content: true } : {}),
+      ...(options.startDate ? { start_date: options.startDate } : {}),
+    }),
+    // A slow Tavily must not stall the whole route — abort to `null` (→ Grok fallback) on timeout.
+    signal: AbortSignal.timeout(timeoutMs),
+  })
   try {
-    const resp = await fetch(TAVILY_ENDPOINT, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify({
-        query,
-        search_depth: 'advanced',
-        max_results: options.maxResults ?? TAVILY_DEFAULT_MAX_RESULTS,
-        topic,
-        // Opt-in per caller — omit the key entirely when off so the brand-research request is byte-for-byte unchanged.
-        ...(options.includeRawContent ? { include_raw_content: true } : {}),
-        ...(options.startDate ? { start_date: options.startDate } : {}),
-      }),
-      // A slow Tavily must not stall the whole route — abort to `null` (→ Grok fallback) on timeout.
-      signal: AbortSignal.timeout(TAVILY_TIMEOUT_MS),
-    })
+    let resp: Response
+    try {
+      resp = await request()
+    } catch (error) {
+      // ENG-704 — only a TIMEOUT earns the second attempt; anything else is the provider not answering.
+      if (!options.retryOnTimeout || !isTimeoutError(error)) throw error
+      resp = await request()
+    }
     if (!resp.ok) return { sources: null, status: 'unavailable' }
     const data = (await resp.json()) as {
       results?: Array<{
@@ -508,6 +547,11 @@ export async function tavilySearchWithStatus(
   } catch {
     return { sources: null, status: 'unavailable' }
   }
+}
+
+/** `AbortSignal.timeout` rejects with a DOMException named TimeoutError; Node's undici does the same. */
+function isTimeoutError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'TimeoutError'
 }
 
 /** True only for a syntactically valid http(s) URL — the model sometimes emits bare titles,
@@ -964,6 +1008,8 @@ export async function findVerifiedResearchSources(
       includeRawContent: true,
       ...(posture === 'current_news' ? { scoreFloor: RESEARCH_SCORE_FLOOR } : {}),
       startDate: windowStartDate(days, window.timezone, window.now),
+      timeoutMs: RESEARCH_TAVILY_TIMEOUT_MS,
+      retryOnTimeout: true,
     },
   )
 
@@ -1034,6 +1080,8 @@ export async function findVerifiedResearchSources(
           ...(posture === 'current_news' ? { scoreFloor: RESEARCH_SCORE_FLOOR } : {}),
           startDate: windowStartDate(atDays, window.timezone, window.now),
           maxResults: REFILL_MAX_RESULTS,
+          timeoutMs: RESEARCH_TAVILY_TIMEOUT_MS,
+          retryOnTimeout: true,
         },
       )
       : await searchAt(broaderDays)

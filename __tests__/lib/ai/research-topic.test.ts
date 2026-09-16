@@ -71,6 +71,7 @@ vi.mock('@/lib/ai/research-cache', async (importOriginal) => {
 import {
   researchTopicToArticle,
   tavilySearch,
+  tavilySearchWithStatus,
   searchWeb,
   buildSynthesisInput,
   buildSourceBlock,
@@ -1641,6 +1642,59 @@ describe('tavilySearch — relevance score (U1: capture Tavily\'s signal)', () =
     })
     expect(tavilyBody(fetchMock).include_raw_content).toBe(true)
     expect(sources![0].summary).toBe('FULL PARSED PAGE')
+    vi.unstubAllGlobals()
+  })
+})
+
+describe('tavilySearchWithStatus — one retry on a TIMEOUT, and only then (ENG-704)', () => {
+  const timeoutError = () => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+  const okResponse = () => ({
+    ok: true,
+    json: async () => ({ results: [{ title: 'A', url: 'https://a.example/1', content: 'snippet', score: 0.9 }] }),
+  })
+
+  it('retries once after a timeout when asked to, and the second answer wins', async () => {
+    process.env.TAVILY_API_KEY = 'tvly-test'
+    const fetchMock = vi.fn().mockRejectedValueOnce(timeoutError()).mockResolvedValueOnce(okResponse())
+    vi.stubGlobal('fetch', fetchMock)
+    const out = await tavilySearchWithStatus('x', 'news', { retryOnTimeout: true, timeoutMs: 20_000 })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(out.status).toBe('ok')
+    expect(out.sources?.map((s) => s.url)).toEqual(['https://a.example/1'])
+    vi.unstubAllGlobals()
+  })
+
+  it('does not retry when not asked — the brand path keeps its single attempt', async () => {
+    process.env.TAVILY_API_KEY = 'tvly-test'
+    const fetchMock = vi.fn().mockRejectedValueOnce(timeoutError()).mockResolvedValueOnce(okResponse())
+    vi.stubGlobal('fetch', fetchMock)
+    const out = await tavilySearchWithStatus('x', 'general')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(out.status).toBe('unavailable')
+    vi.unstubAllGlobals()
+  })
+
+  it('does not retry a transport error or a non-2xx — those are the provider not answering', async () => {
+    process.env.TAVILY_API_KEY = 'tvly-test'
+    const network = vi.fn().mockRejectedValueOnce(new TypeError('fetch failed')).mockResolvedValueOnce(okResponse())
+    vi.stubGlobal('fetch', network)
+    expect((await tavilySearchWithStatus('x', 'news', { retryOnTimeout: true })).status).toBe('unavailable')
+    expect(network).toHaveBeenCalledTimes(1)
+
+    const http = vi.fn().mockResolvedValueOnce({ ok: false, json: async () => ({}) }).mockResolvedValueOnce(okResponse())
+    vi.stubGlobal('fetch', http)
+    expect((await tavilySearchWithStatus('x', 'news', { retryOnTimeout: true })).status).toBe('unavailable')
+    expect(http).toHaveBeenCalledTimes(1)
+    vi.unstubAllGlobals()
+  })
+
+  it('a second timeout is an outage', async () => {
+    process.env.TAVILY_API_KEY = 'tvly-test'
+    const fetchMock = vi.fn().mockRejectedValueOnce(timeoutError()).mockRejectedValueOnce(timeoutError())
+    vi.stubGlobal('fetch', fetchMock)
+    const out = await tavilySearchWithStatus('x', 'news', { retryOnTimeout: true })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(out.status).toBe('unavailable')
     vi.unstubAllGlobals()
   })
 })
