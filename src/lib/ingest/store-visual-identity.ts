@@ -77,6 +77,7 @@ export async function storeVisualIdentityFromIngest(
           style_reference_slide_count?: unknown
           style_reference_complete?: unknown
           style_reference_kind?: unknown
+          style_reference_assignments?: unknown
           carousel_style_profile?: unknown
           website_signal?: unknown
         } | null
@@ -86,6 +87,10 @@ export async function storeVisualIdentityFromIngest(
     const selectedSlideCount = currentVisualIdentity?.style_reference_slide_count
     const selectedReferenceComplete = currentVisualIdentity?.style_reference_complete
     const selectedReferenceKind = currentVisualIdentity?.style_reference_kind
+    // The Cover/Content/Ending map travels with the selection. Dropping it here left the three
+    // role dropdowns blank after every scrape while the ids and kind survived (seen on prod
+    // 2026-09-16: `multi_seed_set` with no assignments).
+    const selectedAssignments = currentVisualIdentity?.style_reference_assignments
     const selectedProfile = currentVisualIdentity?.carousel_style_profile
     const websiteSignal = currentVisualIdentity?.website_signal
     const refreshedIdentity = {
@@ -104,6 +109,9 @@ export async function storeVisualIdentityFromIngest(
             : {}),
           ...(typeof selectedReferenceKind === 'string'
             ? { style_reference_kind: selectedReferenceKind }
+            : {}),
+          ...(Array.isArray(selectedAssignments)
+            ? { style_reference_assignments: selectedAssignments }
             : {}),
           ...(selectedProfile ? { carousel_style_profile: selectedProfile } : {}),
         }

@@ -1610,7 +1610,12 @@ export async function analyzeCarouselStyleReferenceBuffers(
         // this file's own sanitizer records its mis-measurements ("full bleed", neon #00ff00).
         {
           temperature: 0,
-          maxTokens: 5000,
+          // 12000, not 5000: `gemini-3.8-flash` spends 900–2,300 of the budget thinking before it
+          // writes, and the profile grows one referenceSequence entry per slide. Measured on prod
+          // 2026-09-16: a 3-image selection returned 4,890 of 5,000; a 5-slide Instagram carousel
+          // stopped at 4,900 with finish_reason `length`, so every carousel scan ≥5 slides failed
+          // with "Editable layout analysis failed". ~150 tok/s keeps 12k inside the timeout.
+          maxTokens: 12000,
           timeout: 180_000,
           model: GEMINI_FLASH_LATEST_MODEL,
           responseFormat: { type: 'json_object' },
@@ -1791,8 +1796,9 @@ export async function resolveCarouselStyleProfile(
         // Explicit Gemini for measurement — see the sibling call above.
         {
           temperature: 0,
-          maxTokens: 5000,
-          timeout: 120_000,
+          // Same budget and reason as the sibling measurement call above (2026-09-16).
+          maxTokens: 12000,
+          timeout: 180_000,
           model: GEMINI_FLASH_LATEST_MODEL,
           responseFormat: { type: 'json_object' },
         },

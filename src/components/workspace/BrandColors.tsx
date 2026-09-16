@@ -167,7 +167,7 @@ export function BrandColors({
               </div>
               {manual && (
                 <button type="button" onClick={() => useDetected(role)} className="text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
-                  Use detected {detected[role]}
+                  Use {detectedPalette.some(isBrandHex) ? 'detected' : 'default'} {detected[role]}
                 </button>
               )}
             </div>
