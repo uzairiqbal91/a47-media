@@ -131,6 +131,23 @@ describe('generateContentForRun free-form guards (#369)', () => {
     expect(body).toContain('const slideCount = styleContract.slideCount')
   })
 
+  it('ENG-688 — the carousel writer is asked for an OPTIONAL eyebrow, bounded and stored outside the slop-filter stride', () => {
+    // The label is a writer choice (empty allowed), never a fact, in the piece's language.
+    expect(body).toContain('"eyebrow": "OPTIONAL')
+    expect(body).toContain('eyebrow is OPTIONAL and usually empty')
+    expect(body).toContain('NEVER a fact: no numbers or digits')
+    expect(body).toMatch(/CONTENT_LANGUAGE_NAMES\[recordedLanguage\]/)
+    // Bounded by the one seam helper, with the cover / end-card rule inside it.
+    expect(body).toMatch(/const eyebrow = carouselEyebrowForPosition\(\{[\s\S]*?position: index \+ 1,[\s\S]*?endCard,[\s\S]*?\}\)/)
+    // Stored on both halves of the slide row, where the renderer already reads `content.eyebrow`.
+    expect(body).toMatch(/source_content: \{\s*eyebrow,/)
+    expect(body).toMatch(/content: \{\s*eyebrow,/)
+    // And NOT in the slop-filter field list: the positional reads keep their stride of two.
+    expect(body).toMatch(/\{ value: String\(s\.headline \?\? ''\), charCap: CAROUSEL_HEADLINE_CAP \},\s*\{ value: String\(s\.body \?\? ''\), charCap: CAROUSEL_BODY_CAP \},\s*\]\)/)
+    expect(body).toContain("carouselFiltered.values[index * 2]")
+    expect(body).toContain("carouselFiltered.values[index * 2 + 1]")
+  })
+
   it('free-form text still grounds in the selected angle and storyboard outline', () => {
     // The run pays for angle selection + an intent-aware storyboard before
     // content; the free-form branch must feed them in as optional guidance

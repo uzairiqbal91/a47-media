@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 import {
+  CAROUSEL_EYEBROW_MAX_CHARS,
+  CAROUSEL_EYEBROW_MAX_WORDS,
   END_CARD_NARRATIVE_JOB,
+  carouselEyebrowForPosition,
   compileCarouselGenerationCopyContracts,
   resolveCarouselCopySlots,
   evaluateCarouselCopyContract,
@@ -11,6 +14,7 @@ import {
   isCompleteCarouselProse,
   normalizeCarouselCopyForSlots,
   formatCarouselGenerationCopyContracts,
+  sanitizeCarouselEyebrow,
 } from '@/lib/content/carousel-copy-fit'
 import {
   DEFAULT_CAROUSEL_STYLE_PROFILE,
@@ -361,5 +365,56 @@ describe('resolveCarouselCopySlots', () => {
 
     expect(formatted).toMatch(/headline: .*at most \d+ characters/)
     expect(formatted).toMatch(/body: .*at most \d+ characters/)
+  })
+})
+
+describe('sanitizeCarouselEyebrow (ENG-688)', () => {
+  it('keeps a short signpost, in any language, trimmed of wrapping punctuation', () => {
+    expect(sanitizeCarouselEyebrow('The evidence')).toBe('The evidence')
+    expect(sanitizeCarouselEyebrow('Apa yang berlaku')).toBe('Apa yang berlaku')
+    expect(sanitizeCarouselEyebrow('  "Myth two:"  ')).toBe('Myth two')
+    expect(sanitizeCarouselEyebrow('The   fix —')).toBe('The fix')
+  })
+
+  it('stores nothing when the writer sent nothing, or not a string', () => {
+    expect(sanitizeCarouselEyebrow('')).toBe('')
+    expect(sanitizeCarouselEyebrow('   ')).toBe('')
+    expect(sanitizeCarouselEyebrow(undefined)).toBe('')
+    expect(sanitizeCarouselEyebrow(null)).toBe('')
+    expect(sanitizeCarouselEyebrow(42)).toBe('')
+  })
+
+  it('refuses a digit — a number on a slide is a claim no gate has seen', () => {
+    // The Saqib sleep piece: "34,000 people", "65°F". "Myth 2" goes too; the prompt asks for
+    // "Myth two", and the rule cannot tell a structural number from a statistic.
+    expect(sanitizeCarouselEyebrow('34,000 people')).toBe('')
+    expect(sanitizeCarouselEyebrow('65°F target')).toBe('')
+    expect(sanitizeCarouselEyebrow('Myth 2')).toBe('')
+    expect(sanitizeCarouselEyebrow('٣ mitos')).toBe('')
+  })
+
+  it('refuses anything longer than a signpost', () => {
+    expect(sanitizeCarouselEyebrow('What happened next in court')).toBe('')
+    expect(sanitizeCarouselEyebrow('a'.repeat(CAROUSEL_EYEBROW_MAX_CHARS + 1))).toBe('')
+    expect(sanitizeCarouselEyebrow('Why it matters')).toBe('Why it matters')
+    expect(CAROUSEL_EYEBROW_MAX_WORDS).toBe(3)
+  })
+})
+
+describe('carouselEyebrowForPosition (ENG-688)', () => {
+  it('never stores one on the cover or the brand end card, whatever the writer returned', () => {
+    expect(carouselEyebrowForPosition({ value: 'Breaking', position: 1, totalSlides: 5, endCard: false })).toBe('')
+    expect(carouselEyebrowForPosition({ value: 'Follow us', position: 5, totalSlides: 5, endCard: true })).toBe('')
+  })
+
+  it('keeps a story slide\'s label, including the last slide when it is not an end card', () => {
+    expect(carouselEyebrowForPosition({ value: 'The evidence', position: 3, totalSlides: 5, endCard: false })).toBe('The evidence')
+    expect(carouselEyebrowForPosition({ value: 'The takeaway', position: 5, totalSlides: 5, endCard: false })).toBe('The takeaway')
+    expect(carouselEyebrowForPosition({ value: 'The takeaway', position: 4, totalSlides: 5, endCard: true })).toBe('The takeaway')
+  })
+
+  it('applies the sanitiser on the slides that may carry one', () => {
+    expect(carouselEyebrowForPosition({ value: 'Myth 2', position: 2, totalSlides: 5, endCard: false })).toBe('')
+    expect(carouselEyebrowForPosition({ value: undefined, position: 2, totalSlides: 5, endCard: false })).toBe('')
   })
 })

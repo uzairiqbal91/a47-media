@@ -179,10 +179,13 @@ import {
 import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
 import type { CarouselSlideKind } from '@/lib/content/carousel-render-contract'
 import {
+  CAROUSEL_EYEBROW_MAX_WORDS,
+  carouselEyebrowForPosition,
   compileCarouselGenerationCopyContracts,
   formatCarouselGenerationCopyContracts,
   prepareCarouselCopyForSlots,
 } from '@/lib/content/carousel-copy-fit'
+import { CONTENT_LANGUAGE_NAMES } from '@/lib/i18n/content-languages'
 
 // How many slides each carousel spec produces (native path — no templates to count).
 const CAROUSEL_SLIDE_COUNTS: Record<string, number> = {
@@ -1222,6 +1225,13 @@ export async function generateContentForRun(
         : '- The selected carousel style is an exact structural contract: preserve its slide count and position-specific roles rather than inventing additional slides.'
       : '- No selected carousel supplies an exact position-by-position structure; use the approved brand guidance and storyboard.'
 
+    // ENG-688 — the eyebrow follows the piece's ONE language (ENG-447's resolver, already in hand
+    // as `recordedLanguage`), named outright when it is known so a Malay workspace never gets an
+    // English signpost over a Malay headline — ENG-687's failure, at the seam that can prevent it.
+    const eyebrowLanguageName = recordedLanguage ? CONTENT_LANGUAGE_NAMES[recordedLanguage] : undefined
+    const eyebrowLanguageRule = eyebrowLanguageName
+      ? `in ${eyebrowLanguageName} — the same language as the headline`
+      : 'in the same language as the headline'
     const copyPrompt = `
 Write a ${slideCount}-slide Instagram news carousel from this article.
 
@@ -1241,6 +1251,7 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 ${carouselFormatGuidance}## OUTPUT — return ONLY this JSON:
 {
   "slides": [ {
+    "eyebrow": "OPTIONAL: a 1-${CAROUSEL_EYEBROW_MAX_WORDS} word signpost above the headline, or an empty string",
     "headline": "copy that follows this position's exact headline contract",
     "highlight_phrase": "an exact 1-4 word substring of headline to render in the detected semantic emphasis colour",
     "body": "copy that follows this position's exact body contract"
@@ -1257,6 +1268,7 @@ Rules:
   : `The final slide completes the story;${referencesGovernCopy ? ' only make it a call to action when the selected reference style actually contains a CTA/outro.' : ' make it a call to action only when the story genuinely calls for one.'}`}
 ${selectedStyleRule}
 - Headlines are short and punchy; bodies are plain, factual, on-brand. No markdown, no emojis in headlines.
+- eyebrow is OPTIONAL and usually empty. Write one only when a short signpost genuinely helps the reader place the slide in the story — an explainer's "Myth two", a long deck's "The evidence" — and never as a routine. A short news deck may have none. 1-${CAROUSEL_EYEBROW_MAX_WORDS} words, ${eyebrowLanguageRule}. NEVER a fact: no numbers or digits (write "Myth two", not "Myth 2"), no names, dates or claims. Always an empty string on slide 1${endCard ? ` and on the brand end card (slide ${slideCount})` : ''}. Never the same eyebrow on two slides.
 - Every highlight_phrase must occur verbatim inside its headline and identify the new story's key entity, outcome, statistic, or action. Never choose filler and never reuse highlighted words from the style reference.
 - Follow every position's required, optional, and forbidden slots and word limits exactly.
 - Every body whose text mode is complete_prose must end as complete prose. Never truncate a claim or end on a dangling word such as "of", "to", "and", "with", or "for".
@@ -1338,6 +1350,16 @@ ${selectedStyleRule}
         highlightPhrase: String(generated.highlight_phrase ?? '').trim() || undefined,
         body: String(carouselFiltered.values[index * 2 + 1] ?? '').trim(),
       }
+      // ENG-688 — the eyebrow is bounded here, deterministically, and stays OUT of the slop-filter
+      // field list above: a three-word signpost has no prose for that filter to repair, and adding a
+      // third field per slide would change the `index * 2` stride every read of `values` depends
+      // on. The cover and the brand end card never carry one, whatever the writer returned.
+      const eyebrow = carouselEyebrowForPosition({
+        value: generated.eyebrow,
+        position: index + 1,
+        totalSlides: slideCount,
+        endCard,
+      })
       const prepared = await prepareCarouselCopyForSlots({
         source,
         position: index + 1,
@@ -1354,11 +1376,13 @@ ${selectedStyleRule}
       slides.push({
         position: index + 1,
         source_content: {
+          eyebrow,
           headline: prepared.source.headline,
           highlight_phrase: prepared.source.highlightPhrase,
           body: prepared.source.body,
         },
         content: {
+          eyebrow,
           headline: prepared.fitted.headline,
           highlight_phrase: prepared.fitted.highlightPhrase,
           body: prepared.fitted.body,
