@@ -77,4 +77,27 @@ describe('ImageModelSelector', () => {
 
     expect(screen.getByRole('listbox', { name: 'Image models' })).toHaveClass('rounded-2xl')
   })
+
+  it('groups models under provider headers and drops the provider text chip', () => {
+    render(<ImageModelSelector selectedModel="seedream" onSelect={vi.fn()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Choose image model' }))
+
+    expect(screen.getByRole('group', { name: 'BytePlus' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'OpenAI' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Google' })).toBeInTheDocument()
+
+    const options = screen.getAllByRole('option')
+    expect(options.map(option => option.getAttribute('aria-label'))).toEqual([
+      'Auto',
+      'Seedream 5.0',
+      'Seedream 5.0 Pro',
+      'GPT Image 2',
+      'GPT Image 2.5',
+      'Nano Banana Flash',
+      'Nano Banana Pro',
+    ])
+    expect(screen.getByRole('option', { name: 'GPT Image 2' })).not.toHaveTextContent('OpenAI')
+    expect(screen.getByRole('button', { name: 'Choose image model' })).not.toHaveTextContent('BytePlus')
+  })
 })
