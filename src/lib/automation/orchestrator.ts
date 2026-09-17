@@ -275,6 +275,8 @@ export interface RunComplianceOperationOutput {
 
 export interface RenderCarouselOperationInput extends PostContentOperationInput {
   isCarousel: boolean
+  /** ENG-616 — the caller's deadline (epoch ms) when it knows one; sizes the AI slide plan. */
+  deadlineAt?: number
 }
 
 export type ArtifactOperationOutput =
@@ -397,7 +399,7 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
         gatedForApproval: intake.created,
       }
     },
-    async renderCarousel({ runId, client, contentOutputId, isCarousel }) {
+    async renderCarousel({ runId, client, contentOutputId, isCarousel, deadlineAt }) {
       if (!isCarousel) return { runId, contentOutputId, skipped: true }
       const { data: run } = await client.from('runs').select('metadata').eq('id', runId).single()
       const intent = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)
@@ -407,6 +409,7 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
         client,
         method,
         imageModel: intent?.carouselImageModel,
+        deadlineAt,
       })
       if (render.ok) {
         console.log(`[Orchestrator] rendered ${render.rendered}/${render.total} carousel slides with ${method} for run ${runId}`)

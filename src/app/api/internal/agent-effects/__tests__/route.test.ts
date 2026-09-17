@@ -887,7 +887,13 @@ describe('executeAgentEffectCommand', () => {
       'operationKey',
       'state',
       'externalId',
+      // ENG-616 — the handler's honest deadline (the earlier of the lease end and the tool's
+      // client timeout from receipt): a number, not a credential.
+      'deadlineAt',
     ])
+    // …and it IS the claim lease's end (the fixture leases at "now"): a real instant, not a bound.
+    expect(typeof captured?.operation.deadlineAt).toBe('number')
+    expect(Math.abs((captured?.operation.deadlineAt as number) - Date.now())).toBeLessThan(60_000)
     for (const surface of [
       captured,
       captured?.effect,

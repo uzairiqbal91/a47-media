@@ -52,6 +52,7 @@ vi.mock('@/lib/net/safe-fetch', async (orig) => {
 
 import {
   generateGraphicImage,
+  GraphicLadderExhaustedError,
   GraphicModerationError,
 } from '@/lib/ai/generate-graphic-image'
 import {
@@ -59,6 +60,7 @@ import {
   GPT_IMAGE_25_FLARE_OPENROUTER_MODEL,
   GPT_IMAGE_25_SUNBURST_OPENROUTER_MODEL,
 } from '@/lib/ai/openrouter'
+import { carouselAiSlidePlan } from '@/lib/content/carousel-ai-models'
 
 /** A 1x1 PNG, base64 — real bytes so the magic-byte-shaped assertions stay honest. */
 const PNG_B64 =
@@ -171,6 +173,254 @@ describe('an explicit model choice is exclusive', () => {
     expect(result.model).toBe('seedream')
     expect(imageGenMock).not.toHaveBeenCalled()
     expect(seedreamMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+/**
+ * ENG-616 — the availability ladder has to be RUNNABLE inside one slide's window: a fallback rung
+ * that always finds the budget spent is a comment, not a fallback.
+ */
+describe('a fallback rung gets a real share of the budget (ENG-616)', () => {
+  it('the primary keeps its full cap when the budget carries the fallback’s reserve', async () => {
+    // 180 s cap + 45 s reserve: the primary is not shortened to make room.
+    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000 })
+    const opts = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
+    expect(opts.timeoutMs).toBeGreaterThanOrEqual(179_000)
+    expect(opts.timeoutMs).toBeLessThanOrEqual(180_000)
+  })
+
+  it('after the primary times out, the fallback RUNS — it is not "skipped: out of time budget"', async () => {
+    // The primary spends its whole rung and fails; what is left is the reserve, and the reserve
+    // is enough to start a rung (the old floor-only reservation left ~20 s, then skipped it).
+    vi.useFakeTimers()
+    try {
+      imageGenMock.mockImplementation(async (_p: unknown, o: { timeoutMs?: number }) => {
+        await vi.advanceTimersByTimeAsync(o.timeoutMs ?? 0)
+        throw new Error('OpenRouter timed out')
+      })
+      // The budget is the carousel PLAN's, so the plan's `cap + reserve` and the ladder's derived
+      // reserve are pinned against each other here, not by construction.
+      const plan = carouselAiSlidePlan(5, 'gpt-image-2', { windowMs: 240_000 })
+      expect(plan.fallbackModels).toEqual(['nano-banana-pro'])
+      const result = await generateGraphicImage({
+        prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: plan.fallbackModels, budgetMs: plan.budgetMs,
+      })
+      expect(result.model).toBe('nano-banana-pro')
+      expect(result.fellBackFrom).toEqual([{ model: 'gpt-image-2', error: 'OpenRouter timed out' }])
+      const nanoOpts = geminiImageGenMock.mock.calls[0][1] as { timeoutMs?: number }
+      expect(nanoOpts.timeoutMs).toBeGreaterThanOrEqual(44_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a Seedream rung takes a share too, not the whole remainder — the rung after it still runs', async () => {
+    // The bug: the Seedream rung bound itself to `remainingMs()` whole, so a hang consumed the
+    // entire budget and the rung after it was 'skipped: out of time budget'. A hang to the
+    // deadline — not an instant rejection, which left the remainder untouched on main too.
+    vi.useFakeTimers()
+    try {
+      seedreamMock.mockImplementation(() => new Promise(() => {}))
+      const pending = generateGraphicImage({
+        prompt: 'a doodle', model: 'seedream', fallbackModels: ['nano-banana-pro'], budgetMs: 195_000,
+      })
+      // Its share is 195 − 45 = 150 s (its selected ceiling); past that, the deadline fires.
+      await vi.advanceTimersByTimeAsync(151_000)
+      const result = await pending
+      expect(result.model).toBe('nano-banana-pro')
+      expect(result.fellBackFrom).toEqual([{ model: 'seedream', error: 'seedream exceeded the image budget' }])
+      const nanoOpts = geminiImageGenMock.mock.calls[0][1] as { timeoutMs?: number }
+      expect(nanoOpts.timeoutMs).toBeGreaterThanOrEqual(43_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('the auto ladder’s primary under a small budget is exactly what it was — the reserve is the caller’s, not the ladder’s', async () => {
+    // body-images passes ~90 s to `auto`; a 45 s reservation per later rung would have left GPT 1 s.
+    await generateGraphicImage({ prompt: 'a doodle', model: 'auto', budgetMs: 90_000 })
+    const opts = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
+    expect(opts.timeoutMs).toBeGreaterThanOrEqual(44_000)
+    expect(opts.timeoutMs).toBeLessThanOrEqual(45_000)
+  })
+
+  it('the LAST rung takes its model’s own ceiling, not the bounded middle-rung share', async () => {
+    // A primary that fails in an instant leaves almost the whole budget; the fallback may use it.
+    imageGenMock.mockRejectedValueOnce(new Error('OpenRouter 502'))
+    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['gpt-image-2.5-flare'], budgetMs: 225_000 })
+    const fallbackOpts = imageGenMock.mock.calls[1][1] as { timeoutMs?: number; model?: string }
+    expect(fallbackOpts.timeoutMs).toBeGreaterThanOrEqual(179_000)
+    expect(fallbackOpts.timeoutMs).toBeLessThanOrEqual(180_000)
+  })
+
+  it('the auto ladder’s terminal Seedream rung takes the remainder, not the 45 s middle-rung cap', async () => {
+    // Seedream's deadline is a race, not a parameter: hang it, and watch WHEN the ladder gives up.
+    vi.useFakeTimers()
+    try {
+      imageGenMock.mockRejectedValue(new Error('OpenRouter 502'))
+      geminiImageGenMock.mockRejectedValue(new Error('Gemini 503'))
+      seedreamMock.mockImplementation(() => new Promise(() => {}))
+      let settled = false
+      const pending = generateGraphicImage({ prompt: 'a doodle', model: 'auto', budgetMs: 210_000 })
+        .catch((e: unknown) => e)
+        .finally(() => { settled = true })
+      // Past a 45 s cap it would already have failed; it has not.
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(settled).toBe(false)
+      // At the ladder's remainder it does.
+      await vi.advanceTimersByTimeAsync(160_000)
+      const failure = await pending
+      expect(settled).toBe(true)
+      expect(failure).toBeInstanceOf(GraphicLadderExhaustedError)
+      expect((failure as GraphicLadderExhaustedError).fellBackFrom.at(-1)).toEqual({ model: 'seedream', error: 'seedream exceeded the image budget' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a hung reference stage is bounded by the rung’s window — it cannot spend the whole ladder before a rung is judged', async () => {
+    vi.useFakeTimers()
+    try {
+      // The vision describer hangs (an OpenRouter outage); the reference stage would never finish.
+      describeMock.mockImplementation(() => new Promise(() => {}))
+      const pending = generateGraphicImage({
+        prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000,
+        referenceImageUrls: ['https://refs.example/a.png'], referenceLabels: ['style'], describeStyleReferences: true,
+      }).catch((e: unknown) => e)
+      // GPT's window is 180 s; past it the rung fails on its references, and Nano waits within ITS window.
+      await vi.advanceTimersByTimeAsync(181_000)
+      await vi.advanceTimersByTimeAsync(46_000)
+      const failure = await pending
+      expect(failure).toBeInstanceOf(GraphicLadderExhaustedError)
+      expect((failure as GraphicLadderExhaustedError).fellBackFrom).toEqual([
+        { model: 'gpt-image-2', error: 'gpt-image-2 references exceeded the image budget' },
+        { model: 'nano-banana-pro', error: 'nano-banana-pro references exceeded the image budget' },
+      ])
+      // The inlining was started ONCE for both rungs.
+      expect(describeMock).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a slow-but-healthy reference stage does not evict a rung the ladder still has room for', async () => {
+    // Round-11 finding: bounding the reference wait by the rung's PROVIDER cap (45 s for auto's
+    // GPT) evicted GPT when references took 50 s, although the ladder had 160 s left for it.
+    vi.useFakeTimers()
+    try {
+      describeMock.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve({
+        summary: 'STYLE, DESCRIBED', palette: [], typography: '', composition: '', treatment: '', excludedSubjects: [],
+      }), 50_000)))
+      const pending = generateGraphicImage({
+        prompt: 'a doodle', model: 'auto', budgetMs: 210_000,
+        referenceImageUrls: ['https://refs.example/a.png'], referenceLabels: ['style'], describeStyleReferences: true,
+      })
+      await vi.advanceTimersByTimeAsync(51_000)
+      const result = await pending
+      expect(result.model).toBe('gpt-image-2')
+      expect(result.fellBackFrom).toEqual([])
+      const gpt = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
+      expect(gpt.timeoutMs).toBeGreaterThanOrEqual(44_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a Seedream primary fetches, describes and masks its references ONCE, not once per concurrent reader', async () => {
+    seedreamMock.mockResolvedValue({ tempUrl: 'https://seedream.example/out.png' })
+    await generateGraphicImage({
+      prompt: 'a doodle', model: 'seedream-pro',
+      referenceImageUrls: ['https://refs.example/a.png', 'https://refs.example/b.png'],
+      referenceLabels: ['style', 'style'],
+      describeStyleReferences: true,
+    })
+    const referenceFetches = safeFetchMock.mock.calls.filter((call) => String(call[0]).startsWith('https://refs.example/'))
+    expect(referenceFetches).toHaveLength(2)
+    expect(describeMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('the reserve is whatever the budget leaves above the primary’s ceiling, clamped between the floor and one real attempt', async () => {
+    // 200 s with GPT (180 s ceiling) and a named fallback: 20 s of room → the floor; the primary
+    // keeps its whole ceiling rather than being cut to make a reserve the budget never held.
+    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['nano-banana-pro'], budgetMs: 200_000 })
+    const tight = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
+    expect(tight.timeoutMs).toBeGreaterThanOrEqual(179_000)
+    expect(tight.timeoutMs).toBeLessThanOrEqual(180_000)
+    // 300 s: 120 s of room → clamped to the 45 s attempt; the primary is still its ceiling.
+    imageGenMock.mockClear()
+    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['nano-banana-pro'], budgetMs: 300_000 })
+    const roomy = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
+    expect(roomy.timeoutMs).toBeGreaterThanOrEqual(179_000)
+    expect(roomy.timeoutMs).toBeLessThanOrEqual(180_000)
+  })
+
+  it('a prompt given as a function is built for the rung that runs — the fallback is told ITS canvas', async () => {
+    imageGenMock.mockRejectedValueOnce(new Error('OpenRouter 502'))
+    const prompt = vi.fn((model: string) => `canvas for ${model}`)
+    const result = await generateGraphicImage({ prompt, model: 'gpt-image-2', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000 })
+    expect(result.model).toBe('nano-banana-pro')
+    expect(imageGenMock.mock.calls[0][0]).toContain('canvas for gpt-image-2')
+    expect(geminiImageGenMock.mock.calls[0][0]).toContain('canvas for nano-banana-pro')
+  })
+
+  it('a budget below the primary’s ceiling reserves only the floor — the primary keeps its window, the fallback runs on a fast failure', async () => {
+    // The layered carousel: 150 s with Seedream named. The budget leaves no room above GPT's
+    // 180 s ceiling, so the reserve is the 20 s floor and GPT keeps the 130 s it had before
+    // ENG-616 — no caller has to know the arithmetic.
+    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['seedream'], budgetMs: 150_000 })
+    const opts = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
+    expect(opts.timeoutMs).toBeGreaterThanOrEqual(129_000)
+    expect(opts.timeoutMs).toBeLessThanOrEqual(130_000)
+    // …and a primary that fails at once still reaches Seedream with the remainder.
+    imageGenMock.mockClear()
+    imageGenMock.mockRejectedValueOnce(new Error('OpenRouter 502'))
+    const result = await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['seedream'], budgetMs: 150_000 })
+    expect(result.model).toBe('seedream')
+  })
+
+  it('a prompt builder that throws is the caller’s error — no rung is blamed, no reference work is spent', async () => {
+    const failure = await generateGraphicImage({
+      prompt: () => { throw new Error('manifest entry has an unexpected role') },
+      model: 'gpt-image-2', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000,
+      referenceImageUrls: ['https://refs.example/a.png'], referenceLabels: ['style'],
+    }).catch((e: unknown) => e)
+    expect((failure as Error).message).toBe('manifest entry has an unexpected role')
+    expect(failure).not.toBeInstanceOf(GraphicLadderExhaustedError)
+    expect(imageGenMock).not.toHaveBeenCalled()
+    expect(geminiImageGenMock).not.toHaveBeenCalled()
+    expect(safeFetchMock).not.toHaveBeenCalled()
+  })
+
+  it('`auto` ignores fallbackModels, so naming them must not reserve 45 s per rung off its primary', async () => {
+    // Nothing rejects the combination; had the reserve keyed on the option alone, GPT would get 90 − 90 s.
+    await generateGraphicImage({ prompt: 'a doodle', model: 'auto', fallbackModels: ['seedream'], budgetMs: 90_000 })
+    const opts = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
+    expect(opts.timeoutMs).toBeGreaterThanOrEqual(44_000)
+  })
+
+  it('a refusal on the FALLBACK rung keeps the primary’s availability failure on the error', async () => {
+    imageGenMock.mockRejectedValueOnce(new Error('OpenRouter timed out'))
+    geminiImageGenMock.mockRejectedValueOnce(new Error('Request blocked by content policy'))
+    const failure = await generateGraphicImage({
+      prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000,
+    }).catch((e: unknown) => e)
+    expect(failure).toBeInstanceOf(GraphicModerationError)
+    expect((failure as GraphicModerationError).model).toBe('nano-banana-pro')
+    expect((failure as GraphicModerationError).fellBackFrom).toEqual([{ model: 'gpt-image-2', error: 'OpenRouter timed out' }])
+  })
+
+  it('when every rung fails, the error lists each rung it reached — structurally, not only in the sentence', async () => {
+    imageGenMock.mockRejectedValueOnce(new Error('OpenRouter 502'))
+    geminiImageGenMock.mockRejectedValueOnce(new Error('Gemini 503'))
+    const failure = await generateGraphicImage({
+      prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000,
+    }).catch((e: unknown) => e)
+    expect(failure).toBeInstanceOf(GraphicLadderExhaustedError)
+    expect((failure as GraphicLadderExhaustedError).fellBackFrom).toEqual([
+      { model: 'gpt-image-2', error: 'OpenRouter 502' },
+      { model: 'nano-banana-pro', error: 'Gemini 503' },
+    ])
+    expect((failure as Error).message).toContain('gpt-image-2 (OpenRouter 502); nano-banana-pro (Gemini 503)')
   })
 })
 

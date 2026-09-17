@@ -1,6 +1,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
-import { generateGraphicImage, GraphicModerationError } from '@/lib/ai/generate-graphic-image'
+import { MIN_LADDER_RUNG_MS } from '@/lib/ai/graphic-ladder-limits'
+import {
+  generateGraphicImage,
+  GraphicLadderExhaustedError,
+  GraphicModerationError,
+  type GraphicImageResult,
+} from '@/lib/ai/generate-graphic-image'
 import {
   buildCarouselAiGuidanceContract,
   buildCarouselAiRawReferencePrompt,
@@ -49,7 +55,9 @@ import {
   DEFAULT_CAROUSEL_AI_IMAGE_MODEL,
   DEFAULT_CAROUSEL_AI_REFERENCE_MODE,
   DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL,
-  carouselAiPerSlideBudgetMs,
+  carouselAiProviderWindowMs,
+  carouselAiSlidePlan,
+  type CarouselAiSlidePlan,
   type CarouselAiReferenceMode,
   type CarouselAiImageModel,
 } from '@/lib/content/carousel-ai-models'
@@ -280,6 +288,13 @@ export async function renderAiReferenceCarouselForRun(params: {
   imageModel?: CarouselAiImageModel
   typographyMode?: CarouselTypographyMode
   referenceMode?: CarouselAiReferenceMode
+  /**
+   * ENG-616 — when the caller's route deadline is (epoch ms), if it knows. The whole-slide plan
+   * is sized on what is LEFT of the provider window at that stage — the context load above it
+   * may run its own Seedream ladder for content references — capped at the 240 s the plan always
+   * had. Absent, the plan is the nominal one, as before.
+   */
+  deadlineAt?: number
 }): Promise<RenderAiReferenceCarouselResult> {
   const context = await loadHtmlCarouselContext(
     params.runId,
@@ -332,10 +347,14 @@ export async function renderAiReferenceCarouselForRun(params: {
       : DEFAULT_CAROUSEL_AI_IMAGE_MODEL
   )
   const typographyMode = params.typographyMode ?? DEFAULT_CAROUSEL_TYPOGRAPHY_MODE
-  const perSlideBudgetMs = carouselAiPerSlideBudgetMs(
-    context.input.slides.length,
-    requestedModel,
-  )
+  // ENG-616 — the budget carries one availability fallback when the wave's share of the provider
+  // window has room for it, and names it; otherwise the primary alone on that share, as before.
+  // Sized AFTER every setup stage below (content assets, reference materialisation, manifests),
+  // on what the ladders actually have left under the caller's deadline. The HTML template stays
+  // the terminal fallback either way, and a moderation refusal still stops the ladder.
+  let providerWindowMs: number | undefined
+  /** Made after every setup stage; absent on a setup failure, which records no plan. */
+  let slidePlan: CarouselAiSlidePlan | undefined
   let setupStage = 'materialize_content_references'
   let ocr: LazyCarouselOcrSession | null = null
   try {
@@ -355,6 +374,15 @@ export async function renderAiReferenceCarouselForRun(params: {
       mode: referenceMode,
     })
     setupStage = 'render_slides'
+    providerWindowMs = carouselAiProviderWindowMs({ deadlineAt: params.deadlineAt })
+    const plan = carouselAiSlidePlan(context.input.slides.length, requestedModel, { windowMs: providerWindowMs })
+    slidePlan = plan
+    // Out of time before a single slide is painted: a FAILED variant that says so, not a deck of
+    // template slides that reads as complete and gets selected.
+    if (plan.budgetMs < MIN_LADDER_RUNG_MS) {
+      setupStage = 'out_of_time_before_painting'
+      throw new Error(`Out of time before painting: ${providerWindowMs ?? 0} ms of the provider window left for ${context.input.slides.length} slides`)
+    }
 
     // ENG-615 — the workspace brand mark for an HTML fallback, downloaded LAZILY: a render with no
     // refusal (the common case) pays no extra network round-trip. The promise is memoized so the
@@ -472,23 +500,30 @@ export async function renderAiReferenceCarouselForRun(params: {
               typographyResolution,
             })
           : undefined
+        // What the ladder returned, if it did — so a failure AFTER the painting (OCR, upload) is
+        // recorded against the model that painted, with the rungs before it (ENG-616).
+        let painted: GraphicImageResult | null = null
         try {
           // Reuse the production graphic tool. Raw whole-slide defaults to GPT Image 2; operators
           // can still choose another explicit provider or the shared fallback ladder in the UI.
           const result = await generateGraphicImage({
-            prompt: referenceMode === 'raw'
+            // ENG-616 — built PER RUNG, not once for the primary: the prompt states the canvas
+            // (ENG-711 — GPT paints 2:3 with rows trimmed; Nano and Seedream paint 4:5 exactly), so
+            // the availability fallback on the other vendor, and every rung of the `auto` ladder,
+            // is told ITS margins rather than the model's that was tried first.
+            prompt: (model) => referenceMode === 'raw'
               ? buildCarouselAiRawReferencePrompt({
                   input: context.input,
                   slide,
                   manifest,
-                  providerCanvas: providerCanvasFor(requestedModel),
+                  providerCanvas: providerCanvasFor(model),
                 })
               : buildCarouselAiReferencePrompt({
                   input: context.input,
                   slide,
                   manifest,
                   guidance,
-                  providerCanvas: providerCanvasFor(requestedModel),
+                  providerCanvas: providerCanvasFor(model),
                 }),
             model: requestedModel,
             aspectRatio: '4:5',
@@ -501,12 +536,14 @@ export async function renderAiReferenceCarouselForRun(params: {
             // the style, instead of leaving it to infer that from pixels alone. Structured mode is
             // anchored to a detected layout contract and does not need it.
             describeStyleReferences: referenceMode === 'raw',
-            budgetMs: perSlideBudgetMs,
+            budgetMs: plan.budgetMs,
+            fallbackModels: plan.fallbackModels,
             quality: 'medium',
             // The carousel is normalized to 1080x1350 below. Asking GPT Image 2 for 2K only adds
             // provider latency and was the last avoidable source of 180-second foreground aborts.
             resolution: '1K',
           })
+          painted = result
           models.add(result.model)
           // ENG-711 — the prompt above was built for the provider's real canvas. ENG-712 — the model
           // does not follow those margins anyway, so the slide is measured: OCR on the full
@@ -551,7 +588,8 @@ export async function renderAiReferenceCarouselForRun(params: {
                 slide,
                 manifest,
                 causeCode: 'text_outside_safe_area',
-                fellBackFrom: [{ model: result.model, error: `painted text left the safe area: ${offenders}` }],
+                // The rungs that failed before the one that painted stay in front (ENG-616).
+                fellBackFrom: [...result.fellBackFrom, { model: result.model, error: `painted text left the safe area: ${offenders}` }],
                 guidance,
                 typographyResolution,
                 extra: {
@@ -578,6 +616,7 @@ export async function renderAiReferenceCarouselForRun(params: {
                 status: 'needs_review',
                 reason_codes: [
                   'ai_generated_whole_slide',
+                  ...(result.fellBackFrom.length > 0 ? ['provider_fallback'] : []),
                   'text_outside_safe_area',
                   'html_fallback_failed',
                   ...carouselBrandIsolationReasonCodes(manifest),
@@ -615,6 +654,9 @@ export async function renderAiReferenceCarouselForRun(params: {
             status: 'needs_review',
             reason_codes: [
               'ai_generated_whole_slide',
+              // ENG-616 — painted by the availability fallback, not the requested model: never
+              // silent. The QA surface reads reason codes, not `fell_back_from`.
+              ...(result.fellBackFrom.length > 0 ? ['provider_fallback'] : []),
               ...paintedTextReasonCodes(normalized.geometry),
               ...carouselBrandIsolationReasonCodes(manifest),
               // ENG-422: surfaced as a reason code, not left buried in the trace, so a reviewer can
@@ -657,16 +699,34 @@ export async function renderAiReferenceCarouselForRun(params: {
             error instanceof GraphicModerationError
             || (error as { name?: string } | null)?.name === 'GraphicModerationError'
           const causeCode = refused ? 'image_model_refused' : 'ai_reference_render_failed'
+          // Every rung failed on availability: the ladder lists them (accepted by name too, as above).
+          const exhausted =
+            error instanceof GraphicLadderExhaustedError
+            || (error as { name?: string } | null)?.name === 'GraphicLadderExhaustedError'
+              ? (error as GraphicLadderExhaustedError)
+              : null
+          // `.model` is the refusing provider on a refusal; the model that PAINTED when the failure
+          // came after the painting (OCR, upload); else the requested model. A refusal on a
+          // fallback rung keeps the primary's availability failure in front of it; a ladder that
+          // failed on every rung lists each rung it reached; a painted slide keeps the rungs before
+          // its painter (ENG-616). Recorded on the rescue AND on the gap it leaves if that fails.
+          const fellBackFrom = refused
+            ? [
+                ...((error as GraphicModerationError).fellBackFrom ?? []),
+                { model: (error as GraphicModerationError).model, error: message },
+              ]
+            : exhausted?.fellBackFrom?.length
+              ? exhausted.fellBackFrom
+              : painted
+                ? [...painted.fellBackFrom, { model: painted.model, error: message }]
+                : [{ model: requestedModel, error: message }]
           try {
             await rescueWithTemplate({
               index,
               slide,
               manifest,
               causeCode,
-              // `.model` is the refusing provider on a refusal, else the requested model.
-              fellBackFrom: [
-                { model: refused ? (error as GraphicModerationError).model : requestedModel, error: message },
-              ],
+              fellBackFrom,
               guidance,
               typographyResolution,
             })
@@ -682,6 +742,7 @@ export async function renderAiReferenceCarouselForRun(params: {
               error: message,
               fallback_error: fallbackError instanceof Error ? fallbackError.message : String(fallbackError),
               requested_model: requestedModel,
+              fell_back_from: fellBackFrom,
               reference_manifest: sanitizeCarouselReferenceManifest(manifest),
               ...(guidance ? { guidance_contract: guidance } : {}),
               ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
@@ -746,6 +807,10 @@ export async function renderAiReferenceCarouselForRun(params: {
   }
 
   const rendered = urls.filter(Boolean).length
+  // Every path that reaches here went through the slide loop, which is planned first; the setup
+  // catch above returns. Stated, so the record never carries a null plan.
+  if (!slidePlan) throw new Error('ai_reference render reached completion without a slide plan')
+  const plannedSlides = slidePlan
   const complete = rendered === context.input.slides.length
   // ENG-712 — the summary says what the per-slide text gate found, so the publish gate and the QA
   // panel can read it without opening every slide: pending only while some slide is unmeasured,
@@ -847,10 +912,16 @@ export async function renderAiReferenceCarouselForRun(params: {
       generation_tool: 'generateGraphicImage',
       requested_model: requestedModel,
       provider_ladder: requestedModel !== 'auto'
-        ? [requestedModel]
+        ? [requestedModel, ...plannedSlides.fallbackModels]
         : ['gpt-image-2', 'nano-banana-pro', 'seedream'],
       concurrency: CAROUSEL_AI_MAX_CONCURRENCY,
-      per_slide_budget_ms: perSlideBudgetMs,
+      per_slide_budget_ms: plannedSlides.budgetMs,
+      // ENG-616 — `provider_ladder` above is the ladder each slide was given, in order: the
+      // requested model and, when the window had room for one, its availability fallback;
+      // `fell_back_from` on a slide says whether that rung was reached. `provider_window_ms` is the
+      // window the plan was made on — what the caller's deadline left, capped at 240 s — or null
+      // when the caller gave no deadline (the nominal plan, no fallback).
+      provider_window_ms: providerWindowMs ?? null,
       slides: slideMetadata,
     },
   })

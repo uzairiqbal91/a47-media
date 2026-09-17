@@ -46,6 +46,7 @@ import { wrapAndClampLines, ellipsizeToWidth } from '@/lib/content/text-metrics'
 import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
 import { ASPECT_RATIO_DIMENSIONS } from '@/lib/wizard/format-config'
 import { classifyImageRenderError, isSeedreamModerationError, reportSlideRenderFailure } from '@/lib/content/image-render-telemetry'
+import { withDeadline } from '@/lib/ai/with-deadline'
 import type { GraphicStructure, InfographicImageMetadata } from '@/types/database'
 
 // Re-exported for existing importers (the infographic-image test) that referenced it here before
@@ -220,17 +221,6 @@ export function isStorageSizeRejection(message: string): boolean {
     m.includes('entity too large') ||
     m.includes('exceeded the maximum')
   )
-}
-
-function withDeadline<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
-  return Promise.race([
-    work,
-    new Promise<never>((_, reject) => {
-      const t = setTimeout(() => reject(new Error(`${label} exceeded the route deadline`)), ms)
-      // Never keep the process alive for a lost race (the winner settles first).
-      if (typeof t.unref === 'function') t.unref()
-    }),
-  ])
 }
 
 /** The `infographic_image` jsonb — one builder so the three write sites cannot drift.
@@ -429,6 +419,7 @@ export async function generateInfographicImage(
       }),
       SEEDREAM_DEADLINE_MS,
       'graphic render',
+      'exceeded the route deadline',
     )
     raw = result.bytes
     imageModel = result.model
@@ -502,7 +493,7 @@ export async function generateInfographicImage(
     }
   }
   try {
-    await withDeadline(postProcessAndUpload(), POSTPROCESS_DEADLINE_MS, 'infographic post-processing')
+    await withDeadline(postProcessAndUpload(), POSTPROCESS_DEADLINE_MS, 'infographic post-processing', 'exceeded the route deadline')
   } catch (err) {
     await emitFailureTelemetry(err instanceof Error ? err.message : String(err))
     throw err

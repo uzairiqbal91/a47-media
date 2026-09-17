@@ -1059,6 +1059,30 @@ describe('settleFailedPipelineRun', () => {
   })
 })
 
+describe('the carousel render is told its deadline (ENG-616)', () => {
+  it('passes the operation deadline as deadlineAt, and nothing when there is none', async () => {
+    const caps = capabilities()
+    caps.renderCarousel = vi.fn(async () => ({ runId: RUN_ID, contentOutputId: OUTPUT_ID, skipped: true }))
+    const api = effects({
+      'generate-content': { runId: RUN_ID, contentOutputId: OUTPUT_ID },
+    })
+    const leased = context('generate_full_pipeline', 'render-carousel', { modality: 'carousel' }, api)
+    const deadline = Date.parse('2026-09-18T01:30:00.000Z')
+    await createContentEffectHandlers(caps).generate_full_pipeline!({
+      ...leased,
+      operation: { ...leased.operation, deadlineAt: deadline },
+    })
+    expect(caps.renderCarousel).toHaveBeenCalledWith(expect.objectContaining({ deadlineAt: deadline }))
+
+    ;(caps.renderCarousel as ReturnType<typeof vi.fn>).mockClear()
+    await createContentEffectHandlers(caps).generate_full_pipeline!(
+      context('generate_full_pipeline', 'render-carousel', { modality: 'carousel' }, api),
+    )
+    expect(caps.renderCarousel).toHaveBeenCalledOnce()
+    expect((caps.renderCarousel as ReturnType<typeof vi.fn>).mock.calls[0][0]).not.toHaveProperty('deadlineAt')
+  })
+})
+
 describe('a failing pipeline operation routes through the settle path', () => {
   it('settles a carousel render exception against the saved draft without retrying the pipeline', async () => {
     const logged: string[] = []

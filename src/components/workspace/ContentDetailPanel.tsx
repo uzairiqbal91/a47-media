@@ -38,6 +38,7 @@ import type {
 import {
   CAROUSEL_AI_IMAGE_MODEL_OPTIONS,
   DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL,
+  carouselAiAvailabilityFallbackNote,
   carouselAiImageModelLabel,
   isCarouselAiImageModel,
   type CarouselAiReferenceMode,
@@ -1564,9 +1565,7 @@ function CarouselDetail({
             <p>{referenceMode === 'raw'
                 ? 'Raw mode uses the selected image as visual evidence and does not require its Gemini/OCR layout scan.'
                 : `${carouselTypographyModeLabel(typographyMode)} · the resolved choice is stored with this attempt.`}</p>
-            <p>{imageModel === 'auto'
-                ? 'Automatic uses GPT Image 2 → Nano Banana Pro → Seedream 5.0.'
-                : `${carouselAiImageModelLabel(imageModel)} only — no silent provider fallback.`}</p>
+            <p>{carouselAiAvailabilityFallbackNote(imageModel)}</p>
           </div>
           </div>
         </details>
@@ -3013,6 +3012,10 @@ function sourceLabel(url: string): string {
 }
 
 const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
+  provider_fallback: {
+    label: 'Painted by the fallback model',
+    detail: 'The chosen image model was unavailable for this slide, so its availability fallback painted it. The slide record names which model failed and which painted; check it matches its neighbours.',
+  },
   copy_rewrite_failed: {
     label: 'Copy needs attention',
     detail: 'The copy could not be fitted into this reference layout without losing or overcrowding text.',

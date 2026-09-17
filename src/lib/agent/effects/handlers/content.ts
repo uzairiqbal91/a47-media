@@ -197,6 +197,8 @@ export interface ContentEffectCapabilities {
       contentOutputId: string
       isCarousel?: boolean
       context: AgentEffectHandlerContext
+      /** ENG-616 — the operation's deadline (epoch ms): its claim lease end, when leased. */
+      deadlineAt?: number
     },
   ) => Promise<ArtifactOperationOutput>
   synthesizeAudio: (
@@ -1044,6 +1046,9 @@ export function createContentEffectHandlers(
           run: async () => {
             const runId = requirePrior(generated, 'runId')
             const contentOutputId = requirePrior(generated, 'contentOutputId')
+            // ENG-616 — the render's honest deadline is this operation's lease (see the executor);
+            // the slide plan is sized on what is left of it.
+            const deadlineAt = context.operation.deadlineAt
             try {
               return await capabilities.renderCarousel({
                 runId,
@@ -1051,6 +1056,7 @@ export function createContentEffectHandlers(
                 client,
                 contentOutputId,
                 context,
+                ...(deadlineAt === undefined ? {} : { deadlineAt }),
               })
             } catch (error) {
               // The draft already exists at this stage. Settle this carousel-only operation as a

@@ -33,6 +33,9 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  // ENG-616 — the render is told when this route ends, so its AI slide plan is sized on what is
+  // left rather than on a window measured from a start it never saw.
+  const deadlineAt = Date.now() + maxDuration * 1_000
   const { id } = await params
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -90,6 +93,7 @@ export async function POST(
       imageModel,
       typographyMode,
       referenceMode,
+      deadlineAt,
     })
     if (result.qa && result.qaSnapshot) {
       const generatedAt = typeof result.qaSnapshot.generatedAt === 'string'

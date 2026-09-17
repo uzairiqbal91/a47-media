@@ -24,6 +24,12 @@ vi.mock('@/lib/ai/generate-graphic-image', () => ({
       this.name = 'GraphicModerationError'
     }
   },
+  GraphicLadderExhaustedError: class GraphicLadderExhaustedError extends Error {
+    constructor(public readonly fellBackFrom: Array<{ model: string; error: string }>) {
+      super(`Image generation failed on every configured provider: ${fellBackFrom.map((f) => `${f.model} (${f.error})`).join('; ')}`)
+      this.name = 'GraphicLadderExhaustedError'
+    }
+  },
 }))
 vi.mock('@/lib/content/carousel-render-variants', () => ({
   createCarouselRenderVariant: (...args: unknown[]) => createVariantMock(...args),
@@ -198,12 +204,20 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
         // test, because those call generateGraphicImage with the flag set by hand.
         describeStyleReferences: true,
       })
-      expect(call[0].prompt).toContain('STYLE controls visual language only')
-      expect(call[0].prompt).not.toContain('STRUCTURED GUIDANCE')
+      // ENG-616 — the prompt is a function of the rung that runs, so a fallback on another vendor
+      // is told its own canvas. Resolved here for the primary, as the ladder resolves it.
+      expect(typeof call[0].prompt).toBe('function')
+      const prompt = call[0].prompt('gpt-image-2')
+      expect(prompt).toContain('STYLE controls visual language only')
+      expect(prompt).not.toContain('STRUCTURED GUIDANCE')
       // ENG-711 — GPT Image paints 3:4 and the renderer crops to 4:5; the prompt must say so and
       // state margins that survive the crop, not the 1080x1350 canvas the model never has.
-      expect(call[0].prompt).toContain('3:4 portrait, 1080 x 1440 pixels')
-      expect(call[0].prompt).toContain('113px from the top, 54px from the right, 113px from the bottom')
+      expect(prompt).toContain('3:4 portrait, 1080 x 1440 pixels')
+      expect(prompt).toContain('113px from the top, 54px from the right, 113px from the bottom')
+      // The Nano rung of the same slide is told the exact 4:5 canvas it paints — not GPT's.
+      const fallbackPrompt = call[0].prompt('nano-banana-pro')
+      expect(fallbackPrompt).toContain('1080 x 1350 pixels (4:5 portrait)')
+      expect(fallbackPrompt).not.toContain('1080 x 1440')
     }
     expect(maxInFlight).toBeLessThanOrEqual(CAROUSEL_AI_MAX_CONCURRENCY)
     expect(maxInFlight).toBeGreaterThan(1)
@@ -342,6 +356,138 @@ describe('ENG-454 — a failed slide keeps its position', () => {
       expect.stringContaining('slide-4.png'),
       '',
     ])
+  })
+
+  // ENG-616 — the plan reaches the ladder and the record, and the caller's deadline sizes it.
+  it('a deck of five under a known deadline hands the ladder its fallback and the budget that carries it, and records both', async () => {
+    const { serviceClient } = harness([])
+    generateImageMock.mockClear()
+    const now = 1_760_000_000_000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      await renderAiReferenceCarouselForRun({
+        runId: 'run-454', serviceClient, expectedWorkspaceId: 'ws-454', referenceMode: 'raw',
+        // The manual route: 600 s. What is left is capped at the 240 s the plan always had.
+        deadlineAt: now + 600_000,
+      })
+    } finally {
+      clock.mockRestore()
+    }
+
+    expect(generateImageMock).toHaveBeenCalledTimes(5)
+    for (const call of generateImageMock.mock.calls) {
+      expect(call[0]).toMatchObject({ model: 'gpt-image-2', budgetMs: 225_000, fallbackModels: ['nano-banana-pro'] })
+    }
+    expect(completeVariantMock.mock.calls.at(-1)![0]).toMatchObject({
+      renderMetadata: expect.objectContaining({
+        per_slide_budget_ms: 225_000,
+        provider_ladder: ['gpt-image-2', 'nano-banana-pro'],
+        provider_window_ms: 240_000,
+      }),
+    })
+  })
+
+  it('a caller with no deadline gets the plan it always had — no fallback, and the record says no window', async () => {
+    const { serviceClient } = harness([])
+    generateImageMock.mockClear()
+
+    await renderAiReferenceCarouselForRun({
+      runId: 'run-454', serviceClient, expectedWorkspaceId: 'ws-454', referenceMode: 'raw',
+    })
+
+    expect(generateImageMock).toHaveBeenCalledTimes(5)
+    for (const call of generateImageMock.mock.calls) {
+      expect(call[0]).toMatchObject({ model: 'gpt-image-2', budgetMs: 180_000, fallbackModels: [] })
+    }
+    expect(completeVariantMock.mock.calls.at(-1)![0]).toMatchObject({
+      renderMetadata: expect.objectContaining({
+        per_slide_budget_ms: 180_000,
+        provider_ladder: ['gpt-image-2'],
+        provider_window_ms: null,
+      }),
+    })
+  })
+
+  it('a caller whose deadline is near gets the primary alone on what is left — and the record says so', async () => {
+    const { serviceClient } = harness([])
+    generateImageMock.mockClear()
+    // A fixed clock: the window is floored to the second, and the plan is sized after the setup
+    // stages, so a real clock would make this assertion depend on how long the mocks took.
+    const now = 1_760_000_000_000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      await renderAiReferenceCarouselForRun({
+        runId: 'run-454', serviceClient, expectedWorkspaceId: 'ws-454', referenceMode: 'raw',
+        // 160 s to the route's end: a minute of headroom leaves 100 s, below cap + reserve.
+        deadlineAt: now + 160_000,
+      })
+    } finally {
+      clock.mockRestore()
+    }
+
+    expect(generateImageMock).toHaveBeenCalledTimes(5)
+    for (const call of generateImageMock.mock.calls) {
+      expect(call[0]).toMatchObject({ budgetMs: 100_000, fallbackModels: [] })
+    }
+    expect(completeVariantMock.mock.calls.at(-1)![0]).toMatchObject({
+      renderMetadata: expect.objectContaining({
+        per_slide_budget_ms: 100_000,
+        provider_ladder: ['gpt-image-2'],
+        provider_window_ms: 100_000,
+      }),
+    })
+  })
+
+  it('out of time before painting is a FAILED variant that says so — not a template deck that reads as complete', async () => {
+    const { serviceClient } = harness([])
+    generateImageMock.mockClear()
+    const now = 1_760_000_000_000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const result = await renderAiReferenceCarouselForRun({
+        runId: 'run-454', serviceClient, expectedWorkspaceId: 'ws-454', referenceMode: 'raw',
+        // 30 s to the deadline: inside the minute of headroom, nothing left to paint with.
+        deadlineAt: now + 30_000,
+      })
+      expect(result.ok).toBe(false)
+    } finally {
+      clock.mockRestore()
+    }
+    expect(generateImageMock).not.toHaveBeenCalled()
+    expect(completeVariantMock.mock.calls.at(-1)![0]).toMatchObject({
+      status: 'failed',
+      qaSnapshot: expect.objectContaining({ reasonCodes: ['ai_reference_setup_failed'], stage: 'out_of_time_before_painting' }),
+      renderMetadata: expect.objectContaining({ error_stage: 'out_of_time_before_painting' }),
+    })
+  })
+
+  it('a slide painted by the FALLBACK that then fails downstream is recorded against its painter, with the rungs before it', async () => {
+    // Slide 1 fails at UPLOAD — after the ladder returned. Every slide was painted by Nano after
+    // GPT timed out, so the rescued slide's record must name Nano, with GPT's failure in front.
+    const { serviceClient } = harness([1])
+    generateImageMock.mockClear()
+    const onePixelPng = Buffer.from(ONE_PIXEL_PNG.split(',')[1], 'base64')
+    generateImageMock.mockImplementation(async () => ({
+      bytes: onePixelPng,
+      model: 'nano-banana-pro',
+      fellBackFrom: [{ model: 'gpt-image-2', error: 'OpenRouter timed out' }],
+      referenceTrace: [],
+    }))
+
+    await renderAiReferenceCarouselForRun({
+      runId: 'run-454', serviceClient, expectedWorkspaceId: 'ws-454', referenceMode: 'raw',
+    })
+
+    const slides = (completeVariantMock.mock.calls.at(-1)![0].renderMetadata as { slides: Array<Record<string, unknown>> }).slides
+    const rescued = slides.find((slide) => Array.isArray(slide.fell_back_from) && (slide.fell_back_from as unknown[]).length === 2)
+    expect(rescued?.fell_back_from).toEqual([
+      { model: 'gpt-image-2', error: 'OpenRouter timed out' },
+      { model: 'nano-banana-pro', error: expect.stringContaining('refused slide 1') },
+    ])
+    // …and every slide Nano painted after GPT fell says so where the QA surface reads: its reason codes.
+    const painted = slides.filter((slide) => slide.model === 'nano-banana-pro')
+    expect(painted).toHaveLength(4)
+    for (const slide of painted) expect(slide.reason_codes).toContain('provider_fallback')
   })
 
   it('a complete render is unchanged — no empty entries, no behaviour change', async () => {
@@ -520,6 +666,35 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
     expect(html[0].reason_codes).not.toContain('image_model_refused')
     // The requested model is what failed on a transport error, not a refusing provider.
     expect(html[0].fell_back_from).toEqual([{ model: 'gpt-image-2', error: 'The operation was aborted due to timeout' }])
+  })
+
+  it('records EVERY rung the ladder reached when all of them failed on availability (ENG-616)', async () => {
+    const { serviceClient } = harness()
+    const { GraphicLadderExhaustedError } = await import('@/lib/ai/generate-graphic-image')
+    let call = 0
+    generateImageMock.mockImplementation(async () => {
+      call += 1
+      if (call === 1) {
+        throw new GraphicLadderExhaustedError([
+          { model: 'gpt-image-2', error: 'OpenRouter 502' },
+          { model: 'nano-banana-pro', error: 'Gemini 503' },
+        ])
+      }
+      return { bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+    })
+
+    const result = await renderAiReferenceCarouselForRun({
+      runId: 'run-615', serviceClient, expectedWorkspaceId: 'ws-615', referenceMode: 'raw',
+    })
+
+    expect(result.ok).toBe(true)
+    const html = slideMeta().filter((slide) => slide.model === 'html')
+    expect(html).toHaveLength(1)
+    expect(html[0].reason_codes).not.toContain('image_model_refused')
+    expect(html[0].fell_back_from).toEqual([
+      { model: 'gpt-image-2', error: 'OpenRouter 502' },
+      { model: 'nano-banana-pro', error: 'Gemini 503' },
+    ])
   })
 
   it('leaves a genuine gap when the template rescue ALSO fails', async () => {

@@ -559,6 +559,15 @@ export function selectContentReferenceUrls(params: {
   return byPosition
 }
 
+/**
+ * The measured foreground window for one layered-path background (GPT Image 2, text-free). With
+ * Seedream named as its fallback the ladder reserves the 20 s start floor out of it — the room
+ * this budget leaves above GPT's 180 s ceiling is none — so GPT keeps its 130 s and Seedream is
+ * reached only when GPT failed fast. Buying the fallback a real window here means moving a route
+ * ceiling (these routes are 300 s and no deadline reaches this path), which is not ENG-616.
+ */
+const CONTENT_ASSET_LADDER_BUDGET_MS = 150_000
+
 async function resolveAiAsset(params: {
   position: number
   total: number
@@ -593,7 +602,7 @@ async function resolveAiAsset(params: {
         seedreamSize: '2K',
         referenceImageUrls: referenceImageUrls.length ? referenceImageUrls : undefined,
         referenceLabels: referenceImageUrls.length ? referenceLabels : undefined,
-        budgetMs: 150_000,
+        budgetMs: CONTENT_ASSET_LADDER_BUDGET_MS,
         ...(params.model ? { model: params.model } : {}),
         ...(params.fallbackModels?.length ? { fallbackModels: params.fallbackModels } : {}),
       })

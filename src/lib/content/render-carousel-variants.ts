@@ -175,6 +175,8 @@ export async function renderCarouselVariantsForRun(params: {
   imageModel?: CarouselAiImageModel
   typographyMode?: CarouselTypographyMode
   referenceMode?: CarouselAiReferenceMode
+  /** ENG-616 — the caller's route deadline (epoch ms), when it knows it; sizes the AI slide plan. */
+  deadlineAt?: number
 }): Promise<RenderCarouselVariantsResult> {
   const method = params.method ?? DEFAULT_CAROUSEL_RENDER_METHOD
   const output = await loadOutput(params.client, params.runId)
@@ -236,6 +238,7 @@ export async function renderCarouselVariantsForRun(params: {
       imageModel: params.imageModel,
       typographyMode: params.typographyMode,
       referenceMode: params.referenceMode,
+      deadlineAt: params.deadlineAt,
     })
     if (ai.variant) await autoSelect(ai.variant.id, ai)
   }

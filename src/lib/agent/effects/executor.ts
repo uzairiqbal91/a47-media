@@ -172,6 +172,14 @@ export type AgentEffectHandlerContext = Readonly<{
     operationKey: string
     state: AgentEffectState
     externalId: string | null
+    /**
+     * ENG-616 — the handler's honest deadline (epoch ms): the end of this operation's claim lease.
+     * The tool CLIENT aborts earlier (`registration.timeoutMs`, 300 s from send), but this route
+     * runs on for 800 s, the lease is what stops a re-claim, and the client picks the settled
+     * result up through the observe/replay path — so work that outlives the client's abort is
+     * by design, and only the lease is the limit a handler must finish inside.
+     */
+    deadlineAt?: number
   }>
   effects: AgentEffectHandlerEffects
 }>
@@ -605,6 +613,13 @@ export function createHandlerEffects(input: {
   })
 }
 
+/** ENG-616 — see `AgentEffectHandlerContext.operation.deadlineAt`. */
+function handlerDeadlineAt(leaseExpiresAt: string | null): number | undefined {
+  if (!leaseExpiresAt) return undefined
+  const at = Date.parse(leaseExpiresAt)
+  return Number.isFinite(at) ? at : undefined
+}
+
 export async function executeAgentEffectCommand(
   input: unknown,
   dependencies: AgentEffectExecutorDependencies = {},
@@ -975,6 +990,7 @@ export async function executeAgentEffectCommand(
         operationKey: claim.operation.operationKey,
         state: claim.operation.state,
         externalId: claim.operation.externalId,
+        deadlineAt: handlerDeadlineAt(claim.operation.leaseExpiresAt),
       }),
       effects,
     }

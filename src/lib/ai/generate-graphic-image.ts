@@ -46,11 +46,18 @@ import { callGeminiImageGen } from './gemini-image'
 import { generateSingleImage } from './seedream'
 import { SEEDREAM_PRO_MAX_REFERENCE_IMAGES, SEEDREAM_PRO_MODEL } from './ai-image-models'
 import { maskReferenceFaces } from './mask-reference-faces'
+import { withDeadline } from './with-deadline'
 import { describeStyleReference } from './describe-style-reference'
 import type { CarouselAiImageModel } from '@/lib/content/carousel-ai-models'
+import {
+  GRAPHIC_MODEL_SELECTED_CEILING_MS,
+  MIN_LADDER_RUNG_MS,
+  namedFallbackReserveMs,
+  type GraphicModel,
+} from './graphic-ladder-limits'
 
 /** Which model actually produced the bytes. Recorded on the output, never assumed. */
-export type GraphicModel = 'gpt-image-2' | 'gpt-image-2.5-flare' | 'gpt-image-2.5-sunburst' | 'nano-banana-pro' | 'seedream' | 'seedream-pro'
+export type { GraphicModel } from './graphic-ladder-limits'
 
 const GPT_GRAPHIC_MODELS: Array<{ model: Extract<GraphicModel, `gpt-image-${string}`>; providerModel: OpenRouterGptImageModel }> = [
   { model: 'gpt-image-2', providerModel: GPT_IMAGE_2_OPENROUTER_MODEL },
@@ -86,7 +93,12 @@ export interface GraphicImageResult {
 }
 
 export interface GenerateGraphicImageOptions {
-  prompt: string
+  /**
+   * The prompt — or, ENG-616, a function of the rung's model. A caller whose prompt states the
+   * canvas (the carousel: GPT paints 2:3 with rows trimmed, Nano and Seedream paint 4:5 exactly)
+   * builds it per rung so a fallback on another vendor is told ITS margins, not the primary's.
+   */
+  prompt: string | ((model: GraphicModel) => string)
   /** `auto` uses the shared ladder. An explicit model is exclusive unless fallbackModels is supplied. */
   model?: CarouselAiImageModel
   /**
@@ -141,23 +153,12 @@ const DEFAULT_QUALITY = 'medium' as const
  *  research already spent, not to give each provider its most generous timeout. */
 const DEFAULT_BUDGET_MS = 150_000
 
-/** Floor below which a rung is not worth starting — better to fall through than to start and be cut. */
-const MIN_RUNG_MS = 20_000
 /** Keep an AUTO-ladder attempt bounded so one slow provider cannot consume the whole ladder. Applies
  *  to the GPT and Nano rungs alike — Nano is no longer an OpenRouter call, but it is still a rung
- *  that must leave Seedream something to run in. */
+ *  that must leave Seedream something to run in. A separate decision from what a named fallback
+ *  is reserved (`FALLBACK_RUNG_RESERVE_MS`, `graphic-ladder-limits.ts`): the two are the same
+ *  number today, and raising one must not silently retune the other. */
 const MAX_FALLBACK_RUNG_MS = 45_000
-/** Explicit selection has no fallback to preserve, so it may use the model's measured safe window.
- *
- *  These are ceilings, not reservations: `rungBudget` takes the smaller of this and what is left of
- *  the caller's `budgetMs`. Keep them within reach of a real caller — every explicit-selection caller
- *  supplies at most 150s (`render-html-carousel`, `create-carousel-clean-plate`) or
- *  `carouselAiPerSlideBudgetMs`, whose own per-model cap must move with this one or the larger number
- *  here is decoration. The AI Images studio does NOT come through the ladder; it calls
- *  `callGeminiImageGen` directly with its own 240s window against a 300s route. */
-const MAX_SELECTED_GPT_RUNG_MS = 180_000
-const MAX_SELECTED_NANO_RUNG_MS = 180_000
-
 /** Per-reference byte ceiling. GPT Image 2 rejects references above ~4.5MB; downscale rather than drop. */
 const MAX_REFERENCE_BYTES = 4_000_000
 
@@ -306,22 +307,10 @@ async function inlineReferences(
 /** One rung. Returns bytes or throws; the ladder decides what a throw means. */
 type Rung = { model: GraphicModel; run: () => Promise<{ bytes: Buffer; contentType: string }> }
 
-/**
- * Bound a rung by the ladder's remaining budget.
- *
- * Mirrors `withDeadline` in `src/lib/content/infographic-image.ts`. The losing promise is abandoned
- * rather than cancelled — for a provider call with no signal parameter that is the only lever the
- * caller has, and it is the one that matters: the deadline the CALLER is judged against.
- */
-function withDeadline<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
-  return Promise.race([
-    work,
-    new Promise<never>((_, reject) => {
-      const t = setTimeout(() => reject(new Error(`${label} exceeded the image budget`)), ms)
-      if (typeof t.unref === 'function') t.unref()
-    }),
-  ])
-}
+// A rung is bounded by `withDeadline` (`./with-deadline.ts`, shared with the infographic path).
+// The losing promise is abandoned rather than cancelled — for a provider call with no signal
+// parameter that is the only lever the caller has, and it is the one that matters: the deadline
+// the CALLER is judged against.
 
 export async function generateGraphicImage(
   opts: GenerateGraphicImageOptions,
@@ -337,10 +326,30 @@ export async function generateGraphicImage(
     : MAX_REFERENCES
   const refUrls = (opts.referenceImageUrls ?? []).slice(0, referenceLimit)
   const referenceLabels = opts.referenceLabels ?? []
+  // A rung's base prompt is built right before that rung, OUTSIDE its try: a caller's prompt
+  // builder that throws surfaces as the caller's own error — never recorded against a provider,
+  // never read as a refusal — as a string prompt always did. Built lazily so rungs that never run
+  // (the common case) never serialise a manifest for nothing.
+  const basePrompts = new Map<GraphicModel, string>()
+  const buildBasePrompt = (model: GraphicModel) => {
+    if (!basePrompts.has(model)) basePrompts.set(model, typeof opts.prompt === 'function' ? opts.prompt(model) : opts.prompt)
+  }
   const startedAt = Date.now()
   const budgetMs = opts.budgetMs ?? DEFAULT_BUDGET_MS
   /** What is left of the ladder's total budget, right now. */
   const remainingMs = () => budgetMs - (Date.now() - startedAt)
+  /**
+   * What each later rung is reserved out of this one's window. On the shared `auto` ladder, the
+   * start floor. When the caller NAMED its fallbacks: whatever room its budget leaves ABOVE the
+   * primary's ceiling, per later rung, clamped between the floor and one real attempt — so a
+   * budget of `ceiling + 45 s` keeps the primary whole and gives the fallback a real window, and
+   * a budget below the ceiling (the layered carousel's 150 s) keeps the primary's window as it
+   * was and reaches the fallback only on a fast failure. No caller has to know the arithmetic.
+   */
+  const reservePerLaterRungMs = requestedModel !== 'auto'
+    ? namedFallbackReserveMs({ budgetMs, primary: requestedModel, fallbacks: configuredModels.length - 1 })
+    : MIN_LADDER_RUNG_MS
+  /** A rung's window: its ceiling, or what is left after the reservations — whichever is smaller. */
   const rungBudget = (
     fallbacksAfterThisRung: number,
     maxRungMs = MAX_FALLBACK_RUNG_MS,
@@ -348,30 +357,77 @@ export async function generateGraphicImage(
     1_000,
     Math.min(
       maxRungMs,
-      remainingMs() - MIN_RUNG_MS * fallbacksAfterThisRung,
+      remainingMs() - reservePerLaterRungMs * fallbacksAfterThisRung,
     ),
   )
   const fallbacksAfter = (model: GraphicModel) => Math.max(
     0,
     configuredModels.length - configuredModels.indexOf(model) - 1,
   )
+  /**
+   * ENG-616 — a rung's ceiling. The selected primary gets its own; a middle rung of a ladder is
+   * bounded (`MAX_FALLBACK_RUNG_MS`) so one slow provider cannot eat what the rungs after it
+   * need; the LAST rung has nothing after it to protect — on the `auto` ladder it takes whatever
+   * remains, as it always did (the infographic path relies on Seedream's internal retry fitting
+   * there); a named terminal fallback takes its model's own ceiling — a primary that failed in
+   * three seconds leaves ~220 s, and the fallback should be able to use it.
+   */
+  const ceilingFor = (model: GraphicModel) => {
+    if (fallbacksAfter(model) === 0) return requestedModel === 'auto' ? Number.MAX_SAFE_INTEGER : GRAPHIC_MODEL_SELECTED_CEILING_MS[model]
+    return requestedModel === model ? GRAPHIC_MODEL_SELECTED_CEILING_MS[model] : MAX_FALLBACK_RUNG_MS
+  }
 
-  // Fetched ONCE and shared by GPT and Gemini — a fallback must not re-pay for the same bytes,
-  // and it must see the same references the primary saw.
+  // Fetched ONCE and shared by every rung — a fallback must not re-pay for the same bytes, and it
+  // must see the same references the primary saw. The PROMISE is memoised, not the value: two
+  // concurrent callers (a rung resolving its prompt and its references together) share one fetch,
+  // one describe pass and one face-mask pass instead of paying for each twice.
   let inlined: Array<{ base64: string; mimeType: string }> | undefined
+  let inlining: Promise<void> | undefined
   let referenceTrace: GraphicImageResult['referenceTrace'] = []
   let styleDescriptions: string[] = []
-  const references = async () => {
+  /**
+   * The inlined references, waited for within THIS rung's window (`forModel`): reference work —
+   * fetching, resizing, describing, face-masking, each with the vision providers' own retries —
+   * runs on the ladder's clock, and unbounded it could spend the whole ladder before any rung
+   * was judged. A rung that runs out of its window here fails like any other availability
+   * failure and the next rung waits for the SAME inlining, within its own window; the work is
+   * never started twice. A rejection of the inlining itself is not cached, so a later rung may
+   * retry it.
+   */
+  const references = async (forModel: GraphicModel) => {
+    // Settled: no deadline to arm, no timer to leave behind.
     if (inlined === undefined) {
-      const result = refUrls.length
-        ? await inlineReferences(refUrls, referenceLabels, opts.describeStyleReferences === true)
-        : { images: [], trace: [], styleDescriptions: [] }
-      inlined = result.images
-      referenceTrace = result.trace
-      styleDescriptions = result.styleDescriptions
+      if (inlining === undefined) {
+        inlining = (async () => {
+          const result = refUrls.length
+            ? await inlineReferences(refUrls, referenceLabels, opts.describeStyleReferences === true)
+            : { images: [], trace: [], styleDescriptions: [] }
+          inlined = result.images
+          referenceTrace = result.trace
+          styleDescriptions = result.styleDescriptions
+        })().catch((error: unknown) => {
+          inlining = undefined
+          throw error
+        })
+        // Observed here once, so a rejection that lands after every rung's race has lost is not an
+        // unhandled rejection; each rung still sees it through its own `await`.
+        inlining.catch(() => {})
+      }
+      // Bounded by what the LADDER leaves this rung — the remainder less the later rungs'
+      // reserves — not by the rung's provider ceiling: a slow-but-healthy reference stage must
+      // not evict a rung the ladder still has room for once the references arrive.
+      await withDeadline(
+        inlining,
+        Math.max(1_000, remainingMs() - reservePerLaterRungMs * fallbacksAfter(forModel)),
+        `${forModel} references`,
+      )
     }
-    return inlined.length ? inlined : undefined
+    // Read through a call: the assignment above happens inside a closure, which the type
+    // checker's narrowing of `inlined` cannot see.
+    const images = readInlined()
+    return images?.length ? images : undefined
   }
+  const readInlined = () => inlined
 
   /**
    * The prompt the rungs actually send.
@@ -382,11 +438,13 @@ export async function generateGraphicImage(
    * rung must therefore resolve its prompt through here, not read the raw option directly, or a
    * fallback would send a different prompt than the primary did.
    */
-  const promptFor = async (): Promise<string> => {
-    await references()
+  const promptFor = async (model: GraphicModel): Promise<string> => {
+    await references(model)
+    const base = basePrompts.get(model)
+    if (base === undefined) throw new Error(`prompt for ${model} was not built before its rung`)
     return styleDescriptions.length
-      ? `${opts.prompt}\n\n${styleDescriptions.join('\n\n')}`
-      : opts.prompt
+      ? `${base}\n\n${styleDescriptions.join('\n\n')}`
+      : base
   }
 
   /**
@@ -403,8 +461,8 @@ export async function generateGraphicImage(
    * Seedream-FIRST caller (the carousel's Stage-1 content asset) pays one fetch per reference.
    * That is the price of masking not depending on which provider happened to answer.
    */
-  const seedreamReferences = async (): Promise<string[] | undefined> => {
-    const images = await references()
+  const seedreamReferences = async (forModel: GraphicModel): Promise<string[] | undefined> => {
+    const images = await references(forModel)
     return images?.length
       ? images.map((image) => `data:${image.mimeType};base64,${image.base64}`)
       : undefined
@@ -414,20 +472,15 @@ export async function generateGraphicImage(
     ...GPT_GRAPHIC_MODELS.map(({ model, providerModel }): Rung => ({
       model,
       run: async () => {
-        const { base64Data, mimeType } = await callOpenRouterImageGen(await promptFor(), {
+        const { base64Data, mimeType } = await callOpenRouterImageGen(await promptFor(model), {
           model: providerModel,
           aspectRatio,
           quality: opts.quality ?? DEFAULT_QUALITY,
           resolution: opts.resolution,
-          referenceImageBase64s: await references(),
+          referenceImageBase64s: await references(model),
           // Reserve a viable minimum for BOTH later rungs. The previous 70%-of-remaining formula
           // allowed two OpenRouter timeouts to starve Seedream completely.
-          timeoutMs: rungBudget(
-            fallbacksAfter(model),
-            requestedModel === model
-              ? MAX_SELECTED_GPT_RUNG_MS
-              : MAX_FALLBACK_RUNG_MS,
-          ),
+          timeoutMs: rungBudget(fallbacksAfter(model), ceilingFor(model)),
           maxRetries: 1,
         })
         return { bytes: Buffer.from(base64Data, 'base64'), contentType: mimeType }
@@ -436,16 +489,11 @@ export async function generateGraphicImage(
     {
       model: 'nano-banana-pro',
       run: async () => {
-        const { base64Data, mimeType } = await callGeminiImageGen(await promptFor(), {
+        const { base64Data, mimeType } = await callGeminiImageGen(await promptFor('nano-banana-pro'), {
           aspectRatio,
-          referenceImageBase64s: await references(),
+          referenceImageBase64s: await references('nano-banana-pro'),
           // Seedream still receives at least one viable rung budget after this attempt.
-          timeoutMs: rungBudget(
-            fallbacksAfter('nano-banana-pro'),
-            requestedModel === 'nano-banana-pro'
-              ? MAX_SELECTED_NANO_RUNG_MS
-              : MAX_FALLBACK_RUNG_MS,
-          ),
+          timeoutMs: rungBudget(fallbacksAfter('nano-banana-pro'), ceilingFor('nano-banana-pro')),
           maxRetries: 1,
         })
         return { bytes: Buffer.from(base64Data, 'base64'), contentType: mimeType }
@@ -463,14 +511,20 @@ export async function generateGraphicImage(
         // and past the ladder's own documented budget. Racing the whole rung is what the ladder can
         // actually enforce: the abandoned request still finishes upstream, but the CALLER stops
         // waiting on it and gets a typed failure while it still has time to answer.
+        // Prompt and references resolve BEFORE the deadline is fixed, so this rung's window — and
+        // the reserve the rung after it relies on — is measured from the provider call, as the GPT
+        // and Nano rungs measure theirs (ENG-616).
+        // Prompt first (it waits for the references), then the data URIs off the settled inlining.
+        const prompt = await promptFor('seedream')
+        const dataUris = await seedreamReferences('seedream')
         return withDeadline(
           (async () => {
             const { tempUrl } = await generateSingleImage(
-              await promptFor(),
+              prompt,
               seedreamSize,
               false,
               undefined,
-              await seedreamReferences(),
+              dataUris,
             )
             // The download is part of the same budget — a 30s constant could outlive what is left.
             const res = await safeFetch(tempUrl, {
@@ -479,7 +533,9 @@ export async function generateGraphicImage(
             if (!res.ok) throw new Error(`seedream image download failed: ${res.status}`)
             return { bytes: Buffer.from(await res.arrayBuffer()), contentType: 'image/png' }
           })(),
-          Math.max(1_000, remainingMs()),
+          // A SHARE of the ladder, not the whole remainder (ENG-616): the rung after this one
+          // must still find its reserve.
+          rungBudget(fallbacksAfter('seedream'), ceilingFor('seedream')),
           'seedream',
         )
       },
@@ -487,14 +543,16 @@ export async function generateGraphicImage(
     {
       model: 'seedream-pro',
       run: async () => {
+        const prompt = await promptFor('seedream-pro')
+        const dataUris = await seedreamReferences('seedream-pro')
         return withDeadline(
           (async () => {
             const { tempUrl } = await generateSingleImage(
-              await promptFor(),
+              prompt,
               seedreamSize,
               false,
               undefined,
-              await seedreamReferences(),
+              dataUris,
               SEEDREAM_PRO_MODEL,
             )
             const res = await safeFetch(tempUrl, {
@@ -503,7 +561,7 @@ export async function generateGraphicImage(
             if (!res.ok) throw new Error(`seedream pro image download failed: ${res.status}`)
             return { bytes: Buffer.from(await res.arrayBuffer()), contentType: 'image/png' }
           })(),
-          Math.max(1_000, remainingMs()),
+          rungBudget(fallbacksAfter('seedream-pro'), ceilingFor('seedream-pro')),
           'seedream-pro',
         )
       },
@@ -518,10 +576,11 @@ export async function generateGraphicImage(
     // Do not START a rung that cannot finish. A rung begun with seconds left burns them and then
     // fails anyway — which is precisely how the measured runs ended up with an image in hand and no
     // time left to store it.
-    if (remainingMs() < MIN_RUNG_MS) {
+    if (remainingMs() < MIN_LADDER_RUNG_MS) {
       fellBackFrom.push({ model: rung.model, error: 'skipped: out of time budget' })
       continue
     }
+    buildBasePrompt(rung.model)
     try {
       const { bytes, contentType } = await rung.run()
       if (fellBackFrom.length > 0) {
@@ -538,7 +597,7 @@ export async function generateGraphicImage(
       const message = err instanceof Error ? err.message : String(err)
       if (isModerationRefusal(message)) {
         // A verdict, not an outage. Stop — see the module note on provider-shopping.
-        throw new GraphicModerationError(rung.model, message)
+        throw new GraphicModerationError(rung.model, message, fellBackFrom)
       }
       fellBackFrom.push({ model: rung.model, error: message })
     }
@@ -552,12 +611,21 @@ export async function generateGraphicImage(
   }
 
   // Every configured rung failed for availability reasons. ONE error names every attempt so the
-  // operator is not shown a stack of unrelated provider messages.
-  throw new Error(
-    `Image generation failed on every configured provider: ${fellBackFrom
-      .map((f) => `${f.model} (${f.error})`)
-      .join('; ')}`,
-  )
+  // operator is not shown a stack of unrelated provider messages — and carries them structurally,
+  // so a record does not have to parse the sentence to say which rungs were reached (ENG-616).
+  throw new GraphicLadderExhaustedError(fellBackFrom)
+}
+
+/** Every configured rung failed on availability. `fellBackFrom` is each rung, in order, with its reason. */
+export class GraphicLadderExhaustedError extends Error {
+  constructor(public readonly fellBackFrom: GraphicImageResult['fellBackFrom']) {
+    super(
+      `Image generation failed on every configured provider: ${fellBackFrom
+        .map((f) => `${f.model} (${f.error})`)
+        .join('; ')}`,
+    )
+    this.name = 'GraphicLadderExhaustedError'
+  }
 }
 
 /** A provider declined on content grounds. Distinguishable so callers can say so specifically. */
@@ -565,6 +633,9 @@ export class GraphicModerationError extends Error {
   constructor(
     public readonly model: GraphicModel,
     message: string,
+    /** ENG-616 — the rungs that failed on availability BEFORE this one refused, so a record can
+     *  still say why the refusing model was asked at all. */
+    public readonly fellBackFrom: GraphicImageResult['fellBackFrom'] = [],
   ) {
     super(message)
     this.name = 'GraphicModerationError'

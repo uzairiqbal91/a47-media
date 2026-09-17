@@ -1,3 +1,5 @@
+import { FALLBACK_RUNG_RESERVE_MS, GRAPHIC_MODEL_SELECTED_CEILING_MS, MIN_LADDER_RUNG_MS } from '@/lib/ai/graphic-ladder-limits'
+
 export const CAROUSEL_AI_IMAGE_MODEL_OPTIONS = [
   {
     value: 'auto',
@@ -7,32 +9,32 @@ export const CAROUSEL_AI_IMAGE_MODEL_OPTIONS = [
   {
     value: 'gpt-image-2',
     label: 'GPT Image 2',
-    description: 'Strong lettering and prompt following. No provider fallback.',
+    description: 'Strong lettering and prompt following.',
   },
   {
     value: 'gpt-image-2.5-flare',
     label: 'GPT Image 2.5 Flare',
-    description: 'Fast GPT Image 2.5 generation through OpenRouter. No provider fallback.',
+    description: 'Fast GPT Image 2.5 generation through OpenRouter.',
   },
   {
     value: 'gpt-image-2.5-sunburst',
     label: 'GPT Image 2.5 Sunburst',
-    description: 'Higher-quality GPT Image 2.5 generation through OpenRouter. No provider fallback.',
+    description: 'Higher-quality GPT Image 2.5 generation through OpenRouter.',
   },
   {
     value: 'nano-banana-pro',
     label: 'Nano Banana Pro',
-    description: 'Reference-guided Google Gemini generation, direct. No provider fallback.',
+    description: 'Reference-guided Google Gemini generation, direct.',
   },
   {
     value: 'seedream',
     label: 'Seedream 5.0',
-    description: 'Direct BytePlus generation with reference URLs. No provider fallback.',
+    description: 'Direct BytePlus generation with reference URLs.',
   },
   {
     value: 'seedream-pro',
     label: 'Seedream 5.0 Pro',
-    description: 'Reference-faithful BytePlus generation with up to 10 references and targeted editing. No provider fallback.',
+    description: 'Reference-faithful BytePlus generation with up to 10 references and targeted editing.',
   },
 ] as const
 
@@ -48,7 +50,9 @@ export const DEFAULT_CAROUSEL_AI_IMAGE_MODEL: CarouselAiImageModel = 'seedream-p
 /**
  * Raw whole-slide generation is intentionally carousel-scoped. Do not reuse the shared `auto`
  * ladder here: the comparison needs to prove GPT Image 2's behaviour and record any operator-
- * chosen retry explicitly instead of silently changing visual engines between slides.
+ * chosen retry explicitly instead of silently changing visual engines between slides. The one
+ * availability fallback ENG-616 adds is Nano Banana Pro, prompted for its own canvas, and a slide that used it says
+ * so in `fell_back_from` — never a silent change.
  */
 export const DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL: CarouselAiImageModel = 'gpt-image-2'
 
@@ -67,33 +71,143 @@ export function isCarouselAiReferenceMode(value: unknown): value is CarouselAiRe
  */
 export const CAROUSEL_AI_MAX_CONCURRENCY = 5
 const CAROUSEL_AI_PROVIDER_WINDOW_MS = 240_000
+/** The minute the 240 s window leaves a 300 s route — what a caller's deadline is held back by. */
+const CAROUSEL_AI_ROUTE_HEADROOM_MS = 60_000
 const AUTO_PER_SLIDE_BUDGET_MS = 65_000
-const EXPLICIT_MODEL_BUDGET_CAP_MS: Record<ExplicitCarouselAiImageModel, number> = {
-  'gpt-image-2': 180_000,
-  'gpt-image-2.5-flare': 180_000,
-  'gpt-image-2.5-sunburst': 180_000,
-  // Matches MAX_SELECTED_NANO_RUNG_MS in generate-graphic-image.ts. These two move together: this
-  // is the smaller of the pair for the carousel, so leaving it at 90s made the ladder's ceiling
-  // unreachable and silently held direct Gemini to OpenRouter-era headroom.
-  'nano-banana-pro': 180_000,
-  seedream: 150_000,
-  'seedream-pro': 210_000,
+
+/**
+ * ENG-616 — the provider window a caller actually has, when it knows its deadline.
+ *
+ * The 240 s constant is sized for a 300 s route measured from the START of the render; a caller
+ * that reaches the whole-slide stage late (the reference renderer's content-asset stage runs its
+ * own Seedream ladder first) has less than that, and one on a longer route (the manual
+ * render-carousel route, 600 s) has no more — the window is only ever SHRUNK by the deadline,
+ * never widened, so no rung anywhere gets more than it has today. Without a deadline there is
+ * no window to plan on (`undefined`): the plan is then the nominal one with NO fallback, because
+ * a fallback is 45 s more work in the same route and only a caller that can say how much time
+ * it has may buy that. Rounded down to the second so a window taken at once is the nominal one.
+ */
+export function carouselAiProviderWindowMs(opts: { deadlineAt?: number; now?: number } = {}): number | undefined {
+  if (opts.deadlineAt === undefined) return undefined
+  const leftMs = opts.deadlineAt - (opts.now ?? Date.now()) - CAROUSEL_AI_ROUTE_HEADROOM_MS
+  return Math.max(0, Math.min(CAROUSEL_AI_PROVIDER_WINDOW_MS, Math.floor(leftMs / 1000) * 1000))
 }
 
+/** One wave's share of the window: five slides render at once, larger decks divide it across waves. */
+function carouselAiWaveBudgetMs(slideCount: number, windowMs: number): number {
+  const normalizedSlideCount = Math.max(1, Math.ceil(slideCount))
+  const waves = Math.ceil(normalizedSlideCount / CAROUSEL_AI_MAX_CONCURRENCY)
+  return Math.floor(Math.max(0, windowMs) / waves)
+}
 export function carouselAiPerSlideBudgetMs(
   slideCount: number,
   model: CarouselAiImageModel,
+  opts: { windowMs?: number } = {},
 ): number {
-  if (model === 'auto') return AUTO_PER_SLIDE_BUDGET_MS
+  // `auto` is a fixed per-slide figure, as it always was, under any window at least the nominal
+  // one — it is not wave-planned. A window SHRUNK below nominal (a caller's deadline is near)
+  // binds it like any model, so one deadline does not mean opposite things by picker choice.
+  if (model === 'auto') {
+    return opts.windowMs === undefined || opts.windowMs >= CAROUSEL_AI_PROVIDER_WINDOW_MS
+      ? AUTO_PER_SLIDE_BUDGET_MS
+      : Math.max(1_000, Math.min(AUTO_PER_SLIDE_BUDGET_MS, carouselAiWaveBudgetMs(slideCount, opts.windowMs)))
+  }
+  return Math.max(1_000, Math.min(
+    GRAPHIC_MODEL_SELECTED_CEILING_MS[model],
+    carouselAiWaveBudgetMs(slideCount, opts.windowMs ?? CAROUSEL_AI_PROVIDER_WINDOW_MS),
+  ))
+}
 
-  const normalizedSlideCount = Math.max(1, Math.ceil(slideCount))
-  const waves = Math.ceil(normalizedSlideCount / CAROUSEL_AI_MAX_CONCURRENCY)
-  const waveBudget = Math.floor(CAROUSEL_AI_PROVIDER_WINDOW_MS / waves)
-  return Math.min(EXPLICIT_MODEL_BUDGET_CAP_MS[model], waveBudget)
+/**
+ * ENG-616 — the one AVAILABILITY fallback for each explicit model: a DIFFERENT VENDOR wherever
+ * one exists, because a gateway outage takes every model behind it — a GPT sibling is no fallback
+ * for an OpenRouter failure. The renderer builds the prompt per rung (`generateGraphicImage`'s
+ * `prompt(model)`), so the fallback is told ITS canvas and margins (ENG-711: GPT paints 2:3 with
+ * rows trimmed; Nano and Seedream paint 4:5 exactly), not the primary's. The fallback also has
+ * to FINISH in the 45 s it is reserved: Nano falls to Seedream, not GPT, because GPT Image 2
+ * rarely returns inside 45 s (5/5 timeouts at ~45 s, 2026-08-14 probe) while Seedream does.
+ * A moderation refusal never reaches this rung — the ladder stops on it — and the HTML template
+ * stays the terminal fallback (ENG-615).
+ */
+export const CAROUSEL_AI_AVAILABILITY_FALLBACK: Partial<Record<ExplicitCarouselAiImageModel, ExplicitCarouselAiImageModel>> = {
+  'gpt-image-2': 'nano-banana-pro',
+  'gpt-image-2.5-flare': 'nano-banana-pro',
+  'gpt-image-2.5-sunburst': 'nano-banana-pro',
+  'nano-banana-pro': 'seedream',
+  seedream: 'nano-banana-pro',
+  // Seedream Pro has none: its 210 s cap plus a 45 s reserve never fits the 240 s window.
+}
+
+
+export type CarouselAiSlidePlan = Readonly<{
+  /** The ladder budget for one slide: the primary's cap plus the fallback's reserve when there is room. */
+  budgetMs: number
+  /** The availability fallback, or none when the wave window cannot hold a real second attempt. */
+  fallbackModels: ExplicitCarouselAiImageModel[]
+}>
+
+/**
+ * ENG-616 — the per-slide ladder plan the carousel renderer hands to `generateGraphicImage`.
+ *
+ * `carouselAiPerSlideBudgetMs` alone could not carry a fallback: the ladder reserves its 20 s
+ * start floor per later rung out of the same budget, so naming a fallback without adding room for
+ * it shortened the primary (on `gpt-image-2` 180 s → 160 s) and left the fallback a floor it
+ * could not draw in. This sizes the budget as `primary cap + 45 s` when the wave window has room
+ * for both — the primary keeps its full cap and the fallback has a real window — and names the
+ * fallback only then. When the window is tight (two or more waves of five for GPT; Seedream Pro
+ * always) the plan is what it was: the primary alone, on the wave's share, with the HTML
+ * template as the only fallback.
+ *
+ * The window is `windowMs` — what `carouselAiProviderWindowMs` says a caller with a deadline has
+ * left, capped at the 240 s constant — so no route ceiling moves (render-carousel 600 s,
+ * editorial-sweep 300 s, the render effect's 330 s lease): the fallback is named when the wave's
+ * share of THAT window holds the primary's cap plus at least the ladder's floor (the budget is
+ * that share, up to cap + one real attempt), and otherwise the primary alone on that share. A
+ * caller with NO window (no deadline to size on) gets the nominal plan it always had and no
+ * fallback.
+ */
+export function carouselAiSlidePlan(
+  slideCount: number,
+  model: CarouselAiImageModel,
+  opts: { windowMs?: number } = {},
+): CarouselAiSlidePlan {
+  if (model === 'auto') return { budgetMs: carouselAiPerSlideBudgetMs(slideCount, model, opts), fallbackModels: [] }
+  const fallback = CAROUSEL_AI_AVAILABILITY_FALLBACK[model]
+  const cap = GRAPHIC_MODEL_SELECTED_CEILING_MS[model]
+  if (fallback && opts.windowMs !== undefined) {
+    const wave = carouselAiWaveBudgetMs(slideCount, opts.windowMs)
+    // Named whenever the wave's share leaves the ladder at least its start floor above the
+    // primary's cap: the ladder sizes the reserve from that room (`namedFallbackReserveMs`), so
+    // a full share buys one real 45 s attempt and a tighter one still catches a FAST primary
+    // failure — an outage, the case the fallback exists for — without shortening the primary.
+    if (wave >= cap + MIN_LADDER_RUNG_MS) {
+      return { budgetMs: Math.min(cap + FALLBACK_RUNG_RESERVE_MS, wave), fallbackModels: [fallback] }
+    }
+  }
+  // No room above the primary's cap, or no window to know: the primary alone on the wave's share.
+  return { budgetMs: carouselAiPerSlideBudgetMs(slideCount, model, opts), fallbackModels: [] }
 }
 
 export function isCarouselAiImageModel(value: unknown): value is CarouselAiImageModel {
   return CAROUSEL_AI_IMAGE_MODEL_OPTIONS.some((option) => option.value === value)
+}
+
+/**
+ * ENG-616 — what the operator is told about a fallback for an explicit model: it is taken only
+ * when the render has time for a second attempt (a manual render of five slides or fewer), it is
+ * never silent (`fell_back_from` names it), and a refusal never reaches it.
+ */
+export function carouselAiAvailabilityFallbackNote(value: CarouselAiImageModel): string {
+  if (value === 'auto') return 'Automatic uses GPT Image 2 → Nano Banana Pro → Seedream 5.0.'
+  const fallback = CAROUSEL_AI_AVAILABILITY_FALLBACK[value]
+  if (!fallback) return `${carouselAiImageModelLabel(value)} only — no provider fallback; its window leaves no room for one.`
+  // The largest deck whose single wave of the nominal window still holds the primary's cap and
+  // one real attempt — the most any render can carry; one that reaches its slides late has less.
+  const maxSlides = Math.min(
+    CAROUSEL_AI_MAX_CONCURRENCY,
+    Math.floor(CAROUSEL_AI_PROVIDER_WINDOW_MS / (GRAPHIC_MODEL_SELECTED_CEILING_MS[value] + FALLBACK_RUNG_RESERVE_MS)) * CAROUSEL_AI_MAX_CONCURRENCY,
+  )
+  return `${carouselAiImageModelLabel(value)} first. If it is unavailable and the render still has time for a second attempt (up to ${maxSlides} slides), ${carouselAiImageModelLabel(fallback)} paints the slide and the record says so.`
 }
 
 export function carouselAiImageModelLabel(value: CarouselAiImageModel): string {
