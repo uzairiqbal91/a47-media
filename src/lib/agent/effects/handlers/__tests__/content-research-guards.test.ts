@@ -8,15 +8,21 @@
  * covered in `research-topic-guards.test.ts`; both exist because a guard on only one producer is
  * no guard at all.
  *
- * The rate limiter is the REAL in-memory one on purpose — a mock that always allows is exactly how
- * the inline suite stayed green while production ran unthrottled. Each test uses its own actor id so
- * the module-scoped buckets cannot leak between cases.
+ * The counter is `public.claim_research_call`, proven on real Postgres in
+ * `__tests__/integration/research-call-claim.test.ts` (the first production turn after a
+ * per-process limiter reached this handler fanned six calls across instances and refused none).
+ * This suite proves the WIRING only: the function is called with the task, the tool call and the
+ * effect; it is not called on a refused pin or an unattended turn; its decision reaches the model
+ * as the rate-limit text with no fetch. So the stand-in is a scripted queue of decisions, never a
+ * re-implementation of the rules — a mock that always allows is exactly how the inline suite
+ * stayed green while production ran unthrottled.
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 const TASK_ID = '10000000-0000-4000-8000-000000000001'
 const WORKSPACE_ID = '50000000-0000-4000-8000-000000000005'
+const EFFECT_ID = '20000000-0000-4000-8000-000000000002'
 const RESEARCHED = '1beb6dfc-a9b3-4f8a-9a06-1e0c4e5b3f21'
 const ASKED_URL = 'https://www.instagram.com/reel/C0ambiguous/'
 
@@ -31,8 +37,22 @@ const dbState: { turnState: Record<string, unknown> | undefined; saved: Record<s
   saved: null,
 }
 
+type ClaimArgs = { p_task_id: string; p_tool_call_id: string; p_effect_id: string; p_max_calls: number; p_window_seconds: number }
+const rpcState: { calls: ClaimArgs[]; decisions: Array<{ allowed: boolean; retry_after_sec: number }> } = { calls: [], decisions: [] }
+
+/** Next decisions the function will hand back; when the queue is empty the call is allowed. */
+function scriptDecisions(...decisions: Array<{ allowed: boolean; retry_after_sec: number }>) {
+  rpcState.decisions.push(...decisions)
+}
+
 function fakeClient(): SupabaseClient {
   return {
+    async rpc(fn: string, args: ClaimArgs) {
+      if (fn !== 'claim_research_call') throw new Error(`unexpected rpc ${fn}`)
+      rpcState.calls.push(args)
+      const decision = rpcState.decisions.shift() ?? { allowed: true, retry_after_sec: 0 }
+      return { data: [{ ...decision, prior_calls: 0 }], error: null }
+    },
     from(table: string) {
       if (table !== 'agent_tasks') throw new Error(`unexpected table ${table}`)
       return {
@@ -54,17 +74,19 @@ function fakeClient(): SupabaseClient {
 }
 
 import { createTurnRecencyState } from '@/lib/agent/agent-tools'
-import { RESEARCH_TOPIC_CALLS_PER_MINUTE } from '@/lib/ai/research-rate-limit'
-import { __resetRateLimitForTests } from '@/lib/api/rate-limit'
+import { RESEARCH_TOPIC_CALLS_PER_MINUTE, RESEARCH_TOPIC_WINDOW_MS } from '@/lib/ai/research-rate-limit'
 import { createDefaultContentEffectCapabilities } from '../content'
 import type { AgentEffectHandlerContext } from '../../executor'
 
+let toolCallSeq = 0
+
 function context(actorUserId: string, triggerType: string | null = 'chat'): AgentEffectHandlerContext {
+  toolCallSeq += 1
   return {
     command: {
       version: 1,
       taskId: TASK_ID,
-      toolCallId: 'toolu_01',
+      toolCallId: `toolu_${String(toolCallSeq).padStart(3, '0')}`,
       toolName: 'research_topic',
       toolVersion: 1,
       operationKey: 'research',
@@ -86,7 +108,7 @@ function context(actorUserId: string, triggerType: string | null = 'chat'): Agen
     canonicalArgsHash: 'hash',
     maxCredits: 1,
     privateArgAllowedFields: [],
-    effect: { id: '20000000-0000-4000-8000-000000000002', providerIdempotencyKey: 'provider-key' },
+    effect: { id: EFFECT_ID, providerIdempotencyKey: 'provider-key' },
     operation: { id: '80000000-0000-4000-8000-000000000008', operationKey: 'research', state: 'claimed', externalId: null },
     effects: {} as never,
   } as unknown as AgentEffectHandlerContext
@@ -142,14 +164,16 @@ const OK_ARTICLE = {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  __resetRateLimitForTests()
   dbState.turnState = undefined
   dbState.saved = null
+  rpcState.calls = []
+  rpcState.decisions = []
+  toolCallSeq = 0
   researchTopicMock.mockResolvedValue(OK_ARTICLE)
 })
 
 describe('durable research — the asked-URL refusal (ENG-573 / ENG-176 R26)', () => {
-  it('refuses to pin a URL the operator was promised a question about, before anything is fetched', async () => {
+  it('refuses to pin a URL the operator was promised a question about, before anything is fetched or counted', async () => {
     seedTurnState([{ url: ASKED_URL, state: 'asked' }])
 
     await expect(research('actor-asked-1', [ASKED_URL])).rejects.toThrow(/Ask the operator first/)
@@ -157,6 +181,8 @@ describe('durable research — the asked-URL refusal (ENG-573 / ENG-176 R26)', (
     expect(researchTopicMock).not.toHaveBeenCalled()
     // Nothing was read, so nothing changed state — the URL stays `asked` and the turn is untouched.
     expect(dbState.saved).toBeNull()
+    // …and the refused pin spent no slot: the counter was never consulted.
+    expect(rpcState.calls).toHaveLength(0)
   })
 
   it('names only the asked URL — a resolved one on the same call is left out of the refusal', async () => {
@@ -186,38 +212,59 @@ describe('durable research — the asked-URL refusal (ENG-573 / ENG-176 R26)', (
 })
 
 describe('durable research — the per-operator rate limit (ENG-573 / U12 R24)', () => {
-  it(`allows ${RESEARCH_TOPIC_CALLS_PER_MINUTE} calls in a minute and refuses the next, without fetching`, async () => {
+  it('claims in the database with the task, the tool call, the effect and the budget, before fetching', async () => {
     seedTurnState()
-    const actor = 'actor-rate-1'
 
-    for (let i = 0; i < RESEARCH_TOPIC_CALLS_PER_MINUTE; i += 1) {
-      await expect(research(actor)).resolves.toMatchObject({ articleId: RESEARCHED })
-    }
-    expect(researchTopicMock).toHaveBeenCalledTimes(RESEARCH_TOPIC_CALLS_PER_MINUTE)
+    await expect(research('actor-rate-1')).resolves.toMatchObject({ articleId: RESEARCHED })
 
-    await expect(research(actor)).rejects.toThrow(/Research is rate-limited right now — wait about \d+s/)
-    // The refused call never reached the search — no fetch, no charge.
-    expect(researchTopicMock).toHaveBeenCalledTimes(RESEARCH_TOPIC_CALLS_PER_MINUTE)
+    expect(rpcState.calls).toEqual([{
+      p_task_id: TASK_ID,
+      p_tool_call_id: 'toolu_001',
+      p_effect_id: EFFECT_ID,
+      p_max_calls: RESEARCH_TOPIC_CALLS_PER_MINUTE,
+      p_window_seconds: RESEARCH_TOPIC_WINDOW_MS / 1000,
+    }])
   })
 
-  it('counts per operator — another actor is not throttled by the first one’s burst', async () => {
+  it('a refused decision reaches the model as the rate-limit text, and nothing is fetched', async () => {
     seedTurnState()
-    for (let i = 0; i < RESEARCH_TOPIC_CALLS_PER_MINUTE; i += 1) await research('actor-rate-2a')
-    await expect(research('actor-rate-2a')).rejects.toThrow(/rate-limited/)
+    scriptDecisions({ allowed: false, retry_after_sec: 48 })
 
-    await expect(research('actor-rate-2b')).resolves.toMatchObject({ articleId: RESEARCHED })
+    await expect(research('actor-rate-2'))
+      .rejects.toThrow('Research is rate-limited right now — wait about 48s before researching another topic.')
+    expect(researchTopicMock).not.toHaveBeenCalled()
+    // Refused before the turn state was touched: no URL marks, no outcome.
+    expect(dbState.saved).toBeNull()
+  })
+
+  it('a six-call burst — the production turn — surfaces exactly the decisions the database made', async () => {
+    seedTurnState()
+    // What the locked function returns for six parallel claims: five allowed, the sixth over budget.
+    scriptDecisions(
+      ...Array.from({ length: RESEARCH_TOPIC_CALLS_PER_MINUTE }, () => ({ allowed: true, retry_after_sec: 0 })),
+      { allowed: false, retry_after_sec: 57 },
+    )
+
+    const outcomes = await Promise.allSettled(Array.from({ length: 6 }, () => research('actor-burst')))
+
+    const refused = outcomes.filter((o) => o.status === 'rejected')
+    expect(refused).toHaveLength(1)
+    expect((refused[0] as PromiseRejectedResult).reason.message).toMatch(/rate-limited right now — wait about 57s/)
+    expect(researchTopicMock).toHaveBeenCalledTimes(RESEARCH_TOPIC_CALLS_PER_MINUTE)
+    expect(rpcState.calls).toHaveLength(6)
   })
 
   it('does not throttle an unattended turn — a morning routine runs as the owner, with nobody to wait', async () => {
     seedTurnState()
-    const owner = 'actor-owner-1'
+    scriptDecisions({ allowed: false, retry_after_sec: 60 })
 
     // Five routines for one owner dispatched together, then a sixth: none is a person at a
-    // keyboard, and the scheduler already bounds them.
+    // keyboard, and the scheduler already bounds them. The counter is never consulted.
     for (let i = 0; i < RESEARCH_TOPIC_CALLS_PER_MINUTE + 1; i += 1) {
-      await expect(research(owner, [], 'automation')).resolves.toMatchObject({ articleId: RESEARCHED })
+      await expect(research('actor-owner-1', [], 'automation')).resolves.toMatchObject({ articleId: RESEARCHED })
     }
-    await expect(research(owner, [], 'cron')).resolves.toMatchObject({ articleId: RESEARCHED })
+    await expect(research('actor-owner-1', [], 'cron')).resolves.toMatchObject({ articleId: RESEARCHED })
+    expect(rpcState.calls).toHaveLength(0)
     expect(researchTopicMock).toHaveBeenCalledTimes(RESEARCH_TOPIC_CALLS_PER_MINUTE + 2)
   })
 
@@ -228,22 +275,11 @@ describe('durable research — the per-operator rate limit (ENG-573 / U12 R24)',
     expect(researchTopicMock).toHaveBeenCalledTimes(1)
   })
 
-  it('treats a task row with no trigger type as chat — the database default — and throttles it', async () => {
+  it('treats a task row with no trigger type as chat — the database default — and consults the counter', async () => {
     seedTurnState()
-    for (let i = 0; i < RESEARCH_TOPIC_CALLS_PER_MINUTE; i += 1) await research('actor-legacy', [], null)
+    scriptDecisions({ allowed: false, retry_after_sec: 12 })
+
     await expect(research('actor-legacy', [], null)).rejects.toThrow(/rate-limited/)
-  })
-
-  it('an asked-URL refusal does not spend a rate-limit slot', async () => {
-    seedTurnState([{ url: ASKED_URL, state: 'asked' }])
-    const actor = 'actor-rate-3'
-
-    // Refused on the asked URL, many times over — none of these should count.
-    for (let i = 0; i < RESEARCH_TOPIC_CALLS_PER_MINUTE + 2; i += 1) {
-      await expect(research(actor, [ASKED_URL])).rejects.toThrow(/Ask the operator first/)
-    }
-
-    // The operator still has their full budget for a plain research call.
-    await expect(research(actor)).resolves.toMatchObject({ articleId: RESEARCHED })
+    expect(rpcState.calls).toHaveLength(1)
   })
 })

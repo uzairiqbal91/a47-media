@@ -6676,6 +6676,20 @@ export type Database = {
         }
         Returns: boolean
       }
+      claim_research_call: {
+        Args: {
+          p_task_id: string
+          p_tool_call_id: string
+          p_effect_id: string | null
+          p_max_calls: number
+          p_window_seconds: number
+        }
+        Returns: {
+          allowed: boolean
+          prior_calls: number
+          retry_after_sec: number
+        }[]
+      }
       add_credits: {
         Args: {
           p_amount: number

@@ -82,47 +82,63 @@ beforeEach(() => {
 })
 
 describe('researchTopicRefusal — the shared helper', () => {
-  it('returns null when nothing blocks the call', () => {
-    expect(researchTopicRefusal({ sourceUrls: [], userId: 'helper-1', urls: createTurnUrlState('') })).toBeNull()
+  it('returns null when nothing blocks the call', async () => {
+    await expect(researchTopicRefusal({ sourceUrls: [], userId: 'helper-1', urls: createTurnUrlState('') })).resolves.toBeNull()
   })
 
-  it('refuses an asked URL before the rate limit is consulted', () => {
+  it('refuses an asked URL before the rate limit is consulted', async () => {
     const urls = createTurnUrlState(`look at ${ASKED_URL}`)
     markTurnUrl(urls, ASKED_URL, 'asked')
     expect(trackedUrlState(urls, ASKED_URL)).toBe('asked')
+    const limiter = vi.fn(() => ({ allowed: true, retryAfterSec: 0 }))
 
-    const refusal = researchTopicRefusal({ sourceUrls: [ASKED_URL], userId: 'helper-2', urls })
+    const refusal = await researchTopicRefusal({ sourceUrls: [ASKED_URL], userId: 'helper-2', urls, limiter })
 
     expect(refusal).toMatch(/^Ask the operator first/)
     expect(refusal).toContain(ASKED_URL)
+    // The counter was never consulted, so the refused pin spent no slot.
+    expect(limiter).not.toHaveBeenCalled()
   })
 
-  it('refuses the call after the per-minute budget, naming the wait', () => {
+  it('refuses the call after the per-minute budget, naming the wait', async () => {
     for (let i = 0; i < RESEARCH_TOPIC_CALLS_PER_MINUTE; i += 1) {
-      expect(researchTopicRefusal({ sourceUrls: [], userId: 'helper-3', urls: null })).toBeNull()
+      await expect(researchTopicRefusal({ sourceUrls: [], userId: 'helper-3', urls: null })).resolves.toBeNull()
     }
-    expect(researchTopicRefusal({ sourceUrls: [], userId: 'helper-3', urls: null }))
-      .toMatch(/Research is rate-limited right now — wait about \d+s/)
+    await expect(researchTopicRefusal({ sourceUrls: [], userId: 'helper-3', urls: null }))
+      .resolves.toMatch(/Research is rate-limited right now — wait about \d+s/)
   })
 
-  it('applies neither guard to an unattended turn — no operator to wait for, and no one to ask', () => {
+  it('honours an injected counter — the durable handler passes the database-backed one', async () => {
+    const refused = vi.fn(async () => ({ allowed: false, retryAfterSec: 37 }))
+    await expect(researchTopicRefusal({ sourceUrls: [], userId: 'helper-6', urls: null, limiter: refused }))
+      .resolves.toBe('Research is rate-limited right now — wait about 37s before researching another topic.')
+    expect(refused).toHaveBeenCalledTimes(1)
+
+    const allowed = vi.fn(async () => ({ allowed: true, retryAfterSec: 0 }))
+    await expect(researchTopicRefusal({ sourceUrls: [], userId: 'helper-6', urls: null, limiter: allowed }))
+      .resolves.toBeNull()
+  })
+
+  it('applies neither guard to an unattended turn — no operator to wait for, and no one to ask', async () => {
+    const limiter = vi.fn(() => ({ allowed: false, retryAfterSec: 60 }))
     for (let i = 0; i < RESEARCH_TOPIC_CALLS_PER_MINUTE + 3; i += 1) {
-      expect(researchTopicRefusal({ sourceUrls: [], userId: 'helper-4', urls: null, unattended: true })).toBeNull()
+      await expect(researchTopicRefusal({ sourceUrls: [], userId: 'helper-4', urls: null, unattended: true, limiter })).resolves.toBeNull()
     }
+    expect(limiter).not.toHaveBeenCalled()
     // An automation instruction with a link plus "same style" classifies as `asked` on its own
     // (the headless directive supplies the "source"/"article" cue). `ask_operator` is refused for
     // that run, so a refusal here would never be released: zero drafts, every run.
     const urls = createTurnUrlState(`look at ${ASKED_URL}`)
     markTurnUrl(urls, ASKED_URL, 'asked')
-    expect(researchTopicRefusal({ sourceUrls: [ASKED_URL], userId: 'helper-4', urls, unattended: true })).toBeNull()
+    await expect(researchTopicRefusal({ sourceUrls: [ASKED_URL], userId: 'helper-4', urls, unattended: true })).resolves.toBeNull()
     // The same link on an attended turn is still refused.
-    expect(researchTopicRefusal({ sourceUrls: [ASKED_URL], userId: 'helper-4b', urls }))
-      .toMatch(/^Ask the operator first/)
+    await expect(researchTopicRefusal({ sourceUrls: [ASKED_URL], userId: 'helper-4b', urls }))
+      .resolves.toMatch(/^Ask the operator first/)
   })
 })
 
 describe('releaseAskedUrls — the operator has answered (ENG-573 / ENG-478)', () => {
-  it('moves every asked link back to unresolved and leaves the others alone', () => {
+  it('moves every asked link back to unresolved and leaves the others alone', async () => {
     const readUrl = 'https://reuters.com/world/settled'
     const urls = createTurnUrlState(`${ASKED_URL} and ${readUrl}`)
     markTurnUrl(urls, ASKED_URL, 'asked')
@@ -133,7 +149,7 @@ describe('releaseAskedUrls — the operator has answered (ENG-573 / ENG-478)', (
     expect(trackedUrlState(urls, ASKED_URL)).toBe('unresolved')
     expect(trackedUrlState(urls, readUrl)).toBe('read')
     // …and the research the operator just approved is no longer refused.
-    expect(researchTopicRefusal({ sourceUrls: [ASKED_URL], userId: 'helper-5', urls })).toBeNull()
+    await expect(researchTopicRefusal({ sourceUrls: [ASKED_URL], userId: 'helper-5', urls })).resolves.toBeNull()
   })
 
   it('is a no-op on a turn with nothing asked, and on no state at all', () => {

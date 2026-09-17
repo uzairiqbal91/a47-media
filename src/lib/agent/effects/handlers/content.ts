@@ -51,6 +51,7 @@ import {
   researchTopicRefusal,
   turnRecencyDetection,
 } from '@/lib/agent/agent-tools'
+import { claimResearchCall } from '@/lib/agent/durable/research-call-ledger'
 import {
   loadAgentTurnState,
   saveAgentTurnState,
@@ -1485,11 +1486,21 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       // "Unattended" here MUST agree with the `ask_operator` refusal in `agent-turn.ts`
       // (`triggerType !== 'chat'`): a turn that cannot ask must never be held to a refusal that
       // waits on an answer. Same polarity, same default ('chat', as `task-store.ts` writes it).
-      const refusal = researchTopicRefusal({
+      // Neither guard applies to an unattended turn — see `researchTopicRefusal` for why. The
+      // budget is counted in the database, not in this process: the first production turn after
+      // #979 fanned six calls across instances and the per-process counter saw none of them. The
+      // claim runs AFTER the asked check (a refused pin never spends a slot) and is keyed on the
+      // tool call id (a durable replay of this call is not counted twice).
+      const refusal = await researchTopicRefusal({
         sourceUrls: input.sourceUrls,
         userId: input.context.actorUserId,
         urls: turnState.urls,
         unattended: (input.context.task.triggerType ?? 'chat') !== 'chat',
+        limiter: () => claimResearchCall(input.client, {
+          taskId: input.context.task.id,
+          toolCallId: input.context.command.toolCallId,
+          effectId: input.context.effect.id,
+        }),
       })
       if (refusal) throw new Error(refusal)
       const resolvedPosture = await resolveResearchPosture(

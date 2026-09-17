@@ -21,6 +21,7 @@ import { assertToolEnabled, ToolNotEnabledError } from './tool-policy'
 import { getAgentToolRegistration } from './tool-registry'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { checkResearchTopicRateLimit } from '@/lib/ai/research-rate-limit'
+import type { RateLimitResult } from '@/lib/api/rate-limit'
 import type { AgentToolName } from './tool-definitions'
 import { selectArticle } from '@/lib/automation/article-selector'
 import { resolveGenerationLanguage } from '@/lib/i18n/resolve-generation-language'
@@ -1132,7 +1133,7 @@ function toolInputError(toolName: AgentToolName, args: Record<string, unknown>, 
  * NOT a pure predicate: an allowed call RECORDS one of the operator's five slots for the minute.
  * Call it exactly once per research call, immediately before the fetch — never to pre-check or log.
  */
-export function researchTopicRefusal(input: {
+export async function researchTopicRefusal(input: {
   sourceUrls: string[]
   userId: string
   /** The turn's tracked URLs. Absent for non-loop callers, which have no `asked` state to honour. */
@@ -1153,31 +1154,46 @@ export function researchTopicRefusal(input: {
    * shape. An unattended run proceeds on its best assumption, which is what its directive says.
    */
   unattended?: boolean
-}): string | null {
+  /**
+   * The COUNTER that records this call and says whether it is within the operator's minute. The
+   * inline executor uses the per-process one (it is never the live path); the durable handler
+   * passes the database-backed `claimResearchCall`, so one function still owns the ordering, the
+   * threshold and the wording while each topology counts where it can see.
+   */
+  limiter?: () => RateLimitResult | Promise<RateLimitResult>
+}): Promise<string | null> {
   if (input.unattended) return null
+  const asked = askedUrlRefusal(input.sourceUrls, input.urls)
+  if (asked) return asked
+  // Cap the research fan-out per operator BEFORE any outbound fetch (U12/R24).
+  const rl = await (input.limiter ?? (() => checkResearchTopicRateLimit(input.userId)))()
+  return rl.allowed ? null : researchRateRefusal(rl.retryAfterSec)
+}
 
-  // ENG-176 R26 — a URL whose intent the operator's own wording did not settle must be ASKED about,
-  // not decided for them. The system prompt says exactly that ("ASK them and produce nothing until
-  // they answer — do not decide it yourself"). Refusing the pin here is what makes that rule true
-  // of the code on the research step: without it the model could call research_topic on the
-  // ambiguous link, pin it as a source, and cite it before the question was ever put. (The
-  // DRAFTING gate on `asked` runs only in the inline executor today — ENG-714.)
-  const askedUrls = input.sourceUrls.filter((u) => trackedUrlState(input.urls, u) === 'asked')
-  if (askedUrls.length > 0) {
-    return (
-      `Ask the operator first — their wording does not settle what ${askedUrls.length === 1 ? 'this link is' : 'these links are'}:\n` +
-      askedUrls.map((u) => `- ${u} — a SOURCE to write from, or a visual REFERENCE to copy the look of?`).join('\n') +
-      '\nProduce nothing until they answer, and do not decide it yourself.'
-    )
-  }
+/**
+ * ENG-176 R26 — a URL whose intent the operator's own wording did not settle must be ASKED about,
+ * not decided for them. The system prompt says exactly that ("ASK them and produce nothing until
+ * they answer — do not decide it yourself"). Refusing the pin here is what makes that rule true of
+ * the code on the research step: without it the model could call research_topic on the ambiguous
+ * link, pin it as a source, and cite it before the question was ever put. (The DRAFTING gate on
+ * `asked` runs only in the inline executor today — ENG-714.) Pure; records nothing.
+ */
+export function askedUrlRefusal(
+  sourceUrls: string[],
+  urls: TurnUrlState | null | undefined,
+): string | null {
+  const askedUrls = sourceUrls.filter((u) => trackedUrlState(urls, u) === 'asked')
+  if (askedUrls.length === 0) return null
+  return (
+    `Ask the operator first — their wording does not settle what ${askedUrls.length === 1 ? 'this link is' : 'these links are'}:\n` +
+    askedUrls.map((u) => `- ${u} — a SOURCE to write from, or a visual REFERENCE to copy the look of?`).join('\n') +
+    '\nProduce nothing until they answer, and do not decide it yourself.'
+  )
+}
 
-  // Cap the research fan-out per operator BEFORE any outbound fetch (U12/R24). The key, the number
-  // and the window live in `research-rate-limit.ts`, shared with the wizard route.
-  const rl = checkResearchTopicRateLimit(input.userId)
-  if (!rl.allowed) {
-    return `Research is rate-limited right now — wait about ${rl.retryAfterSec}s before researching another topic.`
-  }
-  return null
+/** The rate-limit refusal the model reads, whichever counter said the budget is spent. */
+export function researchRateRefusal(retryAfterSec: number): string {
+  return `Research is rate-limited right now — wait about ${retryAfterSec}s before researching another topic.`
 }
 
 /**
@@ -1242,7 +1258,7 @@ async function executeResearchTopic(
   }
 
   // ENG-573 — the same two pre-fetch guards the durable producer runs, from the same helper.
-  const refusal = researchTopicRefusal({ sourceUrls, userId, urls: context?.urls })
+  const refusal = await researchTopicRefusal({ sourceUrls, userId, urls: context?.urls })
   if (refusal) return { success: false, error: refusal }
 
   // ENG-335 KTD10 — the posture the search RUNS with, and the window it runs under, both come from
