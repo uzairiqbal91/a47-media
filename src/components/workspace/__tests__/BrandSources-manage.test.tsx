@@ -299,6 +299,169 @@ describe('BrandSources management (U6)', () => {
     expect(screen.queryByText('Single-image styles and references')).not.toBeInTheDocument()
   })
 
+  // ENG-706 — a reference slide with no words makes the matching output slide picture-only; the
+  // Look screen says so after the scan and again on the selected style's row after a reload.
+  describe('warns when a selected style has a text-free slide (ENG-706)', () => {
+    const carouselSlides = () => [1, 2, 3].map((n) => ({
+      ...ASSETS[0],
+      id: `slide-${n}`,
+      usable: true,
+      source: {
+        ingestRunId: 'run-1', postUrl: 'https://instagram.com/p/LOVIN01/', postKey: 'post-1',
+        timestamp: '2026-07-27T10:00:00.000Z', caption: 'Lovin', slideIndex: n - 1, slideCount: 3,
+      },
+    }))
+    const carouselPayload = (visualIdentity: unknown) => ({
+      assets: carouselSlides(),
+      carousels: [{
+        ingestRunId: 'run-1', postUrl: 'https://instagram.com/p/LOVIN01/', postKey: 'post-1',
+        timestamp: '2026-07-27T10:00:00.000Z', caption: 'Lovin', slideCount: 3, slides: carouselSlides(),
+      }],
+      runs: [],
+      visualIdentity,
+    })
+    // Spelled the way the renderer reads a READY profile: a kind, a per-entry analysed layout with
+    // both slots, and archetypes with both slots.
+    const slots = (headline: string, body: string) => ({ headline: { presence: headline }, body: { presence: body } })
+    const layout = (headline: string, body: string) => ({ headlineSlot: { presence: headline }, bodySlot: { presence: body } })
+    const profileWith = (slide2: 'texted' | 'textFree') => ({
+      layoutAnalysisVersion: 9,
+      referenceKind: 'complete_carousel',
+      referenceAssetIds: ['slide-1', 'slide-2', 'slide-3'],
+      referenceAnalysis: { slides: [{ components: [{ role: 'headline' }] }] },
+      referenceSequence: [
+        { position: 1, archetypeId: 'cover', slideClass: 'cover', layout: layout('required', 'optional') },
+        { position: 2, archetypeId: 'slide-two', slideClass: 'content', layout: slide2 === 'textFree' ? layout('forbidden', 'forbidden') : layout('required', 'optional') },
+        { position: 3, archetypeId: 'closer', slideClass: 'closing', layout: layout('forbidden', 'forbidden') },
+      ],
+      slideArchetypes: [
+        { id: 'cover', role: 'cover', slots: slots('required', 'optional') },
+        { id: 'slide-two', role: 'photo_explainer', slots: slide2 === 'textFree' ? slots('forbidden', 'forbidden') : slots('required', 'optional') },
+        { id: 'closer', role: 'close_cta', slots: slots('forbidden', 'forbidden') },
+      ],
+    })
+    const NOTE = 'Slide 2 of this style carries no text — the matching output slide will be picture-only.'
+
+    function mockCarouselFetch(scanProfile: unknown, visualIdentity: unknown = null) {
+      global.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        const u = String(url)
+        const method = init?.method ?? 'GET'
+        if (method === 'GET' && u.includes('/brand-kit/assets')) {
+          return new Response(JSON.stringify(carouselPayload(visualIdentity)), { status: 200 })
+        }
+        if (method === 'PATCH') {
+          const body = init?.body ? JSON.parse(String(init.body)) : {}
+          return new Response(JSON.stringify({ success: true, ...body }), { status: 200 })
+        }
+        if (method === 'POST' && u.endsWith('/brand-kit/style-analysis')) {
+          return new Response(JSON.stringify({ status: 'ready', profile: scanProfile }), { status: 200 })
+        }
+        return new Response('{}', { status: 200 })
+      }) as unknown as typeof fetch
+    }
+
+    it('names slide 2 under the scan result when its archetype forbids a headline', async () => {
+      mockCarouselFetch(profileWith('textFree'))
+      render(<BrandSources workspaceId={WS} />)
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Use this style' })).toBeInTheDocument())
+
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Use this style' })) })
+
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Style ready — 1 visual component detected.'))
+      // Once under the status line, once on the selected style's row.
+      expect(screen.getAllByRole('note').map((n) => n.textContent)).toEqual([NOTE, NOTE])
+    })
+
+    it('says nothing for a fully-texted carousel', async () => {
+      mockCarouselFetch(profileWith('texted'))
+      render(<BrandSources workspaceId={WS} />)
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Use this style' })).toBeInTheDocument())
+
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Use this style' })) })
+
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Style ready — 1 visual component detected.'))
+      expect(screen.queryByRole('note')).not.toBeInTheDocument()
+    })
+
+    it('is still there after a reload — read from the stored profile on the selected style\'s row', async () => {
+      mockCarouselFetch(profileWith('textFree'), {
+        style_reference_asset_ids: ['slide-1', 'slide-2', 'slide-3'],
+        style_reference_kind: 'complete_carousel',
+        carousel_style_profile: profileWith('textFree'),
+      })
+      render(<BrandSources workspaceId={WS} />)
+
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Selected style' })).toBeInTheDocument())
+      // At the top of the references (the selected row sits inside a collapsed group on a reload)
+      // and on the row itself; no scan-time status line.
+      expect(screen.getAllByRole('note').map((n) => n.textContent)).toEqual([NOTE, NOTE])
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    })
+
+    it('names the PICTURE the operator sees and the OUTPUT slide it costs when a switched-off picture shifts the numbering', async () => {
+      // Slide 2 is switched off for AI, so the selection is [slide-1, slide-3]: profile position 2
+      // is the third picture in the row, and output slide 2 is the one that goes picture-only.
+      const slides = carouselSlides().map((slide) => (slide.id === 'slide-2' ? { ...slide, usable: false } : slide))
+      const profile = {
+        ...profileWith('textFree'),
+        referenceKind: 'partial_carousel',
+        referenceAssetIds: ['slide-1', 'slide-3'],
+        referenceSequence: [
+          { position: 1, archetypeId: 'cover', slideClass: 'cover', layout: layout('required', 'optional') },
+          { position: 2, archetypeId: 'slide-two', slideClass: 'content', layout: layout('forbidden', 'forbidden') },
+        ],
+      }
+      global.fetch = vi.fn(async () => new Response(JSON.stringify({
+        assets: slides,
+        carousels: [{
+          ingestRunId: 'run-1', postUrl: 'https://instagram.com/p/LOVIN01/', postKey: 'post-1',
+          timestamp: '2026-07-27T10:00:00.000Z', caption: 'Lovin', slideCount: 3, slides,
+        }],
+        runs: [],
+        visualIdentity: { style_reference_asset_ids: ['slide-1', 'slide-3'], style_reference_kind: 'partial_carousel', carousel_style_profile: profile },
+      }), { status: 200 })) as unknown as typeof fetch
+      render(<BrandSources workspaceId={WS} />)
+
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Selected style' })).toBeInTheDocument())
+      for (const note of screen.getAllByRole('note')) {
+        expect(note).toHaveTextContent('Picture 3 of this style carries no text — output slide 2 will be picture-only.')
+      }
+    })
+
+    it('a new selection drops the previous style\'s note at once — the old profile does not outlive it', async () => {
+      // A fully-texted carousel is selected while the stored profile (from an earlier style) has a
+      // text-free slide; the scan for the new style then fails. No note may survive from the old one.
+      global.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        const u = String(url)
+        const method = init?.method ?? 'GET'
+        if (method === 'GET' && u.includes('/brand-kit/assets')) {
+          return new Response(JSON.stringify(carouselPayload({
+            style_reference_asset_ids: ['other-1', 'other-2'], style_reference_kind: 'complete_carousel',
+            carousel_style_profile: profileWith('textFree'),
+          })), { status: 200 })
+        }
+        if (method === 'PATCH') {
+          const body = init?.body ? JSON.parse(String(init.body)) : {}
+          return new Response(JSON.stringify({ success: true, ...body }), { status: 200 })
+        }
+        if (method === 'POST' && u.endsWith('/brand-kit/style-analysis')) {
+          return new Response(JSON.stringify({ error: 'scan failed' }), { status: 422 })
+        }
+        return new Response('{}', { status: 200 })
+      }) as unknown as typeof fetch
+      render(<BrandSources workspaceId={WS} />)
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Use this style' })).toBeInTheDocument())
+      // Before the click the OLD style is the selected one, so its note shows once at the top of
+      // the references — and not on this carousel's row, which is not the selected style.
+      expect(screen.getAllByRole('note')).toHaveLength(1)
+
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Use this style' })) })
+
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('layout analysis failed'))
+      expect(screen.queryByRole('note')).not.toBeInTheDocument()
+    })
+  })
+
   it('lets an ungrouped image become an explicit one-slide style', async () => {
     const { calls } = mockFetch()
     render(<BrandSources workspaceId={WS} />)

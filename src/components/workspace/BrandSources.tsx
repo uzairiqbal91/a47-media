@@ -8,6 +8,11 @@ import { toast } from 'sonner'
 import { carouselStyleReferenceIds } from '@/lib/content/carousel-style-selection'
 import { Loader2, Instagram, Upload, Trash2, Eye, EyeOff, ImageIcon, ChevronRight } from 'lucide-react'
 import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
+import {
+  textFreeReferenceSlidePositions,
+  textFreeSlidesNote,
+  type TextFreeSlideProfileLike,
+} from '@/lib/content/carousel-style-text-free-slides'
 import { BrandFonts } from './BrandFonts'
 import { BrandColors } from './BrandColors'
 
@@ -104,7 +109,7 @@ interface VisualIdentity {
     asset_id: string
     slide_class: 'cover' | 'content' | 'closing'
   }>
-  carousel_style_profile?: {
+  carousel_style_profile?: TextFreeSlideProfileLike & {
     layoutAnalysisVersion?: number
     referenceAnalysis?: { slides?: Array<{ components?: unknown[] }> }
   }
@@ -560,6 +565,10 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         style_reference_complete: data.style_reference_complete,
         style_reference_kind: data.style_reference_kind,
         style_reference_assignments: data.style_reference_assignments,
+        // The server drops the previous selection's profile on a new selection (a profile
+        // describes ONE selected carousel); mirror it, so nothing derived from the old style —
+        // the ENG-706 note included — outlives the selection it described.
+        carousel_style_profile: undefined,
       }))
       setStyleAnalysisState({
         status: 'analysing',
@@ -795,6 +804,25 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     (asset) => asset.kind !== 'logo' && !carouselAssetIds.has(asset.id),
   )
   const primaryLogo = assets.find((asset) => asset.kind === 'logo' && asset.usable) ?? null
+
+  // ENG-706 — computed from the stored profile, so it is right after a scan AND after a reload.
+  // The profile numbers the SELECTED (switched-on) slides — its own `referenceAssetIds`, never the
+  // identity's selection, which a refresh can briefly disagree with; the row beneath shows every
+  // picture of the carousel, dimmed ones included, so each position also names its picture.
+  const textFreeNote = useMemo(() => {
+    const profile = identity?.carousel_style_profile
+    const positions = textFreeReferenceSlidePositions(profile)
+    if (positions.length === 0) return null
+    const described = profile?.referenceAssetIds ?? identity?.style_reference_asset_ids ?? []
+    const styled = carousels.find((group) => {
+      const ids = carouselStyleReferenceIds(group.slides)
+      return ids.length === described.length && ids.every((id, index) => id === described[index])
+    })
+    return textFreeSlidesNote(positions.map((position) => {
+      const tile = styled ? styled.slides.findIndex((slide) => slide.id === described[position - 1]) + 1 : 0
+      return tile > 0 ? { position, tile } : { position }
+    }))
+  }, [identity?.carousel_style_profile, identity?.style_reference_asset_ids, carousels])
 
   function isSelectedStyle(ids: string[]) {
     // A carousel with every slide switched off has nothing to select; it is never "the selected style".
@@ -1103,6 +1131,11 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
                   )}
                 </div>
               </div>
+              {isSelectedStyle(ids) && textFreeNote && (
+                <p role="note" className="font-sans text-[11px] text-amber-700 dark:text-amber-400">
+                  {textFreeNote}
+                </p>
+              )}
               <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
                 {carousel.slides.map(renderAssetTile)}
               </div>
@@ -1447,6 +1480,15 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
               {styleAnalysisState.status === 'analysing' && <Loader2 className="h-3 w-3 animate-spin" />}
               {styleAnalysisState.message}
             </div>
+          )}
+          {/* ENG-706 — a reference slide with no words makes the matching output slide picture-only
+              (the writer stores "" for that slot). Said here, at the top of the references (under the
+              scan result when there is one — and on a reload, where the selected style's row sits
+              inside a collapsed group), and again on that row. The output itself is unchanged. */}
+          {textFreeNote && (
+            <p role="note" className="rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 font-sans text-xs text-foreground">
+              {textFreeNote}
+            </p>
           )}
           {referenceGroups.map((group) => renderReferenceGroup(group))}
         </div>
