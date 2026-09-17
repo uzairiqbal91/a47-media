@@ -134,6 +134,21 @@ describe('SoundSceneStudio', () => {
     resolveUpload?.({ ok: true, json: async () => ({ asset: { id: '22cb49e9-2896-4e4e-954c-e822d9739bf0', displayName: 'rain.png' } }) })
     expect(await screen.findByText('rain.png')).toBeVisible()
   })
+  it('previews an uploaded image, keeps its limits visible, and lets the user remove it', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:rain-preview')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ asset: { id: '22cb49e9-2896-4e4e-954c-e822d9739bf0', displayName: 'rain.png' } }) }))
+    render(<SoundSceneStudio {...props} feature={{ ...props.feature, imageMode: true }} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Image' }))
+    fireEvent.change(screen.getByLabelText('Upload image'), { target: { files: [new File(['image'], 'rain.png', { type: 'image/png' })] } })
+
+    expect(await screen.findByRole('img', { name: 'Uploaded image: rain.png' })).toHaveAttribute('src', 'blob:rain-preview')
+    expect(screen.getByText('PNG, JPEG, or WebP · up to 10 MB')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove image' }))
+    expect(screen.queryByRole('img', { name: 'Uploaded image: rain.png' })).not.toBeInTheDocument()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:rain-preview')
+  })
   it('keeps the image drop target active while moving across its contents', () => {
     render(<SoundSceneStudio {...props} feature={{ ...props.feature, imageMode: true }} />)
     fireEvent.click(screen.getByRole('button', { name: 'Image' }))

@@ -1,6 +1,6 @@
 'use client'
 
-import { ImagePlus } from 'lucide-react'
+import { ImagePlus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { AUDIO_SCENE_DURATION, AUDIO_SCENE_MAX_PROMPT_CHARS, AUDIO_SCENE_MAX_REFERENCE_BYTES, AUDIO_SCENE_MODEL, calculateAudioSceneCredits, type PublicAudioScene, type AudioSceneSourceMode, type AudioSceneOutputConfig } from '@/lib/ai/audio-scene-model'
@@ -24,10 +24,11 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
   const [initialDraft, setInitialDraft] = useState<SoundScenePromptInitialDraft | null>(null)
   const prefillConsumed = useRef(false)
   const [imagePrompt, setImagePrompt] = useState('')
-  const [imageAsset, setImageAsset] = useState<{ id: string; displayName: string } | null>(null)
+  const [imageAsset, setImageAsset] = useState<{ id: string; displayName: string; previewUrl: string } | null>(null)
   const [uploadingImage, setUploadingImage] = useState(false)
   const [isDraggingImage, setIsDraggingImage] = useState(false)
   const imageController = useRef<AbortController | null>(null)
+  const imagePreviewUrl = useRef<string | null>(null)
   const [duration, setDuration] = useState(30)
   const [config, setConfig] = useState<AudioSceneOutputConfig>({ speechRate: 0, loudness: 0, pitch: 0, format: 'mp3', sampleRate: 44100 })
   const [generations, setGenerations] = useState(initialGenerations)
@@ -73,7 +74,11 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
     const update = () => setVisible(document.visibilityState !== 'hidden')
     update()
     document.addEventListener('visibilitychange', update)
-    return () => { document.removeEventListener('visibilitychange', update); imageController.current?.abort() }
+    return () => {
+      document.removeEventListener('visibilitychange', update)
+      imageController.current?.abort()
+      if (imagePreviewUrl.current) URL.revokeObjectURL(imagePreviewUrl.current)
+    }
   }, [])
 
   useEffect(() => {
@@ -145,6 +150,10 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
     if (!file || !feature.imageMode) return
     if (file.size > AUDIO_SCENE_MAX_REFERENCE_BYTES) { setError('Images must be no larger than 10 MB.'); return }
     imageController.current?.abort()
+    if (imagePreviewUrl.current) {
+      URL.revokeObjectURL(imagePreviewUrl.current)
+      imagePreviewUrl.current = null
+    }
     const controller = new AbortController()
     imageController.current = controller
     setUploadingImage(true); setImageAsset(null); setError('')
@@ -153,9 +162,21 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
       const response = await fetch('/api/audio-scenes/assets', { method: 'POST', body: form, signal: controller.signal })
       if (!response.ok) throw new Error()
       const data = await response.json() as { asset: { id: string; displayName: string } }
-      if (!controller.signal.aborted) setImageAsset(data.asset)
+      if (!controller.signal.aborted) {
+        const previewUrl = URL.createObjectURL(file)
+        imagePreviewUrl.current = previewUrl
+        setImageAsset({ ...data.asset, previewUrl })
+      }
     } catch { if (!controller.signal.aborted) setError('Could not upload the image. Choose a PNG, JPEG, or WebP file.') }
     finally { if (!controller.signal.aborted) setUploadingImage(false) }
+  }
+  const removeImage = () => {
+    imageController.current?.abort()
+    if (imagePreviewUrl.current) URL.revokeObjectURL(imagePreviewUrl.current)
+    imagePreviewUrl.current = null
+    setImageAsset(null)
+    setUploadingImage(false)
+    setError('')
   }
   const deleteGeneration = async (id: string) => {
     if (deletingId) return
@@ -180,6 +201,15 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
         </div>
         <div hidden={sourceMode !== 'text'}>{initialDraft !== null && <SoundScenePromptEditor initialDraft={initialDraft} active={active && sourceMode === 'text'} timingEnabled={feature.timing} onChange={setDraft} />}</div>
         {sourceMode === 'image' && <div className="space-y-3">
+          {imageAsset && <div className="flex items-center gap-3 rounded-xl border border-border bg-muted/30 p-3">
+            {/* A local object URL previews the exact file selected by the user; the submitted asset remains server-owned. */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={imageAsset.previewUrl} alt={`Uploaded image: ${imageAsset.displayName}`} className="h-14 w-14 rounded-lg border border-border object-cover" />
+            <p className="min-w-0 flex-1 truncate text-sm text-foreground">{imageAsset.displayName}</p>
+            <button type="button" onClick={removeImage} className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-background hover:text-destructive" aria-label="Remove image">
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>}
           <label
             className={`flex cursor-pointer flex-col items-center gap-1 rounded-xl border-2 border-dashed px-4 py-5 text-center transition-colors ${isDraggingImage ? 'border-primary bg-primary/5' : 'border-border/50 hover:border-primary/50'} ${uploadingImage ? 'pointer-events-none opacity-60' : ''}`}
             onDragOver={event => { event.preventDefault(); setIsDraggingImage(true) }}
@@ -190,10 +220,9 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
             {uploadingImage ? <span role="status" className="text-sm text-muted-foreground">Uploading image…</span> : <>
               <ImagePlus className="h-5 w-5 text-muted-foreground/50" aria-hidden="true" />
               <span className="text-sm text-muted-foreground">{isDraggingImage ? 'Drop image here' : 'Click or drag image here'}</span>
-              <span className="text-xs text-muted-foreground/60">PNG, JPEG, or WebP · up to 10 MB</span>
             </>}
           </label>
-          {imageAsset && <p aria-label="Uploaded image" className="text-sm text-muted-foreground">{imageAsset.displayName}</p>}
+          <p className="text-xs text-muted-foreground/60">PNG, JPEG, or WebP · up to 10 MB</p>
           <label className="block text-sm">Describe the image sound<textarea value={imagePrompt} onChange={event => setImagePrompt(event.target.value)} rows={6} className="mt-2 block w-full resize-y rounded-xl border border-border bg-background p-4" /></label>
         </div>}
         <p data-testid="scene-character-count" className={`text-right text-xs ${overLimit ? 'text-destructive' : 'text-muted-foreground'}`}>{promptText.length.toLocaleString()} / 3,000 characters</p>
