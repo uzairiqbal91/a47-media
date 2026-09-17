@@ -136,6 +136,23 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
     expect(allText).not.toMatch(/avatar|story studio|reels|house lens|content workflow/i)
   })
 
+  it('documents Sound Scene as the default mixed-audio workflow', () => {
+    const entry = FAQ_ENTRIES.find((item) => item.id === 'generate-voice')
+    expect(entry).toBeDefined()
+
+    const text = faqEntryText(entry!)
+    expect(text).toMatch(/Audio Studio contains Sound Scene and Voiceover/i)
+    expect(text).toMatch(/mixed audio|speech.*ambience|ambience.*sound effects/i)
+    expect(text).toMatch(/direct .*brief|describe what you want to hear/i)
+    expect(text).toMatch(/up to 3 compatible audio references/i)
+    expect(text).toMatch(/one image instead of audio references/i)
+    expect(text).toMatch(/5.?120 seconds/i)
+    expect(text).toMatch(/MP3|download/i)
+    expect(text).toMatch(/checking generation|do not submit it again/i)
+    expect(text).not.toMatch(/timing/i)
+    expect(text).not.toMatch(/for your account/i)
+  })
+
   it('uses navigation-neutral wording for the Library', () => {
     const entry = FAQ_ENTRIES.find((item) => item.question === 'Where can I find past generations?')
     const text = faqEntryText(entry!)

@@ -22,6 +22,7 @@ import {
   renderImageAutoMode,
   renderVoiceModels,
   renderVoiceCosts,
+  renderAudioSceneCapabilities,
   renderAudioSceneCosts,
   renderNewAccountBalance,
 } from '@/lib/help/knowledge-facts'
@@ -164,10 +165,15 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
     id: 'generate-voice',
     topic: 'voice',
     question: 'How do I generate audio?',
-    summary: 'Use Audio Studio for Sound Scene or Voiceover and download the finished audio.',
+    summary: 'Use Audio Studio to create a mixed Sound Scene or a narrated Voiceover.',
     answer:
-      'Open Create and select Audio. Audio Studio contains Sound Scene and Voiceover. Sound Scene opens by default when enabled for your account: describe what you want to hear and choose a duration. It costs 1 credit per started 30 seconds of requested duration. Switch to Voiceover to paste or write a script and choose a voice; Voiceover keeps character billing. The form shows the credit estimate before you submit. When processing completes, play or download the audio from the studio or Library.',
-    bullets: [...bulletsFrom(renderAudioSceneCosts()), ...bulletsFrom(renderVoiceModels()), ...bulletsFrom(renderVoiceCosts())],
+      'Open Create and select Audio. Audio Studio contains Sound Scene and Voiceover, with Sound Scene selected by default when the feature is enabled. Sound Scene turns a direct brief into one mixed audio track with speech, ambience, and sound effects; you can add compatible audio references and choose the requested duration. When Image is available, you can use one image instead of audio references to guide the scene. Switch to Voiceover to paste or write a script and choose a voice; Voiceover keeps character billing. The form shows the credit estimate before you submit. When processing completes, play or download the MP3 from Audio Studio or Library. If a request is still being checked, keep the saved request and do not submit it again.',
+    bullets: [
+      ...bulletsFrom(renderAudioSceneCapabilities()),
+      ...bulletsFrom(renderAudioSceneCosts()),
+      ...bulletsFrom(renderVoiceModels()),
+      ...bulletsFrom(renderVoiceCosts()),
+    ],
     action: { label: 'Create audio', href: '/dashboard/ai-audio' },
   },
   {

@@ -20,6 +20,7 @@ import {
   renderImageAutoMode,
   renderVoiceModels,
   renderVoiceCosts,
+  renderAudioSceneCapabilities,
   renderAudioSceneCosts,
   renderNewAccountBalance,
   renderNav,
@@ -200,6 +201,22 @@ describe('renderImageAutoMode — plain-language configuration guidance', () => 
 })
 
 describe('Audio Studio facts — derived from the model registry', () => {
+  it('describes shipped Sound Scene capabilities without promising unverified timing', () => {
+    const out = renderAudioSceneCapabilities()
+
+    expect(out).toMatch(/Seed Audio 1\.0/i)
+    expect(out).toMatch(/3,000 characters/i)
+    expect(out).toMatch(/5.?120 seconds/i)
+    expect(out).toMatch(/15, 30, 60, 90, 120/i)
+    expect(out).toMatch(/up to 3 compatible audio references/i)
+    expect(out).toMatch(/30 seconds/i)
+    expect(out).toMatch(/10 MB/i)
+    expect(out).toMatch(/MP3/i)
+    expect(out).toMatch(/speech rate.*loudness.*pitch/i)
+    expect(out).toMatch(/one PNG, JPEG, or WebP image/i)
+    expect(out).not.toMatch(/timing/i)
+  })
+
   it('explains duration billing independently of voiceover character billing', () => {
     expect(renderAudioSceneCosts()).toContain('1 credit per started 30 seconds of requested duration')
     expect(renderAudioSceneCosts()).toContain('31 seconds cost 2 credits')

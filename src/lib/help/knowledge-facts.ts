@@ -33,7 +33,14 @@ import {
   type ImageModelId,
 } from '@/lib/ai/ai-image-models'
 import { AI_VOICE_MODELS, calculateVoiceCreditCost } from '@/lib/ai/ai-voice-models'
-import { calculateAudioSceneCredits } from '@/lib/ai/audio-scene-model'
+import {
+  AUDIO_SCENE_DURATION,
+  AUDIO_SCENE_MAX_PROMPT_CHARS,
+  AUDIO_SCENE_MAX_REFERENCES,
+  AUDIO_SCENE_MAX_REFERENCE_BYTES,
+  AUDIO_SCENE_MAX_REFERENCE_SECONDS,
+  calculateAudioSceneCredits,
+} from '@/lib/ai/audio-scene-model'
 import { accountMenuItems, navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 
@@ -301,6 +308,17 @@ export function renderVoiceCosts(): string {
       return `- Voiceover (${model.name}): ${rate.toLocaleString()} characters per credit (${rate.toLocaleString()} characters cost ${example} ${example === 1 ? 'credit' : 'credits'})`
     })
     .join('\n')
+}
+
+export function renderAudioSceneCapabilities(): string {
+  const maxReferenceMegabytes = AUDIO_SCENE_MAX_REFERENCE_BYTES / (1024 * 1024)
+  return [
+    `- Sound Scene (Seed Audio 1.0): Turn a direct brief into one mixed audio track with speech, ambience, and sound effects. Prompts can be up to ${AUDIO_SCENE_MAX_PROMPT_CHARS.toLocaleString()} characters.`,
+    `- Sound Scene duration: ${AUDIO_SCENE_DURATION.min}–${AUDIO_SCENE_DURATION.max} seconds requested, with ${AUDIO_SCENE_DURATION.presets.join(', ')} second presets.`,
+    `- Sound Scene references: Add up to ${AUDIO_SCENE_MAX_REFERENCES} compatible audio references. Each reference can contribute up to ${AUDIO_SCENE_MAX_REFERENCE_SECONDS} seconds and must be no larger than ${maxReferenceMegabytes} MB.`,
+    `- Sound Scene image mode: When Image is available, use one PNG, JPEG, or WebP image instead of audio references; the image must be no larger than ${maxReferenceMegabytes} MB.`,
+    '- Sound Scene output: MP3 audio with optional speech rate, loudness, and pitch controls.',
+  ].join('\n')
 }
 
 export function renderAudioSceneCosts(): string {
