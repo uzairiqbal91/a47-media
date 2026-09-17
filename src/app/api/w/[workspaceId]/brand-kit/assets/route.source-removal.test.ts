@@ -18,6 +18,16 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   return { ...actual, resolveWorkspaceActor: vi.fn() }
 })
 vi.mock('@/lib/ingest/score-brand-asset', () => ({ scoreUploadedBrandAsset: vi.fn() }))
+// ENG-710 — the storage delete runs AFTER the response (`after()`). Here the deferred work is
+// collected so a test can assert it ran after the response was built, and what it removed.
+const deferred: Array<() => Promise<void>> = []
+vi.mock('next/server', async (orig) => {
+  const actual = await orig<typeof import('next/server')>()
+  return { ...actual, after: (task: () => Promise<void>) => { deferred.push(task) } }
+})
+async function runDeferred() {
+  while (deferred.length > 0) await deferred.shift()!()
+}
 
 import { DELETE } from './route'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
@@ -168,6 +178,7 @@ function seed() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  deferred.length = 0
   getUserMock.mockResolvedValue({ data: { user: { id: USER } } })
 })
 
@@ -185,6 +196,11 @@ describe('DELETE { source } — a handle, across every run of it', () => {
     expect(res.status).toBe(200)
     await expect(res.json()).resolves.toMatchObject({ success: true, removed: 1, kept: 2 })
     expect(db.tables.brand_kit_assets.map((r) => r.id).sort()).toEqual(['a-logo', 'a-shared', 'a-upload', 'a-upload-pure', 'a-upload-shared', 'a-web'])
+    // ENG-710 — the response is built with the rows gone and the run rows gone, and NOTHING yet
+    // removed from storage; the objects go after the response.
+    expect(db.removedPaths).toEqual([])
+    expect(db.tables.brand_kit_ingest_runs.map((r) => r.id)).toEqual([RUN_WEB])
+    await runDeferred()
     expect(db.removedPaths.flat()).toEqual(['p/only.jpg'])
   })
 
@@ -371,10 +387,30 @@ describe('half-done removals are reported, not papered over', () => {
     expect(identity).toHaveProperty('style_reference_complete')
   })
 
-  it('reports orphaned files rather than claiming a clean removal', async () => {
+  it('the trailing delete skips a path a fresh row names again — a re-upload in the window keeps its file', async () => {
+    const db = seed()
+    arrange(db)
+    const res = await call({ source: { sourceType: 'instagram', sourceRef: '@takaful' } })
+    expect(res.status).toBe(200)
+    // Between the response and the deferred delete, the same bytes are uploaded again: same
+    // content-addressed path, new row.
+    db.tables.brand_kit_assets.push({ id: 'a-again', client_workspace_id: WS, storage_path: 'p/only.jpg', ingest_run_id: null })
+    await runDeferred()
+    expect(db.removedPaths.flat()).toEqual([])
+  })
+
+  it('a storage failure after the response changes nothing the operator sees: rows gone, 200, no storage count claimed', async () => {
+    // ENG-710 — the objects a cut-short delete leaves behind are the orphan sweep's job
+    // (`sweepOrphanedBrandAssetObjects`), not something to warn a client about.
     const db = makeDb({ ...seedParts(), failStorage: true })
     arrange(db)
     const res = await call({ source: { sourceType: 'instagram', sourceRef: '@takaful' } })
-    await expect(res.json()).resolves.toMatchObject({ removed: 1, storageFailures: 1 })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body).toMatchObject({ removed: 1, kept: 2 })
+    expect('storageFailures' in body).toBe(false)
+    await runDeferred()
+    expect(db.removedPaths.flat()).toEqual(['p/only.jpg'])
+    expect(db.tables.brand_kit_assets.find((r) => r.id === 'a-only')).toBeUndefined()
   })
 })

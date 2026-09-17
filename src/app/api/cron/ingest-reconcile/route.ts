@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { fetchRun, isApifyConfigured } from '@/lib/ingest/apify'
 import { finalizeClaimedIngestRun } from '@/lib/ingest/finalize-run'
+import { ORPHAN_SWEEP_BUDGET_MS, sweepOrphanedBrandAssetObjects } from '@/lib/ingest/sweep-orphaned-brand-assets'
 
 /**
  * GET /api/cron/ingest-reconcile
@@ -23,8 +24,13 @@ export const maxDuration = 300
 
 /** Only reconcile runs older than this — a run that started 20s ago is not stuck, it is young. */
 const STUCK_AFTER_MS = 10 * 60 * 1000
+/** Kept back from the sweep's budget for its deletes and this response. */
+const SWEEP_TAIL_MARGIN_MS = 30 * 1000
+/** Below this much time left, the sweep waits for the next tick rather than start a walk it cannot finish. */
+const SWEEP_MIN_BUDGET_MS = 10 * 1000
 
 export async function GET(req: NextRequest) {
+  const startedAt = Date.now()
   // FAIL CLOSED. `if (cronSecret && ...)` short-circuits: with CRON_SECRET unset the check is
   // skipped entirely and this endpoint is world-callable — which is the opposite of what a
   // security control is for. A guard whose whole job is to survive a misconfiguration must not
@@ -40,7 +46,14 @@ export async function GET(req: NextRequest) {
   }
 
   if (!isApifyConfigured()) {
-    return NextResponse.json({ ok: true, skipped: 'apify_not_configured' })
+    // An environment with no scrapes can still have removals: the sweep runs regardless — but
+    // an environment with no service key at all still answers "skipped", as it always did.
+    try {
+      const orphans = await sweepOrphanedBrandAssetObjects(await createServiceClient())
+      return NextResponse.json({ ok: true, skipped: 'apify_not_configured', orphans })
+    } catch (e) {
+      return NextResponse.json({ ok: true, skipped: 'apify_not_configured', orphans: { error: (e as Error).message } })
+    }
   }
 
   const service = await createServiceClient()
@@ -125,5 +138,15 @@ export async function GET(req: NextRequest) {
     console.log(`[ingest-reconcile] recovered ${recovered}, failed ${failed}, of ${rows.length} stuck`)
   }
 
-  return NextResponse.json({ ok: true, checked: rows.length, recovered, failed })
+  // ENG-710 — the bucket's orphan sweep rides on this cron: a bulk removal deletes its storage
+  // objects after its response, and what that leaves behind is collected here within ten
+  // minutes. AFTER the stuck runs, and on whatever budget is LEFT of this function's 300 s (less
+  // a margin for the deletes and the response) — a busy tick of paid scrapes must not be killed
+  // mid-sweep, and a slow Storage API must not starve them. Skipped when too little is left.
+  const remainingMs = maxDuration * 1000 - (Date.now() - startedAt) - SWEEP_TAIL_MARGIN_MS
+  const orphans = remainingMs >= SWEEP_MIN_BUDGET_MS
+    ? await sweepOrphanedBrandAssetObjects(service, { budgetMs: Math.min(ORPHAN_SWEEP_BUDGET_MS, remainingMs) })
+    : { scanned: 0, deleted: 0, failed: 0, skipped: 'no_time_left' as const }
+
+  return NextResponse.json({ ok: true, checked: rows.length, recovered, failed, orphans })
 }

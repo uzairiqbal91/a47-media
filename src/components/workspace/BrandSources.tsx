@@ -773,18 +773,12 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         error?: string
         removed?: number
         kept?: number
-        storageFailures?: number
       }
       if (!res.ok) throw new Error(data.error || 'Could not remove the source')
       const kept = data.kept ? ` ${data.kept} shared with another source stayed.` : ''
+      // The references are gone the moment this answers; the image files are deleted just after,
+      // and anything left behind is swept within ten minutes (ENG-710). Nothing to warn about.
       toast.success(`Removed ${data.removed ?? 0} reference${data.removed === 1 ? '' : 's'}.${kept}`)
-      // Rows gone, files left behind. Nothing reconciles that, so saying "removed" alone would be
-      // the comfortable half of the truth.
-      if (data.storageFailures) {
-        toast.warning(
-          `${data.storageFailures} image file${data.storageFailures === 1 ? '' : 's'} could not be deleted from storage. The references are gone from this client's brand kit.`,
-        )
-      }
       setConfirmingSourceKey(null)
       setConfirmCounts(null)
       await refresh()

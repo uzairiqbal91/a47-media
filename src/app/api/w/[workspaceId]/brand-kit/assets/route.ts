@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest, NextResponse, after } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
 import {
@@ -11,7 +11,15 @@ import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
 import { dropStyleReferences, restoreVisualIdentity, roleLabel, StyleReferenceConflictError } from '@/lib/ingest/style-reference-roles'
 import { MAX_AVATAR_SIZE, ALLOWED_AVATAR_TYPES } from '@/types/brand-kit'
 
-export const maxDuration = 30
+/**
+ * ENG-710 — a bulk removal answers as soon as the ROWS are gone and deletes the storage objects
+ * after the response (`after()`); this is the budget for that trailing work. A 60-picture source
+ * took under 5 s to remove on a good day and hit the old 30 s ceiling on a slow one — with the
+ * function dying between the storage step and the run-row delete, so the screen still listed the
+ * source. Whatever the trailing delete leaves behind, the orphan sweep in `ingest-reconcile`
+ * picks up within ten minutes.
+ */
+export const maxDuration = 60
 
 /**
  * GET /api/w/[workspaceId]/brand-kit/assets
@@ -553,12 +561,12 @@ export async function DELETE(
       }
       const removed = await removeSource(client, workspaceId, { sourceType, sourceRef }, { dryRun })
       if ('error' in removed) return NextResponse.json({ error: removed.error }, { status: removed.status })
-      return NextResponse.json({ success: true, ...removed })
+      return respondAfterRemoval(client, removed)
     }
     if (body.uploads === true) {
       const removed = await removeUploads(client, workspaceId, { dryRun })
       if ('error' in removed) return NextResponse.json({ error: removed.error }, { status: removed.status })
-      return NextResponse.json({ success: true, ...removed })
+      return respondAfterRemoval(client, removed)
     }
 
     const id = typeof body?.id === 'string' ? body.id : ''
@@ -615,8 +623,68 @@ export async function DELETE(
 }
 
 type RemovalOutcome =
-  | { removed: number; kept: number; storageFailures: number; dryRun?: true }
+  | { removed: number; kept: number; dryRun: true }
+  /** The rows are gone; these objects are still in the bucket and are deleted after the response. */
+  | { removed: number; kept: number; storagePaths: string[] }
   | { error: string; status: number }
+
+/**
+ * ENG-710 — the rows are already gone, so the screen is consistent on its next load whatever
+ * happens next; the storage objects go AFTER the response, so a slow bucket can never turn a
+ * finished removal into a 504. A failed or cut-short delete leaves orphans that the sweep in
+ * `ingest-reconcile` removes within ten minutes — so the response says "removed", not
+ * "removed, files pending", and never claims a storage count it has not seen.
+ */
+function respondAfterRemoval(client: SupabaseClient, outcome: Exclude<RemovalOutcome, { error: string }>) {
+  if ('dryRun' in outcome) return NextResponse.json({ success: true, ...outcome })
+  const { storagePaths, ...counts } = outcome
+  if (storagePaths.length > 0) {
+    after(async () => {
+      const failed = await removeStorageObjects(client, storagePaths)
+      if (failed > 0) {
+        console.error(`[brand-kit/assets] ${failed} object(s) left in storage after removal (rows already gone); the orphan sweep will collect them`)
+      }
+    })
+  }
+  return NextResponse.json({ success: true, ...counts })
+}
+
+/**
+ * Delete objects in batches of 100 (the storage API's cap). Returns how many were NOT removed.
+ *
+ * Re-reads the rows first: paths are content-addressed and every writer upserts, so a picture
+ * re-uploaded between the response and this trailing delete has a fresh row on the very path
+ * about to go. A path a row names again is skipped — a row pointing at a missing file is the
+ * one state nothing can repair.
+ */
+async function removeStorageObjects(client: SupabaseClient, storagePaths: string[]): Promise<number> {
+  let failed = 0
+  // Chunked at 100 for BOTH calls: the storage API removes at most 100 objects per call, and the
+  // re-read puts every path in the query string (~130 bytes each), which a big source would push
+  // past the URL limit and turn the whole trailing delete into a no-op.
+  for (let i = 0; i < storagePaths.length; i += 100) {
+    const chunk = storagePaths.slice(i, i + 100)
+    const { data: reused, error: rereadError } = await client
+      .from('brand_kit_assets')
+      .select('storage_path')
+      .in('storage_path', chunk)
+    if (rereadError) {
+      // Cannot tell which paths are live again: delete none of these, let the sweep judge by age.
+      console.error('[brand-kit/assets] could not re-check rows before the trailing delete; leaving the objects to the sweep:', rereadError.message)
+      failed += chunk.length
+      continue
+    }
+    const live = new Set(((reused ?? []) as Array<{ storage_path: string | null }>).map((r) => r.storage_path))
+    const batch = chunk.filter((path) => !live.has(path))
+    if (batch.length === 0) continue
+    const { error } = await client.storage.from(BRAND_KIT_BUCKET).remove(batch)
+    if (error) {
+      failed += batch.length
+      console.error('[brand-kit/assets] object remove failed:', error.message)
+    }
+  }
+  return failed
+}
 
 /**
  * Assets a bulk removal may touch: never a LOGO.
@@ -708,7 +776,7 @@ async function removeSource(
   }
 
   if (options.dryRun) {
-    return { removed: toDelete.length, kept, storageFailures: 0, dryRun: true }
+    return { removed: toDelete.length, kept, dryRun: true }
   }
 
   const priorIdentity = await dropStyleReferences(
@@ -733,15 +801,8 @@ async function removeSource(
     }
   }
 
-  let storageFailures = 0
-  for (let i = 0; i < toDelete.length; i += 100) {
-    const batch = toDelete.slice(i, i + 100).map((a) => a.storage_path)
-    const { error: storageError } = await client.storage.from(BRAND_KIT_BUCKET).remove(batch)
-    if (storageError) {
-      storageFailures += batch.length
-      console.error('[brand-kit/assets] source object remove failed (rows already deleted):', storageError.message)
-    }
-  }
+  // Storage objects are NOT deleted here — see `respondAfterRemoval`. Every database step runs
+  // first so the source is gone from the screen before anything slow starts.
 
   // Re-point BEFORE the run rows go, and only delete them if every re-point landed. The FK is
   // ON DELETE SET NULL and a NULL run reads as "a staff member uploaded this", so a survivor left
@@ -776,7 +837,7 @@ async function removeSource(
     console.error('[brand-kit/assets] run rows could not be removed (references already gone):', runDeleteError.message)
   }
 
-  return { removed: toDelete.length, kept, storageFailures }
+  return { removed: toDelete.length, kept, storagePaths: toDelete.map((a) => a.storage_path) }
 }
 
 /**
@@ -802,7 +863,7 @@ async function removeUploads(
     .is('ingest_run_id', null)
   if (error) return { error: 'Failed to read the uploads', status: 500 }
   const candidates = (rows ?? []) as Array<{ id: string; storage_path: string }>
-  if (candidates.length === 0) return { removed: 0, kept: 0, storageFailures: 0, ...(options.dryRun ? { dryRun: true as const } : {}) }
+  if (candidates.length === 0) return options.dryRun ? { removed: 0, kept: 0, dryRun: true } : { removed: 0, kept: 0, storagePaths: [] }
 
   const { data: occurrenceRows, error: occurrenceError } = await client
     .from('brand_kit_asset_sources')
@@ -816,9 +877,9 @@ async function removeUploads(
   const kept = candidates.length - uploads.length
 
   if (options.dryRun) {
-    return { removed: uploads.length, kept, storageFailures: 0, dryRun: true }
+    return { removed: uploads.length, kept, dryRun: true }
   }
-  if (uploads.length === 0) return { removed: 0, kept, storageFailures: 0 }
+  if (uploads.length === 0) return { removed: 0, kept, storagePaths: [] }
 
   const priorIdentity = await dropStyleReferences(client, workspaceId, uploads.map((a) => a.id))
   const { error: deleteError } = await client
@@ -831,13 +892,8 @@ async function removeUploads(
     return { error: 'Failed to remove the uploads', status: 500 }
   }
 
-  let storageFailures = 0
-  for (let i = 0; i < uploads.length; i += 100) {
-    const batch = uploads.slice(i, i + 100).map((a) => a.storage_path)
-    const { error: storageError } = await client.storage.from(BRAND_KIT_BUCKET).remove(batch)
-    if (storageError) storageFailures += batch.length
-  }
-  return { removed: uploads.length, kept, storageFailures }
+  // Storage objects go after the response — see `respondAfterRemoval`.
+  return { removed: uploads.length, kept, storagePaths: uploads.map((a) => a.storage_path) }
 }
 
 /**

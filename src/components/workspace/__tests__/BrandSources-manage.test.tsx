@@ -563,15 +563,11 @@ describe('references grouped by source (ENG-481 round 2)', () => {
     ).toBe(false)
   })
 
-  it('says so when the files could not be deleted, instead of reporting a clean removal', async () => {
+  it('reports the removal from the rows alone — the files go after the response and any leftover is swept (ENG-710)', async () => {
     global.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       const method = init?.method ?? 'GET'
       if (method === 'DELETE') {
-        const parsed = init?.body ? JSON.parse(String(init.body)) : {}
-        return new Response(
-          JSON.stringify({ success: true, removed: 2, kept: 0, storageFailures: parsed.dryRun ? 0 : 2 }),
-          { status: 200 },
-        )
+        return new Response(JSON.stringify({ success: true, removed: 2, kept: 0 }), { status: 200 })
       }
       return new Response(JSON.stringify(GROUPED), { status: 200 })
     }) as unknown as typeof fetch
@@ -584,8 +580,7 @@ describe('references grouped by source (ENG-481 round 2)', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /^remove$/i }))
     })
-    await waitFor(() =>
-      expect(vi.mocked(toast.warning)).toHaveBeenCalledWith(expect.stringMatching(/2 image files could not be deleted/)),
-    )
+    await waitFor(() => expect(vi.mocked(toast.success)).toHaveBeenCalledWith('Removed 2 references.'))
+    expect(vi.mocked(toast.warning)).not.toHaveBeenCalled()
   })
 })
