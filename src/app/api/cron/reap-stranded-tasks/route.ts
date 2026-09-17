@@ -1084,8 +1084,9 @@ export async function GET(request: NextRequest) {
   }
 
   // ENG-690 — carousel render variants a killed function left at `rendering` / `queued`. Failed
-  // with `error: 'stranded'` once they are twenty minutes old and no executing agent task can
-  // still be painting them; never retried — the slide credits are already spent. Last, on what
+  // with `error: 'stranded'` once they are twenty minutes old (past every render ceiling and the
+  // 330 s effect lease); never retried — the slide credits are already spent. It reads only the
+  // variants table: this cron does not touch `agent_tasks` (see the docblock). Last, on what
   // is left of this function's budget (the clone sweep above may have used most of it), so a
   // backlog tick cannot overrun `maxDuration` and lose the response with the primary `ok` in it.
   const strandedVariants = await reapStrandedRenderVariants(client, {
@@ -1130,7 +1131,6 @@ export async function GET(request: NextRequest) {
       cloneCleanupFailed,
       cloneCreditUnconfirmed,
       renderVariantsStranded: strandedVariants.reaped,
-      renderVariantsHeldBack: strandedVariants.heldBack,
       ...(strandedVariants.error ? { renderVariantsError: strandedVariants.error } : {}),
     },
   })
