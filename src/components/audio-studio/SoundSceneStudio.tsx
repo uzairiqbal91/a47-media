@@ -1,5 +1,6 @@
 'use client'
 
+import { ImagePlus } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { AUDIO_SCENE_DURATION, AUDIO_SCENE_MAX_PROMPT_CHARS, AUDIO_SCENE_MAX_REFERENCE_BYTES, AUDIO_SCENE_MODEL, calculateAudioSceneCredits, type PublicAudioScene, type AudioSceneSourceMode, type AudioSceneOutputConfig } from '@/lib/ai/audio-scene-model'
@@ -25,6 +26,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
   const [imagePrompt, setImagePrompt] = useState('')
   const [imageAsset, setImageAsset] = useState<{ id: string; displayName: string } | null>(null)
   const [uploadingImage, setUploadingImage] = useState(false)
+  const [isDraggingImage, setIsDraggingImage] = useState(false)
   const imageController = useRef<AbortController | null>(null)
   const [duration, setDuration] = useState(30)
   const [config, setConfig] = useState<AudioSceneOutputConfig>({ speechRate: 0, loudness: 0, pitch: 0, format: 'mp3', sampleRate: 44100 })
@@ -174,9 +176,20 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
         {/* The creation endpoint rejects timing until its provider grammar is verified. */}
         <div hidden={sourceMode !== 'text'}>{initialText !== null && <SoundScenePromptEditor initialText={initialText} active={active && sourceMode === 'text'} onChange={setDraft} />}</div>
         {sourceMode === 'image' && <div className="space-y-3">
-          <label className="block text-sm">Upload image<input type="file" accept="image/png,image/jpeg,image/webp" onChange={event => void uploadImage(event.target.files?.[0])} className="mt-2 block w-full" /></label>
-          {uploadingImage && <p role="status" className="text-sm">Uploading image…</p>}
-          {imageAsset && <p className="text-sm">{imageAsset.displayName}</p>}
+          <label
+            className={`flex cursor-pointer flex-col items-center gap-1 rounded-xl border-2 border-dashed px-4 py-5 text-center transition-colors ${isDraggingImage ? 'border-primary bg-primary/5' : 'border-border/50 hover:border-primary/50'} ${uploadingImage ? 'pointer-events-none opacity-60' : ''}`}
+            onDragOver={event => { event.preventDefault(); setIsDraggingImage(true) }}
+            onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setIsDraggingImage(false) }}
+            onDrop={event => { event.preventDefault(); setIsDraggingImage(false); void uploadImage(event.dataTransfer.files[0]) }}
+          >
+            <input aria-label="Upload image" type="file" accept="image/png,image/jpeg,image/webp" onChange={event => { void uploadImage(event.target.files?.[0]); event.target.value = '' }} className="sr-only" />
+            {uploadingImage ? <span role="status" className="text-sm text-muted-foreground">Uploading image…</span> : <>
+              <ImagePlus className="h-5 w-5 text-muted-foreground/50" aria-hidden="true" />
+              <span className="text-sm text-muted-foreground">{isDraggingImage ? 'Drop image here' : 'Click or drag image here'}</span>
+              <span className="text-xs text-muted-foreground/60">PNG, JPEG, or WebP · up to 10 MB</span>
+            </>}
+          </label>
+          {imageAsset && <p aria-label="Uploaded image" className="text-sm text-muted-foreground">{imageAsset.displayName}</p>}
           <label className="block text-sm">Describe the image sound<textarea value={imagePrompt} onChange={event => setImagePrompt(event.target.value)} rows={6} className="mt-2 block w-full resize-y rounded-xl border border-border bg-background p-4" /></label>
         </div>}
         <p data-testid="scene-character-count" className={`text-right text-xs ${overLimit ? 'text-destructive' : 'text-muted-foreground'}`}>{promptText.length.toLocaleString()} / 3,000 characters</p>

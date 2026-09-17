@@ -85,6 +85,35 @@ describe('SoundSceneStudio', () => {
     expect(JSON.parse(submissions[0][1].body)).toMatchObject({ generationId: expect.stringMatching(/^[0-9a-f-]{36}$/), sourceMode: 'image', promptParts: [{ type: 'text', text: 'Image rain' }], references: [], imageAssetId: '22cb49e9-2896-4e4e-954c-e822d9739bf0' })
     expect(credits.refresh).toHaveBeenCalled()
   })
+  it('presents image uploads as a drop zone with clear status feedback', async () => {
+    let resolveUpload: ((value: unknown) => void) | undefined
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(resolve => { resolveUpload = resolve })))
+    render(<SoundSceneStudio {...props} feature={{ ...props.feature, imageMode: true }} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Image' }))
+    expect(screen.getByText('Click or drag image here')).toBeVisible()
+    expect(screen.getByText('PNG, JPEG, or WebP · up to 10 MB')).toBeVisible()
+
+    fireEvent.change(screen.getByLabelText('Upload image'), { target: { files: [new File(['image'], 'rain.png', { type: 'image/png' })] } })
+    expect(screen.getByText('Uploading image…')).toBeVisible()
+
+    resolveUpload?.({ ok: true, json: async () => ({ asset: { id: '22cb49e9-2896-4e4e-954c-e822d9739bf0', displayName: 'rain.png' } }) })
+    expect(await screen.findByText('rain.png')).toBeVisible()
+  })
+  it('keeps the image drop target active while moving across its contents', () => {
+    render(<SoundSceneStudio {...props} feature={{ ...props.feature, imageMode: true }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Image' }))
+
+    const upload = screen.getByLabelText('Upload image')
+    const dropTarget = upload.parentElement!
+    fireEvent.dragOver(dropTarget)
+    expect(screen.getByText('Drop image here')).toBeVisible()
+
+    const leave = new Event('dragleave', { bubbles: true })
+    Object.defineProperty(leave, 'relatedTarget', { value: screen.getByText('Drop image here') })
+    fireEvent(dropTarget, leave)
+    expect(screen.getByText('Drop image here')).toBeVisible()
+  })
   it('blocks overlong prompts and preserves uncertain submission without retrying POST', async () => {
     const fetcher = vi.fn().mockRejectedValue(new Error('lost response'))
     vi.stubGlobal('fetch', fetcher)
