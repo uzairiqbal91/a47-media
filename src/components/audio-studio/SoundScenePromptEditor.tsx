@@ -220,7 +220,6 @@ interface Props {
 
 export function SoundScenePromptEditor({ active = true, timingEnabled = false, initialText = '', initialDraft, onChange }: Props) {
   const [suggestion, setSuggestion] = useState<{ type: 'reference' | 'timing'; query: string; range: Range; cursor: SuggestionCursor } | null>(null)
-  const [pickerOpen, setPickerOpen] = useState(false)
   const [error, setError] = useState('')
   const [, refreshSuggestionPosition] = useState(0)
   const [referenceMenuHeight, setReferenceMenuHeight] = useState(0)
@@ -254,7 +253,7 @@ export function SoundScenePromptEditor({ active = true, timingEnabled = false, i
       setError('')
     },
   })
-  useEffect(() => { if (!active) { setSuggestion(null); setPickerOpen(false) } }, [active])
+  useEffect(() => { if (!active) setSuggestion(null) }, [active])
   useEffect(() => {
     if (!suggestion) return
     const reposition = () => refreshSuggestionPosition(value => value + 1)
@@ -285,7 +284,7 @@ export function SoundScenePromptEditor({ active = true, timingEnabled = false, i
   }, [suggestion])
   const closeSuggestions = () => {
     if (editor) { exitSuggestion(editor.view, referencePluginKey); exitSuggestion(editor.view, timingPluginKey) }
-    setSuggestion(null); setPickerOpen(false)
+    setSuggestion(null)
   }
 
   const menuPosition = suggestion && getSuggestionMenuPosition(
@@ -296,15 +295,14 @@ export function SoundScenePromptEditor({ active = true, timingEnabled = false, i
   return <div className="space-y-3">
     <div className="rounded-xl border border-border bg-background"><EditorContent editor={editor} /></div>
     <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-      <button type="button" onClick={() => { setSuggestion(null); setPickerOpen(true) }} className="rounded-lg border border-border px-3 py-2">@ Add reference</button>
-      <span>Describe the voices, ambience, music, and sound effects. Use @ for up to three audio references.</span>
+      <span>Describe the voices, ambience, music, and sound effects. Use @ to add up to three audio references, or / to add timing.</span>
     </div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {active && (pickerOpen || suggestion?.type === 'reference') && <div ref={suggestion?.type === 'reference' ? referenceMenuRef : undefined} data-suggestion-menu={suggestion?.type === 'reference' ? 'reference' : undefined} className={suggestion?.type === 'reference' ? 'fixed z-50 w-[min(24rem,calc(100vw-2rem))] overflow-y-auto overscroll-contain' : undefined} style={suggestion?.type === 'reference' ? menuPosition ?? undefined : undefined}><AudioReferencePicker query={suggestion?.type === 'reference' ? suggestion.query : ''} onClose={closeSuggestions} onSelect={(option, selection) => {
+    {active && suggestion?.type === 'reference' && <div ref={referenceMenuRef} data-suggestion-menu="reference" className="fixed z-50 w-[min(24rem,calc(100vw-2rem))] overflow-y-auto overscroll-contain" style={menuPosition ?? undefined}><AudioReferencePicker query={suggestion.query} onClose={closeSuggestions} onSelect={(option, selection) => {
       if (!editor) return
       if (!canInsertReference(editorToPromptParts(editor.getJSON()), option.referenceKey)) { setError('Use up to three unique audio references.'); return }
       selections.current.set(option.referenceKey, selection)
-      const range = suggestion?.type === 'reference' ? suggestion.range : editor.state.selection
+      const range = suggestion.range
       editor.chain().focus().insertContentAt(range, [{ type: 'audioReference', attrs: { referenceKey: option.referenceKey, label: option.label } }, { type: 'text', text: ' ' }]).run()
       closeSuggestions()
     }} /></div>}

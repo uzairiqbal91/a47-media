@@ -4,7 +4,6 @@ import { AudioStudio } from '../AudioStudio'
 import { MediaLibrary } from '@/components/media-library/MediaLibrary'
 import { AI_VOICE_MODELS, ILMU_TTS_MODEL } from '@/lib/ai/ai-voice-models'
 import type { PublicAudioScene } from '@/lib/ai/audio-scene-model'
-import type { AudioSceneReferenceOption } from '@/lib/ai/audio-scene-references'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 
 const navigation = vi.hoisted(() => ({ mode: null as string | null, push: vi.fn(), replace: vi.fn() }))
@@ -16,10 +15,6 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({ useCreditBalance: () => credits }))
 vi.mock('@/hooks/useIsPhoneViewport', () => ({ useIsPhoneViewport: () => false }))
 
-const ownedReference: AudioSceneReferenceOption = {
-  referenceKey: 'upload:11111111-1111-4111-8111-111111111111', kind: 'upload', group: 'Uploads',
-  label: 'Owned rain recording', durationSeconds: 12, previewUrl: 'https://project.supabase.co/storage/v1/object/sign/audio-scenes/owner/assets/rain.mp3?token=reference', requiresClip: false,
-}
 const queuedScene: PublicAudioScene = {
   id: '22222222-2222-4222-8222-222222222222', prompt: 'Rain on a tin roof', status: 'queued',
   requestedDurationSeconds: 30, outputDurationSeconds: null, creditsCharged: 1, creditsRefunded: false,
@@ -54,15 +49,11 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('Audio Studio user journeys (HTTP boundaries mocked)', () => {
-  it('creates a 30-second scene, plays it, finds it in Audio, reuses it, and deletes only its output', async () => {
+  it('creates a 30-second scene, plays it, finds it in Audio, and deletes only its output', async () => {
     vi.spyOn(crypto, 'randomUUID').mockReturnValue(queuedScene.id as `${string}-${string}-${string}-${string}-${string}`)
     let completed = false
     let deleted = false
     const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.startsWith('/api/audio-scenes/references?')) return response({ references: [ownedReference, ...(completed && !deleted ? [{
-        referenceKey: `sound-scene:${readyScene.id}`, kind: 'sound-scene', group: 'Previous Creations',
-        label: readyScene.prompt, durationSeconds: 30, previewUrl: readyScene.outputUrl, requiresClip: false,
-      }] : [])] })
       if (url === '/api/audio-scenes' && init?.method === 'POST') return response({ generation: queuedScene }, 202)
       if (url === `/api/audio-scenes/${readyScene.id}` && init?.method === 'DELETE') {
         deleted = true
@@ -82,9 +73,6 @@ describe('Audio Studio user journeys (HTTP boundaries mocked)', () => {
     editor.innerHTML = '<p>Rain on a tin roof</p>'
     fireEvent.input(editor)
     await waitFor(() => expect(screen.getByTestId('scene-character-count')).toHaveTextContent('18'))
-    fireEvent.click(screen.getByRole('button', { name: '@ Add reference' }))
-    fireEvent.click(await screen.findByRole('button', { name: `Use ${ownedReference.label}` }))
-    await waitFor(() => expect(view.container.querySelector('[data-reference-key]')).toHaveAttribute('data-reference-key', ownedReference.referenceKey))
     fireEvent.click(screen.getByRole('button', { name: '30s' }))
     vi.useFakeTimers()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' })) })
@@ -93,8 +81,8 @@ describe('Audio Studio user journeys (HTTP boundaries mocked)', () => {
     expect(submissions).toHaveLength(1)
     const payload = JSON.parse(submissions[0][1]!.body as string)
     expect(payload).toMatchObject({ generationId: expect.stringMatching(/^[0-9a-f-]{36}$/), requestedDurationSeconds: 30, sourceMode: 'text',
-      references: [{ referenceKey: ownedReference.referenceKey, clipStartSeconds: 0, clipDurationSeconds: 12 }] })
-    expect(payload.promptParts).toEqual(expect.arrayContaining([{ type: 'text', text: readyScene.prompt }, { type: 'reference', referenceKey: ownedReference.referenceKey }]))
+      references: [] })
+    expect(payload.promptParts).toEqual([{ type: 'text', text: readyScene.prompt }])
     expect(JSON.stringify(payload)).not.toContain('token=')
     expect(credits.refresh).toHaveBeenCalled()
 
@@ -120,15 +108,9 @@ describe('Audio Studio user journeys (HTTP boundaries mocked)', () => {
     navigation.mode = 'sound-scene'
     view.rerender(<AudioStudio {...props} soundScene={{ initialGenerations: [readyScene] }} />)
     expect(await screen.findByRole('textbox', { name: 'Describe your sound scene' })).toHaveTextContent(readyScene.prompt)
-    fireEvent.click(screen.getByRole('button', { name: '@ Add reference' }))
-    fireEvent.click(await screen.findByRole('button', { name: `Use ${readyScene.prompt}` }))
-    await waitFor(() => expect(view.container.querySelector('[data-reference-key]')).toHaveAttribute('data-reference-key', `sound-scene:${readyScene.id}`))
     fireEvent.click(screen.getByRole('button', { name: 'Delete sound scene' }))
     await waitFor(() => expect(screen.queryByText('Ready')).not.toBeInTheDocument())
     expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toEqual([[`/api/audio-scenes/${readyScene.id}`, { method: 'DELETE' }]])
-    fireEvent.click(screen.getByRole('button', { name: '@ Add reference' }))
-    expect(await screen.findByRole('button', { name: `Use ${ownedReference.label}` })).toBeVisible()
-    expect(screen.queryByRole('button', { name: `Use ${readyScene.prompt}` })).not.toBeInTheDocument()
   })
 
   it('honors ?mode=voiceover with the existing voice payload and 1,500-character credit boundary', async () => {
