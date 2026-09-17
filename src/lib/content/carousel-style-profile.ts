@@ -1988,7 +1988,10 @@ export async function resolveCarouselStyleProfile(
         )
       if (selectionIsCurrent && assignmentsAreCurrent) {
         const profileForCache = withWebsitePaletteEvidence(profile, latestVisual)
-        const { error: cacheError } = await serviceClient
+        // The database strips a switched-off picture from whatever is written here (ENG-705,
+        // migration 20260917_03) and drops the profile with it; the row that comes back says
+        // whether the cache landed.
+        const { data: cachedRows, error: cacheError } = await serviceClient
           .from('brand_kits')
           .update({
             visual_identity: {
@@ -1998,8 +2001,10 @@ export async function resolveCarouselStyleProfile(
             updated_at: new Date().toISOString(),
           })
           .eq('client_workspace_id', identity.workspaceId)
+          .select('visual_identity')
         if (cacheError) throw cacheError
-        cacheApplied = true
+        const cachedIdentity = ((cachedRows ?? []) as Array<{ visual_identity?: Record<string, unknown> | null }>)[0]?.visual_identity
+        cacheApplied = Boolean(cachedIdentity?.carousel_style_profile)
       }
     } catch (error) {
       console.warn('[carousel-style] profile cache failed:', error)
@@ -2349,6 +2354,9 @@ export async function loadSelectedStyleReferenceUrls(
   serviceClient: SupabaseClient,
 ): Promise<string[]> {
   if (selectedIds.length === 0) return []
+  // No usability filter here: every consumer indexes these URLs by position against
+  // `selectedIds`, so a shorter list silently misroutes the cover and the sequence. ENG-705's rule
+  // ("switched off for AI cannot be selected") is held by every WRITER of the selection instead.
   const { data } = await serviceClient
     .from('brand_kit_assets')
     .select('id, storage_path')

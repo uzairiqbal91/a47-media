@@ -72,7 +72,9 @@ function makeDb(seed: {
         writes.push({ op: 'update', table, payload, matched: matched.map((r) => String(r.id)) })
         matched.forEach((r) => Object.assign(r, payload))
       }
-      return { data: mode === 'select' ? matched : null, error: null }
+      // An update with `.select()` returns the rows it matched, as PostgREST does — the prune's
+      // optimistic write reads that to know it landed (ENG-705).
+      return { data: mode === 'delete' ? null : matched, error: null }
     }
     q.then = (resolve: (v: unknown) => unknown) => Promise.resolve(run()).then(resolve)
     return q
@@ -218,9 +220,10 @@ describe('DELETE { source } — a handle, across every run of it', () => {
     expect(identity.style_reference_asset_ids).toEqual(['a-shared'])
     expect(identity.style_reference_assignments).toEqual([{ asset_id: 'a-shared', slide_class: 'content' }])
     expect(identity).not.toHaveProperty('carousel_style_profile')
-    expect(identity).not.toHaveProperty('style_reference_slide_count')
-    expect(identity).not.toHaveProperty('style_reference_complete')
-    expect(identity).not.toHaveProperty('style_reference_kind')
+    // A seed set with a role left is still a seed set — with a role missing, not "complete".
+    expect(identity.style_reference_kind).toBe('multi_seed_set')
+    expect(identity.style_reference_slide_count).toBe(2)
+    expect(identity.style_reference_complete).toBe(false)
     // Untouched: what the removal has no business with.
     expect(identity.palette).toEqual(['#111111'])
     expect(identity).toHaveProperty('website_signal')

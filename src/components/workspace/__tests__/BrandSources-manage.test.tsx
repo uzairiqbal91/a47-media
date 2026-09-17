@@ -306,8 +306,9 @@ describe('BrandSources management (U6)', () => {
     await waitFor(() =>
       expect(screen.getAllByText('Single-image styles and references')[0]).toBeInTheDocument(),
     )
+    // ENG-705 — only the tile that is on offers "Use as style"; a-2 is switched off for AI.
     const styleButtons = screen.getAllByRole('button', { name: 'Use as style' })
-    expect(styleButtons).toHaveLength(2)
+    expect(styleButtons).toHaveLength(1)
 
     await act(async () => {
       fireEvent.click(styleButtons[0])
@@ -353,7 +354,13 @@ describe('BrandSources management (U6)', () => {
       (call.body as { style_reference_kind?: string })?.style_reference_kind === 'multi_seed_set'
     )).toBe(true))
 
-    const content = screen.getByRole('combobox', { name: 'Style role for a-2' })
+    // ENG-705 — a-2 is switched off for AI, so it has no role control until its eye is turned
+    // back on; turning it on re-enables the control.
+    expect(screen.queryByRole('combobox', { name: 'Style role for a-2' })).not.toBeInTheDocument()
+    await act(async () => {
+      fireEvent.click(screen.getByTitle('Allow AI image generation to use this raw image'))
+    })
+    const content = await screen.findByRole('combobox', { name: 'Style role for a-2' })
     await waitFor(() => expect(content).not.toBeDisabled())
     fireEvent.change(content, { target: { value: 'content' } })
     await waitFor(() => expect(calls.some((call) =>

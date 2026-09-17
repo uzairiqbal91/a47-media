@@ -2589,6 +2589,7 @@ export type Database = {
           source_url: string | null
           storage_path: string
           text_density: number | null
+          text_density_checked_at: string | null
           width: number | null
         }
         Insert: {
@@ -2605,6 +2606,7 @@ export type Database = {
           source_url?: string | null
           storage_path: string
           text_density?: number | null
+          text_density_checked_at?: string | null
           width?: number | null
         }
         Update: {
@@ -2621,6 +2623,7 @@ export type Database = {
           source_url?: string | null
           storage_path?: string
           text_density?: number | null
+          text_density_checked_at?: string | null
           width?: number | null
         }
         Relationships: [

@@ -124,7 +124,7 @@ export async function withAdvisoryLock<T>(
   client: SupabaseClient,
   key: number,
   work: () => Promise<T>,
-): Promise<{ acquired: true; result: T } | { acquired: false }> {
+): Promise<{ acquired: true; result: T } | { acquired: false; reason: 'held' | 'rpc_error' }> {
   const scope = String(key)
 
   const { data: acquired, error: tryErr } = await client.rpc(
@@ -139,10 +139,10 @@ export async function withAdvisoryLock<T>(
       '[advisory-lock] try_acquire_api_lease RPC failed; treating as not-acquired',
       tryErr,
     )
-    return { acquired: false }
+    return { acquired: false, reason: 'rpc_error' }
   }
   if (acquired !== true) {
-    return { acquired: false }
+    return { acquired: false, reason: 'held' }
   }
 
   try {

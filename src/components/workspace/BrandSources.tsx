@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -238,13 +238,14 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         uploads?: { assetIds: string[] }
       } = await res.json()
       setRuns(data.runs ?? [])
-      setIdentity(data.visualIdentity ?? null)
       setSources(data.sources ?? [])
       setUploadIds(data.uploads?.assetIds ?? [])
-      // Only sync assets if no optimistic toggle/delete happened while this fetch was in flight —
-      // otherwise a stale snapshot would revert a toggle or resurrect a deleted tile. The next
-      // (non-overlapping) refresh applies the authoritative set.
+      // Only sync assets — and the identity, which the eye toggle now writes from its response —
+      // if no optimistic toggle/delete happened while this fetch was in flight; otherwise a stale
+      // snapshot would revert a toggle, resurrect a deleted tile, or put a dropped role back. The
+      // next (non-overlapping) refresh applies the authoritative set.
       if (mutationSeqRef.current === seqAtStart) {
+        setIdentity(data.visualIdentity ?? null)
         setAssets(data.assets ?? [])
         setCarousels(data.carousels ?? [])
       }
@@ -471,12 +472,31 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         )
         const data = await res.json().catch(() => ({}))
         toast.error(data.error || 'Could not update the reference')
+        // The picture is gone (another tab deleted it): the server already took its role out of
+        // the selection and kept that; refetch so the screen stops showing the role.
+        if (res.status === 404) void refresh()
         return
       }
+      // ENG-705 — switching a picture off for AI also takes it out of the style selection and
+      // away from any role it held; the server pruned it on the same path a delete uses and
+      // returns the kit's identity as it now is, so the screen shows that without a refetch.
+      const data = await res.json().catch(() => ({})) as {
+        dropped_roles?: Array<{ asset_id: string; slide_class: 'cover' | 'content' | 'closing'; label: string }>
+        visual_identity?: VisualIdentity
+      }
+      const droppedRoles = data.dropped_roles ?? []
+      // `visual_identity` comes back only when the selection changed: the picture held a role, or
+      // was a slide of the chosen carousel / the single seed — which is now partial, or gone.
+      const leftSelection = Boolean(data.visual_identity)
+      if (data.visual_identity) setIdentity(data.visual_identity)
       toast.success(
         next
           ? 'Reference enabled for future AI image generation'
-          : 'Reference off — future generations will skip it',
+          : droppedRoles.length > 0
+            ? `Reference off — its ${droppedRoles.map((role) => role.label).join(' and ')} style role was removed`
+            : leftSelection
+              ? 'Reference off — it was part of your selected style, which is now partial'
+              : 'Reference off — future generations will skip it',
       )
     } catch {
       setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, usable: !next } : a)))
@@ -570,7 +590,13 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
           status: 'ready',
           message: `Style ready — ${componentCount} visual component${componentCount === 1 ? '' : 's'} detected.`,
         })
-        toast.success(successMessage(data.style_reference_slide_count, data.style_reference_complete))
+        // A picture the background scorer switched off between the check and the save was left out
+        // by the server (ENG-705); the selection stored is shorter than the one asked for.
+        const leftOut = Array.isArray(data.switched_off_asset_ids) ? (data.switched_off_asset_ids as string[]).length : 0
+        toast.success(
+          successMessage(data.style_reference_slide_count, data.style_reference_complete)
+            + (leftOut > 0 ? ` — ${leftOut} picture${leftOut === 1 ? ' was' : 's were'} just switched off for AI and left out` : ''),
+        )
       } catch {
         setStyleAnalysisState({
           status: 'ready',
@@ -619,9 +645,16 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     key: string,
   ) {
     const order = { cover: 0, content: 1, closing: 2 } as const
-    const ordered = [...assignments].sort(
-      (left, right) => order[left.slide_class] - order[right.slide_class],
-    )
+    // ENG-705 — a picture switched off for AI cannot hold a role. A stored assignment can still
+    // name one (a kit written before the rule, or a scorer flag the screen has not refetched), and
+    // the server refuses such a body; leaving it out here means a role change never fails on it.
+    const ordered = [...assignments]
+      .filter((assignment) => isUsableAsset(assignment.asset_id))
+      .sort((left, right) => order[left.slide_class] - order[right.slide_class])
+    const leftOut = assignments.filter((assignment) => !isUsableAsset(assignment.asset_id))
+    const leftOutNote = leftOut.length > 0
+      ? ` — the ${leftOut.map((assignment) => ROLE_LABEL[assignment.slide_class]).join(' and ')} role on a switched-off picture was removed`
+      : ''
     await saveStyleReference({
       key,
       ids: ordered.map((assignment) => assignment.asset_id),
@@ -630,9 +663,9 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       kind: 'multi_seed_set',
       assignments: ordered,
       successMessage: () =>
-        ordered.length === 3
+        (ordered.length === 3
           ? 'Cover, content, and ending styles are ready'
-          : `${ordered.length} style role${ordered.length === 1 ? '' : 's'} selected — missing roles will use brand-safe fallbacks`,
+          : `${ordered.length} style role${ordered.length === 1 ? '' : 's'} selected — missing roles will use brand-safe fallbacks`) + leftOutNote,
     })
   }
 
@@ -770,11 +803,23 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   const primaryLogo = assets.find((asset) => asset.kind === 'logo' && asset.usable) ?? null
 
   function isSelectedStyle(ids: string[]) {
+    // A carousel with every slide switched off has nothing to select; it is never "the selected style".
+    if (ids.length === 0) return false
     const selected = identity?.style_reference_asset_ids ?? []
     return selected.length === ids.length && selected.every((id, index) => id === ids[index])
   }
 
   const assignedStyleRoles = identity?.style_reference_assignments ?? []
+  const ROLE_LABEL = { cover: 'Cover', content: 'Content', closing: 'Ending' } as const
+  /** ENG-705 — the eye of every picture the screen knows, by id; rebuilt only when the lists change. */
+  const usableById = useMemo(() => {
+    const map = new Map<string, boolean>()
+    for (const asset of assets) map.set(asset.id, asset.usable)
+    for (const group of carousels) for (const slide of group.slides) map.set(slide.id, slide.usable)
+    return map
+  }, [assets, carousels])
+  /** Is this picture on for AI as the screen currently knows it? Unknown pictures count as on. */
+  const isUsableAsset = (assetId: string) => usableById.get(assetId) ?? true
   const assignedRoleForAsset = (assetId: string) =>
     assignedStyleRoles.find((assignment) => assignment.asset_id === assetId)?.slide_class
 
@@ -1020,7 +1065,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
           </div>
         )}
         <div className="space-y-3 border-t border-border px-4 py-3">
-          {groupCarousels.map((carousel) => (
+          {groupCarousels.map((carousel) => { const ids = carouselStyleReferenceIds(carousel.slides); return (
             <div key={`${carousel.ingestRunId}:${carousel.postKey}`} className="space-y-2 rounded-md border border-border p-3">
               <div className="flex items-center justify-between gap-3">
                 <p className="font-sans text-xs font-medium text-foreground">
@@ -1029,9 +1074,9 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
                 <div className="flex items-center gap-2">
                   <Button
                     type="button"
-                    variant={isSelectedStyle(carouselStyleReferenceIds(carousel.slides)) ? 'secondary' : 'outline'}
+                    variant={isSelectedStyle(ids) ? 'secondary' : 'outline'}
                     size="sm"
-                    disabled={selectingStyleKey !== null}
+                    disabled={selectingStyleKey !== null || ids.length === 0}
                     onClick={() => selectCarouselStyle(carousel)}
                     onMouseEnter={() => setHoveredStyleKey(`${carousel.ingestRunId}:${carousel.postKey}`)}
                     onMouseLeave={() => setHoveredStyleKey(null)}
@@ -1044,7 +1089,9 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
                     )}
                     {selectingStyleKey === `${carousel.ingestRunId}:${carousel.postKey}`
                       ? 'Analysing…'
-                      : isSelectedStyle(carouselStyleReferenceIds(carousel.slides))
+                      : ids.length === 0
+                      ? 'All slides off for AI'
+                      : isSelectedStyle(ids)
                       ? hoveredStyleKey === `${carousel.ingestRunId}:${carousel.postKey}`
                         ? 'Rescan'
                         : 'Selected style'
@@ -1066,7 +1113,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
                 {carousel.slides.map(renderAssetTile)}
               </div>
             </div>
-          ))}
+          ) })}
           {groupSingles.length > 0 && (
             <div className="space-y-2 rounded-md border border-border p-3">
               <div className="flex items-start justify-between gap-3">
@@ -1078,7 +1125,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
                     Assign up to one Cover, Content, and Ending reference. Missing roles use brand-safe fallback layouts.
                   </p>
                 </div>
-                {assignedStyleRoles.length > 0 && (
+                {assignedStyleRoles.some((assignment) => isUsableAsset(assignment.asset_id)) && (
                   <Button
                     type="button"
                     variant="outline"
@@ -1098,7 +1145,16 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
                 {groupSingles.map((asset) => (
                   <div key={asset.id} className="space-y-1.5">
                     {renderAssetTile(asset)}
-                    {asset.kind === 'image' ? (
+                    {asset.kind === 'image' && !asset.usable ? (
+                      // ENG-705 — switched off for AI means it cannot be a style, so the controls
+                      // are gone rather than greyed: the hint says what to do instead.
+                      <p
+                        className="text-center font-sans text-[10px] leading-tight text-muted-foreground"
+                        data-testid={`style-controls-off-${asset.id}`}
+                      >
+                        Switched off for AI — turn it on to use it as a style
+                      </p>
+                    ) : asset.kind === 'image' ? (
                       <div className="space-y-1">
                         <select
                           aria-label={`Style role for ${asset.id}`}

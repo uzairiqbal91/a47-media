@@ -8,6 +8,7 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import { BRAND_KIT_BUCKET, persistAsset } from '@/lib/ingest/mirror-images'
 import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
+import { dropStyleReferences, restoreVisualIdentity, roleLabel, StyleReferenceConflictError } from '@/lib/ingest/style-reference-roles'
 import { MAX_AVATAR_SIZE, ALLOWED_AVATAR_TYPES } from '@/types/brand-kit'
 
 export const maxDuration = 30
@@ -578,7 +579,7 @@ export async function DELETE(
     // BEFORE the row goes: a selection naming a deleted id is the dangling-reference bug the
     // carousel renderer trips over (`carousel-style-profile.ts` treats a non-empty list of dead
     // ids as "a selection exists" and skips its default path).
-    const priorIdentity = await pruneVisualIdentityReferences(client, workspaceId, [id])
+    const priorIdentity = await dropStyleReferences(client, workspaceId, [id])
 
     const { error: deleteError } = await client
       .from('brand_kit_assets')
@@ -587,7 +588,7 @@ export async function DELETE(
       .eq('client_workspace_id', workspaceId)
     if (deleteError) {
       console.error('[brand-kit/assets] delete failed:', deleteError.message)
-      await restoreVisualIdentity(client, workspaceId, priorIdentity)
+      await restoreVisualIdentity(client, priorIdentity)
       return NextResponse.json({ error: 'Failed to delete the reference' }, { status: 500 })
     }
 
@@ -602,6 +603,12 @@ export async function DELETE(
 
     return NextResponse.json({ success: true })
   } catch (error) {
+    if (error instanceof StyleReferenceConflictError) {
+      return NextResponse.json(
+        { error: 'The brand kit was being updated while you removed this — nothing was removed. Try again.', retry: true },
+        { status: 409 },
+      )
+    }
     console.error('Error in DELETE /api/w/[workspaceId]/brand-kit/assets:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
@@ -704,7 +711,7 @@ async function removeSource(
     return { removed: toDelete.length, kept, storageFailures: 0, dryRun: true }
   }
 
-  const priorIdentity = await pruneVisualIdentityReferences(
+  const priorIdentity = await dropStyleReferences(
     client,
     workspaceId,
     toDelete.map((a) => a.id),
@@ -721,7 +728,7 @@ async function removeSource(
       // The prune already ran. `style_reference_complete` and `_kind` are operator DECLARATIONS,
       // not values anything recomputes — losing them silently changes how the reference conditions
       // generation. Put the selection back before reporting the failure.
-      await restoreVisualIdentity(client, workspaceId, priorIdentity)
+      await restoreVisualIdentity(client, priorIdentity)
       return { error: 'Failed to remove the references', status: 500 }
     }
   }
@@ -813,14 +820,14 @@ async function removeUploads(
   }
   if (uploads.length === 0) return { removed: 0, kept, storageFailures: 0 }
 
-  const priorIdentity = await pruneVisualIdentityReferences(client, workspaceId, uploads.map((a) => a.id))
+  const priorIdentity = await dropStyleReferences(client, workspaceId, uploads.map((a) => a.id))
   const { error: deleteError } = await client
     .from('brand_kit_assets')
     .delete()
     .eq('client_workspace_id', workspaceId)
     .in('id', uploads.map((a) => a.id))
   if (deleteError) {
-    await restoreVisualIdentity(client, workspaceId, priorIdentity)
+    await restoreVisualIdentity(client, priorIdentity)
     return { error: 'Failed to remove the uploads', status: 500 }
   }
 
@@ -831,92 +838,6 @@ async function removeUploads(
     if (storageError) storageFailures += batch.length
   }
   return { removed: uploads.length, kept, storageFailures }
-}
-
-/** Put back the exact `visual_identity` a prune replaced, when the delete it preceded failed. */
-async function restoreVisualIdentity(
-  client: SupabaseClient,
-  workspaceId: string,
-  prior: Record<string, unknown> | null,
-): Promise<void> {
-  if (!prior) return
-  const { error } = await client
-    .from('brand_kits')
-    .update({ visual_identity: prior, updated_at: new Date().toISOString() })
-    .eq('client_workspace_id', workspaceId)
-  if (error) {
-    console.error('[brand-kit/assets] could not restore visual_identity after a failed delete:', error.message)
-  }
-}
-
-/**
- * Strip deleted asset ids out of the brand kit's style selection, and drop everything that was
- * derived from that selection. Keys are DELETED, not nulled: `store-visual-identity.ts` keys its
- * carry-forward on `Array.isArray(style_reference_asset_ids)` and its website carry on
- * `website_signal !== undefined`, so a null would survive every future re-ingest.
- *
- * This is the piece neither delete path had: a per-asset delete left the id in
- * `style_reference_asset_ids`, and `carousel-style-profile.ts` reads a non-empty list of dead ids
- * as "a selection exists" and skips its default path. Ids are pruned BEFORE the rows go.
- */
-async function pruneVisualIdentityReferences(
-  client: SupabaseClient,
-  workspaceId: string,
-  deletedAssetIds: string[],
-  options: { dropWebsiteSignal?: boolean } = {},
-): Promise<Record<string, unknown> | null> {
-  if (deletedAssetIds.length === 0 && !options.dropWebsiteSignal) return null
-  const { data: kit } = await client
-    .from('brand_kits')
-    .select('id, visual_identity')
-    .eq('client_workspace_id', workspaceId)
-    .maybeSingle()
-  const identity = (kit as { id: string; visual_identity?: Record<string, unknown> | null } | null)?.visual_identity
-  if (!kit || !identity || typeof identity !== 'object') return null
-
-  const deleted = new Set(deletedAssetIds)
-  const next: Record<string, unknown> = { ...identity }
-  let changed = false
-
-  const selected = Array.isArray(identity.style_reference_asset_ids)
-    ? (identity.style_reference_asset_ids as unknown[]).filter((id): id is string => typeof id === 'string')
-    : null
-  if (selected && selected.some((id) => deleted.has(id))) {
-    const remaining = selected.filter((id) => !deleted.has(id))
-    changed = true
-    // The profile, the slide count and the completeness all describe the selection that was;
-    // a shrunken selection needs a fresh analysis, and an empty one needs the default path.
-    delete next.carousel_style_profile
-    delete next.style_reference_slide_count
-    delete next.style_reference_complete
-    delete next.style_reference_kind
-    if (remaining.length === 0) delete next.style_reference_asset_ids
-    else next.style_reference_asset_ids = remaining
-    const assignments = Array.isArray(identity.style_reference_assignments)
-      ? (identity.style_reference_assignments as Array<{ asset_id?: unknown }>).filter(
-          (a) => typeof a?.asset_id === 'string' && !deleted.has(a.asset_id),
-        )
-      : null
-    if (assignments && assignments.length > 0) next.style_reference_assignments = assignments
-    else delete next.style_reference_assignments
-  }
-
-  if (options.dropWebsiteSignal && 'website_signal' in next) {
-    delete next.website_signal
-    changed = true
-  }
-
-  if (!changed) return null
-  const { error } = await client
-    .from('brand_kits')
-    .update({ visual_identity: next, updated_at: new Date().toISOString() })
-    .eq('id', (kit as { id: string }).id)
-  if (error) {
-    console.error('[brand-kit/assets] visual_identity prune failed:', error.message)
-    return null
-  }
-  // Returned so a caller whose delete then fails can put the operator's declarations back.
-  return identity as Record<string, unknown>
 }
 
 /**
@@ -1031,7 +952,7 @@ export async function PATCH(
 
       const { data: ownedAssets, error: assetError } = await client
         .from('brand_kit_assets')
-        .select('id')
+        .select('id, is_usable')
         .eq('client_workspace_id', workspaceId)
         .eq('kind', 'image')
         .in('id', requestedIds)
@@ -1042,6 +963,20 @@ export async function PATCH(
         return NextResponse.json(
           { error: 'One or more style references were not found' },
           { status: 404 },
+        )
+      }
+      // ENG-705 — a picture switched off for AI cannot be a style. The Look screen disables the
+      // controls; this is the same rule for a caller that skips the screen.
+      const switchedOff = ((ownedAssets ?? []) as Array<{ id: string; is_usable: boolean | null }>)
+        .filter((asset) => asset.is_usable === false)
+        .map((asset) => asset.id)
+      if (switchedOff.length > 0) {
+        return NextResponse.json(
+          {
+            error: `${switchedOff.length === 1 ? 'This picture is' : 'These pictures are'} switched off for AI — turn ${switchedOff.length === 1 ? 'it' : 'them'} on to use ${switchedOff.length === 1 ? 'it' : 'them'} as a style: ${switchedOff.join(', ')}`,
+            switched_off_asset_ids: switchedOff,
+          },
+          { status: 400 },
         )
       }
 
@@ -1062,7 +997,12 @@ export async function PATCH(
         style_reference_assignments: _staleAssignments,
         ...identityWithoutProfile
       } = currentIdentity
-      const { error: updateError } = await client
+      // ENG-705 — the eye was checked above, but the background scorer could switch one of these
+      // off between that check and this write. The database holds the rule (migration
+      // 20260917_03): the BEFORE trigger strips a switched-off picture as the row is written, and
+      // RETURNING runs after it — so the row that comes back IS the stored selection. The response
+      // echoes that, never the request.
+      const { data: storedRows, error: updateError } = await client
         .from('brand_kits')
         .update({
           visual_identity: {
@@ -1078,18 +1018,21 @@ export async function PATCH(
           updated_at: new Date().toISOString(),
         })
         .eq('id', (kit as { id: string }).id)
+        .select('visual_identity')
       if (updateError) {
         return NextResponse.json({ error: 'Failed to save style references' }, { status: 500 })
       }
+      const stored = ((storedRows ?? []) as Array<{ visual_identity?: Record<string, unknown> | null }>)[0]?.visual_identity ?? {}
+      const storedIds = Array.isArray(stored.style_reference_asset_ids) ? (stored.style_reference_asset_ids as string[]) : []
+      const switchedOffNow = requestedIds.filter((id) => !storedIds.includes(id))
       return NextResponse.json({
         success: true,
-        style_reference_asset_ids: requestedIds,
-        style_reference_slide_count: sourceSlideCount,
-        style_reference_complete: referenceComplete,
-        style_reference_kind: referenceKind,
-        ...(referenceKind === 'multi_seed_set'
-          ? { style_reference_assignments: referenceAssignments }
-          : {}),
+        ...(switchedOffNow.length > 0 ? { switched_off_asset_ids: switchedOffNow } : {}),
+        style_reference_asset_ids: storedIds,
+        style_reference_slide_count: stored.style_reference_slide_count ?? null,
+        style_reference_complete: stored.style_reference_complete ?? false,
+        style_reference_kind: stored.style_reference_kind ?? null,
+        ...('style_reference_assignments' in stored ? { style_reference_assignments: stored.style_reference_assignments } : {}),
       })
     }
 
@@ -1099,6 +1042,11 @@ export async function PATCH(
       return NextResponse.json({ error: 'id and a boolean is_usable are required' }, { status: 400 })
     }
 
+    // ENG-705 — switched off for AI means it cannot hold a style role. Pruned FIRST, on the same
+    // path a delete uses, so the flag never lands while the role is still there; if the flag then
+    // fails to land, the prune is put back. Named in the response so the screen can say so.
+    const dropped = usable ? null : await dropStyleReferences(client, workspaceId, [id])
+
     const { data: updated, error: updateError } = await client
       .from('brand_kit_assets')
       .update({ is_usable: usable })
@@ -1106,15 +1054,32 @@ export async function PATCH(
       .eq('client_workspace_id', workspaceId)
       .select('id')
     if (updateError) {
+      await restoreVisualIdentity(client, dropped)
       console.error('[brand-kit/assets] usable-toggle failed:', updateError.message)
       return NextResponse.json({ error: 'Failed to update the reference' }, { status: 500 })
     }
     if (!updated || (updated as unknown[]).length === 0) {
+      // No such picture in this workspace: whatever the prune removed was a dangling id, and a
+      // dangling id in the selection is the bug the prune exists for. It stays pruned.
       return NextResponse.json({ error: 'Reference not found' }, { status: 404 })
     }
 
-    return NextResponse.json({ success: true, is_usable: usable })
+    const droppedRoles = dropped?.droppedRoles ?? []
+    return NextResponse.json({
+      success: true,
+      is_usable: usable,
+      dropped_roles: droppedRoles.map((role) => ({ asset_id: role.asset_id, slide_class: role.slide_class, label: roleLabel(role.slide_class) })),
+      // The kit's identity after the prune (absent when nothing referenced the picture), so the
+      // screen shows the selection as it now is without a refetch.
+      ...(dropped ? { visual_identity: dropped.next } : {}),
+    })
   } catch (error) {
+    if (error instanceof StyleReferenceConflictError) {
+      return NextResponse.json(
+        { error: 'The brand kit was being updated at the same moment — nothing was changed. Try again.', retry: true },
+        { status: 409 },
+      )
+    }
     console.error('Error in PATCH /api/w/[workspaceId]/brand-kit/assets:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
