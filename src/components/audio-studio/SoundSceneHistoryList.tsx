@@ -61,15 +61,16 @@ function SceneDownload({ url, id }: { url: string; id: string }) {
   </>
 }
 
-export function SoundSceneHistoryList({ generations, onDelete, deletingId, active = true }: {
+export function SoundSceneHistoryList({ generations, onDelete, deletingId, active = true, showHeading = true }: {
   generations: PublicAudioScene[]
   onDelete(id: string): void
   deletingId?: string | null
   active?: boolean
+  showHeading?: boolean
 }) {
   const [expired, setExpired] = useState<Record<string, boolean>>({})
   return <section aria-label="Sound scene library" className="space-y-3">
-    <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Library</h2>
+    {showHeading && <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Library</h2>}
     {!generations.length && <p className="text-sm text-muted-foreground">Your generated sound scenes appear here.</p>}
     <ul className="space-y-3">{generations.map(scene => {
       const pending = ['queued', 'generating', 'indeterminate'].includes(scene.status)

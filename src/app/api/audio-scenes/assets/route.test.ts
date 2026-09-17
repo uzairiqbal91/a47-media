@@ -14,7 +14,7 @@ function request(file: File, fields: Record<string, string> = {}) {
 const png = () => new File([Buffer.from('89504e470d0a1a0a', 'hex')], 'picture.png', { type: 'audio/mpeg' })
 beforeEach(() => {
   mocks.store = fakeStore()
-  vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'true'); vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_USERS', '*'); vi.stubEnv('AUDIO_STUDIO_IMAGE_MODE_ENABLED', 'true')
+  vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'true'); vi.stubEnv('AUDIO_STUDIO_IMAGE_MODE_ENABLED', 'true')
 })
 describe('audio scene upload and delete routes', () => {
   it('authenticates and gates before consuming the request body', async () => {

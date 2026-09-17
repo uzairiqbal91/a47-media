@@ -161,44 +161,56 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
     finally { setDeletingId(null) }
   }
 
-  return <div className="grid min-h-0 flex-1 gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(280px,1fr)]">
-    <section className="space-y-5 rounded-2xl border border-border bg-card p-5 sm:p-6">
-      <AudioModeSwitcher mode={mode} onChange={onModeChange} />
-      <div><h1 className="font-display text-xl font-semibold">Create a sound scene</h1><p className="mt-1 text-sm text-muted-foreground">Describe what you want to hear.</p></div>
-      <div role="group" aria-label="Scene source" className="flex gap-2">
-        <button type="button" aria-pressed={sourceMode === 'text'} onClick={() => setSourceMode('text')} className="rounded-lg border border-border px-4 py-2 text-sm aria-pressed:bg-muted">Text</button>
-        <button type="button" aria-pressed={sourceMode === 'image'} disabled={!feature.imageMode} onClick={() => setSourceMode('image')} className="rounded-lg border border-border px-4 py-2 text-sm aria-pressed:bg-muted disabled:opacity-40">Image</button>
+  return <div className="flex min-h-0 flex-1 flex-col lg:overflow-hidden lg:bg-background lg:px-3 lg:pb-3 lg:pt-1 xl:px-5 xl:pb-5">
+    <div className="mx-auto flex min-h-0 w-full max-w-[96rem] flex-1 flex-col gap-4 lg:flex-row lg:gap-5">
+    <section aria-label="Sound scene creation controls" className="flex w-full flex-col rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] lg:w-[320px] lg:shrink-0 lg:overflow-hidden xl:w-[360px]">
+      <div className="border-b border-border px-5 py-5 sm:px-6"><AudioModeSwitcher mode={mode} onChange={onModeChange} /></div>
+      <div className="space-y-5 p-5 sm:p-6 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+        <div><h1 className="font-display text-xl font-semibold">Create a sound scene</h1><p className="mt-1 text-sm text-muted-foreground">Describe what you want to hear.</p></div>
+        <div role="group" aria-label="Scene source" className="flex gap-2">
+          <button type="button" aria-pressed={sourceMode === 'text'} onClick={() => setSourceMode('text')} className="rounded-lg border border-border px-4 py-2 text-sm aria-pressed:bg-muted">Text</button>
+          <button type="button" aria-pressed={sourceMode === 'image'} disabled={!feature.imageMode} onClick={() => setSourceMode('image')} className="rounded-lg border border-border px-4 py-2 text-sm aria-pressed:bg-muted disabled:opacity-40">Image</button>
+        </div>
+        {/* The creation endpoint rejects timing until its provider grammar is verified. */}
+        <div hidden={sourceMode !== 'text'}>{initialText !== null && <SoundScenePromptEditor initialText={initialText} active={active && sourceMode === 'text'} onChange={setDraft} />}</div>
+        {sourceMode === 'image' && <div className="space-y-3">
+          <label className="block text-sm">Upload image<input type="file" accept="image/png,image/jpeg,image/webp" onChange={event => void uploadImage(event.target.files?.[0])} className="mt-2 block w-full" /></label>
+          {uploadingImage && <p role="status" className="text-sm">Uploading image…</p>}
+          {imageAsset && <p className="text-sm">{imageAsset.displayName}</p>}
+          <label className="block text-sm">Describe the image sound<textarea value={imagePrompt} onChange={event => setImagePrompt(event.target.value)} rows={6} className="mt-2 block w-full resize-y rounded-xl border border-border bg-background p-4" /></label>
+        </div>}
+        <p data-testid="scene-character-count" className={`text-right text-xs ${overLimit ? 'text-destructive' : 'text-muted-foreground'}`}>{promptText.length.toLocaleString()} / 3,000 characters</p>
+        {overLimit && <p role="alert" className="text-sm text-destructive">Shorten your scene to fit 3,000 characters, including references and the duration instruction.</p>}
+        <fieldset className="space-y-3"><legend className="mb-2 text-sm font-medium">Duration</legend>
+          <div className="flex flex-wrap gap-2">{AUDIO_SCENE_DURATION.presets.map(seconds => <button type="button" key={seconds} aria-pressed={duration === seconds} onClick={() => setDuration(seconds)} className="rounded-lg border border-border px-3 py-2 text-sm aria-pressed:bg-muted">{seconds}s</button>)}</div>
+          <label className="flex items-center gap-3 text-sm">Duration (seconds)<input type="number" min={5} max={120} step={1} value={Number.isNaN(duration) ? '' : duration} onChange={event => setDuration(event.target.value === '' ? NaN : Number(event.target.value))} className="w-24 rounded-lg border border-border bg-background p-2" /></label>
+          {!validDuration && <p role="alert" className="text-sm text-destructive">Choose a whole number from 5 to 120 seconds.</p>}
+        </fieldset>
+        <details className="text-sm text-muted-foreground">
+          <summary className="cursor-pointer">Advanced settings</summary>
+          <p className="mt-2">Use 0 for natural speech speed, volume, and pitch. Output: MP3 audio.</p>
+          <div className="mt-3 space-y-3">{tuningFields.map(field => <label key={field.key} className="flex flex-wrap items-center justify-between gap-3">
+            {field.label}<input type="number" min={field.min} max={field.max} step={1} value={Number.isNaN(config[field.key]) ? '' : config[field.key]}
+              onChange={event => setConfig(current => ({ ...current, [field.key]: event.target.value === '' ? NaN : Number(event.target.value) }))}
+              className="w-24 rounded-lg border border-border bg-background p-2 text-foreground" />
+          </label>)}</div>
+        </details>
+        {!validConfig && <p role="alert" className="text-sm text-destructive">Use whole numbers: speech rate and loudness from −50 to 100, and pitch from −12 to 12.</p>}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </div>
-      {/* The creation endpoint rejects timing until its provider grammar is verified. */}
-      <div hidden={sourceMode !== 'text'}>{initialText !== null && <SoundScenePromptEditor initialText={initialText} active={active && sourceMode === 'text'} onChange={setDraft} />}</div>
-      {sourceMode === 'image' && <div className="space-y-3">
-        <label className="block text-sm">Upload image<input type="file" accept="image/png,image/jpeg,image/webp" onChange={event => void uploadImage(event.target.files?.[0])} className="mt-2 block w-full" /></label>
-        {uploadingImage && <p role="status" className="text-sm">Uploading image…</p>}
-        {imageAsset && <p className="text-sm">{imageAsset.displayName}</p>}
-        <label className="block text-sm">Describe the image sound<textarea value={imagePrompt} onChange={event => setImagePrompt(event.target.value)} rows={6} className="mt-2 block w-full resize-y rounded-xl border border-border bg-background p-4" /></label>
-      </div>}
-      <p data-testid="scene-character-count" className={`text-right text-xs ${overLimit ? 'text-destructive' : 'text-muted-foreground'}`}>{promptText.length.toLocaleString()} / 3,000 characters</p>
-      {overLimit && <p role="alert" className="text-sm text-destructive">Shorten your scene to fit 3,000 characters, including references and the duration instruction.</p>}
-      <fieldset className="space-y-3"><legend className="mb-2 text-sm font-medium">Duration</legend>
-        <div className="flex flex-wrap gap-2">{AUDIO_SCENE_DURATION.presets.map(seconds => <button type="button" key={seconds} aria-pressed={duration === seconds} onClick={() => setDuration(seconds)} className="rounded-lg border border-border px-3 py-2 text-sm aria-pressed:bg-muted">{seconds}s</button>)}</div>
-        <label className="flex items-center gap-3 text-sm">Duration (seconds)<input type="number" min={5} max={120} step={1} value={Number.isNaN(duration) ? '' : duration} onChange={event => setDuration(event.target.value === '' ? NaN : Number(event.target.value))} className="w-24 rounded-lg border border-border bg-background p-2" /></label>
-        {!validDuration && <p role="alert" className="text-sm text-destructive">Choose a whole number from 5 to 120 seconds.</p>}
-      </fieldset>
-      <details className="text-sm text-muted-foreground">
-        <summary className="cursor-pointer">Advanced settings</summary>
-        <p className="mt-2">Use 0 for natural speech speed, volume, and pitch. Output: MP3 audio.</p>
-        <div className="mt-3 space-y-3">{tuningFields.map(field => <label key={field.key} className="flex flex-wrap items-center justify-between gap-3">
-          {field.label}<input type="number" min={field.min} max={field.max} step={1} value={Number.isNaN(config[field.key]) ? '' : config[field.key]}
-            onChange={event => setConfig(current => ({ ...current, [field.key]: event.target.value === '' ? NaN : Number(event.target.value) }))}
-            className="w-24 rounded-lg border border-border bg-background p-2 text-foreground" />
-        </label>)}</div>
-      </details>
-      {!validConfig && <p role="alert" className="text-sm text-destructive">Use whole numbers: speech rate and loudness from −50 to 100, and pitch from −12 to 12.</p>}
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <button type="button" disabled={!canGenerate} onClick={() => void generate()} className="w-full rounded-xl bg-primary px-4 py-3 text-sm font-medium text-primary-foreground disabled:opacity-50">Generate sound scene · {cost ?? '—'} credits</button>
-      {balance !== null && cost !== null && balance < cost && <p className="text-sm text-muted-foreground">You need {cost} credits. Your balance is {balance}.</p>}
-      {balance === null && <p className="text-sm text-muted-foreground">Checking your credit balance…</p>}
+      <div className="border-t border-border p-5 sm:p-6">
+        <button type="button" disabled={!canGenerate} onClick={() => void generate()} className="w-full rounded-xl bg-primary px-4 py-3 text-sm font-medium text-primary-foreground disabled:opacity-50">Generate sound scene · {cost ?? '—'} credits</button>
+        {balance !== null && cost !== null && balance < cost && <p className="mt-3 text-sm text-muted-foreground">You need {cost} credits. Your balance is {balance}.</p>}
+        {balance === null && <p className="mt-3 text-sm text-muted-foreground">Checking your credit balance…</p>}
+      </div>
     </section>
-    <div className="min-w-0 lg:max-h-[calc(100dvh-180px)] lg:overflow-y-auto"><SoundSceneHistoryList generations={generations} active={active} onDelete={id => void deleteGeneration(id)} deletingId={deletingId} /></div>
+    <section aria-label="Sound scene creations library" className="flex min-h-0 min-w-0 flex-1 flex-col rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] lg:overflow-hidden">
+      <div className="border-b border-border bg-background px-5 py-4 sm:px-6">
+        <h2 className="font-sans text-base font-semibold text-foreground">Creations</h2>
+        <p className="text-xs text-muted-foreground">{generations.length} sound scene{generations.length === 1 ? '' : 's'}</p>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto bg-background/40 p-4 sm:p-5 sm:px-6"><SoundSceneHistoryList generations={generations} active={active} onDelete={id => void deleteGeneration(id)} deletingId={deletingId} showHeading={false} /></div>
+    </section>
+    </div>
   </div>
 }

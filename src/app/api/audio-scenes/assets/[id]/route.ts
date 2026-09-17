@@ -8,7 +8,7 @@ export async function DELETE(_request: NextRequest, { params }: { params: Promis
     const client = await createClient()
     const { data: { user }, error: authError } = await client.auth.getUser()
     if (authError || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    if (!getAudioSceneFeature(user.id).soundScene) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    if (!getAudioSceneFeature().soundScene) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     const { id } = await params
     if (!isAudioSceneId(id)) return NextResponse.json({ error: 'Invalid reference.' }, { status: 400 })
     const service = await createServiceClient()

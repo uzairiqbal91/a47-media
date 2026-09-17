@@ -13,5 +13,5 @@ export default async function OnboardingPage() {
     redirect('/auth/login')
   }
 
-  return <CreatorOnboarding soundSceneEnabled={getAudioSceneFeature(user.id).soundScene} />
+  return <CreatorOnboarding soundSceneEnabled={getAudioSceneFeature().soundScene} />
 }

@@ -118,7 +118,6 @@ describe('AI Voice server page clone loading', () => {
     audioProps = null
     sceneRows = []
     vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'false')
-    vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_USERS', USER_ID)
     Object.values(sceneQuery).forEach(mock => mock.mockClear())
     createSignedUrl.mockReset().mockResolvedValue({ data: { signedUrl: 'https://signed.example/scene' }, error: null })
     studioProps = null

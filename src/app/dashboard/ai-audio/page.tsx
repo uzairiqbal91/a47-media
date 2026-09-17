@@ -39,7 +39,7 @@ export default async function AiAudioPage() {
   if (!user) redirect('/auth')
 
   const serviceClient = await createServiceClient()
-  const feature = getAudioSceneFeature(user.id)
+  const feature = getAudioSceneFeature()
 
   const [{ data: rows }, { data: samples }, { data: cloneRows }, sceneResult] = await Promise.all([
     // RLS scopes the read to the caller's own rows; the explicit filter is

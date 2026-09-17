@@ -62,7 +62,7 @@ export async function GET(request: NextRequest) {
       .neq('status', 'failed'))
   }
   if (active.includes('voice')) {
-    if (getAudioSceneFeature(user.id).soundScene) {
+    if (getAudioSceneFeature().soundScene) {
       const service = await createServiceClient()
       add('voice', 'sound-scene', service.from('audio_scene_generations')
         .select('id,prompt,created_at,status,output_path,output_duration_sec,requested_duration_sec,credits_charged,credits_refunded,model')

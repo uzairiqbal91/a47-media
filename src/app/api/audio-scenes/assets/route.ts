@@ -47,7 +47,7 @@ export async function POST(request: NextRequest) {
     const client = await createClient()
     const { data: { user }, error } = await client.auth.getUser()
     if (error || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    const feature = getAudioSceneFeature(user.id)
+    const feature = getAudioSceneFeature()
     if (!feature.soundScene) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     let form: FormData
     try { form = await boundedFormData(request) } catch (error) {

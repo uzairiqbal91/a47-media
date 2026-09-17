@@ -14,12 +14,12 @@ beforeEach(() => {
   mocks.store.tables.audio_scene_generations = [{ id: GENERATION, publisher_id: USER, media_request_id: ID, status: 'completed', prompt: 'Rain', requested_duration_sec: 30, credits_charged: 1, credits_refunded: false, source_mode: 'text', model: 'seed-audio-1.0', created_at: '2026-09-15', completed_at: '2026-09-15', output_duration_sec: 30, output_path: `${prefix}/output.mp3`, reference_manifest: [{ sourceId: ID }], error_message: 'secret provider URL', workflow_run_id: 'secret' }]
   mocks.store.tables.media_generation_requests = [{ id: ID, publisher_id: USER, kind: 'audio_scene' }, { id: USER, publisher_id: ID, kind: 'audio_scene' }]
   mocks.store.objects.set(`audio-scenes/${prefix}/output.mp3`, Buffer.from('output'))
-  vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'true'); vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_USERS', USER)
+  vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'true')
 })
 it.each([GET, DELETE])('requires auth, feature access, valid ID and ownership', async handler => {
   mocks.store.state.user = null; expect((await handler(request, context)).status).toBe(401)
-  mocks.store.state.user = USER; vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_USERS', ID); expect((await handler(request, context)).status).toBe(404)
-  vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_USERS', USER); expect((await handler(request, { params: Promise.resolve({ id: '../other' }) })).status).toBe(400)
+  vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'false'); mocks.store.state.user = USER; expect((await handler(request, context)).status).toBe(404)
+  vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'true'); expect((await handler(request, { params: Promise.resolve({ id: '../other' }) })).status).toBe(400)
   mocks.store.tables.audio_scene_generations[0].publisher_id = ID; expect((await handler(request, context)).status).toBe(404)
   expect(mocks.store.signed).toEqual([]); expect(mocks.store.removed).toEqual([])
 })

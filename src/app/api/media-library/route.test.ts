@@ -16,7 +16,6 @@ function chain(data: unknown[]) {
 beforeEach(() => { vi.clearAllMocks(); getUser.mockResolvedValue({ data: { user: { id: 'publisher-1' } }, error: null }); createSignedUrls.mockResolvedValue({ data: [{ path: 'publisher-1/voice.mp3', signedUrl: 'https://signed.example/voice.mp3' }] }) })
 beforeEach(() => {
   vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'false')
-  vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_USERS', 'publisher-1')
   serviceFrom.mockImplementation(() => chain([]))
 })
 describe('GET /api/media-library', () => {

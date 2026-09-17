@@ -22,12 +22,12 @@ beforeEach(() => {
     mocks.store.tables.audio_scene_generations = [accepted]; mocks.store.tables.credits[0].balance = 10 - args.p_credits
     return { data: accepted, error: null }
   })
-  vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'true'); vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_USERS', USER)
+  vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'true')
   vi.stubEnv('AUDIO_STUDIO_IMAGE_MODE_ENABLED', 'false'); vi.stubEnv('AUDIO_STUDIO_TIMING_ENABLED', 'false')
 })
-it('blocks anonymous and excluded users before snapshots or charges', async () => {
+it('blocks anonymous users before snapshots or charges', async () => {
   mocks.store.state.user = null; expect((await post()).status).toBe(401); expect((await GET()).status).toBe(401)
-  mocks.store.state.user = USER; vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_USERS', ID)
+  vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'false'); mocks.store.state.user = USER
   expect((await post()).status).toBe(404); expect((await GET()).status).toBe(404)
   expect(mocks.snapshot).not.toHaveBeenCalled(); expect(mocks.rpc).not.toHaveBeenCalled()
 })

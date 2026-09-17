@@ -22,7 +22,7 @@ export async function audioSceneActor() {
   const client = await createClient()
   const { data: { user }, error } = await client.auth.getUser()
   if (error || !user) throw new AudioSceneRequestError('Unauthorized', 401)
-  const feature = getAudioSceneFeature(user.id)
+  const feature = getAudioSceneFeature()
   if (!feature.soundScene) throw new AudioSceneRequestError('Not found', 404)
   return { user, feature }
 }

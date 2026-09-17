@@ -20,6 +20,20 @@ async function enterScene(text: string) {
 beforeEach(() => { credits.balance = 100; credits.refresh.mockClear() })
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 describe('SoundSceneStudio', () => {
+  it('uses the voiceover-matched desktop creation and library panels', async () => {
+    render(<SoundSceneStudio {...props} initialGenerations={[scene]} />)
+
+    await screen.findByRole('textbox', { name: 'Describe your sound scene' })
+    const creationControls = screen.getByRole('region', { name: 'Sound scene creation controls' })
+    expect(creationControls).toHaveClass('lg:w-[320px]', 'xl:w-[360px]')
+    expect(creationControls.parentElement?.parentElement).toHaveClass('lg:overflow-hidden', 'lg:px-3', 'xl:px-5')
+
+    const library = screen.getByRole('region', { name: 'Sound scene creations library' })
+    expect(library).toHaveClass('rounded-2xl', 'shadow-[0_8px_30px_rgba(20,20,20,0.05)]')
+    expect(screen.getByRole('heading', { name: 'Creations' })).toBeVisible()
+    expect(screen.getByText('1 sound scene')).toBeVisible()
+  })
+
   it('preserves the saved brief when React replays mount effects', async () => {
     saveCreationPrefill({ mode: 'sound-scene', prompt: 'Rain at dawn' })
     render(<StrictMode><SoundSceneStudio {...props} /></StrictMode>)

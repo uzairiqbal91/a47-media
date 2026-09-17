@@ -18,35 +18,28 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals() })
 
-describe.each([
-  ['enabled', 'current-user', 'sound-scene'],
-  ['disabled', 'another-user', 'voice'],
-] as const)('Audio entry for %s accounts', (_cohort, allowlist, draftMode) => {
+describe('Audio entry when Sound Scene is globally enabled', () => {
+  const draftMode = 'sound-scene'
   it('opens a reachable draft from Home using the authenticated account feature', async () => {
-    vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_USERS', allowlist)
     const user = userEvent.setup()
     render(await DashboardPage())
     await user.click(screen.getByRole('button', { name: 'Audio' }))
     expect(screen.getByLabelText('What do you want to make?')).toHaveAttribute('placeholder',
-      draftMode === 'sound-scene' ? 'Describe your sound scene...' : 'Write your voiceover script...')
+      'Describe your sound scene...')
     await user.type(screen.getByLabelText('What do you want to make?'), 'Morning rain')
     await user.click(screen.getByRole('button', { name: 'Create audio' }))
     expect(push).toHaveBeenCalledWith('/dashboard/ai-audio')
-    expect(consumeCreationPrefill(draftMode)).toEqual(draftMode === 'sound-scene'
-      ? { mode: 'sound-scene', prompt: 'Morning rain' } : { mode: 'voice', script: 'Morning rain' })
+    expect(consumeCreationPrefill(draftMode)).toEqual({ mode: 'sound-scene', prompt: 'Morning rain' })
   })
 
   it('opens a reachable draft from onboarding using the authenticated account feature', async () => {
-    vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_USERS', allowlist)
     const user = userEvent.setup()
     render(await OnboardingPage())
-    if (draftMode === 'voice') expect(screen.queryByText('Create sound scenes and voiceovers.')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Audio' }))
     await user.click(screen.getByRole('button', { name: 'Continue' }))
-    await user.type(screen.getByRole('textbox', { name: draftMode === 'sound-scene' ? 'Describe your sound scene' : 'Write your voiceover script' }), 'Morning rain')
+    await user.type(screen.getByRole('textbox', { name: 'Describe your sound scene' }), 'Morning rain')
     await user.click(screen.getByRole('button', { name: 'Start creating' }))
     expect(replace).toHaveBeenCalledWith('/dashboard/ai-audio')
-    expect(consumeCreationPrefill(draftMode)).toEqual(draftMode === 'sound-scene'
-      ? { mode: 'sound-scene', prompt: 'Morning rain' } : { mode: 'voice', script: 'Morning rain' })
+    expect(consumeCreationPrefill(draftMode)).toEqual({ mode: 'sound-scene', prompt: 'Morning rain' })
   })
 })
