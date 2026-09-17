@@ -29,6 +29,9 @@ export interface ResolvedAudioSceneReference {
   sourcePath: string
   durationSeconds: number
 }
+type ListedAudioSceneReference = Omit<ResolvedAudioSceneReference, 'durationSeconds'> & {
+  durationSeconds: number | null
+}
 type Service = Awaited<ReturnType<typeof createServiceClient>>
 type Row = Record<string, unknown>
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -90,29 +93,63 @@ async function signedPreview(service: Service, userId: string, bucket: string, p
   if (error || !data?.signedUrl) throw new AudioSceneReferenceError()
   return data.signedUrl
 }
-export async function listAudioSceneReferences(userId: string, query: string): Promise<AudioSceneReferenceOption[]> {
-  await requireAudioSceneActor(userId)
-  const search = query.trim().slice(0, AUDIO_SCENE_REFERENCE_QUERY_LIMIT)
-  const service = await createServiceClient()
-  const result: AudioSceneReferenceOption[] = []
-  for (const kind of Object.keys(sources) as AudioSceneReferenceKind[]) {
+
+async function signedPreviews(service: Service, references: Pick<ListedAudioSceneReference, 'sourceBucket' | 'sourcePath'>[]): Promise<Map<string, string>> {
+  const pathsByBucket = new Map<string, string[]>()
+  for (const reference of references) {
+    pathsByBucket.set(reference.sourceBucket, [...(pathsByBucket.get(reference.sourceBucket) ?? []), reference.sourcePath])
+  }
+
+  const previews = new Map<string, string>()
+  await Promise.all([...pathsByBucket].map(async ([bucket, paths]) => {
+    const { data, error } = await service.storage.from(bucket).createSignedUrls(paths, AUDIO_SCENE_PREVIEW_SECONDS)
+    if (error) return
+    for (const item of data ?? []) {
+      if (item.path && item.signedUrl) previews.set(`${bucket}:${item.path}`, item.signedUrl)
+    }
+  }))
+  return previews
+}
+
+async function matchingReferenceSources(service: Service, userId: string, search: string): Promise<ListedAudioSceneReference[]> {
+  const kinds = Object.keys(sources) as AudioSceneReferenceKind[]
+  const rowsByKind = await Promise.all(kinds.map(async kind => {
     const config = sources[kind]
     let request = sourceQuery(service, userId, kind)
     if (search) request = request.ilike(config.label, `%${search.replace(/[\\%_]/g, '\\$&')}%`)
     const { data, error } = await request.order(config.label, { ascending: true }).limit(AUDIO_SCENE_REFERENCE_RESULT_LIMIT)
     if (error) throw new AudioSceneReferenceError()
-    for (const row of data ?? []) {
-      const source = resolveRow(row as unknown as Row, userId, kind)
-      if (!source) continue
-      try {
-        const previewUrl = await signedPreview(service, userId, source.sourceBucket, source.sourcePath)
-        result.push({ referenceKey: source.referenceKey, kind, group: config.group, label: source.label, durationSeconds: source.durationSeconds,
-          previewUrl, requiresClip: source.durationSeconds === null || source.durationSeconds > 30 })
-      } catch { continue }
-      if (result.length === AUDIO_SCENE_REFERENCE_RESULT_LIMIT) return result
-    }
-  }
-  return result
+    return { kind, rows: data ?? [] }
+  }))
+
+  return rowsByKind.flatMap(({ kind, rows }) => rows.flatMap(row => {
+    const source = resolveRow(row as unknown as Row, userId, kind)
+    return source ? [source] : []
+  }))
+}
+
+export async function listAudioSceneReferences(userId: string, query: string): Promise<AudioSceneReferenceOption[]> {
+  await requireAudioSceneActor(userId)
+  return listAudioSceneReferencesForAuthenticatedActor(userId, query)
+}
+
+/**
+ * Call only from a request boundary that has already authenticated this human actor.
+ * Row ownership and storage-path validation remain enforced below; the service client
+ * is only used to read those validated rows and to mint their short-lived previews.
+ */
+export async function listAudioSceneReferencesForAuthenticatedActor(userId: string, query: string): Promise<AudioSceneReferenceOption[]> {
+  const search = query.trim().slice(0, AUDIO_SCENE_REFERENCE_QUERY_LIMIT)
+  const service = await createServiceClient()
+  const sourcesToPreview = (await matchingReferenceSources(service, userId, search)).slice(0, AUDIO_SCENE_REFERENCE_RESULT_LIMIT)
+  const previewByCoordinate = await signedPreviews(service, sourcesToPreview)
+  return sourcesToPreview.flatMap(source => {
+    const previewUrl = previewByCoordinate.get(`${source.sourceBucket}:${source.sourcePath}`)
+    if (!previewUrl) return []
+    const config = sources[source.kind]
+    return [{ referenceKey: source.referenceKey, kind: source.kind, group: config.group, label: source.label, durationSeconds: source.durationSeconds,
+      previewUrl, requiresClip: source.durationSeconds === null || source.durationSeconds > 30 }]
+  })
 }
 async function downloadSource(service: Service, userId: string, bucket: string, path: string): Promise<Buffer> {
   const url = await signedPreview(service, userId, bucket, path)

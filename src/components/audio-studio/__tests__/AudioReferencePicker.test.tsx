@@ -1,9 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AudioReferencePicker } from '../AudioReferencePicker'
 
 const option = { referenceKey: 'stock-voice:alice', label: 'Alice', kind: 'stock-voice', group: 'My Voices', durationSeconds: 10, previewUrl: '/signed.mp3', requiresClip: false }
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 describe('AudioReferencePicker', () => {
   it('loads grouped results and selects stable reference metadata', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ references: [option] }) }))
@@ -23,6 +23,26 @@ describe('AudioReferencePicker', () => {
     view.rerender(<AudioReferencePicker query="b" onSelect={() => {}} onClose={() => {}} />)
     expect(signal.aborted).toBe(true)
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load references')
+  })
+  it('debounces search input and reuses a fresh result without another request', async () => {
+    vi.useFakeTimers()
+    const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ references: [option] }) })
+    vi.stubGlobal('fetch', fetcher)
+    render(<AudioReferencePicker query="" onSelect={() => {}} onClose={() => {}} />)
+
+    expect(fetcher).not.toHaveBeenCalled()
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(fetcher).toHaveBeenCalledTimes(1)
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search audio references' }), { target: { value: 'alice' } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(249) })
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(fetcher).toHaveBeenCalledTimes(2)
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search audio references' }), { target: { value: '' } })
+    await act(async () => { await Promise.resolve() })
+    expect(fetcher).toHaveBeenCalledTimes(2)
   })
   it('requires upload consent and exposes PCM descriptors before uploading', async () => {
     const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ references: [] }) })

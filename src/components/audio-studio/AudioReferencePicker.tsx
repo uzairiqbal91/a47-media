@@ -6,6 +6,11 @@ import type { AudioSceneReferenceOption } from '@/lib/ai/audio-scene-references'
 import { AUDIO_SCENE_MAX_REFERENCE_BYTES, type AudioSceneReferenceSelection } from '@/lib/ai/audio-scene-model'
 import { AudioClipSelector, releaseAudioPreview } from './AudioClipSelector'
 
+const SEARCH_DEBOUNCE_MS = 250
+// Preview links last five minutes. Keep them only in component memory and expire them
+// before then, so a signed private link never survives a reload or outlives its TTL.
+const SEARCH_CACHE_MS = 4 * 60_000
+
 interface Props {
   query: string
   onSelect(option: AudioSceneReferenceOption, selection: AudioSceneReferenceSelection): void
@@ -28,6 +33,7 @@ export function AudioReferencePicker({ query, onSelect, onClose }: Props) {
   const [revision, setRevision] = useState(0)
   const previewAudio = useRef<HTMLAudioElement>(null)
   const uploadController = useRef<AbortController | null>(null)
+  const resultsByQuery = useRef(new Map<string, { expiresAt: number; references: AudioSceneReferenceOption[] }>())
   useEffect(() => setSearch(query), [query])
   useEffect(() => () => uploadController.current?.abort(), [])
   useEffect(() => {
@@ -36,18 +42,28 @@ export function AudioReferencePicker({ query, onSelect, onClose }: Props) {
     return () => releaseAudioPreview(element)
   }, [preview])
   useEffect(() => {
+    const normalizedSearch = search.trim().slice(0, 100)
+    const cached = resultsByQuery.current.get(normalizedSearch)
+    if (cached && cached.expiresAt > Date.now()) {
+      setLoading(false); setError(''); setReferences(cached.references); setPreview(null); setClip(null)
+      return
+    }
+    if (cached) resultsByQuery.current.delete(normalizedSearch)
     const controller = new AbortController()
-    setLoading(true); setError(''); setReferences([]); setPreview(null); setClip(null)
-    void (async () => {
+    setLoading(true); setError(''); setPreview(null); setClip(null)
+    const timer = window.setTimeout(() => { void (async () => {
       try {
-        const response = await fetch(`/api/audio-scenes/references?q=${encodeURIComponent(search.slice(0, 100))}`, { signal: controller.signal, cache: 'no-store' })
+        const response = await fetch(`/api/audio-scenes/references?q=${encodeURIComponent(normalizedSearch)}`, { signal: controller.signal, cache: 'no-store' })
         if (!response.ok) throw new Error()
         const data = await response.json() as { references: AudioSceneReferenceOption[] }
-        if (!controller.signal.aborted) setReferences(data.references)
+        if (!controller.signal.aborted) {
+          resultsByQuery.current.set(normalizedSearch, { expiresAt: Date.now() + SEARCH_CACHE_MS, references: data.references })
+          setReferences(data.references)
+        }
       } catch { if (!controller.signal.aborted) setError('Could not load references. Try another search.') }
       finally { if (!controller.signal.aborted) setLoading(false) }
-    })()
-    return () => controller.abort()
+    })() }, normalizedSearch ? SEARCH_DEBOUNCE_MS : 0)
+    return () => { window.clearTimeout(timer); controller.abort() }
   }, [search, revision])
 
   const select = (option: AudioSceneReferenceOption) => {
@@ -68,7 +84,7 @@ export function AudioReferencePicker({ query, onSelect, onClose }: Props) {
     try {
       const response = await fetch('/api/audio-scenes/assets', { method: 'POST', body: form, signal: controller.signal })
       if (!response.ok) throw new Error()
-      if (!controller.signal.aborted) { setFile(null); setConsent(false); setSearch(''); setRevision(value => value + 1) }
+      if (!controller.signal.aborted) { resultsByQuery.current.clear(); setFile(null); setConsent(false); setSearch(''); setRevision(value => value + 1) }
     } catch { if (!controller.signal.aborted) setError('Could not upload the reference. Check the file and try again.') }
     finally { if (!controller.signal.aborted) setUploading(false) }
   }

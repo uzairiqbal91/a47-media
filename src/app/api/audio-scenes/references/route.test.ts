@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 const mocks = vi.hoisted(() => ({ user: '11111111-1111-4111-8111-111111111111' as string | null, list: vi.fn() }))
 vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({ auth: { getUser: async () => ({ data: { user: mocks.user ? { id: mocks.user } : null }, error: null }) } }) }))
-vi.mock('@/lib/ai/audio-scene-references', () => ({ AUDIO_SCENE_REFERENCE_QUERY_LIMIT: 100, listAudioSceneReferences: mocks.list }))
+vi.mock('@/lib/ai/audio-scene-references', () => ({ AUDIO_SCENE_REFERENCE_QUERY_LIMIT: 100, listAudioSceneReferencesForAuthenticatedActor: mocks.list }))
 import { GET } from './route'
 beforeEach(() => { mocks.user = '11111111-1111-4111-8111-111111111111'; mocks.list.mockReset().mockResolvedValue([]); vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'true') })
 it('requires authentication and the server feature gate', async () => {

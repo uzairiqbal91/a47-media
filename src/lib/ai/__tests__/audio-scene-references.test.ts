@@ -41,6 +41,13 @@ describe('audio scene reference ownership', () => {
     expect(options.map(option => option.group)).toEqual(['My Voices', 'My Voices', 'Uploads', 'Previous Creations', 'Previous Creations'])
     expect(options[2].requiresClip).toBe(true)
     expect(mocks.store.signed.every(item => item.ttl === 300)).toBe(true)
+    expect(mocks.store.signedBatches).toEqual(expect.arrayContaining([
+      expect.objectContaining({ bucket: 'voice-samples', paths: ['stock.mp3'], ttl: 300 }),
+      expect.objectContaining({ bucket: 'voice-clone-samples', paths: [`${USER}/clone.mp3`], ttl: 300 }),
+      expect.objectContaining({ bucket: 'audio-scenes', paths: [`${USER}/assets/${ID}/source.mp3`, `${USER}/scene.mp3`], ttl: 300 }),
+      expect.objectContaining({ bucket: 'ai-voice', paths: [`${USER}/voice.mp3`], ttl: 300 }),
+    ]))
+    expect(mocks.store.getUser).toHaveBeenCalledTimes(1)
     expect(JSON.stringify(options)).not.toMatch(/storage_path|sourceBucket|voice_id/)
   })
   it('filters search and excludes missing, deleted, failed and non-owned sources', async () => {

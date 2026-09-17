@@ -8,6 +8,7 @@ export function fakeStore() {
   const tables: Record<string, TestRow[]> = {}
   const objects = new Map<string, Buffer>()
   const signed: { bucket: string; path: string; ttl: number }[] = []
+  const signedBatches: { bucket: string; paths: string[]; ttl: number }[] = []
   const removed: string[] = []
   const state = { user: USER as string | null, insertError: false, uploadErrorAt: -1, uploaded: 0, removeError: false }
   const service = {
@@ -73,6 +74,15 @@ export function fakeStore() {
           ? { data: { signedUrl: `https://storage.test/${bucket}/${path}` }, error: null }
           : { data: null, error: { message: 'missing' } }
       },
+      createSignedUrls: async (paths: string[], ttl: number) => {
+        signedBatches.push({ bucket, paths, ttl })
+        return {
+          data: paths.map(path => objects.has(`${bucket}/${path}`)
+            ? { path, signedUrl: `https://storage.test/${bucket}/${path}` }
+            : { path, signedUrl: null }),
+          error: null,
+        }
+      },
       upload: async (path: string, bytes: Buffer, options: { upsert: boolean }) => {
         if (state.uploaded++ === state.uploadErrorAt || (!options.upsert && objects.has(`${bucket}/${path}`))) return { error: { message: 'upload failed' } }
         objects.set(`${bucket}/${path}`, bytes); return { error: null }
@@ -83,10 +93,11 @@ export function fakeStore() {
       },
     }) },
   }
-  const client = { auth: { getUser: async () => ({ data: { user: state.user ? { id: state.user } : null }, error: null }) } }
+  const getUser = vi.fn(async () => ({ data: { user: state.user ? { id: state.user } : null }, error: null }))
+  const client = { auth: { getUser } }
   const fetch = vi.fn(async (url: string | URL | Request) => {
     const bytes = objects.get(String(url).replace('https://storage.test/', ''))
     return new Response(bytes ? new Uint8Array(bytes) : null, { status: bytes ? 200 : 404 })
   })
-  return { tables, objects, signed, removed, state, service, client, fetch }
+  return { tables, objects, signed, signedBatches, removed, state, service, client, fetch, getUser }
 }
