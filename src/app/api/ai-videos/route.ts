@@ -16,7 +16,7 @@ import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
-import { FalKlingApiError, inspectFalMotionVideoDuration, resolveFalKlingEndpoint, submitFalKlingJob, useFalForNewKlingJobs, validateFalKlingImageAspectRatios } from '@/lib/ai/fal-kling-video-provider'
+import { FalKlingApiError, attachKlingExecutionMetadata, inspectFalMotionVideoDuration, submitFalKlingJob, useFalForNewKlingJobs, validateFalKlingImageAspectRatios } from '@/lib/ai/fal-kling-video-provider'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { calculateSeedance25ReservationCredits, SEEDANCE_25_PRICING_POLICY_VERSION } from '@/lib/ai/seedance-2-5-pricing'
 import { mergeAiVideoMetadata, type AiVideoMetadataRow } from '@/lib/ai/ai-video-metadata'
@@ -915,15 +915,6 @@ export async function POST(req: NextRequest) {
             ...(klingRefs.length > 0 && { referenceImageUrls: klingRefs }),
           }),
     }
-    if (klingUsesFal) {
-      const falEndpointId = resolveFalKlingEndpoint(
-        model,
-        klingSubmitOptionsFromStored(providerOpts),
-      )
-      providerOpts = { ...providerOpts, transport: 'fal', falEndpointId }
-    } else {
-      providerOpts = { ...providerOpts, transport: 'direct' }
-    }
   } else if (provider === 'google') {
     const referenceUrls = Array.isArray(safeOptions.referenceUrls)
       ? (safeOptions.referenceUrls as unknown[]).filter((u): u is string => typeof u === 'string')
@@ -975,7 +966,12 @@ export async function POST(req: NextRequest) {
 
   // The stored object is safe to return to the browser. Seedance callback/safety metadata is
   // derived only in-memory immediately before submission.
-  providerOpts = submission.providerOptions
+  // Attach Kling execution metadata AFTER this assignment. The normalizer does not know Fal vs
+  // direct; attaching earlier on the discarded builder left production rows as provider=fal
+  // with no transport, then submitted them to the empty direct-Kling pack.
+  providerOpts = provider === 'kling'
+    ? attachKlingExecutionMetadata(submission.providerOptions, model, klingUsesFal)
+    : submission.providerOptions
 
   // Insert rows
   const rows = Array.from({ length: quantity }, () => ({

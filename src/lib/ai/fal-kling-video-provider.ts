@@ -61,6 +61,20 @@ export function useFalForNewKlingJobs(): boolean {
   return process.env.FAL_KLING_ENABLED !== 'false'
 }
 
+/** Persist execution metadata on the row the drain and submit paths both read. */
+export function attachKlingExecutionMetadata(
+  options: Record<string, unknown>,
+  modelSlug: string,
+  useFal: boolean,
+): Record<string, unknown> {
+  if (!useFal) return { ...options, transport: 'direct' as const }
+  return {
+    ...options,
+    transport: 'fal' as const,
+    falEndpointId: resolveFalKlingEndpoint(modelSlug, klingSubmitOptionsFromStored(options)),
+  }
+}
+
 export async function validateFalKlingImageAspectRatios(urls: string[]): Promise<string | null> {
   for (const url of urls) {
     let response: Response
@@ -198,9 +212,15 @@ function getFalKey(): string {
   return key
 }
 
-function classifyResponse(status: number, message: string): FalFailureClass {
+export function classifyFalFailure(status: number, message: string): FalFailureClass {
+  const text = message.replace(/_/g, ' ')
+  if (/moderation|content policy|safety|content risk/i.test(text)) return 'moderation'
   if (status === 429 || status >= 500) return 'retryable'
-  if (/moderation|content policy|safety|content risk/i.test(message)) return 'moderation'
+  if (
+    /rate limit|too many requests|throttl|over resource pack limit|parallel task over|temporar(?:y|ily) unavailable|service busy|overloaded/i.test(text)
+  ) {
+    return 'retryable'
+  }
   return 'config'
 }
 
@@ -235,7 +255,7 @@ export async function submitFalKlingJob(args: {
   const payload = await response.json().catch(() => null) as { request_id?: string; detail?: unknown; message?: string } | null
   if (!response.ok) {
     const message = typeof payload?.message === 'string' ? payload.message : JSON.stringify(payload?.detail ?? 'unknown error')
-    throw new FalKlingApiError(`FAL submit failed: HTTP ${response.status} ${message}`.slice(0, 240), classifyResponse(response.status, message), response.status)
+    throw new FalKlingApiError(`FAL submit failed: HTTP ${response.status} ${message}`.slice(0, 240), classifyFalFailure(response.status, message), response.status)
   }
   if (!payload?.request_id) throw new FalKlingApiError('FAL accepted submission without a request_id', 'indeterminate', response.status)
   return payload.request_id
@@ -284,7 +304,7 @@ export async function cancelFalKlingJob(requestId: string): Promise<'cancelled' 
   }
   throw new FalKlingApiError(
     `FAL cancel failed: HTTP ${response.status} ${raw}`.slice(0, 240),
-    classifyResponse(response.status, raw),
+    classifyFalFailure(response.status, raw),
     response.status,
   )
 }
@@ -306,7 +326,7 @@ export async function pollFalKlingJob(endpointId: FalKlingEndpointId, requestId:
   } | null
   if (!statusResponse.ok) {
     const message = JSON.stringify(statusPayload?.detail ?? statusPayload?.error ?? 'unknown error')
-    throw new FalKlingApiError(`FAL status failed: HTTP ${statusResponse.status} ${message}`.slice(0, 240), classifyResponse(statusResponse.status, message), statusResponse.status)
+    throw new FalKlingApiError(`FAL status failed: HTTP ${statusResponse.status} ${message}`.slice(0, 240), classifyFalFailure(statusResponse.status, message), statusResponse.status)
   }
   if (statusPayload?.status === 'IN_QUEUE') return { status: 'pending' }
   if (statusPayload?.status === 'IN_PROGRESS') return { status: 'processing' }
@@ -322,7 +342,7 @@ export async function pollFalKlingJob(endpointId: FalKlingEndpointId, requestId:
     return {
       status: 'failed',
       errorMessage: completedError,
-      failureClass: classifyResponse(statusResponse.status, classifyText) === 'moderation' ? 'moderation' : 'config',
+      failureClass: classifyFalFailure(statusResponse.status, classifyText),
     }
   }
 
@@ -333,7 +353,7 @@ export async function pollFalKlingJob(endpointId: FalKlingEndpointId, requestId:
   const result = await resultResponse.json().catch(() => null) as { video?: { url?: string; duration?: number }; error?: string; detail?: unknown } | null
   if (!resultResponse.ok) {
     const message = JSON.stringify(result?.detail ?? result?.error ?? 'unknown error')
-    return { status: 'failed', errorMessage: message, failureClass: classifyResponse(resultResponse.status, message) === 'moderation' ? 'moderation' : 'config' }
+    return { status: 'failed', errorMessage: message, failureClass: classifyFalFailure(resultResponse.status, message) }
   }
   if (!result?.video?.url) return { status: 'failed', errorMessage: 'FAL completed without a video URL', failureClass: 'config' }
   return { status: 'succeeded', videoUrl: result.video.url, durationSec: Number.isFinite(result.video.duration) ? result.video.duration : undefined }
@@ -388,7 +408,7 @@ export function parseFalWebhook(payload: FalWebhookPayload): { taskId: string; s
       state: {
         status: 'failed',
         errorMessage: message,
-        failureClass: /moderation|content policy|safety|content risk/i.test(message) ? 'moderation' : 'config',
+        failureClass: classifyFalFailure(200, String(message)),
       },
     }
   }
