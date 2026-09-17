@@ -2,7 +2,7 @@ import { createHash, createPublicKey, verify } from 'crypto'
 import type { JsonWebKey as CryptoJsonWebKey } from 'crypto'
 import sharp from 'sharp'
 import { foldNegativeIntoPrompt } from '@/lib/ai/seedance-prompt-kit'
-import { klingSubmitOptionsFromStored, type KlingSubmitOptions, type KlingTaskState } from '@/lib/ai/kling-video-provider'
+import { klingSubmitOptionsFromStored, type KlingFailureClass, type KlingSubmitOptions, type KlingTaskState } from '@/lib/ai/kling-video-provider'
 
 const FAL_QUEUE_BASE = 'https://queue.fal.run'
 // FAL returns queue lifecycle URLs at the model-family level, not the inference endpoint
@@ -212,7 +212,7 @@ function getFalKey(): string {
   return key
 }
 
-export function classifyFalFailure(status: number, message: string): FalFailureClass {
+export function classifyFalFailure(status: number, message: string): KlingFailureClass {
   const text = message.replace(/_/g, ' ')
   if (/moderation|content policy|safety|content risk/i.test(text)) return 'moderation'
   if (status === 429 || status >= 500) return 'retryable'
