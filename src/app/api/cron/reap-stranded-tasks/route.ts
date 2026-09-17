@@ -47,6 +47,7 @@ import {
   resolveStrandedGraphicRun,
   resolveStrandedQueuedGraphicRun,
 } from '@/lib/content/graphics-queue'
+import { reapStrandedRenderVariants } from '@/lib/content/reap-stranded-render-variants'
 
 export const maxDuration = 60
 
@@ -1082,6 +1083,15 @@ export async function GET(request: NextRequest) {
     })
   }
 
+  // ENG-690 — carousel render variants a killed function left at `rendering` / `queued`. Failed
+  // with `error: 'stranded'` once they are twenty minutes old and no executing agent task can
+  // still be painting them; never retried — the slide credits are already spent. Last, on what
+  // is left of this function's budget (the clone sweep above may have used most of it), so a
+  // backlog tick cannot overrun `maxDuration` and lose the response with the primary `ok` in it.
+  const strandedVariants = await reapStrandedRenderVariants(client, {
+    deadlineMs: cronDeadlineMs - CLONE_CLEANUP_HEADROOM_MS,
+  })
+
   // `ok` reflects the PRIMARY sweep, not merely "the handler returned". A failing sweep was once
   // logged and then reported as a healthy 200, so the one signal a monitor watches stayed green
   // while stranded rows kept accumulating — invisible for exactly as long as it matters.
@@ -1119,6 +1129,9 @@ export async function GET(request: NextRequest) {
       cloneRefundFailed,
       cloneCleanupFailed,
       cloneCreditUnconfirmed,
+      renderVariantsStranded: strandedVariants.reaped,
+      renderVariantsHeldBack: strandedVariants.heldBack,
+      ...(strandedVariants.error ? { renderVariantsError: strandedVariants.error } : {}),
     },
   })
 }
