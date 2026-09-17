@@ -91,9 +91,9 @@ interface FeedRow {
  * recent posts a person is actually looking for.
  *
  * A failed read is REPORTED, never answered with `[]`. The fallback would be
- * `review_status = 'published'`, and this route's own comment says no social publish surface writes
- * that value — so for a routine-driven workspace it matches nothing, and the client would read an
- * empty tab as "nothing has ever gone out". A momentary error is the better answer.
+ * `review_status = 'published'`, which the routine's settlement writes only since ENG-713 — for
+ * everything posted before that it matches nothing, and the client would read an empty tab as
+ * "nothing has ever gone out". A momentary error is the better answer.
  */
 const PUBLISHED_FILTER_WINDOW = 200
 
@@ -276,16 +276,15 @@ export async function GET(req: NextRequest) {
         query = query.in('article_requirements_status', [...ARTICLE_REQUIREMENTS_FLAGGED_STATUSES])
       }
     } else if (status === 'published') {
-      // ENG-552 item 3 — "Published" cannot be a `review_status` filter, because NO social publish
-      // surface writes `review_status = 'published'`. `publish-headless.ts` says so outright: the
-      // agent executor appeared to, but its `content_output_posts` upsert violated a CHECK and
-      // returned before reaching that line, so the flip never ran in production either. A piece the
-      // routine posted to Instagram stays `approved`.
+      // ENG-552 item 3 — "Published" cannot be ONLY a `review_status` filter: until ENG-713 no social
+      // publish surface wrote `review_status = 'published'` (the agent executor appeared to, but its
+      // `content_output_posts` upsert violated a CHECK and returned first), and the chat and manual
+      // social publishers still do not. Since ENG-713 the ROUTINE's settlement writes it.
       //
-      // The decision (Andre, 2026-09-07) was NOT to start flipping the column — that would make a
-      // THIRD writer for one fact, on top of `daily_plan_items.execution_status` and
-      // `content_output_posts.status`, and three records that can disagree. So the filter reads the
-      // social truth instead, and the column keeps meaning what it has always meant.
+      // The decision (Andre, 2026-09-07) was NOT to start flipping the column, so the filter reads
+      // the social truth. ENG-713 (Andre, 2026-09-17) reversed that for ROUTINE posts: the publish
+      // settlement now flips the column when the post row reads `completed`. This social read stays
+      // for pieces posted before that shipped, and both are matched below.
       //
       // The internal content-feed publish DOES write the column (a deliberate Workbench dry run),
       // so both are matched: either is a real way for a piece to have gone out.

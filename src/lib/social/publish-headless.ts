@@ -61,13 +61,12 @@
  * and the poll cron move it `uploading → completed | failed`. For a REGULATED piece they also drive
  * the compliance rollup (`rollupFromPosts`).
  *
- * `content_outputs.review_status` is NOT touched — not here, and not at settlement. No social
- * publish surface has ever written `review_status = 'published'`: the agent executor appeared to,
- * but its `content_output_posts` upsert violated the status CHECK and returned before reaching that
- * line, so the flip never ran in production either. The only writer is the internal content-feed
- * publish (a deliberate Workbench-status dry run). A published piece therefore stays `approved`,
- * which is what `blockedByApprovalGate` already admits, so re-publishing another channel keeps
- * working.
+ * `content_outputs.review_status` is NOT touched HERE. The flip to `'published'` happens at the
+ * routine's publish settlement (`editorial/sweep/publish-settlement.ts`, ENG-713) when the post row
+ * reads `completed` — the same value the internal content-feed publish writes, so the two writers
+ * agree. Historically no social surface wrote it (the agent executor appeared to, but its
+ * `content_output_posts` upsert violated the status CHECK and returned first). A published piece
+ * is still admitted by `blockedByApprovalGate`, so re-publishing another channel keeps working.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 

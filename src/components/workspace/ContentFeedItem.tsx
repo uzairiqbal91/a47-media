@@ -514,10 +514,11 @@ function ItemActions({
           Approve
         </Button>
       )}
-      {/* ENG-552 item 3 — `sociallyPublished`, not just `reviewStatus`. A routine-published piece
-          stays `approved` in the column, so the card said "Published" (from `displayStatus`) with a
-          live Publish button beside it — and pressing it would have flipped `review_status` to
-          `published`, creating the third writer for one fact that this unit exists to avoid. */}
+      {/* ENG-552 item 3 — `sociallyPublished`, not just `reviewStatus`. Before ENG-713 a
+          routine-published piece stayed `approved` in the column, so the card said "Published"
+          (from `displayStatus`) with a live Publish button beside it. The settlement now flips the
+          column for routine posts; this guard still covers pieces posted before that and the chat
+          and manual social publishers, which do not flip it. */}
       {item.reviewStatus === 'approved' && item.sociallyPublished !== true && onPublish && (
         hasConnectedDestination === false ? (
           <span className="flex flex-col items-end gap-0.5 text-[11px] text-muted-foreground">
@@ -559,10 +560,10 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
 }: ContentFeedItemProps) {
   const formatKey = getFormatKey(item.format)
   const badge = FORMAT_BADGES[formatKey] ?? FORMAT_BADGES.text
-  // ENG-552 item 3. No social publish surface writes `review_status = 'published'` — a piece the
-  // routine posted to Instagram stays `approved`, and the card said "Approved" while it was live on
-  // the client's account. The decision was not to start flipping that column (it would be a THIRD
-  // writer for one fact), so the CARD reads the social record instead.
+  // ENG-552 item 3 → ENG-713. The routine's publish settlement now flips `review_status` to
+  // `published` when the post completes (Andre, 2026-09-17), so a routine-posted piece reads like
+  // a hand-published one on the ordinary feed. The social-record read stays for pieces posted
+  // before that shipped and for the Published filter, which is the only place it is resolved.
   const displayStatus = item.sociallyPublished === true ? 'published' : item.reviewStatus
   const statusLabel = STATUS_LABELS[displayStatus] ?? STATUS_LABELS.draft
   const borderStyle = BORDER_STYLES[displayStatus] ?? ''

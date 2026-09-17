@@ -230,7 +230,8 @@ describe('the row it writes', () => {
 
   it('never writes a status the CHECK constraint rejects, and never touches review_status', async () => {
     // The other half of the defect: the executor recorded the piece as published without publishing.
-    // `review_status` flips at settlement (webhook / poll cron), never here.
+    // `review_status` flips at the routine's publish settlement (ENG-713) or the human
+    // content-feed publish route — never here.
     const { client, updates } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
 
     await publishContentOutputHeadless(client as never, input())

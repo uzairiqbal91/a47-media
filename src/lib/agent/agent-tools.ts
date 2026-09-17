@@ -2653,12 +2653,13 @@ async function executePublishContent(
   // atomic and sets `status='uploading'` with the publisher) and the real submission, behind the
   // full gate stack.
   //
-  // `review_status` is NOT touched here, and nothing downstream sets it either — the ENG-536 review
-  // checked. `content_output_posts.status` is the social truth; settlement (webhook / poll cron)
-  // moves it and drives the regulated rollup. Removing the flip is therefore a no-op in production
-  // as well as in principle: the upsert above it violated the status CHECK and returned early, so
-  // the line never ran. A published piece stays `approved`, which `blockedByApprovalGate` admits,
-  // so publishing a further channel keeps working.
+  // `review_status` is NOT touched here — the ENG-536 review checked. `content_output_posts.status`
+  // is the social truth; the webhook / poll cron move it and drive the regulated rollup. On THIS
+  // path nothing downstream sets the column: only the ROUTINE's publish settlement flips it
+  // (`approved → published`, ENG-713). Removing the flip here was a no-op in production as well
+  // as in principle: the upsert above it violated the status CHECK and returned early, so the
+  // line never ran. A published piece stays `approved` on this path, which `blockedByApprovalGate`
+  // admits, so publishing a further channel keeps working.
   //
   // THE ACTOR. `publish_exact_action` requires `decidedBy !== task.actorUserId`, so the human who
   // authorized this specific publish is the approval's decider, not the person who started the
