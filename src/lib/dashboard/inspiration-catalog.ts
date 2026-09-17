@@ -1,11 +1,10 @@
-export interface InspirationItem {
+import type { AudioScenePromptPart, AudioSceneReferenceSelection } from '@/lib/ai/audio-scene-model'
+
+interface InspirationBase {
   id: string
   title: string
   alt: string
   prompt: string
-  type: 'image' | 'video'
-  previewSrc: string
-  posterSrc?: string
   width: number
   height: number
   publishedAt: string
@@ -13,6 +12,54 @@ export interface InspirationItem {
   featured?: boolean
   placeholder?: false
 }
+
+export interface ImageInspirationItem extends InspirationBase {
+  type: 'image'
+  previewSrc: string
+  posterSrc?: never
+}
+
+export interface VideoInspirationItem extends InspirationBase {
+  type: 'video'
+  previewSrc: string
+  posterSrc: string
+}
+
+export interface AudioInspirationReference extends AudioSceneReferenceSelection {
+  label: string
+}
+
+export interface AudioInspirationItem extends InspirationBase {
+  type: 'audio'
+  posterSrc: string
+  audioSrc: string
+  durationSeconds: number
+  promptParts: readonly AudioScenePromptPart[]
+  references: readonly AudioInspirationReference[]
+}
+
+export type InspirationItem = ImageInspirationItem | VideoInspirationItem | AudioInspirationItem
+
+function renderAudioPrompt(parts: readonly AudioScenePromptPart[]): string {
+  const keys: string[] = []
+  return parts.map((part) => {
+    if (part.type === 'text') return part.text
+    if (part.type === 'timing') return `[${(part.startMilliseconds / 1000).toFixed(1)}s:${(part.endMilliseconds / 1000).toFixed(1)}s]`
+    let index = keys.indexOf(part.referenceKey)
+    if (index === -1) index = keys.push(part.referenceKey) - 1
+    return `@Audio${index + 1}`
+  }).join('')
+}
+
+function audioInspiration(item: Omit<AudioInspirationItem, 'prompt' | 'type'>): AudioInspirationItem {
+  return { ...item, type: 'audio', prompt: renderAudioPrompt(item.promptParts) }
+}
+
+const timing = (startSeconds: number, endSeconds: number): AudioScenePromptPart => ({
+  type: 'timing',
+  startMilliseconds: startSeconds * 1000,
+  endMilliseconds: endSeconds * 1000,
+})
 
 export const inspirationCatalog: readonly InspirationItem[] = [
   { id: 'monumental-gateway', title: 'Monumental passage', alt: 'A colossal stone face forming a sunlit gateway in a lush valley', prompt: 'A colossal weathered stone face carved into a monumental gateway in a lush valley at sunrise, cinematic scale and atmospheric depth.', type: 'image', previewSrc: '/inspiration/images/monumental-gateway.webp', width: 1086, height: 1448, publishedAt: '2026-08-27T09:00:00.000Z', rank: 1, featured: true },
@@ -45,4 +92,96 @@ export const inspirationCatalog: readonly InspirationItem[] = [
   { id: 'paper-dragon', title: 'Unfold', alt: 'A red origami dragon flying from a sheet of paper', prompt: 'An elegant red paper dragon unfolding from a single sheet of origami and flying above a quiet cream tabletop, tactile stop-motion editorial illustration with crisp folds and soft window light.', type: 'image', previewSrc: '/inspiration/images/paper-dragon.webp', width: 1448, height: 1086, publishedAt: '2026-09-01T06:00:00.000Z', rank: 28, featured: true },
   { id: 'amber-perfume', title: 'Amber study', alt: 'An amber perfume bottle beside a black calla lily', prompt: 'An unbranded sculptural amber-glass perfume bottle beside one black calla lily on dark walnut, warm cream plaster wall, narrow side light, luxury product photography.', type: 'image', previewSrc: '/inspiration/images/amber-perfume.webp', width: 1254, height: 1254, publishedAt: '2026-09-01T05:00:00.000Z', rank: 29, featured: true },
   { id: 'architectural-pastries', title: 'Pastry geometry', alt: 'Architectural pastries arranged on a cream ceramic slab', prompt: 'Four architectural pastries shaped as clean arches, cylinders, and folded ribbons arranged on a cream ceramic slab, caramel and pistachio palette, refined editorial food photography.', type: 'image', previewSrc: '/inspiration/images/architectural-pastries.webp', width: 1448, height: 1086, publishedAt: '2026-09-01T04:00:00.000Z', rank: 30, featured: true },
+  audioInspiration({
+    id: 'midnight-casefile', title: 'Midnight casefile', alt: 'A private detective studies a photograph in a rain-darkened office',
+    posterSrc: '/inspiration/audio-posters/midnight-casefile.webp', audioSrc: '/inspiration/audio/midnight-casefile.mp3',
+    width: 1254, height: 1254, durationSeconds: 45, publishedAt: '2026-09-17T09:00:00.000Z', rank: 31, featured: true,
+    references: [{ referenceKey: 'stock-voice:ilmu-male-1', label: 'Malaysian Male', clipStartSeconds: 0, clipDurationSeconds: 3 }],
+    promptParts: [
+      { type: 'text', text: 'A rain-soaked 1940s detective audiobook scene. Use the weathered storyteller timbre and measured delivery from ' },
+      { type: 'reference', referenceKey: 'stock-voice:ilmu-male-1' },
+      { type: 'text', text: '; do not repeat the reference wording or background. Low upright bass and brushed drums remain beneath the voice. Rain taps against office windows, a ceiling fan clicks, and distant traffic hisses on wet streets. ' },
+      timing(2, 12),
+      { type: 'text', text: 'Narrator, restrained and ominous: “By midnight, the city had washed every secret into the gutter. Every secret except hers.” ' },
+      timing(13, 25),
+      { type: 'text', text: 'Detective Mara Voss, dry and alert, says: “The lock was untouched. Whoever entered knew another way in.” A desk drawer slides open; a match strikes. ' },
+      timing(27, 41),
+      { type: 'text', text: 'Narrator lowers his voice: “Inside the drawer lay a theatre ticket, still warm, and a photograph taken tomorrow.” A low train horn sounds. Music resolves on one uneasy piano note; rain continues alone.' },
+    ],
+  }),
+  audioInspiration({
+    id: 'stormline-live', title: 'Stormline live', alt: 'A field reporter delivers a live update during a tropical storm in Kuala Lumpur',
+    posterSrc: '/inspiration/audio-posters/stormline-live.webp', audioSrc: '/inspiration/audio/stormline-live.mp3',
+    width: 1254, height: 1254, durationSeconds: 40, publishedAt: '2026-09-17T08:00:00.000Z', rank: 32, featured: true,
+    references: [{ referenceKey: 'stock-voice:ilmu-female-1', label: 'Malaysian Female', clipStartSeconds: 0, clipDurationSeconds: 3 }],
+    promptParts: [
+      { type: 'text', text: 'A polished live breaking-news field report during a tropical storm in Kuala Lumpur. Use the clear Malaysian female broadcast timbre from ' },
+      { type: 'reference', referenceKey: 'stock-voice:ilmu-female-1' },
+      { type: 'text', text: '; retain only the voice character, not the reference words. Keep wind, steady rain, occasional distant thunder, and restrained newsroom pulse music below the speech. ' },
+      timing(1, 9),
+      { type: 'text', text: 'Studio anchor, calm and concise: “We are going live to Jalan Ampang, where flash flooding has closed two major intersections.” ' },
+      timing(10, 29),
+      { type: 'text', text: 'Field reporter, focused over the wind: “Water is rising quickly behind me, but emergency crews are moving residents to higher ground. Officials are asking drivers to avoid the city centre and never cross moving water.” A warning siren passes in the distance. ' },
+      timing(30, 38),
+      { type: 'text', text: 'Studio anchor: “Stay with us for verified updates. If you are nearby, follow official instructions and remain indoors.” Music lifts briefly, then ends cleanly.' },
+    ],
+  }),
+  audioInspiration({
+    id: 'canopy-at-dawn', title: 'Canopy at dawn', alt: 'A young orangutan crosses a branch while its mother watches at sunrise',
+    posterSrc: '/inspiration/audio-posters/canopy-at-dawn.webp', audioSrc: '/inspiration/audio/canopy-at-dawn.mp3',
+    width: 1254, height: 1254, durationSeconds: 45, publishedAt: '2026-09-17T07:00:00.000Z', rank: 33, featured: true, references: [],
+    promptParts: [
+      { type: 'text', text: 'A cinematic wildlife documentary at dawn in a Bornean rainforest. Layer dripping leaves, cicadas, hornbills, distant gibbons, and a soft orchestral bed of marimba, bass flute, and warm strings below the narration. ' },
+      timing(2, 14),
+      { type: 'text', text: 'Narrator, female, early 40s, intimate and quietly awed: “Before sunlight reaches the forest floor, the canopy is already awake, trading calls across a green world suspended in mist.” ' },
+      timing(15, 29),
+      { type: 'text', text: 'Leaves rustle overhead. Narrator continues: “A young orangutan tests a narrow branch. Her mother waits below, close enough to catch her, far enough to let courage do its work.” The branch bends and rebounds. ' },
+      timing(31, 43),
+      { type: 'text', text: 'A hornbill launches with heavy wingbeats. Narrator, smiling softly: “For one brief moment, the whole forest seems to breathe with them.” Music opens into a gentle major chord and dissolves into birdsong.' },
+    ],
+  }),
+  audioInspiration({
+    id: 'after-hours-mic', title: 'After-hours mic', alt: 'Two podcast hosts laugh together in a cosy bookshop studio',
+    posterSrc: '/inspiration/audio-posters/after-hours-mic.webp', audioSrc: '/inspiration/audio/after-hours-mic.mp3',
+    width: 1254, height: 1254, durationSeconds: 45, publishedAt: '2026-09-17T06:00:00.000Z', rank: 34, featured: true, references: [],
+    promptParts: [
+      { type: 'text', text: 'A natural late-night culture podcast recorded in a cosy independent bookshop. Low room tone, faint rain outside, close studio microphones, and mellow lo-fi jazz under the voices. Keep the music clearly below speech. ' },
+      timing(1, 13),
+      { type: 'text', text: 'Maya, female, quick-witted and warm: “Tonight’s question is dangerous: which fictional detective would be absolutely unbearable in a group chat?” ' },
+      timing(14, 27),
+      { type: 'text', text: 'Jon, male, relaxed with dry humour: “Sherlock. He would read every message instantly, reply three hours later, and somehow make the typing indicator feel judgmental.” Both hosts laugh naturally. ' },
+      timing(28, 41),
+      { type: 'text', text: 'Maya, smiling: “Correct. Poirot would at least use punctuation.” Jon replies: “And react to every clue with a tiny moustache emoji.” A page turns nearby; they laugh again. ' },
+      timing(41, 45),
+      { type: 'text', text: 'Maya: “Send us your pick. We’ll be back next Thursday.” A short brushed-drum outro fades.' },
+    ],
+  }),
+  audioInspiration({
+    id: 'quiet-hours-campaign', title: 'Quiet hours', alt: 'A sculptural bedside lamp glows in a calm bedroom at night',
+    posterSrc: '/inspiration/audio-posters/quiet-hours-campaign.webp', audioSrc: '/inspiration/audio/quiet-hours-campaign.mp3',
+    width: 1254, height: 1254, durationSeconds: 35, publishedAt: '2026-09-17T05:00:00.000Z', rank: 35, featured: true, references: [],
+    promptParts: [
+      { type: 'text', text: 'A premium cinematic commercial for an unbranded sleep lamp. Begin in a busy apartment at night with muted traffic, a ticking clock, and tense minimal electronic pulses. The sound design gradually becomes spacious and calm. ' },
+      timing(2, 11),
+      { type: 'text', text: 'Narrator, male, mid-30s, close and reassuring: “The day does not always know when to let you go.” A phone vibrates once, then is placed face down. ' },
+      timing(12, 24),
+      { type: 'text', text: 'A soft switch clicks. The electronic pulse melts into warm felt piano and slow breathing. Narrator: “So make a small ritual of returning—to softer light, quieter thoughts, and the room you call your own.” ' },
+      timing(25, 34),
+      { type: 'text', text: 'Curtains settle; distant traffic fades. Narrator, almost a whisper: “Dim the world. Keep the evening.” End with one warm piano chord and silence.' },
+    ],
+  }),
+  audioInspiration({
+    id: 'final-minute', title: 'The final minute', alt: 'A football strikes the net in a floodlit stadium',
+    posterSrc: '/inspiration/audio-posters/final-minute.webp', audioSrc: '/inspiration/audio/final-minute.mp3',
+    width: 1254, height: 1254, durationSeconds: 30, publishedAt: '2026-09-17T04:00:00.000Z', rank: 36, featured: true, references: [],
+    promptParts: [
+      { type: 'text', text: 'The final minute of a championship football match in a vast stadium. Continuous crowd roar, sharp boot impacts, referee whistle, and urgent broadcast energy. No background music. ' },
+      timing(1, 10),
+      { type: 'text', text: 'Commentator, male, British accent, fast and breathless: “One last attack. Rivera wins it in midfield—looks up—and sends the ball wide to Okafor!” The crowd swells. ' },
+      timing(11, 22),
+      { type: 'text', text: 'Commentator accelerates: “Okafor cuts inside, beats one, beats two—he shoots!” A hard kick, a split second of air, then the net snaps. The stadium erupts. ' },
+      timing(22, 30),
+      { type: 'text', text: 'Commentator shouts, voice cracking with joy: “GOAL! In the final seconds! They have done it!” A long whistle sounds beneath sustained cheering and chanting.' },
+    ],
+  }),
 ]

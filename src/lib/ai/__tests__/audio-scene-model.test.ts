@@ -26,7 +26,7 @@ describe('audio scene prompt parts', () => {
     const promptParts: AudioScenePromptPart[] = [
       { type: 'text', text: 'Rainy cafe' },
       { type: 'reference', referenceKey: 'voice:1' },
-      { type: 'timing', milliseconds: 5_000 },
+      { type: 'timing', startMilliseconds: 5_000, endMilliseconds: 7_500 },
     ]
 
     expect(promptParts).toHaveLength(3)

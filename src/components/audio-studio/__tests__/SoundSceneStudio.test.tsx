@@ -50,6 +50,40 @@ describe('SoundSceneStudio', () => {
     await waitFor(() => expect(fetcher).toHaveBeenCalled())
     expect(JSON.parse(fetcher.mock.calls[0][1].body).promptParts).toEqual([{ type: 'text', text: '<rain> & thunder' }])
   })
+  it('restores an inspiration duration, timestamp, and audio reference as structured input', async () => {
+    const promptParts = [
+      { type: 'text' as const, text: 'Use ' },
+      { type: 'reference' as const, referenceKey: 'stock-voice:ilmu-male-1' },
+      { type: 'text' as const, text: '. ' },
+      { type: 'timing' as const, startMilliseconds: 2_000, endMilliseconds: 12_000 },
+      { type: 'text' as const, text: 'Narrator speaks.' },
+    ]
+    const references = [{ referenceKey: 'stock-voice:ilmu-male-1', clipStartSeconds: 0, clipDurationSeconds: 3 }]
+    saveCreationPrefill({
+      mode: 'sound-scene',
+      prompt: 'Use @Malaysian Male. [2.0s–12.0s] Narrator speaks.',
+      durationSeconds: 45,
+      promptParts,
+      references,
+      referenceLabels: { 'stock-voice:ilmu-male-1': 'Malaysian Male' },
+    })
+    const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ generation: scene }) })
+    vi.stubGlobal('fetch', fetcher)
+
+    render(<SoundSceneStudio {...props} feature={{ ...props.feature, timing: true }} />)
+
+    expect(await screen.findByText('@Malaysian Male')).toBeVisible()
+    expect(screen.getByRole('textbox', { name: 'Start time in seconds' })).toHaveValue('2')
+    expect(screen.getByRole('textbox', { name: 'End time in seconds' })).toHaveValue('12')
+    expect(screen.getByLabelText('Duration (seconds)')).toHaveValue(45)
+    fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · 2 credits' }))
+    await waitFor(() => expect(fetcher).toHaveBeenCalled())
+    expect(JSON.parse(fetcher.mock.calls[0][1].body)).toMatchObject({
+      promptParts,
+      references,
+      requestedDurationSeconds: 45,
+    })
+  })
   it('prices duration live, validates bounds and disables insufficient credits', async () => {
     credits.balance = 2
     render(<SoundSceneStudio {...props} />)
@@ -188,12 +222,33 @@ describe('SoundSceneStudio', () => {
     await waitFor(() => expect(screen.queryByText('Ready')).not.toBeInTheDocument())
     expect(fetcher).toHaveBeenLastCalledWith(`/api/audio-scenes/${scene.id}`, { method: 'DELETE' })
   })
-  it('keeps timing disabled while the creation endpoint cannot accept it', async () => {
+  it('submits an enabled timing window as structured prompt data', async () => {
+    const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ generation: scene }) })
+    vi.stubGlobal('fetch', fetcher)
     render(<SoundSceneStudio {...props} feature={{ ...props.feature, timing: true }} />)
     const textbox = await screen.findByRole('textbox', { name: 'Describe your sound scene' })
     textbox.focus()
     await userEvent.type(textbox, '/', { skipClick: true })
-    expect(await screen.findByRole('menuitem', { name: 'Insert timing' })).toBeDisabled()
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Insert timing' }))
+    await userEvent.type(await screen.findByRole('textbox', { name: 'Start time in seconds' }), '2.2')
+    await userEvent.type(await screen.findByRole('textbox', { name: 'End time in seconds' }), '9')
+    textbox.focus()
+    await userEvent.type(textbox, 'Detective speaks.', { skipClick: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' }))
+    await waitFor(() => expect(fetcher).toHaveBeenCalled())
+    expect(JSON.parse(fetcher.mock.calls[0][1].body).promptParts).toEqual([
+      { type: 'timing', startMilliseconds: 2200, endMilliseconds: 9000 },
+      { type: 'text', text: 'Detective speaks.' },
+    ])
+  })
+  it('does not allow an incomplete inline timing token to be submitted', async () => {
+    render(<SoundSceneStudio {...props} feature={{ ...props.feature, timing: true }} />)
+    const textbox = await screen.findByRole('textbox', { name: 'Describe your sound scene' })
+    textbox.focus()
+    await userEvent.type(textbox, 'Rain /', { skipClick: true })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Insert timing' }))
+    await userEvent.type(await screen.findByRole('textbox', { name: 'Start time in seconds' }), '2')
+    expect(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' })).toBeDisabled()
   })
   it('aborts a hanging status read at the polling deadline', async () => {
     vi.useFakeTimers()

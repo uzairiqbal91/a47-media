@@ -201,7 +201,7 @@ describe('renderImageAutoMode — plain-language configuration guidance', () => 
 })
 
 describe('Audio Studio facts — derived from the model registry', () => {
-  it('describes shipped Sound Scene capabilities without promising unverified timing', () => {
+  it('describes the supported Sound Scene timing windows', () => {
     const out = renderAudioSceneCapabilities()
 
     expect(out).toMatch(/Seed Audio 1\.0/i)
@@ -214,7 +214,7 @@ describe('Audio Studio facts — derived from the model registry', () => {
     expect(out).toMatch(/MP3/i)
     expect(out).toMatch(/speech rate.*loudness.*pitch/i)
     expect(out).toMatch(/one PNG, JPEG, or WebP image/i)
-    expect(out).not.toMatch(/timing/i)
+    expect(out).toMatch(/timing.*100.?millisecond.*windows/i)
   })
 
   it('explains duration billing independently of voiceover character billing', () => {

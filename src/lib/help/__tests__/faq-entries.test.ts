@@ -149,7 +149,7 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
     expect(text).toMatch(/5.?120 seconds/i)
     expect(text).toMatch(/MP3|download/i)
     expect(text).toMatch(/checking generation|do not submit it again/i)
-    expect(text).not.toMatch(/timing/i)
+    expect(text).toMatch(/timing.*100.?millisecond.*windows/i)
     expect(text).not.toMatch(/for your account/i)
   })
 

@@ -9,5 +9,11 @@ export default async function DashboardPage() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/auth/login')
-  return <DashboardCreatorHome soundSceneEnabled={getAudioSceneFeature().soundScene} />
+  const audioFeature = getAudioSceneFeature()
+  return (
+    <DashboardCreatorHome
+      soundSceneEnabled={audioFeature.soundScene}
+      soundSceneTimingEnabled={audioFeature.timing}
+    />
+  )
 }

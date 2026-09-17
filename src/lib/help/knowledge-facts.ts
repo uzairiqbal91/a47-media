@@ -317,6 +317,7 @@ export function renderAudioSceneCapabilities(): string {
     `- Sound Scene duration: ${AUDIO_SCENE_DURATION.min}–${AUDIO_SCENE_DURATION.max} seconds requested, with ${AUDIO_SCENE_DURATION.presets.join(', ')} second presets.`,
     `- Sound Scene references: Add up to ${AUDIO_SCENE_MAX_REFERENCES} compatible audio references. Each reference can contribute up to ${AUDIO_SCENE_MAX_REFERENCE_SECONDS} seconds and must be no larger than ${maxReferenceMegabytes} MB.`,
     `- Sound Scene image mode: When Image is available, use one PNG, JPEG, or WebP image instead of audio references; the image must be no larger than ${maxReferenceMegabytes} MB.`,
+    '- Sound Scene timing: When Timing is available, insert 100-millisecond dialogue windows that place the following line between its start and end times.',
     '- Sound Scene output: MP3 audio with optional speech rate, loudness, and pitch controls.',
   ].join('\n')
 }

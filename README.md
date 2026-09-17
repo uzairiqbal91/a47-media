@@ -157,7 +157,7 @@ README.md     # this file
 **Supported self-serve AI studio** (every user):
 - **AI Videos** — multi-provider T2V/I2V/R2V (Seedance 2.0, Wan 2.7, HappyHorse 1.0, Gemini Omni Flash) with credit billing and webhook + polling reconciliation.
 - **AI Images** — multi-model T2I (Seedream 5.0 + Pro, GPT Image 2 via OpenRouter) with reference uploads and aspect-ratio config.
-- **Audio Studio** — Voiceover retains character billing at `/dashboard/ai-audio?mode=voiceover`; `/dashboard/ai-voice` redirects there. Sound Scene is the default for enabled users and bills requested duration through its own generation records and durable workflow. Image and timing capabilities remain disabled until paid-provider acceptance passes.
+- **Audio Studio** — Voiceover retains character billing at `/dashboard/ai-audio?mode=voiceover`; `/dashboard/ai-voice` redirects there. Sound Scene is the default for enabled users and bills requested duration through its own generation records and durable workflow. Image and timing capabilities are independently feature-gated; timing uses 100-millisecond start/end dialogue windows.
 
 **Retired legacy media:** AI Avatars, Story Studio, and Reels/Paper Explainer are unsupported and excluded from the product. Their code and data structures remain only until safe removal.
 

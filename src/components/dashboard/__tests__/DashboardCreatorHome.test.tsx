@@ -21,6 +21,7 @@ describe('DashboardCreatorHome', () => {
     expect(screen.getByText('Field notes')).toBeInTheDocument()
     expect(screen.queryByRole('tablist', { name: 'Inspiration filters' })).not.toBeInTheDocument()
     expect(screen.queryByRole('searchbox', { name: 'Search inspiration' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Make something like Midnight casefile' })).not.toBeInTheDocument()
   })
 
   it('saves a prompt-only video prefill before studio routing', async () => {
@@ -58,6 +59,48 @@ describe('DashboardCreatorHome', () => {
       prompt: expect.any(String),
       referenceUrl: '/inspiration/images/sea-turtle.webp',
     })
+  })
+
+  it('routes a timed audio inspiration with its structured prefill', async () => {
+    const user = userEvent.setup()
+    render(<DashboardCreatorHome soundSceneEnabled soundSceneTimingEnabled />)
+
+    await user.click(screen.getByRole('button', { name: 'Make something like Midnight casefile' }))
+    const dialog = screen.getByRole('dialog', { name: 'Midnight casefile' })
+    await user.click(within(dialog).getByRole('button', { name: 'Create audio' }))
+
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-audio?mode=sound-scene')
+    expect(consumeCreationPrefill('sound-scene')).toMatchObject({
+      mode: 'sound-scene',
+      durationSeconds: 45,
+      promptParts: expect.arrayContaining([
+        { type: 'reference', referenceKey: 'stock-voice:ilmu-male-1' },
+        { type: 'timing', startMilliseconds: 2_000, endMilliseconds: 12_000 },
+      ]),
+      references: [{ referenceKey: 'stock-voice:ilmu-male-1', clipStartSeconds: 0, clipDurationSeconds: 3 }],
+      referenceLabels: { 'stock-voice:ilmu-male-1': 'Malaysian Male' },
+    })
+  })
+
+  it('scatters audio inspirations evenly through the gallery', () => {
+    render(<DashboardCreatorHome soundSceneEnabled soundSceneTimingEnabled />)
+
+    const cards = screen.getAllByRole('button', { name: /^Make something like / })
+    const audioTitles = new Set([
+      'Midnight casefile',
+      'Stormline live',
+      'Canopy at dawn',
+      'After-hours mic',
+      'Quiet hours',
+      'The final minute',
+    ])
+    const audioPositions = cards.flatMap((card, index) => {
+      const title = card.getAttribute('aria-label')?.replace('Make something like ', '')
+      return title && audioTitles.has(title) ? [index] : []
+    })
+
+    expect(cards[0]).toHaveAccessibleName('Make something like Monumental passage')
+    expect(audioPositions).toEqual([5, 11, 17, 23, 29, 35])
   })
 
   it('uses the standard mobile page title, dense gallery, and safe sticky composer', () => {

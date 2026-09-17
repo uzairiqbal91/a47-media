@@ -13,7 +13,7 @@ export type AudioSceneReferenceKind = 'stock-voice' | 'cloned-voice' | 'upload' 
 export type AudioScenePromptPart =
   | { type: 'text'; text: string }
   | { type: 'reference'; referenceKey: string }
-  | { type: 'timing'; milliseconds: number }
+  | { type: 'timing'; startMilliseconds: number; endMilliseconds: number }
 
 export interface AudioSceneReferenceSelection {
   referenceKey: string

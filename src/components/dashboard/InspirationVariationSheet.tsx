@@ -18,6 +18,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import type {
+  AudioScenePromptPart,
+  AudioSceneReferenceSelection,
+} from "@/lib/ai/audio-scene-model";
 import { maxBatchFor, VALID_GPT_SIZES } from "@/lib/ai/ai-image-models";
 import { AI_VIDEO_MODELS } from "@/lib/ai/ai-video-models";
 import { cn } from "@/lib/utils";
@@ -29,13 +33,20 @@ export type InspirationVariation = {
   shape: string;
   count: number;
   referenceUrl?: string;
+} | {
+  mode: "sound-scene";
+  prompt: string;
+  durationSeconds: number;
+  promptParts: AudioScenePromptPart[];
+  references: AudioSceneReferenceSelection[];
+  referenceLabels: Record<string, string>;
 };
 interface InspirationVariationSheetProps {
   item: InspirationItem | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreate?: (variation: InspirationVariation) => void;
-  onStartFromScratch?: (mode: "image" | "video") => void;
+  onStartFromScratch?: (mode: "image" | "video" | "sound-scene") => void;
 }
 const IMAGE_SHAPES = VALID_GPT_SIZES;
 const VIDEO_SHAPES = AI_VIDEO_MODELS[
@@ -69,13 +80,14 @@ export function InspirationVariationSheet({
   const [count, setCount] = useState(1);
   useEffect(() => {
     if (item) {
-      setMode(item.type);
+      if (item.type !== 'audio') setMode(item.type);
       setPrompt(item.prompt);
       setShape(item.type === "image" ? "1:1" : "16:9");
       setCount(1);
     }
   }, [item]);
   if (!item) return null;
+  const isAudio = item.type === 'audio';
   const shapes = mode === "image" ? IMAGE_SHAPES : VIDEO_SHAPES;
   const maxCount = maxBatchFor("seedream");
   return (
@@ -86,13 +98,13 @@ export function InspirationVariationSheet({
       >
         <section
           aria-label="Inspiration preview"
-          className="min-h-0 overflow-hidden bg-neutral-950"
+          className="relative min-h-0 overflow-hidden bg-neutral-950"
         >
           <InspirationPlaceholder
             type={item.type}
             title={item.title}
             alt={item.alt}
-            previewSrc={item.previewSrc}
+            previewSrc={item.type === 'audio' ? undefined : item.previewSrc}
             posterSrc={item.posterSrc}
             width={item.width}
             height={item.height}
@@ -100,6 +112,9 @@ export function InspirationVariationSheet({
             className="h-full !aspect-auto rounded-none"
             mediaClassName="object-cover group-hover:scale-100"
           />
+          {isAudio && <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-4 pb-5 pt-14 sm:px-6">
+            <audio aria-label={`Play ${item.title}`} src={item.audioSrc} controls preload="none" className="h-11 w-full" />
+          </div>}
         </section>
 
         <section className="flex min-h-0 flex-col bg-[hsl(var(--card))]">
@@ -114,22 +129,31 @@ export function InspirationVariationSheet({
               {item.title}
             </DialogTitle>
             <DialogDescription className="mt-2 max-w-sm leading-relaxed">
-              Use this as a starting point. Adjust the prompt or settings and make it your own.
+              {isAudio
+                ? 'Listen to the finished scene, then open the exact prompt in Sound Scene to make it your own.'
+                : 'Use this as a starting point. Adjust the prompt or settings and make it your own.'}
             </DialogDescription>
 
             <div className="mt-6 space-y-2">
               <label htmlFor="variation-prompt" className="text-sm font-semibold text-foreground">
-                Your variation
+                {isAudio ? 'Prompt used' : 'Your variation'}
               </label>
               <textarea
                 id="variation-prompt"
+                aria-label={isAudio ? 'Prompt used' : undefined}
                 value={prompt}
                 onChange={(event) => setPrompt(event.target.value)}
-                className="min-h-24 w-full resize-none rounded-2xl border border-input bg-transparent px-4 py-3 text-sm leading-relaxed focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                readOnly={isAudio}
+                className={cn("min-h-24 w-full resize-none rounded-2xl border border-input bg-transparent px-4 py-3 text-sm leading-relaxed focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30", isAudio && "min-h-48 bg-muted/35")}
               />
             </div>
 
-            <div role="group" aria-label="Variation settings" className="mt-6 space-y-6">
+            {isAudio && <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span className="rounded-full bg-muted px-3 py-1.5">{item.durationSeconds} seconds</span>
+              {item.references.map((reference) => <span key={reference.referenceKey} className="rounded-full bg-primary/10 px-3 py-1.5 text-primary">Reference: {reference.label}</span>)}
+            </div>}
+
+            {!isAudio && <div role="group" aria-label="Variation settings" className="mt-6 space-y-6">
               <fieldset>
                 <legend className="text-sm font-semibold text-foreground">Output</legend>
                 <div className="mt-2 grid grid-cols-2 gap-2">
@@ -212,20 +236,27 @@ export function InspirationVariationSheet({
                   </div>
                 </fieldset>
               )}
-            </div>
+            </div>}
           </div>
 
           <div className="flex-shrink-0 px-5 pb-5 sm:px-7 sm:pb-7 lg:px-8 lg:pb-8">
             <Button
               variant="ghost"
               className="mb-2 min-h-11 w-full rounded-full text-muted-foreground hover:text-foreground"
-              onClick={() => onStartFromScratch?.(mode)}
+              onClick={() => onStartFromScratch?.(isAudio ? 'sound-scene' : mode)}
             >
               Start from scratch
             </Button>
             <Button
               className="min-h-12 w-full rounded-full text-base"
-              onClick={() => onCreate?.({
+              onClick={() => onCreate?.(isAudio ? {
+                mode: 'sound-scene',
+                prompt: item.prompt,
+                durationSeconds: item.durationSeconds,
+                promptParts: [...item.promptParts],
+                references: item.references.map(({ label: _label, ...reference }) => reference),
+                referenceLabels: Object.fromEntries(item.references.map((reference) => [reference.referenceKey, reference.label])),
+              } : {
                 mode,
                 prompt,
                 shape,
@@ -233,7 +264,7 @@ export function InspirationVariationSheet({
                 referenceUrl: item.type === 'video' ? item.posterSrc : item.previewSrc,
               })}
             >
-              Create {mode}
+              Create {isAudio ? 'audio' : mode}
             </Button>
           </div>
         </section>

@@ -54,7 +54,7 @@ The registries and route implementations own the current provider list and gener
 
 Audio Studio lives at `/dashboard/ai-audio`; the legacy `/dashboard/ai-voice` route redirects to explicit Voiceover mode. Sound Scene is the default only for the enabled cohort. Voiceover retains its existing API and character billing. Sound Scene uses private reference snapshots and output storage, its own atomic charge/refund identity, and a claimed durable provider submission; an indeterminate provider outcome is observed without automatic resubmission or refund. Media Library keeps the `voice` type and distinguishes Sound Scene from Voiceover through `audioSourceKind`.
 
-Sound Scene requires both the server feature flag and user allowlist. Image and timing flags default off and require paid-provider acceptance before enablement; development tests do not satisfy that rollout gate.
+Sound Scene requires both the server feature flag and user allowlist. Image and timing flags default off and are independently gated. When timing is enabled, the UI records 100-millisecond start/end dialogue windows and the Seed Audio adapter serializes them as `[start:end]` provider syntax; development tests do not substitute for provider acceptance.
 
 ### Agency operating workbench
 

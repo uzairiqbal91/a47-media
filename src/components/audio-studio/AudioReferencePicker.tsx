@@ -1,5 +1,6 @@
 'use client'
 
+import { AudioLines } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { AudioSceneReferenceOption } from '@/lib/ai/audio-scene-references'
 import { AUDIO_SCENE_MAX_REFERENCE_BYTES, type AudioSceneReferenceSelection } from '@/lib/ai/audio-scene-model'
@@ -23,6 +24,7 @@ export function AudioReferencePicker({ query, onSelect, onClose }: Props) {
   const [sampleRate, setSampleRate] = useState('44100')
   const [channels, setChannels] = useState('1')
   const [uploading, setUploading] = useState(false)
+  const [isDraggingAudio, setIsDraggingAudio] = useState(false)
   const [revision, setRevision] = useState(0)
   const previewAudio = useRef<HTMLAudioElement>(null)
   const uploadController = useRef<AbortController | null>(null)
@@ -53,6 +55,7 @@ export function AudioReferencePicker({ query, onSelect, onClose }: Props) {
     if (option.requiresClip || !option.durationSeconds || option.durationSeconds > 30) setClip(option)
     else onSelect(option, { referenceKey: option.referenceKey, clipStartSeconds: 0, clipDurationSeconds: option.durationSeconds })
   }
+  const selectFile = (nextFile: File | undefined) => { setFile(nextFile ?? null); setConsent(false) }
   const upload = async () => {
     if (!file || !consent || uploading) return
     if (file.size > AUDIO_SCENE_MAX_REFERENCE_BYTES) { setError('Files must be no larger than 10 MB.'); return }
@@ -95,7 +98,18 @@ export function AudioReferencePicker({ query, onSelect, onClose }: Props) {
     <details className="border-t border-border pt-3 text-sm" open={!!file}>
       <summary className="cursor-pointer">Upload a reference</summary>
       <div className="mt-3 space-y-3">
-        <label className="block">Upload audio<input type="file" accept="audio/*,.pcm" className="mt-1 block w-full" onChange={event => { setFile(event.target.files?.[0] ?? null); setConsent(false) }} /></label>
+        <label
+          className={`flex cursor-pointer flex-col items-center gap-1 rounded-xl border-2 border-dashed px-4 py-5 text-center transition-colors ${isDraggingAudio ? 'border-primary bg-primary/5' : 'border-border/50 hover:border-primary/50'} ${uploading ? 'pointer-events-none opacity-60' : ''}`}
+          onDragOver={event => { event.preventDefault(); setIsDraggingAudio(true) }}
+          onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setIsDraggingAudio(false) }}
+          onDrop={event => { event.preventDefault(); setIsDraggingAudio(false); selectFile(event.dataTransfer.files[0]) }}
+        >
+          <input aria-label="Upload audio" type="file" accept="audio/*,.pcm" className="sr-only" onChange={event => { selectFile(event.target.files?.[0]); event.target.value = '' }} />
+          <AudioLines className="h-5 w-5 text-muted-foreground/50" aria-hidden="true" />
+          <span className="text-sm text-muted-foreground">{isDraggingAudio ? 'Drop audio here' : file ? 'Replace audio file' : 'Click or drag audio here'}</span>
+          <span className="text-xs text-muted-foreground/60">Audio or PCM · up to 10 MB</span>
+        </label>
+        {file && <p aria-label="Selected audio file" className="text-sm text-muted-foreground">{file.name}</p>}
         <p className="text-xs text-muted-foreground">Maximum 10 MB. Select a clip for audio longer than 30 seconds.</p>
         {file && /\.pcm$/i.test(file.name) && <div className="flex gap-3">
           <label>Sample rate<select value={sampleRate} onChange={event => setSampleRate(event.target.value)} className="ml-2 rounded border border-border bg-background p-1">{[8000, 16000, 24000, 32000, 44100, 48000].map(rate => <option key={rate} value={rate}>{rate} Hz</option>)}</select></label>

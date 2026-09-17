@@ -1,5 +1,12 @@
 import { MAX_PROMPT_LENGTH } from '@/lib/ai/ai-image-models'
-import { AUDIO_SCENE_MAX_PROMPT_CHARS } from '@/lib/ai/audio-scene-model'
+import {
+  AUDIO_SCENE_DURATION,
+  AUDIO_SCENE_MAX_PROMPT_CHARS,
+  AUDIO_SCENE_MAX_REFERENCES,
+  AUDIO_SCENE_MAX_REFERENCE_SECONDS,
+  type AudioScenePromptPart,
+  type AudioSceneReferenceSelection,
+} from '@/lib/ai/audio-scene-model'
 import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { ILMU_TTS_MODEL, maxCharsFor } from '@/lib/ai/ai-voice-models'
 import {
@@ -17,7 +24,11 @@ type StoredCreationPrefill = {
 }
 
 const INSPIRATION_REFERENCE_URLS = new Set(
-  inspirationCatalog.map((item) => item.type === 'video' ? item.posterSrc : item.previewSrc).filter((url): url is string => Boolean(url)),
+  inspirationCatalog.flatMap((item) => item.type === 'image'
+    ? [item.previewSrc]
+    : item.type === 'video'
+      ? [item.posterSrc]
+      : []),
 )
 
 function isInspirationReferenceUrl(value: unknown): value is string {
@@ -26,6 +37,59 @@ function isInspirationReferenceUrl(value: unknown): value is string {
 
 function isSourceImageId(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+}
+
+const AUDIO_REFERENCE_KEY = /^(?:stock-voice:[a-zA-Z0-9-]+|(?:cloned-voice|upload|voiceover|sound-scene):[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/
+
+function sanitizeSoundSceneDraft(draft: Record<string, unknown>): Extract<OnboardingDraft, { mode: 'sound-scene' }> | null {
+  if (typeof draft.prompt !== 'string' || draft.prompt.length > AUDIO_SCENE_MAX_PROMPT_CHARS) return null
+  const hasStructuredFields = ['durationSeconds', 'promptParts', 'references', 'referenceLabels'].some((key) => draft[key] !== undefined)
+  if (!hasStructuredFields) return { mode: 'sound-scene', prompt: draft.prompt }
+  if (!Number.isInteger(draft.durationSeconds) || Number(draft.durationSeconds) < AUDIO_SCENE_DURATION.min || Number(draft.durationSeconds) > AUDIO_SCENE_DURATION.max
+    || !Array.isArray(draft.promptParts) || !Array.isArray(draft.references) || !draft.referenceLabels || typeof draft.referenceLabels !== 'object' || Array.isArray(draft.referenceLabels)) return null
+
+  const durationSeconds = Number(draft.durationSeconds)
+  const promptParts: AudioScenePromptPart[] = []
+  for (const candidate of draft.promptParts) {
+    if (!candidate || typeof candidate !== 'object') return null
+    const part = candidate as Record<string, unknown>
+    if (part.type === 'text' && typeof part.text === 'string' && part.text.length <= AUDIO_SCENE_MAX_PROMPT_CHARS) promptParts.push({ type: 'text', text: part.text })
+    else if (part.type === 'reference' && typeof part.referenceKey === 'string' && AUDIO_REFERENCE_KEY.test(part.referenceKey)) promptParts.push({ type: 'reference', referenceKey: part.referenceKey.toLowerCase() })
+    else if (part.type === 'timing' && Number.isInteger(part.startMilliseconds) && Number.isInteger(part.endMilliseconds)
+      && Number(part.startMilliseconds) >= 0 && Number(part.startMilliseconds) < Number(part.endMilliseconds)
+      && Number(part.endMilliseconds) <= durationSeconds * 1000 && Number(part.startMilliseconds) % 100 === 0 && Number(part.endMilliseconds) % 100 === 0) {
+      promptParts.push({ type: 'timing', startMilliseconds: Number(part.startMilliseconds), endMilliseconds: Number(part.endMilliseconds) })
+    } else return null
+  }
+  if (!promptParts.length || promptParts.length > AUDIO_SCENE_MAX_PROMPT_CHARS) return null
+
+  const keys = [...new Set(promptParts.flatMap((part) => part.type === 'reference' ? [part.referenceKey] : []))]
+  if (keys.length > AUDIO_SCENE_MAX_REFERENCES || draft.references.length !== keys.length) return null
+  const references: AudioSceneReferenceSelection[] = []
+  for (const candidate of draft.references) {
+    if (!candidate || typeof candidate !== 'object') return null
+    const reference = candidate as Record<string, unknown>
+    if (typeof reference.referenceKey !== 'string' || !AUDIO_REFERENCE_KEY.test(reference.referenceKey)
+      || !Number.isFinite(reference.clipStartSeconds) || Number(reference.clipStartSeconds) < 0
+      || !Number.isFinite(reference.clipDurationSeconds) || Number(reference.clipDurationSeconds) <= 0 || Number(reference.clipDurationSeconds) > AUDIO_SCENE_MAX_REFERENCE_SECONDS) return null
+    references.push({ referenceKey: reference.referenceKey.toLowerCase(), clipStartSeconds: Number(reference.clipStartSeconds), clipDurationSeconds: Number(reference.clipDurationSeconds) })
+  }
+  if (new Set(references.map((reference) => reference.referenceKey)).size !== references.length
+    || keys.some((key) => !references.some((reference) => reference.referenceKey === key))) return null
+
+  const sourceLabelEntries = Object.entries(draft.referenceLabels as Record<string, unknown>)
+  if (sourceLabelEntries.length !== keys.length) return null
+  const sourceLabels = Object.fromEntries(sourceLabelEntries.map(([key, label]) => [key.toLowerCase(), label]))
+  const referenceLabels: Record<string, string> = {}
+  if (Object.keys(sourceLabels).length !== keys.length) return null
+  for (const key of keys) {
+    const label = sourceLabels[key]
+    if (typeof label !== 'string' || !label.trim() || label.length > 255) return null
+    referenceLabels[key] = label
+  }
+  const providerLength = promptParts.map((part) => part.type === 'text' ? part.text : part.type === 'reference' ? '@Audio1' : `[${(part.startMilliseconds / 1000).toFixed(1)}s:${(part.endMilliseconds / 1000).toFixed(1)}s]`).join('').length + `\nTarget duration: ${durationSeconds} seconds.`.length
+  if (providerLength > AUDIO_SCENE_MAX_PROMPT_CHARS) return null
+  return { mode: 'sound-scene', prompt: draft.prompt, durationSeconds, promptParts, references, referenceLabels }
 }
 
 export async function importInspirationReference(referenceUrl: string, uploadEndpoint: string): Promise<string> {
@@ -102,9 +166,7 @@ function sanitizeDraft(value: unknown): OnboardingDraft | null {
     options?: unknown
   }
   if (draft.mode === 'sound-scene') {
-    return typeof draft.prompt === 'string' && draft.prompt.length <= AUDIO_SCENE_MAX_PROMPT_CHARS
-      ? { mode: 'sound-scene', prompt: draft.prompt }
-      : null
+    return sanitizeSoundSceneDraft(draft as Record<string, unknown>)
   }
   if (!isCreatorMode(draft.mode)) return null
 

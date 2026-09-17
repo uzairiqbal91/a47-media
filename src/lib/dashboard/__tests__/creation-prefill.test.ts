@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { MAX_PROMPT_LENGTH } from '@/lib/ai/ai-image-models'
 import { ILMU_TTS_MODEL, maxCharsFor } from '@/lib/ai/ai-voice-models'
+import type { SoundSceneOnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import {
   consumeCreationPrefill,
   importInspirationReference,
@@ -32,6 +33,47 @@ describe('creation prefill', () => {
     expect(consumeCreationPrefill('video')).toEqual({
       mode: 'video',
       prompt: 'A slow orbit around Earth',
+    })
+  })
+
+  it('preserves a validated structured sound-scene draft', () => {
+    const draft: SoundSceneOnboardingDraft = {
+      mode: 'sound-scene',
+      prompt: 'Rain. [2.0s:12.0s]Narrator speaks.',
+      durationSeconds: 45,
+      promptParts: [
+        { type: 'text', text: 'Rain. ' },
+        { type: 'timing', startMilliseconds: 2_000, endMilliseconds: 12_000 },
+        { type: 'reference', referenceKey: 'stock-voice:ilmu-male-1' },
+      ],
+      references: [{ referenceKey: 'stock-voice:ilmu-male-1', clipStartSeconds: 0, clipDurationSeconds: 3 }],
+      referenceLabels: { 'stock-voice:ilmu-male-1': 'Malaysian Male' },
+    }
+
+    saveCreationPrefill(draft)
+
+    expect(consumeCreationPrefill('sound-scene')).toEqual(draft)
+  })
+
+  it('normalizes structured sound-scene UUID references and their labels together', () => {
+    const referenceKey = 'upload:ABCDEF12-3456-4789-ABCD-ABCDEF123456'
+    saveCreationPrefill({
+      mode: 'sound-scene',
+      prompt: '@Upload',
+      durationSeconds: 30,
+      promptParts: [{ type: 'reference', referenceKey }],
+      references: [{ referenceKey, clipStartSeconds: 0, clipDurationSeconds: 3 }],
+      referenceLabels: { [referenceKey]: 'Upload' },
+    })
+
+    const normalizedKey = referenceKey.toLowerCase()
+    expect(consumeCreationPrefill('sound-scene')).toEqual({
+      mode: 'sound-scene',
+      prompt: '@Upload',
+      durationSeconds: 30,
+      promptParts: [{ type: 'reference', referenceKey: normalizedKey }],
+      references: [{ referenceKey: normalizedKey, clipStartSeconds: 0, clipDurationSeconds: 3 }],
+      referenceLabels: { [normalizedKey]: 'Upload' },
     })
   })
 

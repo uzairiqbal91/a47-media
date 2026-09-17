@@ -105,7 +105,7 @@ export async function processAudioSceneGeneration(input: Input): Promise<Process
     }
     phase = 'provider'
     const result = await createSeedAudio({ requestId: row.id, promptParts: row.prompt_parts, targetDurationSeconds: row.requested_duration_sec,
-      references, config: row.output_config, timingEnabled: false })
+      references, config: row.output_config, timingEnabled: row.prompt_parts.some(part => part.type === 'timing') })
     const bytes = result.audio
     const mp3 = Buffer.isBuffer(bytes) && bytes.length > 3 && bytes.length <= 25 * 1024 * 1024
       && (bytes.subarray(0, 3).toString('ascii') === 'ID3' || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0))

@@ -121,14 +121,17 @@ describe('Seed Audio request mapping', () => {
       })
     }
   })
-  it('rejects invalid IDs, empty/oversized prompts, raw audio tokens and unverified structured timing', () => {
+  it('renders verified 100ms timing windows and rejects invalid prompt input', () => {
     expect(() => buildSeedAudioRequest({ ...input(), requestId: 'not-uuid' })).toThrow(SeedAudioError)
     for (const text of ['', ' '.repeat(10), 'a'.repeat(3000), '@Audio1 speaks']) {
       expect(() => buildSeedAudioRequest({ ...input(), promptParts: [{ type: 'text', text }] })).toThrow(SeedAudioError)
     }
-    for (const timingEnabled of [false, true]) {
-      expect(() => buildSeedAudioRequest({ ...input(), timingEnabled, promptParts: [{ type: 'timing', milliseconds: 18000 }] })).toThrow(SeedAudioError)
-    }
+    expect(buildSeedAudioRequest({ ...input(), timingEnabled: true, promptParts: [
+      { type: 'timing', startMilliseconds: 2200, endMilliseconds: 9000 }, { type: 'text', text: 'Case log.' },
+    ] }).text_prompt).toContain('[2.2s:9.0s]Case log.')
+    for (const timingEnabled of [false, true]) expect(() => buildSeedAudioRequest({ ...input(), timingEnabled, promptParts: [
+      { type: 'timing', startMilliseconds: 2201, endMilliseconds: 9000 }, { type: 'text', text: 'Case log.' },
+    ] })).toThrow(SeedAudioError)
   })
   it('rejects raw reference tokens split across adjacent text nodes', () => {
     expect(() => buildSeedAudioRequest({ ...input(), promptParts: [{ type: 'text', text: '@Au' }, { type: 'text', text: 'dio1 speaks.' }] })).toThrow(SeedAudioError)

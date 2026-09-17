@@ -18,7 +18,7 @@ const requestSchema = z.object({
   promptParts: z.array(z.discriminatedUnion('type', [
     z.object({ type: z.literal('text'), text: z.string().max(AUDIO_SCENE_MAX_PROMPT_CHARS) }).strict(),
     z.object({ type: z.literal('reference'), referenceKey }).strict(),
-    z.object({ type: z.literal('timing'), milliseconds: z.number().int().min(0).max(120_000) }).strict(),
+    z.object({ type: z.literal('timing'), startMilliseconds: z.number().int().min(0).max(120_000), endMilliseconds: z.number().int().min(0).max(120_000) }).strict(),
   ])).min(1).max(AUDIO_SCENE_MAX_PROMPT_CHARS),
   references: z.array(selection).max(3),
   imageAssetId: id.nullable(),
@@ -28,16 +28,15 @@ const requestSchema = z.object({
 export type CreateAudioSceneRequest = z.infer<typeof requestSchema>
 
 function invalidRequest(): never { throw new AudioSceneRequestError('Invalid audio scene request.', 400) }
-function orderedReferences(input: CreateAudioSceneRequest, imageModeEnabled: boolean) {
-  // Timing remains unavailable until the provider grammar is verified and implemented.
-  if (input.promptParts.some(part => part.type === 'timing')) invalidRequest()
+function orderedReferences(input: CreateAudioSceneRequest, imageModeEnabled: boolean, timingEnabled: boolean) {
+  if (input.promptParts.some(part => part.type === 'timing' && (!timingEnabled || part.startMilliseconds >= part.endMilliseconds || part.startMilliseconds % 100 !== 0 || part.endMilliseconds % 100 !== 0 || part.endMilliseconds > input.requestedDurationSeconds * 1000))) invalidRequest()
   const keys = [...new Set(input.promptParts.flatMap(part => part.type === 'reference' ? [part.referenceKey] : []))]
   if (input.sourceMode === 'image' ? !imageModeEnabled || !input.imageAssetId || keys.length > 0 || input.references.length > 0 : input.imageAssetId !== null) invalidRequest()
   const selections = new Map(input.references.map(item => [item.referenceKey, item]))
   if (selections.size !== input.references.length || keys.length !== selections.size || keys.some(key => !selections.has(key))) invalidRequest()
   const literalText = input.promptParts.map(part => part.type === 'text' ? part.text : ' ').join('')
   if (/@Audio\d/i.test(literalText)) invalidRequest()
-  const providerPrompt = input.promptParts.map(part => part.type === 'text' ? part.text : `@Audio${keys.indexOf(part.type === 'reference' ? part.referenceKey : '') + 1}`).join('')
+  const providerPrompt = input.promptParts.map(part => part.type === 'text' ? part.text : part.type === 'reference' ? `@Audio${keys.indexOf(part.referenceKey) + 1}` : `[${(part.startMilliseconds / 1000).toFixed(1)}s:${(part.endMilliseconds / 1000).toFixed(1)}s]`).join('')
   if (!providerPrompt.trim() || `${providerPrompt}\nTarget duration: ${input.requestedDurationSeconds} seconds.`.length > AUDIO_SCENE_MAX_PROMPT_CHARS) invalidRequest()
   return keys.map(key => selections.get(key)!)
 }
@@ -62,7 +61,7 @@ export async function POST(request: Request) {
     const parsed = requestSchema.safeParse(await request.json().catch(() => null))
     if (!parsed.success) invalidRequest()
     const input = parsed.data
-    const references = orderedReferences(input, feature.imageMode)
+    const references = orderedReferences(input, feature.imageMode, feature.timing)
     const service = await createServiceClient()
     const { data: existing, error: lookupError } = await service.from('audio_scene_generations').select('*').eq('id', input.generationId).eq('publisher_id', user.id).maybeSingle()
     if (lookupError) throw new Error('Lookup failed')

@@ -43,4 +43,32 @@ describe('InspirationVariationSheet', () => {
 
     expect(onStartFromScratch).toHaveBeenCalledWith('image')
   })
+
+  it('plays a sound-scene example and emits its structured creation draft', async () => {
+    const user = userEvent.setup()
+    const onCreate = vi.fn()
+    const item = inspirationCatalog.find((entry) => entry.type === 'audio')
+    expect(item?.type).toBe('audio')
+    if (!item || item.type !== 'audio') return
+
+    render(<InspirationVariationSheet item={item} open onOpenChange={vi.fn()} onCreate={onCreate} />)
+
+    const dialog = screen.getByRole('dialog', { name: item.title })
+    expect(within(dialog).getByLabelText(`Play ${item.title}`)).toHaveAttribute('src', item.audioSrc)
+    expect(within(dialog).getByLabelText('Prompt used')).toHaveValue(item.prompt)
+    expect(within(dialog).getByLabelText('Prompt used')).toHaveAttribute('readonly')
+    expect(within(dialog).getByText(`${item.durationSeconds} seconds`)).toBeVisible()
+    expect(within(dialog).queryByRole('group', { name: 'Variation settings' })).not.toBeInTheDocument()
+
+    await user.click(within(dialog).getByRole('button', { name: 'Create audio' }))
+
+    expect(onCreate).toHaveBeenCalledWith({
+      mode: 'sound-scene',
+      prompt: item.prompt,
+      durationSeconds: item.durationSeconds,
+      promptParts: item.promptParts,
+      references: item.references.map(({ label: _label, ...reference }) => reference),
+      referenceLabels: Object.fromEntries(item.references.map((reference) => [reference.referenceKey, reference.label])),
+    })
+  })
 })

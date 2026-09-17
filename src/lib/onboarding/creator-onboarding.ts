@@ -1,7 +1,18 @@
+import type { AudioScenePromptPart, AudioSceneReferenceSelection } from '@/lib/ai/audio-scene-model'
+
 export type CreatorMode = 'image' | 'video' | 'voice'
 
+export type SoundSceneOnboardingDraft = {
+  mode: 'sound-scene'
+  prompt: string
+  durationSeconds?: number
+  promptParts?: AudioScenePromptPart[]
+  references?: AudioSceneReferenceSelection[]
+  referenceLabels?: Record<string, string>
+}
+
 export type OnboardingDraft =
-  | { mode: 'sound-scene'; prompt: string }
+  | SoundSceneOnboardingDraft
   | { mode: 'image'; prompt: string; referenceUrl?: string; sourceImageId?: string }
   | { mode: 'video'; prompt: string; referenceUrl?: string; sourceImageId?: string; model?: string; negativePrompt?: string; options?: Record<string, unknown> }
   | { mode: 'voice'; script: string }

@@ -1,7 +1,7 @@
-import { Play } from 'lucide-react'
+import { AudioLines, Play } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
-type InspirationType = 'image' | 'video'
+type InspirationType = 'image' | 'video' | 'audio'
 
 interface InspirationPlaceholderProps {
   type: InspirationType
@@ -31,8 +31,9 @@ export function InspirationPlaceholder({
   showDetails = true,
 }: InspirationPlaceholderProps) {
   const accessibleName = alt ?? `${type} inspiration: ${title}`
+  const visualSrc = type === 'audio' ? posterSrc : previewSrc
 
-  if (!previewSrc) return null
+  if (!visualSrc) return null
 
   return (
     <div
@@ -60,7 +61,7 @@ export function InspirationPlaceholder({
         />
       ) : (
         <img
-          src={previewSrc}
+          src={visualSrc}
           alt={accessibleName}
           width={width}
           height={height}
@@ -72,9 +73,11 @@ export function InspirationPlaceholder({
         />
       )}
 
-      {type === 'video' && (
+      {(type === 'video' || type === 'audio') && (
         <span className="absolute left-3 top-3 inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm">
-          <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+          {type === 'audio'
+            ? <AudioLines className="h-3.5 w-3.5" aria-hidden="true" />
+            : <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />}
         </span>
       )}
 

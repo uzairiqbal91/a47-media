@@ -89,8 +89,13 @@ export function buildSeedAudioRequest(input: SeedAudioRequestInput): Record<stri
       if (/@Audio\d/i.test(consecutiveText)) return invalidInput()
       return part.text
     }
-    // The public docs advertise timing but do not specify its timestamp grammar.
-    if (part.type === 'timing') throw new SeedAudioError('Timing syntax is not verified.', 'timing_unverified', 'definite', false)
+    if (part.type === 'timing') {
+      if (!input.timingEnabled || !Number.isInteger(part.startMilliseconds) || !Number.isInteger(part.endMilliseconds)
+        || part.startMilliseconds < 0 || part.startMilliseconds >= part.endMilliseconds || part.endMilliseconds > targetDurationSeconds * 1000
+        || part.startMilliseconds % 100 !== 0 || part.endMilliseconds % 100 !== 0) return invalidInput()
+      consecutiveText = ''
+      return `[${(part.startMilliseconds / 1000).toFixed(1)}s:${(part.endMilliseconds / 1000).toFixed(1)}s]`
+    }
     if (part.type !== 'reference' || imageMode || typeof part.referenceKey !== 'string' || !part.referenceKey || part.referenceKey.length > 255) return invalidInput()
     consecutiveText = ''
     if (!orderedKeys.has(part.referenceKey)) orderedKeys.set(part.referenceKey, `@Audio${orderedKeys.size + 1}`)

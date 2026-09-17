@@ -36,6 +36,17 @@ describe('AudioReferencePicker', () => {
     expect(screen.getByRole('button', { name: 'Upload reference' })).toBeEnabled()
     await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1))
   })
+  it('presents audio selection as a drag-and-drop upload area', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ references: [] }) }))
+    render(<AudioReferencePicker query="" onSelect={() => {}} onClose={() => {}} />)
+
+    fireEvent.click(screen.getByText('Upload a reference'))
+    expect(screen.getByText('Click or drag audio here')).toBeVisible()
+    expect(screen.getByText('Audio or PCM · up to 10 MB')).toBeVisible()
+
+    fireEvent.change(screen.getByLabelText('Upload audio'), { target: { files: [new File(['audio'], 'voice.mp3', { type: 'audio/mpeg' })] } })
+    expect(await screen.findByText('voice.mp3')).toBeVisible()
+  })
   it('previews a signed reference and requires clipping for long sources', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ references: [{ ...option, durationSeconds: 70, requiresClip: true }] }) }))
     const onSelect = vi.fn()

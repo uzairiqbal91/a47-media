@@ -46,10 +46,22 @@ it.each([
   expect((await post(body(patch))).status).toBe(400)
   expect(mocks.snapshot).not.toHaveBeenCalled(); expect(mocks.rpc).not.toHaveBeenCalled()
 })
-it.each([false, true])('rejects unverified timing before charging, even with timing flag %s', async enabled => {
-  vi.stubEnv('AUDIO_STUDIO_TIMING_ENABLED', String(enabled))
-  expect((await post(body({ promptParts: [{ type: 'timing', milliseconds: 18000 }, { type: 'text', text: 'Rain' }] }))).status).toBe(400)
+it('accepts a 100ms timing window only when the timing feature is enabled', async () => {
+  const timed = body({ promptParts: [{ type: 'timing', startMilliseconds: 2200, endMilliseconds: 9000 }, { type: 'text', text: 'Rain' }] })
+  expect((await post(timed)).status).toBe(400)
   expect(mocks.snapshot).not.toHaveBeenCalled(); expect(mocks.rpc).not.toHaveBeenCalled()
+  vi.stubEnv('AUDIO_STUDIO_TIMING_ENABLED', 'true')
+  expect((await post(timed)).status).toBe(202)
+  expect(mocks.rpc).toHaveBeenCalledWith('create_audio_scene_generation', expect.objectContaining({ p_prompt_parts: timed.promptParts }))
+})
+it.each([
+  { startMilliseconds: 2201, endMilliseconds: 9000 }, { startMilliseconds: 2200, endMilliseconds: 9001 },
+  { startMilliseconds: 9000, endMilliseconds: 2200 }, { startMilliseconds: 0, endMilliseconds: 30_100 },
+])('rejects invalid timing windows before charging: %j', timing => {
+  vi.stubEnv('AUDIO_STUDIO_TIMING_ENABLED', 'true')
+  return post(body({ promptParts: [{ type: 'timing', ...timing }, { type: 'text', text: 'Rain' }] })).then(response => {
+    expect(response.status).toBe(400); expect(mocks.snapshot).not.toHaveBeenCalled(); expect(mocks.rpc).not.toHaveBeenCalled()
+  })
 })
 it.each([5, 120])('accepts duration boundary %s and valid control boundaries', async seconds => {
   const response = await post(body({ requestedDurationSeconds: seconds, config: { ...config, speechRate: -50, loudness: 100, pitch: -12 } }))

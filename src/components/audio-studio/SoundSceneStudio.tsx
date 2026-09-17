@@ -6,7 +6,7 @@ import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { AUDIO_SCENE_DURATION, AUDIO_SCENE_MAX_PROMPT_CHARS, AUDIO_SCENE_MAX_REFERENCE_BYTES, AUDIO_SCENE_MODEL, calculateAudioSceneCredits, type PublicAudioScene, type AudioSceneSourceMode, type AudioSceneOutputConfig } from '@/lib/ai/audio-scene-model'
 import type { SoundSceneStudioSlotProps } from './AudioStudio'
 import { AudioModeSwitcher } from './AudioModeSwitcher'
-import { SoundScenePromptEditor, type SoundScenePromptDraft } from './SoundScenePromptEditor'
+import { SoundScenePromptEditor, type SoundScenePromptDraft, type SoundScenePromptInitialDraft } from './SoundScenePromptEditor'
 import { SoundSceneHistoryList } from './SoundSceneHistoryList'
 import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 
@@ -20,8 +20,8 @@ const tuningFields = [
 export function SoundSceneStudio({ active, mode, onModeChange, feature, initialGenerations }: SoundSceneStudioSlotProps) {
   const { balance, refresh } = useCreditBalance()
   const [sourceMode, setSourceMode] = useState<AudioSceneSourceMode>('text')
-  const [draft, setDraft] = useState<SoundScenePromptDraft>({ parts: [], references: [], text: '' })
-  const [initialText, setInitialText] = useState<string | null>(null)
+  const [draft, setDraft] = useState<SoundScenePromptDraft>({ parts: [], references: [], text: '', hasInvalidTiming: false })
+  const [initialDraft, setInitialDraft] = useState<SoundScenePromptInitialDraft | null>(null)
   const prefillConsumed = useRef(false)
   const [imagePrompt, setImagePrompt] = useState('')
   const [imageAsset, setImageAsset] = useState<{ id: string; displayName: string } | null>(null)
@@ -50,18 +50,23 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
   const promptParts = sourceMode === 'text' ? draft.parts : [{ type: 'text' as const, text: imagePrompt }]
   const references = sourceMode === 'text' ? draft.references : []
   // The API includes its duration instruction inside the provider's character budget.
-  const providerLength = promptParts.map(part => part.type === 'text' ? part.text : part.type === 'reference' ? '@Audio1' : '').join('').length + `\nTarget duration: ${duration} seconds.`.length
+  const providerLength = promptParts.map(part => part.type === 'text' ? part.text : part.type === 'reference' ? '@Audio1' : `[${(part.startMilliseconds / 1000).toFixed(1)}s:${(part.endMilliseconds / 1000).toFixed(1)}s]`).join('').length + `\nTarget duration: ${duration} seconds.`.length
   const overLimit = promptText.length > AUDIO_SCENE_MAX_PROMPT_CHARS || providerLength > AUDIO_SCENE_MAX_PROMPT_CHARS
   const checking = generations.some(scene => scene.status === 'indeterminate')
-  const validPrompt = !!promptText.trim() && !overLimit && !promptParts.some(part => part.type === 'timing') && !/@Audio\d/i.test(promptParts.filter(part => part.type === 'text').map(part => part.text).join(''))
+  const validTiming = !draft.hasInvalidTiming && promptParts.filter(part => part.type === 'timing').every(part => feature.timing && part.startMilliseconds >= 0 && part.endMilliseconds > part.startMilliseconds && part.endMilliseconds <= duration * 1000 && part.startMilliseconds % 100 === 0 && part.endMilliseconds % 100 === 0)
+  const validPrompt = !!promptText.trim() && !overLimit && validTiming && !/@Audio\d/i.test(promptParts.filter(part => part.type === 'text').map(part => part.text).join(''))
   const canGenerate = active && validPrompt && validConfig && cost !== null && balance !== null && balance >= cost && !submitting && !checking && !uploadingImage && (sourceMode === 'text' || (feature.imageMode && !!imageAsset))
 
   useEffect(() => {
     if (!active || prefillConsumed.current) return
     prefillConsumed.current = true
-    const prompt = consumeCreationPrefill('sound-scene')?.prompt ?? ''
-    setInitialText(prompt)
-    setDraft({ parts: prompt ? [{ type: 'text', text: prompt }] : [], references: [], text: prompt })
+    const prefill = consumeCreationPrefill('sound-scene')
+    const prompt = prefill?.prompt ?? ''
+    const parts = prefill?.promptParts ?? (prompt ? [{ type: 'text' as const, text: prompt }] : [])
+    const references = prefill?.references ?? []
+    setInitialDraft({ parts, references, text: prompt, referenceLabels: prefill?.referenceLabels ?? {} })
+    setDraft({ parts, references, text: prompt })
+    if (prefill?.durationSeconds) setDuration(prefill.durationSeconds)
   }, [active])
 
   useEffect(() => {
@@ -173,8 +178,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
           <button type="button" aria-pressed={sourceMode === 'text'} onClick={() => setSourceMode('text')} className="rounded-lg border border-border px-4 py-2 text-sm aria-pressed:bg-muted">Text</button>
           <button type="button" aria-pressed={sourceMode === 'image'} disabled={!feature.imageMode} onClick={() => setSourceMode('image')} className="rounded-lg border border-border px-4 py-2 text-sm aria-pressed:bg-muted disabled:opacity-40">Image</button>
         </div>
-        {/* The creation endpoint rejects timing until its provider grammar is verified. */}
-        <div hidden={sourceMode !== 'text'}>{initialText !== null && <SoundScenePromptEditor initialText={initialText} active={active && sourceMode === 'text'} onChange={setDraft} />}</div>
+        <div hidden={sourceMode !== 'text'}>{initialDraft !== null && <SoundScenePromptEditor initialDraft={initialDraft} active={active && sourceMode === 'text'} timingEnabled={feature.timing} onChange={setDraft} />}</div>
         {sourceMode === 'image' && <div className="space-y-3">
           <label
             className={`flex cursor-pointer flex-col items-center gap-1 rounded-xl border-2 border-dashed px-4 py-5 text-center transition-colors ${isDraggingImage ? 'border-primary bg-primary/5' : 'border-border/50 hover:border-primary/50'} ${uploadingImage ? 'pointer-events-none opacity-60' : ''}`}
