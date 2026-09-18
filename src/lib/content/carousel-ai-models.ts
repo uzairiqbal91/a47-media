@@ -108,7 +108,8 @@ function carouselAiRemainingMs(deadlineAt: number, now: number): number {
  * Before the whole-slide painter runs, `loadHtmlCarouselContext` draws a CONTENT picture for every
  * slide with no real photo (Seedream, five at a time). That stage used to take the ladder's full
  * 150 s per picture regardless of the deadline, so an 8-slide deck under the durable effect's
- * 330 s lease spent two waves — up to 300 s — before the painter started, reached it with 41 s,
+ * lease (then 330 s; `RENDER_CAROUSEL_LEASE_SECONDS` since ENG-729) spent two waves — up to
+ * 300 s — before the painter started, reached it with 41 s,
  * and shipped eight template slides (THR, 2026-09-18 03:07 and 03:18 UTC). The painter's plan was
  * sized against the deadline (ENG-616); the stage in front of it was not.
  *
@@ -231,11 +232,11 @@ export type CarouselAiSlidePlan = Readonly<{
  *
  * The window is `windowMs` — what `carouselAiProviderWindowMs` says a caller with a deadline has
  * left, capped at the 240 s constant — so no route ceiling moves (render-carousel 600 s,
- * editorial-sweep 300 s, the render effect's 330 s lease): the fallback is named when the wave's
- * share of THAT window holds the primary's cap plus at least the ladder's floor (the budget is
- * that share, up to cap + one real attempt), and otherwise the primary alone on that share. A
- * caller with NO window (no deadline to size on) gets the nominal plan it always had and no
- * fallback.
+ * editorial-sweep 300 s, the render effect's lease — `RENDER_CAROUSEL_LEASE_SECONDS`): the
+ * fallback is named when the wave's share of THAT window holds the primary's cap plus at least
+ * the ladder's floor (the budget is that share, up to cap + one real attempt), and otherwise the
+ * primary alone on that share. A caller with NO window (no deadline to size on) gets the nominal
+ * plan it always had and no fallback.
  */
 export function carouselAiSlidePlan(
   slideCount: number,

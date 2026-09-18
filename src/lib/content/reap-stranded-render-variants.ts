@@ -19,9 +19,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
  *
  * ─── Age is the guard, and why there is no other ───
  *
- * The durable render effect holds a 330 s lease while it paints; the manual route's ceiling is
- * 600 s; the sweep cron's is 300 s. Twenty minutes is past all of them by a wide margin: nothing
- * legitimate is still inside a render that old. The lease itself lives in the runtime's
+ * The durable render effect holds `RENDER_CAROUSEL_LEASE_SECONDS` while it draws and paints; the
+ * manual route's ceiling is 600 s; the sweep cron's is 300 s. Twenty minutes is past all of them
+ * by a wide margin — the test asserts it past the lease plus one cron tick of phase, and past the
+ * manual route — so nothing legitimate is still inside a render that old. The lease itself lives in the runtime's
  * `effect_operations` (not readable from this cron), and its task lives in `agent_tasks`, which
  * this cron must not read or write at all — every non-terminal agent task belongs to
  * `/api/cron/agent-reconcile` (ENG-427; the cron's docblock and its test pin it). So the

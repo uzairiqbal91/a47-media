@@ -10,6 +10,7 @@ import {
   carouselContentStagePlan,
 } from '@/lib/content/carousel-ai-models'
 import { FALLBACK_RUNG_RESERVE_MS, GRAPHIC_MODEL_SELECTED_CEILING_MS, namedFallbackReserveMs } from '@/lib/ai/graphic-ladder-limits'
+import { RENDER_CAROUSEL_LEASE_SECONDS } from '@/lib/agent/effects/render-carousel-lease'
 
 describe('carousel AI model defaults', () => {
   it('uses Seedream 5.0 Pro for reference-guided carousel generation', () => {
@@ -123,13 +124,31 @@ describe('carousel AI per-slide budgets', () => {
       })
     })
 
-    it('under the durable effect\'s lease an 8-slide deck gives its two waves half of what is left, and leaves the painter the other half', () => {
-      // 300 s to the deadline, less the minute of route headroom = 240 s; half is the stage's.
+    it('with 300 s left an 8-slide deck gives its two waves half of what is left, and leaves the painter the other half', () => {
+      // 300 s to the deadline (the old 330 s lease, a little in), less the minute of route headroom
+      // = 240 s; half is the stage's.
       const plan = carouselContentStagePlan({ pictureCount: 8, nominalBudgetMs: 150_000, concurrency: 5, deadlineAt: now + 300_000, now })
       expect(plan).toEqual({ windowMs: 120_000, perPictureBudgetMs: 60_000, stageDeadlineAt: now + 120_000, waves: 2 })
       // …and what the painter then measures for itself, once the stage has spent its window, is
       // at least as much as the stage had: never the 41 s THR reached it with.
       expect(carouselAiProviderWindowMs({ deadlineAt: now + 300_000, now: plan.stageDeadlineAt })).toBe(120_000)
+    })
+
+    it('under the render effect\'s lease (ENG-729) an 8-slide deck gives each picture more than Seedream measured, and the painter its whole window', () => {
+      // Seedream with references needed more than 62.5 s a picture on 2026-09-18 (0 of 7 drawn);
+      // this is the number the lease was raised for, so a later change to the share, the headroom
+      // or the lease that drops it back under fails here, not on a morning deck.
+      const plan = carouselContentStagePlan({
+        pictureCount: 8, nominalBudgetMs: 150_000, concurrency: 5, deadlineAt: now + RENDER_CAROUSEL_LEASE_SECONDS * 1000, now,
+      })
+      expect(plan).toEqual({ windowMs: 270_000, perPictureBudgetMs: 135_000, stageDeadlineAt: now + 270_000, waves: 2 })
+      expect(carouselAiProviderWindowMs({ deadlineAt: now + RENDER_CAROUSEL_LEASE_SECONDS * 1000, now: plan.stageDeadlineAt })).toBe(240_000)
+      // The plan is really taken after the search, matcher and photo fetches — a minute in, on a
+      // slow morning — and each picture still has 120 s then.
+      const aMinuteIn = carouselContentStagePlan({
+        pictureCount: 8, nominalBudgetMs: 150_000, concurrency: 5, deadlineAt: now + RENDER_CAROUSEL_LEASE_SECONDS * 1000, now: now + 60_000,
+      })
+      expect(aMinuteIn.perPictureBudgetMs).toBeGreaterThanOrEqual(120_000)
     })
 
     it('a five-picture deck on the manual route keeps the nominal budget — the share is larger than it', () => {

@@ -9,8 +9,9 @@
  *
  * ENG-722: the picture spends its share of the render's time, never past the stage's deadline, and
  * a share below one real attempt is skipped honestly rather than started. Measured 2026-09-18: two
- * 8-slide THR decks reached the whole-slide painter with 41 s and 47 s of their 330 s lease because
- * this stage took the ladder's full 150 s per picture regardless of the deadline.
+ * 8-slide THR decks reached the whole-slide painter with 41 s and 47 s of their lease (then 330 s;
+ * 600 s since ENG-729) because this stage took the ladder's full 150 s per picture regardless of
+ * the deadline.
  */
 import sharp from 'sharp'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'

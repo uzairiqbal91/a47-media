@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { RENDER_CAROUSEL_LEASE_SECONDS } from '@/lib/agent/effects/render-carousel-lease'
 import { STRANDED_VARIANT_AFTER_MS, reapStrandedRenderVariants } from '../reap-stranded-render-variants'
 
 const NOW = new Date('2026-09-17T12:00:00.000Z')
@@ -55,6 +56,20 @@ function fake(seed: { variants: Variant[]; settleBeforeWrite?: string[]; failRea
 }
 
 describe('reapStrandedRenderVariants', () => {
+  it('its fence is past the longest render that can legitimately still be running — the effect lease and the manual route (ENG-729)', () => {
+    // Age is the only guard, so the fence must outlast every ceiling a render can be inside; a
+    // raised lease that the fence did not follow would fail live renders as stranded.
+    // The cron runs every five minutes (vercel.json), so a render that finished exactly at the
+    // lease can still be a tick of phase from being judged: the fence carries that margin.
+    const cronTickMs = 5 * 60_000
+    expect(STRANDED_VARIANT_AFTER_MS).toBeGreaterThanOrEqual(RENDER_CAROUSEL_LEASE_SECONDS * 1000 + cronTickMs)
+    // A copy of `content-feed/[id]/render-carousel/route.ts`'s `maxDuration`: Next reads a segment
+    // config statically, so the route cannot import a shared constant and this test cannot import
+    // the route without its whole render stack. Raise both together.
+    const manualRouteMaxDurationMs = 600_000
+    expect(STRANDED_VARIANT_AFTER_MS).toBeGreaterThanOrEqual(manualRouteMaxDurationMs + cronTickMs)
+  })
+
   it('fails an old rendering/queued variant as stranded, keeps its metadata, and leaves a fresh one alone', async () => {
     const { client, writes, variants, tables } = fake({
       variants: [

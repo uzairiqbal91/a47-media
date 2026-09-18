@@ -18,6 +18,7 @@ import { PostgresEffectLedger } from '@/lib/agent/durable/postgres-effect-ledger
 import { projectSafeEffectResult } from '@/lib/agent/durable/safe-effect-result'
 import { contentOutputIdFromValue, withSavedOutputMarker } from '@/lib/agent/pipeline-failure-notice'
 import { assertTaskNotCancelling } from '@/lib/agent/durable/cancellation'
+import { RENDER_CAROUSEL_LEASE_SECONDS } from '@/lib/agent/effects/render-carousel-lease'
 import {
   getAgentToolRegistration,
   type AgentToolName,
@@ -174,10 +175,12 @@ export type AgentEffectHandlerContext = Readonly<{
     externalId: string | null
     /**
      * ENG-616 — the handler's honest deadline (epoch ms): the end of this operation's claim lease.
-     * The tool CLIENT aborts earlier (`registration.timeoutMs`, 300 s from send), but this route
-     * runs on for 800 s, the lease is what stops a re-claim, and the client picks the settled
-     * result up through the observe/replay path — so work that outlives the client's abort is
-     * by design, and only the lease is the limit a handler must finish inside.
+     * Only the lease is the limit a handler must finish inside. In production the executor runs
+     * in-process inside the workflow step, so no client abort applies. In the isolated-executor
+     * topology the tool CLIENT aborts at `registration.timeoutMs` (300 s) and its step retries
+     * land inside the lease as `EFFECT_BUSY`, so a lease longer than that cap is not picked up by
+     * the turn that started it — see `RENDER_CAROUSEL_LEASE_SECONDS` for the one operation that
+     * runs longer and what that costs there.
      */
     deadlineAt?: number
   }>
@@ -819,20 +822,21 @@ export async function executeAgentEffectCommand(
     operationKey: command.operationKey,
     operationPlan: registration.operationKeys,
     priorOperationKeys: registration.operationKeys.slice(0, operationIndex),
-    // Whole-slide carousel rendering may legitimately occupy nearly the full 300-second tool
-    // window. Its old 120-second effect lease could expire after the draft was saved but before the
-    // render checkpoint settled, turning partial success into an indeterminate effect and inviting
-    // a duplicate full-pipeline call. Keep the wider lease strictly on this one carousel operation.
+    // A carousel render is two image stages sized against this lease through the operation's
+    // deadline; the number, what it buys and what it costs are on the constant (ENG-729). A lease
+    // that expired mid-render let the step be re-claimed and the paid render run twice, so the
+    // wider lease is strictly this one carousel operation: the default is right for the rest.
     ...(command.toolName === 'generate_full_pipeline'
       && command.operationKey === 'render-carousel'
       && args.modality === 'carousel'
-      ? { leaseSeconds: 330 }
+      ? { leaseSeconds: RENDER_CAROUSEL_LEASE_SECONDS }
       : {}),
     // ENG-83 — the same shape, for the same reason. `watch_video` used to be one Gemini call on a
     // YouTube URL and fitted the default 120-second lease comfortably. It now runs an Apify actor,
     // downloads the bytes and may shrink them with ffmpeg BEFORE that call. A lease that expires
     // mid-watch lets the step be re-claimed and the whole paid sequence run a second time, while
-    // the first invocation is still holding the charge it can no longer refund.
+    // the first invocation is still holding the charge it can no longer refund. Nothing outside
+    // this line is sized on it — a watch leaves no row a reaper fences — so it stays a literal.
     ...(command.toolName === 'watch_video' ? { leaseSeconds: 330 } : {}),
   }
   let claim
