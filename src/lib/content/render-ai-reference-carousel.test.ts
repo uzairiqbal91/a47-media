@@ -122,7 +122,14 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
       kind: index === 0 ? 'cover' : 'body',
       headline: `Headline ${index + 1}`,
       body: `Body copy for slide ${index + 1}.`,
-      asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' },
+      // ENG-720 — slide 3's generated picture was refused for a figure: the code must reach the
+      // SLIDE's reason codes and the summary on this renderer, not only `content_asset`.
+      asset: index === 2
+        ? {
+            assetType: 'typographic_fallback', reasonCode: 'exact_person_photo_unavailable', subjectKind: 'named_person',
+            reasonCodes: ['generated_figure_refused'], figureCheck: { status: 'figure', what: 'silhouette at a podium', confidence: 0.9 },
+          }
+        : { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' },
     } as CarouselRenderSlide))
     const input = {
       runId: 'run-7',
@@ -244,6 +251,20 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
         // ENG-711 — what the normalization cut, on the record.
         slides: expect.arrayContaining([expect.objectContaining({ provider_aspect: '3:4', crop_px: 45 })]),
       }),
+      qaSnapshot: expect.objectContaining({ reasonCodes: expect.arrayContaining(['generated_figure_refused']) }),
+    })
+    // ENG-720 — the refused slide's record carries the code on the slide AND the asset's own verdict.
+    const refusedSlide = (completeVariantMock.mock.calls[0][0].renderMetadata as { slides: Array<Record<string, unknown>> }).slides[2]
+    expect(refusedSlide.reason_codes).toContain('generated_figure_refused')
+    expect(refusedSlide.content_asset).toMatchObject({
+      asset_type: 'typographic_fallback',
+      reason_codes: ['generated_figure_refused'],
+      figure_check: { status: 'figure', what: 'silhouette at a podium' },
+    })
+    // …and the painter for that slide was told the ban.
+    const refusedPrompt = (generateImageMock.mock.calls.find((call) => (call[0].prompt as (m: string) => string)('gpt-image-2').includes('Headline 3'))?.[0].prompt as (m: string) => string)('gpt-image-2')
+    expect(refusedPrompt).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
+    expect(completeVariantMock.mock.calls[0][0]).toMatchObject({
     })
   })
 })

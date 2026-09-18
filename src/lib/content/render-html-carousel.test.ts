@@ -46,7 +46,15 @@ describe('buildAiImagePrompt', () => {
     })
 
     expect(prompt).toContain('Do NOT depict, approximate, reconstruct, or imply the likeness')
-    expect(prompt).toContain('no discernible faces')
+    // ENG-720 — the ban is on FIGURES, not faces: a faceless silhouette satisfied "no discernible
+    // faces" and read as the named person beside the client's pictures of politicians.
+    expect(prompt).toContain('Do NOT depict any human figure at all')
+    expect(prompt).toContain('A faceless figure is still a figure')
+    expect(prompt).not.toContain('no discernible faces')
+    // No line may presuppose a face exists beside the ban — a contradiction is what the model
+    // arbitrates, and arbitration drew the silhouettes.
+    expect(prompt).not.toContain('Keep faces')
+    expect(prompt).toContain('Keep the main subject out of that lower text area')
     expect(prompt).not.toContain('Anthony Loke')
     expect(prompt).toContain('Article: the subject opens Penang Sentral')
     expect(prompt).toContain('Slide headline: the subject opens the terminal')

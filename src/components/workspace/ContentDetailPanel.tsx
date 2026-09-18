@@ -3060,9 +3060,17 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Fallback image failed',
     detail: 'The AI fallback image could not be generated.',
   },
+  generated_figure_refused: {
+    label: 'Illustration refused — it drew a person',
+    detail: 'The generated illustration for this named-person slide contained a human figure (even a faceless silhouette reads as the person), so it was not used as the slide\'s picture. The render record says what was drawn.',
+  },
+  generated_figure_check_unavailable: {
+    label: 'Illustration not checked for a person',
+    detail: 'The check that refuses a human figure on a named-person slide could not run, so this generated illustration was used unchecked. Look at it before approving.',
+  },
   typographic_fallback_used: {
     label: 'Text-only fallback used',
-    detail: 'Neither a suitable real image nor an AI fallback was available for this slide.',
+    detail: 'No usable picture reached this slide: no real photo matched, and no AI illustration was used (not configured, failed, or refused).',
   },
   heading_font_not_loaded: {
     label: 'Heading font was substituted',

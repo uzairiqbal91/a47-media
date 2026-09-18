@@ -7,6 +7,7 @@ import {
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import sharp from 'sharp'
 import { generateGraphicImage, type GraphicModel } from '@/lib/ai/generate-graphic-image'
+import { checkGeneratedFigure } from '@/lib/content/generated-figure-check'
 import { CAROUSEL_AI_MAX_CONCURRENCY } from '@/lib/content/carousel-ai-models'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
@@ -417,16 +418,27 @@ export function buildAiImagePrompt(params: {
    * those names are stripped from the copy before it reaches the prompt. (ENG-409)
    */
   protectedPersonNames?: string[]
+  /**
+   * ENG-720 — the slide IS about a named person, whether or not a name survived `personLikeNames`
+   * (an honorific-only entity such as "Tan Sri" classifies as `named_person` and yields no name).
+   * Defaults to "a name was given".
+   */
+  namedPersonSlide?: boolean
 }): string {
   const names = (params.protectedPersonNames ?? []).filter(Boolean)
+  const namedPersonSlide = params.namedPersonSlide ?? names.length > 0
   const redact = (value: string): string => redactProtectedPersonNames(value, names)
-  const identityPolicy = names.length
+  // ENG-720 — on a named-person slide the ban is on FIGURES, not faces. "No discernible faces"
+  // was satisfied, measured, by a faceless silhouette of a man in a suit at a podium, which on a
+  // politics story beside the client's own pictures of politicians reads as the named person.
+  const identityPolicy = namedPersonSlide
     ? [
         'This story concerns real, named individuals and no verified photograph of them is available.',
         'Do NOT depict, approximate, reconstruct, or imply the likeness of any real person.',
-        'Produce a non-person composition instead: the setting, objects, documents, architecture, or',
-        'an abstract editorial treatment. Any incidental human presence must be unidentifiable —',
-        'no discernible faces.',
+        'Do NOT depict any human figure at all: no person, silhouette, outline, shadow-shape, crowd,',
+        'bust, hand, arm or partial body. A faceless figure is still a figure and is not allowed.',
+        'Compose ONLY from the setting, objects, documents, architecture, or an abstract editorial',
+        'treatment. Empty chairs, podiums and microphones are fine; nobody stands at them.',
       ]
     : ['Do not depict any identifiable real individual.']
   return [
@@ -452,7 +464,12 @@ export function buildAiImagePrompt(params: {
     'geometry, no photorealistic texture, no lens effects, no photographic lighting. A reader must',
     'recognise it as an illustration at a glance and never mistake it for documentary imagery.',
     'Do not draw words, letters, logos, watermarks, captions, UI, typography, charts, or screenshots.',
-    'Leave useful negative space for a lower HTML/CSS text panel. Keep faces and the main subject out of that lower text area.',
+    // On a named-person slide no face may exist, so the line must not presuppose one: a prompt
+    // that says "keep faces out of the text area" beside "no figure at all" invites the model to
+    // arbitrate, and the ENG-476 note below records what arbitration draws.
+    namedPersonSlide
+      ? 'Leave useful negative space for a lower HTML/CSS text panel. Keep the main subject out of that lower text area.'
+      : 'Leave useful negative space for a lower HTML/CSS text panel. Keep faces and the main subject out of that lower text area.',
     ...identityPolicy,
     `Article: ${redact(params.articleTitle)}`,
     `Slide headline: ${redact(params.headline)}`,
@@ -568,7 +585,8 @@ export function selectContentReferenceUrls(params: {
  */
 const CONTENT_ASSET_LADDER_BUDGET_MS = 150_000
 
-async function resolveAiAsset(params: {
+/** Exported for its tests (ENG-720); the pipeline reaches it through `loadHtmlCarouselContext`. */
+export async function resolveAiAsset(params: {
   position: number
   total: number
   articleTitle: string
@@ -583,13 +601,20 @@ async function resolveAiAsset(params: {
    */
   contentReferenceUrls?: string[]
   protectedPersonNames?: string[]
+  /** ENG-720 — the slide's subject requirement kind; `named_person` turns the figure ban and check on. */
+  subjectKind?: CarouselSubjectKind
   fallbackReason: CarouselRenderSlide['asset']['reasonCode']
   /** Size of the researched photo pool when this slide fell through to generation. */
   candidateCount: number
   model?: GraphicModel
   fallbackModels?: GraphicModel[]
 }): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>> {
-  const prompt = buildAiImagePrompt(params)
+  // ENG-720 — the condition, decided once: the requirement kind says so, or a name was given.
+  const names = (params.protectedPersonNames ?? []).filter(Boolean)
+  const namedPersonSlide = params.subjectKind === 'named_person' || names.length > 0
+  const subjectKind = params.subjectKind ?? (names.length ? 'named_person' : undefined)
+  const prompt = buildAiImagePrompt({ ...params, protectedPersonNames: names, namedPersonSlide })
+  const startedAt = Date.now()
   const { referenceImageUrls, referenceLabels } = buildAiReferencePayload({
     contentReferenceUrls: params.contentReferenceUrls,
     brandReferenceUrls: params.referenceImageUrls,
@@ -615,6 +640,46 @@ async function resolveAiAsset(params: {
       const contentReferences = generated.referenceTrace.filter((entry) => entry.label === 'content')
       const contentReferenceDropped = contentReferences.length > 0
         && contentReferences.every((entry) => entry.status === 'dropped')
+      const provenance = {
+        generationModel: generated.model,
+        generationPrompt: prompt,
+        referenceTrace: generated.referenceTrace,
+        fellBackFrom: generated.fellBackFrom,
+      }
+      // ENG-720 — a named-person slide's picture is checked for a figure before it becomes CONTENT.
+      // The prompt above forbids one; the model has drawn one anyway (a silhouette at a podium on
+      // a court story, 7 of 9 on the 2026-09-18 measurement), and the slide render is told CONTENT
+      // wins. A picture with a figure is not handed on: the slide goes text-only and says why. The
+      // check spends what is left of THIS slide's ladder budget, never more, so a named-person deck
+      // does not eat the painting window the route computes after this stage.
+      const figureCheck = namedPersonSlide
+        ? await checkGeneratedFigure(png, { timeoutMs: CONTENT_ASSET_LADDER_BUDGET_MS - (Date.now() - startedAt) })
+        : undefined
+      // The codes both outcomes share. A check that could not run lets the picture through —
+      // "unknown" is not "figure" — but as a REASON CODE, not only a nested field: the QA snapshot
+      // reads codes, and a named-person picture nobody checked must put the slide in review the way
+      // a matcher outage does.
+      const reasonCodes = [
+        ...(contentReferenceDropped ? ['content_reference_unsupported'] : []),
+        ...(figureCheck?.status === 'unavailable' ? ['generated_figure_check_unavailable'] : []),
+        ...(figureCheck?.status === 'figure' ? ['generated_figure_refused'] : []),
+      ]
+      if (figureCheck?.status === 'figure') {
+        // The first prod run must be readable from the log line, not only from the row.
+        console.warn(`[html-carousel] figure refused on slide ${params.position}: ${figureCheck.what}`)
+        return {
+          asset: {
+            assetType: 'typographic_fallback',
+            candidateCount: params.candidateCount,
+            reasonCode: params.fallbackReason,
+            reasonCodes,
+            rationale: `The generated illustration contained a human figure (${figureCheck.what}); on a slide about a named person that reads as the person, so it is not used as the slide's picture.`,
+            figureCheck,
+            ...(subjectKind ? { subjectKind } : {}),
+            ...provenance,
+          },
+        }
+      }
       return {
         resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
         asset: {
@@ -625,11 +690,10 @@ async function resolveAiAsset(params: {
           imageRegister: 'illustration',
           candidateCount: params.candidateCount,
           reasonCode: params.fallbackReason,
-          ...(contentReferenceDropped ? { reasonCodes: ['content_reference_unsupported'] } : {}),
-          generationModel: generated.model,
-          generationPrompt: prompt,
-          referenceTrace: generated.referenceTrace,
-          fellBackFrom: generated.fellBackFrom,
+          ...(reasonCodes.length ? { reasonCodes } : {}),
+          ...(figureCheck ? { figureCheck } : {}),
+          ...(subjectKind ? { subjectKind } : {}),
+          ...provenance,
         },
       }
     } catch (error) {
@@ -640,6 +704,7 @@ async function resolveAiAsset(params: {
           candidateCount: params.candidateCount,
           reasonCode: 'ai_generation_failed',
           generationPrompt: prompt,
+          ...(subjectKind ? { subjectKind } : {}),
         },
       }
     }
@@ -651,6 +716,7 @@ async function resolveAiAsset(params: {
       candidateCount: params.candidateCount,
       reasonCode: params.fallbackReason,
       generationPrompt: prompt,
+      ...(subjectKind ? { subjectKind } : {}),
     },
   }
 }
@@ -1147,6 +1213,7 @@ export async function loadHtmlCarouselContext(
       // The slide names people and no verified photograph of them survived the gate. Naming them to
       // the model would be asking it to invent the face we just refused to approximate.
       protectedPersonNames: personLikeNames(requirement?.protectedEntities ?? []),
+      subjectKind: requirement?.kind,
       // Never on a named-person slide: the only researched photo worth grounding on there would be
       // of the person, and that is a likeness the model must not be asked to reproduce.
       contentReferenceUrls: requirement?.kind === 'named_person'
@@ -1375,6 +1442,8 @@ async function saveSlideUrls(
       generation_model: slide.asset.generationModel,
       generation_prompt: slide.asset.generationPrompt,
       fell_back_from: slide.asset.fellBackFrom,
+      figure_check: slide.asset.figureCheck,
+      subject_kind: slide.asset.subjectKind,
       style_archetype_id: slide.styleArchetypeId,
       style_archetype_role: slide.styleArchetypeRole,
       style_archetype_reason: slide.styleArchetypeReason,

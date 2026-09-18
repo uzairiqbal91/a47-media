@@ -223,6 +223,34 @@ function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] {
 // an unbounded provider burst. Each worker reuses the shared generated-graphic ladder below.
 
 /**
+ * ENG-422. Two different code paths produce a slide's CONTENT image — a generated one
+ * (`ai_fallback`) and a researched photograph (`real_photo`) — and both arrive here as a data URI
+ * materialized to the same storage path. Without this the record cannot say which ran, and the
+ * question "where did that face come from?" is unanswerable after the fact. It was unanswerable
+ * for run 86c897a4, which is why it is recorded now. ENG-720 adds what the figure check said about
+ * a generated picture on a named-person slide, and the asset's own reason codes (a refused picture
+ * carries `generated_figure_refused`), so "why is this slide text-only?" is answerable from the row.
+ */
+/**
+ * ENG-720 — the content picture's review codes, lifted onto the SLIDE's `reason_codes` so the QA
+ * summary and the panel see them on this renderer too, not only under `content_asset`.
+ */
+const CONTENT_ASSET_REVIEW_CODES = new Set(['generated_figure_refused', 'generated_figure_check_unavailable'])
+function contentAssetReviewCodes(slide: CarouselRenderSlide): string[] {
+  return (slide.asset?.reasonCodes ?? []).filter((code) => CONTENT_ASSET_REVIEW_CODES.has(code))
+}
+
+function contentAssetRecord(slide: CarouselRenderSlide): Record<string, unknown> {
+  return {
+    asset_type: slide.asset?.assetType,
+    reason_code: slide.asset?.reasonCode,
+    ...(slide.asset?.sourceUrl ? { source_url: slide.asset.sourceUrl } : {}),
+    ...(slide.asset?.reasonCodes?.length ? { reason_codes: slide.asset.reasonCodes } : {}),
+    ...(slide.asset?.figureCheck ? { figure_check: slide.asset.figureCheck } : {}),
+  }
+}
+
+/**
  * Parse an in-memory image without running a multi-megabyte payload through a greedy regexp.
  * Generated fallback assets can be several MB; prefix/index parsing is constant-stack and keeps
  * malformed data inside the per-slide recovery boundary below.
@@ -461,6 +489,7 @@ export async function renderAiReferenceCarouselForRun(params: {
           'html_fallback',
           rescue.causeCode,
           ...carouselBrandIsolationReasonCodes(manifest),
+          ...contentAssetReviewCodes(slide),
         ],
         model: 'html',
         requested_model: requestedModel,
@@ -468,11 +497,7 @@ export async function renderAiReferenceCarouselForRun(params: {
         // template render?" is answerable from the row.
         fell_back_from: rescue.fellBackFrom,
         reference_manifest: sanitizeCarouselReferenceManifest(manifest),
-        content_asset: {
-          asset_type: slide.asset?.assetType,
-          reason_code: slide.asset?.reasonCode,
-          ...(slide.asset?.sourceUrl ? { source_url: slide.asset.sourceUrl } : {}),
-        },
+        content_asset: contentAssetRecord(slide),
         ...(rescue.guidance ? { guidance_contract: rescue.guidance } : {}),
         ...(rescue.typographyResolution ? { typography_resolution: rescue.typographyResolution } : {}),
         reference_mode: referenceMode,
@@ -620,6 +645,7 @@ export async function renderAiReferenceCarouselForRun(params: {
                   'text_outside_safe_area',
                   'html_fallback_failed',
                   ...carouselBrandIsolationReasonCodes(manifest),
+                  ...contentAssetReviewCodes(slide),
                 ],
                 model: result.model,
                 requested_model: requestedModel,
@@ -627,11 +653,7 @@ export async function renderAiReferenceCarouselForRun(params: {
                 fallback_error: rescueError instanceof Error ? rescueError.message : String(rescueError),
                 reference_manifest: sanitizeCarouselReferenceManifest(manifest),
                 reference_trace: result.referenceTrace,
-                content_asset: {
-                  asset_type: slide.asset?.assetType,
-                  reason_code: slide.asset?.reasonCode,
-                  ...(slide.asset?.sourceUrl ? { source_url: slide.asset.sourceUrl } : {}),
-                },
+                content_asset: contentAssetRecord(slide),
                 ...(guidance ? { guidance_contract: guidance } : {}),
                 ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
                 reference_mode: referenceMode,
@@ -659,6 +681,7 @@ export async function renderAiReferenceCarouselForRun(params: {
               ...(result.fellBackFrom.length > 0 ? ['provider_fallback'] : []),
               ...paintedTextReasonCodes(normalized.geometry),
               ...carouselBrandIsolationReasonCodes(manifest),
+              ...contentAssetReviewCodes(slide),
               // ENG-422: surfaced as a reason code, not left buried in the trace, so a reviewer can
               // see at a glance that a likeness was removed from this slide's references.
               ...(result.referenceTrace.some((entry) => (entry.facesMasked ?? 0) > 0)
@@ -673,16 +696,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             fell_back_from: result.fellBackFrom,
             reference_manifest: sanitizeCarouselReferenceManifest(manifest),
             reference_trace: result.referenceTrace,
-            // ENG-422. Two different code paths produce a slide's CONTENT image — a generated one
-            // (`ai_fallback`) and a researched photograph (`real_photo`) — and both arrive here as a
-            // data URI materialized to the same storage path. Without this the record cannot say
-            // which ran, and the question "where did that face come from?" is unanswerable after
-            // the fact. It was unanswerable for run 86c897a4, which is why it is recorded now.
-            content_asset: {
-              asset_type: slide.asset?.assetType,
-              reason_code: slide.asset?.reasonCode,
-              ...(slide.asset?.sourceUrl ? { source_url: slide.asset.sourceUrl } : {}),
-            },
+            content_asset: contentAssetRecord(slide),
             ...(guidance ? { guidance_contract: guidance } : {}),
             ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
             reference_mode: referenceMode,
@@ -864,6 +878,9 @@ export async function renderAiReferenceCarouselForRun(params: {
             // unreviewed template slide — the exact thing the routine hold exists to stop.
             ...(models.has('html') ? ['html_fallback'] : []),
             ...Array.from(new Set(manifests.flatMap(carouselBrandIsolationReasonCodes))),
+            // ENG-720 — a refused or unchecked named-person picture is a review note on the piece.
+            ...(slideReasonCodes.has('generated_figure_refused') ? ['generated_figure_refused'] : []),
+            ...(slideReasonCodes.has('generated_figure_check_unavailable') ? ['generated_figure_check_unavailable'] : []),
           ]
         : ['missing_rendered_slide', 'ai_reference_render_failed'],
       safeSummary: complete

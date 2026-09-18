@@ -4,6 +4,7 @@ import type {
   CarouselRenderInput,
   CarouselRenderSlide,
 } from '@/lib/content/carousel-render-contract'
+import { isNamedPersonSlideAsset } from '@/lib/content/carousel-render-contract'
 import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import {
   DEFAULT_CAROUSEL_STYLE_PROFILE,
@@ -534,6 +535,22 @@ export function buildCarouselAiGuidanceContract(params: {
   }
 }
 
+/**
+ * ENG-720 — the whole-slide painter's figure ban on a named-person slide with no verified photo.
+ *
+ * Keyed on the CONDITION (the slide's subject requirement is a named person), not on one outcome
+ * of it: it holds when the generated picture was refused for a figure, when generation failed,
+ * and when a picture passed as clear — in every case the STYLE pictures beside it may be of
+ * politicians, and the painter must not add the silhouette the content step was told not to draw.
+ * Measured 2026-09-18: without a ban on figures, "no identifiable person" was satisfied by a
+ * faceless man in a suit at a podium.
+ */
+const NAMED_PERSON_FIGURE_BAN = '- NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH: do not draw any human figure at all — no person, silhouette, outline, shadow-shape, crowd, bust, hand, arm or partial body, and none added from STYLE. A faceless figure is still a figure. Empty podiums, chairs and microphones are fine; nobody stands at them.'
+
+function namedPersonSlide(slide: CarouselRenderSlide): boolean {
+  return isNamedPersonSlideAsset(slide.asset)
+}
+
 export function buildCarouselAiReferencePrompt(params: {
   input: CarouselRenderInput
   slide: CarouselRenderSlide
@@ -592,7 +609,7 @@ CONTENT IMAGE FIDELITY — HARD CONSTRAINT:
 - Do not mirror the person, change which hand is raised, change the gesture, make the subject smile, or synthesize a different camera moment.
 - Cropping, proportional scaling, masking, and non-destructive color treatment are allowed only when needed to fit the LAYOUT composition. They must not change the subject's features or scene contents.
 - When CONTENT conflicts with LAYOUT or STYLE about a person, pose, clothing, room, or photographic detail, CONTENT always wins. LAYOUT controls placement, not identity or reality.
-
+${namedPersonSlide(slide) ? NAMED_PERSON_FIGURE_BAN : ''}
 BRAND ISOLATION — HARD CONSTRAINT:
 - LAYOUT, STYLE, and CONTENT references are forbidden sources of brand identity. Ignore and remove their logos, publisher names, watermarks, mastheads, initials, slogans, and brand marks.
 - A logo visible inside a LAYOUT or STYLE reference defines placement only. It is a placeholder, not artwork to reproduce.
@@ -641,6 +658,7 @@ export function buildCarouselAiRawReferencePrompt(params: {
 }): string {
   const { input, slide, manifest, providerCanvas } = params
   const hasContentReference = manifest.entries.some((entry) => entry.role === 'content')
+  const namedPerson = namedPersonSlide(slide)
   const roleGuide = manifest.entries.length > 0
     ? manifest.entries.map((entry, index) => `Reference ${index + 1}: ${entry.role.toUpperCase()}`).join('\n')
     : 'No image references are available.'
@@ -684,7 +702,7 @@ REFERENCE AUTHORITY — HARD RULES:
 - Treat every word and person visible in STYLE as disposable template material. Replace them with the supplied new copy and CONTENT subject. Do not reuse them even when they visually fit.
 - If no LOGO reference exists, leave the logo area empty. Never invent one.
 ${hasContentReference ? '' : `- NO CONTENT REFERENCE IS AVAILABLE: do not generate any identifiable person, face, product, product design, or logo. Do not infer a spokesperson, executive, device, or branded object from the story topic. Use only abstract, typographic, data-led, architectural, landscape, or non-identifying environmental imagery that is supported by the supplied copy.`}
-
+${namedPerson ? NAMED_PERSON_FIGURE_BAN : ''}
 Slide position: ${slide.position} of ${input.slides.length}
 Slide purpose: ${slide.styleArchetypeRole ?? slide.kind}
 Brand: ${clean(input.theme.brandName)}

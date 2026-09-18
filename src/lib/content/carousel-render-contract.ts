@@ -45,11 +45,36 @@ export interface CarouselSlideAssetDecision {
   matcherModel?: string
   /** Subject-gate verdict for the candidate that won this slide, or for why none did. */
   subjectGate?: { kind: string; passed: boolean; reasonCodes: string[] }
+  /**
+   * ENG-720 — the slide's subject requirement kind, on the asset so the whole-slide prompt can
+   * key its figure ban on the CONDITION (a named-person slide) rather than on one outcome of it.
+   * Present on generated and typographic fallbacks; a real photo carries `subjectGate` instead.
+   */
+  subjectKind?: CarouselSubjectKind
   /** Sanitized record of the references actually carried into the image model. */
   referenceTrace?: Array<{ index: number; label?: string; host?: string; status: string; reason?: string }>
   generationModel?: string
   generationPrompt?: string
   fellBackFrom?: Array<{ model: string; error: string }>
+  /**
+   * ENG-720 — the figure check run on a named-person slide's generated picture. `figure` means the
+   * picture was refused and the slide went text-only (`reasonCodes` carries
+   * `generated_figure_refused`); `unavailable` means the check could not run and the picture was
+   * let through, which is a fact for the record, not a pass.
+   */
+  figureCheck?: GeneratedFigureCheck
+}
+
+/**
+ * ENG-720 — is this slide about a named person with no verified photograph of them? The one
+ * predicate both painters key their figure ban on. `subjectKind` is set by `resolveAiAsset`;
+ * `exact_person_photo_unavailable` covers the fallbacks produced elsewhere (the matcher's own
+ * typographic fallback sets no kind). A real photograph of the person is never a named-person
+ * gap, whatever its gate says.
+ */
+export function isNamedPersonSlideAsset(asset: CarouselSlideAssetDecision | undefined): boolean {
+  if (!asset || asset.assetType === 'real_photo') return false
+  return asset.subjectKind === 'named_person' || asset.reasonCode === 'exact_person_photo_unavailable'
 }
 
 export interface CarouselRenderTheme {
@@ -167,3 +192,5 @@ export interface RenderedCarouselSlide {
   }>
 }
 import type { CarouselStyleProfile } from '@/lib/content/carousel-style-profile'
+import type { GeneratedFigureCheck } from '@/lib/content/generated-figure-check'
+import type { CarouselSubjectKind } from '@/lib/content/carousel-subject-requirement'

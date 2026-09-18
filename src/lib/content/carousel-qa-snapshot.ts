@@ -16,6 +16,10 @@ const ADVERSE_ASSET_REASON_CODES = new Set([
   'ai_generation_failed',
   'exact_person_photo_unavailable',
   'exact_event_photo_unavailable',
+  // ENG-720 — the generated picture drew a figure on a named-person slide and was refused; or the
+  // check that would have caught one did not run, so the picture shipped unchecked.
+  'generated_figure_refused',
+  'generated_figure_check_unavailable',
 ])
 
 const HARD_CAROUSEL_QA_REASON_CODES = new Set([

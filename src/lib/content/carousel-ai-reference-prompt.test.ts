@@ -92,6 +92,52 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).toContain('do not generate any identifiable person, face, product, product design, or logo')
     expect(prompt).toContain('Do not infer a spokesperson, executive, device, or branded object')
     expect(prompt).toContain('Use only abstract, typographic, data-led, architectural, landscape, or non-identifying environmental imagery')
+    // An ordinary no-content slide keeps the ordinary wording: the figure ban is for named-person slides.
+    expect(prompt).not.toContain('NAMED-PERSON SLIDE')
+  })
+
+  describe('ENG-720 — a named-person slide with no verified photograph bans figures on the whole slide', () => {
+    // The content step was told not to draw a figure; the whole-slide painter must not add the same
+    // silhouette one stage later from the STYLE pictures of politicians. Keyed on the CONDITION —
+    // the slide's subject requirement — not on one outcome of it.
+    const input = {
+      runId: 'run-named', contentOutputId: 'output-named', width: 1080, height: 1350,
+      slides: [{ position: 1 }],
+      theme: { brandName: 'Berita KS', background: '#000000', foreground: '#ffffff', accent: '#f97316', headingFont: 'sans', bodyFont: 'sans' },
+    } as never
+    const slideWith = (asset: Record<string, unknown>) => ({
+      position: 1, kind: 'content', headline: 'Mahkamah Rayuan tangguh rakaman keterangan', body: 'Ditangguhkan ke tarikh baharu.', asset,
+    }) as never
+    const styleOnly = { version: 1, slidePosition: 1, entries: [{ role: 'style', url: 'https://storage.example/style.png' }] }
+    const withContent = { version: 1, slidePosition: 1, entries: [{ role: 'style', url: 'https://storage.example/style.png' }, { role: 'content', url: 'https://storage.example/content.png' }] }
+
+    it('when the generated picture was refused for a figure (no CONTENT arrives)', () => {
+      const prompt = buildCarouselAiRawReferencePrompt({ input, manifest: styleOnly, slide: slideWith({ assetType: 'typographic_fallback', reasonCode: 'exact_person_photo_unavailable', reasonCodes: ['generated_figure_refused'] }) })
+      expect(prompt).toContain('NO CONTENT REFERENCE IS AVAILABLE')
+      expect(prompt).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH: do not draw any human figure at all')
+      expect(prompt).toContain('A faceless figure is still a figure')
+    })
+
+    it('when generation failed on a named-person slide (the kind says so, no outcome code does)', () => {
+      const prompt = buildCarouselAiRawReferencePrompt({ input, manifest: styleOnly, slide: slideWith({ assetType: 'typographic_fallback', reasonCode: 'ai_generation_failed', subjectKind: 'named_person' }) })
+      expect(prompt).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
+    })
+
+    it('when the generated picture passed as clear — the painter must not add a figure from STYLE', () => {
+      const prompt = buildCarouselAiRawReferencePrompt({ input, manifest: withContent, slide: slideWith({ assetType: 'ai_fallback', reasonCode: 'vision_matcher_unavailable', subjectKind: 'named_person', figureCheck: { status: 'clear', confidence: 0.8 } }) })
+      expect(prompt).not.toContain('NO CONTENT REFERENCE IS AVAILABLE')
+      expect(prompt).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
+    })
+
+    it('never on a real photograph of the person', () => {
+      const prompt = buildCarouselAiRawReferencePrompt({ input, manifest: withContent, slide: slideWith({ assetType: 'real_photo', reasonCode: 'verified_source_relevant_image', subjectGate: { kind: 'named_person', passed: true, reasonCodes: [] } }) })
+      expect(prompt).not.toContain('NAMED-PERSON SLIDE')
+    })
+
+    it('in structured mode too', () => {
+      const prompt = buildCarouselAiReferencePrompt({ input, manifest: styleOnly, slide: slideWith({ assetType: 'typographic_fallback', reasonCode: 'exact_person_photo_unavailable', subjectKind: 'named_person' }) })
+      expect(prompt).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
+    })
   })
 
   it('uses the shared fitted copy and forbids absent fields from being invented', () => {
