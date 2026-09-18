@@ -109,7 +109,7 @@ function carouselRow(carouselCopy: Row): Row {
     id: 'co1', run_id: 'r1', content: 'CAROUSEL_FORMAT', carousel_copy: carouselCopy,
     carousel_structure: { slides: SLIDES }, language: 'en',
     generated_image_urls: ['https://cdn/s1.png'], hero_image: null,
-    infographic_image: null, video_url: null, audio_file: null,
+    video_url: null, audio_file: null,
   };
 }
 
@@ -117,7 +117,7 @@ function textRow(): Row {
   return {
     id: 'co1', run_id: 'r1', content: { body: 'An ordinary article.' }, carousel_copy: null,
     carousel_structure: null, language: 'en', generated_image_urls: null, hero_image: null,
-    infographic_image: null, video_url: null, audio_file: null,
+    video_url: null, audio_file: null,
   };
 }
 
@@ -150,8 +150,6 @@ describe('the artifact names the hazard, not the shape', () => {
     const art = await loadPieceArtifact(makeClient({ content_outputs: carouselRow({ caption: CAPTION, slides: SLIDES }) }), 'co1');
     expect(art.carriesPublishableCaption).toBe(true);
     expect(art.publishableCaption).toBe(CAPTION);
-    // The old signal is still false for a carousel — which is exactly why it could not be the guard.
-    expect(art.isGraphic).toBe(false);
   });
 
   it('a caption-less carousel still CARRIES a caption slot — the hazard is the shape, the value is not', async () => {
@@ -297,30 +295,5 @@ describe('publish — the binding control, on the caption ACTUALLY being posted'
     loadResolvedRuleset.mockResolvedValueOnce(null as any);
     await expect(assertPublishAllowed(client, 'co1', 'u1', `${CAPTION}\n\n${DISCLAIMER}`))
       .rejects.toMatchObject({ code: 'caption_unscannable' });
-  });
-});
-
-describe('the graphic rules are unchanged — widening must not have loosened them', () => {
-  function graphicRow(infographic: Row): Row {
-    return {
-      id: 'co1', run_id: 'r1', content: 'INFOGRAPHIC_FORMAT', carousel_copy: null,
-      carousel_structure: null, language: 'en', generated_image_urls: null, hero_image: null,
-      infographic_image: infographic, video_url: null, audio_file: null,
-    };
-  }
-
-  it('submit still refuses a caption-less GRAPHIC — its caption is the whole published text', async () => {
-    const client = makeClient(submitRows(graphicRow({ status: 'completed' })));
-    await expect(submitForApproval(client, { pieceId: 'p1', userId: 'creator' }))
-      .rejects.toMatchObject({ code: 'graphic_caption_missing' });
-  });
-
-  it('approve still refuses a caption-less GRAPHIC, independently of submit', async () => {
-    // Regression guard. Keying approve on the caption's PRESENCE alone made this pass — the same
-    // hole an earlier auto-authoring submit created ("submit always gave it something to find"),
-    // reached from the other side. The rule needs both arms.
-    const client = makeClient(approverRows(graphicRow({ [COMPLIANCE_DISCLAIMER_KEY]: INJECTED_BLOCK })));
-    await expect(approvePiece(client, { pieceId: 'p1', userId: 'approver' }))
-      .rejects.toMatchObject({ code: 'disclaimer_invalid' });
   });
 });

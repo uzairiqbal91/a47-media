@@ -297,9 +297,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: APPROVAL_REQUIRED_MESSAGE }, { status: 400 })
     }
 
-    // Select image from owned data (infographic, hero_image for text formats, or first generated)
+    // Select image from owned data (hero_image for text formats, or first generated)
     const urls: string[] = []
-    if (owned.infographic_image?.image_url) urls.push(owned.infographic_image.image_url)
     if (
       owned.hero_image?.status === "completed" &&
       typeof owned.hero_image?.image_url === "string"

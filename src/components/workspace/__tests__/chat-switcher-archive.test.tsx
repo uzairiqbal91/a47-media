@@ -103,7 +103,7 @@ beforeEach(() => {
           id: 'co-a', title: 'Chat A piece', summary: 's', formatName: 'Social Post',
           formatCategory: 'social', reviewStatus: 'pending_review', rejectionReason: null,
           content: { body: 'x' }, carouselCopy: null, generatedImageUrls: [],
-          infographicImage: null, heroImage: null, audioFile: null, videoUrl: null, videoStatus: null,
+          heroImage: null, audioFile: null, videoUrl: null, videoStatus: null,
         }),
         { status: 200 },
       )

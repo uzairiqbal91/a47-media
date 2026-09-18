@@ -62,7 +62,7 @@ describe('format-intent (#369)', () => {
   })
 
   it('resolves image to its preset', () => {
-    expect(presetSpecNameForMediaModality('image', {})).toBe('Infographic')
+    expect(presetSpecNameForMediaModality('image', {})).toBe('Single-page carousel')
   })
 
   it('clampIntentInt: positive ints within bounds; garbage and overshoot handled', () => {

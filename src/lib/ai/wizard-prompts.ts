@@ -146,7 +146,7 @@ AUDIO: Create segments following broadcast audio structure.
 
 TEXT: Hierarchical outline. Blog: title (H1) + SEO keyword, intro (hook/stakes/preview), sections (H2/H3), conclusion + CTA, word count targets. Tweet thread: character-counted tweets with framework. Newsletter: sectioned template.
 
-GRAPHIC: Layout/slide breakdown. Single infographic: visual hierarchy, chart types, design specs. Carousel: slide-by-slide with exact text (max 20 words/slide), visual descriptions, consistency specs (color palette, typography, icon style).
+GRAPHIC: Layout/slide breakdown. Carousel: slide-by-slide with exact text (max 20 words/slide), visual descriptions, consistency specs (color palette, typography, icon style). A single-picture request is one slide.
 
 OUTPUT JSON SCHEMA:
 {

@@ -28,7 +28,7 @@ export interface ContentGenContext {
   storyboardArtifact: { id: string; content: any } | null
   lensMarkdown: string
   brandContext: string
-  /** Optional aspect ratio override (infographic only) */
+  /** Optional aspect ratio override (carried for future single-picture formats) */
   aspectRatio?: string
   /** Content language (BCP-47-ish). Threaded like aspectRatio; v1.0 emits 'en'. */
   language?: string

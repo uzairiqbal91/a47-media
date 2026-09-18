@@ -19,6 +19,7 @@ import { projectSafeEffectResult } from '@/lib/agent/durable/safe-effect-result'
 import { contentOutputIdFromValue, withSavedOutputMarker } from '@/lib/agent/pipeline-failure-notice'
 import { assertTaskNotCancelling } from '@/lib/agent/durable/cancellation'
 import { RENDER_CAROUSEL_LEASE_SECONDS } from '@/lib/agent/effects/render-carousel-lease'
+import { isCarouselRenderedModality } from '@/lib/content/format-intent'
 import {
   getAgentToolRegistration,
   type AgentToolName,
@@ -828,7 +829,7 @@ export async function executeAgentEffectCommand(
     // wider lease is strictly this one carousel operation: the default is right for the rest.
     ...(command.toolName === 'generate_full_pipeline'
       && command.operationKey === 'render-carousel'
-      && args.modality === 'carousel'
+      && isCarouselRenderedModality(typeof args.modality === 'string' ? args.modality : undefined)
       ? { leaseSeconds: RENDER_CAROUSEL_LEASE_SECONDS }
       : {}),
     // ENG-83 — the same shape, for the same reason. `watch_video` used to be one Gemini call on a

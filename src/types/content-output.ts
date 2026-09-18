@@ -31,12 +31,6 @@ export interface ContentOutputDetails {
     render_metadata?: ({ qa_snapshot?: CarouselQaSnapshot } & Record<string, unknown>)
   } | null
   carousel_structure?: Record<string, unknown> | null
-  /** `caption` is the graphic's post text (ENG-179 R9) — `extractBestText` reads it, because
-   *  `content` is only the `'INFOGRAPHIC_FORMAT'` discriminator. Deliberately a narrow structural
-   *  subset of `InfographicImageMetadata` rather than that type itself: this shape is what publish
-   *  surfaces actually consume, and requiring its `news_id` / `artifact_id` here would force every
-   *  caller and fixture to supply fields none of them read. */
-  infographic_image?: { image_url?: string; caption?: string | null } | null
   generated_image_urls?: string[] | null
   render_variants?: CarouselRenderVariant[]
   hero_image?: { status?: string; image_url?: string } | null

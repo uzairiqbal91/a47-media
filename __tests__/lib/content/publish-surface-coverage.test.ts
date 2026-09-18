@@ -505,7 +505,7 @@ describe('social/post aggregator route — source gate (Instagram / non-delegate
   // The route re-derives the format/platform matrix server-side BEFORE the source gate
   // (ENG-89), reading runs.format_specs. Without a runs row that resolves to an
   // Instagram-eligible format, every request 422s on format eligibility and never reaches
-  // the ENG-90 gate these tests exist to protect. Stub `runs` as a graphic::Infographic
+  // the ENG-90 gate these tests exist to protect. Stub `runs` as a graphic::Single-page carousel
   // run (-> instagram/single_image) and `social_connections` as absent, so the route stops
   // at "not connected" only AFTER both gates have run.
   function socialService() {
@@ -517,7 +517,7 @@ describe('social/post aggregator route — source gate (Instagram / non-delegate
         b.is = () => b
         const row =
           table === 'runs'
-            ? { format_specs: { format: 'graphic', spec_name: 'Infographic' } }
+            ? { format_specs: { format: 'graphic', spec_name: 'Single-page carousel' } }
             : null
         b.single = async () => ({ data: row, error: null })
         b.maybeSingle = async () => ({ data: row, error: null })
@@ -587,7 +587,7 @@ describe('social/post — "Include sources" opt-out (ENG-90 / operator choice)',
     })
   }
 
-  // Same graphic::Infographic run as above, but WITH a connected account — the opt-out is applied
+  // Same graphic::Single-page carousel run as above, but WITH a connected account — the opt-out is applied
   // before the connection lookup, and a 400 there would stop the request short of the observable.
   function connectedService() {
     return {
@@ -598,7 +598,7 @@ describe('social/post — "Include sources" opt-out (ENG-90 / operator choice)',
         b.is = () => b
         const row =
           table === 'runs'
-            ? { format_specs: { format: 'graphic', spec_name: 'Infographic' } }
+            ? { format_specs: { format: 'graphic', spec_name: 'Single-page carousel' } }
             : table === 'social_connections'
               ? { postforme_account_id: 'pfm-1' }
               : null

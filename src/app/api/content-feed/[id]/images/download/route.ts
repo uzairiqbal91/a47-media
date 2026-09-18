@@ -13,7 +13,7 @@ import {
 
 export const maxDuration = 60
 
-const IMAGE_KINDS = new Set<OutputImageKind>(['hero', 'infographic', 'carousel'])
+const IMAGE_KINDS = new Set<OutputImageKind>(['hero', 'carousel'])
 
 function errorResponse(error: unknown): NextResponse {
   if (isOutputImageDownloadError(error)) {
@@ -85,8 +85,6 @@ export async function GET(
     let suffix: string
     if (kind === 'hero') {
       suffix = 'hero'
-    } else if (kind === 'infographic') {
-      suffix = 'graphic'
     } else {
       suffix = `slide-${String(asset.position ?? position).padStart(2, '0')}`
     }

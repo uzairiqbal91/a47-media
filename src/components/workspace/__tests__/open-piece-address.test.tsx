@@ -48,7 +48,7 @@ beforeEach(() => {
         reviewStatus: 'pending_review', rejectionReason: null,
         content: { body: 'One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.' },
         carouselCopy: null, carouselQa: null, generatedImageUrls: [], renderVariants: [],
-        infographicImage: null, audioFile: null, videoUrl: null, videoStatus: null,
+        audioFile: null, videoUrl: null, videoStatus: null,
         createdAt: '2026-08-29T00:00:00Z', guidelineVerdict: null,
       }), { status: 200 })
     }

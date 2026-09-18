@@ -24,7 +24,6 @@ function detailResponse(content: unknown) {
     carouselQa: null,
     generatedImageUrls: [],
     renderVariants: [] as CarouselRenderVariant[],
-    infographicImage: null,
     heroImage: null,
     audioFile: null,
     videoUrl: null,
@@ -257,42 +256,6 @@ describe('ContentDetailPanel carousel review', () => {
     expect(anchor?.download).toBe('test-article-hero.png')
   })
 
-  it('downloads an infographic through the authorized endpoint', async () => {
-    const detail = {
-      ...detailResponse({}),
-      formatName: 'Infographic',
-      formatCategory: 'infographic',
-      infographicImage: {
-        image_url: 'https://example.com/graphic.png',
-        status: 'ready',
-        caption: null,
-        error: null,
-      },
-    }
-    const fetchMock = vi.fn(async (url: string) => {
-      if (url === '/api/content-feed/co-1/detail') {
-        return new Response(JSON.stringify(detail), { status: 200 })
-      }
-      if (url === '/api/content-feed/co-1/images/download?kind=infographic') {
-        return new Response('graphic-bytes', {
-          status: 200,
-          headers: { 'content-disposition': 'attachment; filename="test-article-graphic.png"' },
-        })
-      }
-      return new Response(null, { status: 404 })
-    })
-    global.fetch = fetchMock as unknown as typeof fetch
-    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:graphic')
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
-
-    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Download graphic' }))
-
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
-      '/api/content-feed/co-1/images/download?kind=infographic',
-      { headers: { Accept: 'application/octet-stream' } },
-    ))
-  })
 
   it('downloads selected slides, alternate slides, and the complete selected carousel ZIP', async () => {
     const detail = carouselDetailResponse()

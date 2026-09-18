@@ -340,10 +340,9 @@ describe('U6 — the carousel seam filters before slot-aware copy fitting, under
 
 describe('U7 — the storyboard seam filters before the artifacts row is written', () => {
   it('filters BEFORE the artifacts insert, so the persisted graphic_structure is the filtered one', () => {
-    // The graphics queue re-reads that row out of band to letter the image; filtering an in-memory
-    // storyboard later would reach the derived caption and never the on-image copy.
+    // The writer re-reads that row for its copy pass; filtering an in-memory storyboard later would
+    // never reach what was persisted.
     expect(firstIndex("seam: 'graphic-storyboard'")).toBeLessThan(firstIndex("artifact_type: 'storyboard'"))
-    expect(firstIndex('sanitizeGraphicStoryboardQuestions')).toBeLessThan(firstIndex("artifact_type: 'storyboard'"))
     expect(PIPELINE).not.toMatch(/seam: 'graphic-storyboard'[\s\S]{0,900}lensConstraints/)
   })
 

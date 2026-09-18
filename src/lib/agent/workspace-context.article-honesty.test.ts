@@ -180,12 +180,12 @@ describe('agent system prompt — article + failure honesty (ENG-314 U1)', () =>
     expect(rule).toMatch(/not a correction|is not evidence/i)
   })
 
-  it('sits in the Important rules block beside VIDEO/GRAPHICS HONESTY (R4 house style)', async () => {
+  it('sits in the Important rules block beside VIDEO HONESTY (R4 house style)', async () => {
     const prompt = await buildAgentSystemPrompt(WORKSPACE_ID, ACTOR_ID, makeClient())
 
     const important = prompt.indexOf('## Important rules:')
     expect(important).toBeGreaterThan(-1)
-    for (const label of ['GRAPHICS HONESTY', 'VIDEO HONESTY', 'ARTICLE HONESTY', 'FAILURE HONESTY', 'AUTHORSHIP HONESTY']) {
+    for (const label of ['VIDEO HONESTY', 'ARTICLE HONESTY', 'FAILURE HONESTY', 'AUTHORSHIP HONESTY']) {
       expect(prompt.indexOf(`- ${label}:`)).toBeGreaterThan(important)
     }
   })

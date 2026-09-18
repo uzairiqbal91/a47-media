@@ -39,6 +39,7 @@ import {
   extractSlideCountFromDescription,
   isTextKind,
   isCarouselFidelityMode,
+  isCarouselRenderedModality,
   DEFAULT_CAROUSEL_RENDER_METHOD,
   type FormatIntent,
 } from '@/lib/content/format-intent'
@@ -74,7 +75,6 @@ import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
 import { lengthOverrideFields } from './length-override-notice'
-import { graphicQueuedHonestyFields } from './graphic-queued-honesty'
 import { recencyWindowFields, recordRecencyWidening } from './recency-window-fields'
 import { recordSourceQualityDrops, sourceQualityFields } from './source-quality-fields'
 import {
@@ -1731,9 +1731,9 @@ async function executeGenerateFullPipeline(
   // and describes the exact format the operator asked for. We no longer match
   // a free string against 22 fixed specs (which collapsed every text request to
   // the 40-220 word "Text Post"). Backward-compat: older callers/tests may still
-  // pass `format` — treat it as the modality ('infographic' → 'image').
+  // pass `format` — treat it as the modality.
   const rawModality = String(args.modality ?? args.format ?? '').toLowerCase()
-  const modality = rawModality === 'infographic' ? 'image' : rawModality
+  const modality = rawModality
 
   // Video is NOT a modality of this pipeline (it has no render leg — it would emit a storyboard/script
   // as text and stop, which the model then mis-reports as a finished video). Redirect prescriptively to
@@ -1784,7 +1784,11 @@ async function executeGenerateFullPipeline(
   // the flag forgotten is the QA-022 shape again; the words count, and they also supply the count
   // when none was stated (a single card is two slides by definition).
   const singleCardWords = modality === 'carousel' && descriptionAsksForSingleCard(formatDescription)
-  const explicitSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
+  // ENG-708 — a single picture is exactly one slide through the carousel painter (see the durable
+  // handler's prepare stage, which this executor mirrors).
+  const explicitSlides = modality === 'image'
+    ? 1
+    : clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
   // An explicit one-slide count outranks the phrase: a model that says "single card" about a
   // one-image ask but sends target_slides 1 has told us the count it meant, and turning that
   // into a refusal only nudges it into the two-slide card the operator did not ask for.
@@ -1800,7 +1804,9 @@ async function executeGenerateFullPipeline(
     : undefined
   const carouselStyleMismatchAcknowledged = args.acknowledge_style_count_mismatch === true
   // Keep the legacy executor aligned with the durable workflow executor and the render UI.
-  const carouselRenderMethod = modality === 'carousel' ? DEFAULT_CAROUSEL_RENDER_METHOD : undefined
+  const carouselRenderMethod = isCarouselRenderedModality(modality)
+    ? DEFAULT_CAROUSEL_RENDER_METHOD
+    : undefined
 
   if (
     modality === 'carousel'
@@ -1924,7 +1930,7 @@ async function executeGenerateFullPipeline(
         ? { carouselStyleMismatchAcknowledged: true }
         : {}),
       ...(endCard ? { endCard: true as const } : {}),
-      ...(modality === 'carousel' && carouselRenderMethod ? { carouselRenderMethod } : {}),
+      ...(carouselRenderMethod ? { carouselRenderMethod } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }
   }
@@ -2061,7 +2067,6 @@ async function executeGenerateFullPipeline(
       // both, the queued-graphic honesty note is the more urgent one to survive. The
       // `lengthOverride` object has its own key and survives either way.
       ...lengthOverrideFields(contentResult.lengthOverride),
-      ...(contentResult.isGraphicQueued ? graphicQueuedHonestyFields() : {}),
       // ENG-334 (R5): same idea, same style — when the server used a different article from the one
       // the arguments named, the model reads it as a field, not as prose it might compress away.
       ...(articleResolution.rescue ? articleIdRescueFields(articleResolution.rescue) : {}),

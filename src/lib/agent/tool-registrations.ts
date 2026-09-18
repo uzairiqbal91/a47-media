@@ -264,7 +264,7 @@ const currentPipelineInputSchema = z.preprocess(
   z.object({
     ...currentPipelineInputShape,
     modality: z.enum(['text', 'carousel', 'audio', 'image']).describe(
-      'Which generation machinery runs. Exactly one of: "text" (ANY written form — article, script, caption, poem, newsletter, thread), "carousel" (one or more square social slides — a one-slide post is "carousel" with target_slides 1; a "single card" is "carousel" with target_slides 2 and end_card true), "image" (the standalone tall 9:16 infographic, a different renderer — never for a one-slide social post), "audio" (podcast/voice piece). "article" is NOT a modality — it is a text_kind. This tool never produces a video file.',
+      'Which generation machinery runs. Exactly one of: "text" (ANY written form — article, script, caption, poem, newsletter, thread), "carousel" (one or more square social slides — a one-slide post is "carousel" with target_slides 1; a "single card" is "carousel" with target_slides 2 and end_card true), "image" (a standalone single picture such as an infographic — currently produced as one carousel-style slide; never with target_slides or end_card), "audio" (podcast/voice piece). "article" is NOT a modality — it is a text_kind. This tool never produces a video file.',
     ),
     text_kind: pipelineTextKind.optional(),
   })
@@ -537,7 +537,7 @@ export function createAgentToolRegistry(
       // has to guess at from a nameless rejection.
       description:
         'Generate content from an article through the full pipeline. THE FORM, IN FULL:\n'
-        + '- modality (REQUIRED) — exactly one of "text" | "carousel" | "image" | "audio". "text" is ANY written form (article, script, caption, poem, newsletter, thread); "carousel" is one or more square social slides — a one-slide post is "carousel" with target_slides 1, and a "single card" is "carousel" with target_slides 2 and end_card true (the card, then the brand end card); "image" is the standalone tall 9:16 infographic, a different renderer that never serves a one-slide social post; "audio" is a podcast/voice piece.\n'
+        + '- modality (REQUIRED) — exactly one of "text" | "carousel" | "image" | "audio". "text" is ANY written form (article, script, caption, poem, newsletter, thread); "carousel" is one or more square social slides — a one-slide post is "carousel" with target_slides 1, and a "single card" is "carousel" with target_slides 2 and end_card true (the card, then the brand end card); "image" is a standalone single picture such as an infographic, currently produced as one carousel-style slide (no target_slides, no end_card); "audio" is a podcast/voice piece.\n'
         + '- text_kind — when modality is "text" you MUST also pass text_kind: "article" | "non_article". "article" is a text_kind, NEVER a modality.\n'
         + '- format_description (REQUIRED) — WHAT to produce, in your words, as specifically as the operator expressed it.\n'
         + '- instructions (optional) — HOW to write it: the angle, tone, structure, hook, reading level and length guidance, in the operator\'s own terms. There is NO separate angle parameter; craft direction goes here.\n'
@@ -746,7 +746,7 @@ export function createAgentToolRegistry(
       inputSchema: z.object({
         status: z.enum(['all', 'draft', 'pending_review', 'approved', 'rejected', 'published']).optional()
           .describe('Filter by review status. Default: all.'),
-        format: z.enum(['all', 'carousel', 'video', 'text', 'audio', 'infographic']).optional()
+        format: z.enum(['all', 'carousel', 'video', 'text', 'audio']).optional()
           .describe('Filter by content format. Default: all.'),
         limit: z.number().int().min(1).max(10).optional().describe('Max items to return (1-10). Default: 10.'),
       }),

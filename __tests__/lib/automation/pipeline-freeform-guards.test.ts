@@ -91,23 +91,8 @@ describe('generateContentForRun free-form guards (#369)', () => {
     expect(storyboardBody).toMatch(/const storyboardIntent = readFormatIntent\(run\.metadata\)/)
   })
 
-  it('the infographic storyboard gates confirmed constraints on the same image modality as content', () => {
-    const storyboardBody = functionBody(src, 'generateStoryboardForRun')
-    expect(storyboardBody).toMatch(/isInfographicStoryboard\s*=\s*storyboardModality/)
-    expect(storyboardBody).toMatch(/storyboardModality === 'image'/)
-    expect(storyboardBody).toMatch(/format\.spec_name === 'Infographic'/)
-    expect(storyboardBody).toContain(
-      'graphicStoryboardLensPrompt(lensMarkdown, storyboardConstraints, isInfographicStoryboard)',
-    )
-    expect(storyboardBody).not.toContain('lensConstraints')
-    expect(storyboardBody).toContain('sanitizeGraphicStoryboardQuestions')
-    expect(storyboardBody).toContain('shouldSanitizeGraphicQuestions(storyboardConstraints)')
-    expect(storyboardBody).not.toContain('enforceConstraints(')
-  })
-
   it('each modality flag is intent-guarded AND retains the legacy fallback', () => {
     // Every guard must be `m ? <modality check> : <the original spec_name/format expression>`.
-    expect(body).toMatch(/isInfographicFormat\s*=\s*m\s*\?[^\n]*format\.spec_name === 'Infographic'/)
     expect(body).toMatch(/isCarouselFormat\s*=\s*m\s*\?[^\n]*CAROUSEL_FORMATS\.includes\(format\.spec_name\)/)
     expect(body).toMatch(/isAudioFormat\s*=\s*m\s*\?[^\n]*format\.format === 'audio'/)
     expect(body).toMatch(/isTextFormat\s*=\s*m\s*\?[^\n]*format\.format \|\| ''/)
