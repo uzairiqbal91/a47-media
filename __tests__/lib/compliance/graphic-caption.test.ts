@@ -1,17 +1,13 @@
 /**
- * ENG-185 — the pure helpers behind a graphic's disclaimer-bearing caption.
+ * ENG-185 / ENG-451 — the pure helpers behind a disclaimer-bearing caption.
  */
 import { describe, expect, it } from 'vitest';
 import {
   captionCarriesDisclaimers,
   composeDisclosedCaption,
-  graphicCaption,
-  graphicScanContent,
-  isGraphicContent,
-  mergeGraphicScanContent,
   stripDisclaimerTexts,
 } from '@/lib/compliance/graphic-caption';
-import { COMPLIANCE_DISCLAIMER_KEY, type DisclaimerBlock } from '@/lib/compliance/disclaimers';
+import type { DisclaimerBlock } from '@/lib/compliance/disclaimers';
 import type { ComplianceRule } from '@/lib/compliance/ruleset';
 
 const DISCLAIMER = 'Capital at risk.';
@@ -32,74 +28,6 @@ function block(...texts: string[]): DisclaimerBlock {
     contentHash: 'h',
   };
 }
-
-describe('isGraphicContent', () => {
-  it('recognises the sentinel, with or without stray whitespace', () => {
-    expect(isGraphicContent('INFOGRAPHIC_FORMAT')).toBe(true);
-    expect(isGraphicContent('  INFOGRAPHIC_FORMAT ')).toBe(true);
-  });
-  it('is false for the carousel sentinel, prose, and structured content', () => {
-    expect(isGraphicContent('CAROUSEL_FORMAT')).toBe(false);
-    expect(isGraphicContent('an article about infographic_format')).toBe(false);
-    expect(isGraphicContent({ body: 'x' })).toBe(false);
-    expect(isGraphicContent(null)).toBe(false);
-  });
-});
-
-describe('graphicCaption', () => {
-  it('returns the caption, or null when it is absent/blank/not a string', () => {
-    expect(graphicCaption({ caption: 'hi' })).toBe('hi');
-    expect(graphicCaption({ caption: '   ' })).toBeNull();
-    expect(graphicCaption({ caption: 42 })).toBeNull();
-    expect(graphicCaption({})).toBeNull();
-    expect(graphicCaption(null)).toBeNull();
-  });
-});
-
-describe('graphicScanContent', () => {
-  it('projects to the caption alone — machine fields never reach the checker', () => {
-    const scan = graphicScanContent({
-      caption: 'hi',
-      prompt_used: 'guaranteed returns, cinematic',
-      image_url: 'https://cdn/x.png',
-      model: 'seedream',
-    });
-    expect(scan).toEqual({ caption: 'hi' });
-  });
-
-  it('carries an existing disclaimer block through so it can be validated', () => {
-    const b = block(DISCLAIMER);
-    expect(graphicScanContent({ caption: 'hi', [COMPLIANCE_DISCLAIMER_KEY]: b })[COMPLIANCE_DISCLAIMER_KEY]).toEqual(b);
-  });
-});
-
-describe('mergeGraphicScanContent', () => {
-  it('writes only the two keys the gate owns and preserves the rest', () => {
-    const merged = mergeGraphicScanContent(
-      { caption: 'old', status: 'completed', image_url: 'u', attempts: 3, news_id: 'n1' },
-      { caption: 'new', [COMPLIANCE_DISCLAIMER_KEY]: block(DISCLAIMER) },
-    );
-    expect(merged).toMatchObject({ caption: 'new', status: 'completed', image_url: 'u', attempts: 3, news_id: 'n1' });
-    expect(merged[COMPLIANCE_DISCLAIMER_KEY]).toBeDefined();
-  });
-
-  it('leaves the caption alone when the update does not mention it', () => {
-    expect(mergeGraphicScanContent({ caption: 'keep' }, {}).caption).toBe('keep');
-  });
-
-  it('drops the block when the update clears it, rather than leaving a stale one', () => {
-    const merged = mergeGraphicScanContent(
-      { caption: 'c', [COMPLIANCE_DISCLAIMER_KEY]: block(DISCLAIMER) },
-      { caption: 'c', [COMPLIANCE_DISCLAIMER_KEY]: null },
-    );
-    expect(merged).not.toHaveProperty(COMPLIANCE_DISCLAIMER_KEY);
-  });
-
-  it('survives a null/garbage current value', () => {
-    expect(mergeGraphicScanContent(null, { caption: 'c' })).toEqual({ caption: 'c' });
-    expect(mergeGraphicScanContent('not an object', { caption: 'c' })).toEqual({ caption: 'c' });
-  });
-});
 
 describe('captionCarriesDisclaimers', () => {
   it('passes when nothing is required', () => {

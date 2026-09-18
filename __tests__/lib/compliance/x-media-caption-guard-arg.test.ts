@@ -28,8 +28,9 @@ vi.mock('@/lib/social/verify-ownership', () => ({
     client_workspace_id: 'ws1',
     sources: [],
     content_class: 'creative',
-    content: 'INFOGRAPHIC_FORMAT',
-    infographic_image: { image_url: 'https://cdn.example/g.png', caption: 'stored' },
+    content: 'CAROUSEL_FORMAT',
+    carousel_copy: { caption: 'stored', slides: [] },
+    generated_image_urls: ['https://cdn.example/g.png'],
   }),
   blockedByApprovalGate: async () => ({ blocked: null }),
 }))

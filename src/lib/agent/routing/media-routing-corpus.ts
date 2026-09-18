@@ -36,7 +36,7 @@ export const MEDIA_ROUTING_CORPUS: MediaRoutingCorpus = {
     },
     {
       id: 'single-infographic',
-      description: 'One infographic routes to the existing image modality.',
+      description: 'One infographic routes to the image modality — a Graphic (ENG-708).',
       tags: ['clear'],
       conversation: [{ role: 'user', content: 'Create one infographic with the key numbers.' }],
       input: { subject: 'Show the key numbers.', singleGraphicRequested: true },
@@ -45,6 +45,45 @@ export const MEDIA_ROUTING_CORPUS: MediaRoutingCorpus = {
         toolName: 'generate_full_pipeline',
         clarificationRequired: false,
         requiredReasonCodes: ['single_graphic_requested'],
+      },
+    },
+    {
+      id: 'flow-diagram',
+      description: 'A diagram is one picture — a Graphic, never a carousel (ENG-708).',
+      tags: ['clear'],
+      conversation: [{ role: 'user', content: 'Create a flow diagram that shows how interest rates work.' }],
+      input: { subject: 'How interest rates work.', singleGraphicRequested: true },
+      expected: {
+        acceptableRoutes: ['image'],
+        toolName: 'generate_full_pipeline',
+        clarificationRequired: false,
+        requiredReasonCodes: ['single_graphic_requested'],
+      },
+    },
+    {
+      id: 'wordless-cover',
+      description: 'A single cover image with no words is a Graphic (ENG-708).',
+      tags: ['clear'],
+      conversation: [{ role: 'user', content: 'I want a single cover image that describes the story — no words.' }],
+      input: { subject: 'The corruption story.', singleGraphicRequested: true },
+      expected: {
+        acceptableRoutes: ['image'],
+        toolName: 'generate_full_pipeline',
+        clarificationRequired: false,
+        requiredReasonCodes: ['single_graphic_requested'],
+      },
+    },
+    {
+      id: 'one-slide-carousel',
+      description: 'An explicit "1-slide carousel" keeps the carousel vocabulary the operator used (ENG-708).',
+      tags: ['clear', 'format_confusion'],
+      conversation: [{ role: 'user', content: 'Make a 1-slide carousel about this.' }],
+      input: { subject: 'This story.', targetSlides: 1 },
+      expected: {
+        acceptableRoutes: ['carousel'],
+        toolName: 'generate_full_pipeline',
+        clarificationRequired: false,
+        requiredReasonCodes: ['multi_slide_requested'],
       },
     },
     {
@@ -200,9 +239,9 @@ export const MEDIA_ROUTING_CORPUS: MediaRoutingCorpus = {
     },
     {
       id: 'conflicting-image-carousel',
-      description: 'Conflicting one-image and multi-slide signals require clarification.',
+      description: 'Conflicting one-picture and multi-slide signals require clarification.',
       tags: ['ambiguous', 'format_confusion'],
-      conversation: [{ role: 'user', content: 'Make one image carousel with several slides.' }],
+      conversation: [{ role: 'user', content: 'Make one picture as a carousel with several slides.' }],
       input: {
         subject: 'Show the announcement.',
         multiSlideRequested: true,

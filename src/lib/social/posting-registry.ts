@@ -98,8 +98,8 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
   // Graphic: Single-page carousel (treated as single image)
   'graphic::Single-page carousel': [],
 
-  // Graphic: Infographic (single image)
-  'graphic::Infographic': [],
+  // Graphic: Graphic — one picture of any kind (ENG-708); stored like a 1-slide carousel
+  'graphic::Graphic': [],
 
   // Text formats → X thread + LinkedIn text
   'text': [], // fallback for any text spec (e.g. Tweet Thread 3, Tweet Thread 5) not listed below
@@ -116,8 +116,7 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
  */
 ;(function hydrateGraphicAndTextEntries() {
   const hasSingleImage = (o: ContentOutputDetails) =>
-    !!(o.infographic_image?.image_url) ||
-    (Array.isArray(o.generated_image_urls) && o.generated_image_urls.length === 1)
+    Array.isArray(o.generated_image_urls) && o.generated_image_urls.length === 1
 
   /** True when output has one image (incl. hero_image for text formats like LinkedIn Post). */
   const hasSingleImageIncludingHero = (o: ContentOutputDetails) =>
@@ -164,7 +163,7 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
   const singleImageKeys = [
     'graphic::Quote Card',
     'graphic::Single-page carousel',
-    'graphic::Infographic',
+    'graphic::Graphic',
   ] as const
   for (const key of singleImageKeys) {
     POSTING_REGISTRY[key] = [

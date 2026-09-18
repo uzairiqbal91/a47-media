@@ -15,6 +15,8 @@ import {
   type CarouselSemanticPalette,
 } from '@/lib/content/carousel-semantic-palette'
 import {
+  MAX_OBSERVED_RUN_CHARS,
+  MAX_OBSERVED_TEXT_CHARS,
   referenceBackgroundTreatmentSchema,
   referenceCarouselAnalysisSchema,
 } from '@/lib/content/eval/carousel-reference-analysis'
@@ -205,7 +207,7 @@ export const carouselTextColorSemanticsSchema = z.object({
   confidence: z.number().min(0).max(1),
   /** Pixel evidence only. These words are retained for audit and never reused as copy. */
   observedRuns: z.array(z.object({
-    text: z.string().min(1).max(300),
+    text: z.string().min(1).max(MAX_OBSERVED_RUN_CHARS),
     color: z.string().regex(/^#[0-9a-f]{6}$/i),
     role: z.enum(['base', 'emphasis']),
   })).max(16).default([]),
@@ -340,7 +342,7 @@ const carouselReferenceSemanticElementSchema = z.object({
   ]),
   intent: z.enum(['identify', 'inform', 'qualify', 'promote', 'act', 'attribute']).optional(),
   entityType: z.enum(['person', 'organization', 'product', 'event', 'place']).optional(),
-  observedText: z.string().max(500).optional(),
+  observedText: z.string().max(MAX_OBSERVED_TEXT_CHARS).optional(),
   canonicalValue: z.string().max(300).optional(),
   relations: z.array(z.object({
     type: z.enum([
@@ -1608,7 +1610,12 @@ export async function analyzeCarouselStyleReferenceBuffers(
         // this file's own sanitizer records its mis-measurements ("full bleed", neon #00ff00).
         {
           temperature: 0,
-          maxTokens: 5000,
+          // 12000, not 5000: `gemini-3.8-flash` spends 900–2,300 of the budget thinking before it
+          // writes, and the profile grows one referenceSequence entry per slide. Measured on prod
+          // 2026-09-16: a 3-image selection returned 4,890 of 5,000; a 5-slide Instagram carousel
+          // stopped at 4,900 with finish_reason `length`, so every carousel scan ≥5 slides failed
+          // with "Editable layout analysis failed". ~150 tok/s keeps 12k inside the timeout.
+          maxTokens: 12000,
           timeout: 180_000,
           model: GEMINI_FLASH_LATEST_MODEL,
           responseFormat: { type: 'json_object' },
@@ -1789,8 +1796,9 @@ export async function resolveCarouselStyleProfile(
         // Explicit Gemini for measurement — see the sibling call above.
         {
           temperature: 0,
-          maxTokens: 5000,
-          timeout: 120_000,
+          // Same budget and reason as the sibling measurement call above (2026-09-16).
+          maxTokens: 12000,
+          timeout: 180_000,
           model: GEMINI_FLASH_LATEST_MODEL,
           responseFormat: { type: 'json_object' },
         },
@@ -1980,7 +1988,10 @@ export async function resolveCarouselStyleProfile(
         )
       if (selectionIsCurrent && assignmentsAreCurrent) {
         const profileForCache = withWebsitePaletteEvidence(profile, latestVisual)
-        const { error: cacheError } = await serviceClient
+        // The database strips a switched-off picture from whatever is written here (ENG-705,
+        // migration 20260917_03) and drops the profile with it; the row that comes back says
+        // whether the cache landed.
+        const { data: cachedRows, error: cacheError } = await serviceClient
           .from('brand_kits')
           .update({
             visual_identity: {
@@ -1990,8 +2001,10 @@ export async function resolveCarouselStyleProfile(
             updated_at: new Date().toISOString(),
           })
           .eq('client_workspace_id', identity.workspaceId)
+          .select('visual_identity')
         if (cacheError) throw cacheError
-        cacheApplied = true
+        const cachedIdentity = ((cachedRows ?? []) as Array<{ visual_identity?: Record<string, unknown> | null }>)[0]?.visual_identity
+        cacheApplied = Boolean(cachedIdentity?.carousel_style_profile)
       }
     } catch (error) {
       console.warn('[carousel-style] profile cache failed:', error)
@@ -2341,6 +2354,9 @@ export async function loadSelectedStyleReferenceUrls(
   serviceClient: SupabaseClient,
 ): Promise<string[]> {
   if (selectedIds.length === 0) return []
+  // No usability filter here: every consumer indexes these URLs by position against
+  // `selectedIds`, so a shorter list silently misroutes the cover and the sequence. ENG-705's rule
+  // ("switched off for AI cannot be selected") is held by every WRITER of the selection instead.
   const { data } = await serviceClient
     .from('brand_kit_assets')
     .select('id, storage_path')

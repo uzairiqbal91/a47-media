@@ -68,6 +68,7 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
       },
     })),
     waitForOperatorAnswers: vi.fn(async () => ({ outcome: 'received' as const, inputId })),
+    releaseAskedUrls: vi.fn(async () => 0),
     acquireComputeSlot: vi.fn(async () => true),
     releaseComputeSlot: vi.fn(async () => true),
     executeLocalTool: vi.fn(async () => ({ success: true, data: {} })),
@@ -258,6 +259,7 @@ describe('ask_operator durable wait', () => {
           optionAnswers: 1,
           freeTextAnswers: 1,
           skippedAnswers: 0,
+          askedUrlsReleased: 0,
         },
       }),
     }))
@@ -448,5 +450,74 @@ describe('ask_operator durable wait', () => {
       success: true,
       data: { answers: 'Do the regulatory one, short.', skipped: false },
     })
+    // ENG-573 — a prose answer releases the asked links exactly as a structured one does.
+    expect(deps.releaseAskedUrls).toHaveBeenCalledWith(taskId, workspaceId)
+  })
+
+  // ENG-573 — the durable research handler now refuses an `asked` URL. `ask_operator` pauses the
+  // SAME turn, so unless the answer releases the link, the research the operator just approved is
+  // refused for the rest of the turn. Released on an answer; never on an expiry.
+  it('releases the asked links once the operator has answered, before the model gets the answers', async () => {
+    const order: string[] = []
+    const capture: { result?: unknown } = {}
+    const deps = runtime({
+      closeQuestionSet: vi.fn(async () => {
+        order.push('close')
+        return {}
+      }),
+      releaseAskedUrls: vi.fn(async () => {
+        order.push('release')
+        return 1
+      }),
+    })
+    deps.runAgentStream = streamThatAsks(capture)
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    expect(deps.releaseAskedUrls).toHaveBeenCalledWith(taskId, workspaceId)
+    expect(order).toEqual(['close', 'release'])
+    expect(capture.result).toMatchObject({ success: true })
+  })
+
+  it('does not release the asked links when nobody answered', async () => {
+    const capture: { result?: unknown } = {}
+    const deps = runtime({
+      waitForOperatorAnswers: vi.fn(async () => ({ outcome: 'expired' as const })),
+    })
+    deps.runAgentStream = streamThatAsks(capture, { swallow: true })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).rejects.toThrow(/No answer/)
+
+    expect(deps.releaseAskedUrls).not.toHaveBeenCalled()
+  })
+
+  it('does not release the asked links on an empty reply — that is not an answer', async () => {
+    const capture: { result?: unknown } = {}
+    const deps = runtime({
+      loadTaskInput: vi.fn(async () => ({
+        wait_sequence: 1,
+        content: { message: '   ' },
+      })),
+    })
+    deps.runAgentStream = streamThatAsks(capture)
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    expect(capture.result).toEqual({ success: false, error: 'The reply carried no answer.' })
+    expect(deps.releaseAskedUrls).not.toHaveBeenCalled()
+  })
+
+  it('records how many links the answer released, in the same count-only event', async () => {
+    const deps = runtime({ releaseAskedUrls: vi.fn(async () => 2) })
+    deps.runAgentStream = streamThatAsks({})
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    expect(deps.appendEvent).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: 'clarifying_answered',
+      metadata: expect.objectContaining({
+        clarifyingAsk: expect.objectContaining({ askedUrlsReleased: 2 }),
+      }),
+    }))
   })
 })

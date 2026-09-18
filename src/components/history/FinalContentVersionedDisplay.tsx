@@ -25,7 +25,6 @@ function getContentText(version: ContentOutput | null): string {
   if (typeof version.content === 'string') return version.content
   if (version.content?.body) return version.content.body
   if (version.content?.text) return version.content.text
-  if (version.infographic_image) return `Infographic version ${version.version_number}`
   if (version.video_url) return `Video version ${version.version_number}`
   return JSON.stringify(version.content, null, 2)
 }
@@ -33,7 +32,6 @@ function getContentText(version: ContentOutput | null): string {
 function hasDisplayableContent(version: ContentOutput | null): boolean {
   if (!version) return false
   const isCarouselFormat = !!(version.carousel_structure || version.carousel_copy)
-  if (version.infographic_image) return true
   if (isCarouselFormat) return true // Show carousel structure/copy even without rendered images
   return !isCarouselFormat && !!version.content && version.video_status !== 'completed'
 }
@@ -264,7 +262,6 @@ export function FinalContentVersionedDisplay({
         {hasDisplayableContent(selectedVersion) && (
           <FinalContentDisplay
             contentData={selectedVersion.content}
-            infographicImage={selectedVersion.infographic_image || null}
             carouselStructure={selectedVersion.carousel_structure || null}
             carouselCopy={selectedVersion.carousel_copy || null}
             generatedImageUrls={selectedVersion.generated_image_urls || null}

@@ -11,7 +11,6 @@ const mocks = vi.hoisted(() => ({
     title: 'Launch story',
     carouselCopy: null,
     generatedImageUrls: [],
-    infographicImage: null,
     heroImage: null,
   },
   createClient: vi.fn(),

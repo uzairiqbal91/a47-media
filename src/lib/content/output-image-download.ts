@@ -6,9 +6,9 @@ export const MAX_DOWNLOAD_IMAGE_BYTES = 20 * 1024 * 1024
 export const MAX_CAROUSEL_DOWNLOAD_SLIDES = 30
 export const MAX_CAROUSEL_DOWNLOAD_BYTES = 200 * 1024 * 1024
 
-const GENERATED_IMAGE_BUCKETS = new Set(['A47', 'hero-images', 'infographics'])
+const GENERATED_IMAGE_BUCKETS = new Set(['A47', 'hero-images'])
 
-export type OutputImageKind = 'hero' | 'infographic' | 'carousel'
+export type OutputImageKind = 'hero' | 'carousel'
 
 export class OutputImageDownloadError extends Error {
   constructor(
@@ -22,7 +22,7 @@ export class OutputImageDownloadError extends Error {
 }
 
 export interface GeneratedStorageReference {
-  bucket: 'A47' | 'hero-images' | 'infographics'
+  bucket: 'A47' | 'hero-images'
   path: string
   position?: number
 }
@@ -41,7 +41,6 @@ export interface OutputImageDownloadRow {
   title: string
   carouselCopy: unknown
   generatedImageUrls: string[]
-  infographicImage: unknown
   heroImage: unknown
 }
 
@@ -191,7 +190,7 @@ export async function loadOutputImageDownloadRow(
 ): Promise<OutputImageDownloadRow | null> {
   const { data, error } = await service
     .from('content_outputs')
-    .select('id, client_workspace_id, content, carousel_copy, generated_image_urls, infographic_image, hero_image, runs!inner ( publisher_id )')
+    .select('id, client_workspace_id, content, carousel_copy, generated_image_urls, hero_image, runs!inner ( publisher_id )')
     .eq('id', contentOutputId)
     .single()
 
@@ -209,7 +208,6 @@ export async function loadOutputImageDownloadRow(
     title: generatedContentTitle(raw.content) ?? `content-${String(raw.id).slice(0, 8)}`,
     carouselCopy: raw.carousel_copy,
     generatedImageUrls: asAlignedUrls(raw.generated_image_urls),
-    infographicImage: raw.infographic_image,
     heroImage: raw.hero_image,
   }
 }
@@ -295,10 +293,6 @@ export async function resolveOutputImageReferences(params: {
   if (kind === 'hero') {
     return [referenceFromMetadata(output.heroImage, 'hero-images', supabaseUrl)]
   }
-  if (kind === 'infographic') {
-    return [referenceFromMetadata(output.infographicImage, 'infographics', supabaseUrl)]
-  }
-
   const urls = await selectedOrRequestedCarouselUrls({
     service: params.service,
     output,

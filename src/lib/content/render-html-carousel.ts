@@ -7,7 +7,9 @@ import {
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import sharp from 'sharp'
 import { generateGraphicImage, type GraphicModel } from '@/lib/ai/generate-graphic-image'
-import { CAROUSEL_AI_MAX_CONCURRENCY } from '@/lib/content/carousel-ai-models'
+import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure } from '@/lib/content/generated-figure-check'
+import { CAROUSEL_AI_MAX_CONCURRENCY, carouselContentStagePlan, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
+import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
@@ -154,6 +156,20 @@ export interface HtmlCarouselContext {
    * absent array means "not measured here", never "measured and clean".
    */
   sourceLineOverBudgetPositions?: number[]
+  /**
+   * ENG-722 — what the content-picture stage was given and did, for the render record. Absent on
+   * a context that generated nothing (every slide had a real photo, or the export path).
+   */
+  contentStage?: CarouselContentStageRecord
+}
+
+export interface CarouselContentStageRecord extends CarouselContentStagePlan {
+  /** Pictures the stage was asked to draw. */
+  pictures: number
+  /** Pictures skipped because the stage had no honest budget left for them. */
+  skippedOutOfTime: number
+  /** Wall time the stage spent drawing (and checking) pictures. */
+  elapsedMs: number
 }
 
 export interface RenderHtmlCarouselResult {
@@ -236,6 +252,34 @@ function bundledProvenance(font: Awaited<ReturnType<typeof loadApprovedCarouselF
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
+}
+
+/**
+ * ENG-685 / ENG-686 — the words on a slide are the words the copy pass stored. Nothing here
+ * invents text.
+ *
+ * Until 2026-09-16 two `||` fallbacks did. A missing eyebrow became a label keyed on the slide
+ * number ("What happened" / "The receipt" / "Why it matters" / "The takeaway") — and because the
+ * writer is never asked for an eyebrow it was never present: 0 of 579 stored slides had one, so
+ * the "fallback" was painted on every multi-slide carousel of every workspace, in English on a
+ * Malay one. A blank headline became `Update N` — and the only blank headlines that reach this
+ * function are blank ON PURPOSE, because the layout forbids a headline
+ * (`copy_policy.headline.presence === 'forbidden'`); a required-but-empty headline is a hard
+ * copy-gate failure (`headline_required`) and never gets here. Three brand end cards shipped
+ * reading "UPDATE 5".
+ *
+ * A fallback cannot tell "blank on purpose" from "missing", so there is none. The cover keeps the
+ * article title: it is the one slide whose headline has always been the story's own, and no
+ * stored cover has ever arrived blank.
+ */
+export function storedSlideCopy(
+  content: Record<string, unknown>,
+  options: { isCover: boolean; articleTitle?: string | null },
+): { eyebrow: string | undefined; headline: string } {
+  return {
+    eyebrow: text(content.eyebrow) || undefined,
+    headline: text(content.headline) || (options.isCover ? text(options.articleTitle) : ''),
+  }
 }
 
 function hasClosingIntent(slide: Pick<CarouselRenderSlide, 'headline' | 'body'>): boolean {
@@ -389,16 +433,27 @@ export function buildAiImagePrompt(params: {
    * those names are stripped from the copy before it reaches the prompt. (ENG-409)
    */
   protectedPersonNames?: string[]
+  /**
+   * ENG-720 — the slide IS about a named person, whether or not a name survived `personLikeNames`
+   * (an honorific-only entity such as "Tan Sri" classifies as `named_person` and yields no name).
+   * Defaults to "a name was given".
+   */
+  namedPersonSlide?: boolean
 }): string {
   const names = (params.protectedPersonNames ?? []).filter(Boolean)
+  const namedPersonSlide = params.namedPersonSlide ?? names.length > 0
   const redact = (value: string): string => redactProtectedPersonNames(value, names)
-  const identityPolicy = names.length
+  // ENG-720 — on a named-person slide the ban is on FIGURES, not faces. "No discernible faces"
+  // was satisfied, measured, by a faceless silhouette of a man in a suit at a podium, which on a
+  // politics story beside the client's own pictures of politicians reads as the named person.
+  const identityPolicy = namedPersonSlide
     ? [
         'This story concerns real, named individuals and no verified photograph of them is available.',
         'Do NOT depict, approximate, reconstruct, or imply the likeness of any real person.',
-        'Produce a non-person composition instead: the setting, objects, documents, architecture, or',
-        'an abstract editorial treatment. Any incidental human presence must be unidentifiable —',
-        'no discernible faces.',
+        'Do NOT depict any human figure at all: no person, silhouette, outline, shadow-shape, crowd,',
+        'bust, hand, arm or partial body. A faceless figure is still a figure and is not allowed.',
+        'Compose ONLY from the setting, objects, documents, architecture, or an abstract editorial',
+        'treatment. Empty chairs, podiums and microphones are fine; nobody stands at them.',
       ]
     : ['Do not depict any identifiable real individual.']
   return [
@@ -424,7 +479,12 @@ export function buildAiImagePrompt(params: {
     'geometry, no photorealistic texture, no lens effects, no photographic lighting. A reader must',
     'recognise it as an illustration at a glance and never mistake it for documentary imagery.',
     'Do not draw words, letters, logos, watermarks, captions, UI, typography, charts, or screenshots.',
-    'Leave useful negative space for a lower HTML/CSS text panel. Keep faces and the main subject out of that lower text area.',
+    // On a named-person slide no face may exist, so the line must not presuppose one: a prompt
+    // that says "keep faces out of the text area" beside "no figure at all" invites the model to
+    // arbitrate, and the ENG-476 note below records what arbitration draws.
+    namedPersonSlide
+      ? 'Leave useful negative space for a lower HTML/CSS text panel. Keep the main subject out of that lower text area.'
+      : 'Leave useful negative space for a lower HTML/CSS text panel. Keep faces and the main subject out of that lower text area.',
     ...identityPolicy,
     `Article: ${redact(params.articleTitle)}`,
     `Slide headline: ${redact(params.headline)}`,
@@ -531,7 +591,28 @@ export function selectContentReferenceUrls(params: {
   return byPosition
 }
 
-async function resolveAiAsset(params: {
+/**
+ * The measured foreground window for one layered-path background (GPT Image 2, text-free). With
+ * Seedream named as its fallback the ladder reserves the 20 s start floor out of it — the room
+ * this budget leaves above GPT's 180 s ceiling is none — so GPT keeps its 130 s and Seedream is
+ * reached only when GPT failed fast. Buying the fallback a real window here means moving a route
+ * ceiling (these routes are 300 s and no deadline reaches this path), which is not ENG-616.
+ * On a named-person slide the ladder is handed this LESS the figure check's 10 s floor (ENG-722),
+ * the same rule as under a share, so GPT has 120 s there.
+ */
+const CONTENT_ASSET_LADDER_BUDGET_MS = 150_000
+/**
+ * ENG-722 — the least a content picture is worth starting with: one real attempt, the same 45 s the
+ * ladder reserves for a named fallback rung. Seedream Lite with a masked reference measured 25.7 s;
+ * the ladder's own 20 s floor would let a 25 s share START and abort inside the rung, spending the
+ * stage's window on a failure that reads as the provider's. Below this the picture is skipped and
+ * the record says how short its share was. "One real attempt" is the same meaning the ladder's
+ * fallback reserve carries, so it is that constant and not a second 45 s.
+ */
+const CONTENT_PICTURE_MIN_BUDGET_MS = FALLBACK_RUNG_RESERVE_MS
+
+/** Exported for its tests (ENG-720); the pipeline reaches it through `loadHtmlCarouselContext`. */
+export async function resolveAiAsset(params: {
   position: number
   total: number
   articleTitle: string
@@ -546,18 +627,64 @@ async function resolveAiAsset(params: {
    */
   contentReferenceUrls?: string[]
   protectedPersonNames?: string[]
+  /** ENG-720 — the slide's subject requirement kind; `named_person` turns the figure ban and check on. */
+  subjectKind?: CarouselSubjectKind
   fallbackReason: CarouselRenderSlide['asset']['reasonCode']
   /** Size of the researched photo pool when this slide fell through to generation. */
   candidateCount: number
   model?: GraphicModel
   fallbackModels?: GraphicModel[]
+  /**
+   * ENG-722 — this picture's share of the render's time (`carouselContentStagePlan`), and when the
+   * stage as a whole must be done. Absent, the nominal ladder budget: a caller with no deadline.
+   */
+  budgetMs?: number
+  stageDeadlineAt?: number
 }): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>> {
-  const prompt = buildAiImagePrompt(params)
+  // ENG-720 — the condition, decided once: the requirement kind says so, or a name was given.
+  const names = (params.protectedPersonNames ?? []).filter(Boolean)
+  const namedPersonSlide = params.subjectKind === 'named_person' || names.length > 0
+  const subjectKind = params.subjectKind ?? (names.length ? 'named_person' : undefined)
+  const prompt = buildAiImagePrompt({ ...params, protectedPersonNames: names, namedPersonSlide })
+  const startedAt = Date.now()
   const { referenceImageUrls, referenceLabels } = buildAiReferencePayload({
     contentReferenceUrls: params.contentReferenceUrls,
     brandReferenceUrls: params.referenceImageUrls,
   })
   if (process.env.OPENROUTER_API_KEY || isSeedreamConfigured()) {
+    // ENG-722 — what this picture may spend: its share, and never past the stage's own deadline (a
+    // second wave starts late). Below one real attempt — plus the figure check's floor on a
+    // named-person slide, whose picture must not ship unchecked — nothing honest can be drawn, so
+    // nothing is started: the slide goes text-only and its record says how short the share was.
+    // Inside the configured branch on purpose: an environment with no image provider never had a
+    // time problem, and must not report one.
+    const budgetMs = Math.min(
+      params.budgetMs ?? CONTENT_ASSET_LADDER_BUDGET_MS,
+      params.stageDeadlineAt === undefined ? Number.POSITIVE_INFINITY : params.stageDeadlineAt - startedAt,
+    )
+    // The check's floor is RESERVED out of the ladder's budget, not only counted in the threshold:
+    // a generation handed the whole share can run to its end and leave the check less than it
+    // needs, and the picture would ship unchecked for exactly the ten seconds the floor promised.
+    const figureCheckReserveMs = namedPersonSlide ? FIGURE_CHECK_MIN_TIMEOUT_MS : 0
+    const minBudgetMs = CONTENT_PICTURE_MIN_BUDGET_MS + figureCheckReserveMs
+    if (budgetMs < minBudgetMs) {
+      const secondsLeft = Math.max(0, Math.floor(budgetMs / 1000))
+      console.warn(`[html-carousel] content picture skipped on slide ${params.position}: ${secondsLeft} s share of the stage, ${minBudgetMs / 1000} s needed`)
+      return {
+        asset: {
+          assetType: 'typographic_fallback',
+          candidateCount: params.candidateCount,
+          reasonCode: params.fallbackReason,
+          reasonCodes: ['content_picture_out_of_time'],
+          // The picture's SHARE, not the render's remaining time: a large deck under a roomy route
+          // is short here too, and the sentence must not send the operator to a re-render of the
+          // same deck expecting a different answer.
+          rationale: `This picture's share of the render's time was ${secondsLeft} s, below the ${minBudgetMs / 1000} s a generation${namedPersonSlide ? ' and its figure check' : ''} needs, so none was started.`,
+          generationPrompt: prompt,
+          ...(subjectKind ? { subjectKind } : {}),
+        },
+      }
+    }
     try {
       const generated = await generateGraphicImage({
         prompt,
@@ -565,7 +692,7 @@ async function resolveAiAsset(params: {
         seedreamSize: '2K',
         referenceImageUrls: referenceImageUrls.length ? referenceImageUrls : undefined,
         referenceLabels: referenceImageUrls.length ? referenceLabels : undefined,
-        budgetMs: 150_000,
+        budgetMs: budgetMs - figureCheckReserveMs,
         ...(params.model ? { model: params.model } : {}),
         ...(params.fallbackModels?.length ? { fallbackModels: params.fallbackModels } : {}),
       })
@@ -578,6 +705,48 @@ async function resolveAiAsset(params: {
       const contentReferences = generated.referenceTrace.filter((entry) => entry.label === 'content')
       const contentReferenceDropped = contentReferences.length > 0
         && contentReferences.every((entry) => entry.status === 'dropped')
+      const provenance = {
+        generationModel: generated.model,
+        generationPrompt: prompt,
+        referenceTrace: generated.referenceTrace,
+        fellBackFrom: generated.fellBackFrom,
+      }
+      // ENG-720 — a named-person slide's picture is checked for a figure before it becomes CONTENT.
+      // The prompt above forbids one; the model has drawn one anyway (a silhouette at a podium on
+      // a court story, 7 of 9 on the 2026-09-18 measurement), and the slide render is told CONTENT
+      // wins. A picture with a figure is not handed on: the slide goes text-only and says why. The
+      // check spends what is left of THIS slide's budget, so a named-person deck does not eat the
+      // painting window the route computes after this stage — and never less than its floor, which
+      // the ladder's budget set aside above: a generation that returns at its deadline, plus the
+      // resize, must not leave the check nine seconds and the picture unchecked.
+      const figureCheck = namedPersonSlide
+        ? await checkGeneratedFigure(png, { timeoutMs: Math.max(FIGURE_CHECK_MIN_TIMEOUT_MS, budgetMs - (Date.now() - startedAt)) })
+        : undefined
+      // The codes both outcomes share. A check that could not run lets the picture through —
+      // "unknown" is not "figure" — but as a REASON CODE, not only a nested field: the QA snapshot
+      // reads codes, and a named-person picture nobody checked must put the slide in review the way
+      // a matcher outage does.
+      const reasonCodes = [
+        ...(contentReferenceDropped ? ['content_reference_unsupported'] : []),
+        ...(figureCheck?.status === 'unavailable' ? ['generated_figure_check_unavailable'] : []),
+        ...(figureCheck?.status === 'figure' ? ['generated_figure_refused'] : []),
+      ]
+      if (figureCheck?.status === 'figure') {
+        // The first prod run must be readable from the log line, not only from the row.
+        console.warn(`[html-carousel] figure refused on slide ${params.position}: ${figureCheck.what}`)
+        return {
+          asset: {
+            assetType: 'typographic_fallback',
+            candidateCount: params.candidateCount,
+            reasonCode: params.fallbackReason,
+            reasonCodes,
+            rationale: `The generated illustration contained a human figure (${figureCheck.what}); on a slide about a named person that reads as the person, so it is not used as the slide's picture.`,
+            figureCheck,
+            ...(subjectKind ? { subjectKind } : {}),
+            ...provenance,
+          },
+        }
+      }
       return {
         resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
         asset: {
@@ -588,11 +757,10 @@ async function resolveAiAsset(params: {
           imageRegister: 'illustration',
           candidateCount: params.candidateCount,
           reasonCode: params.fallbackReason,
-          ...(contentReferenceDropped ? { reasonCodes: ['content_reference_unsupported'] } : {}),
-          generationModel: generated.model,
-          generationPrompt: prompt,
-          referenceTrace: generated.referenceTrace,
-          fellBackFrom: generated.fellBackFrom,
+          ...(reasonCodes.length ? { reasonCodes } : {}),
+          ...(figureCheck ? { figureCheck } : {}),
+          ...(subjectKind ? { subjectKind } : {}),
+          ...provenance,
         },
       }
     } catch (error) {
@@ -603,6 +771,7 @@ async function resolveAiAsset(params: {
           candidateCount: params.candidateCount,
           reasonCode: 'ai_generation_failed',
           generationPrompt: prompt,
+          ...(subjectKind ? { subjectKind } : {}),
         },
       }
     }
@@ -614,6 +783,7 @@ async function resolveAiAsset(params: {
       candidateCount: params.candidateCount,
       reasonCode: params.fallbackReason,
       generationPrompt: prompt,
+      ...(subjectKind ? { subjectKind } : {}),
     },
   }
 }
@@ -685,6 +855,12 @@ export async function loadHtmlCarouselContext(
     contentAssetModel?: GraphicModel
     /** Ordered provider fallbacks that keep producing only the text-free content layer. */
     contentAssetFallbackModels?: GraphicModel[]
+    /**
+     * ENG-722 — the render's deadline (epoch ms), when the caller knows it. The content-picture
+     * stage then spends at most its share of what is left (`carouselContentStagePlan`) so the
+     * whole-slide painter after it still has a window. Absent, the nominal budgets, as before.
+     */
+    deadlineAt?: number
   } = {},
 ): Promise<HtmlCarouselContext | null> {
   const [{ data: contentOutput }, { data: run }] = await Promise.all([
@@ -856,14 +1032,7 @@ export async function loadHtmlCarouselContext(
       kind,
       ...(isEndCard ? { styleArchetypeRole: 'close_cta' as const } : {}),
       dateLabel: formatCarouselReferenceDate(sourceDate, dateBadge),
-      eyebrow: text(content.eyebrow) || (
-        kind === 'cover' || isEndCard ? undefined
-          : kind === 'receipt' ? 'The receipt'
-            : kind === 'decode' ? 'Why it matters'
-              : kind === 'close' ? 'The takeaway'
-                : 'What happened'
-      ),
-      headline: text(content.headline) || (index === 0 ? text(news.title) : `Update ${index + 1}`),
+      ...storedSlideCopy(content, { isCover: index === 0, articleTitle: news.title }),
       highlightPhrase: text(content.highlight_phrase) || text(content.accent_text) || undefined,
       body: text(content.body) || text(content.caption) || text(content.description),
       attribution: text(content.credit) || text(content.attribution),
@@ -1097,6 +1266,16 @@ export async function loadHtmlCarouselContext(
     candidates: realImageCandidates,
   })
 
+  // ENG-722 — the stage's plan, taken now (after the matcher and the photo fetches, which have
+  // already spent some of the deadline), so a starved deck is skipped honestly rather than painted
+  // from what the pictures left over.
+  const stagePlan = carouselContentStagePlan({
+    pictureCount: unresolvedSlides.length,
+    nominalBudgetMs: CONTENT_ASSET_LADDER_BUDGET_MS,
+    concurrency: assetConcurrency,
+    deadlineAt: options.deadlineAt,
+  })
+  const stageStartedAt = Date.now()
   const aiAssets = await mapWithConcurrency(unresolvedSlides, assetConcurrency, async (slide) => {
     const requirement = requirementByPosition.get(slide.position)
     const fallbackReason = unresolvedCarouselPhotoReason({
@@ -1117,6 +1296,7 @@ export async function loadHtmlCarouselContext(
       // The slide names people and no verified photograph of them survived the gate. Naming them to
       // the model would be asking it to invent the face we just refused to approximate.
       protectedPersonNames: personLikeNames(requirement?.protectedEntities ?? []),
+      subjectKind: requirement?.kind,
       // Never on a named-person slide: the only researched photo worth grounding on there would be
       // of the person, and that is a likeness the model must not be asked to reproduce.
       contentReferenceUrls: requirement?.kind === 'named_person'
@@ -1126,8 +1306,18 @@ export async function loadHtmlCarouselContext(
       candidateCount: realImageCandidates.length,
       model: options.contentAssetModel,
       fallbackModels: options.contentAssetFallbackModels,
+      budgetMs: stagePlan.perPictureBudgetMs,
+      stageDeadlineAt: stagePlan.stageDeadlineAt,
     })
   })
+  const contentStage: CarouselContentStageRecord | undefined = unresolvedSlides.length
+    ? {
+        ...stagePlan,
+        pictures: unresolvedSlides.length,
+        skippedOutOfTime: aiAssets.filter((asset) => asset.asset.reasonCodes?.includes('content_picture_out_of_time')).length,
+        elapsedMs: Date.now() - stageStartedAt,
+      }
+    : undefined
   const aiAssetsByPosition = new Map(unresolvedSlides.map((slide, index) => [
     slide.position,
     aiAssets[index],
@@ -1212,6 +1402,7 @@ export async function loadHtmlCarouselContext(
     subjectRequirements,
     semanticAssignments,
     sourceLineOverBudgetPositions,
+    ...(contentStage ? { contentStage } : {}),
     input: {
       runId,
       contentOutputId: contentOutput.id,
@@ -1345,6 +1536,8 @@ async function saveSlideUrls(
       generation_model: slide.asset.generationModel,
       generation_prompt: slide.asset.generationPrompt,
       fell_back_from: slide.asset.fellBackFrom,
+      figure_check: slide.asset.figureCheck,
+      subject_kind: slide.asset.subjectKind,
       style_archetype_id: slide.styleArchetypeId,
       style_archetype_role: slide.styleArchetypeRole,
       style_archetype_reason: slide.styleArchetypeReason,

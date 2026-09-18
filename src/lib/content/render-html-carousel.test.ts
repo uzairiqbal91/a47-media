@@ -7,6 +7,7 @@ import {
   selectContentReferenceUrls,
   formatCarouselReferenceDate,
   selectCarouselSlideArchetype,
+  storedSlideCopy,
   unresolvedCarouselPhotoReason,
 } from './render-html-carousel'
 import {
@@ -45,7 +46,15 @@ describe('buildAiImagePrompt', () => {
     })
 
     expect(prompt).toContain('Do NOT depict, approximate, reconstruct, or imply the likeness')
-    expect(prompt).toContain('no discernible faces')
+    // ENG-720 — the ban is on FIGURES, not faces: a faceless silhouette satisfied "no discernible
+    // faces" and read as the named person beside the client's pictures of politicians.
+    expect(prompt).toContain('Do NOT depict any human figure at all')
+    expect(prompt).toContain('A faceless figure is still a figure')
+    expect(prompt).not.toContain('no discernible faces')
+    // No line may presuppose a face exists beside the ban — a contradiction is what the model
+    // arbitrates, and arbitration drew the silhouettes.
+    expect(prompt).not.toContain('Keep faces')
+    expect(prompt).toContain('Keep the main subject out of that lower text area')
     expect(prompt).not.toContain('Anthony Loke')
     expect(prompt).toContain('Article: the subject opens Penang Sentral')
     expect(prompt).toContain('Slide headline: the subject opens the terminal')
@@ -99,6 +108,44 @@ describe('formatCarouselReferenceDate', () => {
       locale: 'ms-MY',
       format: 'day_month_year',
     })).toBeUndefined()
+  })
+})
+
+describe('storedSlideCopy — the words on a slide are the words the copy pass stored', () => {
+  // Measured on prod 2026-09-02 → 09-16: 0 of 579 stored slides carried an eyebrow, so the old
+  // position-keyed fallback was the ONLY source of "What happened / The receipt / Why it matters /
+  // The takeaway", on 101 of 101 multi-slide carousels, in English on a Malay workspace.
+  it('ENG-685 — invents no eyebrow when none was stored, whatever the position', () => {
+    const stored = { headline: 'Jean Smart makes Emmy history', body: 'The Hacks star won.' }
+    expect(storedSlideCopy(stored, { isCover: true, articleTitle: 'Emmys 2026' }).eyebrow).toBeUndefined()
+    expect(storedSlideCopy(stored, { isCover: false, articleTitle: 'Emmys 2026' }).eyebrow).toBeUndefined()
+  })
+
+  it('shows the eyebrow the copy pass stored — the seam ENG-688 writes into', () => {
+    expect(storedSlideCopy(
+      { headline: 'Empat Undang isytihar pengganti', eyebrow: 'Apa yang berlaku' },
+      { isCover: false },
+    ).eyebrow).toBe('Apa yang berlaku')
+  })
+
+  it('ENG-686 — a headline the layout forbade stays blank instead of becoming "Update N"', () => {
+    // Saqib, 2026-09-16 10:20 UTC, slide 5 of 5: a `closing-minimal-brand` end card whose
+    // `copy_policy.headline.presence` is 'forbidden'. The copy pass stored '' on purpose; the
+    // renderer painted "UPDATE 5" onto a logo-only card.
+    const endCard = storedSlideCopy(
+      { headline: '', body: '' },
+      { isCover: false, articleTitle: 'Your bedroom is five degrees too warm' },
+    )
+    expect(endCard.headline).toBe('')
+    expect(endCard.eyebrow).toBeUndefined()
+  })
+
+  it('the cover alone falls back to the article title, and only when nothing was stored', () => {
+    expect(storedSlideCopy({ headline: '' }, { isCover: true, articleTitle: 'Jebel Jais opens 80km Grand Loop' }).headline)
+      .toBe('Jebel Jais opens 80km Grand Loop')
+    expect(storedSlideCopy({ headline: 'Size was never the real barrier.' }, { isCover: true, articleTitle: 'IPO myths' }).headline)
+      .toBe('Size was never the real barrier.')
+    expect(storedSlideCopy({ headline: '' }, { isCover: true, articleTitle: null }).headline).toBe('')
   })
 })
 

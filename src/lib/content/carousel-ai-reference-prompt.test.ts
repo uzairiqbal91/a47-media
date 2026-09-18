@@ -6,6 +6,8 @@ import {
   CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION,
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
 } from '@/lib/content/carousel-ai-reference-prompt'
+import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
+import { GPT_IMAGE_PROVIDER_ASPECT } from '@/lib/content/carousel-safe-areas'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 
 describe('AI-reference carousel prompt', () => {
@@ -90,6 +92,52 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).toContain('do not generate any identifiable person, face, product, product design, or logo')
     expect(prompt).toContain('Do not infer a spokesperson, executive, device, or branded object')
     expect(prompt).toContain('Use only abstract, typographic, data-led, architectural, landscape, or non-identifying environmental imagery')
+    // An ordinary no-content slide keeps the ordinary wording: the figure ban is for named-person slides.
+    expect(prompt).not.toContain('NAMED-PERSON SLIDE')
+  })
+
+  describe('ENG-720 — a named-person slide with no verified photograph bans figures on the whole slide', () => {
+    // The content step was told not to draw a figure; the whole-slide painter must not add the same
+    // silhouette one stage later from the STYLE pictures of politicians. Keyed on the CONDITION —
+    // the slide's subject requirement — not on one outcome of it.
+    const input = {
+      runId: 'run-named', contentOutputId: 'output-named', width: 1080, height: 1350,
+      slides: [{ position: 1 }],
+      theme: { brandName: 'Berita KS', background: '#000000', foreground: '#ffffff', accent: '#f97316', headingFont: 'sans', bodyFont: 'sans' },
+    } as never
+    const slideWith = (asset: Record<string, unknown>) => ({
+      position: 1, kind: 'content', headline: 'Mahkamah Rayuan tangguh rakaman keterangan', body: 'Ditangguhkan ke tarikh baharu.', asset,
+    }) as never
+    const styleOnly = { version: 1, slidePosition: 1, entries: [{ role: 'style', url: 'https://storage.example/style.png' }] }
+    const withContent = { version: 1, slidePosition: 1, entries: [{ role: 'style', url: 'https://storage.example/style.png' }, { role: 'content', url: 'https://storage.example/content.png' }] }
+
+    it('when the generated picture was refused for a figure (no CONTENT arrives)', () => {
+      const prompt = buildCarouselAiRawReferencePrompt({ input, manifest: styleOnly, slide: slideWith({ assetType: 'typographic_fallback', reasonCode: 'exact_person_photo_unavailable', reasonCodes: ['generated_figure_refused'] }) })
+      expect(prompt).toContain('NO CONTENT REFERENCE IS AVAILABLE')
+      expect(prompt).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH: do not draw any human figure at all')
+      expect(prompt).toContain('A faceless figure is still a figure')
+    })
+
+    it('when generation failed on a named-person slide (the kind says so, no outcome code does)', () => {
+      const prompt = buildCarouselAiRawReferencePrompt({ input, manifest: styleOnly, slide: slideWith({ assetType: 'typographic_fallback', reasonCode: 'ai_generation_failed', subjectKind: 'named_person' }) })
+      expect(prompt).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
+    })
+
+    it('when the generated picture passed as clear — the painter must not add a figure from STYLE', () => {
+      const prompt = buildCarouselAiRawReferencePrompt({ input, manifest: withContent, slide: slideWith({ assetType: 'ai_fallback', reasonCode: 'vision_matcher_unavailable', subjectKind: 'named_person', figureCheck: { status: 'clear', confidence: 0.8 } }) })
+      expect(prompt).not.toContain('NO CONTENT REFERENCE IS AVAILABLE')
+      expect(prompt).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
+    })
+
+    it('never on a real photograph of the person', () => {
+      const prompt = buildCarouselAiRawReferencePrompt({ input, manifest: withContent, slide: slideWith({ assetType: 'real_photo', reasonCode: 'verified_source_relevant_image', subjectGate: { kind: 'named_person', passed: true, reasonCodes: [] } }) })
+      expect(prompt).not.toContain('NAMED-PERSON SLIDE')
+    })
+
+    it('in structured mode too', () => {
+      const prompt = buildCarouselAiReferencePrompt({ input, manifest: styleOnly, slide: slideWith({ assetType: 'typographic_fallback', reasonCode: 'exact_person_photo_unavailable', subjectKind: 'named_person' }) })
+      expect(prompt).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
+    })
   })
 
   it('uses the shared fitted copy and forbids absent fields from being invented', () => {
@@ -423,6 +471,88 @@ const baseSlide = () => ({
   body: 'Malaysia funds track preparation and resurfacing.',
   asset: { assetType: 'real_photo', reasonCode: 'matched' },
 }) as never
+
+describe('a blank end card reaches the picture model blank (ENG-685 / ENG-686)', () => {
+  // Saqib 2026-09-16, variant e649f230: the stored slide 5 was `{ headline: '', body: '' }` under
+  // a `closing-minimal-brand` layout that forbids both. The loader used to hand this path
+  // `headline: 'Update 5'` and the raw prompt listed it as visible copy — so gpt-image-2 painted
+  // "UPDATE 5" on a logo-only card. Both prompt shapes must list nothing for a blank field.
+  const blankEndCard = () => ({
+    position: 5,
+    kind: 'close',
+    styleArchetypeRole: 'close_cta',
+    headline: '',
+    body: '',
+    eyebrow: undefined,
+    highlightPhrase: undefined,
+    dateLabel: undefined,
+    attribution: undefined,
+    sourceLine: undefined,
+    asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' },
+  }) as never
+  const logoOnlyManifest: CarouselReferenceManifest = {
+    version: 1,
+    slidePosition: 5,
+    entries: [{ role: 'style', url: 'https://storage.example/closer.png' }, { role: 'logo', url: 'https://storage.example/logo.png' }],
+  }
+
+  it('the raw whole-slide prompt lists no headline and no eyebrow', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: blankEndCard(), manifest: logoOnlyManifest })
+    expect(prompt).not.toContain('Headline:')
+    expect(prompt).not.toContain('Eyebrow:')
+    expect(prompt).not.toContain('Update 5')
+  })
+
+  it('the structured prompt lists no headline and no eyebrow', () => {
+    const prompt = buildCarouselAiReferencePrompt({ input: baseInput(), slide: blankEndCard(), manifest: logoOnlyManifest })
+    expect(prompt).not.toContain('Headline:')
+    expect(prompt).not.toContain('Eyebrow:')
+    expect(prompt).not.toContain('Update 5')
+  })
+})
+
+describe('the safe area is stated for the canvas the provider really paints (ENG-711)', () => {
+  // GPT Image paints 3:4; the renderer centre-crops it to 4:5, 45 rows off the top and the bottom.
+  // The prompt used to promise a 1080x1350 canvas with 54 px margins that the model never had —
+  // measured 2026-09-10 → 16: 35% of slides with text inside the bottom margin, 15% cut through.
+  const providerCanvas = { aspect: GPT_IMAGE_PROVIDER_ASPECT }
+  const noRefs: CarouselReferenceManifest = { version: 1, slidePosition: 1, entries: [] }
+
+  it('the raw prompt names the 3:4 canvas, the trim, and margins that survive the crop', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: noRefs, providerCanvas })
+    expect(prompt).toContain('3:4 portrait, 1080 x 1440 pixels')
+    expect(prompt).toContain('the top 45px and the bottom 45px of your canvas are trimmed after you paint')
+    expect(prompt).toContain('will be TRIMMED after you paint; the margins below already include those rows')
+    // 1/32 + 0.05 × 15/16 = 0.078125 of 1440 = 112.5 → ceil 113; the sides stay 54.
+    expect(prompt).toContain('at least 113px from the top, 54px from the right, 113px from the bottom and 54px from the left edge')
+    expect(prompt).not.toContain('1080 x 1350 pixels (4:5 portrait)')
+  })
+
+  it('the structured prompt says the same thing and keeps STRUCTURED GUIDANCE on the delivered canvas', () => {
+    const prompt = buildCarouselAiReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: noRefs, providerCanvas })
+    expect(prompt).toContain('Your canvas is 1080 x 1440 pixels (3:4). The top 45px and the bottom 45px are TRIMMED after you paint')
+    expect(prompt).toContain('STRUCTURED GUIDANCE below is stated on that delivered canvas')
+    expect(prompt).toContain('113px top, 54px right, 113px bottom and 54px left on YOUR canvas, the trimmed rows included')
+    expect(prompt).toContain('in normalized coordinates of the delivered canvas')
+  })
+
+  it('without a provider canvas both prompts are exactly what they were', () => {
+    const raw = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: noRefs })
+    expect(raw).toContain('at 1080 x 1350 pixels (4:5 portrait).')
+    expect(raw).not.toContain('TRIMMED')
+    const structured = buildCarouselAiReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: noRefs })
+    expect(structured).toContain('- The canvas is 1080 x 1350 pixels.')
+    expect(structured).not.toContain('TRIMMED')
+  })
+
+  it('a provider that paints 4:5 exactly gets the unchanged wording too', () => {
+    const raw = buildCarouselAiRawReferencePrompt({
+      input: baseInput(), slide: baseSlide(), manifest: noRefs, providerCanvas: { aspect: { width: 4, height: 5 } },
+    })
+    expect(raw).toContain('at 1080 x 1350 pixels (4:5 portrait).')
+    expect(raw).not.toContain('TRIMMED')
+  })
+})
 
 describe('text safe area in the generation prompt (ENG-416)', () => {
   it('states the safe area in pixels as a hard constraint on the structured prompt', () => {

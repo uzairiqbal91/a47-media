@@ -1,4 +1,5 @@
 import { notifyRoutine } from '@/lib/editorial/notify'
+import type { ReviewStatus } from '@/lib/workspace/workspace-types'
 import { recordEvent, transitionItemExecution } from '@/lib/editorial/plan-store'
 import { FAILURE_REASONS, failureReason } from '@/lib/editorial/types'
 
@@ -31,7 +32,26 @@ import { publishFailedMessage, publishStalledMessage } from './sweep-copy'
  * `try_claim_post_upload` writes that row BEFORE `createPost`, so its absence proves nothing was
  * ever submitted — the dispatch died between the CAS and the claim. Returning it to `made` lets the
  * slot sweep try again; leaving it would strand a piece that was never sent anywhere.
+ *
+ * ── ENG-713: the piece reads "published" in the feed ──
+ * A completed post also moves `content_outputs.review_status` to `published` — the same value the
+ * human publish route writes — so a routine-posted piece and a hand-published one read alike on
+ * the card. A compare-and-set from the states a routine piece is dispatched in: `approved` (the
+ * plan's stamp), or `pending_review` / `draft` on a REGULATED workspace, where the compliance gate
+ * approves and `review_status` is never stamped (`stampApprovalFromPlan` skips those). A verdict a
+ * reviewer wrote in the meantime (`rejected`) is never overwritten, an output already `published`
+ * is left alone, and a second completion writes nothing. Written BEFORE the plan row's transition:
+ * a write ERROR returns `waiting` so the next tick retries both (a transient failure must not
+ * leave the card reading "Approved" beside a live post for good), while a CAS miss settles the
+ * item and records what the column read instead. Never on a failed or still-uploading post.
+ * Decision: Andre, 2026-09-17 (reverses ENG-552 item 3's "read the social record instead"; the
+ * card's fallback to that record stays for pieces posted before this shipped). Only the ROUTINE's
+ * settlement flips it — the chat and manual social publishers share the post row but not this
+ * sweep.
  */
+
+/** The states a routine piece is dispatched in — the only ones the flip may move. */
+const FLIPPABLE_REVIEW_STATUSES = ['approved', 'pending_review', 'draft'] satisfies ReviewStatus[]
 
 /** How long a submission may sit unsettled before the client is told we are still checking. */
 export const PUBLISH_STALL_MS = 40 * 60 * 1000
@@ -144,6 +164,10 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
   }
 
   if (post.status === 'completed') {
+    // ENG-713 — before the transition, so a write error is retried next tick with the item still
+    // `publishing`; a CAS miss (a reviewer's verdict, or already published) settles the item.
+    const mark = await markOutputPublished(ctx, item.content_output_id)
+    if (mark.outcome === 'error') return 'waiting'
     const published = await transitionItemExecution(ctx.service, {
       itemId: item.id,
       from: ['publishing'],
@@ -169,6 +193,11 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
         decision_kind: plan.confirmation_kind,
         auto_approved: item.auto_approved,
         headline: item.headline,
+        // ENG-713 — whether the column moved to `published` on this settlement; when it did not,
+        // what it read instead (a reviewer's verdict stands, or it was already published — or a
+        // parallel tick moved it first). The post itself is live regardless.
+        output_marked_published: mark.outcome === 'moved',
+        ...(mark.outcome === 'skipped' ? { output_review_status: mark.reviewStatus } : {}),
       },
     })
     return 'published'
@@ -230,6 +259,43 @@ async function settleOne(ctx: SweepContext, entry: SweepItem): Promise<SettleOut
     planId: plan.id,
   })
   return 'stalled'
+}
+
+type OutputMark =
+  | { outcome: 'moved' }
+  | { outcome: 'skipped'; reviewStatus: string | null }
+  | { outcome: 'error' }
+
+/**
+ * ENG-713 — move the output's `review_status` to `published` from one of the states a routine
+ * piece is dispatched in: a compare-and-set, so a reviewer's later verdict is never overwritten
+ * and an already-published row is untouched. `moved` only when THIS call moved the row; `skipped`
+ * carries what the row reads instead; `error` is logged and the caller waits for the next tick.
+ */
+async function markOutputPublished(ctx: SweepContext, contentOutputId: string): Promise<OutputMark> {
+  const { data, error } = await ctx.service
+    .from('content_outputs')
+    .update({ review_status: 'published' satisfies ReviewStatus })
+    .eq('id', contentOutputId)
+    .in('review_status', FLIPPABLE_REVIEW_STATUSES)
+    .select('id')
+  if (error) {
+    console.error('[editorial-sweep] could not mark the output published', {
+      contentOutputId,
+      error: error.message,
+    })
+    return { outcome: 'error' }
+  }
+  if (((data ?? []) as unknown[]).length > 0) return { outcome: 'moved' }
+  const current = await ctx.service
+    .from('content_outputs')
+    .select('review_status')
+    .eq('id', contentOutputId)
+    .maybeSingle()
+  return {
+    outcome: 'skipped',
+    reviewStatus: (current.data as { review_status?: string | null } | null)?.review_status ?? null,
+  }
 }
 
 async function readPost(ctx: SweepContext, contentOutputId: string): Promise<PostProbe | null> {

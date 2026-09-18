@@ -235,11 +235,14 @@ Debugging runbook: [`docs/runbooks/eng-186-routing-debugging.md`](runbooks/eng-1
 
 > **Legacy routing warning:** `paper_explainer` and `avatar` describe retired destinations. They remain below only so engineers can interpret and safely remove the current adapter. They must not be treated as supported routing outcomes or extended. `single_scene` and `multi_scene_storyboard` remain supported agent-native video routes and are not the retired Story Studio product.
 
-Normalized intent first selects `text | carousel | image | audio | video`. Non-video routes
-map to the existing `generate_full_pipeline` modality; video maps to `generate_video` and
+Normalized intent first selects `text | carousel | image | audio | video`. `image` is one
+picture of any kind — the **Graphic** format (ENG-708): a graphic, an infographic, a diagram, a
+cover; stored like a one-slide carousel and painted from a picture brief by
+`src/lib/content/render-graphic.ts`. The standalone infographic renderer it replaced is gone.
+Non-video routes map to the existing `generate_full_pipeline` modality; video maps to `generate_video` and
 then, in the current implementation, to `paper_explainer | avatar | single_scene | multi_scene_storyboard`. `single_scene` and `multi_scene_storyboard` remain supported; `paper_explainer` and `avatar` are legacy values pending removal.
 
-> **Do NOT introduce parallel carousel, infographic, audio, text, or video generators.**
+> **Do NOT introduce parallel carousel, graphic, audio, text, or video generators.**
 
 ### Safe rationale, never private reasoning
 

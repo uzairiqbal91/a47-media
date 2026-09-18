@@ -91,23 +91,10 @@ describe('generateContentForRun free-form guards (#369)', () => {
     expect(storyboardBody).toMatch(/const storyboardIntent = readFormatIntent\(run\.metadata\)/)
   })
 
-  it('the infographic storyboard gates confirmed constraints on the same image modality as content', () => {
-    const storyboardBody = functionBody(src, 'generateStoryboardForRun')
-    expect(storyboardBody).toMatch(/isInfographicStoryboard\s*=\s*storyboardModality/)
-    expect(storyboardBody).toMatch(/storyboardModality === 'image'/)
-    expect(storyboardBody).toMatch(/format\.spec_name === 'Infographic'/)
-    expect(storyboardBody).toContain(
-      'graphicStoryboardLensPrompt(lensMarkdown, storyboardConstraints, isInfographicStoryboard)',
-    )
-    expect(storyboardBody).not.toContain('lensConstraints')
-    expect(storyboardBody).toContain('sanitizeGraphicStoryboardQuestions')
-    expect(storyboardBody).toContain('shouldSanitizeGraphicQuestions(storyboardConstraints)')
-    expect(storyboardBody).not.toContain('enforceConstraints(')
-  })
-
   it('each modality flag is intent-guarded AND retains the legacy fallback', () => {
     // Every guard must be `m ? <modality check> : <the original spec_name/format expression>`.
-    expect(body).toMatch(/isInfographicFormat\s*=\s*m\s*\?[^\n]*format\.spec_name === 'Infographic'/)
+    // ENG-708 — the Graphic flag keeps the same shape, and the carousel flag excludes it.
+    expect(body).toMatch(/isGraphicFormat\s*=\s*m\s*\?[^\n]*format\.spec_name === GRAPHIC_SPEC_NAME/)
     expect(body).toMatch(/isCarouselFormat\s*=\s*m\s*\?[^\n]*CAROUSEL_FORMATS\.includes\(format\.spec_name\)/)
     expect(body).toMatch(/isAudioFormat\s*=\s*m\s*\?[^\n]*format\.format === 'audio'/)
     expect(body).toMatch(/isTextFormat\s*=\s*m\s*\?[^\n]*format\.format \|\| ''/)
@@ -129,6 +116,25 @@ describe('generateContentForRun free-form guards (#369)', () => {
     // must pass through the 1-20 clamp (unit-tested in format-intent.test.ts).
     expect(body).toMatch(/const requestedSlideCount = clampSlideCount\([\s\S]*intent\?\.slides \?\? CAROUSEL_SLIDE_COUNTS\[format\.spec_name\] \?\? 7[\s\S]*\)/)
     expect(body).toContain('const slideCount = styleContract.slideCount')
+  })
+
+  it('ENG-688 — the carousel writer is asked for an OPTIONAL eyebrow, bounded and stored outside the slop-filter stride', () => {
+    // The label is a writer choice (empty allowed), never a fact, in the piece's language.
+    expect(body).toContain('"eyebrow": "OPTIONAL')
+    expect(body).toContain('eyebrow is OPTIONAL and usually empty')
+    expect(body).toContain('NEVER a fact: no numbers or digits')
+    expect(body).toMatch(/CONTENT_LANGUAGE_NAMES\[recordedLanguage\]/)
+    // Bounded by the one seam helper, with the cover / end-card rule inside it.
+    expect(body).toMatch(/const eyebrow = carouselEyebrowForPosition\(\{[\s\S]*?position: index \+ 1,[\s\S]*?endCard,[\s\S]*?\}\)/)
+    // Stored on both halves of the slide row: the writer's raw value on `source_content` (so a
+    // refused label can be told from an absent one) and the sanitised value on `content`, where
+    // the renderer already reads it.
+    expect(body).toMatch(/source_content: \{\s*eyebrow: writerEyebrow,/)
+    expect(body).toMatch(/content: \{\s*eyebrow,/)
+    // And NOT in the slop-filter field list: the positional reads keep their stride of two.
+    expect(body).toMatch(/\{ value: String\(s\.headline \?\? ''\), charCap: CAROUSEL_HEADLINE_CAP \},\s*\{ value: String\(s\.body \?\? ''\), charCap: CAROUSEL_BODY_CAP \},\s*\]\)/)
+    expect(body).toContain("carouselFiltered.values[index * 2]")
+    expect(body).toContain("carouselFiltered.values[index * 2 + 1]")
   })
 
   it('free-form text still grounds in the selected angle and storyboard outline', () => {

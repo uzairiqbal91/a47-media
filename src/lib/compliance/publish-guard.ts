@@ -220,7 +220,7 @@ export async function assertPublishAllowed(
   //
   // This is the binding control, and it deliberately does NOT trust what we stored. Five of the six
   // publish surfaces take the caption from the request body, so the operator can retype or delete
-  // anything the gate injected at submit — the approved-artifact hash binds `infographic_image`, not
+  // anything the gate injected at submit — the approved-artifact hash binds the stored row, not
   // the string in this request. What is checked here is the caption that is ABOUT TO SHIP.
   //
   // FAIL CLOSED, in both directions:
@@ -236,8 +236,8 @@ export async function assertPublishAllowed(
   // `carriesPublishableCaption` rather than on the caption's presence. Submit and approve both let a
   // caption-less carousel through — refusing there would block ~85% of carousels, which carry no
   // caption by design. Here there is no such escape: if nothing is about to ship carrying the
-  // disclaimer, that is a refusal, not an exemption. A carousel reached this line as `isGraphic ===
-  // false` and skipped the whole check.
+  // disclaimer, that is a refusal, not an exemption. Before ENG-451 a carousel skipped the whole
+  // check because the control was keyed on the (since retired) infographic shape.
   //
   // LAST, deliberately: a ruleset that gained a disclaimer since approval is staleness, and the
   // re-queue above is the actionable answer to it. Running this first would report the same drift as

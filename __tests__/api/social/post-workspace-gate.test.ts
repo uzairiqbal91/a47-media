@@ -126,12 +126,12 @@ const WORKSPACE_OUTPUT = {
 }
 
 /**
- * Supabase double. `runs` resolves to a graphic::Infographic run so the format matrix admits
+ * Supabase double. `runs` resolves to a graphic::Single-page carousel run so the format matrix admits
  * Instagram (otherwise every request 422s on eligibility before reaching anything interesting);
  * `social_connections` resolves to null so a request that CLEARS every gate stops at a harmless
  * 400 "not connected" instead of posting.
  */
-function serviceDouble(format = 'graphic', specName = 'Infographic') {
+function serviceDouble(format = 'graphic', specName = 'Single-page carousel') {
   return {
     from: (table: string) => {
       const b: Record<string, unknown> = {}
@@ -172,7 +172,7 @@ function recordingDouble() {
           filters[table].push([col, val])
           return b
         }
-        const row = table === 'runs' ? { format_specs: { format: 'graphic', spec_name: 'Infographic' } } : null
+        const row = table === 'runs' ? { format_specs: { format: 'graphic', spec_name: 'Single-page carousel' } } : null
         b.single = async () => ({ data: row, error: null })
         b.maybeSingle = async () => ({ data: row, error: null })
         return b

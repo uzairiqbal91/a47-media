@@ -23,7 +23,7 @@ export const agentConfigSchema = z.object({
   // person". Removing the bypass is what made it contradict itself, so it goes in the same change
   // rather than being left as a control that lies.
   preferredFormats: z
-    .array(z.enum(['carousel', 'video', 'text', 'audio', 'infographic']))
+    .array(z.enum(['carousel', 'video', 'text', 'audio', 'graphic']))
     .default([]),
   maxDailyTokenBudget: z.number().default(100000),
   enabledTools: z.array(z.string()).default([]),

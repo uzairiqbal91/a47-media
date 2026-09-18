@@ -10,6 +10,7 @@ export const routingCapabilitySchema = z.object({
     'text',
     'image',
     'carousel',
+    'graphic',
     'infographic',
     'audio',
     'video',

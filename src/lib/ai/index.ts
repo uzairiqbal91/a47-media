@@ -4,9 +4,6 @@ export { GENERATE_ANGLES, GENERATE_STORYBOARD, GENERATE_CONTENT } from './wizard
 // Carousel prompts
 export { GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY } from './carousel-prompts'
 
-// Infographic prompts
-export { GENERATE_INFOGRAPHIC_PROMPT } from './infographic-prompts'
-
 // Hero image prompts (editorial illustrations for text content)
 export { buildHeroImagePrompt } from './hero-image-prompts'
 

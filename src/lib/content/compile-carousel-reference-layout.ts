@@ -1,4 +1,8 @@
-import type { ReferenceCarouselAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
+import {
+  MAX_OBSERVED_RUN_CHARS,
+  MAX_OBSERVED_TEXT_CHARS,
+  type ReferenceCarouselAnalysis,
+} from '@/lib/content/eval/carousel-reference-analysis'
 import {
   carouselStyleProfileSchema,
   carouselSlideClassForArchetypeRole,
@@ -190,7 +194,7 @@ function mergeStackedTextComponents(
     previous.lineCount = (previous.lineCount ?? 1) + (component.lineCount ?? 1)
     previous.wordCount = (previous.wordCount ?? 0) + (component.wordCount ?? 0)
     const text = [previous.text, component.text].filter(Boolean).join(' ').trim()
-    if (text) previous.text = text.slice(0, 500)
+    if (text) previous.text = text.slice(0, MAX_OBSERVED_TEXT_CHARS)
     // The join is only as trustworthy as its weaker half.
     previous.evidence = {
       ...previous.evidence,
@@ -512,8 +516,12 @@ function colorSemanticsFromComponent(
     baseColor: component.typography.color,
     emphasisMode: 'none',
     confidence: component.evidence.confidence,
+    // ENG-689 — `component.text` may run to MAX_OBSERVED_TEXT_CHARS (the stacked-title merge above
+    // joins runs up to that length); an observed run is capped shorter, and the profile parse that
+    // follows is a hard `.parse`. Clamp here, at the one producer, or a wordy reference body takes
+    // the whole workspace's run down with it.
     observedRuns: component.text
-      ? [{ text: component.text, color: component.typography.color, role: 'base' }]
+      ? [{ text: component.text.slice(0, MAX_OBSERVED_RUN_CHARS), color: component.typography.color, role: 'base' }]
       : [],
   }
 }

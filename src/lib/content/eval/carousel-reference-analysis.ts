@@ -7,6 +7,22 @@ import {
   parseAIResponse,
 } from '@/lib/ai/openrouter'
 
+/**
+ * ENG-689 — the two lengths a reference slide's visible text may reach, spelled ONCE.
+ *
+ * A component's `text` (the exact copy read off the pixels, audit only) may run to 500; a
+ * colour-semantics `observedRuns[].text` (the same words, split by colour) to 300. Three files
+ * used to hardcode these — this schema, the profile schema, and the layout compiler that merges
+ * stacked runs and clamps the join — and they agreed only by coincidence. The compiler copied a
+ * merged 500-character run into an observedRun unclamped, so a reference body of 301–500
+ * characters was legal as evidence in one field and fatal in the other: THR's eight references
+ * made every run from 2026-09-15 17:51 UTC throw at the profile parse.
+ *
+ * `carousel-style-profile.ts` imports this file, so the constants live here, upstream.
+ */
+export const MAX_OBSERVED_TEXT_CHARS = 500
+export const MAX_OBSERVED_RUN_CHARS = 300
+
 const evidenceSchema = z.object({
   source: z.enum(['pixel_segmentation', 'ocr_geometry', 'vision_classification', 'reconciled']),
   confidence: z.number().min(0).max(1),
@@ -26,7 +42,7 @@ const textColorSemanticsSchema = z.object({
   emphasisMode: z.enum(['none', 'word', 'phrase', 'line', 'mixed']).default('none'),
   confidence: z.number().min(0).max(1),
   observedRuns: z.array(z.object({
-    text: z.string().min(1).max(300),
+    text: z.string().min(1).max(MAX_OBSERVED_RUN_CHARS),
     color: z.string().regex(/^#[0-9a-f]{6}$/i),
     role: z.enum(['base', 'emphasis']),
   })).max(16).default([]).catch([]),
@@ -127,7 +143,7 @@ const referenceComponentSchema = z.object({
   wordCount: z.number().int().min(0).max(160).optional(),
   textPresent: z.boolean().optional(),
   /** Exact visible copy for audit only; generation never reuses these words. */
-  text: z.string().max(500).optional(),
+  text: z.string().max(MAX_OBSERVED_TEXT_CHARS).optional(),
   typography: z.object({
     family: z.enum(['sans', 'condensed_sans', 'serif', 'monospace']),
     sizePx: z.number().min(10).max(180),
@@ -280,6 +296,12 @@ export async function measureBackgroundTreatment(
   return { type: 'none', confidence: 0.62, source: 'pixel_measurement' }
 }
 
+export interface CarouselOcrWordBox {
+  text: string
+  confidence: number
+  bbox: { x0: number; y0: number; x1: number; y1: number }
+}
+
 export interface CarouselOcrWorker {
   recognize(
     image: Buffer,
@@ -293,7 +315,9 @@ export interface CarouselOcrWorker {
           confidence: number
           text: string
           bbox: { x0: number; y0: number; x1: number; y1: number }
-          lines: Array<{ text: string }>
+          /** ENG-712 — word boxes ride along so a post-render gate can measure each painted word;
+           *  optional because the style-analysis fakes predate them and read only `text`. */
+          lines: Array<{ text: string; words?: CarouselOcrWordBox[] }>
         }>
       }> | null
     }

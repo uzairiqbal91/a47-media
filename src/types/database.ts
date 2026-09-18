@@ -407,7 +407,6 @@ export interface ContentOutput {
   guideline_verdict_body_hash?: string | null
   /** The diagnostic record behind the verdict: both judge passes, the repair, the unenforced list. */
   guideline_check?: unknown
-  infographic_image?: InfographicImageMetadata | null
   carousel_structure?: CarouselStructure | null
   carousel_copy?: CarouselCopy | null
   generated_image_urls?: string[] | null
@@ -832,48 +831,6 @@ export interface Notification {
   preview_data: NotificationPreview
   is_read: boolean
   created_at: string
-}
-
-// ============================================
-// INFOGRAPHIC TYPE DEFINITIONS
-// ============================================
-
-/**
- * ENG-179: the render is no longer a precondition of the row. A graphic's `content_outputs` row is
- * written the moment its copy exists, carrying `status: 'pending'` and NO image; the graphics-queue
- * worker fills the render fields in later.
- *
- * Absent on every pre-ENG-179 row, which is why the reading rule is "an image exists iff
- * `image_url` is set" — NEVER "the `infographic_image` object is present". The object is present
- * from the first instant now, and every truthiness check on it would answer yes for a graphic whose
- * picture does not exist yet.
- */
-export type InfographicRenderStatus = 'pending' | 'rendering' | 'completed' | 'failed'
-
-export interface InfographicImageMetadata {
-  /** Set once the render lands. Absent while queued or after a terminal failure. */
-  image_url?: string
-  storage_path?: string
-  prompt_used?: string
-  model?: string
-  /** #346: which reference population conditioned the render ('uploaded' | 'scraped' | 'none'). */
-  ref_tier?: 'uploaded' | 'scraped' | 'none'
-  /** #346: ACCUMULATED refine instructions (each refine renders fresh from the storyboard). */
-  style_guidance?: string | null
-  mime_type?: string
-  generated_at?: string
-  news_id: string
-  artifact_id: string | null
-  text_response?: string | null
-  /** ENG-179 render lifecycle. Absent on a legacy row — read it as 'completed'. */
-  status?: InfographicRenderStatus
-  /** ENG-179 R9: the social caption, generated with the copy and clamped to the platform budget.
-   *  It lives HERE and never in `content`, which stays the `'INFOGRAPHIC_FORMAT'` sentinel (KD5). */
-  caption?: string | null
-  /** Why the render failed, on `status: 'failed'` — shown on the feed card and in chat. */
-  error?: string | null
-  /** Render attempts spent so far, so a retry starts from a clean budget. */
-  attempts?: number
 }
 
 // ============================================
@@ -2589,6 +2546,7 @@ export type Database = {
           source_url: string | null
           storage_path: string
           text_density: number | null
+          text_density_checked_at: string | null
           width: number | null
         }
         Insert: {
@@ -2605,6 +2563,7 @@ export type Database = {
           source_url?: string | null
           storage_path: string
           text_density?: number | null
+          text_density_checked_at?: string | null
           width?: number | null
         }
         Update: {
@@ -2621,6 +2580,7 @@ export type Database = {
           source_url?: string | null
           storage_path?: string
           text_density?: number | null
+          text_density_checked_at?: string | null
           width?: number | null
         }
         Relationships: [
@@ -3718,7 +3678,6 @@ export type Database = {
           generated_image_urls: Json | null
           hero_image: Json | null
           id: string
-          infographic_image: Json | null
           is_current: boolean
           language: string
           regeneration_feedback: string | null
@@ -3749,7 +3708,6 @@ export type Database = {
           generated_image_urls?: Json | null
           hero_image?: Json | null
           id?: string
-          infographic_image?: Json | null
           is_current?: boolean
           language?: string
           regeneration_feedback?: string | null
@@ -3780,7 +3738,6 @@ export type Database = {
           generated_image_urls?: Json | null
           hero_image?: Json | null
           id?: string
-          infographic_image?: Json | null
           is_current?: boolean
           language?: string
           regeneration_feedback?: string | null
@@ -5594,6 +5551,195 @@ export type Database = {
           },
         ]
       }
+      studio_assets: {
+        Row: {
+          bytes: number | null
+          created_at: string
+          created_by: string
+          duration_seconds: number | null
+          generation_id: string | null
+          height: number | null
+          id: string
+          kind: string
+          mime_type: string
+          provider_url: string | null
+          source: string
+          storage_path: string
+          thumbnail_path: string | null
+          width: number | null
+        }
+        Insert: {
+          bytes?: number | null
+          created_at?: string
+          created_by: string
+          duration_seconds?: number | null
+          generation_id?: string | null
+          height?: number | null
+          id?: string
+          kind: string
+          mime_type: string
+          provider_url?: string | null
+          source: string
+          storage_path: string
+          thumbnail_path?: string | null
+          width?: number | null
+        }
+        Update: {
+          bytes?: number | null
+          created_at?: string
+          created_by?: string
+          duration_seconds?: number | null
+          generation_id?: string | null
+          height?: number | null
+          id?: string
+          kind?: string
+          mime_type?: string
+          provider_url?: string | null
+          source?: string
+          storage_path?: string
+          thumbnail_path?: string | null
+          width?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "studio_assets_generation_id_fkey"
+            columns: ["generation_id"]
+            referencedRelation: "studio_generations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "studio_assets_created_by_fkey"
+            columns: ["created_by"]
+            referencedRelation: "publishers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      studio_generations: {
+        Row: {
+          cancel_url: string | null
+          completed_at: string | null
+          completed_via: string | null
+          cost_actual_usd: number | null
+          cost_estimate_usd: number
+          created_at: string
+          created_by: string
+          endpoint: string
+          error_message: string | null
+          higgsfield_request_id: string | null
+          id: string
+          inputs: Json
+          kind: string
+          model_id: string
+          options: Json
+          prompt: string
+          prompt_original: string | null
+          status: string
+          status_url: string | null
+          submitted_at: string | null
+          updated_at: string
+          viewed_at: string | null
+          webhook_secret: string
+        }
+        Insert: {
+          cancel_url?: string | null
+          completed_at?: string | null
+          completed_via?: string | null
+          cost_actual_usd?: number | null
+          cost_estimate_usd?: number
+          created_at?: string
+          created_by: string
+          endpoint: string
+          error_message?: string | null
+          higgsfield_request_id?: string | null
+          id?: string
+          inputs?: Json
+          kind: string
+          model_id: string
+          options?: Json
+          prompt: string
+          prompt_original?: string | null
+          status?: string
+          status_url?: string | null
+          submitted_at?: string | null
+          updated_at?: string
+          viewed_at?: string | null
+          webhook_secret?: string
+        }
+        Update: {
+          cancel_url?: string | null
+          completed_at?: string | null
+          completed_via?: string | null
+          cost_actual_usd?: number | null
+          cost_estimate_usd?: number
+          created_at?: string
+          created_by?: string
+          endpoint?: string
+          error_message?: string | null
+          higgsfield_request_id?: string | null
+          id?: string
+          inputs?: Json
+          kind?: string
+          model_id?: string
+          options?: Json
+          prompt?: string
+          prompt_original?: string | null
+          status?: string
+          status_url?: string | null
+          submitted_at?: string | null
+          updated_at?: string
+          viewed_at?: string | null
+          webhook_secret?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "studio_generations_created_by_fkey"
+            columns: ["created_by"]
+            referencedRelation: "publishers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      studio_settings: {
+        Row: {
+          daily_cap_usd: number
+          higgsfield_balance_confirmed_at: string | null
+          higgsfield_balance_usd: number | null
+          id: number
+          max_concurrent: number
+          per_person_max_active: number
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          daily_cap_usd?: number
+          higgsfield_balance_confirmed_at?: string | null
+          higgsfield_balance_usd?: number | null
+          id?: number
+          max_concurrent?: number
+          per_person_max_active?: number
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          daily_cap_usd?: number
+          higgsfield_balance_confirmed_at?: string | null
+          higgsfield_balance_usd?: number | null
+          id?: number
+          max_concurrent?: number
+          per_person_max_active?: number
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "studio_settings_updated_by_fkey"
+            columns: ["updated_by"]
+            referencedRelation: "publishers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       tts_voices: {
         Row: {
           description: string | null
@@ -6675,6 +6821,20 @@ export type Database = {
           p_task_id: string
         }
         Returns: boolean
+      }
+      claim_research_call: {
+        Args: {
+          p_task_id: string
+          p_tool_call_id: string
+          p_effect_id: string | null
+          p_max_calls: number
+          p_window_seconds: number
+        }
+        Returns: {
+          allowed: boolean
+          prior_calls: number
+          retry_after_sec: number
+        }[]
       }
       add_credits: {
         Args: {

@@ -1,13 +1,15 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { FAILURE_REASONS } from '@/lib/editorial/types'
 
 import { PUBLISH_STALL_MS, runPublishSettlement } from '../publish-settlement'
+import { createSweepContext } from '../sweep-context'
 import {
   NOW,
   buildContext,
   buildDb,
   eventsOfType,
+  fakeClient,
   itemRow,
   notifications,
   planRow,
@@ -61,6 +63,128 @@ describe('publish settlement (ENG-534)', () => {
     const event = eventsOfType(db, 'published')[0]
     // The two numbers §7 asked for ride the published event as well as the item row.
     expect(event.payload).toMatchObject({ decision_kind: 'silence', auto_approved: true })
+  })
+
+  // ENG-713 — a routine-posted piece reads "published" on the card, like a hand-published one.
+  describe('the output reads published once the post completes (ENG-713)', () => {
+    const output = (overrides: Record<string, unknown> = {}) => ({
+      id: 'out-1', client_workspace_id: 'ws-1', review_status: 'approved', ...overrides,
+    })
+    const outputWrites = (db: ReturnType<typeof buildDb>) =>
+      db.writeLog.filter((w) => w.table === 'content_outputs' && w.op === 'update')
+    const completed = () => post({ status: 'completed', url: 'https://instagram.com/p/abc' })
+
+    it('a completed post moves the output approved → published — the value the human route writes — and the event says so', async () => {
+      const db = buildDb({ plans: [executing()], items: [publishing()], contentOutputs: [output()], posts: [completed()] })
+
+      await runPublishSettlement(await buildContext(db))
+
+      expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'published' })
+      expect(outputWrites(db).map((w) => w.count)).toEqual([1])
+      expect(eventsOfType(db, 'published')[0].payload).toMatchObject({ output_marked_published: true })
+    })
+
+    it('a failed post leaves the output untouched', async () => {
+      const db = buildDb({
+        plans: [executing()], items: [publishing()], contentOutputs: [output()],
+        posts: [post({ status: 'failed', error_message: 'Instagram rejected the aspect ratio' })],
+      })
+
+      await runPublishSettlement(await buildContext(db))
+
+      expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'approved' })
+      expect(outputWrites(db)).toHaveLength(0)
+    })
+
+    it('a post still uploading leaves the output untouched', async () => {
+      const db = buildDb({ plans: [executing()], items: [publishing()], contentOutputs: [output()], posts: [post()] })
+
+      await runPublishSettlement(await buildContext(db))
+
+      expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'approved' })
+      expect(outputWrites(db)).toHaveLength(0)
+    })
+
+    it('a verdict a reviewer wrote after dispatch stands — a rejected output is not overwritten, and the item still settles', async () => {
+      const db = buildDb({
+        plans: [executing()], items: [publishing()],
+        contentOutputs: [output({ review_status: 'rejected', rejection_reason: 'wrong angle' })],
+        posts: [completed()],
+      })
+
+      await runPublishSettlement(await buildContext(db))
+
+      expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'rejected', rejection_reason: 'wrong angle' })
+      expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'published' })
+      expect(eventsOfType(db, 'published')[0].payload).toMatchObject({ output_marked_published: false, output_review_status: 'rejected' })
+    })
+
+    it('a REGULATED piece — dispatched at pending_review, never stamped approved — is moved too', async () => {
+      const db = buildDb({
+        plans: [executing()], items: [publishing()], regulated: true,
+        contentOutputs: [output({ review_status: 'pending_review' })],
+        posts: [completed()],
+      })
+
+      await runPublishSettlement(await buildContext(db))
+
+      expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'published' })
+      expect(eventsOfType(db, 'published')[0].payload).toMatchObject({ output_marked_published: true })
+    })
+
+    it('an already-published output gets a zero-row write and the item still settles', async () => {
+      const db = buildDb({
+        plans: [executing()], items: [publishing()],
+        contentOutputs: [output({ review_status: 'published' })], posts: [completed()],
+      })
+
+      await runPublishSettlement(await buildContext(db))
+
+      expect(outputWrites(db).map((w) => w.count)).toEqual([0])
+      expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'published' })
+      expect(eventsOfType(db, 'published')[0].payload).toMatchObject({ output_marked_published: false, output_review_status: 'published' })
+    })
+
+    it('two settlement ticks write the output once — the second finds the item settled and writes nothing', async () => {
+      const db = buildDb({ plans: [executing()], items: [publishing()], contentOutputs: [output()], posts: [completed()] })
+      const ctx = await buildContext(db)
+
+      await runPublishSettlement(ctx)
+      await runPublishSettlement(ctx)
+
+      expect(outputWrites(db)).toHaveLength(1)
+      expect(eventsOfType(db, 'published')).toHaveLength(1)
+    })
+
+    it('a failed output write waits for the next tick — the item stays publishing so both are retried', async () => {
+      const db = buildDb({ plans: [executing()], items: [publishing()], contentOutputs: [output()], posts: [completed()] })
+      const real = fakeClient(db)
+      // Every `content_outputs` write fails; everything else is the ordinary fake.
+      const failing = new Proxy(real, {
+        get(target, prop, receiver) {
+          if (prop !== 'from') return Reflect.get(target, prop, receiver)
+          return (table: string) => {
+            if (table !== 'content_outputs') return target.from(table)
+            const chain: Record<string, unknown> = {}
+            for (const m of ['update', 'eq', 'neq', 'in', 'select']) chain[m] = () => chain
+            chain.then = (resolve: (v: unknown) => unknown) => resolve({ data: null, error: { message: 'content_outputs write refused' } })
+            return chain
+          }
+        },
+      })
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        const ctx = await createSweepContext({ service: failing as never, now: NOW, clock: () => 0 })
+        const summary = await runPublishSettlement(ctx)
+        expect(summary).toMatchObject({ published: 0, waiting: 1 })
+      } finally {
+        errors.mockRestore()
+      }
+
+      expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'approved' })
+      expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'publishing' })
+      expect(eventsOfType(db, 'published')).toHaveLength(0)
+    })
   })
 
   it('records a failed post with the provider’s own message and tells the client', async () => {

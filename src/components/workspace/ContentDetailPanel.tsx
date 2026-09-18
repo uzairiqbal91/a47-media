@@ -32,13 +32,13 @@ import {
   type CarouselStyleContract,
 } from '@/lib/content/carousel-style-contract'
 import type {
-  CarouselRenderMethod,
   CarouselRenderVariant,
   StoredCarouselRenderMethod,
 } from '@/lib/content/carousel-render-variants'
 import {
   CAROUSEL_AI_IMAGE_MODEL_OPTIONS,
   DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL,
+  carouselAiAvailabilityFallbackNote,
   carouselAiImageModelLabel,
   isCarouselAiImageModel,
   type CarouselAiReferenceMode,
@@ -90,7 +90,7 @@ const DETAIL_RENDER_POLL_MS = 15_000
 
 function imageDownloadEndpoint(
   contentId: string,
-  kind: 'hero' | 'infographic' | 'carousel',
+  kind: 'hero' | 'carousel',
   options: { position?: number; variantId?: string } = {},
 ): string {
   const params = new URLSearchParams({ kind })
@@ -231,14 +231,6 @@ interface ContentDetail {
   generatedImageUrls: string[]
   renderVariants: CarouselRenderVariant[]
   seedreamImageEdits?: SeedreamSavedEdit[]
-  /** ENG-179: present from the moment the copy lands, so `image_url` — never the object — is what
-   *  says a picture exists. `caption` (R9) is there first; `status`/`error` describe the render. */
-  infographicImage: {
-    image_url?: string
-    status?: string
-    caption?: string | null
-    error?: string | null
-  } | null
   heroImage: { image_url?: string; status?: string } | null
   audioFile: { file_url?: string; mime_type?: string } | null
   videoUrl: string | null
@@ -595,47 +587,10 @@ function DetailBody({
         renderVariants={detail.renderVariants ?? []}
         seedreamImageEdits={detail.seedreamImageEdits ?? []}
         renderRun={detail.renderRun ?? null}
+        // ENG-708 — a Graphic is one painted picture with no slide copy to reconstruct; the
+        // Canva/PPTX export would OCR words that are not carousel copy. The server refuses too.
+        exportEnabled={detail.formatName !== 'Graphic'}
       />
-    )
-  }
-
-  // GRAPHIC. The row exists before its picture does (ENG-179), so this branch is entered on the
-  // presence of the `infographic_image` jsonb and then decides what to SHOW — the finished image, a
-  // queued placeholder, or a failure. Keying it on `image_url` instead would drop a queued graphic
-  // through to the text branch below, which would render `"INFOGRAPHIC_FORMAT"` as raw JSON.
-  if (detail.infographicImage) {
-    const graphic = detail.infographicImage
-    const graphicCaption = graphic.caption?.trim()
-    return (
-      <div className="max-w-[520px] mx-auto space-y-3">
-        {graphic.image_url ? (
-          <div className="space-y-2">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={graphic.image_url} alt={detail.title} className="w-full rounded-xl border border-black/10" />
-            <ContentImageDownloadButton
-              endpoint={imageDownloadEndpoint(detail.id, 'infographic')}
-              label="Download graphic"
-            />
-          </div>
-        ) : graphic.status === 'failed' ? (
-          <div className="w-full rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-[13px] text-destructive">
-            The image didn’t render{graphic.error ? ` — ${graphic.error}` : ''}. The copy below is saved; you
-            can retry the image from this piece’s card in the feed.
-          </div>
-        ) : (
-          <div className="w-full aspect-[4/5] rounded-xl border border-black/10 bg-muted flex flex-col items-center justify-center gap-2 text-[13px] text-muted-foreground">
-            <Loader2 className="h-5 w-5 animate-spin" />
-            Image queued — it will appear here when it is rendered.
-          </div>
-        )}
-        {/* R9: the caption is the piece's other half — it exists before the picture and is what
-            actually gets posted beside it. A legacy graphic has none and renders as it always did. */}
-        {graphicCaption && (
-          <div className="text-[13px] whitespace-pre-wrap text-foreground bg-muted/40 rounded-xl p-4">
-            {graphicCaption}
-          </div>
-        )}
-      </div>
     )
   }
 
@@ -1037,6 +992,19 @@ function PhoneAwareArticleBody({ markdown, pieceId }: { markdown: string; pieceI
   )
 }
 
+/**
+ * ENG-684 — an unselected Layered attempt is only worth a card when it could actually be selected:
+ * every slide has a picture and the render finished. Anything less is a leftover that reads as
+ * "the render failed" next to a perfectly good AI carousel. Same bar as selecting a variant.
+ */
+function isLayeredVariantWorthShowing(variant: CarouselRenderVariant, expectedSlideCount: number) {
+  if (variant.isSelected) return true
+  if (variant.status !== 'pass' && variant.status !== 'needs_review') return false
+  if (variant.imageUrls.length === 0) return false
+  if (expectedSlideCount > 0 && variant.imageUrls.length !== expectedSlideCount) return false
+  return variant.imageUrls.every((url) => typeof url === 'string' && url.trim().length > 0)
+}
+
 function CarouselDetail({
   contentId,
   slides,
@@ -1047,6 +1015,7 @@ function CarouselDetail({
   renderVariants,
   seedreamImageEdits,
   renderRun,
+  exportEnabled = true,
 }: {
   contentId: string
   slides: DetailSlide[]
@@ -1057,6 +1026,8 @@ function CarouselDetail({
   renderVariants: CarouselRenderVariant[]
   seedreamImageEdits: SeedreamSavedEdit[]
   renderRun: FeedRenderRunFacts | null
+  /** ENG-708 — false for a Graphic: no editable Canva/PPTX export of a single painted picture. */
+  exportEnabled?: boolean
 }) {
   // The selected variant is what the piece actually is. Slide copy / generated_image_urls
   // can still describe a later unselected HTML attempt (compacted leftover, empty slot 0).
@@ -1087,7 +1058,9 @@ function CarouselDetail({
   const [openIdx, setOpenIdx] = useState<number | null>(null)
   const [feedback, setFeedback] = useState('')
   const [qa, setQa] = useState(qaSnapshot)
-  const [method, setMethod] = useState<CarouselRenderMethod>(DEFAULT_CAROUSEL_RENDER_METHOD)
+  // ENG-684 — Layered is no longer an operator render choice. Canva export reconstructs the
+  // selected AI variant, so offering the method only produced empty leftover siblings.
+  const method = DEFAULT_CAROUSEL_RENDER_METHOD
   const [imageModel, setImageModel] = useState<CarouselAiImageModel>(DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL)
   const [referenceMode, setReferenceMode] = useState<CarouselAiReferenceMode>('raw')
   const [typographyMode, setTypographyMode] = useState<CarouselTypographyMode>(DEFAULT_CAROUSEL_TYPOGRAPHY_MODE)
@@ -1318,8 +1291,7 @@ function CarouselDetail({
         if (data.qaSnapshot && typeof data.qaSnapshot === 'object') {
           setQa(data.qaSnapshot as CarouselQaSnapshot | CarouselQaSummary)
         }
-        toast.success(
-          `${data.imageUrls.length} ${method === 'ai_reference' ? 'AI-reference' : 'HTML/CSS'} slides rendered`)
+        toast.success(`${data.imageUrls.length} AI slides rendered`)
       } else {
         toast.error(data.error || 'Carousel render failed')
       }
@@ -1348,7 +1320,7 @@ function CarouselDetail({
       } else if (variant.method === 'ai_reference') {
         setQa(null)
       }
-      toast.success(`${variant.method === 'ai_reference' ? 'AI-reference' : 'HTML/CSS'} output selected`)
+      toast.success(`${variant.method === 'ai_reference' ? 'AI-reference' : 'Layered'} output selected`)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Output could not be selected')
     } finally {
@@ -1359,6 +1331,7 @@ function CarouselDetail({
   const latestVariants = (['html_css', 'ai_reference'] as StoredCarouselRenderMethod[])
     .map((candidateMethod) => variants.find((variant) => variant.method === candidateMethod))
     .filter((variant): variant is CarouselRenderVariant => Boolean(variant))
+    .filter((variant) => variant.method !== 'html_css' || isLayeredVariantWorthShowing(variant, items.length))
   const selectedMethod = variants.find((variant) => variant.isSelected)?.method ?? DEFAULT_CAROUSEL_RENDER_METHOD
   const selectedVariant = variants.find((variant) => variant.id === selectedDownloadVariantId)
 
@@ -1485,9 +1458,7 @@ function CarouselDetail({
             <div className="min-w-0">
               <p className="text-[14px] font-semibold">Render slides</p>
               <p className="truncate text-[12px] text-muted-foreground">
-                {method === 'html_css'
-                  ? 'Layered · GPT Image 2 + editable text'
-                  : `AI whole-slide · ${carouselAiImageModelLabel(imageModel)}`}
+                {`AI whole-slide · ${carouselAiImageModelLabel(imageModel)}`}
               </p>
             </div>
           </div>
@@ -1505,79 +1476,54 @@ function CarouselDetail({
           <div className="space-y-3 border-t border-black/5 p-4">
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <label className="space-y-1">
-              <span className="block text-[11px] font-medium text-muted-foreground">Method</span>
+              <span className="block text-[11px] font-medium text-muted-foreground">References</span>
               <select
-                aria-label="Carousel render method"
-                value={method}
-                onChange={(event) => setMethod(event.target.value as CarouselRenderMethod)}
+                aria-label="Carousel reference guidance"
+                value={referenceMode}
+                onChange={(event) => setReferenceMode(event.target.value as CarouselAiReferenceMode)}
                 disabled={renderingAll}
                 className="h-9 w-full rounded-md border border-black/10 bg-background px-2 text-[12px]"
               >
-                <option value="ai_reference">AI whole-slide — GPT Image 2 (default)</option>
-                <option value="html_css">Layered — GPT Image 2 + editable text</option>
+                <option value="raw">Raw references — no layout scan</option>
+                <option value="structured">Structured — use detected layout</option>
               </select>
             </label>
-            {method !== 'html_css' && (
-              <>
-                <label className="space-y-1">
-                  <span className="block text-[11px] font-medium text-muted-foreground">References</span>
-                  <select
-                    aria-label="Carousel reference guidance"
-                    value={referenceMode}
-                    onChange={(event) => setReferenceMode(event.target.value as CarouselAiReferenceMode)}
-                    disabled={renderingAll}
-                    className="h-9 w-full rounded-md border border-black/10 bg-background px-2 text-[12px]"
-                  >
-                    <option value="raw">Raw references — no layout scan</option>
-                    <option value="structured">Structured — use detected layout</option>
-                  </select>
-                </label>
-                {referenceMode === 'structured' && (
-                  <label className="space-y-1">
-                    <span className="block text-[11px] font-medium text-muted-foreground">Typography</span>
-                    <select
-                      aria-label="Carousel typography source"
-                      value={typographyMode}
-                      onChange={(event) => setTypographyMode(event.target.value as CarouselTypographyMode)}
-                      disabled={renderingAll}
-                      className="h-9 w-full rounded-md border border-black/10 bg-background px-2 text-[12px]"
-                    >
-                      <option value="adapt_brand_to_reference">Adapt brand fonts to reference</option>
-                      <option value="force_brand">Use brand fonts</option>
-                      <option value="match_reference">Match reference typography</option>
-                    </select>
-                  </label>
-                )}
-                <label className="space-y-1">
-                  <span className="block text-[11px] font-medium text-muted-foreground">Image model</span>
-                  <select
-                    aria-label="Carousel image model"
-                    value={imageModel}
-                    onChange={(event) => setImageModel(event.target.value as CarouselAiImageModel)}
-                    disabled={renderingAll}
-                    className="h-9 w-full rounded-md border border-black/10 bg-background px-2 text-[12px]"
-                  >
-                    {CAROUSEL_AI_IMAGE_MODEL_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>{option.label}</option>
-                    ))}
-                  </select>
-                </label>
-              </>
+            {referenceMode === 'structured' && (
+              <label className="space-y-1">
+                <span className="block text-[11px] font-medium text-muted-foreground">Typography</span>
+                <select
+                  aria-label="Carousel typography source"
+                  value={typographyMode}
+                  onChange={(event) => setTypographyMode(event.target.value as CarouselTypographyMode)}
+                  disabled={renderingAll}
+                  className="h-9 w-full rounded-md border border-black/10 bg-background px-2 text-[12px]"
+                >
+                  <option value="adapt_brand_to_reference">Adapt brand fonts to reference</option>
+                  <option value="force_brand">Use brand fonts</option>
+                  <option value="match_reference">Match reference typography</option>
+                </select>
+              </label>
             )}
+            <label className="space-y-1">
+              <span className="block text-[11px] font-medium text-muted-foreground">Image model</span>
+              <select
+                aria-label="Carousel image model"
+                value={imageModel}
+                onChange={(event) => setImageModel(event.target.value as CarouselAiImageModel)}
+                disabled={renderingAll}
+                className="h-9 w-full rounded-md border border-black/10 bg-background px-2 text-[12px]"
+              >
+                {CAROUSEL_AI_IMAGE_MODEL_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+            </label>
           </div>
           <div className="space-y-0.5 text-[11px] text-muted-foreground">
-            {method === 'html_css' ? (
-              <p>Layered draws a text-free background and places real text on top, so the text is editable straight away.</p>
-            ) : (
-              <>
-                <p>{referenceMode === 'raw'
-                    ? 'Raw mode uses the selected image as visual evidence and does not require its Gemini/OCR layout scan.'
-                    : `${carouselTypographyModeLabel(typographyMode)} · the resolved choice is stored with this attempt.`}</p>
-                <p>{imageModel === 'auto'
-                    ? 'Automatic uses GPT Image 2 → Nano Banana Pro → Seedream 5.0.'
-                    : `${carouselAiImageModelLabel(imageModel)} only — no silent provider fallback.`}</p>
-              </>
-            )}
+            <p>{referenceMode === 'raw'
+                ? 'Raw mode uses the selected image as visual evidence and does not require its Gemini/OCR layout scan.'
+                : `${carouselTypographyModeLabel(typographyMode)} · the resolved choice is stored with this attempt.`}</p>
+            <p>{carouselAiAvailabilityFallbackNote(imageModel)}</p>
           </div>
           </div>
         </details>
@@ -1599,6 +1545,7 @@ function CarouselDetail({
           exportFontReports={exportFontReports}
           onExport={downloadCanvaPptx}
           onPrepareExport={prepareCanvaPptx}
+          exportEnabled={exportEnabled}
         />
       )}
       {styleContract && (
@@ -1609,7 +1556,7 @@ function CarouselDetail({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-              Selected output · {selectedMethod === 'ai_reference' ? 'AI + references' : 'HTML/CSS'}
+              Selected output · {selectedMethod === 'ai_reference' ? 'AI + references' : 'Layered'}
             </p>
             {(items.length > 1 || items.some((item) => !item.image)) && (
               <p className="text-[10px] text-muted-foreground">
@@ -1824,7 +1771,7 @@ function PartialExportNotice({ slideIssues, slideCount }: {
           </p>
           <p>{describe(groups[0].issues, true)}</p>
           {groups[0].issues.some((issue) => issue === 'whole_slide_flattened' || issue === 'text_kept_as_image') && (
-            <p>To get editable text, open Advanced options, set Method to Layered, and render again.</p>
+            <p>Those words stay inside the picture — retype them in Canva after you import the file.</p>
           )}
         </div>
       ) : (
@@ -2232,6 +2179,7 @@ function CarouselVariantComparison({
   exportFontReports,
   onExport,
   onPrepareExport,
+  exportEnabled = true,
 }: {
   contentId: string
   variants: CarouselRenderVariant[]
@@ -2253,6 +2201,7 @@ function CarouselVariantComparison({
   }>>
   onExport: (variant: CarouselRenderVariant, allowPartial?: boolean) => Promise<void>
   onPrepareExport: (variant: CarouselRenderVariant) => Promise<void>
+  exportEnabled?: boolean
 }) {
   return (
     <div className={`grid gap-4 ${variants.length > 1 ? 'md:grid-cols-2' : ''}`}>
@@ -2319,7 +2268,9 @@ function CarouselVariantComparison({
                   <p className="text-[12px] text-muted-foreground">
                     {variant.method === 'ai_reference'
                       ? 'Whole-slide AI output; verify copy and brand fidelity.'
-                      : 'Clean GPT Image 2 background with drawn brand typography — exports to Canva as editable layers.'}
+                      : variant.isSelected
+                        ? 'Clean GPT Image 2 background with drawn brand typography — exports to Canva as editable layers.'
+                        : 'Clean GPT Image 2 background with drawn brand typography — select it to export editable layers to Canva.'}
                   </p>
                 </div>
               </div>
@@ -2436,7 +2387,7 @@ function CarouselVariantComparison({
                   </span>
                 )}
               </div>
-              {variant.isSelected ? (
+              {variant.isSelected && exportEnabled ? (
                 <div className="flex flex-col items-end gap-1.5">
                   <Button
                     size="sm"
@@ -3022,6 +2973,10 @@ function sourceLabel(url: string): string {
 }
 
 const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
+  provider_fallback: {
+    label: 'Painted by the fallback model',
+    detail: 'The chosen image model was unavailable for this slide, so its availability fallback painted it. The slide record names which model failed and which painted; check it matches its neighbours.',
+  },
   copy_rewrite_failed: {
     label: 'Copy needs attention',
     detail: 'The copy could not be fitted into this reference layout without losing or overcrowding text.',
@@ -3066,9 +3021,21 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Fallback image failed',
     detail: 'The AI fallback image could not be generated.',
   },
+  generated_figure_refused: {
+    label: 'Illustration refused — it drew a person',
+    detail: 'The generated illustration for this named-person slide contained a human figure (even a faceless silhouette reads as the person), so it was not used as the slide\'s picture. The render record says what was drawn.',
+  },
+  content_picture_out_of_time: {
+    label: 'No picture — too little time for it',
+    detail: 'The render\'s time, shared across this deck\'s slides, left too little for this picture, so none was started and the slide was painted without one. The render record says how many seconds it had; fewer slides, or a render with more time, draws it.',
+  },
+  generated_figure_check_unavailable: {
+    label: 'Illustration not checked for a person',
+    detail: 'The check that refuses a human figure on a named-person slide could not run, so this generated illustration was used unchecked. Look at it before approving.',
+  },
   typographic_fallback_used: {
     label: 'Text-only fallback used',
-    detail: 'Neither a suitable real image nor an AI fallback was available for this slide.',
+    detail: 'No usable picture reached this slide: no real photo matched, and no AI illustration was used (not configured, failed, or refused).',
   },
   heading_font_not_loaded: {
     label: 'Heading font was substituted',

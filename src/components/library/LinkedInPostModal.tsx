@@ -62,15 +62,12 @@ export function LinkedInPostModal({
       Promise.resolve(
         supabase
           .from('content_outputs')
-          .select('infographic_image, generated_image_urls')
+          .select('generated_image_urls')
           .eq('id', contentOutputId)
           .single()
       )
         .then(({ data }) => {
           const urls: string[] = []
-          if (data?.infographic_image?.image_url) {
-            urls.push(data.infographic_image.image_url)
-          }
           if (Array.isArray(data?.generated_image_urls)) {
             for (const url of data.generated_image_urls) {
               if (typeof url === 'string') urls.push(url)

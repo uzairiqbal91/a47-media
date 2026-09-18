@@ -1,0 +1,122 @@
+/**
+ * ENG-708 — do the words painted on a Graphic match the words the brief committed to?
+ *
+ * The image model paints the text itself (that is what makes a diagram or an infographic possible),
+ * and it misspells. Nothing in the carousel path checks WHAT was painted — the ENG-712 OCR gate
+ * measures WHERE text sits — so this is new: a vision yes/no on the same model family as the figure
+ * check, handed the finished picture and the brief's exact strings. It reads any script and
+ * stylised type, which tesseract (`eng` only, confidence ≥ 55) does not.
+ *
+ * Verdicts and what the renderer does with them:
+ *   match        → the picture ships as painted.
+ *   mismatch     → ONE redraw with the misspelled words named in the prompt; a second mismatch is
+ *                  `painted_text_mismatch` on the variant — `needs_review`, never a hard block.
+ *   unavailable  → the check did not run (no time, a cap, bad JSON). NEVER a pass: recorded as
+ *                  `word_check_unavailable` so a human looks, and the picture is not redrawn — an
+ *                  unknown is not a defect.
+ *
+ * A wordless brief is checked too: any readable text beyond the brand mark is a mismatch.
+ */
+import sharp from 'sharp'
+import { z } from 'zod'
+
+import { callOpenRouterVisionWithFinishReason, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
+
+export const GRAPHIC_WORD_CHECK_MODEL = GEMINI_FLASH_MODEL
+export const WORD_CHECK_TIMEOUT_MS = 30_000
+export const WORD_CHECK_MIN_TIMEOUT_MS = 10_000
+export const WORD_CHECK_MAX_RETRIES = 1
+/** Gemini spends reasoning tokens before the JSON; the answer is small, the cap is a ceiling. */
+export const WORD_CHECK_MAX_TOKENS = 4096
+const WORD_CHECK_LONG_EDGE_PX = 1024
+
+/** Reason codes the renderer writes; registered in the QA vocabulary, NOT in the hard-block set. */
+export const PAINTED_TEXT_MISMATCH_CODE = 'painted_text_mismatch'
+export const WORD_CHECK_UNAVAILABLE_CODE = 'word_check_unavailable'
+
+const stringList = z.preprocess(
+  (value) => (Array.isArray(value) ? value.filter((item) => typeof item === 'string') : []),
+  z.array(z.string().trim().max(200)).max(50),
+)
+
+const replySchema = z.object({
+  verdict: z.enum(['match', 'mismatch']),
+  misspelled: stringList.optional(),
+  missing: stringList.optional(),
+  unexpected_text: stringList.optional(),
+})
+
+export type GraphicWordCheck =
+  | { status: 'match' }
+  | { status: 'mismatch'; misspelled: string[]; missing: string[]; unexpectedText: string[] }
+  | { status: 'unavailable'; reason: string }
+
+const SYSTEM_PROMPT = `You proofread the text painted on one finished social graphic against the exact list of words it was supposed to carry.
+Read every piece of text visible in the picture. Then answer:
+- "misspelled": expected lines that appear but with any wrong, garbled, doubled, missing or extra character (compare character by character; case and line breaks do not matter; a number must match exactly).
+- "missing": expected lines that do not appear at all.
+- "unexpected_text": readable text in the picture that is not on the expected list and is not the allowed brand mark — invented labels, stray letters, gibberish, watermarks.
+The verdict is "match" only when every expected line appears spelled exactly and there is no unexpected text. Otherwise "mismatch".
+Answer ONLY valid JSON: {"verdict": "match"|"mismatch", "misspelled": [...], "missing": [...], "unexpected_text": [...]}`
+
+export async function checkGraphicWords(
+  picture: Buffer,
+  params: {
+    /** The exact strings the brief committed to, in reading order. Empty for a wordless picture. */
+    expected: string[]
+    /** Text the brand mark legitimately carries (the brand name); never counted as unexpected. */
+    allowed: string[]
+    wordless: boolean
+    timeoutMs?: number
+    vision?: typeof callOpenRouterVisionWithFinishReason
+  },
+): Promise<GraphicWordCheck> {
+  const vision = params.vision ?? callOpenRouterVisionWithFinishReason
+  const timeoutMs = Math.min(WORD_CHECK_TIMEOUT_MS, params.timeoutMs ?? WORD_CHECK_TIMEOUT_MS)
+  if (timeoutMs < WORD_CHECK_MIN_TIMEOUT_MS) {
+    return { status: 'unavailable', reason: `no time left for the word check (${Math.max(0, Math.round(timeoutMs / 1000))} s)` }
+  }
+  const expectedBlock = params.wordless
+    ? 'EXPECTED TEXT: none. This picture must carry no words at all.'
+    : `EXPECTED TEXT (${params.expected.length} lines):\n${params.expected.map((line, index) => `${index + 1}. ${line}`).join('\n')}`
+  const allowedBlock = params.allowed.length > 0
+    ? `ALLOWED BRAND MARK TEXT (never unexpected): ${params.allowed.join(' / ')}`
+    : 'ALLOWED BRAND MARK TEXT: none.'
+  try {
+    const jpeg = await sharp(picture)
+      .resize(WORD_CHECK_LONG_EDGE_PX, WORD_CHECK_LONG_EDGE_PX, { fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 85 })
+      .toBuffer()
+    const completion = await vision(
+      SYSTEM_PROMPT,
+      [{ base64: jpeg.toString('base64'), mimeType: 'image/jpeg', label: 'Graphic' }],
+      `${expectedBlock}\n${allowedBlock}\nProofread the picture.`,
+      {
+        model: GRAPHIC_WORD_CHECK_MODEL,
+        temperature: 0,
+        maxTokens: WORD_CHECK_MAX_TOKENS,
+        timeout: timeoutMs,
+        maxRetries: WORD_CHECK_MAX_RETRIES,
+        responseFormat: { type: 'json_object' },
+        tag: 'graphic.word-check',
+      },
+    )
+    if (completion.finishReason === 'length') {
+      return { status: 'unavailable', reason: `word check hit the token cap (${WORD_CHECK_MAX_TOKENS})` }
+    }
+    const parsed = replySchema.safeParse(parseAIResponse(completion.content))
+    if (!parsed.success) return { status: 'unavailable', reason: 'word check returned invalid JSON' }
+    const misspelled = parsed.data.misspelled ?? []
+    const missing = parsed.data.missing ?? []
+    const unexpectedText = (parsed.data.unexpected_text ?? []).filter(
+      (text) => !params.allowed.some((allowed) => allowed && text.toLowerCase().includes(allowed.toLowerCase())),
+    )
+    // A "match" that still names a defect contradicts itself; the safe reading is mismatch.
+    if (parsed.data.verdict === 'match' && misspelled.length === 0 && missing.length === 0 && unexpectedText.length === 0) {
+      return { status: 'match' }
+    }
+    return { status: 'mismatch', misspelled, missing, unexpectedText }
+  } catch (error) {
+    return { status: 'unavailable', reason: error instanceof Error ? error.message : String(error) }
+  }
+}

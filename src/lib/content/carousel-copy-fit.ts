@@ -257,6 +257,53 @@ export function isCompleteCarouselProse(value: string | undefined): boolean {
   return COMPLETE_PROSE_END.test(normalized) && !DANGLING_PROSE_END.test(normalized)
 }
 
+/**
+ * ENG-688 — the writer's eyebrow, bounded at the one seam it enters.
+ *
+ * An eyebrow is a signpost ("The evidence", "Myth two", "Apa yang berlaku"), never a fact, and it
+ * is OPTIONAL — a slide with nothing worth signposting stores ''. These caps sit far inside every
+ * eyebrow slot's budget (the reference contracts allow 12 words / 72 characters), which is why the
+ * label is bounded here rather than fitted at render: `fitCarouselSecondaryCopy` blanks any text
+ * whose slot resolved `forbidden`, and for an eyebrow that resolution means "no strip measured",
+ * not "no label" (`carousel-satori-compositor.ts`, ENG-416).
+ *
+ * The digit rule is the safety, not a style choice. No claim gate reads carousel slide text, so a
+ * label carrying "34,000" or "65°F" would be an unverified number on a client slide with nothing in
+ * front of it. The writer is told to spell structural numbers out ("Myth two").
+ */
+export const CAROUSEL_EYEBROW_MAX_WORDS = 3
+export const CAROUSEL_EYEBROW_MAX_CHARS = 32
+
+export function sanitizeCarouselEyebrow(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const normalized = value
+    .trim()
+    .replace(/^["'“”‘’«»(\[]+|["'“”‘’«»)\]:;,.—–-]+$/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!normalized) return ''
+  if (/\p{Nd}/u.test(normalized)) return ''
+  if (normalized.length > CAROUSEL_EYEBROW_MAX_CHARS) return ''
+  if (carouselWordCount(normalized) > CAROUSEL_EYEBROW_MAX_WORDS) return ''
+  return normalized
+}
+
+/**
+ * The eyebrow a slide STORES: the writer's, sanitised — or nothing on the two slides that never
+ * carry one, whatever the writer returned. The cover's headline is the story's own hook; the brand
+ * end card carries no story at all (ENG-609, `END_CARD_NARRATIVE_JOB`).
+ */
+export function carouselEyebrowForPosition(params: {
+  value: unknown
+  position: number
+  totalSlides: number
+  endCard: boolean
+}): string {
+  if (params.position === 1) return ''
+  if (params.endCard && params.position === params.totalSlides) return ''
+  return sanitizeCarouselEyebrow(params.value)
+}
+
 export function carouselSlideKindForPosition(
   position: number,
   totalSlides: number,

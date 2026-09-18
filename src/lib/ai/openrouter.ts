@@ -1259,6 +1259,8 @@ type OpenRouterVisionOptions = {
   responseFormat?: OpenRouterResponseFormat
   maxRetries?: number
   reasoning?: OpenRouterReasoning
+  /** Usage-meter tag (`ai_call_usage.tag`), so a caller's spend can be read apart. ENG-709. */
+  tag?: string | null
 }
 
 /**
@@ -1356,7 +1358,7 @@ export async function callOpenRouterVisionWithFinishReason(
     ...(reasoning && { reasoning }),
   }
 
-  return callOpenRouterBaseDetailed(payload, timeout, 'Vision API', maxRetries)
+  return callOpenRouterBaseDetailed(payload, timeout, 'Vision API', maxRetries, options.tag)
 }
 
 /**

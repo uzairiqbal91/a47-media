@@ -172,7 +172,8 @@ describe('PATCH brand-kit/assets (usable toggle)', () => {
     actorWith(c.client)
     const res = await PATCH(req({ id: 'a-1', is_usable: false }), { params })
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ success: true, is_usable: false })
+    // ENG-705 — the response also names any style role the switch-off removed (none here).
+    expect(await res.json()).toEqual({ success: true, is_usable: false, dropped_roles: [] })
     expect(c.updates).toEqual([{ is_usable: false }])
     // A toggle NEVER deletes the object.
     expect(c.removed).toHaveLength(0)

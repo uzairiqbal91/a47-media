@@ -17,9 +17,8 @@ import {
 import {
   findWorkspaceMasterLensId,
   loadRunLensText,
-  resolveApprovedLensVersion,
 } from '@/lib/lens/approved-lens'
-import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
+import { readWorkspaceResearchPosture } from '@/lib/clients/lens-writer-constraints'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
 import { createOperatorVideoReader } from '@/lib/agent/operator-video-source'
@@ -48,8 +47,10 @@ import {
   markTurnUrl,
   recordEffectiveWindow,
   researchDeadlineMs,
+  researchTopicRefusal,
   turnRecencyDetection,
 } from '@/lib/agent/agent-tools'
+import { claimResearchCall } from '@/lib/agent/durable/research-call-ledger'
 import {
   loadAgentTurnState,
   saveAgentTurnState,
@@ -72,10 +73,6 @@ import {
 // gets imported back in on, and ENG-197 already reintroduced an auto-approve chain at this handler
 // once. See the finalize handler.
 import {
-  graphicQueuedHonestyFields,
-  isGraphicImageStillOutstanding,
-} from '@/lib/agent/graphic-queued-honesty'
-import {
   lengthOverrideFields,
   lengthOverrideFromReceipt,
 } from '@/lib/agent/length-override-notice'
@@ -95,6 +92,9 @@ import {
   extractSlideCountFromDescription,
   INTENT_BOUNDS,
   isCarouselFidelityMode,
+  isCarouselRenderedModality,
+  isGraphicAspectRatio,
+  DEFAULT_GRAPHIC_ASPECT_RATIO,
   DEFAULT_CAROUSEL_RENDER_METHOD,
   isContentModality,
   isTextKind,
@@ -195,6 +195,8 @@ export interface ContentEffectCapabilities {
       contentOutputId: string
       isCarousel?: boolean
       context: AgentEffectHandlerContext
+      /** ENG-616 — the operation's deadline (epoch ms): its claim lease end, when leased. */
+      deadlineAt?: number
     },
   ) => Promise<ArtifactOperationOutput>
   synthesizeAudio: (
@@ -495,27 +497,21 @@ export async function resolveResearchPosture(
   if (explicitPosture === 'evergreen' || explicitPosture === 'current_news') return explicitPosture
 
   try {
-    const masterLens = await findWorkspaceMasterLensId(client, workspaceId)
-    if (!masterLens.ok) {
+    // ENG-513 — the lens → posture rule lives in `readWorkspaceResearchPosture`, shared with the
+    // onboarding topic picker so the two cannot drift. Only the failure mode is this handler's:
+    // a posture that could not be read is a retryable 503, never a silent "news".
+    const read = await readWorkspaceResearchPosture(client, workspaceId)
+    if (!read.ok) {
       throw new AgentEffectExecutorError(
         'DATABASE_UNAVAILABLE',
         503,
         undefined,
-        'Workspace research posture could not be read; retry.',
+        read.step === 'master_lens'
+          ? 'Workspace research posture could not be read; retry.'
+          : 'Approved research posture could not be read; retry.',
       )
     }
-    if (!masterLens.lensId) return 'current_news'
-    const approved = await resolveApprovedLensVersion(client, masterLens.lensId)
-    if (approved.outcome === 'error') {
-      throw new AgentEffectExecutorError(
-        'DATABASE_UNAVAILABLE',
-        503,
-        undefined,
-        'Approved research posture could not be read; retry.',
-      )
-    }
-    if (!approved.version) return 'current_news'
-    return resolveWriterConstraints(approved.version).researchPosture ?? 'current_news'
+    return read.posture
   } catch (error) {
     if (error instanceof AgentEffectExecutorError) throw error
     throw new AgentEffectExecutorError(
@@ -642,8 +638,7 @@ function failedCarouselRenderAfterDraft(params: {
 }
 
 function normalizeModality(args: Record<string, unknown>): string {
-  const raw = stringArg(args, 'modality') || stringArg(args, 'format')
-  return raw.toLowerCase() === 'infographic' ? 'image' : raw.toLowerCase()
+  return (stringArg(args, 'modality') || stringArg(args, 'format')).toLowerCase()
 }
 
 /**
@@ -728,7 +723,11 @@ async function prepareInputFromArgs(
   // QA-022: a count stated only in prose ("5-slide carousel") still wins over the preset default.
   // ENG-609 — the brand end card, from the flag OR the words (see the chat executor).
   const singleCardWords = modality === 'carousel' && descriptionAsksForSingleCard(description)
-  const explicitSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
+  // ENG-708 — a single picture is exactly one slide through the carousel painter, whatever the
+  // model put in target_slides; nothing else about it is carousel-shaped (no end card, no count).
+  const explicitSlides = modality === 'image'
+    ? 1
+    : clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
   // An explicit one-slide count outranks the phrase: a model that says "single card" about a
   // one-image ask but sends target_slides 1 has told us the count it meant, and turning that
   // into a refusal only nudges it into the two-slide card the operator did not ask for.
@@ -745,7 +744,14 @@ async function prepareInputFromArgs(
     ? args.carousel_fidelity_mode
     : undefined
   const carouselStyleMismatchAcknowledged = args.acknowledge_style_count_mismatch === true
-  const carouselRenderMethod = modality === 'carousel' ? DEFAULT_CAROUSEL_RENDER_METHOD : undefined
+  const carouselRenderMethod = isCarouselRenderedModality(modality)
+    ? DEFAULT_CAROUSEL_RENDER_METHOD
+    : undefined
+  // ENG-708 — a Graphic's shape. Stored from the first Graphic onwards; only 4:5 renders until the
+  // shape work lands, so the value is a record of the ask, not yet a switch.
+  const aspectRatio = modality === 'image'
+    ? (isGraphicAspectRatio(args.aspect_ratio) ? args.aspect_ratio : DEFAULT_GRAPHIC_ASPECT_RATIO)
+    : undefined
 
   if (
     modality === 'carousel'
@@ -786,6 +792,14 @@ async function prepareInputFromArgs(
       .eq('spec_name', preset)
       .maybeSingle()
     formatSpecId = data?.id ?? ''
+    if (!formatSpecId && modality === 'image') {
+      // ENG-708 — never fall through to "the first active graphic spec": alphabetically that is
+      // `Carousel 10`, and a Graphic quietly anchored there would carry the wrong badge, no posting
+      // options and a ten-slide contract. A missing preset is a deployment fault, said out loud.
+      throw new Error(
+        'The Graphic format preset is not available in this environment, so a single picture cannot be produced right now. Tell the operator plainly; do not retry as a carousel or any other modality.',
+      )
+    }
     if (!formatSpecId) {
       const { data: fallback } = await client
         .from('format_specs')
@@ -812,7 +826,8 @@ async function prepareInputFromArgs(
         ? { carouselStyleMismatchAcknowledged: true }
         : {}),
       ...(endCard ? { endCard: true as const } : {}),
-      ...(modality === 'carousel' && carouselRenderMethod ? { carouselRenderMethod } : {}),
+      ...(carouselRenderMethod ? { carouselRenderMethod } : {}),
+      ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }
   }
@@ -1042,6 +1057,9 @@ export function createContentEffectHandlers(
           run: async () => {
             const runId = requirePrior(generated, 'runId')
             const contentOutputId = requirePrior(generated, 'contentOutputId')
+            // ENG-616 — the render's honest deadline is this operation's lease (see the executor);
+            // the slide plan is sized on what is left of it.
+            const deadlineAt = context.operation.deadlineAt
             try {
               return await capabilities.renderCarousel({
                 runId,
@@ -1049,6 +1067,7 @@ export function createContentEffectHandlers(
                 client,
                 contentOutputId,
                 context,
+                ...(deadlineAt === undefined ? {} : { deadlineAt }),
               })
             } catch (error) {
               // The draft already exists at this stage. Settle this carousel-only operation as a
@@ -1058,7 +1077,10 @@ export function createContentEffectHandlers(
                 runId,
                 contentOutputId,
                 error,
-                expectedCount: context.command.args.target_slides,
+                // ENG-708 — a Graphic never sends target_slides; it is one picture.
+                expectedCount: normalizeModality(context.command.args) === 'image'
+                  ? 1
+                  : context.command.args.target_slides,
               })
             }
           },
@@ -1264,7 +1286,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       try {
         const result = await operations.renderCarousel({
           ...input,
-          isCarousel: input.isCarousel ?? normalizeModality(input.context.command.args) === 'carousel',
+          isCarousel: input.isCarousel
+            ?? isCarouselRenderedModality(normalizeModality(input.context.command.args)),
         })
         if (result.qa) {
           await appendTaskEvent({
@@ -1331,17 +1354,13 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       })
     },
     async finalize(input) {
-      // Include runs.status — the generate-content checkpoint strips `isGraphicQueued`, so
-      // ENG-217 honesty markers must be re-derived from the live run row (awaiting_image / rendering).
       // ENG-548 — `constraint_receipt` is selected in a SECOND, TOLERATED read, not added to the
       // select below.
       //
       // Adding it there was the first attempt and it is a trap: only `data` is destructured, so a
       // PostgREST "column does not exist" (merge-then-apply, the order R14/KTD4 says this code must
-      // survive) yields `output = null` SILENTLY. Then `runStatus` is null,
-      // `isGraphicImageStillOutstanding(null)` is false, and the ENG-217 queued-graphic honesty
-      // markers vanish — the model reports a queued graphic as created, which is the exact incident
-      // those markers exist to prevent. The title and format degrade to 'Article'/'Content' too.
+      // survive) yields `output = null` SILENTLY — the title and format degrade to
+      // 'Article'/'Content' and every honesty marker derived from the row vanishes.
       //
       // An observability column must not be able to do that. Its own read fails on its own.
       const { data: output } = await input.client
@@ -1431,11 +1450,27 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         .from('content_outputs')
         .update({ review_status: 'pending_review' })
         .eq('id', input.contentOutputId)
+      // ENG-708 — the selected render variant's id, so a follow-up "make the arrows bigger" can
+      // reach edit_carousel_image without a read tool the model does not have. Best effort: a
+      // piece with no selected variant (text, audio, a failed render) simply omits it.
+      let selectedVariantId: string | undefined
+      if (hasCarousel) {
+        try {
+          const { data: selected } = await input.client
+            .from('content_render_variants')
+            .select('id')
+            .eq('content_output_id', input.contentOutputId)
+            .eq('is_selected', true)
+            .maybeSingle()
+          if (typeof selected?.id === 'string') selectedVariantId = selected.id
+        } catch {
+          // Unit-test doubles model only the tables their test names; the id is optional.
+        }
+      }
       const news = Array.isArray(runRecord.news) ? runRecord.news[0] : runRecord.news
       const title = news && typeof news === 'object'
         ? (news as Record<string, unknown>).title
         : undefined
-      const runStatus = typeof runRecord.status === 'string' ? runRecord.status : null
       return {
         checkpoint: {
           runId: input.runId,
@@ -1445,24 +1480,18 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           success: true,
           data: {
             runId: input.runId,
+            contentOutputId: input.contentOutputId,
+            ...(selectedVariantId ? { variantId: selectedVariantId } : {}),
             format: typeof formatName === 'string' ? formatName : 'Content',
             // ENG-267 — a constant now, not a decision (see the sibling site in agent-tools.ts).
             reviewStatus: 'pending_review' as const,
             article: typeof title === 'string' ? title : 'Article',
             gatedForApproval: false,
-            // ENG-548 — and for the SAME reason the graphic markers sit here. Live chat is
-            // external_effect → this finalize, so a notice wired only into
+            // ENG-548 — live chat is external_effect → this finalize, so a notice wired only into
             // `executeGenerateFullPipeline` never reaches a chat user. That is exactly what
             // happened: the receipt recorded the override, the operator was told nothing, and the
-            // smoke test caught it. `graphic-queued-honesty.ts` warns in its own header that this
-            // result has TWO producers which must emit the same shape.
-            //
-            // BEFORE the graphic fields: both set `note`, and if a run somehow produced both, the
-            // queued-graphic honesty note is the more urgent one to survive.
+            // smoke test caught it. This result has TWO producers which must emit the same shape.
             ...lengthOverrideFields(lengthOverrideFromReceipt(storedReceipt)),
-            // Live chat is external_effect → this finalize, NOT executeGenerateFullPipeline.
-            // Without these markers the model reports a queued graphic as created (ENG-217).
-            ...(isGraphicImageStillOutstanding(runStatus) ? graphicQueuedHonestyFields() : {}),
             ...(carouselStyleContract ? { carouselStyleContract } : {}),
             ...(qaSummary ? { carouselQa: qaSummary } : {}),
           },
@@ -1470,15 +1499,41 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       }
     },
     async research(input) {
-      const resolvedPosture = await resolveResearchPosture(
-        input.client,
-        input.context.workspaceId,
-        input.explicitPosture,
-      )
       const turnState = await loadAgentTurnState(
         input.client,
         input.context.task.id,
         input.context.workspaceId,
+      )
+      // ENG-573 — the asked-URL refusal and the per-operator rate limit, BEFORE any outbound fetch
+      // and before the posture's two lens reads, which a refused call would only throw away. Live
+      // chat runs THIS handler, and for six months only the inline twin carried these guards.
+      // Refused here means nothing was fetched, nothing was charged and no URL changed state, which
+      // is why the refusal is thrown before the turn state is touched. The thrown text is what the
+      // model reads, exactly as the inline executor's `{ success: false, error }` is.
+      // "Unattended" here MUST agree with the `ask_operator` refusal in `agent-turn.ts`
+      // (`triggerType !== 'chat'`): a turn that cannot ask must never be held to a refusal that
+      // waits on an answer. Same polarity, same default ('chat', as `task-store.ts` writes it).
+      // Neither guard applies to an unattended turn — see `researchTopicRefusal` for why. The
+      // budget is counted in the database, not in this process: the first production turn after
+      // #979 fanned six calls across instances and the per-process counter saw none of them. The
+      // claim runs AFTER the asked check (a refused pin never spends a slot) and is keyed on the
+      // tool call id (a durable replay of this call is not counted twice).
+      const refusal = await researchTopicRefusal({
+        sourceUrls: input.sourceUrls,
+        userId: input.context.actorUserId,
+        urls: turnState.urls,
+        unattended: (input.context.task.triggerType ?? 'chat') !== 'chat',
+        limiter: () => claimResearchCall(input.client, {
+          taskId: input.context.task.id,
+          toolCallId: input.context.command.toolCallId,
+          effectId: input.context.effect.id,
+        }),
+      })
+      if (refusal) throw new Error(refusal)
+      const resolvedPosture = await resolveResearchPosture(
+        input.client,
+        input.context.workspaceId,
+        input.explicitPosture,
       )
       // ENG-335 KTD10 — the workspace-approved posture resolution above is UNCHANGED; what changes is
       // that the operator's own time words override its answer for this turn. "The latest X" has to

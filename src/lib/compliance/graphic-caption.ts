@@ -1,62 +1,24 @@
 /**
- * ENG-185 — the disclaimer machinery for a GRAPHIC's social caption.
+ * ENG-185 / ENG-451 — the disclaimer machinery for a caption that ships BESIDE media.
  *
- * A graphic is the one publishable shape whose text does not live in `content_outputs.content`.
- * `content` is the literal sentinel `'INFOGRAPHIC_FORMAT'` (two load-bearing readers classify by
- * it: `gate.ts` and `resolveArticleBody`), and the caption rides the `infographic_image` jsonb
- * beside it — deliberately, per ENG-182. So the gate's normal path, which scans and injects into
- * whatever `scanContent` points at, has nothing to read and nowhere safe to write.
+ * A carousel's caption rides `carousel_copy.caption`, outside the approval hash's text body and
+ * taken from the request body on five of the six publish surfaces — so the disclaimer must also
+ * appear literally in the caption that ships. {@link composeDisclosedCaption} puts it there;
+ * {@link captionCarriesDisclaimers} is what the publish chokepoint verifies, on the caption ACTUALLY
+ * being posted rather than on the one we stored (the operator can retype it).
  *
- * Two rules this module exists to hold:
- *
- *  1. **`content` is never written.** The gate's generic `persistScanContent` updates `content`;
- *     for a graphic that would clobber the sentinel with `{__compliance_disclaimer: …}` and turn
- *     the row into an unrecognised text piece. Everything here targets `infographic_image`.
- *
- *  2. **The scan surface is the CAPTION, not the jsonb.** `collectScannableText` walks every
- *     string it is handed; the raw `infographic_image` carries `prompt_used` (the entire image
- *     prompt), `image_url`, `storage_path`, `model`. Scanning those raises flags about text no
- *     reader ever sees and would make a prohibited-phrase rule fire on our own prompt wording.
- *     {@link graphicScanContent} projects the jsonb down to the two keys the gate owns.
- *
- * The structured block is the tamper-evident record (it is what `validateDisclaimerContentEquality`
- * checks and what the approval hash binds via `media.infographic_image`). But a structured key is
- * not something a reader sees, and for a graphic the caption IS the published text — so the
- * disclaimer must also appear literally in the caption that ships. {@link composeDisclosedCaption}
- * puts it there; {@link captionCarriesDisclaimers} is what the publish chokepoint verifies, on the
- * caption ACTUALLY being posted rather than on the one we stored (the operator can retype it).
+ * The infographic shape this module was written for (`INFOGRAPHIC_FORMAT` + `infographic_image`)
+ * was retired by ENG-708; the caption helpers are shape-agnostic and stay.
  */
 
-import { type DisclaimerBlock, COMPLIANCE_DISCLAIMER_KEY, extractDisclaimerBlock } from './disclaimers';
+import type { DisclaimerBlock } from './disclaimers';
 import type { ComplianceRule } from './ruleset';
-
-/**
- * The ruleset dimension a graphic resolves to.
- *
- * Before this, `loadPieceArtifact` derived `'text'` for a graphic (nothing else matched), which is
- * wrong in both directions: a firm's text-body disclaimer applied to a picture caption, and a
- * graphic-specific rule could not be expressed at all. `null`-format rules still apply to graphics,
- * as they apply to every format.
- */
-export const GRAPHIC_FORMAT = 'graphic';
-
-/** The `content_outputs.content` sentinel that marks a row as a graphic. */
-export const INFOGRAPHIC_SENTINEL = 'INFOGRAPHIC_FORMAT';
-
-export function isGraphicContent(content: unknown): boolean {
-  return typeof content === 'string' && content.trim() === INFOGRAPHIC_SENTINEL;
-}
-
-/** The caption as stored on the `infographic_image` jsonb, or null when there is none. */
-export function graphicCaption(infographicImage: unknown): string | null {
-  return captionField(infographicImage);
-}
 
 /**
  * The caption as stored on `carousel_copy`, or null when there is none (ENG-451).
  *
  * A carousel ships this string beside its slides, taken from the request body on five of the six
- * publish surfaces — the same unhashed-caption hazard `graphicCaption` exists for.
+ * publish surfaces — the unhashed-caption hazard this module exists for.
  *
  * Unlike a graphic's, this caption is genuinely OPTIONAL: 933 of 1101 carousels in production carry
  * none. So `null` here is an ordinary carousel, never a defect — see the control table on
@@ -71,44 +33,6 @@ function captionField(value: unknown): string | null {
   if (!value || typeof value !== 'object') return null;
   const caption = (value as Record<string, unknown>).caption;
   return typeof caption === 'string' && caption.trim() ? caption : null;
-}
-
-/**
- * Project `infographic_image` down to the gate's scan surface: the caption and the protected
- * disclaimer block, nothing else. See the module header for why handing over the whole jsonb is
- * not an option.
- */
-export function graphicScanContent(infographicImage: unknown): Record<string, unknown> {
-  const scan: Record<string, unknown> = { caption: graphicCaption(infographicImage) };
-  const block = extractDisclaimerBlock(infographicImage);
-  if (block) scan[COMPLIANCE_DISCLAIMER_KEY] = block;
-  return scan;
-}
-
-/**
- * Fold the gate's updated scan surface back onto the CURRENT `infographic_image`, preserving every
- * key the gate does not own.
- *
- * The merge is not cosmetic. `infographic_image` has a second live writer — the graphics queue
- * (`attachRenderedInfographic`, `patchInfographicLifecycle`) flips `status`, attaches `image_url`
- * and counts `attempts` on its own cron. A wholesale column overwrite from a row the gate read
- * moments earlier would silently undo whichever of those landed in between; ENG-179 R9 is the same
- * failure one step milder ("a caption is written but never shown").
- */
-export function mergeGraphicScanContent(
-  current: unknown,
-  updated: Record<string, unknown>,
-): Record<string, unknown> {
-  const base = (current && typeof current === 'object' ? current : {}) as Record<string, unknown>;
-  const next: Record<string, unknown> = { ...base };
-
-  // Only the two keys the gate owns are written back.
-  if ('caption' in updated) next.caption = updated.caption ?? null;
-  const block = updated[COMPLIANCE_DISCLAIMER_KEY];
-  if (block === undefined || block === null) delete next[COMPLIANCE_DISCLAIMER_KEY];
-  else next[COMPLIANCE_DISCLAIMER_KEY] = block;
-
-  return next;
 }
 
 /** Case- and whitespace-insensitive form used for "does this text contain that disclaimer". */
@@ -163,8 +87,8 @@ export function textCarriesDisclaimers(
  * Remove every required disclaimer's text from a scannable string (ENG-185).
  *
  * The prohibited-phrase checker must judge the operator's EDITORIAL copy. `collectScannableText`'s
- * `skipKeys` achieves that while the disclaimer lives only under the reserved key — but for a graphic
- * a copy of it also lives in `caption`, which is ordinary scannable text. Without this, a firm whose
+ * `skipKeys` achieves that while the disclaimer lives only under the reserved key — but for a
+ * captioned shape a copy of it also lives in `caption`, which is ordinary scannable text. Without this, a firm whose
  * mandated disclaimer happens to contain a phrase its own ruleset prohibits (the AE-DFSA baseline
  * ships `no risk`, and `resolveRuleset` lets a firm raise it to `fail`) gets a piece the gate itself
  * made unpublishable, refused with a message blaming copy the operator never wrote.

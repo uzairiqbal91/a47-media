@@ -1,0 +1,280 @@
+/**
+ * The Studio model registry (ENG-721).
+ *
+ * Three headline models plus the catalogue fallback. Every option here was confirmed against
+ * Higgsfield's estimate validator on 2026-09-18 (it validates without enqueueing), so the
+ * composer shows exactly what each model accepts — nothing greyed out, nothing invented.
+ *
+ * Pricing: Kling and Grok are priced by Higgsfield's estimate endpoint at submit time; the
+ * numbers here are for the on-screen preview. Seedance 2.5 is token-metered and the estimate
+ * endpoint returns only a formula, so {@link seedanceUsd} computes it.
+ */
+
+import type { StudioInput, StudioKind } from './types'
+
+export type StudioOptionSpec =
+  | { type: 'choice'; label: string; choices: readonly string[]; labels?: Record<string, string>; default: string; help?: string }
+  | { type: 'range'; label: string; min: number; max: number; step: number; default: number; suffix: string }
+  | { type: 'boolean'; label: string; default: boolean; help?: string }
+
+export type StudioOptions = Record<string, string | number | boolean>
+
+export interface StudioModel {
+  id: string
+  title: string
+  tagline: string
+  kind: StudioKind
+  featured: boolean
+  /** Which prompt guide feeds "Enhance my prompt". */
+  guide: 'seedance' | 'kling' | 'grok' | 'generic'
+  promptMaxChars: number
+  supports: {
+    startFrame: boolean
+    endFrame: boolean
+    /** Max reference pictures, 0 when none. */
+    references: number
+    proTier: boolean
+  }
+  options: Record<string, StudioOptionSpec>
+  /** One line for the model card. */
+  priceNote: string
+}
+
+export const SEEDANCE_25: StudioModel = {
+  id: 'seedance-2.5',
+  title: 'Seedance 2.5',
+  tagline: 'Cinematic, sound, up to 30 s',
+  kind: 'video',
+  featured: true,
+  guide: 'seedance',
+  promptMaxChars: 2000,
+  supports: { startFrame: true, endFrame: true, references: 0, proTier: false },
+  options: {
+    aspect_ratio: { type: 'choice', label: 'Shape', choices: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'], default: '16:9' },
+    duration: { type: 'range', label: 'Length', min: 4, max: 30, step: 1, default: 5, suffix: 's' },
+    resolution: { type: 'choice', label: 'Quality', choices: ['480p', '720p'], default: '720p' },
+    generate_audio: { type: 'boolean', label: 'Sound', default: true, help: 'Dialogue, ambience and effects generated with the picture' },
+  },
+  priceNote: 'About $2.30 per 5 s at 720p, $1.00 at 480p (list price)',
+}
+
+export const KLING_30: StudioModel = {
+  id: 'kling-3.0',
+  title: 'Kling 3.0',
+  tagline: 'Motion, people, multi-shot',
+  kind: 'video',
+  featured: true,
+  guide: 'kling',
+  promptMaxChars: 2500,
+  supports: { startFrame: true, endFrame: false, references: 9, proTier: true },
+  options: {
+    aspect_ratio: { type: 'choice', label: 'Shape', choices: ['16:9', '9:16', '1:1'], default: '16:9' },
+    duration: { type: 'range', label: 'Length', min: 3, max: 15, step: 1, default: 5, suffix: 's' },
+    sound: { type: 'choice', label: 'Sound', choices: ['on', 'off'], labels: { on: 'On', off: 'Off' }, default: 'on' },
+    pro: { type: 'boolean', label: 'Pro quality', default: false, help: 'Higher fidelity, about a third more per second' },
+  },
+  priceNote: '$0.32 per 5 s standard, $0.42 pro',
+}
+
+export const GROK_IMAGINE_20: StudioModel = {
+  id: 'grok-imagine-2.0',
+  title: 'Grok Imagine 2.0',
+  tagline: 'Fast, sharp, edits pictures too',
+  kind: 'image',
+  featured: true,
+  guide: 'grok',
+  promptMaxChars: 2000,
+  supports: { startFrame: false, endFrame: false, references: 10, proTier: false },
+  options: {
+    aspect_ratio: { type: 'choice', label: 'Shape', choices: ['auto', '1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '2:1', '1:2'], default: '16:9' },
+    resolution: { type: 'choice', label: 'Quality', choices: ['1k', '2k'], labels: { '1k': '1K', '2k': '2K' }, default: '1k' },
+  },
+  priceNote: '$0.06 per picture at 1K, $0.08 at 2K',
+}
+
+export const FEATURED_MODELS: readonly StudioModel[] = [SEEDANCE_25, KLING_30, GROK_IMAGINE_20]
+
+/** A catalogue model we know nothing about beyond its slug: prompt, optional picture, generic settings. */
+export function catalogueModel(slug: string, title: string, kind: StudioKind, operationTypes: string[]): StudioModel {
+  const takesImage = operationTypes.some((op) => op === 'image2video' || op === 'image_edit')
+  return {
+    id: `catalogue:${slug}`,
+    title,
+    tagline: slug,
+    kind,
+    featured: false,
+    guide: 'generic',
+    promptMaxChars: 2000,
+    supports: { startFrame: takesImage, endFrame: false, references: 0, proTier: false },
+    options:
+      kind === 'video'
+        ? {
+            aspect_ratio: { type: 'choice', label: 'Shape', choices: ['16:9', '9:16', '1:1'], default: '16:9' },
+            duration: { type: 'range', label: 'Length', min: 3, max: 15, step: 1, default: 5, suffix: 's' },
+          }
+        : {
+            aspect_ratio: { type: 'choice', label: 'Shape', choices: ['16:9', '9:16', '1:1', '4:3', '3:4'], default: '16:9' },
+          },
+    priceNote: 'Priced by Higgsfield when you press Generate',
+  }
+}
+
+export function findFeaturedModel(id: string): StudioModel | null {
+  return FEATURED_MODELS.find((m) => m.id === id) ?? null
+}
+
+export function defaultOptions(model: StudioModel): StudioOptions {
+  const out: StudioOptions = {}
+  for (const [key, spec] of Object.entries(model.options)) out[key] = spec.default
+  return out
+}
+
+/** Coerce and validate options against the model's specs; unknown keys are dropped. */
+export function normalizeOptions(model: StudioModel, raw: unknown): { options: StudioOptions; error: string | null } {
+  const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  const options: StudioOptions = {}
+  for (const [key, spec] of Object.entries(model.options)) {
+    const value = source[key]
+    if (value === undefined || value === null) {
+      options[key] = spec.default
+      continue
+    }
+    if (spec.type === 'choice') {
+      if (typeof value !== 'string' || !spec.choices.includes(value)) {
+        return { options, error: `${spec.label} must be one of ${spec.choices.join(', ')}.` }
+      }
+      options[key] = value
+    } else if (spec.type === 'range') {
+      const n = typeof value === 'number' ? value : Number(value)
+      if (!Number.isFinite(n) || n < spec.min || n > spec.max) {
+        return { options, error: `${spec.label} must be between ${spec.min} and ${spec.max}.` }
+      }
+      options[key] = Math.round(n / spec.step) * spec.step
+    } else {
+      options[key] = value === true || value === 'true'
+    }
+  }
+  return { options, error: null }
+}
+
+export interface ResolvedInputs {
+  startUrl: string | null
+  endUrl: string | null
+  referenceUrls: string[]
+}
+
+export interface Submission {
+  endpoint: string
+  body: Record<string, unknown>
+}
+
+const SEEDANCE_DIMENSIONS: Record<string, Record<string, [number, number]>> = {
+  '480p': { '16:9': [854, 480], '9:16': [480, 854], '1:1': [480, 480], '4:3': [640, 480], '3:4': [480, 640], '21:9': [1120, 480] },
+  '720p': { '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [720, 720], '4:3': [960, 720], '3:4': [720, 960], '21:9': [1680, 720] },
+}
+
+/**
+ * Seedance 2.5 list price from Higgsfield's published formula: billable tokens =
+ * ceil(seconds × width × height × 24 / 1024), $0.0214 per 1,000 tokens. Any account discount
+ * Higgsfield applies makes the real charge lower, never higher.
+ */
+export function seedanceUsd(options: StudioOptions): number {
+  const resolution = String(options.resolution ?? '720p')
+  const aspect = String(options.aspect_ratio ?? '16:9')
+  const seconds = Number(options.duration ?? 5)
+  const [w, h] = SEEDANCE_DIMENSIONS[resolution]?.[aspect] ?? SEEDANCE_DIMENSIONS['720p']['16:9']
+  const tokens = Math.ceil((seconds * w * h * 24) / 1024)
+  return Math.round((tokens / 1000) * 0.0214 * 100) / 100
+}
+
+/** On-screen preview before Generate. Kling and Grok are re-priced by Higgsfield at submit. */
+export function previewUsd(model: StudioModel, options: StudioOptions, inputs: StudioInput[]): number {
+  if (model.id === SEEDANCE_25.id) return seedanceUsd(options)
+  if (model.id === KLING_30.id) {
+    const perSecond = options.pro ? 0.084 : 0.063
+    return Math.round(perSecond * Number(options.duration ?? 5) * 100) / 100
+  }
+  if (model.id === GROK_IMAGINE_20.id) {
+    const base = options.resolution === '2k' ? 0.08 : 0.06
+    const refs = inputs.filter((i) => i.role === 'reference').length
+    return Math.round((base + refs * 0.02) * 100) / 100
+  }
+  return 0
+}
+
+/** Rough wall-clock guess for the ETA before we have measured jobs of this model. */
+export function fallbackEtaSeconds(model: StudioModel, options: StudioOptions): number {
+  if (model.kind === 'image') return 20
+  const seconds = Number(options.duration ?? 5)
+  return 60 + seconds * 12
+}
+
+/** Build the exact Higgsfield request. Returns an error instead of a body when inputs do not fit. */
+export function buildSubmission(
+  model: StudioModel,
+  prompt: string,
+  options: StudioOptions,
+  inputs: ResolvedInputs,
+): { submission: Submission; error: null } | { submission: null; error: string } {
+  const trimmed = prompt.trim()
+  if (!trimmed) return { submission: null, error: 'Write what you want to see first.' }
+  if (trimmed.length > model.promptMaxChars) {
+    return { submission: null, error: `Keep the prompt under ${model.promptMaxChars} characters for ${model.title}.` }
+  }
+
+  if (model.id === SEEDANCE_25.id) {
+    const body: Record<string, unknown> = {
+      prompt: trimmed,
+      duration: Number(options.duration),
+      resolution: String(options.resolution),
+      generate_audio: options.generate_audio === true,
+    }
+    if (inputs.startUrl) {
+      body.image_url = inputs.startUrl
+      if (inputs.endUrl) body.end_image_url = inputs.endUrl
+      return { submission: { endpoint: 'bytedance/seedance-2.5/image-to-video', body }, error: null }
+    }
+    body.aspect_ratio = String(options.aspect_ratio)
+    return { submission: { endpoint: 'bytedance/seedance-2.5/text-to-video', body }, error: null }
+  }
+
+  if (model.id === KLING_30.id) {
+    const tier = options.pro ? 'pro' : 'std'
+    const body: Record<string, unknown> = {
+      prompt: trimmed,
+      duration: Number(options.duration),
+      sound: options.sound === 'off' ? 'off' : 'on',
+    }
+    if (inputs.referenceUrls.length > 0) {
+      body.image_urls = inputs.referenceUrls.slice(0, 9)
+      body.aspect_ratio = String(options.aspect_ratio)
+      return { submission: { endpoint: 'kling-video/o3/image-reference', body }, error: null }
+    }
+    if (inputs.startUrl) {
+      body.image_url = inputs.startUrl
+      return { submission: { endpoint: `kling-video/v3.0/${tier}/image-to-video`, body }, error: null }
+    }
+    body.aspect_ratio = String(options.aspect_ratio)
+    return { submission: { endpoint: `kling-video/v3.0/${tier}/text-to-video`, body }, error: null }
+  }
+
+  if (model.id === GROK_IMAGINE_20.id) {
+    const body: Record<string, unknown> = {
+      prompt: trimmed,
+      aspect_ratio: String(options.aspect_ratio),
+      resolution: String(options.resolution),
+    }
+    if (inputs.referenceUrls.length > 0) body.image_urls = inputs.referenceUrls.slice(0, 10)
+    return { submission: { endpoint: 'xai/grok-imagine-image-2.0', body }, error: null }
+  }
+
+  if (model.id.startsWith('catalogue:')) {
+    const endpoint = model.id.slice('catalogue:'.length)
+    const body: Record<string, unknown> = { prompt: trimmed }
+    for (const [key, value] of Object.entries(options)) body[key] = value
+    if (inputs.startUrl) body.image_url = inputs.startUrl
+    return { submission: { endpoint, body }, error: null }
+  }
+
+  return { submission: null, error: `Unknown model ${model.id}.` }
+}

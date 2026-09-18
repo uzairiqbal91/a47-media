@@ -1,0 +1,104 @@
+'use client'
+
+import { Loader2 } from 'lucide-react'
+import { cn } from '@/lib/utils'
+import type { StudioJobView } from '@/lib/studio/types'
+import { formatEta, formatUsd } from './api'
+import { MediaPreview } from './MediaPreview'
+import { ui } from './theme'
+
+function elapsedSeconds(job: StudioJobView): number {
+  const from = job.submittedAt ?? job.createdAt
+  return Math.max(0, (Date.now() - new Date(from).getTime()) / 1000)
+}
+
+export function progressPercent(job: StudioJobView): number {
+  if (job.status === 'saving') return 95
+  if (job.status !== 'rendering' || !job.etaSeconds) return 0
+  return Math.min(92, Math.round((elapsedSeconds(job) / job.etaSeconds) * 100))
+}
+
+export function statusLine(job: StudioJobView): string {
+  if (job.status === 'waiting') return job.queuePosition ? `${ordinal(job.queuePosition)} in line` : 'Waiting for a slot'
+  if (job.status === 'rendering') {
+    const left = job.etaSeconds ? Math.max(0, job.etaSeconds - elapsedSeconds(job)) : null
+    return left === null ? `Rendering with ${job.modelTitle}` : left < 15 ? 'Almost there' : `${formatEta(left)} left`
+  }
+  if (job.status === 'saving') return 'Saving to the team gallery'
+  if (job.status === 'ready') return 'Ready'
+  if (job.status === 'canceled') return 'Canceled'
+  return 'Could not finish'
+}
+
+/** The honest in-progress card: what is happening, how long, and a way out. */
+export function ProgressCard({
+  job,
+  onCancel,
+  large = false,
+}: {
+  job: StudioJobView
+  onCancel?: (job: StudioJobView) => void
+  large?: boolean
+}) {
+  const pct = progressPercent(job)
+  const waiting = job.status === 'waiting'
+  return (
+    <div className={cn('flex gap-4 rounded-2xl p-4', ui.card, large ? 'p-5' : '')}>
+      <div className={cn('shrink-0 overflow-hidden rounded-xl', large ? 'h-[170px] w-[300px]' : 'h-[84px] w-[148px]')}>
+        {job.inputAssets[0] ? (
+          <MediaPreview asset={job.inputAssets[0]} className="h-full w-full opacity-70" />
+        ) : (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#DDD3C4]">
+            {waiting ? (
+              <div className={cn(ui.display, 'text-[34px] leading-none')}>{job.queuePosition ? ordinal(job.queuePosition) : '…'}</div>
+            ) : (
+              <Loader2 className="h-8 w-8 animate-spin text-[#B8451E]" />
+            )}
+            <div className={cn('text-xs', ui.muted)}>{waiting ? 'in line' : 'frames arriving'}</div>
+          </div>
+        )}
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+        <div className="flex items-baseline justify-between gap-3">
+          <div className={cn('truncate font-semibold', large ? 'text-[16px]' : 'text-[14px]')}>
+            {waiting ? `Waiting for a slot · ${job.modelTitle}` : `Rendering with ${job.modelTitle}`}
+          </div>
+          <div className={cn('shrink-0 text-[13px]', waiting ? ui.muted : 'text-[#A8721B]')}>{waiting ? formatEta(job.etaSeconds) : statusLine(job)}</div>
+        </div>
+        <div className={cn('truncate text-[13px]', ui.muted)}>{job.prompt}</div>
+        <div className="h-1.5 overflow-hidden rounded-full bg-[#E6DFD3]">
+          <div className={cn('h-1.5 rounded-full transition-[width] duration-1000', waiting ? 'bg-[#E6DFD3]' : 'bg-[#B8451E]')} style={{ width: `${pct}%` }} />
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-1.5">
+            <span className={ui.chip}>{optionSummary(job)}</span>
+            <span className={ui.chip}>{formatUsd(job.costEstimateUsd)}</span>
+            <span className={ui.chip}>{job.creatorName}</span>
+          </div>
+          {onCancel && (job.status === 'waiting' || job.status === 'rendering') ? (
+            <button type="button" onClick={() => onCancel(job)} className={cn('shrink-0 rounded-lg border px-3 py-1.5 text-xs', ui.line, ui.muted, 'hover:text-[#1A1714]')}>
+              {waiting ? 'Leave line' : 'Cancel'}
+            </button>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function optionSummary(job: StudioJobView): string {
+  const o = job.options
+  const parts: string[] = []
+  if (typeof o.aspect_ratio === 'string') parts.push(o.aspect_ratio)
+  if (typeof o.duration === 'number') parts.push(`${o.duration} s`)
+  if (typeof o.resolution === 'string') parts.push(o.resolution.toUpperCase())
+  if (o.generate_audio === true || o.sound === 'on') parts.push('sound')
+  if (o.pro === true) parts.push('pro')
+  return parts.join(' · ') || job.modelTitle
+}
+
+export function ordinal(n: number): string {
+  const s = ['th', 'st', 'nd', 'rd']
+  const v = n % 100
+  return `${n}${s[(v - 20) % 10] ?? s[v] ?? s[0]}`
+}

@@ -36,7 +36,7 @@ import {
 /** @deprecated Use ContentOutputDetails from @/types/content-output instead. */
 export type ContentOutputDetailsLike = Pick<
   ContentOutputDetails,
-  'content' | 'carousel_copy' | 'video_status' | 'video_url' | 'infographic_image' | 'generated_image_urls'
+  'content' | 'carousel_copy' | 'video_status' | 'video_url' | 'generated_image_urls'
 >
 
 /**
@@ -45,13 +45,6 @@ export type ContentOutputDetailsLike = Pick<
  */
 export function extractBestText(details: ContentOutputDetailsLike | null | undefined): string {
   if (!details) return ''
-
-  // ENG-179 R9: a graphic's post text is its caption. The picture carries the message and `content`
-  // is only the `'INFOGRAPHIC_FORMAT'` discriminator, so without this the composer, the Copy button
-  // and the .txt download all pre-filled that literal marker — and the caption this change exists to
-  // produce reached the feed card and the detail panel but never the thing that actually publishes.
-  const graphicCaption = details.infographic_image?.caption
-  if (typeof graphicCaption === 'string' && graphicCaption.trim()) return graphicCaption
 
   const content = details.content
   // A bare format marker is a discriminator, never prose. Falling through lets a carousel reach its
@@ -140,9 +133,9 @@ export function getCapabilities(details: ContentOutputDetailsLike | null | undef
   const text = extractBestText(details)
   const hasText = text.trim().length > 0
 
-  const hasImage = !!(details.infographic_image?.image_url)
-
   const urls = details.generated_image_urls
+  // One generated picture is a single image (a 1-slide carousel); two or more are a carousel.
+  const hasImage = Array.isArray(urls) && urls.length === 1
   const hasCarousel = Array.isArray(urls) && urls.length >= 2
 
   return { hasVideo, hasText, hasImage, hasCarousel }

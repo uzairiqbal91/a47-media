@@ -5,6 +5,7 @@ import {
   carouselStyleProfileSchema,
   measureCarouselCoverBuffer,
   isCarouselStyleProfileReady,
+  loadSelectedStyleReferenceUrls,
   normalizeCarouselReferenceSequence,
   resolveCarouselReferenceEntry,
   resolveCarouselSlideTextSlots,
@@ -12,6 +13,33 @@ import {
   withWebsitePaletteEvidence,
 } from '@/lib/content/carousel-style-profile'
 import sharp from 'sharp'
+
+describe('loadSelectedStyleReferenceUrls — one URL per selected id, in selection order', () => {
+  it('keeps the selection order and never filters by usability: every consumer indexes by position', async () => {
+    const rows = [
+      { id: 'b', storage_path: 'ws/b.jpg' },
+      { id: 'a', storage_path: 'ws/a.jpg' },
+      { id: 'c', storage_path: 'ws/c.jpg' },
+    ]
+    let signedPaths: string[] = []
+    const client = {
+      from: () => ({ select: () => ({ in: async () => ({ data: rows, error: null }) }) }),
+      storage: {
+        from: () => ({
+          createSignedUrls: async (paths: string[]) => {
+            signedPaths = paths
+            return { data: paths.map((p) => ({ signedUrl: `signed:${p}` })), error: null }
+          },
+        }),
+      },
+    } as never
+
+    const urls = await loadSelectedStyleReferenceUrls(['a', 'c', 'b'], client)
+
+    expect(signedPaths).toEqual(['ws/a.jpg', 'ws/c.jpg', 'ws/b.jpg'])
+    expect(urls).toHaveLength(3)
+  })
+})
 
 describe('carouselStyleProfileSchema', () => {
   it('keeps website CSS at 20% evidence behind a selected style and uses it fully as fallback', () => {

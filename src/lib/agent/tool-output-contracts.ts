@@ -162,6 +162,10 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
   })),
   generate_full_pipeline: outputSchema(z.object({
     runId: z.string(),
+    // ENG-708 — the piece and its selected render variant, so a follow-up edit_carousel_image call
+    // has the ids it needs. Declared in BOTH layers, like every field below.
+    contentOutputId: z.string().optional(),
+    variantId: z.string().optional(),
     format: z.string(),
     reviewStatus: z.string(),
     article: z.string(),
@@ -729,6 +733,8 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
   })),
   generate_full_pipeline: safeOutputContract(safeObject({
     runId: safeId,
+    contentOutputId: safeOptional(safeId),
+    variantId: safeOptional(safeId),
     format: safeStatus,
     reviewStatus: safeStatus,
     article: safeText,

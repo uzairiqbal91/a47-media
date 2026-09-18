@@ -226,6 +226,64 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     expect(createWorker).toHaveBeenCalledTimes(1)
   })
 
+  it('warmUp starts the one worker early and recognize reuses it (ENG-712)', async () => {
+    existsSync.mockReturnValue(true)
+    healthyWorker()
+    const session = createLazyCarouselOcrSession()
+
+    session.warmUp()
+    // The spawn sits behind a dynamic `import()`, so it lands a tick later — but before any call.
+    await vi.waitFor(() => expect(createWorker).toHaveBeenCalledTimes(1))
+    await session.worker.recognize({} as never, {}, {})
+    expect(createWorker).toHaveBeenCalledTimes(1)
+    await session.terminate()
+  })
+
+  it('warmUp on a missing runtime neither throws nor spawns, and the first call still explains', async () => {
+    existsSync.mockReturnValue(false)
+    const session = createLazyCarouselOcrSession()
+
+    expect(() => session.warmUp()).not.toThrow()
+    await expect(session.worker.recognize({} as never, {}, {}))
+      .rejects.toThrow(/no node_modules directory above the working directory/)
+    expect(createWorker).not.toHaveBeenCalled()
+  })
+
+  it('carries word boxes through the projection, so a gate can measure each painted word (ENG-712)', async () => {
+    existsSync.mockReturnValue(true)
+    const terminate = vi.fn(async () => {})
+    createWorker.mockResolvedValue({
+      setParameters: vi.fn(async () => {}),
+      recognize: vi.fn(async () => ({
+        data: {
+          blocks: [{
+            confidence: 91,
+            paragraphs: [{
+              confidence: 90,
+              text: 'THE ROUND',
+              bbox: { x0: 10, y0: 20, x1: 300, y1: 80 },
+              lines: [{
+                text: 'THE ROUND',
+                words: [
+                  { text: 'THE', confidence: 96, bbox: { x0: 10, y0: 20, x1: 100, y1: 80 }, symbols: [] },
+                  { text: 'ROUND', confidence: 93, bbox: { x0: 120, y0: 20, x1: 300, y1: 80 }, symbols: [] },
+                ],
+              }],
+            }],
+          }],
+        },
+      })),
+      terminate,
+    })
+    const session = createLazyCarouselOcrSession()
+
+    const result = await session.worker.recognize({} as never, {}, { blocks: true })
+    expect(result.data.blocks?.[0].paragraphs[0].lines[0].words).toEqual([
+      { text: 'THE', confidence: 96, bbox: { x0: 10, y0: 20, x1: 100, y1: 80 } },
+      { text: 'ROUND', confidence: 93, bbox: { x0: 120, y0: 20, x1: 300, y1: 80 } },
+    ])
+  })
+
   /**
    * The second line of defence, for a worker whose files exist but which never answers. A timeout
    * cannot save an invocation a crashing thread takes down, which is why the preflight above comes

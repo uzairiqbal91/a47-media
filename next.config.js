@@ -1,5 +1,49 @@
 const { withWorkflow } = require('workflow/next')
 
+/**
+ * ENG-712 — the files tesseract.js loads OUTSIDE anything a bundler can trace (see the
+ * `outputFileTracingIncludes` note below). Whole packages, not the traced subset: the worker
+ * thread requires by computed name, and a subset claiming to be a closure is how ENG-427 happened.
+ *
+ * The one exception is `tesseract.js-core`, on purpose. Its six variants are 43 MB and the first
+ * attempt to ship them all put the Workflow step function at 268.69 MB, over Vercel's 250 MB
+ * uncompressed limit (build GYSUEVNzyuu6FmWYnLQMNEAXr1Wx, 2026-09-16). `worker-script/node/
+ * getCore.js` picks ONE by SIMD detection, and in Node the variant's `.js` reads its `.wasm`
+ * beside it with `readFileSync`; the `.wasm.js` base64 twins are browser-only.
+ *
+ * WHICH variant is a tesseract.js 7.0.0 quirk, measured on production 2026-09-16 22:06 UTC:
+ * `Cannot find module 'tesseract.js-core/tesseract-core-relaxedsimd'`. The worker script calls
+ * `getCore(lstmOnly, …)` with a BOOLEAN, and the Node `getCore.js` tests that argument against
+ * the OEM numbers (`[DEFAULT, LSTM_ONLY].includes(true)` is false), so on Node it always loads the
+ * NON-lstm core whatever OEM the session asked for. Hence the three plain `.js` + `.wasm` pairs
+ * (≈11 MB), not the `-lstm` ones a reading of the OEM would suggest.
+ * `carousel-ocr-worker.closure.test.ts` pins this quirk against the installed package, so a
+ * tesseract upgrade that fixes it reds here instead of dying in the thread — the ENG-427 shape.
+ */
+const OCR_RUNTIME_FILES = [
+  // `src/**` and the manifest, not the package: `dist/` is the browser bundle, `docs/` and
+  // `examples/` are prose, and the nested `node_modules/` is `node-fetch` for Node < 18. The step
+  // function sits at Vercel's 250 MB uncompressed ceiling (250.58 MB with the whole package, build
+  // J8i2hLE8YKAQ6UqXAvtwvTmiefKV, 2026-09-16) and every kilobyte here is one it cannot spend
+  // elsewhere. The durable answer is `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` on the project.
+  './node_modules/tesseract.js/package.json',
+  './node_modules/tesseract.js/src/**',
+  './node_modules/tesseract.js-core/package.json',
+  './node_modules/tesseract.js-core/index.js',
+  // The SIMD pairs only. Node 24's V8 has both SIMD and relaxed SIMD, so `getCore.js` never
+  // reaches its non-SIMD branch on Vercel (production asked for `relaxedsimd`); the plain core is
+  // 3.5 MB the ceiling cannot afford. A Node without SIMD would fail the load fast and loud
+  // (`Cannot find module`, per slide, no hang) — the ENG-427 shape, but reported.
+  './node_modules/tesseract.js-core/tesseract-core-simd.js',
+  './node_modules/tesseract.js-core/tesseract-core-simd.wasm',
+  './node_modules/tesseract.js-core/tesseract-core-relaxedsimd.js',
+  './node_modules/tesseract.js-core/tesseract-core-relaxedsimd.wasm',
+  './node_modules/bmp-js/**',
+  './node_modules/is-url/**',
+  './node_modules/wasm-feature-detect/**',
+  './node_modules/regenerator-runtime/**',
+]
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: false, // Disabled to prevent double-calling effects during angle generation
@@ -57,7 +101,26 @@ const nextConfig = {
     // import, so the workflow-safe registry never sees ffmpeg). Same knowingly-redundant posture as
     // the `/api/**` entry above: Next copies the external package today; this keeps the binary in
     // the step function if a release narrows that.
-    '/.well-known/workflow/**': ['./node_modules/ffmpeg-static/ffmpeg'],
+    // ENG-712 — the OCR worker's THREAD closure, for every function that renders a carousel.
+    //
+    // NOT redundant, unlike ffmpeg above. Measured on production 2026-09-16 21:37 UTC, the first
+    // render after #974: `[carousel-ocr] OCR recovery disabled — OCR runtime incomplete (14
+    // missing): tesseract.js/src/worker-script/…, bmp-js, wasm-feature-detect, tesseract.js-core`.
+    // The main-thread half of tesseract.js is traced from `import('tesseract.js')`; the worker
+    // thread's half is reached only by a `__dirname`-built spawn path and a bare `require('..')`
+    // inside it, which no tracer follows, and `tesseract.js-core` is picked by a name computed
+    // at runtime from SIMD detection. So every carousel slide measured `unmeasured` and kept the
+    // blind centre crop ENG-712 exists to replace — degraded exactly as ENG-427 designed, and
+    // exactly as useless. The list mirrors `WORKER_RUNTIME_FILES` / `WORKER_RUNTIME_PACKAGES` in
+    // `src/lib/content/eval/carousel-ocr-worker.ts`, whose preflight is what reported the gap.
+    //
+    // Three keys, one per function that paints slides: the manual render button, the durable
+    // effect executor (`/api/internal/agent-effects`, when AGENT_EFFECT_EXECUTOR_URL is set) and
+    // the Workflow step (when it is not). ≈8 MB per function, loaded lazily, only when a slide
+    // is read back.
+    '/api/content-feed/**': OCR_RUNTIME_FILES,
+    '/api/internal/agent-effects/**': OCR_RUNTIME_FILES,
+    '/.well-known/workflow/**': ['./node_modules/ffmpeg-static/ffmpeg', ...OCR_RUNTIME_FILES],
   },
   /**
    * …and excluded from everything else. The include above is a glob, and without a matching exclude

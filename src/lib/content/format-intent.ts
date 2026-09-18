@@ -131,6 +131,8 @@ export interface FormatIntent {
   carouselStyleMismatchAcknowledged?: boolean
   /** Pixel-production strategy. Omitted resolves downstream to the AI whole-slide default. */
   carouselRenderMethod?: CarouselRenderMethod
+  /** ENG-708 — the requested picture shape. Graphic (`modality: 'image'`) only. */
+  aspectRatio?: GraphicAspectRatio
   /** Explicit whole-slide AI provider. Omitted preserves the renderer's automatic choice. */
   carouselImageModel?: CarouselAiImageModel
   /** Optional video/audio duration target in seconds (Stage 2). */
@@ -207,8 +209,37 @@ export function presetSpecNameForMediaModality(
       return s && s > 180 ? 'Audio Essay' : 'Audio Short'
     }
     case 'image':
-      return 'Infographic'
+      // ENG-708 — one picture of any kind (graphic, infographic, diagram, cover). Its own preset
+      // row, so the feed badge and the posting registry can tell it from a one-slide carousel;
+      // `isCarouselRenderedModality` still sends it down the carousel branch with `slides: 1`.
+      return GRAPHIC_SPEC_NAME
   }
+}
+
+/** The `format_specs.spec_name` a `modality: 'image'` run anchors to (ENG-708). */
+export const GRAPHIC_SPEC_NAME = 'Graphic'
+
+/**
+ * The shapes a Graphic can be asked for. Only `'4:5'` renders today — the value is stored on the
+ * intent from the first Graphic onwards so the shape work (ENG-708 PR C) never has to backfill.
+ */
+export const GRAPHIC_ASPECT_RATIOS = ['4:5', '1:1', '9:16'] as const
+export type GraphicAspectRatio = (typeof GRAPHIC_ASPECT_RATIOS)[number]
+export const DEFAULT_GRAPHIC_ASPECT_RATIO: GraphicAspectRatio = '4:5'
+
+export function isGraphicAspectRatio(value: unknown): value is GraphicAspectRatio {
+  return typeof value === 'string' && (GRAPHIC_ASPECT_RATIOS as readonly string[]).includes(value)
+}
+
+/**
+ * ENG-708 — which modalities run the CAROUSEL machinery (writer copy → painted slides).
+ *
+ * `image` is a single picture. Its own renderer was retired; it renders through the carousel
+ * painter as exactly one slide, so every seam that used to test `=== 'carousel'` before rendering
+ * (the render dispatch, the render lease, the pipeline branch) asks this instead.
+ */
+export function isCarouselRenderedModality(modality: string | undefined | null): boolean {
+  return modality === 'carousel' || modality === 'image'
 }
 
 /**
@@ -317,6 +348,7 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
     raw.carouselRenderMethod,
     carouselImageModel,
   )
+  const aspectRatio = isGraphicAspectRatio(raw.aspectRatio) ? raw.aspectRatio : undefined
   return {
     modality: raw.modality,
     description,
@@ -331,6 +363,7 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
     ...(raw.modality === 'carousel' && endCard ? { endCard: true } : {}),
     ...(raw.modality === 'carousel' && carouselRenderMethod ? { carouselRenderMethod } : {}),
     ...(raw.modality === 'carousel' && carouselImageModel ? { carouselImageModel } : {}),
+    ...(raw.modality === 'image' && aspectRatio ? { aspectRatio } : {}),
     ...(seconds ? { seconds } : {}),
   }
 }

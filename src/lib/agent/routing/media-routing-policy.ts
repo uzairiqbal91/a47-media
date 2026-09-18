@@ -1,7 +1,7 @@
 import type { RouteCandidate } from './decision-schema'
 import type { RoutingReasonCode } from './reason-codes'
 
-export const MEDIA_ROUTING_POLICY_VERSION = 'media-routing/1.0.0' as const
+export const MEDIA_ROUTING_POLICY_VERSION = 'media-routing/1.1.0' as const
 
 export const MEDIA_ROUTES = ['text', 'carousel', 'image', 'audio', 'video'] as const
 export type MediaRoute = (typeof MEDIA_ROUTES)[number]
@@ -45,7 +45,9 @@ export function evaluateMediaRoute(input: MediaRoutingInput): MediaRoutingResult
   const signalledRoutes = new Set<MediaRoute>()
 
   if (input.writtenContentRequested || input.videoScriptRequested) signalledRoutes.add('text')
-  if (input.multiSlideRequested || (input.targetSlides ?? 0) > 1) signalledRoutes.add('carousel')
+  // ENG-708 — an explicit slide count of any size is a carousel ask ("a 1-slide carousel"); a
+  // single picture with no slide vocabulary is a Graphic (`image`).
+  if (input.multiSlideRequested || (input.targetSlides ?? 0) >= 1) signalledRoutes.add('carousel')
   if (input.singleGraphicRequested) signalledRoutes.add('image')
   if (input.audioRequested) signalledRoutes.add('audio')
   if (input.actualVideoRequested) signalledRoutes.add('video')

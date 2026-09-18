@@ -24,7 +24,6 @@ function detailResponse(content: unknown) {
     carouselQa: null,
     generatedImageUrls: [],
     renderVariants: [] as CarouselRenderVariant[],
-    infographicImage: null,
     heroImage: null,
     audioFile: null,
     videoUrl: null,
@@ -257,42 +256,6 @@ describe('ContentDetailPanel carousel review', () => {
     expect(anchor?.download).toBe('test-article-hero.png')
   })
 
-  it('downloads an infographic through the authorized endpoint', async () => {
-    const detail = {
-      ...detailResponse({}),
-      formatName: 'Infographic',
-      formatCategory: 'infographic',
-      infographicImage: {
-        image_url: 'https://example.com/graphic.png',
-        status: 'ready',
-        caption: null,
-        error: null,
-      },
-    }
-    const fetchMock = vi.fn(async (url: string) => {
-      if (url === '/api/content-feed/co-1/detail') {
-        return new Response(JSON.stringify(detail), { status: 200 })
-      }
-      if (url === '/api/content-feed/co-1/images/download?kind=infographic') {
-        return new Response('graphic-bytes', {
-          status: 200,
-          headers: { 'content-disposition': 'attachment; filename="test-article-graphic.png"' },
-        })
-      }
-      return new Response(null, { status: 404 })
-    })
-    global.fetch = fetchMock as unknown as typeof fetch
-    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:graphic')
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
-
-    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Download graphic' }))
-
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
-      '/api/content-feed/co-1/images/download?kind=infographic',
-      { headers: { Accept: 'application/octet-stream' } },
-    ))
-  })
 
   it('downloads selected slides, alternate slides, and the complete selected carousel ZIP', async () => {
     const detail = carouselDetailResponse()
@@ -388,7 +351,7 @@ describe('ContentDetailPanel carousel review', () => {
     }))
   })
 
-  it('defaults new renders to AI whole-slide while listing both existing variants', async () => {
+  it('defaults new renders to AI whole-slide and hides a failed leftover Layered attempt', async () => {
     const detail = carouselDetailResponse()
     const htmlVariant: CarouselRenderVariant = {
       id: 'variant-html', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
@@ -408,9 +371,10 @@ describe('ContentDetailPanel carousel review', () => {
     }) as unknown as typeof fetch
 
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-    await waitFor(() => expect(screen.getByText('Layered — editable text')).toBeInTheDocument())
-    expect(screen.getByText('AI + selected references')).toBeInTheDocument()
-    expect(screen.getByLabelText('Carousel render method')).toHaveValue('ai_reference')
+    await waitFor(() => expect(screen.getByText('AI + selected references')).toBeInTheDocument())
+    expect(screen.queryByText('Layered — editable text')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Carousel render method')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Layered/)).not.toBeInTheDocument()
     expect(screen.getByLabelText('Carousel reference guidance')).toHaveValue('raw')
     expect(screen.getByLabelText('Carousel image model')).toHaveValue('gpt-image-2')
   })
@@ -430,7 +394,7 @@ describe('ContentDetailPanel carousel review', () => {
     const advanced = screen.getByText('Advanced options').closest('details')
     expect(advanced).not.toBeNull()
     expect(advanced).not.toHaveAttribute('open')
-    for (const label of ['Carousel render method', 'Carousel reference guidance', 'Carousel image model']) {
+    for (const label of ['Carousel reference guidance', 'Carousel image model']) {
       expect(advanced).toContainElement(screen.getByLabelText(label))
     }
   })
@@ -717,7 +681,7 @@ describe('ContentDetailPanel carousel review', () => {
     const detail = carouselDetailResponse()
     detail.carouselCopy = {
       slides: [
-        { content: { headline: 'E311 cover' } },
+        { content: { headline: 'E311 cover', image_url: '' } },
         { content: { headline: 'End card', image_url: 'https://example.com/html-end-card.png' } },
       ],
       caption: 'Caption',
@@ -750,7 +714,8 @@ describe('ContentDetailPanel carousel review', () => {
     expect(cover).toHaveLength(1)
     expect(cover[0]).toHaveAttribute('src', 'https://example.com/ai-slide-1.png')
     expect(desktopSlideImages('Slide 2')[0]).toHaveAttribute('src', 'https://example.com/ai-slide-2.png')
-    expect(screen.getByText('Slide 1 didn’t render')).toBeInTheDocument()
+    // ENG-684: the gapped, failed HTML leftover is no longer shown as a comparison card.
+    expect(screen.queryByText('Slide 1 didn’t render')).not.toBeInTheDocument()
   })
 
   it('puts Layers and Edit on the selected-output desktop slides', async () => {
@@ -890,8 +855,43 @@ describe('ContentDetailPanel carousel review', () => {
     await waitFor(() => expect(screen.getByText('Selected output · AI + references')).toBeInTheDocument())
     expect(desktopSlideImages('Slide 1')).toHaveLength(1)
     expect(screen.queryByAltText('ai_reference slide 1')).not.toBeInTheDocument()
-    expect(screen.getByText('Layered — editable text')).toBeInTheDocument()
+    expect(screen.queryByText('Layered — editable text')).not.toBeInTheDocument()
+    expect(screen.queryByText(/didn’t render/)).not.toBeInTheDocument()
     expect(screen.getByText('AI + selected references')).toBeInTheDocument()
+  })
+
+  it('hides an unselected Layered attempt with a missing slide but keeps a complete one selectable', async () => {
+    const detail = carouselDetailResponse()
+    const htmlVariant: CarouselRenderVariant = {
+      id: 'variant-html', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'html_css', status: 'needs_review', attemptNumber: 1, isSelected: false,
+      imageUrls: ['', detail.generatedImageUrls[1]], qaSnapshot: null, renderMetadata: {},
+      model: null, promptVersion: null, createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+    }
+    const aiVariant: CarouselRenderVariant = {
+      ...htmlVariant,
+      id: 'variant-ai', method: 'ai_reference', isSelected: true,
+      imageUrls: detail.generatedImageUrls, model: 'gpt-image-2', promptVersion: 'v1',
+    }
+    detail.renderVariants = [htmlVariant, aiVariant]
+    global.fetch = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
+      if (url.endsWith('/export-canva')) return new Response(JSON.stringify({ classification: 'layered' }), { status: 200 })
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+
+    const { unmount } = render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+    await waitFor(() => expect(screen.getByText('AI + selected references')).toBeInTheDocument())
+    expect(screen.queryByText('Layered — editable text')).not.toBeInTheDocument()
+    unmount()
+
+    detail.renderVariants = [{ ...htmlVariant, imageUrls: detail.generatedImageUrls }, aiVariant]
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+    await waitFor(() => expect(screen.getByText('Layered — editable text')).toBeInTheDocument())
+    expect(screen.getAllByRole('button', { name: 'Use this output' }).length).toBeGreaterThan(0)
+    // Canva exports only the selected variant, so an unselected Layered card must not promise it.
+    expect(screen.getByText(/select it to export editable layers to Canva/)).toBeInTheDocument()
+    expect(screen.queryByText(/exports to Canva as editable layers/)).not.toBeInTheDocument()
   })
 
   it('still shows comparison images for a sole unselected variant', async () => {
@@ -1061,7 +1061,8 @@ describe('ContentDetailPanel carousel review', () => {
 
     expect(await screen.findByText('None of the 3 slides will be fully editable in Canva')).toBeInTheDocument()
     expect(screen.getByText(/^Each slide is one flat picture with the words baked in, so those words can’t be edited in Canva\.$/)).toBeInTheDocument()
-    expect(screen.getByText('To get editable text, open Advanced options, set Method to Layered, and render again.')).toBeInTheDocument()
+    expect(screen.getByText('Those words stay inside the picture — retype them in Canva after you import the file.')).toBeInTheDocument()
+    expect(screen.queryByText(/set Method to Layered/)).not.toBeInTheDocument()
     expect(document.querySelectorAll('[data-slide-issue]')).toHaveLength(1)
   })
 
