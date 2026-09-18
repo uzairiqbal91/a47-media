@@ -500,6 +500,20 @@ A video request that pins a specific opening and/or closing image, as distinct f
 
 Whether a request is strict-frame is a property of the **payload**, never of the mode the operator selected: a picker set to frame mode with nothing attached submits an ordinary prompt-only request, which no such constraint applies to. Keying the rule on the mode instead of the attachments produces a request whose declared shape and actual shape disagree — and because the constraint is the provider's, only the payload is what it ever judges.
 
+## Studio
+
+### Studio
+The staff-only generator inside Mission Control where a team member types an idea and gets a picture or a video back from a single external media gateway, with a handful of headline models in front and the gateway's whole catalogue behind them. It is separate from the publisher-facing AI video and image generators: its own queue, its own storage, its own spend rules, and no Credit deduction — the cost is a team budget, not a per-publisher charge.
+
+### Studio job
+One press of Generate: a row that is also the audit trail, moving from waiting through rendering and saving to ready, or ending failed or canceled. The Drain admits waiting jobs against the Provider concurrency ceiling and the Daily team cap, and a Completion claim decides which of the callback and the reconciling poll finishes each one. A job is ready only once its output has been copied into the team's own storage, because the gateway keeps its copy for a limited time; the saving state is that window, and a job reported finished by the provider but not yet copied is not ready.
+
+### Daily team cap
+The one spending ceiling Studio enforces: the sum of estimated costs of every job the team has submitted since the day rolled over, checked before admission and again against the provider's own price at submit. When the next job would cross it, generation pauses until the day rolls over; a job that fails or is refused by the provider is not counted, because the provider does not charge for it. A per-person limit on simultaneously rendering jobs sits beside it so one person cannot hold the whole concurrency ceiling.
+
+### Estimate probe
+Asking the media gateway to validate and price a request through its side-effect-free pricing endpoint instead of the paid generation endpoint. It is the only probe Studio code may send: the generation endpoint is paid from the first byte and, for some models, accepts a request with no prompt at all and queues it, so "check whether this works" against the real path can cost money. The probe with a deliberately wrong-typed value returns the allowed set for that field, which is how a new model's options are confirmed; the probe with a valid body returns the price the Daily team cap is checked against — or, for token-metered models, a formula that the product prices from itself.
+
 ## Voice cloning
 
 ### Brand voice
@@ -1255,4 +1269,5 @@ Auth session cookies are scoped to the exact host that set them, so the www and 
 
 ## Flagged ambiguities
 
+- "Studio" is the current Mission Control generator (the **Studio** entry); "Story Studio" is the retired multi-shot video product kept only as legacy vocabulary. A ticket or learning saying "Studio" alone means the current one.
 - "brand voice" named two different things: the **Brand voice** entry here (which voice reads the client's content aloud) and the House Lens's *Brand Voice & Personality* section (prose about how the client writes). Both keep the English name; the narration one is carried on the wire as `narration_voice` so the two never collide in a search.
