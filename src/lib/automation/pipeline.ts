@@ -84,9 +84,6 @@ import {
 import { readConfirmedSourceMinimum } from '@/lib/brand/guideline-source-minimum'
 import { buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
-import { buildQueuedInfographicMetadata, resolveGraphicCaption } from '@/lib/content/infographic-image'
-import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
-import { metadataForAwaitingImage } from '@/lib/content/graphics-queue'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import {
   extractRedLines,
@@ -120,7 +117,6 @@ import {
 import {
   articleLengthPhrase,
   buildLengthLine,
-  graphicStoryboardLensPrompt,
   lensPromptWithoutConstraints,
   NO_LENS_SENTINEL,
   type ArticleRequirements,
@@ -147,6 +143,7 @@ import {
   clampSlideCount,
   operatorDirectionBlock,
   CRAFT_PRECEDENCE_SENTENCE,
+  isCarouselRenderedModality,
 } from '@/lib/content/format-intent'
 import { blogPostOutputSchema } from '@/types/text-content'
 import { enforceConstraints, withConstraintEnforcementRecord } from '@/lib/content/slop/enforce-constraints'
@@ -167,10 +164,6 @@ import {
   writeSpokenScriptField,
   writeStoryboardField,
 } from '@/lib/content/slop/seam-fields'
-import {
-  sanitizeGraphicStoryboardQuestions,
-  shouldSanitizeGraphicQuestions,
-} from '@/lib/content/sanitize-graphic-questions'
 import { resolveCarouselStyleContract } from '@/lib/content/carousel-style-contract'
 import {
   referenceLedStyleProfile,
@@ -484,17 +477,13 @@ export async function generateStoryboardForRun(
   const specDetails = format.spec_details || {}
   // ONCE for this artifact, from the row already in hand — the same rule `generateContentForRun`
   // follows, and the reason a structural guard counts the resolutions in this file. Length is
-  // used for every storyboard; confirmed voice rules reach the infographic prompt only
-  // (graphicStoryboardLensPrompt). Enforcement stays off this seam.
+  // used for every storyboard; the confirmed voice rules never reach a storyboard prompt
+  // (every storyboard takes `lensPromptWithoutConstraints`). Enforcement stays off this seam.
   const storyboardConstraints = resolveWriterConstraints(lensVersion)
   // #369: a free-form run describes its own target; fall back to the spec.
   // readFormatIntent validates + clamps — runs.metadata is client-writable
   // (runs_update_own RLS), so this read must not trust the stored shape.
   const storyboardIntent = readFormatIntent(run.metadata)
-  const storyboardModality = storyboardIntent?.modality
-  const isInfographicStoryboard = storyboardModality
-    ? storyboardModality === 'image'
-    : format.spec_name === 'Infographic'
   // The operator's DESCRIPTION and the operator's LENGTH are two different facts and used to be
   // concatenated into one. Because the combined string was fed to a field labelled `Target Length:`,
   // a request with no word count put a paragraph of prose where a number belonged.
@@ -562,7 +551,7 @@ ${topicContext.prompt}
 ---
 
 ## CREATOR LENS
-${graphicStoryboardLensPrompt(lensMarkdown, storyboardConstraints, isInfographicStoryboard)}
+${lensPromptWithoutConstraints(lensMarkdown)}
 ${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
@@ -655,17 +644,6 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
     storyboardSlopMetadata = filtered.metadata as Record<string, unknown>
   }
 
-  // ENG-636 — local interrogative rewrite for infographic section copy. Not the text-seam
-  // enforcement loop: the graphic-storyboard filter stays detect-only, and the rewrite loop
-  // is not called here.
-  if (isInfographicStoryboard && shouldSanitizeGraphicQuestions(storyboardConstraints)) {
-    const graphicStructure = (storyboardContent as { graphic_structure?: unknown }).graphic_structure
-    const sanitized = sanitizeGraphicStoryboardQuestions(graphicStructure, true)
-    if (sanitized !== graphicStructure) {
-      storyboardContent = { ...storyboardContent, graphic_structure: sanitized }
-    }
-  }
-
   // This artifact is still entirely model-authored: no canonical verified footnote is ever added
   // to a storyboard. Reject every nested marker after the model-backed filter and before the first
   // persistence boundary, so the graphics queue cannot later render a fabricated Sources label.
@@ -722,12 +700,6 @@ export interface ContentResult {
   isCarousel: boolean
   isAudio: boolean
   /**
-   * ENG-179 (R2): the row landed with its copy and caption, and the PICTURE is queued for the
-   * graphics-queue worker. The run is `awaiting_image`, not `completed`, and the caller must say
-   * "queued" rather than describe a finished piece.
-   */
-  isGraphicQueued: boolean
-  /**
    * ENG-548 — the operator's word target replaced a length this client had CONFIRMED.
    *
    * Returned rather than announced, for the same reason `guideline` below is: this function has a
@@ -763,7 +735,7 @@ export interface ContentResult {
 /**
  * Generate final content for a run based on approved storyboard.
  * Extracted from /api/runs/[id]/content/route.ts
- * Handles all format types: infographic, carousel, text/audio/video.
+ * Handles all format types: carousel, text/audio/video.
  */
 /**
  * Build the "## SELECTED ANGLE" prompt section for a run, from the angles
@@ -913,8 +885,9 @@ export async function generateContentForRun(
 
   // When a modality is given, trust it (the agent inferred it) instead of
   // re-deriving from spec_name strings. Legacy runs keep the string derivation.
-  const isInfographicFormat = m ? m === 'image'    : format.spec_name === 'Infographic'
-  const isCarouselFormat    = m ? m === 'carousel' : CAROUSEL_FORMATS.includes(format.spec_name)
+  // ENG-708 — a single picture (`image`) renders as one carousel slide; see
+  // `isCarouselRenderedModality`. The intake stamped `slides: 1` for it.
+  const isCarouselFormat    = m ? isCarouselRenderedModality(m) : CAROUSEL_FORMATS.includes(format.spec_name)
   const isAudioFormat       = m ? m === 'audio'    : format.format === 'audio'
   const isTextFormat        = m ? m === 'text'     : (format.format || '').toLowerCase() === 'text'
 
@@ -929,12 +902,9 @@ export async function generateContentForRun(
 
   let contentData: any
   let insertPayload: Record<string, any>
-  // Infographic and carousel copy never receives the pipeline's canonical verified footnote. Keep
-  // their model-derived payload for one shared check immediately before the content-output insert.
+  // Carousel copy never receives the pipeline's canonical verified footnote. Keep its
+  // model-derived payload for one shared check immediately before the content-output insert.
   let nonCanonicalGeneratedPayload: unknown
-  // ENG-179: set by the infographic branch only. Drives the terminal status below — `awaiting_image`
-  // instead of `completed`, because the piece is not finished until its picture is attached.
-  let queuedForImage = false
   // ENG-126 — the R17 filtered-at marker plus the R19 change record, written back onto the run's
   // metadata at the single funnel below. Set by whichever branch ran the filter; `undefined` means
   // no seam on this path filtered, which is itself distinguishable from "filtered and found nothing"
@@ -1083,49 +1053,7 @@ export async function generateContentForRun(
     throw new Error(`Final writer output was incomplete (finish reason: ${completion.finishReason ?? 'missing'}); retry`)
   }
 
-  if (isInfographicFormat) {
-    // INFOGRAPHIC — copy now, PICTURE LATER (ENG-179 U1).
-    //
-    // The render used to run right here, before the insert, which made the image a precondition of
-    // the row: a graphic takes ~3m41s against a 300s function ceiling, so the function was killed
-    // holding the finished image and the run stayed `generating` forever, pinning the workspace at
-    // its concurrency ceiling. The row is now written the moment the copy exists — caption included —
-    // and `/api/cron/graphics-queue` renders and attaches the image out of band.
-    //
-    // `content` stays the `'INFOGRAPHIC_FORMAT'` sentinel (KD5): `gate.ts` classifies the row by it
-    // and `resolveArticleBody` refuses it, so the edit-text path cannot overwrite a graphic's format
-    // signal with prose. The caption rides the `infographic_image` jsonb BESIDE it, never in place
-    // of it.
-    const graphicStructure = storyboard.graphic_structure
-    if (!graphicStructure) {
-      throw new Error('Storyboard must have graphic_structure for infographic generation.')
-    }
-
-    // R9: from the copy pass that already ran (KTD5) — no second model call, no added latency on the
-    // one path this change exists to shorten.
-    const caption = resolveGraphicCaption(storyboard, { title: news?.title })
-
-    const infographicImage = buildQueuedInfographicMetadata({
-      newsId: news?.id || '',
-      artifactId: storyboardArtifact.id,
-      styleGuidance: intent?.description ?? null,
-      caption,
-    })
-    // The selected caption may live at `storyboard.caption`, outside `graphic_structure`; scanning
-    // the final metadata covers that fallback while retaining the full structure for on-image copy.
-    nonCanonicalGeneratedPayload = { graphicStructure, infographicImage }
-
-    queuedForImage = true
-    contentData = { infographic_image: infographicImage }
-    insertPayload = {
-      run_id: runId,
-      content: 'INFOGRAPHIC_FORMAT',
-      infographic_image: infographicImage,
-      version_number: 1,
-      is_current: true,
-      status: 'final',
-    }
-  } else if (isCarouselFormat) {
+  if (isCarouselFormat) {
     // CAROUSEL: one copy pass — headline + body per slide + a post caption. NO Figma templates.
     // routeByFormat Step 5 renders through `renderCarouselVariantsForRun`, which dispatches to
     // `renderHtmlCarouselForRun` (satori-typeset copy over a deliberately TEXT-FREE photograph) and
@@ -2821,9 +2749,9 @@ Transform this storyboard into publish-ready content that matches the creator's 
     throw new Error('Final content contained an unverified Sources block; no content was saved.')
   }
 
-  // Bind the output to the client workspace that commissioned the run. All three
-  // insertPayload branches above funnel through this one insert, so one assignment
-  // covers infographic, carousel and text/video alike.
+  // Bind the output to the client workspace that commissioned the run. Every
+  // insertPayload branch above funnels through this one insert, so one assignment
+  // covers carousel and text/video alike.
   insertPayload.client_workspace_id = run.client_workspace_id ?? null
 
   // ENG-563 — record WHICH brand voice and rules made this piece.
@@ -2929,9 +2857,9 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // appears when something went wrong cannot tell them apart — which is precisely how a
   // client-confirmed length band went missing on 185 of 187 runs without anyone noticing.
   //
-  // ⚠ The infographic and carousel branches return before the receipt is computed, so their rows
-  // carry NULL. NULL therefore means "predates the receipt" OR "is a graphic" OR "the column was
-  // missing" — never "nothing was missing". The migration's comment says the same.
+  // ⚠ The carousel branch returns before the receipt is computed, so its rows carry NULL. NULL
+  // therefore means "predates the receipt" OR "is a graphic" OR "the column was missing" — never
+  // "nothing was missing". The migration's comment says the same.
   if (constraintReceiptForInsert) {
     insertPayload.constraint_receipt = constraintReceiptForInsert
   }
@@ -3209,19 +3137,9 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // absent. This mirrors the text/audio path in generate-text-audio.ts, which
   // already flips before the hero. Compliance intake is unaffected — it runs in
   // routeByFormat AFTER this function returns, i.e. after completion either way.
-  //
-  // ENG-179: a graphic stops one step short. Its row is saved and its copy is publishable, but the
-  // picture is still outstanding, so the run goes to `awaiting_image` — the state the graphics-queue
-  // worker claims from. The reaper sweeps it on its own longer window if the cron never picks it up
-  // (ENG-184). `completed_at` stays null until the image actually lands; stamping it now would record
-  // a completion that has not happened.
   const { error: completionFlipError } = await client
     .from('runs')
-    .update(
-      queuedForImage
-        ? { status: RUN_STATUS_AWAITING_IMAGE, metadata: metadataForAwaitingImage(run.metadata) }
-        : { status: 'completed', completed_at: new Date().toISOString() },
-    )
+    .update({ status: 'completed', completed_at: new Date().toISOString() })
     .eq('id', runId)
   if (completionFlipError) {
     // This flip is the sole completion signal — a silent failure here recreates
@@ -3385,7 +3303,6 @@ Transform this storyboard into publish-ready content that matches the creator's 
     format: format.spec_name,
     isCarousel: isCarouselFormat,
     isAudio: isAudioFormat,
-    isGraphicQueued: queuedForImage,
     // Read off the receipt rather than recomputed — ALL THREE VALUES, not just the predicate.
     // An earlier version took the flag from the receipt and then re-derived the numbers, which is
     // two derivations of one fact that can disagree; its `?? 0` fallback would have put

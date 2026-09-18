@@ -172,14 +172,9 @@ export interface RouteByFormatResult {
   /** True when the piece entered the compliance gate and now awaits a human approval. */
   gatedForApproval: boolean
   /**
-   * ENG-179 (R2/R6): the copy and caption landed but the PICTURE is queued for
-   * `/api/cron/graphics-queue`. Callers must report "queued", never a finished graphic.
-   */
-  isGraphicQueued: boolean
-  /**
    * ENG-548 — the requested length REPLACED one the client confirmed.
    *
-   * Threaded out to the caller for the same reason `isGraphicQueued` is: the pipeline has no
+   * Threaded out to the caller because the pipeline has no
    * conversation, and the operator only learns their client's agreed length was not used if the
    * chat layer is told. Absent when no confirmed band existed to override.
    */
@@ -246,7 +241,6 @@ export interface GenerateContentOperationOutput {
   /** ENG-548 — a client-confirmed length that this run's requested length replaced. See `RouteByFormatResult`. */
   lengthOverride?: { requested: number; confirmedMin: number | null; confirmedMax: number | null }
   contentData: Record<string, unknown>
-  isGraphicQueued: boolean
   /**
    * §15 (R15) — what the compliance check decided, threaded up so the effect handler can announce
    * it in the conversation that produced the piece. The pipeline has no conversation of its own.
@@ -373,7 +367,6 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
         isCarousel: contentResult.isCarousel,
         isAudio: contentResult.isAudio,
         contentData: contentResult.data,
-        isGraphicQueued: contentResult.isGraphicQueued,
         ...(contentResult.lengthOverride ? { lengthOverride: contentResult.lengthOverride } : {}),
         ...(contentResult.guideline ? { guideline: contentResult.guideline } : {}),
       }
@@ -844,7 +837,6 @@ export async function runContentPipelineOperations(input: {
     contentData: content.contentData,
     storyboardData: storyboard.storyboardData,
     gatedForApproval: compliance.gatedForApproval,
-    isGraphicQueued: content.isGraphicQueued,
     ...(content.lengthOverride ? { lengthOverride: content.lengthOverride } : {}),
   }
 }

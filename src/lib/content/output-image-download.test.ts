@@ -114,7 +114,6 @@ describe('carousel variant ownership', () => {
     title: 'Launch story',
     carouselCopy: null,
     generatedImageUrls: [],
-    infographicImage: null,
     heroImage: null,
   }
 

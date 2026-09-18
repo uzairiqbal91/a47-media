@@ -57,7 +57,6 @@ interface DetailRow {
   carousel_structure: unknown
   carousel_copy: unknown
   generated_image_urls: unknown
-  infographic_image: unknown
   audio_file: unknown
   video_url: string | null
   video_status: string | null
@@ -83,7 +82,7 @@ interface DetailRow {
 const detailSelect = (columns: { requirements: boolean; writingRule: boolean }) =>
   [
     'id, run_id, client_workspace_id, content, review_status, rejection_reason, created_at',
-    'carousel_structure, carousel_copy, generated_image_urls, infographic_image',
+    'carousel_structure, carousel_copy, generated_image_urls',
     'audio_file, video_url, video_status, hero_image',
     // The sources-gate inputs. `created_at` above and `research_derived` here are load-bearing: the
     // NULL-class grandfather branch reads both, and a missing `created_at` fails CLOSED — which on
@@ -99,7 +98,7 @@ const detailSelect = (columns: { requirements: boolean; writingRule: boolean }) 
  * GET /api/content-feed/[id]/detail
  *
  * The FULL payload for one content_output — the feed list API deliberately omits the bodies
- * (`content`, `carousel_copy`, `generated_image_urls`, `infographic_image`, `audio_file`, `video_url`).
+ * (`content`, `carousel_copy`, `generated_image_urls`, `audio_file`, `video_url`).
  * Powers the inline click-to-view container in the workspace feed, so an operator reads a piece
  * wholesale without leaving the page.
  *
@@ -192,7 +191,6 @@ export async function GET(
     content: row.content,
     carousel_copy: row.carousel_copy as ContentOutputDetails['carousel_copy'],
     generated_image_urls: (row.generated_image_urls as string[] | null) ?? [],
-    infographic_image: row.infographic_image as ContentOutputDetails['infographic_image'],
     hero_image: row.hero_image as ContentOutputDetails['hero_image'],
     audio_file: audioFile,
     video_url: row.video_url as string | null,
@@ -383,7 +381,6 @@ export async function GET(
     renderVariants,
     seedreamImageEdits: seedreamImageEdits ?? [],
     renderRun,
-    infographicImage: row.infographic_image ?? null,
     heroImage: row.hero_image ?? null,
     audioFile,
     videoUrl: row.video_url ?? null,
@@ -437,13 +434,6 @@ export async function GET(
     // shapes (which need their sections assembled, not a single key lookup)
     // pre-fill identically on both surfaces.
     //
-    // ENG-179 withheld a REGULATED workspace's graphic caption from this pre-fill, because
-    // `loadPieceArtifact` gave a graphic `scanContent: {}` and the disclaimer machinery therefore
-    // never saw the caption at all. ENG-185 closed that: the gate now scans the caption on
-    // `infographic_image`, injects the required disclaimer into it at submit, refuses to approve a
-    // caption that lacks it, and refuses at the publish chokepoint to ship one either. There is no
-    // longer un-scanned prose to withhold, so the regulated operator gets their pre-fill back — and
-    // it is the disclaimer-bearing caption, which is the one they should be posting.
     // Truthiness, not `??`: an empty-string carousel caption must fall through to
     // the assembled slide text, which is what the client helper this replaces did.
     defaultText:

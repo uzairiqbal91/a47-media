@@ -122,7 +122,6 @@ beforeEach(() => {
           content: { body: 'text' },
           carouselCopy: null,
           generatedImageUrls: [],
-          infographicImage: null,
           heroImage: null,
           audioFile: null,
           videoUrl: null,

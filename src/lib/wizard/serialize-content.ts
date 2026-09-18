@@ -10,7 +10,7 @@ import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-conten
  * or a pretty-printed JSON dump when the shape is unrecognized.
  *
  * Pure and side-effect free so it can be unit-tested independently of the
- * Step6 download UI. The non-text branches (infographic image, carousel ZIP,
+ * Step6 download UI. The non-text branches (carousel ZIP,
  * audio/video file) are handled by the caller before reaching this helper.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

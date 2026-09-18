@@ -29,10 +29,6 @@
       "schedule": "* * * * *"
     },
     {
-      "path": "/api/cron/graphics-queue",
-      "schedule": "* * * * *"
-    },
-    {
       "path": "/api/cron/image-layer-decompositions",
       "schedule": "* * * * *"
     },

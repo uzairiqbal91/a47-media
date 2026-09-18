@@ -207,8 +207,23 @@ export function presetSpecNameForMediaModality(
       return s && s > 180 ? 'Audio Essay' : 'Audio Short'
     }
     case 'image':
-      return 'Infographic'
+      // ENG-708 — the standalone Infographic machine is retired. Until the Graphic format lands
+      // (PR B), a single-picture request is produced as one carousel-style slide: it anchors the
+      // same preset a one-slide carousel does, and `isCarouselRenderedModality` sends it down the
+      // carousel branch with `slides: 1`.
+      return 'Single-page carousel'
   }
+}
+
+/**
+ * ENG-708 — which modalities run the CAROUSEL machinery (writer copy → painted slides).
+ *
+ * `image` is a single picture. Its own renderer was retired; it renders through the carousel
+ * painter as exactly one slide, so every seam that used to test `=== 'carousel'` before rendering
+ * (the render dispatch, the render lease, the pipeline branch) asks this instead.
+ */
+export function isCarouselRenderedModality(modality: string | undefined | null): boolean {
+  return modality === 'carousel' || modality === 'image'
 }
 
 /**

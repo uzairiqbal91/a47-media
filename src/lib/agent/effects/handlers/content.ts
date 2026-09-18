@@ -73,10 +73,6 @@ import {
 // gets imported back in on, and ENG-197 already reintroduced an auto-approve chain at this handler
 // once. See the finalize handler.
 import {
-  graphicQueuedHonestyFields,
-  isGraphicImageStillOutstanding,
-} from '@/lib/agent/graphic-queued-honesty'
-import {
   lengthOverrideFields,
   lengthOverrideFromReceipt,
 } from '@/lib/agent/length-override-notice'
@@ -96,6 +92,7 @@ import {
   extractSlideCountFromDescription,
   INTENT_BOUNDS,
   isCarouselFidelityMode,
+  isCarouselRenderedModality,
   DEFAULT_CAROUSEL_RENDER_METHOD,
   isContentModality,
   isTextKind,
@@ -639,8 +636,7 @@ function failedCarouselRenderAfterDraft(params: {
 }
 
 function normalizeModality(args: Record<string, unknown>): string {
-  const raw = stringArg(args, 'modality') || stringArg(args, 'format')
-  return raw.toLowerCase() === 'infographic' ? 'image' : raw.toLowerCase()
+  return (stringArg(args, 'modality') || stringArg(args, 'format')).toLowerCase()
 }
 
 /**
@@ -725,7 +721,11 @@ async function prepareInputFromArgs(
   // QA-022: a count stated only in prose ("5-slide carousel") still wins over the preset default.
   // ENG-609 — the brand end card, from the flag OR the words (see the chat executor).
   const singleCardWords = modality === 'carousel' && descriptionAsksForSingleCard(description)
-  const explicitSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
+  // ENG-708 — a single picture is exactly one slide through the carousel painter, whatever the
+  // model put in target_slides; nothing else about it is carousel-shaped (no end card, no count).
+  const explicitSlides = modality === 'image'
+    ? 1
+    : clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
   // An explicit one-slide count outranks the phrase: a model that says "single card" about a
   // one-image ask but sends target_slides 1 has told us the count it meant, and turning that
   // into a refusal only nudges it into the two-slide card the operator did not ask for.
@@ -742,7 +742,9 @@ async function prepareInputFromArgs(
     ? args.carousel_fidelity_mode
     : undefined
   const carouselStyleMismatchAcknowledged = args.acknowledge_style_count_mismatch === true
-  const carouselRenderMethod = modality === 'carousel' ? DEFAULT_CAROUSEL_RENDER_METHOD : undefined
+  const carouselRenderMethod = isCarouselRenderedModality(modality)
+    ? DEFAULT_CAROUSEL_RENDER_METHOD
+    : undefined
 
   if (
     modality === 'carousel'
@@ -809,7 +811,7 @@ async function prepareInputFromArgs(
         ? { carouselStyleMismatchAcknowledged: true }
         : {}),
       ...(endCard ? { endCard: true as const } : {}),
-      ...(modality === 'carousel' && carouselRenderMethod ? { carouselRenderMethod } : {}),
+      ...(carouselRenderMethod ? { carouselRenderMethod } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }
   }
@@ -1265,7 +1267,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       try {
         const result = await operations.renderCarousel({
           ...input,
-          isCarousel: input.isCarousel ?? normalizeModality(input.context.command.args) === 'carousel',
+          isCarousel: input.isCarousel
+            ?? isCarouselRenderedModality(normalizeModality(input.context.command.args)),
         })
         if (result.qa) {
           await appendTaskEvent({
@@ -1332,17 +1335,13 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       })
     },
     async finalize(input) {
-      // Include runs.status — the generate-content checkpoint strips `isGraphicQueued`, so
-      // ENG-217 honesty markers must be re-derived from the live run row (awaiting_image / rendering).
       // ENG-548 — `constraint_receipt` is selected in a SECOND, TOLERATED read, not added to the
       // select below.
       //
       // Adding it there was the first attempt and it is a trap: only `data` is destructured, so a
       // PostgREST "column does not exist" (merge-then-apply, the order R14/KTD4 says this code must
-      // survive) yields `output = null` SILENTLY. Then `runStatus` is null,
-      // `isGraphicImageStillOutstanding(null)` is false, and the ENG-217 queued-graphic honesty
-      // markers vanish — the model reports a queued graphic as created, which is the exact incident
-      // those markers exist to prevent. The title and format degrade to 'Article'/'Content' too.
+      // survive) yields `output = null` SILENTLY — the title and format degrade to
+      // 'Article'/'Content' and every honesty marker derived from the row vanishes.
       //
       // An observability column must not be able to do that. Its own read fails on its own.
       const { data: output } = await input.client
@@ -1436,7 +1435,6 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       const title = news && typeof news === 'object'
         ? (news as Record<string, unknown>).title
         : undefined
-      const runStatus = typeof runRecord.status === 'string' ? runRecord.status : null
       return {
         checkpoint: {
           runId: input.runId,
@@ -1451,19 +1449,11 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             reviewStatus: 'pending_review' as const,
             article: typeof title === 'string' ? title : 'Article',
             gatedForApproval: false,
-            // ENG-548 — and for the SAME reason the graphic markers sit here. Live chat is
-            // external_effect → this finalize, so a notice wired only into
+            // ENG-548 — live chat is external_effect → this finalize, so a notice wired only into
             // `executeGenerateFullPipeline` never reaches a chat user. That is exactly what
             // happened: the receipt recorded the override, the operator was told nothing, and the
-            // smoke test caught it. `graphic-queued-honesty.ts` warns in its own header that this
-            // result has TWO producers which must emit the same shape.
-            //
-            // BEFORE the graphic fields: both set `note`, and if a run somehow produced both, the
-            // queued-graphic honesty note is the more urgent one to survive.
+            // smoke test caught it. This result has TWO producers which must emit the same shape.
             ...lengthOverrideFields(lengthOverrideFromReceipt(storedReceipt)),
-            // Live chat is external_effect → this finalize, NOT executeGenerateFullPipeline.
-            // Without these markers the model reports a queued graphic as created (ENG-217).
-            ...(isGraphicImageStillOutstanding(runStatus) ? graphicQueuedHonestyFields() : {}),
             ...(carouselStyleContract ? { carouselStyleContract } : {}),
             ...(qaSummary ? { carouselQa: qaSummary } : {}),
           },

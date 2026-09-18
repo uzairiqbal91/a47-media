@@ -263,9 +263,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Video is not ready for posting" }, { status: 400 })
     }
 
-    // Collect up to 4 image URLs from the content output (infographic + generated images).
+    // Collect up to 4 image URLs from the content output (generated images).
     const imageUrls: string[] = []
-    if (owned.infographic_image?.image_url) imageUrls.push(owned.infographic_image.image_url)
     if (Array.isArray(owned.generated_image_urls)) {
       for (const url of owned.generated_image_urls) {
         if (typeof url === "string") imageUrls.push(url)

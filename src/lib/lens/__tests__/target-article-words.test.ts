@@ -304,7 +304,7 @@ describe('specNameStatesLength', () => {
   })
 
   it('rejects the names that taught the storyboard to invent — every one is a real spec', () => {
-    for (const name of ['Custom Text', 'Newsletter', 'Text Post', 'LinkedIn Post', 'Infographic', 'Quote Card']) {
+    for (const name of ['Custom Text', 'Newsletter', 'Text Post', 'LinkedIn Post', 'Quote Card']) {
       expect(specNameStatesLength(name), name).toBe(false)
     }
   })

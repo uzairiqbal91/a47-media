@@ -118,11 +118,10 @@ const REJECTED_CLIENT_PIECE = {
   research_derived: false,
   sources: [],
   content: { text: 'A piece the client rejected.' },
-  infographic_image: { image_url: 'https://cdn.example/a.png' },
-  generated_image_urls: ['https://cdn.example/a.png', 'https://cdn.example/b.png'],
+  generated_image_urls: ['https://cdn.example/a.png'],
 }
 
-/** Table-aware service double: a graphic/Infographic run, no social connection. */
+/** Table-aware service double: a graphic/Single-page carousel run, no social connection. */
 function service(outputRow: Record<string, unknown> | null = null) {
   return {
     from: (table: string) => {
@@ -133,7 +132,7 @@ function service(outputRow: Record<string, unknown> | null = null) {
       b.update = () => b
       const row =
         table === 'runs'
-          ? { format_specs: { format: 'graphic', spec_name: 'Infographic' } }
+          ? { format_specs: { format: 'graphic', spec_name: 'Single-page carousel' } }
           : table === 'content_outputs'
             ? outputRow
             : null

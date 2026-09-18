@@ -70,7 +70,6 @@ function detailPayload(carouselQa: unknown) {
     carouselQa,
     generatedImageUrls: [],
     renderVariants: [],
-    infographicImage: null,
     heroImage: null,
     audioFile: null,
     videoUrl: null,

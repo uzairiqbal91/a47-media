@@ -66,7 +66,7 @@ const OUTPUT_ID = 'co-1'
 const DECIDER = 'user-decider'
 const OWNER = 'user-routine-owner'
 
-/** A single-image graphic output. `creative` keeps the source gate and claim check no-ops. */
+/** A single-picture graphic output (a 1-slide carousel). `creative` keeps the source gate and claim check no-ops. */
 const GRAPHIC_OUTPUT = {
   id: OUTPUT_ID,
   run_id: 'run-1',
@@ -75,7 +75,7 @@ const GRAPHIC_OUTPUT = {
   content_class: 'creative',
   research_derived: false,
   sources: [],
-  content: 'INFOGRAPHIC_FORMAT',
+  content: 'CAROUSEL_FORMAT',
   generated_image_urls: ['https://cdn.example/a.png'],
 }
 
@@ -110,7 +110,7 @@ interface ClientOptions {
  */
 function makeClient(options: ClientOptions = {}) {
   const format = options.format ?? 'graphic'
-  const specName = options.specName ?? 'Infographic'
+  const specName = options.specName ?? 'Single-page carousel'
   const filters: Record<string, Array<[string, unknown]>> = {}
   const updates: Array<{ table: string; payload: Record<string, unknown> }> = []
   const inserts: Array<{ table: string; payload: unknown }> = []

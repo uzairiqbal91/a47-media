@@ -928,11 +928,6 @@ async function resolveMedia(
     items.push({ url: await prepareMediaForPostForMe(heroUrl) })
   }
 
-  const infoUrl = output.infographic_image?.image_url
-  if (items.length === 0 && infoUrl) {
-    items.push({ url: await prepareMediaForPostForMe(infoUrl) })
-  }
-
   return items
 }
 
@@ -963,8 +958,8 @@ export function extractCaption(
   const carouselCaption = output.carousel_copy?.caption
   if (typeof carouselCaption === 'string' && carouselCaption.trim()) return carouselCaption
 
-  // NOTE (ENG-185): deliberately NO `infographic_image.caption` fallback. `UnifiedPostModal` omits
-  // `text` entirely when the operator clears the caption box, so an absent key means "post the image
+  // NOTE (ENG-185): deliberately NO further stored-caption fallback. `UnifiedPostModal` omits `text`
+  // entirely when the operator clears the caption box, so an absent key means "post the image
   // alone". Substituting the stored caption would publish AI copy against an explicit edit.
   return ''
 }

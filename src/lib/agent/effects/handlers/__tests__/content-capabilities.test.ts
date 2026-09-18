@@ -3,8 +3,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { createDefaultContentEffectCapabilities } from '../content'
 import type { AgentEffectHandlerContext } from '../../executor'
 import { getAgentToolRegistration } from '@/lib/agent/tool-registry'
-import { GRAPHIC_QUEUED_HONESTY_NOTE } from '@/lib/agent/graphic-queued-honesty'
-import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
 import { buildCarouselQaSnapshot } from '@/lib/content/carousel-qa-snapshot'
 
 const ACTOR_ID = '60000000-0000-4000-8000-000000000006'
@@ -114,7 +112,7 @@ function finalizeClient(runStatus: string, rowOverride: Record<string, unknown> 
     runs: {
       status: runStatus,
       news: { title: 'Port fees rise' },
-      format_specs: { spec_name: 'Infographic' },
+      format_specs: { spec_name: 'Single-page carousel' },
     },
     ...rowOverride,
   }
@@ -144,36 +142,7 @@ function finalizeClient(runStatus: string, rowOverride: Record<string, unknown> 
   return { client, updates }
 }
 
-describe('finalize — ENG-217 queued-graphic honesty (live external_effect path)', () => {
-  it('emits honesty markers when the run is still awaiting_image', async () => {
-    const { client } = finalizeClient(RUN_STATUS_AWAITING_IMAGE)
-
-    const finalized = await createDefaultContentEffectCapabilities().finalize({
-      runId: RUN_ID,
-      contentOutputId: OUTPUT_ID,
-      client: client as never,
-      context: context(),
-    })
-
-    const data = (finalized.result as { success: true; data: Record<string, unknown> }).data
-    expect(data.queued).toBe(true)
-    expect(data.queuedWork).toBe('graphic_image')
-    expect(data.status).toBe('queued')
-    expect(data.note).toBe(GRAPHIC_QUEUED_HONESTY_NOTE)
-
-    // Both contract layers must keep the markers — the live chat path projects through them.
-    const registration = getAgentToolRegistration('generate_full_pipeline')!
-    const safe = registration.renderSafeResult(finalized.result) as {
-      success: true
-      data: Record<string, unknown>
-    }
-    expect(safe.success).toBe(true)
-    expect(safe.data.queued).toBe(true)
-    expect(safe.data.queuedWork).toBe('graphic_image')
-    expect(safe.data.status).toBe('queued')
-    expect(String(safe.data.note)).toMatch(/QUEUED, not created/)
-  })
-
+describe('finalize — result shape (live external_effect path)', () => {
   it('does not attach queued markers when the run already completed', async () => {
     const { client } = finalizeClient('completed')
 
@@ -189,11 +158,11 @@ describe('finalize — ENG-217 queued-graphic honesty (live external_effect path
     expect(data.queuedWork).toBeUndefined()
     expect(data.note).toBeUndefined()
     expect(data.runId).toBe(RUN_ID)
-    expect(data.format).toBe('Infographic')
+    expect(data.format).toBe('Single-page carousel')
   })
 
-  it('persists review status and nothing else, regardless of queue state', async () => {
-    const { client, updates } = finalizeClient(RUN_STATUS_AWAITING_IMAGE)
+  it('persists review status and nothing else', async () => {
+    const { client, updates } = finalizeClient('completed')
 
     await createDefaultContentEffectCapabilities().finalize({
       runId: RUN_ID,

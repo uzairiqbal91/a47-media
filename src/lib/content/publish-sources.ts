@@ -120,7 +120,6 @@ export interface SourcedOutput {
   created_at?: string | null
   // Positive media signals used to tell a text output from a video/graphic/audio one.
   carousel_copy?: unknown
-  infographic_image?: unknown
   generated_image_urls?: unknown
   audio_file?: unknown
   video_url?: unknown
@@ -131,7 +130,6 @@ export interface SourcedOutput {
 function isNonTextOutput(o: SourcedOutput): boolean {
   return !!(
     o.carousel_copy ||
-    o.infographic_image ||
     o.audio_file ||
     o.video_url ||
     o.video_status ||
