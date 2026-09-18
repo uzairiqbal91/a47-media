@@ -71,7 +71,8 @@ Rules for the brief:
 - At most ${PICTURE_BRIEF_MAX_WORDS} painted words in total across headline + elements, and at most ${PICTURE_BRIEF_MAX_ELEMENTS} elements. A diagram's steps are elements. Short, plain, in the piece's language.
 - If the operator asked for NO words (a cover image, "no text", "wordless"), set "wordless": true, "headline": null and "elements": [] — and describe the scene in visual_direction instead.
 - Never plan a human figure for a story about a named person; describe objects, places, symbols or abstract composition instead.
-- The caption (graphic_structure.caption) is still written: it is the social post text beside the picture, not words on it.`
+- The caption (graphic_structure.caption) is still written: it is the social post text beside the picture, not words on it.
+- Cite nothing in the storyboard itself: no "Sources" section, no source list, no outlet names as elements — the excerpts above are for checking your facts, and a storyboard that carries a Sources block is refused before it is saved.`
 }
 
 /**

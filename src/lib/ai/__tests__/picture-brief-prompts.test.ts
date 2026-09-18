@@ -105,5 +105,7 @@ describe('pictureBriefStoryboardRules', () => {
     expect(rules).toMatch(/At most 45 painted words/)
     expect(rules).toMatch(/"wordless": true, "headline": null and "elements": \[\]/)
     expect(rules).toMatch(/Never plan a human figure/)
+    // The first prod Graphic (Myco be9f580d) tripped the storyboard's unverified-Sources gate.
+    expect(rules).toMatch(/no "Sources" section/)
   })
 })
