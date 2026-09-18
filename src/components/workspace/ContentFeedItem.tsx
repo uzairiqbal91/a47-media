@@ -202,6 +202,7 @@ const FORMAT_BADGES: Record<string, { label: string; className: string }> = {
   video: { label: 'Video', className: 'bg-editorial-callout text-editorial-teal' },
   text: { label: 'Text', className: 'bg-secondary/10 text-secondary' },
   audio: { label: 'Audio', className: 'bg-amber-500/10 text-amber-600' },
+  graphic: { label: 'Graphic', className: 'bg-teal-600/10 text-teal-600' },
 }
 
 const STATUS_LABELS: Record<string, { text: string; className: string }> = {
@@ -258,6 +259,8 @@ function getFormatKey(format: string): string {
   if (lower.includes('carousel')) return 'carousel'
   if (lower.includes('video')) return 'video'
   if (lower.includes('audio') || lower.includes('podcast')) return 'audio'
+  // ENG-708 — the one-picture format. After the carousel arm on purpose: a spec name is either.
+  if (lower.includes('graphic')) return 'graphic'
   return 'text'
 }
 

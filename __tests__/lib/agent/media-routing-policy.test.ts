@@ -61,8 +61,8 @@ describe('media routing corpus', () => {
     const report = evaluateMediaRoutingCorpus(MEDIA_ROUTING_CORPUS)
 
     expect(report).toMatchObject({
-      total: 16,
-      passed: 16,
+      total: 19,
+      passed: 19,
       failed: 0,
       routeAccuracy: 1,
       toolAccuracy: 1,

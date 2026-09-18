@@ -36,6 +36,7 @@ const STATUS_OPTIONS = [
 const FORMAT_OPTIONS = [
   { value: 'all', label: 'All Formats' },
   { value: 'carousel', label: 'Carousel' },
+  { value: 'graphic', label: 'Graphic' },
   { value: 'video', label: 'Video' },
   { value: 'text', label: 'Text' },
   { value: 'audio', label: 'Audio' },

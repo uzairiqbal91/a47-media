@@ -40,6 +40,8 @@ import {
   isTextKind,
   isCarouselFidelityMode,
   isCarouselRenderedModality,
+  isGraphicAspectRatio,
+  DEFAULT_GRAPHIC_ASPECT_RATIO,
   DEFAULT_CAROUSEL_RENDER_METHOD,
   type FormatIntent,
 } from '@/lib/content/format-intent'
@@ -1807,6 +1809,10 @@ async function executeGenerateFullPipeline(
   const carouselRenderMethod = isCarouselRenderedModality(modality)
     ? DEFAULT_CAROUSEL_RENDER_METHOD
     : undefined
+  // ENG-708 — mirrors the durable handler: the Graphic's shape rides the intent.
+  const aspectRatio = modality === 'image'
+    ? (isGraphicAspectRatio(args.aspect_ratio) ? args.aspect_ratio : DEFAULT_GRAPHIC_ASPECT_RATIO)
+    : undefined
 
   if (
     modality === 'carousel'
@@ -1900,6 +1906,13 @@ async function executeGenerateFullPipeline(
       .eq('spec_name', presetName)
       .maybeSingle()
     let resolvedId = presetSpec?.id
+    if (!resolvedId && modality === 'image') {
+      // ENG-708 — same refusal as the durable handler: never anchor a Graphic to "Carousel 10".
+      return {
+        success: false,
+        error: 'The Graphic format preset is not available in this environment, so a single picture cannot be produced right now. Tell the operator plainly; do not retry as a carousel or any other modality.',
+      }
+    }
     if (!resolvedId) {
       const { data: anySpec } = await serviceClient
         .from('format_specs')
@@ -1931,6 +1944,7 @@ async function executeGenerateFullPipeline(
         : {}),
       ...(endCard ? { endCard: true as const } : {}),
       ...(carouselRenderMethod ? { carouselRenderMethod } : {}),
+      ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }
   }

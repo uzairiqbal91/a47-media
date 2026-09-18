@@ -15,7 +15,7 @@ import {
   DEFAULT_CAROUSEL_TYPOGRAPHY_MODE,
   isCarouselTypographyMode,
 } from '@/lib/content/carousel-typography-mode'
-import { DEFAULT_CAROUSEL_RENDER_METHOD } from '@/lib/content/format-intent'
+import { DEFAULT_CAROUSEL_RENDER_METHOD, GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
 
 /**
  * ENG-690 stopgap, raised from 300 on 2026-09-16. The manual button does everything in one request
@@ -28,6 +28,15 @@ import { DEFAULT_CAROUSEL_RENDER_METHOD } from '@/lib/content/format-intent'
  * is ENG-690.
  */
 export const maxDuration = 600
+
+/** The joined `runs.format_specs.spec_name`, whatever shape PostgREST returns the embed in. */
+function specNameOf(runs: unknown): string | null {
+  const run = Array.isArray(runs) ? runs[0] : runs
+  const spec = (run as { format_specs?: unknown } | null)?.format_specs
+  const one = Array.isArray(spec) ? spec[0] : spec
+  const name = (one as { spec_name?: unknown } | null)?.spec_name
+  return typeof name === 'string' ? name : null
+}
 
 export async function POST(
   request: NextRequest,
@@ -44,10 +53,14 @@ export async function POST(
   const service = await createServiceClient()
   const { data: contentOutput } = await service
     .from('content_outputs')
-    .select('id, run_id, client_workspace_id')
+    .select('id, run_id, client_workspace_id, runs!inner ( format_specs!runs_format_spec_id_fkey ( spec_name ) )')
     .eq('id', id)
     .single()
   if (!contentOutput) return NextResponse.json({ error: 'Content not found' }, { status: 404 })
+  // ENG-708 — a Graphic is always the AI-painted picture: the layered (HTML) method and the
+  // typography modes describe carousel slide copy it does not have. The panel's pickers are
+  // ignored for it rather than honoured into a shape the format cannot take.
+  const isGraphic = specNameOf(contentOutput.runs) === GRAPHIC_SPEC_NAME
   if (!contentOutput.client_workspace_id) {
     return NextResponse.json({ error: 'Rendering is only available for workspace content' }, { status: 403 })
   }
@@ -61,7 +74,7 @@ export async function POST(
     typographyMode?: unknown
     referenceMode?: unknown
   }
-  const method = isCarouselRenderMethod(body.method) ? body.method : DEFAULT_CAROUSEL_RENDER_METHOD
+  const method = !isGraphic && isCarouselRenderMethod(body.method) ? body.method : DEFAULT_CAROUSEL_RENDER_METHOD
   if (body.imageModel !== undefined && !isCarouselAiImageModel(body.imageModel)) {
     return NextResponse.json({ error: 'Invalid carousel image model' }, { status: 400 })
   }
@@ -79,7 +92,7 @@ export async function POST(
   if (body.typographyMode !== undefined && !isCarouselTypographyMode(body.typographyMode)) {
     return NextResponse.json({ error: 'Invalid carousel typography mode' }, { status: 400 })
   }
-  const typographyMode = isCarouselTypographyMode(body.typographyMode)
+  const typographyMode = !isGraphic && isCarouselTypographyMode(body.typographyMode)
     ? body.typographyMode
     : DEFAULT_CAROUSEL_TYPOGRAPHY_MODE
 

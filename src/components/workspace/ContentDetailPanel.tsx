@@ -587,6 +587,9 @@ function DetailBody({
         renderVariants={detail.renderVariants ?? []}
         seedreamImageEdits={detail.seedreamImageEdits ?? []}
         renderRun={detail.renderRun ?? null}
+        // ENG-708 — a Graphic is one painted picture with no slide copy to reconstruct; the
+        // Canva/PPTX export would OCR words that are not carousel copy. The server refuses too.
+        exportEnabled={detail.formatName !== 'Graphic'}
       />
     )
   }
@@ -1012,6 +1015,7 @@ function CarouselDetail({
   renderVariants,
   seedreamImageEdits,
   renderRun,
+  exportEnabled = true,
 }: {
   contentId: string
   slides: DetailSlide[]
@@ -1022,6 +1026,8 @@ function CarouselDetail({
   renderVariants: CarouselRenderVariant[]
   seedreamImageEdits: SeedreamSavedEdit[]
   renderRun: FeedRenderRunFacts | null
+  /** ENG-708 — false for a Graphic: no editable Canva/PPTX export of a single painted picture. */
+  exportEnabled?: boolean
 }) {
   // The selected variant is what the piece actually is. Slide copy / generated_image_urls
   // can still describe a later unselected HTML attempt (compacted leftover, empty slot 0).
@@ -1539,6 +1545,7 @@ function CarouselDetail({
           exportFontReports={exportFontReports}
           onExport={downloadCanvaPptx}
           onPrepareExport={prepareCanvaPptx}
+          exportEnabled={exportEnabled}
         />
       )}
       {styleContract && (
@@ -2172,6 +2179,7 @@ function CarouselVariantComparison({
   exportFontReports,
   onExport,
   onPrepareExport,
+  exportEnabled = true,
 }: {
   contentId: string
   variants: CarouselRenderVariant[]
@@ -2193,6 +2201,7 @@ function CarouselVariantComparison({
   }>>
   onExport: (variant: CarouselRenderVariant, allowPartial?: boolean) => Promise<void>
   onPrepareExport: (variant: CarouselRenderVariant) => Promise<void>
+  exportEnabled?: boolean
 }) {
   return (
     <div className={`grid gap-4 ${variants.length > 1 ? 'md:grid-cols-2' : ''}`}>
@@ -2378,7 +2387,7 @@ function CarouselVariantComparison({
                   </span>
                 )}
               </div>
-              {variant.isSelected ? (
+              {variant.isSelected && exportEnabled ? (
                 <div className="flex flex-col items-end gap-1.5">
                   <Button
                     size="sm"

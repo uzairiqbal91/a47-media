@@ -93,6 +93,8 @@ import {
   INTENT_BOUNDS,
   isCarouselFidelityMode,
   isCarouselRenderedModality,
+  isGraphicAspectRatio,
+  DEFAULT_GRAPHIC_ASPECT_RATIO,
   DEFAULT_CAROUSEL_RENDER_METHOD,
   isContentModality,
   isTextKind,
@@ -745,6 +747,11 @@ async function prepareInputFromArgs(
   const carouselRenderMethod = isCarouselRenderedModality(modality)
     ? DEFAULT_CAROUSEL_RENDER_METHOD
     : undefined
+  // ENG-708 — a Graphic's shape. Stored from the first Graphic onwards; only 4:5 renders until the
+  // shape work lands, so the value is a record of the ask, not yet a switch.
+  const aspectRatio = modality === 'image'
+    ? (isGraphicAspectRatio(args.aspect_ratio) ? args.aspect_ratio : DEFAULT_GRAPHIC_ASPECT_RATIO)
+    : undefined
 
   if (
     modality === 'carousel'
@@ -785,6 +792,14 @@ async function prepareInputFromArgs(
       .eq('spec_name', preset)
       .maybeSingle()
     formatSpecId = data?.id ?? ''
+    if (!formatSpecId && modality === 'image') {
+      // ENG-708 — never fall through to "the first active graphic spec": alphabetically that is
+      // `Carousel 10`, and a Graphic quietly anchored there would carry the wrong badge, no posting
+      // options and a ten-slide contract. A missing preset is a deployment fault, said out loud.
+      throw new Error(
+        'The Graphic format preset is not available in this environment, so a single picture cannot be produced right now. Tell the operator plainly; do not retry as a carousel or any other modality.',
+      )
+    }
     if (!formatSpecId) {
       const { data: fallback } = await client
         .from('format_specs')
@@ -812,6 +827,7 @@ async function prepareInputFromArgs(
         : {}),
       ...(endCard ? { endCard: true as const } : {}),
       ...(carouselRenderMethod ? { carouselRenderMethod } : {}),
+      ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }
   }
@@ -1061,7 +1077,10 @@ export function createContentEffectHandlers(
                 runId,
                 contentOutputId,
                 error,
-                expectedCount: context.command.args.target_slides,
+                // ENG-708 — a Graphic never sends target_slides; it is one picture.
+                expectedCount: normalizeModality(context.command.args) === 'image'
+                  ? 1
+                  : context.command.args.target_slides,
               })
             }
           },
@@ -1431,6 +1450,23 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         .from('content_outputs')
         .update({ review_status: 'pending_review' })
         .eq('id', input.contentOutputId)
+      // ENG-708 — the selected render variant's id, so a follow-up "make the arrows bigger" can
+      // reach edit_carousel_image without a read tool the model does not have. Best effort: a
+      // piece with no selected variant (text, audio, a failed render) simply omits it.
+      let selectedVariantId: string | undefined
+      if (hasCarousel) {
+        try {
+          const { data: selected } = await input.client
+            .from('content_render_variants')
+            .select('id')
+            .eq('content_output_id', input.contentOutputId)
+            .eq('is_selected', true)
+            .maybeSingle()
+          if (typeof selected?.id === 'string') selectedVariantId = selected.id
+        } catch {
+          // Unit-test doubles model only the tables their test names; the id is optional.
+        }
+      }
       const news = Array.isArray(runRecord.news) ? runRecord.news[0] : runRecord.news
       const title = news && typeof news === 'object'
         ? (news as Record<string, unknown>).title
@@ -1444,6 +1480,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           success: true,
           data: {
             runId: input.runId,
+            contentOutputId: input.contentOutputId,
+            ...(selectedVariantId ? { variantId: selectedVariantId } : {}),
             format: typeof formatName === 'string' ? formatName : 'Content',
             // ENG-267 — a constant now, not a decision (see the sibling site in agent-tools.ts).
             reviewStatus: 'pending_review' as const,

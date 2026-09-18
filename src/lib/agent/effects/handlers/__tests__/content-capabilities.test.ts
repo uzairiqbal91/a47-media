@@ -161,6 +161,27 @@ describe('finalize — result shape (live external_effect path)', () => {
     expect(data.format).toBe('Single-page carousel')
   })
 
+  it('ENG-708 — names the piece it finalized, and the selected variant only when one can be read', async () => {
+    // The double models only content_outputs; the variant read is best effort and simply absent.
+    const { client } = finalizeClient('completed')
+
+    const finalized = await createDefaultContentEffectCapabilities().finalize({
+      runId: RUN_ID,
+      contentOutputId: OUTPUT_ID,
+      client: client as never,
+      context: context(),
+    })
+
+    const data = (finalized.result as { success: true; data: Record<string, unknown> }).data
+    expect(data.contentOutputId).toBe(OUTPUT_ID)
+    expect(data.variantId).toBeUndefined()
+
+    // Both contract layers keep the id — a stripped field is how a follow-up edit loses its target.
+    const registration = getAgentToolRegistration('generate_full_pipeline')!
+    const safe = registration.renderSafeResult(finalized.result) as { success: true; data: Record<string, unknown> }
+    expect(safe.data.contentOutputId).toBe(OUTPUT_ID)
+  })
+
   it('persists review status and nothing else', async () => {
     const { client, updates } = finalizeClient('completed')
 

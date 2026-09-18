@@ -33,6 +33,19 @@ describe('format-intent (#369)', () => {
     expect(categoryForModality('image')).toBe('graphic')
   })
 
+  it('ENG-708 — a Graphic keeps its shape on the way back out; a carousel never gains one', () => {
+    expect(
+      readFormatIntent({ format_intent: { modality: 'image', description: 'a diagram', slides: 1, aspectRatio: '9:16' } }),
+    ).toMatchObject({ modality: 'image', aspectRatio: '9:16' })
+    // runs.metadata is client-writable: an unknown shape is dropped, not passed to the painter.
+    expect(
+      readFormatIntent({ format_intent: { modality: 'image', description: 'a diagram', aspectRatio: '3:7' } }),
+    ).not.toHaveProperty('aspectRatio')
+    expect(
+      readFormatIntent({ format_intent: { modality: 'carousel', description: 'five slides', slides: 5, aspectRatio: '1:1' } }),
+    ).not.toHaveProperty('aspectRatio')
+  })
+
   it('resolves carousel presets by slide count', () => {
     expect(presetSpecNameForMediaModality('carousel', { slides: 1 })).toBe('Single-page carousel')
     expect(presetSpecNameForMediaModality('carousel', { slides: 5 })).toBe('Carousel 5')
@@ -62,7 +75,7 @@ describe('format-intent (#369)', () => {
   })
 
   it('resolves image to its preset', () => {
-    expect(presetSpecNameForMediaModality('image', {})).toBe('Single-page carousel')
+    expect(presetSpecNameForMediaModality('image', {})).toBe('Graphic')
   })
 
   it('clampIntentInt: positive ints within bounds; garbage and overshoot handled', () => {
