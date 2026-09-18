@@ -107,5 +107,10 @@ describe('pictureBriefStoryboardRules', () => {
     expect(rules).toMatch(/Never plan a human figure/)
     // The first prod Graphic (Myco be9f580d) tripped the storyboard's unverified-Sources gate.
     expect(rules).toMatch(/no "Sources" section/)
+    // The first painted Graphic (Myco f57ede67): one element carried five steps with arrows, and the
+    // visual direction asked for a "rate-range badge" the elements never named — the word-check
+    // then flagged the figure the painter added. Both rules exist because of that picture.
+    expect(rules).toMatch(/ONE step, fact or label per element/)
+    expect(rules).toMatch(/must not ask for any words, numbers, badges/)
   })
 })
