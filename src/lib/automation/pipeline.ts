@@ -46,6 +46,12 @@ import {
 // judge's OWN builder (`claim-check.ts`), called here rather than mirrored: a second implementation
 // of the same block would drift, and drift between these two is the whole defect being fixed.
 import { buildVerifiedSet } from '@/lib/content/claim-check'
+import {
+  asksForWordlessPicture,
+  pictureBriefStoryboardRules,
+  pictureBriefWords,
+  readPictureBrief,
+} from '@/lib/ai/picture-brief-prompts'
 import { MAX_MULTI_SOURCE_BODY_LENGTH } from '@/lib/ai/grounded-judge'
 import { wrapDocumentContent, wrapUserContent } from '@/lib/ai/prompt-safety'
 import { generateBodyImages } from '@/lib/content/body-images'
@@ -144,6 +150,7 @@ import {
   operatorDirectionBlock,
   CRAFT_PRECEDENCE_SENTENCE,
   isCarouselRenderedModality,
+  GRAPHIC_SPEC_NAME,
 } from '@/lib/content/format-intent'
 import { blogPostOutputSchema } from '@/types/text-content'
 import { enforceConstraints, withConstraintEnforcementRecord } from '@/lib/content/slop/enforce-constraints'
@@ -486,6 +493,23 @@ export async function generateStoryboardForRun(
   // readFormatIntent validates + clamps — runs.metadata is client-writable
   // (runs_update_own RLS), so this read must not trust the stored shape.
   const storyboardIntent = readFormatIntent(run.metadata)
+  // ENG-708 — a Graphic plans ONE picture: the storyboard is told so, writes the picture brief, and
+  // reads the same VERIFIED SOURCE EXCERPTS the text writer does, so every painted figure has a
+  // source before it is painted. Planned on the writer model, not the storyboard default that
+  // `text-models.ts` measured inventing figures — a brief is exactly a list of figures.
+  const isGraphicStoryboard = storyboardIntent?.modality === 'image'
+  const graphicBriefBlock = isGraphicStoryboard
+    ? (() => {
+        const verified = buildVerifiedSet(normalizeSources(article.sources), MAX_MULTI_SOURCE_BODY_LENGTH)
+        const evidence = verified.count === 0
+          ? ''
+          : `\n## VERIFIED SOURCE EXCERPTS\nThese are the ONLY verified sources for this piece. Every number, name or claim in the picture brief must come from here or from the article above — never from memory.\n\n${wrapUserContent('web_source', verified.text, MAX_MULTI_SOURCE_BODY_LENGTH)}\n`
+        return `${pictureBriefStoryboardRules({
+          requestedFormat: storyboardIntent?.description ?? 'a single picture',
+          aspectRatio: storyboardIntent?.aspectRatio ?? '4:5',
+        })}\n${evidence}`
+      })()
+    : ''
   // The operator's DESCRIPTION and the operator's LENGTH are two different facts and used to be
   // concatenated into one. Because the combined string was fed to a field labelled `Target Length:`,
   // a request with no word count put a paragraph of prose where a number belonged.
@@ -579,7 +603,7 @@ ${JSON.stringify(selectedAngle, null, 2)}
 
 ---
 
-Generate a production-ready storyboard blueprint for this ${formatType} format.
+${graphicBriefBlock ? `${graphicBriefBlock}\n---\n\n` : ''}Generate a production-ready storyboard blueprint for this ${formatType} format.
 First, design the best narrative framework for this story based on the article content, creator lens, selected angle, and format constraints.
 Then follow the ${formatType.toUpperCase()} storyboard structure defined in the system prompt.
 Include all universal elements (narrative_framework, narrative strategy, audience starting point, key facts, pacing notes, quality checks).
@@ -591,11 +615,13 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
 `.trim()
 
   const aiResponse = await callOpenRouter(GENERATE_STORYBOARD, userPrompt, {
-    temperature: 0.7,
+    temperature: isGraphicStoryboard ? 0.4 : 0.7,
     maxTokens: 6144,
     timeout: 240_000,
     responseFormat: { type: 'json_object' },
-    tag: 'writer.storyboard',
+    ...(isGraphicStoryboard
+      ? { model: WRITER_TEXT_MODEL, reasoning: NO_REASONING, tag: 'writer.picture-brief' }
+      : { tag: 'writer.storyboard' }),
   })
 
   const parsed = parseAIResponse(aiResponse)
@@ -887,9 +913,11 @@ export async function generateContentForRun(
 
   // When a modality is given, trust it (the agent inferred it) instead of
   // re-deriving from spec_name strings. Legacy runs keep the string derivation.
-  // ENG-708 — a single picture (`image`) renders as one carousel slide; see
-  // `isCarouselRenderedModality`. The intake stamped `slides: 1` for it.
-  const isCarouselFormat    = m ? isCarouselRenderedModality(m) : CAROUSEL_FORMATS.includes(format.spec_name)
+  // ENG-708 — a Graphic (`image`) is one picture stored like a one-slide carousel. Its row is
+  // built from the picture brief below (no carousel copy pass); a legacy row without an intent is
+  // recognised by the spec, like every other format here.
+  const isGraphicFormat     = m ? m === 'image' : format.spec_name === GRAPHIC_SPEC_NAME
+  const isCarouselFormat    = m ? isCarouselRenderedModality(m) && !isGraphicFormat : CAROUSEL_FORMATS.includes(format.spec_name) && !isGraphicFormat
   const isAudioFormat       = m ? m === 'audio'    : format.format === 'audio'
   const isTextFormat        = m ? m === 'text'     : (format.format || '').toLowerCase() === 'text'
 
@@ -1055,7 +1083,91 @@ export async function generateContentForRun(
     throw new Error(`Final writer output was incomplete (finish reason: ${completion.finishReason ?? 'missing'}); retry`)
   }
 
-  if (isCarouselFormat) {
+  if (isGraphicFormat) {
+    // GRAPHIC (ENG-708) — one picture, its words decided by the picture brief the storyboard wrote.
+    //
+    // Stored like a one-slide carousel so the feed, the detail panel, the approval gate, posting and
+    // download work unchanged: `carousel_copy.slides[0]` carries the brief's headline and elements as
+    // copy (the gate scans them, the panel shows them), `carousel_copy.picture_brief` is what the
+    // painter reads, and `carousel_structure.total_slides` is 1. No carousel copy pass: a diagram's
+    // steps are not headline-and-body prose, and the copy-fit contracts would rewrite them.
+    const brief = readPictureBrief(storyboard, { wordlessAsk: asksForWordlessPicture(intent?.description) })
+    if (!brief) {
+      throw new Error('The storyboard has no graphic plan; a Graphic cannot be built from it.')
+    }
+    const briefWords = pictureBriefWords(brief)
+    const carouselBrand = await loadBrandIdentity(run.client_workspace_id, client)
+    const styleContract = resolveCarouselStyleContract({
+      selectedReferenceAssetIds:
+        carouselBrand?.visualIdentity?.style_reference_asset_ids,
+      selectedReferenceSlideCount:
+        carouselBrand?.visualIdentity?.style_reference_slide_count,
+      selectedReferenceComplete:
+        carouselBrand?.visualIdentity?.style_reference_complete,
+      selectedReferenceKind:
+        carouselBrand?.visualIdentity?.style_reference_kind,
+      // ONE picture, whatever the selected reference deck's count: an operator request wins.
+      requestedSlideCount: 1,
+      requestedSlideCountSource: 'operator_request',
+    })
+    const caption = (() => {
+      const structure = (storyboard as { graphic_structure?: { caption?: unknown } } | null)?.graphic_structure
+      const value = typeof structure?.caption === 'string' ? structure.caption : ''
+      return value.slice(0, CAROUSEL_CAPTION_CAP)
+    })()
+    const presence = brief.wordless ? 'forbidden' : 'optional'
+    const slides = [{
+      position: 1,
+      source_content: {
+        headline: brief.headline ?? '',
+        body: brief.elements.map((element) => element.text).join(' · '),
+      },
+      content: {
+        eyebrow: '',
+        headline: brief.headline ?? '',
+        highlight_phrase: '',
+        body: brief.elements.map((element) => element.text).join(' · '),
+      },
+      copy_policy: {
+        version: 1,
+        status: 'accepted',
+        contract_source: 'operator_request',
+        archetype_role: 'cover',
+        reason_codes: [],
+        rewrite_attempts: 0,
+        headline: { presence, text_mode: 'exact' },
+        body: { presence, text_mode: 'exact' },
+      },
+    }]
+    const carouselCopy = {
+      figma_template_mode: false,
+      slides,
+      caption,
+      news_id: news.id,
+      artifact_id: storyboardArtifact.id,
+      style_contract: styleContract,
+      picture_brief: brief,
+      painted_words: briefWords,
+    }
+    nonCanonicalGeneratedPayload = carouselCopy
+    const carouselStructure = {
+      total_slides: 1,
+      figma_template_mode: false,
+      news_id: news.id,
+      artifact_id: storyboardArtifact.id,
+      style_contract: styleContract,
+    }
+    contentData = { carousel_structure: carouselStructure, carousel_copy: carouselCopy }
+    insertPayload = {
+      run_id: runId,
+      carousel_structure: carouselStructure,
+      carousel_copy: carouselCopy,
+      content: 'CAROUSEL_FORMAT',
+      version_number: 1,
+      is_current: true,
+      status: 'final',
+    }
+  } else if (isCarouselFormat) {
     // CAROUSEL: one copy pass — headline + body per slide + a post caption. NO Figma templates.
     // routeByFormat Step 5 renders through `renderCarouselVariantsForRun`, which dispatches to
     // `renderHtmlCarouselForRun` (satori-typeset copy over a deliberately TEXT-FREE photograph) and
@@ -3303,7 +3415,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
     data: contentData,
     version: 1,
     format: format.spec_name,
-    isCarousel: isCarouselFormat,
+    isCarousel: isCarouselFormat || isGraphicFormat,
     isAudio: isAudioFormat,
     // Read off the receipt rather than recomputed — ALL THREE VALUES, not just the predicate.
     // An earlier version took the flag from the receipt and then re-derived the numbers, which is

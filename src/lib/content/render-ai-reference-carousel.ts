@@ -69,8 +69,8 @@ import {
   type CarouselTypographyMode,
 } from '@/lib/content/carousel-typography-mode'
 
-const WIDTH = 1080
-const HEIGHT = 1350
+export const WIDTH = 1080
+export const HEIGHT = 1350
 
 /**
  * ENG-711 — the canvas a model really paints on, so the prompt's safe area is stated for THAT canvas.
@@ -82,7 +82,7 @@ const HEIGHT = 1350
  * ~45–56 px above ITS bottom edge whatever number it is given), so ENG-712 chooses WHICH 90 rows go
  * from the words themselves — see {@link normalizePaintedSlide}. Seedream paints 1080x1350 exactly.
  */
-function providerCanvasFor(model: string): CarouselAiProviderCanvas | undefined {
+export function providerCanvasFor(model: string): CarouselAiProviderCanvas | undefined {
   return isGptImageModelId(model) ? { aspect: GPT_IMAGE_PROVIDER_ASPECT } : undefined
 }
 
@@ -91,7 +91,7 @@ function providerCanvasFor(model: string): CarouselAiProviderCanvas | undefined 
  * Recorded per slide beside `text_geometry.crop_offset_px`, the rows the chosen window really
  * took off the top (the rest came off the bottom).
  */
-function cropPxFor(model: string): number {
+export function cropPxFor(model: string): number {
   const providerCanvas = providerCanvasFor(model)
   if (!providerCanvas) return 0
   return projectSafeMarginsOntoProviderCanvas({
@@ -106,7 +106,7 @@ function cropPxFor(model: string): number {
  * `status` is the gate's answer; `crop_offset_px` is the row the kept window starts on (a blind
  * centre crop is `crop_px`), so "which rows went" is on the record next to "what was read".
  */
-interface PaintedTextGeometry {
+export interface PaintedTextGeometry {
   status: PaintedTextVerdict['status'] | 'unmeasured'
   words: number
   brand_words: number
@@ -120,7 +120,7 @@ interface PaintedTextGeometry {
   error?: string
 }
 
-interface NormalizedPaintedSlide {
+export interface NormalizedPaintedSlide {
   /** The 1080x1350 slide, cropped where the words leave the most room. */
   png: Buffer
   verdict: PaintedTextVerdict | null
@@ -136,7 +136,7 @@ interface NormalizedPaintedSlide {
  * recognition per slide. When OCR is unavailable or times out (the ENG-427 bounds), the slide
  * gets the centre crop it always had and is marked `unmeasured`; the gate never hangs a render.
  */
-async function normalizePaintedSlide(params: {
+export async function normalizePaintedSlide(params: {
   bytes: Buffer
   ocr: CarouselOcrWorker | null
   contract: PaintedTextBoundary
@@ -207,7 +207,7 @@ async function normalizePaintedSlide(params: {
 }
 
 /** The reason codes a measured slide carries in place of `exact_copy_ocr_pending`. */
-function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] {
+export function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] {
   switch (geometry.status) {
     case 'inside_safe_area': return ['text_inside_safe_area']
     // Whole and clear of the edge, but inside the 5% margin: painted slide kept, reviewer told.
