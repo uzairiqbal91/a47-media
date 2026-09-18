@@ -47,7 +47,7 @@ import {
   type CarouselRenderVariant,
 } from '@/lib/content/carousel-render-variants'
 import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
-import { composeHtmlFallbackSlide, loadHtmlCarouselContext } from '@/lib/content/render-html-carousel'
+import { composeHtmlFallbackSlide, loadHtmlCarouselContext, type CarouselContentStageRecord } from '@/lib/content/render-html-carousel'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { serializeCarouselSemanticAssignments } from '@/lib/content/carousel-semantic-assignment'
 import {
@@ -235,7 +235,7 @@ function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] {
  * ENG-720 — the content picture's review codes, lifted onto the SLIDE's `reason_codes` so the QA
  * summary and the panel see them on this renderer too, not only under `content_asset`.
  */
-const CONTENT_ASSET_REVIEW_CODES = new Set(['generated_figure_refused', 'generated_figure_check_unavailable'])
+const CONTENT_ASSET_REVIEW_CODES = new Set(['generated_figure_refused', 'generated_figure_check_unavailable', 'content_picture_out_of_time'])
 function contentAssetReviewCodes(slide: CarouselRenderSlide): string[] {
   return (slide.asset?.reasonCodes ?? []).filter((code) => CONTENT_ASSET_REVIEW_CODES.has(code))
 }
@@ -247,6 +247,31 @@ function contentAssetRecord(slide: CarouselRenderSlide): Record<string, unknown>
     ...(slide.asset?.sourceUrl ? { source_url: slide.asset.sourceUrl } : {}),
     ...(slide.asset?.reasonCodes?.length ? { reason_codes: slide.asset.reasonCodes } : {}),
     ...(slide.asset?.figureCheck ? { figure_check: slide.asset.figureCheck } : {}),
+    // The sentence the panel points the operator at — what was drawn, or how many seconds were left.
+    ...(slide.asset?.rationale ? { rationale: slide.asset.rationale } : {}),
+  }
+}
+
+/**
+ * ENG-722 — the content-picture stage on the variant, in the record's own casing. `context_load_ms`
+ * is what `loadHtmlCarouselContext` cost — brand identity, visual search, the matcher, photo fetches
+ * and the content pictures — and `content_stage.elapsed_ms` the pictures alone, so a starved deck
+ * says whether the pictures or the search spent it. Reference materialisation and the manifests,
+ * between the context load and the painter, are in neither.
+ */
+function contentStageRecord(stage: CarouselContentStageRecord | undefined, contextLoadMs: number): Record<string, unknown> {
+  return {
+    context_load_ms: contextLoadMs,
+    content_stage: stage
+      ? {
+          window_ms: stage.windowMs ?? null,
+          per_picture_budget_ms: stage.perPictureBudgetMs,
+          waves: stage.waves,
+          pictures: stage.pictures,
+          skipped_out_of_time: stage.skippedOutOfTime,
+          elapsed_ms: stage.elapsedMs,
+        }
+      : null,
   }
 }
 
@@ -324,6 +349,7 @@ export async function renderAiReferenceCarouselForRun(params: {
    */
   deadlineAt?: number
 }): Promise<RenderAiReferenceCarouselResult> {
+  const contextStartedAt = Date.now()
   const context = await loadHtmlCarouselContext(
     params.runId,
     params.serviceClient,
@@ -331,8 +357,12 @@ export async function renderAiReferenceCarouselForRun(params: {
     // Content-asset fallbacks here are only REFERENCES into the whole-slide manifest — generate
     // them with single-rung Seedream Lite instead of the auto ladder, whose GPT-Image-2 first rung
     // timed out on 5/5 attempts (~45s each, serial) in the 2026-08-14 live probe.
-    { contentAssetModel: 'seedream' },
+    // ENG-722 — and they spend at most their share of the deadline, so the painter after them
+    // still has a window: an 8-slide deck reached it with 41 s and shipped eight template slides.
+    { contentAssetModel: 'seedream', deadlineAt: params.deadlineAt },
   )
+  // ENG-722 — what the context load cost, on the record beside the painter's window.
+  const contextLoadMs = Date.now() - contextStartedAt
   if (!context) {
     return { ok: false, skipped: true, rendered: 0, total: 0, imageUrls: [], error: 'Not a carousel' }
   }
@@ -805,6 +835,9 @@ export async function renderAiReferenceCarouselForRun(params: {
         expected_count: context.input.slides.length,
         error: message,
         error_stage: setupStage,
+        // ENG-722 — a render that ran out of time before painting says which stage spent it.
+        ...contentStageRecord(context.contentStage, contextLoadMs),
+        provider_window_ms: providerWindowMs ?? null,
       },
     })
     return {
@@ -879,8 +912,9 @@ export async function renderAiReferenceCarouselForRun(params: {
             ...(models.has('html') ? ['html_fallback'] : []),
             ...Array.from(new Set(manifests.flatMap(carouselBrandIsolationReasonCodes))),
             // ENG-720 — a refused or unchecked named-person picture is a review note on the piece.
-            ...(slideReasonCodes.has('generated_figure_refused') ? ['generated_figure_refused'] : []),
-            ...(slideReasonCodes.has('generated_figure_check_unavailable') ? ['generated_figure_check_unavailable'] : []),
+            // ENG-720 / ENG-722 — a refused, unchecked or never-drawn content picture is a review
+            // note on the piece: the one set the slide records are lifted from.
+            ...[...CONTENT_ASSET_REVIEW_CODES].filter((code) => slideReasonCodes.has(code)),
           ]
         : ['missing_rendered_slide', 'ai_reference_render_failed'],
       safeSummary: complete
@@ -939,6 +973,10 @@ export async function renderAiReferenceCarouselForRun(params: {
       // window the plan was made on — what the caller's deadline left, capped at 240 s — or null
       // when the caller gave no deadline (the nominal plan, no fallback).
       provider_window_ms: providerWindowMs ?? null,
+      // ENG-722 — the stage in front of the painter: what it was given, what it drew, what it
+      // skipped, and what it cost — beside what the whole context load (brand, search, matcher,
+      // photos AND pictures) cost. The next starved deck names its cause.
+      ...contentStageRecord(context.contentStage, contextLoadMs),
       slides: slideMetadata,
     },
   })

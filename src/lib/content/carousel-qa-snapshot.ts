@@ -20,6 +20,10 @@ const ADVERSE_ASSET_REASON_CODES = new Set([
   // check that would have caught one did not run, so the picture shipped unchecked.
   'generated_figure_refused',
   'generated_figure_check_unavailable',
+  // ENG-722 — the picture's share of the render's time was under one attempt, so none was drawn.
+  // The raw path lifts it onto the slide's codes itself; here it waits for a layered caller that
+  // passes a deadline (none does today), so that caller need not remember this file.
+  'content_picture_out_of_time',
 ])
 
 const HARD_CAROUSEL_QA_REASON_CODES = new Set([

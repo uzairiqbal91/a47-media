@@ -167,7 +167,7 @@ describe('carousel QA snapshot', () => {
   })
 
   it('ENG-720 — a refused or unchecked named-person picture is a review reason, not only a nested field', () => {
-    for (const code of ['generated_figure_refused', 'generated_figure_check_unavailable']) {
+    for (const code of ['generated_figure_refused', 'generated_figure_check_unavailable', 'content_picture_out_of_time']) {
       const snapshot = buildCarouselQaSnapshot({
         runId: 'run-figure',
         contentOutputId: 'output-figure',

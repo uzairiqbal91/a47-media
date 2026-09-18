@@ -89,15 +89,86 @@ const AUTO_PER_SLIDE_BUDGET_MS = 65_000
  */
 export function carouselAiProviderWindowMs(opts: { deadlineAt?: number; now?: number } = {}): number | undefined {
   if (opts.deadlineAt === undefined) return undefined
-  const leftMs = opts.deadlineAt - (opts.now ?? Date.now()) - CAROUSEL_AI_ROUTE_HEADROOM_MS
-  return Math.max(0, Math.min(CAROUSEL_AI_PROVIDER_WINDOW_MS, Math.floor(leftMs / 1000) * 1000))
+  const leftMs = carouselAiRemainingMs(opts.deadlineAt, opts.now ?? Date.now())
+  return Math.min(CAROUSEL_AI_PROVIDER_WINDOW_MS, Math.floor(leftMs / 1000) * 1000)
+}
+
+/**
+ * What a caller's deadline leaves above the route headroom, never negative — the one place that
+ * subtraction is spelled, so the content stage's half and the painter's window are halves of the
+ * SAME remainder (ENG-722).
+ */
+function carouselAiRemainingMs(deadlineAt: number, now: number): number {
+  return Math.max(0, deadlineAt - now - CAROUSEL_AI_ROUTE_HEADROOM_MS)
+}
+
+/**
+ * ENG-722 — the content-picture stage's share of what the render has left.
+ *
+ * Before the whole-slide painter runs, `loadHtmlCarouselContext` draws a CONTENT picture for every
+ * slide with no real photo (Seedream, five at a time). That stage used to take the ladder's full
+ * 150 s per picture regardless of the deadline, so an 8-slide deck under the durable effect's
+ * 330 s lease spent two waves — up to 300 s — before the painter started, reached it with 41 s,
+ * and shipped eight template slides (THR, 2026-09-18 03:07 and 03:18 UTC). The painter's plan was
+ * sized against the deadline (ENG-616); the stage in front of it was not.
+ *
+ * The split is half: the stage may spend half of what is left above the route headroom, divided
+ * across its waves; the painter keeps the other half, which `carouselAiProviderWindowMs` then
+ * measures for itself. Half because neither stage can have its nominal budget inside one lease
+ * and neither is worth more than the other — a deck of real pictures on template slides is as
+ * broken as a deck of painted slides with no pictures. A caller with no deadline (the layered
+ * html path, the legacy pipeline) keeps the nominal budget, as it does for the painter.
+ *
+ * `perPictureBudgetMs` is what the plan can give; whether it is worth starting is the caller's
+ * call — `resolveAiAsset` skips below one real attempt (its `CONTENT_PICTURE_MIN_BUDGET_MS`) with
+ * a reason code rather than starting a picture it will abort, and sets the figure check's floor
+ * aside out of it on a named-person slide. The plan does not repeat that floor.
+ */
+export interface CarouselContentStagePlan {
+  /** The stage's window, or undefined when the caller gave no deadline (nominal budgets). */
+  windowMs: number | undefined
+  /** What each picture's ladder may spend: the nominal budget, or the window's share per wave. */
+  perPictureBudgetMs: number
+  /** When the stage must be finished, or undefined without a deadline. */
+  stageDeadlineAt: number | undefined
+  waves: number
+}
+
+const CONTENT_STAGE_SHARE = 0.5
+
+/** See the note above `CarouselContentStagePlan`. */
+export function carouselContentStagePlan(opts: {
+  pictureCount: number
+  nominalBudgetMs: number
+  /** How many pictures the caller draws at once — the plan's waves must be the loop's waves. */
+  concurrency: number
+  deadlineAt?: number
+  now?: number
+}): CarouselContentStagePlan {
+  const waves = carouselAiWaves(opts.pictureCount, opts.concurrency)
+  if (opts.deadlineAt === undefined) {
+    return { windowMs: undefined, perPictureBudgetMs: opts.nominalBudgetMs, stageDeadlineAt: undefined, waves }
+  }
+  const now = opts.now ?? Date.now()
+  const leftMs = carouselAiRemainingMs(opts.deadlineAt, now)
+  const windowMs = Math.floor((leftMs * CONTENT_STAGE_SHARE) / 1000) * 1000
+  return {
+    windowMs,
+    perPictureBudgetMs: Math.min(opts.nominalBudgetMs, carouselAiWaveBudgetMs(opts.pictureCount, windowMs, opts.concurrency)),
+    stageDeadlineAt: now + windowMs,
+    waves,
+  }
+}
+
+/** How many waves a deck takes at a concurrency — the one place that arithmetic is spelled. */
+function carouselAiWaves(count: number, concurrency: number = CAROUSEL_AI_MAX_CONCURRENCY): number {
+  const normalizedCount = Math.max(1, Math.ceil(count))
+  return Math.ceil(normalizedCount / Math.max(1, concurrency))
 }
 
 /** One wave's share of the window: five slides render at once, larger decks divide it across waves. */
-function carouselAiWaveBudgetMs(slideCount: number, windowMs: number): number {
-  const normalizedSlideCount = Math.max(1, Math.ceil(slideCount))
-  const waves = Math.ceil(normalizedSlideCount / CAROUSEL_AI_MAX_CONCURRENCY)
-  return Math.floor(Math.max(0, windowMs) / waves)
+function carouselAiWaveBudgetMs(slideCount: number, windowMs: number, concurrency: number = CAROUSEL_AI_MAX_CONCURRENCY): number {
+  return Math.floor(Math.max(0, windowMs) / carouselAiWaves(slideCount, concurrency))
 }
 export function carouselAiPerSlideBudgetMs(
   slideCount: number,

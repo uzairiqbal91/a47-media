@@ -7,6 +7,7 @@ import {
   CAROUSEL_AI_AVAILABILITY_FALLBACK,
   carouselAiProviderWindowMs,
   carouselAiSlidePlan,
+  carouselContentStagePlan,
 } from '@/lib/content/carousel-ai-models'
 import { FALLBACK_RUNG_RESERVE_MS, GRAPHIC_MODEL_SELECTED_CEILING_MS, namedFallbackReserveMs } from '@/lib/ai/graphic-ladder-limits'
 
@@ -109,6 +110,49 @@ describe('carousel AI per-slide budgets', () => {
       expect(carouselAiSlidePlan(5, 'auto', { windowMs: 100_000 })).toEqual({ budgetMs: 65_000, fallbackModels: [] })
       expect(carouselAiSlidePlan(20, 'auto', { windowMs: 100_000 })).toEqual({ budgetMs: 25_000, fallbackModels: [] })
       expect(carouselAiSlidePlan(5, 'auto', { windowMs: 0 })).toEqual({ budgetMs: 1_000, fallbackModels: [] })
+    })
+  })
+
+  // ENG-722 — the stage in front of the painter takes a share of the deadline too.
+  describe('carouselContentStagePlan', () => {
+    const now = 1_700_000_000_000
+
+    it('without a deadline every picture keeps the nominal budget, as the painter keeps its nominal plan', () => {
+      expect(carouselContentStagePlan({ pictureCount: 8, nominalBudgetMs: 150_000, concurrency: 5, now })).toEqual({
+        windowMs: undefined, perPictureBudgetMs: 150_000, stageDeadlineAt: undefined, waves: 2,
+      })
+    })
+
+    it('under the durable effect\'s lease an 8-slide deck gives its two waves half of what is left, and leaves the painter the other half', () => {
+      // 300 s to the deadline, less the minute of route headroom = 240 s; half is the stage's.
+      const plan = carouselContentStagePlan({ pictureCount: 8, nominalBudgetMs: 150_000, concurrency: 5, deadlineAt: now + 300_000, now })
+      expect(plan).toEqual({ windowMs: 120_000, perPictureBudgetMs: 60_000, stageDeadlineAt: now + 120_000, waves: 2 })
+      // …and what the painter then measures for itself, once the stage has spent its window, is
+      // at least as much as the stage had: never the 41 s THR reached it with.
+      expect(carouselAiProviderWindowMs({ deadlineAt: now + 300_000, now: plan.stageDeadlineAt })).toBe(120_000)
+    })
+
+    it('a five-picture deck on the manual route keeps the nominal budget — the share is larger than it', () => {
+      const plan = carouselContentStagePlan({ pictureCount: 5, nominalBudgetMs: 150_000, concurrency: 5, deadlineAt: now + 600_000, now })
+      expect(plan).toMatchObject({ windowMs: 270_000, perPictureBudgetMs: 150_000, waves: 1 })
+    })
+
+    it('rounds the window down to the second and never goes negative', () => {
+      expect(carouselContentStagePlan({ pictureCount: 1, nominalBudgetMs: 150_000, concurrency: 5, deadlineAt: now + 121_999, now }).windowMs).toBe(30_000)
+      expect(carouselContentStagePlan({ pictureCount: 1, nominalBudgetMs: 150_000, concurrency: 5, deadlineAt: now + 30_000, now })).toMatchObject({ windowMs: 0, perPictureBudgetMs: 0 })
+    })
+
+    it('a deck too big for its window gives each picture less than one real attempt (45 s) — the caller then skips, it does not start', () => {
+      // 100 s left after headroom → 50 s window → 10 pictures in two waves → 25 s; 15 → 3 waves → 16 s.
+      // Both are under the caller's 45 s floor, which `resolve-ai-asset.test.ts` pins at the boundary.
+      expect(carouselContentStagePlan({ pictureCount: 10, nominalBudgetMs: 150_000, concurrency: 5, deadlineAt: now + 160_000, now }).perPictureBudgetMs).toBe(25_000)
+      expect(carouselContentStagePlan({ pictureCount: 15, nominalBudgetMs: 150_000, concurrency: 5, deadlineAt: now + 160_000, now }).perPictureBudgetMs).toBe(16_666)
+    })
+
+    it('the plan\'s waves are the loop\'s waves — a serial caller gets a serial share', () => {
+      // 8 pictures drawn one at a time on a 120 s window: eight waves of 15 s, not two of 60.
+      expect(carouselContentStagePlan({ pictureCount: 8, nominalBudgetMs: 150_000, concurrency: 1, deadlineAt: now + 300_000, now }))
+        .toMatchObject({ windowMs: 120_000, perPictureBudgetMs: 15_000, waves: 8 })
     })
   })
 

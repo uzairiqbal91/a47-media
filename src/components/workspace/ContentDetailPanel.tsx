@@ -3064,6 +3064,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Illustration refused — it drew a person',
     detail: 'The generated illustration for this named-person slide contained a human figure (even a faceless silhouette reads as the person), so it was not used as the slide\'s picture. The render record says what was drawn.',
   },
+  content_picture_out_of_time: {
+    label: 'No picture — too little time for it',
+    detail: 'The render\'s time, shared across this deck\'s slides, left too little for this picture, so none was started and the slide was painted without one. The render record says how many seconds it had; fewer slides, or a render with more time, draws it.',
+  },
   generated_figure_check_unavailable: {
     label: 'Illustration not checked for a person',
     detail: 'The check that refuses a human figure on a named-person slide could not run, so this generated illustration was used unchecked. Look at it before approving.',

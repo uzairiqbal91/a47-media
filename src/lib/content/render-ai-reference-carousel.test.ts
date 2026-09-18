@@ -404,8 +404,52 @@ describe('ENG-454 — a failed slide keeps its position', () => {
         per_slide_budget_ms: 225_000,
         provider_ladder: ['gpt-image-2', 'nano-banana-pro'],
         provider_window_ms: 240_000,
+        // ENG-722 — the stage before the painter is on the record beside the painter's window.
+        context_load_ms: 0,
+        content_stage: null,
       }),
     })
+    // ENG-722 — the same deadline reaches the content-picture stage, so it takes its share.
+    expect(loadContextMock).toHaveBeenCalledWith(
+      'run-454', serviceClient, 'ws-454',
+      expect.objectContaining({ contentAssetModel: 'seedream', deadlineAt: now + 600_000 }),
+    )
+  })
+
+  it('ENG-722 — what the content stage was given and did reaches the record, and a picture it skipped puts its slide in review', async () => {
+    const { serviceClient } = harness([])
+    generateImageMock.mockClear()
+    const now = 1_760_000_000_000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const stage = { windowMs: 120_000, perPictureBudgetMs: 60_000, stageDeadlineAt: now + 120_000, waves: 1, pictures: 5, skippedOutOfTime: 1, elapsedMs: 98_000 }
+    const context = await loadContextMock()
+    loadContextMock.mockResolvedValueOnce({
+      ...context,
+      contentStage: stage,
+      input: {
+        ...context.input,
+        slides: context.input.slides.map((slide: CarouselRenderSlide, index: number) => index === 4
+          ? { ...slide, asset: { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: ['content_picture_out_of_time'], rationale: "This picture's share of the render's time was 14 s, below the 45 s a generation needs, so none was started." } }
+          : slide),
+      },
+    })
+    try {
+      await renderAiReferenceCarouselForRun({
+        runId: 'run-454', serviceClient, expectedWorkspaceId: 'ws-454', referenceMode: 'raw',
+        deadlineAt: now + 600_000,
+      })
+    } finally {
+      clock.mockRestore()
+    }
+    const completed = completeVariantMock.mock.calls.at(-1)![0]
+    // The record's own casing, and the stage's cost apart from the whole load's.
+    expect(completed.renderMetadata).toMatchObject({
+      content_stage: { window_ms: 120_000, per_picture_budget_ms: 60_000, waves: 1, pictures: 5, skipped_out_of_time: 1, elapsed_ms: 98_000 },
+    })
+    const skipped = (completed.renderMetadata as { slides: Array<Record<string, unknown>> }).slides[4]
+    expect(skipped.reason_codes).toContain('content_picture_out_of_time')
+    expect(skipped.content_asset).toMatchObject({ reason_codes: ['content_picture_out_of_time'], rationale: expect.stringContaining('was 14 s') })
+    expect(completed.qaSnapshot.reasonCodes).toContain('content_picture_out_of_time')
   })
 
   it('a caller with no deadline gets the plan it always had — no fallback, and the record says no window', async () => {
