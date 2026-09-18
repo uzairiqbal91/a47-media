@@ -16,6 +16,16 @@ import {
 } from '@/lib/content/carousel-render-variants'
 import { prepareCarouselEditableExportWorkflow } from '@/workflows/prepare-carousel-editable-export'
 import { carouselEditableExportPreparationEnabled } from '@/lib/content/carousel-editable-export-flag'
+import { GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
+
+/** The joined `runs.format_specs.spec_name`, whatever shape PostgREST returns the embed in. */
+function specNameOf(runs: unknown): string | null {
+  const run = Array.isArray(runs) ? runs[0] : runs
+  const spec = (run as { format_specs?: unknown } | null)?.format_specs
+  const one = Array.isArray(spec) ? spec[0] : spec
+  const name = (one as { spec_name?: unknown } | null)?.spec_name
+  return typeof name === 'string' ? name : null
+}
 
 export const maxDuration = 60
 
@@ -28,11 +38,16 @@ async function loadRequestContext(params: Promise<{ id: string; variantId: strin
   const service = await createServiceClient()
   const { data: output } = await service
     .from('content_outputs')
-    .select('id, client_workspace_id')
+    .select('id, client_workspace_id, runs!inner ( format_specs!runs_format_spec_id_fkey ( spec_name ) )')
     .eq('id', id)
     .single()
   if (!output?.client_workspace_id) {
     return { response: NextResponse.json({ error: 'Content not found' }, { status: 404 }) }
+  }
+  // ENG-708 — a Graphic is one painted picture with no slide copy behind it; reconstructing
+  // "editable text" from it would invent copy. Refused here, and the button is hidden in the panel.
+  if (specNameOf(output.runs) === GRAPHIC_SPEC_NAME) {
+    return { response: NextResponse.json({ error: 'A Graphic has no editable Canva export — download the picture instead.' }, { status: 409 }) }
   }
   const actor = await resolveWorkspaceActor(String(output.client_workspace_id), user.id)
   if (!actor.ok) return { response: workspaceActorErrorResponse(actor) }

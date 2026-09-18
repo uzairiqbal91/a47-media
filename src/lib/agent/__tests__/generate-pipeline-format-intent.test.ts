@@ -361,6 +361,78 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
       expect(arg.formatIntent).not.toHaveProperty('endCard')
     })
 
+    it('ENG-708 — modality "image" is one Graphic: one slide, no end card, the default 4:5 shape', async () => {
+      const res = await executeAgentTool(
+        'generate_full_pipeline',
+        {
+          article_id: 'news-1',
+          modality: 'image',
+          format_description: 'a flow diagram showing how interest rates work',
+          // A model that still sends a count is overruled: a picture is one slide.
+          target_slides: 4,
+        },
+        WS,
+        USER,
+        makeClient(),
+      )
+      expect(res.error).toMatch(/^Content generation could not be prepared\. Reference: /)
+      const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+      expect(arg.formatIntent).toMatchObject({ modality: 'image', slides: 1, aspectRatio: '4:5', carouselRenderMethod: 'ai_reference' })
+      expect(arg.formatIntent).not.toHaveProperty('endCard')
+    })
+
+    it('ENG-708 — a requested shape rides the intent; an unknown one falls back to 4:5', async () => {
+      await executeAgentTool(
+        'generate_full_pipeline',
+        { article_id: 'news-1', modality: 'image', format_description: 'a square cover image', aspect_ratio: '1:1' },
+        WS,
+        USER,
+        makeClient(),
+      )
+      const square = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+      expect(square.formatIntent).toMatchObject({ modality: 'image', aspectRatio: '1:1' })
+
+      prepareRunMock.mockClear()
+      await executeAgentTool(
+        'generate_full_pipeline',
+        { article_id: 'news-1', modality: 'carousel', format_description: 'a 3-slide carousel', target_slides: 3, aspect_ratio: '1:1' },
+        WS,
+        USER,
+        makeClient(),
+      )
+      const carousel = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+      // The shape is a Graphic field; a carousel never carries it.
+      expect(carousel.formatIntent).not.toHaveProperty('aspectRatio')
+    })
+
+    it('ENG-708 — a missing Graphic preset is refused out loud, never anchored to another spec', async () => {
+      // A client whose format_specs table answers nothing: the alphabetical "first active graphic
+      // spec" fallback would have picked Carousel 10 and produced a ten-slide contract.
+      const noSpecs = makeClient() as unknown as Record<string, unknown>
+      let table = ''
+      const original = noSpecs.from as (t: string) => unknown
+      noSpecs.from = (t: string) => { table = t; return original(t) }
+      noSpecs.maybeSingle = async () => (
+        table === 'format_specs'
+          ? { data: null, error: null }
+          : table === 'lenses'
+            ? { data: { id: 'canonical-master' }, error: null }
+            : table === 'news'
+              ? { data: { news_id: 'news-1' }, error: null }
+              : { data: null, error: null }
+      )
+      const res = await executeAgentTool(
+        'generate_full_pipeline',
+        { article_id: 'news-1', modality: 'image', format_description: 'an infographic' },
+        WS,
+        USER,
+        noSpecs as never,
+      )
+      expect(res.success).toBe(false)
+      expect(res.error).toMatch(/Graphic format preset is not available/)
+      expect(prepareRunMock).not.toHaveBeenCalled()
+    })
+
     it('refuses end_card on a one-slide deck before preparing a run', async () => {
       const res = await executeAgentTool(
         'generate_full_pipeline',

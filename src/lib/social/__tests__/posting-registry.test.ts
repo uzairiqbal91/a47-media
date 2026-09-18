@@ -56,6 +56,16 @@ describe('format-aware social publishing registry', () => {
     expect(platforms).toEqual(['facebook', 'instagram', 'linkedin', 'x', 'tiktok'])
   })
 
+  it('ENG-708 — a Graphic (one picture, stored like a 1-slide carousel) posts as a single image', () => {
+    const platforms = getPostablePlatforms(
+      'graphic',
+      'Graphic',
+      output({ generated_image_urls: ['https://cdn.example/graphic.png'] }),
+    ).map((entry) => entry.platform)
+
+    expect(platforms).toEqual(['facebook', 'instagram', 'linkedin', 'x', 'tiktok'])
+  })
+
   it('offers Facebook, Instagram, LinkedIn and TikTok for a multi-image carousel', () => {
     const platforms = getPostablePlatforms(
       'graphic',

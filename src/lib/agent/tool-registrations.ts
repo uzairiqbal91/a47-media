@@ -220,7 +220,10 @@ const currentPipelineInputShape = {
    * delivers the shape — the QA-022 lesson, applied before it repeats.
    */
   end_card: z.boolean().optional().describe(
-    'Carousels only. true when the LAST slide must be the brand end card: the logo, a one-line follow / call-to-action question, and NO facts. Set it ONLY when the operator asked for a "single card" in those words: target_slides 2 + end_card true — slide 1 is the card (headline + the complete fact), slide 2 the end card. A "one image" / "single image" / "one slide" request is a different format — target_slides 1, no end_card, and never described as a single card. Omit for an ordinary carousel.',
+    'Carousels only. true when the LAST slide must be the brand end card: the logo, a one-line follow / call-to-action question, and NO facts. Set it ONLY when the operator asked for a "single card" in those words: target_slides 2 + end_card true — slide 1 is the card (headline + the complete fact), slide 2 the end card. A "one image" / "single image" / "picture" request is modality "image" (a Graphic), never a carousel. Omit for an ordinary carousel.',
+  ),
+  aspect_ratio: z.enum(['4:5', '1:1', '9:16']).optional().describe(
+    'modality "image" only — the picture\'s shape. Default "4:5" (portrait, the feed shape). "1:1" when the operator says square; "9:16" when they say story or vertical. Ignored for every other modality.',
   ),
 }
 const legacyPipelineInputSchema = z.object({
@@ -264,7 +267,7 @@ const currentPipelineInputSchema = z.preprocess(
   z.object({
     ...currentPipelineInputShape,
     modality: z.enum(['text', 'carousel', 'audio', 'image']).describe(
-      'Which generation machinery runs. Exactly one of: "text" (ANY written form — article, script, caption, poem, newsletter, thread), "carousel" (one or more square social slides — a one-slide post is "carousel" with target_slides 1; a "single card" is "carousel" with target_slides 2 and end_card true), "image" (a standalone single picture such as an infographic — currently produced as one carousel-style slide; never with target_slides or end_card), "audio" (podcast/voice piece). "article" is NOT a modality — it is a text_kind. This tool never produces a video file.',
+      'Which generation machinery runs. Exactly one of: "text" (ANY written form — article, script, caption, poem, newsletter, thread), "image" (ONE picture of any kind — a graphic, infographic, diagram, cover image, illustration, poster, or when the operator says "one image" / "single image" / "a picture"; never with target_slides or end_card), "carousel" (a multi-slide social post — only when the operator says carousel or slides, asks for an explicit "1-slide carousel", or asks for a "single card", which is "carousel" with target_slides 2 and end_card true), "audio" (podcast/voice piece). "article" is NOT a modality — it is a text_kind. This tool never produces a video file.',
     ),
     text_kind: pipelineTextKind.optional(),
   })
@@ -537,12 +540,13 @@ export function createAgentToolRegistry(
       // has to guess at from a nameless rejection.
       description:
         'Generate content from an article through the full pipeline. THE FORM, IN FULL:\n'
-        + '- modality (REQUIRED) — exactly one of "text" | "carousel" | "image" | "audio". "text" is ANY written form (article, script, caption, poem, newsletter, thread); "carousel" is one or more square social slides — a one-slide post is "carousel" with target_slides 1, and a "single card" is "carousel" with target_slides 2 and end_card true (the card, then the brand end card); "image" is a standalone single picture such as an infographic, currently produced as one carousel-style slide (no target_slides, no end_card); "audio" is a podcast/voice piece.\n'
+        + '- modality (REQUIRED) — exactly one of "text" | "carousel" | "image" | "audio". "text" is ANY written form (article, script, caption, poem, newsletter, thread); "image" is ONE picture of any kind — graphic, infographic, diagram, cover image, illustration, poster, "one image", "single image", "a picture" (no target_slides, no end_card; optional aspect_ratio); "carousel" is a multi-slide social post — only for the words carousel/slides, an explicit "1-slide carousel", or a "single card" (target_slides 2 and end_card true: the card, then the brand end card); "audio" is a podcast/voice piece.\n'
         + '- text_kind — when modality is "text" you MUST also pass text_kind: "article" | "non_article". "article" is a text_kind, NEVER a modality.\n'
         + '- format_description (REQUIRED) — WHAT to produce, in your words, as specifically as the operator expressed it.\n'
         + '- instructions (optional) — HOW to write it: the angle, tone, structure, hook, reading level and length guidance, in the operator\'s own terms. There is NO separate angle parameter; craft direction goes here.\n'
         + '- target_words / target_slides / target_seconds (optional) — numeric targets. For carousel counts use target_slides only; never use carousel_slide_count.\n'
-        + '- end_card (optional, carousels only) — true when the last slide is the brand end card (logo, a follow / call-to-action question, no facts). Only for a "single card" the operator asked for in those words; a "one image" / "one slide" ask is target_slides 1 with no end_card.\n'
+        + '- end_card (optional, carousels only) — true when the last slide is the brand end card (logo, a follow / call-to-action question, no facts). Only for a "single card" the operator asked for in those words; a "one image" / "single image" ask is modality "image".\n'
+        + '- aspect_ratio (optional, modality "image" only) — "4:5" (default), "1:1" for square, "9:16" for story/vertical.\n'
         + 'Optional fields the schema also accepts: article_id, language, reference_images, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
       inputSchema: currentPipelineInputSchema,
       executionClass: 'external_effect', approval: 'never', availability: 'default',
@@ -746,7 +750,7 @@ export function createAgentToolRegistry(
       inputSchema: z.object({
         status: z.enum(['all', 'draft', 'pending_review', 'approved', 'rejected', 'published']).optional()
           .describe('Filter by review status. Default: all.'),
-        format: z.enum(['all', 'carousel', 'video', 'text', 'audio']).optional()
+        format: z.enum(['all', 'carousel', 'graphic', 'video', 'text', 'audio']).optional()
           .describe('Filter by content format. Default: all.'),
         limit: z.number().int().min(1).max(10).optional().describe('Max items to return (1-10). Default: 10.'),
       }),

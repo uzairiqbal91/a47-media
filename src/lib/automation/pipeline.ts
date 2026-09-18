@@ -187,6 +187,8 @@ const CAROUSEL_SLIDE_COUNTS: Record<string, number> = {
   'Carousel 10': 10,
   'Quote Card': 1,
   'Single-page carousel': 1,
+  // ENG-708 — one picture. The intent always stamps `slides: 1`; this is the legacy-arm fallback.
+  Graphic: 1,
 }
 
 /** System prompt for the template-free carousel copy pass (headline + body per slide + a caption). */

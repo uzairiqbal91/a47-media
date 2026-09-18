@@ -98,6 +98,9 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
   // Graphic: Single-page carousel (treated as single image)
   'graphic::Single-page carousel': [],
 
+  // Graphic: Graphic — one picture of any kind (ENG-708); stored like a 1-slide carousel
+  'graphic::Graphic': [],
+
   // Text formats → X thread + LinkedIn text
   'text': [], // fallback for any text spec (e.g. Tweet Thread 3, Tweet Thread 5) not listed below
   'text::Blog Post Long': [],
@@ -160,6 +163,7 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
   const singleImageKeys = [
     'graphic::Quote Card',
     'graphic::Single-page carousel',
+    'graphic::Graphic',
   ] as const
   for (const key of singleImageKeys) {
     POSTING_REGISTRY[key] = [

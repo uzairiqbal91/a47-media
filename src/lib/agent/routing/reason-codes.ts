@@ -30,7 +30,7 @@ const ROUTING_REASON_SUMMARIES: Record<RoutingReasonCode, string> = {
   written_content_requested: 'The operator requested a written content output.',
   written_video_script_requested: 'The operator requested written video copy, not a produced video.',
   multi_slide_requested: 'The operator requested a multi-slide or swipeable visual.',
-  single_graphic_requested: 'The operator requested one image, poster, hero visual, or infographic.',
+  single_graphic_requested: 'The operator requested one picture — a graphic, image, infographic, diagram, cover, illustration or poster (ENG-708: any single-picture ask is a Graphic).',
   spoken_audio_requested: 'The operator requested a spoken or audio production.',
   actual_video_requested: 'The operator requested an actual produced video.',
   text_default_applied: 'The normalized request explicitly permits the written-content default.',
