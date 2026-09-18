@@ -7,16 +7,17 @@ vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: v
 import { OnboardingFirstArticle } from '@/components/mission-control/OnboardingFirstArticle'
 
 /**
- * ENG-477 — the count on a topic card is a RESULT count, not a promise about sourcing.
+ * ENG-513 — the count on a topic card is the WRITER'S count, and the words say so.
  *
- * The card said "{n} sources found". The number comes from a ranking search with no date filter and
- * no quality floor (`first-topics.ts`); the writer searches the same topic WITH both
- * (`research-topic.ts`) and then holds the piece to the client's own minimum. The two disagree, and
- * on the production run (2026-09-02) a topic advertising **8** was refused by the writer at **1**,
- * seconds after go-live, with the client watching.
+ * The card once said "{n} sources found", from a ranking search with no date filter and no quality
+ * floor; the writer searched the same topic with both and, on the production run of 2026-09-02, a
+ * topic advertising **8** was refused at **1**, seconds after go-live, with the client watching.
+ * The first fix (ENG-477) kept the broader search and softened the words. ENG-513 (Andre,
+ * 2026-09-18) converged the search instead: `first-topics.ts` now runs the writer's own rung and
+ * counts distinct independent outlets, so the number is what the writer will find — an upper
+ * bound, since each page is still fetched and verified when the piece is written.
  *
- * Andre chose to keep the broader search — it offers more angles — and fix the words. So these
- * tests pin the words, because "sources found" is the kind of phrase that creeps back.
+ * These tests pin the words, because "sources found" is the kind of phrase that creeps back.
  */
 
 const PROPS = {
@@ -39,35 +40,37 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('the topic card does not promise sourcing it has not checked', () => {
-  it('never says "sources found"', async () => {
+describe('the topic card says what its number is (ENG-513: the writer\'s own count)', () => {
+  it('names independent sources, never "sources found"', async () => {
     mockTopics({
       status: 'ok',
       verified: true,
-      topics: [{ topic: 'Stablecoin capital rules', reason: 'On their beat.', sourceCount: 8 }],
+      topics: [{ topic: 'Stablecoin capital rules', reason: 'On their beat.', sourceCount: 3 }],
     })
 
     render(<OnboardingFirstArticle {...(PROPS as never)} />)
 
-    await waitFor(() => expect(screen.getByText(/8 results/i)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/3 independent sources/i)).toBeInTheDocument())
     expect(screen.queryByText(/sources found/i)).not.toBeInTheDocument()
   })
 
-  it('says when the sourcing is actually decided', async () => {
+  it('says the count is the writer\'s, and that pages are still verified when written', async () => {
     mockTopics({
       status: 'ok',
       verified: true,
-      topics: [{ topic: 'Stablecoin capital rules', reason: 'On their beat.', sourceCount: 8 }],
+      topics: [{ topic: 'Stablecoin capital rules', reason: 'On their beat.', sourceCount: 3 }],
     })
 
     render(<OnboardingFirstArticle {...(PROPS as never)} />)
 
     await waitFor(() =>
-      expect(screen.getByText(/sourcing checked when we write it/i)).toBeInTheDocument(),
+      expect(screen.getByText(/counted the way the writer counts; each page is still verified when we write it/i)).toBeInTheDocument(),
     )
   })
 
-  it('counts one result in the singular', async () => {
+  it('counts one source in the singular', async () => {
+    // Reachable only for a client whose CONFIRMED §9 minimum is one (`readConfirmedSourceMinimum`);
+    // the default floor is two. The words must still be right for that client.
     mockTopics({
       status: 'ok',
       verified: true,
@@ -76,7 +79,7 @@ describe('the topic card does not promise sourcing it has not checked', () => {
 
     render(<OnboardingFirstArticle {...(PROPS as never)} />)
 
-    await waitFor(() => expect(screen.getByText(/1 result$/i)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/1 independent source$/i)).toBeInTheDocument())
   })
 
   it('admits when the check could not run at all', async () => {

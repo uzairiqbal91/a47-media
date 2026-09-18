@@ -76,6 +76,11 @@ import {
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
 import { hasNonSocialSource } from '@/lib/content/content-class'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
+import { writerSearchRung } from '@/lib/ai/writer-search-rung'
+
+// ENG-513 — the floor and the timeout live with the rung they belong to; re-exported so every
+// existing reader is unchanged.
+export { RESEARCH_SCORE_FLOOR, RESEARCH_TAVILY_TIMEOUT_MS } from '@/lib/ai/writer-search-rung'
 
 /**
  * Research a topic with LIVE web search and persist a synthesized source article.
@@ -143,17 +148,6 @@ export interface WebSource {
   score?: number
 }
 
-/**
- * The relevance floor applied ONLY on the `research_topic` path (`topic:'news'`). When a topic has no
- * genuine match, Tavily's `news` corpus still hands back the day's recent news; those filler results
- * carry a low `score`, so dropping everything below this floor removes them without an LLM call.
- * Deliberately conservative — a real match on `advanced` depth scores well above this, and if
- * measurement (U1/U2) shows the score isn't discriminating this floor is dropped and the judge carries
- * the load (a cost change, not a correctness change; see the plan's Assumptions). Brand deep-research
- * (`searchWeb`, `topic:'general'`) never applies it — its scores are calibrated differently and a
- * news-tuned floor would silently cut recall. Results with NO score are always kept.
- */
-export const RESEARCH_SCORE_FLOOR = 0.3
 
 export interface ResearchedArticle {
   news_id: string
@@ -313,25 +307,6 @@ const TAVILY_ENDPOINT = 'https://api.tavily.com/search'
 /** Bound the Tavily request itself — a bare `fetch` inherits no timeout, so a slow Tavily would add
  *  unbounded latency under the 120s route budget. A timeout aborts to `null` → the Grok fallback. */
 const TAVILY_TIMEOUT_MS = 8_000
-
-/**
- * ENG-704 — the research path's own ceiling, and why it is not the shared 8 s.
- *
- * Measured 2026-09-16 19:08 UTC, the exact news request (`search_depth: advanced`,
- * `include_raw_content`, dated window): a FRESH query answered in 7.1–13.8 s (5 of 6 over 8 s,
- * English included); the same query moments later, from Tavily's cache, in 0.3–1.6 s. Under the 8 s
- * ceiling a fresh query — which every research call is — was reported `unavailable`, and
- * `unavailable` is the one status the ladder must not widen on (ENG-335: a DOWN provider), so the
- * run fell straight to the Grok fallback and its two social candidates. Four of four `research_topic`
- * calls on Berita KS that evening ended "temporarily unavailable" or "no reliable source" for topics
- * Berita Harian, Sinar Harian, FMT and Bernama had all covered.
- *
- * 20 s clears the slowest measured fresh answer with margin and sits well inside the callers' caps
- * (agent tool 180 s, Studio route 120 s). Paired with ONE retry on timeout (`retryOnTimeout`): the
- * retry lands on the cache. Brand deep-research (`searchWeb`) keeps the 8 s and no retry — it fans
- * out across many queries within a budget this does not model.
- */
-export const RESEARCH_TAVILY_TIMEOUT_MS = 20_000
 
 /** The shipped result count for every ordinary search. Named so the refill's larger ask below reads
  *  as a deliberate deviation from a baseline rather than as two unrelated magic numbers. */
@@ -1001,17 +976,12 @@ export async function findVerifiedResearchSources(
     return kept
   }
 
-  const searchAt = async (days: WindowDays) => await deps.tavily(
-    query,
-    posture === 'evergreen' ? 'general' : 'news',
-    {
-      includeRawContent: true,
-      ...(posture === 'current_news' ? { scoreFloor: RESEARCH_SCORE_FLOOR } : {}),
-      startDate: windowStartDate(days, window.timezone, window.now),
-      timeoutMs: RESEARCH_TAVILY_TIMEOUT_MS,
-      retryOnTimeout: true,
-    },
-  )
+  // ENG-513 — the rung's arguments are the writer's, spelled once in `writerSearchRung` and shared
+  // with the onboarding picker. Raw content is this caller's own addition: it reads the pages.
+  const searchAt = async (days: WindowDays, extra: { maxResults?: number } = {}) => {
+    const rung = writerSearchRung(posture, days, window.timezone, window.now)
+    return await deps.tavily(query, rung.topic, { includeRawContent: true, ...rung.options, ...extra })
+  }
 
   /**
    * Is there budget left to VERIFY another round? Search itself is never gated on this.
@@ -1072,18 +1042,7 @@ export async function findVerifiedResearchSources(
     const nextRung = nextLadderStep(atDays)
     const broaderDays = nextRung === undefined ? atDays : nextRung
     const outcome = nextRung === undefined
-      ? await deps.tavily(
-        query,
-        posture === 'evergreen' ? 'general' : 'news',
-        {
-          includeRawContent: true,
-          ...(posture === 'current_news' ? { scoreFloor: RESEARCH_SCORE_FLOOR } : {}),
-          startDate: windowStartDate(atDays, window.timezone, window.now),
-          maxResults: REFILL_MAX_RESULTS,
-          timeoutMs: RESEARCH_TAVILY_TIMEOUT_MS,
-          retryOnTimeout: true,
-        },
-      )
+      ? await searchAt(atDays, { maxResults: REFILL_MAX_RESULTS })
       : await searchAt(broaderDays)
 
     if (outcome.status !== 'ok' || !outcome.sources?.length) {

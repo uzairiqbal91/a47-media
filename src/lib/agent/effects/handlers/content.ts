@@ -17,9 +17,8 @@ import {
 import {
   findWorkspaceMasterLensId,
   loadRunLensText,
-  resolveApprovedLensVersion,
 } from '@/lib/lens/approved-lens'
-import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
+import { readWorkspaceResearchPosture } from '@/lib/clients/lens-writer-constraints'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
 import { createOperatorVideoReader } from '@/lib/agent/operator-video-source'
@@ -499,27 +498,21 @@ export async function resolveResearchPosture(
   if (explicitPosture === 'evergreen' || explicitPosture === 'current_news') return explicitPosture
 
   try {
-    const masterLens = await findWorkspaceMasterLensId(client, workspaceId)
-    if (!masterLens.ok) {
+    // ENG-513 — the lens → posture rule lives in `readWorkspaceResearchPosture`, shared with the
+    // onboarding topic picker so the two cannot drift. Only the failure mode is this handler's:
+    // a posture that could not be read is a retryable 503, never a silent "news".
+    const read = await readWorkspaceResearchPosture(client, workspaceId)
+    if (!read.ok) {
       throw new AgentEffectExecutorError(
         'DATABASE_UNAVAILABLE',
         503,
         undefined,
-        'Workspace research posture could not be read; retry.',
+        read.step === 'master_lens'
+          ? 'Workspace research posture could not be read; retry.'
+          : 'Approved research posture could not be read; retry.',
       )
     }
-    if (!masterLens.lensId) return 'current_news'
-    const approved = await resolveApprovedLensVersion(client, masterLens.lensId)
-    if (approved.outcome === 'error') {
-      throw new AgentEffectExecutorError(
-        'DATABASE_UNAVAILABLE',
-        503,
-        undefined,
-        'Approved research posture could not be read; retry.',
-      )
-    }
-    if (!approved.version) return 'current_news'
-    return resolveWriterConstraints(approved.version).researchPosture ?? 'current_news'
+    return read.posture
   } catch (error) {
     if (error instanceof AgentEffectExecutorError) throw error
     throw new AgentEffectExecutorError(

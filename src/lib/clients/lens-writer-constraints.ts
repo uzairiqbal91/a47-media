@@ -48,7 +48,7 @@
  * UPDATE itself — is the ONLY control on this path. Review it as if the trigger did not exist.
  */
 
-import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
+import { findWorkspaceMasterLensId, resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   HOUSE_DEFAULT_CONSTRAINTS,
@@ -652,6 +652,34 @@ function readTargetArticleWords(record: Record<string, unknown>): number | null 
   const rounded = Math.round(raw)
   if (rounded < PLAUSIBLE_ARTICLE_WORDS.min || rounded > PLAUSIBLE_ARTICLE_WORDS.max) return null
   return rounded
+}
+
+/**
+ * ENG-513 — the research posture the writer runs with for a workspace, read ONCE for both callers.
+ *
+ * Master lens → its approved version → `resolveWriterConstraints(...).researchPosture`; `current_news`
+ * when the workspace has no master lens, no approved version, or a version that names none. A read
+ * that fails is returned as `ok: false` and named by step, because the two callers disagree on what
+ * to do with it: the research handler (`resolveResearchPosture`) turns it into a retryable 503 —
+ * a wrong posture there changes what ships — while the onboarding topic picker checks as news,
+ * because nothing ships from that screen. The rule itself must not be spelled twice; the last time
+ * it was (`first-topics.ts`, round 1 of #991) it was already one step behind.
+ */
+export type WorkspaceResearchPostureRead =
+  | { ok: true; posture: ResearchPosture }
+  | { ok: false; step: 'master_lens' | 'approved_version' }
+
+export async function readWorkspaceResearchPosture(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<WorkspaceResearchPostureRead> {
+  const masterLens = await findWorkspaceMasterLensId(client, workspaceId)
+  if (!masterLens.ok) return { ok: false, step: 'master_lens' }
+  if (!masterLens.lensId) return { ok: true, posture: 'current_news' }
+  const approved = await resolveApprovedLensVersion(client, masterLens.lensId)
+  if (approved.outcome === 'error') return { ok: false, step: 'approved_version' }
+  if (!approved.version) return { ok: true, posture: 'current_news' }
+  return { ok: true, posture: resolveWriterConstraints(approved.version).researchPosture ?? 'current_news' }
 }
 
 export function resolveWriterConstraints(row: unknown): ResolvedWriterConstraints {
