@@ -79,26 +79,34 @@ export const GRAPHIC_MAX_PAINT_ATTEMPTS = 2
 /**
  * ENG-708 — the paint plan for one picture with a redraw in reserve.
  *
- * The carousel's plan hands one slide the whole wave. Here the window is split: the first paint gets
- * half (capped at the model's own ceiling through `carouselAiSlidePlan`), the word-check its 30 s,
- * and the redraw whatever remains. Below the ladder floor the redraw is not started — a mismatch
- * is recorded instead of an attempt that would be cut.
+ * The first paint gets exactly what a carousel slide gets (`carouselAiSlidePlan` on the standard
+ * provider window: up to the model's own ceiling plus its availability fallback). The FIRST prod
+ * Graphic (Myco 742c87a0) was starved by a plan that halved that window "to leave room for a
+ * redraw": 105 s, and GPT Image aborted at the timeout — a redraw reserve is worth nothing when the
+ * first paint cannot finish. The redraw is paid for out of what the 600 s render lease has left
+ * instead: a Graphic runs no content-picture stage, so the lease that fits an 8-slide deck has room
+ * for one picture, a check, a second picture and a second check. Below the ladder floor the redraw
+ * is not started — a mismatch is recorded instead of an attempt that would be cut.
  */
 export function graphicPaintPlan(params: {
   model: CarouselAiImageModel
+  /** The standard provider window (`carouselAiProviderWindowMs`), or undefined with no deadline. */
   windowMs: number | undefined
-  now?: number
-  deadlineAt?: number
+  /** Everything the lease has left above the route headroom — the redraw's purse. */
+  leaseRemainingMs?: number
 }): { firstBudgetMs: number; fallbackModels: GraphicModel[]; windowMs: number | undefined } {
-  const windowMs = params.windowMs
-  if (windowMs === undefined) {
-    const nominal = carouselAiSlidePlan(1, params.model)
-    return { firstBudgetMs: nominal.budgetMs, fallbackModels: nominal.fallbackModels, windowMs }
+  const plan = params.windowMs === undefined
+    ? carouselAiSlidePlan(1, params.model)
+    : carouselAiSlidePlan(1, params.model, { windowMs: params.windowMs })
+  return {
+    firstBudgetMs: plan.budgetMs,
+    fallbackModels: plan.fallbackModels,
+    windowMs: params.leaseRemainingMs ?? params.windowMs,
   }
-  const half = Math.max(0, Math.floor((windowMs - WORD_CHECK_TIMEOUT_MS) / 2))
-  const plan = carouselAiSlidePlan(1, params.model, { windowMs: half })
-  return { firstBudgetMs: plan.budgetMs, fallbackModels: plan.fallbackModels, windowMs }
 }
+
+/** Route headroom the carousel keeps between its provider window and the caller's deadline. */
+const GRAPHIC_LEASE_HEADROOM_MS = 60_000
 
 interface PaintAttempt {
   result: GraphicImageResult
@@ -172,8 +180,12 @@ export async function renderGraphicForRun(params: {
       mode: 'raw',
     })
     stage = 'plan'
-    windowMs = carouselAiProviderWindowMs({ deadlineAt: params.deadlineAt })
-    const plan = graphicPaintPlan({ model: requestedModel, windowMs })
+    const providerWindowMs = carouselAiProviderWindowMs({ deadlineAt: params.deadlineAt })
+    const leaseRemainingMs = params.deadlineAt === undefined
+      ? undefined
+      : Math.max(0, params.deadlineAt - Date.now() - GRAPHIC_LEASE_HEADROOM_MS)
+    const plan = graphicPaintPlan({ model: requestedModel, windowMs: providerWindowMs, leaseRemainingMs })
+    windowMs = plan.windowMs
     if (plan.firstBudgetMs < MIN_LADDER_RUNG_MS) {
       stage = 'out_of_time_before_painting'
       throw new Error(`Out of time before painting: ${windowMs ?? 0} ms of the provider window left`)

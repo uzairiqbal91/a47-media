@@ -21,17 +21,23 @@ describe('graphicPaintPlan', () => {
     })
   })
 
-  it('splits a real window: the first paint gets at most half of what the check leaves', () => {
+  it('the first paint gets a full carousel slide budget — never halved for the redraw (Myco 742c87a0)', () => {
     const windowMs = 240_000
-    const plan = graphicPaintPlan({ model: 'gpt-image-2', windowMs })
-    const half = Math.floor((windowMs - WORD_CHECK_TIMEOUT_MS) / 2)
-    expect(plan.firstBudgetMs).toBeLessThanOrEqual(half)
-    expect(plan.firstBudgetMs).toBeGreaterThanOrEqual(MIN_LADDER_RUNG_MS)
-    expect(plan.windowMs).toBe(windowMs)
+    const carousel = carouselAiSlidePlan(1, 'gpt-image-2', { windowMs })
+    const plan = graphicPaintPlan({ model: 'gpt-image-2', windowMs, leaseRemainingMs: 540_000 })
+    expect(plan.firstBudgetMs).toBe(carousel.budgetMs)
+    expect(plan.fallbackModels).toEqual(carousel.fallbackModels)
+    expect(plan.firstBudgetMs).toBeGreaterThan(Math.floor((windowMs - WORD_CHECK_TIMEOUT_MS) / 2))
+  })
+
+  it('the redraw purse is what the lease has left, wider than the provider window', () => {
+    const plan = graphicPaintPlan({ model: 'gpt-image-2', windowMs: 240_000, leaseRemainingMs: 540_000 })
+    expect(plan.windowMs).toBe(540_000)
+    expect(plan.windowMs!).toBeGreaterThan(plan.firstBudgetMs + WORD_CHECK_TIMEOUT_MS + MIN_LADDER_RUNG_MS)
   })
 
   it('a window too small for even one paint reports a budget under the ladder floor', () => {
-    const plan = graphicPaintPlan({ model: 'gpt-image-2', windowMs: WORD_CHECK_TIMEOUT_MS + 10_000 })
+    const plan = graphicPaintPlan({ model: 'gpt-image-2', windowMs: 10_000 })
     expect(plan.firstBudgetMs).toBeLessThan(MIN_LADDER_RUNG_MS)
   })
 
