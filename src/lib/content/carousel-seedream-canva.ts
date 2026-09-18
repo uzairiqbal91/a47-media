@@ -1,0 +1,195 @@
+import { z } from 'zod'
+import {
+  editableCarouselManifestSchema,
+  type EditableCarouselManifest,
+} from './editable-carousel-manifest'
+
+/**
+ * ENG-698 — per-slide "Prepare for Canva" state for the Seedream layer method.
+ *
+ * Lives beside `editable_reconstruction` (the GPT Image 2 five-step scan) on the selected
+ * variant's render metadata. Every slide moves on its own so an operator can prepare, fix, and
+ * download one slide without waiting for the carousel.
+ *
+ * Nothing that changes a slide's pixels happens without the operator: a Gemini copyright flag
+ * stops at `flagged`, and a Seedream auto-fix stops at `fix_review` until it is approved.
+ */
+export const SEEDREAM_CANVA_METADATA_KEY = 'seedream_canva'
+export const SEEDREAM_CANVA_VERSION = 1
+export const SEEDREAM_CANVA_STALE_MS = 15 * 60_000
+/** A normal step finishes in 2–4 minutes; past this the operator may start it again. */
+export const SEEDREAM_CANVA_OVERDUE_MS = 7 * 60_000
+
+export const SEEDREAM_CANVA_ACTIVE_STATUSES = ['checking', 'fixing', 'layering', 'scanning'] as const
+export type SeedreamCanvaActiveStatus = (typeof SEEDREAM_CANVA_ACTIVE_STATUSES)[number]
+
+const boxSchema = z.object({
+  x: z.number().min(0).max(1),
+  y: z.number().min(0).max(1),
+  width: z.number().positive().max(1),
+  height: z.number().positive().max(1),
+}).strict()
+
+export const carouselCopyrightFlagSchema = z.object({
+  label: z.string().min(1).max(160),
+  reason: z.string().max(300).default(''),
+  box: boxSchema,
+}).strict()
+export type CarouselCopyrightFlag = z.infer<typeof carouselCopyrightFlagSchema>
+
+/** Why Seedream edited the slide: to remove copyright risk, or to redraw a picture it couldn't split. */
+export const seedreamCanvaFixReasonSchema = z.enum(['copyright', 'unprocessable'])
+export type SeedreamCanvaFixReason = z.infer<typeof seedreamCanvaFixReasonSchema>
+
+const fixSchema = z.object({
+  imageUrl: z.string().min(1),
+  beforeImageUrl: z.string().min(1),
+  changes: z.array(z.string().min(1)).max(16),
+  reason: seedreamCanvaFixReasonSchema.optional(),
+}).strict()
+
+export const seedreamCanvaSlideSchema = z.object({
+  position: z.number().int().positive(),
+  status: z.enum([
+    'checking',
+    'flagged',
+    'fixing',
+    'fix_review',
+    'layering',
+    'scanning',
+    'ready',
+    'blocked',
+    'failed',
+    /** Seedream may or may not have done paid work; credits stay held until a person reconciles it. */
+    'provider_unknown',
+  ]),
+  runToken: z.string().min(1),
+  updatedAt: z.string().min(1),
+  sourceImageUrl: z.string().min(1),
+  /** The operator whose credits the Seedream jobs reserve. Never sent to the browser. */
+  publisherId: z.string().min(1).optional(),
+  /** The billed ENG-450 layer job this slide's layers come from. */
+  decompositionId: z.string().uuid().optional(),
+  /** The billed Seedream edit job behind the running or pending auto-fix. */
+  editJobId: z.string().uuid().optional(),
+  /** Edit results the operator discarded; pressing fix again pays for a new attempt. */
+  rejectedEditJobIds: z.array(z.string().uuid()).max(20).optional(),
+  method: z.enum(['seedream', 'gpt_image_2']).optional(),
+  copyrightFlags: z.array(carouselCopyrightFlagSchema).max(16).optional(),
+  /** Operator chose to continue although Gemini flagged the slide. */
+  copyrightOverride: z.boolean().optional(),
+  /** What the running or pending Seedream edit is for; absent means copyright. */
+  fixReason: seedreamCanvaFixReasonSchema.optional(),
+  /** Auto-fix waiting for approval. */
+  pendingFix: fixSchema.optional(),
+  /** Auto-fix the operator approved; its image is what gets split into layers. */
+  approvedFix: fixSchema.optional(),
+  manifest: editableCarouselManifestSchema.optional(),
+  layerCount: z.number().int().min(0).optional(),
+  textLayerCount: z.number().int().min(0).optional(),
+  /** Operator-facing explanation; never raw provider output. */
+  error: z.string().max(1_000).optional(),
+  /** Lets the UI pick the right next step for a failure. */
+  errorKind: z.enum(['seedream_unprocessable', 'insufficient_credits', 'edit_busy', 'unexpected']).optional(),
+  /** Raw error for debugging; stripped from the browser view. */
+  errorDetail: z.string().max(1_000).optional(),
+}).strict()
+export type SeedreamCanvaSlide = z.infer<typeof seedreamCanvaSlideSchema>
+
+export const seedreamCanvaStateSchema = z.object({
+  version: z.literal(SEEDREAM_CANVA_VERSION),
+  slides: z.array(seedreamCanvaSlideSchema),
+}).strict()
+export type SeedreamCanvaState = z.infer<typeof seedreamCanvaStateSchema>
+
+export function readSeedreamCanvaState(metadata: Record<string, unknown> | undefined): SeedreamCanvaState {
+  const parsed = seedreamCanvaStateSchema.safeParse(metadata?.[SEEDREAM_CANVA_METADATA_KEY])
+  return parsed.success ? parsed.data : { version: SEEDREAM_CANVA_VERSION, slides: [] }
+}
+
+export function seedreamCanvaSlideIsActive(slide: SeedreamCanvaSlide | undefined, now = Date.now()): boolean {
+  if (!slide || !(SEEDREAM_CANVA_ACTIVE_STATUSES as readonly string[]).includes(slide.status)) return false
+  const updatedAt = Date.parse(slide.updatedAt)
+  // A dev-server restart or a killed workflow must not leave a slide spinning forever.
+  return !Number.isFinite(updatedAt) || now - updatedAt < SEEDREAM_CANVA_STALE_MS
+}
+
+export function withSeedreamCanvaSlide(
+  state: SeedreamCanvaState,
+  slide: SeedreamCanvaSlide,
+): SeedreamCanvaState {
+  return {
+    version: SEEDREAM_CANVA_VERSION,
+    slides: [...state.slides.filter((candidate) => candidate.position !== slide.position), slide]
+      .sort((left, right) => left.position - right.position),
+  }
+}
+
+/** Still marked as working, but far longer than any normal run (for example the server restarted mid-job). */
+export function seedreamCanvaSlideIsOverdue(slide: SeedreamCanvaSlide | undefined, now = Date.now()): boolean {
+  if (!seedreamCanvaSlideIsActive(slide, now)) return false
+  const updatedAt = Date.parse(slide!.updatedAt)
+  return Number.isFinite(updatedAt) && now - updatedAt >= SEEDREAM_CANVA_OVERDUE_MS
+}
+
+/** The ready manifest for a slide, if the Seedream (or per-slide GPT) preparation finished. */
+export function seedreamCanvaManifestFor(
+  metadata: Record<string, unknown> | undefined,
+  position: number,
+): EditableCarouselManifest | null {
+  const slide = readSeedreamCanvaState(metadata).slides.find((candidate) => candidate.position === position)
+  return slide?.status === 'ready' && slide.manifest ? slide.manifest : null
+}
+
+/** Browser-safe view: drops the manifest, which the UI never needs. */
+export function publicSeedreamCanvaSlide(slide: SeedreamCanvaSlide, now = Date.now()) {
+  const {
+    manifest: _manifest,
+    runToken: _runToken,
+    errorDetail: _errorDetail,
+    publisherId: _publisherId,
+    decompositionId: _decompositionId,
+    editJobId: _editJobId,
+    rejectedEditJobIds: _rejectedEditJobIds,
+    ...rest
+  } = slide
+  const stale = (SEEDREAM_CANVA_ACTIVE_STATUSES as readonly string[]).includes(slide.status)
+    && !seedreamCanvaSlideIsActive(slide, now)
+  if (stale) return { ...rest, status: 'failed' as const, error: 'This step stopped before it finished. Try again; work already paid for is reused.' }
+  if (seedreamCanvaSlideIsOverdue(slide, now)) return { ...rest, overdue: true as const }
+  // Slides that failed before failures were translated still carry the raw provider text.
+  if (slide.status === 'failed' && !slide.errorKind && slide.error) {
+    return isSeedreamUnprocessableImage(slide.error)
+      ? { ...rest, error: SEEDREAM_CANVA_UNPROCESSABLE_MESSAGE, errorKind: 'seedream_unprocessable' as const }
+      : { ...rest, error: SEEDREAM_CANVA_UNEXPECTED_MESSAGE, errorKind: 'unexpected' as const }
+  }
+  return rest
+}
+
+const COPYRIGHT_REFUSAL = /OutputImageSensitiveContentDetected|PolicyViolation|copyright/i
+
+const UNPROCESSABLE_IMAGE = /InvalidParameter[\s\S]*image content could not be processed for layer decomposition/i
+
+/** Seedream accepted the request but could not find layers in this picture; a retry rarely helps. */
+export function isSeedreamUnprocessableImage(error: unknown): boolean {
+  return UNPROCESSABLE_IMAGE.test(error instanceof Error ? error.message : String(error))
+}
+
+export const SEEDREAM_CANVA_UNPROCESSABLE_MESSAGE =
+  "Seedream couldn't split this picture into layers, and trying again usually fails the same way. Regenerate it with Seedream, or export it with GPT Image 2."
+export const SEEDREAM_CANVA_UNEXPECTED_MESSAGE =
+  'Something went wrong while preparing this slide. Try again (you are not charged twice), or export it with GPT Image 2.'
+export const SEEDREAM_CANVA_UNKNOWN_MESSAGE =
+  "We couldn't confirm whether Seedream finished this slide. Its credits stay on hold until the team checks it, so don't start it again. You can still export it with GPT Image 2."
+export const SEEDREAM_CANVA_INSUFFICIENT_CREDITS_MESSAGE =
+  'Not enough credits for this step. Seedream layers hold up to 5 credits per slide; an automatic fix costs 1.'
+export const SEEDREAM_CANVA_EDIT_BUSY_MESSAGE =
+  'Another Seedream edit is still running on this slide. Wait for it to finish, then try again.'
+
+export function isSeedreamCopyrightRefusal(error: unknown): boolean {
+  return COPYRIGHT_REFUSAL.test(error instanceof Error ? error.message : String(error))
+}
+
+export function describeCopyrightFlags(flags: CarouselCopyrightFlag[] | undefined): string {
+  return (flags ?? []).map((flag) => flag.label).join(', ')
+}

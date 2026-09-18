@@ -59,6 +59,7 @@ import {
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { guidelineCheckNeverRan } from '@/lib/content/guideline-verdict'
 import { LayerDecompositionPanel } from '@/components/ai-images/LayerDecompositionPanel'
+import { CarouselSeedreamCanvaPanel } from './CarouselSeedreamCanvaPanel'
 import {
   SeedreamTargetedEditDialog,
   type SeedreamTargetedEditJob,
@@ -1462,10 +1463,19 @@ function CarouselDetail({
               </p>
             </div>
           </div>
-          <Button size="sm" className="h-9 px-4" disabled={renderingAll} onClick={renderAll}>
-            {renderingAll ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 h-3.5 w-3.5" />}
-            Render
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" className="h-9 px-4" disabled={renderingAll} onClick={renderAll}>
+              {renderingAll ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 h-3.5 w-3.5" />}
+              Render
+            </Button>
+            <ContentImageDownloadButton
+              endpoint={carouselZipEndpoint(contentId, selectedDownloadVariantId)}
+              label="Download all as ZIP"
+              ariaLabel="Download all carousel images as ZIP"
+              className="h-9 px-4 text-[12px]"
+              disabled={renderingAll || renderState.state === 'rendering' || items.length === 0 || items.some((item) => !item.image)}
+            />
+          </div>
         </div>
         <details className="group border-t border-black/5">
           <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 bg-muted/30 px-4 py-2.5 text-[12px] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
@@ -1548,6 +1558,15 @@ function CarouselDetail({
           exportEnabled={exportEnabled}
         />
       )}
+      {/* Checks, the full-size slide stack, and per-slide edits stay one click away so the
+          Canva grid above is the one place to work from. */}
+      <details className="group overflow-hidden rounded-xl border border-black/10 bg-background shadow-sm">
+        <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 px-4 py-3 text-[12px] font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+          <Layers3 aria-hidden className="h-3.5 w-3.5" />
+          <span>Slide details, checks and edits</span>
+          <ChevronDown aria-hidden className="ml-auto h-3.5 w-3.5 transition-transform group-open:rotate-180" />
+        </summary>
+        <div className="space-y-4 border-t border-black/5 p-4">
       {styleContract && (
         <CarouselStyleContractNotice contract={styleContract} />
       )}
@@ -1564,12 +1583,6 @@ function CarouselDetail({
               </p>
             )}
           </div>
-          <ContentImageDownloadButton
-            endpoint={carouselZipEndpoint(contentId, selectedDownloadVariantId)}
-            label="Download all (.zip)"
-            ariaLabel="Download all carousel images as ZIP"
-            disabled={renderState.state === 'rendering' || items.length === 0 || items.some((item) => !item.image)}
-          />
         </div>
         {/* ENG-439 U10 (R17) — a phone judges the carousel; a desktop edits it. The stack below
             carries per-slide Regenerate and feedback controls, which are editing surfaces, so the
@@ -1684,6 +1697,8 @@ function CarouselDetail({
           <div className="rounded-xl bg-muted/40 p-4 text-[13px] text-foreground whitespace-pre-wrap">{caption}</div>
         )}
       </div>
+        </div>
+      </details>
       {seedream.dialog}
     </div>
   )
@@ -2203,6 +2218,9 @@ function CarouselVariantComparison({
   onPrepareExport: (variant: CarouselRenderVariant) => Promise<void>
   exportEnabled?: boolean
 }) {
+  // ENG-698: Seedream layers is the default way to prepare an AI-reference carousel for Canva;
+  // the GPT Image 2 five-step scan stays available as the alternative.
+  const [canvaMethod, setCanvaMethod] = useState<'seedream' | 'gpt_image_2'>('seedream')
   return (
     <div className={`grid gap-4 ${variants.length > 1 ? 'md:grid-cols-2' : ''}`}>
       {variants.map((variant) => {
@@ -2216,6 +2234,8 @@ function CarouselVariantComparison({
         const preparationActive = preparingVariant === variant.id
           || ['queued', 'analysing', 'cleaning', 'reconstructing'].includes(preparation?.status ?? '')
         const fontMismatch = exportFontReports[variant.id]?.find((font) => !font.match)
+        // Both methods run slide by slide in the same grid; only the preparation step differs.
+        const seedreamCanva = Boolean(exportEnabled) && variant.isSelected && variant.method === 'ai_reference'
         // 'partial' also covers harmless notes (no logo, nudged text box); only warn when a slide
         // really has something baked into the picture.
         const slideIssues = exportSlideIssues[variant.id] ?? []
@@ -2301,7 +2321,7 @@ function CarouselVariantComparison({
                 {typographyResolution.fallbackReason && <div>{typographyResolution.fallbackReason.replaceAll('_', ' ')}</div>}
               </div>
             )}
-            {variant.isSelected && selectable && (
+            {variant.isSelected && selectable && !seedreamCanva && (
               <div className="hidden flex-wrap items-center gap-2 lg:flex">
                 {variant.imageUrls.map((url, index) => url ? (
                   // eslint-disable-next-line @next/next/no-img-element
@@ -2320,7 +2340,7 @@ function CarouselVariantComparison({
                   />
                 ))}
                 <span className="ml-2 text-[12px] text-muted-foreground">
-                  {variant.imageUrls.filter(Boolean).length} slides · full preview below
+                  {variant.imageUrls.filter(Boolean).length} slides · open “Slide details, checks and edits” below for the full preview
                 </span>
               </div>
             )}
@@ -2387,7 +2407,7 @@ function CarouselVariantComparison({
                   </span>
                 )}
               </div>
-              {variant.isSelected && exportEnabled ? (
+              {seedreamCanva ? null : variant.isSelected && exportEnabled ? (
                 <div className="flex flex-col items-end gap-1.5">
                   <Button
                     size="sm"
@@ -2439,7 +2459,17 @@ function CarouselVariantComparison({
                 </Button>
               )}
             </div>
-            {variant.isSelected && (partialExport || logoMissing || fontMismatch || (exportUnavailable && !preparationRequired)) && (
+            {seedreamCanva && (
+              <CarouselSeedreamCanvaPanel
+                contentId={contentId}
+                variantId={variant.id}
+                imageUrls={variant.imageUrls}
+                method={canvaMethod}
+                onMethodChange={setCanvaMethod}
+                onEditSlide={(position, url) => seedream.openEdit(variant, position, url)}
+              />
+            )}
+            {variant.isSelected && !seedreamCanva && (partialExport || logoMissing || fontMismatch || (exportUnavailable && !preparationRequired)) && (
               <div className="space-y-1.5">
                 {partialExport && (
                   <PartialExportNotice slideIssues={slideIssues} slideCount={variant.imageUrls.length} />

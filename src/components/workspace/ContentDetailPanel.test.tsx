@@ -45,6 +45,14 @@ function desktopSlideImages(alt: string): HTMLImageElement[] {
   )
 }
 
+// ENG-698: Seedream layers is the default Canva method; GPT Image 2 is the alternative.
+async function chooseGptImage2Scan() {
+  // jsdom lacks the pointer and scroll APIs the dropdown uses, so open and pick with the keyboard.
+  Element.prototype.scrollIntoView ??= () => {}
+  fireEvent.keyDown(await screen.findByRole('combobox', { name: 'Prepare for Canva method' }), { key: 'Enter' })
+  fireEvent.keyDown(await screen.findByRole('option', { name: 'GPT Image 2 5-step scan' }), { key: 'Enter' })
+}
+
 function carouselDetailResponse() {
   const font = {
     requestedFamily: 'Montserrat',
@@ -921,69 +929,27 @@ describe('ContentDetailPanel carousel review', () => {
     expect(within(secondSlide as HTMLElement).getByRole('button', { name: 'Edit · slide 2' })).toBeInTheDocument()
   })
 
-  it('starts a Canva export download from the signed storage URL', async () => {
+  it('defaults a selected AI output to Seedream layers with a warned slide and its copyright choices', async () => {
     const detail = carouselDetailResponse()
     detail.renderVariants = [{
       id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
       method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
-      imageUrls: ['https://example.com/ai-1.png'], qaSnapshot: detail.carouselQa, renderMetadata: {},
-      model: 'seedream-pro', promptVersion: 'v3', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
-    }]
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify(detail), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ classification: 'layered' }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        downloadUrl: 'https://storage.example/signed-deck',
-        filename: 'loke-canva-editable.pptx',
-        sizeBytes: 12_000_000,
-        expiresAt: '2026-08-20T12:10:00.000Z',
-        classification: 'layered',
-      }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      }))
-    global.fetch = fetchMock as unknown as typeof fetch
-    const objectUrl = vi.spyOn(URL, 'createObjectURL')
-    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
-
-    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-    const download = await screen.findByRole('button', { name: 'Download Canva export' })
-    await waitFor(() => expect(download).toBeEnabled())
-    fireEvent.click(download)
-
-    await waitFor(() => expect(fetchMock).toHaveBeenNthCalledWith(
-      3,
-      '/api/content-feed/co-1/render-variants/variant-ai/export-canva',
-      { method: 'POST', headers: { Accept: 'application/json' } },
-    ))
-    await waitFor(() => expect(click).toHaveBeenCalled())
-    const clickedAnchor = click.mock.instances.at(-1) as HTMLAnchorElement | undefined
-    expect(clickedAnchor?.href).toBe('https://storage.example/signed-deck')
-    expect(objectUrl).not.toHaveBeenCalled()
-    expect(screen.getByText('PowerPoint file (.pptx) · import into Canva')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /pptx/i })).not.toBeInTheDocument()
-  })
-
-  it('names which slides are not fully editable in a partial Canva export', async () => {
-    const detail = carouselDetailResponse()
-    detail.renderVariants = [{
-      id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
-      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
-      imageUrls: ['https://example.com/ai-1.png', 'https://example.com/ai-2.png', 'https://example.com/ai-3.png'],
-      qaSnapshot: detail.carouselQa, renderMetadata: {},
+      imageUrls: ['https://example.com/ai-1.png', 'https://example.com/ai-2.png'], qaSnapshot: detail.carouselQa, renderMetadata: {},
       model: 'gpt-image-2', promptVersion: 'v4', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
     }]
     global.fetch = vi.fn(async (url: string) => {
       if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
-      if (url.endsWith('/export-canva')) {
+      if (url.endsWith('/export-canva')) return new Response(JSON.stringify({ classification: 'partial' }), { status: 200 })
+      if (url.endsWith('/seedream-canva')) {
         return new Response(JSON.stringify({
-          classification: 'partial',
-          reasonCodes: ['clean_source_photo_missing'],
-          slideIssues: [
-            { slide: 2, issues: ['whole_slide_flattened'] },
-            { slide: 3, issues: ['text_kept_as_image', 'not_a_known_issue'] },
-          ],
+          slideCount: 2,
+          slides: [{
+            position: 1, status: 'failed', updatedAt: new Date().toISOString(),
+            error: 'Something went wrong while preparing this slide.', errorKind: 'unexpected',
+          }, {
+            position: 2, status: 'flagged', updatedAt: new Date().toISOString(),
+            copyrightFlags: [{ label: 'Totoro character', reason: 'Studio Ghibli character', box: { x: 0.1, y: 0.1, width: 0.3, height: 0.4 } }],
+          }],
         }), { status: 200 })
       }
       return new Response(null, { status: 404 })
@@ -991,253 +957,87 @@ describe('ContentDetailPanel carousel review', () => {
 
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
-    expect(await screen.findByText('2 slides won’t be fully editable in Canva')).toBeInTheDocument()
-    expect(document.querySelector('[data-slide-issue="2"]')).toHaveTextContent('Slide 2: The slide is one flat picture with the words baked in, so those words can’t be edited in Canva.')
-    expect(document.querySelector('[data-slide-issue="3"]')).toHaveTextContent('Slide 3: The headline is part of the picture, not a text box.')
-    expect(screen.getByText('The other slide is fully editable.')).toBeInTheDocument()
-    expect(screen.queryByText(/Flattened artwork remains/)).not.toBeInTheDocument()
+    expect(await screen.findByRole('combobox', { name: 'Prepare for Canva method' })).toHaveTextContent('Seedream layers (recommended)')
+    expect(await screen.findByRole('button', { name: /Auto-fix with Seedream/ })).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /Export with GPT Image 2/ }).length).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: /Try again/ })).toBeInTheDocument()
+    expect(screen.getByText(/Starts over: Gemini checks the slide for copyright again/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Download Canva export' })).not.toBeInTheDocument()
+
+    const grid = screen.getByRole('radio', { name: 'Grid' })
+    expect(grid).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('radio', { name: 'One by one' }))
+    expect(screen.getByRole('radio', { name: 'One by one' })).toHaveAttribute('aria-checked', 'true')
+    expect(grid).toHaveAttribute('aria-checked', 'false')
   })
 
-  it('does not warn when a partial Canva export only lacks a logo or nudged a text box', async () => {
+  it('prepares every slide again once all are ready, and offers Edit on every slide', async () => {
     const detail = carouselDetailResponse()
     detail.renderVariants = [{
       id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
       method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
-      imageUrls: ['https://example.com/ai-1.png', 'https://example.com/ai-2.png'],
-      qaSnapshot: detail.carouselQa, renderMetadata: {},
+      imageUrls: ['https://example.com/ai-1.png', 'https://example.com/ai-2.png'], qaSnapshot: detail.carouselQa, renderMetadata: {},
       model: 'gpt-image-2', promptVersion: 'v4', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
     }]
+    const ready = (position: number) => ({ position, status: 'ready', updatedAt: new Date().toISOString(), method: 'gpt_image_2', layerCount: 4, textLayerCount: 2 })
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
-      if (url.endsWith('/export-canva') && !init) {
-        return new Response(JSON.stringify({
-          classification: 'partial',
-          reasonCodes: ['workspace_logo_missing', 'text_overlap_repaired', 'post_render_reconstruction_partial'],
-          slideIssues: [],
-        }), { status: 200 })
-      }
-      return new Response(JSON.stringify({ error: 'stop' }), { status: 500 })
+      if (url.endsWith('/export-canva')) return new Response(JSON.stringify({ classification: 'partial' }), { status: 200 })
+      if (url.endsWith('/seedream-canva') && init?.method === 'POST') return new Response(JSON.stringify({ slideCount: 2, slides: [] }), { status: 202 })
+      if (url.endsWith('/seedream-canva')) return new Response(JSON.stringify({ slideCount: 2, slides: [ready(1), ready(2)] }), { status: 200 })
+      return new Response(null, { status: 404 })
     })
     global.fetch = fetchMock as unknown as typeof fetch
 
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
 
-    const download = await screen.findByRole('button', { name: 'Download Canva export' })
-    await waitFor(() => expect(download).toBeEnabled())
-    expect(screen.getByText('No logo was added because this workspace doesn’t have one saved yet.')).toBeInTheDocument()
-    expect(screen.queryByText(/won’t be fully editable/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/baked in/)).not.toBeInTheDocument()
-
-    // The server still classifies it partial, so the download must keep asking for the partial file.
-    fireEvent.click(download)
+    const again = await screen.findByRole('button', { name: /Prepare all slides again/ })
+    await waitFor(() => expect(again).toBeEnabled())
+    const panel = again.closest('.space-y-3') as HTMLElement
+    expect(within(panel).getAllByRole('button', { name: /Edit slide/ })).toHaveLength(2)
+    fireEvent.click(again)
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
-      '/api/content-feed/co-1/render-variants/variant-ai/export-canva?allowPartial=1',
-      { method: 'POST', headers: { Accept: 'application/json' } },
+      expect.stringMatching(/\/seedream-canva$/),
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ action: 'prepare', positions: [1, 2] }) }),
     ))
   })
 
-  it('shows one message when every slide has the same Canva export problem', async () => {
+  it('runs the GPT Image 2 5-step scan slide by slide in the same grid', async () => {
     const detail = carouselDetailResponse()
     detail.renderVariants = [{
       id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
       method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
-      imageUrls: ['https://example.com/ai-1.png', 'https://example.com/ai-2.png', 'https://example.com/ai-3.png'],
-      qaSnapshot: detail.carouselQa, renderMetadata: {},
+      imageUrls: ['https://example.com/ai-1.png', 'https://example.com/ai-2.png'], qaSnapshot: detail.carouselQa, renderMetadata: {},
       model: 'gpt-image-2', promptVersion: 'v4', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
     }]
-    global.fetch = vi.fn(async (url: string) => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
-      if (url.endsWith('/export-canva')) {
+      if (url.endsWith('/export-canva')) return new Response(JSON.stringify({ classification: 'partial' }), { status: 200 })
+      if (url.endsWith('/seedream-canva') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ slideCount: 2, slides: [] }), { status: 202 })
+      }
+      if (url.endsWith('/seedream-canva')) {
         return new Response(JSON.stringify({
-          classification: 'partial',
-          reasonCodes: ['clean_source_photo_missing'],
-          slideIssues: [1, 2, 3].map((slide) => ({ slide, issues: ['whole_slide_flattened'] })),
+          slideCount: 2,
+          slides: [{ position: 2, status: 'failed', updatedAt: new Date().toISOString(), error: 'Something went wrong.', errorKind: 'unexpected' }],
         }), { status: 200 })
       }
       return new Response(null, { status: 404 })
-    }) as unknown as typeof fetch
-
-    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-
-    expect(await screen.findByText('None of the 3 slides will be fully editable in Canva')).toBeInTheDocument()
-    expect(screen.getByText(/^Each slide is one flat picture with the words baked in, so those words can’t be edited in Canva\.$/)).toBeInTheDocument()
-    expect(screen.getByText('Those words stay inside the picture — retype them in Canva after you import the file.')).toBeInTheDocument()
-    expect(screen.queryByText(/set Method to Layered/)).not.toBeInTheDocument()
-    expect(document.querySelectorAll('[data-slide-issue]')).toHaveLength(1)
-  })
-
-  it('asks for a closer look instead of claiming slides are uneditable when only fidelity notices apply', async () => {
-    const detail = carouselDetailResponse()
-    detail.renderVariants = [{
-      id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
-      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
-      imageUrls: ['https://example.com/ai-1.png', 'https://example.com/ai-2.png', 'https://example.com/ai-3.png'],
-      qaSnapshot: detail.carouselQa, renderMetadata: {},
-      model: 'gpt-image-2', promptVersion: 'v4', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
-    }]
-    global.fetch = vi.fn(async (url: string) => {
-      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
-      if (url.endsWith('/export-canva')) {
-        return new Response(JSON.stringify({
-          classification: 'partial',
-          reasonCodes: ['post_render_reconstruction_partial'],
-          slideIssues: [
-            { slide: 1, issues: ['artwork_changed'] },
-            { slide: 3, issues: ['background_traces', 'text_style_changed'] },
-          ],
-        }), { status: 200 })
-      }
-      return new Response(null, { status: 404 })
-    }) as unknown as typeof fetch
-
-    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-
-    expect(await screen.findByText('2 slides need a closer look in Canva')).toBeInTheDocument()
-    expect(screen.queryByText(/won’t be fully editable/)).not.toBeInTheDocument()
-    expect(document.querySelector('[data-slide-issue="1"]')).toHaveTextContent('Slide 1: Part of the picture was repainted or may be cut off.')
-    expect(document.querySelector('[data-slide-issue="3"]')).toHaveTextContent('uses the closest matching font')
-  })
-
-  it('keeps downloading a binary PPTX from an older route during rollout', async () => {
-    const detail = carouselDetailResponse()
-    detail.renderVariants = [{
-      id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
-      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
-      imageUrls: ['https://example.com/ai-1.png'], qaSnapshot: detail.carouselQa, renderMetadata: {},
-      model: 'gpt-image-2', promptVersion: 'v4', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
-    }]
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify(detail), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ classification: 'layered' }), { status: 200 }))
-      .mockResolvedValueOnce(new Response('pptx', {
-        status: 200,
-        headers: {
-          'content-type': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-          'content-disposition': 'attachment; filename="legacy-canva-editable.pptx"',
-        },
-      }))
-    global.fetch = fetchMock as unknown as typeof fetch
-    const objectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:legacy-pptx')
-    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
-
-    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-    const download = await screen.findByRole('button', { name: 'Download Canva export' })
-    await waitFor(() => expect(download).toBeEnabled())
-    fireEvent.click(download)
-
-    await waitFor(() => expect(click).toHaveBeenCalled())
-    expect(objectUrl).toHaveBeenCalled()
-  })
-
-  it('retries a transient Canva preflight miss before disabling PPTX export', async () => {
-    const detail = carouselDetailResponse()
-    detail.renderVariants = [{
-      id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
-      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
-      imageUrls: ['https://example.com/ai-1.png'], qaSnapshot: detail.carouselQa, renderMetadata: {},
-      model: 'gpt-image-2', promptVersion: 'v4', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
-    }]
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify(detail), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        classification: 'unavailable',
-        reasonCodes: ['asset_unresolvable'],
-        retryableAssetFailure: true,
-      }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ classification: 'layered' }), { status: 200 }))
+    })
     global.fetch = fetchMock as unknown as typeof fetch
 
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+    await chooseGptImage2Scan()
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
-    expect(await screen.findByRole('button', { name: 'Download Canva export' })).toBeEnabled()
-    expect(screen.queryByText('Required editable assets could not be reconstructed safely.')).not.toBeInTheDocument()
-  })
+    expect(await screen.findByText(/runs the GPT Image 2 5-step scan on this slide again/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Use Seedream layers instead/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Prepare Canva export' })).not.toBeInTheDocument()
 
-  it('retries two transient Canva preflight misses before retaining the unavailable state', async () => {
-    const detail = carouselDetailResponse()
-    detail.renderVariants = [{
-      id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
-      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
-      imageUrls: ['https://example.com/ai-1.png'], qaSnapshot: detail.carouselQa, renderMetadata: {},
-      model: 'gpt-image-2', promptVersion: 'v4', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
-    }]
-    const transient = {
-      classification: 'unavailable',
-      reasonCodes: ['asset_unresolvable'],
-      retryableAssetFailure: true,
-    }
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify(detail), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify(transient), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify(transient), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ classification: 'layered' }), { status: 200 }))
-    global.fetch = fetchMock as unknown as typeof fetch
-
-    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4), { timeout: 2_000 })
-    expect(await screen.findByRole('button', { name: 'Download Canva export' })).toBeEnabled()
-    expect(screen.queryByText('Required editable assets could not be reconstructed safely.')).not.toBeInTheDocument()
-  })
-
-  it('offers asynchronous editable preparation for a selected flattened AI output', async () => {
-    const detail = carouselDetailResponse()
-    detail.renderVariants = [{
-      id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
-      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
-      imageUrls: ['https://example.com/ai-1.png'], qaSnapshot: detail.carouselQa, renderMetadata: {},
-      model: 'gpt-image-2', promptVersion: 'v4', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
-    }]
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify(detail), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        classification: 'unavailable', requiresPreparation: true, preparationStatus: 'not_started',
-        completedSlides: 0, expectedSlides: 1,
-      }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        status: 'queued', completedSlides: 0, expectedSlides: 1,
-      }), { status: 202 }))
-    global.fetch = fetchMock as unknown as typeof fetch
-
-    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-    const prepare = await screen.findByRole('button', { name: 'Prepare Canva export' })
-    expect(screen.getByText('PowerPoint file (.pptx) · import into Canva')).toBeInTheDocument()
-    fireEvent.click(prepare)
-    await waitFor(() => expect(fetchMock).toHaveBeenNthCalledWith(
-      3,
-      '/api/content-feed/co-1/render-variants/variant-ai/prepare-canva',
-      { method: 'POST' },
+    fireEvent.click(screen.getByRole('button', { name: /Prepare all slides/ }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringMatching(/\/seedream-canva$/),
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ action: 'scan', positions: [1, 2] }) }),
     ))
-    expect(screen.queryByText('Required editable assets could not be reconstructed safely.')).not.toBeInTheDocument()
-  })
-
-  it('disables export when a layered preflight later fails during generation', async () => {
-    const detail = carouselDetailResponse()
-    detail.renderVariants = [{
-      id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
-      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
-      imageUrls: ['https://example.com/ai-1.png'], qaSnapshot: detail.carouselQa, renderMetadata: {},
-      model: 'seedream-pro', promptVersion: 'v3', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
-    }]
-    global.fetch = vi
-      .fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify(detail), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ classification: 'layered' }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        error: 'Asset expired', classification: 'unavailable', reasonCodes: ['asset_unresolvable'],
-      }), { status: 422 })) as unknown as typeof fetch
-
-    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-    const download = await screen.findByRole('button', { name: 'Download Canva export' })
-    await waitFor(() => expect(download).toBeEnabled())
-    fireEvent.click(download)
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Canva export unavailable' })).toBeDisabled())
-    expect(screen.queryByText('PowerPoint file (.pptx) · import into Canva')).not.toBeInTheDocument()
   })
 })
 

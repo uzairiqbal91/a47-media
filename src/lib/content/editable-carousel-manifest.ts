@@ -94,6 +94,11 @@ const textElementSchema = z.object({
   fontSizePx: z.number().positive(),
   fontWeight: z.number().int().min(100).max(1000),
   lineHeight: z.number().positive(),
+  /**
+   * Exact baseline-to-baseline distance measured from pixels (Seedream layers). When present the
+   * exporter writes it as fixed line spacing and keeps the measured font size instead of refitting.
+   */
+  lineSpacingPx: z.number().positive().optional(),
   letterSpacingEm: z.number().min(-0.12).max(0.3).optional(),
   align: z.enum(['left', 'center', 'right']).default('left'),
   paddingPx: z.number().min(0).default(0),

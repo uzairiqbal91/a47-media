@@ -15,6 +15,7 @@ import {
   validateEditableCarouselAssets,
 } from '@/lib/content/export-editable-carousel-pptx'
 import { readCarouselEditableReconstruction } from '@/lib/content/carousel-editable-reconstruction'
+import { seedreamCanvaManifestFor } from '@/lib/content/carousel-seedream-canva'
 import { carouselEditableExportPreparationEnabled } from '@/lib/content/carousel-editable-export-flag'
 import { describeCarouselExportSlideIssues } from '@/lib/content/carousel-export-slide-issues'
 import {
@@ -39,6 +40,7 @@ function assetLogRef(src: string): Record<string, string> {
   const hash = createHash('sha256').update(src).digest('hex').slice(0, 12)
   if (src.startsWith('data:image/')) return { kind: 'inline_image', hash }
   if (src.startsWith('a47-brand-asset:')) return { kind: 'brand_asset', hash }
+  if (src.startsWith('a47-layer-asset:')) return { kind: 'layer_asset', hash }
   try {
     const url = new URL(src)
     return { kind: 'url', host: url.host, hash }
@@ -69,6 +71,10 @@ function logCanvaAssetFailure(
     : {
       retryable: isRetryableCarouselAssetError(error),
       cause: safeCause(error),
+      // Runtime errors (not asset lookups) carry no URLs; their message and frames locate the fault.
+      ...(error instanceof Error && !(error instanceof CarouselAssetResolutionError)
+        ? { message: error.message.slice(0, 200), at: error.stack?.split('\n').slice(1, 6).map((line) => line.trim()) }
+        : {}),
     }
   console.warn('[canva-export] editable asset resolution failed', {
     phase,
@@ -100,7 +106,40 @@ function withTransientAssetRetries(
   }
 }
 
+/** `?slides=1,3` limits the export to those slide positions. */
+function requestedPositions(request: NextRequest): number[] | undefined {
+  const raw = request.nextUrl.searchParams.get('slides')
+  if (!raw) return undefined
+  const positions = [...new Set(raw.split(',').map((value) => Number.parseInt(value, 10)))]
+    .filter((value) => Number.isInteger(value) && value > 0)
+  return positions.length > 0 ? positions : undefined
+}
+
+/**
+ * The whole-carousel scan gate does not apply when every exported slide was prepared per slide
+ * (Seedream layers or its GPT Image 2 fallback).
+ */
+function preparedPerSlide(
+  variant: { imageUrls: string[]; renderMetadata?: Record<string, unknown> },
+  positions: number[] | undefined,
+): boolean {
+  const wanted = positions ?? variant.imageUrls.map((_, index) => index + 1)
+  return wanted.length > 0 && wanted.every((position) => seedreamCanvaManifestFor(variant.renderMetadata, position))
+}
+
+/**
+ * Seedream layers arrive larger than they are placed and are shrunk while the PPTX is built, so the
+ * download budget covers the raw layers; the stored PPTX is still capped by CANVA_EXPORT_MAX_BYTES.
+ */
+const SEEDREAM_CANVA_ASSET_BUDGET_BYTES = 150 * 1024 * 1024
+
+function isAssetSizeLimitFailure(error: unknown): boolean {
+  const cause = error instanceof CarouselAssetValidationError ? error.cause : error
+  return cause instanceof CarouselAssetResolutionError && cause.code === 'asset_size_limit_exceeded'
+}
+
 async function prepareExport(
+  request: NextRequest,
   { params }: { params: Promise<{ id: string; variantId: string }> },
 ) {
   const { id, variantId } = await params
@@ -141,27 +180,33 @@ async function prepareExport(
   if (!context || context.input.contentOutputId !== id) {
     return { response: NextResponse.json({ error: 'Carousel export context is unavailable' }, { status: 422 }) }
   }
-  const document = buildEditableCarouselDocument({ input: context.input, variant })
-  return { document, context, variant, service }
+  const positions = requestedPositions(request)
+  if (positions?.some((position) => position > variant.imageUrls.length)) {
+    return { response: NextResponse.json({ error: 'Requested slide does not exist' }, { status: 400 }) }
+  }
+  const document = buildEditableCarouselDocument({ input: context.input, variant, positions })
+  return { document, context, variant, service, positions }
 }
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   routeContext: { params: Promise<{ id: string; variantId: string }> },
 ) {
   const { id, variantId } = await routeContext.params
-  const prepared = await prepareExport(routeContext)
+  const prepared = await prepareExport(request, routeContext)
   if (prepared.response) return prepared.response
   const resolveAsset = createWorkspaceCarouselAssetResolver({
     serviceClient: prepared.service,
     workspaceId: prepared.variant.clientWorkspaceId,
     supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
+    ...(preparedPerSlide(prepared.variant, prepared.positions) ? { maxTotalBytes: SEEDREAM_CANVA_ASSET_BUDGET_BYTES } : {}),
   })
   const reconstruction = prepared.variant.method === 'ai_reference'
     ? readCarouselEditableReconstruction(prepared.variant.renderMetadata)
     : null
   if (prepared.variant.method === 'ai_reference'
     && carouselEditableExportPreparationEnabled(prepared.variant.clientWorkspaceId)
+    && !preparedPerSlide(prepared.variant, prepared.positions)
     && reconstruction?.status !== 'ready'
     && reconstruction?.status !== 'partial') {
     return NextResponse.json({
@@ -218,19 +263,22 @@ export async function POST(
   routeContext: { params: Promise<{ id: string; variantId: string }> },
 ) {
   const { id, variantId } = await routeContext.params
-  const prepared = await prepareExport(routeContext)
+  const prepared = await prepareExport(request, routeContext)
   if (prepared.response) return prepared.response
-  const { document, context, variant, service } = prepared
+  const { document, context, variant, service, positions } = prepared
+  const seedreamLayers = preparedPerSlide(variant, positions)
   const resolveAsset = createWorkspaceCarouselAssetResolver({
     serviceClient: service,
     workspaceId: variant.clientWorkspaceId,
     supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
+    ...(seedreamLayers ? { maxTotalBytes: SEEDREAM_CANVA_ASSET_BUDGET_BYTES } : {}),
   })
   const reconstruction = variant.method === 'ai_reference'
     ? readCarouselEditableReconstruction(variant.renderMetadata)
     : null
   if (variant.method === 'ai_reference'
     && carouselEditableExportPreparationEnabled(variant.clientWorkspaceId)
+    && !preparedPerSlide(variant, positions)
     && reconstruction?.status !== 'ready'
     && reconstruction?.status !== 'partial') {
     return NextResponse.json({
@@ -264,9 +312,12 @@ export async function POST(
     const pptx = await exportEditableCarouselPptx({
       document,
       resolveAsset: withTransientAssetRetries(resolveAsset),
+      fitImagesToCanvasPixels: seedreamLayers,
     })
     const generationDurationMs = Date.now() - generationStartedAt
-    const filename = safeFilename(context.articleTitle)
+    const filename = safeFilename(positions
+      ? `${context.articleTitle} slide ${positions.join('-')}`
+      : context.articleTitle)
     const wantsJson = request.headers.get('accept')?.includes('application/json') === true
     if (wantsJson) {
       try {
@@ -343,7 +394,9 @@ export async function POST(
   } catch (error) {
     logCanvaAssetFailure('export', id, variantId, error)
     return NextResponse.json({
-      error: 'Canva export assets could not be prepared safely.',
+      error: isAssetSizeLimitFailure(error)
+        ? 'These slides are too large to fit in one Canva file. Download fewer slides at a time.'
+        : 'Canva export assets could not be prepared safely.',
       classification: 'unavailable',
       reasonCodes: [...document.reasonCodes, 'asset_unresolvable'],
       retryableAssetFailure: retryableAssetFailureFlag(error),

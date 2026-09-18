@@ -7,6 +7,7 @@ import {
   createSafeCarouselAssetResolver,
   createWorkspaceCarouselAssetResolver,
   exportEditableCarouselPptx,
+  parseBase64DataImage,
   validateEditableCarouselAssets,
 } from './export-editable-carousel-pptx'
 import { parseEditableCarouselDocument } from './editable-carousel-manifest'
@@ -293,5 +294,89 @@ describe('exportEditableCarouselPptx', () => {
       'https://project.supabase.co/storage/v1/object/sign/brand-kit-assets/workspace-2/kit/logo.png?token=valid',
     )).rejects.toThrow('private asset is not available')
     expect(serviceClient.storage.from).not.toHaveBeenCalled()
+  })
+})
+
+describe('exportEditableCarouselPptx — Seedream layer size (ENG-698)', () => {
+  const noisy = async (width: number, height: number) => {
+    const raw = Buffer.alloc(width * height * 4)
+    for (let index = 0; index < raw.length; index += 1) raw[index] = Math.floor(Math.random() * 256)
+    return sharp(raw, { raw: { width, height, channels: 4 } }).png().toBuffer()
+  }
+  const layerDocument = (fit: 'fill' | 'contain') => parseEditableCarouselDocument({
+    ...document,
+    slides: [{
+      ...document.slides[0],
+      elements: [{
+        id: 'layer', name: 'Layer', type: 'image', src: 'layer',
+        box: { x: 0.1, y: 0.1, width: 0.2, height: 0.1 }, zIndex: 1, locked: false,
+        origin: 'detected', warnings: [], fit, objectPosition: '50% 50%', alt: 'Layer',
+      }],
+    }],
+  })
+  const embeddedSize = async (buffer: Buffer) => {
+    const zip = await JSZip.loadAsync(buffer)
+    const mediaPath = Object.keys(zip.files).find((path) => path.startsWith('ppt/media/') && !path.endsWith('/'))
+    return sharp(await zip.file(mediaPath!)!.async('nodebuffer')).metadata()
+  }
+
+  it('shrinks an oversized stretched layer to the pixels it covers on the canvas', async () => {
+    const png = await noisy(600, 400)
+    const buffer = await exportEditableCarouselPptx({
+      document: layerDocument('fill'),
+      resolveAsset: async () => `data:image/png;base64,${png.toString('base64')}`,
+      fitImagesToCanvasPixels: true,
+    })
+    expect(await embeddedSize(buffer)).toMatchObject({ width: 216, height: 135 })
+  })
+
+  it('leaves images untouched unless asked', async () => {
+    const png = await noisy(600, 400)
+    const buffer = await exportEditableCarouselPptx({
+      document: layerDocument('fill'),
+      resolveAsset: async () => `data:image/png;base64,${png.toString('base64')}`,
+    })
+    expect(await embeddedSize(buffer)).toMatchObject({ width: 600, height: 400 })
+  })
+})
+
+describe('exportEditableCarouselPptx — pixel-measured Seedream text (ENG-698)', () => {
+  it('keeps the measured size, writes exact line spacing, and breaks lines where the slide did', async () => {
+    const measured = parseEditableCarouselDocument({
+      ...document,
+      slides: [{
+        ...document.slides[0],
+        elements: [{
+          id: 'slide-1-seedream-z3-text', name: 'Headline text', type: 'text',
+          box: { x: 0.1, y: 0.1, width: 0.8, height: 0.2 }, zIndex: 3, locked: false, origin: 'detected',
+          warnings: [], text: 'Loke\nSteps Down',
+          spans: [{ text: 'Loke\n', color: '#ffffff' }, { text: 'Steps Down', color: '#c33436' }],
+          color: '#ffffff', fontFamily: 'Inter', fontSizePx: 60, fontWeight: 700, lineHeight: 1.2,
+          lineSpacingPx: 72, align: 'left', paddingPx: 0, borderRadiusPx: 0, maxLines: 2,
+        }],
+      }],
+    })
+    const buffer = await exportEditableCarouselPptx({ document: measured, resolveAsset: async () => image })
+    const zip = await JSZip.loadAsync(buffer)
+    const xml = await zip.file('ppt/slides/slide1.xml')!.async('string')
+    expect(xml).toContain('sz="3200"')
+    expect(xml).toContain('<a:spcPts val="3840"/>')
+    expect(xml).not.toContain('Loke\n')
+    expect((xml.match(/<a:p>/g) ?? []).length).toBeGreaterThanOrEqual(2)
+  })
+})
+
+describe('parseBase64DataImage', () => {
+  it('splits a data URL without a whole-string regex, so large Seedream layers do not overflow the stack', () => {
+    const payload = 'iVBORw0KGgo+/='.repeat(4_000_000)
+    expect(parseBase64DataImage(`data:image/png;base64,${payload}`)).toEqual({ mime: 'image/png', base64: payload })
+    expect(parseBase64DataImage('data:image/JPEG;base64,abc=')).toEqual({ mime: 'image/JPEG', base64: 'abc=' })
+  })
+
+  it('rejects malformed data URLs', () => {
+    expect(parseBase64DataImage('data:image/png;base64,')).toBeNull()
+    expect(parseBase64DataImage('data:image/png;base64,ab<c')).toBeNull()
+    expect(parseBase64DataImage('data:text/html;base64,abc')).toBeNull()
+    expect(parseBase64DataImage('https://example.com/a.png')).toBeNull()
   })
 })

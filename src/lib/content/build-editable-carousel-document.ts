@@ -16,6 +16,7 @@ import {
   type EditableCarouselElement,
 } from './editable-carousel-manifest'
 import { readCarouselEditableReconstruction } from './carousel-editable-reconstruction'
+import { seedreamCanvaManifestFor } from './carousel-seedream-canva'
 import { repairEditableManifestTextGeometry } from './reconstruct-ai-carousel-slide'
 
 const DEFAULT_MEDIA_BOX = { x: 0, y: 0, width: 1, height: 0.67 }
@@ -93,6 +94,8 @@ export function fitEditableTextSize(params: {
 export function buildEditableCarouselDocument(params: {
   input: CarouselRenderInput
   variant: Pick<CarouselRenderVariant, 'id' | 'method' | 'imageUrls'> & { renderMetadata?: Record<string, unknown> }
+  /** Export only these slide positions (a per-slide Canva download). All slides when omitted. */
+  positions?: number[]
 }): EditableCarouselDocument {
   const { input, variant } = params
   const reasonCodes = new Set<string>()
@@ -100,7 +103,21 @@ export function buildEditableCarouselDocument(params: {
   const reconstruction = variant.method === 'ai_reference'
     ? readCarouselEditableReconstruction(variant.renderMetadata)
     : null
-  const slides = input.slides.map((slide, index) => {
+  const slides = input.slides.flatMap((slide, index) => (
+    params.positions && !params.positions.includes(slide.position) ? [] : [{ slide, index }]
+  )).map(({ slide, index }) => {
+    // ENG-698: a slide prepared per slide (Seedream layers, or its GPT Image 2 fallback) already
+    // has measured, pixel-placed layers, so it wins over the whole-carousel scan.
+    const seedream = variant.method === 'ai_reference'
+      ? seedreamCanvaManifestFor(variant.renderMetadata, slide.position)
+      : null
+    if (seedream) {
+      try {
+        return parseEditableCarouselManifest(seedream)
+      } catch {
+        reasonCodes.add('seedream_canva_manifest_invalid')
+      }
+    }
     const reconstructed = reconstruction?.slides.find((candidate) => candidate.position === slide.position)
     if ((reconstructed?.status === 'ready' || reconstructed?.status === 'partial') && reconstructed.manifest) {
       try {

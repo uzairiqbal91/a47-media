@@ -356,3 +356,54 @@ describe('safe-area parity with the renderer (ENG-416)', () => {
     expect(source!.box.y + source!.box.height).toBeLessThanOrEqual(0.95 + 1e-6)
   })
 })
+
+describe('buildEditableCarouselDocument — per-slide Seedream preparation (ENG-698)', () => {
+  const seedreamManifest = {
+    manifestVersion: 1 as const,
+    revision: 1,
+    canvas: { width: 1080, height: 1350, background: '#ffffff' },
+    provenance: { fixture: 'seedream_layers_v1', sourceVariantId: 'variant-1', sourceMethod: 'ai_reference' },
+    elements: [{
+      id: 'slide-1-seedream-background', name: 'Background', type: 'image' as const,
+      src: 'https://assets.example/base.jpg', box: { x: 0, y: 0, width: 1, height: 1 },
+      zIndex: 0, locked: false, origin: 'detected' as const, warnings: [], fit: 'fill' as const,
+      objectPosition: '50% 50%', alt: 'Background',
+    }],
+  }
+  const metadata = {
+    seedream_canva: {
+      version: 1,
+      slides: [{
+        position: 1, status: 'ready', runToken: 'token', updatedAt: '2026-09-16T00:00:00.000Z',
+        sourceImageUrl: variant.imageUrls[0], method: 'seedream', manifest: seedreamManifest,
+      }],
+    },
+  }
+
+  it('exports the ready Seedream manifest instead of the safe-area rebuild', () => {
+    const document = buildEditableCarouselDocument({ input: input(), variant: { ...variant, renderMetadata: metadata } })
+    expect(document.slides[0].provenance.fixture).toBe('seedream_layers_v1')
+    expect(document.slides[0].elements.map((element) => element.id)).toEqual(['slide-1-seedream-background'])
+    expect(document.classification).toBe('layered')
+  })
+
+  it('ignores a Seedream slide that is not ready yet', () => {
+    const pending = {
+      seedream_canva: { version: 1, slides: [{ ...metadata.seedream_canva.slides[0], status: 'layering' }] },
+    }
+    const document = buildEditableCarouselDocument({ input: input(), variant: { ...variant, renderMetadata: pending } })
+    expect(document.slides[0].provenance.fixture).not.toBe('seedream_layers_v1')
+  })
+
+  it('exports only the requested slide positions', () => {
+    const twoSlides = input()
+    twoSlides.slides = [...twoSlides.slides, { ...twoSlides.slides[0], position: 2 }]
+    const document = buildEditableCarouselDocument({
+      input: twoSlides,
+      variant: { ...variant, imageUrls: [...variant.imageUrls, variant.imageUrls[0]], renderMetadata: metadata },
+      positions: [1],
+    })
+    expect(document.slides).toHaveLength(1)
+    expect(document.slides[0].provenance.fixture).toBe('seedream_layers_v1')
+  })
+})

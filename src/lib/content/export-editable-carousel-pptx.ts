@@ -6,6 +6,7 @@ import { parseEditableCarouselDocument } from './editable-carousel-manifest'
 import { fitEditableTextSize } from './build-editable-carousel-document'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
+import { fitLayerToBox, parseSeedreamLayerAssetSrc, SEEDREAM_LAYER_ASSET_SCHEME } from './seedream-canva-manifest'
 
 const PAGE_WIDTH_IN = 8
 const PAGE_HEIGHT_IN = 10
@@ -68,6 +69,40 @@ async function normalizeRasterImage(mime: string, base64: string): Promise<strin
   }
 }
 
+function isBase64Char(code: number): boolean {
+  return (code >= 65 && code <= 90) // A-Z
+    || (code >= 97 && code <= 122) // a-z
+    || (code >= 48 && code <= 57) // 0-9
+    || code === 43 || code === 47 || code === 61 // + / =
+    || code === 9 || code === 10 || code === 13 || code === 32 // whitespace
+}
+
+function isMimeSubtypeChar(code: number): boolean {
+  return (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57)
+    || code === 46 || code === 43 || code === 45 // . + -
+}
+
+/**
+ * Split a base64 data URL into its image type and payload. Any regex run against a multi-megabyte
+ * Seedream layer (or a slice of one) overflowed the call stack inside the Next.js server, so this
+ * parses with plain string scans only.
+ */
+export function parseBase64DataImage(src: string): { mime: string; base64: string } | null {
+  const prefix = 'data:image/'
+  const marker = ';base64,'
+  if (src.slice(0, prefix.length).toLowerCase() !== prefix) return null
+  const markerIndex = src.indexOf(marker, prefix.length)
+  if (markerIndex <= prefix.length || markerIndex > 100 || markerIndex + marker.length >= src.length) return null
+  for (let index = prefix.length; index < markerIndex; index += 1) {
+    if (!isMimeSubtypeChar(src.charCodeAt(index))) return null
+  }
+  const payloadStart = markerIndex + marker.length
+  for (let index = payloadStart; index < src.length; index += 1) {
+    if (!isBase64Char(src.charCodeAt(index))) return null
+  }
+  return { mime: `image/${src.slice(prefix.length, markerIndex)}`, base64: src.slice(payloadStart) }
+}
+
 type DownloadedCarouselAsset = { base64: string; mime: string }
 
 export function createSafeCarouselAssetResolver(options: {
@@ -78,21 +113,21 @@ export function createSafeCarouselAssetResolver(options: {
   let totalBytes = 0
   return async (src) => {
     if (src.startsWith('data:image/')) {
-      const match = /^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/=\s]+)$/i.exec(src)
-      if (!match) {
+      const parsed = parseBase64DataImage(src)
+      if (!parsed) {
         throw new CarouselAssetResolutionError(
           'malformed_data_image',
           'Carousel export asset data is malformed',
         )
       }
-      totalBytes += Buffer.byteLength(match[2], 'base64')
+      totalBytes += Buffer.byteLength(parsed.base64, 'base64')
       if (totalBytes > maxTotalBytes) {
         throw new CarouselAssetResolutionError(
           'asset_size_limit_exceeded',
           'Carousel export assets exceed the size limit',
         )
       }
-      return normalizeRasterImage(match[1], match[2])
+      return normalizeRasterImage(parsed.mime, parsed.base64)
     }
     const downloaded = await options.resolvePrivateAsset?.(src) ?? await downloadImageAsBase64(src)
     if (!downloaded || !SUPPORTED_IMAGE_MIME.test(downloaded.mime)) {
@@ -155,9 +190,61 @@ export function createWorkspaceCarouselAssetResolver(options: {
     }
   }
 
+  const layerAsset = async (src: string): Promise<DownloadedCarouselAsset> => {
+    const ref = parseSeedreamLayerAssetSrc(src)
+    const forbidden = () => new CarouselAssetResolutionError(
+      'private_asset_forbidden',
+      'Carousel export private asset is not available',
+    )
+    if (!ref) throw forbidden()
+    const { data: job, error: jobError } = await options.serviceClient
+      .from('image_layer_decompositions')
+      .select('id')
+      .eq('id', ref.decompositionId)
+      .eq('workspace_id', options.workspaceId)
+      .eq('status', 'ready')
+      .maybeSingle()
+    if (jobError) {
+      throw new CarouselAssetResolutionError(
+        'private_asset_download_failed',
+        'Carousel export private asset is not available',
+        true,
+        { cause: jobError },
+      )
+    }
+    if (!job) throw forbidden()
+    const { data: asset, error: assetError } = await options.serviceClient
+      .from('image_layer_assets')
+      .select('storage_bucket,storage_path,output_format')
+      .eq('decomposition_id', ref.decompositionId)
+      .eq('z_index', ref.zIndex)
+      .maybeSingle()
+    if (assetError || !asset) {
+      throw new CarouselAssetResolutionError(
+        'private_asset_download_failed',
+        'Carousel export private asset is not available',
+        Boolean(assetError),
+        { cause: assetError },
+      )
+    }
+    const { data, error } = await options.serviceClient.storage.from(asset.storage_bucket).download(asset.storage_path)
+    if (error || !data) {
+      throw new CarouselAssetResolutionError(
+        'private_asset_download_failed',
+        'Carousel export private asset is not available',
+        true,
+        { cause: error },
+      )
+    }
+    let bytes: Buffer = Buffer.from(await data.arrayBuffer())
+    if (ref.fit) bytes = await fitLayerToBox(bytes, [0, 0, ref.fit.width, ref.fit.height])
+    return { base64: bytes.toString('base64'), mime: asset.output_format === 'jpeg' ? 'image/jpeg' : 'image/png' }
+  }
+
   return createSafeCarouselAssetResolver({
     maxTotalBytes: options.maxTotalBytes,
     resolvePrivateAsset: async (src) => {
+      if (src.startsWith(SEEDREAM_LAYER_ASSET_SCHEME)) return await layerAsset(src)
       const resolved = privateStoragePath(src)
       if (!resolved.recognized) return null
       if (!resolved.path) {
@@ -253,13 +340,13 @@ function cornerRadiusInches(
 }
 
 async function padContainedImage(data: string, box: { w: number; h: number }): Promise<string> {
-  const match = /^data:image\/png;base64,([a-z0-9+/=\s]+)$/i.exec(data)
-  if (!match || box.w <= 0 || box.h <= 0) return data
+  const parsed = parseBase64DataImage(data)
+  if (parsed?.mime.toLowerCase() !== 'image/png' || box.w <= 0 || box.h <= 0) return data
 
   const aspectRatio = box.w / box.h
   const width = aspectRatio >= 1 ? 1200 : Math.max(1, Math.round(1200 * aspectRatio))
   const height = aspectRatio >= 1 ? Math.max(1, Math.round(1200 / aspectRatio)) : 1200
-  const padded = await sharp(Buffer.from(match[1], 'base64'))
+  const padded = await sharp(Buffer.from(parsed.base64, 'base64'))
     .resize(width, height, {
       fit: 'contain',
       background: { r: 0, g: 0, b: 0, alpha: 0 },
@@ -297,21 +384,45 @@ function substitutionSafeFontSize(
 function textRuns(element: Extract<EditableCarouselElement, { type: 'text' }>, fontSizePt: number) {
   const spans = element.spans.length > 0 ? element.spans : [{ text: element.text }]
   const transparency = element.visibility === 'hidden' ? 100 : 0
-  return spans.map((span) => ({
-    text: span.text,
-    options: {
-      color: color(span.color ?? element.color),
-      transparency,
-      bold: (span.fontWeight ?? element.fontWeight) >= 600,
-      fontFace: element.fontFamily,
-      charSpacing: element.letterSpacingEm ? element.letterSpacingEm * fontSizePt : undefined,
-    },
-  }))
+  return spans.map((span) => {
+    // A span ending in a newline closes its visual line; PptxGenJS needs that as `breakLine`.
+    const breakLine = span.text.length > 1 && span.text.endsWith('\n')
+    return {
+      text: breakLine ? span.text.slice(0, -1) : span.text,
+      options: {
+        color: color(span.color ?? element.color),
+        transparency,
+        bold: (span.fontWeight ?? element.fontWeight) >= 600,
+        fontFace: element.fontFamily,
+        charSpacing: element.letterSpacingEm ? element.letterSpacingEm * fontSizePt : undefined,
+        ...(breakLine ? { breakLine: true } : {}),
+      },
+    }
+  })
+}
+
+/**
+ * Shrink a stretched image to the pixels its box covers on the design canvas. Never enlarges.
+ * Seedream returns layers up to twice their placed size, which multiplies the PPTX for no visible gain.
+ */
+async function fitImageToCanvasPixels(data: string, width: number, height: number): Promise<string> {
+  const parsed = parseBase64DataImage(data)
+  if (parsed?.mime.toLowerCase() !== 'image/png' || width < 1 || height < 1) return data
+  const source = Buffer.from(parsed.base64, 'base64')
+  const meta = await sharp(source).metadata()
+  if (!meta.width || !meta.height || (meta.width <= width && meta.height <= height)) return data
+  const fitted = await sharp(source)
+    .resize(width, height, { fit: 'fill' })
+    .png({ compressionLevel: 9 })
+    .toBuffer()
+  return fitted.length < source.length ? `data:image/png;base64,${fitted.toString('base64')}` : data
 }
 
 export async function exportEditableCarouselPptx(params: {
   document: EditableCarouselDocument
   resolveAsset: EditableCarouselAssetResolver
+  /** Downscale stretched (`fit: 'fill'`) images to their placed canvas size before embedding. */
+  fitImagesToCanvasPixels?: boolean
 }): Promise<Buffer> {
   const document = parseEditableCarouselDocument(params.document)
   const pptx = new PptxGenJS()
@@ -340,7 +451,13 @@ export async function exportEditableCarouselPptx(params: {
     for (const element of [...manifest.elements].sort((a, b) => a.zIndex - b.zIndex)) {
       const box = position(element)
       if (element.type === 'image') {
-        const resolvedData = await resolveOnce(element.src)
+        const resolvedData = params.fitImagesToCanvasPixels && element.fit === 'fill'
+          ? await fitImageToCanvasPixels(
+            await resolveOnce(element.src),
+            Math.round(element.box.width * manifest.canvas.width),
+            Math.round(element.box.height * manifest.canvas.height),
+          )
+          : await resolveOnce(element.src)
         // Canva does not consistently preserve PowerPoint's `contain` crop metadata. Bake the
         // transparent padding into the raster so the imported image remains fully visible.
         const data = element.fit === 'contain'
@@ -375,7 +492,9 @@ export async function exportEditableCarouselPptx(params: {
           line: { color: color(element.to), transparency: 100 },
         })
       } else {
-        const fontSizePt = substitutionSafeFontSize(element, manifest.canvas) * pxToPt
+        // Pixel-measured text (Seedream layers) already has its true size and spacing.
+        const measured = element.lineSpacingPx !== undefined
+        const fontSizePt = (measured ? element.fontSizePx : substitutionSafeFontSize(element, manifest.canvas)) * pxToPt
         if (element.background) {
           const radius = cornerRadiusInches(element.borderRadiusPx, box, manifest.canvas.width)
           slide.addShape(radius > 0 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect, {
@@ -400,7 +519,9 @@ export async function exportEditableCarouselPptx(params: {
           align: element.align,
           valign: 'top',
           fit: 'shrink',
-          lineSpacingMultiple: element.lineHeight,
+          ...(measured
+            ? { lineSpacing: element.lineSpacingPx! * pxToPt }
+            : { lineSpacingMultiple: element.lineHeight }),
           fill: undefined,
           line: { color: 'FFFFFF', transparency: 100 },
         })
