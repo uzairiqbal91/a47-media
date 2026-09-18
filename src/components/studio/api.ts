@@ -47,7 +47,7 @@ export const studioApi = {
     return call<{ asset: StudioAssetView }>('/api/studio/uploads', { method: 'POST', body: form })
   },
   settings: () => call<StudioSettingsView>('/api/studio/settings'),
-  saveSettings: (body: { dailyCapUsd: number; perPersonMaxActive: number; maxConcurrent: number }) =>
+  saveSettings: (body: { dailyCapUsd: number; perPersonMaxActive: number; maxConcurrent: number; higgsfieldBalanceUsd?: number }) =>
     call<StudioSettingsView>('/api/studio/settings', { method: 'PUT', body: JSON.stringify(body) }),
 }
 

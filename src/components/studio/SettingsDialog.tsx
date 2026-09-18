@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
-import { studioApi } from './api'
+import { formatUsd, studioApi, timeAgo } from './api'
 import { ui } from './theme'
 
 /** Admin-only knobs. Saves apply on the next drain pass, within a minute. */
@@ -12,16 +12,21 @@ export function SettingsDialog({ open, onOpenChange, onSaved }: { open: boolean;
   const [cap, setCap] = useState('50')
   const [perPerson, setPerPerson] = useState('4')
   const [concurrent, setConcurrent] = useState('20')
+  /** Typed only when re-confirming; an empty field leaves the last confirmation alone (ENG-728). */
+  const [balance, setBalance] = useState('')
+  const [lastConfirmed, setLastConfirmed] = useState<{ usd: number; at: string } | null>(null)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     if (!open) return
+    setBalance('')
     studioApi
       .settings()
       .then((s) => {
         setCap(String(s.dailyCapUsd))
         setPerPerson(String(s.perPersonMaxActive))
         setConcurrent(String(s.maxConcurrent))
+        setLastConfirmed(s.higgsfieldBalanceUsd !== null && s.higgsfieldBalanceConfirmedAt ? { usd: s.higgsfieldBalanceUsd, at: s.higgsfieldBalanceConfirmedAt } : null)
       })
       .catch((err) => toast.error(err instanceof Error ? err.message : 'Could not load settings.'))
   }, [open])
@@ -29,7 +34,12 @@ export function SettingsDialog({ open, onOpenChange, onSaved }: { open: boolean;
   async function save() {
     setSaving(true)
     try {
-      await studioApi.saveSettings({ dailyCapUsd: Number(cap), perPersonMaxActive: Number(perPerson), maxConcurrent: Number(concurrent) })
+      await studioApi.saveSettings({
+        dailyCapUsd: Number(cap),
+        perPersonMaxActive: Number(perPerson),
+        maxConcurrent: Number(concurrent),
+        ...(balance.trim() !== '' && { higgsfieldBalanceUsd: Number(balance) }),
+      })
       toast.success('Studio settings saved')
       onSaved()
       onOpenChange(false)
@@ -62,6 +72,22 @@ export function SettingsDialog({ open, onOpenChange, onSaved }: { open: boolean;
             <span className={ui.label}>Higgsfield concurrency we assume</span>
             <input className={field} type="number" min={1} max={100} step={1} value={concurrent} onChange={(e) => setConcurrent(e.target.value)} />
             <span className={cn('text-xs', ui.muted)}>The limit on our key in the Higgsfield console. If Higgsfield still refuses, Studio assumes one fewer for an hour.</span>
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className={ui.label}>Higgsfield balance right now (USD)</span>
+            <input
+              className={field}
+              type="number"
+              min={0}
+              step={0.01}
+              value={balance}
+              placeholder={lastConfirmed ? formatUsd(lastConfirmed.usd) : 'e.g. 194.85'}
+              onChange={(e) => setBalance(e.target.value)}
+            />
+            <span className={cn('text-xs', ui.muted)}>
+              Copy the Balance from console.higgsfield.ai. Studio then subtracts each job as it finishes and shows the running figure to everyone. Leave blank to keep the last confirmation
+              {lastConfirmed ? ` (${formatUsd(lastConfirmed.usd)}, ${timeAgo(lastConfirmed.at)})` : ''}.
+            </span>
           </label>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => onOpenChange(false)} className={ui.button}>

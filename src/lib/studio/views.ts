@@ -7,7 +7,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database, Json } from '@/types/database'
 import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
 import { fallbackEtaSeconds, findFeaturedModel, type StudioOptions } from './models'
-import { loadSettings, nextUtcDayStart, slotSnapshot, spentTodayUsd } from './queue'
+import { higgsfieldBalance, loadSettings, nextUtcDayStart, slotSnapshot, spentTodayUsd } from './queue'
 import { signPaths } from './storage'
 import type { StudioAssetView, StudioInput, StudioJobView, StudioKind, StudioOverview, StudioStatus } from './types'
 
@@ -191,9 +191,10 @@ export async function getJob(client: Service, id: string): Promise<StudioJobView
 }
 
 export async function buildOverview(client: Service, viewerId: string, isAdmin: boolean, configured: boolean): Promise<StudioOverview> {
-  const [settings, spent, slots, { count: newReady }] = await Promise.all([
-    loadSettings(client),
+  const settings = await loadSettings(client)
+  const [spent, balance, slots, { count: newReady }] = await Promise.all([
     spentTodayUsd(client),
+    higgsfieldBalance(client, settings),
     slotSnapshot(client),
     client
       .from('studio_generations')
@@ -209,6 +210,7 @@ export async function buildOverview(client: Service, viewerId: string, isAdmin: 
       leftUsd: Math.max(0, Math.round((settings.dailyCapUsd - spent) * 100) / 100),
       resetsAt: nextUtcDayStart().toISOString(),
     },
+    balance,
     slots: {
       max: settings.maxConcurrent,
       busy: slots.busy,

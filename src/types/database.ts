@@ -5749,6 +5749,8 @@ export type Database = {
       studio_settings: {
         Row: {
           daily_cap_usd: number
+          higgsfield_balance_confirmed_at: string | null
+          higgsfield_balance_usd: number | null
           id: number
           max_concurrent: number
           per_person_max_active: number
@@ -5757,6 +5759,8 @@ export type Database = {
         }
         Insert: {
           daily_cap_usd?: number
+          higgsfield_balance_confirmed_at?: string | null
+          higgsfield_balance_usd?: number | null
           id?: number
           max_concurrent?: number
           per_person_max_active?: number
@@ -5765,6 +5769,8 @@ export type Database = {
         }
         Update: {
           daily_cap_usd?: number
+          higgsfield_balance_confirmed_at?: string | null
+          higgsfield_balance_usd?: number | null
           id?: number
           max_concurrent?: number
           per_person_max_active?: number

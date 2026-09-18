@@ -34,10 +34,20 @@ export interface StudioSettings {
   dailyCapUsd: number
   perPersonMaxActive: number
   maxConcurrent: number
+  /** The Higgsfield console balance the admin last typed in; null until confirmed once (ENG-728). */
+  higgsfieldBalanceUsd: number | null
+  higgsfieldBalanceConfirmedAt: string | null
   updatedAt: string
 }
 
-const DEFAULT_SETTINGS: StudioSettings = { dailyCapUsd: 50, perPersonMaxActive: 4, maxConcurrent: 20, updatedAt: '' }
+const DEFAULT_SETTINGS: StudioSettings = {
+  dailyCapUsd: 50,
+  perPersonMaxActive: 4,
+  maxConcurrent: 20,
+  higgsfieldBalanceUsd: null,
+  higgsfieldBalanceConfirmedAt: null,
+  updatedAt: '',
+}
 
 /** When Higgsfield refuses for concurrency, assume one slot fewer for this long. */
 const CONCURRENCY_BACKOFF_MS = 60 * 60 * 1000
@@ -55,6 +65,8 @@ export async function loadSettings(client: Service): Promise<StudioSettings> {
     dailyCapUsd: Number(data.daily_cap_usd),
     perPersonMaxActive: data.per_person_max_active,
     maxConcurrent: data.max_concurrent,
+    higgsfieldBalanceUsd: data.higgsfield_balance_usd === null ? null : Number(data.higgsfield_balance_usd),
+    higgsfieldBalanceConfirmedAt: data.higgsfield_balance_confirmed_at,
     updatedAt: data.updated_at,
   }
 }
@@ -68,14 +80,42 @@ export function nextUtcDayStart(now = new Date()): Date {
   return new Date(start.getTime() + 24 * 60 * 60 * 1000)
 }
 
-/** Sum of estimates since midnight UTC for every job that was, or still may be, charged. */
-export async function spentTodayUsd(client: Service, now = new Date()): Promise<number> {
+/** Sum of estimates since `since` for every job that was, or still may be, charged. */
+export async function spentSinceUsd(client: Service, since: Date): Promise<number> {
   const { data } = await client
     .from('studio_generations')
     .select('cost_estimate_usd')
-    .gte('created_at', utcDayStart(now).toISOString())
+    .gte('created_at', since.toISOString())
     .in('status', ['waiting', 'rendering', 'saving', 'ready'])
   return (data ?? []).reduce((sum, row) => sum + Number(row.cost_estimate_usd ?? 0), 0)
+}
+
+/** The Daily team cap's spend: since midnight UTC. */
+export function spentTodayUsd(client: Service, now = new Date()): Promise<number> {
+  return spentSinceUsd(client, utcDayStart(now))
+}
+
+export interface HiggsfieldBalance {
+  confirmedUsd: number
+  confirmedAt: string
+  spentSinceUsd: number
+  /** What Higgsfield should show now: the confirmed figure minus every charged estimate since. */
+  estimatedUsd: number
+}
+
+/**
+ * The running balance (ENG-728). Null until the admin has confirmed a figure once. Estimates are
+ * the same numbers the Daily team cap counts, so a job that fails or is refused drops out of both.
+ */
+export async function higgsfieldBalance(client: Service, settings: StudioSettings): Promise<HiggsfieldBalance | null> {
+  if (settings.higgsfieldBalanceUsd === null || !settings.higgsfieldBalanceConfirmedAt) return null
+  const spent = await spentSinceUsd(client, new Date(settings.higgsfieldBalanceConfirmedAt))
+  return {
+    confirmedUsd: settings.higgsfieldBalanceUsd,
+    confirmedAt: settings.higgsfieldBalanceConfirmedAt,
+    spentSinceUsd: Math.round(spent * 100) / 100,
+    estimatedUsd: Math.round((settings.higgsfieldBalanceUsd - spent) * 100) / 100,
+  }
 }
 
 export interface SlotSnapshot {

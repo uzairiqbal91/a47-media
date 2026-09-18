@@ -511,6 +511,9 @@ One press of Generate: a row that is also the audit trail, moving from waiting t
 ### Daily team cap
 The one spending ceiling Studio enforces: the sum of estimated costs of every job the team has submitted since the day rolled over, checked before admission and again against the provider's own price at submit. When the next job would cross it, generation pauses until the day rolls over; a job that fails or is refused by the provider is not counted, because the provider does not charge for it. A per-person limit on simultaneously rendering jobs sits beside it so one person cannot hold the whole concurrency ceiling.
 
+### Running Higgsfield balance
+What the media gateway's prepaid balance should read right now: the figure an admin last copied from the gateway's console, minus the estimated cost of every Studio job submitted since that confirmation that was or may still be charged — the same estimates the Daily team cap counts, so a failed or refused job drops out of both. It is a running figure, not a live one, because the gateway exposes its balance only to a browser login and not to the API key; the admin re-confirms it from the settings panel whenever drift matters, and Studio hides the figure entirely until a first confirmation exists.
+
 ### Estimate probe
 Asking the media gateway to validate and price a request through its side-effect-free pricing endpoint instead of the paid generation endpoint. It is the only probe Studio code may send: the generation endpoint is paid from the first byte and, for some models, accepts a request with no prompt at all and queues it, so "check whether this works" against the real path can cost money. The probe with a deliberately wrong-typed value returns the allowed set for that field, which is how a new model's options are confirmed; the probe with a valid body returns the price the Daily team cap is checked against — or, for token-metered models, a formula that the product prices from itself.
 

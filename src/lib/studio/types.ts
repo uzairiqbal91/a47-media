@@ -61,6 +61,8 @@ export interface StudioJobView {
 
 export interface StudioOverview {
   budget: { capUsd: number; spentTodayUsd: number; leftUsd: number; resetsAt: string }
+  /** Running Higgsfield balance (ENG-728); null until an admin has confirmed a figure once. */
+  balance: { confirmedUsd: number; confirmedAt: string; spentSinceUsd: number; estimatedUsd: number } | null
   slots: { max: number; busy: number; waiting: number; perPersonMax: number; mineActive: number }
   newReadyCount: number
   isAdmin: boolean
@@ -71,5 +73,7 @@ export interface StudioSettingsView {
   dailyCapUsd: number
   perPersonMaxActive: number
   maxConcurrent: number
+  higgsfieldBalanceUsd: number | null
+  higgsfieldBalanceConfirmedAt: string | null
   updatedAt: string
 }
