@@ -115,6 +115,10 @@
     {
       "path": "/api/cron/editorial-weekly",
       "schedule": "0 * * * *"
+    },
+    {
+      "path": "/api/cron/studio-queue",
+      "schedule": "* * * * *"
     }
   ]
 }

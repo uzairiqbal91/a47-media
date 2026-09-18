@@ -103,6 +103,13 @@ const runsChain = {
   gte: vi.fn().mockImplementation(() => runsTerminal()),
 }
 
+// ENG-721: the staff layout counts the viewer's unseen Studio results for the sidebar badge.
+const studioChain = {
+  select: vi.fn().mockReturnThis(),
+  eq: vi.fn().mockReturnThis(),
+  is: vi.fn(async () => ({ count: 0, error: null })),
+}
+
 const userClient = { auth: { getUser }, rpc: userRpc }
 
 vi.mock('@/lib/clients/staff-client-list', () => ({ listStaffClientWorkspaces: vi.fn(async () => ({ isStaff: true, workspaces: [] })) }))
@@ -116,6 +123,7 @@ const serviceClient = {
     if (table === 'client_workspaces') return workspacesChain
     if (table === 'publishers') return publishersChain
     if (table === 'runs') return runsChain
+    if (table === 'studio_generations') return studioChain
     // A `lens_versions` read here would be the retired Definitive gate coming back. Throwing names
     // it loudly instead of quietly returning an empty set that looks like a passing test.
     throw new Error(`Unexpected table in service client: ${table}`)

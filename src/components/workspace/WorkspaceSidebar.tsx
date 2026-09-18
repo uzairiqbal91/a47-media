@@ -9,6 +9,7 @@ import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 import { initials } from '@/lib/format/initials'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import {
+  Clapperboard,
   House,
   HelpCircle,
   PanelLeftClose,
@@ -29,6 +30,8 @@ interface WorkspaceListItem {
 
 interface WorkspaceSidebarProps {
   workspaces: WorkspaceListItem[]
+  /** ENG-721: the viewer's Studio results that are ready and not yet looked at. */
+  studioNewCount?: number
 }
 
 const SIDEBAR_STORAGE_KEY = 'a47-workspace-sidebar-collapsed'
@@ -60,6 +63,7 @@ function RailNavLink({
   label,
   icon: Icon,
   className,
+  badgeCount = 0,
 }: {
   href: string
   collapsed: boolean
@@ -67,6 +71,7 @@ function RailNavLink({
   label: string
   icon: LucideIcon
   className?: string
+  badgeCount?: number
 }) {
   return (
     <Tooltip>
@@ -76,7 +81,7 @@ function RailNavLink({
           aria-current={active ? 'page' : undefined}
           aria-label={collapsed ? label : undefined}
           className={cn(
-            'flex items-center rounded-lg text-[13px] font-medium transition-all',
+            'relative flex items-center rounded-lg text-[13px] font-medium transition-all',
             collapsed ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3.5 py-2.5',
             active
               ? 'bg-primary text-white'
@@ -86,6 +91,7 @@ function RailNavLink({
         >
           <Icon className="h-4 w-4 flex-shrink-0" aria-hidden="true" />
           {!collapsed && <span>{label}</span>}
+          {badgeCount > 0 && <ReviewCountBadge count={badgeCount} className={collapsed ? 'absolute -right-1 -top-1' : 'ml-auto'} />}
         </Link>
       </TooltipTrigger>
       {collapsed && <TooltipContent side="right">{label}</TooltipContent>}
@@ -93,7 +99,7 @@ function RailNavLink({
   )
 }
 
-export function WorkspaceSidebar({ workspaces }: WorkspaceSidebarProps) {
+export function WorkspaceSidebar({ workspaces, studioNewCount = 0 }: WorkspaceSidebarProps) {
   const pathname = usePathname()
   const [collapsed, setCollapsed] = useState(false)
   const [allowWidthTransition, setAllowWidthTransition] = useState(false)
@@ -194,6 +200,15 @@ export function WorkspaceSidebar({ workspaces }: WorkspaceSidebarProps) {
             active={pathname === '/mission-control'}
             label="Mission Control"
             icon={Zap}
+          />
+
+          <RailNavLink
+            href="/mission-control/studio"
+            collapsed={collapsed}
+            active={pathname?.startsWith('/mission-control/studio') ?? false}
+            label="Studio"
+            icon={Clapperboard}
+            badgeCount={studioNewCount}
           />
 
           {collapsed ? (

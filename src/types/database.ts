@@ -5597,6 +5597,189 @@ export type Database = {
           },
         ]
       }
+      studio_assets: {
+        Row: {
+          bytes: number | null
+          created_at: string
+          created_by: string
+          duration_seconds: number | null
+          generation_id: string | null
+          height: number | null
+          id: string
+          kind: string
+          mime_type: string
+          provider_url: string | null
+          source: string
+          storage_path: string
+          thumbnail_path: string | null
+          width: number | null
+        }
+        Insert: {
+          bytes?: number | null
+          created_at?: string
+          created_by: string
+          duration_seconds?: number | null
+          generation_id?: string | null
+          height?: number | null
+          id?: string
+          kind: string
+          mime_type: string
+          provider_url?: string | null
+          source: string
+          storage_path: string
+          thumbnail_path?: string | null
+          width?: number | null
+        }
+        Update: {
+          bytes?: number | null
+          created_at?: string
+          created_by?: string
+          duration_seconds?: number | null
+          generation_id?: string | null
+          height?: number | null
+          id?: string
+          kind?: string
+          mime_type?: string
+          provider_url?: string | null
+          source?: string
+          storage_path?: string
+          thumbnail_path?: string | null
+          width?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "studio_assets_generation_id_fkey"
+            columns: ["generation_id"]
+            referencedRelation: "studio_generations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "studio_assets_created_by_fkey"
+            columns: ["created_by"]
+            referencedRelation: "publishers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      studio_generations: {
+        Row: {
+          cancel_url: string | null
+          completed_at: string | null
+          completed_via: string | null
+          cost_actual_usd: number | null
+          cost_estimate_usd: number
+          created_at: string
+          created_by: string
+          endpoint: string
+          error_message: string | null
+          higgsfield_request_id: string | null
+          id: string
+          inputs: Json
+          kind: string
+          model_id: string
+          options: Json
+          prompt: string
+          prompt_original: string | null
+          status: string
+          status_url: string | null
+          submitted_at: string | null
+          updated_at: string
+          viewed_at: string | null
+          webhook_secret: string
+        }
+        Insert: {
+          cancel_url?: string | null
+          completed_at?: string | null
+          completed_via?: string | null
+          cost_actual_usd?: number | null
+          cost_estimate_usd?: number
+          created_at?: string
+          created_by: string
+          endpoint: string
+          error_message?: string | null
+          higgsfield_request_id?: string | null
+          id?: string
+          inputs?: Json
+          kind: string
+          model_id: string
+          options?: Json
+          prompt: string
+          prompt_original?: string | null
+          status?: string
+          status_url?: string | null
+          submitted_at?: string | null
+          updated_at?: string
+          viewed_at?: string | null
+          webhook_secret?: string
+        }
+        Update: {
+          cancel_url?: string | null
+          completed_at?: string | null
+          completed_via?: string | null
+          cost_actual_usd?: number | null
+          cost_estimate_usd?: number
+          created_at?: string
+          created_by?: string
+          endpoint?: string
+          error_message?: string | null
+          higgsfield_request_id?: string | null
+          id?: string
+          inputs?: Json
+          kind?: string
+          model_id?: string
+          options?: Json
+          prompt?: string
+          prompt_original?: string | null
+          status?: string
+          status_url?: string | null
+          submitted_at?: string | null
+          updated_at?: string
+          viewed_at?: string | null
+          webhook_secret?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "studio_generations_created_by_fkey"
+            columns: ["created_by"]
+            referencedRelation: "publishers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      studio_settings: {
+        Row: {
+          daily_cap_usd: number
+          id: number
+          max_concurrent: number
+          per_person_max_active: number
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          daily_cap_usd?: number
+          id?: number
+          max_concurrent?: number
+          per_person_max_active?: number
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          daily_cap_usd?: number
+          id?: number
+          max_concurrent?: number
+          per_person_max_active?: number
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "studio_settings_updated_by_fkey"
+            columns: ["updated_by"]
+            referencedRelation: "publishers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       tts_voices: {
         Row: {
           description: string | null
