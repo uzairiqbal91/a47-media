@@ -68,7 +68,8 @@ picture_brief shape:
 
 Rules for the brief:
 - Every element and every number MUST come from the article or the VERIFIED SOURCE EXCERPTS. If a figure is not there, leave it out — a picture with fewer facts is right; an invented one is not.
-- At most ${PICTURE_BRIEF_MAX_WORDS} painted words in total across headline + elements, and at most ${PICTURE_BRIEF_MAX_ELEMENTS} elements. A diagram's steps are elements. Short, plain, in the piece's language.
+- At most ${PICTURE_BRIEF_MAX_WORDS} painted words in total across headline + elements, and at most ${PICTURE_BRIEF_MAX_ELEMENTS} elements. ONE step, fact or label per element — a diagram with five steps is five elements, never one element with arrows in it. Short, plain, in the piece's language.
+- visual_direction describes the PICTURE only — layout, icons, colours, arrows. It must not ask for any words, numbers, badges, labels or captions that are not already an element: every character that will be painted lives in headline or elements, because that is the list the finished picture is checked against.
 - If the operator asked for NO words (a cover image, "no text", "wordless"), set "wordless": true, "headline": null and "elements": [] — and describe the scene in visual_direction instead.
 - Never plan a human figure for a story about a named person; describe objects, places, symbols or abstract composition instead.
 - The caption (graphic_structure.caption) is still written: it is the social post text beside the picture, not words on it.
