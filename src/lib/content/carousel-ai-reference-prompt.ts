@@ -144,7 +144,7 @@ export interface CarouselAiProviderCanvas {
  * boundaries. With no provider canvas (or one that is not taller than 4:5) the numbers are the
  * contract's own and `trim` is null, so each builder's original wording is produced byte-for-byte.
  */
-function resolvePromptSafeMargins(params: {
+export function resolvePromptSafeMargins(params: {
   canvas: { width: number; height: number }
   margins: CarouselSafeAreaContract['margins']
   providerCanvas?: CarouselAiProviderCanvas
@@ -545,7 +545,7 @@ export function buildCarouselAiGuidanceContract(params: {
  * Measured 2026-09-18: without a ban on figures, "no identifiable person" was satisfied by a
  * faceless man in a suit at a podium.
  */
-const NAMED_PERSON_FIGURE_BAN = '- NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH: do not draw any human figure at all — no person, silhouette, outline, shadow-shape, crowd, bust, hand, arm or partial body, and none added from STYLE. A faceless figure is still a figure. Empty podiums, chairs and microphones are fine; nobody stands at them.'
+export const NAMED_PERSON_FIGURE_BAN = '- NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH: do not draw any human figure at all — no person, silhouette, outline, shadow-shape, crowd, bust, hand, arm or partial body, and none added from STYLE. A faceless figure is still a figure. Empty podiums, chairs and microphones are fine; nobody stands at them.'
 
 function namedPersonSlide(slide: CarouselRenderSlide): boolean {
   return isNamedPersonSlideAsset(slide.asset)

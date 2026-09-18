@@ -828,6 +828,34 @@ A coded finding in a QA snapshot that refuses approval and publication outright,
 
 A hard blocker is only as strong as the strategy that can produce it. Findings drawn from layout measurement cannot arise from a Whole-slide render, so for that strategy the gate reduces to "every slide was produced under a snapshot version we understand" — which is the whole of what that strategy can evidence. Reading a passing gate as a measured layout is the characteristic error. It follows that a test which hands a blocking code to a fixture proves the list still blocks and proves nothing about whether that code can ever occur on the path being gated.
 
+### Graphic
+One picture of any kind — an infographic, a flow diagram, a wordless cover, a poster — made from
+a single chat ask (`modality: "image"`). It is the format that replaced the standalone Infographic
+(ENG-708): any single-picture request is a Graphic, whatever the operator calls it; only the words
+"carousel", "slides", an explicit "1-slide carousel" or a "single card" (the card plus the brand end
+card) still make a carousel.
+*Avoid:* infographic (as a format name), image post, single-page carousel
+
+It is stored like a one-slide carousel on purpose — `carousel_copy.slides[0]` carries its words,
+`generated_image_urls` its one picture — so the feed, the approval gate, posting and download
+treat it exactly as they treat a carousel slide, and "make the arrows bigger" is the same targeted
+edit a carousel slide gets. What it does not share is the copy pass and the template rescue: its
+words come from the **picture brief**, and a picture the model could not paint is a failure said
+out loud, never a template slide standing in.
+
+### Picture brief
+The plan a Graphic is painted from: the title line (or none), the facts, steps or labels that will
+appear on the picture — each traced to the article or the verified source excerpts — what the
+picture shows, and whether it is wordless. Written by the storyboard stage before anything is
+painted, on the writer model, so every painted number has a source before it exists.
+
+The brief is what the **word-check** measures against: the finished picture is read back and every
+line compared, character by character, to the brief. A picture that misspells or invents a word
+is redrawn once with the offending words named; a second miss marks the piece for review
+(`painted_text_mismatch`) rather than shipping a garbled fact. A check that could not run is
+recorded as such (`word_check_unavailable`) and is never a pass — an unknown is not a defect, but it
+is not a clean picture either.
+
 ## Prompt safety
 
 ### Wrapper tag

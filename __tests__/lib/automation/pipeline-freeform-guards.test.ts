@@ -93,6 +93,8 @@ describe('generateContentForRun free-form guards (#369)', () => {
 
   it('each modality flag is intent-guarded AND retains the legacy fallback', () => {
     // Every guard must be `m ? <modality check> : <the original spec_name/format expression>`.
+    // ENG-708 — the Graphic flag keeps the same shape, and the carousel flag excludes it.
+    expect(body).toMatch(/isGraphicFormat\s*=\s*m\s*\?[^\n]*format\.spec_name === GRAPHIC_SPEC_NAME/)
     expect(body).toMatch(/isCarouselFormat\s*=\s*m\s*\?[^\n]*CAROUSEL_FORMATS\.includes\(format\.spec_name\)/)
     expect(body).toMatch(/isAudioFormat\s*=\s*m\s*\?[^\n]*format\.format === 'audio'/)
     expect(body).toMatch(/isTextFormat\s*=\s*m\s*\?[^\n]*format\.format \|\| ''/)
