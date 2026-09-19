@@ -2006,11 +2006,15 @@ export async function composeHtmlFallbackSlide(params: {
     logo,
     referenceLayout,
     safeArea: copySlots.safeArea,
-    // ENG-757 C — a web-found photo is credited on the slide (Andre, 20 Sept).
-    ...(slide.asset.reasonCode === 'web_search_relevant_image' && slide.asset.credit
-      ? { photoCredit: slide.asset.credit }
-      : {}),
+    ...photoCreditFor(slide),
   })
+}
+
+/** ENG-757 C — the compositor's credit param for a slide that carries a web-found photo; {} otherwise. */
+export function photoCreditFor(slide: Pick<CarouselRenderSlide, 'asset'>): { photoCredit?: string } {
+  return slide.asset.reasonCode === 'web_search_relevant_image' && slide.asset.credit
+    ? { photoCredit: slide.asset.credit }
+    : {}
 }
 
 export async function renderHtmlCarouselForRun(
@@ -2102,6 +2106,10 @@ export async function renderHtmlCarouselForRun(
         logo,
         referenceLayout,
         safeArea: copySlots.safeArea,
+        // ENG-757 C — a web-found photo is credited on the slide (Andre, 20 Sept). Staging abdf5a9f:
+        // only the AI-path fallback composer passed the credit; this loop, the one the layered deck
+        // actually renders through, did not, and two web photos shipped uncredited.
+        ...photoCreditFor(slide),
       })
       while (true) {
         const laidOut = await layoutSatoriSlideText(composeParams())
