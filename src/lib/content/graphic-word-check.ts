@@ -108,9 +108,16 @@ export async function checkGraphicWords(
     if (!parsed.success) return { status: 'unavailable', reason: 'word check returned invalid JSON' }
     const misspelled = parsed.data.misspelled ?? []
     const missing = parsed.data.missing ?? []
-    const unexpectedText = (parsed.data.unexpected_text ?? []).filter(
-      (text) => !params.allowed.some((allowed) => allowed && text.toLowerCase().includes(allowed.toLowerCase())),
-    )
+    // A word the brief committed to cannot be "unexpected", even painted twice: staging `04a26a38`
+    // painted "Accra → European banks → Lagos" as three map labels and reused "Accra"/"Lagos" on the
+    // next row, and the judge reported the repeats as stray text — two mismatches on a clean picture.
+    const expectedLower = params.expected.map((line) => line.toLowerCase())
+    const unexpectedText = (parsed.data.unexpected_text ?? []).filter((text) => {
+      const lower = text.trim().toLowerCase()
+      if (!lower) return false
+      if (params.allowed.some((allowed) => allowed && lower.includes(allowed.toLowerCase()))) return false
+      return !expectedLower.some((line) => line.includes(lower))
+    })
     // A "match" that still names a defect contradicts itself; the safe reading is mismatch.
     if (parsed.data.verdict === 'match' && misspelled.length === 0 && missing.length === 0 && unexpectedText.length === 0) {
       return { status: 'match' }

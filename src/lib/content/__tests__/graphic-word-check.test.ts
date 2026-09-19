@@ -54,6 +54,16 @@ describe('checkGraphicWords', () => {
     expect(check).toEqual({ status: 'mismatch', misspelled: [], missing: [], unexpectedText: [] })
   })
 
+  it('a repeat of a committed word (a map label painted twice) is not unexpected text — staging 04a26a38', async () => {
+    const check = await checkGraphicWords(await picture(), {
+      expected: ['Accra → European banks → Lagos', 'Fees: around 9% → under 3%'],
+      allowed: ['Torchlight 10'],
+      wordless: false,
+      vision: vision('{"verdict":"mismatch","misspelled":[],"missing":[],"unexpected_text":["Accra","European banks","Lagos","torchlight 10"]}'),
+    })
+    expect(check).toEqual({ status: 'mismatch', misspelled: [], missing: [], unexpectedText: [] })
+  })
+
   it('a "match" that still names a defect is read as a mismatch, never a pass', async () => {
     const check = await checkGraphicWords(await picture(), {
       expected: EXPECTED,

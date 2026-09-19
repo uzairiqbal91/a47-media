@@ -169,8 +169,8 @@ export async function renderGraphicForRun(params: {
     promptVersion: GRAPHIC_PAINT_PROMPT_VERSION,
   })
 
-  const expectedWords = pictureBriefWords(brief)
   const brandName = context.input.theme.brandName?.trim() ?? ''
+  const expectedWords = pictureBriefWords(brief, { brandName })
   const namedPerson = isNamedPersonSlideAsset(slide.asset)
   let stage = 'build_reference_manifests'
   let ocr: LazyCarouselOcrSession | null = null

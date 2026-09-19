@@ -41,7 +41,7 @@ export function buildGraphicPaintPrompt(input: GraphicPaintPromptInput): string 
     ? manifest.entries.map((entry, index) => `Reference ${index + 1}: ${entry.role.toUpperCase()}`).join('\n')
     : 'No image references are available.'
   const hasContentReference = manifest.entries.some((entry) => entry.role === 'content')
-  const words = pictureBriefWords(brief)
+  const words = pictureBriefWords(brief, { brandName: input.brandName })
   const canvasLine = trim
     ? `${trim.ratio} portrait, ${trim.canvasPx.width} x ${trim.canvasPx.height} pixels — only the central ${canvas.width} x ${canvas.height} is kept: the top ${trim.cropPx}px and the bottom ${trim.cropPx}px of your canvas are trimmed after you paint`
     : `${canvas.width} x ${canvas.height} pixels`
