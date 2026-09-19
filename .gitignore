@@ -130,4 +130,11 @@ hyperframes/
 # orphan-automation delete). They carry staff emails and live ids; keep them local.
 docs/Infra-usage/
 
+# ENG-626 — the Open Studio homepage mockup (HTML, screenshots, verify script, zip bundle) is a
+# local design scratchpad. The handover is the ticket + artifact; the mockup itself stays on the
+# designer's machine (decision 7, 2026-09-14). The seven round-1 PNGs already tracked here stay
+# tracked — they are the only record of the round-1 copy.
+dev_resources/marketing-landing-mockup/
+dev_resources/marketing-landing-mockup.zip
+
 next-env.d.ts
