@@ -64,7 +64,61 @@ export interface SatoriSlideMetrics {
     bodyBase: string | null
     bodyContrast: number | null
     bodyAdjusted: boolean
+    /** ENG-759 — a panel was drawn behind the slot because no text colour reached the contrast floor. */
+    headlinePanel: boolean
+    bodyPanel: boolean
   }
+}
+
+/**
+ * ENG-759 — a legibility panel: the box behind a text slot when the photo under it leaves no
+ * colour readable. Staging 5ff3513e: a real source photo (a face, a busy street) replaced the
+ * reference's plain background, `resolveReadableTextColor` found no colour above the floor and
+ * kept the requested white, and the slide shipped with white type over a face. The panel is the
+ * brand background at 72% with padding and a radius; the text is then resolved against IT.
+ */
+export interface LegibilityPanel {
+  slot: 'headline' | 'body'
+  left: number
+  top: number
+  width: number
+  height: number
+  color: string
+  opacity: number
+  radius: number
+}
+export const LEGIBILITY_PANEL_OPACITY = 0.72
+const LEGIBILITY_PANEL_PAD_PX = 28
+
+function legibilityPanelFor(params: {
+  slot: 'headline' | 'body'
+  contrast: number
+  minimum: number
+  box: { x: number; y: number; w: number; h: number }
+  canvas: { width: number; height: number }
+  color: string
+}): LegibilityPanel | null {
+  if (params.contrast >= params.minimum) return null
+  const left = Math.max(0, params.box.x - LEGIBILITY_PANEL_PAD_PX)
+  const top = Math.max(0, params.box.y - LEGIBILITY_PANEL_PAD_PX)
+  return {
+    slot: params.slot,
+    left,
+    top,
+    width: Math.min(params.canvas.width - left, params.box.w + LEGIBILITY_PANEL_PAD_PX * 2),
+    height: Math.min(params.canvas.height - top, params.box.h + LEGIBILITY_PANEL_PAD_PX * 2),
+    color: isBrandHex(params.color) ? params.color.toLowerCase() : '#000000',
+    opacity: LEGIBILITY_PANEL_OPACITY,
+    radius: 24,
+  }
+}
+
+function panelSvg(width: number, height: number, panel: LegibilityPanel): Buffer {
+  return Buffer.from(
+    `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">` +
+    `<rect x="${panel.left}" y="${panel.top}" width="${panel.width}" height="${panel.height}" rx="${panel.radius}" ` +
+    `fill="${panel.color}" fill-opacity="${panel.opacity}"/></svg>`,
+  )
 }
 
 export interface ComposeSatoriSlideResult {
@@ -385,7 +439,7 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
 }
 
 export interface ComposeSatoriSlideParams {
-  slide: Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase' | 'eyebrow'>
+  slide: Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase' | 'eyebrow'> & Partial<Pick<CarouselRenderSlide, 'styleArchetypeRole'>>
   archetype: CarouselSlideArchetype
   headlineSlot: CarouselTextSlotContract
   bodySlot: CarouselTextSlotContract
@@ -410,6 +464,8 @@ export interface ComposeSatoriSlideParams {
 export interface LayoutSatoriSlideTextResult {
   items: AbsoluteTextItem[]
   metrics: SatoriSlideMetrics
+  /** ENG-759 — panels to composite under the text; empty when every slot read cleanly. */
+  panels: LegibilityPanel[]
 }
 
 /** Layout-only copy-fit pass. It samples the composed background but does not render text pixels. */
@@ -445,8 +501,13 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
       bodyBase: null,
       bodyContrast: null,
       bodyAdjusted: false,
+      headlinePanel: false,
+      bodyPanel: false,
     },
   }
+  const panels: LegibilityPanel[] = []
+  // ENG-759 — the brand end card: body-only copy at headline scale, never a whisper.
+  const isEndCard = params.slide.styleArchetypeRole === 'close_cta'
 
   const headlineText = (params.slide.headline ?? '').trim()
   if (headlineText && params.headlineSlot.presence !== 'forbidden') {
@@ -466,15 +527,28 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
       width,
       height,
     )
-    const resolvedColor = resolveReadableTextColor({
+    let resolvedColor = resolveReadableTextColor({
       preferred: requestedColor,
       backgrounds: sampledBackgrounds,
       fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', theme.accent],
       minimumContrast: 3,
     })
+    const headlinePanel = legibilityPanelFor({
+      slot: 'headline', contrast: resolvedColor.contrast, minimum: 3, box, canvas: { width, height }, color: theme.background,
+    })
+    if (headlinePanel) {
+      panels.push(headlinePanel)
+      metrics.colorsUsed.headlinePanel = true
+      resolvedColor = resolveReadableTextColor({
+        preferred: requestedColor,
+        backgrounds: [headlinePanel.color],
+        fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', theme.accent],
+        minimumContrast: 3,
+      })
+    }
     const resolvedEmphasis = resolveReadableTextColor({
       preferred: requestedEmphasisColor,
-      backgrounds: sampledBackgrounds,
+      backgrounds: headlinePanel ? [headlinePanel.color] : sampledBackgrounds,
       fallbacks: [theme.accent, resolvedColor.color, theme.foreground],
       minimumContrast: 3,
     })
@@ -575,7 +649,9 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     const box = slotBoxPx(resolved?.box ?? slot.box, width, height)
     const maxLinesAllowed = resolved?.budget.maxLines ?? slot.maxLines
     const weight = slot.typography?.weight ?? archetype.bodyWeight
-    const sizeBase = slot.typography?.sizePx ?? 34
+    const sizeBase = isEndCard && !headlineText
+      ? Math.max(slot.typography?.sizePx ?? 34, Math.round(archetype.headingSizePx * 0.9))
+      : slot.typography?.sizePx ?? 34
     const lineHeight = slot.typography?.lineHeight ?? 1.35
     const requestedColor = slot.colorSemantics?.baseColor ?? slot.typography?.color ?? theme.foreground
     const sampledBackgrounds = await sampleBackgroundColors(
@@ -584,12 +660,25 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
       width,
       height,
     )
-    const resolvedColor = resolveReadableTextColor({
+    let resolvedColor = resolveReadableTextColor({
       preferred: requestedColor,
       backgrounds: sampledBackgrounds,
       fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', theme.accent],
       minimumContrast: 4.5,
     })
+    const bodyPanel = legibilityPanelFor({
+      slot: 'body', contrast: resolvedColor.contrast, minimum: 4.5, box, canvas: { width, height }, color: theme.background,
+    })
+    if (bodyPanel) {
+      panels.push(bodyPanel)
+      metrics.colorsUsed.bodyPanel = true
+      resolvedColor = resolveReadableTextColor({
+        preferred: requestedColor,
+        backgrounds: [bodyPanel.color],
+        fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', theme.accent],
+        minimumContrast: 4.5,
+      })
+    }
     const color = resolvedColor.color
     const bodyFamily = carouselFamilyFor(slot.typography?.family ?? 'sans')
     const layout = layoutSlot(bodyText, maxLinesAllowed, box.w, sizeBase, weight)
@@ -616,17 +705,18 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     metrics.safeArea = evaluateCarouselSafeAreaFit({ contract: params.safeArea, placements })
   }
 
-  return { items, metrics }
+  return { items, metrics, panels }
 }
 
 export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParams): Promise<ComposeSatoriSlideResult> {
   const { width, height } = params
-  const { items, metrics } = await layoutSatoriSlideText(params)
+  const { items, metrics, panels } = await layoutSatoriSlideText(params)
   const background = await composeCleanBackground(params)
 
   const layers: sharp.OverlayOptions[] = []
   const gradientOpacity = typeof params.archetype.gradientOpacity === 'number' ? params.archetype.gradientOpacity : 0.5
   if (gradientOpacity > 0) layers.push({ input: scrimSvg(width, height, gradientOpacity) })
+  for (const panel of panels) layers.push({ input: panelSvg(width, height, panel) })
 
   const textLayer = await renderAbsoluteTextLayer(width, height, items)
   if (textLayer) layers.push({ input: textLayer })
@@ -635,9 +725,19 @@ export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParam
     const meta = await sharp(params.logo).metadata()
     if (meta.width && meta.height) {
       const detected = params.referenceLayout?.logoSlot?.box
+      // ENG-759 — on the brand end card with no measured logo slot the mark is the slide: centred,
+      // two and a half times the corner default, above the CTA line.
+      const endCardLogo = params.slide.styleArchetypeRole === 'close_cta' && !detected
+        ? {
+            x: 0.5 - (DEFAULT_CAROUSEL_LOGO_BOX.width * 2.5) / 2,
+            y: 0.3,
+            width: DEFAULT_CAROUSEL_LOGO_BOX.width * 2.5,
+            height: DEFAULT_CAROUSEL_LOGO_BOX.height * 2.5,
+          }
+        : null
       const slot = detected
         ? normalizedBoxPx(detected, width, height)
-        : normalizedBoxPx(DEFAULT_CAROUSEL_LOGO_BOX, width, height)
+        : normalizedBoxPx(endCardLogo ?? DEFAULT_CAROUSEL_LOGO_BOX, width, height)
       const resized = await sharp(params.logo)
         .resize(slot.width, slot.height, { fit: 'inside', withoutEnlargement: false })
         .png()
