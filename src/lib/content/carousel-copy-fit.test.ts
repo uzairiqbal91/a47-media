@@ -15,6 +15,7 @@ import {
   normalizeCarouselCopyForSlots,
   formatCarouselGenerationCopyContracts,
   sanitizeCarouselEyebrow,
+  shortenCarouselCopyToFit,
 } from '@/lib/content/carousel-copy-fit'
 import {
   DEFAULT_CAROUSEL_STYLE_PROFILE,
@@ -441,5 +442,68 @@ describe('ENG-757 — a forbidden slot prints no numbers', () => {
     const slide2 = text.split('Slide 2 ')[1]
     expect(slide2).toContain('- body: FORBIDDEN — return an empty string')
     expect(slide2).not.toMatch(/- body: forbidden; \d+-\d+ words/)
+  })
+})
+
+describe('ENG-760 — shorten to fit, never drop', () => {
+  const slots = (headline: Partial<{ maxWords: number; presence: 'required' | 'optional' | 'forbidden' }>, body: Partial<{ maxWords: number; presence: 'required' | 'optional' | 'forbidden' }>) => ({
+    headline: { presence: 'required', minWords: 1, maxWords: 6, ...headline } as never,
+    body: { presence: 'optional', minWords: 0, maxWords: 20, ...body } as never,
+  })
+
+  it('a 10-word headline against a 6-word cap keeps its first clause and says so', () => {
+    const out = shortenCarouselCopyToFit(
+      { headline: "The Sh244B deal closed before the court said it couldn't", body: 'Peter Ndegwa', highlightPhrase: 'Sh244B deal' },
+      slots({ maxWords: 6 }, { maxWords: 3 }),
+    )
+    // Six words would end on "the"; the dangling connective is trimmed, so five ship.
+    expect(out.headline).toBe('The Sh244B deal closed before')
+    // "Peter Ndegwa" is a name, not prose, in a complete-prose slot: it is closed, not dropped.
+    expect(out.body).toBe('Peter Ndegwa.')
+    expect(out.changes).toEqual(['headline_shortened_to_fit', 'body_shortened_to_fit'])
+    expect(out.highlightPhrase).toBe('Sh244B deal')
+    expect(out.droppedFigures).toEqual([])
+  })
+
+  it('a headline with a clause break keeps the clause, not a word count', () => {
+    const out = shortenCarouselCopyToFit(
+      { headline: 'Pardon hinges on the fine — and on the Board keeping quiet', body: '' },
+      slots({ maxWords: 6 }, {}),
+    )
+    expect(out.headline).toBe('Pardon hinges on the fine')
+    expect(out.changes).toEqual(['headline_shortened_to_fit'])
+  })
+
+  it('a body over the cap keeps its leading complete sentences and names the figures it lost', () => {
+    const out = shortenCarouselCopyToFit(
+      { headline: 'Costs', body: 'RM1.69 billion tax bill for 2011-2017. RM5.25 billion civil suit fine. RM11.38 billion fine from 1MDB, under appeal. These obligations exist alongside the pardon.' },
+      slots({ maxWords: 6 }, { maxWords: 14 }),
+    )
+    expect(out.body).toBe('RM1.69 billion tax bill for 2011-2017. RM5.25 billion civil suit fine.')
+    expect(out.changes).toEqual(['body_shortened_to_fit', 'figures_dropped_for_fit'])
+    expect(out.droppedFigures).toEqual(['11.38', '1'])
+  })
+
+  it('a body whose first sentence alone is over the cap keeps its first clause, closed', () => {
+    const out = shortenCarouselCopyToFit(
+      { headline: 'Costs', body: 'Legal status of the stake is unresolved, enforceability is untested, and who absorbs reversal costs if ordered is unknown.' },
+      slots({ maxWords: 6 }, { maxWords: 8 }),
+    )
+    expect(out.body).toBe('Legal status of the stake is unresolved.')
+    expect(isCompleteCarouselProse(out.body)).toBe(true)
+  })
+
+  it('copy already inside every cap is returned untouched with no changes', () => {
+    const out = shortenCarouselCopyToFit({ headline: 'Short and clear', body: 'One sentence.' }, slots({}, {}))
+    expect(out).toMatchObject({ headline: 'Short and clear', body: 'One sentence.', changes: [], droppedFigures: [] })
+  })
+
+  it('a highlight that no longer sits in the shortened headline is dropped, never invented', () => {
+    const out = shortenCarouselCopyToFit(
+      { headline: 'Seven words that lead into the crucial ending phrase', body: '', highlightPhrase: 'ending phrase' },
+      slots({ maxWords: 4 }, {}),
+    )
+    expect(out.headline).toBe('Seven words that lead')
+    expect(out.highlightPhrase).toBeUndefined()
   })
 })

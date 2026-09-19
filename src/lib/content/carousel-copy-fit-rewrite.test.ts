@@ -83,10 +83,10 @@ describe('ENG-757 — figures when the slot cannot hold them', () => {
     body: '',
   }
 
-  it('a 7-word slot may keep one of four figures; keeping none is still refused', async () => {
+  it('ENG-760: a 7-word slot must keep the TWO strongest of four figures and name the rest; one is refused', async () => {
     process.env.OPENROUTER_API_KEY = 'test'
     openRouterMock.mockResolvedValueOnce(JSON.stringify({
-      headline: 'Court voids Sh244.5bn Safaricom Vodacom deal',
+      headline: 'Kenya sells 15% stake for Sh244.5bn',
       body: '',
       highlightPhrase: 'Sh244.5bn',
     }))
@@ -99,7 +99,24 @@ describe('ENG-757 — figures when the slot cannot hold them', () => {
       reasons: ['headline_overfilled'],
       siblingSlides: [],
     })
-    expect(kept?.headline).toBe('Court voids Sh244.5bn Safaricom Vodacom deal')
+    expect(kept?.headline).toBe('Kenya sells 15% stake for Sh244.5bn')
+    expect(kept?.droppedFigures?.sort()).toEqual(['2026.', '30,', '35%'])
+
+    openRouterMock.mockResolvedValueOnce(JSON.stringify({
+      headline: 'Court voids Sh244.5bn Safaricom Vodacom deal',
+      body: '',
+      highlightPhrase: 'Sh244.5bn',
+    }))
+    const one = await rewriteCarouselCopyToFit({
+      slide: mergedSlide,
+      metric: { headlineLines: 1, bodyLines: 0, fitScale: 0.6 },
+      profile: sevenWordHeadlineNoBody,
+      articleTitle: 'Safaricom deal voided',
+      articleSummary: 'The High Court voided the sale.',
+      reasons: ['headline_overfilled'],
+      siblingSlides: [],
+    })
+    expect(one).toBeNull()
 
     openRouterMock.mockResolvedValueOnce(JSON.stringify({
       headline: 'Court voids Safaricom Vodacom stake sale',
