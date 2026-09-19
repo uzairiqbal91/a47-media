@@ -482,6 +482,13 @@ describe('ENG-760 — shorten to fit, never drop', () => {
     expect(out.body).toBe('RM1.69 billion tax bill for 2011-2017. RM5.25 billion civil suit fine.')
     expect(out.changes).toEqual(['body_shortened_to_fit', 'figures_dropped_for_fit'])
     expect(out.droppedFigures).toEqual(['11.38', '1'])
+    // A figure that survives with different punctuation after it is not "dropped" (staging da4b830a: "June 2026.").
+    const kept = shortenCarouselCopyToFit({ headline: 'Costs', body: 'Freeze lifted June 2026, then the deal closed.' }, slots({}, { maxWords: 3 }))
+    expect(kept.body).toBe('Freeze lifted June.')
+    expect(kept.droppedFigures).toEqual(['2026'])
+    const punct = shortenCarouselCopyToFit({ headline: 'Costs', body: 'Court of Appeal lifted the freeze in June 2026, weeks before.' }, slots({}, { maxWords: 9 }))
+    expect(punct.body).toBe('Court of Appeal lifted the freeze in June 2026.')
+    expect(punct.droppedFigures).toEqual([])
   })
 
   it('a body whose first sentence alone is over the cap keeps its first clause, closed', () => {

@@ -100,7 +100,7 @@ describe('ENG-757 — figures when the slot cannot hold them', () => {
       siblingSlides: [],
     })
     expect(kept?.headline).toBe('Kenya sells 15% stake for Sh244.5bn')
-    expect(kept?.droppedFigures?.sort()).toEqual(['2026.', '30,', '35%'])
+    expect(kept?.droppedFigures?.sort()).toEqual(['2026', '30', '35%'])
 
     openRouterMock.mockResolvedValueOnce(JSON.stringify({
       headline: 'Court voids Sh244.5bn Safaricom Vodacom deal',
