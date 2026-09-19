@@ -16,6 +16,45 @@ import { requireSeedreamTargetedEditApiKey } from './seedream-targeted-edit'
 
 type AiImageEditResultImage = Pick<AiImageGeneration, 'id' | 'image_url'>
 
+/**
+ * ENG-732 — the one lookup a targeted edit is allowed to start from, with an error that names the
+ * way out. The model called this with a mismatched output/variant pair (prod, Myco, 2026-09-19)
+ * and the old refusal — "Only a completed AI + references carousel can be edited." — named neither
+ * id, so it gave up and told the operator the edit was "not possible". The refusal now says which
+ * variant of that piece IS editable, so the next call can be right.
+ */
+export async function resolveEditableCarouselVariant(
+  client: SupabaseClient,
+  input: { workspaceId: string; contentOutputId: string; sourceVariantId: string },
+): Promise<{ id: string; image_urls: unknown; status: string; method: string; render_metadata: unknown }> {
+  const { data: variant, error } = await client.from('content_render_variants')
+    .select('id,image_urls,status,method,render_metadata')
+    .eq('id', input.sourceVariantId)
+    .eq('content_output_id', input.contentOutputId)
+    .eq('client_workspace_id', input.workspaceId)
+    .eq('method', 'ai_reference')
+    .in('status', ['pass', 'needs_review'])
+    .maybeSingle()
+  if (error) throw new Error(`Could not verify the carousel render: ${error.message}`)
+  if (variant) return variant as { id: string; image_urls: unknown; status: string; method: string; render_metadata: unknown }
+  const { data: selected } = await client.from('content_render_variants')
+    .select('id')
+    .eq('content_output_id', input.contentOutputId)
+    .eq('client_workspace_id', input.workspaceId)
+    .eq('method', 'ai_reference')
+    .in('status', ['pass', 'needs_review'])
+    .order('is_selected', { ascending: false })
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  const editable = (selected as { id?: string } | null)?.id
+  throw new Error(
+    editable
+      ? `Variant ${input.sourceVariantId} is not a completed AI + references render of piece ${input.contentOutputId}. The editable render of that piece is variant ${editable} — call edit_carousel_image again with variant_id "${editable}".`
+      : `Piece ${input.contentOutputId} has no completed AI + references render in this workspace, so there is nothing to edit yet.`,
+  )
+}
+
 export async function queueCarouselSeedreamImageEdit(input: {
   client: SupabaseClient
   publisherId: string
@@ -32,16 +71,11 @@ export async function queueCarouselSeedreamImageEdit(input: {
   requireSeedreamTargetedEditApiKey()
   const selection = seedreamEditSelectionSchema.parse(input.selection)
   const protectedAreas = input.protectedAreas.map(area => seedreamBoundingBoxSelectionSchema.parse(area))
-  const { data: variant, error } = await input.client.from('content_render_variants')
-    .select('id,image_urls,status,method,render_metadata')
-    .eq('id', input.sourceVariantId)
-    .eq('content_output_id', input.contentOutputId)
-    .eq('client_workspace_id', input.workspaceId)
-    .eq('method', 'ai_reference')
-    .in('status', ['pass', 'needs_review'])
-    .maybeSingle()
-  if (error) throw new Error(`Could not verify the carousel render: ${error.message}`)
-  if (!variant) throw new Error('Only a completed AI + references carousel can be edited.')
+  const variant = await resolveEditableCarouselVariant(input.client, {
+    workspaceId: input.workspaceId,
+    contentOutputId: input.contentOutputId,
+    sourceVariantId: input.sourceVariantId,
+  })
   const sourceUrl = Array.isArray(variant.image_urls) ? variant.image_urls[input.slideNumber - 1] : null
   if (typeof sourceUrl !== 'string' || !sourceUrl) throw new Error(`Slide ${input.slideNumber} has no editable image.`)
   const prompt = buildSeedreamCarouselEditPrompt({ selection, instruction: input.instruction, protectedAreas })
