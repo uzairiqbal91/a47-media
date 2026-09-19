@@ -34,9 +34,10 @@ export interface PerplexityVisualSearchResult {
 
 const SYSTEM_PROMPT = `You are a photo-research assistant for a factual news carousel.
 Search for pages about the exact event in the supplied article and slide copy.
-Prioritize reputable news reports whose pages are likely to contain distinct editorial photographs
-of the same event, named people, or named place. Exclude Wikipedia, maps, ticket/schedule pages,
-homepages, tag pages, social profiles, stock-photo libraries, logos, charts, and generic topic art.
+Any web page may qualify — news reports, agency pages, encyclopaedia entries, official sites —
+as long as the page is likely to carry a distinct photograph of the same event, named people, or
+named place. Exclude maps, ticket/schedule pages, homepages, tag pages, social profiles, pages
+whose only image is a logo, chart, or generic topic art.
 Do not invent URLs. Cite every recommended page using the web sources returned by search.
 Respond concisely; downstream code uses the URL citations, not prose.`
 

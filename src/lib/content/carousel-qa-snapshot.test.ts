@@ -105,6 +105,26 @@ describe('carousel QA snapshot', () => {
     expect(snapshot.slides[0].asset.reasonCode).toBe('verified_source_relevant_image')
   })
 
+  it('ENG-757 C: a web-found photo on a slide is a review note, so is one admitted unverified', () => {
+    const snapshot = buildCarouselQaSnapshot({
+      runId: 'run-web',
+      contentOutputId: 'output-web',
+      phase: 'complete',
+      expectedSlideCount: 1,
+      imageUrls: ['https://example.com/slide-1.png'],
+      renderMetadata: {
+        ...baseMetadata,
+        asset_decisions: [{
+          ...baseMetadata.asset_decisions[0],
+          reason_code: 'web_search_relevant_image',
+          reason_codes: ['web_photo_placed', 'unverified_web_photo_admitted'],
+        }],
+      },
+    })
+    expect(snapshot.status).toBe('needs_review')
+    expect(snapshot.reasonCodes).toEqual(['web_photo_placed', 'unverified_web_photo_admitted'])
+  })
+
   it('fails closed for missing output and flags font, copy, palette, and fallback evidence', () => {
     const snapshot = buildCarouselQaSnapshot({
       runId: 'run-2',

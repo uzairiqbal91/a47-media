@@ -14,8 +14,10 @@ import {
 import {
   OPERATOR_ACCEPTED_UNVERIFIED_PHOTO,
   OPERATOR_SUPPLIED_PHOTO,
+  UNVERIFIED_WEB_PHOTO_ADMITTED,
   operatorPhotoAssignments,
   relaxGateForPhotoPolicy,
+  webPhotoCreditLine,
   selectContentReferenceUrls,
   sourceOrderAssignments,
 } from '@/lib/content/render-html-carousel'
@@ -191,5 +193,46 @@ describe('ENG-757 B — the operator\'s own photos (slide_photos)', () => {
 
   it('no operator photos in the pool → nothing, whatever the matcher said', () => {
     expect(operatorPhotoAssignments({ match: { status: 'matched', scores: [score(1, 'verified-source-image-1', 0.9)] }, slides, candidates })).toEqual([])
+  })
+})
+
+describe('ENG-757 C — web-found photos by default (Andre, 20 Sept)', () => {
+  const score = (slidePosition: number, candidateId: string, totalScore: number) =>
+    ({ slidePosition, candidateId, semanticRelevance: totalScore, entityMatch: 0, sameEvent: false, totalScore, rationale: '', reasonCodes: [] })
+  const gate = (slidePosition: number, candidateId: string, kind: 'named_person' | 'specific_event' | 'generic', passed: boolean, reasonCodes: string[]) =>
+    ({ slidePosition, candidateId, kind, passed, reasonCodes })
+  const pool = [
+    ...candidates,
+    { id: 'visual-search-image-1', imageUrl: 'https://cdn/w.jpg', sourceUrl: 'https://www.reuters.com/x', outlet: 'www.reuters.com' },
+  ]
+  const reqs = [requirement(2, 'specific_event'), requirement(3, 'named_person'), requirement(4, 'generic')]
+  const slides3 = [{ position: 2, headline: 'Event' }, { position: 3, headline: 'The CEO' }, { position: 4, headline: 'Market' }]
+
+  it('with no operator policy, only the WEB rows are admitted past an event/person refusal; a source row still needs a pass; a named-person slide never', () => {
+    const match = {
+      scores: [
+        score(2, 'verified-source-image-1', 0.8),
+        score(4, 'visual-search-image-1', 0.7),
+        score(3, 'visual-search-image-1', 0.9),
+      ],
+      gateResults: [
+        gate(2, 'verified-source-image-1', 'specific_event', false, ['exact_event_not_confirmed']),
+        gate(4, 'visual-search-image-1', 'generic', false, ['depicts_unverified_person']),
+        gate(3, 'visual-search-image-1', 'named_person', false, ['identity_evidence_unavailable']),
+      ],
+    }
+    const out = relaxGateForPhotoPolicy({
+      match: match as never, slides: slides3, candidates: pool, requirements: reqs,
+      policy: 'real_photos_with_people', relaxOnly: (c) => c.id.startsWith('visual-search-image-'), admittedCode: UNVERIFIED_WEB_PHOTO_ADMITTED,
+    })
+    expect(out.map((a) => [a.slidePosition, a.candidateId])).toEqual([[4, 'visual-search-image-1']])
+    expect(out[0].reasonCodes).toContain(UNVERIFIED_WEB_PHOTO_ADMITTED)
+    expect(out[0].reasonCodes).not.toContain(OPERATOR_ACCEPTED_UNVERIFIED_PHOTO)
+  })
+
+  it('the credit line names the publisher host, never the page title', () => {
+    expect(webPhotoCreditLine({ outlet: 'www.reuters.com', sourceUrl: 'https://www.reuters.com/x' })).toBe('Photo: reuters.com')
+    expect(webPhotoCreditLine({ sourceUrl: 'https://en.wikipedia.org/wiki/Najib' })).toBe('Photo: en.wikipedia.org')
+    expect(webPhotoCreditLine({ sourceUrl: 'not a url' })).toBe('Photo: web')
   })
 })
