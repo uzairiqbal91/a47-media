@@ -829,7 +829,7 @@ function firstClauseWithin(text: string, maxWords: number): string {
 /** The body's leading complete sentences inside the cap; when even the first is over, its first clause closed with a full stop. */
 function leadingSentencesWithin(text: string, maxWords: number): string {
   // Terminal punctuation must be followed by whitespace or the end: "RM1.69 billion" is one sentence.
-  const sentences = text.match(/.+?[.!?…]+(?:["'”’\])}]+)?(?=\s|$)/gsu)?.map((part) => part.trim()).filter(Boolean) ?? []
+  const sentences = text.match(/[\s\S]+?[.!?…]+(?:["'”’\])}]+)?(?=\s|$)/gu)?.map((part) => part.trim()).filter(Boolean) ?? []
   const kept: string[] = []
   let used = 0
   for (const sentence of sentences) {
