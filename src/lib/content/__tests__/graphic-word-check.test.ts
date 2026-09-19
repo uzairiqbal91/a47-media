@@ -30,7 +30,7 @@ describe('checkGraphicWords', () => {
       wordless: false,
       vision: vision('{"verdict":"match","misspelled":[],"missing":[],"unexpected_text":[]}'),
     })
-    expect(check).toEqual({ status: 'match' })
+    expect(check).toEqual({ status: 'match', cutAtEdge: [] })
   })
 
   it('mismatch — names what was misspelled, missing and invented', async () => {
@@ -40,7 +40,7 @@ describe('checkGraphicWords', () => {
       wordless: false,
       vision: vision('{"verdict":"mismatch","misspelled":["The 67°F rlue"],"missing":[],"unexpected_text":["SLEEP TIPS"]}'),
     })
-    expect(check).toEqual({ status: 'mismatch', misspelled: ['The 67°F rlue'], missing: [], unexpectedText: ['SLEEP TIPS'] })
+    expect(check).toEqual({ status: 'mismatch', misspelled: ['The 67°F rlue'], missing: [], unexpectedText: ['SLEEP TIPS'], cutAtEdge: [] })
   })
 
   it('the brand mark text is never counted as unexpected', async () => {
@@ -51,7 +51,7 @@ describe('checkGraphicWords', () => {
       vision: vision('{"verdict":"mismatch","misspelled":[],"missing":[],"unexpected_text":["myco sports"]}'),
     })
     // The model flagged the wordmark; with nothing else wrong that is a match.
-    expect(check).toEqual({ status: 'mismatch', misspelled: [], missing: [], unexpectedText: [] })
+    expect(check).toEqual({ status: 'mismatch', misspelled: [], missing: [], unexpectedText: [], cutAtEdge: [] })
   })
 
   it('a repeat of a committed word (a map label painted twice) is not unexpected text — staging 04a26a38', async () => {
@@ -61,7 +61,17 @@ describe('checkGraphicWords', () => {
       wordless: false,
       vision: vision('{"verdict":"mismatch","misspelled":[],"missing":[],"unexpected_text":["Accra","European banks","Lagos","torchlight 10"]}'),
     })
-    expect(check).toEqual({ status: 'mismatch', misspelled: [], missing: [], unexpectedText: [] })
+    expect(check).toEqual({ status: 'mismatch', misspelled: [], missing: [], unexpectedText: [], cutAtEdge: [] })
+  })
+
+  it('ENG-733: a line cut at the edge rides beside the verdict and never turns a match into a mismatch', async () => {
+    const check = await checkGraphicWords(await picture(), {
+      expected: ['WHY HIGHER RATES CAN SHRINK TRANSFER BUDGETS'],
+      allowed: ['Myco Sports'],
+      wordless: false,
+      vision: vision('{"verdict":"match","misspelled":[],"missing":[],"unexpected_text":[],"cut_at_edge":["WHY HIGHER RATES"]}'),
+    })
+    expect(check).toEqual({ status: 'match', cutAtEdge: ['WHY HIGHER RATES'] })
   })
 
   it('a "match" that still names a defect is read as a mismatch, never a pass', async () => {
@@ -116,6 +126,8 @@ describe('checkGraphicWords', () => {
     expect(userText).toContain('1. The 67°F rule')
     expect(userText).toContain('2. Core temperature drops 1–2°F')
     expect(userText).toContain('ALLOWED BRAND MARK TEXT (never unexpected): Myco Sports')
+    const [systemText] = (stub as unknown as { mock: { calls: unknown[][] } }).mock.calls[0] as [string]
+    expect(systemText).toContain('"cut_at_edge"')
     expect(options.tag).toBe('graphic.word-check')
     expect(options.temperature).toBe(0)
 
