@@ -75,7 +75,11 @@ function fakeClient(): SupabaseClient {
 
 import { createTurnRecencyState } from '@/lib/agent/agent-tools'
 import { RESEARCH_TOPIC_CALLS_PER_MINUTE, RESEARCH_TOPIC_WINDOW_MS } from '@/lib/ai/research-rate-limit'
-import { createDefaultContentEffectCapabilities } from '../content'
+vi.mock('../../executor', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../executor')>()),
+  clientForAgentEffectHandler: () => fakeClient(),
+}))
+import { createContentEffectHandlers, createDefaultContentEffectCapabilities } from '../content'
 import type { AgentEffectHandlerContext } from '../../executor'
 
 let toolCallSeq = 0
@@ -281,5 +285,67 @@ describe('durable research — the per-operator rate limit (ENG-573 / U12 R24)',
 
     await expect(research('actor-legacy', [], null)).rejects.toThrow(/rate-limited/)
     expect(rpcState.calls).toHaveLength(1)
+  })
+})
+
+describe('ENG-714 — the pasted-link gate on the durable pipeline handler', () => {
+  const ASKED = 'https://example.com/asked-about'
+  function pipelineContext(): AgentEffectHandlerContext {
+    return {
+      ...context('actor-gate-1'),
+      command: {
+        version: 1, taskId: TASK_ID, toolCallId: 'toolu_gate', toolName: 'generate_full_pipeline', toolVersion: 1,
+        operationKey: 'prepare',
+        args: { article_id: 'article-1', lens_id: 'lens-1', format_spec_id: 'spec-1', modality: 'text', format_description: 'a short update' },
+      },
+      operationKey: 'prepare',
+      operation: { id: '80000000-0000-4000-8000-000000000008', operationKey: 'prepare', state: 'claimed', externalId: null },
+      effects: {
+        beginSubmission: vi.fn(async () => undefined), markSubmitted: vi.fn(async () => undefined),
+        markSucceeded: vi.fn(async () => undefined), markFailed: vi.fn(async () => undefined),
+        markCancelled: vi.fn(async () => undefined), finalize: vi.fn(async () => undefined),
+        getPriorCheckpoint: vi.fn(async () => { throw new Error('none') }),
+      } as never,
+    } as unknown as AgentEffectHandlerContext
+  }
+  const caps = () => ({ prepare: vi.fn(async () => ({ runId: 'run-1' })) }) as never
+
+  it('refuses to prepare a piece while a pasted link is still an open question — the same words as the inline gate, before any run row', async () => {
+    seedTurnState([{ url: ASKED, state: 'asked' }])
+    const capabilities = caps()
+    await expect(createContentEffectHandlers(capabilities).generate_full_pipeline!(pipelineContext()))
+      .rejects.toThrow(/not resolved[\s\S]*is this a SOURCE to write from/)
+    expect((capabilities as { prepare: ReturnType<typeof vi.fn> }).prepare).not.toHaveBeenCalled()
+  })
+
+  it('a link that was read does not block — the handler goes on to resolve the article', async () => {
+    seedTurnState([{ url: ASKED, state: 'read' }])
+    const message = await createContentEffectHandlers(caps()).generate_full_pipeline!(pipelineContext()).then(
+      () => 'resolved',
+      (error: Error) => error.message,
+    )
+    expect(message).not.toMatch(/not resolved/)
+  })
+})
+
+describe('ENG-714 — which research failures mark the operator\'s link refused', () => {
+  const LINK = 'https://example.com/pasted'
+  it('an outage is not a fact about the link: the URL stays as it was', async () => {
+    seedTurnState([{ url: LINK, state: 'unresolved' }])
+    researchTopicMock.mockResolvedValue({ ok: false, reason: 'backend_unavailable', error: 'Search is temporarily unavailable' })
+    await research('actor-mark-1', [LINK]).catch(() => undefined)
+    const saved = dbState.saved as { urls?: { urls: Array<{ url: string; state: string }> } } | null
+    const tracked = saved?.urls?.urls.find((u) => u.url === LINK)
+    expect(tracked?.state ?? 'unresolved').not.toBe('refused')
+  })
+
+  it('a pinned read that failed does mark it, with the reason', async () => {
+    seedTurnState([{ url: LINK, state: 'unresolved' }])
+    researchTopicMock.mockResolvedValue({ ok: false, reason: 'pinned_read_failed', error: 'I could not read this link: 403' })
+    await research('actor-mark-2', [LINK]).catch(() => undefined)
+    const saved = dbState.saved as { urls?: { urls: Array<{ url: string; state: string; detail?: string }> } } | null
+    const tracked = saved?.urls?.urls.find((u) => u.url === LINK)
+    expect(tracked?.state).toBe('refused')
+    expect(tracked?.detail).toContain('403')
   })
 })
