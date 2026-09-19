@@ -1151,6 +1151,33 @@ describe('workflow tool adapters', () => {
     expect(String((result as { error: string }).error)).not.toContain('EXECUTION_FAILED:')
   })
 
+  it('ENG-732: an EXECUTION_FAILED refusal reaches the model as the tool answer even when the error lost its FatalError name', async () => {
+    const refusal = 'EXECUTION_FAILED: Variant wrong is not a completed AI + references render of piece out. The editable render of that piece is variant right — call edit_carousel_image again with variant_id "right".'
+    for (const shape of [
+      Object.assign(new Error(refusal), { name: 'Error' }),
+      Object.assign(new Error(`FatalError: ${refusal}`), { name: 'WorkflowRuntimeError' }),
+      { name: 'FatalError', message: refusal },
+    ]) {
+      const sendEffectCommand = vi.fn(async () => { throw shape })
+      const adapters = createWorkflowToolAdapters({
+        task: { id: taskId, workspaceId, actorUserId, conversationId },
+        executeLocalTool: vi.fn(),
+        sendEffectCommand,
+      })
+      const result = await adapters.edit_carousel_image.execute({
+        content_output_id: '10000000-0000-4000-8000-000000000001',
+        variant_id: '90000000-0000-4000-8000-000000000009',
+        slide_number: 1,
+        instruction: 'Make the arrows bigger.',
+        selection: { type: 'bbox', x1: 0, y1: 0, x2: 999, y2: 999 },
+      }, { toolCallId: `edit-refusal-${String(shape.name)}` })
+      expect(result).toEqual({
+        success: false,
+        error: expect.stringMatching(/^Variant wrong is not a completed[\s\S]*variant_id "right"\.$/),
+      })
+    }
+  })
+
   it('returns the saved carousel identity after an exhausted step wrapping EXECUTION_FAILED', async () => {
     const sendEffectCommand = carouselPipelineMock(
       'render-carousel',
