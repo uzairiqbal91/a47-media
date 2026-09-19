@@ -127,7 +127,7 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
       asset: index === 2
         ? {
             assetType: 'typographic_fallback', reasonCode: 'exact_person_photo_unavailable', subjectKind: 'named_person',
-            reasonCodes: ['generated_figure_refused'], figureCheck: { status: 'figure', what: 'silhouette at a podium', confidence: 0.9 },
+            reasonCodes: ['generated_figure_refused'], figureBan: 'piece', figureCheck: { status: 'figure', what: 'silhouette at a podium', confidence: 0.9 },
           }
         : { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' },
     } as CarouselRenderSlide))
@@ -259,6 +259,8 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
     expect(refusedSlide.content_asset).toMatchObject({
       asset_type: 'typographic_fallback',
       reason_codes: ['generated_figure_refused'],
+      // ENG-723 — the record says WHY the ban applied: the deck names a person, this slide did not.
+      figure_ban: 'piece',
       figure_check: { status: 'figure', what: 'silhouette at a podium' },
     })
     // …and the painter for that slide was told the ban.

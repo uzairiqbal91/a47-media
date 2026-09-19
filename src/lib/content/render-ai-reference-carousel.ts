@@ -248,6 +248,8 @@ function contentAssetRecord(slide: CarouselRenderSlide): Record<string, unknown>
     reason_code: slide.asset?.reasonCode,
     ...(slide.asset?.sourceUrl ? { source_url: slide.asset.sourceUrl } : {}),
     ...(slide.asset?.reasonCodes?.length ? { reason_codes: slide.asset.reasonCodes } : {}),
+    // ENG-723 — 'slide' when this slide names the person, 'piece' when only the deck does.
+    ...(slide.asset?.figureBan ? { figure_ban: slide.asset.figureBan } : {}),
     ...(slide.asset?.figureCheck ? { figure_check: slide.asset.figureCheck } : {}),
     // The sentence the panel points the operator at — what was drawn, or how many seconds were left.
     ...(slide.asset?.rationale ? { rationale: slide.asset.rationale } : {}),
