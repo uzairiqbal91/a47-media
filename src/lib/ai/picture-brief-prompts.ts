@@ -23,18 +23,37 @@ export const PICTURE_BRIEF_MAX_WORDS = 45
 export const PICTURE_BRIEF_MAX_ELEMENTS = 8
 
 const briefText = z.string().trim().min(1).max(160)
+export const PICTURE_BRIEF_VISUAL_DIRECTION_MAX_CHARS = 600
+const PICTURE_BRIEF_ANCHOR_MAX_CHARS = 240
 
+/** Clip, never refuse: these strings are read by people and the painter, not painted as words. */
+const clipped = (max: number) => z.string().trim().transform((value) => value.slice(0, max))
+
+/**
+ * The brief's shape. The PAINTED strings (`headline`, `elements[].text`) keep hard caps — a word the
+ * check will look for must be the word the model wrote, whole. Everything else is CLIPPED rather
+ * than refused: `visual_direction` over 600 characters used to fail the whole parse, and the reader
+ * then fell back to the storyboard section — one packed element cut at 160 characters
+ * ("… 2. Remittance fees fell … 3.") — on staging `3716ab71` (828 chars), `082d3bb3` (676) and
+ * prod `f57ede67` (619: the five-step diagram that painted five steps in one element and an
+ * unbriefed badge). The model cannot count characters; a cap on prose it will never see painted
+ * must not discard four good elements. More than eight elements keeps the first eight for the same
+ * reason.
+ */
 export const pictureBriefSchema = z.object({
   /** The picture's title line, or null for a wordless picture. */
   headline: briefText.nullable(),
   /** The facts, steps or labels painted on the picture, each traced to the article. */
-  elements: z.array(z.object({
-    text: briefText,
-    /** A short quote or pointer into the article that supports the element. */
-    anchor: z.string().trim().max(240).optional(),
-  })).max(PICTURE_BRIEF_MAX_ELEMENTS),
+  elements: z.preprocess(
+    (value) => (Array.isArray(value) ? value.slice(0, PICTURE_BRIEF_MAX_ELEMENTS) : value),
+    z.array(z.object({
+      text: briefText,
+      /** A short quote or pointer into the article that supports the element. */
+      anchor: clipped(PICTURE_BRIEF_ANCHOR_MAX_CHARS).optional(),
+    })).max(PICTURE_BRIEF_MAX_ELEMENTS),
+  ),
   /** What the picture looks like: subject, composition, kind (diagram / infographic / cover / …). */
-  visual_direction: z.string().trim().min(1).max(600),
+  visual_direction: clipped(PICTURE_BRIEF_VISUAL_DIRECTION_MAX_CHARS).pipe(z.string().min(1)),
   /** True when the operator asked for no words: headline null and elements empty. */
   wordless: z.boolean(),
 })
@@ -98,10 +117,38 @@ export function readPictureBrief(storyboard: unknown, options: { wordlessAsk?: b
   const visual = typeof section.visual_description === 'string' ? section.visual_description.trim() : ''
   return normalizeBrief({
     headline: headline || null,
-    elements: body ? [{ text: body.slice(0, 160), ...(anchor ? { anchor } : {}) }] : [],
-    visual_direction: (visual || headline || 'A single editorial picture for this story.').slice(0, 600),
+    elements: splitSectionBodyIntoElements(body).map((text) => ({ text, ...(anchor ? { anchor } : {}) })),
+    visual_direction: (visual || headline || 'A single editorial picture for this story.').slice(0, PICTURE_BRIEF_VISUAL_DIRECTION_MAX_CHARS),
     wordless: false,
   }, options)
+}
+
+/**
+ * The fallback's elements: a section body written as "1. … 2. … 3. …" (or one item per line) is one
+ * element per item, each whole — never a 160-character slice that ends mid-fact ("3."). A body
+ * with no such structure is one element, cut at a word boundary.
+ */
+export function splitSectionBodyIntoElements(body: string): string[] {
+  const trimmed = body.trim()
+  if (!trimmed) return []
+  const numbered = trimmed
+    .split(/(?:^|\s)(?=\d{1,2}[.)]\s)/)
+    .map((part) => part.replace(/^\d{1,2}[.)]\s+/, '').trim())
+    .filter((part) => part.length > 0)
+  const lines = numbered.length > 1
+    ? numbered
+    : trimmed.split(/\n+/).map((line) => line.replace(/^[-•*]\s+/, '').trim()).filter((line) => line.length > 0)
+  return lines
+    .slice(0, PICTURE_BRIEF_MAX_ELEMENTS)
+    .map((line) => clipAtWord(line, 160))
+    .filter((line) => line.length > 0)
+}
+
+function clipAtWord(text: string, max: number): string {
+  if (text.length <= max) return text
+  const cut = text.slice(0, max)
+  const lastSpace = cut.lastIndexOf(' ')
+  return (lastSpace > max / 2 ? cut.slice(0, lastSpace) : cut).trim()
 }
 
 /** A wordless ask wins over a brief that still carries words; a brief with no words is wordless. */
