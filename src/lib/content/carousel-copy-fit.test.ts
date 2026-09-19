@@ -493,6 +493,15 @@ describe('ENG-760 — shorten to fit, never drop', () => {
     expect(isCompleteCarouselProse(out.body)).toBe(true)
   })
 
+  it('never cuts inside a name — staging 424fa908 shipped "Safaricom CEO Peter."', () => {
+    const named = shortenCarouselCopyToFit({ headline: 'Deal closed', body: 'Safaricom CEO Peter Ndegwa' }, slots({ maxWords: 6 }, { maxWords: 3 }))
+    expect(named.body).toBe('CEO Peter Ndegwa.')
+    const beforeName = shortenCarouselCopyToFit({ headline: 'Court voids Vodacom Group deal', body: '' }, slots({ maxWords: 3 }, {}))
+    expect(beforeName.headline).toBe('Court voids')
+    const noName = shortenCarouselCopyToFit({ headline: 'Deal closed before the court ruled', body: '' }, slots({ maxWords: 3 }, {}))
+    expect(noName.headline).toBe('Deal closed before')
+  })
+
   it('copy already inside every cap is returned untouched with no changes', () => {
     const out = shortenCarouselCopyToFit({ headline: 'Short and clear', body: 'One sentence.' }, slots({}, {}))
     expect(out).toMatchObject({ headline: 'Short and clear', body: 'One sentence.', changes: [], droppedFigures: [] })
