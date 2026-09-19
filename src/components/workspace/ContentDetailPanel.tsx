@@ -3031,6 +3031,14 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'No usable real photo found',
     detail: 'The researched images did not pass the requirements for use in this slide.',
   },
+  operator_accepted_unverified_photo: {
+    label: 'Photo used on the operator\u2019s say-so',
+    detail: 'The operator asked for real photos, so this source photo was placed although the check could not confirm it shows this exact event (or, with "show the real people", this person on a generic slide). Look at the photo against the slide\u2019s claim before approving.',
+  },
+  source_order_fallback: {
+    label: 'Photo taken in source order',
+    detail: 'The photo matcher failed on this run and the operator asked for real photos, so the sources\u2019 photos were used in the order the research listed them, unmatched. Check each photo sits on the right slide.',
+  },
   vision_matcher_unavailable: {
     label: 'Image matching was unavailable',
     detail: 'The visual matching step could not score the available images for this render.',
