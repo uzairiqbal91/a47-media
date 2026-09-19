@@ -51,7 +51,7 @@ import {
 } from '@/lib/content/carousel-typography-mode'
 import type { CarouselTypographyResolution } from '@/lib/content/carousel-typography-resolution'
 import { DEFAULT_CAROUSEL_RENDER_METHOD } from '@/lib/content/format-intent'
-import { variantCanvasAspect } from '@/lib/content/graphic-canvas'
+import { variantCanvasAspect } from '@/lib/content/variant-canvas'
 import {
   CAROUSEL_EXPORT_BLOCKING_ISSUES,
   type CarouselExportSlideIssue,

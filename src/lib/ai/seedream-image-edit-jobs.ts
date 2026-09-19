@@ -8,7 +8,8 @@ import {
   type SeedreamBoundingBoxSelection,
   type SeedreamEditSelection,
 } from '@/lib/content/carousel-seedream-edit'
-import { readVariantCanvas, seedreamSizeFor } from '@/lib/content/graphic-canvas'
+import { seedreamSizeFor } from '@/lib/content/graphic-canvas'
+import { readVariantCanvas } from '@/lib/content/variant-canvas'
 import { dispatchSeedreamImageEditSafely } from './seedream-image-edit-dispatch'
 import { assertSeedreamLayerRuntimeSafe } from './seedream-layer-runtime'
 import { requireSeedreamTargetedEditApiKey } from './seedream-targeted-edit'

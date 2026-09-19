@@ -13,7 +13,7 @@ import {
   mapCarouselRenderVariant,
   type CarouselRenderVariant,
 } from '@/lib/content/carousel-render-variants'
-import { readVariantCanvas } from '@/lib/content/graphic-canvas'
+import { readVariantCanvas } from '@/lib/content/variant-canvas'
 import { safeFetch } from '@/lib/net/safe-fetch'
 
 const PROMPT_VERSION = 'carousel-seedream-edit-v1'

@@ -60,25 +60,4 @@ export function seedreamSizeFor(canvas: GraphicCanvas): string {
   return `${canvas.width}x${canvas.height}`
 }
 
-/**
- * The canvas a finished variant was painted on, read back from its `render_metadata`
- * (`width`/`height`, written by every renderer since ENG-711). Rows older than that, and any
- * carousel, are 1080x1350.
- */
-export function readVariantCanvas(renderMetadata: Record<string, unknown> | null | undefined): GraphicCanvas {
-  const width = renderMetadata?.width
-  const height = renderMetadata?.height
-  if (
-    typeof width === 'number' && Number.isInteger(width) && width > 0
-    && typeof height === 'number' && Number.isInteger(height) && height > 0
-  ) {
-    return { width, height }
-  }
-  return graphicCanvasFor(DEFAULT_GRAPHIC_ASPECT_RATIO)
-}
-
-/** A CSS `aspect-ratio` value for a variant's canvas ("1080 / 1350"). */
-export function variantCanvasAspect(renderMetadata: Record<string, unknown> | null | undefined): string {
-  const canvas = readVariantCanvas(renderMetadata)
-  return `${canvas.width} / ${canvas.height}`
-}
+export { readVariantCanvas, variantCanvasAspect, type VariantCanvas } from '@/lib/content/variant-canvas'
