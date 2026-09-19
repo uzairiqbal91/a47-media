@@ -1917,6 +1917,7 @@ async function saveSlideUrls(
       generation_model: slide.asset.generationModel,
       generation_prompt: slide.asset.generationPrompt,
       fell_back_from: slide.asset.fellBackFrom,
+      figure_ban: slide.asset.figureBan,
       figure_check: slide.asset.figureCheck,
       subject_kind: slide.asset.subjectKind,
       style_archetype_id: slide.styleArchetypeId,
