@@ -294,7 +294,12 @@ Return:
       throw new Error(`matcher hit the token cap (${CAROUSEL_IMAGE_MATCHER_MAX_TOKENS}) before finishing its JSON`)
     }
     const raw = completion.content
-    const parsed = responseSchema.safeParse(parseAIResponse(raw))
+    // In JSON mode Gemini sometimes answers with the candidates ARRAY itself rather than the
+    // `{"candidates": [...]}` wrapper the prompt shows (staging 5ff3513e: "expected object,
+    // received array"). The array is the whole answer; wrap it rather than throw the deck's photos
+    // away over the envelope.
+    const replyValue = parseAIResponse(raw)
+    const parsed = responseSchema.safeParse(Array.isArray(replyValue) ? { candidates: replyValue } : replyValue)
     if (!parsed.success) {
       const issue = parsed.error.issues[0]
       const where = issue ? `${issue.path.join('.') || '(root)'}: ${issue.message}` : 'unparseable'
