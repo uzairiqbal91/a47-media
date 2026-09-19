@@ -238,6 +238,8 @@ interface CarouselLayoutMetric {
   }
   /** ENG-759 — the slots that needed a legibility panel behind them ('headline' | 'body'). */
   legibilityPanels?: string[]
+  /** ENG-757 C — the photo credit drawn on the slide, verbatim. */
+  photoCredit?: string
 }
 
 function workspaceProvenance(font: WorkspaceResolvedFont): CarouselFontProvenance {
@@ -558,6 +560,23 @@ export function sourceOrderAssignments(params: {
   return assignments
 }
 
+/** The id prefix of a photo the web photo search found (not a cited source). */
+export const WEB_PHOTO_ID_PREFIX = 'visual-search-image-'
+/** The slide-level review note for a web-found photo placed on a slide (ENG-757 C). */
+export const WEB_PHOTO_PLACED = 'web_photo_placed'
+/** The review note for a web photo admitted past a gate refusal the operator's default allows. */
+export const UNVERIFIED_WEB_PHOTO_ADMITTED = 'unverified_web_photo_admitted'
+
+export function isWebPhotoCandidate(candidate: Pick<CarouselImageCandidate, 'id'>): boolean {
+  return candidate.id.startsWith(WEB_PHOTO_ID_PREFIX)
+}
+
+/** The credit line drawn on a slide for a web-found photo: the publisher host, never the page title. */
+export function webPhotoCreditLine(candidate: Pick<CarouselImageCandidate, 'outlet' | 'sourceUrl'>): string {
+  const host = candidate.outlet ?? (() => { try { return new URL(candidate.sourceUrl).hostname } catch { return '' } })()
+  return `Photo: ${host.replace(/^www\./, '') || 'web'}`
+}
+
 /** The id prefix of a photo the operator handed the deck (`slide_photos`). */
 export const OPERATOR_PHOTO_ID_PREFIX = 'operator-photo-'
 /** The slide-level review note for a photo the operator supplied and vouched for. */
@@ -652,11 +671,22 @@ export function relaxGateForPhotoPolicy(params: {
   candidates: CarouselImageCandidate[]
   requirements: CarouselSubjectRequirement[]
   policy: CarouselPhotoPolicy
+  /**
+   * ENG-757 C — relax the gate for THESE candidates only (the web photo search's rows, by Andre's
+   * 20 Sept default); every other candidate still needs a gate pass. Omitted = every candidate.
+   */
+  relaxOnly?: (candidate: CarouselImageCandidate) => boolean
+  /** The review note stamped on an admitted photo. Defaults to the operator-policy note. */
+  admittedCode?: string
 }): CarouselImageAssignment[] {
   const relaxable = new Set(
     params.policy === 'real_photos_with_people'
       ? ['exact_event_not_confirmed', 'depicts_unverified_person']
       : ['exact_event_not_confirmed'],
+  )
+  const admittedCode = params.admittedCode ?? OPERATOR_ACCEPTED_UNVERIFIED_PHOTO
+  const relaxableCandidate = new Set(
+    params.candidates.filter((candidate) => !params.relaxOnly || params.relaxOnly(candidate)).map((candidate) => candidate.id),
   )
   const requirementByPosition = new Map(params.requirements.map((requirement) => [requirement.position, requirement]))
   const gateByPair = new Map(params.match.gateResults.map((gate) => [`${gate.slidePosition}:${gate.candidateId}`, gate]))
@@ -668,11 +698,12 @@ export function relaxGateForPhotoPolicy(params: {
       continue
     }
     if (requirementByPosition.get(score.slidePosition)?.kind === 'named_person') continue
+    if (!relaxableCandidate.has(score.candidateId)) continue
     if (score.totalScore < PHOTO_POLICY_MIN_SCORE) continue
     if (!gate.reasonCodes.every((code) => relaxable.has(code))) continue
     eligible.push({
       ...score,
-      reasonCodes: Array.from(new Set([...score.reasonCodes, OPERATOR_ACCEPTED_UNVERIFIED_PHOTO])),
+      reasonCodes: Array.from(new Set([...score.reasonCodes, admittedCode])),
     })
   }
   const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
@@ -993,16 +1024,23 @@ async function resolveRealAsset(
   const raw = await fetchUsableSourcePhoto(assignment.candidate.imageUrl)
   if (!raw) return null
   const png = await sharp(raw).png().toBuffer()
+  // ENG-757 C — a web-found photo is named as such on the record, credited by host, and flagged.
+  const web = isWebPhotoCandidate(assignment.candidate)
   return {
     resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
     asset: {
       assetType: 'real_photo',
-      reasonCode: matcherUnavailable ? 'vision_matcher_unavailable' : 'verified_source_relevant_image',
+      reasonCode: matcherUnavailable
+        ? 'vision_matcher_unavailable'
+        : web ? 'web_search_relevant_image' : 'verified_source_relevant_image',
       sourceUrl: assignment.candidate.sourceUrl,
-      credit: assignment.candidate.sourceName,
+      credit: web ? webPhotoCreditLine(assignment.candidate) : assignment.candidate.sourceName,
       candidateId: assignment.candidate.id,
       matchScore: matcherUnavailable ? undefined : assignment.totalScore,
-      reasonCodes: matcherUnavailable ? ['source_order_fallback'] : assignment.reasonCodes,
+      reasonCodes: [
+        ...(web ? [WEB_PHOTO_PLACED] : []),
+        ...(matcherUnavailable ? ['source_order_fallback'] : assignment.reasonCodes),
+      ],
       rationale: matcherUnavailable
         ? 'Vision matching was unavailable; preserved verified research-source order.'
         : assignment.rationale,
@@ -1500,6 +1538,10 @@ export async function loadHtmlCarouselContext(
     candidates: realImageCandidates,
   })
   const operatorTakenSlides = new Set(operatorAssignments.map((assignment) => assignment.slidePosition))
+  // ENG-757 C (Andre, 20 Sept): a web-found photo may go on a client's slide by default — an
+  // unconfirmed event, or an unverified person on a GENERIC slide — flagged for review. A named-
+  // person slide still needs the identity check; the operator's own policy widens this to every
+  // candidate as before.
   const automaticAssignments = imageMatch.status === 'matched'
     ? (photoPolicy
         ? relaxGateForPhotoPolicy({
@@ -1509,7 +1551,15 @@ export async function loadHtmlCarouselContext(
             requirements: subjectRequirements,
             policy: photoPolicy,
           })
-        : imageMatch.assignments)
+        : relaxGateForPhotoPolicy({
+            match: imageMatch,
+            slides: matchSlides,
+            candidates: realImageCandidates,
+            requirements: subjectRequirements,
+            policy: 'real_photos_with_people',
+            relaxOnly: isWebPhotoCandidate,
+            admittedCode: UNVERIFIED_WEB_PHOTO_ADMITTED,
+          }))
     : photoPolicy
       ? sourceOrderAssignments({
           slides: matchSlides,
@@ -1960,6 +2010,10 @@ export async function composeHtmlFallbackSlide(params: {
     logo,
     referenceLayout,
     safeArea: copySlots.safeArea,
+    // ENG-757 C — a web-found photo is credited on the slide (Andre, 20 Sept).
+    ...(slide.asset.reasonCode === 'web_search_relevant_image' && slide.asset.credit
+      ? { photoCredit: slide.asset.credit }
+      : {}),
   })
 }
 
@@ -2181,6 +2235,7 @@ export async function renderHtmlCarouselForRun(
           ...(compose.metrics.colorsUsed.headlinePanel ? ['headline'] : []),
           ...(compose.metrics.colorsUsed.bodyPanel ? ['body'] : []),
         ],
+        ...(compose.metrics.photoCredit ? { photoCredit: compose.metrics.photoCredit } : {}),
       }
       const stamp = Date.now()
       // U4 contract: persist the CLEAN background beside the composite so the Canva export ships a
