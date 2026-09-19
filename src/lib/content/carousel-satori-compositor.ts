@@ -90,6 +90,26 @@ export interface LegibilityPanel {
 export const LEGIBILITY_PANEL_OPACITY = 0.72
 const LEGIBILITY_PANEL_PAD_PX = 28
 
+/**
+ * The panel hugs the PAINTED lines, not the slot box: on staging b209f40e the slot was a tall box
+ * the copy filled two lines of, and a slot-sized panel covered the face the operator wanted shown;
+ * on the next slide the copy ran past the slot and out of the panel. `above` reserves room for an
+ * eyebrow drawn over the headline's first line.
+ */
+function paintedExtent(params: {
+  box: { x: number; y: number; w: number; h: number }
+  lines: number
+  sizePx: number
+  lineHeight: number
+  verticalAlign: string
+  above?: number
+}): { x: number; y: number; w: number; h: number } {
+  const first = firstBaseline(params.box.y, params.box.h, params.sizePx, params.lineHeight, params.lines, params.verticalAlign)
+  const top = Math.round(first - params.sizePx * 0.86) - (params.above ?? 0)
+  const stack = (params.lines - 1) * Math.round(params.sizePx * params.lineHeight) + Math.round(params.sizePx * 1.16)
+  return { x: params.box.x, y: top, w: params.box.w, h: stack + (params.above ?? 0) }
+}
+
 function legibilityPanelFor(params: {
   slot: 'headline' | 'body'
   contrast: number
@@ -506,8 +526,6 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     },
   }
   const panels: LegibilityPanel[] = []
-  // ENG-759 — the brand end card: body-only copy at headline scale, never a whisper.
-  const isEndCard = params.slide.styleArchetypeRole === 'close_cta'
 
   const headlineText = (params.slide.headline ?? '').trim()
   if (headlineText && params.headlineSlot.presence !== 'forbidden') {
@@ -533,8 +551,14 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
       fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', theme.accent],
       minimumContrast: 3,
     })
+    const fontFamily = uploadedFace ?? carouselFamilyFor(family)
+    const text = archetype.headingUppercase ? headlineText.toUpperCase() : headlineText
+    const layout = layoutSlot(text, maxLinesAllowed, box.w, sizeBase, weight)
+    const eyebrowAbove = (params.slide.eyebrow ?? '').trim() ? Math.round((params.safeArea?.slots.eyebrow?.typography.sizePx ?? 23) * 1.6) : 0
     const headlinePanel = legibilityPanelFor({
-      slot: 'headline', contrast: resolvedColor.contrast, minimum: 3, box, canvas: { width, height }, color: theme.background,
+      slot: 'headline', contrast: resolvedColor.contrast, minimum: 3,
+      box: paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign, above: eyebrowAbove }),
+      canvas: { width, height }, color: theme.background,
     })
     if (headlinePanel) {
       panels.push(headlinePanel)
@@ -554,9 +578,6 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     })
     const color = resolvedColor.color
     const emphasisColor = resolvedEmphasis.color
-    const fontFamily = uploadedFace ?? carouselFamilyFor(family)
-    const text = archetype.headingUppercase ? headlineText.toUpperCase() : headlineText
-    const layout = layoutSlot(text, maxLinesAllowed, box.w, sizeBase, weight)
     const anchor = anchorX(slot, box)
     metrics.fontsUsed.headline = fontFamily
     const phrase = (params.slide.highlightPhrase ?? '').trim()
@@ -649,9 +670,11 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     const box = slotBoxPx(resolved?.box ?? slot.box, width, height)
     const maxLinesAllowed = resolved?.budget.maxLines ?? slot.maxLines
     const weight = slot.typography?.weight ?? archetype.bodyWeight
-    const sizeBase = isEndCard && !headlineText
-      ? Math.max(slot.typography?.sizePx ?? 34, Math.round(archetype.headingSizePx * 0.9))
-      : slot.typography?.sizePx ?? 34
+    // ENG-759 — the end card's line is NOT set at headline scale after all: on staging b209f40e the
+    // reference's closing slot is one 35-character line, and the larger type shrank past the 0.7×
+    // floor and FAILED the slide (`copy_fit_exhausted`). The mark carries the end card; the line
+    // keeps the reference's own size.
+    const sizeBase = slot.typography?.sizePx ?? 34
     const lineHeight = slot.typography?.lineHeight ?? 1.35
     const requestedColor = slot.colorSemantics?.baseColor ?? slot.typography?.color ?? theme.foreground
     const sampledBackgrounds = await sampleBackgroundColors(
@@ -666,8 +689,11 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
       fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', theme.accent],
       minimumContrast: 4.5,
     })
+    const layout = layoutSlot(bodyText, maxLinesAllowed, box.w, sizeBase, weight)
     const bodyPanel = legibilityPanelFor({
-      slot: 'body', contrast: resolvedColor.contrast, minimum: 4.5, box, canvas: { width, height }, color: theme.background,
+      slot: 'body', contrast: resolvedColor.contrast, minimum: 4.5,
+      box: paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign }),
+      canvas: { width, height }, color: theme.background,
     })
     if (bodyPanel) {
       panels.push(bodyPanel)
@@ -681,7 +707,6 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     }
     const color = resolvedColor.color
     const bodyFamily = carouselFamilyFor(slot.typography?.family ?? 'sans')
-    const layout = layoutSlot(bodyText, maxLinesAllowed, box.w, sizeBase, weight)
     const anchor = anchorX(slot, box)
     metrics.fontsUsed.body = bodyFamily
     metrics.colorsUsed.bodyRequested = requestedColor

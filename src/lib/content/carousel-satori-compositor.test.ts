@@ -396,6 +396,17 @@ describe('ENG-759 — legibility panel and end card', () => {
     expect(result.metrics.colorsUsed.bodyPanel).toBe(true)
     expect(result.metrics.colorsUsed.headlineContrast!).toBeGreaterThanOrEqual(3)
     expect(result.metrics.colorsUsed.bodyContrast!).toBeGreaterThanOrEqual(4.5)
+    // The panel hugs the painted lines, not the slot: a short headline in a tall slot gets a panel
+    // far shorter than the slot (on staging a slot-sized panel covered the face the operator asked for).
+    const tallSlot = slot({ box: { x: 0.08, y: 0.4, width: 0.84, height: 0.42 } })
+    const laidOut = await layoutSatoriSlideText({
+      slide: { headline: 'Pardon hinges on the fine', body: 'The conditional pardon sets a precedent.' },
+      archetype: noScrim, headlineSlot: tallSlot, bodySlot: slot({ box: { x: 0.08, y: 0.84, width: 0.84, height: 0.12 } }),
+      theme: paleTheme, width: W, height: H, background: await busyPhoto(),
+    })
+    const headlinePanel = laidOut.panels.find((panel) => panel.slot === 'headline')!
+    expect(headlinePanel.height).toBeLessThan(Math.round(H * 0.42 * 0.75))
+    expect(headlinePanel.height).toBeGreaterThan(laidOut.metrics.headline!.fontSizePx)
   })
 
   it('text that already reads gets no panel', async () => {
@@ -408,17 +419,13 @@ describe('ENG-759 — legibility panel and end card', () => {
     expect(result.metrics.colorsUsed.bodyPanel).toBe(false)
   })
 
-  it('a body-only brand end card sets its line at headline scale', async () => {
-    const small = await composeSatoriCarouselSlide({
-      slide: { headline: '', body: 'House arrest until 2028' },
-      archetype: noScrim, headlineSlot: slot({ presence: 'forbidden' }), bodySlot: slot({ box: { x: 0.1, y: 0.45, width: 0.8, height: 0.2 }, typography: { sizePx: 22 } as never }),
-      theme, width: W, height: H,
-    })
+  it('a body-only brand end card keeps the reference line size — the larger type failed the slide on staging b209f40e', async () => {
     const endCard = await composeSatoriCarouselSlide({
       slide: { headline: '', body: 'House arrest until 2028', styleArchetypeRole: 'close_cta' },
       archetype: noScrim, headlineSlot: slot({ presence: 'forbidden' }), bodySlot: slot({ box: { x: 0.1, y: 0.45, width: 0.8, height: 0.2 }, typography: { sizePx: 22 } as never }),
       theme, width: W, height: H,
     })
-    expect(endCard.metrics.body!.fontSizePx).toBeGreaterThan(small.metrics.body!.fontSizePx)
+    expect(endCard.metrics.body!.fontSizePx).toBeLessThanOrEqual(22)
+    expect(endCard.metrics.body!.fitScale).toBe(1)
   })
 })
