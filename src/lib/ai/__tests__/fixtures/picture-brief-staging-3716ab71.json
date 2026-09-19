@@ -1,0 +1,35 @@
+{
+  "graphic_structure": {
+    "picture_brief": {
+      "elements": [
+        {
+          "text": "Payment border + identity border",
+          "anchor": "Vera Songwe described intra-African trade as constrained by the payment border and identity border."
+        },
+        {
+          "text": "Remittance fees: around 9% → under 3%",
+          "anchor": "Cross-border remittance fees dropped from around nine percent to under three percent."
+        },
+        {
+          "text": "eKYC onboarding costs: −90%",
+          "anchor": "Digital identity reforms cut eKYC onboarding costs by 90 percent."
+        },
+        {
+          "text": "Ghana-Rwanda link; implementation varies by country",
+          "anchor": "Ghana and Rwanda agreed to link national payment systems; assessments state the pace varies by country."
+        }
+      ],
+      "headline": "AfCFTA: two borders, partial integration",
+      "wordless": false,
+      "visual_direction": "A square, editorial data infographic on an off-white background with deep charcoal type, muted teal system lines, and restrained amber highlights for numeric changes. Put the headline at top left. Below it, arrange three horizontal operational rows divided by thin charcoal rules. In the first row, show a line payment-route icon on the left and a line identity-card/check icon on the right, paired with the first element. In the second row, show the two percentage reductions as large typographic figures with small downward arrows. In the third row, show a simple Ghana-to-Rwanda connection line leading into a partially connected abstract continental node network, with visible gaps. Put the supplied Torchlight 10 logo lockup at bottom right. No people, faces, source labels, extra captions, or decorative geographic detail."
+    },
+    "slides_or_sections": [
+      {
+        "headline": "AfCFTA: two borders, partial integration",
+        "body_text": "1. Payment routing and identity verification were separate cross-border constraints. 2. Remittance fees fell from around 9% to under 3%; eKYC costs fell 90%. 3. Ghana-Rwanda arrangements and corridor pilots exist; implementation varies by country.",
+        "article_anchor": "Overview; Key Findings; Infrastructure integration; Outlook",
+        "visual_description": "Single-frame operational infographic. A top title sits above three numbered horizontal fact rows. Row one uses a payment-route icon and an identity-card icon separated by a vertical divider. Row two uses a large downward fee arrow and a verification-check icon as the dominant visual. Row three uses a Ghana-to-Rwanda connection line that ends at a segmented continental network, indicating limited rather than universal implementation. Place the Torchlight 10 logo in the bottom-right corner."
+      }
+    ]
+  }
+}
