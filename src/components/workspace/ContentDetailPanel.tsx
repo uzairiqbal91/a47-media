@@ -3031,6 +3031,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'No usable real photo found',
     detail: 'The researched images did not pass the requirements for use in this slide.',
   },
+  legibility_panel_added: {
+    label: 'Panel drawn behind the text',
+    detail: 'The photo under this slot left no text colour readable, so the renderer drew a brand-coloured panel behind the words. Check it sits well on the picture.',
+  },
   operator_accepted_unverified_photo: {
     label: 'Photo used on the operator\u2019s say-so',
     detail: 'The operator asked for real photos, so this source photo was placed although the check could not confirm it shows this exact event (or, with "show the real people", this person on a generic slide). Look at the photo against the slide\u2019s claim before approving.',

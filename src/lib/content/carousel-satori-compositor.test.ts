@@ -374,3 +374,51 @@ describe('safe-area enforcement (ENG-416)', () => {
     expect(result.metrics.headline).toBeNull()
   })
 })
+
+describe('ENG-759 — legibility panel and end card', () => {
+  // A photo with both bright and dark ground under the text box — a face against a wall — so no
+  // single colour reads across the sampled region: white fails on the bright half, black on the dark.
+  const busyPhoto = () => sharp(Buffer.from(
+    `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">` +
+    `<rect width="${W}" height="${H}" fill="#f2efe8"/>` +
+    `<rect x="${Math.round(W * 0.5)}" y="0" width="${Math.round(W * 0.5)}" height="${H}" fill="#14171b"/></svg>`,
+  )).png().toBuffer()
+  const noScrim = { ...archetype, gradientOpacity: 0 } as unknown as CarouselSlideArchetype
+  const paleTheme = { background: '#eef2f6', foreground: '#ffffff', accent: '#4fd1b5' }
+
+  it('text over a photo that is bright on one side and dark on the other gets a panel and a colour that reads', async () => {
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: 'Pardon hinges on RM50 million fine payment', body: 'The conditional pardon sets a precedent.' },
+      archetype: noScrim, headlineSlot: slot(), bodySlot: slot({ box: { x: 0.08, y: 0.84, width: 0.84, height: 0.12 } }),
+      theme: paleTheme, width: W, height: H, background: await busyPhoto(),
+    })
+    expect(result.metrics.colorsUsed.headlinePanel).toBe(true)
+    expect(result.metrics.colorsUsed.bodyPanel).toBe(true)
+    expect(result.metrics.colorsUsed.headlineContrast!).toBeGreaterThanOrEqual(3)
+    expect(result.metrics.colorsUsed.bodyContrast!).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('text that already reads gets no panel', async () => {
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: 'Why Gold Rises', body: 'A five-decade inverse relationship.' },
+      archetype: noScrim, headlineSlot: slot(), bodySlot: slot({ box: { x: 0.08, y: 0.84, width: 0.84, height: 0.12 } }),
+      theme, width: W, height: H,
+    })
+    expect(result.metrics.colorsUsed.headlinePanel).toBe(false)
+    expect(result.metrics.colorsUsed.bodyPanel).toBe(false)
+  })
+
+  it('a body-only brand end card sets its line at headline scale', async () => {
+    const small = await composeSatoriCarouselSlide({
+      slide: { headline: '', body: 'House arrest until 2028' },
+      archetype: noScrim, headlineSlot: slot({ presence: 'forbidden' }), bodySlot: slot({ box: { x: 0.1, y: 0.45, width: 0.8, height: 0.2 }, typography: { sizePx: 22 } as never }),
+      theme, width: W, height: H,
+    })
+    const endCard = await composeSatoriCarouselSlide({
+      slide: { headline: '', body: 'House arrest until 2028', styleArchetypeRole: 'close_cta' },
+      archetype: noScrim, headlineSlot: slot({ presence: 'forbidden' }), bodySlot: slot({ box: { x: 0.1, y: 0.45, width: 0.8, height: 0.2 }, typography: { sizePx: 22 } as never }),
+      theme, width: W, height: H,
+    })
+    expect(endCard.metrics.body!.fontSizePx).toBeGreaterThan(small.metrics.body!.fontSizePx)
+  })
+})

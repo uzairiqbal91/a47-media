@@ -236,6 +236,8 @@ interface CarouselLayoutMetric {
     headlineEmphasis: string | null
     bodyBase: string | null
   }
+  /** ENG-759 — the slots that needed a legibility panel behind them ('headline' | 'body'). */
+  legibilityPanels?: string[]
 }
 
 function workspaceProvenance(font: WorkspaceResolvedFont): CarouselFontProvenance {
@@ -1868,6 +1870,7 @@ export async function renderHtmlCarouselForRun(
           body: slide.body,
           highlightPhrase: slide.highlightPhrase,
           eyebrow: slide.eyebrow,
+          styleArchetypeRole: slide.styleArchetypeRole,
         },
         archetype: copySlots.archetype,
         headlineSlot: copySlots.headline,
@@ -2003,6 +2006,11 @@ export async function renderHtmlCarouselForRun(
         fontsUsed: compose.metrics.fontsUsed,
         uploadedFont: compose.metrics.uploadedFont,
         colorsUsed: compose.metrics.colorsUsed,
+        // ENG-759 — which slots needed a panel behind them; the QA snapshot turns it into a review note.
+        legibilityPanels: [
+          ...(compose.metrics.colorsUsed.headlinePanel ? ['headline'] : []),
+          ...(compose.metrics.colorsUsed.bodyPanel ? ['body'] : []),
+        ],
       }
       const stamp = Date.now()
       // U4 contract: persist the CLEAN background beside the composite so the Canva export ships a
