@@ -1,0 +1,60 @@
+/**
+ * ENG-708 (PR C) — a targeted edit is queued at the picture's own size.
+ *
+ * A 1:1 Graphic edited at the carousel's 1080x1350 comes back as a centre-cropped 4:5 of itself.
+ * The size read from the source variant's `render_metadata` goes to the queue; a carousel slide
+ * (no shape recorded, or 1080x1350) queues exactly as before.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('@/lib/ai/seedream-layer-runtime', () => ({ assertSeedreamLayerRuntimeSafe: () => undefined }))
+vi.mock('@/lib/ai/seedream-targeted-edit', () => ({ requireSeedreamTargetedEditApiKey: () => undefined }))
+vi.mock('@/lib/ai/seedream-image-edit-dispatch', () => ({ dispatchSeedreamImageEditSafely: vi.fn(async () => undefined) }))
+
+import { queueCarouselSeedreamImageEdit } from '@/lib/ai/seedream-image-edit-jobs'
+
+function clientWith(variant: Record<string, unknown> | null) {
+  const rpc = vi.fn(async () => ({ data: [{ id: 'job-1', status: 'queued', created_at: 'now', reused: false }], error: null }))
+  const query = {
+    select: vi.fn(() => query),
+    eq: vi.fn(() => query),
+    in: vi.fn(() => query),
+    maybeSingle: vi.fn(async () => ({ data: variant, error: null })),
+  }
+  const client = { from: vi.fn(() => query), rpc }
+  return { client, rpc }
+}
+
+const base = {
+  publisherId: 'pub-1',
+  workspaceId: 'ws-1',
+  contentOutputId: 'out-1',
+  sourceVariantId: 'var-1',
+  slideNumber: 1,
+  instruction: 'make the arrows bigger',
+  selection: { type: 'bbox' as const, x1: 0, y1: 0, x2: 999, y2: 999 },
+  protectedAreas: [],
+  requestKey: '11111111-1111-4111-8111-111111111111',
+}
+
+describe('queueCarouselSeedreamImageEdit size', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('a square Graphic queues at 1080x1080', async () => {
+    const { client, rpc } = clientWith({
+      id: 'var-1', image_urls: ['https://x/slide-1.png'], status: 'needs_review', method: 'ai_reference',
+      render_metadata: { graphic: true, width: 1080, height: 1080, aspect_ratio: '1:1' },
+    })
+    await queueCarouselSeedreamImageEdit({ ...base, client: client as never })
+    expect(rpc).toHaveBeenCalledWith('queue_seedream_image_edit', expect.objectContaining({ p_size: '1080x1080' }))
+  })
+
+  it('a carousel slide with no recorded shape queues at 1080x1350, as before', async () => {
+    const { client, rpc } = clientWith({
+      id: 'var-1', image_urls: ['https://x/slide-1.png'], status: 'needs_review', method: 'ai_reference',
+      render_metadata: { renderer: 'ai_reference' },
+    })
+    await queueCarouselSeedreamImageEdit({ ...base, client: client as never })
+    expect(rpc).toHaveBeenCalledWith('queue_seedream_image_edit', expect.objectContaining({ p_size: '1080x1350' }))
+  })
+})

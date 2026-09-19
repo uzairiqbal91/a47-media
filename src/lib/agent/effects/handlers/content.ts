@@ -747,8 +747,7 @@ async function prepareInputFromArgs(
   const carouselRenderMethod = isCarouselRenderedModality(modality)
     ? DEFAULT_CAROUSEL_RENDER_METHOD
     : undefined
-  // ENG-708 — a Graphic's shape. Stored from the first Graphic onwards; only 4:5 renders until the
-  // shape work lands, so the value is a record of the ask, not yet a switch.
+  // ENG-708 — a Graphic's shape (`graphic-canvas.ts` turns it into the painted canvas).
   const aspectRatio = modality === 'image'
     ? (isGraphicAspectRatio(args.aspect_ratio) ? args.aspect_ratio : DEFAULT_GRAPHIC_ASPECT_RATIO)
     : undefined

@@ -8,6 +8,7 @@ import {
   type SeedreamBoundingBoxSelection,
   type SeedreamEditSelection,
 } from '@/lib/content/carousel-seedream-edit'
+import { readVariantCanvas, seedreamSizeFor } from '@/lib/content/graphic-canvas'
 import { dispatchSeedreamImageEditSafely } from './seedream-image-edit-dispatch'
 import { assertSeedreamLayerRuntimeSafe } from './seedream-layer-runtime'
 import { requireSeedreamTargetedEditApiKey } from './seedream-targeted-edit'
@@ -31,7 +32,7 @@ export async function queueCarouselSeedreamImageEdit(input: {
   const selection = seedreamEditSelectionSchema.parse(input.selection)
   const protectedAreas = input.protectedAreas.map(area => seedreamBoundingBoxSelectionSchema.parse(area))
   const { data: variant, error } = await input.client.from('content_render_variants')
-    .select('id,image_urls,status,method')
+    .select('id,image_urls,status,method,render_metadata')
     .eq('id', input.sourceVariantId)
     .eq('content_output_id', input.contentOutputId)
     .eq('client_workspace_id', input.workspaceId)
@@ -54,7 +55,9 @@ export async function queueCarouselSeedreamImageEdit(input: {
     p_instruction: input.instruction.trim(),
     p_selection: selection,
     p_protected_areas: protectedAreas,
-    p_size: '1080x1350',
+    // ENG-708 — the size is the picture's own canvas: a 1:1 or 9:16 Graphic edited at 1080x1350
+    // would come back as a centre-cropped 4:5 of itself. Carousel slides read 1080x1350 as before.
+    p_size: seedreamSizeFor(readVariantCanvas(variant.render_metadata as Record<string, unknown> | null)),
     p_request_key: input.requestKey,
   })
   if (queueError) throw new Error(queueError.message)

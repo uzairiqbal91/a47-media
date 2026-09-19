@@ -61,17 +61,20 @@ import {
   WORD_CHECK_TIMEOUT_MS,
   type GraphicWordCheck,
 } from '@/lib/content/graphic-word-check'
+import { readFormatIntent } from '@/lib/content/format-intent'
 import {
-  cropPxFor,
-  HEIGHT,
+  graphicAspectRatioFrom,
+  graphicCanvasFor,
+  graphicCropPxFor,
+  graphicProviderCanvasFor,
+  seedreamSizeFor,
+} from '@/lib/content/graphic-canvas'
+import {
   normalizePaintedSlide,
   paintedTextReasonCodes,
-  providerCanvasFor,
-  WIDTH,
   type RenderAiReferenceCarouselResult,
 } from '@/lib/content/render-ai-reference-carousel'
 import { loadHtmlCarouselContext } from '@/lib/content/render-html-carousel'
-import { GPT_IMAGE_PROVIDER_ASPECT } from '@/lib/content/carousel-safe-areas'
 
 /** How many paints a Graphic may spend: the first, and one redraw when the words came out wrong. */
 export const GRAPHIC_MAX_PAINT_ATTEMPTS = 2
@@ -142,17 +145,19 @@ export async function renderGraphicForRun(params: {
   if (!slide) {
     return { ok: false, rendered: 0, total: 1, imageUrls: [], error: 'Graphic has no slide row' }
   }
-  const workspaceId = params.expectedWorkspaceId ?? await (async () => {
-    const { data } = await params.serviceClient
-      .from('runs')
-      .select('client_workspace_id')
-      .eq('id', params.runId)
-      .single()
-    return (data as { client_workspace_id?: string | null } | null)?.client_workspace_id ?? null
-  })()
+  const { data: runRow } = await params.serviceClient
+    .from('runs')
+    .select('client_workspace_id, metadata')
+    .eq('id', params.runId)
+    .single()
+  const run = runRow as { client_workspace_id?: string | null; metadata?: unknown } | null
+  const workspaceId = params.expectedWorkspaceId ?? run?.client_workspace_id ?? null
   if (!workspaceId) {
     return { ok: false, rendered: 0, total: 1, imageUrls: [], error: 'Workspace is required' }
   }
+  // ENG-708 — the shape the ask named (default 4:5) decides the canvas everything below is measured on.
+  const aspectRatio = graphicAspectRatioFrom(readFormatIntent(run?.metadata)?.aspectRatio)
+  const canvas = graphicCanvasFor(aspectRatio)
 
   const requestedModel = params.imageModel ?? DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL
   const variant = await createCarouselRenderVariant({
@@ -198,14 +203,14 @@ export async function renderGraphicForRun(params: {
     const safeContract = paintedTextSafeArea(resolveCarouselSafeAreaContract({
       profile: context.input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE,
       slide,
-      canvas: { width: WIDTH, height: HEIGHT },
+      canvas,
       hasBrandMark,
       copySample: expectedWords.join(' '),
     }))
     const promptFor = (model: string, misspelled: string[]) => {
-      const providerCanvas = providerCanvasFor(model)
+      const providerCanvas = graphicProviderCanvasFor(model, aspectRatio)
       const { px, trim } = resolvePromptSafeMargins({
-        canvas: { width: WIDTH, height: HEIGHT },
+        canvas,
         margins: safeContract.margins,
         providerCanvas,
       })
@@ -213,7 +218,7 @@ export async function renderGraphicForRun(params: {
         brief,
         manifest,
         brandName,
-        canvas: { width: WIDTH, height: HEIGHT },
+        canvas,
         safeMarginsPx: px,
         trim,
         namedPerson,
@@ -234,8 +239,8 @@ export async function renderGraphicForRun(params: {
       const result = await generateGraphicImage({
         prompt: (model) => promptFor(model, misspelled),
         model: requestedModel,
-        aspectRatio: '4:5',
-        seedreamSize: `${WIDTH}x${HEIGHT}`,
+        aspectRatio,
+        seedreamSize: seedreamSizeFor(canvas),
         referenceImageUrls: manifest.entries.map((entry) => entry.url),
         referenceLabels: manifest.entries.map((entry) => entry.role),
         describeStyleReferences: true,
@@ -249,6 +254,7 @@ export async function renderGraphicForRun(params: {
         ocr: ocr?.worker ?? null,
         contract: safeContract,
         brandTokens,
+        target: canvas,
       })
       const checkBudget = windowMs === undefined
         ? WORD_CHECK_TIMEOUT_MS
@@ -299,10 +305,11 @@ export async function renderGraphicForRun(params: {
       reference_manifest: sanitizeCarouselReferenceManifest(manifest),
       reference_trace: final.result.referenceTrace,
       reference_mode: 'raw',
-      provider_aspect: providerCanvasFor(final.result.model)
-        ? `${GPT_IMAGE_PROVIDER_ASPECT.width}:${GPT_IMAGE_PROVIDER_ASPECT.height}`
-        : '4:5',
-      crop_px: cropPxFor(final.result.model),
+      provider_aspect: (() => {
+        const providerCanvas = graphicProviderCanvasFor(final.result.model, aspectRatio)
+        return providerCanvas ? `${providerCanvas.aspect.width}:${providerCanvas.aspect.height}` : aspectRatio
+      })(),
+      crop_px: graphicCropPxFor(final.result.model, aspectRatio),
       text_geometry: final.normalized.geometry,
       // ENG-708 — the word-check record: every attempt's verdict, so "why is this needs_review?"
       // and "did the redraw help?" are both answerable from the row.
@@ -346,11 +353,11 @@ export async function renderGraphicForRun(params: {
         prompt_version: GRAPHIC_PAINT_PROMPT_VERSION,
         generation_strategy: 'graphic_brief',
         guidance_mode: 'raw',
-        width: WIDTH,
-        height: HEIGHT,
+        width: canvas.width,
+        height: canvas.height,
         // A numeric STRING: `select_content_render_variant` reads it as `^[1-9][0-9]*$`.
         expected_count: '1',
-        aspect_ratio: '4:5',
+        aspect_ratio: aspectRatio,
         style_reference_asset_ids: context.styleReferenceAssetIds,
         reference_policy: 'raw_style_content_workspace_logo_brand_isolated',
         brand_isolation_policy: 'template_logo_slot_only_workspace_logo_artwork_v1',
@@ -406,6 +413,9 @@ export async function renderGraphicForRun(params: {
         generation_strategy: 'graphic_brief',
         guidance_mode: 'raw',
         expected_count: '1',
+        aspect_ratio: aspectRatio,
+        width: canvas.width,
+        height: canvas.height,
         error: message,
         error_stage: stage,
         provider_window_ms: windowMs ?? null,

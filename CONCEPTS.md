@@ -843,6 +843,11 @@ edit a carousel slide gets. What it does not share is the copy pass and the temp
 words come from the **picture brief**, and a picture the model could not paint is a failure said
 out loud, never a template slide standing in.
 
+Its shape is the ask's: 4:5 unless the operator names "square" (1:1) or "story size" (9:16). The
+shape is stamped on the run (`format_intent.aspectRatio`) and `graphic-canvas.ts` turns it into the
+painted canvas — 1080x1350, 1080x1080 or 1080x1920 — which the variant records as
+`render_metadata.width/height`; a targeted edit reads that back so it never reshapes the picture.
+
 ### Picture brief
 The plan a Graphic is painted from: the title line (or none), the facts, steps or labels that will
 appear on the picture — each traced to the article or the verified source excerpts — what the
