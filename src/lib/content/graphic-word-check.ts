@@ -33,6 +33,8 @@ const WORD_CHECK_LONG_EDGE_PX = 1024
 /** Reason codes the renderer writes; registered in the QA vocabulary, NOT in the hard-block set. */
 export const PAINTED_TEXT_MISMATCH_CODE = 'painted_text_mismatch'
 export const WORD_CHECK_UNAVAILABLE_CODE = 'word_check_unavailable'
+/** ENG-733 — a line the judge saw touching or cut by the picture's edge; a review note, never a block. */
+export const PAINTED_TEXT_CUT_AT_EDGE_CODE = 'painted_text_cut_at_edge'
 
 const stringList = z.preprocess(
   (value) => (Array.isArray(value) ? value.filter((item) => typeof item === 'string') : []),
@@ -44,11 +46,20 @@ const replySchema = z.object({
   misspelled: stringList.optional(),
   missing: stringList.optional(),
   unexpected_text: stringList.optional(),
+  cut_at_edge: stringList.optional(),
 })
 
+/**
+ * `cutAtEdge` — lines the judge saw touching, clipped by or running off an edge of the picture.
+ * ENG-733: the ENG-712 OCR gate reads only what tesseract can (`eng`, confidence ≥ 55) and passed a
+ * Graphic whose brush-lettered title was cut off at the top (Myco 8c61fe98, `text_inside_safe_area`).
+ * The judge already reads that lettering for the spelling check, so it answers the edge question in
+ * the same call. It rides beside the verdict: a clipped line is still the right words, so it never
+ * turns a match into a mismatch — the renderer records it as its own review note.
+ */
 export type GraphicWordCheck =
-  | { status: 'match' }
-  | { status: 'mismatch'; misspelled: string[]; missing: string[]; unexpectedText: string[] }
+  | { status: 'match'; cutAtEdge: string[] }
+  | { status: 'mismatch'; misspelled: string[]; missing: string[]; unexpectedText: string[]; cutAtEdge: string[] }
   | { status: 'unavailable'; reason: string }
 
 const SYSTEM_PROMPT = `You proofread the text painted on one finished social graphic against the exact list of words it was supposed to carry.
@@ -56,8 +67,9 @@ Read every piece of text visible in the picture. Then answer:
 - "misspelled": expected lines that appear but with any wrong, garbled, doubled, missing or extra character (compare character by character; case and line breaks do not matter; a number must match exactly).
 - "missing": expected lines that do not appear at all.
 - "unexpected_text": readable text in the picture that is not on the expected list and is not the allowed brand mark — invented labels, stray letters, gibberish, watermarks.
-The verdict is "match" only when every expected line appears spelled exactly and there is no unexpected text. Otherwise "mismatch".
-Answer ONLY valid JSON: {"verdict": "match"|"mismatch", "misspelled": [...], "missing": [...], "unexpected_text": [...]}`
+- "cut_at_edge": any line of text (expected or not) that touches an edge of the picture or is partly cut off by it — the top of the letters missing, a word running off the right edge, a line clipped at the bottom. Text that sits well inside the picture is not listed.
+The verdict is "match" only when every expected line appears spelled exactly and there is no unexpected text; a cut-off line does not change the verdict, it is reported in "cut_at_edge".
+Answer ONLY valid JSON: {"verdict": "match"|"mismatch", "misspelled": [...], "missing": [...], "unexpected_text": [...], "cut_at_edge": [...]}`
 
 export async function checkGraphicWords(
   picture: Buffer,
@@ -118,11 +130,12 @@ export async function checkGraphicWords(
       if (params.allowed.some((allowed) => allowed && lower.includes(allowed.toLowerCase()))) return false
       return !expectedLower.some((line) => line.includes(lower))
     })
+    const cutAtEdge = parsed.data.cut_at_edge ?? []
     // A "match" that still names a defect contradicts itself; the safe reading is mismatch.
     if (parsed.data.verdict === 'match' && misspelled.length === 0 && missing.length === 0 && unexpectedText.length === 0) {
-      return { status: 'match' }
+      return { status: 'match', cutAtEdge }
     }
-    return { status: 'mismatch', misspelled, missing, unexpectedText }
+    return { status: 'mismatch', misspelled, missing, unexpectedText, cutAtEdge }
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message : String(error) }
   }

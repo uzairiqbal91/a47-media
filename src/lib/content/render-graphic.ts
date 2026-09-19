@@ -55,6 +55,7 @@ import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-pro
 import { createLazyCarouselOcrSession, type LazyCarouselOcrSession } from '@/lib/content/eval/carousel-ocr-worker'
 import {
   checkGraphicWords,
+  PAINTED_TEXT_CUT_AT_EDGE_CODE,
   PAINTED_TEXT_MISMATCH_CODE,
   WORD_CHECK_UNAVAILABLE_CODE,
   WORD_CHECK_MIN_TIMEOUT_MS,
@@ -288,6 +289,8 @@ export async function renderGraphicForRun(params: {
         ? [WORD_CHECK_UNAVAILABLE_CODE]
         : []
     const outsideSafeArea = final.normalized.verdict?.status === 'outside_safe_area'
+    // ENG-733 — the judge's edge reading stands beside the OCR gate's: it sees the display type the gate cannot.
+    const cutAtEdge = final.check.status === 'unavailable' ? [] : final.check.cutAtEdge
     const slideRecord = {
       position: 1,
       status: 'needs_review',
@@ -296,6 +299,7 @@ export async function renderGraphicForRun(params: {
         ...(final.result.fellBackFrom.length > 0 ? ['provider_fallback'] : []),
         ...(outsideSafeArea ? ['required_copy_outside_safe_area'] : paintedTextReasonCodes(final.normalized.geometry)),
         ...wordCheckCodes,
+        ...(cutAtEdge.length > 0 ? [PAINTED_TEXT_CUT_AT_EDGE_CODE] : []),
         ...carouselBrandIsolationReasonCodes(manifest),
         ...(final.result.referenceTrace.some((entry) => (entry.facesMasked ?? 0) > 0) ? ['reference_faces_masked'] : []),
       ],
@@ -323,7 +327,7 @@ export async function renderGraphicForRun(params: {
           ...(entry.check.status === 'mismatch'
             ? { misspelled: entry.check.misspelled, missing: entry.check.missing, unexpected_text: entry.check.unexpectedText }
             : {}),
-          ...(entry.check.status === 'unavailable' ? { reason: entry.check.reason } : {}),
+          ...(entry.check.status === 'unavailable' ? { reason: entry.check.reason } : { cut_at_edge: entry.check.cutAtEdge }),
         })),
       },
     }
@@ -343,7 +347,7 @@ export async function renderGraphicForRun(params: {
         renderedCount: 1,
         expectedCount: 1,
         reasonCodes: summaryCodes,
-        safeSummary: safeSummaryFor(final.check, outsideSafeArea, brief),
+        safeSummary: safeSummaryFor(final.check, outsideSafeArea, brief, cutAtEdge),
         slides: [slideRecord],
       },
       renderMetadata: {
@@ -427,7 +431,7 @@ export async function renderGraphicForRun(params: {
   }
 }
 
-function safeSummaryFor(check: GraphicWordCheck, outsideSafeArea: boolean, brief: PictureBrief): string {
+function safeSummaryFor(check: GraphicWordCheck, outsideSafeArea: boolean, brief: PictureBrief, cutAtEdge: string[] = []): string {
   const parts: string[] = []
   if (check.status === 'mismatch') {
     const named = [...check.misspelled, ...check.missing, ...check.unexpectedText].slice(0, 4)
@@ -442,5 +446,8 @@ function safeSummaryFor(check: GraphicWordCheck, outsideSafeArea: boolean, brief
     parts.push(brief.wordless ? 'Wordless graphic painted; no stray text found.' : 'Graphic painted; every word matched the brief.')
   }
   if (outsideSafeArea) parts.push('Some text sits inside the edge margin.')
+  if (cutAtEdge.length > 0) {
+    parts.push(`Text is cut off at the edge of the picture: ${cutAtEdge.slice(0, 3).map((line) => `"${line}"`).join(', ')} — check it before approving.`)
+  }
   return parts.join(' ')
 }
