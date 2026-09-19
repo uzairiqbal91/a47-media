@@ -650,6 +650,9 @@ export function operatorPhotoAssignments(params: {
 
 /** Below this a candidate is not a match by any reading, operator ask or not. */
 export const PHOTO_POLICY_MIN_SCORE = 0.5
+const EVENT_RELAXABLE: ReadonlySet<string> = new Set(['exact_event_not_confirmed'])
+const WITH_PEOPLE_RELAXABLE: ReadonlySet<string> = new Set(['exact_event_not_confirmed', 'depicts_unverified_person'])
+const NONE_RELAXABLE: ReadonlySet<string> = new Set()
 /** The slide-level review note for a photo the operator's policy admitted past a gate refusal. */
 export const OPERATOR_ACCEPTED_UNVERIFIED_PHOTO = 'operator_accepted_unverified_photo'
 
@@ -670,24 +673,27 @@ export function relaxGateForPhotoPolicy(params: {
   slides: CarouselImageMatchSlide[]
   candidates: CarouselImageCandidate[]
   requirements: CarouselSubjectRequirement[]
-  policy: CarouselPhotoPolicy
+  /** The operator's ask. Absent = a cited source's photo needs a gate pass. */
+  policy?: CarouselPhotoPolicy
   /**
-   * ENG-757 C — relax the gate for THESE candidates only (the web photo search's rows, by Andre's
-   * 20 Sept default); every other candidate still needs a gate pass. Omitted = every candidate.
+   * ENG-757 C (Andre, 20 Sept) — a WEB-found photo is admitted past an unconfirmed event or an
+   * unverified person on a generic slide whatever the operator asked, stamped
+   * `unverified_web_photo_admitted`. Default true; false keeps the web rows under the policy alone.
    */
-  relaxOnly?: (candidate: CarouselImageCandidate) => boolean
-  /** The review note stamped on an admitted photo. Defaults to the operator-policy note. */
-  admittedCode?: string
+  webDefault?: boolean
 }): CarouselImageAssignment[] {
-  const relaxable = new Set(
-    params.policy === 'real_photos_with_people'
-      ? ['exact_event_not_confirmed', 'depicts_unverified_person']
-      : ['exact_event_not_confirmed'],
-  )
-  const admittedCode = params.admittedCode ?? OPERATOR_ACCEPTED_UNVERIFIED_PHOTO
-  const relaxableCandidate = new Set(
-    params.candidates.filter((candidate) => !params.relaxOnly || params.relaxOnly(candidate)).map((candidate) => candidate.id),
-  )
+  const relaxableFor = (policy: CarouselPhotoPolicy | undefined): ReadonlySet<string> =>
+    policy === 'real_photos_with_people'
+      ? WITH_PEOPLE_RELAXABLE
+      : policy === 'real_photos' ? EVENT_RELAXABLE : NONE_RELAXABLE
+  const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
+  const ruleFor = (candidateId: string): { relaxable: ReadonlySet<string>; code: string } => {
+    const candidate = candidateById.get(candidateId)
+    if ((params.webDefault ?? true) && candidate && isWebPhotoCandidate(candidate)) {
+      return { relaxable: WITH_PEOPLE_RELAXABLE, code: UNVERIFIED_WEB_PHOTO_ADMITTED }
+    }
+    return { relaxable: relaxableFor(params.policy), code: OPERATOR_ACCEPTED_UNVERIFIED_PHOTO }
+  }
   const requirementByPosition = new Map(params.requirements.map((requirement) => [requirement.position, requirement]))
   const gateByPair = new Map(params.match.gateResults.map((gate) => [`${gate.slidePosition}:${gate.candidateId}`, gate]))
   const eligible: CarouselSlideImageScore[] = []
@@ -698,15 +704,15 @@ export function relaxGateForPhotoPolicy(params: {
       continue
     }
     if (requirementByPosition.get(score.slidePosition)?.kind === 'named_person') continue
-    if (!relaxableCandidate.has(score.candidateId)) continue
+    const rule = ruleFor(score.candidateId)
+    if (rule.relaxable.size === 0) continue
     if (score.totalScore < PHOTO_POLICY_MIN_SCORE) continue
-    if (!gate.reasonCodes.every((code) => relaxable.has(code))) continue
+    if (!gate.reasonCodes.every((code) => rule.relaxable.has(code))) continue
     eligible.push({
       ...score,
-      reasonCodes: Array.from(new Set([...score.reasonCodes, admittedCode])),
+      reasonCodes: Array.from(new Set([...score.reasonCodes, rule.code])),
     })
   }
-  const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
   return assignCarouselImages(params.slides, params.candidates, eligible, PHOTO_POLICY_MIN_SCORE)
     .map((assignment) => ({ ...assignment, candidate: candidateById.get(assignment.candidateId) ?? assignment.candidate }))
 }
@@ -1543,23 +1549,13 @@ export async function loadHtmlCarouselContext(
   // person slide still needs the identity check; the operator's own policy widens this to every
   // candidate as before.
   const automaticAssignments = imageMatch.status === 'matched'
-    ? (photoPolicy
-        ? relaxGateForPhotoPolicy({
-            match: imageMatch,
-            slides: matchSlides,
-            candidates: realImageCandidates,
-            requirements: subjectRequirements,
-            policy: photoPolicy,
-          })
-        : relaxGateForPhotoPolicy({
-            match: imageMatch,
-            slides: matchSlides,
-            candidates: realImageCandidates,
-            requirements: subjectRequirements,
-            policy: 'real_photos_with_people',
-            relaxOnly: isWebPhotoCandidate,
-            admittedCode: UNVERIFIED_WEB_PHOTO_ADMITTED,
-          }))
+    ? relaxGateForPhotoPolicy({
+        match: imageMatch,
+        slides: matchSlides,
+        candidates: realImageCandidates,
+        requirements: subjectRequirements,
+        policy: photoPolicy,
+      })
     : photoPolicy
       ? sourceOrderAssignments({
           slides: matchSlides,

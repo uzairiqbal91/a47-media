@@ -221,13 +221,20 @@ describe('ENG-757 C — web-found photos by default (Andre, 20 Sept)', () => {
         gate(3, 'visual-search-image-1', 'named_person', false, ['identity_evidence_unavailable']),
       ],
     }
-    const out = relaxGateForPhotoPolicy({
-      match: match as never, slides: slides3, candidates: pool, requirements: reqs,
-      policy: 'real_photos_with_people', relaxOnly: (c) => c.id.startsWith('visual-search-image-'), admittedCode: UNVERIFIED_WEB_PHOTO_ADMITTED,
-    })
+    const out = relaxGateForPhotoPolicy({ match: match as never, slides: slides3, candidates: pool, requirements: reqs })
     expect(out.map((a) => [a.slidePosition, a.candidateId])).toEqual([[4, 'visual-search-image-1']])
     expect(out[0].reasonCodes).toContain(UNVERIFIED_WEB_PHOTO_ADMITTED)
     expect(out[0].reasonCodes).not.toContain(OPERATOR_ACCEPTED_UNVERIFIED_PHOTO)
+
+    // Under `real_photos` (no people asked for) the source row's event refusal is the operator's
+    // call, the web row with a person is still admitted by the default, and each carries its own note.
+    const withPolicy = relaxGateForPhotoPolicy({ match: match as never, slides: slides3, candidates: pool, requirements: reqs, policy: 'real_photos' })
+    expect(withPolicy.map((a) => [a.slidePosition, a.candidateId]).sort()).toEqual([[2, 'verified-source-image-1'], [4, 'visual-search-image-1']])
+    expect(withPolicy.find((a) => a.slidePosition === 2)!.reasonCodes).toContain(OPERATOR_ACCEPTED_UNVERIFIED_PHOTO)
+    expect(withPolicy.find((a) => a.slidePosition === 4)!.reasonCodes).toContain(UNVERIFIED_WEB_PHOTO_ADMITTED)
+
+    // webDefault false: the web row is held to the policy like any other candidate.
+    expect(relaxGateForPhotoPolicy({ match: match as never, slides: slides3, candidates: pool, requirements: reqs, webDefault: false })).toEqual([])
   })
 
   it('the credit line names the publisher host, never the page title', () => {
