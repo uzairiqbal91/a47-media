@@ -45,6 +45,11 @@ export const runtime = 'nodejs'
  *
  * The typical added time is ~90s (one judge call on a compliant piece is ~15s; the 210s figure is
  * the every-stage-fires tail).
+ *
+ * The other consumer of this ceiling is the carousel render: its `render-carousel` operation
+ * claims `RENDER_CAROUSEL_LEASE_SECONDS` (ENG-729) and is sized to spend it. The route's
+ * test pins the lease under this number; trim it on the strength of the table above and the
+ * render is what gets killed.
  */
 export const maxDuration = 800
 

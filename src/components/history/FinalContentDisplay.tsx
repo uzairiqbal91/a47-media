@@ -8,7 +8,6 @@ import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
 
 interface FinalContentDisplayProps {
   contentData: any
-  infographicImage: import('@/types/database').InfographicImageMetadata | null
   carouselStructure: any | null
   carouselCopy: any | null
   generatedImageUrls: string[] | null
@@ -20,7 +19,6 @@ interface FinalContentDisplayProps {
 
 export function FinalContentDisplay({
   contentData,
-  infographicImage,
   carouselStructure,
   carouselCopy,
   generatedImageUrls,
@@ -111,121 +109,6 @@ export function FinalContentDisplay({
     }
   }
 
-  // ===== A) INFOGRAPHIC =====
-  // ENG-179: the `infographic_image` jsonb now exists BEFORE the picture does, so the whole
-  // download/lightbox apparatus below — every part of which dereferences `image_url` — must not run
-  // until the render has landed. A queued or failed graphic says so instead of rendering a broken
-  // <img> with a Download button that fetches `undefined`.
-  if (infographicImage && !infographicImage.image_url) {
-    const failed = infographicImage.status === 'failed'
-    return (
-      <div
-        className={
-          failed
-            ? 'rounded-xl p-4 border border-destructive/30 bg-destructive/5 text-sm text-destructive'
-            : 'rounded-xl p-4 border border-border bg-editorial-callout text-sm text-muted-foreground'
-        }
-      >
-        {failed
-          ? `The image didn’t render${infographicImage.error ? ` — ${infographicImage.error}` : ''}. You can retry it from this piece’s card in the workspace feed.`
-          : 'Image queued — it will appear here once it has rendered.'}
-      </div>
-    )
-  }
-  if (infographicImage) {
-    // Narrowed once, up here: the early return above proves the URL exists, but TS re-widens an
-    // optional property inside the onClick callbacks below, so bind it to a const rather than
-    // sprinkle non-null assertions through them.
-    const infographicUrl = infographicImage.image_url as string
-    return (
-      <>
-        <div className="bg-editorial-callout rounded-xl p-4 border border-border mb-4">
-          <div className="flex items-center gap-2">
-            <svg className="w-5 h-5 text-editorial-teal" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-            </svg>
-            <span className="font-bold text-foreground">Infographic</span>
-            <span className="text-xs bg-muted text-muted-foreground px-2 py-0.5 rounded-full font-semibold">
-              1080 x 1920
-            </span>
-          </div>
-        </div>
-
-        <div className="flex justify-center">
-          <div
-            className="relative group max-w-sm w-full rounded-xl overflow-hidden border border bg-card shadow-sm cursor-pointer"
-            onClick={() => openModal(0)}
-          >
-            <img
-              src={infographicUrl}
-              alt="Generated infographic"
-              className="w-full h-auto"
-              style={{ aspectRatio: '9/16' }}
-            />
-            <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3">
-              <button
-                onClick={(e) => {
-                  e.stopPropagation()
-                  handleDownloadSingle(infographicUrl, 'infographic.png')
-                }}
-                className="px-4 py-2 bg-white text-foreground rounded-lg text-sm font-semibold hover:bg-muted transition-colors flex items-center gap-2"
-              >
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                </svg>
-                Download
-              </button>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation()
-                  openModal(0)
-                }}
-                className="px-4 py-2 bg-white/90 text-foreground rounded-lg text-sm font-semibold hover:bg-white transition-colors flex items-center gap-2"
-              >
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM10 7v3m0 0v3m0-3h3m-3 0H7" />
-                </svg>
-                Full Size
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Modal */}
-        {modalOpen && (
-          <div
-            className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
-            onClick={() => setModalOpen(false)}
-          >
-            <button
-              onClick={() => setModalOpen(false)}
-              className="absolute top-4 right-4 text-white/80 hover:text-white z-10"
-            >
-              <svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-            <div onClick={(e) => e.stopPropagation()} className="flex flex-col items-center gap-4">
-              <img
-                src={infographicUrl}
-                alt="Infographic full size"
-                className="max-h-[90vh] max-w-[90vw] object-contain rounded-lg"
-              />
-              <button
-                onClick={() => handleDownloadSingle(infographicUrl, 'infographic.png')}
-                className="px-4 py-2 bg-white text-foreground rounded-lg text-sm font-semibold hover:bg-muted transition-colors flex items-center gap-2"
-              >
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                </svg>
-                Download
-              </button>
-            </div>
-          </div>
-        )}
-      </>
-    )
-  }
 
   // ===== B) CAROUSEL WITH SAVED IMAGES =====
   // Covers standard image carousels AND old Figma carousels that have a saved

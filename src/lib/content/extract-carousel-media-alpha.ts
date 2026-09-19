@@ -18,6 +18,8 @@ export interface CarouselMediaAlphaDiagnostics {
   coverage: number
   largestRegionRatio: number
   edgeContactRatio: number
+  /** Share of each crop edge covered by the cutout; a solid run along an edge means the box may cut the artwork. */
+  edgeContactBySide?: { top: number; right: number; bottom: number; left: number }
   clearCornerRatio: number
   recompositionMeanError: number
 }
@@ -133,6 +135,27 @@ function edgeContactRatio(alpha: Uint8Array, width: number, height: number): num
   return active / Math.max(1, perimeter)
 }
 
+function edgeContactBySide(alpha: Uint8Array, width: number, height: number) {
+  let top = 0
+  let bottom = 0
+  let left = 0
+  let right = 0
+  for (let x = 0; x < width; x += 1) {
+    if (alpha[x] >= ACTIVE_ALPHA) top += 1
+    if (alpha[(height - 1) * width + x] >= ACTIVE_ALPHA) bottom += 1
+  }
+  for (let y = 0; y < height; y += 1) {
+    if (alpha[y * width] >= ACTIVE_ALPHA) left += 1
+    if (alpha[y * width + width - 1] >= ACTIVE_ALPHA) right += 1
+  }
+  return {
+    top: top / Math.max(1, width),
+    right: right / Math.max(1, height),
+    bottom: bottom / Math.max(1, width),
+    left: left / Math.max(1, height),
+  }
+}
+
 function clearCornerRatio(alpha: Uint8Array, width: number, height: number): number {
   const cornerWidth = Math.max(2, Math.round(width * 0.12))
   const cornerHeight = Math.max(2, Math.round(height * 0.12))
@@ -168,6 +191,7 @@ function diagnosticsFor(params: {
     coverage: params.activeAfterFilter / Math.max(1, params.alpha.length),
     largestRegionRatio: params.largestSize / Math.max(1, params.activeBeforeFilter),
     edgeContactRatio: edgeContactRatio(params.alpha, params.width, params.height),
+    edgeContactBySide: edgeContactBySide(params.alpha, params.width, params.height),
     clearCornerRatio: clearCornerRatio(params.alpha, params.width, params.height),
     recompositionMeanError: params.recompositionMeanError,
   }

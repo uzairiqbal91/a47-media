@@ -61,13 +61,12 @@
  * and the poll cron move it `uploading → completed | failed`. For a REGULATED piece they also drive
  * the compliance rollup (`rollupFromPosts`).
  *
- * `content_outputs.review_status` is NOT touched — not here, and not at settlement. No social
- * publish surface has ever written `review_status = 'published'`: the agent executor appeared to,
- * but its `content_output_posts` upsert violated the status CHECK and returned before reaching that
- * line, so the flip never ran in production either. The only writer is the internal content-feed
- * publish (a deliberate Workbench-status dry run). A published piece therefore stays `approved`,
- * which is what `blockedByApprovalGate` already admits, so re-publishing another channel keeps
- * working.
+ * `content_outputs.review_status` is NOT touched HERE. The flip to `'published'` happens at the
+ * routine's publish settlement (`editorial/sweep/publish-settlement.ts`, ENG-713) when the post row
+ * reads `completed` — the same value the internal content-feed publish writes, so the two writers
+ * agree. Historically no social surface wrote it (the agent executor appeared to, but its
+ * `content_output_posts` upsert violated the status CHECK and returned first). A published piece
+ * is still admitted by `blockedByApprovalGate`, so re-publishing another channel keeps working.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -477,12 +476,26 @@ export async function preparePublish(
     // made, so nobody has seen that one slide is a template render rather than an AI whole-slide.
     // An unattended routine publish stops here for a person; an operator (or an agent tool) is
     // acting deliberately on the piece in front of them and is not gated.
-    if (qa.reasonCodes.includes('html_fallback') && input.reason.kind === 'daily_routine') {
-      const message = 'One slide was drawn with your template because the image tool would not draw it — have a look before it publishes.'
-      return refuse('template_fallback_review', 'carousel_qa', message, {
-        status: 409,
-        body: { error: message, code: 'template_fallback_review', reasons: qa.reasonCodes },
-      })
+    //
+    // ENG-712 — the same hold when a painted slide's words left the safe area: usually that slide
+    // was redrawn with the template (`html_fallback`, above); when the template itself could not
+    // be composed the painted slide ships flagged `text_outside_safe_area`, and an unattended
+    // publish must not be the first pair of eyes on a cut word.
+    if (input.reason.kind === 'daily_routine') {
+      if (qa.reasonCodes.includes('html_fallback')) {
+        const message = 'One slide was drawn with your template because the image tool would not draw it, or drew its words off the edge — have a look before it publishes.'
+        return refuse('template_fallback_review', 'carousel_qa', message, {
+          status: 409,
+          body: { error: message, code: 'template_fallback_review', reasons: qa.reasonCodes },
+        })
+      }
+      if (qa.reasonCodes.includes('text_outside_safe_area')) {
+        const message = 'One slide has words too close to its edge — have a look before it publishes.'
+        return refuse('template_fallback_review', 'carousel_qa', message, {
+          status: 409,
+          body: { error: message, code: 'template_fallback_review', reasons: qa.reasonCodes },
+        })
+      }
     }
   }
 
@@ -915,11 +928,6 @@ async function resolveMedia(
     items.push({ url: await prepareMediaForPostForMe(heroUrl) })
   }
 
-  const infoUrl = output.infographic_image?.image_url
-  if (items.length === 0 && infoUrl) {
-    items.push({ url: await prepareMediaForPostForMe(infoUrl) })
-  }
-
   return items
 }
 
@@ -950,8 +958,8 @@ export function extractCaption(
   const carouselCaption = output.carousel_copy?.caption
   if (typeof carouselCaption === 'string' && carouselCaption.trim()) return carouselCaption
 
-  // NOTE (ENG-185): deliberately NO `infographic_image.caption` fallback. `UnifiedPostModal` omits
-  // `text` entirely when the operator clears the caption box, so an absent key means "post the image
+  // NOTE (ENG-185): deliberately NO further stored-caption fallback. `UnifiedPostModal` omits `text`
+  // entirely when the operator clears the caption box, so an absent key means "post the image
   // alone". Substituting the stored caption would publish AI copy against an explicit edit.
   return ''
 }

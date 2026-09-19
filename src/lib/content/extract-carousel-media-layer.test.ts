@@ -85,6 +85,83 @@ describe('recoverPrimaryCarouselMediaLayer', () => {
     expect(result).toMatchObject({ status: 'fallback', reasonCodes: ['media_overlaps_editable_copy'] })
   })
 
+  it('does not reject a picture because an emblem printed inside it was detected as a logo', async () => {
+    const clean = await uniform()
+    const source = await sharp(clean).composite([{
+      input: await sharp({ create: { width: 648, height: 405, channels: 3, background: '#123c7a' } }).png().toBuffer(),
+      left: 216,
+      top: 810,
+    }]).png().toBuffer()
+    const result = await recoverPrimaryCarouselMediaLayer({
+      source,
+      cleanBackground: source,
+      sourceImageUrl: 'https://assets.example/slide.png',
+      headline: 'Example',
+      analysis: analysed([{
+        role: 'figure',
+        box: { x: 0.2, y: 0.6, width: 0.6, height: 0.3 },
+        evidence: { source: 'vision_classification', confidence: 0.93 },
+      }, {
+        role: 'logo',
+        box: { x: 0.45, y: 0.7, width: 0.1, height: 0.08 },
+        evidence: { source: 'vision_classification', confidence: 0.9 },
+      }]),
+    })
+    expect(result.status).toBe('extracted')
+  })
+
+  it('widens a box that cuts through the artwork and keeps the rest of the base untouched', async () => {
+    const background = '#f7f2e8'
+    const source = await sharp(Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1350"><rect width="1080" height="1350" fill="${background}"/><rect x="40" y="40" width="40" height="40" fill="#d0021b"/><ellipse cx="540" cy="650" rx="200" ry="250" fill="#123c7a"/></svg>`,
+    )).png().toBuffer()
+    mocks.generateGraphicImage.mockResolvedValue({ bytes: await uniform(background) })
+    const result = await recoverPrimaryCarouselMediaLayer({
+      source,
+      cleanBackground: source,
+      sourceImageUrl: 'https://assets.example/slide.png',
+      headline: 'Example',
+      analysis: analysed([{
+        role: 'media',
+        // Stops at y=810px while the artwork continues to y=900px.
+        box: { x: 0.28, y: 0.3, width: 0.44, height: 0.3 },
+        evidence: { source: 'vision_classification', confidence: 0.93 },
+      }]),
+    })
+    expect(result.status).toBe('extracted')
+    if (result.status !== 'extracted') return
+    expect(result.baseMethod).toBe('gpt-image-2')
+    expect(result.mediaMethod).toBe('alpha_matte')
+    expect(result.reasonCodes).toEqual([])
+    expect(result.candidate.box.y + result.candidate.box.height).toBeGreaterThan(900 / 1350)
+    // The red mark in the corner is outside the picture, so the base keeps the original pixels.
+    const { data, info } = await sharp(result.baseBackgroundBytes).raw().toBuffer({ resolveWithObject: true })
+    const offset = (60 * info.width + 60) * info.channels
+    expect([data[offset], data[offset + 1], data[offset + 2]]).toEqual([208, 2, 27])
+  })
+
+  it('flags artwork that still runs past the widened box', async () => {
+    const background = '#f7f2e8'
+    const source = await sharp(Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1350"><rect width="1080" height="1350" fill="${background}"/><ellipse cx="540" cy="700" rx="200" ry="560" fill="#123c7a"/></svg>`,
+    )).png().toBuffer()
+    mocks.generateGraphicImage.mockResolvedValue({ bytes: await uniform(background) })
+    const result = await recoverPrimaryCarouselMediaLayer({
+      source,
+      cleanBackground: source,
+      sourceImageUrl: 'https://assets.example/slide.png',
+      headline: 'Example',
+      analysis: analysed([{
+        role: 'media',
+        box: { x: 0.28, y: 0.4, width: 0.44, height: 0.25 },
+        evidence: { source: 'vision_classification', confidence: 0.93 },
+      }]),
+    })
+    expect(result.status).toBe('extracted')
+    if (result.status !== 'extracted') return
+    expect(result.reasonCodes).toEqual(['media_edge_clipped'])
+  })
+
   it('retries a rejected broad media box with the focused scanner', async () => {
     const source = await uniform()
     mocks.callOpenRouterVision.mockResolvedValue(JSON.stringify({

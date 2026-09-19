@@ -22,7 +22,8 @@ import {
 } from '@/lib/content/render-html-carousel'
 import type { CarouselAiImageModel, CarouselAiReferenceMode } from '@/lib/content/carousel-ai-models'
 import type { CarouselTypographyMode } from '@/lib/content/carousel-typography-mode'
-import { DEFAULT_CAROUSEL_RENDER_METHOD } from '@/lib/content/format-intent'
+import { DEFAULT_CAROUSEL_RENDER_METHOD, GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
+import { renderGraphicForRun } from '@/lib/content/render-graphic'
 
 export interface RenderCarouselVariantsResult {
   ok: boolean
@@ -39,12 +40,21 @@ export interface RenderCarouselVariantsResult {
 async function loadOutput(client: SupabaseClient, runId: string) {
   const { data, error } = await client
     .from('content_outputs')
-    .select('id, client_workspace_id')
+    .select('id, client_workspace_id, runs!inner ( format_specs!runs_format_spec_id_fkey ( spec_name ) )')
     .eq('run_id', runId)
     .eq('is_current', true)
     .single()
   if (error || !data?.id || !data.client_workspace_id) throw new Error('Workspace carousel output not found')
-  return { id: String(data.id), workspaceId: String(data.client_workspace_id) }
+  return { id: String(data.id), workspaceId: String(data.client_workspace_id), specName: specNameOf(data.runs) }
+}
+
+/** The joined `runs.format_specs.spec_name`, whatever shape PostgREST returns the embed in. */
+function specNameOf(runs: unknown): string | null {
+  const run = Array.isArray(runs) ? runs[0] : runs
+  const spec = (run as { format_specs?: unknown } | null)?.format_specs
+  const one = Array.isArray(spec) ? spec[0] : spec
+  const name = (one as { spec_name?: unknown } | null)?.spec_name
+  return typeof name === 'string' ? name : null
 }
 
 async function renderHtmlVariant(params: {
@@ -175,12 +185,18 @@ export async function renderCarouselVariantsForRun(params: {
   imageModel?: CarouselAiImageModel
   typographyMode?: CarouselTypographyMode
   referenceMode?: CarouselAiReferenceMode
+  /** ENG-616 — the caller's route deadline (epoch ms), when it knows it; sizes the AI slide plan. */
+  deadlineAt?: number
 }): Promise<RenderCarouselVariantsResult> {
-  const method = params.method ?? DEFAULT_CAROUSEL_RENDER_METHOD
   const output = await loadOutput(params.client, params.runId)
   if (params.expectedWorkspaceId != null && output.workspaceId !== params.expectedWorkspaceId) {
     throw new Error('Carousel output workspace mismatch')
   }
+  // ENG-708 — a Graphic is always the AI-painted picture from its brief: the layered method and the
+  // typography modes describe carousel copy it does not have, so the operator's pickers are not
+  // honoured into a shape the format cannot take. Dispatched on the SPEC, not on a field sniff.
+  const isGraphic = output.specName === GRAPHIC_SPEC_NAME
+  const method = isGraphic ? 'ai_reference' : params.method ?? DEFAULT_CAROUSEL_RENDER_METHOD
 
   let html: Awaited<ReturnType<typeof renderHtmlVariant>> | null = null
   let ai: Awaited<ReturnType<typeof renderAiReferenceCarouselForRun>> | null = null
@@ -229,14 +245,23 @@ export async function renderCarouselVariantsForRun(params: {
   }
 
   if (method === 'ai_reference') {
-    ai = await renderAiReferenceCarouselForRun({
-      runId: params.runId,
-      serviceClient: params.client,
-      expectedWorkspaceId: output.workspaceId,
-      imageModel: params.imageModel,
-      typographyMode: params.typographyMode,
-      referenceMode: params.referenceMode,
-    })
+    ai = isGraphic
+      ? await renderGraphicForRun({
+          runId: params.runId,
+          serviceClient: params.client,
+          expectedWorkspaceId: output.workspaceId,
+          imageModel: params.imageModel,
+          deadlineAt: params.deadlineAt,
+        })
+      : await renderAiReferenceCarouselForRun({
+          runId: params.runId,
+          serviceClient: params.client,
+          expectedWorkspaceId: output.workspaceId,
+          imageModel: params.imageModel,
+          typographyMode: params.typographyMode,
+          referenceMode: params.referenceMode,
+          deadlineAt: params.deadlineAt,
+        })
     if (ai.variant) await autoSelect(ai.variant.id, ai)
   }
 

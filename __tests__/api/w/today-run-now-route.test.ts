@@ -11,6 +11,8 @@ import { NextRequest } from 'next/server'
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }))
 vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
+  // ENG-614 — "is this person staff" is the RPC, not `via`; a non-staff owner by default.
+  isStaffActor: vi.fn(async () => false),
   resolveWorkspaceActor: vi.fn(),
   workspaceActorErrorResponse: vi.fn(
     () => new Response(JSON.stringify({ error: 'denied' }), { status: 403 }),
@@ -21,7 +23,7 @@ vi.mock('@/lib/editorial/plan-store', () => ({ getPlanWithItems: vi.fn() }))
 vi.mock('@/lib/editorial/morning-run', () => ({ runMorningPlan: vi.fn() }))
 
 import { createClient } from '@/lib/supabase/server'
-import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { isStaffActor, resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { getRoutineForWorkspace } from '@/lib/editorial/routine-store'
 import { getPlanWithItems } from '@/lib/editorial/plan-store'
 import { runMorningPlan } from '@/lib/editorial/morning-run'
@@ -57,6 +59,7 @@ beforeEach(() => {
   __resetRateLimitForTests()
   getUser.mockResolvedValue({ data: { user: { id: USER } } })
   vi.mocked(createClient).mockResolvedValue({ auth: { getUser } } as never)
+  vi.mocked(isStaffActor).mockResolvedValue(false)
   vi.mocked(resolveWorkspaceActor).mockResolvedValue({
     ok: true,
     workspaceId: WS,
@@ -119,13 +122,43 @@ describe('POST run-now — the routine and the day', () => {
     expect(runMorningPlan).not.toHaveBeenCalled()
   })
 
-  it('an OWNER cannot force past an existing plan', async () => {
+  it('a NON-STAFF owner cannot force past an existing plan — force degrades to the un-forced 409', async () => {
     vi.mocked(getPlanWithItems).mockResolvedValue({
       plan: { id: 'plan-existing', status: 'failed', proposed_at: null },
       items: [],
     } as never)
 
     expect((await POST(request({ force: true }), params)).status).toBe(409)
+    expect(isStaffActor).toHaveBeenCalledWith(expect.anything(), USER)
+    expect(runMorningPlan).not.toHaveBeenCalled()
+  })
+
+  it('an owner who IS staff — the staff member who created the workspace — forces the reclaim through (ENG-614)', async () => {
+    // `via` is 'owner' for the creator whatever their staff status; the RPC is the truth.
+    vi.mocked(isStaffActor).mockResolvedValue(true)
+    vi.mocked(getPlanWithItems).mockResolvedValue({
+      plan: { id: 'plan-existing', status: 'failed', proposed_at: null },
+      items: [],
+    } as never)
+    vi.mocked(runMorningPlan).mockResolvedValue({
+      outcome: 'proposed', planId: 'plan-existing', planDate: '2026-09-07', summary: { attempt: 2, reclaimed: true },
+    } as never)
+
+    const res = await POST(request({ force: true }), params)
+
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toMatchObject({ summary: { attempt: 2, reclaimed: true } })
+    expect(runMorningPlan).toHaveBeenCalledTimes(1)
+  })
+
+  it('without force nobody is asked whether they are staff', async () => {
+    vi.mocked(getPlanWithItems).mockResolvedValue({
+      plan: { id: 'plan-existing', status: 'failed', proposed_at: null },
+      items: [],
+    } as never)
+
+    expect((await POST(request({}), params)).status).toBe(409)
+    expect(isStaffActor).not.toHaveBeenCalled()
   })
 
   it('STAFF may force a FAILED, never-proposed plan through to the reclaim', async () => {
@@ -143,6 +176,8 @@ describe('POST run-now — the routine and the day', () => {
     } as never)
 
     expect((await POST(request({ force: true }), params)).status).toBe(200)
+    // Got in AS staff: that path already asked; no second RPC.
+    expect(isStaffActor).not.toHaveBeenCalled()
   })
 
   it('even STAFF cannot force a plan that already PROPOSED — it carries decisions', async () => {

@@ -91,7 +91,7 @@ describe('withAdvisoryLock', () => {
     const { client, calls } = makeMockClient({ acquired: false })
     const work = vi.fn()
     const result = await withAdvisoryLock(client as never, 999, work)
-    expect(result).toEqual({ acquired: false })
+    expect(result).toEqual({ acquired: false, reason: 'held' })
     expect(work).not.toHaveBeenCalled()
     // No release call when we never acquired.
     expect(calls).toHaveLength(1)
@@ -120,7 +120,7 @@ describe('withAdvisoryLock', () => {
     })
     const work = vi.fn()
     const result = await withAdvisoryLock(client as never, 1, work)
-    expect(result).toEqual({ acquired: false })
+    expect(result).toEqual({ acquired: false, reason: 'rpc_error' })
     expect(work).not.toHaveBeenCalled()
   })
 

@@ -136,5 +136,4 @@ docs/Infra-usage/
 # tracked — they are the only record of the round-1 copy.
 dev_resources/marketing-landing-mockup/
 dev_resources/marketing-landing-mockup.zip
-
 next-env.d.ts

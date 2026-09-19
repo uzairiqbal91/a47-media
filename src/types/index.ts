@@ -82,11 +82,6 @@ export type {
   Notification,
 } from './database'
 
-// Infographic types
-export type {
-  InfographicImageMetadata,
-} from './database'
-
 // Carousel types
 export type {
   CarouselSlideStructure,

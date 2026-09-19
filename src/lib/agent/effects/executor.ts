@@ -18,6 +18,8 @@ import { PostgresEffectLedger } from '@/lib/agent/durable/postgres-effect-ledger
 import { projectSafeEffectResult } from '@/lib/agent/durable/safe-effect-result'
 import { contentOutputIdFromValue, withSavedOutputMarker } from '@/lib/agent/pipeline-failure-notice'
 import { assertTaskNotCancelling } from '@/lib/agent/durable/cancellation'
+import { RENDER_CAROUSEL_LEASE_SECONDS } from '@/lib/agent/effects/render-carousel-lease'
+import { isCarouselRenderedModality } from '@/lib/content/format-intent'
 import {
   getAgentToolRegistration,
   type AgentToolName,
@@ -127,6 +129,13 @@ export type AgentEffectTask = Readonly<{
   status: string
   cancelRequestedAt: string | null
   forbiddenTools?: readonly string[]
+  /**
+   * ENG-573 — `agent_tasks.trigger_type` (`chat` | `automation` | `cron`; NOT NULL on prod). An
+   * unattended turn runs under the workspace owner's user id, and a handler that keys anything per
+   * operator must know the difference. Optional only for builders that never had it; the database
+   * loader fills `chat`, the same default `task-store.ts` writes.
+   */
+  triggerType?: string
 }>
 
 export type AgentEffectApproval = Readonly<{
@@ -165,6 +174,16 @@ export type AgentEffectHandlerContext = Readonly<{
     operationKey: string
     state: AgentEffectState
     externalId: string | null
+    /**
+     * ENG-616 — the handler's honest deadline (epoch ms): the end of this operation's claim lease.
+     * Only the lease is the limit a handler must finish inside. In production the executor runs
+     * in-process inside the workflow step, so no client abort applies. In the isolated-executor
+     * topology the tool CLIENT aborts at `registration.timeoutMs` (300 s) and its step retries
+     * land inside the lease as `EFFECT_BUSY`, so a lease longer than that cap is not picked up by
+     * the turn that started it — see `RENDER_CAROUSEL_LEASE_SECONDS` for the one operation that
+     * runs longer and what that costs there.
+     */
+    deadlineAt?: number
   }>
   effects: AgentEffectHandlerEffects
 }>
@@ -246,7 +265,7 @@ async function loadTaskFromDatabase(
   const { data, error } = await client
     .from('agent_tasks')
     .select(
-      'id, workspace_id, triggered_by, conversation_id, runtime, status, cancel_requested_at, input, execution_profile',
+      'id, workspace_id, triggered_by, conversation_id, runtime, status, cancel_requested_at, input, execution_profile, trigger_type',
     )
     .eq('id', taskId)
     .single()
@@ -264,6 +283,7 @@ async function loadTaskFromDatabase(
     runtime: data.runtime,
     status: data.status,
     cancelRequestedAt: data.cancel_requested_at,
+    triggerType: typeof data.trigger_type === 'string' ? data.trigger_type : 'chat',
     forbiddenTools: Array.isArray((data.input as { forbiddenTools?: unknown } | null)?.forbiddenTools)
       ? ((data.input as { forbiddenTools: unknown[] }).forbiddenTools)
           .filter((value): value is string => typeof value === 'string')
@@ -597,6 +617,13 @@ export function createHandlerEffects(input: {
   })
 }
 
+/** ENG-616 — see `AgentEffectHandlerContext.operation.deadlineAt`. */
+function handlerDeadlineAt(leaseExpiresAt: string | null): number | undefined {
+  if (!leaseExpiresAt) return undefined
+  const at = Date.parse(leaseExpiresAt)
+  return Number.isFinite(at) ? at : undefined
+}
+
 export async function executeAgentEffectCommand(
   input: unknown,
   dependencies: AgentEffectExecutorDependencies = {},
@@ -796,20 +823,21 @@ export async function executeAgentEffectCommand(
     operationKey: command.operationKey,
     operationPlan: registration.operationKeys,
     priorOperationKeys: registration.operationKeys.slice(0, operationIndex),
-    // Whole-slide carousel rendering may legitimately occupy nearly the full 300-second tool
-    // window. Its old 120-second effect lease could expire after the draft was saved but before the
-    // render checkpoint settled, turning partial success into an indeterminate effect and inviting
-    // a duplicate full-pipeline call. Keep the wider lease strictly on this one carousel operation.
+    // A carousel render is two image stages sized against this lease through the operation's
+    // deadline; the number, what it buys and what it costs are on the constant (ENG-729). A lease
+    // that expired mid-render let the step be re-claimed and the paid render run twice, so the
+    // wider lease is strictly this one carousel operation: the default is right for the rest.
     ...(command.toolName === 'generate_full_pipeline'
       && command.operationKey === 'render-carousel'
-      && args.modality === 'carousel'
-      ? { leaseSeconds: 330 }
+      && isCarouselRenderedModality(typeof args.modality === 'string' ? args.modality : undefined)
+      ? { leaseSeconds: RENDER_CAROUSEL_LEASE_SECONDS }
       : {}),
     // ENG-83 — the same shape, for the same reason. `watch_video` used to be one Gemini call on a
     // YouTube URL and fitted the default 120-second lease comfortably. It now runs an Apify actor,
     // downloads the bytes and may shrink them with ffmpeg BEFORE that call. A lease that expires
     // mid-watch lets the step be re-claimed and the whole paid sequence run a second time, while
-    // the first invocation is still holding the charge it can no longer refund.
+    // the first invocation is still holding the charge it can no longer refund. Nothing outside
+    // this line is sized on it — a watch leaves no row a reaper fences — so it stays a literal.
     ...(command.toolName === 'watch_video' ? { leaseSeconds: 330 } : {}),
   }
   let claim
@@ -967,6 +995,7 @@ export async function executeAgentEffectCommand(
         operationKey: claim.operation.operationKey,
         state: claim.operation.state,
         externalId: claim.operation.externalId,
+        deadlineAt: handlerDeadlineAt(claim.operation.leaseExpiresAt),
       }),
       effects,
     }

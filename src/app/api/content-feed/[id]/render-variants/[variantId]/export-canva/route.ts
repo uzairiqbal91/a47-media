@@ -16,6 +16,7 @@ import {
 } from '@/lib/content/export-editable-carousel-pptx'
 import { readCarouselEditableReconstruction } from '@/lib/content/carousel-editable-reconstruction'
 import { carouselEditableExportPreparationEnabled } from '@/lib/content/carousel-editable-export-flag'
+import { describeCarouselExportSlideIssues } from '@/lib/content/carousel-export-slide-issues'
 import {
   CanvaExportStorageError,
   CanvaExportTooLargeError,
@@ -194,6 +195,7 @@ export async function GET(
     classification: prepared.document.classification,
     reasonCodes: prepared.document.reasonCodes,
     warnings: prepared.document.warnings,
+    slideIssues: describeCarouselExportSlideIssues(prepared.document, reconstruction),
     fonts: prepared.document.slides.flatMap((slide, slideIndex) => (slide.elements ?? [])
       .filter((element) => element.type === 'text' && element.detectedFontFamily)
       .map((element) => element.type === 'text' ? {

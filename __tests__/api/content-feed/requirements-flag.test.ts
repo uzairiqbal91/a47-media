@@ -75,7 +75,6 @@ function row(over: Partial<FakeRow> & { id: string }): Record<string, unknown> {
     carousel_structure: null,
     carousel_copy: null,
     generated_image_urls: null,
-    infographic_image: null,
     audio_file: null,
     video_url: null,
     video_status: null,

@@ -3,6 +3,7 @@ import {
   deriveCarouselSubjectRequirements,
   entityNamesAlign,
   evaluateCarouselSubjectGate,
+  isTitleCaseCopy,
   type CarouselSubjectRequirement,
 } from './carousel-subject-requirement'
 
@@ -149,6 +150,85 @@ describe('deriveCarouselSubjectRequirements', () => {
       slides: [{ position: 2, headline: 'Demand remains ahead of supply' }],
     })
     expect(requirement.storyEntities.some((entity) => /jensen|huang/i.test(entity))).toBe(true)
+  })
+})
+
+describe('isTitleCaseCopy', () => {
+  it('detects a fully capitalised news headline', () => {
+    expect(
+      isTitleCaseCopy('Spider-Man: Brand New Day Dominates Box Office as Fourth MCU Film'),
+    ).toBe(true)
+  })
+
+  it('does not treat a sentence-case lead as title case', () => {
+    expect(isTitleCaseCopy('Anthony Loke opens the Penang Sentral transport hub')).toBe(false)
+    expect(isTitleCaseCopy('Anthony Loke opens Penang Sentral')).toBe(false)
+  })
+
+  it('does not treat a two-word name as title case', () => {
+    expect(isTitleCaseCopy('Anthony Loke')).toBe(false)
+  })
+})
+
+describe('ENG-512 title-case headlines are not person names', () => {
+  const SPIDER_HEADLINE = 'Spider-Man: Brand New Day Dominates Box Office as Fourth MCU Film'
+
+  it('does not invent people from a title-case film headline', () => {
+    const [requirement] = deriveCarouselSubjectRequirements({
+      articleTitle: SPIDER_HEADLINE,
+      articleSummary: 'The next film in the series is heading to theatres this year.',
+      verifiedSources: [{
+        title: SPIDER_HEADLINE,
+        excerpt: 'The studio confirmed a 2026 release window.',
+      }],
+      slides: [{ position: 1, headline: SPIDER_HEADLINE }],
+    })
+    expect(requirement.kind).not.toBe('named_person')
+    expect(requirement.protectedEntities.join(' ')).not.toMatch(/day dominates box office/i)
+    expect(requirement.protectedEntities.join(' ')).not.toMatch(/fourth mcu film/i)
+    expect(requirement.protectedEntities.join(' ')).not.toMatch(/spider-man brand/i)
+    expect(requirement.storyEntities.join(' ')).not.toMatch(/day dominates box office/i)
+    expect(requirement.storyEntities.join(' ')).not.toMatch(/fourth mcu film/i)
+  })
+
+  it('does not invent a person from a title-case later-slide headline', () => {
+    const [requirement] = deriveCarouselSubjectRequirements({
+      articleTitle: 'Studios line up the next comic-book release',
+      articleSummary: 'Several films are scheduled for the coming year.',
+      slides: [{ position: 2, headline: 'Day Dominates Box Office As Fourth MCU Film' }],
+    })
+    expect(requirement.kind).not.toBe('named_person')
+    expect(requirement.protectedEntities).not.toContain('Day Dominates Box Office')
+    expect(requirement.protectedEntities).not.toContain('Fourth MCU Film')
+  })
+
+  it('still takes a real name from sentence-case research when the title is title-case', () => {
+    const [requirement] = deriveCarouselSubjectRequirements({
+      articleTitle: 'Anthony Loke Opens Penang Sentral Transport Hub After Delay',
+      articleSummary:
+        'Transport Minister Anthony Loke launched the Penang Sentral terminal on Tuesday.',
+      verifiedSources: [{
+        title: 'Anthony Loke launches Penang Sentral',
+        excerpt: 'Anthony Loke cut the ribbon at the Penang Sentral launch ceremony.',
+      }],
+      slides: [{ position: 1, headline: 'A new northern gateway opens' }],
+    })
+    expect(requirement.kind).toBe('named_person')
+    expect(requirement.protectedEntities).toContain('Anthony Loke')
+  })
+
+  it('does not unlock title-case headline fragments via a sentence-case body', () => {
+    const [requirement] = deriveCarouselSubjectRequirements({
+      articleTitle: 'Studios line up the next comic-book release',
+      articleSummary: 'Several films are scheduled for the coming year.',
+      slides: [{
+        position: 2,
+        headline: 'Day Dominates Box Office As Fourth MCU Film',
+        body: 'Ticket sales were stronger than last summer.',
+      }],
+    })
+    expect(requirement.kind).not.toBe('named_person')
+    expect(requirement.protectedEntities).not.toContain('Day Dominates Box Office')
   })
 })
 

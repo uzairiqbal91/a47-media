@@ -1,4 +1,4 @@
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { AppToaster } from '@/components/shell/AppToaster'
 import { AnalyticsIdentity } from '@/components/analytics/AnalyticsIdentity'
@@ -11,6 +11,7 @@ import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
 import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
 import { workbenchTitle } from '@/lib/workspace/workbench-title'
 import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
+import { StudioReadyToaster } from '@/components/studio/StudioReadyToaster'
 
 export const metadata = { title: workbenchTitle('Mission Control') }
 
@@ -38,11 +39,20 @@ export default async function MissionControlLayout({
   // `client_workspaces` select here was bound by the owner-only RLS policy AND
   // had no Definitive gate, so the sidebar showed the current user's lens-less
   // workspaces while hiding colleagues' live clients. See `staff-client-list.ts`.
-  const [{ workspaces: sidebarRows }, creditBalance, publisherResult] = await Promise.all([
+  const service = await createServiceClient()
+  const [{ workspaces: sidebarRows }, creditBalance, publisherResult, studioReady] = await Promise.all([
     listStaffClientWorkspaces(user.id),
     getCreditsWithAutoInit(user.id, supabase),
     supabase.from('publishers').select('display_name, name').eq('id', user.id).maybeSingle(),
+    // ENG-721: Studio results the viewer has not looked at yet — the sidebar badge.
+    service
+      .from('studio_generations')
+      .select('id', { count: 'exact', head: true })
+      .eq('created_by', user.id)
+      .eq('status', 'ready')
+      .is('viewed_at', null),
   ])
+  const studioNewCount = studioReady.count ?? 0
   const publisherName = formatPublisherDisplayName(
     publisherResult.data as { display_name?: string | null; name?: string | null } | null,
   )
@@ -54,7 +64,7 @@ export default async function MissionControlLayout({
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-background">
-      <WorkspaceSidebar workspaces={workspaces} />
+      <WorkspaceSidebar workspaces={workspaces} studioNewCount={studioNewCount} />
 
       <div className="flex-1 flex flex-col h-screen overflow-hidden">
         <CreditBalanceErrorBoundary>
@@ -78,6 +88,7 @@ export default async function MissionControlLayout({
       <MobileTabBar isStaff={isStaff} />
 
       <AnalyticsIdentity userId={user.id} isStaff={isStaff} />
+      <StudioReadyToaster initialCount={studioNewCount} />
       <AppToaster />
     </div>
   )

@@ -188,28 +188,25 @@ export function OnboardingFirstArticle({
                     {candidate.reason}
                   </span>
                   {/*
-                    ENG-477 — what this number IS, said on the card.
+                    ENG-477 → ENG-513 — what this number IS, said on the card.
 
-                    It read "{n} sources found", and an operator reasonably heard that as "this
-                    story has {n} sources the writer can use". It does not mean that. This count
-                    comes from a ranking search with no date filter and no quality floor
-                    (`first-topics.ts`), while the writer searches the same topic with BOTH
-                    (`research-topic.ts`) and then holds the piece to the client's own minimum.
-
-                    On the production run (2026-09-02) a topic advertising 8 was refused by the
-                    writer at 1, seconds after go-live, with the client watching. Andre chose to
-                    keep the broader search — it offers more angles — and to stop the label
-                    promising something the writer never agreed to.
+                    It read "{n} sources found" from a ranking search with no date filter and no
+                    quality floor, and on the production run (2026-09-02) a topic advertising 8
+                    was refused by the writer at 1, seconds after go-live, with the client
+                    watching. ENG-513 (Andre, 2026-09-18) converged the two: the check now runs
+                    the writer's own search (`first-topics.ts`, `searchAsTheWriterWould`) and
+                    counts independent sites, so this is the number the writer will find — an
+                    upper bound, since the writer still fetches and verifies each page.
                   */}
                   <span className="mt-auto flex flex-col gap-0.5">
                     {candidate.sourceCount > 0 && (
                       <span className="font-sans text-[11px] uppercase tracking-[0.14em] text-editorial-muted">
-                        {candidate.sourceCount} {candidate.sourceCount === 1 ? 'result' : 'results'}
+                        {candidate.sourceCount} independent {candidate.sourceCount === 1 ? 'source' : 'sources'}
                       </span>
                     )}
                     <span className="font-sans text-[12px] leading-snug text-editorial-muted">
                       {verified
-                        ? 'Sourcing checked when we write it.'
+                        ? 'Counted the way the writer counts; each page is still verified when we write it.'
                         : 'Not checked yet — sourcing is checked when we write it.'}
                     </span>
                   </span>
@@ -264,9 +261,12 @@ function quietMessage(result: FirstTopicsResult): string {
     case 'no_topics_covered':
       return 'The interview did not capture what they write about, so we cannot suggest a first story. Open their workspace and ask for one there.'
     case 'beat_is_quiet':
-      // NOT "we found nothing" — we looked at their beat, and their beat is quiet. And we did not
-      // widen the search to fill the space (ENG-176).
-      return 'Nothing is running on their beat today. Open their workspace and pick a story there.'
+      // Says what was MEASURED, not what the writer can do: every angle was run through the writer's
+      // search at every window it would try (ENG-513) and none reached the client's minimum of
+      // independent outlets. The writer, asked directly, may still find a way (a second provider, a
+      // single outlet); the operator can ask it. And we did not widen the QUESTION to fill the space
+      // (ENG-176).
+      return 'None of the angles we tried had enough independent coverage in the writer\'s search. Open their workspace and pick a story there.'
     default:
       return 'We could not suggest a story just now. Open their workspace and ask for one there.'
   }

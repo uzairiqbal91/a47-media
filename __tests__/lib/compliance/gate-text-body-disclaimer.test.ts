@@ -96,7 +96,7 @@ function textRow(content: unknown): Row {
   return {
     id: 'co1', run_id: 'r1', content, carousel_copy: null,
     carousel_structure: null, language: 'en', generated_image_urls: null, hero_image: null,
-    infographic_image: null, video_url: null, audio_file: null,
+    video_url: null, audio_file: null,
   };
 }
 

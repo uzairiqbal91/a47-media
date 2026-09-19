@@ -105,6 +105,8 @@ export default async function WorkspaceBrandPage({ params, searchParams }: Props
       visualIdentity: data.visualIdentity,
       logoUrl: data.logoUrl,
       websiteUrl: data.websiteUrl,
+      colorOverrides: data.colorOverrides,
+      hasUploadedLogo: data.hasUploadedLogo,
       sound,
     })
     // ENG-564 — read only for the operators who could act on it. A non-staff owner is never

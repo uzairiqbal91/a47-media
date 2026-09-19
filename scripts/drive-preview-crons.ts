@@ -21,7 +21,7 @@
  *   npx tsx scripts/drive-preview-crons.ts <preview-url>
  *   npx tsx scripts/drive-preview-crons.ts <preview-url> --watch          # tick every 60s
  *   npx tsx scripts/drive-preview-crons.ts <preview-url> --watch=15       # tick every 15s
- *   npx tsx scripts/drive-preview-crons.ts <preview-url> --only /api/cron/graphics-queue
+ *   npx tsx scripts/drive-preview-crons.ts <preview-url> --only /api/cron/reap-stranded-tasks
  *   npx tsx scripts/drive-preview-crons.ts <preview-url> --timeout=60     # per-request seconds
  *
  * Requires CRON_SECRET in .env.local (already there; the same value is scoped to Preview on Vercel).

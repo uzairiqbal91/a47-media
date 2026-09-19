@@ -1,0 +1,177 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
+import { toast } from 'sonner'
+import { defaultOptions, findFeaturedModel } from '@/lib/studio/models'
+import type { StudioAssetView, StudioJobView } from '@/lib/studio/types'
+import { studioApi } from './api'
+import { Composer, emptyDraft, type ComposerDraft } from './Composer'
+import { Gallery } from './Gallery'
+import { SettingsDialog } from './SettingsDialog'
+import { Stage } from './Stage'
+import { StudioTopBar } from './StudioTopBar'
+import { useStudio } from './useStudio'
+import { ui } from './theme'
+import { cn } from '@/lib/utils'
+
+/**
+ * The whole Studio in one client tree (ENG-721). Create and Gallery are one page with a
+ * `?view=` switch, so the composer draft and the polling survive moving between them.
+ */
+export function StudioShell({ viewerId, isAdmin }: { viewerId: string; isAdmin: boolean }) {
+  const router = useRouter()
+  const pathname = usePathname()
+  const params = useSearchParams()
+  const view: 'create' | 'gallery' = params.get('view') === 'gallery' ? 'gallery' : 'create'
+
+  const { featured, catalogue, jobs, overview, error, poke, upsertJob, refresh } = useStudio(viewerId)
+  const [draft, setDraft] = useState<ComposerDraft | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+
+  useEffect(() => {
+    if (!draft && featured.length > 0) setDraft(emptyDraft(featured))
+  }, [draft, featured])
+
+  useEffect(() => {
+    if (error) toast.error(error)
+  }, [error])
+
+  const setView = useCallback(
+    (v: 'create' | 'gallery') => {
+      router.replace(v === 'gallery' ? `${pathname}?view=gallery` : pathname)
+    },
+    [pathname, router],
+  )
+
+  const select = useCallback(
+    (id: string | null) => {
+      setSelectedId(id)
+      const job = id ? (jobs ?? []).find((j) => j.id === id) : null
+      if (job && job.createdBy === viewerId && job.status === 'ready' && !job.viewedAt) {
+        upsertJob({ ...job, viewedAt: new Date().toISOString() })
+        void studioApi.markViewed(job.id).catch(() => undefined)
+      }
+    },
+    [jobs, upsertJob, viewerId],
+  )
+
+  const useAsInput = useCallback(
+    (asset: StudioAssetView) => {
+      setDraft((d) => {
+        const base = d ?? emptyDraft(featured)
+        const videoModel = featured.find((m) => m.kind === 'video' && m.supports.startFrame) ?? featured.find((m) => m.kind === 'video')
+        const model = base.mode === 'video' && !base.catalogue ? findFeaturedModel(base.modelId) ?? videoModel : videoModel
+        if (!model) return base
+        return {
+          ...base,
+          mode: 'video',
+          modelId: model.id,
+          catalogue: null,
+          options: { ...defaultOptions(model), ...base.options },
+          inputs: [...base.inputs.filter((i) => i.role !== 'start' && i.role !== 'reference'), { asset, role: 'start' }],
+        }
+      })
+      setView('create')
+      toast('Start frame set. Describe the motion, then Generate.')
+    },
+    [featured, setView],
+  )
+
+  const remix = useCallback(
+    (job: StudioJobView) => {
+      const model = findFeaturedModel(job.modelId)
+      setDraft((d) => {
+        const base = d ?? emptyDraft(featured)
+        return {
+          ...base,
+          mode: job.kind,
+          modelId: model ? model.id : base.modelId,
+          catalogue: model ? null : base.catalogue,
+          prompt: job.prompt,
+          promptOriginal: null,
+          options: model ? { ...defaultOptions(model), ...job.options } : base.options,
+          inputs: job.inputAssets.map((asset) => ({ asset, role: job.inputs.find((i) => i.assetId === asset.id)?.role ?? 'reference' })),
+        }
+      })
+      setView('create')
+    },
+    [featured, setView],
+  )
+
+  const cancel = useCallback(
+    async (job: StudioJobView) => {
+      try {
+        const { job: next } = await studioApi.cancel(job.id)
+        upsertJob(next)
+        poke()
+        toast('Canceled. Nothing was charged.')
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Could not cancel.')
+      }
+    },
+    [poke, upsertJob],
+  )
+
+  const recentImages = useMemo(
+    () =>
+      (jobs ?? [])
+        .filter((j) => j.status === 'ready' && j.kind === 'image')
+        .flatMap((j) => j.assets)
+        .concat((jobs ?? []).flatMap((j) => j.inputAssets))
+        .filter((a, i, all) => a.kind === 'image' && all.findIndex((b) => b.id === a.id) === i),
+    [jobs],
+  )
+
+  return (
+    <div className="flex h-full flex-col">
+      <StudioTopBar view={view} onView={setView} overview={overview} onOpenSettings={() => setSettingsOpen(true)} />
+      <div className="sm:hidden">
+        <div className={cn(ui.segment, 'm-3')}>
+          <button type="button" onClick={() => setView('create')} className={cn('flex-1 py-2 text-center', view === 'create' ? ui.segmentOn : ui.segmentOff)}>
+            Create
+          </button>
+          <button type="button" onClick={() => setView('gallery')} className={cn('flex-1 py-2 text-center', view === 'gallery' ? ui.segmentOn : ui.segmentOff)}>
+            Gallery
+          </button>
+        </div>
+      </div>
+      {view === 'create' ? (
+        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+          {draft ? (
+            <Composer
+              featured={featured}
+              catalogue={catalogue}
+              overview={overview}
+              draft={draft}
+              onDraft={setDraft}
+              recentImages={recentImages}
+              onSubmitted={(job) => {
+                upsertJob(job)
+                setSelectedId(job.id)
+                poke()
+              }}
+            />
+          ) : (
+            <div className={cn('p-5 text-sm', ui.muted)}>Loading models…</div>
+          )}
+          <Stage
+            jobs={jobs}
+            viewerId={viewerId}
+            overview={overview}
+            selectedId={selectedId}
+            onSelect={select}
+            onOpenGallery={() => setView('gallery')}
+            onUseAsInput={useAsInput}
+            onRemix={remix}
+            onCancel={cancel}
+          />
+        </div>
+      ) : (
+        <Gallery jobs={jobs} viewerId={viewerId} selectedId={selectedId} onSelect={select} onUseAsInput={useAsInput} onRemix={remix} onCancel={cancel} />
+      )}
+      {isAdmin ? <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} onSaved={() => void refresh()} /> : null}
+    </div>
+  )
+}

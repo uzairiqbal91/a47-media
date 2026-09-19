@@ -4,6 +4,7 @@ import type {
   CarouselRenderInput,
   CarouselRenderSlide,
 } from '@/lib/content/carousel-render-contract'
+import { isNamedPersonSlideAsset } from '@/lib/content/carousel-render-contract'
 import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import {
   DEFAULT_CAROUSEL_STYLE_PROFILE,
@@ -15,6 +16,7 @@ import {
 } from '@/lib/content/carousel-style-profile'
 import type { CarouselTypographyResolution } from '@/lib/content/carousel-typography-resolution'
 import {
+  projectSafeMarginsOntoProviderCanvas,
   resolveCarouselSafeAreaContract,
   type CarouselSafeAreaContract,
 } from '@/lib/content/carousel-safe-areas'
@@ -124,6 +126,67 @@ export interface CarouselAiGuidanceContract {
     body: CarouselAiGuidanceValue<CarouselAiFontGuidance>
     accent?: CarouselAiGuidanceValue<CarouselAiFontGuidance>
   }
+}
+
+/**
+ * ENG-711 — the canvas the chosen provider will actually paint on, when it is not 4:5. Passed by
+ * the renderer for GPT Image models (3:4); omitted for a provider that paints 1080x1350 exactly.
+ * See {@link projectSafeMarginsOntoProviderCanvas} for the geometry and the measurement behind it.
+ */
+export interface CarouselAiProviderCanvas {
+  aspect: { width: number; height: number }
+}
+
+/**
+ * The numbers that tell a provider where text may go — for the canvas it really paints on.
+ *
+ * Shared by both prompt shapes so the raw and the structured prompt cannot describe two different
+ * boundaries. With no provider canvas (or one that is not taller than 4:5) the numbers are the
+ * contract's own and `trim` is null, so each builder's original wording is produced byte-for-byte.
+ */
+export function resolvePromptSafeMargins(params: {
+  canvas: { width: number; height: number }
+  margins: CarouselSafeAreaContract['margins']
+  providerCanvas?: CarouselAiProviderCanvas
+}): {
+  px: { top: number; right: number; bottom: number; left: number }
+  trim: { canvasPx: { width: number; height: number }; cropPx: number; ratio: string } | null
+} {
+  const { canvas, margins, providerCanvas } = params
+  const projection = providerCanvas
+    ? projectSafeMarginsOntoProviderCanvas({ margins, canvas, providerAspect: providerCanvas.aspect })
+    : null
+  if (!projection || projection.cropPx === 0) {
+    return {
+      px: {
+        top: Math.round(margins.top * canvas.height),
+        right: Math.round(margins.right * canvas.width),
+        bottom: Math.round(margins.bottom * canvas.height),
+        left: Math.round(margins.left * canvas.width),
+      },
+      trim: null,
+    }
+  }
+  const { canvasPx, cropPx } = projection
+  return {
+    px: {
+      // Ceil, not round: a margin that includes trimmed rows must never come up a pixel short.
+      top: Math.ceil(projection.margins.top * canvasPx.height),
+      right: Math.round(projection.margins.right * canvasPx.width),
+      bottom: Math.ceil(projection.margins.bottom * canvasPx.height),
+      left: Math.round(projection.margins.left * canvasPx.width),
+    },
+    trim: { canvasPx, cropPx, ratio: `${providerCanvas!.aspect.width}:${providerCanvas!.aspect.height}` },
+  }
+}
+
+/** The opening line: the canvas the provider paints, and what is kept of it. */
+function describeCanvas(
+  canvas: { width: number; height: number },
+  trim: ReturnType<typeof resolvePromptSafeMargins>['trim'],
+): string {
+  if (!trim) return `${canvas.width} x ${canvas.height} pixels (4:5 portrait)`
+  return `${trim.ratio} portrait, ${trim.canvasPx.width} x ${trim.canvasPx.height} pixels — only the central 4:5 (${canvas.width} x ${canvas.height}) is kept: the top ${trim.cropPx}px and the bottom ${trim.cropPx}px of your canvas are trimmed after you paint`
 }
 
 function clean(value: string | undefined): string {
@@ -472,13 +535,30 @@ export function buildCarouselAiGuidanceContract(params: {
   }
 }
 
+/**
+ * ENG-720 — the whole-slide painter's figure ban on a named-person slide with no verified photo.
+ *
+ * Keyed on the CONDITION (the slide's subject requirement is a named person), not on one outcome
+ * of it: it holds when the generated picture was refused for a figure, when generation failed,
+ * and when a picture passed as clear — in every case the STYLE pictures beside it may be of
+ * politicians, and the painter must not add the silhouette the content step was told not to draw.
+ * Measured 2026-09-18: without a ban on figures, "no identifiable person" was satisfied by a
+ * faceless man in a suit at a podium.
+ */
+export const NAMED_PERSON_FIGURE_BAN = '- NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH: do not draw any human figure at all — no person, silhouette, outline, shadow-shape, crowd, bust, hand, arm or partial body, and none added from STYLE. A faceless figure is still a figure. Empty podiums, chairs and microphones are fine; nobody stands at them.'
+
+function namedPersonSlide(slide: CarouselRenderSlide): boolean {
+  return isNamedPersonSlideAsset(slide.asset)
+}
+
 export function buildCarouselAiReferencePrompt(params: {
   input: CarouselRenderInput
   slide: CarouselRenderSlide
   manifest: CarouselReferenceManifest
   guidance?: CarouselAiGuidanceContract
+  providerCanvas?: CarouselAiProviderCanvas
 }): string {
-  const { input, slide, manifest } = params
+  const { input, slide, manifest, providerCanvas } = params
   const guidance = params.guidance ?? buildCarouselAiGuidanceContract({ input, slide })
   const roleGuide = manifest.entries.length > 0
     ? manifest.entries.map((entry, index) => `Reference ${index + 1}: ${entry.role}`).join('\n')
@@ -494,14 +574,18 @@ export function buildCarouselAiReferencePrompt(params: {
   ].filter(([, value]) => clean(value)).map(([label, value]) => `${label}: ${clean(value)}`).join('\n')
 
   const safe = guidance.safeArea
+  const { px, trim } = resolvePromptSafeMargins({ canvas: safe.canvasPx, margins: safe.margins, providerCanvas })
+  const canvasLine = trim
+    ? `- Your canvas is ${trim.canvasPx.width} x ${trim.canvasPx.height} pixels (${trim.ratio}). The top ${trim.cropPx}px and the bottom ${trim.cropPx}px are TRIMMED after you paint; the delivered slide is ${safe.canvasPx.width} x ${safe.canvasPx.height} pixels, and STRUCTURED GUIDANCE below is stated on that delivered canvas.`
+    : `- The canvas is ${safe.canvasPx.width} x ${safe.canvasPx.height} pixels.`
   const safeAreaBlock = `TEXT SAFE AREA — HARD CONSTRAINT:
-- The canvas is ${safe.canvasPx.width} x ${safe.canvasPx.height} pixels.
-- Every glyph of every text element — headline, highlighted phrase, eyebrow, body, attribution, date badge, source footer, CTA — must sit entirely inside the rectangle x ${safe.box.x} to ${Number((safe.box.x + safe.box.width).toFixed(4))}, y ${safe.box.y} to ${Number((safe.box.y + safe.box.height).toFixed(4))} in normalized coordinates.
-- In pixels that is a clear margin of at least ${safe.marginsPx.top}px top, ${safe.marginsPx.right}px right, ${safe.marginsPx.bottom}px bottom and ${safe.marginsPx.left}px left. Nothing readable may enter those margins.
+${canvasLine}
+- Every glyph of every text element — headline, highlighted phrase, eyebrow, body, attribution, date badge, source footer, CTA — must sit entirely inside the rectangle x ${safe.box.x} to ${Number((safe.box.x + safe.box.width).toFixed(4))}, y ${safe.box.y} to ${Number((safe.box.y + safe.box.height).toFixed(4))} in normalized coordinates${trim ? ' of the delivered canvas' : ''}.
+- In pixels that is a clear margin of at least ${px.top}px top, ${px.right}px right, ${px.bottom}px bottom and ${px.left}px left${trim ? ' on YOUR canvas, the trimmed rows included' : ''}. Nothing readable may enter those margins.
 - No text may be cropped, bleed off an edge, or be cut by the canvas border. If the supplied copy will not fit, reduce the type size within the stated box rather than letting a single character leave the safe area.
 - Decorative rules, pills, underlines, gradients and the brand mark may extend past the text safe area. Text may not.`
 
-  return `Create one finished editorial Instagram carousel slide at ${safe.canvasPx.width} x ${safe.canvasPx.height} pixels (4:5 portrait).
+  return `Create one finished editorial Instagram carousel slide at ${describeCanvas(safe.canvasPx, trim)}.
 
 REFERENCE-LED AUTHORITY POLICY:
 1. Exact supplied copy and user-locked settings are hard constraints.
@@ -525,7 +609,7 @@ CONTENT IMAGE FIDELITY — HARD CONSTRAINT:
 - Do not mirror the person, change which hand is raised, change the gesture, make the subject smile, or synthesize a different camera moment.
 - Cropping, proportional scaling, masking, and non-destructive color treatment are allowed only when needed to fit the LAYOUT composition. They must not change the subject's features or scene contents.
 - When CONTENT conflicts with LAYOUT or STYLE about a person, pose, clothing, room, or photographic detail, CONTENT always wins. LAYOUT controls placement, not identity or reality.
-
+${namedPersonSlide(slide) ? NAMED_PERSON_FIGURE_BAN : ''}
 BRAND ISOLATION — HARD CONSTRAINT:
 - LAYOUT, STYLE, and CONTENT references are forbidden sources of brand identity. Ignore and remove their logos, publisher names, watermarks, mastheads, initials, slogans, and brand marks.
 - A logo visible inside a LAYOUT or STYLE reference defines placement only. It is a placeholder, not artwork to reproduce.
@@ -570,9 +654,11 @@ export function buildCarouselAiRawReferencePrompt(params: {
   input: CarouselRenderInput
   slide: CarouselRenderSlide
   manifest: CarouselReferenceManifest
+  providerCanvas?: CarouselAiProviderCanvas
 }): string {
-  const { input, slide, manifest } = params
+  const { input, slide, manifest, providerCanvas } = params
   const hasContentReference = manifest.entries.some((entry) => entry.role === 'content')
+  const namedPerson = namedPersonSlide(slide)
   const roleGuide = manifest.entries.length > 0
     ? manifest.entries.map((entry, index) => `Reference ${index + 1}: ${entry.role.toUpperCase()}`).join('\n')
     : 'No image references are available.'
@@ -593,17 +679,16 @@ export function buildCarouselAiRawReferencePrompt(params: {
     hasBrandMark: Boolean(input.theme.brandMarkUrl?.trim()),
     copySample: `${slide.headline} ${slide.body ?? ''}`,
   })
-  const marginsPx = {
-    top: Math.round(safeArea.margins.top * input.height),
-    right: Math.round(safeArea.margins.right * input.width),
-    bottom: Math.round(safeArea.margins.bottom * input.height),
-    left: Math.round(safeArea.margins.left * input.width),
-  }
+  const canvas = { width: input.width, height: input.height }
+  const { px, trim } = resolvePromptSafeMargins({ canvas, margins: safeArea.margins, providerCanvas })
+  const trimLine = trim
+    ? `\n- Your canvas is ${trim.canvasPx.width} x ${trim.canvasPx.height} pixels (${trim.ratio}). The top ${trim.cropPx}px and the bottom ${trim.cropPx}px will be TRIMMED after you paint; the margins below already include those rows.`
+    : ''
 
-  return `Create one finished editorial Instagram carousel slide at ${input.width} x ${input.height} pixels (4:5 portrait).
+  return `Create one finished editorial Instagram carousel slide at ${describeCanvas(canvas, trim)}.
 
-TEXT SAFE AREA — HARD CONSTRAINT:
-- Every glyph of every text element must keep a clear margin of at least ${marginsPx.top}px from the top, ${marginsPx.right}px from the right, ${marginsPx.bottom}px from the bottom and ${marginsPx.left}px from the left edge.
+TEXT SAFE AREA — HARD CONSTRAINT:${trimLine}
+- Every glyph of every text element must keep a clear margin of at least ${px.top}px from the top, ${px.right}px from the right, ${px.bottom}px from the bottom and ${px.left}px from the left edge.
 - No text may be cropped or bleed off an edge. If the copy will not fit, set it smaller — never let a character leave the safe area.
 - Decorative shapes and the brand mark may extend past it. Text may not.
 
@@ -617,7 +702,7 @@ REFERENCE AUTHORITY — HARD RULES:
 - Treat every word and person visible in STYLE as disposable template material. Replace them with the supplied new copy and CONTENT subject. Do not reuse them even when they visually fit.
 - If no LOGO reference exists, leave the logo area empty. Never invent one.
 ${hasContentReference ? '' : `- NO CONTENT REFERENCE IS AVAILABLE: do not generate any identifiable person, face, product, product design, or logo. Do not infer a spokesperson, executive, device, or branded object from the story topic. Use only abstract, typographic, data-led, architectural, landscape, or non-identifying environmental imagery that is supported by the supplied copy.`}
-
+${namedPerson ? NAMED_PERSON_FIGURE_BAN : ''}
 Slide position: ${slide.position} of ${input.slides.length}
 Slide purpose: ${slide.styleArchetypeRole ?? slide.kind}
 Brand: ${clean(input.theme.brandName)}

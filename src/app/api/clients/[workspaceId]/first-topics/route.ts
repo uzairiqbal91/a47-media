@@ -34,7 +34,17 @@ import { suggestFirstTopics } from '@/lib/clients/first-topics'
  * fallback is always the plain "type a topic" box. A red error card at that moment is a worse
  * outcome than a text field.
  *
- * `maxDuration` covers one model call plus up to five parallel searches.
+ * ─── Budget ───
+ *
+ * One model call (two attempts of 45 s), then up to five candidates checked side by side, each
+ * climbing the writer's recency ladder serially (ENG-513): five rungs at most (a topic — or a
+ * workspace name — that says "latest" starts at two days, then 7 → 30 → 365 → open), each bounded
+ * by the writer's own 20 s ceiling plus its one retry (ENG-704). The worst-case sum (90 s + 200 s)
+ * does NOT fit in 240 s, and is not meant to: the picker is handed `deadlineAt` and starts a rung
+ * only when the route can still afford that rung's worst case, so a slow provider degrades to a
+ * "not checked" card, never a killed function. What 240 s buys is the common case with room — a
+ * normal model reply and a full five-rung ladder at the measured ~10 s per rung (42 of 48
+ * measured topics stopped at the first rung).
  *
  * Auth: staff, via `createStaffWorkspaceSession` — same gate as the rest of onboarding.
  *
@@ -43,11 +53,15 @@ import { suggestFirstTopics } from '@/lib/clients/first-topics'
  * 403 → not staff, or workspace missing / archived
  */
 
-export const maxDuration = 120
+export const maxDuration = 240
 
 type Params = { params: Promise<{ workspaceId: string }> }
 
+/** Headroom for serialising the response and the platform's own overhead. */
+const RESPONSE_MARGIN_MS = 10_000
+
 export async function POST(_req: Request, { params }: Params) {
+  const startedAt = Date.now()
   const { workspaceId } = await params
 
   const supabase = await createClient()
@@ -66,9 +80,11 @@ export async function POST(_req: Request, { params }: Params) {
   // Never throws by contract; the catch is the belt to that module's braces. A thrown error here
   // would reach the client as a 500 on the last screen of onboarding — the one outcome this whole
   // route is shaped to avoid.
-  const result = await suggestFirstTopics(session.client, workspaceId).catch(
-    () => ({ status: 'unavailable' as const }),
-  )
+  const result = await suggestFirstTopics(session.client, workspaceId, {
+    workspaceName: session.workspace.name,
+    actorUserId: user.id,
+    deadlineAt: startedAt + maxDuration * 1000 - RESPONSE_MARGIN_MS,
+  }).catch(() => ({ status: 'unavailable' as const }))
 
   // The client's own words are in `topics`. Do not log the result.
   return NextResponse.json(result)

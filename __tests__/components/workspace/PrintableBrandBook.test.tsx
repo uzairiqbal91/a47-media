@@ -51,6 +51,8 @@ function makeData(overrides: Partial<BrandBookData> = {}): BrandBookData {
     writerConstraints: { ok: true, confirmed: null, suggestion: {} as never, suggestedFields: [] },
     appliedConstraints: null,
     visualIdentity: null,
+    colorOverrides: null,
+    hasUploadedLogo: false,
     ...overrides,
   }
 }

@@ -54,7 +54,6 @@ interface FeedRow {
   carousel_structure: unknown
   carousel_copy: unknown
   generated_image_urls: unknown
-  infographic_image: unknown
   audio_file: unknown
   video_url: string | null
   video_status: string | null
@@ -91,9 +90,9 @@ interface FeedRow {
  * recent posts a person is actually looking for.
  *
  * A failed read is REPORTED, never answered with `[]`. The fallback would be
- * `review_status = 'published'`, and this route's own comment says no social publish surface writes
- * that value — so for a routine-driven workspace it matches nothing, and the client would read an
- * empty tab as "nothing has ever gone out". A momentary error is the better answer.
+ * `review_status = 'published'`, which the routine's settlement writes only since ENG-713 — for
+ * everything posted before that it matches nothing, and the client would read an empty tab as
+ * "nothing has ever gone out". A momentary error is the better answer.
  */
 const PUBLISHED_FILTER_WINDOW = 200
 
@@ -209,7 +208,6 @@ export async function GET(req: NextRequest) {
       carousel_structure,
       carousel_copy,
       generated_image_urls,
-      infographic_image,
       audio_file,
       video_url,
       video_status,
@@ -276,16 +274,15 @@ export async function GET(req: NextRequest) {
         query = query.in('article_requirements_status', [...ARTICLE_REQUIREMENTS_FLAGGED_STATUSES])
       }
     } else if (status === 'published') {
-      // ENG-552 item 3 — "Published" cannot be a `review_status` filter, because NO social publish
-      // surface writes `review_status = 'published'`. `publish-headless.ts` says so outright: the
-      // agent executor appeared to, but its `content_output_posts` upsert violated a CHECK and
-      // returned before reaching that line, so the flip never ran in production either. A piece the
-      // routine posted to Instagram stays `approved`.
+      // ENG-552 item 3 — "Published" cannot be ONLY a `review_status` filter: until ENG-713 no social
+      // publish surface wrote `review_status = 'published'` (the agent executor appeared to, but its
+      // `content_output_posts` upsert violated a CHECK and returned first), and the chat and manual
+      // social publishers still do not. Since ENG-713 the ROUTINE's settlement writes it.
       //
-      // The decision (Andre, 2026-09-07) was NOT to start flipping the column — that would make a
-      // THIRD writer for one fact, on top of `daily_plan_items.execution_status` and
-      // `content_output_posts.status`, and three records that can disagree. So the filter reads the
-      // social truth instead, and the column keeps meaning what it has always meant.
+      // The decision (Andre, 2026-09-07) was NOT to start flipping the column, so the filter reads
+      // the social truth. ENG-713 (Andre, 2026-09-17) reversed that for ROUTINE posts: the publish
+      // settlement now flips the column when the post row reads `completed`. This social read stays
+      // for pieces posted before that shipped, and both are matched below.
       //
       // The internal content-feed publish DOES write the column (a deliberate Workbench dry run),
       // so both are matched: either is a real way for a piece to have gone out.
@@ -456,19 +453,13 @@ export async function GET(req: NextRequest) {
     const formatSpec = Array.isArray(rawFormatSpec) ? rawFormatSpec[0] : rawFormatSpec
     const news = Array.isArray(rawNews) ? rawNews[0] : rawNews
 
-    // Real thumbnail: the actual produced image, in priority order (infographic → first carousel
-    // slide → completed hero → the source article image). Falls back to null → the card shows a
-    // format icon rather than a meaningless colour swatch.
-    // ENG-179: `infographic_image` is present from the moment the copy lands, so "has a graphic" is
-    // `image_url`, NEVER the object's presence. `thumbnailUrl` below already asks the right question.
-    const infographic = item.infographic_image as
-      | { image_url?: string; status?: string; caption?: string | null; error?: string | null }
-      | null
+    // Real thumbnail: the actual produced image, in priority order (first carousel slide →
+    // completed hero → the source article image). Falls back to null → the card shows a format
+    // icon rather than a meaningless colour swatch.
     // SHARED with the image-status poll (ENG-429). The two derived this independently and had
     // already drifted apart, while the poll's own docblock claimed they could not disagree.
     const thumbnailUrl = resolveFeedThumbnailUrl({
       generatedImageUrls: item.generated_image_urls,
-      infographicImage: item.infographic_image,
       heroImage: item.hero_image,
       content: item.content,
       sourceImageUrl: news?.image_scrape_url ?? null,
@@ -549,13 +540,6 @@ export async function GET(req: NextRequest) {
       // Agent multi-scene video (U5): the review surface links off `kind` + `videoStatus`.
       videoStatus: item.video_status ?? null,
       kind: content?.kind ?? null,
-      // ENG-179: the graphic's render lifecycle, so the card can show "rendering…" or a retryable
-      // failure instead of an empty thumbnail with no explanation. A pre-ENG-179 row carries no
-      // status and has its image already, so it reads as 'completed'.
-      graphicStatus: infographic ? infographic.status ?? 'completed' : null,
-      graphicError: infographic?.error ?? null,
-      // R9: the graphic's social caption, visible with the piece.
-      caption: infographic?.caption ?? null,
     }
   })
 

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { deriveFeedRenderState, RENDER_FAILURE_GRACE_MS } from './feed-image-status'
+import {
+  deriveFeedRenderState,
+  RENDER_FAILURE_GRACE_MS,
+  resolveVisibleCarouselSlideImage,
+} from './feed-image-status'
 
 /**
  * ENG-475. The distinction these tests exist to protect: a SLOW render and a DEAD one must never
@@ -112,5 +116,29 @@ describe('deriveFeedRenderState', () => {
         deriveFeedRenderState([], 5, { inFlight: false, rowAgeMs: null }).state,
       ).toBe('rendering')
     })
+  })
+})
+
+describe('resolveVisibleCarouselSlideImage', () => {
+  it('prefers the selected variant over compacted leftover HTML urls', () => {
+    // e700c5cf: selected AI slide-1.png, generated_image_urls reduced to the HTML end-card.
+    expect(resolveVisibleCarouselSlideImage({
+      selectedVariantUrl: 'https://cdn.example/ai/slide-1.png',
+      slideImageUrl: null,
+      fallbackUrl: 'https://cdn.example/html/end-card.png',
+    })).toBe('https://cdn.example/ai/slide-1.png')
+  })
+
+  it('ignores an empty selected slot and uses the slide, then the fallback', () => {
+    expect(resolveVisibleCarouselSlideImage({
+      selectedVariantUrl: '',
+      slideImageUrl: 'https://cdn.example/slide.png',
+      fallbackUrl: 'https://cdn.example/fallback.png',
+    })).toBe('https://cdn.example/slide.png')
+    expect(resolveVisibleCarouselSlideImage({
+      selectedVariantUrl: '   ',
+      slideImageUrl: null,
+      fallbackUrl: 'https://cdn.example/fallback.png',
+    })).toBe('https://cdn.example/fallback.png')
   })
 })

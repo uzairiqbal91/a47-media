@@ -274,7 +274,7 @@ function detail(formatCategory: string) {
     id: 'co-1', title: 'A piece', summary: '', formatName: 'F', formatCategory,
     reviewStatus: 'pending_review', rejectionReason: null, content: {},
     carouselCopy: null, carouselQa: null, generatedImageUrls: [], renderVariants: [],
-    infographicImage: null, audioFile: null, videoUrl: null, videoStatus: null,
+    audioFile: null, videoUrl: null, videoStatus: null,
     // `createdAt` after the guideline gate's ship boundary, with no verdict, is what makes
     // `guidelineCheckNeverRan` true — and therefore what makes AttentionPanel render at all. Without
     // it the duplicate-Approve test below would be comparing 1 to 1 and proving nothing.
@@ -284,7 +284,7 @@ function detail(formatCategory: string) {
 
 /**
  * `DetailBody` branches on DATA PRESENCE, never on `formatCategory` — carousel on slides or
- * generatedImageUrls, graphic on infographicImage, video on videoUrl, else text, in that order.
+ * generatedImageUrls, video on videoUrl, else text, in that order.
  *
  * The first version of this table set only `formatCategory` and therefore rendered the TEXT branch
  * four times: the one assertion KTD5 rests on proved nothing, and the mutation that removes the bar
@@ -300,10 +300,6 @@ function detail(formatCategory: string) {
 const FORMAT_BRANCHES = [
   { name: 'text', data: { content: { body: 'One paragraph.' } } },
   { name: 'carousel', data: { generatedImageUrls: ['https://example.com/s1.png'] } },
-  {
-    name: 'graphic',
-    data: { infographicImage: { image_url: 'https://example.com/g.png', caption: 'A graphic' } },
-  },
   { name: 'video', data: { videoUrl: 'https://example.com/v.mp4' } },
 ] as const
 

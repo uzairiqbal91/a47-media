@@ -29,7 +29,8 @@ import {
   type AgentEffectCommand,
 } from '@/lib/agent/effects/command-contracts'
 import { AgentEffectOidcError } from '@/lib/agent/effects/oidc'
-import { handleAgentEffectRequest } from '../route'
+import { RENDER_CAROUSEL_LEASE_SECONDS } from '@/lib/agent/effects/render-carousel-lease'
+import { handleAgentEffectRequest, maxDuration } from '../route'
 import { handleAgentEffectHealthRequest } from '../health/route'
 
 const TASK_ID = '10000000-0000-4000-8000-000000000001'
@@ -506,7 +507,7 @@ describe('executeAgentEffectCommand', () => {
       .rejects.toMatchObject({ code: 'LEDGER_UNAVAILABLE' })
     expect(claim).toHaveBeenLastCalledWith(expect.objectContaining({
       operationKey: 'render-carousel',
-      leaseSeconds: 330,
+      leaseSeconds: 600,
     }))
 
     claim.mockClear()
@@ -887,7 +888,13 @@ describe('executeAgentEffectCommand', () => {
       'operationKey',
       'state',
       'externalId',
+      // ENG-616 — the handler's honest deadline (the earlier of the lease end and the tool's
+      // client timeout from receipt): a number, not a credential.
+      'deadlineAt',
     ])
+    // …and it IS the claim lease's end (the fixture leases at "now"): a real instant, not a bound.
+    expect(typeof captured?.operation.deadlineAt).toBe('number')
+    expect(Math.abs((captured?.operation.deadlineAt as number) - Date.now())).toBeLessThan(60_000)
     for (const surface of [
       captured,
       captured?.effect,
@@ -1736,6 +1743,12 @@ function request(body: unknown, headers: Record<string, string> = {}) {
 }
 
 describe('internal agent effect command route', () => {
+  it('the carousel render lease fits under the route ceiling with room to settle (ENG-729)', () => {
+    // The render is sized to spend its whole lease; a route trimmed under it kills the paint and
+    // strands the variant. A minute of room for uploads, the checkpoint and the response.
+    expect(RENDER_CAROUSEL_LEASE_SECONDS).toBeLessThanOrEqual(maxDuration - 60)
+  })
+
   it('uses the shared default executor after authenticating and parsing', async () => {
     defaultExecutorMocks.executeDefaultAgentEffectCommand.mockResolvedValueOnce({
       version: 1,

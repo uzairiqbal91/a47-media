@@ -27,6 +27,7 @@ interface AssetRow {
 /** Signed URLs are path-echoing (`signed:{bucket}:{path}`) so assertions can see the slot order. */
 function makeClient(opts: {
   visualIdentity?: unknown
+  colorOverrides?: unknown
   assets?: AssetRow[]
   /** Ad-hoc paths whose objects are GONE (expired) — signing returns null for these. */
   missingObjects?: string[]
@@ -49,7 +50,13 @@ function makeClient(opts: {
   b.limit = async () => ({ data: table === 'brand_kit_assets' ? assets : [], error: null })
   b.maybeSingle = async () =>
     table === 'brand_kits'
-      ? { data: { visual_identity: opts.visualIdentity ?? null }, error: null }
+      ? {
+          data: {
+            visual_identity: opts.visualIdentity ?? null,
+            color_overrides: opts.colorOverrides ?? null,
+          },
+          error: null,
+        }
       : { data: null, error: null }
   b.single = b.maybeSingle
 
@@ -282,6 +289,96 @@ describe('attachment present: REFERENCE-LED — the attachment takes every slot'
     })
     expect(branding.referenceImageUrls.some((u) => /logo|brandmark|brand-mark/i.test(u))).toBe(false)
     expect(branding.paletteDirective).toMatch(/logo is applied separately/i)
+  })
+})
+
+describe('ENG-473 — operator colour overrides reach the image prompt', () => {
+  const assets = [uploadedAsset(`${WS}/kit-1/a.jpg`)]
+
+  it('named override roles appear in the directive; detected hexes that were not overridden do not replace them', async () => {
+    const { client } = makeClient({
+      visualIdentity: { ...VI, palette: ['#b8451e', '#111111', '#f4f0e8'] },
+      colorOverrides: { primary: '#00AA77', background: '#050505' },
+      assets,
+    })
+    const branding = await loadClientImageBranding(WS, client)
+    expect(branding.paletteDirective).toContain('BRAND LOOK')
+    expect(branding.paletteDirective).toContain('primary #00aa77')
+    expect(branding.paletteDirective).toContain('background #050505')
+    // Accent falls back to the primary override (same as carousel text layers), not a leftover detected hex.
+    expect(branding.paletteDirective).not.toMatch(/accent #/)
+    expect(branding.paletteDirective).not.toContain('Use this brand colour palette:')
+    expect(branding.paletteDirective).toContain('Photography style: documentary')
+  })
+
+  it('no override keeps the detected palette list', async () => {
+    const { client } = makeClient({
+      visualIdentity: { ...VI, palette: ['#b8451e', '#111111'] },
+      assets,
+    })
+    const branding = await loadClientImageBranding(WS, client)
+    expect(branding.paletteDirective).toContain('Use this brand colour palette: #b8451e, #111111')
+    expect(branding.paletteDirective).not.toContain('brand colour roles')
+  })
+
+  it('an attachment still suppresses overrides — reference-led wins', async () => {
+    const { client } = makeClient({
+      visualIdentity: VI,
+      colorOverrides: { primary: '#00aa77', accent: '#ff00aa', background: '#050505' },
+      assets,
+    })
+    const branding = await loadClientImageBranding(WS, client, {
+      adHocReferences: [{ bucket: TRANSIENT_ATTACHMENT_BUCKET, path: `${WS}/att-1.png` }],
+    })
+    expect(branding.paletteDirective).toContain('REFERENCE-LED LOOK')
+    expect(branding.paletteDirective).not.toContain('#00aa77')
+    expect(branding.paletteDirective).not.toContain('brand colour roles')
+  })
+
+  it('missing roles fill from detected hexes that are actually in the palette', async () => {
+    const { client } = makeClient({
+      visualIdentity: { ...VI, palette: ['#ffffff', '#00aa77', '#050505'] },
+      colorOverrides: { text: '#eeeeee' },
+      assets,
+    })
+    const branding = await loadClientImageBranding(WS, client)
+    expect(branding.paletteDirective).toContain('primary #00aa77')
+    expect(branding.paletteDirective).toContain('background #050505')
+    expect(branding.paletteDirective).toContain('text #eeeeee')
+    expect(branding.paletteDirective).not.toContain('#f0612a')
+  })
+
+  it('an explicit accent role is named separately from primary', async () => {
+    const { client } = makeClient({
+      visualIdentity: VI,
+      colorOverrides: { primary: '#112233', accent: '#ff00aa' },
+      assets,
+    })
+    const branding = await loadClientImageBranding(WS, client)
+    expect(branding.paletteDirective).toContain('primary #112233')
+    expect(branding.paletteDirective).toContain('accent #ff00aa')
+  })
+
+  it('overrides alone still produce a brand look when visual_identity is empty', async () => {
+    const { client } = makeClient({
+      visualIdentity: null,
+      colorOverrides: { primary: '#112233' },
+      assets,
+    })
+    const branding = await loadClientImageBranding(WS, client)
+    expect(branding.paletteDirective).toContain('BRAND LOOK')
+    expect(branding.paletteDirective).toContain('primary #112233')
+  })
+
+  it('a malformed override row is ignored — detected palette still ships', async () => {
+    const { client } = makeClient({
+      visualIdentity: VI,
+      colorOverrides: { danger: '#ff0000' },
+      assets,
+    })
+    const branding = await loadClientImageBranding(WS, client)
+    expect(branding.paletteDirective).toContain('Use this brand colour palette: #B8451E')
+    expect(branding.paletteDirective).not.toContain('brand colour roles')
   })
 })
 

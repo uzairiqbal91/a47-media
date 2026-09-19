@@ -76,6 +76,11 @@ import {
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
 import { hasNonSocialSource } from '@/lib/content/content-class'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
+import { writerSearchRung } from '@/lib/ai/writer-search-rung'
+
+// ENG-513 — the floor and the timeout live with the rung they belong to; re-exported so every
+// existing reader is unchanged.
+export { RESEARCH_SCORE_FLOOR, RESEARCH_TAVILY_TIMEOUT_MS } from '@/lib/ai/writer-search-rung'
 
 /**
  * Research a topic with LIVE web search and persist a synthesized source article.
@@ -143,17 +148,6 @@ export interface WebSource {
   score?: number
 }
 
-/**
- * The relevance floor applied ONLY on the `research_topic` path (`topic:'news'`). When a topic has no
- * genuine match, Tavily's `news` corpus still hands back the day's recent news; those filler results
- * carry a low `score`, so dropping everything below this floor removes them without an LLM call.
- * Deliberately conservative — a real match on `advanced` depth scores well above this, and if
- * measurement (U1/U2) shows the score isn't discriminating this floor is dropped and the judge carries
- * the load (a cost change, not a correctness change; see the plan's Assumptions). Brand deep-research
- * (`searchWeb`, `topic:'general'`) never applies it — its scores are calibrated differently and a
- * news-tuned floor would silently cut recall. Results with NO score are always kept.
- */
-export const RESEARCH_SCORE_FLOOR = 0.3
 
 export interface ResearchedArticle {
   news_id: string
@@ -401,6 +395,17 @@ interface TavilySearchOptions {
    * full verify pass and the quality gate.
    */
   maxResults?: number
+  /**
+   * ENG-704 — per-caller request ceiling. Omitted keeps `TAVILY_TIMEOUT_MS`, so the brand-research
+   * request is byte-for-byte and second-for-second what it was.
+   */
+  timeoutMs?: number
+  /**
+   * ENG-704 — retry ONCE when the request itself times out (not on a non-2xx, not on a transport
+   * error, not on an empty window). A timed-out first attempt has usually primed Tavily's cache, so
+   * the second answers in ~1 s; without it a slow first answer is indistinguishable from an outage.
+   */
+  retryOnTimeout?: boolean
 }
 
 /**
@@ -457,22 +462,31 @@ export async function tavilySearchWithStatus(
 ): Promise<TavilySearchOutcome> {
   const key = process.env.TAVILY_API_KEY
   if (!key) return { sources: null, status: 'unavailable' }
+  const timeoutMs = options.timeoutMs ?? TAVILY_TIMEOUT_MS
+  const request = () => fetch(TAVILY_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      query,
+      search_depth: 'advanced',
+      max_results: options.maxResults ?? TAVILY_DEFAULT_MAX_RESULTS,
+      topic,
+      // Opt-in per caller — omit the key entirely when off so the brand-research request is byte-for-byte unchanged.
+      ...(options.includeRawContent ? { include_raw_content: true } : {}),
+      ...(options.startDate ? { start_date: options.startDate } : {}),
+    }),
+    // A slow Tavily must not stall the whole route — abort to `null` (→ Grok fallback) on timeout.
+    signal: AbortSignal.timeout(timeoutMs),
+  })
   try {
-    const resp = await fetch(TAVILY_ENDPOINT, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify({
-        query,
-        search_depth: 'advanced',
-        max_results: options.maxResults ?? TAVILY_DEFAULT_MAX_RESULTS,
-        topic,
-        // Opt-in per caller — omit the key entirely when off so the brand-research request is byte-for-byte unchanged.
-        ...(options.includeRawContent ? { include_raw_content: true } : {}),
-        ...(options.startDate ? { start_date: options.startDate } : {}),
-      }),
-      // A slow Tavily must not stall the whole route — abort to `null` (→ Grok fallback) on timeout.
-      signal: AbortSignal.timeout(TAVILY_TIMEOUT_MS),
-    })
+    let resp: Response
+    try {
+      resp = await request()
+    } catch (error) {
+      // ENG-704 — only a TIMEOUT earns the second attempt; anything else is the provider not answering.
+      if (!options.retryOnTimeout || !isTimeoutError(error)) throw error
+      resp = await request()
+    }
     if (!resp.ok) return { sources: null, status: 'unavailable' }
     const data = (await resp.json()) as {
       results?: Array<{
@@ -508,6 +522,11 @@ export async function tavilySearchWithStatus(
   } catch {
     return { sources: null, status: 'unavailable' }
   }
+}
+
+/** `AbortSignal.timeout` rejects with a DOMException named TimeoutError; Node's undici does the same. */
+function isTimeoutError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'TimeoutError'
 }
 
 /** True only for a syntactically valid http(s) URL — the model sometimes emits bare titles,
@@ -957,15 +976,12 @@ export async function findVerifiedResearchSources(
     return kept
   }
 
-  const searchAt = async (days: WindowDays) => await deps.tavily(
-    query,
-    posture === 'evergreen' ? 'general' : 'news',
-    {
-      includeRawContent: true,
-      ...(posture === 'current_news' ? { scoreFloor: RESEARCH_SCORE_FLOOR } : {}),
-      startDate: windowStartDate(days, window.timezone, window.now),
-    },
-  )
+  // ENG-513 — the rung's arguments are the writer's, spelled once in `writerSearchRung` and shared
+  // with the onboarding picker. Raw content is this caller's own addition: it reads the pages.
+  const searchAt = async (days: WindowDays, extra: { maxResults?: number } = {}) => {
+    const rung = writerSearchRung(posture, days, window.timezone, window.now)
+    return await deps.tavily(query, rung.topic, { includeRawContent: true, ...rung.options, ...extra })
+  }
 
   /**
    * Is there budget left to VERIFY another round? Search itself is never gated on this.
@@ -1026,16 +1042,7 @@ export async function findVerifiedResearchSources(
     const nextRung = nextLadderStep(atDays)
     const broaderDays = nextRung === undefined ? atDays : nextRung
     const outcome = nextRung === undefined
-      ? await deps.tavily(
-        query,
-        posture === 'evergreen' ? 'general' : 'news',
-        {
-          includeRawContent: true,
-          ...(posture === 'current_news' ? { scoreFloor: RESEARCH_SCORE_FLOOR } : {}),
-          startDate: windowStartDate(atDays, window.timezone, window.now),
-          maxResults: REFILL_MAX_RESULTS,
-        },
-      )
+      ? await searchAt(atDays, { maxResults: REFILL_MAX_RESULTS })
       : await searchAt(broaderDays)
 
     if (outcome.status !== 'ok' || !outcome.sources?.length) {

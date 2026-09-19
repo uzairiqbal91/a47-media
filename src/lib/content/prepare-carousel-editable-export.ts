@@ -11,7 +11,12 @@ import {
 } from './carousel-editable-reconstruction'
 import { analyseReferenceSlide } from './eval/carousel-reference-analysis'
 import { createLazyCarouselOcrSession } from './eval/carousel-ocr-worker'
-import { createCarouselCleanPlate } from './create-carousel-clean-plate'
+import {
+  carouselArtworkBoxes,
+  createCarouselCleanPlate,
+  isCarouselArtworkMark,
+  type CarouselCleanPlateBox,
+} from './create-carousel-clean-plate'
 import { recoverPrimaryCarouselMediaLayer } from './extract-carousel-media-layer'
 import {
   bindDetectedCarouselComponents,
@@ -42,9 +47,14 @@ function safeError(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).slice(0, 1_000)
 }
 
-function residualContent(analysis: Awaited<ReturnType<typeof analyseReferenceSlide>>): boolean {
+function residualContent(
+  analysis: Awaited<ReturnType<typeof analyseReferenceSlide>>,
+  artworkBoxes: CarouselCleanPlateBox[],
+): boolean {
+  // Marks printed inside a picture are kept on purpose, so they are not leftover copy.
   return analysis.components.some((component) =>
-    component.evidence.confidence >= 0.62
+    !isCarouselArtworkMark(component, artworkBoxes)
+    && component.evidence.confidence >= 0.62
     && (component.role === 'logo'
       || component.role === 'headline'
       || component.role === 'body'
@@ -358,7 +368,10 @@ export async function prepareCarouselEditableExport(params: {
             ...fontMatchReasonCodes,
             ...(stylizedTextFailure ? [stylizedTextFailure] : []),
             ...(stylizedHeadline?.status === 'fallback' ? [stylizedHeadline.reasonCode] : []),
-            ...(residualContent(cleanPlateAnalysis) ? ['clean_plate_residual_content'] : []),
+            ...(residualContent(cleanPlateAnalysis, [
+              ...carouselArtworkBoxes(analysis),
+              ...(recovery.status === 'extracted' ? [recovery.candidate.box] : []),
+            ]) ? ['clean_plate_residual_content'] : []),
           ])]
           const blockingReasonCodes = reasonCodes.filter((reason) => reason !== 'clean_plate_retry_used')
           return {

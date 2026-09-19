@@ -141,7 +141,6 @@ describe('createClipReelContentOutput', () => {
     expect(row.hero_image).toBeUndefined()
     expect(resolveFeedThumbnailUrl({
       generatedImageUrls: null,
-      infographicImage: null,
       heroImage: null,
       content: row.content,
     })).toBe(PARAMS.thumbnailUrl)

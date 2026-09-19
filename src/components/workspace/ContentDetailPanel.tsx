@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
-import { ArrowLeft, Download, Layers3, Loader2, Pencil, RefreshCw } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, Download, Layers3, Loader2, Pencil, RefreshCw, Settings2, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -22,6 +22,7 @@ import type {
 } from '@/lib/content/carousel-qa-snapshot'
 import {
   deriveFeedRenderState,
+  resolveVisibleCarouselSlideImage,
   type FeedRenderRunFacts,
   type FeedRenderStatus,
 } from '@/lib/content/feed-image-status'
@@ -31,14 +32,15 @@ import {
   type CarouselStyleContract,
 } from '@/lib/content/carousel-style-contract'
 import type {
-  CarouselRenderMethod,
   CarouselRenderVariant,
   StoredCarouselRenderMethod,
 } from '@/lib/content/carousel-render-variants'
 import {
   CAROUSEL_AI_IMAGE_MODEL_OPTIONS,
   DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL,
+  carouselAiAvailabilityFallbackNote,
   carouselAiImageModelLabel,
+  isCarouselAiImageModel,
   type CarouselAiReferenceMode,
   type CarouselAiImageModel,
 } from '@/lib/content/carousel-ai-models'
@@ -49,6 +51,11 @@ import {
 } from '@/lib/content/carousel-typography-mode'
 import type { CarouselTypographyResolution } from '@/lib/content/carousel-typography-resolution'
 import { DEFAULT_CAROUSEL_RENDER_METHOD } from '@/lib/content/format-intent'
+import {
+  CAROUSEL_EXPORT_BLOCKING_ISSUES,
+  type CarouselExportSlideIssue,
+  type CarouselExportSlideIssues,
+} from '@/lib/content/carousel-export-slide-issues'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { guidelineCheckNeverRan } from '@/lib/content/guideline-verdict'
 import { LayerDecompositionPanel } from '@/components/ai-images/LayerDecompositionPanel'
@@ -83,7 +90,7 @@ const DETAIL_RENDER_POLL_MS = 15_000
 
 function imageDownloadEndpoint(
   contentId: string,
-  kind: 'hero' | 'infographic' | 'carousel',
+  kind: 'hero' | 'carousel',
   options: { position?: number; variantId?: string } = {},
 ): string {
   const params = new URLSearchParams({ kind })
@@ -158,7 +165,7 @@ function ContentImageDownloadButton({
       anchor.download = responseFilename(response, label.toLowerCase().replaceAll(' ', '-'))
       anchor.click()
       window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
-      toast.success(`${label} download started`)
+      toast.success(`${label} started`)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'The download could not be prepared.')
     } finally {
@@ -224,14 +231,6 @@ interface ContentDetail {
   generatedImageUrls: string[]
   renderVariants: CarouselRenderVariant[]
   seedreamImageEdits?: SeedreamSavedEdit[]
-  /** ENG-179: present from the moment the copy lands, so `image_url` — never the object — is what
-   *  says a picture exists. `caption` (R9) is there first; `status`/`error` describe the render. */
-  infographicImage: {
-    image_url?: string
-    status?: string
-    caption?: string | null
-    error?: string | null
-  } | null
   heroImage: { image_url?: string; status?: string } | null
   audioFile: { file_url?: string; mime_type?: string } | null
   videoUrl: string | null
@@ -588,47 +587,10 @@ function DetailBody({
         renderVariants={detail.renderVariants ?? []}
         seedreamImageEdits={detail.seedreamImageEdits ?? []}
         renderRun={detail.renderRun ?? null}
+        // ENG-708 — a Graphic is one painted picture with no slide copy to reconstruct; the
+        // Canva/PPTX export would OCR words that are not carousel copy. The server refuses too.
+        exportEnabled={detail.formatName !== 'Graphic'}
       />
-    )
-  }
-
-  // GRAPHIC. The row exists before its picture does (ENG-179), so this branch is entered on the
-  // presence of the `infographic_image` jsonb and then decides what to SHOW — the finished image, a
-  // queued placeholder, or a failure. Keying it on `image_url` instead would drop a queued graphic
-  // through to the text branch below, which would render `"INFOGRAPHIC_FORMAT"` as raw JSON.
-  if (detail.infographicImage) {
-    const graphic = detail.infographicImage
-    const graphicCaption = graphic.caption?.trim()
-    return (
-      <div className="max-w-[520px] mx-auto space-y-3">
-        {graphic.image_url ? (
-          <div className="space-y-2">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={graphic.image_url} alt={detail.title} className="w-full rounded-xl border border-black/10" />
-            <ContentImageDownloadButton
-              endpoint={imageDownloadEndpoint(detail.id, 'infographic')}
-              label="Download graphic"
-            />
-          </div>
-        ) : graphic.status === 'failed' ? (
-          <div className="w-full rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-[13px] text-destructive">
-            The image didn’t render{graphic.error ? ` — ${graphic.error}` : ''}. The copy below is saved; you
-            can retry the image from this piece’s card in the feed.
-          </div>
-        ) : (
-          <div className="w-full aspect-[4/5] rounded-xl border border-black/10 bg-muted flex flex-col items-center justify-center gap-2 text-[13px] text-muted-foreground">
-            <Loader2 className="h-5 w-5 animate-spin" />
-            Image queued — it will appear here when it is rendered.
-          </div>
-        )}
-        {/* R9: the caption is the piece's other half — it exists before the picture and is what
-            actually gets posted beside it. A legacy graphic has none and renders as it always did. */}
-        {graphicCaption && (
-          <div className="text-[13px] whitespace-pre-wrap text-foreground bg-muted/40 rounded-xl p-4">
-            {graphicCaption}
-          </div>
-        )}
-      </div>
     )
   }
 
@@ -811,8 +773,8 @@ function PhoneSlideViewer({
               position: safeIndex + 1,
               variantId,
             })}
-            label={`Download slide ${safeIndex + 1}`}
-            ariaLabel={`Download current slide ${safeIndex + 1}`}
+            label="Download image"
+            ariaLabel={`Download image for current slide ${safeIndex + 1}`}
           />
         </div>
       )}
@@ -1030,6 +992,19 @@ function PhoneAwareArticleBody({ markdown, pieceId }: { markdown: string; pieceI
   )
 }
 
+/**
+ * ENG-684 — an unselected Layered attempt is only worth a card when it could actually be selected:
+ * every slide has a picture and the render finished. Anything less is a leftover that reads as
+ * "the render failed" next to a perfectly good AI carousel. Same bar as selecting a variant.
+ */
+function isLayeredVariantWorthShowing(variant: CarouselRenderVariant, expectedSlideCount: number) {
+  if (variant.isSelected) return true
+  if (variant.status !== 'pass' && variant.status !== 'needs_review') return false
+  if (variant.imageUrls.length === 0) return false
+  if (expectedSlideCount > 0 && variant.imageUrls.length !== expectedSlideCount) return false
+  return variant.imageUrls.every((url) => typeof url === 'string' && url.trim().length > 0)
+}
+
 function CarouselDetail({
   contentId,
   slides,
@@ -1040,6 +1015,7 @@ function CarouselDetail({
   renderVariants,
   seedreamImageEdits,
   renderRun,
+  exportEnabled = true,
 }: {
   contentId: string
   slides: DetailSlide[]
@@ -1050,16 +1026,31 @@ function CarouselDetail({
   renderVariants: CarouselRenderVariant[]
   seedreamImageEdits: SeedreamSavedEdit[]
   renderRun: FeedRenderRunFacts | null
+  /** ENG-708 — false for a Graphic: no editable Canva/PPTX export of a single painted picture. */
+  exportEnabled?: boolean
 }) {
-  // Slides are the source of truth (they carry copy + the aligned image_url). Fall back to the flat
-  // generated_image_urls for older content that predates per-slide alignment.
+  // The selected variant is what the piece actually is. Slide copy / generated_image_urls
+  // can still describe a later unselected HTML attempt (compacted leftover, empty slot 0).
+  const selectedUrls = renderVariants.find((variant) => variant.isSelected)?.imageUrls ?? []
   const initial =
     slides.length > 0
       ? slides.map((s, i) => ({
-          image: (s.content?.image_url as string) || fallbackUrls[i] || '',
+          image: resolveVisibleCarouselSlideImage({
+            selectedVariantUrl: selectedUrls[i],
+            slideImageUrl: s.content?.image_url,
+            fallbackUrl: fallbackUrls[i],
+          }),
           headline: (s.content?.headline as string) || '',
         }))
-      : fallbackUrls.map((u) => ({ image: u, headline: '' }))
+      : selectedUrls.length > 0
+        ? selectedUrls.map((url, i) => ({
+            image: resolveVisibleCarouselSlideImage({
+              selectedVariantUrl: url,
+              fallbackUrl: fallbackUrls[i],
+            }),
+            headline: '',
+          }))
+        : fallbackUrls.map((u) => ({ image: u, headline: '' }))
 
   const [items, setItems] = useState(initial)
   const [renderingAll, setRenderingAll] = useState(false)
@@ -1067,7 +1058,9 @@ function CarouselDetail({
   const [openIdx, setOpenIdx] = useState<number | null>(null)
   const [feedback, setFeedback] = useState('')
   const [qa, setQa] = useState(qaSnapshot)
-  const [method, setMethod] = useState<CarouselRenderMethod>(DEFAULT_CAROUSEL_RENDER_METHOD)
+  // ENG-684 — Layered is no longer an operator render choice. Canva export reconstructs the
+  // selected AI variant, so offering the method only produced empty leftover siblings.
+  const method = DEFAULT_CAROUSEL_RENDER_METHOD
   const [imageModel, setImageModel] = useState<CarouselAiImageModel>(DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL)
   const [referenceMode, setReferenceMode] = useState<CarouselAiReferenceMode>('raw')
   const [typographyMode, setTypographyMode] = useState<CarouselTypographyMode>(DEFAULT_CAROUSEL_TYPOGRAPHY_MODE)
@@ -1076,6 +1069,7 @@ function CarouselDetail({
   const [preparingVariant, setPreparingVariant] = useState<string | null>(null)
   const [partialExportVariants, setPartialExportVariants] = useState<Set<string>>(() => new Set())
   const [exportReasonCodes, setExportReasonCodes] = useState<Record<string, string[]>>({})
+  const [exportSlideIssues, setExportSlideIssues] = useState<Record<string, CarouselExportSlideIssues[]>>({})
   const [exportClassifications, setExportClassifications] = useState<Record<string, 'checking' | 'layered' | 'partial' | 'unavailable'>>({})
   const [exportPreparations, setExportPreparations] = useState<Record<string, {
     required: boolean
@@ -1146,6 +1140,7 @@ function CarouselDetail({
             [selectedExportVariantId]: data.reasonCodes.filter((code: unknown) => typeof code === 'string'),
           }))
         }
+        setExportSlideIssues((current) => ({ ...current, [selectedExportVariantId]: readSlideIssues(data.slideIssues) }))
       })
       .catch(() => {
         if (!cancelled) setExportClassifications((current) => ({ ...current, [selectedExportVariantId]: 'unavailable' }))
@@ -1192,10 +1187,11 @@ function CarouselDetail({
           const { data: result } = await preflightCanvaExport(variant.id)
           const classification = result.classification === 'partial' ? 'partial' : result.classification === 'layered' ? 'layered' : 'unavailable'
           setExportClassifications((current) => ({ ...current, [variant.id]: classification }))
+          setExportSlideIssues((current) => ({ ...current, [variant.id]: readSlideIssues(result.slideIssues) }))
           if (classification === 'partial') {
             setPartialExportVariants((current) => new Set(current).add(variant.id))
           }
-          toast.success(status === 'ready' ? 'Editable PPTX is ready' : 'Partially editable PPTX is ready for review')
+          toast.success(status === 'ready' ? 'Canva export is ready' : 'Partially editable Canva export is ready for review')
           return
         }
       }
@@ -1244,7 +1240,7 @@ function CarouselDetail({
         anchor.download = filename
         anchor.click()
         window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
-        toast.success('Canva-ready PPTX download started')
+        toast.success('Canva export download started')
         return
       }
       const data = await response.json().catch(() => ({}))
@@ -1258,7 +1254,7 @@ function CarouselDetail({
       anchor.href = data.downloadUrl
       anchor.download = filename
       anchor.click()
-      toast.success('Canva-ready PPTX download started')
+      toast.success('Canva export download started')
     } catch (exportError) {
       toast.error(exportError instanceof Error ? exportError.message : 'Canva export failed')
     } finally {
@@ -1295,8 +1291,7 @@ function CarouselDetail({
         if (data.qaSnapshot && typeof data.qaSnapshot === 'object') {
           setQa(data.qaSnapshot as CarouselQaSnapshot | CarouselQaSummary)
         }
-        toast.success(
-          `${data.imageUrls.length} ${method === 'ai_reference' ? 'AI-reference' : 'HTML/CSS'} slides rendered`)
+        toast.success(`${data.imageUrls.length} AI slides rendered`)
       } else {
         toast.error(data.error || 'Carousel render failed')
       }
@@ -1325,7 +1320,7 @@ function CarouselDetail({
       } else if (variant.method === 'ai_reference') {
         setQa(null)
       }
-      toast.success(`${variant.method === 'ai_reference' ? 'AI-reference' : 'HTML/CSS'} output selected`)
+      toast.success(`${variant.method === 'ai_reference' ? 'AI-reference' : 'Layered'} output selected`)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Output could not be selected')
     } finally {
@@ -1336,6 +1331,7 @@ function CarouselDetail({
   const latestVariants = (['html_css', 'ai_reference'] as StoredCarouselRenderMethod[])
     .map((candidateMethod) => variants.find((variant) => variant.method === candidateMethod))
     .filter((variant): variant is CarouselRenderVariant => Boolean(variant))
+    .filter((variant) => variant.method !== 'html_css' || isLayeredVariantWorthShowing(variant, items.length))
   const selectedMethod = variants.find((variant) => variant.isSelected)?.method ?? DEFAULT_CAROUSEL_RENDER_METHOD
   const selectedVariant = variants.find((variant) => variant.id === selectedDownloadVariantId)
 
@@ -1453,76 +1449,85 @@ function CarouselDetail({
         }
         return null
       })()}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-black/10 bg-muted/30 p-3">
-        <div>
-          <p className="text-[13px] font-medium">Carousel render method</p>
-          <p className="text-[11px] text-muted-foreground">AI whole-slide uses the selected style and article image directly with GPT Image 2. Layered remains available for immediately editable text.</p>
+      <div className="overflow-hidden rounded-xl border border-black/10 bg-background shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3 p-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <Sparkles aria-hidden className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[14px] font-semibold">Render slides</p>
+              <p className="truncate text-[12px] text-muted-foreground">
+                {`AI whole-slide · ${carouselAiImageModelLabel(imageModel)}`}
+              </p>
+            </div>
+          </div>
+          <Button size="sm" className="h-9 px-4" disabled={renderingAll} onClick={renderAll}>
+            {renderingAll ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 h-3.5 w-3.5" />}
+            Render
+          </Button>
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <select
-            aria-label="Carousel render method"
-            value={method}
-            onChange={(event) => setMethod(event.target.value as CarouselRenderMethod)}
-            disabled={renderingAll}
-            className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
-          >
-            <option value="ai_reference">AI whole-slide — GPT Image 2 (default)</option>
-            <option value="html_css">Layered — GPT Image 2 + editable text</option>
-          </select>
-          {method !== 'html_css' && (
-            <>
+        <details className="group border-t border-black/5">
+          <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 bg-muted/30 px-4 py-2.5 text-[12px] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+            <Settings2 aria-hidden className="h-3.5 w-3.5" />
+            <span>Advanced options</span>
+            <ChevronDown aria-hidden className="ml-auto h-3.5 w-3.5 transition-transform group-open:rotate-180" />
+          </summary>
+          <div className="space-y-3 border-t border-black/5 p-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="space-y-1">
+              <span className="block text-[11px] font-medium text-muted-foreground">References</span>
               <select
                 aria-label="Carousel reference guidance"
                 value={referenceMode}
                 onChange={(event) => setReferenceMode(event.target.value as CarouselAiReferenceMode)}
                 disabled={renderingAll}
-                className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
+                className="h-9 w-full rounded-md border border-black/10 bg-background px-2 text-[12px]"
               >
                 <option value="raw">Raw references — no layout scan</option>
                 <option value="structured">Structured — use detected layout</option>
               </select>
-              {referenceMode === 'structured' && (
+            </label>
+            {referenceMode === 'structured' && (
+              <label className="space-y-1">
+                <span className="block text-[11px] font-medium text-muted-foreground">Typography</span>
                 <select
                   aria-label="Carousel typography source"
                   value={typographyMode}
                   onChange={(event) => setTypographyMode(event.target.value as CarouselTypographyMode)}
                   disabled={renderingAll}
-                  className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
+                  className="h-9 w-full rounded-md border border-black/10 bg-background px-2 text-[12px]"
                 >
                   <option value="adapt_brand_to_reference">Adapt brand fonts to reference</option>
                   <option value="force_brand">Use brand fonts</option>
                   <option value="match_reference">Match reference typography</option>
                 </select>
-              )}
+              </label>
+            )}
+            <label className="space-y-1">
+              <span className="block text-[11px] font-medium text-muted-foreground">Image model</span>
               <select
                 aria-label="Carousel image model"
                 value={imageModel}
                 onChange={(event) => setImageModel(event.target.value as CarouselAiImageModel)}
                 disabled={renderingAll}
-                className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
+                className="h-9 w-full rounded-md border border-black/10 bg-background px-2 text-[12px]"
               >
                 {CAROUSEL_AI_IMAGE_MODEL_OPTIONS.map((option) => (
                   <option key={option.value} value={option.value}>{option.label}</option>
                 ))}
               </select>
-            </>
-          )}
-          <Button size="sm" variant="outline" disabled={renderingAll} onClick={renderAll}>
-            {renderingAll ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <RefreshCw className="mr-1 h-3 w-3" />}
-            Render
-          </Button>
-        </div>
+            </label>
+          </div>
+          <div className="space-y-0.5 text-[11px] text-muted-foreground">
+            <p>{referenceMode === 'raw'
+                ? 'Raw mode uses the selected image as visual evidence and does not require its Gemini/OCR layout scan.'
+                : `${carouselTypographyModeLabel(typographyMode)} · the resolved choice is stored with this attempt.`}</p>
+            <p>{carouselAiAvailabilityFallbackNote(imageModel)}</p>
+          </div>
+          </div>
+        </details>
       </div>
-      {method !== 'html_css' && (
-        <div className="-mt-4 space-y-0.5 text-right text-[10px] text-muted-foreground">
-          <p>{referenceMode === 'raw'
-              ? 'Raw mode uses the selected image as visual evidence and does not require its Gemini/OCR layout scan.'
-              : `${carouselTypographyModeLabel(typographyMode)} · the resolved choice is stored with this attempt.`}</p>
-          <p>{imageModel === 'auto'
-              ? 'Automatic uses GPT Image 2 → Nano Banana Pro → Seedream 5.0.'
-              : `${carouselAiImageModelLabel(imageModel)} only — no silent provider fallback.`}</p>
-        </div>
-      )}
       {latestVariants.length > 0 && (
         <CarouselVariantComparison
           contentId={contentId}
@@ -1534,11 +1539,13 @@ function CarouselDetail({
           preparingVariant={preparingVariant}
           partialExportVariants={partialExportVariants}
           exportReasonCodes={exportReasonCodes}
+          exportSlideIssues={exportSlideIssues}
           exportClassifications={exportClassifications}
           exportPreparations={exportPreparations}
           exportFontReports={exportFontReports}
           onExport={downloadCanvaPptx}
           onPrepareExport={prepareCanvaPptx}
+          exportEnabled={exportEnabled}
         />
       )}
       {styleContract && (
@@ -1549,7 +1556,7 @@ function CarouselDetail({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-              Selected output · {selectedMethod === 'ai_reference' ? 'AI + references' : 'HTML/CSS'}
+              Selected output · {selectedMethod === 'ai_reference' ? 'AI + references' : 'Layered'}
             </p>
             {(items.length > 1 || items.some((item) => !item.image)) && (
               <p className="text-[10px] text-muted-foreground">
@@ -1609,7 +1616,8 @@ function CarouselDetail({
                     position: i + 1,
                     variantId: selectedDownloadVariantId,
                   })}
-                  label={`Download slide ${i + 1}`}
+                  label="Download image"
+                  ariaLabel={`Download image for slide ${i + 1}`}
                   className="h-7 px-2.5"
                 />
               )}
@@ -1681,11 +1689,111 @@ function CarouselDetail({
   )
 }
 
-function partialExportHint(reasonCodes: string[]): string {
-  if (reasonCodes.length > 0 && reasonCodes.every((reason) => reason === 'workspace_logo_missing')) {
-    return 'No workspace logo to place; other layers stay editable.'
+const SLIDE_ISSUE_TEXT: Record<CarouselExportSlideIssue, { one: string; many: string }> = {
+  whole_slide_flattened: {
+    one: 'The slide is one flat picture with the words baked in, so those words can’t be edited in Canva.',
+    many: 'Each slide is one flat picture with the words baked in, so those words can’t be edited in Canva.',
+  },
+  text_kept_as_image: {
+    one: 'The headline is part of the picture, not a text box. Retype it in Canva to change it.',
+    many: 'The headlines are part of the picture, not text boxes. Retype them in Canva to change them.',
+  },
+  photo_not_separated: {
+    one: 'The photo is stuck to the background, so it can’t be moved or swapped on its own.',
+    many: 'The photos are stuck to the background, so they can’t be moved or swapped on their own.',
+  },
+  background_traces: {
+    one: 'Faint traces of the original words may show behind the editable text.',
+    many: 'Faint traces of the original words may show behind the editable text.',
+  },
+  artwork_changed: {
+    one: 'Part of the picture was repainted or may be cut off. Compare it with the original before posting.',
+    many: 'Parts of the pictures were repainted or may be cut off. Compare them with the originals before posting.',
+  },
+  text_style_changed: {
+    one: 'The headline is editable but uses the closest matching font, so its lettering or line breaks may look different.',
+    many: 'The headlines are editable but use the closest matching font, so their lettering or line breaks may look different.',
+  },
+}
+
+function formatSlideNumbers(slides: number[]): string {
+  if (slides.length === 1) return `Slide ${slides[0]}`
+  return `Slides ${slides.slice(0, -1).join(', ')} and ${slides.at(-1)}`
+}
+
+/** Slides with the exact same problems share one line instead of repeating the same sentence. */
+function groupSlideIssues(slideIssues: CarouselExportSlideIssues[]) {
+  const groups = new Map<string, { slides: number[]; issues: CarouselExportSlideIssue[] }>()
+  for (const entry of slideIssues) {
+    const key = entry.issues.join(',')
+    const group = groups.get(key)
+    if (group) group.slides.push(entry.slide)
+    else groups.set(key, { slides: [entry.slide], issues: entry.issues })
   }
-  return 'Flattened artwork remains; editable overlays are separate.'
+  return [...groups.values()]
+}
+const SLIDE_ISSUE_KEYS = new Set(Object.keys(SLIDE_ISSUE_TEXT))
+
+function readSlideIssues(value: unknown): CarouselExportSlideIssues[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry) => {
+    if (!entry || typeof entry.slide !== 'number' || !Array.isArray(entry.issues)) return []
+    const issues = entry.issues.filter((issue: unknown): issue is CarouselExportSlideIssue => (
+      typeof issue === 'string' && SLIDE_ISSUE_KEYS.has(issue)
+    ))
+    return issues.length > 0 ? [{ slide: entry.slide, issues }] : []
+  })
+}
+
+function PartialExportNotice({ slideIssues, slideCount }: {
+  slideIssues: CarouselExportSlideIssues[]
+  slideCount: number
+}) {
+  const editableCount = Math.max(0, slideCount - slideIssues.length)
+  const groups = groupSlideIssues(slideIssues)
+  const everySlideSame = groups.length === 1 && editableCount === 0 && slideIssues.length > 1
+  // Notices (traces, repainted artwork, a closest-match font) keep every layer editable, so the
+  // headline only says "won't be fully editable" when something is genuinely baked in.
+  const blocking = slideIssues.some((entry) => entry.issues.some((issue) => CAROUSEL_EXPORT_BLOCKING_ISSUES.has(issue)))
+  const slideWord = slideIssues.length === 1 ? '1 slide' : `${slideIssues.length} slides`
+  const describe = (issues: CarouselExportSlideIssue[], many: boolean) => (
+    issues.map((issue) => SLIDE_ISSUE_TEXT[issue][many ? 'many' : 'one']).join(' ')
+  )
+  return (
+    <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-snug text-amber-800">
+      <AlertTriangle aria-hidden className="mt-px h-3.5 w-3.5 shrink-0" />
+      {everySlideSame ? (
+        <div className="min-w-0 space-y-1.5" data-slide-issue="all">
+          <p className="font-medium">
+            {blocking
+              ? `None of the ${slideIssues.length} slides will be fully editable in Canva`
+              : `All ${slideIssues.length} slides need a closer look in Canva`}
+          </p>
+          <p>{describe(groups[0].issues, true)}</p>
+          {groups[0].issues.some((issue) => issue === 'whole_slide_flattened' || issue === 'text_kept_as_image') && (
+            <p>Those words stay inside the picture — retype them in Canva after you import the file.</p>
+          )}
+        </div>
+      ) : (
+        <div className="min-w-0 space-y-1.5">
+          <p className="font-medium">
+            {blocking ? `${slideWord} won’t be fully editable in Canva` : `${slideWord} need a closer look in Canva`}
+          </p>
+          <ul className="space-y-1">
+            {groups.map((group) => (
+              <li key={group.slides.join(',')} data-slide-issue={group.slides.join(',')}>
+                <span className="font-medium">{formatSlideNumbers(group.slides)}:</span>{' '}
+                {describe(group.issues, group.slides.length > 1)}
+              </li>
+            ))}
+          </ul>
+          {editableCount > 0 && (
+            <p>{editableCount === 1 ? 'The other slide is fully editable.' : `The other ${editableCount} slides are fully editable.`}</p>
+          )}
+        </div>
+      )}
+    </div>
+  )
 }
 
 function useCarouselSeedreamEdits({
@@ -2065,11 +2173,13 @@ function CarouselVariantComparison({
   preparingVariant,
   partialExportVariants,
   exportReasonCodes,
+  exportSlideIssues,
   exportClassifications,
   exportPreparations,
   exportFontReports,
   onExport,
   onPrepareExport,
+  exportEnabled = true,
 }: {
   contentId: string
   variants: CarouselRenderVariant[]
@@ -2080,6 +2190,7 @@ function CarouselVariantComparison({
   preparingVariant: string | null
   partialExportVariants: Set<string>
   exportReasonCodes: Record<string, string[]>
+  exportSlideIssues: Record<string, CarouselExportSlideIssues[]>
   exportClassifications: Record<string, 'checking' | 'layered' | 'partial' | 'unavailable'>
   exportPreparations: Record<string, {
     required: boolean; status: string; completedSlides: number; expectedSlides: number
@@ -2090,9 +2201,10 @@ function CarouselVariantComparison({
   }>>
   onExport: (variant: CarouselRenderVariant, allowPartial?: boolean) => Promise<void>
   onPrepareExport: (variant: CarouselRenderVariant) => Promise<void>
+  exportEnabled?: boolean
 }) {
   return (
-    <div className={`grid gap-4 ${variants.length > 1 ? 'md:grid-cols-2' : 'mx-auto max-w-[520px]'}`}>
+    <div className={`grid gap-4 ${variants.length > 1 ? 'md:grid-cols-2' : ''}`}>
       {variants.map((variant) => {
         const selectable = (variant.status === 'pass' || variant.status === 'needs_review')
           && variant.imageUrls.length > 0
@@ -2104,6 +2216,12 @@ function CarouselVariantComparison({
         const preparationActive = preparingVariant === variant.id
           || ['queued', 'analysing', 'cleaning', 'reconstructing'].includes(preparation?.status ?? '')
         const fontMismatch = exportFontReports[variant.id]?.find((font) => !font.match)
+        // 'partial' also covers harmless notes (no logo, nudged text box); only warn when a slide
+        // really has something baked into the picture.
+        const slideIssues = exportSlideIssues[variant.id] ?? []
+        const partialExport = partialExportVariants.has(variant.id) && slideIssues.length > 0
+        const logoMissing = partialExportVariants.has(variant.id)
+          && (exportReasonCodes[variant.id] ?? []).includes('workspace_logo_missing')
         const typographyMode = typeof variant.renderMetadata.typography_mode === 'string'
           ? variant.renderMetadata.typography_mode as CarouselTypographyMode
           : null
@@ -2131,25 +2249,39 @@ function CarouselVariantComparison({
             ]),
         )
         return (
-          <section key={variant.id} className="space-y-3 rounded-xl border border-black/10 bg-background p-3">
+          <section
+            key={variant.id}
+            className="overflow-hidden rounded-xl border border-black/10 bg-background shadow-sm"
+          >
+            <div className="space-y-3 p-4">
             <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-[13px] font-medium">
-                  {variant.method === 'ai_reference' ? 'AI + selected references' : 'Layered — editable text'}
-                </p>
-                <p className="text-[11px] text-muted-foreground">
+              <div className="flex min-w-0 items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
                   {variant.method === 'ai_reference'
-                    ? 'Whole-slide AI output; verify copy and brand fidelity.'
-                    : 'Clean GPT Image 2 background with drawn brand typography — exports to Canva as editable layers.'}
-                </p>
+                    ? <Sparkles aria-hidden className="h-4 w-4" />
+                    : <Layers3 aria-hidden className="h-4 w-4" />}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[14px] font-semibold">
+                    {variant.method === 'ai_reference' ? 'AI + selected references' : 'Layered — editable text'}
+                  </p>
+                  <p className="text-[12px] text-muted-foreground">
+                    {variant.method === 'ai_reference'
+                      ? 'Whole-slide AI output; verify copy and brand fidelity.'
+                      : variant.isSelected
+                        ? 'Clean GPT Image 2 background with drawn brand typography — exports to Canva as editable layers.'
+                        : 'Clean GPT Image 2 background with drawn brand typography — select it to export editable layers to Canva.'}
+                  </p>
+                </div>
               </div>
-              <span className={`rounded-full border px-2 py-0.5 text-[10px] ${
+              <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium capitalize ${
                 variant.status === 'failed'
                   ? 'border-red-200 bg-red-50 text-red-700'
                   : variant.status === 'pass'
                     ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                     : 'border-amber-200 bg-amber-50 text-amber-700'
               }`}>
+                <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-current" />
                 {variant.status.replace('_', ' ')}
               </span>
             </div>
@@ -2169,8 +2301,33 @@ function CarouselVariantComparison({
                 {typographyResolution.fallbackReason && <div>{typographyResolution.fallbackReason.replaceAll('_', ' ')}</div>}
               </div>
             )}
+            {variant.isSelected && selectable && (
+              <div className="hidden flex-wrap items-center gap-2 lg:flex">
+                {variant.imageUrls.map((url, index) => url ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    key={`${variant.id}-thumb-${index}`}
+                    src={url}
+                    alt=""
+                    aria-hidden
+                    className="aspect-[4/5] h-20 rounded-md border border-black/10 object-cover"
+                  />
+                ) : (
+                  <div
+                    key={`${variant.id}-thumb-${index}`}
+                    aria-hidden
+                    className="aspect-[4/5] h-20 rounded-md border border-dashed border-black/15 bg-muted"
+                  />
+                ))}
+                <span className="ml-2 text-[12px] text-muted-foreground">
+                  {variant.imageUrls.filter(Boolean).length} slides · full preview below
+                </span>
+              </div>
+            )}
             {(!variant.isSelected || selectable) && (
-              <div className="space-y-4">
+              <div className={variant.isSelected
+                ? 'space-y-2 lg:hidden'
+                : `grid gap-4 ${variants.length > 1 ? '' : 'sm:grid-cols-2 lg:grid-cols-3'}`}>
                 {variant.imageUrls.map((url, index) => {
                   const slideNumber = index + 1
                   return (
@@ -2184,8 +2341,8 @@ function CarouselVariantComparison({
                               position: slideNumber,
                               variantId: variant.id,
                             })}
-                            label={`Download slide ${slideNumber}`}
-                            ariaLabel={`Download ${variant.method} slide ${slideNumber}`}
+                            label="Download image"
+                            ariaLabel={`Download ${variant.method} image for slide ${slideNumber}`}
                           />
                         </div>
                       ) : (
@@ -2212,25 +2369,38 @@ function CarouselVariantComparison({
                 })}
               </div>
             )}
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] text-muted-foreground">
-                Attempt {variant.attemptNumber}{variant.model ? ` · ${variant.model}` : ''}
-              </span>
-              {variant.isSelected ? (
+            </div>
+            <div className="space-y-3 border-t border-black/5 bg-muted/30 px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                <span>Attempt {variant.attemptNumber}</span>
+                {variant.model && (
+                  <>
+                    <span aria-hidden>·</span>
+                    <span>{isCarouselAiImageModel(variant.model) ? carouselAiImageModelLabel(variant.model) : variant.model}</span>
+                  </>
+                )}
+                {variant.isSelected && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700">
+                    <CheckCircle2 aria-hidden className="h-3 w-3" />
+                    Selected output
+                  </span>
+                )}
+              </div>
+              {variant.isSelected && exportEnabled ? (
                 <div className="flex flex-col items-end gap-1.5">
-                  <span className="text-[11px] font-medium text-emerald-700">Selected output</span>
                   <Button
                     size="sm"
                     variant="outline"
-                    className="h-7 text-[11px]"
+                    className="h-9 bg-background px-3 text-[12px]"
                     disabled={exportingVariant !== null || preparingVariant !== null || exportChecking || (exportUnavailable && !preparationRequired)}
                     aria-label={preparationRequired
-                      ? 'Prepare editable PPTX'
+                      ? 'Prepare Canva export'
                       : exportUnavailable
-                      ? 'PPTX export unavailable'
-                      : partialExportVariants.has(variant.id)
-                        ? 'Download partially editable PPTX'
-                        : 'Download Canva-ready PPTX'}
+                      ? 'Canva export unavailable'
+                      : partialExport
+                        ? 'Download partially editable Canva export'
+                        : 'Download Canva export'}
                     onClick={() => preparationRequired
                       ? onPrepareExport(variant)
                       : onExport(variant, partialExportVariants.has(variant.id))}
@@ -2242,30 +2412,17 @@ function CarouselVariantComparison({
                       ? 'Checking editability…'
                       : preparationRequired
                         ? preparationActive
-                          ? `Preparing ${preparation?.completedSlides ?? 0}/${preparation?.expectedSlides ?? variant.imageUrls.length}…`
-                          : 'Prepare editable PPTX'
+                          ? `Preparing Canva export ${preparation?.completedSlides ?? 0}/${preparation?.expectedSlides ?? variant.imageUrls.length}…`
+                          : 'Prepare Canva export'
                       : exportUnavailable
-                        ? 'PPTX unavailable'
-                        : partialExportVariants.has(variant.id)
-                          ? 'Download partial PPTX'
-                          : 'Canva-ready PPTX'}
+                        ? 'Canva export unavailable'
+                        : partialExport
+                          ? 'Download partial Canva export'
+                          : 'Download Canva export'}
                   </Button>
-                  {partialExportVariants.has(variant.id) && (
-                    <span className="max-w-[210px] text-right text-[10px] leading-tight text-amber-700">
-                      {partialExportHint(exportReasonCodes[variant.id] ?? [])}
-                    </span>
-                  )}
-                  {fontMismatch && (
-                    <span className="max-w-[260px] text-right text-[10px] leading-tight text-amber-700">
-                      Font changed: detected {fontMismatch.detected} → exporting {fontMismatch.selected}
-                      {fontMismatch.exportSizePx !== fontMismatch.requestedSizePx
-                        ? ` · resized ${fontMismatch.requestedSizePx}px → ${fontMismatch.exportSizePx}px to fit`
-                        : ` · ${fontMismatch.exportSizePx}px = ${fontMismatch.exportSizePt}pt in Canva`}
-                    </span>
-                  )}
-                  {exportUnavailable && !preparationRequired && (
-                    <span className="max-w-[210px] text-right text-[10px] leading-tight text-red-700">
-                      Required editable assets could not be reconstructed safely.
+                  {(!exportUnavailable || preparationRequired) && (
+                    <span className="text-right text-[10px] leading-tight text-muted-foreground">
+                      PowerPoint file (.pptx) · import into Canva
                     </span>
                   )}
                 </div>
@@ -2273,7 +2430,7 @@ function CarouselVariantComparison({
                 <Button
                   size="sm"
                   variant="outline"
-                  className="h-7 text-[11px]"
+                  className="h-9 bg-background px-3 text-[12px]"
                   disabled={!selectable || selectingVariant !== null}
                   onClick={() => onSelect(variant)}
                 >
@@ -2281,6 +2438,36 @@ function CarouselVariantComparison({
                   Use this output
                 </Button>
               )}
+            </div>
+            {variant.isSelected && (partialExport || logoMissing || fontMismatch || (exportUnavailable && !preparationRequired)) && (
+              <div className="space-y-1.5">
+                {partialExport && (
+                  <PartialExportNotice slideIssues={slideIssues} slideCount={variant.imageUrls.length} />
+                )}
+                {logoMissing && (
+                  <p className="text-[11px] leading-snug text-muted-foreground">
+                    No logo was added because this workspace doesn’t have one saved yet.
+                  </p>
+                )}
+                {fontMismatch && (
+                  <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-snug text-amber-800">
+                    <AlertTriangle aria-hidden className="mt-px h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      Font changed: detected {fontMismatch.detected} → exporting {fontMismatch.selected}
+                      {fontMismatch.exportSizePx !== fontMismatch.requestedSizePx
+                        ? ` · resized ${fontMismatch.requestedSizePx}px → ${fontMismatch.exportSizePx}px to fit`
+                        : ` · ${fontMismatch.exportSizePx}px = ${fontMismatch.exportSizePt}pt in Canva`}
+                    </span>
+                  </div>
+                )}
+                {exportUnavailable && !preparationRequired && (
+                  <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[11px] leading-snug text-red-700">
+                    <AlertTriangle aria-hidden className="mt-px h-3.5 w-3.5 shrink-0" />
+                    <span>Required editable assets could not be reconstructed safely.</span>
+                  </div>
+                )}
+              </div>
+            )}
             </div>
           </section>
         )
@@ -2786,6 +2973,10 @@ function sourceLabel(url: string): string {
 }
 
 const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
+  provider_fallback: {
+    label: 'Painted by the fallback model',
+    detail: 'The chosen image model was unavailable for this slide, so its availability fallback painted it. The slide record names which model failed and which painted; check it matches its neighbours.',
+  },
   copy_rewrite_failed: {
     label: 'Copy needs attention',
     detail: 'The copy could not be fitted into this reference layout without losing or overcrowding text.',
@@ -2830,9 +3021,21 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Fallback image failed',
     detail: 'The AI fallback image could not be generated.',
   },
+  generated_figure_refused: {
+    label: 'Illustration refused — it drew a person',
+    detail: 'The generated illustration for this named-person slide contained a human figure (even a faceless silhouette reads as the person), so it was not used as the slide\'s picture. The render record says what was drawn.',
+  },
+  content_picture_out_of_time: {
+    label: 'No picture — too little time for it',
+    detail: 'The render\'s time, shared across this deck\'s slides, left too little for this picture, so none was started and the slide was painted without one. The render record says how many seconds it had; fewer slides, or a render with more time, draws it.',
+  },
+  generated_figure_check_unavailable: {
+    label: 'Illustration not checked for a person',
+    detail: 'The check that refuses a human figure on a named-person slide could not run, so this generated illustration was used unchecked. Look at it before approving.',
+  },
   typographic_fallback_used: {
     label: 'Text-only fallback used',
-    detail: 'Neither a suitable real image nor an AI fallback was available for this slide.',
+    detail: 'No usable picture reached this slide: no real photo matched, and no AI illustration was used (not configured, failed, or refused).',
   },
   heading_font_not_loaded: {
     label: 'Heading font was substituted',

@@ -45,6 +45,8 @@ function makeData(overrides: Partial<BrandBookData> = {}): BrandBookData {
     writerConstraints: { ok: false },
     appliedConstraints: null,
     visualIdentity: null,
+    colorOverrides: null,
+    hasUploadedLogo: false,
     ...overrides,
   }
 }
@@ -63,6 +65,8 @@ function renderOverview(data = makeData(), canEdit = true) {
     visualIdentity: data.visualIdentity,
     logoUrl: data.logoUrl,
     websiteUrl: data.websiteUrl,
+    colorOverrides: data.colorOverrides ?? null,
+    hasUploadedLogo: Boolean(data.hasUploadedLogo),
     sound: { narrationVoice: null, clonedVoice: null, aspectRatio: '9:16', visualStyle: null },
   })
   return render(<BrandSetupOverview data={data} status={status} canEdit={canEdit} />)
@@ -99,6 +103,13 @@ describe('four cards, each a link to its own screen', () => {
     expect(screen.getByTestId('brand-setup-pill-rules')).toHaveTextContent('Needs a check')
     expect(screen.getByTestId('brand-setup-pill-look')).toHaveTextContent('Not set')
     expect(within(screen.getByTestId('brand-setup-card-voice')).getByText('Version 4 · the writer uses this.')).toBeInTheDocument()
+  })
+
+  it('counts hand-set colours as Look set', () => {
+    renderOverview(makeData({ colorOverrides: { primary: '#df5216' } }))
+    expect(screen.getByTestId('brand-setup-pill-look')).toHaveTextContent('Set')
+    expect(within(screen.getByTestId('brand-setup-card-look')).getByText('1 colour')).toBeInTheDocument()
+    expect(within(screen.getByTestId('brand-setup-card-look')).getByText('Set in Brand Setup.')).toBeInTheDocument()
   })
 
   it('says which outputs read each section', () => {

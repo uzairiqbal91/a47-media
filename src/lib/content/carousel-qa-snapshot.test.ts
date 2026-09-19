@@ -166,6 +166,29 @@ describe('carousel QA snapshot', () => {
     ]))
   })
 
+  it('ENG-720 — a refused or unchecked named-person picture is a review reason, not only a nested field', () => {
+    for (const code of ['generated_figure_refused', 'generated_figure_check_unavailable', 'content_picture_out_of_time']) {
+      const snapshot = buildCarouselQaSnapshot({
+        runId: 'run-figure',
+        contentOutputId: 'output-figure',
+        phase: 'complete',
+        expectedSlideCount: 1,
+        imageUrls: ['https://example.com/slide-1.png'],
+        renderMetadata: {
+          ...baseMetadata,
+          asset_decisions: [{
+            ...baseMetadata.asset_decisions[0],
+            asset_type: code === 'generated_figure_refused' ? 'typographic_fallback' : 'ai_fallback',
+            reason_code: 'vision_matcher_unavailable',
+            reason_codes: [code],
+          }],
+        },
+      })
+      expect(snapshot.status).toBe('needs_review')
+      expect(snapshot.slides[0].reasonCodes).toContain(code)
+    }
+  })
+
   it('ENG-476 — carries image_register and candidate_count from asset_decisions into the QA asset', () => {
     const snapshot = buildCarouselQaSnapshot({
       runId: 'run-eng-476',

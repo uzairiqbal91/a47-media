@@ -46,11 +46,21 @@ describe('format-aware social publishing registry', () => {
     ])
   })
 
-  it('offers supported photo destinations for a single graphic', () => {
+  it('offers supported photo destinations for a single picture', () => {
     const platforms = getPostablePlatforms(
       'graphic',
-      'Infographic',
-      output({ infographic_image: { image_url: 'https://cdn.example/image.png' } }),
+      'Single-page carousel',
+      output({ generated_image_urls: ['https://cdn.example/image.png'] }),
+    ).map((entry) => entry.platform)
+
+    expect(platforms).toEqual(['facebook', 'instagram', 'linkedin', 'x', 'tiktok'])
+  })
+
+  it('ENG-708 — a Graphic (one picture, stored like a 1-slide carousel) posts as a single image', () => {
+    const platforms = getPostablePlatforms(
+      'graphic',
+      'Graphic',
+      output({ generated_image_urls: ['https://cdn.example/graphic.png'] }),
     ).map((entry) => entry.platform)
 
     expect(platforms).toEqual(['facebook', 'instagram', 'linkedin', 'x', 'tiktok'])

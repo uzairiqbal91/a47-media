@@ -218,6 +218,12 @@ export interface ProductionAgentRuntime {
     taskId: string
     waitSequence: number
   }) => Promise<AgentTaskInputWakeResult | { outcome: 'expired' }>
+  /**
+   * ENG-573 / ENG-478 — after the operator answers in-turn, every pasted link waiting in `asked`
+   * goes back to `unresolved` in the persisted turn state, so the research they just approved is
+   * not refused for the rest of the turn. Returns how many links were released.
+   */
+  releaseAskedUrls: (taskId: string, workspaceId: string) => Promise<number>
   acquireComputeSlot: (taskId: string, claimOwner: string, leaseSeconds?: number) => Promise<boolean>
   releaseComputeSlot: (taskId: string, claimOwner: string) => Promise<boolean>
   executeLocalTool: ExecuteLocalWorkflowTool
@@ -814,6 +820,22 @@ async function closeQuestionSetFromStep(input: {
 }
 
 /**
+ * ENG-573 — see `ProductionAgentRuntime.releaseAskedUrls`. A step, because it reads and writes the
+ * persisted turn state; `agent-tools` is reached dynamically like every other Node-only module here.
+ */
+async function releaseAskedUrlsFromStep(taskId: string, workspaceId: string): Promise<number> {
+  'use step'
+  const { releaseAskedUrls } = await import('@/lib/agent/agent-tools')
+  const { loadAgentTurnState, saveAgentTurnState } = await import('@/lib/agent/durable/turn-state-store')
+  const service = await createServiceClient()
+  await assertWorkspaceExecutionTask(service, taskId)
+  const turnState = await loadAgentTurnState(service, taskId, workspaceId)
+  const released = releaseAskedUrls(turnState.urls)
+  if (released > 0) await saveAgentTurnState(service, taskId, workspaceId, turnState)
+  return released
+}
+
+/**
  * Re-read the committed answers rather than trusting the wake payload.
  *
  * Same reasoning as `loadApprovalRequest`: the hook payload says an input landed, the database says
@@ -1327,6 +1349,7 @@ export function createProductionAgentRuntime(): ProductionAgentRuntime {
     closeQuestionSet: (input) => closeQuestionSetFromStep(input),
     loadTaskInput: (inputId) => loadTaskInputFromStep(inputId),
     waitForOperatorAnswers: waitForOperatorAnswersFromHook,
+    releaseAskedUrls: (taskId, workspaceId) => releaseAskedUrlsFromStep(taskId, workspaceId),
     acquireComputeSlot: (taskId, claimOwner, leaseSeconds) =>
       acquireComputeSlotFromStep(taskId, claimOwner, leaseSeconds),
     releaseComputeSlot: (taskId, claimOwner) =>
@@ -1663,6 +1686,12 @@ export async function runProductionAgent(input: {
         waitSequence,
         content: formatProseInterviewForTranscript(message),
       })
+      // ENG-573 — the operator has spoken, so a pasted link parked in `asked` is theirs no longer:
+      // back to `unresolved`, where research_topic may read it. This is the same turn (ENG-478
+      // pauses rather than ends it), so nothing else would ever re-classify the link, and the
+      // durable research handler now refuses an `asked` URL the way the inline one always did.
+      // After the answer-shape checks on purpose: an empty reply releases nothing.
+      await runtime.releaseAskedUrls(loaded.task.id, loaded.task.workspaceId)
       return { success: true, data: { answers: message, skipped: false } }
     }
     await persistInterviewTranscript({
@@ -1671,6 +1700,8 @@ export async function runProductionAgent(input: {
       waitSequence,
       content: formatInterviewForTranscript(ask.questions, parsed.data),
     })
+    // ENG-573 — same release as the prose arm above, for the same reason.
+    const askedUrlsReleased = await runtime.releaseAskedUrls(loaded.task.id, loaded.task.workspaceId)
     // D9. Counts only — the operator's own words never reach this table, which is
     // browser-readable through RLS.
     await runtime.appendEvent({
@@ -1687,6 +1718,9 @@ export async function runProductionAgent(input: {
           optionAnswers: parsed.data.filter((answer) => answer.source === 'option').length,
           freeTextAnswers: parsed.data.filter((answer) => answer.source === 'free_text').length,
           skippedAnswers: parsed.data.filter((answer) => answer.source === 'skipped').length,
+          // ENG-573 — how many pasted links this answer released from `asked`, so "why was my
+          // link researched after the question?" is answerable from the audit trail.
+          askedUrlsReleased,
         },
       },
     })

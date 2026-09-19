@@ -8,6 +8,7 @@ import { getRoutineForWorkspace } from '@/lib/editorial/routine-store'
 import { localDateFor } from '@/lib/editorial/time'
 import { createClient } from '@/lib/supabase/server'
 import {
+  isStaffActor,
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
@@ -88,7 +89,17 @@ export async function POST(req: NextRequest, { params }: Params) {
   }
   // `force` is a STAFF word. An owner sending it gets the un-forced behaviour rather than a 403:
   // the request is otherwise legitimate and refusing it would only teach them to stop sending it.
-  const force = Boolean(parsed.data.force) && actor.via === 'staff'
+  //
+  // ENG-614 — "is this person staff" is `isStaffActor`, NOT `actor.via === 'staff'`. `via`
+  // short-circuits on the owner path: a staff member who CREATED the workspace (every test
+  // workspace) resolves as `'owner'` and never reaches the staff check, so `force` was silently
+  // dropped for exactly the people who use it and the pre-flight 409'd on the failed plan it
+  // exists to reclaim. Same trap ENG-539 closed on the review run-now. `via === 'staff'` is still
+  // a TRUE positive (that path did ask), so it is trusted; the RPC is asked only for the owner
+  // path, and only when `force` was sent — the common request costs no extra round trip.
+  const force =
+    Boolean(parsed.data.force)
+    && (actor.via === 'staff' || (await isStaffActor(actor.client, actor.actorUserId)))
 
   const limit = checkRateLimit(
     `editorial-run-now:${user.id}`,

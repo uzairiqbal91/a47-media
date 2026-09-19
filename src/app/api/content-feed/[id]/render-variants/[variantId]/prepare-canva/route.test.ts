@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     model: 'gpt-image-2', promptVersion: 'v4', createdAt: '2026-01-01', updatedAt: '2026-01-01',
   } as Record<string, unknown>,
   resolveWorkspaceActor: vi.fn(),
+  specName: 'Carousel 5',
   updateMetadataIf: vi.fn(),
   patchMetadata: vi.fn(),
   start: vi.fn(),
@@ -28,7 +29,7 @@ vi.mock('@/lib/supabase/server', () => ({
   createClient: vi.fn(async () => ({ auth: { getUser: async () => ({ data: { user: mocks.user } }) } })),
   createServiceClient: vi.fn(async () => ({
     from: vi.fn((table: string) => query(() => table === 'content_outputs'
-      ? { id: 'output-1', client_workspace_id: 'workspace-1' }
+      ? { id: 'output-1', client_workspace_id: 'workspace-1', runs: { format_specs: { spec_name: mocks.specName } } }
       : mocks.variant)),
   })),
 }))
@@ -56,6 +57,7 @@ describe('prepare Canva reconstruction route', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.user = { id: 'user-1' }
+    mocks.specName = 'Carousel 5'
     mocks.variant.renderMetadata = {}
     mocks.resolveWorkspaceActor.mockResolvedValue({ ok: true })
     mocks.start.mockResolvedValue({ runId: 'workflow-1' })
@@ -64,6 +66,15 @@ describe('prepare Canva reconstruction route', () => {
       const claimed = { ...mocks.variant, renderMetadata: { ...(mocks.variant.renderMetadata as object), ...patch } }
       return { applied: true, variant: claimed }
     })
+  })
+
+  it('ENG-708 — refuses a Graphic: one painted picture has no slide copy to reconstruct', async () => {
+    mocks.specName = 'Graphic'
+    const response = await POST(new NextRequest('http://localhost/api/prepare'), { params })
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toMatchObject({ error: expect.stringMatching(/Graphic has no editable Canva export/) })
+    expect(mocks.start).not.toHaveBeenCalled()
+    expect(mocks.updateMetadataIf).not.toHaveBeenCalled()
   })
 
   it('reports that preparation has not started', async () => {

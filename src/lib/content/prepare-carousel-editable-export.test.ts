@@ -29,7 +29,10 @@ vi.mock('./eval/carousel-reference-analysis', () => ({ analyseReferenceSlide: mo
 vi.mock('./eval/carousel-ocr-worker', () => ({
   createLazyCarouselOcrSession: vi.fn(() => ({ worker: {}, terminate: mocks.terminateOcr })),
 }))
-vi.mock('./create-carousel-clean-plate', () => ({ createCarouselCleanPlate: mocks.createCarouselCleanPlate }))
+vi.mock('./create-carousel-clean-plate', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./create-carousel-clean-plate')>(),
+  createCarouselCleanPlate: mocks.createCarouselCleanPlate,
+}))
 vi.mock('./extract-carousel-media-layer', () => ({
   recoverPrimaryCarouselMediaLayer: mocks.recoverPrimaryCarouselMediaLayer,
 }))

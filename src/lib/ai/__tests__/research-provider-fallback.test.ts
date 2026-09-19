@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 
 import {
   findVerifiedResearchSources,
+  RESEARCH_TAVILY_TIMEOUT_MS,
   type ResearchWindowRequest,
   type TavilySearchOutcome,
   type WebSource,
@@ -1014,5 +1015,27 @@ describe('ENG-276 U5 — the thin-evidence refill (R8 / KTD9)', () => {
     expect(result.quality.refillRan).toBe(false)
     // The drop is still reported — that is R11's whole point.
     expect(result.quality.dropped).toHaveLength(1)
+  })
+})
+
+describe('ENG-704 — the research path gives Tavily time to answer a fresh query', () => {
+  // Measured 2026-09-16: a fresh advanced+raw-content query answered in 7.1–13.8 s; the shared 8 s
+  // ceiling reported it `unavailable`, which the ladder must not widen on, so four sourceable Berita
+  // KS topics fell to the Grok fallback and came back "temporarily unavailable" / "no reliable source".
+  it('asks for the research ceiling and one retry on timeout, on the first rung and on the refill', async () => {
+    const tavilyCandidate = candidate('tavily')
+    const tavily = vi.fn().mockResolvedValue(found([tavilyCandidate]))
+    const grok = vi.fn()
+    const verify = vi.fn().mockResolvedValue({ verified: [survivor(tavilyCandidate)], rejected: [], outage: false })
+
+    await findVerifiedResearchSources(
+      'query', 'topic', createByteBudget(), 'current_news', window48h(), DEADLINE, FILL_TARGET, { tavily, grok, verify, judgeRelevance },
+    )
+
+    expect(RESEARCH_TAVILY_TIMEOUT_MS).toBe(20_000)
+    for (const call of tavily.mock.calls) {
+      expect(call[2]).toEqual(expect.objectContaining({ timeoutMs: RESEARCH_TAVILY_TIMEOUT_MS, retryOnTimeout: true }))
+    }
+    expect(tavily.mock.calls.length).toBeGreaterThan(0)
   })
 })

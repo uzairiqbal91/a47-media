@@ -139,6 +139,24 @@ export function nameTokens(value: string): string[] {
 }
 
 /**
+ * True when every non-stop content word is capitalised. Title-case headlines have no
+ * sentence-case boundaries, so the proper-noun cutter invents people from film titles
+ * (ENG-512). One lowercase content word ("opens", "launched") is enough to treat the
+ * string as prose. Short fragments are not title-case — a two-word name is still a name.
+ */
+export function isTitleCaseCopy(value: string): boolean {
+  const content: string[] = []
+  for (const word of value.split(/\s+/).filter(Boolean)) {
+    const bare = word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+    if (bare.length <= 1) continue
+    if (STOP_CAPITALS.has(normalizeText(bare))) continue
+    content.push(bare)
+  }
+  if (content.length < 3) return false
+  return content.every((word) => /^\p{Lu}/u.test(word))
+}
+
+/**
  * Capitalized multi-word phrases, plus single capitalized words carrying an organization marker.
  * A single bare capitalized word is skipped: at the head of a headline it is far more often an
  * ordinary sentence start than a name, and a false protected entity gates a slide on nothing.
@@ -164,6 +182,12 @@ function properNounPhrases(value: string): string[] {
     flush()
   }
   return phrases
+}
+
+/** Title-case copy contributes no entities; sentence-case copy uses the capital-run cutter. */
+function subjectPhrases(value: string): string[] {
+  if (!value || isTitleCaseCopy(value)) return []
+  return properNounPhrases(value)
 }
 
 function looksLikePerson(phrase: string): boolean {
@@ -208,27 +232,34 @@ export function deriveCarouselSubjectRequirements(params: {
   slides: Array<{ position: number; headline: string; body?: string }>
   verifiedSources?: Array<{ title?: string; excerpt?: string }>
 }): CarouselSubjectRequirement[] {
-  const corroboration = normalizeText([
+  const researchTexts = [
     params.articleTitle,
     params.articleSummary ?? '',
     ...(params.verifiedSources ?? []).flatMap((source) => [source.title ?? '', source.excerpt ?? '']),
-  ].join('\n'))
+  ]
+  const corroboration = normalizeText(researchTexts.join('\n'))
+  const proseTexts = researchTexts.filter((value) => value && !isTitleCaseCopy(value))
 
-  const storyEntities = Array.from(new Set(
-    [
-      params.articleTitle,
-      params.articleSummary ?? '',
-      ...(params.verifiedSources ?? []).flatMap((source) => [source.title ?? '', source.excerpt ?? '']),
-    ].flatMap((value) => properNounPhrases(value)),
-  ))
+  const storyEntities = Array.from(new Set(proseTexts.flatMap((value) => properNounPhrases(value))))
+  const titlePhrases = subjectPhrases(params.articleTitle)
+  // Cover used to take entities from the article title. When that title is title-case it
+  // contributes nothing, so fall back to sentence-case summary / source excerpts.
+  const coverSubjectPhrases = titlePhrases.length > 0
+    ? titlePhrases
+    : proseTexts
+      .filter((value) => value !== params.articleTitle)
+      .flatMap((value) => properNounPhrases(value))
 
   return params.slides.map((slide) => {
     const copy = [slide.headline, slide.body ?? ''].filter(Boolean).join('. ')
     const reasonCodes: string[] = []
     const candidates = Array.from(new Set([
-      ...properNounPhrases(copy),
+      // Headline and body are classified separately so a sentence-case body cannot
+      // "unlock" title-case headline fragments as names.
+      ...subjectPhrases(slide.headline),
+      ...subjectPhrases(slide.body ?? ''),
       // The cover carries the story's subject even when its own copy is a teaser.
-      ...(slide.position === 1 ? properNounPhrases(params.articleTitle) : []),
+      ...(slide.position === 1 ? coverSubjectPhrases : []),
     ]))
     const protectedEntities: string[] = []
     for (const phrase of candidates) {

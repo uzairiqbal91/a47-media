@@ -94,6 +94,25 @@ const UNKNOWN_RENDER_MAX_POLLS = (10 * 60 * 1000) / ACTIVE_RUN_POLL_MS
  */
 const AWAITING_IMAGE_MAX_WATCHED = IMAGE_STATUS_MAX_IDS
 
+/** WordPress or any social with `connected: true`. Failed reads stay unknown (`null`). */
+export function resolveHasConnectedDestination(input: {
+  wordpressOk: boolean
+  wordpressConnection: unknown
+  socialOk: boolean
+  socialConnections: unknown
+}): boolean | null {
+  const wordpressConnected = input.wordpressOk && input.wordpressConnection != null
+  const socialList = Array.isArray(input.socialConnections)
+    ? (input.socialConnections as Array<{ connected?: boolean }>)
+    : []
+  const socialConnected =
+    input.socialOk && socialList.some((connection) => connection.connected === true)
+
+  if (wordpressConnected || socialConnected) return true
+  if (input.wordpressOk && input.socialOk) return false
+  return null
+}
+
 function partitionPinnedFeedItems(
   items: FeedItem[],
   pinConversationId: string | null | undefined,
@@ -125,7 +144,7 @@ function FeedGroupHeading({ label, count }: { label: string; count: number }) {
 export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, pinConversationId, viewMode = 'list' }: ContentFeedProps) {
   const { workspace, feedRefreshKey, bumpFeedRefresh, pendingGeneration, pendingGenerationConversationId, refreshWorkspaceStats } =
     useWorkspace()
-  const { runs: activeRuns, wakeActiveRuns } = useActiveRuns()
+  const { runs: activeRuns } = useActiveRuns()
   const scoped = conversationId !== undefined
   const [items, setItems] = useState<FeedItem[]>([])
   // #399: regulated workspaces decide content through the compliance gate — the review route 403s
@@ -139,6 +158,13 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   const [actioningId, setActioningId] = useState<string | null>(null)
   const [rejectingId, setRejectingId] = useState<string | null>(null)
   const [publishingId, setPublishingId] = useState<string | null>(null)
+  /**
+   * ENG-496 — WordPress or any social connected for this workspace.
+   *
+   * `null` means we have not proven zero destinations (still loading, or a connector read failed).
+   * Disable Publish only on an explicit `false`. A failed read is not "not connected".
+   */
+  const [hasConnectedDestination, setHasConnectedDestination] = useState<boolean | null>(null)
   /**
    * Which piece is open — in the URL, not in state (ENG-439 U17, R24a).
    *
@@ -490,54 +516,39 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   }, [])
 
   const handlePublish = useCallback((id: string) => {
+    if (hasConnectedDestination === false) return
     setPublishingId(id)
-  }, [])
+  }, [hasConnectedDestination])
 
-  /**
-   * ENG-179 R7/R11 — put a failed graphic back on the queue.
-   *
-   * The card flips to "queued" optimistically so the operator sees their click land; the actual
-   * render happens on the next cron tick. Exactly-once is the SERVER's CAS on `failed`, not this
-   * guard — the local per-id lock only stops the second HTTP request from a double-click.
-   */
-  //
-  // Keyed by item id, NOT a single id: with one shared value, retrying card A disabled card B's
-  // button too, and a click on B while A was in flight returned silently — the operator pressed a
-  // live-looking button and nothing happened, with no error to explain it. Two failed graphics in one
-  // feed is an ordinary situation (a provider outage fails every render in the window).
-  // The LOCK is the ref and the rendered disabled-state is the set. They are separate on purpose: a
-  // state updater is not guaranteed to run synchronously, so reading "was it already in flight?" out
-  // of one would let a fast double-click through — which is the single thing this guard exists to
-  // stop. The ref answers that question in the same tick as the click.
-  const retryingGraphicIdsRef = useRef<Set<string>>(new Set())
-  const [retryingGraphicIds, setRetryingGraphicIds] = useState<ReadonlySet<string>>(new Set())
-  const handleRetryGraphic = useCallback(
-    async (id: string) => {
-      if (retryingGraphicIdsRef.current.has(id)) return
-      retryingGraphicIdsRef.current.add(id)
-      setRetryingGraphicIds(new Set(retryingGraphicIdsRef.current))
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
       try {
-        const res = await fetch(`/api/content-feed/${id}/retry-graphic`, { method: 'POST' })
-        const data = (await res.json().catch(() => ({}))) as { requeued?: boolean; error?: string }
-        if (!res.ok) {
-          toast.error(data.error || 'Could not retry that graphic')
-          return
-        }
-        setItems((prev) =>
-          prev.map((item) =>
-            item.id === id ? { ...item, graphicStatus: 'pending', graphicError: null } : item,
-          ),
+        const [wpRes, socialRes] = await Promise.all([
+          fetch(`/api/w/${workspace.id}/connectors/wordpress`),
+          fetch(`/api/w/${workspace.id}/connectors/social`),
+        ])
+        const [wpData, socialData] = await Promise.all([
+          wpRes.json().catch(() => ({})),
+          socialRes.json().catch(() => ({})),
+        ])
+        if (cancelled) return
+        setHasConnectedDestination(
+          resolveHasConnectedDestination({
+            wordpressOk: wpRes.ok,
+            wordpressConnection: wpData.connection ?? null,
+            socialOk: socialRes.ok,
+            socialConnections: socialData.connections,
+          }),
         )
-        toast.success(data.requeued ? 'Retrying the image — it will appear here shortly.' : 'That graphic is already queued.')
       } catch {
-        toast.error('Could not retry that graphic')
-      } finally {
-        retryingGraphicIdsRef.current.delete(id)
-        setRetryingGraphicIds(new Set(retryingGraphicIdsRef.current))
+        if (!cancelled) setHasConnectedDestination(null)
       }
-    },
-    [],
-  )
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [workspace.id])
 
   /**
    * ENG-439 U11 (R19) — answers with a RESULT, and the sheet decides whether to close.
@@ -616,12 +627,6 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   const [activeRunCount, setActiveRunCount] = useState(0)
   // The in-flight run ids the last snapshot saw. A ref: it must not restart the effect when it changes.
   const trackedRunIdsRef = useRef<Set<string>>(new Set())
-  const hasQueuedGraphic = items.some(
-    (item) => item.graphicStatus === 'pending' || item.graphicStatus === 'rendering',
-  )
-  useEffect(() => {
-    if (hasQueuedGraphic) wakeActiveRuns()
-  }, [hasQueuedGraphic, wakeActiveRuns])
   useEffect(() => {
     // A fresh scope watches fresh runs. Carrying the previous conversation's ids across a switch
     // made the first snapshot see them "finished" — they are simply not this conversation's — and
@@ -1156,11 +1161,10 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           onApprove={handleApprove}
           onReject={handleReject}
           onPublish={handlePublish}
+          hasConnectedDestination={hasConnectedDestination}
           onOpen={setOpenId}
           isActioning={actioningId === item.id}
           variant={viewMode}
-          onRetryGraphic={handleRetryGraphic}
-          isRetryingGraphic={retryingGraphicIds.has(item.id)}
         />
       ))}
     </div>

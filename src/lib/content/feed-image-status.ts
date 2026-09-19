@@ -198,13 +198,12 @@ export function deriveFeedRenderState(
  */
 export function resolveFeedThumbnailUrl(input: {
   generatedImageUrls: unknown
-  infographicImage: unknown
   heroImage: unknown
   sourceImageUrl?: string | null
   /**
    * ENG-535 — the row's `content` jsonb, for kinds that carry their own poster.
    *
-   * A clip reel has no slides, no infographic and no hero image: its picture is a frame of its own
+   * A clip reel has no slides and no hero image: its picture is a frame of its own
    * video. That poster CANNOT live in `hero_image`, which is the piece's IMAGE deliverable — the
    * posting registry's single-image validators, the social post route, the WordPress featured image
    * and the detail panel all read it, so a video's poster there offers the reel as a photo post. It
@@ -212,7 +211,6 @@ export function resolveFeedThumbnailUrl(input: {
    */
   content?: unknown
 }): string | null {
-  const infographic = input.infographicImage as { image_url?: string } | null
   const hero = input.heroImage as { status?: string; image_url?: string } | null
   const urls = Array.isArray(input.generatedImageUrls) ? input.generatedImageUrls : []
   // The FIRST USABLE slide, not `urls[0]`. A position-aligned array with a withheld first slide
@@ -226,10 +224,34 @@ export function resolveFeedThumbnailUrl(input: {
     : null
   return (
     ownPoster ||
-    infographic?.image_url ||
     slide ||
     (hero?.status === 'completed' ? hero?.image_url : null) ||
     input.sourceImageUrl ||
     null
+  )
+}
+
+function nonEmptyImageUrl(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
+/**
+ * Which picture a carousel slide should show in the open piece.
+ *
+ * The selected variant is the piece. `carousel_copy` / compacted `generated_image_urls`
+ * can still describe a later unselected HTML attempt (empty slot at index 0, one
+ * leftover end-card). Reading those first is how a selected AI pair vanished behind
+ * "Slide 1 didn't render" on e700c5cf.
+ */
+export function resolveVisibleCarouselSlideImage(input: {
+  selectedVariantUrl?: string | null
+  slideImageUrl?: string | null
+  fallbackUrl?: string | null
+}): string {
+  return (
+    nonEmptyImageUrl(input.selectedVariantUrl) ??
+    nonEmptyImageUrl(input.slideImageUrl) ??
+    nonEmptyImageUrl(input.fallbackUrl) ??
+    ''
   )
 }

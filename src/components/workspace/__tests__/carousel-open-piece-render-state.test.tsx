@@ -41,7 +41,6 @@ function detailPayload(over: Record<string, unknown> = {}) {
     carouselQa: null,
     generatedImageUrls: [],
     renderVariants: [],
-    infographicImage: null,
     heroImage: null,
     audioFile: null,
     videoUrl: null,

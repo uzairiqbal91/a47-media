@@ -107,27 +107,16 @@ export interface FeedItem {
    *  account, legacy row): the card then renders without a creator label. */
   creator?: { id: string; name: string; avatarUrl: string | null } | null
   /**
-   * ENG-179: the graphic's render lifecycle — `pending`/`rendering` while the queue works on it,
-   * `failed` when it gave up, `completed` once the picture landed. Null on a non-graphic piece, and
-   * `completed` on a pre-ENG-179 graphic (which never had a status and always had its image).
-   */
-  graphicStatus?: string | null
-  /** Why the render failed, shown on the failed card so the operator knows what to do next. */
-  graphicError?: string | null
-  /**
    * ENG-475 — what `content_render_variants` says about this CAROUSEL's pictures.
    *
-   * The sibling of `graphicStatus`, for the format that never had one. A graphic's queue state was
-   * always readable from `runs.status`; a carousel's never was, because a carousel run flips
-   * straight to `completed` and renders afterwards. So the card inferred "still rendering" from
+   * A carousel run flips straight to `completed` and renders afterwards, so its render state was
+   * never readable from `runs.status`. The card used to infer "still rendering" from
    * "carousel with no images" plus a clock, and could not tell a slow render from a dead one.
    *
    * Undefined until the poll answers, which is NOT the same as "no render": an undefined state
    * draws exactly the placeholder it drew before.
    */
   renderState?: FeedRenderStatus
-  /** ENG-179 R9: the social caption. Present from the moment the copy lands, before any picture. */
-  caption?: string | null
   /**
    * §15 R20 / KTD15 — the piece is blocked at publish until A47 staff clear it.
    *
@@ -186,6 +175,14 @@ interface ContentFeedItemProps {
   onApprove: (id: string) => void
   onReject: (id: string) => void
   onPublish?: (id: string) => void
+  /**
+   * ENG-496 — workspace has at least one connected destination (WordPress or a social).
+   *
+   * `false` disables Publish and points at Connectors. `true` / omitted / `null` keep the live
+   * button: a failed connector read is not "zero destinations", and existing call sites that
+   * never asked the question must not start hiding Publish.
+   */
+  hasConnectedDestination?: boolean | null
   onOpen: (id: string) => void
   isActioning?: boolean
   /** 'list' = horizontal row (default); 'grid' = vertical card with the thumbnail on top. */
@@ -198,63 +195,6 @@ interface ContentFeedItemProps {
    * surface where there isn't one.
    */
   fromThisChat?: boolean
-  /** ENG-179 R7: re-enqueue a failed graphic's render. */
-  onRetryGraphic?: (id: string) => void
-  /** True while THIS card's retry request is in flight — the control disables so a double-click
-   *  cannot fire twice. (The server CAS is the real guarantee; this stops the second request.) */
-  isRetryingGraphic?: boolean
-}
-
-/** ENG-179: the graphic's picture is still on the queue — the copy and caption already exist. */
-function isGraphicPending(item: FeedItem): boolean {
-  return item.graphicStatus === 'pending' || item.graphicStatus === 'rendering'
-}
-
-/**
- * The graphic's render state, as one line under the title (R7).
- *
- * A failed graphic gets its reason AND a retry where the operator is already looking — the plan's
- * KD3 point that a chat-only notice misses an operator who closed the thread.
- */
-function GraphicRenderState({
-  item,
-  onRetry,
-  retrying,
-}: {
-  item: FeedItem
-  onRetry: (id: string) => void
-  retrying: boolean
-}) {
-  if (item.graphicStatus === 'failed') {
-    return (
-      <div className="mt-1.5 flex items-start gap-2 flex-wrap">
-        <span className="text-[11px] text-destructive min-w-0">
-          Image failed{item.graphicError ? ` — ${item.graphicError}` : ''}
-        </span>
-        <Button
-          size="sm"
-          variant="outline"
-          className="text-[11px] h-6 px-2"
-          disabled={retrying}
-          onClick={(e) => {
-            // The whole card body is a button that opens the piece; retrying must not also open it.
-            e.stopPropagation()
-            onRetry(item.id)
-          }}
-        >
-          {retrying ? 'Retrying…' : 'Retry image'}
-        </Button>
-      </div>
-    )
-  }
-  if (isGraphicPending(item)) {
-    return (
-      <div className="mt-1.5 text-[11px] text-muted-foreground">
-        Image queued — it will appear here when it is rendered.
-      </div>
-    )
-  }
-  return null
 }
 
 const FORMAT_BADGES: Record<string, { label: string; className: string }> = {
@@ -262,7 +202,7 @@ const FORMAT_BADGES: Record<string, { label: string; className: string }> = {
   video: { label: 'Video', className: 'bg-editorial-callout text-editorial-teal' },
   text: { label: 'Text', className: 'bg-secondary/10 text-secondary' },
   audio: { label: 'Audio', className: 'bg-amber-500/10 text-amber-600' },
-  infographic: { label: 'Infographic', className: 'bg-teal-600/10 text-teal-600' },
+  graphic: { label: 'Graphic', className: 'bg-teal-600/10 text-teal-600' },
 }
 
 const STATUS_LABELS: Record<string, { text: string; className: string }> = {
@@ -319,7 +259,8 @@ function getFormatKey(format: string): string {
   if (lower.includes('carousel')) return 'carousel'
   if (lower.includes('video')) return 'video'
   if (lower.includes('audio') || lower.includes('podcast')) return 'audio'
-  if (lower.includes('infographic')) return 'infographic'
+  // ENG-708 — the one-picture format. After the carousel arm on purpose: a spec name is either.
+  if (lower.includes('graphic')) return 'graphic'
   return 'text'
 }
 
@@ -451,8 +392,9 @@ function ItemActions({
   onApprove,
   onReject,
   onPublish,
+  hasConnectedDestination,
   isActioning,
-}: Pick<ContentFeedItemProps, 'item' | 'workspaceId' | 'regulated' | 'onApprove' | 'onReject' | 'onPublish' | 'isActioning'>) {
+}: Pick<ContentFeedItemProps, 'item' | 'workspaceId' | 'regulated' | 'onApprove' | 'onReject' | 'onPublish' | 'hasConnectedDestination' | 'isActioning'>) {
   // A multi-scene storyboard is reviewed on its own surface (per-scene edit + approve-and-render), not
   // via the generic Approve button (which would mark it approved WITHOUT starting the render). Route the
   // operator there instead.
@@ -505,14 +447,30 @@ function ItemActions({
           Approve
         </Button>
       )}
-      {/* ENG-552 item 3 — `sociallyPublished`, not just `reviewStatus`. A routine-published piece
-          stays `approved` in the column, so the card said "Published" (from `displayStatus`) with a
-          live Publish button beside it — and pressing it would have flipped `review_status` to
-          `published`, creating the third writer for one fact that this unit exists to avoid. */}
+      {/* ENG-552 item 3 — `sociallyPublished`, not just `reviewStatus`. Before ENG-713 a
+          routine-published piece stayed `approved` in the column, so the card said "Published"
+          (from `displayStatus`) with a live Publish button beside it. The settlement now flips the
+          column for routine posts; this guard still covers pieces posted before that and the chat
+          and manual social publishers, which do not flip it. */}
       {item.reviewStatus === 'approved' && item.sociallyPublished !== true && onPublish && (
-        <Button size="sm" className="text-[11px] h-11 lg:h-7 px-3" onClick={() => onPublish(item.id)}>
-          Publish
-        </Button>
+        hasConnectedDestination === false ? (
+          <span className="flex flex-col items-end gap-0.5 text-[11px] text-muted-foreground">
+            <Button size="sm" className="text-[11px] h-11 lg:h-7 px-3" disabled>
+              Publish
+            </Button>
+            <span>Connect a destination first</span>
+            <Link
+              href={`/w/${workspaceId}/connectors`}
+              className="inline-flex h-11 items-center underline underline-offset-2 lg:h-auto"
+            >
+              Open Connectors
+            </Link>
+          </span>
+        ) : (
+          <Button size="sm" className="text-[11px] h-11 lg:h-7 px-3" onClick={() => onPublish(item.id)}>
+            Publish
+          </Button>
+        )
       )}
     </>
   )
@@ -526,28 +484,20 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
   onApprove,
   onReject,
   onPublish,
+  hasConnectedDestination,
   onOpen,
   isActioning,
   variant = 'list',
-  onRetryGraphic,
-  isRetryingGraphic,
 }: ContentFeedItemProps) {
   const formatKey = getFormatKey(item.format)
   const badge = FORMAT_BADGES[formatKey] ?? FORMAT_BADGES.text
-  // ENG-552 item 3. No social publish surface writes `review_status = 'published'` — a piece the
-  // routine posted to Instagram stays `approved`, and the card said "Approved" while it was live on
-  // the client's account. The decision was not to start flipping that column (it would be a THIRD
-  // writer for one fact), so the CARD reads the social record instead.
+  // ENG-552 item 3 → ENG-713. The routine's publish settlement now flips `review_status` to
+  // `published` when the post completes (Andre, 2026-09-17), so a routine-posted piece reads like
+  // a hand-published one on the ordinary feed. The social-record read stays for pieces posted
+  // before that shipped and for the Published filter, which is the only place it is resolved.
   const displayStatus = item.sociallyPublished === true ? 'published' : item.reviewStatus
   const statusLabel = STATUS_LABELS[displayStatus] ?? STATUS_LABELS.draft
   const borderStyle = BORDER_STYLES[displayStatus] ?? ''
-  const graphicState = onRetryGraphic ? (
-    <GraphicRenderState item={item} onRetry={onRetryGraphic} retrying={!!isRetryingGraphic} />
-  ) : null
-  // R9: the caption is what gets posted beside the picture, so it belongs on the card — and it is
-  // there from the first instant, minutes before any image. Legacy graphics have none and render
-  // exactly as before.
-  const caption = item.caption?.trim()
 
   // ─── Grid variant — vertical card, thumbnail on top ───
   if (variant === 'grid') {
@@ -608,18 +558,12 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             <div className="text-xs text-muted-foreground line-clamp-2">
               {item.rejectionReason ? `Rejected — ${item.rejectionReason}` : item.summary || item.formatName}
             </div>
-            {caption && (
-              <div className="mt-1.5 text-[11px] text-foreground/80 line-clamp-3 whitespace-pre-wrap">{caption}</div>
-            )}
             <ItemFooterMeta item={item} className="mt-1" />
           </div>
         </button>
-        {/* Outside the card-body button: the retry control is itself a button, and nesting one
-            inside another is invalid HTML that React refuses to hydrate. */}
-        {graphicState && <div className="px-3 pb-2">{graphicState}</div>}
         <div className="px-3 pb-3 mt-auto flex items-center justify-between gap-2">
           <span className={cn('text-[11px] font-medium', statusLabel.className)}>{statusLabel.text}</span>
-          <ItemActions item={item} workspaceId={workspaceId} regulated={regulated} onApprove={onApprove} onReject={onReject} onPublish={onPublish} isActioning={isActioning} />
+          <ItemActions item={item} workspaceId={workspaceId} regulated={regulated} onApprove={onApprove} onReject={onReject} onPublish={onPublish} hasConnectedDestination={hasConnectedDestination} isActioning={isActioning} />
         </div>
       </div>
     )
@@ -709,9 +653,6 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
             ? `Rejected — ${item.rejectionReason}`
             : item.summary || item.formatName}
         </div>
-        {caption && (
-          <div className="mb-1 text-[11px] text-foreground/80 line-clamp-3 whitespace-pre-wrap">{caption}</div>
-        )}
         <ItemFooterMeta item={item} />
         </div>
       </button>
@@ -730,13 +671,11 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           onApprove={onApprove}
           onReject={onReject}
           onPublish={onPublish}
+          hasConnectedDestination={hasConnectedDestination}
           isActioning={isActioning}
         />
       </div>
       </div>
-      {/* Outside the card-body button: the retry control is itself a button, and nesting one inside
-          another is invalid HTML that React refuses to hydrate. */}
-      {graphicState}
     </div>
   )
 })

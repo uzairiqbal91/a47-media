@@ -111,8 +111,8 @@ describe('GET /api/content-feed/image-status', () => {
   it('reports a piece as ready only once it has a picture', async () => {
     queryResult = {
       data: [
-        { id: ID_A, generated_image_urls: ['https://cdn.test/slide-1.png'], infographic_image: null, hero_image: null, review_status: 'draft', rejection_reason: null, reviewed_at: null, reviewed_by: null },
-        { id: ID_B, generated_image_urls: [], infographic_image: null, hero_image: null, review_status: 'draft', rejection_reason: null, reviewed_at: null, reviewed_by: null },
+        { id: ID_A, generated_image_urls: ['https://cdn.test/slide-1.png'], hero_image: null, review_status: 'draft', rejection_reason: null, reviewed_at: null, reviewed_by: null },
+        { id: ID_B, generated_image_urls: [], hero_image: null, review_status: 'draft', rejection_reason: null, reviewed_at: null, reviewed_by: null },
       ],
       error: null,
     }
@@ -121,44 +121,6 @@ describe('GET /api/content-feed/image-status', () => {
     expect(body.ready[ID_B]).toBeNull()
   })
 
-  /** The same priority the feed route uses, so a poll and a reload cannot disagree about one card. */
-  it('prefers an infographic image over a carousel slide, as the feed route does', async () => {
-    queryResult = {
-      data: [{
-        id: ID_A,
-        generated_image_urls: ['https://cdn.test/slide-1.png'],
-        infographic_image: { image_url: 'https://cdn.test/infographic.png' },
-        hero_image: null,
-        review_status: 'draft', rejection_reason: null, reviewed_at: null, reviewed_by: null,
-      }],
-      error: null,
-    }
-    const body = await (await GET(req(`workspace_id=${WS}&ids=${ID_A}`))).json()
-    expect(body.ready[ID_A].thumbnailUrl).toBe('https://cdn.test/infographic.png')
-  })
-
-  /**
-   * ENG-429 review round 5, finding 2 — readiness must match the feed's own `hasImages`.
-   *
-   * Letting an infographic or hero image answer "ready" made the client set `hasImages: true`,
-   * dropping the card out of the pending set — while the next full feed refetch recomputes
-   * `hasImages` from the slides alone and flips it back to false. The card oscillates, the watcher
-   * has already torn down, and the slides still need a reload.
-   */
-  it('is not ready on an infographic image alone, while the slides are still rendering', async () => {
-    queryResult = {
-      data: [{
-        id: ID_A,
-        generated_image_urls: [],
-        infographic_image: { image_url: 'https://cdn.test/infographic.png' },
-        hero_image: { status: 'completed', image_url: 'https://cdn.test/hero.png' },
-        review_status: 'draft', rejection_reason: null, reviewed_at: null, reviewed_by: null,
-      }],
-      error: null,
-    }
-    const body = await (await GET(req(`workspace_id=${WS}&ids=${ID_A}`))).json()
-    expect(body.ready[ID_A]).toBeNull()
-  })
 
   it('rejects a malformed workspace id rather than surfacing a 22P02 as a 500', async () => {
     const res = await GET(req(`workspace_id=not-a-uuid&ids=${ID_A}`))
@@ -231,7 +193,6 @@ describe('GET /api/content-feed/image-status', () => {
       data: [{
         id: ID_A,
         generated_image_urls: ['', 'https://cdn.test/slide-2.png'],
-        infographic_image: null,
         hero_image: { status: 'completed', image_url: 'https://cdn.test/hero.png' },
         review_status: 'draft', rejection_reason: null, reviewed_at: null, reviewed_by: null,
       }],
@@ -255,7 +216,6 @@ describe('GET /api/content-feed/image-status', () => {
         id: ID_A,
         // Written by a path other than `select_content_render_variant`, e.g. the n8n callback.
         generated_image_urls: [{ url: 'https://cdn.test/slide-1.png' }],
-        infographic_image: null,
         hero_image: null,
         review_status: 'draft', rejection_reason: null, reviewed_at: null, reviewed_by: null,
       }],
@@ -278,7 +238,6 @@ describe('GET /api/content-feed/image-status', () => {
       data: [{
         id: ID_A,
         generated_image_urls: [],
-        infographic_image: null,
         hero_image: null,
         review_status: 'draft', rejection_reason: null, reviewed_at: null, reviewed_by: null,
       }],

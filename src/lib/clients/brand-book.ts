@@ -14,6 +14,7 @@ import { countableLimitsFromGuideline } from './guideline-countable-limits'
 import { resolveRulesReviewState, type RulesReviewState } from './rules-review-state'
 import { findWorkspaceMasterLensId, resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import type { BrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import type { EditorialGuidelineVersion } from '@/types/database'
 
@@ -84,6 +85,10 @@ export interface BrandBookData {
 
   /** Look chapter (R21, AE7). */
   visualIdentity: VisualIdentity | null
+  /** ENG-634 — operator colour roles. Overview status only. */
+  colorOverrides: BrandColorOverrides | null
+  /** ENG-634 — usable `kind = logo` asset, not the website-read logo. */
+  hasUploadedLogo: boolean
 }
 
 export async function loadBrandBook(
@@ -92,7 +97,7 @@ export async function loadBrandBook(
 ): Promise<BrandBookData> {
   const { workspaceId } = params
 
-  const [workspace, masterVersion, guidelineVersion, compliance, rulesReview, brandIdentity] =
+  const [workspace, masterVersion, guidelineVersion, compliance, rulesReview, brandIdentity, hasUploadedLogo] =
     await Promise.all([
       readWorkspace(client, workspaceId),
       getCurrentLensVersion(client, { workspaceId, lensType: 'master' }).catch(() => null),
@@ -106,6 +111,7 @@ export async function loadBrandBook(
         withImageBranding: true,
         suppressGuidelineApprovalAlert: true,
       }).catch(() => null),
+      hasUsableLogoAsset(client, workspaceId),
     ])
 
   const markdown = masterVersion
@@ -159,6 +165,31 @@ export async function loadBrandBook(
     appliedConstraints: applied,
 
     visualIdentity,
+    colorOverrides: brandIdentity?.colorOverrides ?? null,
+    hasUploadedLogo,
+  }
+}
+
+/**
+ * ENG-634 — the logo Brand Sources uploads (`kind = logo`), which is not
+ * `visual_identity.website_signal.logoUrl`. Same filter the carousel mark loader uses.
+ */
+async function hasUsableLogoAsset(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<boolean> {
+  try {
+    const { data } = await client
+      .from('brand_kit_assets')
+      .select('id')
+      .eq('client_workspace_id', workspaceId)
+      .eq('kind', 'logo')
+      .or('is_usable.is.null,is_usable.eq.true')
+      .limit(1)
+      .maybeSingle()
+    return Boolean((data as { id?: string } | null)?.id)
+  } catch {
+    return false
   }
 }
 

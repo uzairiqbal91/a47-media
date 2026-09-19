@@ -419,6 +419,64 @@ describe('a socially published piece reads as Published', () => {
     expect(screen.getByRole('button', { name: 'Publish' })).toBeInTheDocument()
   })
 
+  it('disables Publish when the workspace has no connected destination (ENG-496)', () => {
+    render(
+      <ContentFeedItem
+        item={item({ reviewStatus: 'approved', sociallyPublished: false })}
+        workspaceId="ws-1"
+        onApprove={() => {}}
+        onReject={() => {}}
+        onPublish={() => {}}
+        hasConnectedDestination={false}
+        onOpen={() => {}}
+      />,
+    )
+
+    expect(screen.getByRole('button', { name: 'Publish' })).toBeDisabled()
+    expect(screen.getByText('Connect a destination first')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open Connectors' })).toHaveAttribute(
+      'href',
+      '/w/ws-1/connectors',
+    )
+  })
+
+  it('keeps Publish live when destination status is unknown (ENG-496 fail-open)', () => {
+    render(
+      <ContentFeedItem
+        item={item({ reviewStatus: 'approved', sociallyPublished: false })}
+        workspaceId="ws-1"
+        onApprove={() => {}}
+        onReject={() => {}}
+        onPublish={() => {}}
+        hasConnectedDestination={null}
+        onOpen={() => {}}
+      />,
+    )
+
+    expect(screen.getByRole('button', { name: 'Publish' })).toBeEnabled()
+    expect(screen.queryByText('Connect a destination first')).toBeNull()
+  })
+
+  it('the gated Publish path still clears the 44px floor (ENG-496)', () => {
+    render(
+      <ContentFeedItem
+        item={item({ reviewStatus: 'approved', sociallyPublished: false })}
+        workspaceId="ws-1"
+        onApprove={() => {}}
+        onReject={() => {}}
+        onPublish={() => {}}
+        hasConnectedDestination={false}
+        onOpen={() => {}}
+      />,
+    )
+
+    const publish = screen.getByRole('button', { name: 'Publish' })
+    expect(publish.className).toContain('h-11')
+    expect(publish.className).toContain('lg:h-7')
+    const connectors = screen.getByRole('link', { name: 'Open Connectors' })
+    expect(connectors.className).toContain('h-11')
+  })
+
   it('does NOT offer Publish on a draft (ENG-635 — Today stop returns the piece here)', () => {
     render(
       <ContentFeedItem

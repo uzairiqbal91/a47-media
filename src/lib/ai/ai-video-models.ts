@@ -1231,6 +1231,132 @@ export function providerLabel(provider: string): string {
   return PROVIDER_LABELS[provider as Provider] ?? provider
 }
 
+export type VideoGenerationInputMode = 't2v' | 'i2v' | 'r2v'
+
+export function isVideoGenerationMode(mode: VideoGenerationMode): mode is VideoGenerationInputMode {
+  return mode === 't2v' || mode === 'i2v' || mode === 'r2v'
+}
+
+export const GENERATION_MODE_TOGGLE_LABELS: Record<VideoGenerationInputMode, string> = {
+  t2v: 'Text',
+  i2v: 'Image',
+  r2v: 'Reference',
+}
+
+export interface VideoPickerProduct {
+  family: VideoModelFamily
+  version: string
+  label: string
+  description: string
+  provider: Provider
+  models: ModelId[]
+  modes: VideoModelModeOption[]
+  defaultModelId: ModelId
+}
+
+export interface VideoProviderPickerGroup {
+  provider: Provider
+  label: string
+  products: VideoPickerProduct[]
+}
+
+/** Drop the "BytePlus — " prefix the registry stores for help/tooltips. */
+export function strippedModelDescription(modelId: ModelId): string {
+  const model = AI_VIDEO_MODELS[modelId]
+  const prefix = `${providerLabel(model.provider)} — `
+  return model.description.startsWith(prefix) ? model.description.slice(prefix.length) : model.description
+}
+
+/**
+ * Visible picker products grouped by provider in registry-first-seen order.
+ * T2V/I2V/R2V of the same family+version collapse to one product; everything else stays a row.
+ */
+export function getVisibleProviderGroups(): VideoProviderPickerGroup[] {
+  const groups: VideoProviderPickerGroup[] = []
+  const collapsed = new Map<string, VideoPickerProduct>()
+
+  for (const id of Object.keys(AI_VIDEO_MODELS) as ModelId[]) {
+    const model = AI_VIDEO_MODELS[id]
+    if ('hidden' in model && model.hidden) continue
+    const presentation = VIDEO_MODEL_PRESENTATION[id]
+    let group = groups.find(item => item.provider === model.provider)
+    if (!group) {
+      group = { provider: model.provider, label: PROVIDER_LABELS[model.provider], products: [] }
+      groups.push(group)
+    }
+
+    if (isVideoGenerationMode(presentation.mode)) {
+      const key = `${presentation.family}:${presentation.version}`
+      let product = collapsed.get(key)
+      if (!product) {
+        product = {
+          family: presentation.family,
+          version: presentation.version,
+          label: model.label,
+          description: strippedModelDescription(id),
+          provider: model.provider,
+          models: [],
+          modes: [],
+          defaultModelId: id,
+        }
+        collapsed.set(key, product)
+        group.products.push(product)
+      }
+      product.models.push(id)
+      product.modes.push({ mode: presentation.mode, label: presentation.modeLabel, modelId: id })
+      continue
+    }
+
+    group.products.push({
+      family: presentation.family,
+      version: presentation.version,
+      label: model.label,
+      description: strippedModelDescription(id),
+      provider: model.provider,
+      models: [id],
+      modes: [{ mode: presentation.mode, label: presentation.modeLabel, modelId: id }],
+      defaultModelId: id,
+    })
+  }
+
+  for (const group of groups) {
+    for (const product of group.products) {
+      if (product.modes.length > 1 && product.modes.every(mode => isVideoGenerationMode(mode.mode))) {
+        const presentation = VIDEO_MODEL_PRESENTATION[product.defaultModelId]
+        product.label = `${presentation.familyLabel} ${product.version}`
+        product.description = 'text, image, or reference'
+      }
+    }
+  }
+
+  return groups
+}
+
+export function getPickerProductForModel(modelId: ModelId): VideoPickerProduct | undefined {
+  return getVisibleProviderGroups()
+    .flatMap(group => group.products)
+    .find(product => product.models.includes(modelId))
+}
+
+export function pickerSelectionLabel(modelId: ModelId): string {
+  return getPickerProductForModel(modelId)?.label ?? AI_VIDEO_MODELS[modelId].label
+}
+
+export function generationModeOptions(modelId: ModelId): VideoModelModeOption[] {
+  const product = getPickerProductForModel(modelId)
+  if (!product || product.modes.length < 2 || !product.modes.every(mode => isVideoGenerationMode(mode.mode))) {
+    return []
+  }
+  return product.modes
+}
+
+export function modelIdForPickerProduct(product: VideoPickerProduct, current: ModelId | 'auto'): ModelId {
+  if (current === 'auto') return product.defaultModelId
+  if (product.models.includes(current)) return current
+  const currentMode = VIDEO_MODEL_PRESENTATION[current].mode
+  return product.modes.find(mode => mode.mode === currentMode)?.modelId ?? product.defaultModelId
+}
+
 /** Display labels for video cards — derived from AI_VIDEO_MODELS, plus legacy entries for historical rows */
 export const MODEL_LABELS: Record<string, string> = {
   ...Object.fromEntries(Object.entries(AI_VIDEO_MODELS).map(([id, m]) => [id, m.label])),

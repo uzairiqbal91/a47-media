@@ -21,6 +21,14 @@ vi.mock('@/lib/ai/research-topic', async (importOriginal) => ({
   researchTopicToArticle: (...args: unknown[]) => researchTopicMock(...args),
 }))
 
+// ENG-573 — the durable handler now counts the per-operator research budget in `agent_task_events`
+// (`research-call-ledger.ts`), a table this fake does not model. This suite makes more research
+// calls than one actor gets in a minute and is not about the limit; the limit's own tests are in
+// `content-research-guards.test.ts`, against a stand-in for the real table.
+vi.mock('@/lib/agent/durable/research-call-ledger', () => ({
+  claimResearchCall: vi.fn(async () => ({ allowed: true, retryAfterSec: 0 })),
+}))
+
 const dbState: { turnState: Record<string, unknown> | undefined; saved: Record<string, unknown> | null } = {
   turnState: undefined,
   saved: null,

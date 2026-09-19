@@ -500,6 +500,23 @@ A video request that pins a specific opening and/or closing image, as distinct f
 
 Whether a request is strict-frame is a property of the **payload**, never of the mode the operator selected: a picker set to frame mode with nothing attached submits an ordinary prompt-only request, which no such constraint applies to. Keying the rule on the mode instead of the attachments produces a request whose declared shape and actual shape disagree — and because the constraint is the provider's, only the payload is what it ever judges.
 
+## Studio
+
+### Studio
+The staff-only generator inside Mission Control where a team member types an idea and gets a picture or a video back from a single external media gateway, with a handful of headline models in front and the gateway's whole catalogue behind them. It is separate from the publisher-facing AI video and image generators: its own queue, its own storage, its own spend rules, and no Credit deduction — the cost is a team budget, not a per-publisher charge.
+
+### Studio job
+One press of Generate: a row that is also the audit trail, moving from waiting through rendering and saving to ready, or ending failed or canceled. The Drain admits waiting jobs against the Provider concurrency ceiling and the Daily team cap, and a Completion claim decides which of the callback and the reconciling poll finishes each one. A job is ready only once its output has been copied into the team's own storage, because the gateway keeps its copy for a limited time; the saving state is that window, and a job reported finished by the provider but not yet copied is not ready.
+
+### Daily team cap
+The one spending ceiling Studio enforces: the sum of estimated costs of every job the team has submitted since the day rolled over, checked before admission and again against the provider's own price at submit. When the next job would cross it, generation pauses until the day rolls over; a job that fails or is refused by the provider is not counted, because the provider does not charge for it. A per-person limit on simultaneously rendering jobs sits beside it so one person cannot hold the whole concurrency ceiling.
+
+### Running Higgsfield balance
+What the media gateway's prepaid balance should read right now: the figure an admin last copied from the gateway's console, minus the estimated cost of every Studio job submitted since that confirmation that was or may still be charged — the same estimates the Daily team cap counts, so a failed or refused job drops out of both. It is a running figure, not a live one, because the gateway exposes its balance only to a browser login and not to the API key; the admin re-confirms it from the settings panel whenever drift matters, and Studio hides the figure entirely until a first confirmation exists.
+
+### Estimate probe
+Asking the media gateway to validate and price a request through its side-effect-free pricing endpoint instead of the paid generation endpoint. It is the only probe Studio code may send: the generation endpoint is paid from the first byte and, for some models, accepts a request with no prompt at all and queues it, so "check whether this works" against the real path can cost money. The probe with a deliberately wrong-typed value returns the allowed set for that field, which is how a new model's options are confirmed; the probe with a valid body returns the price the Daily team cap is checked against — or, for token-metered models, a formula that the product prices from itself.
+
 ## Voice cloning
 
 ### Brand voice
@@ -810,6 +827,34 @@ A carousel render in which the system places headline, body and imagery into a t
 A coded finding in a QA snapshot that refuses approval and publication outright, as distinct from the majority of findings, which ask a human to look. Membership is fixed by an explicit list of codes rather than inferred from severity wording, so a newly introduced finding is advisory until it is deliberately promoted. Distinct from the compliance gate's Advisory check, which scans regulated copy for prohibited phrases and binds nothing on its own.
 
 A hard blocker is only as strong as the strategy that can produce it. Findings drawn from layout measurement cannot arise from a Whole-slide render, so for that strategy the gate reduces to "every slide was produced under a snapshot version we understand" — which is the whole of what that strategy can evidence. Reading a passing gate as a measured layout is the characteristic error. It follows that a test which hands a blocking code to a fixture proves the list still blocks and proves nothing about whether that code can ever occur on the path being gated.
+
+### Graphic
+One picture of any kind — an infographic, a flow diagram, a wordless cover, a poster — made from
+a single chat ask (`modality: "image"`). It is the format that replaced the standalone Infographic
+(ENG-708): any single-picture request is a Graphic, whatever the operator calls it; only the words
+"carousel", "slides", an explicit "1-slide carousel" or a "single card" (the card plus the brand end
+card) still make a carousel.
+*Avoid:* infographic (as a format name), image post, single-page carousel
+
+It is stored like a one-slide carousel on purpose — `carousel_copy.slides[0]` carries its words,
+`generated_image_urls` its one picture — so the feed, the approval gate, posting and download
+treat it exactly as they treat a carousel slide, and "make the arrows bigger" is the same targeted
+edit a carousel slide gets. What it does not share is the copy pass and the template rescue: its
+words come from the **picture brief**, and a picture the model could not paint is a failure said
+out loud, never a template slide standing in.
+
+### Picture brief
+The plan a Graphic is painted from: the title line (or none), the facts, steps or labels that will
+appear on the picture — each traced to the article or the verified source excerpts — what the
+picture shows, and whether it is wordless. Written by the storyboard stage before anything is
+painted, on the writer model, so every painted number has a source before it exists.
+
+The brief is what the **word-check** measures against: the finished picture is read back and every
+line compared, character by character, to the brief. A picture that misspells or invents a word
+is redrawn once with the offending words named; a second miss marks the piece for review
+(`painted_text_mismatch`) rather than shipping a garbled fact. A check that could not run is
+recorded as such (`word_check_unavailable`) and is never a pass — an unknown is not a defect, but it
+is not a clean picture either.
 
 ## Prompt safety
 
@@ -1255,4 +1300,5 @@ Auth session cookies are scoped to the exact host that set them, so the www and 
 
 ## Flagged ambiguities
 
+- "Studio" is the current Mission Control generator (the **Studio** entry); "Story Studio" is the retired multi-shot video product kept only as legacy vocabulary. A ticket or learning saying "Studio" alone means the current one.
 - "brand voice" named two different things: the **Brand voice** entry here (which voice reads the client's content aloud) and the House Lens's *Brand Voice & Personality* section (prose about how the client writes). Both keep the English name; the narration one is carried on the wire as `narration_voice` so the two never collide in a search.

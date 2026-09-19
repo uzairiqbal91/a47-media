@@ -1,0 +1,483 @@
+'use client'
+
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronLeft, ImagePlus, Loader2, Sparkles, X } from 'lucide-react'
+import { toast } from 'sonner'
+import { cn } from '@/lib/utils'
+import { defaultOptions, previewUsd, type StudioModel, type StudioOptions } from '@/lib/studio/models'
+import type { StudioAssetView, StudioInputRole, StudioJobView, StudioOverview } from '@/lib/studio/types'
+import { formatUsd, studioApi, type CatalogueEntry } from './api'
+import { MediaPreview } from './MediaPreview'
+import { ui } from './theme'
+
+export interface DraftInput {
+  asset: StudioAssetView
+  role: StudioInputRole
+}
+
+export interface ComposerDraft {
+  mode: 'image' | 'video'
+  modelId: string
+  catalogue: CatalogueEntry | null
+  prompt: string
+  promptOriginal: string | null
+  options: StudioOptions
+  inputs: DraftInput[]
+}
+
+export function emptyDraft(featured: StudioModel[]): ComposerDraft {
+  const model = featured.find((m) => m.kind === 'video') ?? featured[0]
+  return {
+    mode: model?.kind ?? 'video',
+    modelId: model?.id ?? 'seedance-2.5',
+    catalogue: null,
+    prompt: '',
+    promptOriginal: null,
+    options: model ? defaultOptions(model) : {},
+    inputs: [],
+  }
+}
+
+function catalogueAsModel(entry: CatalogueEntry): StudioModel {
+  const takesImage = entry.operationTypes.some((op) => op === 'image2video' || op === 'image_edit')
+  return {
+    id: `catalogue:${entry.slug}`,
+    title: entry.title,
+    tagline: entry.slug,
+    kind: entry.outputType,
+    featured: false,
+    guide: 'generic',
+    promptMaxChars: 2000,
+    supports: { startFrame: takesImage, endFrame: false, references: 0, proTier: false },
+    options:
+      entry.outputType === 'video'
+        ? {
+            aspect_ratio: { type: 'choice', label: 'Shape', choices: ['16:9', '9:16', '1:1'], default: '16:9' },
+            duration: { type: 'range', label: 'Length', min: 3, max: 15, step: 1, default: 5, suffix: 's' },
+          }
+        : { aspect_ratio: { type: 'choice', label: 'Shape', choices: ['16:9', '9:16', '1:1', '4:3', '3:4'], default: '16:9' } },
+    priceNote: 'Priced by Higgsfield when you press Generate',
+  }
+}
+
+export function Composer({
+  featured,
+  catalogue,
+  overview,
+  draft,
+  onDraft,
+  recentImages,
+  onSubmitted,
+}: {
+  featured: StudioModel[]
+  catalogue: CatalogueEntry[]
+  overview: StudioOverview | null
+  draft: ComposerDraft
+  onDraft: (next: ComposerDraft) => void
+  recentImages: StudioAssetView[]
+  onSubmitted: (job: StudioJobView) => void
+}) {
+  const [showCatalogue, setShowCatalogue] = useState(false)
+  const [catalogueQuery, setCatalogueQuery] = useState('')
+  const [picker, setPicker] = useState<StudioInputRole | null>(null)
+  const [enhancing, setEnhancing] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const pendingRoleRef = useRef<StudioInputRole>('reference')
+
+  const model: StudioModel | null = useMemo(() => {
+    if (draft.catalogue) return catalogueAsModel(draft.catalogue)
+    return featured.find((m) => m.id === draft.modelId) ?? null
+  }, [draft.catalogue, draft.modelId, featured])
+
+  const modeModels = featured.filter((m) => m.kind === draft.mode)
+  const inputs = draft.inputs
+  const hasStart = inputs.some((i) => i.role === 'start')
+  const hasEnd = inputs.some((i) => i.role === 'end')
+  const refs = inputs.filter((i) => i.role === 'reference').length
+  const estimate = model ? previewUsd(model, draft.options, inputs.map((i) => ({ assetId: i.asset.id, role: i.role }))) : 0
+  const budgetLeft = overview?.budget.leftUsd ?? null
+  const overBudget = budgetLeft !== null && estimate > budgetLeft
+  const mineAtCap = overview ? overview.slots.mineActive >= overview.slots.perPersonMax : false
+  const lineFull = overview ? overview.slots.busy >= overview.slots.max : false
+
+  useEffect(() => {
+    if (!model) return
+    const allowed = new Set(Object.keys(model.options))
+    const trimmed: StudioOptions = {}
+    let changed = false
+    for (const [k, v] of Object.entries(draft.options)) {
+      if (allowed.has(k)) trimmed[k] = v
+      else changed = true
+    }
+    for (const [k, spec] of Object.entries(model.options)) {
+      if (!(k in trimmed)) {
+        trimmed[k] = spec.default
+        changed = true
+      }
+    }
+    if (changed) onDraft({ ...draft, options: trimmed })
+  }, [model, draft, onDraft])
+
+  function pickMode(mode: 'image' | 'video') {
+    const next = featured.find((m) => m.kind === mode)
+    if (!next) return
+    onDraft({ ...draft, mode, modelId: next.id, catalogue: null, options: defaultOptions(next), inputs: draft.inputs.filter((i) => i.role === 'reference' || mode === 'video') })
+  }
+
+  function pickModel(m: StudioModel) {
+    onDraft({ ...draft, modelId: m.id, catalogue: null, options: { ...defaultOptions(m), ...pickCompatible(draft.options, m) } })
+  }
+
+  function pickCatalogue(entry: CatalogueEntry) {
+    const m = catalogueAsModel(entry)
+    onDraft({ ...draft, mode: entry.outputType, modelId: m.id, catalogue: entry, options: defaultOptions(m), inputs: [] })
+    setShowCatalogue(false)
+  }
+
+  function setOption(key: string, value: string | number | boolean) {
+    onDraft({ ...draft, options: { ...draft.options, [key]: value } })
+  }
+
+  function addInput(asset: StudioAssetView, role: StudioInputRole) {
+    const without = role === 'reference' ? draft.inputs : draft.inputs.filter((i) => i.role !== role)
+    onDraft({ ...draft, inputs: [...without, { asset, role }] })
+    setPicker(null)
+  }
+
+  function removeInput(assetId: string, role: StudioInputRole) {
+    onDraft({ ...draft, inputs: draft.inputs.filter((i) => !(i.asset.id === assetId && i.role === role)) })
+  }
+
+  async function onFileChosen(file: File | null) {
+    if (!file) return
+    setUploading(true)
+    try {
+      const { asset } = await studioApi.upload(file)
+      addInput(asset, pendingRoleRef.current)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Upload failed.')
+    } finally {
+      setUploading(false)
+      if (fileRef.current) fileRef.current.value = ''
+    }
+  }
+
+  async function enhance() {
+    if (!model || draft.prompt.trim().length < 3) return
+    setEnhancing(true)
+    try {
+      const { prompt } = await studioApi.enhance({
+        modelId: draft.catalogue ? undefined : model.id,
+        catalogueSlug: draft.catalogue?.slug,
+        kind: model.kind,
+        prompt: draft.prompt,
+        options: draft.options,
+        hasReference: refs > 0,
+        hasStartFrame: hasStart,
+      })
+      onDraft({ ...draft, promptOriginal: draft.promptOriginal ?? draft.prompt, prompt })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Enhance did not work.')
+    } finally {
+      setEnhancing(false)
+    }
+  }
+
+  async function generate() {
+    if (!model) return
+    setSubmitting(true)
+    try {
+      const { job } = await studioApi.create({
+        modelId: draft.catalogue ? undefined : model.id,
+        catalogue: draft.catalogue ?? undefined,
+        prompt: draft.prompt,
+        promptOriginal: draft.promptOriginal ?? undefined,
+        options: draft.options,
+        inputs: draft.inputs.map((i) => ({ assetId: i.asset.id, role: i.role })),
+      })
+      onSubmitted(job)
+      toast(job.status === 'waiting' ? `In line: ${job.queuePosition ? `you're ${ordinal(job.queuePosition)}` : 'waiting for a slot'}` : 'Sent to Higgsfield')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not start the job.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const promptLen = draft.prompt.length
+  const canGenerate = !!model && draft.prompt.trim().length > 0 && !submitting && !overBudget && (overview?.configured ?? true)
+
+  return (
+    <div className={cn('flex h-full w-full flex-col gap-4 overflow-y-auto border-r p-5 lg:w-[440px] lg:shrink-0', ui.line)}>
+      <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => void onFileChosen(e.target.files?.[0] ?? null)} />
+
+      <div className={ui.segment}>
+        <button type="button" onClick={() => pickMode('image')} className={cn('flex-1 py-2 text-center', draft.mode === 'image' ? ui.segmentOn : ui.segmentOff)}>
+          Image
+        </button>
+        <button type="button" onClick={() => pickMode('video')} className={cn('flex-1 py-2 text-center', draft.mode === 'video' ? ui.segmentOn : ui.segmentOff)}>
+          Video
+        </button>
+      </div>
+
+      {/* Model */}
+      <div className="flex flex-col gap-2.5">
+        <div className="flex items-baseline justify-between">
+          <div className={ui.label}>Model</div>
+          {draft.catalogue ? (
+            <button type="button" onClick={() => pickMode(draft.mode)} className={cn('flex items-center gap-1 text-xs', ui.muted, 'hover:text-[#1A1714]')}>
+              <ChevronLeft className="h-3 w-3" /> Back to featured
+            </button>
+          ) : (
+            <button type="button" onClick={() => setShowCatalogue((v) => !v)} className={cn('text-xs', ui.muted, 'hover:text-[#1A1714]')}>
+              {showCatalogue ? 'Hide' : 'More models'}
+            </button>
+          )}
+        </div>
+        {draft.catalogue ? (
+          <div className={cn('rounded-xl px-3.5 py-3', ui.cardActive)}>
+            <div className="text-[14px] font-semibold">{draft.catalogue.title}</div>
+            <div className={cn('text-xs', ui.muted)}>{draft.catalogue.slug}</div>
+            <div className={cn('mt-1 text-[11px]', ui.rust)}>Priced by Higgsfield when you press Generate</div>
+          </div>
+        ) : (
+          <div className={cn('grid gap-2.5', modeModels.length > 1 ? 'grid-cols-2' : 'grid-cols-1')}>
+            {modeModels.map((m) => {
+              const on = m.id === draft.modelId
+              return (
+                <button key={m.id} type="button" onClick={() => pickModel(m)} className={cn('flex flex-col gap-1 rounded-xl px-3.5 py-3 text-left', on ? ui.cardActive : ui.card)}>
+                  <span className="text-[14px] font-semibold">{m.title}</span>
+                  <span className={cn('text-xs', ui.muted)}>{m.tagline}</span>
+                  <span className={cn('mt-1 text-[11px]', on ? ui.rust : ui.muted)}>{m.priceNote}</span>
+                </button>
+              )
+            })}
+          </div>
+        )}
+        {showCatalogue && !draft.catalogue ? (
+          <div className={cn('flex max-h-64 flex-col gap-2 rounded-xl p-3', ui.card)}>
+            <input
+              value={catalogueQuery}
+              onChange={(e) => setCatalogueQuery(e.target.value)}
+              placeholder={`Search ${draft.mode} models`}
+              className="rounded-lg border border-[#E6DFD3] bg-[#F6F1E9] px-3 py-2 text-[13px] outline-none focus:border-[#B8451E]"
+            />
+            <div className="flex-1 overflow-y-auto">
+              {catalogue
+                .filter((c) => c.outputType === draft.mode)
+                .filter((c) => !catalogueQuery || `${c.title} ${c.slug}`.toLowerCase().includes(catalogueQuery.toLowerCase()))
+                .map((c) => (
+                  <button key={c.slug} type="button" onClick={() => pickCatalogue(c)} className="flex w-full flex-col rounded-lg px-2 py-1.5 text-left hover:bg-[#F6F1E9]">
+                    <span className="text-[13px] font-medium">{c.title}</span>
+                    <span className={cn('text-[11px]', ui.faint)}>{c.slug}</span>
+                  </button>
+                ))}
+              {catalogue.length === 0 ? <div className={cn('px-2 py-3 text-xs', ui.muted)}>Loading the catalogue…</div> : null}
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      {/* Prompt */}
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center justify-between">
+          <label htmlFor="studio-prompt" className={ui.label}>
+            Your idea
+          </label>
+          <button type="button" onClick={() => void enhance()} disabled={enhancing || draft.prompt.trim().length < 3} className={cn(ui.button, 'px-2.5 py-1.5 text-xs')}>
+            {enhancing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+            Enhance for {model?.title.split(' ')[0] ?? 'model'}
+          </button>
+        </div>
+        <textarea
+          id="studio-prompt"
+          value={draft.prompt}
+          onChange={(e) => onDraft({ ...draft, prompt: e.target.value, promptOriginal: null })}
+          rows={draft.mode === 'video' ? 6 : 5}
+          placeholder={draft.mode === 'video' ? 'Night market after rain, slow dolly past steaming stalls, a vendor laughs and waves…' : 'Editorial portrait by a window, soft morning light, 85mm…'}
+          className="w-full resize-none rounded-xl border border-[#E6DFD3] bg-[#FFFDF9] px-3.5 py-3 text-[14px] leading-relaxed outline-none focus:border-[#B8451E]"
+        />
+        <div className={cn('flex items-center justify-between text-xs', ui.muted)}>
+          <span>
+            {draft.promptOriginal ? (
+              <>
+                Enhanced for {model?.title} ·{' '}
+                <button type="button" className="underline" onClick={() => onDraft({ ...draft, prompt: draft.promptOriginal ?? '', promptOriginal: null })}>
+                  undo
+                </button>
+              </>
+            ) : (
+              'Plain words work. Enhance adds camera, light and sound detail.'
+            )}
+          </span>
+          <span className={promptLen > (model?.promptMaxChars ?? 2000) ? ui.rust : undefined}>
+            {promptLen.toLocaleString()} / {(model?.promptMaxChars ?? 2000).toLocaleString()}
+          </span>
+        </div>
+      </div>
+
+      {/* Inputs */}
+      {model && (model.supports.startFrame || model.supports.references > 0) ? (
+        <div className="flex flex-col gap-2">
+          <div className={ui.label}>{model.kind === 'video' ? 'Start frame & references' : 'Reference pictures'}</div>
+          <div className="flex flex-wrap gap-2.5">
+            {inputs.map((i) => (
+              <div key={`${i.role}-${i.asset.id}`} className="relative h-[70px] w-[118px]">
+                <MediaPreview asset={i.asset} className="h-full w-full rounded-[10px]" />
+                <span className="absolute bottom-1.5 left-1.5 rounded-md bg-[#F6F1E9] px-1.5 py-0.5 text-[10px]">{roleLabel(i.role)}</span>
+                <button type="button" aria-label="Remove" onClick={() => removeInput(i.asset.id, i.role)} className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#1A1714] text-[#F6F1E9]">
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+            {model.supports.startFrame && !hasStart && !(model.id === 'kling-3.0' && refs > 0) ? (
+              <AddSlot label="Start picture" onClick={() => setPicker('start')} />
+            ) : null}
+            {model.supports.endFrame && hasStart && !hasEnd ? <AddSlot label="End picture" onClick={() => setPicker('end')} /> : null}
+            {model.supports.references > 0 && refs < model.supports.references && !(model.id === 'kling-3.0' && hasStart) ? (
+              <AddSlot label={model.kind === 'image' ? 'Picture to edit' : 'Reference'} onClick={() => setPicker('reference')} />
+            ) : null}
+          </div>
+          {model.id === 'kling-3.0' ? <div className={cn('text-[11px]', ui.faint)}>Kling takes a start picture or reference pictures, not both. References use Kling O3.</div> : null}
+          {picker ? (
+            <div className={cn('flex flex-col gap-2 rounded-xl p-3', ui.card)}>
+              <div className="flex items-center justify-between">
+                <div className="text-[13px] font-medium">Add {roleLabel(picker).toLowerCase()}</div>
+                <button type="button" aria-label="Close" onClick={() => setPicker(null)} className={ui.muted}>
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => {
+                  pendingRoleRef.current = picker
+                  fileRef.current?.click()
+                }}
+                className={cn(ui.button, 'justify-start')}
+              >
+                {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4" />}
+                Upload a picture (JPEG, PNG, WebP)
+              </button>
+              {recentImages.length > 0 ? (
+                <>
+                  <div className={cn(ui.label, 'mt-1')}>Or pick a recent Studio picture</div>
+                  <div className="grid max-h-40 grid-cols-4 gap-2 overflow-y-auto">
+                    {recentImages.slice(0, 24).map((a) => (
+                      <button key={a.id} type="button" onClick={() => addInput(a, picker)} className="aspect-[4/3] overflow-hidden rounded-lg border border-transparent hover:border-[#B8451E]">
+                        <MediaPreview asset={a} className="h-full w-full rounded-lg" />
+                      </button>
+                    ))}
+                  </div>
+                </>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Options */}
+      {model ? (
+        <div className="grid grid-cols-2 gap-3">
+          {Object.entries(model.options).map(([key, spec]) => (
+            <div key={key} className={cn('flex flex-col gap-1.5', spec.type === 'choice' && spec.choices.length > 4 ? 'col-span-2' : '')}>
+              <div className={ui.label}>{spec.label}</div>
+              {spec.type === 'choice' ? (
+                <div className={cn(ui.segment, 'flex-wrap')}>
+                  {spec.choices.map((c) => (
+                    <button key={c} type="button" onClick={() => setOption(key, c)} className={cn('flex-1 whitespace-nowrap', draft.options[key] === c ? ui.segmentOn : ui.segmentOff)}>
+                      {spec.labels?.[c] ?? c}
+                    </button>
+                  ))}
+                </div>
+              ) : spec.type === 'range' ? (
+                <div className="flex items-center gap-2 rounded-lg bg-[#FFFDF9] px-3 py-1.5">
+                  <input
+                    type="range"
+                    min={spec.min}
+                    max={spec.max}
+                    step={spec.step}
+                    value={Number(draft.options[key] ?? spec.default)}
+                    onChange={(e) => setOption(key, Number(e.target.value))}
+                    className="flex-1 accent-[#B8451E]"
+                    aria-label={spec.label}
+                  />
+                  <span className="w-10 text-right text-xs font-medium">
+                    {Number(draft.options[key] ?? spec.default)}
+                    {spec.suffix}
+                  </span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={draft.options[key] === true}
+                  onClick={() => setOption(key, !(draft.options[key] === true))}
+                  className={cn('flex items-center justify-between rounded-lg border px-3 py-1.5 text-xs', ui.card)}
+                  title={spec.help}
+                >
+                  <span>{draft.options[key] === true ? 'On' : 'Off'}</span>
+                  <span className={cn('relative inline-block h-[18px] w-[30px] rounded-full', draft.options[key] === true ? 'bg-[#2E7D5B]' : 'bg-[#E6DFD3]')}>
+                    <span className={cn('absolute top-[2px] h-[14px] w-[14px] rounded-full bg-[#F6F1E9]', draft.options[key] === true ? 'right-[2px]' : 'left-[2px]')} />
+                  </span>
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      <div className="flex-1" />
+
+      <div className="flex flex-col gap-2.5">
+        <div className={cn('flex items-center justify-between text-xs', ui.muted)}>
+          <span>
+            Estimated <strong className={cn('font-semibold', ui.ink)}>{model?.id.startsWith('catalogue:') ? 'at submit' : formatUsd(estimate)}</strong>
+            {model?.id === 'seedance-2.5' ? ' list price' : ''}
+          </span>
+          <span className={overBudget || lineFull || mineAtCap ? 'text-[#A8721B]' : undefined}>
+            {overBudget ? "Over today's budget" : mineAtCap ? `You have ${overview?.slots.mineActive} rendering · this one waits` : lineFull ? 'Line is full · this one waits' : 'Next in line: now'}
+          </span>
+        </div>
+        {overview && !overview.configured ? <div className={cn('text-xs', ui.rust)}>Studio is not connected to Higgsfield yet. Ask Andre to add the API key pair.</div> : null}
+        <button type="button" onClick={() => void generate()} disabled={!canGenerate} className={cn(ui.buttonPrimary, 'w-full py-3.5')}>
+          {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+          {lineFull || mineAtCap ? 'Add to line' : `Generate ${draft.mode}`}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function AddSlot({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick} className={cn('flex h-[70px] w-[118px] flex-col items-center justify-center gap-1 rounded-[10px] border border-dashed border-[#CFC6B8] text-xs', ui.muted, 'hover:border-[#B8451E] hover:text-[#1A1714]')}>
+      <ImagePlus className="h-4 w-4" />
+      {label}
+    </button>
+  )
+}
+
+function roleLabel(role: StudioInputRole): string {
+  return role === 'start' ? 'Start frame' : role === 'end' ? 'End frame' : 'Reference'
+}
+
+function ordinal(n: number): string {
+  const s = ['th', 'st', 'nd', 'rd']
+  const v = n % 100
+  return `${n}${s[(v - 20) % 10] ?? s[v] ?? s[0]}`
+}
+
+function pickCompatible(options: StudioOptions, model: StudioModel): StudioOptions {
+  const out: StudioOptions = {}
+  for (const [k, spec] of Object.entries(model.options)) {
+    const v = options[k]
+    if (v === undefined) continue
+    if (spec.type === 'choice' && typeof v === 'string' && spec.choices.includes(v)) out[k] = v
+    if (spec.type === 'range' && typeof v === 'number' && v >= spec.min && v <= spec.max) out[k] = v
+    if (spec.type === 'boolean' && typeof v === 'boolean') out[k] = v
+  }
+  return out
+}

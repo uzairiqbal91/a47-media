@@ -35,7 +35,7 @@ function carousel(total: number, withImages = total) {
       caption: 'Caption',
     },
     carouselQa: null, generatedImageUrls: [], renderVariants: [],
-    infographicImage: null, audioFile: null, videoUrl: null, videoStatus: null,
+    audioFile: null, videoUrl: null, videoStatus: null,
     createdAt: '2026-08-29T00:00:00Z', guidelineVerdict: null,
   }
 }

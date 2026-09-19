@@ -20,7 +20,8 @@ import {
 import { assertToolEnabled, ToolNotEnabledError } from './tool-policy'
 import { getAgentToolRegistration } from './tool-registry'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
-import { checkRateLimit } from '@/lib/api/rate-limit'
+import { checkResearchTopicRateLimit } from '@/lib/ai/research-rate-limit'
+import type { RateLimitResult } from '@/lib/api/rate-limit'
 import type { AgentToolName } from './tool-definitions'
 import { selectArticle } from '@/lib/automation/article-selector'
 import { resolveGenerationLanguage } from '@/lib/i18n/resolve-generation-language'
@@ -38,6 +39,9 @@ import {
   extractSlideCountFromDescription,
   isTextKind,
   isCarouselFidelityMode,
+  isCarouselRenderedModality,
+  isGraphicAspectRatio,
+  DEFAULT_GRAPHIC_ASPECT_RATIO,
   DEFAULT_CAROUSEL_RENDER_METHOD,
   type FormatIntent,
 } from '@/lib/content/format-intent'
@@ -73,7 +77,6 @@ import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
 import { lengthOverrideFields } from './length-override-notice'
-import { graphicQueuedHonestyFields } from './graphic-queued-honesty'
 import { recencyWindowFields, recordRecencyWidening } from './recency-window-fields'
 import { recordSourceQualityDrops, sourceQualityFields } from './source-quality-fields'
 import {
@@ -1119,6 +1122,105 @@ function toolInputError(toolName: AgentToolName, args: Record<string, unknown>, 
   return `Invalid input for ${toolName}: ${issue ?? 'arguments did not match the registered schema'}`
 }
 
+/**
+ * ENG-573 — the two guards that must run BEFORE `research_topic` fetches anything, shared by both
+ * producers: the inline executor below and the durable handler in `effects/handlers/content.ts`,
+ * which is the one live chat actually runs. They lived only in the inline copy, so production
+ * research was unthrottled and an `asked` URL could be pinned, charged and cited before the operator
+ * was asked anything. One helper, two callers — the "two producers, one contract" shape.
+ *
+ * Returns the refusal the model should read, or `null` when the call may proceed. The asked-URL
+ * check runs first so a refused pin does not consume a rate-limit slot.
+ *
+ * NOT a pure predicate: an allowed call RECORDS one of the operator's five slots for the minute.
+ * Call it exactly once per research call, immediately before the fetch — never to pre-check or log.
+ */
+export async function researchTopicRefusal(input: {
+  sourceUrls: string[]
+  userId: string
+  /** The turn's tracked URLs. Absent for non-loop callers, which have no `asked` state to honour. */
+  urls: TurnUrlState | null | undefined
+  /**
+   * True for an automation or cron turn, where NEITHER guard applies.
+   *
+   * The rate limit is an OPERATOR's fan-out bound (U12/R24): unattended turns run under the
+   * workspace owner's user id and are dispatched in batches by the scheduler, so five morning
+   * routines for one owner would share — and exhaust — a budget meant for a person at a keyboard,
+   * with nobody there to "wait about 48s". The scheduler bounds those.
+   *
+   * The asked-URL refusal is a promise to ASK, and an unattended run cannot: `ask_operator` is
+   * refused for it, so nothing would ever release the link. Automation instructions do carry
+   * links (89 tracked in the 30 days to 2026-09-17), and the headless directive appended to every
+   * one contains the words "source" and "article", so an instruction with a link plus "same style"
+   * classifies as `asked` on its own. Refusing there would mean zero drafts, every run — the #733
+   * shape. An unattended run proceeds on its best assumption, which is what its directive says.
+   */
+  unattended?: boolean
+  /**
+   * The COUNTER that records this call and says whether it is within the operator's minute. The
+   * inline executor uses the per-process one (it is never the live path); the durable handler
+   * passes the database-backed `claimResearchCall`, so one function still owns the ordering, the
+   * threshold and the wording while each topology counts where it can see.
+   */
+  limiter?: () => RateLimitResult | Promise<RateLimitResult>
+}): Promise<string | null> {
+  if (input.unattended) return null
+  const asked = askedUrlRefusal(input.sourceUrls, input.urls)
+  if (asked) return asked
+  // Cap the research fan-out per operator BEFORE any outbound fetch (U12/R24).
+  const rl = await (input.limiter ?? (() => checkResearchTopicRateLimit(input.userId)))()
+  return rl.allowed ? null : researchRateRefusal(rl.retryAfterSec)
+}
+
+/**
+ * ENG-176 R26 — a URL whose intent the operator's own wording did not settle must be ASKED about,
+ * not decided for them. The system prompt says exactly that ("ASK them and produce nothing until
+ * they answer — do not decide it yourself"). Refusing the pin here is what makes that rule true of
+ * the code on the research step: without it the model could call research_topic on the ambiguous
+ * link, pin it as a source, and cite it before the question was ever put. (The DRAFTING gate on
+ * `asked` runs only in the inline executor today — ENG-714.) Pure; records nothing.
+ */
+export function askedUrlRefusal(
+  sourceUrls: string[],
+  urls: TurnUrlState | null | undefined,
+): string | null {
+  const askedUrls = sourceUrls.filter((u) => trackedUrlState(urls, u) === 'asked')
+  if (askedUrls.length === 0) return null
+  return (
+    `Ask the operator first — their wording does not settle what ${askedUrls.length === 1 ? 'this link is' : 'these links are'}:\n` +
+    askedUrls.map((u) => `- ${u} — a SOURCE to write from, or a visual REFERENCE to copy the look of?`).join('\n') +
+    '\nProduce nothing until they answer, and do not decide it yourself.'
+  )
+}
+
+/** The rate-limit refusal the model reads, whichever counter said the budget is spent. */
+export function researchRateRefusal(retryAfterSec: number): string {
+  return `Research is rate-limited right now — wait about ${retryAfterSec}s before researching another topic.`
+}
+
+/**
+ * ENG-573 / ENG-478 — the operator has answered, so a link parked in `asked` is no longer "theirs
+ * to settle": it goes back to `unresolved`, which lets `research_topic` read it. `ask_operator`
+ * pauses the SAME turn, so nothing else ever re-classifies the URL — without this the research the
+ * operator just approved would be refused for the rest of the turn. Returns how many were released.
+ *
+ * Released on ANY accepted answer, not only one that named the link: a question is capped at 120
+ * characters and rarely carries the URL, so matching on it would silently bring the deadlock back;
+ * and a skipped question already tells the model "proceed on your best assumption", which is the
+ * operator delegating the call. (`unresolved` re-arms the drafting gate only where that gate runs —
+ * the inline executor; the durable drafting handlers do not read it yet, ENG-714.)
+ */
+export function releaseAskedUrls(state: TurnUrlState | null | undefined): number {
+  if (!state) return 0
+  let released = 0
+  for (const tracked of state.urls) {
+    if (tracked.state !== 'asked') continue
+    tracked.state = 'unresolved'
+    released += 1
+  }
+  return released
+}
+
 // ─── Individual Tool Executors ───
 
 /**
@@ -1157,35 +1259,9 @@ async function executeResearchTopic(
     return { success: false, error: 'Provide a topic of at least 3 characters to research.' }
   }
 
-  // ENG-176 R26 — a URL whose intent the operator's own wording did not settle must be ASKED about,
-  // not decided for them. The system prompt says exactly that ("ASK them and produce nothing until
-  // they answer — do not decide it yourself"), but the drafting gate alone does not enforce it: the
-  // model could call research_topic on the ambiguous link, pin it as a source, and the successful
-  // read would mark it `read` and CLEAR the gate — the question the operator was promised never gets
-  // asked, and the ambiguity is resolved by the model rather than by them. Refusing the pin here is
-  // what makes the prompt's rule true of the code.
-  const askedUrls = sourceUrls.filter((u) => trackedUrlState(context?.urls, u) === 'asked')
-  if (askedUrls.length > 0) {
-    return {
-      success: false,
-      error:
-        `Ask the operator first — their wording does not settle what ${askedUrls.length === 1 ? 'this link is' : 'these links are'}:\n` +
-        askedUrls.map((u) => `- ${u} — a SOURCE to write from, or a visual REFERENCE to copy the look of?`).join('\n') +
-        '\nProduce nothing until they answer, and do not decide it yourself.',
-    }
-  }
-
-  // Cap the research fan-out per user BEFORE any outbound fetch (U12/R24). Shares the wizard route's
-  // per-user key so the 8-fetch + 8-judge fan-out is bounded across BOTH entry points, not each alone.
-  // NOTE this counts CALLS, not fetches — one call carrying ten URLs plus their followed links is
-  // twenty outbound requests, which is why `readOperatorUrls` carries its own fan-out bound (KTD25).
-  const rl = checkRateLimit(`research:topic:${userId}`, 5, 60_000)
-  if (!rl.allowed) {
-    return {
-      success: false,
-      error: `Research is rate-limited right now — wait about ${rl.retryAfterSec}s before researching another topic.`,
-    }
-  }
+  // ENG-573 — the same two pre-fetch guards the durable producer runs, from the same helper.
+  const refusal = await researchTopicRefusal({ sourceUrls, userId, urls: context?.urls })
+  if (refusal) return { success: false, error: refusal }
 
   // ENG-335 KTD10 — the posture the search RUNS with, and the window it runs under, both come from
   // the turn state rather than from this executor's own resolution.
@@ -1657,9 +1733,9 @@ async function executeGenerateFullPipeline(
   // and describes the exact format the operator asked for. We no longer match
   // a free string against 22 fixed specs (which collapsed every text request to
   // the 40-220 word "Text Post"). Backward-compat: older callers/tests may still
-  // pass `format` — treat it as the modality ('infographic' → 'image').
+  // pass `format` — treat it as the modality.
   const rawModality = String(args.modality ?? args.format ?? '').toLowerCase()
-  const modality = rawModality === 'infographic' ? 'image' : rawModality
+  const modality = rawModality
 
   // Video is NOT a modality of this pipeline (it has no render leg — it would emit a storyboard/script
   // as text and stop, which the model then mis-reports as a finished video). Redirect prescriptively to
@@ -1710,7 +1786,11 @@ async function executeGenerateFullPipeline(
   // the flag forgotten is the QA-022 shape again; the words count, and they also supply the count
   // when none was stated (a single card is two slides by definition).
   const singleCardWords = modality === 'carousel' && descriptionAsksForSingleCard(formatDescription)
-  const explicitSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
+  // ENG-708 — a single picture is exactly one slide through the carousel painter (see the durable
+  // handler's prepare stage, which this executor mirrors).
+  const explicitSlides = modality === 'image'
+    ? 1
+    : clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
   // An explicit one-slide count outranks the phrase: a model that says "single card" about a
   // one-image ask but sends target_slides 1 has told us the count it meant, and turning that
   // into a refusal only nudges it into the two-slide card the operator did not ask for.
@@ -1726,7 +1806,13 @@ async function executeGenerateFullPipeline(
     : undefined
   const carouselStyleMismatchAcknowledged = args.acknowledge_style_count_mismatch === true
   // Keep the legacy executor aligned with the durable workflow executor and the render UI.
-  const carouselRenderMethod = modality === 'carousel' ? DEFAULT_CAROUSEL_RENDER_METHOD : undefined
+  const carouselRenderMethod = isCarouselRenderedModality(modality)
+    ? DEFAULT_CAROUSEL_RENDER_METHOD
+    : undefined
+  // ENG-708 — mirrors the durable handler: the Graphic's shape rides the intent.
+  const aspectRatio = modality === 'image'
+    ? (isGraphicAspectRatio(args.aspect_ratio) ? args.aspect_ratio : DEFAULT_GRAPHIC_ASPECT_RATIO)
+    : undefined
 
   if (
     modality === 'carousel'
@@ -1820,6 +1906,13 @@ async function executeGenerateFullPipeline(
       .eq('spec_name', presetName)
       .maybeSingle()
     let resolvedId = presetSpec?.id
+    if (!resolvedId && modality === 'image') {
+      // ENG-708 — same refusal as the durable handler: never anchor a Graphic to "Carousel 10".
+      return {
+        success: false,
+        error: 'The Graphic format preset is not available in this environment, so a single picture cannot be produced right now. Tell the operator plainly; do not retry as a carousel or any other modality.',
+      }
+    }
     if (!resolvedId) {
       const { data: anySpec } = await serviceClient
         .from('format_specs')
@@ -1850,7 +1943,8 @@ async function executeGenerateFullPipeline(
         ? { carouselStyleMismatchAcknowledged: true }
         : {}),
       ...(endCard ? { endCard: true as const } : {}),
-      ...(modality === 'carousel' && carouselRenderMethod ? { carouselRenderMethod } : {}),
+      ...(carouselRenderMethod ? { carouselRenderMethod } : {}),
+      ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }
   }
@@ -1987,7 +2081,6 @@ async function executeGenerateFullPipeline(
       // both, the queued-graphic honesty note is the more urgent one to survive. The
       // `lengthOverride` object has its own key and survives either way.
       ...lengthOverrideFields(contentResult.lengthOverride),
-      ...(contentResult.isGraphicQueued ? graphicQueuedHonestyFields() : {}),
       // ENG-334 (R5): same idea, same style — when the server used a different article from the one
       // the arguments named, the model reads it as a field, not as prose it might compress away.
       ...(articleResolution.rescue ? articleIdRescueFields(articleResolution.rescue) : {}),
@@ -2579,12 +2672,13 @@ async function executePublishContent(
   // atomic and sets `status='uploading'` with the publisher) and the real submission, behind the
   // full gate stack.
   //
-  // `review_status` is NOT touched here, and nothing downstream sets it either — the ENG-536 review
-  // checked. `content_output_posts.status` is the social truth; settlement (webhook / poll cron)
-  // moves it and drives the regulated rollup. Removing the flip is therefore a no-op in production
-  // as well as in principle: the upsert above it violated the status CHECK and returned early, so
-  // the line never ran. A published piece stays `approved`, which `blockedByApprovalGate` admits,
-  // so publishing a further channel keeps working.
+  // `review_status` is NOT touched here — the ENG-536 review checked. `content_output_posts.status`
+  // is the social truth; the webhook / poll cron move it and drive the regulated rollup. On THIS
+  // path nothing downstream sets the column: only the ROUTINE's publish settlement flips it
+  // (`approved → published`, ENG-713). Removing the flip here was a no-op in production as well
+  // as in principle: the upsert above it violated the status CHECK and returned early, so the
+  // line never ran. A published piece stays `approved` on this path, which `blockedByApprovalGate`
+  // admits, so publishing a further channel keeps working.
   //
   // THE ACTOR. `publish_exact_action` requires `decidedBy !== task.actorUserId`, so the human who
   // authorized this specific publish is the approval's decider, not the person who started the
