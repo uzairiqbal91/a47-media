@@ -166,6 +166,15 @@ export type CarouselCopyFitReason =
   | 'duplicate_headline'
   | 'body_incomplete'
 
+/**
+ * ENG-760 — what the deterministic shortener did to a slide that would otherwise have been dropped.
+ * Review notes, not fit failures: the slide SHIPS, and the reviewer is told what was cut.
+ */
+export type CarouselCopyShortening =
+  | 'headline_shortened_to_fit'
+  | 'body_shortened_to_fit'
+  | 'figures_dropped_for_fit'
+
 export type CarouselCopyPolicyStatus = 'pass' | 'blocked'
 
 export type CarouselTextMode =
@@ -636,7 +645,7 @@ export async function rewriteCarouselCopyToFit(params: {
    * to twice per slide, and again at generation — a document here is a cost multiplier.
    */
   brandVoiceBrief?: string | null
-}): Promise<Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase'> | null> {
+}): Promise<(Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase'> & { droppedFigures?: string[] }) | null> {
   if (!process.env.OPENROUTER_API_KEY) return null
   const voiceBrief = params.brandVoiceBrief?.trim() || null
   const systemPrompt = voiceBrief
@@ -680,6 +689,8 @@ Required capacity:
 - body presence: ${bodySlot.presence}
 - body: ${bodySlot.minWords}-${bodySlot.maxWords} words, at most ${bodySlot.maxCharacters} characters, target ${bodySlot.targetLines} and at most ${bodySlot.maxLines} rendered lines
 - these are measured capacities of the real text box, not stylistic suggestions
+- a headline cap under 8 words is a LABEL-length claim: one clause, no sentence, no subordinate clause — "Deal closed before the ruling", never "The deal closed before the court said it couldn't"
+- when the figures in the current copy cannot all fit the capacity, keep the TWO most important figures (the ones the claim rests on) and drop the rest; never keep none
 - if a slot is forbidden, return an empty string for it
 - highlighted phrase: empty when headline is forbidden; otherwise 2-5 words copied exactly from the headline
 ${headlineSlot.colorSemantics?.emphasisColor
@@ -734,7 +745,11 @@ Return:
     const numbersCannotAllFit = requiredNumbers.size > 0 && capacityWords < requiredNumbers.size * 3
     const missingNumbers = [...requiredNumbers].filter((token) => !rewrittenNumbers.has(token))
     if (numbersCannotAllFit) {
-      if (missingNumbers.length === requiredNumbers.size) return refuse('no figure survived the shortening')
+      // ENG-760 (Andre, 20 Sept): the slot keeps the TWO strongest figures, flagged — never none.
+      const mustKeep = Math.min(2, requiredNumbers.size)
+      if (requiredNumbers.size - missingNumbers.length < mustKeep) {
+        return refuse(`fewer than ${mustKeep} figures survived the shortening`)
+      }
     } else if (missingNumbers.length > 0) {
       return refuse(`figure dropped: ${missingNumbers.slice(0, 3).join(', ')}`)
     }
@@ -745,11 +760,88 @@ Return:
       headline: parsed.data.headline,
       body: parsed.data.body,
       highlightPhrase: highlight || undefined,
+      ...(missingNumbers.length > 0 ? { droppedFigures: missingNumbers } : {}),
     }
   } catch (error) {
     console.warn(`[html-carousel] copy-fit rewrite failed for slide ${params.slide.position}:`, error)
     return null
   }
+}
+
+/**
+ * ENG-760 — shorten to fit, never drop (Andre, 20 Sept).
+ *
+ * Staging abdf5a9f / 30067110 / 42609de9: a cover template that allows 5–6 words met a 10-word
+ * headline, two rewrites could not satisfy it, and the slide was withheld from the deck; a 6-line
+ * body with four figures ran off its slot. This is the deterministic last hand after the rewriter:
+ * the headline keeps its first clause inside the cap, the body keeps its leading complete sentences
+ * inside the cap (or its first clause, closed with a full stop, when even one sentence is over), and
+ * every figure the cut lost is named. The slide ships with the notes on it.
+ */
+export function shortenCarouselCopyToFit(
+  slide: Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase'>,
+  slots: Pick<CarouselResolvedCopySlots, 'headline' | 'body'>,
+): Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase'> & {
+  changes: CarouselCopyShortening[]
+  droppedFigures: string[]
+} {
+  const changes: CarouselCopyShortening[] = []
+  let headline = slide.headline.trim()
+  let body = slide.body?.trim() ?? ''
+  let highlightPhrase = slide.highlightPhrase
+
+  if (slots.headline.presence === 'forbidden') {
+    headline = ''
+  } else if (carouselWordCount(headline) > slots.headline.maxWords) {
+    headline = firstClauseWithin(headline, slots.headline.maxWords)
+    changes.push('headline_shortened_to_fit')
+  }
+  if (slots.body.presence === 'forbidden') {
+    body = ''
+  } else if (carouselWordCount(body) > slots.body.maxWords || !isCompleteCarouselProse(body)) {
+    body = leadingSentencesWithin(body, slots.body.maxWords)
+    changes.push('body_shortened_to_fit')
+  }
+  if (highlightPhrase && !headline.toLocaleLowerCase().includes(highlightPhrase.toLocaleLowerCase())) {
+    highlightPhrase = undefined
+  }
+  const before = new Set([...numericTokens(slide.headline), ...numericTokens(slide.body)])
+  const after = new Set([...numericTokens(headline), ...numericTokens(body)])
+  const droppedFigures = [...before].filter((token) => !after.has(token))
+  if (droppedFigures.length > 0) changes.push('figures_dropped_for_fit')
+  return { headline, body, highlightPhrase: highlightPhrase || undefined, changes, droppedFigures }
+}
+
+const CLAUSE_BREAK = /\s*(?:[—–:;]|,\s|\s-\s|\s\((?=[^)]*$))/u
+const TRAILING_FILLER = /\s*\b(?:and|as|at|by|for|from|in|of|on|or|the|to|with|a|an|but|that|which|who)$/iu
+
+/** The headline's first clause if it fits the cap, else its first `maxWords` words trimmed of a dangling connective. */
+function firstClauseWithin(text: string, maxWords: number): string {
+  const clause = text.split(CLAUSE_BREAK)[0]?.trim() ?? text
+  const candidate = carouselWordCount(clause) <= maxWords && carouselWordCount(clause) > 0 ? clause : text
+  const words = candidate.split(/\s+/).filter(Boolean).slice(0, Math.max(1, maxWords))
+  let out = words.join(' ').replace(/[,;:—–-]+$/u, '')
+  let guard = 0
+  while (guard++ < 3 && TRAILING_FILLER.test(out) && carouselWordCount(out) > 1) out = out.replace(TRAILING_FILLER, '')
+  return out.trim()
+}
+
+/** The body's leading complete sentences inside the cap; when even the first is over, its first clause closed with a full stop. */
+function leadingSentencesWithin(text: string, maxWords: number): string {
+  // Terminal punctuation must be followed by whitespace or the end: "RM1.69 billion" is one sentence.
+  const sentences = text.match(/.+?[.!?…]+(?:["'”’\])}]+)?(?=\s|$)/gsu)?.map((part) => part.trim()).filter(Boolean) ?? []
+  const kept: string[] = []
+  let used = 0
+  for (const sentence of sentences) {
+    const words = carouselWordCount(sentence)
+    if (used + words > maxWords) break
+    kept.push(sentence)
+    used += words
+  }
+  if (kept.length > 0) return kept.join(' ')
+  const first = sentences[0] ?? text.trim()
+  const clause = firstClauseWithin(first.replace(/[.!?…]+(?:["'”’\])}]+)?$/u, ''), maxWords)
+  return clause ? `${clause}.` : ''
 }
 
 export async function prepareCarouselCopyForSlots(params: {

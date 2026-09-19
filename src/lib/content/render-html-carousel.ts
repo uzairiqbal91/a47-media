@@ -28,6 +28,8 @@ import {
 import {
   carouselSlideKindForPosition,
   evaluateCarouselCopyFit,
+  shortenCarouselCopyToFit,
+  type CarouselCopyShortening,
   fitCarouselSecondaryCopy,
   hasHardCarouselCopyFailure,
   normalizeCarouselCopyForSlots,
@@ -223,6 +225,10 @@ interface CarouselLayoutMetric {
   copyFitStatus: 'pass' | 'rewrite_failed' | 'blocked'
   copyFitReasons: CarouselCopyFitReason[]
   copyRewriteAttempts: number
+  /** ENG-760 — what the deterministic shortener cut so the slide could ship; the QA snapshot turns each into a review note. */
+  copyShortening?: CarouselCopyShortening[]
+  /** ENG-760 — the figures the shortening lost, verbatim, for the reviewer. */
+  droppedFigures?: string[]
   /** ENG-416 evidence: resolved margins, slot bounds, copy budgets and the geometry verdict. */
   safeArea?: CarouselSafeAreaAudit | null
   safeAreaStatus?: CarouselSafeAreaAudit['status']
@@ -559,6 +565,11 @@ export function sourceOrderAssignments(params: {
   }
   return assignments
 }
+
+/** ENG-760 — the fit failures the deterministic shortener can answer; a missing required slot is not one. */
+const SHORTENABLE_COPY_REASONS = new Set<CarouselCopyFitReason>([
+  'headline_overfilled', 'body_overfilled', 'body_incomplete', 'layout_scaled',
+])
 
 /** The id prefix of a photo the web photo search found (not a cited source). */
 export const WEB_PHOTO_ID_PREFIX = 'visual-search-image-'
@@ -2081,6 +2092,8 @@ export async function renderHtmlCarouselForRun(
       let rewriteAttempts = 0
       let lastReasons: CarouselCopyFitReason[] = []
       let copyFitStatus: CarouselLayoutMetric['copyFitStatus'] = 'pass'
+      const copyShortening: CarouselCopyShortening[] = []
+      const droppedFigures: string[] = []
       let metric: Omit<
         CarouselLayoutMetric,
         'position' | 'copyFitStatus' | 'copyFitReasons' | 'copyRewriteAttempts'
@@ -2175,7 +2188,12 @@ export async function renderHtmlCarouselForRun(
           brandVoiceBrief: context.brandVoiceBrief,
         })
         if (!rewritten) continue
-        Object.assign(slide, rewritten)
+        const { droppedFigures: rewriteDropped, ...rewrittenCopy } = rewritten
+        if (rewriteDropped?.length) {
+          droppedFigures.push(...rewriteDropped)
+          if (!copyShortening.includes('figures_dropped_for_fit')) copyShortening.push('figures_dropped_for_fit')
+        }
+        Object.assign(slide, rewrittenCopy)
         const storedSlide = context.carouselCopy.slides?.[index]
         if (storedSlide) {
           storedSlide.content = {
@@ -2184,6 +2202,56 @@ export async function renderHtmlCarouselForRun(
             body: rewritten.body,
             highlight_phrase: rewritten.highlightPhrase,
           }
+        }
+      }
+
+      // ENG-760 — shorten to fit, never drop (Andre, 20 Sept). Two rewrites could not satisfy the
+      // slot (or left it overfilled): the deterministic shortener takes the last hand, the slide is
+      // re-measured once, and it SHIPS as needs-review with every cut named. Staging abdf5a9f lost
+      // its cover to a 10-word headline against a 6-word cap; 42609de9 shipped a 6-line body off
+      // the slot. Only a slot with nothing to shorten (a required headline that is empty) stays blocked.
+      if (copyFitStatus !== 'pass' && lastReasons.some((reason) => SHORTENABLE_COPY_REASONS.has(reason))) {
+        const shortened = shortenCarouselCopyToFit(slide, copySlots)
+        if (shortened.changes.length > 0) {
+          Object.assign(slide, { headline: shortened.headline, body: shortened.body, highlightPhrase: shortened.highlightPhrase })
+          for (const change of shortened.changes) if (!copyShortening.includes(change)) copyShortening.push(change)
+          droppedFigures.push(...shortened.droppedFigures.filter((figure) => !droppedFigures.includes(figure)))
+          const storedShortened = context.carouselCopy.slides?.[index]
+          if (storedShortened) {
+            storedShortened.content = {
+              ...(storedShortened.content ?? {}),
+              headline: shortened.headline,
+              body: shortened.body,
+              highlight_phrase: shortened.highlightPhrase,
+            }
+          }
+          const remeasured = (await layoutSatoriSlideText(composeParams())).metrics
+          metric = {
+            ...metric!,
+            headlineSize: remeasured.headline?.fontSizePx ?? 0,
+            supportingSize: remeasured.body?.fontSizePx ?? 0,
+            fitScale: Math.min(remeasured.headline?.fitScale ?? 1, remeasured.body?.fitScale ?? 1),
+            headlineLines: remeasured.headline?.lines ?? 0,
+            bodyLines: remeasured.body?.lines ?? 0,
+            headlineOverflow: remeasured.headline?.truncated ?? false,
+            bodyOverflow: remeasured.body?.truncated ?? false,
+            colorsUsed: remeasured.colorsUsed,
+            safeArea: remeasured.safeArea,
+            safeAreaStatus: remeasured.safeArea?.status,
+            safeAreaReasonCodes: [
+              ...(remeasured.safeArea ? carouselSafeAreaReasonCodes(remeasured.safeArea) : []),
+              ...(context.sourceLineOverBudgetPositions?.includes(slide.position) ? ['source_line_over_budget'] : []),
+            ],
+          }
+          const siblingHeadlines = context.input.slides
+            .filter((candidate) => candidate.position !== slide.position)
+            .map((candidate) => candidate.headline)
+          lastReasons = evaluateCarouselCopyFit(slide, metric, context.input.styleProfile, siblingHeadlines).reasons
+          // A required slot that is still empty after the cut is the one case that stays withheld.
+          copyFitStatus = lastReasons.some((reason) => reason === 'headline_required' || reason === 'body_required')
+            ? 'blocked'
+            : 'rewrite_failed'
+          console.warn(`[html-carousel] slide ${slide.position} shortened to fit: ${shortened.changes.join(', ')}${shortened.droppedFigures.length ? ` (figures dropped: ${shortened.droppedFigures.join(', ')})` : ''}`)
         }
       }
 
@@ -2223,6 +2291,8 @@ export async function renderHtmlCarouselForRun(
         copyFitStatus,
         copyFitReasons: lastReasons,
         copyRewriteAttempts: rewriteAttempts,
+        ...(copyShortening.length > 0 ? { copyShortening } : {}),
+        ...(droppedFigures.length > 0 ? { droppedFigures } : {}),
       }
       if (copyFitStatus === 'blocked') {
         await saveSlideUrls(context, urls, serviceClient, layoutMetrics.filter(Boolean), 'rendering')

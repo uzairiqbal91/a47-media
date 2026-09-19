@@ -3119,6 +3119,18 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Body copy is incomplete',
     detail: 'The sentence ends mid-thought or on a dangling word. Rewrite it as complete prose before approval.',
   },
+  headline_shortened_to_fit: {
+    label: 'Headline shortened to fit',
+    detail: 'The headline was longer than this template position allows, so it was cut to its first clause instead of dropping the slide. Check it still says what the story needs.',
+  },
+  body_shortened_to_fit: {
+    label: 'Body shortened to fit',
+    detail: 'The body was longer than this position allows, so only its leading complete sentences were kept. Check nothing essential was cut.',
+  },
+  figures_dropped_for_fit: {
+    label: 'Some figures were dropped to fit',
+    detail: 'The text carried more numbers than this position can hold, so the strongest were kept and the rest cut. The dropped figures are listed on the render record. Check the claim still stands.',
+  },
   copy_fit_exhausted: {
     label: 'Copy could not fit safely',
     detail: 'Two constrained rewrites still could not satisfy this template position without clipping or losing meaning.',

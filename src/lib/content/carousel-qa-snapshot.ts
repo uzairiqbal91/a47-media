@@ -334,6 +334,10 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
 
     if (!rendered) reasons.push('missing_rendered_slide')
     if (metric.copyFitStatus === 'rewrite_failed') reasons.push('copy_rewrite_failed')
+    // ENG-760 — the shortener's cuts are review notes: the slide shipped, and the reviewer reads what went.
+    if (Array.isArray(metric.copyShortening)) {
+      reasons.push(...metric.copyShortening.filter((code): code is string => typeof code === 'string'))
+    }
     if (metric.copyFitStatus === 'blocked') {
       reasons.push('copy_fit_exhausted', 'required_copy_unrenderable')
       if (Array.isArray(metric.copyFitReasons)) reasons.push(...metric.copyFitReasons)

@@ -1262,7 +1262,7 @@ export async function generateContentForRun(
     // from the real text box and copy over it fails the slide rather than shrinking (the AI
     // whole-slide painter is forgiving; this path is not). The writer is told so in its own rules.
     const layeredHardCapsRule = intent?.carouselRenderMethod === 'html_css'
-      ? `\n- THIS DECK RENDERS ON THE LAYERED TEMPLATE: every slot's max words and max characters above are HARD CAPS measured from the real text box. Copy over a cap is not shrunk — the slide FAILS. A FORBIDDEN body means the slide's entire text is its headline, inside the headline cap; do not write a body there. Prefer fewer words than the cap. One number per slide at most.`
+      ? `\n- THIS DECK RENDERS ON THE LAYERED TEMPLATE: every slot's max words and max characters above are HARD CAPS measured from the real text box. Copy over a cap is shortened by a machine that keeps only the first clause — so write within the cap yourself. A headline cap under 8 words is a LABEL-length claim ("Deal closed before the ruling"), never a sentence. A FORBIDDEN body means the slide's entire text is its headline, inside the headline cap; do not write a body there. Prefer fewer words than the cap. One number per slide at most.`
       : ''
     const referencesGovernCopy = pipelineAdHocReferences.length === 0
     const selectedStyleRule = referencesGovernCopy && styleContract.source === 'selected_style'
