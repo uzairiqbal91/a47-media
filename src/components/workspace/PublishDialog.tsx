@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
+import { readVariantCanvas } from '@/lib/content/variant-canvas'
 import Link from 'next/link'
 import { toast } from 'sonner'
 import {
@@ -49,6 +50,8 @@ interface PublishDetail {
   /** Server-computed default caption (see /api/content-feed/[id]/detail). */
   defaultText: string
   publishOptions: PublishOption[]
+  /** ENG-708 — the renders behind the picture; the selected one's canvas says whether it is story-size. */
+  renderVariants?: Array<{ isSelected?: boolean; renderMetadata?: Record<string, unknown> | null }>
   socialConnections: Array<{
     platform: string
     connected: boolean
@@ -130,6 +133,20 @@ export function PublishDialog({
   const socialOptions = (detail?.publishOptions ?? []).filter(
     (option) => option.platform !== 'wordpress',
   )
+  // ENG-708 — a story-size (9:16) Graphic is right for Stories and Reels covers; a feed post on
+  // Instagram, Facebook or LinkedIn crops it to their own frame. Say so here, where the operator
+  // is choosing the destination — a note, never a block: the operator decides.
+  const storySizeNote = useMemo(() => {
+    const selected = (detail?.renderVariants ?? []).find((variant) => variant.isSelected) ?? detail?.renderVariants?.[0]
+    if (!selected) return null
+    const canvas = readVariantCanvas(selected.renderMetadata)
+    if (canvas.height / canvas.width < 1.7) return null
+    const feedPlatforms = socialOptions
+      .filter((option) => ['instagram', 'facebook', 'linkedin'].includes(option.platform))
+      .map((option) => PLATFORM_LABELS[option.platform])
+    if (feedPlatforms.length === 0) return null
+    return `This picture is story-size (9:16). ${feedPlatforms.join(', ')} feed posts crop it to their own frame — it is made for Stories and Reels covers. Post it anyway if that is what you want.`
+  }, [detail, socialOptions])
   // Server-computed via the canonical extractBestText helper, so blog,
   // newsletter and thread shapes pre-fill here exactly as they do in the
   // Library composer instead of silently coming back empty.
@@ -269,6 +286,11 @@ export function PublishDialog({
             <>
               <div className="space-y-2 mt-2">
                 <Label className="text-[13px] font-medium">Social destinations</Label>
+                {storySizeNote && (
+                  <p role="note" className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                    {storySizeNote}
+                  </p>
+                )}
                 {socialOptions.length > 0 ? (
                   <div className="grid grid-cols-2 gap-2">
                     {socialOptions.map((option) => {
