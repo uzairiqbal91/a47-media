@@ -455,6 +455,39 @@ describe('content effect handlers', () => {
     expect(graphicIntent.carouselRenderMethod).toBe('ai_reference')
   })
 
+  it('ENG-757 B: slide_photos ride the intent as {bucket}/{path}, force the layered path, and a sibling path refuses loudly', async () => {
+    const caps = capabilities()
+    const api = effects({})
+    const handlers = createContentEffectHandlers(caps)
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    const ws = '50000000-0000-4000-8000-000000000005'
+
+    await handlers.generate_full_pipeline!(context('generate_full_pipeline', 'prepare', {
+      article_id: 'article-1',
+      lens_id: 'lens-1',
+      format_spec_id: 'carousel-id',
+      modality: 'carousel',
+      format_description: 'A carousel using the attached photos',
+      slide_photos: [`agent-chat-attachments/${ws}/one.jpg`, `https://projectref.supabase.co/storage/v1/object/sign/brand-kit-assets/${ws}/two.png?token=secret`],
+    }, api))
+    expect(vi.mocked(caps.prepare).mock.calls.at(-1)?.[0].formatIntent).toEqual({
+      modality: 'carousel',
+      description: 'A carousel using the attached photos',
+      carouselRenderMethod: 'html_css',
+      operatorPhotos: [`agent-chat-attachments/${ws}/one.jpg`, `brand-kit-assets/${ws}/two.png`],
+    })
+
+    await expect(handlers.generate_full_pipeline!(context('generate_full_pipeline', 'prepare', {
+      article_id: 'article-1',
+      lens_id: 'lens-1',
+      format_spec_id: 'carousel-id',
+      modality: 'carousel',
+      format_description: 'A carousel using a stolen photo',
+      slide_photos: ['agent-chat-attachments/60000000-0000-4000-8000-000000000006/stolen.jpg'],
+    }, api))).rejects.toThrow(/Slide photo "agent-chat-attachments\/6000[\s\S]*NOT generated[\s\S]*Do NOT retry this generation without slide_photos/)
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL
+  })
+
   it('lets an explicit posture win without reading workspace defaults', async () => {
     const from = vi.fn(() => { throw new Error('workspace defaults must not be read') })
     await expect(resolveResearchPosture(

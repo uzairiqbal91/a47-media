@@ -16,6 +16,9 @@ const ADVERSE_ASSET_REASON_CODES = new Set([
   'ai_generation_failed',
   'exact_person_photo_unavailable',
   'exact_event_photo_unavailable',
+  // ENG-757 B — a photo the operator supplied went on the slide on their say-so; nobody verified
+  // who is in it, so the reviewer looks. Not adverse in the failure sense, but it must be seen.
+  'operator_supplied_photo',
   // ENG-720 — the generated picture drew a figure on a named-person slide and was refused; or the
   // check that would have caught one did not run, so the picture shipped unchecked.
   'generated_figure_refused',

@@ -13,6 +13,8 @@ import {
 } from '@/lib/content/format-intent'
 import {
   OPERATOR_ACCEPTED_UNVERIFIED_PHOTO,
+  OPERATOR_SUPPLIED_PHOTO,
+  operatorPhotoAssignments,
   relaxGateForPhotoPolicy,
   selectContentReferenceUrls,
   sourceOrderAssignments,
@@ -138,5 +140,56 @@ describe('relaxGateForPhotoPolicy (matcher ran, gate refused — staging f61c81f
   it('a gate-passed score still needs the ordinary match threshold', () => {
     const passed = { scores: [score(4, 'verified-source-image-1', 0.5)], gateResults: [gate(4, 'verified-source-image-1', 'generic', true, [])] }
     expect(relaxGateForPhotoPolicy({ match: passed as never, slides: slides3, candidates, requirements: reqs, policy: 'real_photos' })).toEqual([])
+  })
+})
+
+describe('ENG-757 B — the operator\'s own photos (slide_photos)', () => {
+  const operator = [
+    { id: 'operator-photo-1', imageUrl: 'https://sign/one', sourceUrl: 'agent-chat-attachments/ws/one.jpg', sourceName: 'Operator-supplied photo' },
+    { id: 'operator-photo-2', imageUrl: 'https://sign/two', sourceUrl: 'agent-chat-attachments/ws/two.jpg', sourceName: 'Operator-supplied photo' },
+  ]
+  const pool = [...operator, ...candidates]
+  const score = (slidePosition: number, candidateId: string, totalScore: number) =>
+    ({ slidePosition, candidateId, semanticRelevance: totalScore, entityMatch: 0, sameEvent: false, totalScore, rationale: '', reasonCodes: [] })
+
+  it('the intent carries them, carousel-only, bounded, and forces the layered path', () => {
+    const base = { description: 'a deck', operatorPhotos: ['agent-chat-attachments/ws/one.jpg', '  ', 7, 'brand-kit-assets/ws/two.png'] }
+    expect(readFormatIntent({ format_intent: { ...base, modality: 'carousel' } })?.operatorPhotos)
+      .toEqual(['agent-chat-attachments/ws/one.jpg', 'brand-kit-assets/ws/two.png'])
+    expect(readFormatIntent({ format_intent: { ...base, modality: 'image' } })?.operatorPhotos).toBeUndefined()
+    expect(readFormatIntent({ format_intent: { description: 'a deck', modality: 'carousel', operatorPhotos: [] } })?.operatorPhotos).toBeUndefined()
+    expect(carouselRenderMethodForPhotoPolicy(undefined, true)).toBe('html_css')
+    expect(carouselRenderMethodForPhotoPolicy(undefined, false)).toBe('ai_reference')
+  })
+
+  it('the matcher decides the slide; the best score wins, each photo once, the gate has no say', () => {
+    const match = {
+      status: 'matched' as const,
+      scores: [
+        score(2, 'operator-photo-1', 0.91),
+        score(3, 'operator-photo-1', 0.40),
+        score(3, 'operator-photo-2', 0.35),
+        score(2, 'operator-photo-2', 0.88),
+        score(1, 'verified-source-image-1', 0.99),
+      ],
+    }
+    const out = operatorPhotoAssignments({ match, slides, candidates: pool })
+    expect(out.map((a) => [a.slidePosition, a.candidateId])).toEqual([[2, 'operator-photo-1'], [3, 'operator-photo-2']])
+    expect(out.every((a) => a.reasonCodes.includes(OPERATOR_SUPPLIED_PHOTO))).toBe(true)
+    expect(out[0].totalScore).toBe(0.91)
+  })
+
+  it('a photo the matcher never scored, or a matcher that is down, places them in the order given', () => {
+    const partial = { status: 'matched' as const, scores: [score(4, 'operator-photo-2', 0.7)] }
+    expect(operatorPhotoAssignments({ match: partial, slides, candidates: pool }).map((a) => [a.slidePosition, a.candidateId]))
+      .toEqual([[1, 'operator-photo-1'], [4, 'operator-photo-2']])
+    const down = { status: 'vision_unavailable' as const, scores: [] }
+    const out = operatorPhotoAssignments({ match: down, slides, candidates: pool })
+    expect(out.map((a) => [a.slidePosition, a.candidateId])).toEqual([[1, 'operator-photo-1'], [2, 'operator-photo-2']])
+    expect(out[0].reasonCodes).toEqual([OPERATOR_SUPPLIED_PHOTO, 'source_order_fallback'])
+  })
+
+  it('no operator photos in the pool → nothing, whatever the matcher said', () => {
+    expect(operatorPhotoAssignments({ match: { status: 'matched', scores: [score(1, 'verified-source-image-1', 0.9)] }, slides, candidates })).toEqual([])
   })
 })

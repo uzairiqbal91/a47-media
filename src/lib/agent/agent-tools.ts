@@ -113,6 +113,7 @@ import {
   TRANSIENT_ATTACHMENT_BUCKET,
   type OwnStorageReference,
 } from '@/lib/workspace/workspace-references'
+import { resolveOperatorSlidePhotos } from '@/lib/agent/operator-slide-photos'
 import { READ_ATTACHMENT_CREDIT_COST } from '@/lib/agent/tool-costs'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import {
@@ -1813,8 +1814,17 @@ async function executeGenerateFullPipeline(
   const photoPolicy = modality === 'carousel' && isCarouselPhotoPolicy(args.photo_policy)
     ? args.photo_policy
     : undefined
+  // ENG-757 B — mirrors the durable handler; a refused path is a refusal here too.
+  let operatorPhotos: string[] | undefined
+  if (modality === 'carousel') {
+    try {
+      operatorPhotos = resolveOperatorSlidePhotos(args.slide_photos, workspaceId)
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
   const carouselRenderMethod = isCarouselRenderedModality(modality)
-    ? carouselRenderMethodForPhotoPolicy(photoPolicy)
+    ? carouselRenderMethodForPhotoPolicy(photoPolicy, Boolean(operatorPhotos))
     : undefined
   // ENG-708 — mirrors the durable handler: the Graphic's shape rides the intent.
   const aspectRatio = modality === 'image'
@@ -1952,6 +1962,7 @@ async function executeGenerateFullPipeline(
       ...(endCard ? { endCard: true as const } : {}),
       ...(carouselRenderMethod ? { carouselRenderMethod } : {}),
       ...(photoPolicy ? { photoPolicy } : {}),
+      ...(operatorPhotos ? { operatorPhotos } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }

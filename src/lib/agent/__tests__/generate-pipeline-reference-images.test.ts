@@ -164,3 +164,31 @@ describe('U2 — carriage: the reference leaves on the run, not in memory', () =
     expect(prepareRunMock).not.toHaveBeenCalled()
   })
 })
+
+describe('ENG-757 B — slide_photos through the legacy executor', () => {
+  it('rides the intent as {bucket}/{path} with the layered method; a sibling path never creates a run', async () => {
+    await executeAgentTool(
+      'generate_full_pipeline',
+      { article_id: 'news-1', modality: 'carousel', format_description: 'a 3-slide deck with my photos', slide_photos: [attachment] },
+      WS,
+      USER,
+      makeClient(),
+    )
+    expect(prepareRunMock).toHaveBeenCalledTimes(1)
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent?: Record<string, unknown> }
+    expect(arg.formatIntent?.operatorPhotos).toEqual([attachment])
+    expect(arg.formatIntent?.carouselRenderMethod).toBe('html_css')
+
+    prepareRunMock.mockClear()
+    const res = await executeAgentTool(
+      'generate_full_pipeline',
+      { article_id: 'news-1', modality: 'carousel', format_description: 'a deck', slide_photos: [`${TRANSIENT_ATTACHMENT_BUCKET}/${SIBLING}/stolen.png`] },
+      WS,
+      USER,
+      makeClient(),
+    )
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/Slide photo .* NOT generated/)
+    expect(prepareRunMock).not.toHaveBeenCalled()
+  })
+})

@@ -114,6 +114,7 @@ import type {
   SeedreamBoundingBoxSelection,
   SeedreamEditSelection,
 } from '@/lib/content/carousel-seedream-edit'
+import { resolveOperatorSlidePhotos } from '@/lib/agent/operator-slide-photos'
 import { resolveWorkspaceReferences } from '@/lib/workspace/workspace-references'
 import { readCarouselStyleContractFromCopy } from '@/lib/content/carousel-style-contract'
 import type {
@@ -122,6 +123,7 @@ import type {
   AgentEffectHandlerOutcome,
 } from '../executor'
 import { AgentEffectExecutorError, clientForAgentEffectHandler } from '../executor'
+
 
 export { CONTENT_PIPELINE_OPERATIONS }
 
@@ -751,8 +753,14 @@ async function prepareInputFromArgs(
   const photoPolicy = modality === 'carousel' && isCarouselPhotoPolicy(args.photo_policy)
     ? args.photo_policy
     : undefined
+  // ENG-757 B — photos the operator handed us to PLACE on the slides. Guard-checked against this
+  // workspace now (a sibling workspace's path must never reach the run), refused loudly like a
+  // rejected reference image, and stored as `{bucket}/{path}` for the renderer to re-check + sign.
+  const operatorPhotos = modality === 'carousel'
+    ? resolveOperatorSlidePhotos(args.slide_photos, context.workspaceId)
+    : undefined
   const carouselRenderMethod = isCarouselRenderedModality(modality)
-    ? carouselRenderMethodForPhotoPolicy(photoPolicy)
+    ? carouselRenderMethodForPhotoPolicy(photoPolicy, Boolean(operatorPhotos))
     : undefined
   // ENG-708 — a Graphic's shape (`graphic-canvas.ts` turns it into the painted canvas).
   const aspectRatio = modality === 'image'
@@ -834,6 +842,7 @@ async function prepareInputFromArgs(
       ...(endCard ? { endCard: true as const } : {}),
       ...(carouselRenderMethod ? { carouselRenderMethod } : {}),
       ...(photoPolicy ? { photoPolicy } : {}),
+      ...(operatorPhotos ? { operatorPhotos } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }
