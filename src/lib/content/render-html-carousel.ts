@@ -48,7 +48,10 @@ import {
   type CarouselQaSummary,
 } from '@/lib/content/carousel-qa-snapshot'
 import {
+  assignCarouselImages,
   matchCarouselImages,
+  MIN_IMAGE_MATCH_SCORE,
+  type CarouselSlideImageScore,
   type CarouselImageAssignment,
   type CarouselImageCandidate,
   type CarouselImageMatchResult,
@@ -527,6 +530,57 @@ export function sourceOrderAssignments(params: {
     })
   }
   return assignments
+}
+
+/** Below this a candidate is not a match by any reading, operator ask or not. */
+export const PHOTO_POLICY_MIN_SCORE = 0.5
+/** The slide-level review note for a photo the operator's policy admitted past a gate refusal. */
+export const OPERATOR_ACCEPTED_UNVERIFIED_PHOTO = 'operator_accepted_unverified_photo'
+
+/**
+ * ENG-757 — the gate refusals an operator's real-photos ask may overrule, and the one it never may.
+ *
+ * Staging f61c81f2 (the first `real_photos` deck): the matcher ran and scored a verified source photo
+ * 0.94 for one slide and 0.82 for another, and the gate refused every candidate — `exact_event_not
+ * _confirmed` on the event slide, `depicts_unverified_person` on the generic ones — so the deck the
+ * operator asked to be photographic came out illustrated. Under `real_photos` an event that is not
+ * confirmed is the operator's call; under `real_photos_with_people` so is an unverified person on a
+ * generic slide. `depicts_different_person_than_named` and `identity_evidence_unavailable` on a
+ * named-person slide are never overruled: showing the wrong person is the harm ENG-720 exists for.
+ * Every admitted photo carries `operator_accepted_unverified_photo` so the reviewer sees it.
+ */
+export function relaxGateForPhotoPolicy(params: {
+  match: Pick<CarouselImageMatchResult, 'scores' | 'gateResults'>
+  slides: CarouselImageMatchSlide[]
+  candidates: CarouselImageCandidate[]
+  requirements: CarouselSubjectRequirement[]
+  policy: CarouselPhotoPolicy
+}): CarouselImageAssignment[] {
+  const relaxable = new Set(
+    params.policy === 'real_photos_with_people'
+      ? ['exact_event_not_confirmed', 'depicts_unverified_person']
+      : ['exact_event_not_confirmed'],
+  )
+  const requirementByPosition = new Map(params.requirements.map((requirement) => [requirement.position, requirement]))
+  const gateByPair = new Map(params.match.gateResults.map((gate) => [`${gate.slidePosition}:${gate.candidateId}`, gate]))
+  const eligible: CarouselSlideImageScore[] = []
+  for (const score of params.match.scores) {
+    const gate = gateByPair.get(`${score.slidePosition}:${score.candidateId}`)
+    if (!gate || gate.passed) {
+      if (score.totalScore >= MIN_IMAGE_MATCH_SCORE) eligible.push(score)
+      continue
+    }
+    if (requirementByPosition.get(score.slidePosition)?.kind === 'named_person') continue
+    if (score.totalScore < PHOTO_POLICY_MIN_SCORE) continue
+    if (!gate.reasonCodes.every((code) => relaxable.has(code))) continue
+    eligible.push({
+      ...score,
+      reasonCodes: Array.from(new Set([...score.reasonCodes, OPERATOR_ACCEPTED_UNVERIFIED_PHOTO])),
+    })
+  }
+  const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
+  return assignCarouselImages(params.slides, params.candidates, eligible, PHOTO_POLICY_MIN_SCORE)
+    .map((assignment) => ({ ...assignment, candidate: candidateById.get(assignment.candidateId) ?? assignment.candidate }))
 }
 
 export function unresolvedCarouselPhotoReason(params: {
@@ -1288,7 +1342,15 @@ export async function loadHtmlCarouselContext(
   // `source_order_fallback` on each such slide, so the review note is on the record.
   const matcherUnavailable = imageMatch.status !== 'matched'
   const assignments = imageMatch.status === 'matched'
-    ? imageMatch.assignments
+    ? (photoPolicy
+        ? relaxGateForPhotoPolicy({
+            match: imageMatch,
+            slides: matchSlides,
+            candidates: realImageCandidates,
+            requirements: subjectRequirements,
+            policy: photoPolicy,
+          })
+        : imageMatch.assignments)
     : photoPolicy
       ? sourceOrderAssignments({
           slides: matchSlides,

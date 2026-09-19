@@ -11,7 +11,12 @@ import {
   isCarouselPhotoPolicy,
   readFormatIntent,
 } from '@/lib/content/format-intent'
-import { selectContentReferenceUrls, sourceOrderAssignments } from '@/lib/content/render-html-carousel'
+import {
+  OPERATOR_ACCEPTED_UNVERIFIED_PHOTO,
+  relaxGateForPhotoPolicy,
+  selectContentReferenceUrls,
+  sourceOrderAssignments,
+} from '@/lib/content/render-html-carousel'
 import type { CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
 
 const candidates = [
@@ -88,5 +93,50 @@ describe('selectContentReferenceUrls with allowPeople', () => {
   it('with allowPeople a gate-passed photo of the person may ground the slide', () => {
     const refs = selectContentReferenceUrls({ match: match as never, candidates, allowPeople: true })
     expect(refs.get(2)?.[0]).toBe('https://cdn/a.jpg')
+  })
+})
+
+describe('relaxGateForPhotoPolicy (matcher ran, gate refused — staging f61c81f2)', () => {
+  const score = (slidePosition: number, candidateId: string, totalScore: number, reasonCodes: string[] = []) =>
+    ({ slidePosition, candidateId, semanticRelevance: totalScore, entityMatch: 0, sameEvent: false, totalScore, rationale: '', reasonCodes })
+  const gate = (slidePosition: number, candidateId: string, kind: 'named_person' | 'specific_event' | 'generic', passed: boolean, reasonCodes: string[]) =>
+    ({ slidePosition, candidateId, kind, passed, reasonCodes })
+  const match = {
+    scores: [
+      score(2, 'verified-source-image-1', 0.57),
+      score(3, 'verified-source-image-2', 0.94),
+      score(4, 'verified-source-image-2', 0.82),
+      score(4, 'verified-source-image-1', 0.26),
+    ],
+    gateResults: [
+      gate(2, 'verified-source-image-1', 'specific_event', false, ['exact_event_not_confirmed']),
+      gate(3, 'verified-source-image-2', 'named_person', false, ['depicts_different_person_than_named']),
+      gate(4, 'verified-source-image-2', 'generic', false, ['depicts_unverified_person']),
+      gate(4, 'verified-source-image-1', 'generic', false, ['depicts_unverified_person']),
+    ],
+  }
+  const reqs = [requirement(2, 'specific_event'), requirement(3, 'named_person'), requirement(4, 'generic')]
+  const slides3 = [{ position: 2, headline: 'Event' }, { position: 3, headline: 'The CEO' }, { position: 4, headline: 'Market' }]
+
+  it('real_photos admits an unconfirmed-event photo, never a person, never the wrong named person', () => {
+    const out = relaxGateForPhotoPolicy({ match: match as never, slides: slides3, candidates, requirements: reqs, policy: 'real_photos' })
+    expect(out.map((a) => [a.slidePosition, a.candidateId])).toEqual([[2, 'verified-source-image-1']])
+    expect(out[0].reasonCodes).toContain(OPERATOR_ACCEPTED_UNVERIFIED_PHOTO)
+  })
+
+  it('real_photos_with_people also admits an unverified person on a generic slide — still never the wrong named person', () => {
+    const out = relaxGateForPhotoPolicy({ match: match as never, slides: slides3, candidates, requirements: reqs, policy: 'real_photos_with_people' })
+    expect(out.map((a) => [a.slidePosition, a.candidateId]).sort()).toEqual([[2, 'verified-source-image-1'], [4, 'verified-source-image-2']])
+    expect(out.find((a) => a.slidePosition === 3)).toBeUndefined()
+  })
+
+  it('a score under the policy floor is not admitted whatever the ask', () => {
+    const low = { scores: [score(4, 'verified-source-image-1', 0.26)], gateResults: [gate(4, 'verified-source-image-1', 'generic', false, ['depicts_unverified_person'])] }
+    expect(relaxGateForPhotoPolicy({ match: low as never, slides: slides3, candidates, requirements: reqs, policy: 'real_photos_with_people' })).toEqual([])
+  })
+
+  it('a gate-passed score still needs the ordinary match threshold', () => {
+    const passed = { scores: [score(4, 'verified-source-image-1', 0.5)], gateResults: [gate(4, 'verified-source-image-1', 'generic', true, [])] }
+    expect(relaxGateForPhotoPolicy({ match: passed as never, slides: slides3, candidates, requirements: reqs, policy: 'real_photos' })).toEqual([])
   })
 })
