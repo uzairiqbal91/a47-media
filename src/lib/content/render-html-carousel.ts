@@ -428,6 +428,30 @@ async function loadBrandMark(
   }
 }
 
+/**
+ * ENG-757 B — sign the operator's own-storage photos for the render. A path that fails to sign is
+ * dropped, not thrown: the deck still renders and the slide's reason code says no photo took it.
+ */
+async function signOperatorPhotos(
+  refs: Array<{ bucket: string; path: string }>,
+  serviceClient: SupabaseClient,
+): Promise<ResolvedSourceImage[]> {
+  const rows = await Promise.all(refs.map(async (ref): Promise<ResolvedSourceImage | null> => {
+    try {
+      const { data } = await serviceClient.storage.from(ref.bucket).createSignedUrl(ref.path, 3600)
+      if (!data?.signedUrl) return null
+      return {
+        imageUrl: data.signedUrl,
+        sourceUrl: `${ref.bucket}/${ref.path}`,
+        sourceName: 'Operator-supplied photo',
+      }
+    } catch {
+      return null
+    }
+  }))
+  return rows.filter((row): row is ResolvedSourceImage => row !== null)
+}
+
 export function buildAiImagePrompt(params: {
   position: number
   total: number
@@ -532,6 +556,77 @@ export function sourceOrderAssignments(params: {
     })
   }
   return assignments
+}
+
+/** The id prefix of a photo the operator handed the deck (`slide_photos`). */
+export const OPERATOR_PHOTO_ID_PREFIX = 'operator-photo-'
+/** The slide-level review note for a photo the operator supplied and vouched for. */
+export const OPERATOR_SUPPLIED_PHOTO = 'operator_supplied_photo'
+
+export function isOperatorPhotoCandidate(candidate: Pick<CarouselImageCandidate, 'id'>): boolean {
+  return candidate.id.startsWith(OPERATOR_PHOTO_ID_PREFIX)
+}
+
+/**
+ * ENG-757 B — where the operator's own photos go.
+ *
+ * They are the operator's explicit choice, so they beat every automatic candidate and the subject
+ * gate does not get a veto: the operator vouched for who and what is in them, and the slide is marked
+ * for review instead. The MATCHER still decides which slide each photo suits (its score is the only
+ * evidence of that), each photo is used once, and a photo the matcher could not score at all — the
+ * matcher down — goes onto the story slides in the order the operator gave them, because "use these"
+ * with no other signal means "in this order".
+ */
+export function operatorPhotoAssignments(params: {
+  match: Pick<CarouselImageMatchResult, 'status' | 'scores'>
+  slides: CarouselImageMatchSlide[]
+  candidates: CarouselImageCandidate[]
+}): CarouselImageAssignment[] {
+  const operatorCandidates = params.candidates.filter(isOperatorPhotoCandidate)
+  if (operatorCandidates.length === 0) return []
+  const candidateById = new Map(operatorCandidates.map((candidate) => [candidate.id, candidate]))
+  const slidePositions = new Set(params.slides.map((slide) => slide.position))
+  const assignments: CarouselImageAssignment[] = []
+  const takenSlides = new Set<number>()
+  const usedCandidates = new Set<string>()
+  if (params.match.status === 'matched') {
+    const scored = params.match.scores
+      .filter((score) => candidateById.has(score.candidateId) && slidePositions.has(score.slidePosition))
+      .sort((a, b) => b.totalScore - a.totalScore)
+    for (const score of scored) {
+      if (takenSlides.has(score.slidePosition) || usedCandidates.has(score.candidateId)) continue
+      takenSlides.add(score.slidePosition)
+      usedCandidates.add(score.candidateId)
+      assignments.push({
+        ...score,
+        candidate: candidateById.get(score.candidateId)!,
+        reasonCodes: [OPERATOR_SUPPLIED_PHOTO, ...score.reasonCodes],
+      })
+    }
+  }
+  // Unscored photos (matcher down, or a photo the matcher never returned a row for) in the order
+  // the operator gave them, onto the story slides still open, in order.
+  const openSlides = params.slides.filter((slide) => !takenSlides.has(slide.position))
+  let next = 0
+  for (const candidate of operatorCandidates) {
+    if (usedCandidates.has(candidate.id)) continue
+    const slide = openSlides[next++]
+    if (!slide) break
+    assignments.push({
+      slidePosition: slide.position,
+      candidateId: candidate.id,
+      candidate,
+      semanticRelevance: 0,
+      entityMatch: 0,
+      sameEvent: false,
+      totalScore: 0,
+      rationale: params.match.status === 'matched'
+        ? 'The operator supplied this photo; the matcher returned no score for it, so it was placed in the order given.'
+        : 'Vision matching was unavailable; the operator supplied this photo, so it was placed in the order given.',
+      reasonCodes: [OPERATOR_SUPPLIED_PHOTO, 'source_order_fallback'],
+    })
+  }
+  return assignments.sort((a, b) => a.slidePosition - b.slidePosition)
 }
 
 /** Below this a candidate is not a match by any reading, operator ask or not. */
@@ -894,6 +989,7 @@ async function resolveRealAsset(
   matcherModel: string,
   matcherUnavailable = false,
 ): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'> | null> {
+  if (isOperatorPhotoCandidate(assignment.candidate)) return resolveOperatorAsset(assignment, matcherModel)
   const raw = await fetchUsableSourcePhoto(assignment.candidate.imageUrl)
   if (!raw) return null
   const png = await sharp(raw).png().toBuffer()
@@ -910,6 +1006,39 @@ async function resolveRealAsset(
       rationale: matcherUnavailable
         ? 'Vision matching was unavailable; preserved verified research-source order.'
         : assignment.rationale,
+      matcherModel,
+    },
+  }
+}
+
+/**
+ * ENG-757 B — the operator's own photo, placed as they gave it. It skips the source-photo sniff
+ * (`fetchUsableSourcePhoto` refuses flat or small files as masthead logos — an operator's compressed
+ * phone photo is neither, and their choice is not ours to second-guess) and carries the review note.
+ */
+async function resolveOperatorAsset(
+  assignment: CarouselImageAssignment,
+  matcherModel: string,
+): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'> | null> {
+  const downloaded = await downloadImageAsBase64(assignment.candidate.imageUrl).catch(() => null)
+  if (!downloaded || downloaded.mime.includes('svg')) return null
+  let png: Buffer
+  try {
+    png = await sharp(Buffer.from(downloaded.base64, 'base64')).png().toBuffer()
+  } catch {
+    return null
+  }
+  return {
+    resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
+    asset: {
+      assetType: 'real_photo',
+      reasonCode: 'operator_upload_selected',
+      sourceUrl: assignment.candidate.sourceUrl,
+      credit: assignment.candidate.sourceName,
+      candidateId: assignment.candidate.id,
+      matchScore: assignment.totalScore > 0 ? assignment.totalScore : undefined,
+      reasonCodes: assignment.reasonCodes,
+      rationale: assignment.rationale,
       matcherModel,
     },
   }
@@ -1010,8 +1139,17 @@ export async function loadHtmlCarouselContext(
   })
   // ENG-757 — read through `readFormatIntent`, which clamps the client-writable metadata and keeps
   // the field carousel-only; the graphic path reads its shape the same way.
-  const photoPolicy = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)?.photoPolicy
+  const formatIntent = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)
+  const photoPolicy = formatIntent?.photoPolicy
   const allowRealPeople = photoPolicy === 'real_photos_with_people'
+  // ENG-757 B — the operator's own photos for the slides: re-checked against THIS workspace (the
+  // metadata is client-writable) and signed for the hour the render needs them.
+  const operatorPhotoRows = workspaceId
+    ? await signOperatorPhotos(
+        sanitizeAdHocReferencePaths(formatIntent?.operatorPhotos, workspaceId),
+        serviceClient,
+      )
+    : []
   const baseTheme = resolveCarouselTheme(brand)
   // ─── An attachment silences the saved LOOK, but not the saved SKELETON ───
   //
@@ -1204,10 +1342,15 @@ export async function loadHtmlCarouselContext(
         manifest: persistedManifest,
         legacyRows: verifiedRealImageRows,
       })
+      // ENG-757 B — an operator photo's stored URL is its own-storage ref (a signed link would have
+      // expired by the time an export replays it); sign it fresh from the rows loaded above.
+      const replayedOperatorRow = replayed && replayed.candidateId?.startsWith(OPERATOR_PHOTO_ID_PREFIX)
+        ? operatorPhotoRows.find((row) => row.sourceUrl === replayed.sourceUrl)
+        : undefined
       const resolved = replayed
         ? {
             ...slide,
-            resolvedImageUrl: replayed.imageUrl,
+            resolvedImageUrl: replayedOperatorRow?.imageUrl ?? replayed.imageUrl,
             asset: {
               assetType: 'real_photo' as const,
               reasonCode: replayed.reasonCode,
@@ -1283,10 +1426,17 @@ export async function loadHtmlCarouselContext(
     headline: slide.headline,
     body: slide.body,
   }))
-  const verifiedCandidates: CarouselImageCandidate[] = verifiedRealImageRows.map((candidate, index) => ({
+  const operatorCandidates: CarouselImageCandidate[] = operatorPhotoRows.map((candidate, index) => ({
     ...candidate,
-    id: `verified-source-image-${index + 1}`,
+    id: `${OPERATOR_PHOTO_ID_PREFIX}${index + 1}`,
   }))
+  const verifiedCandidates: CarouselImageCandidate[] = [
+    ...operatorCandidates,
+    ...verifiedRealImageRows.map((candidate, index) => ({
+      ...candidate,
+      id: `verified-source-image-${index + 1}`,
+    })),
+  ]
   const initialMatch = await matchCarouselImages(matchSlides, verifiedCandidates, subjectRequirements)
   const initiallyCoveredSlides = initialMatch.status === 'matched'
     ? initialMatch.assignments.length
@@ -1324,13 +1474,14 @@ export async function loadHtmlCarouselContext(
     }))
   // Candidate count is a SEARCH/vision safety cap, not the number of output slides. Keep the full
   // usable pool so the matcher can compare several photos against each slide's copy.
-  const realImageRows = [...verifiedRealImageRows, ...discoveryRows].slice(0, MAX_CITED_SET_SIZE)
-  const realImageCandidates: CarouselImageCandidate[] = realImageRows.map((candidate, index) => ({
-    ...candidate,
-    id: index < verifiedRealImageRows.length
-      ? `verified-source-image-${index + 1}`
-      : `visual-search-image-${index - verifiedRealImageRows.length + 1}`,
-  }))
+  // The operator's photos lead the pool so the cap can never cut them.
+  const realImageCandidates: CarouselImageCandidate[] = [
+    ...verifiedCandidates,
+    ...discoveryRows.map((candidate, index) => ({
+      ...candidate,
+      id: `visual-search-image-${index + 1}`,
+    })),
+  ].slice(0, Math.max(MAX_CITED_SET_SIZE, verifiedCandidates.length))
   const imageMatch = discoveryRows.length > 0
     ? await matchCarouselImages(matchSlides, realImageCandidates, subjectRequirements)
     : initialMatch
@@ -1343,7 +1494,13 @@ export async function loadHtmlCarouselContext(
   // gate never confirmed. `resolveRealAsset(…, true)` stamps `vision_matcher_unavailable` +
   // `source_order_fallback` on each such slide, so the review note is on the record.
   const matcherUnavailable = imageMatch.status !== 'matched'
-  const assignments = imageMatch.status === 'matched'
+  const operatorAssignments = operatorPhotoAssignments({
+    match: imageMatch,
+    slides: matchSlides,
+    candidates: realImageCandidates,
+  })
+  const operatorTakenSlides = new Set(operatorAssignments.map((assignment) => assignment.slidePosition))
+  const automaticAssignments = imageMatch.status === 'matched'
     ? (photoPolicy
         ? relaxGateForPhotoPolicy({
             match: imageMatch,
@@ -1356,10 +1513,17 @@ export async function loadHtmlCarouselContext(
     : photoPolicy
       ? sourceOrderAssignments({
           slides: matchSlides,
-          candidates: verifiedCandidates,
+          candidates: verifiedCandidates.filter((candidate) => !isOperatorPhotoCandidate(candidate)),
           requirements: subjectRequirements,
         })
       : []
+  // The operator's photos win their slides; automation fills the rest and never re-uses one.
+  const assignments = [
+    ...operatorAssignments,
+    ...automaticAssignments.filter((assignment) =>
+      !operatorTakenSlides.has(assignment.slidePosition) && !isOperatorPhotoCandidate(assignment.candidate),
+    ),
+  ]
   const assignmentByPosition = new Map(assignments.map((assignment) => [
     assignment.slidePosition,
     assignment,
@@ -1369,7 +1533,7 @@ export async function loadHtmlCarouselContext(
     const asset = await resolveRealAsset(
       assignment,
       imageMatch.model,
-      matcherUnavailable,
+      matcherUnavailable && !isOperatorPhotoCandidate(assignment.candidate),
     )
     if (asset) realAssetsByPosition.set(assignment.slidePosition, asset)
   }))
@@ -1390,9 +1554,11 @@ export async function loadHtmlCarouselContext(
   }
 
   const candidateById = new Map(realImageCandidates.map((candidate) => [candidate.id, candidate]))
+  // An operator's photo is placed as pixels on ONE slide; it is never handed to the painter as a
+  // content reference for another, which would repaint its people onto a slide they were not given.
   const contentReferencesByPosition = selectContentReferenceUrls({
     match: imageMatch,
-    candidates: realImageCandidates,
+    candidates: realImageCandidates.filter((candidate) => !isOperatorPhotoCandidate(candidate)),
     allowPeople: allowRealPeople,
   })
 
@@ -1490,7 +1656,11 @@ export async function loadHtmlCarouselContext(
         eventLabel: requirement?.eventLabel,
       },
       // The candidate's OWN image URL, not the article page — an export has to re-fetch the picture.
-      imageUrl: slide.asset.assetType === 'real_photo' ? candidate?.imageUrl : undefined,
+      // An operator photo stores its own-storage ref instead: its signed link dies in an hour, and the
+      // replay re-signs the ref.
+      imageUrl: slide.asset.assetType === 'real_photo'
+        ? (candidate && isOperatorPhotoCandidate(candidate) ? candidate.sourceUrl : candidate?.imageUrl)
+        : undefined,
       sourceUrl: slide.asset.sourceUrl,
       credit: slide.asset.credit,
       outlet: candidate?.outlet,

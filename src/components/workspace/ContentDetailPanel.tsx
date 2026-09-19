@@ -3039,6 +3039,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Photo used on the operator\u2019s say-so',
     detail: 'The operator asked for real photos, so this source photo was placed although the check could not confirm it shows this exact event (or, with "show the real people", this person on a generic slide). Look at the photo against the slide\u2019s claim before approving.',
   },
+  operator_supplied_photo: {
+    label: 'Operator\u2019s own photo placed',
+    detail: 'The operator attached this photo for the carousel and it was placed on the slide the matcher judged it suits. Nobody verified who or what is in it \u2014 check it is the right picture for this slide\u2019s claim, and that the client may publish it.',
+  },
   source_order_fallback: {
     label: 'Photo taken in source order',
     detail: 'The photo matcher failed on this run and the operator asked for real photos, so the sources\u2019 photos were used in the order the research listed them, unmatched. Check each photo sits on the right slide.',

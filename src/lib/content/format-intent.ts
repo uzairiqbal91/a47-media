@@ -56,9 +56,37 @@ export type CarouselPhotoPolicy = (typeof CAROUSEL_PHOTO_POLICIES)[number]
 export function isCarouselPhotoPolicy(v: unknown): v is CarouselPhotoPolicy {
   return typeof v === 'string' && (CAROUSEL_PHOTO_POLICIES as readonly string[]).includes(v)
 }
-/** A real-photos ask renders on the layered path, the one that places the photo's own pixels. */
-export function carouselRenderMethodForPhotoPolicy(policy: CarouselPhotoPolicy | undefined): CarouselRenderMethod {
-  return policy ? 'html_css' : DEFAULT_CAROUSEL_RENDER_METHOD
+/**
+ * ENG-757 B — the most photos an operator can hand a carousel in one ask (`slide_photos`). Above
+ * the 10-slide request ceiling by nothing: one photo per slide is the most that can be placed.
+ */
+export const MAX_OPERATOR_SLIDE_PHOTOS = 10
+
+/**
+ * A real-photos ask renders on the layered path, the one that places the photo's own pixels. So
+ * does a deck the operator handed photos to: the AI painter would only be shown them as content
+ * references and repaint them, which is not what "put this photo on the slide" means.
+ */
+export function carouselRenderMethodForPhotoPolicy(
+  policy: CarouselPhotoPolicy | undefined,
+  hasOperatorPhotos = false,
+): CarouselRenderMethod {
+  return policy || hasOperatorPhotos ? 'html_css' : DEFAULT_CAROUSEL_RENDER_METHOD
+}
+
+/**
+ * The operator's `slide_photos` as the intent stores them: `{bucket}/{path}` own-storage refs,
+ * already guard-checked at intake. Read-side callers re-check them against the workspace before
+ * signing (`runs.metadata` is client-writable), the same as `ad_hoc_references`.
+ */
+export function readOperatorPhotoRefs(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const refs = raw
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0 && entry.length <= 2048)
+    .slice(0, MAX_OPERATOR_SLIDE_PHOTOS)
+  return refs.length > 0 ? refs : undefined
 }
 
 export function isCarouselFidelityMode(value: unknown): value is CarouselFidelityMode {
@@ -149,6 +177,14 @@ export interface FormatIntent {
    * Absent = today's behaviour. The subject gate (right person / right event) is never bypassed.
    */
   photoPolicy?: CarouselPhotoPolicy
+  /**
+   * ENG-757 B — photos the operator attached or linked TO BE PLACED ON THE SLIDES (carousel only),
+   * as `{bucket}/{path}` own-storage refs. Distinct from `ad_hoc_references`, which steer the LOOK.
+   * The matcher decides which slide each photo suits; the operator vouches for who and what is in
+   * them, so the subject gate does not refuse them, and every slide that takes one is marked for
+   * review (`operator_supplied_photo`). They render on the layered path.
+   */
+  operatorPhotos?: string[]
   /** ENG-708 — the requested picture shape. Graphic (`modality: 'image'`) only. */
   aspectRatio?: GraphicAspectRatio
   /** Explicit whole-slide AI provider. Omitted preserves the renderer's automatic choice. */
@@ -368,6 +404,7 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
   )
   const aspectRatio = isGraphicAspectRatio(raw.aspectRatio) ? raw.aspectRatio : undefined
   const photoPolicy = isCarouselPhotoPolicy(raw.photoPolicy) ? raw.photoPolicy : undefined
+  const operatorPhotos = readOperatorPhotoRefs(raw.operatorPhotos)
   return {
     modality: raw.modality,
     description,
@@ -383,6 +420,7 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
     ...(raw.modality === 'carousel' && carouselRenderMethod ? { carouselRenderMethod } : {}),
     ...(raw.modality === 'carousel' && carouselImageModel ? { carouselImageModel } : {}),
     ...(raw.modality === 'carousel' && photoPolicy ? { photoPolicy } : {}),
+    ...(raw.modality === 'carousel' && operatorPhotos ? { operatorPhotos } : {}),
     ...(raw.modality === 'image' && aspectRatio ? { aspectRatio } : {}),
     ...(seconds ? { seconds } : {}),
   }
