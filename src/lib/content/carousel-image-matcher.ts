@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import sharp from 'sharp'
 import {
-  callOpenRouterVision,
+  callOpenRouterVisionWithFinishReason,
   GEMINI_FLASH_MODEL,
   parseAIResponse,
 } from '@/lib/ai/openrouter'
@@ -15,6 +15,14 @@ import {
 
 export const CAROUSEL_IMAGE_MATCHER_MODEL = GEMINI_FLASH_MODEL
 export const MIN_IMAGE_MATCH_SCORE = 0.58
+/**
+ * ENG-757 — the matcher's reply is JSON for up to ~12 candidates × 8 fields; Gemini spends
+ * reasoning tokens before it. Prod, 12–19 Sept: 17 of 20 matcher failures were "matcher returned
+ * invalid JSON" — a reply cut at the cap or wrapped in prose — and every one of them dropped
+ * every source photo of its deck. JSON mode + a finish-reason check name the cause instead.
+ */
+export const CAROUSEL_IMAGE_MATCHER_MAX_TOKENS = 8192
+export const CAROUSEL_IMAGE_MATCHER_TAG = 'carousel.image-matcher'
 
 export interface CarouselImageMatchSlide {
   position: number
@@ -269,19 +277,29 @@ Return:
 {"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"text_density":0,"editorial_photo":true,"crop_suitability":0,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"rationale":"..."}]}]}`
 
   try {
-    const raw = await callOpenRouterVision(
+    const completion = await callOpenRouterVisionWithFinishReason(
       MATCHER_SYSTEM,
       attached.map((row) => row.image),
       userText,
       {
         model: CAROUSEL_IMAGE_MATCHER_MODEL,
         temperature: 0,
-        maxTokens: 8192,
+        maxTokens: CAROUSEL_IMAGE_MATCHER_MAX_TOKENS,
         timeout: 45_000,
+        responseFormat: { type: 'json_object' },
+        tag: CAROUSEL_IMAGE_MATCHER_TAG,
       },
     )
+    if (completion.finishReason === 'length') {
+      throw new Error(`matcher hit the token cap (${CAROUSEL_IMAGE_MATCHER_MAX_TOKENS}) before finishing its JSON`)
+    }
+    const raw = completion.content
     const parsed = responseSchema.safeParse(parseAIResponse(raw))
-    if (!parsed.success) throw new Error('matcher returned invalid JSON')
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0]
+      const where = issue ? `${issue.path.join('.') || '(root)'}: ${issue.message}` : 'unparseable'
+      throw new Error(`matcher returned invalid JSON — ${where}; reply began "${raw.trim().slice(0, 120).replace(/\s+/g, ' ')}"`)
+    }
 
     const validSlides = new Set(slides.map((slide) => slide.position))
     const analyses: CarouselImageAnalysis[] = []

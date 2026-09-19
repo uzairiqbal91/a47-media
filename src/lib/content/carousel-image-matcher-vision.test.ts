@@ -7,6 +7,13 @@ vi.mock('@/lib/ai/openrouter', async (orig) => {
   return {
     ...actual,
     callOpenRouterVision: (...args: unknown[]) => visionMock(...args),
+    // The matcher reads the finish reason (ENG-757); the mock answers the same content, `stop`.
+    callOpenRouterVisionWithFinishReason: async (...args: unknown[]) => {
+      const content = await visionMock(...args)
+      return typeof content === 'object' && content !== null && 'content' in (content as object)
+        ? content
+        : { content, finishReason: 'stop', model: 'stub' }
+    },
   }
 })
 vi.mock('@/lib/content/source-photo-validation', () => ({
@@ -141,6 +148,38 @@ describe('matchCarouselImages vision boundary', () => {
     expect(result.status).toBe('matched')
     expect(result.analyses[0].depictsIdentifiablePeople).toBe(true)
     expect(result.assignments).toEqual([])
+  })
+
+  it('ENG-757: a reply cut at the token cap is named as such, and invalid JSON says where and how the reply began', async () => {
+    visionMock.mockResolvedValueOnce({ content: '{"candidates":[{"candidate_index":0,"visual_sum', finishReason: 'length', model: 'stub' })
+    const cut = await matchCarouselImages(
+      [{ position: 1, headline: 'Court ruling' }],
+      [{ id: 'court', imageUrl: 'https://cdn/court.jpg', sourceUrl: 'https://news/court' }],
+      [],
+    )
+    expect(cut.status).toBe('vision_unavailable')
+    expect(cut.error).toMatch(/token cap \(8192\)/)
+
+    visionMock.mockResolvedValueOnce('Sure! Here is my analysis of the candidates in prose.')
+    const prose = await matchCarouselImages(
+      [{ position: 1, headline: 'Court ruling' }],
+      [{ id: 'court', imageUrl: 'https://cdn/court.jpg', sourceUrl: 'https://news/court' }],
+      [],
+    )
+    expect(prose.status).toBe('vision_unavailable')
+    expect(prose.error).toMatch(/invalid JSON — .*reply began "Sure! Here is my analysis/)
+  })
+
+  it('ENG-757: the call is JSON-mode and tagged so the ledger can see it', async () => {
+    visionMock.mockResolvedValueOnce(JSON.stringify({ candidates: [] }))
+    await matchCarouselImages(
+      [{ position: 1, headline: 'Court ruling' }],
+      [{ id: 'court', imageUrl: 'https://cdn/court.jpg', sourceUrl: 'https://news/court' }],
+      [],
+    )
+    const options = visionMock.mock.calls.at(-1)?.[3] as { tag?: string; responseFormat?: { type: string } }
+    expect(options.tag).toBe('carousel.image-matcher')
+    expect(options.responseFormat).toEqual({ type: 'json_object' })
   })
 
   it('names vision failure instead of fabricating semantic scores', async () => {
