@@ -5,6 +5,7 @@ import {
   resolveArchetypeRenderTheme,
 } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
+import { readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
 import sharp from 'sharp'
 import { generateGraphicImage, type GraphicModel } from '@/lib/ai/generate-graphic-image'
 import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure } from '@/lib/content/generated-figure-check'
@@ -148,6 +149,8 @@ export interface HtmlCarouselContext {
   adHocStyleReferenceUrls: string[]
   /** Per-slide subject/event contract (ENG-409), available to search, matching, render and audit. */
   subjectRequirements: CarouselSubjectRequirement[]
+  /** ENG-757 — the operator's real-photos ask off the run's intent; absent = today's rules. */
+  photoPolicy?: CarouselPhotoPolicy
   /** Durable per-position photo decision the exports replay instead of re-deriving. */
   semanticAssignments: CarouselSemanticAssignmentRecord[]
   /**
@@ -493,6 +496,39 @@ export function buildAiImagePrompt(params: {
   ].filter(Boolean).join('\n')
 }
 
+/**
+ * ENG-757 — when the matcher is unavailable and the operator asked for real photos: one verified
+ * source photo per story slide, in source order, each used once, skipping named-person slides (an
+ * unconfirmed photo of a person is exactly what the gate exists to refuse). The scores are the
+ * honest zeros of an unmeasured match; `resolveRealAsset(…, true)` names the fallback on the slide.
+ */
+export function sourceOrderAssignments(params: {
+  slides: CarouselImageMatchSlide[]
+  candidates: CarouselImageCandidate[]
+  requirements: CarouselSubjectRequirement[]
+}): CarouselImageAssignment[] {
+  const requirementByPosition = new Map(params.requirements.map((requirement) => [requirement.position, requirement]))
+  const assignments: CarouselImageAssignment[] = []
+  let next = 0
+  for (const slide of params.slides) {
+    if (next >= params.candidates.length) break
+    if (requirementByPosition.get(slide.position)?.kind === 'named_person') continue
+    const candidate = params.candidates[next++]
+    assignments.push({
+      slidePosition: slide.position,
+      candidateId: candidate.id,
+      candidate,
+      semanticRelevance: 0,
+      entityMatch: 0,
+      sameEvent: false,
+      totalScore: 0,
+      rationale: 'Vision matching was unavailable; the operator asked for real photos, so verified source order was kept.',
+      reasonCodes: ['source_order_fallback'],
+    })
+  }
+  return assignments
+}
+
 export function unresolvedCarouselPhotoReason(params: {
   matcherStatus: 'matched' | 'vision_unavailable'
   candidateCount: number
@@ -563,12 +599,15 @@ export function buildAiReferencePayload(params: {
 export function selectContentReferenceUrls(params: {
   match: Pick<CarouselImageMatchResult, 'analyses' | 'scores' | 'gateResults'>
   candidates: CarouselImageCandidate[]
+  /** ENG-757 — the operator asked for the real people: a gate-passed photo of them may ground the slide. */
+  allowPeople?: boolean
 }): Map<number, string[]> {
   const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
   const personFree = new Set(
     params.match.analyses
       .filter((analysis) =>
-        !analysis.depictsIdentifiablePeople && personLikeNames(analysis.entities).length === 0,
+        params.allowPeople === true
+        || (!analysis.depictsIdentifiablePeople && personLikeNames(analysis.entities).length === 0),
       )
       .map((analysis) => analysis.candidateId),
   )
@@ -629,6 +668,8 @@ export async function resolveAiAsset(params: {
   protectedPersonNames?: string[]
   /** ENG-720 — the slide's subject requirement kind; `named_person` turns the figure ban and check on. */
   subjectKind?: CarouselSubjectKind
+  /** ENG-757 — the operator asked for the real people; the figure ban and check stand down. */
+  allowRealPeople?: boolean
   fallbackReason: CarouselRenderSlide['asset']['reasonCode']
   /** Size of the researched photo pool when this slide fell through to generation. */
   candidateCount: number
@@ -643,7 +684,11 @@ export async function resolveAiAsset(params: {
 }): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>> {
   // ENG-720 — the condition, decided once: the requirement kind says so, or a name was given.
   const names = (params.protectedPersonNames ?? []).filter(Boolean)
-  const namedPersonSlide = params.subjectKind === 'named_person' || names.length > 0
+  // ENG-757 — `allowRealPeople` lifts the figure ban and the figure check on a named-person slide;
+  // the subject gate that decides which PHOTOS pass is untouched.
+  const namedPersonSlide = params.allowRealPeople === true
+    ? false
+    : params.subjectKind === 'named_person' || names.length > 0
   const subjectKind = params.subjectKind ?? (names.length ? 'named_person' : undefined)
   const prompt = buildAiImagePrompt({ ...params, protectedPersonNames: names, namedPersonSlide })
   const startedAt = Date.now()
@@ -907,6 +952,10 @@ export async function loadHtmlCarouselContext(
     withImageBranding: true,
     ...(adHocReferences.length > 0 ? { adHocReferences } : {}),
   })
+  // ENG-757 — read through `readFormatIntent`, which clamps the client-writable metadata and keeps
+  // the field carousel-only; the graphic path reads its shape the same way.
+  const photoPolicy = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)?.photoPolicy
+  const allowRealPeople = photoPolicy === 'real_photos_with_people'
   const baseTheme = resolveCarouselTheme(brand)
   // ─── An attachment silences the saved LOOK, but not the saved SKELETON ───
   //
@@ -1154,6 +1203,7 @@ export async function loadHtmlCarouselContext(
           )
         : [],
       subjectRequirements,
+      ...(photoPolicy ? { photoPolicy } : {}),
       semanticAssignments: persistedManifest.status === 'present' ? persistedManifest.assignments : [],
       input: {
         runId,
@@ -1230,7 +1280,22 @@ export async function loadHtmlCarouselContext(
     : initialMatch
   // Fail closed: an unavailable matcher must never approve candidates in source order. That path
   // admitted a Wikipedia circuit schematic after an unrelated publisher URL returned 403.
-  const assignments = imageMatch.status === 'matched' ? imageMatch.assignments : []
+  //
+  // ENG-757 — the one exception is the operator's own ask. Under `photo_policy` a deck whose matcher
+  // failed takes the VERIFIED sources' photos in source order (never the web-search rows — the
+  // schematic came from the wider pool), skipping any slide about a named person, whose photo the
+  // gate never confirmed. `resolveRealAsset(…, true)` stamps `vision_matcher_unavailable` +
+  // `source_order_fallback` on each such slide, so the review note is on the record.
+  const matcherUnavailable = imageMatch.status !== 'matched'
+  const assignments = imageMatch.status === 'matched'
+    ? imageMatch.assignments
+    : photoPolicy
+      ? sourceOrderAssignments({
+          slides: matchSlides,
+          candidates: verifiedCandidates,
+          requirements: subjectRequirements,
+        })
+      : []
   const assignmentByPosition = new Map(assignments.map((assignment) => [
     assignment.slidePosition,
     assignment,
@@ -1240,7 +1305,7 @@ export async function loadHtmlCarouselContext(
     const asset = await resolveRealAsset(
       assignment,
       imageMatch.model,
-      false,
+      matcherUnavailable,
     )
     if (asset) realAssetsByPosition.set(assignment.slidePosition, asset)
   }))
@@ -1264,6 +1329,7 @@ export async function loadHtmlCarouselContext(
   const contentReferencesByPosition = selectContentReferenceUrls({
     match: imageMatch,
     candidates: realImageCandidates,
+    allowPeople: allowRealPeople,
   })
 
   // ENG-722 — the stage's plan, taken now (after the matcher and the photo fetches, which have
@@ -1297,6 +1363,7 @@ export async function loadHtmlCarouselContext(
       // the model would be asking it to invent the face we just refused to approximate.
       protectedPersonNames: personLikeNames(requirement?.protectedEntities ?? []),
       subjectKind: requirement?.kind,
+      allowRealPeople,
       // Never on a named-person slide: the only researched photo worth grounding on there would be
       // of the person, and that is a likeness the model must not be asked to reproduce.
       contentReferenceUrls: requirement?.kind === 'named_person'

@@ -43,6 +43,8 @@ import {
   isGraphicAspectRatio,
   DEFAULT_GRAPHIC_ASPECT_RATIO,
   DEFAULT_CAROUSEL_RENDER_METHOD,
+  carouselRenderMethodForPhotoPolicy,
+  isCarouselPhotoPolicy,
   type FormatIntent,
 } from '@/lib/content/format-intent'
 import { queueCarouselSeedreamImageEdit } from '@/lib/ai/seedream-image-edit-jobs'
@@ -1806,8 +1808,13 @@ async function executeGenerateFullPipeline(
     : undefined
   const carouselStyleMismatchAcknowledged = args.acknowledge_style_count_mismatch === true
   // Keep the legacy executor aligned with the durable workflow executor and the render UI.
+  // ENG-757 — a real-photos ask (carousel only) renders on the layered path, the one that places
+  // the photo's own pixels; every other carousel keeps the AI whole-slide default.
+  const photoPolicy = modality === 'carousel' && isCarouselPhotoPolicy(args.photo_policy)
+    ? args.photo_policy
+    : undefined
   const carouselRenderMethod = isCarouselRenderedModality(modality)
-    ? DEFAULT_CAROUSEL_RENDER_METHOD
+    ? carouselRenderMethodForPhotoPolicy(photoPolicy)
     : undefined
   // ENG-708 — mirrors the durable handler: the Graphic's shape rides the intent.
   const aspectRatio = modality === 'image'
@@ -1944,6 +1951,7 @@ async function executeGenerateFullPipeline(
         : {}),
       ...(endCard ? { endCard: true as const } : {}),
       ...(carouselRenderMethod ? { carouselRenderMethod } : {}),
+      ...(photoPolicy ? { photoPolicy } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }

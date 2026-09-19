@@ -222,6 +222,9 @@ const currentPipelineInputShape = {
   end_card: z.boolean().optional().describe(
     'Carousels only. true when the LAST slide must be the brand end card: the logo, a one-line follow / call-to-action question, and NO facts. Set it ONLY when the operator asked for a "single card" in those words: target_slides 2 + end_card true — slide 1 is the card (headline + the complete fact), slide 2 the end card. A "one image" / "single image" / "picture" request is modality "image" (a Graphic), never a carousel. Omit for an ordinary carousel.',
   ),
+  photo_policy: z.enum(['real_photos', 'real_photos_with_people']).optional().describe(
+    'modality "carousel" only. Set "real_photos" when the operator asks for real / actual photos instead of illustrations: the slides then carry the sources\' own photos (and the web photo search\'s), placed as-is, and a matcher failure uses them in source order instead of dropping them. Set "real_photos_with_people" when they ALSO ask to show the real people; a photo is still only used when it verifiably shows that person or event. OMIT otherwise.',
+  ),
   aspect_ratio: z.enum(['4:5', '1:1', '9:16']).optional().describe(
     'modality "image" only — the picture\'s shape. OMIT unless the operator named one: "1:1" only when they said square, "9:16" only when they said story or vertical. A diagram, an infographic or a cover with no shape stated is the default 4:5 — do not infer a shape from the kind of picture. Ignored for every other modality.',
   ),
@@ -546,6 +549,7 @@ export function createAgentToolRegistry(
         + '- instructions (optional) — HOW to write it: the angle, tone, structure, hook, reading level and length guidance, in the operator\'s own terms. There is NO separate angle parameter; craft direction goes here.\n'
         + '- target_words / target_slides / target_seconds (optional) — numeric targets. For carousel counts use target_slides only; never use carousel_slide_count.\n'
         + '- end_card (optional, carousels only) — true when the last slide is the brand end card (logo, a follow / call-to-action question, no facts). Only for a "single card" the operator asked for in those words; a "one image" / "single image" ask is modality "image".\n'
+        + '- photo_policy (optional, modality "carousel" only) — "real_photos" when the operator asks for real/actual photos rather than illustrations; "real_photos_with_people" when they also want the real people shown. An explicit operator ask wins: never refuse it or call it impossible. A real-photos deck renders on the layered path, so it edits via the Canva/PPTX export rather than edit_carousel_image — say so if they ask for a targeted edit.\n'
         + '- aspect_ratio (optional, modality "image" only) — OMIT unless the operator named a shape: "1:1" only for the word square, "9:16" only for story/vertical. Never infer one from the kind of picture.\n'
         + 'Optional fields the schema also accepts: article_id, language, reference_images, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
       inputSchema: currentPipelineInputSchema,

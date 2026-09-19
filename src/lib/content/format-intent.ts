@@ -51,6 +51,16 @@ export type CarouselFidelityMode = 'exact_reference' | 'brand_adapted'
 export type CarouselRenderMethod = 'html_css' | 'ai_reference'
 export const DEFAULT_CAROUSEL_RENDER_METHOD: CarouselRenderMethod = 'ai_reference'
 
+export const CAROUSEL_PHOTO_POLICIES = ['real_photos', 'real_photos_with_people'] as const
+export type CarouselPhotoPolicy = (typeof CAROUSEL_PHOTO_POLICIES)[number]
+export function isCarouselPhotoPolicy(v: unknown): v is CarouselPhotoPolicy {
+  return typeof v === 'string' && (CAROUSEL_PHOTO_POLICIES as readonly string[]).includes(v)
+}
+/** A real-photos ask renders on the layered path, the one that places the photo's own pixels. */
+export function carouselRenderMethodForPhotoPolicy(policy: CarouselPhotoPolicy | undefined): CarouselRenderMethod {
+  return policy ? 'html_css' : DEFAULT_CAROUSEL_RENDER_METHOD
+}
+
 export function isCarouselFidelityMode(value: unknown): value is CarouselFidelityMode {
   return value === 'exact_reference' || value === 'brand_adapted'
 }
@@ -131,6 +141,14 @@ export interface FormatIntent {
   carouselStyleMismatchAcknowledged?: boolean
   /** Pixel-production strategy. Omitted resolves downstream to the AI whole-slide default. */
   carouselRenderMethod?: CarouselRenderMethod
+  /**
+   * ENG-757 — the operator asked for REAL photos on the slides (carousel only). `real_photos`
+   * places the sources' own photos (the layered renderer) and, when the photo matcher is down,
+   * uses them in source order instead of dropping them; `real_photos_with_people` also lets a
+   * generated slide about a named person show a figure and keeps people in the reference pool.
+   * Absent = today's behaviour. The subject gate (right person / right event) is never bypassed.
+   */
+  photoPolicy?: CarouselPhotoPolicy
   /** ENG-708 — the requested picture shape. Graphic (`modality: 'image'`) only. */
   aspectRatio?: GraphicAspectRatio
   /** Explicit whole-slide AI provider. Omitted preserves the renderer's automatic choice. */
@@ -349,6 +367,7 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
     carouselImageModel,
   )
   const aspectRatio = isGraphicAspectRatio(raw.aspectRatio) ? raw.aspectRatio : undefined
+  const photoPolicy = isCarouselPhotoPolicy(raw.photoPolicy) ? raw.photoPolicy : undefined
   return {
     modality: raw.modality,
     description,
@@ -363,6 +382,7 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
     ...(raw.modality === 'carousel' && endCard ? { endCard: true } : {}),
     ...(raw.modality === 'carousel' && carouselRenderMethod ? { carouselRenderMethod } : {}),
     ...(raw.modality === 'carousel' && carouselImageModel ? { carouselImageModel } : {}),
+    ...(raw.modality === 'carousel' && photoPolicy ? { photoPolicy } : {}),
     ...(raw.modality === 'image' && aspectRatio ? { aspectRatio } : {}),
     ...(seconds ? { seconds } : {}),
   }

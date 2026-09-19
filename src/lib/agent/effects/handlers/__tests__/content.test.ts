@@ -422,6 +422,39 @@ describe('content effect handlers', () => {
     })
   })
 
+  it('ENG-757: a real-photos ask renders on the layered path and the policy rides the intent; a Graphic never takes it', async () => {
+    const caps = capabilities()
+    const api = effects({})
+    const handlers = createContentEffectHandlers(caps)
+
+    await handlers.generate_full_pipeline!(context('generate_full_pipeline', 'prepare', {
+      article_id: 'article-1',
+      lens_id: 'lens-1',
+      format_spec_id: 'carousel-id',
+      modality: 'carousel',
+      format_description: 'A carousel with the real photos from the sources',
+      photo_policy: 'real_photos_with_people',
+    }, api))
+    expect(vi.mocked(caps.prepare).mock.calls.at(-1)?.[0].formatIntent).toEqual({
+      modality: 'carousel',
+      description: 'A carousel with the real photos from the sources',
+      carouselRenderMethod: 'html_css',
+      photoPolicy: 'real_photos_with_people',
+    })
+
+    await handlers.generate_full_pipeline!(context('generate_full_pipeline', 'prepare', {
+      article_id: 'article-1',
+      lens_id: 'lens-1',
+      format_spec_id: 'carousel-id',
+      modality: 'image',
+      format_description: 'One graphic',
+      photo_policy: 'real_photos',
+    }, api))
+    const graphicIntent = vi.mocked(caps.prepare).mock.calls.at(-1)?.[0].formatIntent as Record<string, unknown>
+    expect(graphicIntent.photoPolicy).toBeUndefined()
+    expect(graphicIntent.carouselRenderMethod).toBe('ai_reference')
+  })
+
   it('lets an explicit posture win without reading workspace defaults', async () => {
     const from = vi.fn(() => { throw new Error('workspace defaults must not be read') })
     await expect(resolveResearchPosture(
