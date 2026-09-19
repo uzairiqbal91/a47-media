@@ -241,6 +241,21 @@ describe('VoiceLibrary', () => {
     expect(onChanged).toHaveBeenCalledTimes(1)
   })
 
+  it('cancels a pending preview refresh when Voiceover becomes inactive', async () => {
+    let finishRefresh!: (result: { ok: boolean; voices: StudioClonedVoice[] }) => void
+    const onChanged = vi.fn(() => new Promise<{ ok: boolean; voices: StudioClonedVoice[] }>(resolve => { finishRefresh = resolve }))
+    const view = renderLibrary([clone()], { onChanged })
+    await userEvent.click(screen.getByRole('button', { name: /play maya sample/i }))
+    act(() => audioInstances[0].onerror?.())
+    expect(onChanged).toHaveBeenCalledOnce()
+    view.rerender(<VoiceLibrary {...view.props} active={false} />)
+    await act(async () => { finishRefresh({ ok: true, voices: [clone({ sampleUrl: 'https://signed.example/refreshed' })] }) })
+    view.rerender(<VoiceLibrary {...view.props} active />)
+    expect(play).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: /play maya sample/i })).toBeEnabled()
+    expect(screen.queryByText(/refreshing the preview/i)).not.toBeInTheDocument()
+  })
+
   it.each([
     ['the same URL', [clone()]],
     ['a missing URL', [clone({ sampleUrl: null })]],

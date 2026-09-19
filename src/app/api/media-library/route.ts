@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
-import { mergeMediaItems, normalizeImage, normalizeVideo, normalizeVoice } from '@/lib/media-library/normalize'
+import { mergeMediaItems, normalizeImage, normalizeVideo, normalizeVoice, normalizeSoundScene } from '@/lib/media-library/normalize'
+import { AUDIO_SCENE_BUCKET } from '@/lib/ai/audio-scene-references'
+import { getAudioSceneFeature } from '@/lib/ai/audio-scene-feature'
 import { canonicalizeLibraryTimestamp, decodeCursor, encodeCursor, hasLibraryContinuation, parseMediaLibraryFilters } from '@/lib/media-library/query'
 import type { MediaLibraryItem, MediaMetadata, MediaType } from '@/lib/media-library/types'
 
-type SourceKind = 'image' | 'video' | 'avatar' | 'voice' | 'story-voice' | 'reel-voice'
+type SourceKind = 'image' | 'video' | 'avatar' | 'voice' | 'sound-scene' | 'story-voice' | 'reel-voice'
 type Source = { type: MediaType; kind: SourceKind; query: any }
 
 function withCursor(query: any, type: MediaType, position: { createdAt: string; id: string } | undefined, newest: boolean, limit: number) {
@@ -60,6 +62,13 @@ export async function GET(request: NextRequest) {
       .neq('status', 'failed'))
   }
   if (active.includes('voice')) {
+    if (getAudioSceneFeature().soundScene) {
+      const service = await createServiceClient()
+      add('voice', 'sound-scene', service.from('audio_scene_generations')
+        .select('id,prompt,created_at,status,output_path,output_duration_sec,requested_duration_sec,credits_charged,credits_refunded,model')
+        .eq('publisher_id', user.id)
+        .eq('status', 'completed'))
+    }
     add('voice', 'voice', (supabase.from('ai_voice_generations' as never) as any)
       .select('id,input_text,created_at,status,storage_path,duration_sec,credits_refunded,model,voice_id,voice_label')
       .eq('publisher_id', user.id)
@@ -94,6 +103,14 @@ export async function GET(request: NextRequest) {
   const directVoiceRows = results.filter(({ source }) => source.kind === 'voice').flatMap(({ result }) => result.data ?? [])
   const voicePaths = directVoiceRows.map((row: any) => row.storage_path).filter(Boolean)
   const signedByPath = new Map<string, string>()
+  const sceneRows = results.filter(({ source }) => source.kind === 'sound-scene').flatMap(({ result }) => result.data ?? [])
+  const scenePaths = sceneRows.filter((row: { id: string; output_path?: string }) => row.output_path === `${user.id}/generations/${row.id}/output.mp3`).map((row: { output_path: string }) => row.output_path)
+  const signedScenesByPath = new Map<string, string>()
+  if (scenePaths.length) {
+    const service = await createServiceClient()
+    const { data, error } = await service.storage.from(AUDIO_SCENE_BUCKET).createSignedUrls(scenePaths, 3600)
+    if (!error) for (const item of data ?? []) if (item.path && item.signedUrl) signedScenesByPath.set(item.path, item.signedUrl)
+  }
   if (voicePaths.length) {
     const service = await createServiceClient()
     const { data } = await service.storage.from(AI_VOICE_BUCKET).createSignedUrls(voicePaths, 3600)
@@ -115,8 +132,11 @@ export async function GET(request: NextRequest) {
     if (source.kind === 'voice') {
       return normalizeVoice(row, itemMetadata, row.storage_path ? signedByPath.get(row.storage_path) ?? null : null)
     }
+    if (source.kind === 'sound-scene') {
+      return normalizeSoundScene(row, itemMetadata, signedScenesByPath.get(row.output_path) ?? null)
+    }
     if (source.kind === 'story-voice') {
-      return normalizeVoice({
+      return { ...normalizeVoice({
         id: row.id,
         input_text: row.script_text ?? 'Story narration',
         created_at: row.created_at,
@@ -124,9 +144,9 @@ export async function GET(request: NextRequest) {
         duration_sec: null,
         credits_refunded: false,
         model: 'Story Studio narration',
-      }, itemMetadata, row.narration_audio_url)
+      }, itemMetadata, row.narration_audio_url), audioSourceKind: 'story-voice' as const }
     }
-    return normalizeVoice({
+    return { ...normalizeVoice({
       id: row.id,
       input_text: row.script ?? 'Reel voiceover',
       created_at: row.created_at,
@@ -136,7 +156,7 @@ export async function GET(request: NextRequest) {
       model: 'Reels voiceover',
     }, itemMetadata, row.voice_audio_path
       ? supabase.storage.from('ai_videos').getPublicUrl(row.voice_audio_path).data.publicUrl
-      : null)
+      : null), audioSourceKind: 'reel-voice' as const }
   }))
 
   const matchingItems = normalizedItems
@@ -165,5 +185,5 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({
     items,
     nextCursor: hasMore ? encodeCursor({ v: 1, positions, fingerprint: filters.fingerprint }) : null,
-  })
+  }, { headers: { 'Cache-Control': 'private, no-store' } })
 }

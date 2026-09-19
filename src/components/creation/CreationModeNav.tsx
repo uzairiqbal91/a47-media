@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 const MODES = [
   { label: 'Image', href: '/dashboard/ai-images' },
   { label: 'Video', href: '/dashboard/ai-videos' },
-  { label: 'Voice', href: '/dashboard/ai-voice' },
+  { label: 'Audio', href: '/dashboard/ai-audio' },
 ] as const
 
 export function CreationModeNav() {

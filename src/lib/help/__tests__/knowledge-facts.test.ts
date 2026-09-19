@@ -20,6 +20,8 @@ import {
   renderImageAutoMode,
   renderVoiceModels,
   renderVoiceCosts,
+  renderAudioSceneCapabilities,
+  renderAudioSceneCosts,
   renderNewAccountBalance,
   renderNav,
   knownRoutes,
@@ -198,7 +200,28 @@ describe('renderImageAutoMode — plain-language configuration guidance', () => 
   })
 })
 
-describe('AI Voice facts — derived from the model registry', () => {
+describe('Audio Studio facts — derived from the model registry', () => {
+  it('describes the supported Sound Scene timing windows', () => {
+    const out = renderAudioSceneCapabilities()
+
+    expect(out).toMatch(/Seed Audio 1\.0/i)
+    expect(out).toMatch(/3,000 characters/i)
+    expect(out).toMatch(/5.?120 seconds/i)
+    expect(out).toMatch(/15, 30, 60, 90, 120/i)
+    expect(out).toMatch(/up to 3 compatible audio references/i)
+    expect(out).toMatch(/30 seconds/i)
+    expect(out).toMatch(/10 MB/i)
+    expect(out).toMatch(/MP3/i)
+    expect(out).toMatch(/speech rate.*loudness.*pitch/i)
+    expect(out).toMatch(/one PNG, JPEG, or WebP image/i)
+    expect(out).toMatch(/timing.*100.?millisecond.*windows/i)
+  })
+
+  it('explains duration billing independently of voiceover character billing', () => {
+    expect(renderAudioSceneCosts()).toContain('1 credit per started 30 seconds of requested duration')
+    expect(renderAudioSceneCosts()).toContain('31 seconds cost 2 credits')
+    expect(renderVoiceCosts()).toContain('characters per credit')
+  })
   it('lists every selectable model and voice', () => {
     const out = renderVoiceModels()
     for (const model of Object.values(AI_VOICE_MODELS).filter((model) => model.available)) {

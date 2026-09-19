@@ -18,6 +18,7 @@ const POLL_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000] as const
 const PREVIEW_EVENT = 'a47:voice-preview'
 
 export interface VoiceLibraryProps {
+  active?: boolean
   voices: StudioClonedVoice[]
   pendingClones: Array<{ id: string; name: string }>
   availableCredits?: number | null
@@ -86,17 +87,20 @@ function needsClonePolling(voice: StudioClonedVoice) {
 }
 
 function PendingClonePoller({
+  active,
   id,
   cycle,
   onPoll,
   onExhausted,
 }: {
+  active: boolean
   id: string
   cycle: number
   onPoll(id: string): Promise<void>
   onExhausted(id: string, exhausted: boolean): void
 }) {
   useEffect(() => {
+    if (!active) return
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | null = null
     let attempt = 0
@@ -149,7 +153,7 @@ function PendingClonePoller({
       clearTimer()
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [cycle, id, onExhausted, onPoll])
+  }, [active, cycle, id, onExhausted, onPoll])
   return null
 }
 
@@ -158,6 +162,7 @@ function revokeIfObjectUrl(url: string | null) {
 }
 
 export function VoiceLibrary({
+  active = true,
   voices,
   pendingClones,
   availableCredits = null,
@@ -248,6 +253,13 @@ export function VoiceLibrary({
       releaseAudio()
     }
   }, [releaseAudio])
+
+  useEffect(() => {
+    if (!active) {
+      releaseAudio()
+      setPreviewError(null)
+    }
+  }, [active, releaseAudio])
 
   const trackedIds = useMemo(() => {
     const ids = new Set(localVoices
@@ -343,6 +355,7 @@ export function VoiceLibrary({
   }, [onChanged, releaseAudio])
 
   const togglePreview = (voice: StudioClonedVoice) => {
+    if (!active) return
     setPreviewError(null)
     if (playingId === voice.id) {
       releaseAudio()
@@ -448,6 +461,7 @@ export function VoiceLibrary({
     <section aria-labelledby="my-voices-heading" className="min-w-0 space-y-3 overflow-x-hidden">
       {trackedIds.map((id) => (
         <PendingClonePoller
+          active={active}
           key={id}
           id={id}
           cycle={pollCycles[id] ?? 0}

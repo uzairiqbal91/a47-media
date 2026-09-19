@@ -38,8 +38,8 @@ const MODES: Array<{
   },
   {
     mode: 'voice',
-    label: 'Voice',
-    description: 'Create natural speech from a script.',
+    label: 'Audio',
+    description: 'Create sound scenes and voiceovers.',
     icon: Mic,
     previewSrc: '/inspiration/images/floral-portrait.webp',
   },
@@ -48,15 +48,15 @@ const MODES: Array<{
 const STUDIO_ROUTES: Record<CreatorMode, string> = {
   image: '/dashboard/ai-images',
   video: '/dashboard/ai-videos',
-  voice: '/dashboard/ai-voice',
+  voice: '/dashboard/ai-audio',
 }
 
-function draftFor(mode: CreatorMode, prompt: string): OnboardingDraft {
-  if (mode === 'voice') return { mode, script: prompt }
+function draftFor(mode: CreatorMode, prompt: string, soundSceneEnabled: boolean): OnboardingDraft {
+  if (mode === 'voice') return soundSceneEnabled ? { mode: 'sound-scene', prompt } : { mode: 'voice', script: prompt }
   return { mode, prompt }
 }
 
-export function CreatorOnboarding() {
+export function CreatorOnboarding({ soundSceneEnabled = false }: { soundSceneEnabled?: boolean }) {
   const router = useRouter()
   const [mode, setMode] = useState<CreatorMode | null>(null)
   const [step, setStep] = useState(1)
@@ -82,7 +82,7 @@ export function CreatorOnboarding() {
     setIsSubmitting(true)
     try {
       await completeCreatorOnboarding(mode)
-      saveCreationPrefill(draftFor(mode, prompt))
+      saveCreationPrefill(draftFor(mode, prompt, soundSceneEnabled))
       router.replace(STUDIO_ROUTES[mode])
     } catch {
       setError('We could not save your choice. Please try again.')
@@ -90,7 +90,7 @@ export function CreatorOnboarding() {
     }
   }
 
-  const promptLabel = mode === 'voice' ? 'Write your voiceover script' : `Describe your ${mode}`
+  const promptLabel = mode === 'voice' ? (soundSceneEnabled ? 'Describe your sound scene' : 'Write your voiceover script') : `Describe your ${mode}`
 
   return (
     <main className="theme-creator min-h-screen bg-background px-5 py-5 sm:px-8 lg:flex lg:items-center lg:justify-center lg:px-12 lg:py-10">
@@ -120,7 +120,7 @@ export function CreatorOnboarding() {
             id="onboarding-title"
             className="mt-8 !font-display text-[2.5rem] font-medium leading-[1.05] tracking-[-0.035em] text-foreground sm:text-5xl md:mt-3 md:!font-sans md:text-4xl md:font-medium"
           >
-            {step === 1 ? 'What would you like to create?' : `Start with ${mode}`}
+            {step === 1 ? 'What would you like to create?' : `Start with ${mode === 'voice' ? 'audio' : mode}`}
           </h1>
           <p className="mt-4 text-base leading-relaxed text-foreground sm:text-lg md:text-muted-foreground">
             {step === 1
@@ -174,7 +174,7 @@ export function CreatorOnboarding() {
                           {label}
                         </span>
                         <span className="mt-1 block text-sm text-muted-foreground">
-                          {description}
+                          {option === 'voice' && !soundSceneEnabled ? 'Create natural speech from a script.' : description}
                         </span>
                       </span>
                       <span

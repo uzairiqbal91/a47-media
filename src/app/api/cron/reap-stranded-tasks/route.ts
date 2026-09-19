@@ -31,6 +31,8 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
+import { dispatchAudioSceneGeneration } from '@/lib/ai/audio-scene-dispatch'
+import { settleFailedAudioSceneGeneration } from '@/lib/ai/process-audio-scene'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
 import { refundImageCredits } from '@/lib/credits/refund-image-credits'
 import { IMAGE_CREDITS_PER_IMAGE } from '@/lib/ai/ai-image-models'
@@ -255,6 +257,62 @@ export async function GET(request: NextRequest) {
 
   const client = await createServiceClient()
   const cutoff = new Date(Date.now() - STRANDED_AFTER_MS).toISOString()
+  let audioScenesDispatched = 0
+  let audioScenesAlerted = 0
+  let audioScenesRefunded = 0
+  let audioSceneRecoveryFailed = false
+  try {
+    const { data: unsettled, error } = await client.from('audio_scene_generations')
+      .select('id').eq('status', 'failed').eq('credits_refunded', false)
+      .order('updated_at', { ascending: true }).order('id', { ascending: true }).limit(25)
+    if (error) throw new Error('refund read')
+    for (const row of unsettled ?? []) {
+      if (Date.now() >= cronDeadlineMs - 12_000) break
+      try {
+        const result = await settleFailedAudioSceneGeneration(row.id)
+        if (result.status === 'failed' && result.refunded) audioScenesRefunded += 1
+      } catch {
+        audioSceneRecoveryFailed = true
+        console.error('[audio-scene] refund settlement deferred', { generationId: row.id })
+      }
+    }
+  } catch {
+    audioSceneRecoveryFailed = true
+    console.error('[audio-scene] refund settlement sweep unavailable')
+  }
+  try {
+    const audioCutoff = new Date(Date.now() - 15 * 60_000).toISOString()
+    const { data: alerts, error: alertError } = await client.rpc('claim_stale_audio_scene_indeterminate_alerts', {
+      p_stale_before: audioCutoff, p_limit: 25,
+    })
+    if (alertError) throw new Error('alert claim')
+    for (const row of alerts ?? []) {
+      console.error('[audio-scene] outcome requires reconciliation', {
+        generationId: row.id, providerRequestId: row.provider_request_id,
+        ageMs: Math.max(0, Date.now() - Date.parse(row.updated_at)), status: 'indeterminate',
+      })
+      audioScenesAlerted += 1
+    }
+    const { data: queued, error: queuedError } = await client.from('audio_scene_generations')
+      .select('id').eq('status', 'queued').lt('updated_at', audioCutoff)
+      .order('updated_at', { ascending: true }).order('id', { ascending: true }).limit(5)
+    if (queuedError) throw new Error('queued read')
+    // Reserve most of the tick for the existing billing/cleanup sweeps. Enqueue itself is bounded.
+    const dispatchDeadline = Math.min(Date.now() + 15_000, cronDeadlineMs - 12_000)
+    for (const row of queued ?? []) {
+      if (Date.now() >= dispatchDeadline) break
+      try {
+        const dispatched = await dispatchAudioSceneGeneration(client, row.id)
+        if (dispatched.started) audioScenesDispatched += 1
+      } catch {
+        audioSceneRecoveryFailed = true
+        console.error('[audio-scene] queued dispatch deferred', { generationId: row.id })
+      }
+    }
+  } catch {
+    audioSceneRecoveryFailed = true
+    console.error('[audio-scene] recovery sweep unavailable')
+  }
 
   /**
    * There is deliberately NO agent-task sweep here any more (ENG-427, 2026-08-27).
@@ -820,9 +878,12 @@ export async function GET(request: NextRequest) {
   // ever report zero is the same lie in a different shape, and a consumer reading it should break
   // loudly rather than quietly read calm.
   return NextResponse.json({
-    ok: !staleRunsError,
+    ok: !staleRunsError && !audioSceneRecoveryFailed,
     ...(staleRunsError ? { error: staleRunsError.message } : {}),
     reaped: {
+      audioScenesDispatched,
+      audioScenesAlerted,
+      audioScenesRefunded,
       runsFailed,
       runsCompleted,
       voiceRefunded,

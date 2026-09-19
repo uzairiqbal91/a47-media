@@ -21,16 +21,35 @@ type CreatorMode = 'image' | 'video' | 'voice'
 const STUDIO_ROUTES: Record<CreatorMode, string> = {
   image: '/dashboard/ai-images',
   video: '/dashboard/ai-videos',
-  voice: '/dashboard/ai-voice',
+  voice: '/dashboard/ai-audio',
 }
 
 const MODE_OPTIONS = [
   { mode: 'image' as const, label: 'Image', icon: ImageIcon },
   { mode: 'video' as const, label: 'Video', icon: Video },
-  { mode: 'voice' as const, label: 'Voice', icon: Mic2 },
+  { mode: 'voice' as const, label: 'Audio', icon: Mic2 },
 ]
 
-export function DashboardCreatorHome() {
+function scatterAudioInspirations(items: readonly InspirationItem[]): InspirationItem[] {
+  const visualItems = items.filter((item) => item.type !== 'audio')
+  const audioItems = items.filter((item) => item.type === 'audio')
+  if (audioItems.length === 0) return [...visualItems]
+
+  const visualInterval = Math.ceil(visualItems.length / audioItems.length)
+  const scattered: InspirationItem[] = []
+  visualItems.forEach((item, index) => {
+    scattered.push(item)
+    if ((index + 1) % visualInterval === 0) {
+      const audioItem = audioItems.shift()
+      if (audioItem) scattered.push(audioItem)
+    }
+  })
+  return [...scattered, ...audioItems]
+}
+
+const scatteredInspirationCatalog = scatterAudioInspirations(inspirationCatalog)
+
+export function DashboardCreatorHome({ soundSceneEnabled = false, soundSceneTimingEnabled = false }: { soundSceneEnabled?: boolean; soundSceneTimingEnabled?: boolean }) {
   const router = useRouter()
   const [mode, setMode] = useState<CreatorMode>('image')
   const [modeMenuOpen, setModeMenuOpen] = useState(false)
@@ -38,15 +57,23 @@ export function DashboardCreatorHome() {
   const [selectedItem, setSelectedItem] = useState<InspirationItem | null>(null)
   const selectedMode = MODE_OPTIONS.find((option) => option.mode === mode) ?? MODE_OPTIONS[0]
   const SelectedModeIcon = selectedMode.icon
+  const inspirationItems = soundSceneEnabled && soundSceneTimingEnabled
+    ? scatteredInspirationCatalog
+    : inspirationCatalog.filter((item) => item.type !== 'audio')
 
   const createVariation = (variation: InspirationVariation) => {
+    if (variation.mode === 'sound-scene') {
+      saveCreationPrefill(variation)
+      router.push('/dashboard/ai-audio?mode=sound-scene')
+      return
+    }
     saveCreationPrefill({ mode: variation.mode, prompt: variation.prompt, referenceUrl: variation.referenceUrl })
     router.push(STUDIO_ROUTES[variation.mode])
   }
 
   const createQuick = () => {
     if (mode === 'voice') {
-      saveCreationPrefill({ mode: 'voice', script: prompt })
+      saveCreationPrefill(soundSceneEnabled ? { mode: 'sound-scene', prompt } : { mode: 'voice', script: prompt })
     } else {
       saveCreationPrefill({ mode, prompt })
     }
@@ -58,7 +85,7 @@ export function DashboardCreatorHome() {
       <CreatorPageHeader title="Home" />
 
       <section aria-label="Inspiration">
-        <InspirationGallery items={inspirationCatalog} onSelect={setSelectedItem} />
+        <InspirationGallery items={inspirationItems} onSelect={setSelectedItem} />
       </section>
 
       <section
@@ -110,16 +137,16 @@ export function DashboardCreatorHome() {
               id="quick-creator-prompt"
               value={prompt}
               onChange={(event) => setPrompt(event.target.value)}
-              placeholder={mode === 'voice' ? 'What should the voice say?' : `Describe a ${mode}...`}
+              placeholder={mode === 'voice' ? (soundSceneEnabled ? 'Describe your sound scene...' : 'Write your voiceover script...') : `Describe a ${mode}...`}
               className="h-11 min-w-0 flex-1 rounded-full border border-transparent bg-transparent px-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 sm:px-4"
             />
             <Button
               className="h-11 w-11 shrink-0 rounded-full p-0 sm:w-auto sm:px-5"
               onClick={createQuick}
-              aria-label={`Create ${mode}`}
+              aria-label={`Create ${mode === 'voice' ? 'audio' : mode}`}
             >
               <ArrowUp className="h-5 w-5 sm:hidden" aria-hidden="true" />
-              <span className="hidden sm:inline">Create {mode}</span>
+              <span className="hidden sm:inline">Create {mode === 'voice' ? 'audio' : mode}</span>
             </Button>
           </div>
         </div>
@@ -130,7 +157,7 @@ export function DashboardCreatorHome() {
         open={selectedItem !== null}
         onOpenChange={(open) => !open && setSelectedItem(null)}
         onCreate={createVariation}
-        onStartFromScratch={(nextMode) => router.push(STUDIO_ROUTES[nextMode])}
+        onStartFromScratch={(nextMode) => router.push(nextMode === 'sound-scene' ? '/dashboard/ai-audio?mode=sound-scene' : STUDIO_ROUTES[nextMode])}
       />
     </div>
   )

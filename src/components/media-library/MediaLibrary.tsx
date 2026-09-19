@@ -81,19 +81,20 @@ export function MediaLibrary() {
   const toggleFavorite = async (item: MediaLibraryItem) => {
     const original = item.isFavorite; setItems(previous => previous.map(candidate => candidate.key === item.key ? { ...candidate, isFavorite: !original } : candidate)); setError(null)
     try {
-      const response = await fetch(`/api/media-library/${item.type}/${item.id}/metadata`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ isFavorite: !original }) })
+      const response = await fetch(`/api/media-library/${item.type}/${item.id}/metadata`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ isFavorite: !original, audioSourceKind: item.audioSourceKind }) })
       if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(typeof body.error === 'string' ? body.error : 'Could not save favourite.') }
     } catch (reason) { setItems(previous => previous.map(candidate => candidate.key === item.key ? { ...candidate, isFavorite: original } : candidate)); setError(reason instanceof Error ? reason.message : 'Could not save favourite.') }
   }
   const clearFilters = () => { setDebouncedQuery(''); setFilters(initialFilters) }
   const updateMetadata = async (item: MediaLibraryItem, update: { title?: string; isFavorite?: boolean }) => {
-    const response = await fetch(`/api/media-library/${item.type}/${item.id}/metadata`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ displayName: update.title, isFavorite: update.isFavorite }) })
+    const response = await fetch(`/api/media-library/${item.type}/${item.id}/metadata`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ displayName: update.title, isFavorite: update.isFavorite, audioSourceKind: item.audioSourceKind }) })
     const body = await response.json().catch(() => ({})) as { error?: string; metadata?: { displayName?: string; isFavorite?: boolean } }
     if (!response.ok) throw new Error(body.error || 'Could not save metadata.')
     setItems(previous => previous.map(candidate => candidate.key === item.key ? { ...candidate, title: body.metadata?.displayName ?? update.title ?? candidate.title, isFavorite: body.metadata?.isFavorite ?? update.isFavorite ?? candidate.isFavorite } : candidate))
   }
   const deleteItem = async (item: MediaLibraryItem) => {
-    const response = await fetch(`/api/ai-${item.type === 'voice' ? 'voice' : `${item.type}s`}/${item.id}`, { method: 'DELETE' })
+    const endpoint = item.audioSourceKind === 'sound-scene' ? '/api/audio-scenes' : `/api/ai-${item.type === 'voice' ? 'voice' : `${item.type}s`}`
+    const response = await fetch(`${endpoint}/${item.id}`, { method: 'DELETE' })
     if (!response.ok) { const body = await response.json().catch(() => ({})) as { error?: string }; throw new Error(body.error || 'Could not delete creation.') }
     setItems(previous => previous.filter(candidate => candidate.key !== item.key)); setOpenKey(null)
   }
@@ -103,7 +104,11 @@ export function MediaLibrary() {
     setItems(previous => previous.map(candidate => candidate.key === item.key ? { ...candidate, status: 'cancelled', mediaUrl: null } : candidate))
   }
   const createWith = (item: MediaLibraryItem, mode: MediaLibraryItem['type'] = item.type) => {
-    if (mode === 'voice') { saveCreationPrefill({ mode: 'voice', script: item.prompt ?? '' }); router.push('/dashboard/ai-voice') }
+    if (mode === 'voice') {
+      const scene = item.audioSourceKind === 'sound-scene'
+      saveCreationPrefill(scene ? { mode: 'sound-scene', prompt: item.prompt ?? '' } : { mode: 'voice', script: item.prompt ?? '' })
+      router.push(`/dashboard/ai-audio?mode=${scene ? 'sound-scene' : 'voiceover'}`)
+    }
     else if (mode === 'video') {
       saveCreationPrefill({ mode, prompt: item.prompt ?? '', ...(item.type === 'image' && { sourceImageId: item.id }), ...(item.type === 'video' && { model: item.model ?? undefined, negativePrompt: item.negativePrompt ?? undefined, options: item.videoOptions ?? undefined }) })
       router.push('/dashboard/ai-videos')

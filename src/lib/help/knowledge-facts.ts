@@ -33,6 +33,14 @@ import {
   type ImageModelId,
 } from '@/lib/ai/ai-image-models'
 import { AI_VOICE_MODELS, calculateVoiceCreditCost } from '@/lib/ai/ai-voice-models'
+import {
+  AUDIO_SCENE_DURATION,
+  AUDIO_SCENE_MAX_PROMPT_CHARS,
+  AUDIO_SCENE_MAX_REFERENCES,
+  AUDIO_SCENE_MAX_REFERENCE_BYTES,
+  AUDIO_SCENE_MAX_REFERENCE_SECONDS,
+  calculateAudioSceneCredits,
+} from '@/lib/ai/audio-scene-model'
 import { accountMenuItems, navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 
@@ -279,7 +287,7 @@ export function renderImageAutoMode(): string {
 
 // ── Voice ─────────────────────────────────────────────────────────────────
 
-/** Selectable voice models and cost rules, derived from the same registry as Voice Studio. */
+/** Selectable voice models and cost rules, derived from the same registry as Audio Studio. */
 export function renderVoiceModels(): string {
   return Object.values(AI_VOICE_MODELS)
     .filter((model) => model.available)
@@ -297,9 +305,25 @@ export function renderVoiceCosts(): string {
       const rate = model.charsPerCredit
       if (rate === null) throw new Error(`Selectable voice model has no credit rate: ${model.id}`)
       const example = calculateVoiceCreditCost(model.id, rate)
-      return `- AI Voice (${model.name}): ${rate.toLocaleString()} characters per credit (${rate.toLocaleString()} characters cost ${example} ${example === 1 ? 'credit' : 'credits'})`
+      return `- Voiceover (${model.name}): ${rate.toLocaleString()} characters per credit (${rate.toLocaleString()} characters cost ${example} ${example === 1 ? 'credit' : 'credits'})`
     })
     .join('\n')
+}
+
+export function renderAudioSceneCapabilities(): string {
+  const maxReferenceMegabytes = AUDIO_SCENE_MAX_REFERENCE_BYTES / (1024 * 1024)
+  return [
+    `- Sound Scene (Seed Audio 1.0): Turn a direct brief into one mixed audio track with speech, ambience, and sound effects. Prompts can be up to ${AUDIO_SCENE_MAX_PROMPT_CHARS.toLocaleString()} characters.`,
+    `- Sound Scene duration: ${AUDIO_SCENE_DURATION.min}–${AUDIO_SCENE_DURATION.max} seconds requested, with ${AUDIO_SCENE_DURATION.presets.join(', ')} second presets.`,
+    `- Sound Scene references: Add up to ${AUDIO_SCENE_MAX_REFERENCES} compatible audio references. Each reference can contribute up to ${AUDIO_SCENE_MAX_REFERENCE_SECONDS} seconds and must be no larger than ${maxReferenceMegabytes} MB.`,
+    `- Sound Scene image mode: When Image is available, use one PNG, JPEG, or WebP image instead of audio references; the image must be no larger than ${maxReferenceMegabytes} MB.`,
+    '- Sound Scene timing: When Timing is available, insert 100-millisecond dialogue windows that place the following line between its start and end times.',
+    '- Sound Scene output: MP3 audio with optional speech rate, loudness, and pitch controls.',
+  ].join('\n')
+}
+
+export function renderAudioSceneCosts(): string {
+  return `- Sound Scene (Seed Audio 1.0): 1 credit per started 30 seconds of requested duration (30 seconds cost ${calculateAudioSceneCredits(30)} credit; 31 seconds cost ${calculateAudioSceneCredits(31)} credits; 120 seconds cost ${calculateAudioSceneCredits(120)} credits)`
 }
 
 // ── Credits & pricing ───────────────────────────────────────────────────────

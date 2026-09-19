@@ -1,0 +1,31 @@
+import type { MediaLibraryItem } from '@/lib/media-library/types'
+import { ProviderMark } from '@/components/shared/ProviderMark'
+import { VoiceDetailView } from './VoiceDetailView'
+
+export function AudioDetailView({ item }: { item: MediaLibraryItem }) {
+  if (item.audioSourceKind !== 'sound-scene') return <VoiceDetailView item={item} />
+  return <div className="w-full max-w-3xl rounded-[22px] bg-card p-5 shadow-[0_8px_32px_rgba(20,20,20,0.06)]">
+    <div className="flex items-center gap-3">
+      <ProviderMark provider="byteplus" className="h-11 w-11 rounded-full" />
+      <div><p className="font-medium">Sound Scene</p><p className="text-sm text-muted-foreground">Seed Audio 1.0</p></div>
+    </div>
+    {item.mediaUrl ? <audio controls preload="metadata" src={item.mediaUrl} className="mt-5 w-full" aria-label={`Play ${item.title}`} /> : <p className="mt-5 text-sm text-muted-foreground">Audio unavailable</p>}
+    <div className="mt-5 max-h-72 overflow-y-auto rounded-2xl bg-muted/55 p-4">
+      <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">Scene brief</p>
+      <p className="mt-2 whitespace-pre-wrap text-sm leading-6">{item.prompt ?? 'No scene brief available.'}</p>
+    </div>
+  </div>
+}
+
+export function AudioDetailMetadata({ item }: { item: MediaLibraryItem }) {
+  const scene = item.audioSourceKind === 'sound-scene'
+  return <dl className="mt-6 space-y-5 border-y border-border/70 py-5">
+    <div data-testid="voice-model"><dt className="text-sm text-muted-foreground">Model</dt><dd className="mt-2 flex items-center gap-2 text-sm font-medium">{item.provider && <ProviderMark provider={item.provider} className="h-8 w-8 rounded-[10px]" />}{item.modelLabel ?? 'Voice model'}</dd></div>
+    {scene ? <>
+      <div><dt className="text-sm text-muted-foreground">Requested duration</dt><dd>{item.requestedDurationSeconds == null ? '—' : `${item.requestedDurationSeconds} seconds`}</dd></div>
+      <div><dt className="text-sm text-muted-foreground">Actual duration</dt><dd>{item.durationSeconds == null ? '—' : `${item.durationSeconds} seconds`}</dd></div>
+      <div><dt className="text-sm text-muted-foreground">Credits charged</dt><dd>{item.creditsCharged == null ? '—' : `${item.creditsCharged} credits`}{item.refunded ? ' · Refunded' : ''}</dd></div>
+      <div><dt className="text-sm text-muted-foreground">Status</dt><dd>{item.status === 'indeterminate' ? 'Checking generation' : item.status.charAt(0).toUpperCase() + item.status.slice(1)}</dd></div>
+    </> : <div><dt className="text-sm text-muted-foreground">Voice</dt><dd className="mt-2 text-sm font-medium">{item.voiceLabel ?? 'Legacy voice'}</dd></div>}
+  </dl>
+}

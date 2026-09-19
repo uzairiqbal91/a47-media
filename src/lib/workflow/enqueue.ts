@@ -13,7 +13,7 @@ export type EnqueuedWorkflowRun =
   | { started: false; runId?: undefined }
 
 export async function enqueueWorkflowRun<TInput>(
-  workflow: (input: TInput) => Promise<unknown>,
+  workflow: ((input: TInput) => Promise<unknown>) | { workflowId: string },
   input: TInput,
   log: { label: string; context: Record<string, unknown> },
 ): Promise<EnqueuedWorkflowRun> {

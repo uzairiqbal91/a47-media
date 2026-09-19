@@ -15,6 +15,19 @@ const video: MediaLibraryItem = { ...image, key: 'video:22222222-2222-4222-8222-
 const voice: MediaLibraryItem = { ...image, key: 'voice:33333333-3333-4333-8333-333333333333', id: '33333333-3333-4333-8333-333333333333', type: 'voice', title: 'Morning briefing', mediaUrl: 'https://media.example/voice.mp3', prompt: 'This is the actual voice script.', model: 'ilmu-tts-v2', modelLabel: 'ILMU TTS v2', voiceLabel: 'Malaysian Female', provider: 'ilmu', durationSeconds: 42 }
 
 describe('MediaDetailDialog', () => {
+  it('shows scene details without voiceover labels', () => {
+    const item: MediaLibraryItem = { ...voice, audioSourceKind: 'sound-scene', provider: 'byteplus', modelLabel: 'Seed Audio 1.0', prompt: 'Rain on a tin roof', requestedDurationSeconds: 31, durationSeconds: 32.5, creditsCharged: 2 }
+    render(<MediaDetailDialog open item={item} items={[item]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
+    expect(screen.getByText('Scene brief')).toBeInTheDocument()
+    expect(screen.getAllByText('Sound Scene').length).toBeGreaterThan(0)
+    expect(screen.getByText('31 seconds')).toBeInTheDocument()
+    expect(screen.getByText('32.5 seconds')).toBeInTheDocument()
+    expect(screen.getByText('2 credits')).toBeInTheDocument()
+    expect(screen.getByText('Completed')).toBeInTheDocument()
+    expect(screen.queryByText('Script')).not.toBeInTheDocument()
+    expect(screen.queryByText('Legacy voice')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Edit scene' })).toBeInTheDocument()
+  })
   it('presents a light viewer with a distinct creation action rail', () => {
     render(<MediaDetailDialog open item={image} items={[image]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
 

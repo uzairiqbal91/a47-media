@@ -1,0 +1,164 @@
+import { redirect } from 'next/navigation'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { AudioStudio } from '@/components/audio-studio/AudioStudio'
+import { getAudioSceneFeature } from '@/lib/ai/audio-scene-feature'
+import { publicAudioScene, type AudioSceneRow } from '@/lib/ai/audio-scene-api'
+import { LowCreditBanner } from '@/components/shared/LowCreditBanner'
+import { CreationModeNav } from '@/components/creation/CreationModeNav'
+import {
+  AI_VOICE_BUCKET,
+  AI_VOICE_MODELS,
+  AI_VOICE_SELECT_COLUMNS,
+  type AiVoiceGeneration,
+  type VoiceWithSample,
+} from '@/lib/ai/ai-voice-models'
+import {
+  mapStudioClonedVoice,
+  type StudioClonedVoiceServerRow,
+} from '@/lib/ai/voice-clones'
+import {
+  LEGACY_VOICE_CLONE_BUCKET,
+  PRIVATE_VOICE_CLONE_BUCKET,
+} from '@/lib/ai/voice-clone-storage'
+
+export const metadata = {
+  title: 'Audio Studio | A47 Media Workbench',
+}
+
+const SIGNED_URL_TTL_SECONDS = 3600
+const DASHSCOPE_LEGACY_SAMPLE_MODEL = 'qwen3-tts-instruct-flash'
+type ClonePageRow = StudioClonedVoiceServerRow & {
+  publisher_id: string
+  ref_audio_path: string | null
+  ref_audio_bucket: string | null
+}
+
+export default async function AiAudioPage() {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) redirect('/auth')
+
+  const serviceClient = await createServiceClient()
+  const feature = getAudioSceneFeature()
+
+  const [{ data: rows }, { data: samples }, { data: cloneRows }, sceneResult] = await Promise.all([
+    // RLS scopes the read to the caller's own rows; the explicit filter is
+    // belt-and-braces, matching the ai-avatars read path.
+    supabase
+      .from('ai_voice_generations')
+      .select(AI_VOICE_SELECT_COLUMNS)
+      .eq('publisher_id', user.id)
+      .neq('status', 'failed')
+      .order('created_at', { ascending: false })
+      .limit(50),
+    // Public preview clips seeded for every enabled stock-voice provider.
+    serviceClient
+      .from('voice_samples')
+      .select('provider, model, voice_id, public_url')
+      .in('provider', Object.values(AI_VOICE_MODELS)
+        .filter((model) => model.available)
+        .map((model) => model.provider)),
+    serviceClient
+      .from('cloned_voices')
+      .select([
+        'id', 'publisher_id', 'name', 'status', 'ref_audio_path', 'sample_duration_seconds',
+        'ref_audio_bucket', 'credits_charged', 'credits_refunded', 'error_code', 'created_at', 'provider_adapter',
+      ].join(', '))
+      .eq('publisher_id', user.id)
+      .order('created_at', { ascending: false }),
+    feature.soundScene
+      ? serviceClient.from('audio_scene_generations').select('*')
+        .eq('publisher_id', user.id)
+        .order('created_at', { ascending: false })
+        .limit(50)
+      : Promise.resolve({ data: [], error: null }),
+  ])
+
+  if (sceneResult.error) throw new Error('Could not load sound scenes.')
+  const scenes = await Promise.all((sceneResult.data ?? []).map(row =>
+    publicAudioScene(serviceClient, user.id, row as AudioSceneRow),
+  ))
+
+  // The output bucket is private — mint signed URLs server-side for the initial render.
+  const paths = (rows ?? []).filter((r) => r.storage_path).map((r) => r.storage_path as string)
+  const urlByPath = new Map<string, string>()
+  if (paths.length > 0) {
+    const { data: signed } = await serviceClient.storage
+      .from(AI_VOICE_BUCKET)
+      .createSignedUrls(paths, SIGNED_URL_TTL_SECONDS)
+    for (const s of signed ?? []) {
+      if (s.path && s.signedUrl) urlByPath.set(s.path, s.signedUrl)
+    }
+  }
+
+  const sampleByVoice = new Map((samples ?? []).map((sample) => [
+    `${sample.provider as string}:${sample.model as string}:${sample.voice_id as string}`,
+    sample.public_url as string,
+  ]))
+  const voices: VoiceWithSample[] = Object.values(AI_VOICE_MODELS)
+    .filter((model) => model.available)
+    .flatMap((model) => model.voices.map((voice) => ({
+      ...voice,
+      sampleUrl: sampleByVoice.get(`${model.provider}:${model.id}:${voice.id}`)
+        // The curated Qwen clips predate the Studio's current Flash model. They
+        // share the provider-native voice ID, so retain that identity when
+        // reusing a legacy preview and never cross providers or voices.
+        ?? (model.provider === 'dashscope'
+          ? sampleByVoice.get(`${model.provider}:${DASHSCOPE_LEGACY_SAMPLE_MODEL}:${voice.id}`)
+          : null)
+        ?? null,
+    })))
+
+  const generations: AiVoiceGeneration[] = (rows ?? []).map((r) => {
+    const { storage_path: storagePath, ...safeRow } = r
+    const lowerPath = storagePath?.toLowerCase() ?? ''
+    return {
+      ...(safeRow as unknown as Omit<AiVoiceGeneration, 'audio_format'>),
+      audio_format: lowerPath.endsWith('.wav') ? 'wav' : lowerPath.endsWith('.mp3') ? 'mp3' : null,
+      audioUrl: storagePath ? urlByPath.get(storagePath) ?? null : null,
+    }
+  })
+
+  const ownedCloneRows = (cloneRows ?? []) as unknown as ClonePageRow[]
+  const clonePathsByBucket = new Map<string, string[]>()
+  for (const row of ownedCloneRows) {
+    const bucket = row.ref_audio_bucket
+    const path = row.ref_audio_path
+    if ((bucket !== PRIVATE_VOICE_CLONE_BUCKET && bucket !== LEGACY_VOICE_CLONE_BUCKET)
+      || !path?.startsWith(`${user.id}/`)) continue
+    clonePathsByBucket.set(bucket, [...(clonePathsByBucket.get(bucket) ?? []), path])
+  }
+  const cloneUrlByCoordinate = new Map<string, string>()
+  await Promise.all([...clonePathsByBucket].map(async ([bucket, bucketPaths]) => {
+    try {
+      const signed = await serviceClient.storage
+        .from(bucket)
+        .createSignedUrls(bucketPaths, SIGNED_URL_TTL_SECONDS)
+      if (!signed.error) {
+        for (const item of signed.data ?? []) {
+          if (item.path && item.signedUrl) {
+            cloneUrlByCoordinate.set(`${bucket}:${item.path}`, item.signedUrl)
+          }
+        }
+      }
+    } catch {
+      // Preview failure must not block the studio or expose either storage coordinate.
+    }
+  }))
+  const clones = ownedCloneRows.map((row) => mapStudioClonedVoice(
+    row,
+    row.ref_audio_path?.startsWith(`${user.id}/`) && row.ref_audio_bucket
+      ? cloneUrlByCoordinate.get(`${row.ref_audio_bucket}:${row.ref_audio_path}`) ?? null
+      : null,
+  ))
+
+  return (
+    <div className="lg:flex lg:h-full lg:min-h-0 lg:flex-col">
+      <CreationModeNav />
+      <LowCreditBanner />
+      <AudioStudio feature={feature}
+        voiceover={{ stockVoices: voices, initialClones: clones, initialGenerations: generations }}
+        soundScene={{ initialGenerations: scenes }} />
+    </div>
+  )
+}

@@ -106,6 +106,65 @@ function lastGenerationRequest() {
 }
 
 describe('VoiceStudio', () => {
+  it('replaces the composer heading with the supplied mode switcher', () => {
+    render(<VoiceStudio stockVoices={VOICES} initialClones={[]} initialGenerations={[]}
+      modeSwitcher={<button>Audio mode: Voiceover</button>} />)
+    expect(screen.getByRole('button', { name: 'Audio mode: Voiceover' })).toBeVisible()
+    expect(screen.queryByRole('heading', { name: 'Create voiceover' })).not.toBeInTheDocument()
+  })
+
+  it('pauses pending clone polling while inactive and resumes without losing the script', async () => {
+    vi.useFakeTimers()
+    const pending = { ...READY_CLONE, status: 'registering' as const }
+    const props = { stockVoices: VOICES, initialClones: [pending], initialGenerations: [] }
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({ voices: [pending] }) } as Response)
+    try {
+      const view = render(<VoiceStudio {...props} active={false} />)
+      fireEvent.change(scriptBox(), { target: { value: 'Keep this script' } })
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+      expect(fetch).not.toHaveBeenCalled()
+      view.rerender(<VoiceStudio {...props} active />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+      expect(fetch).toHaveBeenCalledWith('/api/voices', expect.objectContaining({ signal: expect.any(AbortSignal) }))
+      const count = vi.mocked(fetch).mock.calls.length
+      view.rerender(<VoiceStudio {...props} active={false} />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+      expect(fetch).toHaveBeenCalledTimes(count)
+      expect(scriptBox()).toHaveValue('Keep this script')
+    } finally { vi.useRealTimers() }
+  })
+
+  it('retains the character price and Voiceover request payload with a mode switcher', async () => {
+    vi.mocked(fetch).mockResolvedValue({ ok: false, status: 400, json: async () => ({ error: 'Not generated' }) } as Response)
+    render(<VoiceStudio stockVoices={VOICES} initialClones={[]} initialGenerations={[]}
+      modeSwitcher={<button>Audio mode: Voiceover</button>} />)
+    const text = 'a'.repeat(1501)
+    fireEvent.change(scriptBox(), { target: { value: text } })
+    expect(screen.getByTestId('credit-cost')).toHaveTextContent('2 credits')
+    await userEvent.click(generateButton())
+    expect(fetch).toHaveBeenCalledWith('/api/ai-voice', expect.objectContaining({ method: 'POST' }))
+    expect(JSON.parse(lastGenerationRequest()?.body as string)).toEqual({
+      generationId: expect.any(String), text,
+      voice: { type: 'stock', model: ILMU_TTS_MODEL, voiceId: 'voice_1' },
+    })
+  })
+
+  it('shows the switcher on mobile and hides the creation portal when its mode becomes inactive', async () => {
+    viewportState.isPhone = true
+    const props = { stockVoices: VOICES, initialClones: [], initialGenerations: [],
+      modeSwitcher: <button>Audio mode: Voiceover</button> }
+    const view = render(<VoiceStudio {...props} active />)
+    expect(screen.getByRole('button', { name: 'Audio mode: Voiceover' })).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'Create voiceover' }))
+    expect(within(screen.getByRole('dialog', { name: 'New voiceover' }))
+      .getByRole('button', { name: 'Audio mode: Voiceover' })).toBeVisible()
+    fireEvent.change(scriptBox(), { target: { value: 'Keep my mobile script' } })
+    view.rerender(<VoiceStudio {...props} active={false} />)
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New voiceover' })).not.toBeInTheDocument())
+    view.rerender(<VoiceStudio {...props} active />)
+    await waitFor(() => expect(scriptBox()).toHaveValue('Keep my mobile script'))
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     creditState.balance = null
