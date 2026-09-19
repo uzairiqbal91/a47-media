@@ -815,11 +815,33 @@ export function shortenCarouselCopyToFit(
 const CLAUSE_BREAK = /\s*(?:[—–:;]|,\s|\s-\s|\s\((?=[^)]*$))/u
 const TRAILING_FILLER = /\s*\b(?:and|as|at|by|for|from|in|of|on|or|the|to|with|a|an|but|that|which|who)$/iu
 
+// No `\p{Lu}` / `s` flags: the build's TypeScript target refuses ES2018 regex features.
+const CAPITALISED = /^[A-ZÀ-ÖØ-Þ][^\s]*$/
+
+/**
+ * The first `maxWords` words, never cut inside a run of capitalised words — a name. Staging 424fa908:
+ * "Safaricom CEO Peter Ndegwa" in a 3-word slot shipped as "Safaricom CEO Peter." When the cut lands
+ * inside a name, the words before the name are kept if there are any; otherwise the name's last
+ * `maxWords` words are (the surname survives, the title goes).
+ */
+function wordsWithinKeepingNames(words: string[], maxWords: number): string[] {
+  const cap = Math.max(1, maxWords)
+  if (words.length <= cap) return words
+  const cut = cap
+  if (!(CAPITALISED.test(words[cut - 1]) && CAPITALISED.test(words[cut]))) return words.slice(0, cut)
+  let start = cut - 1
+  while (start > 0 && CAPITALISED.test(words[start - 1])) start--
+  let end = cut
+  while (end < words.length && CAPITALISED.test(words[end])) end++
+  if (start > 0) return words.slice(0, start)
+  return words.slice(Math.max(start, end - cap), end)
+}
+
 /** The headline's first clause if it fits the cap, else its first `maxWords` words trimmed of a dangling connective. */
 function firstClauseWithin(text: string, maxWords: number): string {
   const clause = text.split(CLAUSE_BREAK)[0]?.trim() ?? text
   const candidate = carouselWordCount(clause) <= maxWords && carouselWordCount(clause) > 0 ? clause : text
-  const words = candidate.split(/\s+/).filter(Boolean).slice(0, Math.max(1, maxWords))
+  const words = wordsWithinKeepingNames(candidate.split(/\s+/).filter(Boolean), maxWords)
   let out = words.join(' ').replace(/[,;:—–-]+$/u, '')
   let guard = 0
   while (guard++ < 3 && TRAILING_FILLER.test(out) && carouselWordCount(out) > 1) out = out.replace(TRAILING_FILLER, '')
