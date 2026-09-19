@@ -11,6 +11,7 @@ import fixture from './fixtures/picture-brief-staging-3716ab71.json'
 import {
   PICTURE_BRIEF_VISUAL_DIRECTION_MAX_CHARS,
   pictureBriefSchema,
+  pictureBriefWords,
   readPictureBrief,
   splitSectionBodyIntoElements,
 } from '@/lib/ai/picture-brief-prompts'
@@ -50,6 +51,19 @@ describe('pictureBriefSchema clips rather than refuses', () => {
     const parsed = pictureBriefSchema.safeParse(raw)
     expect(parsed.success).toBe(true)
     if (parsed.success) expect(parsed.data.elements).toHaveLength(8)
+  })
+})
+
+describe('pictureBriefWords', () => {
+  it('drops an element that is only the brand name — the mark carries it (staging 04a26a38)', () => {
+    const brief = pictureBriefSchema.parse({
+      headline: 'The payment border: what changed',
+      elements: [{ text: 'eKYC costs down 90%' }, { text: 'TORCHLIGHT 10' }],
+      visual_direction: 'x',
+      wordless: false,
+    })
+    expect(pictureBriefWords(brief, { brandName: 'Torchlight 10' })).toEqual(['The payment border: what changed', 'eKYC costs down 90%'])
+    expect(pictureBriefWords(brief)).toHaveLength(3)
   })
 })
 
