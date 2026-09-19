@@ -129,6 +129,40 @@ describe('resolveAiAsset — the figure check on a named-person slide (ENG-720)'
   })
 })
 
+describe('resolveAiAsset — the piece-level figure ban (ENG-723)', () => {
+  it('a generic slide on a named-person piece is checked like a named-person slide, and the record says why', async () => {
+    mocks.checkGeneratedFigure.mockResolvedValue({ status: 'clear', confidence: 0.8 })
+
+    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: [], subjectKind: 'generic', figureBanFromPiece: true })
+
+    expect(mocks.checkGeneratedFigure).toHaveBeenCalledTimes(1)
+    expect(result.asset).toMatchObject({ assetType: 'ai_fallback', subjectKind: 'generic', figureBan: 'piece', figureCheck: { status: 'clear' } })
+    // The prompt the painter got carries the ban even though the slide names nobody.
+    expect(mocks.generateGraphicImage.mock.calls[0][0].prompt).toContain('Do NOT depict any human figure at all')
+  })
+
+  it('a figure on such a slide is refused, exactly as on the named slide', async () => {
+    mocks.checkGeneratedFigure.mockResolvedValue({ status: 'figure', what: 'a man at a lectern', confidence: 0.9 })
+
+    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: [], subjectKind: 'generic', figureBanFromPiece: true })
+
+    expect(result.resolvedImageUrl).toBeUndefined()
+    expect(result.asset).toMatchObject({ assetType: 'typographic_fallback', reasonCodes: ['generated_figure_refused'], figureBan: 'piece' })
+  })
+
+  it('the slide that names the person records the ban as its own, not the piece\'s', async () => {
+    mocks.checkGeneratedFigure.mockResolvedValue({ status: 'clear', confidence: 0.8 })
+    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: ['Rosmah Mansor'], figureBanFromPiece: true })
+    expect(result.asset.figureBan).toBe('slide')
+  })
+
+  it('the operator\'s "show the real people" stands the piece ban down too', async () => {
+    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: [], subjectKind: 'generic', figureBanFromPiece: true, allowRealPeople: true })
+    expect(mocks.checkGeneratedFigure).not.toHaveBeenCalled()
+    expect(result.asset.figureBan).toBeUndefined()
+  })
+})
+
 describe('resolveAiAsset — the content picture\'s time budget (ENG-722)', () => {
   it('hands the ladder its share, not the nominal 150 s', async () => {
     await resolveAiAsset({ ...BASE, protectedPersonNames: [], subjectKind: 'generic', budgetMs: 60_000 })

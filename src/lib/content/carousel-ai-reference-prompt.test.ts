@@ -134,6 +134,15 @@ describe('AI-reference carousel prompt', () => {
       expect(prompt).not.toContain('NAMED-PERSON SLIDE')
     })
 
+    it('ENG-723: on a generic slide whose PIECE names a person (figureBan: piece), raw and structured', () => {
+      const raw = buildCarouselAiRawReferencePrompt({ input, manifest: styleOnly, slide: slideWith({ assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', subjectKind: 'generic', figureBan: 'piece', figureCheck: { status: 'clear', confidence: 0.8 } }) })
+      expect(raw).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
+      const structured = buildCarouselAiReferencePrompt({ input, manifest: styleOnly, slide: slideWith({ assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', subjectKind: 'generic', figureBan: 'piece' }) })
+      expect(structured).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
+      const plain = buildCarouselAiRawReferencePrompt({ input, manifest: styleOnly, slide: slideWith({ assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', subjectKind: 'generic' }) })
+      expect(plain).not.toContain('NAMED-PERSON SLIDE')
+    })
+
     it('in structured mode too', () => {
       const prompt = buildCarouselAiReferencePrompt({ input, manifest: styleOnly, slide: slideWith({ assetType: 'typographic_fallback', reasonCode: 'exact_person_photo_unavailable', subjectKind: 'named_person' }) })
       expect(prompt).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
