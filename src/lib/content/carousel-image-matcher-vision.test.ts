@@ -170,6 +170,22 @@ describe('matchCarouselImages vision boundary', () => {
     expect(prose.error).toMatch(/invalid JSON — .*reply began "Sure! Here is my analysis/)
   })
 
+  it('ENG-757: a bare candidates array (JSON mode, staging 5ff3513e) is accepted as the reply', async () => {
+    visionMock.mockResolvedValueOnce(JSON.stringify([{
+      candidate_index: 0, visual_summary: 'Side profile of Najib Razak', subjects: ['man'], entities: ['Najib Razak'],
+      depicts_identifiable_people: true, text_density: 0, editorial_photo: true, crop_suitability: 0.9,
+      slide_scores: [],
+    }]))
+    const result = await matchCarouselImages(
+      [{ position: 1, headline: 'Najib pardoned' }],
+      [{ id: 'najib', imageUrl: 'https://cdn/najib.jpg', sourceUrl: 'https://news/najib' }],
+      [],
+    )
+    expect(result.error).toBeUndefined()
+    expect(result.status).toBe('matched')
+    expect(result.analyses).toHaveLength(1)
+  })
+
   it('ENG-757: the call is JSON-mode and tagged so the ledger can see it', async () => {
     visionMock.mockResolvedValueOnce(JSON.stringify({ candidates: [] }))
     await matchCarouselImages(
