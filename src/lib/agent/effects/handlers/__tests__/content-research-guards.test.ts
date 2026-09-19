@@ -314,7 +314,7 @@ describe('ENG-714 — the pasted-link gate on the durable pipeline handler', () 
     seedTurnState([{ url: ASKED, state: 'asked' }])
     const capabilities = caps()
     await expect(createContentEffectHandlers(capabilities).generate_full_pipeline!(pipelineContext()))
-      .rejects.toThrow(/not resolved.*is this a SOURCE to write from/s)
+      .rejects.toThrow(/not resolved[\s\S]*is this a SOURCE to write from/)
     expect((capabilities as { prepare: ReturnType<typeof vi.fn> }).prepare).not.toHaveBeenCalled()
   })
 
