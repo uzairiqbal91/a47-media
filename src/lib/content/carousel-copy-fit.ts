@@ -494,8 +494,10 @@ export function normalizeCarouselCopyForSlots(
   return { headline, body, highlightPhrase, changed }
 }
 
+// A figure is compared without the punctuation that follows it: staging da4b830a reported "2026"
+// dropped from a body that still read "June 2026." because the token carried its full stop.
 const numericTokens = (value: string | undefined): string[] =>
-  value?.match(/\d[\d,.%-]*/g)?.map((token) => token.toLocaleLowerCase()) ?? []
+  value?.match(/\d[\d,.%-]*/g)?.map((token) => token.toLocaleLowerCase().replace(/[.,\-]+$/u, '')) ?? []
 
 function respectsSlotWordBudget(
   value: string,
