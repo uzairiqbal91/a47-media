@@ -96,6 +96,8 @@ import {
   isGraphicAspectRatio,
   DEFAULT_GRAPHIC_ASPECT_RATIO,
   DEFAULT_CAROUSEL_RENDER_METHOD,
+  carouselRenderMethodForPhotoPolicy,
+  isCarouselPhotoPolicy,
   isContentModality,
   isTextKind,
   presetSpecNameForMediaModality,
@@ -744,8 +746,13 @@ async function prepareInputFromArgs(
     ? args.carousel_fidelity_mode
     : undefined
   const carouselStyleMismatchAcknowledged = args.acknowledge_style_count_mismatch === true
+  // ENG-757 — a real-photos ask (carousel only) renders on the layered path, the one that places
+  // the photo's own pixels; every other carousel keeps the AI whole-slide default.
+  const photoPolicy = modality === 'carousel' && isCarouselPhotoPolicy(args.photo_policy)
+    ? args.photo_policy
+    : undefined
   const carouselRenderMethod = isCarouselRenderedModality(modality)
-    ? DEFAULT_CAROUSEL_RENDER_METHOD
+    ? carouselRenderMethodForPhotoPolicy(photoPolicy)
     : undefined
   // ENG-708 — a Graphic's shape (`graphic-canvas.ts` turns it into the painted canvas).
   const aspectRatio = modality === 'image'
@@ -826,6 +833,7 @@ async function prepareInputFromArgs(
         : {}),
       ...(endCard ? { endCard: true as const } : {}),
       ...(carouselRenderMethod ? { carouselRenderMethod } : {}),
+      ...(photoPolicy ? { photoPolicy } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }

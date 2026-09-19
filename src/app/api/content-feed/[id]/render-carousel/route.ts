@@ -15,7 +15,7 @@ import {
   DEFAULT_CAROUSEL_TYPOGRAPHY_MODE,
   isCarouselTypographyMode,
 } from '@/lib/content/carousel-typography-mode'
-import { DEFAULT_CAROUSEL_RENDER_METHOD, GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
+import { DEFAULT_CAROUSEL_RENDER_METHOD, GRAPHIC_SPEC_NAME, readFormatIntent } from '@/lib/content/format-intent'
 
 /**
  * ENG-690 stopgap, raised from 300 on 2026-09-16. The manual button does everything in one request
@@ -38,6 +38,11 @@ function specNameOf(runs: unknown): string | null {
   return typeof name === 'string' ? name : null
 }
 
+function runMetadataOf(runs: unknown): unknown {
+  const run = Array.isArray(runs) ? runs[0] : runs
+  return (run as { metadata?: unknown } | null)?.metadata
+}
+
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -53,7 +58,7 @@ export async function POST(
   const service = await createServiceClient()
   const { data: contentOutput } = await service
     .from('content_outputs')
-    .select('id, run_id, client_workspace_id, runs!inner ( format_specs!runs_format_spec_id_fkey ( spec_name ) )')
+    .select('id, run_id, client_workspace_id, runs!inner ( metadata, format_specs!runs_format_spec_id_fkey ( spec_name ) )')
     .eq('id', id)
     .single()
   if (!contentOutput) return NextResponse.json({ error: 'Content not found' }, { status: 404 })
@@ -61,6 +66,7 @@ export async function POST(
   // typography modes describe carousel slide copy it does not have. The panel's pickers are
   // ignored for it rather than honoured into a shape the format cannot take.
   const isGraphic = specNameOf(contentOutput.runs) === GRAPHIC_SPEC_NAME
+  const runMetadata = runMetadataOf(contentOutput.runs)
   if (!contentOutput.client_workspace_id) {
     return NextResponse.json({ error: 'Rendering is only available for workspace content' }, { status: 403 })
   }
@@ -74,7 +80,11 @@ export async function POST(
     typographyMode?: unknown
     referenceMode?: unknown
   }
-  const method = !isGraphic && isCarouselRenderMethod(body.method) ? body.method : DEFAULT_CAROUSEL_RENDER_METHOD
+  // ENG-757 — an omitted method follows the run's own intent (a real-photos deck re-renders on the
+  // layered path), not the global default; an explicit method still wins.
+  const method = !isGraphic && isCarouselRenderMethod(body.method)
+    ? body.method
+    : (readFormatIntent(runMetadata)?.carouselRenderMethod ?? DEFAULT_CAROUSEL_RENDER_METHOD)
   if (body.imageModel !== undefined && !isCarouselAiImageModel(body.imageModel)) {
     return NextResponse.json({ error: 'Invalid carousel image model' }, { status: 400 })
   }
