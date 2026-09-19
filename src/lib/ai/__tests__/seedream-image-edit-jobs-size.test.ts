@@ -11,7 +11,7 @@ vi.mock('@/lib/ai/seedream-layer-runtime', () => ({ assertSeedreamLayerRuntimeSa
 vi.mock('@/lib/ai/seedream-targeted-edit', () => ({ requireSeedreamTargetedEditApiKey: () => undefined }))
 vi.mock('@/lib/ai/seedream-image-edit-dispatch', () => ({ dispatchSeedreamImageEditSafely: vi.fn(async () => undefined) }))
 
-import { queueCarouselSeedreamImageEdit } from '@/lib/ai/seedream-image-edit-jobs'
+import { queueCarouselSeedreamImageEdit, resolveEditableCarouselVariant } from '@/lib/ai/seedream-image-edit-jobs'
 
 function clientWith(variant: Record<string, unknown> | null) {
   const rpc = vi.fn(async () => ({ data: [{ id: 'job-1', status: 'queued', created_at: 'now', reused: false }], error: null }))
@@ -36,6 +36,34 @@ const base = {
   protectedAreas: [],
   requestKey: '11111111-1111-4111-8111-111111111111',
 }
+
+describe('resolveEditableCarouselVariant (ENG-732)', () => {
+  it('a mismatched pair is refused with the message naming the editable variant of that piece', async () => {
+    const query = {
+      select: vi.fn(() => query), eq: vi.fn(() => query), in: vi.fn(() => query),
+      order: vi.fn(() => query), limit: vi.fn(() => query),
+      maybeSingle: vi.fn()
+        .mockResolvedValueOnce({ data: null, error: null })
+        .mockResolvedValueOnce({ data: { id: 'var-selected' }, error: null }),
+    }
+    const client = { from: vi.fn(() => query) }
+    await expect(resolveEditableCarouselVariant(client as never, {
+      workspaceId: 'ws-1', contentOutputId: 'out-1', sourceVariantId: 'var-wrong',
+    })).rejects.toThrow(/editable render of that piece is variant var-selected — call edit_carousel_image again with variant_id "var-selected"/)
+  })
+
+  it('a piece with no completed AI render says so instead of naming a variant', async () => {
+    const query = {
+      select: vi.fn(() => query), eq: vi.fn(() => query), in: vi.fn(() => query),
+      order: vi.fn(() => query), limit: vi.fn(() => query),
+      maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+    }
+    const client = { from: vi.fn(() => query) }
+    await expect(resolveEditableCarouselVariant(client as never, {
+      workspaceId: 'ws-1', contentOutputId: 'out-1', sourceVariantId: 'var-wrong',
+    })).rejects.toThrow(/has no completed AI \+ references render in this workspace/)
+  })
+})
 
 describe('queueCarouselSeedreamImageEdit size', () => {
   beforeEach(() => vi.clearAllMocks())

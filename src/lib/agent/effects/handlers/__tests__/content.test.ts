@@ -15,6 +15,14 @@ import {
   type AgentEffectHandlerEffects,
 } from '../../executor'
 import { PrepareRunReadError } from '@/lib/automation/orchestrator'
+
+// ENG-732 — the handler checks the output/variant pair before the submission starts; the fake
+// service client here has no query chain, so the guard is stubbed and its refusal exercised below.
+const resolveEditableCarouselVariant = vi.fn(async () => ({ id: 'variant' }))
+vi.mock('@/lib/ai/seedream-image-edit-jobs', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ai/seedream-image-edit-jobs')>()),
+  resolveEditableCarouselVariant: (...args: unknown[]) => resolveEditableCarouselVariant(...args),
+}))
 import { INTENT_BOUNDS } from '@/lib/content/format-intent'
 
 const CLEAN_SOURCE_QUALITY = {
@@ -734,6 +742,26 @@ describe('content effect handlers', () => {
       success: true,
       data: expect.objectContaining({ status: 'queued', reservedCredits: 1, model: 'seedream-pro' }),
     }))
+  })
+
+  it('ENG-732: a mismatched output/variant pair is refused BEFORE the submission starts, naming the editable variant', async () => {
+    const caps = capabilities()
+    const api = effects({})
+    const handler = createContentEffectHandlers(caps).edit_carousel_image!
+    const refusal = new Error('Variant wrong is not a completed AI + references render of piece out. The editable render of that piece is variant right — call edit_carousel_image again with variant_id "right".')
+    resolveEditableCarouselVariant.mockRejectedValueOnce(refusal)
+
+    await expect(handler(context('edit_carousel_image', 'edit_image', {
+      content_output_id: OUTPUT_ID,
+      variant_id: '90000000-0000-4000-8000-000000000009',
+      slide_number: 1,
+      instruction: 'Make the arrows bigger.',
+      selection: { type: 'bbox', x1: 0, y1: 0, x2: 999, y2: 999 },
+    }, api))).rejects.toThrow(/editable render of that piece is variant right/)
+
+    expect(api.beginSubmission).not.toHaveBeenCalled()
+    expect(caps.editCarouselImage).not.toHaveBeenCalled()
+    expect(api.markFailed).toHaveBeenCalledWith(refusal)
   })
 
   it('queues carousel layer decomposition as a durable asynchronous effect', async () => {

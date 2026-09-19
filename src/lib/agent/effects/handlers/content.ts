@@ -101,7 +101,7 @@ import {
   presetSpecNameForMediaModality,
   type FormatIntent,
 } from '@/lib/content/format-intent'
-import { queueCarouselSeedreamImageEdit } from '@/lib/ai/seedream-image-edit-jobs'
+import { queueCarouselSeedreamImageEdit, resolveEditableCarouselVariant } from '@/lib/ai/seedream-image-edit-jobs'
 import {
   describeSeedreamLayerJobStatus,
   queueCarouselSlideLayerJob,
@@ -1184,6 +1184,14 @@ export function createContentEffectHandlers(
       const client = serviceClientFromContext(context)
       const args = context.command.args
       try {
+        // ENG-732 — a wrong output/variant pair is a validation refusal, not an unknown external
+        // effect: check it BEFORE the submission starts so the ledger records `failed`, not
+        // `indeterminate`, and the model gets the message naming the editable variant.
+        await resolveEditableCarouselVariant(client, {
+          workspaceId: context.workspaceId,
+          contentOutputId: stringArg(args, 'content_output_id'),
+          sourceVariantId: stringArg(args, 'variant_id'),
+        })
         await context.effects.beginSubmission()
         const edited = await capabilities.editCarouselImage({
           contentOutputId: stringArg(args, 'content_output_id'),
