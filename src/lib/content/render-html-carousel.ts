@@ -869,6 +869,12 @@ export async function resolveAiAsset(params: {
   subjectKind?: CarouselSubjectKind
   /** ENG-757 — the operator asked for the real people; the figure ban and check stand down. */
   allowRealPeople?: boolean
+  /**
+   * ENG-723 — the PIECE names a person even though this slide does not ("the minister", "he"). The
+   * figure ban and the figure check apply as on a named-person slide; the asset records `figureBan:
+   * 'piece'` so the whole-slide painter keys its own ban on it too.
+   */
+  figureBanFromPiece?: boolean
   fallbackReason: CarouselRenderSlide['asset']['reasonCode']
   /** Size of the researched photo pool when this slide fell through to generation. */
   candidateCount: number
@@ -887,8 +893,14 @@ export async function resolveAiAsset(params: {
   // the subject gate that decides which PHOTOS pass is untouched.
   const namedPersonSlide = params.allowRealPeople === true
     ? false
-    : params.subjectKind === 'named_person' || names.length > 0
+    : params.subjectKind === 'named_person' || names.length > 0 || params.figureBanFromPiece === true
   const subjectKind = params.subjectKind ?? (names.length ? 'named_person' : undefined)
+  // ENG-723 — on the record: which rule held this picture to no figures.
+  const figureBanField = !namedPersonSlide
+    ? {}
+    : subjectKind === 'named_person' || names.length > 0
+      ? { figureBan: 'slide' as const }
+      : { figureBan: 'piece' as const }
   const prompt = buildAiImagePrompt({ ...params, protectedPersonNames: names, namedPersonSlide })
   const startedAt = Date.now()
   const { referenceImageUrls, referenceLabels } = buildAiReferencePayload({
@@ -926,6 +938,7 @@ export async function resolveAiAsset(params: {
           rationale: `This picture's share of the render's time was ${secondsLeft} s, below the ${minBudgetMs / 1000} s a generation${namedPersonSlide ? ' and its figure check' : ''} needs, so none was started.`,
           generationPrompt: prompt,
           ...(subjectKind ? { subjectKind } : {}),
+          ...figureBanField,
         },
       }
     }
@@ -984,9 +997,10 @@ export async function resolveAiAsset(params: {
             candidateCount: params.candidateCount,
             reasonCode: params.fallbackReason,
             reasonCodes,
-            rationale: `The generated illustration contained a human figure (${figureCheck.what}); on a slide about a named person that reads as the person, so it is not used as the slide's picture.`,
+            rationale: `The generated illustration contained a human figure (${figureCheck.what}); on a piece about a named person that reads as the person, so it is not used as the slide's picture.`,
             figureCheck,
             ...(subjectKind ? { subjectKind } : {}),
+          ...figureBanField,
             ...provenance,
           },
         }
@@ -1004,6 +1018,7 @@ export async function resolveAiAsset(params: {
           ...(reasonCodes.length ? { reasonCodes } : {}),
           ...(figureCheck ? { figureCheck } : {}),
           ...(subjectKind ? { subjectKind } : {}),
+          ...figureBanField,
           ...provenance,
         },
       }
@@ -1016,6 +1031,7 @@ export async function resolveAiAsset(params: {
           reasonCode: 'ai_generation_failed',
           generationPrompt: prompt,
           ...(subjectKind ? { subjectKind } : {}),
+          ...figureBanField,
         },
       }
     }
@@ -1028,6 +1044,7 @@ export async function resolveAiAsset(params: {
       reasonCode: params.fallbackReason,
       generationPrompt: prompt,
       ...(subjectKind ? { subjectKind } : {}),
+          ...figureBanField,
     },
   }
 }
@@ -1476,6 +1493,9 @@ export async function loadHtmlCarouselContext(
   // photo and flip its archetype to photo_explainer — and a photo on a "Follow us" card is the
   // wrong thing on the client's account, not a near miss.
   const storySlideDrafts = slideDrafts.filter((slide) => slide.styleArchetypeRole !== 'close_cta')
+  // ENG-723 — does ANY slide name a person? Then every generated picture on the piece is held to
+  // the no-figure rule, not only the slide that names them.
+  const pieceNamesPerson = subjectRequirements.some((requirement) => requirement.kind === 'named_person')
   const matchSlides: CarouselImageMatchSlide[] = storySlideDrafts.map((slide) => ({
     position: slide.position,
     headline: slide.headline,
@@ -1651,6 +1671,9 @@ export async function loadHtmlCarouselContext(
       protectedPersonNames: personLikeNames(requirement?.protectedEntities ?? []),
       subjectKind: requirement?.kind,
       allowRealPeople,
+      // ENG-723 — a later slide of a named-person story ("the minister", "he") classifies generic;
+      // the piece's ban reaches it. Real photos are untouched (they never come through here).
+      figureBanFromPiece: pieceNamesPerson,
       // Never on a named-person slide: the only researched photo worth grounding on there would be
       // of the person, and that is a likeness the model must not be asked to reproduce.
       contentReferenceUrls: requirement?.kind === 'named_person'

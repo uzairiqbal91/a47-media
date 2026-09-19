@@ -65,6 +65,13 @@ export interface CarouselSlideAssetDecision {
    * let through, which is a fact for the record, not a pass.
    */
   figureCheck?: GeneratedFigureCheck
+  /**
+   * ENG-723 — why this generated picture was held to the no-figure rule. `slide`: the slide itself
+   * names a person. `piece`: the slide is generic ("the minister", "he") but the PIECE names a
+   * person, so a figure here would read as that person. Measured 20 Sept: 248 such slides in 14
+   * days had an AI picture with no rule at all.
+   */
+  figureBan?: 'slide' | 'piece'
 }
 
 /**
@@ -76,7 +83,10 @@ export interface CarouselSlideAssetDecision {
  */
 export function isNamedPersonSlideAsset(asset: CarouselSlideAssetDecision | undefined): boolean {
   if (!asset || asset.assetType === 'real_photo') return false
-  return asset.subjectKind === 'named_person' || asset.reasonCode === 'exact_person_photo_unavailable'
+  return asset.subjectKind === 'named_person'
+    || asset.reasonCode === 'exact_person_photo_unavailable'
+    // ENG-723 — a generic slide on a named-person piece carries the same ban.
+    || asset.figureBan === 'piece'
 }
 
 export interface CarouselRenderTheme {
