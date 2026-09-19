@@ -119,16 +119,44 @@ function isToolFailureResult(result: unknown): result is { success: false; error
     && typeof (result as { error?: unknown }).error === 'string'
 }
 
+/**
+ * ENG-732 — the executor's refusal must reach the model as the tool's answer, whatever shape the
+ * step boundary hands it back in. On staging (2026-09-19, task 8da44eb6) the executor's message
+ * ("… the editable render of that piece is variant X — call edit_carousel_image again …") was in
+ * the step log verbatim, yet the model's next step carried a tool result of about a dozen tokens
+ * and it told the operator "a fatal error". The old guard demanded `instanceof Error` with
+ * `name === 'FatalError'`; the workflow runtime rebuilds a failed step's error from its event
+ * (message only), so the guard fell through to `throw error` and the SDK rendered the thrown
+ * value, not the message. Now the MESSAGE decides, from any shape, and the shape is logged once
+ * so the next such miss is a fact rather than a guess.
+ */
 function effectExecutionFailure(error: unknown): ToolExecutionResult | null {
-  if (!(error instanceof Error) || error.name !== 'FatalError') return null
-  const message = error.message.trim()
-  const isExecutionFailed = message.startsWith('EXECUTION_FAILED:')
-    || /^Step "[^"]+" failed after \d+ retries:\s*EXECUTION_FAILED:/.test(message)
+  const message = errorMessageOf(error)
+  if (!message) return null
+  const isExecutionFailed = /(?:^|:\s*)EXECUTION_FAILED:/.test(message)
+    || /failed after \d+ retries:\s*EXECUTION_FAILED:/.test(message)
   if (!isExecutionFailed) return null
+  if (!(error instanceof Error) || error.name !== 'FatalError') {
+    console.warn('[agent-tool-adapters] EXECUTION_FAILED arrived in an unexpected shape', {
+      isError: error instanceof Error,
+      name: error instanceof Error ? error.name : typeof error,
+      keys: error && typeof error === 'object' ? Object.keys(error as object).slice(0, 8) : [],
+    })
+  }
   return {
     success: false,
-    error: unwrapPipelineFailureReason(error),
+    error: unwrapPipelineFailureReason(error instanceof Error ? error : new Error(message)),
   }
+}
+
+function errorMessageOf(error: unknown): string {
+  if (error instanceof Error) return error.message.trim()
+  if (typeof error === 'string') return error.trim()
+  if (error && typeof error === 'object') {
+    const message = (error as { message?: unknown }).message
+    if (typeof message === 'string') return message.trim()
+  }
+  return ''
 }
 
 function createCarouselSavedDraftTracker(): {

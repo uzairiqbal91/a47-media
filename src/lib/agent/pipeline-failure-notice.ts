@@ -6,7 +6,7 @@
  */
 
 const SAVED_OUTPUT_MARKER = /\(content_output_id:\s*([^)]+?)\)/
-const EXECUTION_FAILED_PREFIX = /^EXECUTION_FAILED:\s*([\s\S]*)$/
+const EXECUTION_FAILED_PREFIX = /^(?:FatalError:\s*)?EXECUTION_FAILED:\s*([\s\S]*)$/
 const EXHAUSTED_STEP_PREFIX = /^Step "[^"]+" failed after \d+ retries:\s*([\s\S]*)$/
 const TRAILING_SAVED_OUTPUT_MARKER = new RegExp(`\\s*${SAVED_OUTPUT_MARKER.source}\\s*$`)
 
