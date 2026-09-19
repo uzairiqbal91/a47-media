@@ -1258,6 +1258,12 @@ export async function generateContentForRun(
      * check below. Changing how many slides an attachment run produces is a product decision, not
      * a consistency fix, so it stays as it is.
      */
+    // ENG-757 — a real-photos deck renders on the LAYERED template, where every slot cap is measured
+    // from the real text box and copy over it fails the slide rather than shrinking (the AI
+    // whole-slide painter is forgiving; this path is not). The writer is told so in its own rules.
+    const layeredHardCapsRule = intent?.carouselRenderMethod === 'html_css'
+      ? `\n- THIS DECK RENDERS ON THE LAYERED TEMPLATE: every slot's max words and max characters above are HARD CAPS measured from the real text box. Copy over a cap is not shrunk — the slide FAILS. A FORBIDDEN body means the slide's entire text is its headline, inside the headline cap; do not write a body there. Prefer fewer words than the cap. One number per slide at most.`
+      : ''
     const referencesGovernCopy = pipelineAdHocReferences.length === 0
     const selectedStyleRule = referencesGovernCopy && styleContract.source === 'selected_style'
       ? styleContract.reasonCode === 'partial_style_reference_adapted'
@@ -1312,7 +1318,7 @@ ${selectedStyleRule}
 - Headlines are short and punchy; bodies are plain, factual, on-brand. No markdown, no emojis in headlines.
 - eyebrow is OPTIONAL and usually empty. Write one only when a short signpost genuinely helps the reader place the slide in the story — an explainer's "Myth two", a long deck's "The evidence" — and never as a routine. A short news deck may have none. 1-${CAROUSEL_EYEBROW_MAX_WORDS} words, ${eyebrowLanguageRule}. NEVER a fact: no numbers or digits (write "Myth two", not "Myth 2"), no names, dates or claims. Always an empty string on slide 1${endCard ? ` and on the brand end card (slide ${slideCount})` : ''}. Never the same eyebrow on two slides.
 - Every highlight_phrase must occur verbatim inside its headline and identify the new story's key entity, outcome, statistic, or action. Never choose filler and never reuse highlighted words from the style reference.
-- Follow every position's required, optional, and forbidden slots and word limits exactly.
+- Follow every position's required, optional, and forbidden slots and word limits exactly.${layeredHardCapsRule}
 - Every body whose text mode is complete_prose must end as complete prose. Never truncate a claim or end on a dangling word such as "of", "to", "and", "with", or "for".
 - Match the creator lens voice. Ground every claim in the article.
 `.trim()

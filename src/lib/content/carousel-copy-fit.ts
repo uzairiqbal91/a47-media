@@ -430,11 +430,18 @@ export function formatCarouselGenerationCopyContracts(
           hint.emphasisColor ? `emphasis ${hint.emphasisColor}` : '',
         ].filter(Boolean).join(' ')).join('; ')}. Apply these categories to equivalent new-story facts only. A category-specific base colour applies only when that field contains that semantic category; it is not a global text-colour rule. Prefer highlight_phrase from the highest-confidence styled headline category that is actually present in the new story.`]
       : []),
-    `- headline: ${contract.headline.presence}; ${contract.headline.minWords}-${contract.headline.maxWords} words; at most ${contract.headline.maxCharacters} characters; target ${contract.headline.targetLines}, max ${contract.headline.maxLines} rendered lines; ${contract.headline.textMode}`,
+    // ENG-757 — a forbidden slot prints NO numbers. "forbidden; 25-80 words; at most 732 characters"
+    // read as an invitation: the writer filled the body, the normaliser merged it into the headline
+    // and a 7-word slot received 60 words (staging bdbb32d6, slides 2 and 4).
+    contract.headline.presence === 'forbidden'
+      ? '- headline: FORBIDDEN — return an empty string; this position has no headline box'
+      : `- headline: ${contract.headline.presence}; ${contract.headline.minWords}-${contract.headline.maxWords} words; at most ${contract.headline.maxCharacters} characters; target ${contract.headline.targetLines}, max ${contract.headline.maxLines} rendered lines; ${contract.headline.textMode}`,
     ...(contract.headline.colorSemantics?.emphasisColor
       ? [`- headline colour semantics: base ${contract.headline.colorSemantics.baseColor}; emphasis ${contract.headline.colorSemantics.emphasisColor}; ${contract.headline.colorSemantics.emphasisMode} emphasis. Choose highlight_phrase from the new story's most meaningful entity, outcome, statistic, or action; never copy the reference words.`]
       : []),
-    `- body: ${contract.body.presence}; ${contract.body.minWords}-${contract.body.maxWords} words; at most ${contract.body.maxCharacters} characters; target ${contract.body.targetLines}, max ${contract.body.maxLines} rendered lines; ${contract.body.textMode}`,
+    contract.body.presence === 'forbidden'
+      ? '- body: FORBIDDEN — return an empty string; this position has no body box, so every word of the slide lives in the headline within its cap'
+      : `- body: ${contract.body.presence}; ${contract.body.minWords}-${contract.body.maxWords} words; at most ${contract.body.maxCharacters} characters; target ${contract.body.targetLines}, max ${contract.body.maxLines} rendered lines; ${contract.body.textMode}`,
   ].join('\n')).join('\n')
 }
 
@@ -693,28 +700,47 @@ Return:
       tag: 'carousel.copy-fit',
     })
     const parsed = rewriteSchema.safeParse(parseAIResponse(raw))
-    if (!parsed.success) return null
+    // ENG-757 — every refusal below is NAMED. Staging bdbb32d6 exhausted two rewrites per slide and
+    // recorded only `copy_rewrite_failed`; no log line said which rule refused, so "the rewriter is
+    // broken" and "the rule cannot be met" were indistinguishable.
+    const refuse = (reason: string): null => {
+      console.warn(`[html-carousel] copy-fit rewrite refused for slide ${params.slide.position}: ${reason}`)
+      return null
+    }
+    if (!parsed.success) return refuse('invalid JSON')
     const highlight = parsed.data.highlightPhrase
-    if (headlineSlot.presence === 'forbidden' && parsed.data.headline) return null
-    if (headlineSlot.presence === 'required' && !parsed.data.headline) return null
-    if (bodySlot.presence === 'forbidden' && parsed.data.body) return null
-    if (bodySlot.presence === 'required' && !parsed.data.body) return null
-    if (!respectsSlotWordBudget(parsed.data.headline, headlineSlot)) return null
-    if (!respectsSlotWordBudget(parsed.data.body, bodySlot)) return null
+    if (headlineSlot.presence === 'forbidden' && parsed.data.headline) return refuse('headline written into a forbidden slot')
+    if (headlineSlot.presence === 'required' && !parsed.data.headline) return refuse('required headline missing')
+    if (bodySlot.presence === 'forbidden' && parsed.data.body) return refuse('body written into a forbidden slot')
+    if (bodySlot.presence === 'required' && !parsed.data.body) return refuse('required body missing')
+    if (!respectsSlotWordBudget(parsed.data.headline, headlineSlot)) return refuse(`headline outside ${headlineSlot.minWords}-${headlineSlot.maxWords} words`)
+    if (!respectsSlotWordBudget(parsed.data.body, bodySlot)) return refuse(`body outside ${bodySlot.minWords}-${bodySlot.maxWords} words`)
     if (
       resolveCarouselTextMode('body', slots.archetype.role, bodySlot) === 'complete_prose' &&
       !isCompleteCarouselProse(parsed.data.body)
-    ) return null
-    if (highlight && !parsed.data.headline.toLocaleLowerCase().includes(highlight.toLocaleLowerCase())) return null
+    ) return refuse('body is not complete prose')
+    if (highlight && !parsed.data.headline.toLocaleLowerCase().includes(highlight.toLocaleLowerCase())) return refuse('highlight phrase not in headline')
     const requiredNumbers = new Set([
       ...numericTokens(params.slide.headline),
       ...numericTokens(params.slide.body),
     ])
     const rewrittenNumbers = new Set(numericTokens(`${parsed.data.headline} ${parsed.data.body}`))
-    if ([...requiredNumbers].some((token) => !rewrittenNumbers.has(token))) return null
+    // Every figure must survive — unless the slot could never hold them: a 60-word body merged into
+    // a 7-word headline carries four numbers no 7-word line can keep. Then at least one must
+    // survive (the shortened slide still says something checkable), and the review note on the
+    // slide (`copy_fit_below_threshold` / the rewrite count) is what tells the reader it was cut.
+    const capacityWords = (headlineSlot.presence === 'forbidden' ? 0 : headlineSlot.maxWords)
+      + (bodySlot.presence === 'forbidden' ? 0 : bodySlot.maxWords)
+    const numbersCannotAllFit = requiredNumbers.size > 0 && capacityWords < requiredNumbers.size * 3
+    const missingNumbers = [...requiredNumbers].filter((token) => !rewrittenNumbers.has(token))
+    if (numbersCannotAllFit) {
+      if (missingNumbers.length === requiredNumbers.size) return refuse('no figure survived the shortening')
+    } else if (missingNumbers.length > 0) {
+      return refuse(`figure dropped: ${missingNumbers.slice(0, 3).join(', ')}`)
+    }
     if (parsed.data.headline && params.siblingSlides.some(
       (slide) => headlineSimilarity(parsed.data.headline, slide.headline) >= 0.72,
-    )) return null
+    )) return refuse('headline too similar to a sibling slide')
     return {
       headline: parsed.data.headline,
       body: parsed.data.body,

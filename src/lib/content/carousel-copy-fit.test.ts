@@ -418,3 +418,28 @@ describe('carouselEyebrowForPosition (ENG-688)', () => {
     expect(carouselEyebrowForPosition({ value: undefined, position: 2, totalSlides: 5, endCard: false })).toBe('')
   })
 })
+
+describe('ENG-757 — a forbidden slot prints no numbers', () => {
+  it('says FORBIDDEN and nothing about words or characters', async () => {
+    const { compileCarouselGenerationCopyContracts, formatCarouselGenerationCopyContracts } = await import('@/lib/content/carousel-copy-fit')
+    const { DEFAULT_CAROUSEL_STYLE_PROFILE } = await import('@/lib/content/carousel-style-profile')
+    const profile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceSequence: [{
+        position: 2,
+        archetypeId: 'quote-card-dark',
+        layout: {
+          source: 'reconciled_component_analysis' as const,
+          confidence: 0.9,
+          warnings: [],
+          headlineSlot: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.headline, presence: 'required' as const, minWords: 5, maxWords: 7, observedWords: 7 },
+          bodySlot: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.body, presence: 'forbidden' as const, minWords: 25, maxWords: 80 },
+        },
+      }],
+    }
+    const text = formatCarouselGenerationCopyContracts(compileCarouselGenerationCopyContracts(profile as never, 3))
+    const slide2 = text.split('Slide 2 ')[1]
+    expect(slide2).toContain('- body: FORBIDDEN — return an empty string')
+    expect(slide2).not.toMatch(/- body: forbidden; \d+-\d+ words/)
+  })
+})

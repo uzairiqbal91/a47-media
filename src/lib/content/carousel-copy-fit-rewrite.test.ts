@@ -46,6 +46,98 @@ const exactEightWordProfile = {
   }],
 }
 
+
+describe('ENG-757 — figures when the slot cannot hold them', () => {
+  afterEach(() => {
+    delete process.env.OPENROUTER_API_KEY
+    openRouterMock.mockReset()
+  })
+  const sevenWordHeadlineNoBody = {
+    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+    referenceSequence: [{
+      position: 2,
+      archetypeId: 'quote-card-dark',
+      layout: {
+        source: 'reconciled_component_analysis' as const,
+        confidence: 0.9,
+        warnings: [],
+        headlineSlot: {
+          ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.headline,
+          presence: 'required' as const,
+          observedWords: 7,
+          minWords: 5,
+          maxWords: 7,
+        },
+        bodySlot: {
+          ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.body,
+          presence: 'forbidden' as const,
+          minWords: 0,
+          maxWords: 0,
+        },
+      },
+    }],
+  }
+  const mergedSlide = {
+    ...slide,
+    headline: 'The deal closed June 30, 2026. Kenya sold 15% of its 35% Safaricom stake for Sh244.5bn to Vodacom.',
+    body: '',
+  }
+
+  it('a 7-word slot may keep one of four figures; keeping none is still refused', async () => {
+    process.env.OPENROUTER_API_KEY = 'test'
+    openRouterMock.mockResolvedValueOnce(JSON.stringify({
+      headline: 'Court voids Sh244.5bn Safaricom Vodacom deal',
+      body: '',
+      highlightPhrase: 'Sh244.5bn',
+    }))
+    const kept = await rewriteCarouselCopyToFit({
+      slide: mergedSlide,
+      metric: { headlineLines: 1, bodyLines: 0, fitScale: 0.6 },
+      profile: sevenWordHeadlineNoBody,
+      articleTitle: 'Safaricom deal voided',
+      articleSummary: 'The High Court voided the sale.',
+      reasons: ['headline_overfilled'],
+      siblingSlides: [],
+    })
+    expect(kept?.headline).toBe('Court voids Sh244.5bn Safaricom Vodacom deal')
+
+    openRouterMock.mockResolvedValueOnce(JSON.stringify({
+      headline: 'Court voids Safaricom Vodacom stake sale',
+      body: '',
+      highlightPhrase: 'stake sale',
+    }))
+    const none = await rewriteCarouselCopyToFit({
+      slide: mergedSlide,
+      metric: { headlineLines: 1, bodyLines: 0, fitScale: 0.6 },
+      profile: sevenWordHeadlineNoBody,
+      articleTitle: 'Safaricom deal voided',
+      articleSummary: 'The High Court voided the sale.',
+      reasons: ['headline_overfilled'],
+      siblingSlides: [],
+    })
+    expect(none).toBeNull()
+  })
+
+  it('a slot that can hold every figure still requires every figure', async () => {
+    process.env.OPENROUTER_API_KEY = 'test'
+    openRouterMock.mockResolvedValueOnce(JSON.stringify({
+      headline: 'How Malaysia and Bahrain Split Formula One Revenue',
+      body: 'Bahrain pays 60% of the fee; Malaysia funds the track.',
+      highlightPhrase: 'Split Formula One Revenue',
+    }))
+    const result = await rewriteCarouselCopyToFit({
+      slide: { ...slide, body: 'Bahrain pays 60% of the fee and 40% of the track budget.' },
+      metric: { headlineLines: 1, bodyLines: 2, fitScale: 1 },
+      profile: exactEightWordProfile,
+      articleTitle: 'Malaysia and Bahrain announce Formula One arrangement',
+      articleSummary: 'The parties divide hosting costs.',
+      reasons: ['body_overfilled'],
+      siblingSlides: [],
+    })
+    expect(result).toBeNull()
+  })
+})
+
 describe('rewriteCarouselCopyToFit', () => {
   afterEach(() => {
     delete process.env.OPENROUTER_API_KEY
