@@ -51,6 +51,7 @@ import {
 } from '@/lib/content/carousel-typography-mode'
 import type { CarouselTypographyResolution } from '@/lib/content/carousel-typography-resolution'
 import { DEFAULT_CAROUSEL_RENDER_METHOD } from '@/lib/content/format-intent'
+import { variantCanvasAspect } from '@/lib/content/variant-canvas'
 import {
   CAROUSEL_EXPORT_BLOCKING_ISSUES,
   type CarouselExportSlideIssue,
@@ -711,10 +712,13 @@ function PhoneSlideViewer({
   contentId,
   items,
   variantId,
+  aspect = '4 / 5',
 }: {
   contentId: string
   items: Array<{ image: string; headline: string }>
   variantId?: string
+  /** ENG-708 — the empty frame's CSS aspect-ratio; a Graphic may be 1:1 or 9:16. */
+  aspect?: string
 }) {
   const [index, setIndex] = useState(0)
   // The touch's IDENTIFIER, not just its x. Reading `touches[0]` by index meant a resting second
@@ -761,7 +765,7 @@ function PhoneSlideViewer({
           // eslint-disable-next-line @next/next/no-img-element
           <img src={current.image} alt={`Slide ${safeIndex + 1}`} className="w-full rounded-xl border border-black/10" />
         ) : (
-          <div className="flex aspect-[4/5] w-full items-center justify-center rounded-xl border border-black/10 bg-muted text-xs text-muted-foreground">
+          <div style={{ aspectRatio: aspect }} className="flex w-full items-center justify-center rounded-xl border border-black/10 bg-muted text-xs text-muted-foreground">
             Slide {safeIndex + 1} — no image yet
           </div>
         )}
@@ -1334,6 +1338,8 @@ function CarouselDetail({
     .filter((variant): variant is CarouselRenderVariant => Boolean(variant))
     .filter((variant) => variant.method !== 'html_css' || isLayeredVariantWorthShowing(variant, items.length))
   const selectedMethod = variants.find((variant) => variant.isSelected)?.method ?? DEFAULT_CAROUSEL_RENDER_METHOD
+  // ENG-708 — the empty frames take the selected picture's shape (1080x1350 unless a Graphic says otherwise).
+  const canvasAspect = variantCanvasAspect(variants.find((variant) => variant.isSelected)?.renderMetadata)
   const selectedVariant = variants.find((variant) => variant.id === selectedDownloadVariantId)
 
   async function retrySlide(position: number, retryFeedback?: string) {
@@ -1587,7 +1593,7 @@ function CarouselDetail({
         {/* ENG-439 U10 (R17) — a phone judges the carousel; a desktop edits it. The stack below
             carries per-slide Regenerate and feedback controls, which are editing surfaces, so the
             phone gets a viewer rather than a squeezed copy of them. */}
-        <PhoneSlideViewer contentId={contentId} items={items} variantId={selectedDownloadVariantId} />
+        <PhoneSlideViewer contentId={contentId} items={items} variantId={selectedDownloadVariantId} aspect={canvasAspect} />
 
         <div className="hidden lg:block space-y-6">
         {items.map((it, i) => (
@@ -1597,7 +1603,7 @@ function CarouselDetail({
               // eslint-disable-next-line @next/next/no-img-element
               <img src={it.image} alt={`Slide ${i + 1}`} className="w-full rounded-xl border border-black/10" />
             ) : (
-              <div className="w-full aspect-[4/5] rounded-xl border border-black/10 bg-muted flex flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
+              <div style={{ aspectRatio: canvasAspect }} className="w-full rounded-xl border border-black/10 bg-muted flex flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
                 {/* ENG-475: an empty frame is not self-explanatory. "no image" reads as broken while
                     the render is working perfectly well — the operator cannot tell a slide that is
                     coming from one that never will. */}
@@ -2330,13 +2336,15 @@ function CarouselVariantComparison({
                     src={url}
                     alt=""
                     aria-hidden
-                    className="aspect-[4/5] h-20 rounded-md border border-black/10 object-cover"
+                    style={{ aspectRatio: variantCanvasAspect(variant.renderMetadata) }}
+                    className="h-20 rounded-md border border-black/10 object-cover"
                   />
                 ) : (
                   <div
                     key={`${variant.id}-thumb-${index}`}
                     aria-hidden
-                    className="aspect-[4/5] h-20 rounded-md border border-dashed border-black/15 bg-muted"
+                    style={{ aspectRatio: variantCanvasAspect(variant.renderMetadata) }}
+                    className="h-20 rounded-md border border-dashed border-black/15 bg-muted"
                   />
                 ))}
                 <span className="ml-2 text-[12px] text-muted-foreground">
@@ -2366,7 +2374,7 @@ function CarouselVariantComparison({
                           />
                         </div>
                       ) : (
-                        <div className="flex aspect-[4/5] w-full items-center justify-center rounded-lg border border-dashed border-red-300 bg-red-50 px-3 text-center text-[11px] leading-relaxed text-red-700">
+                        <div style={{ aspectRatio: variantCanvasAspect(variant.renderMetadata) }} className="flex w-full items-center justify-center rounded-lg border border-dashed border-red-300 bg-red-50 px-3 text-center text-[11px] leading-relaxed text-red-700">
                           Slide {slideNumber} didn’t render
                           {slideErrorByPosition.get(slideNumber) ? ` — ${slideErrorByPosition.get(slideNumber)}` : ''}
                         </div>

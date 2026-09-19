@@ -141,15 +141,18 @@ export async function normalizePaintedSlide(params: {
   ocr: CarouselOcrWorker | null
   contract: PaintedTextBoundary
   brandTokens: Set<string>
+  /** ENG-708 — the canvas to keep. A carousel slide is always 1080x1350; a Graphic's shape varies. */
+  target?: { width: number; height: number }
 }): Promise<NormalizedPaintedSlide> {
   const startedAt = Date.now()
+  const target = params.target ?? { width: WIDTH, height: HEIGHT }
   const metadata = await sharp(params.bytes).metadata()
-  const sourceWidth = metadata.width ?? WIDTH
-  const sourceHeight = metadata.height ?? HEIGHT
-  const scale = Math.max(WIDTH / sourceWidth, HEIGHT / sourceHeight)
+  const sourceWidth = metadata.width ?? target.width
+  const sourceHeight = metadata.height ?? target.height
+  const scale = Math.max(target.width / sourceWidth, target.height / sourceHeight)
   const provider = {
-    width: Math.max(WIDTH, Math.round(sourceWidth * scale)),
-    height: Math.max(HEIGHT, Math.round(sourceHeight * scale)),
+    width: Math.max(target.width, Math.round(sourceWidth * scale)),
+    height: Math.max(target.height, Math.round(sourceHeight * scale)),
   }
   // `fill` at dimensions computed from the source's own aspect is a cover-scale with no crop yet.
   const scaled = await sharp(params.bytes).resize(provider.width, provider.height, { fit: 'fill' }).png().toBuffer()
@@ -166,7 +169,6 @@ export async function normalizePaintedSlide(params: {
     error = 'OCR not available for this render'
   }
 
-  const target = { width: WIDTH, height: HEIGHT }
   const window: CarouselCropWindow = chooseCarouselCropWindow({
     words: words ?? [],
     provider,
@@ -174,9 +176,9 @@ export async function normalizePaintedSlide(params: {
     contract: params.contract,
     brandTokens: params.brandTokens,
   })
-  const left = Math.round((provider.width - WIDTH) / 2)
+  const left = Math.round((provider.width - target.width) / 2)
   const png = await sharp(scaled)
-    .extract({ left, top: window.offsetPx, width: WIDTH, height: HEIGHT })
+    .extract({ left, top: window.offsetPx, width: target.width, height: target.height })
     .png()
     .toBuffer()
   const verdict = words

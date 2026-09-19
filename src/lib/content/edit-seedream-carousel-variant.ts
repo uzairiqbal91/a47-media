@@ -13,10 +13,9 @@ import {
   mapCarouselRenderVariant,
   type CarouselRenderVariant,
 } from '@/lib/content/carousel-render-variants'
+import { readVariantCanvas } from '@/lib/content/variant-canvas'
 import { safeFetch } from '@/lib/net/safe-fetch'
 
-const WIDTH = 1080
-const HEIGHT = 1350
 const PROMPT_VERSION = 'carousel-seedream-edit-v1'
 
 export async function persistSeedreamCarouselEditResult(params: {
@@ -67,8 +66,10 @@ export async function persistSeedreamCarouselEditResult(params: {
       signal: AbortSignal.timeout(30_000),
     })
     if (!response.ok) throw new Error(`Edited image download failed (${response.status}).`)
+    // ENG-708 — the edited picture keeps the source's canvas (a Graphic may be 1:1 or 9:16).
+    const canvas = readVariantCanvas(source.renderMetadata)
     const png = await sharp(Buffer.from(await response.arrayBuffer()))
-      .resize(WIDTH, HEIGHT, { fit: 'cover', position: 'centre' })
+      .resize(canvas.width, canvas.height, { fit: 'cover', position: 'centre' })
       .png()
       .toBuffer()
     const path = `CarouselVariants/${source.runId}/${variant.id}/slide-${params.slideIndex + 1}.png`
