@@ -114,6 +114,7 @@ import {
   type OwnStorageReference,
 } from '@/lib/workspace/workspace-references'
 import { resolveOperatorSlidePhotos } from '@/lib/agent/operator-slide-photos'
+import { DRAFTING_TOOLS, blockingUrls, researchFailureRefusesUrls, urlGateRefusal } from '@/lib/agent/url-drafting-gate'
 import { READ_ATTACHMENT_CREDIT_COST } from '@/lib/agent/tool-costs'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import {
@@ -602,42 +603,7 @@ export function trackedUrlState(
   return findTrackedUrl(state, url)?.state
 }
 
-/** The tools that PRODUCE CONTENT. None of them may run while a source URL is unresolved (R13). */
-const DRAFTING_TOOLS: ReadonlySet<AgentToolName> = new Set([
-  'generate_full_pipeline',
-  'generate_video',
-])
-
-/** URLs whose state still blocks drafting. `read` and `reference_routed` are the only clear states. */
-function blockingUrls(state: TurnUrlState | null | undefined): TrackedUrl[] {
-  if (!state) return []
-  return state.urls.filter(
-    (u) => u.state === 'unresolved' || u.state === 'refused' || u.state === 'asked',
-  )
-}
-
-/** The refusal a drafting tool returns while a URL is outstanding — it NAMES which one and why. */
-function urlGateRefusal(blocked: TrackedUrl[]): string {
-  const lines = blocked.map((u) => {
-    if (u.state === 'refused') {
-      return `- ${u.url} — could not be read${u.detail ? `: ${u.detail}` : ''}`
-    }
-    if (u.state === 'asked') {
-      return `- ${u.url} — is this a SOURCE to write from, or a visual REFERENCE to copy the look of?`
-    }
-    return `- ${u.url} — not read yet`
-  })
-  const anyUnresolved = blocked.some((u) => u.state === 'unresolved')
-  const next = anyUnresolved
-    ? 'Call research_topic with that URL in `source_urls` first — it fetches and cites the page. '
-    : ''
-  return (
-    `The operator pasted a link this turn that is not resolved, so no content can be produced yet:\n` +
-    `${lines.join('\n')}\n${next}` +
-    'Do NOT research the topic instead, and do not describe the link as though you had read it — ' +
-    'tell the operator plainly what happened and what you need from them.'
-  )
-}
+// ENG-714 — the drafting gate lives in `url-drafting-gate.ts`, shared with the durable handler.
 
 /** Caller-supplied execution context beyond the identity triple — audit linkage for agent actions. */
 export interface AgentToolContext {
@@ -1334,7 +1300,7 @@ async function executeResearchTopic(
     // ENG-176 U6 — a pinned read that failed leaves its URL REFUSED for the whole turn, so no
     // drafting tool can run afterwards. Recorded from THIS call's server-side result; the model
     // cannot mark a URL anything by argument.
-    if (result.reason === 'pinned_read_failed' || result.reason === 'too_many_source_urls') {
+    if (researchFailureRefusesUrls(result.reason)) {
       for (const url of sourceUrls) markTurnUrl(context?.urls, url, 'refused', result.error)
     }
     // Record the SERVER-SIDE outcome for the turn (U10 / R21) from THIS verified result — never from a

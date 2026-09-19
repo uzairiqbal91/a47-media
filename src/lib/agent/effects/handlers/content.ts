@@ -115,6 +115,7 @@ import type {
   SeedreamEditSelection,
 } from '@/lib/content/carousel-seedream-edit'
 import { resolveOperatorSlidePhotos } from '@/lib/agent/operator-slide-photos'
+import { blockingUrls, researchFailureRefusesUrls, urlGateRefusal } from '@/lib/agent/url-drafting-gate'
 import { resolveWorkspaceReferences } from '@/lib/workspace/workspace-references'
 import { readCarouselStyleContractFromCopy } from '@/lib/content/carousel-style-contract'
 import type {
@@ -666,12 +667,18 @@ async function resolveArticleIdForRun(
   // rescuable typo into `article not found` and tell the model research never happened this turn —
   // the same false explanation the incident ended in.
   let recordedArticleId: string | null = null
+  let blocked: ReturnType<typeof blockingUrls> = []
   try {
     const turnState = await loadAgentTurnState(client, context.task.id, context.workspaceId)
     recordedArticleId = turnState.research.articleId ?? null
+    blocked = blockingUrls(turnState.urls)
   } catch {
     throw new PrepareRunReadError('Agent turn state could not be read; retry the run')
   }
+  // ENG-714 — the pasted-link gate, on the path production chat actually runs. The inline executor
+  // refused here; this handler never looked, so a piece could be written from another article while
+  // the operator's link was an open question. Same words as the inline refusal, before any run row.
+  if (blocked.length > 0) throw new Error(urlGateRefusal(blocked))
 
   const resolution = await resolveArticleIdWithRescue({
     client,
@@ -1603,8 +1610,13 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         }),
       })
       if (!result.ok) {
-        for (const url of input.sourceUrls) {
-          markTurnUrl(turnState.urls, url, 'refused', result.error)
+        // ENG-714 — only a failure ABOUT the link marks it refused (the inline rule). An outage or a
+        // no-survivors verdict is not a fact about the operator's link and used to be recorded as
+        // "could not be read: <outage>".
+        if (researchFailureRefusesUrls(result.reason)) {
+          for (const url of input.sourceUrls) {
+            markTurnUrl(turnState.urls, url, 'refused', result.error)
+          }
         }
         if (
           result.reason === 'no_survivors'
