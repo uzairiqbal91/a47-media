@@ -325,6 +325,23 @@ describe('POST /api/ai-videos persisted options', () => {
     expect(JSON.stringify(state.inserted)).not.toContain('byteplus-shared-secret')
   })
 
+  it('persists Fal transport metadata on Kling rows so submit cannot fall back to direct Kling', async () => {
+    const options = await storedOptions({
+      model: 'kling-3-0',
+      options: { duration: 5, resolution: '720p', ratio: '16:9', generateAudio: false },
+    })
+
+    expect(state.inserted[0].provider).toBe('fal')
+    expect(options).toMatchObject({
+      duration: 5,
+      resolution: '720p',
+      ratio: '16:9',
+      generateAudio: false,
+      transport: 'fal',
+      falEndpointId: 'fal-ai/kling-video/v3/standard/text-to-video',
+    })
+  })
+
   it.each(['seedance-2-0', 'seedance-2-0-fast', 'seedance-2-0-mini', 'seedance-2-5'] as const)('rejects an Auto %s video plan before billing even with plausible client dimensions', async model => {
     vi.stubEnv('AI_VIDEO_AUTO_ROUTER_ENABLED', 'true')
     const autoInputs: AutoVideoInputs = { prompt: 'Use the video as a reference', references: [

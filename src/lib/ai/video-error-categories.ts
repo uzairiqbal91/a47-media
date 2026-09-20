@@ -35,6 +35,11 @@ const ERROR_PATTERNS: Array<{ patterns: string[]; label: string; suggestion: str
     suggestion: 'Generation took too long. Try a shorter duration (5s), simpler scene, or switch to a different model.',
   },
   {
+    patterns: ['account balance not enough', 'code 1102', 'pack exhausted'],
+    label: 'Model unavailable',
+    suggestion: 'This Kling route is out of provider quota. Try again shortly, or switch to a different model.',
+  },
+  {
     patterns: ['rate limit', '429', 'too many', 'throttl'],
     label: 'Service busy',
     suggestion: 'Too many requests right now. Wait a minute and try again, or switch to a different model.',

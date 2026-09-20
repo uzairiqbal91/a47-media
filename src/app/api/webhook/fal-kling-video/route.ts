@@ -44,6 +44,21 @@ export async function POST(req: NextRequest) {
 
   const state = parsed.state
   if (state.status === 'failed') {
+    if (state.failureClass === 'retryable') {
+      const { data: requeued } = await serviceClient
+        .from('ai_video_generations')
+        .update({ status: 'pending', external_task_id: null })
+        .eq('id', row.id)
+        .eq('status', 'processing')
+        .select('id')
+        .maybeSingle()
+      if (requeued) {
+        console.warn('[fal-kling-webhook] Transient failure, re-queued row:', row.id)
+        drainPendingJobs(serviceClient).catch(error => console.error('[fal-kling-webhook] drain failed:', error))
+      }
+      return NextResponse.json({ received: true })
+    }
+
     const errMsg = state.failureClass === 'moderation'
       ? `Content blocked by Kling's content policy: ${(state.errorMessage ?? '').slice(0, 150)}`
       : (state.errorMessage ?? 'Generation failed')

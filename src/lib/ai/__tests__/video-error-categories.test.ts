@@ -24,6 +24,15 @@ describe('video error model labels', () => {
     })
   })
 
+  it('does not label Kling package-empty 429s as a rate-limit busy signal', () => {
+    const error = categorizeVideoError(
+      'Failed to submit: Kling submit failed: HTTP 429 code 1102 Account balance not enough',
+      'kling-3-0',
+    )
+    expect(error.label).toBe('Model unavailable')
+    expect(error.suggestion).toContain('provider quota')
+  })
+
   it('uses the actual Seedance 2.5 label for face moderation failures', () => {
     const error = categorizeVideoError('Real person faces detected', 'seedance-2-5')
 

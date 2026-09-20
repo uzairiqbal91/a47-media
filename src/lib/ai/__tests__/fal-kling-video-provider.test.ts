@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   FalKlingApiError,
+  attachKlingExecutionMetadata,
   buildFalKlingInput,
   cancelFalKlingJob,
+  classifyFalFailure,
   falKlingEndpointFromStored,
   parseIsoMediaDuration,
   parseFalWebhook,
@@ -27,6 +29,17 @@ afterEach(() => {
 })
 
 describe('FAL Kling endpoint routing', () => {
+  it('attaches Fal transport after the normalizer options, which have no execution metadata', () => {
+    expect(attachKlingExecutionMetadata({ duration: 5, resolution: '720p', generateAudio: false }, 'kling-3-0', true)).toEqual({
+      duration: 5,
+      resolution: '720p',
+      generateAudio: false,
+      transport: 'fal',
+      falEndpointId: 'fal-ai/kling-video/v3/standard/text-to-video',
+    })
+    expect(attachKlingExecutionMetadata({ duration: 5, resolution: '720p' }, 'kling-3-0', false).transport).toBe('direct')
+  })
+
   it.each([
     ['kling-3-0', baseOptions, 'fal-ai/kling-video/v3/standard/text-to-video'],
     ['kling-3-0', { ...baseOptions, resolution: '1080p', firstFrameUrl: 'https://example.com/start.png' }, 'fal-ai/kling-video/v3/pro/image-to-video'],
@@ -207,6 +220,16 @@ describe('FAL queue lifecycle', () => {
       .resolves.toMatchObject({ status: 'failed', failureClass: 'moderation' })
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
+
+  it('classifies a COMPLETED busy error as retryable so callers hold the charge', async () => {
+    process.env.FAL_KEY = 'test-key'
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(
+      JSON.stringify({ status: 'COMPLETED', error: 'Too many requests' }),
+      { status: 200 },
+    )))
+    await expect(pollFalKlingJob('fal-ai/kling-video/v3/standard/text-to-video', 'request-1'))
+      .resolves.toMatchObject({ status: 'failed', failureClass: 'retryable', errorMessage: 'Too many requests' })
+  })
 })
 
 describe('FAL webhook parsing', () => {
@@ -215,5 +238,16 @@ describe('FAL webhook parsing', () => {
       .toEqual({ taskId: 'a', state: { status: 'succeeded', videoUrl: 'https://example.com/a.mp4' } })
     expect(parseFalWebhook({ request_id: 'b', status: 'ERROR', payload: { error: 'content policy violation' } })?.state)
       .toMatchObject({ status: 'failed', failureClass: 'moderation' })
+    expect(parseFalWebhook({ request_id: 'c', status: 'ERROR', payload: { error: 'Too many requests' } })?.state)
+      .toMatchObject({ status: 'failed', failureClass: 'retryable' })
+  })
+})
+
+describe('classifyFalFailure', () => {
+  it('keeps HTTP 429/5xx and busy messages retryable instead of treating them as config', () => {
+    expect(classifyFalFailure(429, 'rate limited')).toBe('retryable')
+    expect(classifyFalFailure(200, 'Too many requests')).toBe('retryable')
+    expect(classifyFalFailure(200, 'parallel task over resource pack limit')).toBe('retryable')
+    expect(classifyFalFailure(422, 'invalid aspect ratio')).toBe('config')
   })
 })
