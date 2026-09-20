@@ -509,8 +509,10 @@ describe('ENG-760 — shorten to fit, never drop', () => {
   })
 
   it('never cuts inside a name — staging 424fa908 shipped "Safaricom CEO Peter."', () => {
+    // ENG-762 (5): a run of capitalised words that OPENS the text is a name and ships whole, over
+    // the cap, rather than as its tail ("Wei Jiet." for Lim Wei Jiet on staging 43e7c6f8).
     const named = shortenCarouselCopyToFit({ headline: 'Deal closed', body: 'Safaricom CEO Peter Ndegwa' }, slots({ maxWords: 6 }, { maxWords: 3 }))
-    expect(named.body).toBe('CEO Peter Ndegwa.')
+    expect(named.body).toBe('Safaricom CEO Peter Ndegwa.')
     const beforeName = shortenCarouselCopyToFit({ headline: 'Court voids Vodacom Group deal', body: '' }, slots({ maxWords: 3 }, {}))
     expect(beforeName.headline).toBe('Court voids')
     const noName = shortenCarouselCopyToFit({ headline: 'Deal closed before the court ruled', body: '' }, slots({ maxWords: 3 }, {}))
@@ -614,5 +616,19 @@ describe('ENG-762 — the second text block is bounded, never rewritten', () => 
     const prompt = formatCarouselGenerationCopyContracts(contracts)
     expect(prompt).toMatch(/Slide 2[\s\S]*secondary_body: this position has a SECOND text block/)
     expect(prompt).toMatch(/Slide 1[\s\S]*secondary_body: none/)
+  })
+})
+
+describe('ENG-762 (5) — a name is never cut', () => {
+  it('a body that IS a name longer than the cap ships whole, over the cap', () => {
+    const slots = {
+      headline: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.headline, presence: 'required' as const, maxWords: 8, maxCharacters: 60 },
+      body: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.body, presence: 'required' as const, maxWords: 2, maxCharacters: 20 },
+    }
+    const out = shortenCarouselCopyToFit({ headline: 'I really do not know the details', body: 'Lim Wei Jiet' }, slots)
+    expect(out.body).toBe('Lim Wei Jiet.')
+    // The words BEFORE a name still win when there are any.
+    const before = shortenCarouselCopyToFit({ headline: 'Deal closed', body: 'The lawyer is Lim Wei Jiet' }, { ...slots, body: { ...slots.body, maxWords: 4 } })
+    expect(before.body).toBe('The lawyer is.')
   })
 })

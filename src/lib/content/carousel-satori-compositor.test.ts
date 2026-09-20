@@ -6,6 +6,7 @@ import sharp from 'sharp'
 import {
   composeSatoriCarouselSlide,
   layoutSatoriSlideText,
+  legibilityTreatmentsFor,
   resolveArchetypeRenderTheme,
 } from './carousel-satori-compositor'
 import { registerUploadedHeadingFont } from './carousel-satori-fonts'
@@ -491,5 +492,35 @@ describe('ENG-762 — the second text block', () => {
     })
     expect(laidOut.items.some((item) => item.text.startsWith('Fine:'))).toBe(false)
     expect(laidOut.metrics.secondaryBody).toBeUndefined()
+  })
+})
+
+describe('ENG-762 (4) — a fade is painted only where text sits on the photo', () => {
+  const panel = { type: 'solid_panel' as const, color: '#282420', source: 'pixel_measurement' as const, opacity: 1, confidence: 0.8, box: { x: 0, y: 0.672, width: 1, height: 0.328 } }
+  const fade = { type: 'linear_fade' as const, color: '#000000', source: 'vision' as const, opacity: 0.45, confidence: 0.85, direction: 'bottom_to_top' as const, startPercent: 0, endPercent: 100, box: { x: 0, y: 0.45, width: 1, height: 0.55 } }
+  const layout = { source: 'reconciled_component_analysis' as const, confidence: 0.9, warnings: [], mediaBox: { x: 0, y: 0, width: 1, height: 0.672 }, backgroundTreatment: panel, overlayTreatments: [fade] }
+
+  it('drops the fade when every text slot sits on the opaque panel', () => {
+    const kept = legibilityTreatmentsFor({
+      referenceLayout: layout,
+      headlineSlot: slot({ presence: 'forbidden' }),
+      bodySlot: slot({ box: { x: 0.09, y: 0.722, width: 0.81, height: 0.19 } }),
+    })
+    expect(kept.map((treatment) => treatment.type)).toEqual(['solid_panel'])
+  })
+
+  it('keeps the fade when a text slot sits on the photo, and keeps everything without a panel', () => {
+    const kept = legibilityTreatmentsFor({
+      referenceLayout: layout,
+      headlineSlot: slot({ box: { x: 0.09, y: 0.5, width: 0.81, height: 0.1 } }),
+      bodySlot: slot({ box: { x: 0.09, y: 0.722, width: 0.81, height: 0.19 } }),
+    })
+    expect(kept.map((treatment) => treatment.type)).toEqual(['solid_panel', 'linear_fade'])
+    const noPanel = legibilityTreatmentsFor({
+      referenceLayout: { ...layout, backgroundTreatment: undefined },
+      headlineSlot: slot({ presence: 'forbidden' }),
+      bodySlot: slot({ box: { x: 0.09, y: 0.722, width: 0.81, height: 0.19 } }),
+    })
+    expect(noPanel.map((treatment) => treatment.type)).toEqual(['linear_fade'])
   })
 })
