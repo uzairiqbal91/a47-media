@@ -632,3 +632,18 @@ describe('ENG-762 (5) — a name is never cut', () => {
     expect(before.body).toBe('The lawyer is.')
   })
 })
+
+describe('ENG-762 (6) — a quotation headline carries quotation marks', () => {
+  it('wraps a headline the article contains verbatim, leaves a paraphrase and an already-quoted line alone', async () => {
+    const { quoteHeadlineWhenReferenceQuotes } = await import('@/lib/content/carousel-copy-fit')
+    const quotes = { semanticPattern: [{ visualRole: 'headline', contentKind: 'quotation' }] }
+    const article = 'Lim Wei Jiet told reporters: "I really do not know the details or limitations imposed," adding that the law was silent.'
+    expect(quoteHeadlineWhenReferenceQuotes('I really do not know the details or limitations imposed', quotes, article))
+      .toBe('“I really do not know the details or limitations imposed”')
+    expect(quoteHeadlineWhenReferenceQuotes('The lawyer does not know the details', quotes, article))
+      .toBe('The lawyer does not know the details')
+    expect(quoteHeadlineWhenReferenceQuotes('“Already quoted”', quotes, article)).toBe('“Already quoted”')
+    expect(quoteHeadlineWhenReferenceQuotes('I really do not know the details or limitations imposed', { semanticPattern: [] }, article))
+      .toBe('I really do not know the details or limitations imposed')
+  })
+})

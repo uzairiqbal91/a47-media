@@ -471,6 +471,10 @@ export function formatCarouselGenerationCopyContracts(
   return contracts.map((contract) => [
     `Slide ${contract.position} (${contract.kind}; ${contract.archetypeRole}; ${contract.source}):`,
     `- narrative job: ${contract.narrativeJob}`,
+    // ENG-762 (6) — the reference's headline is a pull quote; ours shipped bare.
+    ...(contract.semanticPattern.some((element) => element.visualRole === 'headline' && element.contentKind === 'quotation')
+      ? ['- the reference HEADLINE is a QUOTATION: write a real, verbatim quote from the article as the headline, inside “ ” quotation marks, and name the speaker in the body (or secondary_body), never inside the headline']
+      : []),
     ...(contract.semanticPattern.length > 0
       ? [`- reference information pattern: ${contract.semanticPattern.map((element) =>
           `${element.visualRole}=${element.contentKind}${element.intent ? ` (${element.intent})` : ''}`,
@@ -500,6 +504,28 @@ export function formatCarouselGenerationCopyContracts(
       ? [`- secondary_body: this position has a SECOND text block in the reference (a card's label rows such as "Ruling: December 2025", or a one-line title under the picture); ${contract.secondaryBody.minWords}-${contract.secondaryBody.maxWords} words${observedTarget(contract.secondaryBody)}; at most ${contract.secondaryBody.maxLines} rendered lines; write short rows separated by newlines when the reference pattern is rows, otherwise one line; new-story facts only`]
       : ['- secondary_body: none — return an empty string']),
   ].join('\n')).join('\n')
+}
+
+/**
+ * ENG-762 (6) — when the reference headline is a quotation and the writer's headline is a verbatim
+ * passage of the article (so it IS a quote, not a claim), wrap it in “ ” as the reference does. A
+ * headline the article does not contain is left alone: quotation marks on a paraphrase would
+ * invent speech.
+ */
+export function quoteHeadlineWhenReferenceQuotes(
+  headline: string,
+  contract: Pick<CarouselGenerationCopyContract, 'semanticPattern'>,
+  article: string,
+): string {
+  const text = headline.trim()
+  if (!text) return text
+  const quotes = contract.semanticPattern.some((element) => element.visualRole === 'headline' && element.contentKind === 'quotation')
+  if (!quotes) return text
+  if (/^["“”'‘’«]/.test(text)) return text
+  const bare = text.replace(/[.!?…]+$/u, '').trim()
+  const normalise = (value: string) => value.toLocaleLowerCase().replace(/[\s]+/g, ' ').replace(/[“”"‘’']/g, '')
+  if (bare.length < 8 || !normalise(article).includes(normalise(bare))) return text
+  return `“${bare}”`
 }
 
 /**
@@ -969,7 +995,7 @@ export async function prepareCarouselCopyForSlots(params: {
   const normalized = normalizeCarouselCopyForSlots(slide, params.profile)
   slide = {
     ...slide,
-    headline: normalized.headline,
+    headline: quoteHeadlineWhenReferenceQuotes(normalized.headline, contract, params.articleSummary),
     body: normalized.body,
     highlightPhrase: normalized.highlightPhrase,
   }
