@@ -697,8 +697,9 @@ describe('ENG-762 (7) — the re-test findings', () => {
 })
 
 describe('ENG-764 — a quotation is never cut', () => {
+  // Cap 9: the 11-word quote is within the ~1.4× the compositor can shrink to, so it ships whole.
   const slots = {
-    headline: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.headline, presence: 'required' as const, maxWords: 6, maxCharacters: 60 },
+    headline: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.headline, presence: 'required' as const, maxWords: 9, maxCharacters: 60 },
     body: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.body, presence: 'required' as const, maxWords: 30, maxCharacters: 200 },
   }
 
@@ -724,5 +725,23 @@ describe('ENG-764 — a quotation is never cut', () => {
     expect(isVerbatimQuotePassage('“Their disposal is not within his sole control”', original, article)).toBe(true)
     expect(isVerbatimQuotePassage('“Najib\'s assets are frozen”', original, article)).toBe(false)
     expect(isVerbatimQuotePassage('“Assets”', original, article)).toBe(false)
+  })
+})
+
+describe('ENG-764 — a quotation the slot cannot hold even when shrunk is abridged visibly', () => {
+  it('within ~1.4× the cap it ships whole; beyond that it gets a visible ellipsis inside the marks', () => {
+    const slots = {
+      headline: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.headline, presence: 'required' as const, maxWords: 7, maxCharacters: 60 },
+      body: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.body, presence: 'required' as const, maxWords: 30, maxCharacters: 200 },
+    }
+    const nine = '"Until the fine is paid our client remains in Kajang"'
+    expect(shortenCarouselCopyToFit({ headline: nine, body: 'Body.' }, slots).headline).toBe(nine)
+    const twelve = '"A significant part of his assets remains subject to freezing orders today"'
+    const out = shortenCarouselCopyToFit({ headline: twelve, body: 'Body.' }, slots)
+    expect(out.headline).toBe('"A significant part of his assets…"')
+    expect(out.changes).toContain('quote_abridged_with_ellipsis')
+    expect(out.changes).not.toContain('headline_shortened_to_fit')
+    const curly = shortenCarouselCopyToFit({ headline: '“A significant part of his assets remains subject to freezing orders today”', body: 'Body.' }, slots)
+    expect(curly.headline).toBe('“A significant part of his assets…”')
   })
 })

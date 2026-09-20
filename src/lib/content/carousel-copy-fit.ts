@@ -221,6 +221,13 @@ export type CarouselCopyShortening =
   | 'figures_dropped_for_fit'
   // ENG-764 — a quotation headline over its cap shipped whole rather than cut to a fragment.
   | 'quote_kept_over_cap'
+  // ENG-764 — the quote could not fit even at the compositor's smallest size, so it was abridged
+  // with a visible ellipsis inside the quotation marks — the journalistic convention, never a
+  // silent fragment.
+  | 'quote_abridged_with_ellipsis'
+
+/** The compositor shrinks a headline to 0.7× before it gives up, so a slot holds ~1.4× its cap. */
+const COMPOSITOR_SHRINK_FLOOR = 0.7
 
 /** ENG-764 — a headline that opens with a quotation mark is a quote; a quote is never cut. */
 export function isQuotationHeadline(text: string | undefined | null): boolean {
@@ -949,7 +956,15 @@ export function shortenCarouselCopyToFit(
     // read as if the lawyer had said only that. It ships whole, over the cap, and the compositor
     // shrinks it; the slide is flagged.
     if (isQuotationHeadline(headline)) {
-      changes.push('quote_kept_over_cap')
+      const roomWords = Math.floor(slots.headline.maxWords / COMPOSITOR_SHRINK_FLOOR)
+      if (carouselWordCount(headline) <= roomWords) {
+        changes.push('quote_kept_over_cap')
+      } else {
+        // Staging 7e618876, cover: a 12-word quote in a one-line 7-word box was kept whole and the
+        // compositor cut it with its own "…" past the closing mark. An abridgement is shown as one.
+        headline = abridgeQuotation(headline, slots.headline.maxWords)
+        changes.push('quote_abridged_with_ellipsis')
+      }
     } else {
       headline = firstClauseWithin(headline, slots.headline.maxWords)
       changes.push('headline_shortened_to_fit')
@@ -973,6 +988,20 @@ export function shortenCarouselCopyToFit(
 }
 
 const CLAUSE_BREAK = /\s*(?:[—–:;]|,\s|\s-\s|\s\((?=[^)]*$))/u
+
+/**
+ * ENG-764 — abridge a quotation that cannot fit: the opening words inside the cap (never cut inside
+ * a name), a visible "…" and the closing mark. `"A significant part of his assets remains…"` says
+ * it is abridged; a bare fragment says the speaker stopped there.
+ */
+function abridgeQuotation(text: string, maxWords: number): string {
+  const open = text.trim().charAt(0)
+  const close = open === '“' ? '”' : open === '«' ? '»' : open === '‘' ? '’' : open
+  const inner = text.trim().slice(1).replace(/["“”«»‘’']+\s*$/u, '').trim()
+  const words = wordsWithinKeepingNames(inner.split(/\s+/).filter(Boolean), Math.max(1, maxWords - 1))
+  const kept = words.join(' ').replace(/[,;:—–.!?…-]+$/u, '').trim()
+  return `${open}${kept}…${close}`
+}
 
 /**
  * ENG-762 — a shortened quotation keeps its closing mark. Staging 91fd94d6 shipped
