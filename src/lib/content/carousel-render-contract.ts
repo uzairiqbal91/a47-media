@@ -29,6 +29,9 @@ export interface CarouselSlideAssetDecision {
     | 'web_search_relevant_image'
     | 'operator_upload_selected'
     | 'no_eligible_real_image'
+    // ENG-762 — the slide's layout has no picture box (a text card on plain background), so no
+    // photo was tried and no picture generated. Not a failure; nothing to review for it.
+    | 'layout_has_no_picture'
     | 'no_semantic_image_match'
     | 'vision_matcher_unavailable'
     | 'research_source_limit_exhausted'

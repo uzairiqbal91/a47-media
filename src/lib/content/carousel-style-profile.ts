@@ -627,6 +627,27 @@ export function resolveCarouselSlideTextSlots(
 }
 
 /**
+ * ENG-762 (3) — does this slide's layout have somewhere to put a picture? A reference layout says
+ * so with its measured `mediaBox`; a slide with no reference layout falls back to the archetype's
+ * media mode. The Rest of World stat card sits on plain black with no picture, and `real_photos`
+ * put a photo full-bleed behind its floating panel (staging 43e7c6f8): the photo pool, the web
+ * photo search and the generated picture all skip a slide this returns false for.
+ */
+export function referenceSlideHasPictureBox(
+  profile: CarouselStyleProfile,
+  slide: {
+    position: number
+    kind: string
+    styleArchetypeId?: string
+    styleArchetypeRole?: CarouselArchetypeRole
+  },
+): boolean {
+  const entry = resolveCarouselReferenceEntry(profile, slide)
+  if (entry?.layout) return Boolean(entry.layout.mediaBox)
+  return resolveCarouselSlideTextSlots(profile, slide).archetype.mediaMode !== 'none'
+}
+
+/**
  * ENG-762 — a reference layout compiled before 20 Sept 2026 carries the sample's word count as its
  * RANGE (`minWords = observed − 1`, `maxWords = observed`): a one-word window nobody can write into.
  * The compiler no longer writes it; a stored profile still may, so the read widens it to the
