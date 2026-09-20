@@ -147,6 +147,8 @@ export interface CarouselRenderSlide {
   headline: string
   highlightPhrase?: string
   body?: string
+  /** ENG-762 — the slide's second text block (panel rows, a title line); only where the reference has one. */
+  secondaryBody?: string
   attribution?: string
   sourceLine?: string
   resolvedImageUrl?: string

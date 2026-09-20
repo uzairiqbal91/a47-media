@@ -316,3 +316,94 @@ describe('ENG-515 — the merge cannot damage the budget it exists to widen', ()
     expect(kept.referenceSequence[0].layout?.headlineSlot?.observedWords).toBe(3)
   })
 })
+
+describe('ENG-762 — the reference\'s SECOND text block gets its own slot', () => {
+  const STAT_CARD: ReferenceCarouselAnalysis['slides'][number]['components'] = [
+    {
+      role: 'headline',
+      componentId: 'card_header_name_location',
+      text: 'Trishika in Mumbai, India',
+      box: { x: 0.15, y: 0.11, width: 0.7, height: 0.03 },
+      evidence: { source: 'reconciled', confidence: 0.95 },
+      align: 'left', lineCount: 1, wordCount: 5, textPresent: true,
+      typography: { family: 'sans', sizePx: 28, weight: 700, lineHeight: 1.2, letterSpacingEm: 0, color: '#1f45d1' },
+    },
+    {
+      role: 'body',
+      componentId: 'card_body_specs',
+      text: 'AI Model: ChatGPT Use Case: Writing lyrics Monthly cost: $18 Value Add: Original music at a fraction of the cost',
+      box: { x: 0.15, y: 0.18, width: 0.7, height: 0.17 },
+      evidence: { source: 'reconciled', confidence: 0.96 },
+      align: 'left', lineCount: 5, wordCount: 20, textPresent: true,
+      typography: { family: 'sans', sizePx: 29, weight: 400, lineHeight: 1.45, letterSpacingEm: 0, color: '#111111' },
+    },
+    {
+      role: 'body',
+      componentId: 'narrative_body_text',
+      text: 'For years, Trishika Udyawar taught young children to dance using a library of existing songs.',
+      box: { x: 0.15, y: 0.63, width: 0.7, height: 0.14 },
+      evidence: { source: 'reconciled', confidence: 0.97 },
+      align: 'left', lineCount: 4, wordCount: 28, textPresent: true,
+      typography: { family: 'sans', sizePx: 29, weight: 400, lineHeight: 1.45, letterSpacingEm: 0, color: '#ffffff' },
+    },
+  ]
+
+  it('the strongest body is the body; the other block becomes secondaryBodySlot with its own box, colour and target', () => {
+    const compiled = compileCarouselReferenceLayouts(profile, analysisWith(STAT_CARD))
+    const layout = compiled.referenceSequence[0].layout
+    expect(layout?.bodySlot?.observedWords).toBe(28)
+    expect(layout?.bodySlot?.box.y).toBeCloseTo(0.63)
+    expect(layout?.secondaryBodySlot).toMatchObject({
+      presence: 'optional',
+      observedWords: 20,
+      box: { x: 0.15, y: 0.18, width: 0.7, height: 0.17 },
+    })
+    expect(layout?.secondaryBodySlot?.typography?.color).toBe('#111111')
+  })
+
+  it('a slide with one text block has no secondary slot', () => {
+    const compiled = compileCarouselReferenceLayouts(profile, analysisWith(DAMAN_HEADLINE_PARTS))
+    expect(compiled.referenceSequence[0].layout?.secondaryBodySlot).toBeUndefined()
+  })
+})
+
+describe('ENG-762 — a stored profile gets the second slot from its own analysis', () => {
+  it('attachSecondaryBodySlots fills only layouts that lack it, and is idempotent', async () => {
+    const { attachSecondaryBodySlots } = await import('@/lib/content/compile-carousel-reference-layout')
+    const STAT_CARD: ReferenceCarouselAnalysis['slides'][number]['components'] = [
+      {
+        role: 'headline', componentId: 'card_header_name_location', text: 'Trishika in Mumbai, India',
+        box: { x: 0.15, y: 0.11, width: 0.7, height: 0.03 }, evidence: { source: 'reconciled', confidence: 0.95 },
+        align: 'left', lineCount: 1, wordCount: 5, textPresent: true,
+      },
+      {
+        role: 'body', componentId: 'card_body_specs', text: 'AI Model: ChatGPT Use Case: Writing lyrics Monthly cost: $18',
+        box: { x: 0.15, y: 0.18, width: 0.7, height: 0.17 }, evidence: { source: 'reconciled', confidence: 0.96 },
+        align: 'left', lineCount: 4, wordCount: 12, textPresent: true,
+      },
+      {
+        role: 'body', componentId: 'narrative_body_text', text: 'For years, Trishika Udyawar taught young children to dance using a library of existing songs.',
+        box: { x: 0.15, y: 0.63, width: 0.7, height: 0.14 }, evidence: { source: 'reconciled', confidence: 0.97 },
+        align: 'left', lineCount: 4, wordCount: 28, textPresent: true,
+      },
+    ]
+    // Compiled with the old compiler: the layout has headline + body and no secondary slot.
+    const compiled = compileCarouselReferenceLayouts(profile, analysisWith(STAT_CARD))
+    const legacyEntry = compiled.referenceSequence[0]
+    const { secondaryBodySlot: _dropped, ...legacyLayout } = legacyEntry.layout!
+    const legacyProfile: CarouselStyleProfile = { ...compiled, referenceSequence: [{ ...legacyEntry, layout: legacyLayout }] }
+    expect(legacyProfile.referenceSequence[0].layout?.secondaryBodySlot).toBeUndefined()
+
+    const filled = attachSecondaryBodySlots(legacyProfile)
+    expect(filled.referenceSequence[0].layout?.secondaryBodySlot).toMatchObject({
+      presence: 'optional',
+      observedWords: 12,
+      box: { x: 0.15, y: 0.18, width: 0.7, height: 0.17 },
+    })
+    expect(filled.referenceSequence[0].layout?.bodySlot?.observedWords).toBe(28)
+    // Idempotent, and a profile with no stored analysis is returned as-is.
+    expect(attachSecondaryBodySlots(filled)).toBe(filled)
+    const { referenceAnalysis: _none, ...noAnalysis } = legacyProfile
+    expect(attachSecondaryBodySlots(noAnalysis)).toBe(noAnalysis)
+  })
+})

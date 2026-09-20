@@ -461,3 +461,35 @@ describe('ENG-759 — legibility panel and end card', () => {
   })
 })
 })
+
+describe('ENG-762 — the second text block', () => {
+  it('draws newline rows in its own box at one shared size and reports the lines', async () => {
+    const secondarySlot = slot({
+      presence: 'optional',
+      box: { x: 0.15, y: 0.18, width: 0.7, height: 0.17 },
+      maxLines: 5, maxWords: 30, minWords: 2,
+      typography: { family: 'sans', sizePx: 29, weight: 400, lineHeight: 1.45, letterSpacingEm: 0, color: '#111111' },
+    })
+    const laidOut = await layoutSatoriSlideText({
+      slide: { headline: 'Najib in Kuala Lumpur', secondaryBody: 'Fine: RM50 million\nTerm: to August 2028\nBreach: back to prison' },
+      archetype, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+      secondaryBodySlot: secondarySlot,
+      theme, width: W, height: H,
+    })
+    const rows = laidOut.items.filter((item) => /^(Fine|Term|Breach):/.test(item.text))
+    expect(rows).toHaveLength(3)
+    expect(new Set(rows.map((row) => row.fontSize)).size).toBe(1)
+    expect(rows.every((row) => row.x === Math.round(0.15 * W))).toBe(true)
+    expect(laidOut.metrics.secondaryBody).toMatchObject({ lines: 3, truncated: false })
+  })
+
+  it('without a slot nothing is drawn, whatever the copy says', async () => {
+    const laidOut = await layoutSatoriSlideText({
+      slide: { headline: 'Najib in Kuala Lumpur', secondaryBody: 'Fine: RM50 million' },
+      archetype, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+      theme, width: W, height: H,
+    })
+    expect(laidOut.items.some((item) => item.text.startsWith('Fine:'))).toBe(false)
+    expect(laidOut.metrics.secondaryBody).toBeUndefined()
+  })
+})

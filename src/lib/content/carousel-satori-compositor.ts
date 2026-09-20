@@ -46,6 +46,8 @@ export interface SlotRenderMetrics {
 export interface SatoriSlideMetrics {
   headline: SlotRenderMetrics | null
   body: SlotRenderMetrics | null
+  /** ENG-762 — the second text block, when the slide carried one and a slot existed for it. */
+  secondaryBody?: SlotRenderMetrics | null
   highlightRun: 'rendered' | 'fallback_whole_headline' | 'absent'
   /** The faces that actually typeset — the export's font report reads this, never guesses. */
   fontsUsed: { headline: string | null; body: string | null }
@@ -461,10 +463,15 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
 }
 
 export interface ComposeSatoriSlideParams {
-  slide: Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase' | 'eyebrow'> & Partial<Pick<CarouselRenderSlide, 'styleArchetypeRole'>>
+  slide: Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase' | 'eyebrow'> & Partial<Pick<CarouselRenderSlide, 'styleArchetypeRole' | 'secondaryBody'>>
   archetype: CarouselSlideArchetype
   headlineSlot: CarouselTextSlotContract
   bodySlot: CarouselTextSlotContract
+  /**
+   * ENG-762 — the reference's second text block (a card's label rows, a title line under the
+   * picture), drawn in its own measured box with its own type and colour. Absent = nothing drawn.
+   */
+  secondaryBodySlot?: CarouselTextSlotContract
   theme: Pick<CarouselRenderTheme, 'background' | 'foreground' | 'accent'>
     & Partial<Pick<CarouselRenderTheme, 'headingFontDataUrl' | 'headingFontResolvedName' | 'headingFontVariable' | 'fontProvenance'>>
   width: number
@@ -736,6 +743,48 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
       weight, align: slot.align, verticalAlign: slot.verticalAlign, truncated: layout.truncated,
       fontFallback: false, canvas: { width, height },
     }))
+  }
+
+  // ENG-762 — the second text block. Rows (newline-separated) are laid out one after another at
+  // one shared size, shrinking together in the same 8% steps `layoutSlot` uses, so a card's label
+  // rows stay one type size. Colour is resolved against what is actually under the box — the pale
+  // panel, not the dark canvas — with the reference's own colour as the first choice.
+  const secondaryText = (params.slide.secondaryBody ?? '').replace(/\r/g, '').trim()
+  const secondarySlot = params.secondaryBodySlot
+  if (secondaryText && secondarySlot && secondarySlot.presence !== 'forbidden') {
+    const box = slotBoxPx(secondarySlot.box, width, height)
+    const weight = secondarySlot.typography?.weight ?? 400
+    const sizeBase = secondarySlot.typography?.sizePx ?? 28
+    const lineHeight = secondarySlot.typography?.lineHeight ?? 1.35
+    const maxLinesAllowed = Math.max(1, secondarySlot.maxLines || 1)
+    const rows = secondaryText.split(/\n+/).map((row) => row.trim()).filter(Boolean)
+    let sizePx = sizeBase
+    let laid = rows.map((row) => layoutSlot(row, 99, box.w, sizePx, weight))
+    let total = laid.reduce((sum, row) => sum + row.lines.length, 0)
+    while (total > maxLinesAllowed && sizePx > sizeBase * 0.7) {
+      sizePx = Math.round(sizePx * 0.92)
+      laid = rows.map((row) => layoutSlot(row, 99, box.w, sizePx, weight))
+      total = laid.reduce((sum, row) => sum + row.lines.length, 0)
+    }
+    let lines = laid.flatMap((row) => row.lines)
+    const truncated = lines.length > maxLinesAllowed
+    if (truncated) lines = lines.slice(0, maxLinesAllowed)
+    const requestedColor = secondarySlot.colorSemantics?.baseColor ?? secondarySlot.typography?.color ?? theme.foreground
+    const sampledBackgrounds = await sampleBackgroundColors(legibilitySurface, secondarySlot.box, width, height)
+    const resolvedColor = resolveReadableTextColor({
+      preferred: requestedColor,
+      backgrounds: sampledBackgrounds,
+      fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', '#111111', theme.accent],
+      minimumContrast: 4.5,
+    })
+    const family = carouselFamilyFor(secondarySlot.typography?.family ?? 'sans')
+    const anchor = anchorX(secondarySlot, box)
+    lines.forEach((line, index) => {
+      const baseline = firstBaseline(box.y, box.h, sizePx, lineHeight, lines.length, secondarySlot.verticalAlign)
+        + index * Math.round(sizePx * lineHeight)
+      items.push({ text: line, baseline, fontSize: sizePx, fontWeight: weight, color: resolvedColor.color, fontFamily: family, ...anchor })
+    })
+    metrics.secondaryBody = { lines: lines.length, fontSizePx: sizePx, fitScale: sizePx / sizeBase, truncated }
   }
 
   if (params.photoCredit?.trim()) {
