@@ -357,6 +357,9 @@ describe('ENG-762 — the reference\'s SECOND text block gets its own slot', () 
       presence: 'optional',
       observedWords: 20,
       box: { x: 0.15, y: 0.18, width: 0.7, height: 0.17 },
+      // ENG-762 (7) — bounded by the block's measured five lines, never the archetype's six.
+      targetLines: 5,
+      maxLines: 6,
     })
     expect(layout?.secondaryBodySlot?.typography?.color).toBe('#111111')
   })

@@ -318,7 +318,17 @@ function secondaryBodySlotFor(
       (component.wordCount ?? 0) >= 2,
   )
   const override = secondary ? overrideSlot(archetype.slots.body, secondary, 'sans') : undefined
-  return override ? { ...override, presence: 'optional' as const } : undefined
+  if (!override || !secondary) return undefined
+  // The block's measured line count bounds it: three rows in the cover's one-line title box ran
+  // down into the byline (staging 91fd94d6).
+  const lines = Math.max(1, secondary.lineCount ?? override.targetLines)
+  return {
+    ...override,
+    presence: 'optional' as const,
+    targetLines: lines,
+    minLines: Math.min(override.minLines, lines),
+    maxLines: Math.max(1, Math.min(override.maxLines, lines + 1)),
+  }
 }
 
 /**
