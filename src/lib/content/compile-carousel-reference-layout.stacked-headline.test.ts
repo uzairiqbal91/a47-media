@@ -88,10 +88,12 @@ describe('a two-line reference title compiles as one headline (ENG-515)', () => 
     // Five words over two lines — what the reference actually shows.
     expect(headlineSlot?.observedWords).toBe(5)
     expect(headlineSlot?.targetLines).toBe(2)
-    // The budget the writer is held to. Before the fix this was 2-3 words on one line, which is
-    // where "Fed Probability" came from.
-    expect(headlineSlot?.maxWords).toBe(5)
-    expect(headlineSlot?.minWords).toBe(4)
+    // ENG-762 — the five words are the TARGET; the range the writer is held to is the archetype's
+    // (a one-word window was where "Najib got it." came from). Before ENG-515 the observed count
+    // itself was 2 — "Fed Probability" — which the summed count above now rules out.
+    expect(headlineSlot?.maxWords).toBeGreaterThanOrEqual(5)
+    expect(headlineSlot?.minWords).toBeLessThanOrEqual(4)
+    expect(headlineSlot!.minWords).toBeLessThan(headlineSlot!.maxWords)
   })
 
   it('covers both lines with the headline box, so the geometry budget is not halved', () => {

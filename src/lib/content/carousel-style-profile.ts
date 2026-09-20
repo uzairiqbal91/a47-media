@@ -605,11 +605,37 @@ export function resolveCarouselSlideTextSlots(
     : semanticStyleForSlot(profile, slideClass, archetype.role, 'body')
   return {
     archetype,
-    headline: referenceLayout?.headlineSlot ??
-      applySemanticStyleToSlot(archetype.slots.headline, headlineSemanticStyle),
-    body: referenceLayout?.bodySlot ??
-      applySemanticStyleToSlot(archetype.slots.body, bodySemanticStyle),
+    headline: referenceLayout?.headlineSlot
+      ? widenObservedWordWindow(referenceLayout.headlineSlot, archetype.slots.headline)
+      : applySemanticStyleToSlot(archetype.slots.headline, headlineSemanticStyle),
+    body: referenceLayout?.bodySlot
+      ? widenObservedWordWindow(referenceLayout.bodySlot, archetype.slots.body)
+      : applySemanticStyleToSlot(archetype.slots.body, bodySemanticStyle),
     source: referenceLayout ? 'reference_layout' : 'archetype',
+  }
+}
+
+/**
+ * ENG-762 — a reference layout compiled before 20 Sept 2026 carries the sample's word count as its
+ * RANGE (`minWords = observed − 1`, `maxWords = observed`): a one-word window nobody can write into.
+ * The compiler no longer writes it; a stored profile still may, so the read widens it to the
+ * archetype's range and keeps `observedWords` as the target. A layout whose range is not that
+ * signature was set by hand or by a later compiler and is left alone.
+ */
+export function widenObservedWordWindow(
+  slot: CarouselTextSlotContract,
+  archetypeSlot: CarouselTextSlotContract,
+): CarouselTextSlotContract {
+  const observed = slot.observedWords
+  if (observed == null || slot.presence === 'forbidden') return slot
+  const legacyMax = Math.min(120, observed)
+  const legacyMin = Math.min(80, legacyMax, Math.max(1, observed - 1))
+  if (slot.minWords !== legacyMin || slot.maxWords !== legacyMax) return slot
+  const maxWords = Math.max(archetypeSlot.maxWords, legacyMax)
+  return {
+    ...slot,
+    minWords: Math.min(archetypeSlot.minWords, maxWords),
+    maxWords,
   }
 }
 
