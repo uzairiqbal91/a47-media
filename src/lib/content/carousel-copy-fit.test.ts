@@ -574,3 +574,45 @@ describe('ENG-762 — a legacy one-word window is widened on read', () => {
     expect(slots.body.observedWords).toBe(28)
   })
 })
+
+describe('ENG-762 — the second text block is bounded, never rewritten', () => {
+  it('keeps whole rows while they fit, drops the rest; no slot means nothing', async () => {
+    const { boundCarouselSecondaryBody } = await import('@/lib/content/carousel-copy-fit')
+    const slot = { presence: 'optional' as const, maxWords: 8 }
+    expect(boundCarouselSecondaryBody('Fine: RM50 million\nTerm: to August 2028\nBreach: immediate return to prison', slot))
+      .toBe('Fine: RM50 million\nTerm: to August 2028')
+    expect(boundCarouselSecondaryBody('Fine: RM50 million', slot)).toBe('Fine: RM50 million')
+    expect(boundCarouselSecondaryBody('Fine: RM50 million', undefined)).toBeUndefined()
+    expect(boundCarouselSecondaryBody('   ', slot)).toBeUndefined()
+  })
+
+  it('the writer contract names secondary_body only where the reference has a second block', () => {
+    const withSecondary = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceSequence: [{
+        position: 2,
+        archetypeId: 'photo-explainer',
+        layout: {
+          source: 'reconciled_component_analysis' as const,
+          confidence: 0.9,
+          warnings: [],
+          secondaryBodySlot: {
+            ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.body,
+            presence: 'optional' as const,
+            observedWords: 20,
+            minWords: 19,
+            maxWords: 20,
+          },
+        },
+      }],
+    }
+    const contracts = compileCarouselGenerationCopyContracts(withSecondary, 3)
+    expect(contracts[1].secondaryBody).toBeDefined()
+    // ENG-762 (1): the legacy ±1 window is widened on read for this slot too.
+    expect(contracts[1].secondaryBody!.minWords).toBeLessThan(19)
+    expect(contracts[0].secondaryBody).toBeUndefined()
+    const prompt = formatCarouselGenerationCopyContracts(contracts)
+    expect(prompt).toMatch(/Slide 2[\s\S]*secondary_body: this position has a SECOND text block/)
+    expect(prompt).toMatch(/Slide 1[\s\S]*secondary_body: none/)
+  })
+})

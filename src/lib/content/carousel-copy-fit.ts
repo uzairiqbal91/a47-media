@@ -30,6 +30,8 @@ export interface CarouselResolvedCopySlots {
   archetype: CarouselSlideArchetype
   headline: CarouselTextSlotContract & { maxCharacters: number }
   body: CarouselTextSlotContract & { maxCharacters: number }
+  /** ENG-762 — the reference's second text block, when it has one. Bounded by its own slot only. */
+  secondaryBody?: CarouselTextSlotContract & { maxCharacters: number }
   source: 'reference_layout' | 'archetype'
   safeArea: CarouselSafeAreaContract
 }
@@ -95,7 +97,44 @@ export function resolveCarouselCopySlots(
     safeArea,
     headline: applyCarouselCopyBudget(slots.headline, safeArea.slots.headline.budget),
     body: applyCarouselCopyBudget(slots.body, safeArea.slots.body.budget),
+    ...(slots.secondaryBody
+      ? {
+          secondaryBody: {
+            ...slots.secondaryBody,
+            maxCharacters: slots.secondaryBody.maxWords * carouselCharactersPerWord(safeArea.slots.body.budget.language),
+          },
+        }
+      : {}),
   }
+}
+
+/**
+ * ENG-762 — bound the writer's `secondary_body` to its slot. No slot → nothing is drawn, whatever
+ * the writer returned; over the cap → the leading sentences that fit. Never rewritten by a model:
+ * this block is label rows or a title line, and the body's rewrite loop would recast it as prose.
+ */
+export function boundCarouselSecondaryBody(
+  text: string | undefined | null,
+  slot: Pick<CarouselTextSlotContract, 'presence' | 'maxWords'> | undefined,
+): string | undefined {
+  if (!slot || slot.presence === 'forbidden') return undefined
+  const trimmed = (text ?? '').replace(/\r/g, '').trim()
+  if (!trimmed) return undefined
+  if (carouselWordCount(trimmed) <= slot.maxWords) return trimmed
+  // Rows are one claim per line; keep whole rows while they fit, then whole sentences.
+  const rows = trimmed.split(/\n+/).map((row) => row.trim()).filter(Boolean)
+  if (rows.length > 1) {
+    const kept: string[] = []
+    let words = 0
+    for (const row of rows) {
+      const rowWords = carouselWordCount(row)
+      if (words + rowWords > slot.maxWords) break
+      kept.push(row)
+      words += rowWords
+    }
+    if (kept.length > 0) return kept.join('\n')
+  }
+  return leadingSentencesWithin(trimmed, slot.maxWords) || undefined
 }
 
 /**
@@ -205,11 +244,13 @@ export interface CarouselGenerationCopyContract {
   }>
   headline: CarouselTextSlotContract & { textMode: CarouselTextMode; maxCharacters: number }
   body: CarouselTextSlotContract & { textMode: CarouselTextMode; maxCharacters: number }
+  /** ENG-762 — present only when the reference layout has a second text block. */
+  secondaryBody?: CarouselTextSlotContract & { textMode: CarouselTextMode; maxCharacters: number }
 }
 
 export interface PreparedCarouselCopy {
-  source: Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase'>
-  fitted: Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase'>
+  source: Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase' | 'secondaryBody'>
+  fitted: Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase' | 'secondaryBody'>
   status: CarouselCopyPolicyStatus
   reasons: CarouselCopyFitReason[]
   rewriteAttempts: number
@@ -417,6 +458,9 @@ export function compileCarouselGenerationCopyContracts(
         ...slots.body,
         textMode: resolveCarouselTextMode('body', slots.archetype.role, slots.body),
       },
+      ...(slots.secondaryBody
+        ? { secondaryBody: { ...slots.secondaryBody, textMode: 'complete_prose' as const } }
+        : {}),
     }
   })
 }
@@ -451,6 +495,10 @@ export function formatCarouselGenerationCopyContracts(
     contract.body.presence === 'forbidden'
       ? '- body: FORBIDDEN — return an empty string; this position has no body box, so every word of the slide lives in the headline within its cap'
       : `- body: ${contract.body.presence}; ${contract.body.minWords}-${contract.body.maxWords} words${observedTarget(contract.body)}; at most ${contract.body.maxCharacters} characters; target ${contract.body.targetLines}, max ${contract.body.maxLines} rendered lines; ${contract.body.textMode}`,
+    // ENG-762 — the reference's second text block. Named so the writer fills it, and only here.
+    ...(contract.secondaryBody
+      ? [`- secondary_body: this position has a SECOND text block in the reference (a card's label rows such as "Ruling: December 2025", or a one-line title under the picture); ${contract.secondaryBody.minWords}-${contract.secondaryBody.maxWords} words${observedTarget(contract.secondaryBody)}; at most ${contract.secondaryBody.maxLines} rendered lines; write short rows separated by newlines when the reference pattern is rows, otherwise one line; new-story facts only`]
+      : ['- secondary_body: none — return an empty string']),
   ].join('\n')).join('\n')
 }
 
@@ -880,7 +928,7 @@ function leadingSentencesWithin(text: string, maxWords: number): string {
 }
 
 export async function prepareCarouselCopyForSlots(params: {
-  source: Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase'>
+  source: Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase' | 'secondaryBody'>
   position: number
   totalSlides: number
   profile: CarouselStyleProfile
@@ -902,11 +950,15 @@ export async function prepareCarouselCopyForSlots(params: {
     headline: params.source.headline.trim(),
     body: params.source.body?.trim() ?? '',
     highlightPhrase: params.source.highlightPhrase?.trim() || undefined,
+    ...(params.source.secondaryBody?.trim() ? { secondaryBody: params.source.secondaryBody.trim() } : {}),
   }
+  // ENG-762 — bounded once, deterministically; the rewrite loop below never touches it.
+  const secondaryBody = boundCarouselSecondaryBody(source.secondaryBody, contract.secondaryBody)
   let slide: CarouselRenderSlide = {
     position: params.position,
     kind: contract.kind,
     ...source,
+    ...(secondaryBody ? { secondaryBody } : {}),
     styleArchetypeId: contract.archetypeId,
     styleArchetypeRole: contract.archetypeRole,
     asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' },
@@ -957,6 +1009,7 @@ export async function prepareCarouselCopyForSlots(params: {
       headline: slide.headline,
       body: slide.body,
       highlightPhrase: slide.highlightPhrase,
+      ...(secondaryBody ? { secondaryBody } : {}),
     },
     status: verdict.status === 'pass' ? 'pass' : 'blocked',
     reasons: verdict.reasons,

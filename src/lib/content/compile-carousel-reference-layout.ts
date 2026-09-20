@@ -301,6 +301,51 @@ function resolveAnalysedSlot(
   return analysisHasText ? { ...base, presence: 'forbidden' } : undefined
 }
 
+/** ENG-762 — see the call in `compileLayout`. Shared with the backfill for stored profiles. */
+function secondaryBodySlotFor(
+  archetype: CarouselSlideArchetype,
+  slide: ReferenceCarouselAnalysis['slides'][number],
+  headline: AnalysedComponent | undefined,
+  body: AnalysedComponent | undefined,
+): CarouselTextSlotContract | undefined {
+  const secondary = strongestMatching(
+    slide.components,
+    (component) =>
+      (component.role === 'body' || component.role === 'headline') &&
+      component !== headline &&
+      component !== body &&
+      component.evidence.confidence >= TEXT_CONFIDENCE &&
+      (component.wordCount ?? 0) >= 2,
+  )
+  const override = secondary ? overrideSlot(archetype.slots.body, secondary, 'sans') : undefined
+  return override ? { ...override, presence: 'optional' as const } : undefined
+}
+
+/**
+ * ENG-762 — give a profile compiled before the second slot existed its `secondaryBodySlot`s from
+ * the analysis it already stores, without a re-scan (a vision call per reference). Pure and
+ * idempotent: a layout that has the slot, a slide with no second block, or a profile with no
+ * stored analysis all come back unchanged, so the cached-profile path can call this on every read.
+ */
+export function attachSecondaryBodySlots(profile: CarouselStyleProfile): CarouselStyleProfile {
+  if (!profile.referenceAnalysis) return profile
+  const analysis = withStackedTextMerged(profile.referenceAnalysis)
+  let changed = false
+  const referenceSequence = profile.referenceSequence.map((entry) => {
+    if (!entry.layout || entry.layout.secondaryBodySlot) return entry
+    const slide = analysis.slides.find((candidate) => candidate.position === entry.position)
+    const archetype = profile.slideArchetypes.find((candidate) => candidate.id === entry.archetypeId)
+    if (!slide || slide.status !== 'analysed' || !archetype) return entry
+    const headline = strongest(slide.components, 'headline', TEXT_CONFIDENCE)
+    const body = strongest(slide.components, 'body', TEXT_CONFIDENCE)
+    const secondaryBodySlot = secondaryBodySlotFor(archetype, slide, headline, body)
+    if (!secondaryBodySlot) return entry
+    changed = true
+    return { ...entry, layout: { ...entry.layout, secondaryBodySlot } }
+  })
+  return changed ? { ...profile, referenceSequence } : profile
+}
+
 function compileLayout(
   archetype: CarouselSlideArchetype,
   slide: ReferenceCarouselAnalysis['slides'][number],
@@ -370,6 +415,11 @@ function compileLayout(
         headlineFamily,
       )
   const bodySlot = resolveAnalysedSlot(archetype.slots.body, body, analysisHasText, 'sans')
+  // ENG-762 — the strongest text block left over once the headline and the body are chosen: the
+  // stat card's label rows inside its panel, the cover's story-title line. A two-slot contract
+  // dropped it, so the panel rendered empty with a five-word headline and the cover lost its title
+  // (staging 43e7c6f8). It keeps its own box and type; the writer fills it as `secondary_body`.
+  const secondaryBodySlot = secondaryBodySlotFor(archetype, slide, headline, body)
   if (
     !media &&
     !headlineSlot &&
@@ -447,6 +497,7 @@ function compileLayout(
       ? { headlineHighlightMode: headlineSlot.colorSemantics?.emphasisColor ? 'accent_text' as const : 'none' as const }
       : {}),
     ...(bodySlot ? { bodySlot } : {}),
+    ...(secondaryBodySlot ? { secondaryBodySlot } : {}),
     ...(logoComponent
       ? { logoSlot: { box: logoComponent.box, confidence: logoComponent.evidence.confidence } }
       : {}),

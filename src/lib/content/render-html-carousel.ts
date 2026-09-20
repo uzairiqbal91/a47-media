@@ -1358,6 +1358,8 @@ export async function loadHtmlCarouselContext(
       ...storedSlideCopy(content, { isCover: index === 0, articleTitle: news.title }),
       highlightPhrase: text(content.highlight_phrase) || text(content.accent_text) || undefined,
       body: text(content.body) || text(content.caption) || text(content.description),
+      // ENG-762 — the second text block, when the copy pass wrote one.
+      secondaryBody: text(content.secondary_body) || undefined,
       attribution: text(content.credit) || text(content.attribution),
       // ENG-416 — bound to the footer slot's measured capacity. `carouselSourceLine` already caps
       // the raw string; this caps it against THIS slide's resolved geometry, which is what the
@@ -2153,11 +2155,14 @@ export async function renderHtmlCarouselForRun(
           body: slide.body,
           highlightPhrase: slide.highlightPhrase,
           eyebrow: slide.eyebrow,
+          secondaryBody: slide.secondaryBody,
           styleArchetypeRole: slide.styleArchetypeRole,
         },
         archetype: copySlots.archetype,
         headlineSlot: copySlots.headline,
         bodySlot: copySlots.body,
+        // ENG-762 — the second text block's own slot; absent on a layout that has none.
+        secondaryBodySlot: copySlots.secondaryBody,
         theme: slideTheme,
         width: context.input.width,
         height: context.input.height,

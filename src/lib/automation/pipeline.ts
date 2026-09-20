@@ -1302,7 +1302,8 @@ ${carouselFormatGuidance}## OUTPUT — return ONLY this JSON:
     "eyebrow": "OPTIONAL: a 1-${CAROUSEL_EYEBROW_MAX_WORDS} word signpost above the headline, or an empty string",
     "headline": "copy that follows this position's exact headline contract",
     "highlight_phrase": "an exact 1-4 word substring of headline to render in the detected semantic emphasis colour",
-    "body": "copy that follows this position's exact body contract"
+    "body": "copy that follows this position's exact body contract",
+    "secondary_body": "copy for this position's secondary_body contract when one is listed (rows separated by newlines, or one line), else an empty string"
   } ],
   "caption": "post caption: a hook line, then 3-6 relevant hashtags"
 }
@@ -1397,6 +1398,11 @@ ${selectedStyleRule}
         headline: String(carouselFiltered.values[index * 2] ?? '').trim(),
         highlightPhrase: String(generated.highlight_phrase ?? '').trim() || undefined,
         body: String(carouselFiltered.values[index * 2 + 1] ?? '').trim(),
+        // ENG-762 — the second text block stays OUT of the slop-filter stride (see the eyebrow
+        // note below); it is bounded deterministically in `prepareCarouselCopyForSlots`.
+        secondaryBody: typeof generated.secondary_body === 'string'
+          ? generated.secondary_body.trim().slice(0, 600) || undefined
+          : undefined,
       }
       // ENG-688 — the eyebrow is bounded here, deterministically, and stays OUT of the slop-filter
       // field list above: a three-word signpost has no prose for that filter to repair, and adding a
@@ -1432,12 +1438,14 @@ ${selectedStyleRule}
           headline: prepared.source.headline,
           highlight_phrase: prepared.source.highlightPhrase,
           body: prepared.source.body,
+          ...(prepared.source.secondaryBody ? { secondary_body: prepared.source.secondaryBody } : {}),
         },
         content: {
           eyebrow,
           headline: prepared.fitted.headline,
           highlight_phrase: prepared.fitted.highlightPhrase,
           body: prepared.fitted.body,
+          ...(prepared.fitted.secondaryBody ? { secondary_body: prepared.fitted.secondaryBody } : {}),
         },
         copy_policy: {
           version: 1,

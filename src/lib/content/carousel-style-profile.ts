@@ -415,6 +415,12 @@ export const carouselReferenceLayoutSchema = z.object({
   /** Element-local evidence only. A badge or logo accent must not imply coloured headline text. */
   headlineHighlightMode: z.enum(['accent_text', 'accent_block', 'none']).optional(),
   bodySlot: textSlotContractSchema.optional(),
+  /**
+   * ENG-762 — the reference's SECOND text block: the stat card's label rows inside its panel, the
+   * cover's story-title line under the picture. The two-slot contract dropped it, so the panel
+   * rendered empty and the cover lost its title. Same shape as `bodySlot`, its own box and type.
+   */
+  secondaryBodySlot: textSlotContractSchema.optional(),
   backgroundTreatment: referenceBackgroundTreatmentSchema.optional(),
   // Optional for backwards compatibility with cached v0/v1 layouts and fixtures.
   // The v2 compiler always writes an array; renderers still defensively use `?? []`.
@@ -577,6 +583,8 @@ export function resolveCarouselSlideTextSlots(
   archetype: CarouselSlideArchetype
   headline: CarouselTextSlotContract
   body: CarouselTextSlotContract
+  /** ENG-762 — only a reference layout carries one; an archetype never invents it. */
+  secondaryBody?: CarouselTextSlotContract
   source: 'reference_layout' | 'archetype'
 } {
   const referenceEntry = resolveCarouselReferenceEntry(profile, slide)
@@ -611,6 +619,9 @@ export function resolveCarouselSlideTextSlots(
     body: referenceLayout?.bodySlot
       ? widenObservedWordWindow(referenceLayout.bodySlot, archetype.slots.body)
       : applySemanticStyleToSlot(archetype.slots.body, bodySemanticStyle),
+    ...(referenceLayout?.secondaryBodySlot
+      ? { secondaryBody: widenObservedWordWindow(referenceLayout.secondaryBodySlot, archetype.slots.body) }
+      : {}),
     source: referenceLayout ? 'reference_layout' : 'archetype',
   }
 }
@@ -1799,7 +1810,11 @@ export async function resolveCarouselStyleProfile(
     && cached.data.referenceKind === referenceKind
     && isCarouselStyleProfileReady(cached.data, selectedIds, referenceAssignments)
   ) {
-    return withWebsitePaletteEvidence(cached.data, visual)
+    // ENG-762 — a profile compiled before the second text slot existed gets it from the analysis
+    // it already stores; no re-scan, nothing written back. Dynamic import: the compiler imports
+    // this module's schema, as `compileDetailedReferenceLayouts` above already handles.
+    const { attachSecondaryBodySlots } = await import('@/lib/content/compile-carousel-reference-layout')
+    return withWebsitePaletteEvidence(attachSecondaryBodySlots(cached.data), visual)
   }
 
   let profile = DEFAULT_CAROUSEL_STYLE_PROFILE
