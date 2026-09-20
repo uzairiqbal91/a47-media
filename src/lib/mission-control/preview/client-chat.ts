@@ -5,21 +5,13 @@ import { createA47WorkflowChatTransport } from '@/lib/agent/client/a47-workflow-
 import { uiMessagesToChatMessages } from '@/components/workspace/chat-ui-messages'
 import { PREVIEW_SEED_VERSION, PreviewSessionStateSchema, type PreviewClientSlug } from './types'
 
-const quotaSchema = z.object({ limit: z.literal(10), used: z.number().int().min(0).max(10), remaining: z.number().int().min(0).max(10), resetAt: z.iso.datetime({ offset: true }) })
-export type PreviewClientQuota = z.infer<typeof quotaSchema>
 export const PreviewClientSnapshotSchema = z.object({
   sessionId: z.uuid(), seedVersion: z.literal(PREVIEW_SEED_VERSION), revision: z.number().int().nonnegative(),
-  expiresAt: z.iso.datetime({ offset: true }), state: PreviewSessionStateSchema, quota: quotaSchema, chatEnabled: z.boolean(),
+  expiresAt: z.iso.datetime({ offset: true }), state: PreviewSessionStateSchema, chatEnabled: z.boolean(),
 })
 export type PreviewClientSnapshot = z.infer<typeof PreviewClientSnapshotSchema>
 export type PreviewSessionUpdate = { revision: number }
-export type PreviewChatIssue = 'unavailable' | 'expired' | 'active' | 'limit' | 'interrupted' | null
-
-export function previewQuotaFromResponse(response: Response): PreviewClientQuota | null {
-  const remaining = response.headers.get('x-a47-preview-remaining')
-  const result = quotaSchema.safeParse({ limit: Number(response.headers.get('x-a47-preview-limit')), remaining: Number(remaining), used: 10 - Number(remaining), resetAt: response.headers.get('x-a47-preview-resets-at') })
-  return remaining !== null && result.success ? result.data : null
-}
+export type PreviewChatIssue = 'unavailable' | 'expired' | 'active' | 'interrupted' | null
 
 export function previewSessionUpdates(messages: readonly UIMessage[]): PreviewSessionUpdate[] {
   return messages.flatMap(message => message.parts.flatMap(part => {
@@ -46,7 +38,7 @@ export function previewChatMessages(messages: readonly UIMessage[]) {
 
 export function createPreviewClientChat(options: {
   sessionId: string; clientSlug: PreviewClientSlug; fetch?: typeof fetch
-  reconcile: () => Promise<void>; onQuota: (quota: PreviewClientQuota) => void
+  reconcile: () => Promise<void>
   onActive: (active: boolean) => void; onIssue: (issue: PreviewChatIssue) => void
 }) {
   const base = `/api/mission-control/preview/sessions/${encodeURIComponent(options.sessionId)}`
@@ -66,7 +58,7 @@ export function createPreviewClientChat(options: {
     if (!response.ok) {
       const body = await response.clone().json().catch(() => ({}))
       const code = body.code
-      const issue = code === 'PREVIEW_DAILY_LIMIT' ? 'limit' : code === 'PREVIEW_TURN_ACTIVE' ? 'active'
+      const issue = code === 'PREVIEW_TURN_ACTIVE' ? 'active'
         : code === 'PREVIEW_SESSION_UNAVAILABLE' || code === 'PREVIEW_SESSION_RESET_REQUIRED' ? 'expired' : 'unavailable'
       options.onIssue(issue)
     }
@@ -81,7 +73,6 @@ export function createPreviewClientChat(options: {
       conversationId: () => conversationId, taskId: () => taskId, clientRequestId: () => requestId ??= crypto.randomUUID(),
       reconnectSignal: () => reconnectController.signal, fetch: previewFetch,
       onTaskId: id => { taskId = id }, onConversationId: id => { conversationId = id },
-      onResponse: response => { const quota = previewQuotaFromResponse(response); if (quota) options.onQuota(quota) },
     }),
     onFinish: result => { if (!result.isAbort && !result.isError && !result.isDisconnect && result.finishReason) settled = true },
   })
@@ -109,7 +100,7 @@ export function createPreviewClientChat(options: {
       requestId = crypto.randomUUID()
       await chat.sendMessage({ text })
     }),
-    resume: () => run(() => taskId ? chat.resumeStream() : requestId ? chat.regenerate() : chat.resumeStream()),
+    resume: () => run(() => requestId && !taskId ? chat.regenerate() : chat.resumeStream()),
     stop: async () => { reconnectController.abort(); await chat.stop() },
   }
 }

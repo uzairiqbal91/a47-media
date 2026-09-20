@@ -7,7 +7,7 @@ afterEach(cleanup)
 
 it('links every client only into the preview tree', () => {
   render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><PreviewOverview /></PreviewSessionProvider>)
-  expect(screen.getByRole('heading', { name: 'Mission Control is coming soon' })).toBeInTheDocument()
+  expect(screen.getByRole('heading', { name: 'Your clients at a glance' })).toBeInTheDocument()
   const links = screen.getAllByRole('link', { name: /Open client/i })
   expect(links).toHaveLength(4)
   for (const link of links) {
@@ -16,7 +16,7 @@ it('links every client only into the preview tree', () => {
   }
   expect(screen.queryByRole('link', { name: /request access|join|upgrade|contact/i })).not.toBeInTheDocument()
   expect(screen.queryByRole('button')).not.toBeInTheDocument()
-  expect(screen.queryByText(/fictional data|read-only preview|demo workspace/i)).not.toBeInTheDocument()
+  expect(screen.queryByText(/fictional data|read-only|demo workspace|preview/i)).not.toBeInTheDocument()
 })
 
 it('derives overview totals from the current session after a content change', async () => {

@@ -48,6 +48,6 @@ it('resolves a valid client into the header and preview navigation', async () =>
   render(await PreviewClientLayout({ params: Promise.resolve({ clientSlug: 'meranti-coffee' }), children: <p>Client content</p> }))
   expect(screen.getByRole('heading', { name: 'Meranti Coffee' })).toBeInTheDocument()
   expect(screen.getByText('Food & beverage')).toBeInTheDocument()
-  expect(screen.getByRole('link', { name: 'All clients' })).toHaveAttribute('href', '/mission-control/preview')
+  expect(screen.getByRole('link', { name: 'All clients' })).toHaveAttribute('href', '/mission-control/preview/clients')
   for (const link of screen.getAllByRole('link')) expect(link.getAttribute('href')).toMatch(/^\/mission-control\/preview(?:\/|$)/)
 })

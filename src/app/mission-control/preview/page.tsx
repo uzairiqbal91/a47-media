@@ -1,5 +1,5 @@
-import { PreviewOverview } from '@/components/mission-control/preview/PreviewOverview'
+import { MissionControlLanding } from '@/components/mission-control/preview/MissionControlLanding'
 
 export default function MissionControlPreviewPage() {
-  return <PreviewOverview />
+  return <MissionControlLanding />
 }

@@ -21,7 +21,7 @@ export interface NavItem {
   label: string
   href: string
   icon: LucideIcon
-  badge?: 'Preview'
+  badge?: 'Coming Soon'
 }
 
 /**
@@ -53,7 +53,7 @@ export function navItemsForRole(isStaff: boolean): readonly NavItem[] {
         label: 'Mission Control',
         href: '/mission-control/preview',
         icon: LayoutDashboard,
-        badge: 'Preview' as const,
+        badge: 'Coming Soon' as const,
       }
 
   return [...navItems, missionControl]

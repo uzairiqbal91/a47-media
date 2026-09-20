@@ -6,9 +6,9 @@ describe('persisted execution policies', () => {
     expect(executionPolicyFor('workspace')).toEqual({ modelId: 'anthropic/claude-sonnet-4.5', historyLimit: 20, stepLimit: 15, maxOutputTokensPerCall: 4096, maxTurnOutputTokens: null, cachePrompt: true, allowAttachments: true, generateTitle: true, distillPreferences: true })
     for (const triggerType of ['chat', 'cron', 'automation']) expect(meterTagFor({ executionProfile: 'workspace', triggerType })).toBe(`agent.${triggerType}`)
   })
-  it('fails closed on unknown profiles and keeps the unevaluated preview model disabled', () => {
+  it('fails closed on unknown profiles and uses only the evaluated preview model', () => {
     expect(() => executionPolicyFor('forged' as 'workspace')).toThrow()
-    expect(executionPolicyFor('mission_control_preview')).toEqual({ modelId: null, historyLimit: 8, stepLimit: 5, maxOutputTokensPerCall: 1024, maxTurnOutputTokens: 1024, cachePrompt: false, allowAttachments: false, generateTitle: false, distillPreferences: false })
+    expect(executionPolicyFor('mission_control_preview')).toEqual({ modelId: 'google/gemini-3.5-flash-lite', historyLimit: 8, stepLimit: 5, maxOutputTokensPerCall: 1024, maxTurnOutputTokens: 1024, cachePrompt: false, allowAttachments: false, generateTitle: false, distillPreferences: false })
     expect(meterTagFor({ executionProfile: 'mission_control_preview', triggerType: 'chat' })).toBe('agent.preview')
   })
   it('subtracts every prior output from the turn budget and stops at either bound', () => {

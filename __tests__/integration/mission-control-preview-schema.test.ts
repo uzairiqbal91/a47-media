@@ -8,6 +8,8 @@ afterAll(closePool)
 
 const commitSql = `SELECT * FROM public.commit_mission_control_preview_state($1, $2, $3, $4, $5, $6)`
 const rpcSignature = 'public.commit_mission_control_preview_state(uuid,uuid,text,integer,jsonb,jsonb)'
+const cleanupSql = `SELECT * FROM public.cleanup_mission_control_preview($1)`
+const cleanupSignature = 'public.cleanup_mission_control_preview(integer)'
 const privateTables = ['mission_control_preview_sessions', 'mission_control_preview_mutations'] as const
 
 async function arrange() {
@@ -26,6 +28,12 @@ async function arrange() {
 }
 
 type CommitResult = { revision: number; patch: unknown; created: boolean }
+type CleanupResult = {
+  deleted: number
+  skippedActive: number
+  anomalous: number
+  remainingEligible: number
+}
 
 function commit(db: PoolClient, session: string, actor: string | null, options: {
   key?: string | null
@@ -41,6 +49,67 @@ function commit(db: PoolClient, session: string, actor: string | null, options: 
     JSON.stringify(options.state === undefined ? { value: 1 } : options.state),
     JSON.stringify(options.patch === undefined ? { value: 1 } : options.patch),
   ])
+}
+
+function cleanup(db: PoolClient, limit = 100) {
+  return db.query<CleanupResult>(cleanupSql, [limit])
+}
+
+async function expireSession(db: PoolClient, session: string) {
+  await db.query(
+    `UPDATE mission_control_preview_sessions
+     SET expires_at = clock_timestamp() - interval '1 minute'
+     WHERE id = $1`,
+    [session],
+  )
+}
+
+async function addPreviewTask(
+  db: PoolClient,
+  fixture: { actor: string; workspace: string; session: string },
+  status: string,
+) {
+  const { rows: conversations } = await db.query<{ id: string }>(
+    `INSERT INTO agent_conversations (
+       workspace_id, started_by, execution_profile, preview_session_id, preview_client_slug
+     ) VALUES ($1, $2, 'mission_control_preview', $3, 'meranti-coffee')
+     RETURNING id`,
+    [fixture.workspace, fixture.actor, fixture.session],
+  )
+  const conversation = conversations[0].id
+  const { rows: tasks } = await db.query<{ id: string }>(
+    `INSERT INTO agent_tasks (
+       workspace_id, triggered_by, trigger_type, conversation_id, status, task_type, input,
+       runtime, runtime_version, client_request_id, current_stage,
+       execution_profile, preview_session_id, preview_client_slug
+     ) VALUES (
+       $1, $2, 'chat', $3, $4, 'general', '{}',
+       'workflow-agent-v1', 1, $5, 'queued',
+       'mission_control_preview', $6, 'meranti-coffee'
+     ) RETURNING id`,
+    [fixture.workspace, fixture.actor, conversation, status, randomUUID(), fixture.session],
+  )
+  return { conversation, task: tasks[0].id }
+}
+
+async function addEffectBypassingPreviewGuard(
+  db: PoolClient,
+  fixture: { actor: string; workspace: string },
+  task: string,
+  conversation: string,
+) {
+  await db.query(`SET session_replication_role = 'replica'`)
+  try {
+    await db.query(
+      `INSERT INTO agent_runtime.effects (
+         task_id, tool_call_id, workspace_id, conversation_id, actor_user_id,
+         tool_name, tool_version, canonical_args_hash, state, provider_idempotency_key
+       ) VALUES ($1, $2, $3, $4, $5, 'legacy_preview_effect', 1, $6, 'indeterminate', $7)`,
+      [task, randomUUID(), fixture.workspace, conversation, fixture.actor, randomUUID(), randomUUID()],
+    )
+  } finally {
+    await db.query(`SET session_replication_role = 'origin'`)
+  }
 }
 
 async function committedService<T>(fn: (db: PoolClient) => Promise<T>): Promise<T> {
@@ -364,5 +433,240 @@ describe('atomic preview state commits', () => {
       locker.release()
       waiter.release()
     }
+  })
+})
+
+describe('Mission Control preview retention cleanup', () => {
+  it('grants the cleanup RPC only to service_role and fixes its search path', async () => {
+    await asAdmin(async (db) => {
+      for (const role of ['anon', 'authenticated', 'service_role']) {
+        const { rows } = await db.query(
+          `SELECT has_function_privilege($1, $2, 'EXECUTE') AS allowed`,
+          [role, cleanupSignature],
+        )
+        expect(rows[0].allowed).toBe(role === 'service_role')
+      }
+      expect((await db.query(
+        `SELECT prosecdef, proconfig FROM pg_proc WHERE oid = $1::regprocedure`,
+        [cleanupSignature],
+      )).rows).toEqual([{ prosecdef: true, proconfig: ['search_path=""'] }])
+    })
+  })
+
+  it('deletes an expired terminal session and its private graph while retaining the hidden workspace', async () => {
+    const fixture = await arrange()
+    const linked = await asAdmin(async (db) => {
+      await db.query(
+        `UPDATE mission_control_preview_sessions
+         SET expires_at = clock_timestamp() - interval '100 years'
+         WHERE id = $1`,
+        [fixture.session],
+      )
+      const ids = await addPreviewTask(db, fixture, 'completed')
+      await db.query(
+        `INSERT INTO agent_messages (
+           conversation_id, workspace_id, role, content, task_id, event_key, sender_id
+         ) VALUES ($1, $2, 'user', 'remove me', $3, 'user:initial', $4)`,
+        [ids.conversation, fixture.workspace, ids.task, fixture.actor],
+      )
+      await db.query(
+        `INSERT INTO agent_task_events (workspace_id, task_id, event_key, event_type)
+         VALUES ($1, $2, 'terminal', 'completed')`,
+        [fixture.workspace, ids.task],
+      )
+      await db.query(
+        `INSERT INTO agent_task_inputs (
+           workspace_id, task_id, wait_sequence, client_request_id, actor_user_id, content
+         ) VALUES ($1, $2, 1, $3, $4, '{}')`,
+        [fixture.workspace, ids.task, randomUUID(), fixture.actor],
+      )
+      await db.query(
+        `INSERT INTO mission_control_preview_mutations (
+           session_id, mutation_key, patch, committed_revision
+         ) VALUES ($1, 'cleanup-receipt', '{}', 0)`,
+        [fixture.session],
+      )
+      return ids
+    })
+
+    const result = await committedService((db) => cleanup(db, 1))
+
+    expect(result.rows[0]).toMatchObject({ deleted: 1, skippedActive: 0, anomalous: 0 })
+    await asAdmin(async (db) => {
+      for (const [table, column, value] of [
+        ['mission_control_preview_sessions', 'id', fixture.session],
+        ['mission_control_preview_mutations', 'session_id', fixture.session],
+        ['agent_conversations', 'id', linked.conversation],
+        ['agent_tasks', 'id', linked.task],
+        ['agent_messages', 'task_id', linked.task],
+        ['agent_task_events', 'task_id', linked.task],
+        ['agent_task_inputs', 'task_id', linked.task],
+      ]) {
+        expect((await db.query(`SELECT 1 FROM ${table} WHERE ${column} = $1`, [value])).rowCount).toBe(0)
+      }
+      expect((await db.query(
+        `SELECT workspace_kind, archived_at FROM client_workspaces WHERE id = $1`,
+        [fixture.workspace],
+      )).rows).toEqual([{ workspace_kind: 'mission_control_preview', archived_at: null }])
+    })
+  })
+
+  it('preserves unexpired, active and effect-bearing sessions and reports retained evidence', async () => {
+    const unexpired = await arrange()
+    const active = await arrange()
+    const anomalous = await arrange()
+    const effect = await asAdmin(async (db) => {
+      await expireSession(db, active.session)
+      await expireSession(db, anomalous.session)
+      await addPreviewTask(db, active, 'running')
+      const linked = await addPreviewTask(db, anomalous, 'completed')
+      await addEffectBypassingPreviewGuard(db, anomalous, linked.task, linked.conversation)
+      return linked
+    })
+
+    const result = await committedService((db) => cleanup(db))
+
+    expect(result.rows[0]).toMatchObject({ skippedActive: 1, anomalous: 1, remainingEligible: 0 })
+    await asAdmin(async (db) => {
+      const ids = [unexpired.session, active.session, anomalous.session]
+      expect((await db.query(
+        `SELECT id FROM mission_control_preview_sessions WHERE id = ANY($1::uuid[])`,
+        [ids],
+      )).rowCount).toBe(3)
+      expect((await db.query(
+        `SELECT 1 FROM agent_runtime.effects WHERE task_id = $1`,
+        [effect.task],
+      )).rowCount).toBe(1)
+
+      await db.query(`DELETE FROM agent_runtime.effects WHERE task_id = $1`, [effect.task])
+      await db.query(
+        `UPDATE agent_tasks SET status = 'completed', current_stage = 'completed'
+         WHERE preview_session_id = $1`,
+        [active.session],
+      )
+      await expireSession(db, unexpired.session)
+    })
+    await committedService((db) => cleanup(db))
+  })
+
+  it('reports effect anomalies even when eligible deletions exactly fill the final batch', async () => {
+    const eligible = await arrange()
+    const anomalous = await arrange()
+    const effect = await asAdmin(async (db) => {
+      await expireSession(db, eligible.session)
+      await expireSession(db, anomalous.session)
+      const linked = await addPreviewTask(db, anomalous, 'completed')
+      await addEffectBypassingPreviewGuard(db, anomalous, linked.task, linked.conversation)
+      return linked
+    })
+
+    const result = await committedService((db) => cleanup(db, 1))
+
+    expect(result.rows).toEqual([{ deleted: 1, skippedActive: 0, anomalous: 1, remainingEligible: 0 }])
+    await asAdmin((db) => db.query(`DELETE FROM agent_runtime.effects WHERE task_id = $1`, [effect.task]))
+    await committedService((db) => cleanup(db))
+  })
+
+  it('retains an expired session when a future task status is unknown to cleanup', async () => {
+    const fixture = await arrange()
+    const db = await getPool().connect()
+    try {
+      await db.query('BEGIN')
+      await db.query(`ALTER TABLE agent_tasks DROP CONSTRAINT agent_tasks_status_check`)
+      await expireSession(db, fixture.session)
+      await db.query(
+        `INSERT INTO agent_tasks (
+           workspace_id, triggered_by, trigger_type, status, task_type,
+           execution_profile, preview_session_id, preview_client_slug
+         ) VALUES ($1, $2, 'chat', 'future_status', 'general',
+           'mission_control_preview', $3, 'meranti-coffee')`,
+        [fixture.workspace, fixture.actor, fixture.session],
+      )
+      await db.query(`SET LOCAL ROLE service_role`)
+
+      expect((await cleanup(db)).rows)
+        .toEqual([{ deleted: 0, skippedActive: 1, anomalous: 0, remainingEligible: 0 }])
+      expect((await db.query(
+        `SELECT id FROM mission_control_preview_sessions WHERE id = $1`,
+        [fixture.session],
+      )).rowCount).toBe(1)
+    } finally {
+      await db.query('ROLLBACK')
+      db.release()
+    }
+    await asAdmin((db) => expireSession(db, fixture.session))
+    await committedService((db) => cleanup(db))
+  })
+
+  it('deletes at most p_limit sessions and reports the remaining eligible backlog', async () => {
+    const fixtures = await Promise.all([arrange(), arrange(), arrange()])
+    await asAdmin(async (db) => {
+      for (const fixture of fixtures) await expireSession(db, fixture.session)
+    })
+
+    const first = await committedService((db) => cleanup(db, 2))
+    const second = await committedService((db) => cleanup(db, 2))
+
+    expect(first.rows).toEqual([{ deleted: 2, skippedActive: 0, anomalous: 0, remainingEligible: 1 }])
+    expect(second.rows).toEqual([{ deleted: 1, skippedActive: 0, anomalous: 0, remainingEligible: 0 }])
+  })
+
+  it('uses SKIP LOCKED so a concurrent cleanup can delete another eligible session', async () => {
+    const locked = await arrange()
+    const available = await arrange()
+    await asAdmin(async (db) => {
+      await expireSession(db, locked.session)
+      await expireSession(db, available.session)
+    })
+    const locker = await getPool().connect()
+    try {
+      await locker.query('BEGIN')
+      await locker.query(
+        `SELECT id FROM mission_control_preview_sessions WHERE id = $1 FOR UPDATE`,
+        [locked.session],
+      )
+
+      const result = await committedService((db) => cleanup(db, 10))
+
+      expect(result.rows[0]).toMatchObject({ deleted: 1, remainingEligible: 1 })
+      await asAdmin(async (db) => {
+        expect((await db.query(
+          `SELECT id FROM mission_control_preview_sessions WHERE id = $1`,
+          [locked.session],
+        )).rowCount).toBe(1)
+        expect((await db.query(
+          `SELECT id FROM mission_control_preview_sessions WHERE id = $1`,
+          [available.session],
+        )).rowCount).toBe(0)
+      })
+    } finally {
+      await locker.query('ROLLBACK')
+      locker.release()
+    }
+    await committedService((db) => cleanup(db))
+  })
+
+  it('removes usage only after its UTC day can no longer be active', async () => {
+    const { actor } = await arrange()
+    await asAdmin(async (db) => {
+      await db.query(
+        `INSERT INTO mission_control_preview_daily_usage (actor_user_id, usage_date, accepted_messages)
+         VALUES
+           ($1, (clock_timestamp() AT TIME ZONE 'UTC')::date - 1, 3),
+           ($1, (clock_timestamp() AT TIME ZONE 'UTC')::date, 4)`,
+        [actor],
+      )
+    })
+
+    await committedService((db) => cleanup(db))
+
+    await asAdmin(async (db) => {
+      expect((await db.query(
+        `SELECT usage_date = (clock_timestamp() AT TIME ZONE 'UTC')::date AS current,
+                accepted_messages
+         FROM mission_control_preview_daily_usage WHERE actor_user_id = $1`,
+        [actor],
+      )).rows).toEqual([{ current: true, accepted_messages: 4 }])
+    })
   })
 })

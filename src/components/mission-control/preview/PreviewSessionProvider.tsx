@@ -2,13 +2,12 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { applyPreviewPatch, createPreviewSessionState } from '@/lib/mission-control/preview/state'
-import { createPreviewClientChat, PreviewClientSnapshotSchema, type PreviewChatIssue, type PreviewClientChat, type PreviewClientQuota, type PreviewClientSnapshot, type PreviewSessionUpdate } from '@/lib/mission-control/preview/client-chat'
+import { createPreviewClientChat, PreviewClientSnapshotSchema, type PreviewChatIssue, type PreviewClientChat, type PreviewClientSnapshot, type PreviewSessionUpdate } from '@/lib/mission-control/preview/client-chat'
 import { PREVIEW_SEED_VERSION, type PreviewClientSlug, type PreviewSessionPatch, type PreviewSessionState } from '@/lib/mission-control/preview/types'
 
 interface PreviewSessionContextValue {
   state: PreviewSessionState
   revision: number
-  quota: PreviewClientQuota | null
   chatEnabled: boolean
   issue: PreviewChatIssue
   activeClient: PreviewClientSlug | null
@@ -25,7 +24,6 @@ const sessionsUrl = '/api/mission-control/preview/sessions'
 export function PreviewSessionProvider({ children, initialStartedAt }: { children: React.ReactNode; initialStartedAt: string }) {
   const [state, setState] = useState(() => createPreviewSessionState(new Date(initialStartedAt)))
   const [revision, setRevision] = useState(0)
-  const [quota, setQuota] = useState<PreviewClientQuota | null>(null)
   const [chatEnabled, setChatEnabled] = useState(false)
   const [issue, setIssue] = useState<PreviewChatIssue>(null)
   const [activeClient, setActiveClient] = useState<PreviewClientSlug | null>(null)
@@ -48,7 +46,6 @@ export function PreviewSessionProvider({ children, initialStartedAt }: { childre
     snapshot.current = next
     setState(next.state)
     setRevision(next.revision)
-    setQuota(next.quota)
     setChatEnabled(next.chatEnabled)
     if (!next.chatEnabled) setIssue('unavailable')
   }, [])
@@ -124,7 +121,6 @@ export function PreviewSessionProvider({ children, initialStartedAt }: { childre
           await reconcileRequest.current
           await reconcile()
         },
-        onQuota: next => { if (mounted.current) setQuota(next) },
         onActive: active => { if (mounted.current) setActiveClient(active ? slug : null) },
         onIssue: next => {
           if (!mounted.current || localOnly.current) return
@@ -138,7 +134,7 @@ export function PreviewSessionProvider({ children, initialStartedAt }: { childre
   }, [reconcile, disableServer])
 
   const reset = useCallback(() => { void commitPatch({ type: 'session.reset' }) }, [commitPatch])
-  const value = useMemo(() => ({ state, revision, quota, chatEnabled, issue, activeClient, commitPatch, applySessionUpdate, reconcile, chatFor, reset }), [state, revision, quota, chatEnabled, issue, activeClient, commitPatch, applySessionUpdate, reconcile, chatFor, reset])
+  const value = useMemo(() => ({ state, revision, chatEnabled, issue, activeClient, commitPatch, applySessionUpdate, reconcile, chatFor, reset }), [state, revision, chatEnabled, issue, activeClient, commitPatch, applySessionUpdate, reconcile, chatFor, reset])
   return <PreviewSessionContext.Provider value={value}>{children}</PreviewSessionContext.Provider>
 }
 

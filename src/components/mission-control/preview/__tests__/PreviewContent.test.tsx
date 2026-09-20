@@ -35,7 +35,10 @@ it('opens details and saves a title to the session, preserving the body', async 
   setup()
   const body = session.state.clients['meranti-coffee'].content[1].body
   fireEvent.click(screen.getByRole('button', { name: 'Weekend tasting' }))
-  const detail = within(screen.getByRole('dialog', { name: 'Content details' }))
+  const dialog = screen.getByRole('dialog', { name: 'Content details' })
+  expect(dialog).toHaveClass('theme-creator')
+  const detail = within(dialog)
+  expect(detail.queryByText(/preview|demo|fictional|simulated/i)).not.toBeInTheDocument()
   expect(detail.getByText(/Share a practical perspective from Meranti Coffee/)).toBeInTheDocument()
   fireEvent.change(detail.getByLabelText('Title'), { target: { value: 'Saturday coffee tasting' } })
   fireEvent.click(detail.getByRole('button', { name: 'Save title' }))

@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import { createDurableUIStreamResponse, parseStartIndex } from '@/lib/agent/durable/ui-stream-response'
-import { previewActor, previewChatEnabled, previewError, previewErrorResponse, previewQuotaHeaders } from '@/lib/mission-control/preview/api'
-import { getMissionControlPreviewQuota } from '@/lib/mission-control/preview/agent-task-store'
+import { previewActor, previewChatEnabled, previewError, previewErrorResponse } from '@/lib/mission-control/preview/api'
 import { resolvePreviewSession } from '@/lib/mission-control/preview/session-store'
 import { createServiceClient } from '@/lib/supabase/service'
 
@@ -27,10 +26,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ sess
     if (error) return previewError('PREVIEW_REQUEST_FAILED', 'Task lookup failed', 500)
     if (!task) return previewError('PREVIEW_TASK_NOT_FOUND', 'Task not found', 404)
     if (!task.external_run_id) return previewError('PREVIEW_TASK_NOT_STARTED', 'Task workflow has not started', 409)
-    const quota = await getMissionControlPreviewQuota(actor)
     return await createDurableUIStreamResponse({
       mode: 'resume', runId: task.external_run_id, taskId: task.id,
-      conversationId: task.conversation_id, startIndex, headers: previewQuotaHeaders(quota),
+      conversationId: task.conversation_id, startIndex,
     })
   } catch (error) {
     return previewErrorResponse(error)

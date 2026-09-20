@@ -13,10 +13,10 @@ export function PreviewConnectorDialog({ clientSlug, platform, onClose }: { clie
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
-      <DialogContent {...dialogFocus} className="max-h-[90dvh] overflow-y-auto">
+      <DialogContent {...dialogFocus} className="theme-creator max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Connect {platform === 'linkedin' ? 'LinkedIn' : 'Instagram'}</DialogTitle>
-          <DialogDescription>Choose a fictional account. This connection is simulated and stays in your preview session.</DialogDescription>
+          <DialogDescription>Choose the account you want to connect.</DialogDescription>
         </DialogHeader>
         <ul className="space-y-3">
           {connector.accountChoices.map((accountName) => (

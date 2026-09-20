@@ -20,11 +20,12 @@ function Capture({ slug = 'meranti-coffee' }: { slug?: 'meranti-coffee' | 'lumen
   return <PreviewConnectors clientSlug={slug} />
 }
 
-it('connects a fictional LinkedIn account without a request or credentials', async () => {
+it('connects a LinkedIn account without a request or credentials', async () => {
   render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   fireEvent.click(screen.getByRole('button', { name: 'Connect LinkedIn' }))
   const dialog = screen.getByRole('dialog')
-  expect(within(dialog).getByText(/fictional/i)).toBeInTheDocument()
+  expect(dialog).toHaveClass('theme-creator')
+  expect(within(dialog).queryByText(/preview|demo|fictional|simulated/i)).not.toBeInTheDocument()
   expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument()
   expect(within(dialog).getAllByRole('button', { name: /^Use / })).toHaveLength(1)
   fireEvent.click(within(dialog).getByRole('button', { name: 'Use Meranti Coffee' }))

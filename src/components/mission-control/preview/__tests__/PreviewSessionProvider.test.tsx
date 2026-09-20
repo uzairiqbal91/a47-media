@@ -28,7 +28,7 @@ function Consumer({ tab = 'Today' }: { tab?: string }) {
 
 describe('PreviewSessionProvider', () => {
   it.each(['PREVIEW_SESSION_UNAVAILABLE', 'PREVIEW_SESSION_RESET_REQUIRED', 'PREVIEW_REQUEST_FAILED'])('retains confirmed state and allows local edits after %s', async code => {
-    const base = { sessionId: '11111111-1111-4111-8111-111111111111', seedVersion: PREVIEW_SEED_VERSION, revision: 0, state: createPreviewSessionState(new Date('2026-09-14T08:00:00.000Z')), expiresAt: '2099-09-15T08:00:00.000Z', quota: { limit: 10, used: 0, remaining: 10, resetAt: '2099-09-15T00:00:00.000Z' }, chatEnabled: true }
+    const base = { sessionId: '11111111-1111-4111-8111-111111111111', seedVersion: PREVIEW_SEED_VERSION, revision: 0, state: createPreviewSessionState(new Date('2026-09-14T08:00:00.000Z')), expiresAt: '2099-09-15T08:00:00.000Z', chatEnabled: true }
     vi.mocked(fetch).mockImplementation(async (_url, init) => init?.method === 'POST' ? Response.json(base) : Response.json({ code }, { status: 409 }))
     let session!: ReturnType<typeof usePreviewSession>
     function Capture() { session = usePreviewSession(); return <Consumer /> }
@@ -45,7 +45,7 @@ describe('PreviewSessionProvider', () => {
   })
 
   it('takes a fresh terminal snapshot after an earlier tool reconciliation is already in flight', async () => {
-    const base = { sessionId: '11111111-1111-4111-8111-111111111111', seedVersion: PREVIEW_SEED_VERSION, revision: 0, state: createPreviewSessionState(new Date('2026-09-14T08:00:00.000Z')), expiresAt: '2099-09-15T08:00:00.000Z', quota: { limit: 10, used: 0, remaining: 10, resetAt: '2099-09-15T00:00:00.000Z' }, chatEnabled: true }
+    const base = { sessionId: '11111111-1111-4111-8111-111111111111', seedVersion: PREVIEW_SEED_VERSION, revision: 0, state: createPreviewSessionState(new Date('2026-09-14T08:00:00.000Z')), expiresAt: '2099-09-15T08:00:00.000Z', chatEnabled: true }
     let release!: (response: Response) => void
     let started!: () => void
     const getStarted = new Promise<void>(resolve => { started = resolve })
@@ -76,7 +76,7 @@ describe('PreviewSessionProvider', () => {
   })
   it('creates one memory session, serially saves canonical snapshots, and GETs newer tool revisions', async () => {
     const state = createPreviewSessionState(new Date('2026-09-14T08:00:00.000Z'))
-    const snapshot = { sessionId: '11111111-1111-4111-8111-111111111111', seedVersion: PREVIEW_SEED_VERSION, revision: 0, state, expiresAt: '2099-09-15T08:00:00.000Z', quota: { limit: 10, used: 2, remaining: 8, resetAt: '2099-09-15T00:00:00.000Z' }, chatEnabled: true }
+    const snapshot = { sessionId: '11111111-1111-4111-8111-111111111111', seedVersion: PREVIEW_SEED_VERSION, revision: 0, state, expiresAt: '2099-09-15T08:00:00.000Z', chatEnabled: true }
     const requests: RequestInit[] = []
     vi.mocked(fetch).mockImplementation(async (_url, init) => {
       requests.push(init ?? {})

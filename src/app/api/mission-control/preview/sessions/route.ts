@@ -13,7 +13,7 @@ export async function POST(request: Request) {
   try { body = text ? JSON.parse(text) : {} } catch { body = null }
   if (!z.strictObject({}).safeParse(body).success) return previewError('PREVIEW_INVALID_REQUEST', 'Invalid preview request', 400)
   try {
-    return await previewSnapshotResponse(await createPreviewSession(actor), actor)
+    return previewSnapshotResponse(await createPreviewSession(actor))
   } catch (error) {
     return previewErrorResponse(error)
   }

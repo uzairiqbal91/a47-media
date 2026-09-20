@@ -32,7 +32,7 @@ describe('NavSheetContent — simplified navigation', () => {
     expect(screen.queryByRole('link', { name: 'Help Center' })).not.toBeInTheDocument()
     const missionControl = screen.getByRole('link', { name: /Mission Control/ })
     expect(missionControl).toHaveAttribute('href', '/mission-control/preview')
-    expect(within(missionControl).getByText('Preview')).toBeInTheDocument()
+    expect(within(missionControl).getByText('Coming Soon')).toBeInTheDocument()
 
     for (const label of REMOVED_FROM_SIDEBAR) {
       expect(screen.queryByRole('link', { name: label })).not.toBeInTheDocument()
@@ -53,15 +53,15 @@ describe('NavSheetContent — simplified navigation', () => {
     expect(screen.getByRole('link', { name: 'Home' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Create' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Library' })).toBeInTheDocument()
-    expect(screen.queryByText('Preview')).not.toBeInTheDocument()
+    expect(screen.queryByText('Coming Soon')).not.toBeInTheDocument()
   })
 
-  it('shows the preview destination to non-staff', () => {
+  it('shows the coming-soon destination to non-staff', () => {
     render(<NavSheetContent isStaff={false} />)
 
     const link = screen.getByRole('link', { name: /Mission Control/ })
     expect(link).toHaveAttribute('href', '/mission-control/preview')
-    expect(within(link).getByText('Preview')).toBeInTheDocument()
+    expect(within(link).getByText('Coming Soon')).toBeInTheDocument()
   })
 
   it('keeps the live destination for staff', () => {
@@ -71,14 +71,14 @@ describe('NavSheetContent — simplified navigation', () => {
       'href',
       '/mission-control'
     )
-    expect(screen.queryByText('Preview')).not.toBeInTheDocument()
+    expect(screen.queryByText('Coming Soon')).not.toBeInTheDocument()
   })
 
   it('stacks the badge below a shrinkable label within the 192px sidebar', () => {
     render(<NavSheetContent isStaff={false} />)
     const link = screen.getByRole('link', { name: /Mission Control/ })
     const label = within(link).getByText('Mission Control')
-    const badge = within(link).getByText('Preview')
+    const badge = within(link).getByText('Coming Soon')
     expect(label.parentElement).toBe(badge.parentElement)
     expect(label.parentElement).toHaveClass('min-w-0', 'flex', 'flex-col', 'items-start')
     expect(label).toHaveClass('truncate', 'max-w-full')

@@ -32,30 +32,30 @@ export function PreviewContentDetail({ content, onClose }: { content: PreviewCon
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
-      <DialogContent {...dialogFocus} className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
+      <DialogContent {...dialogFocus} className="theme-creator max-h-[90dvh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>Content details</DialogTitle>
-          <DialogDescription>Edit the title or move this content through preparation. Scheduling is for this preview session.</DialogDescription>
+          <DialogDescription>Edit the title, update its status, or choose when it should be scheduled.</DialogDescription>
         </DialogHeader>
         <form className="space-y-3" onSubmit={async (event) => {
           event.preventDefault()
           if (!title.trim()) return
           await commitPatch({ type: 'content.saved', clientSlug: content.clientSlug, content: { ...content, title: title.trim() } })
-          setFeedback('Title saved for this session.')
+          setFeedback('Title saved.')
         }}>
           <label htmlFor="preview-content-title" className="text-sm font-medium">Title</label>
           <Input id="preview-content-title" value={title} onChange={(event) => { setTitle(event.target.value); setFeedback('') }} required />
           <Button type="submit" variant="outline" className="min-h-11" disabled={!title.trim()}>Save title</Button>
         </form>
         <div className="rounded-lg bg-muted p-4">
-          <h3 className="mb-2 text-sm font-medium">Content preview</h3>
+          <h3 className="mb-2 text-sm font-medium">Content</h3>
           <p className="whitespace-pre-wrap text-sm leading-relaxed text-muted-foreground">{content.body}</p>
         </div>
         <form className="space-y-3" onSubmit={async (event) => {
           event.preventDefault()
           if (!validSchedule) return
           await commitPatch({ type: 'content.status.set', clientSlug: content.clientSlug, contentId: content.id, status, scheduledFor: status === 'scheduled' ? new Date(scheduledFor).toISOString() : null })
-          setFeedback('Status saved for this session.')
+          setFeedback('Status saved.')
         }}>
           <label htmlFor="preview-content-status" className="text-sm font-medium">Content status</label>
           <select id="preview-content-status" value={status} onChange={(event) => {

@@ -18,9 +18,9 @@ function BrandForm({ clientSlug }: { clientSlug: PreviewClientSlug }) {
   return (
     <div className="max-w-2xl space-y-6">
       <div>
-        <h2 className="font-display text-2xl font-semibold text-foreground">Brand</h2>
+        <h2 className="text-2xl font-semibold text-foreground">Brand</h2>
         <p className="mt-2 text-sm text-muted-foreground">Shape the voice and audience for {state.clients[clientSlug].name}.</p>
-        <p className="mt-2 text-sm text-muted-foreground">This setup is a visual draft for your session. The preview agent uses the original sample brand.</p>
+        <p className="mt-2 text-sm text-muted-foreground">Review or refine how this client should sound and who the work is for.</p>
       </div>
       <form key={JSON.stringify(brand)} className="space-y-5 rounded-2xl border border-border bg-card p-5 sm:p-6" onChange={() => setSaved(false)} onSubmit={async (event) => {
         event.preventDefault()
@@ -40,7 +40,7 @@ function BrandForm({ clientSlug }: { clientSlug: PreviewClientSlug }) {
           <Textarea id="preview-brand-audience" name="audience" defaultValue={brand.audience} rows={4} required />
         </div>
         <Button type="submit" className="min-h-11">Save brand setup</Button>
-        <p role="status" className="text-sm text-muted-foreground">{saved ? 'Brand setup saved for this session.' : ''}</p>
+        <p role="status" className="text-sm text-muted-foreground">{saved ? 'Brand setup saved.' : ''}</p>
       </form>
     </div>
   )

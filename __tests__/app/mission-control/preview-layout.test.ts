@@ -16,7 +16,7 @@ import { CreditBalanceSnapshotProvider } from '@/components/credits/CreditBalanc
 import { DashboardNav } from '@/components/dashboard/DashboardNav'
 import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
 import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
-import { PreviewSessionProvider } from '@/components/mission-control/preview/PreviewSessionProvider'
+import { MissionControlPreviewShell } from '@/components/mission-control/preview/MissionControlPreviewShell'
 
 const user = {
   id: 'preview-user',
@@ -62,10 +62,10 @@ beforeEach(() => {
 })
 
 describe('Mission Control preview layout', () => {
-  it('mounts one preview session around route children', async () => {
+  it('hands route children to the landing-or-product boundary', async () => {
     const layout = await renderLayout()
 
-    expect(findProps(layout, PreviewSessionProvider)).toMatchObject({ children: 'preview content', initialStartedAt: expect.any(String) })
+    expect(findProps(layout, MissionControlPreviewShell)).toMatchObject({ children: 'preview content', initialStartedAt: expect.any(String) })
   })
 
   it('preserves the preview destination at login before reading account data', async () => {

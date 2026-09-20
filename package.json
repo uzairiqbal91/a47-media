@@ -23,6 +23,7 @@
     "preview:crons": "tsx scripts/drive-preview-crons.ts",
     "dev:seedream-layers:recover": "tsx scripts/run-eng450-layer-recovery.ts",
     "eval:agent-media-routing": "node --import tsx scripts/evaluate-agent-media-routing.ts",
+    "eval:mission-control-preview-agent": "node -r ./scripts/model-bakeoff/server-only-shim.cjs --import tsx scripts/evaluate-mission-control-preview-agent.ts",
     "eval:carousel-references": "node --env-file=.env.local --import tsx scripts/audit-carousel-reference-matrix.ts",
     "test:routing-eval": "vitest run src/lib/agent/routing",
     "fonts:catalog:dry-run": "tsx scripts/seed-system-font-catalog.ts",

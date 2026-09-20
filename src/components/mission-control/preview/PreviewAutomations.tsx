@@ -24,7 +24,7 @@ function AutomationList({ clientSlug }: { clientSlug: PreviewClientSlug }) {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h2 className="font-display text-2xl font-semibold text-foreground">Automations</h2>
+          <h2 className="text-2xl font-semibold text-foreground">Automations</h2>
           <p className="mt-2 text-sm text-muted-foreground">Set a rhythm for {client.name}. Automations are simulated and changes stay in this preview session.</p>
         </div>
         <Button className="min-h-11" onClick={() => {
@@ -68,10 +68,10 @@ function AutomationEditor({ automation, creating, onClose }: { automation: Previ
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
-      <DialogContent {...dialogFocus} className="max-h-[90dvh] overflow-y-auto">
+      <DialogContent {...dialogFocus} className="theme-creator max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{creating ? 'New automation' : 'Edit automation'}</DialogTitle>
-          <DialogDescription>Save a simulated automation for this preview session.</DialogDescription>
+          <DialogDescription>Choose when this automation runs and where the work should go.</DialogDescription>
         </DialogHeader>
         <form className="space-y-4" onSubmit={async (event) => {
           event.preventDefault()

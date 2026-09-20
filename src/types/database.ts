@@ -7189,6 +7189,15 @@ export type Database = {
           resets_at: string
         }[]
       }
+      cleanup_mission_control_preview: {
+        Args: { p_limit: number }
+        Returns: {
+          deleted: number
+          skippedActive: number
+          anomalous: number
+          remainingEligible: number
+        }[]
+      }
       create_agent_turn: {
         Args: {
           p_actor_user_id: string

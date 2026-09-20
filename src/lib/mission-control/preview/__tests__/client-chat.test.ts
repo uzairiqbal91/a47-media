@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import { previewQuotaFromResponse, previewSessionUpdates, createPreviewClientChat } from '../client-chat'
+import { previewSessionUpdates, createPreviewClientChat } from '../client-chat'
 
 describe('preview chat protocol', () => {
   it('retains the request ID after an unknown outcome and gives only a new message a fresh ID', async () => {
     const requests: Record<string, unknown>[] = []
     const reconcile = vi.fn(async () => {})
-    const runtime = createPreviewClientChat({ sessionId: 's', clientSlug: 'meranti-coffee', reconcile, onQuota: vi.fn(), onActive: vi.fn(), onIssue: vi.fn(), fetch: async (_url, init) => {
+    const runtime = createPreviewClientChat({ sessionId: 's', clientSlug: 'meranti-coffee', reconcile, onActive: vi.fn(), onIssue: vi.fn(), fetch: async (_url, init) => {
       requests.push(JSON.parse(String(init?.body)))
       if (requests.length === 1) throw new TypeError('network disconnected')
       return new Response('data: {"type":"start","messageId":"a"}\n\ndata: {"type":"finish","finishReason":"stop"}\n\n', { headers: { 'x-workflow-run-id': 'task-1', 'x-a47-conversation-id': 'conversation-1' } })
@@ -25,7 +25,7 @@ describe('preview chat protocol', () => {
     const reconcile = vi.fn(async () => {})
     let started!: () => void
     const pendingFetch = new Promise<void>(resolve => { started = resolve })
-    const runtime = createPreviewClientChat({ sessionId: 's', clientSlug: 'meranti-coffee', reconcile, onQuota: vi.fn(), onActive: vi.fn(), onIssue: vi.fn(), fetch: async (_url, init) => {
+    const runtime = createPreviewClientChat({ sessionId: 's', clientSlug: 'meranti-coffee', reconcile, onActive: vi.fn(), onIssue: vi.fn(), fetch: async (_url, init) => {
       started()
       return new Promise<Response>((_resolve, reject) => { init?.signal?.addEventListener('abort', () => reject(new DOMException('Stopped', 'AbortError')), { once: true }) })
     } })
@@ -35,10 +35,6 @@ describe('preview chat protocol', () => {
     await turn
     expect(reconcile).toHaveBeenCalledTimes(1)
     expect(runtime.pending).toBe(true)
-  })
-  it('reads account quota headers and rejects malformed quota', () => {
-    expect(previewQuotaFromResponse(new Response(null, { headers: { 'x-a47-preview-limit': '10', 'x-a47-preview-remaining': '0', 'x-a47-preview-resets-at': '2026-09-16T00:00:00.000Z' } }))).toMatchObject({ limit: 10, remaining: 0 })
-    expect(previewQuotaFromResponse(new Response())).toBeNull()
   })
   it('reads only completed tool session notifications', () => {
     expect(previewSessionUpdates([{ id: 'a', role: 'assistant', parts: [
@@ -54,7 +50,7 @@ describe('preview chat protocol', () => {
       if (outcome === 'empty-resume') return new Response(null, { status: 204 })
       return new Response('data: {"type":"start","messageId":"a"}\n\ndata: {"type":"finish","finishReason":"stop"}\n\n', { headers: { 'content-type': 'text/event-stream', 'x-workflow-run-id': 'task-1', 'x-a47-agent-task-id': 'task-1' } })
     })
-    const runtime = createPreviewClientChat({ sessionId: 's', clientSlug: 'meranti-coffee', fetch: fetchImpl, reconcile, onQuota: vi.fn(), onActive: vi.fn(), onIssue: vi.fn() })
+    const runtime = createPreviewClientChat({ sessionId: 's', clientSlug: 'meranti-coffee', fetch: fetchImpl, reconcile, onActive: vi.fn(), onIssue: vi.fn() })
     if (outcome === 'empty-resume') await runtime.resume()
     else await runtime.send('Hello')
     expect(reconcile).toHaveBeenCalledTimes(1)

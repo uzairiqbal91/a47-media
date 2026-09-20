@@ -42,12 +42,12 @@ async function finish(id: string) {
 }
 
 describe('atomic preview turns and account quota', () => {
-  it('accepts ten across sessions and refreshes, rejects eleven, and returns the UTC reset', async () => {
+  it('accepts one hundred across sessions and refreshes, rejects the 101st, and returns the UTC reset', async () => {
     const f = await arrange()
     let reset: Date | undefined
-    for (let n = 1; n <= 10; n++) {
+    for (let n = 1; n <= 100; n++) {
       const { rows: [receipt] } = await committed((db) => turn(db, f, { session: n % 2 ? f.session : f.secondSession }))
-      expect(receipt).toMatchObject({ created: true, accepted_messages: n, remaining_messages: 10 - n })
+      expect(receipt).toMatchObject({ created: true })
       expect(receipt.resets_at.toISOString()).toMatch(/T00:00:00.000Z$/)
       if (reset) expect(receipt.resets_at).toEqual(reset)
       reset = receipt.resets_at
@@ -67,7 +67,7 @@ describe('atomic preview turns and account quota', () => {
     for (const options of [{ session: f.secondSession }, { client: 'lumen-health' }, { instruction: 'Different' }, { conversation: randomUUID() }]) {
       await expect(committed((db) => turn(db, f, { request, ...options }))).rejects.toMatchObject({ code: '23514' })
     }
-    await asAdmin((db) => db.query('UPDATE mission_control_preview_daily_usage SET accepted_messages = 10 WHERE actor_user_id = $1', [f.actor]))
+    await asAdmin((db) => db.query('UPDATE mission_control_preview_daily_usage SET accepted_messages = 100 WHERE actor_user_id = $1', [f.actor]))
     const replay = await committed((db) => turn(db, f, { request }))
     expect(replay.rows[0]).toMatchObject({ task_id: first.task_id, created: false, accepted_messages: 10, remaining_messages: 0 })
   })

@@ -209,7 +209,11 @@ export type ReasoningOption = { effort: 'none' | 'minimal' | 'low' | 'medium' | 
 export interface DirectCallInput {
   model: string
   system?: string
-  messages?: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
+  messages?: Array<
+    | { role: 'system' | 'user'; content: string }
+    | { role: 'assistant'; content: string | null; tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }> }
+    | { role: 'tool'; tool_call_id: string; name: string; content: string }
+  >
   user?: string
   temperature: number
   maxTokens: number

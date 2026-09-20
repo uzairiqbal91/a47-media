@@ -24,7 +24,7 @@ function ContentList({ clientSlug }: { clientSlug: PreviewClientSlug }) {
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="font-display text-2xl font-semibold text-foreground">Content</h2>
+        <h2 className="text-2xl font-semibold text-foreground">Content</h2>
         <p className="mt-2 text-sm text-muted-foreground">Plan and prepare content for {client.name}. Changes stay in this preview session.</p>
       </div>
       <div className="grid gap-4 sm:grid-cols-2">

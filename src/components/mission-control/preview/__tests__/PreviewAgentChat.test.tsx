@@ -9,7 +9,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 describe('PreviewAgentChat', () => {
   it('keeps a live client conversation across tab changes and disables a second client during its turn', async () => {
-    const snapshot = { sessionId: '11111111-1111-4111-8111-111111111111', seedVersion: PREVIEW_SEED_VERSION, revision: 0, state: createPreviewSessionState(new Date('2026-09-14T08:00:00.000Z')), expiresAt: '2099-09-15T08:00:00.000Z', quota: { limit: 10, used: 0, remaining: 10, resetAt: '2099-09-15T00:00:00.000Z' }, chatEnabled: true }
+    const snapshot = { sessionId: '11111111-1111-4111-8111-111111111111', seedVersion: PREVIEW_SEED_VERSION, revision: 0, state: createPreviewSessionState(new Date('2026-09-14T08:00:00.000Z')), expiresAt: '2099-09-15T08:00:00.000Z', chatEnabled: true }
     let finish!: () => void
     vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
       if (!String(url).endsWith('/chat')) return Response.json(snapshot)
@@ -34,13 +34,13 @@ describe('PreviewAgentChat', () => {
     expect(screen.getByRole('textbox')).toBeEnabled()
     expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/sessions'))).toHaveLength(1)
   })
-  it.each([0, 7])('uses account quota %s and exposes only text chat controls', async remaining => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ sessionId: '11111111-1111-4111-8111-111111111111', seedVersion: PREVIEW_SEED_VERSION, revision: 0, state: createPreviewSessionState(new Date('2026-09-14T08:00:00.000Z')), expiresAt: '2099-09-15T08:00:00.000Z', quota: { limit: 10, used: 10 - remaining, remaining, resetAt: '2099-09-15T00:00:00.000Z' }, chatEnabled: true }))
+  it('does not expose account quota and provides only text chat controls', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ sessionId: '11111111-1111-4111-8111-111111111111', seedVersion: PREVIEW_SEED_VERSION, revision: 0, state: createPreviewSessionState(new Date('2026-09-14T08:00:00.000Z')), expiresAt: '2099-09-15T08:00:00.000Z', chatEnabled: true }))
     const view = render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><PreviewAgentChat clientSlug="meranti-coffee" /></PreviewSessionProvider>)
     await act(async () => {})
     const input = screen.getByRole('textbox', { name: 'Message agent' })
-    if (remaining === 0) { expect(input).toBeDisabled(); expect(screen.getByText(/resets at/i)).toBeInTheDocument() }
-    else { expect(input).toBeEnabled(); fireEvent.change(input, { target: { value: 'Hello' } }); expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled() }
+    expect(input).toBeEnabled(); fireEvent.change(input, { target: { value: 'Hello' } }); expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled()
+    expect(screen.queryByText(/turns remaining|resets at/i)).not.toBeInTheDocument()
     expect(view.container.querySelector('input[type="file"]')).toBeNull()
     expect(screen.queryByRole('button', { name: /attach|approve|publish|credit|history|workspace|preference/i })).toBeNull()
     expect(screen.queryByText(/preview data/i)).toBeNull()

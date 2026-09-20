@@ -19,7 +19,7 @@ export async function GET(_request: Request, { params }: Context) {
   const { sessionId } = await params
   if (!z.uuid().safeParse(sessionId).success) return previewError('PREVIEW_INVALID_REQUEST', 'Invalid session id', 400)
   try {
-    return await previewSnapshotResponse(await resolvePreviewSession(sessionId, actor), actor)
+    return previewSnapshotResponse(await resolvePreviewSession(sessionId, actor))
   } catch (error) {
     return previewErrorResponse(error)
   }
@@ -36,7 +36,7 @@ export async function PATCH(request: Request, { params }: Context) {
     if (!parsed.success) return previewError('PREVIEW_INVALID_REQUEST', 'Invalid preview patch', 400)
     const { mutationId, expectedRevision, patch } = parsed.data
     const result = await commitPreviewPatch({ sessionId, actorUserId: actor, mutationKey: mutationId, expectedRevision, patch })
-    return await previewSnapshotResponse(result.snapshot, actor)
+    return previewSnapshotResponse(result.snapshot)
   } catch (error) {
     return previewErrorResponse(error)
   }

@@ -14,7 +14,7 @@ export function PreviewToday({ clientSlug }: { clientSlug: PreviewClientSlug }) 
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="font-display text-2xl font-semibold text-foreground">Today</h2>
+        <h2 className="text-2xl font-semibold text-foreground">Today</h2>
         <p className="mt-2 text-sm text-muted-foreground">Your next steps and the content coming up for {client.name}.</p>
       </div>
       <div className="grid gap-5 lg:grid-cols-2">
@@ -24,7 +24,7 @@ export function PreviewToday({ clientSlug }: { clientSlug: PreviewClientSlug }) 
         ].map(({ title, items, empty }) => (
           <section key={title} aria-label={title} className="rounded-2xl border border-border bg-card p-5 sm:p-6">
             <div className="flex items-center justify-between gap-3">
-              <h3 className="font-display text-lg font-semibold text-foreground">{title}</h3>
+              <h3 className="text-lg font-semibold text-foreground">{title}</h3>
               <span className="rounded-full bg-muted px-2.5 py-1 text-xs font-semibold tabular-nums text-foreground">{items.length}</span>
             </div>
             {items.length ? (

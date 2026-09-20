@@ -37,6 +37,8 @@ it('creates an automation using a trimmed name, catalogue cadence, channel and e
   render(<PreviewSessionProvider initialStartedAt="2026-09-14T08:00:00.000Z"><Capture /></PreviewSessionProvider>)
   fireEvent.click(screen.getByRole('button', { name: 'New automation' }))
   const dialog = screen.getByRole('dialog')
+  expect(dialog).toHaveClass('theme-creator')
+  expect(within(dialog).queryByText(/preview|demo|fictional|simulated/i)).not.toBeInTheDocument()
   fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: '  Morning brew ideas  ' } })
   fireEvent.change(within(dialog).getByLabelText('Cadence'), { target: { value: 'daily' } })
   fireEvent.change(within(dialog).getByLabelText('Channel'), { target: { value: 'instagram' } })

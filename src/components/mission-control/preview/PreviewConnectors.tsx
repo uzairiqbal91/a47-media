@@ -19,7 +19,7 @@ function ConnectorList({ clientSlug }: { clientSlug: PreviewClientSlug }) {
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="font-display text-2xl font-semibold text-foreground">Connectors</h2>
+        <h2 className="text-2xl font-semibold text-foreground">Connectors</h2>
         <p className="mt-2 text-sm text-muted-foreground">Try fictional accounts for {client.name}. Connections are simulated for this preview session.</p>
       </div>
       <div className="grid gap-4 sm:grid-cols-2">

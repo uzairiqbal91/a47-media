@@ -6,18 +6,18 @@ afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 it('renders an unavailable conversation without making its own request', () => {
   const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network forbidden'))
-  render(<PreviewAgentConversationView messages={[]} status="unavailable" remainingTurns={10} onSend={() => {}} />)
+  render(<PreviewAgentConversationView messages={[]} status="unavailable" onSend={() => {}} />)
   expect(screen.getByRole('heading', { name: 'Agent Chat' })).toBeInTheDocument()
-  expect(screen.getByText('10 turns remaining')).toBeInTheDocument()
-  expect(screen.getByPlaceholderText('Agent preview is temporarily unavailable.')).toBeDisabled()
+  expect(screen.queryByText(/turns remaining/i)).not.toBeInTheDocument()
+  expect(screen.getByPlaceholderText('Agent is temporarily unavailable.')).toBeDisabled()
   expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
   fireEvent.submit(screen.getByRole('form', { name: 'Message agent' }))
   expect(network).not.toHaveBeenCalled()
 })
 
-it.each(['unavailable', 'submitted', 'streaming', 'rate-limited'] as const)('does not send while %s', (status) => {
+it.each(['unavailable', 'submitted', 'streaming'] as const)('does not send while %s', (status) => {
   const onSend = vi.fn()
-  render(<PreviewAgentConversationView messages={[]} status={status} remainingTurns={10} onSend={onSend} />)
+  render(<PreviewAgentConversationView messages={[]} status={status} onSend={onSend} />)
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Make a post' } })
   fireEvent.submit(screen.getByRole('form', { name: 'Message agent' }))
   expect(onSend).not.toHaveBeenCalled()
@@ -25,7 +25,7 @@ it.each(['unavailable', 'submitted', 'streaming', 'rate-limited'] as const)('doe
 
 it('sends a trimmed message through its controlled callback only when ready', () => {
   const onSend = vi.fn()
-  render(<PreviewAgentConversationView messages={[]} status="ready" remainingTurns={10} onSend={onSend} />)
+  render(<PreviewAgentConversationView messages={[]} status="ready" onSend={onSend} />)
   const input = screen.getByRole('textbox')
   fireEvent.change(input, { target: { value: '   ' } })
   fireEvent.submit(screen.getByRole('form', { name: 'Message agent' }))
@@ -35,9 +35,9 @@ it('sends a trimmed message through its controlled callback only when ready', ()
   expect(onSend).toHaveBeenCalledExactlyOnceWith('A useful post')
 })
 
-it('disables sending after the turn allowance is exhausted and presents errors', () => {
+it('disables sending while unavailable and presents errors', () => {
   const onSend = vi.fn()
-  render(<PreviewAgentConversationView messages={[]} status="error" error="Please try again later." remainingTurns={0} onSend={onSend} />)
+  render(<PreviewAgentConversationView messages={[]} status="unavailable" error="Please try again later." onSend={onSend} />)
   expect(screen.getByRole('alert')).toHaveTextContent('Please try again later.')
   expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
   fireEvent.submit(screen.getByRole('form', { name: 'Message agent' }))
@@ -50,7 +50,7 @@ it('renders provided conversation messages and groups adjacent tool activity', (
     { id: 'tool-1', role: 'agent', messageType: 'tool_call', content: 'research_topic: Done', metadata: { toolName: 'research_topic' } },
     { id: 'tool-2', role: 'agent', messageType: 'tool_call', content: 'draft_article: Done', metadata: { toolName: 'draft_article' } },
     { id: 'agent-1', role: 'agent', messageType: 'text', content: 'Here is an idea.' },
-  ]} status="ready" remainingTurns={9} onSend={() => {}} />)
+  ]} status="ready" onSend={() => {}} />)
   expect(screen.getByText('Find an idea')).toBeInTheDocument()
   expect(screen.getByText('Here is an idea.')).toBeInTheDocument()
   expect(screen.getAllByRole('list')).toHaveLength(1)

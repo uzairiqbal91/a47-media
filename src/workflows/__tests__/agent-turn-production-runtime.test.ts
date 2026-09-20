@@ -54,11 +54,11 @@ beforeEach(() => { vi.clearAllMocks(); vi.stubEnv('MISSION_CONTROL_PREVIEW_AGENT
 afterEach(() => { vi.unstubAllEnvs(); vi.doUnmock('@/lib/mission-control/preview/agent-model') })
 
 describe('persisted preview runtime boundary', () => {
-  it('loads persisted profile and linkage and refuses an unpinned model before construction', async () => {
+  it('loads persisted profile and linkage with the evaluated preview model', async () => {
     previewDatabase()
     const runtime = createProductionAgentRuntime()
     expect(await runtime.loadTask(previewTask.id)).toMatchObject(previewTask)
-    await expect(runtime.buildPreviewPrompt(previewTask)).rejects.toThrow('PREVIEW_MODEL_NOT_CONFIGURED')
+    await expect(runtime.buildPreviewPrompt(previewTask)).resolves.toContain('Meranti Coffee')
     expect(mocks.model).not.toHaveBeenCalled()
     expect(mocks.agent).not.toHaveBeenCalled()
   })
