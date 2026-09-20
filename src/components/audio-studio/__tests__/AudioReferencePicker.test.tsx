@@ -14,6 +14,19 @@ describe('AudioReferencePicker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Use Alice' }))
     expect(onSelect).toHaveBeenCalledWith(option, { referenceKey: 'stock-voice:alice', clipStartSeconds: 0, clipDurationSeconds: 10 })
   })
+  it('uses an accessible compact close control and visibly interactive reference actions', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ references: [option] }) }))
+    const onClose = vi.fn()
+    render(<AudioReferencePicker query="" onSelect={() => {}} onClose={onClose} />)
+
+    const closeButton = screen.getByRole('button', { name: 'Close audio references' })
+    fireEvent.click(closeButton)
+    expect(onClose).toHaveBeenCalledOnce()
+
+    const useButton = await screen.findByRole('button', { name: 'Use Alice' })
+    expect(useButton).toHaveClass('hover:bg-accent')
+    expect(screen.getByRole('button', { name: 'Preview Alice' })).toHaveClass('hover:bg-accent')
+  })
   it('aborts stale searches and reports empty and error states', async () => {
     const fetcher = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ references: [] }) }).mockResolvedValueOnce({ ok: false })
     vi.stubGlobal('fetch', fetcher)

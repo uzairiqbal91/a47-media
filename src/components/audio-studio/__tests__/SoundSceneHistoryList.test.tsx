@@ -18,6 +18,17 @@ describe('SoundSceneHistoryList', () => {
     fireEvent.error(view.container.querySelector('audio')!)
     expect(screen.getByText(/playback link has expired/i)).toBeVisible()
   })
+  it('opens a scene from its summary without turning playback and delete controls into open actions', () => {
+    const onOpen = vi.fn()
+    const onDelete = vi.fn()
+    render(<SoundSceneHistoryList generations={[scene]} onOpen={onOpen} onDelete={onDelete} />)
+
+    fireEvent.click(screen.getByText('Rain'))
+    expect(onOpen).toHaveBeenCalledWith(scene)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete sound scene' }))
+    expect(onOpen).toHaveBeenCalledTimes(1)
+    expect(onDelete).toHaveBeenCalledWith(scene.id)
+  })
   it('retains checking and definite failure with refund truth and no retry', () => {
     render(<SoundSceneHistoryList generations={[
       { ...scene, id: 'checking', status: 'indeterminate', outputUrl: null, errorMessage: 'Audio generation is still being checked.' },

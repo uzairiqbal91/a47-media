@@ -29,6 +29,9 @@ import {
 } from '@/lib/ai/ai-voice-models'
 import { VOICE_CLONE_COST, type StudioClonedVoice, type StudioVoiceSelection } from '@/lib/ai/voice-clones'
 import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import { MediaDetailDialog } from '@/components/media-library/MediaDetailDialog'
+import { normalizeVoice } from '@/lib/media-library/normalize'
+import type { MediaLibraryItem } from '@/lib/media-library/types'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 
 const PREVIEW_EVENT = 'a47:voice-preview'
@@ -95,6 +98,8 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
     type: 'stock', model: stockVoiceModelId(stockVoices[0]), voiceId: stockVoices[0]?.id ?? 'voice_1',
   }), [stockVoices])
   const [generations, setGenerations] = useState<AiVoiceGeneration[]>(initialGenerations)
+  const [openVoiceoverId, setOpenVoiceoverId] = useState<string | null>(null)
+  const [voiceoverMetadata, setVoiceoverMetadata] = useState<Record<string, { title?: string; isFavorite?: boolean }>>({})
   const [clones, setClones] = useState<StudioClonedVoice[]>(initialClones)
   const [selection, setSelection] = useState<StudioVoiceSelection>(firstStock)
   const [text, setText] = useState('')
@@ -494,6 +499,19 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
         ? current
         : [...current, removed].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)))
     }
+    if (ok) setOpenVoiceoverId(current => current === id ? null : current)
+  }
+
+  const mediaItems: MediaLibraryItem[] = generations.map(generation => {
+    const item = normalizeVoice({ ...generation }, null, generation.audioUrl ?? null)
+    return { ...item, title: voiceoverMetadata[generation.id]?.title ?? item.title, isFavorite: voiceoverMetadata[generation.id]?.isFavorite ?? false }
+  })
+  const openItem = mediaItems.find(item => item.id === openVoiceoverId) ?? null
+  const updateVoiceoverMetadata = async (item: MediaLibraryItem, update: { title?: string; isFavorite?: boolean }) => {
+    const response = await fetch(`/api/media-library/voice/${item.id}/metadata`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ displayName: update.title, isFavorite: update.isFavorite, audioSourceKind: 'voiceover' }) })
+    const body = await response.json().catch(() => ({})) as { error?: string; metadata?: { displayName?: string; isFavorite?: boolean } }
+    if (!response.ok) throw new Error(body.error ?? 'Could not save creation details.')
+    setVoiceoverMetadata(current => ({ ...current, [item.id]: { title: body.metadata?.displayName ?? update.title ?? current[item.id]?.title, isFavorite: body.metadata?.isFavorite ?? update.isFavorite ?? current[item.id]?.isFavorite } }))
   }
 
   const openCreate = (name = '') => {
@@ -909,7 +927,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
             )}
           </div>
           <div className="flex-1 py-4">
-            <VoiceHistoryList active={active} generations={visibleGenerations} voices={stockVoices} onDelete={handleDeleteGeneration} showHeading={false} />
+            <VoiceHistoryList active={active} generations={visibleGenerations} voices={stockVoices} onOpen={generation => setOpenVoiceoverId(generation.id)} onDelete={handleDeleteGeneration} showHeading={false} />
           </div>
           <CreationSheet
             open={active && creationOpen}
@@ -950,12 +968,13 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
               showViewToggle={false}
             />
             <div className="min-h-0 flex-1 overflow-y-auto bg-background/40 px-4 py-4 xl:px-6 xl:py-5">
-              <VoiceHistoryList active={active} generations={visibleGenerations} voices={stockVoices} onDelete={handleDeleteGeneration} showHeading={false} />
+              <VoiceHistoryList active={active} generations={visibleGenerations} voices={stockVoices} onOpen={generation => setOpenVoiceoverId(generation.id)} onDelete={handleDeleteGeneration} showHeading={false} />
             </div>
           </section>
         </div>
       </div>
       {backgroundVoiceLibrary}
+      <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={mediaItems} onOpenChange={open => { if (!open) setOpenVoiceoverId(null) }} onOpenItem={item => setOpenVoiceoverId(item.id)} onUpdate={updateVoiceoverMetadata} onDelete={async item => { await handleDeleteGeneration(item.id) }} onCreate={item => { setText(item.prompt ?? ''); setOpenVoiceoverId(null) }} />
     </>
   )
 }

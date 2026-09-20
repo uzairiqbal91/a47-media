@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { VoiceHistoryList } from '../VoiceHistoryList'
 import type { AiVoiceGeneration, VoiceWithSample } from '@/lib/ai/ai-voice-models'
 
@@ -39,6 +39,18 @@ const show = (g: AiVoiceGeneration) =>
   render(<VoiceHistoryList generations={[g]} voices={VOICES} onDelete={vi.fn()} />)
 
 describe('VoiceHistoryList creation history', () => {
+  it('opens a voiceover from its summary without turning delete into an open action', () => {
+    const g = gen({ status: 'completed', error_code: null, error_message: null })
+    const onOpen = vi.fn()
+    const onDelete = vi.fn()
+    render(<VoiceHistoryList generations={[g]} voices={VOICES} onOpen={onOpen} onDelete={onDelete} />)
+
+    fireEvent.click(screen.getByText(g.input_text))
+    expect(onOpen).toHaveBeenCalledWith(g)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete generation' }))
+    expect(onOpen).toHaveBeenCalledTimes(1)
+    expect(onDelete).toHaveBeenCalledWith(g.id)
+  })
   it('treats a failed-only history as empty', () => {
     show(gen())
     expect(screen.queryByText('Selamat pagi.')).toBeNull()

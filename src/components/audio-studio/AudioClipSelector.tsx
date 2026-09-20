@@ -52,9 +52,9 @@ export function AudioClipSelector({ previewUrl, durationSeconds, onSelect, onCan
         if (!audio.current) return
         audio.current.currentTime = start
         void audio.current.play().catch(() => setError('Could not preview this audio. Select another reference.'))
-      }}>Preview clip</button>
-      <button type="button" disabled={!valid || !!error} onClick={() => onSelect({ clipStartSeconds: start, clipDurationSeconds: selectedDuration })}>Use clip</button>
-      <button type="button" onClick={onCancel}>Cancel clip</button>
+      }} className="rounded-lg border border-border px-3 py-2 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50">Preview clip</button>
+      <button type="button" disabled={!valid || !!error} onClick={() => onSelect({ clipStartSeconds: start, clipDurationSeconds: selectedDuration })} className="rounded-lg border border-primary bg-primary px-3 py-2 text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50">Use clip</button>
+      <button type="button" onClick={onCancel} className="rounded-lg border border-border px-3 py-2 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Cancel clip</button>
     </div>
   </section>
 }

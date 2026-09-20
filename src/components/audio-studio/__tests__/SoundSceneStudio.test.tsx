@@ -34,6 +34,26 @@ describe('SoundSceneStudio', () => {
     expect(screen.getByText('1 sound scene')).toBeVisible()
   })
 
+  it('opens the library-style detail modal when a completed creation is selected', async () => {
+    render(<SoundSceneStudio {...props} initialGenerations={[{ ...scene, status: 'completed', outputUrl: 'https://example.com/rain.mp3' }]} />)
+
+    await userEvent.click(screen.getByText('Rain'))
+
+    expect(screen.getByRole('dialog')).toBeVisible()
+    expect(screen.getByRole('complementary', { name: 'Creation details' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Edit scene' })).toBeVisible()
+  })
+
+  it('puts the scene text into the composer from the detail popup without leaving the studio', async () => {
+    render(<SoundSceneStudio {...props} initialGenerations={[{ ...scene, prompt: 'Rain at dawn', status: 'completed', outputUrl: 'https://example.com/rain.mp3' }]} />)
+
+    await userEvent.click(screen.getByText('Rain at dawn'))
+    await userEvent.click(screen.getByRole('button', { name: 'Edit scene' }))
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(await screen.findByRole('textbox', { name: 'Describe your sound scene' })).toHaveTextContent('Rain at dawn')
+  })
+
   it('preserves the saved brief when React replays mount effects', async () => {
     saveCreationPrefill({ mode: 'sound-scene', prompt: 'Rain at dawn' })
     render(<StrictMode><SoundSceneStudio {...props} /></StrictMode>)

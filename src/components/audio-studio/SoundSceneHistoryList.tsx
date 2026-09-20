@@ -61,9 +61,10 @@ function SceneDownload({ url, id }: { url: string; id: string }) {
   </>
 }
 
-export function SoundSceneHistoryList({ generations, onDelete, deletingId, active = true, showHeading = true }: {
+export function SoundSceneHistoryList({ generations, onDelete, onOpen, deletingId, active = true, showHeading = true }: {
   generations: PublicAudioScene[]
   onDelete(id: string): void
+  onOpen?(scene: PublicAudioScene): void
   deletingId?: string | null
   active?: boolean
   showHeading?: boolean
@@ -77,12 +78,14 @@ export function SoundSceneHistoryList({ generations, onDelete, deletingId, activ
       const deletable = scene.status === 'completed' || (scene.status === 'failed' && scene.creditsRefunded)
       return <li key={scene.id} className="rounded-xl border border-border bg-card p-4 shadow-sm">
         <div className="flex items-start justify-between gap-3">
-          <p className="min-w-0 line-clamp-2 text-sm" title={scene.prompt}>{scene.prompt}</p>
+          <button type="button" data-media-key={`voice:sound-scene:${scene.id}`} onClick={() => onOpen?.(scene)} className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label={`Open sound scene: ${scene.prompt}`}>
+            <p className="line-clamp-2 text-sm" title={scene.prompt}>{scene.prompt}</p>
+          </button>
           {deletable && <button type="button" aria-label="Delete sound scene" disabled={!!deletingId} onClick={() => onDelete(scene.id)} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:opacity-50">
             {deletingId === scene.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
           </button>}
         </div>
-        <p className="mt-1 text-xs text-muted-foreground">{scene.outputDurationSeconds ? `${Math.round(scene.outputDurationSeconds)}s` : `${scene.requestedDurationSeconds}s requested`} · {scene.creditsCharged} credit{scene.creditsCharged === 1 ? '' : 's'} · {new Date(scene.createdAt).toLocaleString()}</p>
+        <button type="button" onClick={() => onOpen?.(scene)} className="mt-1 block text-left text-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{scene.outputDurationSeconds ? `${Math.round(scene.outputDurationSeconds)}s` : `${scene.requestedDurationSeconds}s requested`} · {scene.creditsCharged} credit{scene.creditsCharged === 1 ? '' : 's'} · {new Date(scene.createdAt).toLocaleString()}</button>
         <p role={pending ? 'status' : undefined} className="mt-3 flex items-center gap-2 text-sm">{pending && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}{statusLabels[scene.status]}</p>
         {scene.status === 'indeterminate' && <p className="mt-1 text-xs text-muted-foreground">We’re checking whether your audio finished. Your request is saved. Check back later; do not submit it again.</p>}
         {scene.status === 'failed' && <p className="mt-1 text-xs text-destructive">{scene.errorMessage ?? 'Audio generation failed.'} {scene.creditsRefunded ? `${scene.creditsCharged} credit${scene.creditsCharged === 1 ? '' : 's'} refunded.` : 'Your refund is being checked.'}</p>}

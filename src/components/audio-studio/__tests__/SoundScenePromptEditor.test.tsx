@@ -168,7 +168,7 @@ describe('structured Sound Scene prompt', () => {
     }
     expect(screen.getByRole('alert')).toHaveTextContent('three unique')
     expect(onChange.mock.calls.at(-1)![0].references).toHaveLength(3)
-    fireEvent.click(screen.getByRole('button', { name: 'Close references' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Close audio references' }))
     textbox.innerHTML = '<p>Rain</p>'
     fireEvent.input(textbox)
     await waitFor(() => expect(onChange.mock.calls.at(-1)![0].references).toEqual([]))

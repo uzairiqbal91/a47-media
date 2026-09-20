@@ -106,6 +106,22 @@ function lastGenerationRequest() {
 }
 
 describe('VoiceStudio', () => {
+  it('opens the library-style detail modal when a voiceover creation is selected', async () => {
+    setup([{
+      id: 'voice-generation-1', model: ILMU_TTS_MODEL, voice_id: 'voice_1', voice_label: 'Female 1',
+      input_text: 'A short narration', word_count: 3, char_count: 17, credits_charged: 1,
+      credits_refunded: false, status: 'completed', audio_format: 'mp3', duration_sec: 4,
+      error_code: null, error_message: null, created_at: '2026-09-19T00:00:00.000Z',
+      completed_at: '2026-09-19T00:01:00.000Z', audioUrl: 'https://example.com/voice.mp3',
+    }])
+
+    await userEvent.click(screen.getByText('A short narration'))
+
+    expect(screen.getByRole('dialog')).toBeVisible()
+    expect(screen.getByRole('complementary', { name: 'Creation details' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Edit script' })).toBeVisible()
+  })
+
   it('replaces the composer heading with the supplied mode switcher', () => {
     render(<VoiceStudio stockVoices={VOICES} initialClones={[]} initialGenerations={[]}
       modeSwitcher={<button>Audio mode: Voiceover</button>} />)

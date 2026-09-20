@@ -9,6 +9,8 @@ import { AudioModeSwitcher } from './AudioModeSwitcher'
 import { SoundScenePromptEditor, type SoundScenePromptDraft, type SoundScenePromptInitialDraft } from './SoundScenePromptEditor'
 import { SoundSceneHistoryList } from './SoundSceneHistoryList'
 import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import { MediaDetailDialog } from '@/components/media-library/MediaDetailDialog'
+import type { MediaLibraryItem } from '@/lib/media-library/types'
 
 const isPending = (scene: PublicAudioScene) => ['queued', 'generating', 'indeterminate'].includes(scene.status) || (scene.status === 'failed' && !scene.creditsRefunded)
 const tuningFields = [
@@ -17,11 +19,17 @@ const tuningFields = [
   { key: 'pitch', label: 'Pitch (semitones)', min: -12, max: 12 },
 ] as const
 
+function draftFromPrompt(prompt: string): SoundScenePromptInitialDraft {
+  const parts = prompt ? [{ type: 'text' as const, text: prompt }] : []
+  return { parts, references: [], text: prompt, referenceLabels: {} }
+}
+
 export function SoundSceneStudio({ active, mode, onModeChange, feature, initialGenerations }: SoundSceneStudioSlotProps) {
   const { balance, refresh } = useCreditBalance()
   const [sourceMode, setSourceMode] = useState<AudioSceneSourceMode>('text')
   const [draft, setDraft] = useState<SoundScenePromptDraft>({ parts: [], references: [], text: '', hasInvalidTiming: false })
   const [initialDraft, setInitialDraft] = useState<SoundScenePromptInitialDraft | null>(null)
+  const [editorKey, setEditorKey] = useState(0)
   const prefillConsumed = useRef(false)
   const [imagePrompt, setImagePrompt] = useState('')
   const [imageAsset, setImageAsset] = useState<{ id: string; displayName: string; previewUrl: string } | null>(null)
@@ -32,6 +40,8 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
   const [duration, setDuration] = useState(30)
   const [config, setConfig] = useState<AudioSceneOutputConfig>({ speechRate: 0, loudness: 0, pitch: 0, format: 'mp3', sampleRate: 44100 })
   const [generations, setGenerations] = useState(initialGenerations)
+  const [openSceneId, setOpenSceneId] = useState<string | null>(null)
+  const [sceneMetadata, setSceneMetadata] = useState<Record<string, { title?: string; isFavorite?: boolean }>>({})
   const generationRef = useRef(generations)
   generationRef.current = generations
   const refreshRef = useRef(refresh)
@@ -184,9 +194,25 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
     try {
       const response = await fetch(`/api/audio-scenes/${id}`, { method: 'DELETE' })
       if (!response.ok) throw new Error()
-      setGenerations(current => current.filter(scene => scene.id !== id))
+      setGenerations(current => current.filter(scene => scene.id !== id)); setOpenSceneId(current => current === id ? null : current)
     } catch { setError('Could not delete this sound scene. Please try again.') }
     finally { setDeletingId(null) }
+  }
+
+  const mediaItems: MediaLibraryItem[] = generations.map(scene => ({
+    key: `voice:sound-scene:${scene.id}`, id: scene.id, type: 'voice', title: sceneMetadata[scene.id]?.title ?? scene.prompt,
+    createdAt: scene.createdAt, status: scene.status, refunded: scene.creditsRefunded,
+    isFavorite: sceneMetadata[scene.id]?.isFavorite ?? false, mediaUrl: scene.outputUrl,
+    durationSeconds: scene.outputDurationSeconds, requestedDurationSeconds: scene.requestedDurationSeconds,
+    creditsCharged: scene.creditsCharged, prompt: scene.prompt, model: scene.model, provider: 'byteplus',
+    modelLabel: 'Seed Audio 1.0', audioSourceKind: 'sound-scene', errorMessage: scene.errorMessage,
+  }))
+  const openItem = mediaItems.find(item => item.id === openSceneId) ?? null
+  const updateMetadata = async (item: MediaLibraryItem, update: { title?: string; isFavorite?: boolean }) => {
+    const response = await fetch(`/api/media-library/voice/${item.id}/metadata`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ displayName: update.title, isFavorite: update.isFavorite, audioSourceKind: 'sound-scene' }) })
+    const body = await response.json().catch(() => ({})) as { error?: string; metadata?: { displayName?: string; isFavorite?: boolean } }
+    if (!response.ok) throw new Error(body.error ?? 'Could not save creation details.')
+    setSceneMetadata(current => ({ ...current, [item.id]: { title: body.metadata?.displayName ?? update.title ?? current[item.id]?.title, isFavorite: body.metadata?.isFavorite ?? update.isFavorite ?? current[item.id]?.isFavorite } }))
   }
 
   return <div className="flex min-h-0 flex-1 flex-col lg:overflow-hidden lg:bg-background lg:px-3 lg:pb-3 lg:pt-1 xl:px-5 xl:pb-5">
@@ -199,7 +225,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
           <button type="button" aria-pressed={sourceMode === 'text'} onClick={() => setSourceMode('text')} className="rounded-lg border border-border px-4 py-2 text-sm aria-pressed:bg-muted">Text</button>
           <button type="button" aria-pressed={sourceMode === 'image'} disabled={!feature.imageMode} onClick={() => setSourceMode('image')} className="rounded-lg border border-border px-4 py-2 text-sm aria-pressed:bg-muted disabled:opacity-40">Image</button>
         </div>
-        <div hidden={sourceMode !== 'text'}>{initialDraft !== null && <SoundScenePromptEditor initialDraft={initialDraft} active={active && sourceMode === 'text'} timingEnabled={feature.timing} onChange={setDraft} />}</div>
+        <div hidden={sourceMode !== 'text'}>{initialDraft !== null && <SoundScenePromptEditor key={editorKey} initialDraft={initialDraft} active={active && sourceMode === 'text'} timingEnabled={feature.timing} onChange={setDraft} />}</div>
         {sourceMode === 'image' && <div className="space-y-3">
           {imageAsset && <div className="flex items-center gap-3 rounded-xl border border-border bg-muted/30 p-3">
             {/* A local object URL previews the exact file selected by the user; the submitted asset remains server-owned. */}
@@ -255,8 +281,16 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
         <h2 className="font-sans text-base font-semibold text-foreground">Creations</h2>
         <p className="text-xs text-muted-foreground">{generations.length} sound scene{generations.length === 1 ? '' : 's'}</p>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto bg-background/40 p-4 sm:p-5 sm:px-6"><SoundSceneHistoryList generations={generations} active={active} onDelete={id => void deleteGeneration(id)} deletingId={deletingId} showHeading={false} /></div>
+      <div className="min-h-0 flex-1 overflow-y-auto bg-background/40 p-4 sm:p-5 sm:px-6"><SoundSceneHistoryList generations={generations} active={active} onOpen={scene => setOpenSceneId(scene.id)} onDelete={id => void deleteGeneration(id)} deletingId={deletingId} showHeading={false} /></div>
     </section>
     </div>
+    <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={mediaItems} onOpenChange={open => { if (!open) setOpenSceneId(null) }} onOpenItem={item => setOpenSceneId(item.id)} onUpdate={updateMetadata} onDelete={async item => { await deleteGeneration(item.id) }} onCreate={item => {
+      const next = draftFromPrompt(item.prompt ?? '')
+      setSourceMode('text')
+      setInitialDraft(next)
+      setDraft(next)
+      setEditorKey(key => key + 1)
+      setOpenSceneId(null)
+    }} />
   </div>
 }

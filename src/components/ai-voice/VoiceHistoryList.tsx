@@ -9,10 +9,11 @@ interface VoiceHistoryListProps {
   generations: AiVoiceGeneration[]
   voices: VoiceWithSample[]
   onDelete?: (id: string) => void
+  onOpen?: (generation: AiVoiceGeneration) => void
   showHeading?: boolean
 }
 
-export function VoiceHistoryList({ active = true, generations, voices, onDelete, showHeading = true }: VoiceHistoryListProps) {
+export function VoiceHistoryList({ active = true, generations, voices, onDelete, onOpen, showHeading = true }: VoiceHistoryListProps) {
   // Declared above the empty-list early return — hooks cannot live after it.
   const [expired, setExpired] = useState<Record<string, boolean>>({})
   const historyRef = useRef<HTMLElement>(null)
@@ -51,9 +52,9 @@ export function VoiceHistoryList({ active = true, generations, voices, onDelete,
             className="rounded-xl border border-border bg-card p-4 shadow-sm"
           >
             <div className="flex items-start justify-between gap-3">
-              <p className="min-w-0 text-sm text-foreground line-clamp-2" title={g.input_text}>
-                {g.input_text}
-              </p>
+              <button type="button" data-media-key={`voice:${g.id}`} onClick={() => onOpen?.(g)} className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label={`Open voiceover: ${g.input_text}`}>
+                <p className="line-clamp-2 text-sm text-foreground" title={g.input_text}>{g.input_text}</p>
+              </button>
               {onDelete && !isGenerating && (
                 <button
                   type="button"
@@ -65,12 +66,12 @@ export function VoiceHistoryList({ active = true, generations, voices, onDelete,
                 </button>
               )}
             </div>
-            <div className="mt-1 text-xs text-muted-foreground">
+            <button type="button" onClick={() => onOpen?.(g)} className="mt-1 block text-left text-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               {g.voice_label ?? legacyVoiceLabel(g.voice_id)} · {characterCount.toLocaleString()} characters · {g.credits_charged} credit{g.credits_charged === 1 ? '' : 's'}
               {g.duration_sec ? ` · ~${Math.round(g.duration_sec)}s` : ''}
               {' · '}
               {new Date(g.created_at).toLocaleString()}
-            </div>
+            </button>
             {g.sourceLabel && <p className="mt-1 text-xs text-muted-foreground">{g.sourceLabel}</p>}
             {g.status === 'completed' && g.audioUrl && (
               <div className="mt-3 flex min-w-0 items-center gap-2">
