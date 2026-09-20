@@ -6,6 +6,7 @@
  * each once, never on a named-person slide, never from the web-search rows.
  */
 import { describe, expect, it } from 'vitest'
+import { DEFAULT_CAROUSEL_STYLE_PROFILE, referenceSlideHasPictureBox } from '@/lib/content/carousel-style-profile'
 import {
   carouselRenderMethodForPhotoPolicy,
   isCarouselPhotoPolicy,
@@ -269,5 +270,28 @@ describe('ENG-757 C — web-found photos by default (Andre, 20 Sept)', () => {
     expect(webPhotoCreditLine({ outlet: 'www.reuters.com', sourceUrl: 'https://www.reuters.com/x' })).toBe('Photo: reuters.com')
     expect(webPhotoCreditLine({ sourceUrl: 'https://en.wikipedia.org/wiki/Najib' })).toBe('Photo: en.wikipedia.org')
     expect(webPhotoCreditLine({ sourceUrl: 'not a url' })).toBe('Photo: web')
+  })
+})
+
+describe('ENG-762 (3) — a slide takes a picture only where its layout has a picture box', () => {
+  it('reads the reference layout\'s mediaBox first, then the archetype\'s media mode', () => {
+    const base = DEFAULT_CAROUSEL_STYLE_PROFILE
+    const textCard = base.slideArchetypes.find((archetype) => archetype.mediaMode === 'none')!
+    const photoCard = base.slideArchetypes.find((archetype) => archetype.mediaMode !== 'none' && archetype.role !== 'cover')!
+    const profile = {
+      ...base,
+      referenceSequence: [
+        { position: 1, archetypeId: 'cover' },
+        // A reference layout WITH a picture box on a text archetype: the measurement wins.
+        { position: 2, archetypeId: textCard.id, layout: { source: 'reconciled_component_analysis' as const, confidence: 0.9, warnings: [], mediaBox: { x: 0.1, y: 0.2, width: 0.8, height: 0.5 } } },
+        // A reference layout WITHOUT a picture box on a photo archetype: the measurement wins.
+        { position: 3, archetypeId: photoCard.id, layout: { source: 'reconciled_component_analysis' as const, confidence: 0.9, warnings: [], backgroundTreatment: { type: 'solid_panel' as const, color: '#e4f3f8', source: 'reconciled' as const, opacity: 1, confidence: 0.9 } } },
+      ],
+    }
+    expect(referenceSlideHasPictureBox(profile, { position: 2, kind: 'content' })).toBe(true)
+    expect(referenceSlideHasPictureBox(profile, { position: 3, kind: 'content' })).toBe(false)
+    // No reference layout at all: the archetype decides.
+    expect(referenceSlideHasPictureBox(base, { position: 2, kind: 'content', styleArchetypeId: textCard.id })).toBe(false)
+    expect(referenceSlideHasPictureBox(base, { position: 2, kind: 'content', styleArchetypeId: photoCard.id })).toBe(true)
   })
 })

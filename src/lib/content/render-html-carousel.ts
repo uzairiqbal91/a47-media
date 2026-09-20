@@ -15,6 +15,7 @@ import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
 import {
+  referenceSlideHasPictureBox,
   DEFAULT_CAROUSEL_STYLE_PROFILE,
   referenceLedStyleProfile,
 } from '@/lib/content/carousel-style-profile'
@@ -1503,10 +1504,18 @@ export async function loadHtmlCarouselContext(
   // photo and flip its archetype to photo_explainer — and a photo on a "Follow us" card is the
   // wrong thing on the client's account, not a near miss.
   const storySlideDrafts = slideDrafts.filter((slide) => slide.styleArchetypeRole !== 'close_cta')
+  // ENG-762 (3) — only a slide whose layout has a picture box takes a picture: no photo from the
+  // pool, no web search, no generated picture for a text card on plain background.
+  const pictureSlideDrafts = storySlideDrafts.filter((slide) => referenceSlideHasPictureBox(styleProfile, slide))
+  const noPictureByPosition = new Map<number, Pick<CarouselRenderSlide, 'asset'>>(
+    storySlideDrafts
+      .filter((slide) => !pictureSlideDrafts.includes(slide))
+      .map((slide) => [slide.position, { asset: { assetType: 'typographic_fallback' as const, reasonCode: 'layout_has_no_picture' as const } }]),
+  )
   // ENG-723 — does ANY slide name a person? Then every generated picture on the piece is held to
   // the no-figure rule, not only the slide that names them.
   const pieceNamesPerson = subjectRequirements.some((requirement) => requirement.kind === 'named_person')
-  const matchSlides: CarouselImageMatchSlide[] = storySlideDrafts.map((slide) => ({
+  const matchSlides: CarouselImageMatchSlide[] = pictureSlideDrafts.map((slide) => ({
     position: slide.position,
     headline: slide.headline,
     body: slide.body,
@@ -1526,10 +1535,10 @@ export async function loadHtmlCarouselContext(
   const initiallyCoveredSlides = initialMatch.status === 'matched'
     ? initialMatch.assignments.length
     : 0
-  const initialShortfall = Math.max(0, storySlideDrafts.length - initiallyCoveredSlides)
+  const initialShortfall = Math.max(0, pictureSlideDrafts.length - initiallyCoveredSlides)
   const visualSearch = await discoverPerplexityVisualSources({
     articleTitle,
-    slides: storySlideDrafts.map((slide) => ({
+    slides: pictureSlideDrafts.map((slide) => ({
       position: slide.position,
       headline: slide.headline,
       body: slide.body,
@@ -1626,7 +1635,7 @@ export async function loadHtmlCarouselContext(
     if (asset) realAssetsByPosition.set(assignment.slidePosition, asset)
   }))
 
-  const unresolvedSlides = storySlideDrafts.filter((slide) => !realAssetsByPosition.has(slide.position))
+  const unresolvedSlides = pictureSlideDrafts.filter((slide) => !realAssetsByPosition.has(slide.position))
   // Explicit models (gpt-image-2 on the layered path, seedream on ai_reference) use the shared
   // carousel fan-out so a 7-slide GPT background run fits the 300s HTTP budget. The omitted auto
   // ladder stays serial — its GPT first rung congests OpenRouter when several slides race.
@@ -1723,7 +1732,9 @@ export async function loadHtmlCarouselContext(
   const slides = slideDrafts.map((slide) => {
     const resolved = {
       ...slide,
-      ...(realAssetsByPosition.get(slide.position) ?? aiAssetsByPosition.get(slide.position)),
+      ...(realAssetsByPosition.get(slide.position)
+        ?? aiAssetsByPosition.get(slide.position)
+        ?? noPictureByPosition.get(slide.position)),
     }
     const archetype = selectCarouselSlideArchetype(styleProfile, resolved, slideDrafts.length)
     return {

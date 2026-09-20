@@ -164,6 +164,26 @@ describe('carousel QA snapshot', () => {
     expect(snapshot.slides[1]).toMatchObject({ status: 'failed', rendered: false })
   })
 
+  it('ENG-762 — a text card with no picture box is not a fallback and adds no review reason', () => {
+    const snapshot = buildCarouselQaSnapshot({
+      runId: 'run-no-picture',
+      contentOutputId: 'output-no-picture',
+      phase: 'complete',
+      expectedSlideCount: 1,
+      imageUrls: ['https://example.com/slide-1.png'],
+      renderMetadata: {
+        ...baseMetadata,
+        asset_decisions: [{
+          ...baseMetadata.asset_decisions[0],
+          asset_type: 'typographic_fallback',
+          reason_code: 'layout_has_no_picture',
+        }],
+      },
+    })
+    expect(snapshot.slides[0].reasonCodes).not.toContain('typographic_fallback_used')
+    expect(snapshot.slides[0].reasonCodes).not.toContain('layout_has_no_picture')
+  })
+
   it('ENG-761 — an illustration the operator asked for is "by request", not a fallback', () => {
     const snapshot = buildCarouselQaSnapshot({
       runId: 'run-illustrations-only',
