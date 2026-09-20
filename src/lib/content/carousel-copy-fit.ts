@@ -219,6 +219,28 @@ export type CarouselCopyShortening =
   | 'headline_shortened_to_fit'
   | 'body_shortened_to_fit'
   | 'figures_dropped_for_fit'
+  // ENG-764 — a quotation headline over its cap shipped whole rather than cut to a fragment.
+  | 'quote_kept_over_cap'
+
+/** ENG-764 — a headline that opens with a quotation mark is a quote; a quote is never cut. */
+export function isQuotationHeadline(text: string | undefined | null): boolean {
+  return /^\s*["“«‘']/.test(text ?? '')
+}
+
+const QUOTE_CHARS = /[“”"«»‘’']/g
+function quotationCore(text: string): string {
+  return text.replace(QUOTE_CHARS, '').replace(/[.!?…,;:—–-]+$/u, '').replace(/\s+/g, ' ').trim().toLocaleLowerCase()
+}
+
+/**
+ * ENG-764 — a rewritten quotation must be the SAME quote or a shorter verbatim passage of it (as the
+ * original headline or the article has it). Anything else changed what was said.
+ */
+export function isVerbatimQuotePassage(rewritten: string, original: string, article: string): boolean {
+  const core = quotationCore(rewritten)
+  if (core.length < 8) return false
+  return quotationCore(original).includes(core) || quotationCore(article).includes(core)
+}
 
 export type CarouselCopyPolicyStatus = 'pass' | 'blocked'
 
@@ -812,6 +834,9 @@ Required capacity:
 - body: ${bodySlot.minWords}-${bodySlot.maxWords} words, at most ${bodySlot.maxCharacters} characters, target ${bodySlot.targetLines} and at most ${bodySlot.maxLines} rendered lines
 - these are measured capacities of the real text box, not stylistic suggestions
 - a headline cap under 8 words is a LABEL-length claim: one clause, no sentence, no subordinate clause — "Deal closed before the ruling", never "The deal closed before the court said it couldn't"
+${isQuotationHeadline(params.slide.headline)
+  ? '- the current headline is a QUOTATION: return it unchanged inside its quotation marks, or a SHORTER passage of the same quote copied VERBATIM from the article — a complete phrase the speaker actually said. Never paraphrase it, never reword it, never end it mid-thought. If no shorter verbatim passage fits, return it unchanged.'
+  : ''}
 - when the figures in the current copy cannot all fit the capacity, keep the TWO most important figures (the ones the claim rests on) and drop the rest; never keep none
 - if a slot is forbidden, return an empty string for it
 - highlighted phrase: empty when headline is forbidden; otherwise 2-5 words copied exactly from the headline
@@ -853,6 +878,11 @@ Return:
       !isCompleteCarouselProse(parsed.data.body)
     ) return refuse('body is not complete prose')
     if (highlight && !parsed.data.headline.toLocaleLowerCase().includes(highlight.toLocaleLowerCase())) return refuse('highlight phrase not in headline')
+    // ENG-764 — a quote may only get shorter by a verbatim passage, never by rewording.
+    if (isQuotationHeadline(params.slide.headline) && parsed.data.headline
+      && !isVerbatimQuotePassage(parsed.data.headline, params.slide.headline, params.articleSummary)) {
+      return refuse('quotation headline was paraphrased or cut mid-thought')
+    }
     const requiredNumbers = new Set([
       ...numericTokens(params.slide.headline),
       ...numericTokens(params.slide.body),
@@ -915,8 +945,15 @@ export function shortenCarouselCopyToFit(
   if (slots.headline.presence === 'forbidden') {
     headline = ''
   } else if (carouselWordCount(headline) > slots.headline.maxWords) {
-    headline = firstClauseWithin(headline, slots.headline.maxWords)
-    changes.push('headline_shortened_to_fit')
+    // ENG-764 — a quotation is never cut: "A significant part of Najib's assets" (staging 7fed6bd5)
+    // read as if the lawyer had said only that. It ships whole, over the cap, and the compositor
+    // shrinks it; the slide is flagged.
+    if (isQuotationHeadline(headline)) {
+      changes.push('quote_kept_over_cap')
+    } else {
+      headline = firstClauseWithin(headline, slots.headline.maxWords)
+      changes.push('headline_shortened_to_fit')
+    }
   }
   if (slots.body.presence === 'forbidden') {
     body = ''
