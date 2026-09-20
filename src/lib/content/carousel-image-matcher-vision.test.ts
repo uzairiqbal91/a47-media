@@ -254,3 +254,46 @@ describe('matchCarouselImages vision boundary', () => {
     })
   })
 })
+
+describe('ENG-763 — a watermarked source photo is refused for every slide', () => {
+  const reply = (extra: Record<string, unknown>) => JSON.stringify({
+    candidates: [{
+      candidate_index: 0,
+      visual_summary: 'Najib waving beside guards',
+      subjects: ['man waving'],
+      entities: [],
+      depicts_identifiable_people: false,
+      text_density: 0.04,
+      editorial_photo: true,
+      crop_suitability: 0.9,
+      slide_scores: [{ slide_position: 1, semantic_relevance: 0.95, entity_match: 0.2, same_event: true, rationale: 'the scene' }],
+      ...extra,
+    }],
+  })
+  const slides = [{ position: 1, headline: 'Pardon hinges on payment', body: 'He remains imprisoned.' }]
+  const requirement = { position: 1, kind: 'generic' as const, protectedEntities: [], storyEntities: [], requiresExactEvent: false, reasonCodes: [] }
+
+  it('the model\'s flag refuses the photo, with the reason on the gate and the score', async () => {
+    visionMock.mockResolvedValue(reply({ watermarked: true, embedded_text: 'South China Morning Post' }))
+    const result = await matchCarouselImages(slides, [{ id: 'scmp', imageUrl: 'https://cdn/scmp.jpg', sourceUrl: 'https://www.scmp.com/news/asia/article' }], [requirement as never])
+    expect(result.status).toBe('matched')
+    expect(result.assignments).toEqual([])
+    expect(result.analyses[0]).toMatchObject({ watermarked: true, embeddedText: 'South China Morning Post' })
+    expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: ['source_photo_watermarked'] })
+    expect(result.scores[0].reasonCodes).toContain('source_photo_watermarked')
+  })
+
+  it('printed text naming the photo\'s own outlet is a watermark even when the flag is false', async () => {
+    visionMock.mockResolvedValue(reply({ watermarked: false, embedded_text: 'straitstimes.com' }))
+    const result = await matchCarouselImages(slides, [{ id: 'st', imageUrl: 'https://cdn/st.jpg', sourceUrl: 'https://www.straitstimes.com/asia/story' }], [requirement as never])
+    expect(result.assignments).toEqual([])
+    expect(result.analyses[0].watermarked).toBe(true)
+  })
+
+  it('a clean photo, or a reply without the field, is unchanged', async () => {
+    visionMock.mockResolvedValue(reply({}))
+    const result = await matchCarouselImages(slides, [{ id: 'clean', imageUrl: 'https://cdn/clean.jpg', sourceUrl: 'https://news/clean' }], [requirement as never])
+    expect(result.analyses[0]).toMatchObject({ watermarked: false })
+    expect(result.assignments.map((a) => a.candidateId)).toEqual(['clean'])
+  })
+})

@@ -3039,6 +3039,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Photo used on the operator\u2019s say-so',
     detail: 'The operator asked for real photos, so this source photo was placed although the check could not confirm it shows this exact event (or, with "show the real people", this person on a generic slide). Look at the photo against the slide\u2019s claim before approving.',
   },
+  source_photo_watermarked: {
+    label: 'Source photo carried a watermark',
+    detail: 'A candidate photo for this slide had a publisher\u2019s masthead, logo or watermark printed on it, so it was refused and the slide took the next candidate or a generated picture. Nothing to fix on the slide; the record names the mark.',
+  },
   layout_has_no_picture: {
     label: 'No picture by design',
     detail: 'The selected reference slide for this position is a text card on a plain background, so no photo was tried and no picture was generated. Nothing to fix.',

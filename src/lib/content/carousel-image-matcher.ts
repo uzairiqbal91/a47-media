@@ -44,7 +44,18 @@ export interface CarouselImageAnalysis {
   textDensity: number
   editorialPhoto: boolean
   cropSuitability: number
+  /**
+   * ENG-763 — the photo carries a publisher's masthead, logo, watermark, URL or credit printed ON
+   * the image. Such a photo is refused for every slide (staging 7fed6bd5 shipped a "South China
+   * Morning Post" box across slide 7). `embeddedText` is that printed text, verbatim, for the record.
+   * Optional on the TYPE (stored analyses and fixtures predate it); the matcher always writes it.
+   */
+  watermarked?: boolean
+  embeddedText?: string
 }
+
+/** ENG-763 — the gate reason a watermarked candidate carries; never relaxed by any photo policy. */
+export const SOURCE_PHOTO_WATERMARKED = 'source_photo_watermarked'
 
 export interface CarouselSlideImageScore {
   slidePosition: number
@@ -86,6 +97,10 @@ const responseSchema = z.object({
     text_density: z.number().min(0).max(1),
     editorial_photo: z.boolean(),
     crop_suitability: z.number().min(0).max(1),
+    // ENG-763 — defaulted so an older reply shape cannot take every photo down with it; `false`
+    // keeps today's behaviour for a model that omits the field, and `embedded_text` names the mark.
+    watermarked: z.boolean().default(false),
+    embedded_text: z.string().max(200).default(''),
     slide_scores: z.array(z.object({
       slide_position: z.number().int().positive(),
       semantic_relevance: z.number().min(0).max(1),
@@ -111,9 +126,35 @@ Return ONLY JSON matching the requested schema.
 - crop_suitability: whether the important subject survives a centered 4:5 crop with a lower text panel.
 - editorial_photo: false for logos, screenshots, charts, memes, illustrations, generic UI, or mostly text.
 - text_density: fraction of the image occupied by readable text.
+- watermarked: true when a publisher's or agency's mark is printed ON the photo itself — a
+  newspaper masthead or name box, a stock-agency or wire watermark, a channel logo or chyron, a
+  URL, a photo credit burned into the frame. Signage, banners and documents that are PART of the
+  scene do not count. embedded_text: that printed mark verbatim (e.g. "South China Morning Post"),
+  empty when none.
 - Give low scores to generic topic imagery and unrelated people.
 - Never reward an image merely because its publisher article concerns the same broad story.
 - Keep rationales factual and concise.`
+
+/**
+ * ENG-763 — the model's own flag, plus a belt-and-braces read of the printed text: a mark that
+ * names the candidate's own outlet or host is a watermark even when the flag was left false.
+ */
+function isWatermarked(
+  row: { watermarked: boolean; embedded_text: string },
+  candidate: CarouselImageCandidate,
+): boolean {
+  if (row.watermarked) return true
+  const printed = row.embedded_text.trim().toLocaleLowerCase()
+  if (printed.length < 3) return false
+  const host = (() => { try { return new URL(candidate.sourceUrl).hostname.replace(/^www\./, '') } catch { return '' } })()
+  const hostStem = host.split('.')[0] ?? ''
+  const outlet = (candidate.outlet ?? candidate.sourceName ?? '').toLocaleLowerCase()
+  const compact = (value: string) => value.replace(/[^a-z0-9]/g, '')
+  if (host && printed.includes(host)) return true
+  if (hostStem.length >= 4 && compact(printed).includes(hostStem)) return true
+  if (outlet.length >= 4 && compact(printed).includes(compact(outlet))) return true
+  return /\b(?:getty|reuters|afp|ap photo|epa|shutterstock|alamy|bernama|scmp)\b/i.test(printed)
+}
 
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value))
@@ -321,6 +362,8 @@ Return:
         textDensity: row.text_density,
         editorialPhoto: row.editorial_photo,
         cropSuitability: row.crop_suitability,
+        watermarked: isWatermarked(row, candidate),
+        ...(row.embedded_text.trim() ? { embeddedText: row.embedded_text.trim() } : {}),
       })
       for (const score of row.slide_scores) {
         if (!validSlides.has(score.slide_position)) continue
@@ -382,6 +425,20 @@ Return:
         continue
       }
       const analysis = analysisByCandidate.get(score.candidateId)
+      // ENG-763 — a watermarked photo fails for every slide, before the subject gate and outside
+      // every relaxation: no policy admits a publisher's mark onto a client's slide.
+      if (analysis?.watermarked) {
+        const gate = {
+          slidePosition: score.slidePosition,
+          candidateId: score.candidateId,
+          kind: requirement.kind,
+          passed: false,
+          reasonCodes: [SOURCE_PHOTO_WATERMARKED],
+        }
+        gateResults.push(gate)
+        score.reasonCodes.push(...gate.reasonCodes)
+        continue
+      }
       const gate = evaluateCarouselSubjectGate({
         requirement,
         candidateId: score.candidateId,

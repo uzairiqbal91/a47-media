@@ -14,6 +14,8 @@ const ADVERSE_ASSET_REASON_CODES = new Set([
   'real_image_fetch_failed',
   'rights_review_required',
   'ai_generation_failed',
+  // ENG-763 — the only photo for this slide carried a publisher's mark and was refused.
+  'source_photo_watermarked',
   'exact_person_photo_unavailable',
   'exact_event_photo_unavailable',
   // ENG-757 B — a photo the operator supplied went on the slide on their say-so; nobody verified
