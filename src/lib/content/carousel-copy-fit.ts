@@ -57,7 +57,9 @@ function applyCarouselCopyBudget(
     minLines,
     targetLines: Math.min(Math.max(slot.targetLines, minLines), maxLines),
     maxWords,
-    minWords: Math.min(slot.minWords, maxWords),
+    // ENG-762 — when the measured box caps the range hard (a one-line byline box holds 5 words),
+    // the floor must drop with it, or the writer faces a 5–5 window (staging 91fd94d6, cover).
+    minWords: Math.min(slot.minWords, Math.max(1, Math.floor(maxWords * 0.6))),
     // Floored like `maxLines` and `maxWords` above. A slot clamped to zero height yields
     // `budget.maxCharacters === 0`, and this value is interpolated straight into the generation
     // and rewrite prompts — an unfloored 0 asks the model for "at most 0 characters" on a slot
@@ -115,10 +117,14 @@ export function resolveCarouselCopySlots(
  */
 export function boundCarouselSecondaryBody(
   text: string | undefined | null,
-  slot: Pick<CarouselTextSlotContract, 'presence' | 'maxWords'> | undefined,
+  slot: Pick<CarouselTextSlotContract, 'presence' | 'maxWords' | 'maxLines'> | undefined,
 ): string | undefined {
   if (!slot || slot.presence === 'forbidden') return undefined
-  const trimmed = (text ?? '').replace(/\r/g, '').trim()
+  let trimmed = (text ?? '').replace(/\r/g, '').trim()
+  if (!trimmed) return undefined
+  // A one-line slot (the cover's title line) takes the first row only: three rows in a one-line
+  // box ran down into the byline on staging 91fd94d6.
+  if (slot.maxLines <= 1 && trimmed.includes('\n')) trimmed = trimmed.split(/\n+/).map((row) => row.trim()).find(Boolean) ?? ''
   if (!trimmed) return undefined
   if (carouselWordCount(trimmed) <= slot.maxWords) return trimmed
   // Rows are one claim per line; keep whole rows while they fit, then whole sentences.
@@ -245,7 +251,24 @@ export interface CarouselGenerationCopyContract {
   headline: CarouselTextSlotContract & { textMode: CarouselTextMode; maxCharacters: number }
   body: CarouselTextSlotContract & { textMode: CarouselTextMode; maxCharacters: number }
   /** ENG-762 — present only when the reference layout has a second text block. */
-  secondaryBody?: CarouselTextSlotContract & { textMode: CarouselTextMode; maxCharacters: number }
+  secondaryBody?: CarouselTextSlotContract & { textMode: CarouselTextMode; maxCharacters: number; shape: CarouselSecondaryShape }
+}
+
+/** ENG-762 — what the reference's second block LOOKS like, read off its observed text. */
+export type CarouselSecondaryShape = 'rows' | 'line' | 'paragraph'
+
+export function secondaryShapeFor(
+  slot: Pick<CarouselTextSlotContract, 'box' | 'maxLines'>,
+  elements: Array<{ box: { x: number; y: number; width: number; height: number }; observedText?: string }> | undefined,
+): CarouselSecondaryShape {
+  const near = (a: number, b: number) => Math.abs(a - b) <= 0.012
+  const element = elements?.find((candidate) => near(candidate.box.x, slot.box.x) && near(candidate.box.y, slot.box.y))
+  const text = element?.observedText ?? ''
+  const lines = text.split(/\n+/).map((line) => line.trim()).filter(Boolean)
+  if (slot.maxLines <= 1) return 'line'
+  if (lines.length >= 2 && lines.filter((line) => /^[^:\n]{2,28}:\s*\S/.test(line)).length >= 2) return 'rows'
+  if (lines.length >= 3 && lines.every((line) => line.split(/\s+/).length <= 7)) return 'rows'
+  return lines.length <= 1 && text.length > 0 && text.length < 60 ? 'line' : 'paragraph'
 }
 
 export interface PreparedCarouselCopy {
@@ -459,7 +482,13 @@ export function compileCarouselGenerationCopyContracts(
         textMode: resolveCarouselTextMode('body', slots.archetype.role, slots.body),
       },
       ...(slots.secondaryBody
-        ? { secondaryBody: { ...slots.secondaryBody, textMode: 'complete_prose' as const } }
+        ? {
+            secondaryBody: {
+              ...slots.secondaryBody,
+              textMode: 'complete_prose' as const,
+              shape: secondaryShapeFor(slots.secondaryBody, resolveCarouselReferenceEntry(profile, slide)?.layout?.semanticElements),
+            },
+          }
         : {}),
     }
   })
@@ -501,9 +530,15 @@ export function formatCarouselGenerationCopyContracts(
       : `- body: ${contract.body.presence}; ${contract.body.minWords}-${contract.body.maxWords} words${observedTarget(contract.body)}; at most ${contract.body.maxCharacters} characters; target ${contract.body.targetLines}, max ${contract.body.maxLines} rendered lines; ${contract.body.textMode}`,
     // ENG-762 — the reference's second text block. Named so the writer fills it, and only here.
     ...(contract.secondaryBody
-      ? [`- secondary_body: this position has a SECOND text block in the reference (a card's label rows such as "Ruling: December 2025", or a one-line title under the picture); ${contract.secondaryBody.minWords}-${contract.secondaryBody.maxWords} words${observedTarget(contract.secondaryBody)}; at most ${contract.secondaryBody.maxLines} rendered lines; write short rows separated by newlines when the reference pattern is rows, otherwise one line; new-story facts only`]
+      ? [`- secondary_body: this position has a SECOND text block in the reference; ${secondaryShapeInstruction(contract.secondaryBody.shape, contract.secondaryBody.maxLines)}; ${contract.secondaryBody.minWords}-${contract.secondaryBody.maxWords} words${observedTarget(contract.secondaryBody)}; new-story facts only`]
       : ['- secondary_body: none — return an empty string']),
   ].join('\n')).join('\n')
+}
+
+function secondaryShapeInstruction(shape: CarouselSecondaryShape, maxLines: number): string {
+  if (shape === 'rows') return `it is a block of ${Math.max(2, Math.min(6, maxLines))} SHORT LABEL ROWS ("Ruling: December 2025"), one row per line separated by newlines, each row under 7 words, no full sentences`
+  if (shape === 'line') return 'it is ONE short line (a title or a subtitle under the picture), no newlines, not a sentence with a full stop'
+  return `it is a SECOND PARAGRAPH of complete prose, at most ${maxLines} rendered lines, no newlines`
 }
 
 /**
@@ -892,6 +927,7 @@ export function shortenCarouselCopyToFit(
   if (highlightPhrase && !headline.toLocaleLowerCase().includes(highlightPhrase.toLocaleLowerCase())) {
     highlightPhrase = undefined
   }
+  headline = closeOpenQuote(headline)
   const before = new Set([...numericTokens(slide.headline), ...numericTokens(slide.body)])
   const after = new Set([...numericTokens(headline), ...numericTokens(body)])
   const droppedFigures = [...before].filter((token) => !after.has(token))
@@ -900,10 +936,27 @@ export function shortenCarouselCopyToFit(
 }
 
 const CLAUSE_BREAK = /\s*(?:[—–:;]|,\s|\s-\s|\s\((?=[^)]*$))/u
+
+/**
+ * ENG-762 — a shortened quotation keeps its closing mark. Staging 91fd94d6 shipped
+ * `"A significant part of Najib's assets remained` with the closing quote cut away.
+ */
+function closeOpenQuote(text: string): string {
+  const pairs: Array<[string, string]> = [['“', '”'], ['"', '"'], ['«', '»'], ['‘', '’']]
+  for (const [open, close] of pairs) {
+    if (!text.startsWith(open)) continue
+    const rest = text.slice(open.length)
+    if (rest.includes(close) && !(open === close && !rest.includes(close))) return text
+    return `${text.replace(/[,;:—–-]+$/u, '')}${close}`
+  }
+  return text
+}
 const TRAILING_FILLER = /\s*\b(?:and|as|at|by|for|from|in|of|on|or|the|to|with|a|an|but|that|which|who)$/iu
 
 // No `\p{Lu}` / `s` flags: the build's TypeScript target refuses ES2018 regex features.
 const CAPITALISED = /^[A-ZÀ-ÖØ-Þ][^\s]*$/
+// ENG-762 — "Shafee & Co.", "Bank of America", "Ministry de Justice": the joiner belongs to the run.
+const NAME_JOINER = /^(?:&|and|of|de|da|van|von|der|del|di|du|la|le|al)$/i
 
 /**
  * The first `maxWords` words, never cut inside a run of capitalised words — a name. Staging 424fa908:
@@ -915,11 +968,14 @@ function wordsWithinKeepingNames(words: string[], maxWords: number): string[] {
   const cap = Math.max(1, maxWords)
   if (words.length <= cap) return words
   const cut = cap
-  if (!(CAPITALISED.test(words[cut - 1]) && CAPITALISED.test(words[cut]))) return words.slice(0, cut)
+  const inRun = (index: number): boolean =>
+    CAPITALISED.test(words[index])
+    || (NAME_JOINER.test(words[index]) && index > 0 && index + 1 < words.length && CAPITALISED.test(words[index - 1]) && CAPITALISED.test(words[index + 1]))
+  if (!(inRun(cut - 1) && inRun(cut))) return words.slice(0, cut)
   let start = cut - 1
-  while (start > 0 && CAPITALISED.test(words[start - 1])) start--
+  while (start > 0 && inRun(start - 1)) start--
   let end = cut
-  while (end < words.length && CAPITALISED.test(words[end])) end++
+  while (end < words.length && inRun(end)) end++
   if (start > 0) return words.slice(0, start)
   // ENG-762 (5) — the text OPENS with the name and the name is longer than the cap. Keeping its
   // tail shipped "Wei Jiet." for Lim Wei Jiet (staging 43e7c6f8). A name is never cut: the whole

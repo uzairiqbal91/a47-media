@@ -580,7 +580,7 @@ describe('ENG-762 — a legacy one-word window is widened on read', () => {
 describe('ENG-762 — the second text block is bounded, never rewritten', () => {
   it('keeps whole rows while they fit, drops the rest; no slot means nothing', async () => {
     const { boundCarouselSecondaryBody } = await import('@/lib/content/carousel-copy-fit')
-    const slot = { presence: 'optional' as const, maxWords: 8 }
+    const slot = { presence: 'optional' as const, maxWords: 8, maxLines: 4 }
     expect(boundCarouselSecondaryBody('Fine: RM50 million\nTerm: to August 2028\nBreach: immediate return to prison', slot))
       .toBe('Fine: RM50 million\nTerm: to August 2028')
     expect(boundCarouselSecondaryBody('Fine: RM50 million', slot)).toBe('Fine: RM50 million')
@@ -645,5 +645,53 @@ describe('ENG-762 (6) — a quotation headline carries quotation marks', () => {
     expect(quoteHeadlineWhenReferenceQuotes('“Already quoted”', quotes, article)).toBe('“Already quoted”')
     expect(quoteHeadlineWhenReferenceQuotes('I really do not know the details or limitations imposed', { semanticPattern: [] }, article))
       .toBe('I really do not know the details or limitations imposed')
+  })
+})
+
+describe('ENG-762 (7) — the re-test findings', () => {
+  it('a hard box cap lowers the floor too, so a byline box is never a 5–5 window', () => {
+    const profile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceSequence: [{
+        position: 1,
+        archetypeId: 'cover',
+        layout: {
+          source: 'reconciled_component_analysis' as const,
+          confidence: 0.9,
+          warnings: [],
+          bodySlot: {
+            ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[0].slots.body,
+            presence: 'required' as const,
+            box: { x: 0.1, y: 0.888, width: 0.42, height: 0.026 },
+            maxLines: 1, targetLines: 1, minLines: 1,
+            observedWords: 3, minWords: 2, maxWords: 3,
+            typography: { family: 'sans' as const, sizePx: 24, weight: 400, lineHeight: 1.2, letterSpacingEm: 0 },
+          },
+        },
+      }],
+    }
+    const slots = resolveCarouselCopySlots(profile, { position: 1, kind: 'cover' }, { canvas: { width: 1080, height: 1350 } })
+    expect(slots.body.minWords).toBeLessThan(slots.body.maxWords)
+  })
+
+  it('a shortened quotation keeps its closing mark, and a firm name with "&" is never cut', () => {
+    const slots = {
+      headline: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.headline, presence: 'required' as const, maxWords: 6, maxCharacters: 60 },
+      body: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.body, presence: 'required' as const, maxWords: 2, maxCharacters: 20 },
+    }
+    const out = shortenCarouselCopyToFit({ headline: '"A significant part of Najib\'s assets remained frozen under enforcement orders"', body: 'Shafee & Co.' }, slots)
+    expect(out.headline).toMatch(/^".*"$/)
+    expect(out.headline.split('"').length).toBe(3)
+    expect(out.body).toBe('Shafee & Co.')
+  })
+
+  it('a second block is described by its observed shape, and a one-line slot keeps the first row only', async () => {
+    const { boundCarouselSecondaryBody, secondaryShapeFor } = await import('@/lib/content/carousel-copy-fit')
+    const rows = { box: { x: 0.15, y: 0.18, width: 0.7, height: 0.17 }, maxLines: 5 }
+    expect(secondaryShapeFor(rows, [{ box: rows.box, observedText: 'AI Model: ChatGPT\nUse Case: Writing lyrics\nMonthly cost: $18' }])).toBe('rows')
+    expect(secondaryShapeFor(rows, [{ box: rows.box, observedText: 'For years, Trishika taught young children to dance.\nThere was no shortage of music.' }])).toBe('paragraph')
+    expect(secondaryShapeFor({ box: { x: 0.1, y: 0.852, width: 0.78, height: 0.028 }, maxLines: 1 }, [])).toBe('line')
+    expect(boundCarouselSecondaryBody('King granted house arrest pardon\nCondition: pay RM50 million\nProblem: money frozen', { presence: 'optional', maxWords: 16, maxLines: 1 }))
+      .toBe('King granted house arrest pardon')
   })
 })
