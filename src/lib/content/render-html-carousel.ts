@@ -5,6 +5,7 @@ import {
   resolveArchetypeRenderTheme,
 } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
+import { applyPhotoTreatment, measurePhotoTreatment, type CarouselPhotoTreatment } from '@/lib/content/carousel-photo-treatment'
 import { photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
 import sharp from 'sharp'
 import { generateGraphicImage, type GraphicModel } from '@/lib/ai/generate-graphic-image'
@@ -15,6 +16,7 @@ import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
 import {
+  loadSelectedStyleReferenceUrls,
   referenceSlideHasPictureBox,
   DEFAULT_CAROUSEL_STYLE_PROFILE,
   referenceLedStyleProfile,
@@ -230,6 +232,8 @@ interface CarouselLayoutMetric {
   copyShortening?: CarouselCopyShortening[]
   /** ENG-760 — the figures the shortening lost, verbatim, for the reviewer. */
   droppedFigures?: string[]
+  /** ENG-762 (6) — the tint measured on this slide's reference image and applied to its photo. */
+  photoTreatment?: CarouselPhotoTreatment
   /** ENG-416 evidence: resolved margins, slot bounds, copy budgets and the geometry verdict. */
   safeArea?: CarouselSafeAreaAudit | null
   safeAreaStatus?: CarouselSafeAreaAudit['status']
@@ -2115,6 +2119,26 @@ export async function renderHtmlCarouselForRun(
       const downloadedLogo = await downloadImageAsBase64(theme.brandMarkUrl).catch(() => null)
       if (downloadedLogo) logo = Buffer.from(downloadedLogo.base64, 'base64')
     }
+    // ENG-762 (6) — the reference's photo tint, measured once per reference image for the run.
+    const referenceTreatmentByAssetId = new Map<string, Promise<CarouselPhotoTreatment | null>>()
+    const referenceTreatmentFor = (slide: CarouselRenderSlide): Promise<CarouselPhotoTreatment | null> => {
+      const entry = resolveCarouselReferenceEntry(context.input.styleProfile, slide)
+      const assetId = entry ? context.styleReferenceAssetIds[entry.position - 1] : undefined
+      if (!entry?.layout?.mediaBox || !assetId) return Promise.resolve(null)
+      const mediaBox = entry.layout.mediaBox
+      let pending = referenceTreatmentByAssetId.get(assetId)
+      if (!pending) {
+        pending = (async () => {
+          const [url] = await loadSelectedStyleReferenceUrls([assetId], serviceClient)
+          if (!url) return null
+          const downloaded = await downloadImageAsBase64(url).catch(() => null)
+          if (!downloaded) return null
+          return measurePhotoTreatment(Buffer.from(downloaded.base64, 'base64'), mediaBox).catch(() => null)
+        })()
+        referenceTreatmentByAssetId.set(assetId, pending)
+      }
+      return pending
+    }
     const backgroundBufferFor = async (candidate: { resolvedImageUrl?: string }): Promise<Buffer | undefined> => {
       const url = candidate.resolvedImageUrl
       if (!url) return undefined
@@ -2158,7 +2182,19 @@ export async function renderHtmlCarouselForRun(
         'position' | 'copyFitStatus' | 'copyFitReasons' | 'copyRewriteAttempts'
       >
 
-      const slideBackground = await backgroundBufferFor(slide)
+      let slideBackground = await backgroundBufferFor(slide)
+      // ENG-762 (6) — a real photo takes the reference's tint; a generated picture already follows
+      // the brand's palette directive and is left alone.
+      let photoTreatment: CarouselPhotoTreatment | undefined
+      if (slideBackground && slide.asset.assetType === 'real_photo') {
+        const measured = await referenceTreatmentFor(slide)
+        if (measured) {
+          photoTreatment = measured
+          if (measured.type === 'duotone') {
+            slideBackground = await applyPhotoTreatment(slideBackground, measured).catch(() => slideBackground)
+          }
+        }
+      }
       const referenceLayout = resolveCarouselReferenceEntry(context.input.styleProfile, slide)?.layout
       const composeParams = () => ({
         slide: {
@@ -2355,6 +2391,7 @@ export async function renderHtmlCarouselForRun(
         copyRewriteAttempts: rewriteAttempts,
         ...(copyShortening.length > 0 ? { copyShortening } : {}),
         ...(droppedFigures.length > 0 ? { droppedFigures } : {}),
+        ...(photoTreatment ? { photoTreatment } : {}),
       }
       if (copyFitStatus === 'blocked') {
         await saveSlideUrls(context, urls, serviceClient, layoutMetrics.filter(Boolean), 'rendering')
