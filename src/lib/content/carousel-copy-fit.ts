@@ -895,7 +895,10 @@ function wordsWithinKeepingNames(words: string[], maxWords: number): string[] {
   let end = cut
   while (end < words.length && CAPITALISED.test(words[end])) end++
   if (start > 0) return words.slice(0, start)
-  return words.slice(Math.max(start, end - cap), end)
+  // ENG-762 (5) — the text OPENS with the name and the name is longer than the cap. Keeping its
+  // tail shipped "Wei Jiet." for Lim Wei Jiet (staging 43e7c6f8). A name is never cut: the whole
+  // run ships over the cap, and the fit loop flags the slide instead.
+  return words.slice(0, end)
 }
 
 /** The headline's first clause if it fits the cap, else its first `maxWords` words trimmed of a dangling connective. */

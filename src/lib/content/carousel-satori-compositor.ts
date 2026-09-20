@@ -431,6 +431,53 @@ function treatmentSvg(
   )
 }
 
+type ReferenceTreatment = NonNullable<CarouselReferenceLayout['backgroundTreatment']>
+
+function boxesIntersect(
+  a: { x: number; y: number; width: number; height: number },
+  b: { x: number; y: number; width: number; height: number },
+): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+}
+
+function boxContains(
+  outer: { x: number; y: number; width: number; height: number },
+  inner: { x: number; y: number; width: number; height: number },
+): boolean {
+  return inner.x >= outer.x - 0.005 && inner.y >= outer.y - 0.005
+    && inner.x + inner.width <= outer.x + outer.width + 0.005
+    && inner.y + inner.height <= outer.y + outer.height + 0.005
+}
+
+/**
+ * ENG-762 (4) — which of the reference's treatments to paint. A fade or a uniform overlay exists
+ * to make text readable ON the photo. When every text slot sits on an opaque panel, the fade has
+ * no text under it and paints a grey band across the picture for nothing (staging 43e7c6f8,
+ * slide 3: a bottom-to-top fade from 45% met a measured panel from 67%, and the copy sat on the
+ * panel). So a fade/overlay is kept only when it intersects a text slot that is NOT on a panel.
+ * Panels and gradients that carry a slot are always kept.
+ */
+export function legibilityTreatmentsFor(params: Pick<ComposeSatoriSlideParams, 'referenceLayout' | 'headlineSlot' | 'bodySlot' | 'secondaryBodySlot' | 'safeArea'>): ReferenceTreatment[] {
+  const layout = params.referenceLayout
+  const all: ReferenceTreatment[] = [
+    layout?.backgroundTreatment,
+    ...(layout?.overlayTreatments ?? []),
+  ].filter((treatment): treatment is ReferenceTreatment => Boolean(treatment))
+  const panels = all.filter((treatment) => treatment.type === 'solid_panel' && (treatment.opacity ?? 1) >= 0.9 && treatment.box)
+  if (panels.length === 0) return all
+  const textBoxes = [
+    params.headlineSlot.presence !== 'forbidden' ? (params.safeArea?.slots.headline.box ?? params.headlineSlot.box) : null,
+    params.bodySlot.presence !== 'forbidden' ? (params.safeArea?.slots.body.box ?? params.bodySlot.box) : null,
+    params.secondaryBodySlot && params.secondaryBodySlot.presence !== 'forbidden' ? params.secondaryBodySlot.box : null,
+  ].filter((box): box is NonNullable<typeof box> => Boolean(box))
+  const offPanel = textBoxes.filter((box) => !panels.some((panel) => boxContains(panel.box!, box)))
+  return all.filter((treatment) => {
+    if (treatment.type !== 'linear_fade' && treatment.type !== 'uniform_overlay' && treatment.type !== 'radial_gradient') return true
+    const box = treatment.box ?? { x: 0, y: 0, width: 1, height: 1 }
+    return offPanel.some((text) => boxesIntersect(box, text))
+  })
+}
+
 async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise<Buffer> {
   const base = sharp({
     create: { width: params.width, height: params.height, channels: 4, background: params.theme.background },
@@ -451,10 +498,7 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
       top: media.top,
     })
   }
-  const treatments = [
-    params.referenceLayout?.backgroundTreatment,
-    ...(params.referenceLayout?.overlayTreatments ?? []),
-  ].filter((treatment): treatment is NonNullable<typeof treatment> => Boolean(treatment))
+  const treatments = legibilityTreatmentsFor(params)
   for (const treatment of treatments) {
     const input = treatmentSvg(params.width, params.height, treatment, params.theme.background)
     if (input) layers.push({ input })
