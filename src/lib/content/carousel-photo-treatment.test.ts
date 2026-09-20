@@ -64,3 +64,16 @@ describe('ENG-762 (6) — the reference photo tint', () => {
     expect(await applyPhotoTreatment(photo, { type: 'none', confidence: 1 })).toBe(photo)
   })
 })
+
+describe('ENG-765 — which slides take the reference tint', () => {
+  it('a real photo always; a generated picture only on a photographic deck; a text card never', async () => {
+    const { takesReferenceTint } = await import('@/lib/content/carousel-photo-treatment')
+    expect(takesReferenceTint('real_photo', undefined)).toBe(true)
+    expect(takesReferenceTint('real_photo', 'illustrations_only')).toBe(true)
+    expect(takesReferenceTint('ai_fallback', 'real_photos')).toBe(true)
+    expect(takesReferenceTint('ai_fallback', 'real_photos_with_people')).toBe(true)
+    expect(takesReferenceTint('ai_fallback', undefined)).toBe(false)
+    expect(takesReferenceTint('ai_fallback', 'illustrations_only')).toBe(false)
+    expect(takesReferenceTint('typographic_fallback', 'real_photos')).toBe(false)
+  })
+})

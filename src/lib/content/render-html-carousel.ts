@@ -5,7 +5,7 @@ import {
   resolveArchetypeRenderTheme,
 } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
-import { applyPhotoTreatment, measurePhotoTreatment, type CarouselPhotoTreatment } from '@/lib/content/carousel-photo-treatment'
+import { applyPhotoTreatment, measurePhotoTreatment, takesReferenceTint, type CarouselPhotoTreatment } from '@/lib/content/carousel-photo-treatment'
 import { photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
 import sharp from 'sharp'
 import { generateGraphicImage, type GraphicModel } from '@/lib/ai/generate-graphic-image'
@@ -2183,10 +2183,11 @@ export async function renderHtmlCarouselForRun(
       >
 
       let slideBackground = await backgroundBufferFor(slide)
-      // ENG-762 (6) — a real photo takes the reference's tint; a generated picture already follows
-      // the brand's palette directive and is left alone.
+      // ENG-762 (6) — a real photo takes the reference's tint. ENG-765 — so does a generated
+      // picture on a deck the operator asked to be photographic, so the fallback sits with its
+      // tinted neighbours instead of beside them in full colour.
       let photoTreatment: CarouselPhotoTreatment | undefined
-      if (slideBackground && slide.asset.assetType === 'real_photo') {
+      if (slideBackground && takesReferenceTint(slide.asset.assetType, context.photoPolicy)) {
         const measured = await referenceTreatmentFor(slide)
         if (measured) {
           photoTreatment = measured

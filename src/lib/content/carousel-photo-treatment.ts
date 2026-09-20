@@ -94,6 +94,22 @@ export async function measurePhotoTreatment(
   }
 }
 
+/**
+ * ENG-765 — which slides take the reference's tint. A real photo always. A generated picture only
+ * on a deck the operator asked to be photographic (`real_photos` / `real_photos_with_people`): there
+ * the other slides are tinted photographs, and a full-colour flat illustration beside them is two
+ * visual languages on one deck (staging 7fed6bd5, slides 3 and 6). A deck with no photo ask keeps
+ * its illustrations as the brand palette drew them; a typographic card has nothing to tint.
+ */
+export function takesReferenceTint(
+  assetType: string | undefined,
+  photoPolicy: string | undefined,
+): boolean {
+  if (assetType === 'real_photo') return true
+  if (assetType === 'ai_fallback') return photoPolicy === 'real_photos' || photoPolicy === 'real_photos_with_people'
+  return false
+}
+
 function parseHex(value: string): [number, number, number] {
   const n = parseInt(value.slice(1), 16)
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
