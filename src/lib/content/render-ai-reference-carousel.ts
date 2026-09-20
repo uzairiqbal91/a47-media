@@ -237,7 +237,8 @@ export function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] 
  * ENG-720 — the content picture's review codes, lifted onto the SLIDE's `reason_codes` so the QA
  * summary and the panel see them on this renderer too, not only under `content_asset`.
  */
-const CONTENT_ASSET_REVIEW_CODES = new Set(['generated_figure_refused', 'generated_figure_check_unavailable', 'content_picture_out_of_time'])
+// ENG-761 — `illustrations_by_request` is informational, lifted so the panel says WHY there is no photo.
+const CONTENT_ASSET_REVIEW_CODES = new Set(['generated_figure_refused', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request'])
 function contentAssetReviewCodes(slide: CarouselRenderSlide): string[] {
   return (slide.asset?.reasonCodes ?? []).filter((code) => CONTENT_ASSET_REVIEW_CODES.has(code))
 }
@@ -936,6 +937,8 @@ export async function renderAiReferenceCarouselForRun(params: {
       width: WIDTH,
       height: HEIGHT,
       expected_count: context.input.slides.length,
+      // ENG-761 — the operator's ask about the pictures, on the durable record.
+      photo_policy: context.photoPolicy ?? null,
       style_reference_asset_ids: context.styleReferenceAssetIds,
       reference_policy: referenceMode === 'raw'
         ? 'raw_style_content_workspace_logo_brand_isolated'

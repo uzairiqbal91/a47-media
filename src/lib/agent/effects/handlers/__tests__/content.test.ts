@@ -455,6 +455,40 @@ describe('content effect handlers', () => {
     expect(graphicIntent.carouselRenderMethod).toBe('ai_reference')
   })
 
+  it('ENG-761: an illustrations-only ask rides the intent, keeps the painted path, and refuses alongside slide_photos', async () => {
+    const caps = capabilities()
+    const api = effects({})
+    const handlers = createContentEffectHandlers(caps)
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    const ws = '50000000-0000-4000-8000-000000000005'
+
+    await handlers.generate_full_pipeline!(context('generate_full_pipeline', 'prepare', {
+      article_id: 'article-1',
+      lens_id: 'lens-1',
+      format_spec_id: 'carousel-id',
+      modality: 'carousel',
+      format_description: 'A carousel, illustrations only',
+      photo_policy: 'illustrations_only',
+    }, api))
+    expect(vi.mocked(caps.prepare).mock.calls.at(-1)?.[0].formatIntent).toEqual({
+      modality: 'carousel',
+      description: 'A carousel, illustrations only',
+      carouselRenderMethod: 'ai_reference',
+      photoPolicy: 'illustrations_only',
+    })
+
+    await expect(handlers.generate_full_pipeline!(context('generate_full_pipeline', 'prepare', {
+      article_id: 'article-1',
+      lens_id: 'lens-1',
+      format_spec_id: 'carousel-id',
+      modality: 'carousel',
+      format_description: 'Illustrations only, but place my photo',
+      photo_policy: 'illustrations_only',
+      slide_photos: [`agent-chat-attachments/${ws}/one.jpg`],
+    }, api))).rejects.toThrow(/contradict each other[\s\S]*NOT generated/)
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL
+  })
+
   it('ENG-757 B: slide_photos ride the intent as {bucket}/{path}, force the layered path, and a sibling path refuses loudly', async () => {
     const caps = capabilities()
     const api = effects({})

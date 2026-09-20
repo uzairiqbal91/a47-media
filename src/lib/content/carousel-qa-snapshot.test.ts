@@ -164,6 +164,27 @@ describe('carousel QA snapshot', () => {
     expect(snapshot.slides[1]).toMatchObject({ status: 'failed', rendered: false })
   })
 
+  it('ENG-761 — an illustration the operator asked for is "by request", not a fallback', () => {
+    const snapshot = buildCarouselQaSnapshot({
+      runId: 'run-illustrations-only',
+      contentOutputId: 'output-illustrations-only',
+      phase: 'complete',
+      expectedSlideCount: 1,
+      imageUrls: ['https://example.com/slide-1.png'],
+      renderMetadata: {
+        ...baseMetadata,
+        asset_decisions: [{
+          ...baseMetadata.asset_decisions[0],
+          asset_type: 'ai_fallback',
+          reason_code: 'no_semantic_image_match',
+          reason_codes: ['illustrations_by_request'],
+        }],
+      },
+    })
+    expect(snapshot.slides[0].reasonCodes).toContain('illustrations_by_request')
+    expect(snapshot.slides[0].reasonCodes).not.toContain('ai_fallback_used')
+  })
+
   it('surfaces a refused named-person photo on the operator QA record', () => {
     const snapshot = buildCarouselQaSnapshot({
       runId: 'run-person-gate',

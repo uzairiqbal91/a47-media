@@ -764,7 +764,7 @@ async function prepareInputFromArgs(
   // workspace now (a sibling workspace's path must never reach the run), refused loudly like a
   // rejected reference image, and stored as `{bucket}/{path}` for the renderer to re-check + sign.
   const operatorPhotos = modality === 'carousel'
-    ? resolveOperatorSlidePhotos(args.slide_photos, context.workspaceId)
+    ? resolveOperatorSlidePhotos(args.slide_photos, context.workspaceId, photoPolicy)
     : undefined
   const carouselRenderMethod = isCarouselRenderedModality(modality)
     ? carouselRenderMethodForPhotoPolicy(photoPolicy, Boolean(operatorPhotos))
