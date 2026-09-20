@@ -165,11 +165,13 @@ describe('compileCarouselReferenceLayouts', () => {
       letterSpacingEm: 0.01,
       color: '#f1eee8',
     })
-    expect(compiled.referenceSequence[1].layout?.bodySlot).toMatchObject({
-      observedWords: 8,
-      minWords: 7,
-      maxWords: 8,
-    })
+    // ENG-762 — the sample's count is a target; the range is the archetype's, not observed ± 1.
+    expect(compiled.referenceSequence[1].layout?.bodySlot).toMatchObject({ observedWords: 8 })
+    // The archetype's body range (12–42 for a photo explainer), untouched by the 8-word sample.
+    expect(compiled.referenceSequence[1].layout?.bodySlot?.maxWords).toBeGreaterThan(8)
+    expect(compiled.referenceSequence[1].layout?.bodySlot?.minWords).toBeLessThan(
+      compiled.referenceSequence[1].layout!.bodySlot!.maxWords,
+    )
   })
 
   it('keeps detected colour semantics scoped to the exact reference layout', () => {

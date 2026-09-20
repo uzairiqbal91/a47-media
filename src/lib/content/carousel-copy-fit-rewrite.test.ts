@@ -215,10 +215,10 @@ describe('rewriteCarouselCopyToFit', () => {
     })).resolves.toBeNull()
   })
 
-  it('rejects rewrites outside the exact reference word range', async () => {
+  it('rejects rewrites outside the slot word range (ENG-762: the archetype range, not the sample ± 1)', async () => {
     process.env.OPENROUTER_API_KEY = 'test'
     openRouterMock.mockResolvedValue(JSON.stringify({
-      headline: 'Malaysia invests in AI access',
+      headline: 'AI access',
       body: 'The programme provides temporary access to popular artificial intelligence tools.',
       highlightPhrase: 'AI access',
     }))

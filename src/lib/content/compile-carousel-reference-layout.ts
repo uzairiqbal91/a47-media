@@ -271,15 +271,13 @@ function overrideSlot(
   const observedWords = component.wordCount && component.wordCount > 0
     ? Math.min(160, component.wordCount)
     : undefined
-  const useObservedBudget = observedWords != null && component.evidence.confidence >= 0.8
-  // `carouselTextSlotSchema` caps these at 80 / 120 and `compileCarouselReferenceLayouts` ends in a
-  // `carouselStyleProfileSchema.parse`, which THROWS — and nothing between here and
-  // `generateContentForRun` catches it, so an over-budget slot failed the whole content run and
-  // returned Brand Setup a 422. A text-dense reference reaches these caps honestly (two stacked
-  // 65-word body blocks merge to 130), so clamp at the boundary rather than trusting every writer
-  // upstream to stay under it. `minWords <= maxWords` is preserved by construction.
-  const observedMax = observedWords != null ? Math.min(120, observedWords) : 0
-  const observedMin = Math.min(80, observedMax, Math.max(1, (observedWords ?? 1) - 1))
+  // ENG-762 — the sample's word count is a TARGET the writer aims at, never the range. This used
+  // to write `minWords = observed − 1, maxWords = observed`: a byline made the cover's bottom slot
+  // 2–3 words, a 28-word paragraph a 27–28 window, and no writer or rewriter can hit a one-word
+  // window, so the deck shipped "Najib got it." where the story should be (staging 43e7c6f8). The
+  // archetype's range stays the range; the measured text box (`applyCarouselCopyBudget`) stays the
+  // ceiling. Legacy profiles that carry the old window are widened on read
+  // (`widenObservedWordWindow`).
   return {
     ...base,
     presence: 'required',
@@ -287,12 +285,6 @@ function overrideSlot(
     align: component.align ?? base.align,
     targetLines: Math.max(base.minLines, Math.min(base.maxLines, lineCount)),
     ...(observedWords != null ? { observedWords } : {}),
-    ...(useObservedBudget
-      ? {
-          minWords: observedMin,
-          maxWords: observedMax,
-        }
-      : {}),
     typography: component.typography ?? inferredTypography,
     ...(component.colorSemantics ? { colorSemantics: component.colorSemantics } : {}),
   }

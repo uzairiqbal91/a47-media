@@ -296,7 +296,7 @@ describe('evaluateCarouselCopyFit', () => {
     expect(verdict.reasons).toContain('duplicate_headline')
   })
 
-  it('uses the exact reference slide word budget instead of the broad archetype budget', () => {
+  it('ENG-762 — a reference layout keeps the archetype word range; the sample count is only a target', () => {
     const profile = {
       ...DEFAULT_CAROUSEL_STYLE_PROFILE,
       referenceSequence: [{
@@ -322,16 +322,24 @@ describe('evaluateCarouselCopyFit', () => {
       { headlineLines: 2, bodyLines: 4, fitScale: 1 },
       profile,
     ).reasons).not.toContain('headline_overfilled')
+    // 5 words: inside the archetype's 4–14, so NOT underfilled although the sample had 8.
     expect(evaluateCarouselCopyFit(
       { ...slide, headline: 'Malaysia invests in AI access' },
       { headlineLines: 1, bodyLines: 4, fitScale: 1 },
       profile,
+    ).reasons).not.toContain('headline_underfilled')
+    expect(evaluateCarouselCopyFit(
+      { ...slide, headline: 'AI access' },
+      { headlineLines: 1, bodyLines: 4, fitScale: 1 },
+      profile,
     ).reasons).toContain('headline_underfilled')
+    // 10 words: inside 4–14, so NOT overfilled although the sample had 8; the measured box, not
+    // the sample, is the ceiling.
     expect(evaluateCarouselCopyFit(
       { ...slide, headline: 'Malaysia invests in practical nationwide AI access for young people' },
       { headlineLines: 2, bodyLines: 4, fitScale: 1 },
       profile,
-    ).reasons).toContain('headline_overfilled')
+    ).reasons).not.toContain('headline_overfilled')
   })
 })
 
@@ -521,5 +529,48 @@ describe('ENG-760 — shorten to fit, never drop', () => {
     )
     expect(out.headline).toBe('Seven words that lead')
     expect(out.highlightPhrase).toBeUndefined()
+  })
+})
+
+describe('ENG-762 — a legacy one-word window is widened on read', () => {
+  it('a stored reference layout with minWords = observed − 1 / maxWords = observed takes the archetype range', async () => {
+    const { widenObservedWordWindow } = await import('@/lib/content/carousel-style-profile')
+    const archetypeBody = DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.body
+    const legacy = { ...archetypeBody, presence: 'required' as const, observedWords: 28, minWords: 27, maxWords: 28 }
+    const widened = widenObservedWordWindow(legacy, archetypeBody)
+    expect(widened.minWords).toBe(Math.min(archetypeBody.minWords, widened.maxWords))
+    expect(widened.maxWords).toBe(Math.max(archetypeBody.maxWords, 28))
+    expect(widened.observedWords).toBe(28)
+    // A range someone set on purpose is left alone.
+    const deliberate = { ...legacy, minWords: 10, maxWords: 30 }
+    expect(widenObservedWordWindow(deliberate, archetypeBody)).toEqual(deliberate)
+    // A forbidden slot stays forbidden.
+    expect(widenObservedWordWindow({ ...legacy, presence: 'forbidden' as const }, archetypeBody).presence).toBe('forbidden')
+  })
+
+  it('the writer is told the sample count as a target inside the range', () => {
+    const profile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceSequence: [{
+        position: 2,
+        archetypeId: 'photo-explainer',
+        layout: {
+          source: 'reconciled_component_analysis' as const,
+          confidence: 0.9,
+          warnings: [],
+          bodySlot: {
+            ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.body,
+            presence: 'required' as const,
+            observedWords: 28,
+            minWords: 27,
+            maxWords: 28,
+          },
+        },
+      }],
+    }
+    const slots = resolveCarouselCopySlots(profile, { position: 2, kind: 'content' })
+    expect(slots.body.minWords).toBeLessThan(20)
+    expect(slots.body.maxWords).toBeGreaterThan(28)
+    expect(slots.body.observedWords).toBe(28)
   })
 })

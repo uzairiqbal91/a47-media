@@ -444,14 +444,25 @@ export function formatCarouselGenerationCopyContracts(
     // and a 7-word slot received 60 words (staging bdbb32d6, slides 2 and 4).
     contract.headline.presence === 'forbidden'
       ? '- headline: FORBIDDEN — return an empty string; this position has no headline box'
-      : `- headline: ${contract.headline.presence}; ${contract.headline.minWords}-${contract.headline.maxWords} words; at most ${contract.headline.maxCharacters} characters; target ${contract.headline.targetLines}, max ${contract.headline.maxLines} rendered lines; ${contract.headline.textMode}`,
+      : `- headline: ${contract.headline.presence}; ${contract.headline.minWords}-${contract.headline.maxWords} words${observedTarget(contract.headline)}; at most ${contract.headline.maxCharacters} characters; target ${contract.headline.targetLines}, max ${contract.headline.maxLines} rendered lines; ${contract.headline.textMode}`,
     ...(contract.headline.colorSemantics?.emphasisColor
       ? [`- headline colour semantics: base ${contract.headline.colorSemantics.baseColor}; emphasis ${contract.headline.colorSemantics.emphasisColor}; ${contract.headline.colorSemantics.emphasisMode} emphasis. Choose highlight_phrase from the new story's most meaningful entity, outcome, statistic, or action; never copy the reference words.`]
       : []),
     contract.body.presence === 'forbidden'
       ? '- body: FORBIDDEN — return an empty string; this position has no body box, so every word of the slide lives in the headline within its cap'
-      : `- body: ${contract.body.presence}; ${contract.body.minWords}-${contract.body.maxWords} words; at most ${contract.body.maxCharacters} characters; target ${contract.body.targetLines}, max ${contract.body.maxLines} rendered lines; ${contract.body.textMode}`,
+      : `- body: ${contract.body.presence}; ${contract.body.minWords}-${contract.body.maxWords} words${observedTarget(contract.body)}; at most ${contract.body.maxCharacters} characters; target ${contract.body.targetLines}, max ${contract.body.maxLines} rendered lines; ${contract.body.textMode}`,
   ].join('\n')).join('\n')
+}
+
+/**
+ * ENG-762 — the reference's own word count, as the length to AIM for. The range is the archetype's
+ * and the box is the ceiling; this is what makes the deck read like the sample.
+ */
+function observedTarget(slot: { observedWords?: number; minWords: number; maxWords: number }): string {
+  const observed = slot.observedWords
+  if (observed == null || observed <= 0) return ''
+  const aim = Math.max(slot.minWords, Math.min(slot.maxWords, observed))
+  return ` (the reference slide has ${aim} here — aim for about that many)`
 }
 
 function joinCopyLead(lead: string, body: string): string {
