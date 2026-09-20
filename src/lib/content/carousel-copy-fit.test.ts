@@ -695,3 +695,34 @@ describe('ENG-762 (7) — the re-test findings', () => {
       .toBe('King granted house arrest pardon')
   })
 })
+
+describe('ENG-764 — a quotation is never cut', () => {
+  const slots = {
+    headline: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.headline, presence: 'required' as const, maxWords: 6, maxCharacters: 60 },
+    body: { ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.body, presence: 'required' as const, maxWords: 30, maxCharacters: 200 },
+  }
+
+  it('the shortener ships a quotation headline whole, over the cap, and flags it', async () => {
+    const { isQuotationHeadline } = await import('@/lib/content/carousel-copy-fit')
+    const quote = '“A significant part of Najib’s assets remained frozen under enforcement orders”'
+    const out = shortenCarouselCopyToFit({ headline: quote, body: 'Shafee & Co. said so in a statement.' }, slots)
+    expect(out.headline).toBe(quote)
+    expect(out.changes).toContain('quote_kept_over_cap')
+    expect(out.changes).not.toContain('headline_shortened_to_fit')
+    expect(isQuotationHeadline(quote)).toBe(true)
+    expect(isQuotationHeadline('Assets frozen, fine unpaid')).toBe(false)
+    // A plain headline is still shortened as before.
+    const plain = shortenCarouselCopyToFit({ headline: 'The deal closed before the court said it could not', body: 'Body text here.' }, slots)
+    expect(plain.changes).toContain('headline_shortened_to_fit')
+  })
+
+  it('a rewritten quotation must be a verbatim passage of the original or the article', async () => {
+    const { isVerbatimQuotePassage } = await import('@/lib/content/carousel-copy-fit')
+    const original = '"A significant part of Najib\'s assets remained frozen under enforcement orders"'
+    const article = 'Shafee & Co. said: "A significant part of Najib\'s assets remained frozen under enforcement orders, and their disposal is not within his sole control."'
+    expect(isVerbatimQuotePassage('“Assets remained frozen under enforcement orders”', original, article)).toBe(true)
+    expect(isVerbatimQuotePassage('“Their disposal is not within his sole control”', original, article)).toBe(true)
+    expect(isVerbatimQuotePassage('“Najib\'s assets are frozen”', original, article)).toBe(false)
+    expect(isVerbatimQuotePassage('“Assets”', original, article)).toBe(false)
+  })
+})

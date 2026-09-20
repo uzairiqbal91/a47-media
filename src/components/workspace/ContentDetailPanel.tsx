@@ -3131,6 +3131,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Body copy is incomplete',
     detail: 'The sentence ends mid-thought or on a dangling word. Rewrite it as complete prose before approval.',
   },
+  quote_kept_over_cap: {
+    label: 'Quotation kept whole, over its cap',
+    detail: 'The headline is a quotation longer than this slot allows. It was not cut, because a shortened quote changes what was said; it was set smaller instead. Check it reads well at that size, or pick a shorter passage of the same quote.',
+  },
   headline_shortened_to_fit: {
     label: 'Headline shortened to fit',
     detail: 'The headline was longer than this template position allows, so it was cut to its first clause instead of dropping the slide. Check it still says what the story needs.',
