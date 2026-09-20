@@ -9,8 +9,10 @@ import { describe, expect, it } from 'vitest'
 import {
   carouselRenderMethodForPhotoPolicy,
   isCarouselPhotoPolicy,
+  photoPolicyPlacesPhotos,
   readFormatIntent,
 } from '@/lib/content/format-intent'
+import { resolveOperatorSlidePhotos } from '@/lib/agent/operator-slide-photos'
 import {
   OPERATOR_ACCEPTED_UNVERIFIED_PHOTO,
   OPERATOR_SUPPLIED_PHOTO,
@@ -52,6 +54,25 @@ describe('the intent field', () => {
     expect(carouselRenderMethodForPhotoPolicy(undefined)).toBe('ai_reference')
     expect(carouselRenderMethodForPhotoPolicy('real_photos')).toBe('html_css')
     expect(carouselRenderMethodForPhotoPolicy('real_photos_with_people')).toBe('html_css')
+  })
+
+  it('ENG-761 — illustrations only is a valid ask, keeps the painted default, and is not a photo-placing policy', () => {
+    expect(isCarouselPhotoPolicy('illustrations_only')).toBe(true)
+    expect(readFormatIntent({ format_intent: { description: 'a deck', modality: 'carousel', photoPolicy: 'illustrations_only' } })?.photoPolicy).toBe('illustrations_only')
+    expect(carouselRenderMethodForPhotoPolicy('illustrations_only')).toBe('ai_reference')
+    expect(photoPolicyPlacesPhotos('illustrations_only')).toBe(false)
+    expect(photoPolicyPlacesPhotos('real_photos')).toBe(true)
+    expect(photoPolicyPlacesPhotos(undefined)).toBe(false)
+  })
+
+  it('ENG-761 — the operator\'s own photos and an illustrations-only ask contradict each other; the guard refuses with the remedy', () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    const ws = '50000000-0000-4000-8000-000000000005'
+    const refs = [`agent-chat-attachments/${ws}/one.jpg`]
+    expect(resolveOperatorSlidePhotos(refs, ws, 'real_photos')).toEqual(refs)
+    expect(resolveOperatorSlidePhotos(undefined, ws, 'illustrations_only')).toBeUndefined()
+    expect(() => resolveOperatorSlidePhotos(refs, ws, 'illustrations_only')).toThrow(/contradict each other[\s\S]*NOT generated[\s\S]*Do NOT pick for them/)
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL
   })
 })
 

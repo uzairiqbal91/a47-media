@@ -5,7 +5,7 @@ import {
   resolveArchetypeRenderTheme,
 } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
-import { readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
+import { photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
 import sharp from 'sharp'
 import { generateGraphicImage, type GraphicModel } from '@/lib/ai/generate-graphic-image'
 import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure } from '@/lib/content/generated-figure-check'
@@ -575,6 +575,11 @@ const SHORTENABLE_COPY_REASONS = new Set<CarouselCopyFitReason>([
 export const WEB_PHOTO_ID_PREFIX = 'visual-search-image-'
 /** The slide-level review note for a web-found photo placed on a slide (ENG-757 C). */
 export const WEB_PHOTO_PLACED = 'web_photo_placed'
+/**
+ * ENG-761 — the operator asked for illustrations only, so this slide's picture was generated with no
+ * photo tried. The reviewer sees WHY there is no photo; it replaces the "no photo matched" note.
+ */
+export const ILLUSTRATIONS_BY_REQUEST = 'illustrations_by_request'
 /** The review note for a web photo admitted past a gate refusal the operator's default allows. */
 export const UNVERIFIED_WEB_PHOTO_ADMITTED = 'unverified_web_photo_admitted'
 
@@ -1214,6 +1219,9 @@ export async function loadHtmlCarouselContext(
   const formatIntent = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)
   const photoPolicy = formatIntent?.photoPolicy
   const allowRealPeople = photoPolicy === 'real_photos_with_people'
+  // ENG-761 — "illustrations only": no photo is tried (cited, web-found or the operator's), the
+  // matcher and the web photo search are skipped, every story slide takes a generated picture.
+  const illustrationsOnly = photoPolicy === 'illustrations_only'
   // ENG-757 B — the operator's own photos for the slides: re-checked against THIS workspace (the
   // metadata is client-writable) and signed for the hour the render needs them.
   const operatorPhotoRows = workspaceId
@@ -1505,7 +1513,7 @@ export async function loadHtmlCarouselContext(
     ...candidate,
     id: `${OPERATOR_PHOTO_ID_PREFIX}${index + 1}`,
   }))
-  const verifiedCandidates: CarouselImageCandidate[] = [
+  const verifiedCandidates: CarouselImageCandidate[] = illustrationsOnly ? [] : [
     ...operatorCandidates,
     ...verifiedRealImageRows.map((candidate, index) => ({
       ...candidate,
@@ -1524,7 +1532,8 @@ export async function loadHtmlCarouselContext(
       headline: slide.headline,
       body: slide.body,
     })),
-    requestedImages: initialShortfall,
+    // ENG-761 — zero under illustrations-only: the search records itself as skipped.
+    requestedImages: illustrationsOnly ? 0 : initialShortfall,
     protectedEntities: Array.from(new Set(
       subjectRequirements.flatMap((requirement) => requirement.protectedEntities),
     )),
@@ -1587,7 +1596,7 @@ export async function loadHtmlCarouselContext(
         requirements: subjectRequirements,
         policy: photoPolicy,
       })
-    : photoPolicy
+    : photoPolicyPlacesPhotos(photoPolicy)
       ? sourceOrderAssignments({
           slides: matchSlides,
           candidates: verifiedCandidates.filter((candidate) => !isOperatorPhotoCandidate(candidate)),
@@ -1697,7 +1706,17 @@ export async function loadHtmlCarouselContext(
     : undefined
   const aiAssetsByPosition = new Map(unresolvedSlides.map((slide, index) => [
     slide.position,
-    aiAssets[index],
+    // ENG-761 — the record says the picture is illustrated BECAUSE the operator asked, not because
+    // no photo matched.
+    illustrationsOnly
+      ? {
+          ...aiAssets[index],
+          asset: {
+            ...aiAssets[index].asset,
+            reasonCodes: [ILLUSTRATIONS_BY_REQUEST, ...(aiAssets[index].asset.reasonCodes ?? [])],
+          },
+        }
+      : aiAssets[index],
   ]))
   const slides = slideDrafts.map((slide) => {
     const resolved = {
@@ -1781,6 +1800,7 @@ export async function loadHtmlCarouselContext(
         )
       : [],
     subjectRequirements,
+    ...(photoPolicy ? { photoPolicy } : {}),
     semanticAssignments,
     sourceLineOverBudgetPositions,
     ...(contentStage ? { contentStage } : {}),
@@ -1871,6 +1891,8 @@ async function saveSlideUrls(
       scores: context.imageMatch.scores,
       gate_results: context.imageMatch.gateResults,
     },
+    // ENG-761 — the operator's ask about the pictures, on the durable record.
+    photo_policy: context.photoPolicy ?? null,
     subject_requirements: context.subjectRequirements.map((requirement) => ({
       position: requirement.position,
       kind: requirement.kind,

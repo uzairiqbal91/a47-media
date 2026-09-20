@@ -51,10 +51,21 @@ export type CarouselFidelityMode = 'exact_reference' | 'brand_adapted'
 export type CarouselRenderMethod = 'html_css' | 'ai_reference'
 export const DEFAULT_CAROUSEL_RENDER_METHOD: CarouselRenderMethod = 'ai_reference'
 
-export const CAROUSEL_PHOTO_POLICIES = ['real_photos', 'real_photos_with_people'] as const
+/**
+ * ENG-757 — the operator's ask about the pictures. `real_photos` / `real_photos_with_people` place
+ * real pixels on the layered path. ENG-761 (Andre, 20 Sept: "if a user asks for illustration, the
+ * agent should give the user illustration") — `illustrations_only` is the opposite ask: no photo is
+ * placed at all, the matcher and the web photo search are skipped, every slide takes a generated
+ * picture. An explicit ask wins over the photos-first default either way.
+ */
+export const CAROUSEL_PHOTO_POLICIES = ['real_photos', 'real_photos_with_people', 'illustrations_only'] as const
 export type CarouselPhotoPolicy = (typeof CAROUSEL_PHOTO_POLICIES)[number]
 export function isCarouselPhotoPolicy(v: unknown): v is CarouselPhotoPolicy {
   return typeof v === 'string' && (CAROUSEL_PHOTO_POLICIES as readonly string[]).includes(v)
+}
+/** A policy that PLACES photos (not the illustrations-only ask). */
+export function photoPolicyPlacesPhotos(policy: CarouselPhotoPolicy | undefined): policy is 'real_photos' | 'real_photos_with_people' {
+  return policy === 'real_photos' || policy === 'real_photos_with_people'
 }
 /**
  * ENG-757 B — the most photos an operator can hand a carousel in one ask (`slide_photos`). Above
@@ -71,7 +82,8 @@ export function carouselRenderMethodForPhotoPolicy(
   policy: CarouselPhotoPolicy | undefined,
   hasOperatorPhotos = false,
 ): CarouselRenderMethod {
-  return policy || hasOperatorPhotos ? 'html_css' : DEFAULT_CAROUSEL_RENDER_METHOD
+  // ENG-761 — an illustrations-only deck has no photo to place, so it keeps the painted default.
+  return photoPolicyPlacesPhotos(policy) || hasOperatorPhotos ? 'html_css' : DEFAULT_CAROUSEL_RENDER_METHOD
 }
 
 /**

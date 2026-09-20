@@ -3039,6 +3039,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Photo used on the operator\u2019s say-so',
     detail: 'The operator asked for real photos, so this source photo was placed although the check could not confirm it shows this exact event (or, with "show the real people", this person on a generic slide). Look at the photo against the slide\u2019s claim before approving.',
   },
+  illustrations_by_request: {
+    label: 'Illustration by request',
+    detail: 'The operator asked for illustrations only, so no photo was tried for this slide and a generated illustration was used. Nothing to fix; check the picture suits the slide\u2019s claim.',
+  },
   web_photo_placed: {
     label: 'Web-found photo placed',
     detail: 'This photo came from the web photo search, not from a cited source. It is credited on the slide by publisher. Check the picture matches the slide\u2019s claim and that the client is comfortable publishing a photo from that site.',

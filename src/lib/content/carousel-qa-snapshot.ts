@@ -360,7 +360,10 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
     if (decision.image_assigned === true && decision.image_rendered === false) {
       reasons.push('assigned_image_not_rendered')
     }
-    if (decision.asset_type === 'ai_fallback') reasons.push('ai_fallback_used')
+    // ENG-761 — an illustration the operator ASKED for is not a fallback; the note says so instead.
+    const illustrationByRequest = Array.isArray(decision.reason_codes)
+      && decision.reason_codes.includes('illustrations_by_request')
+    if (decision.asset_type === 'ai_fallback') reasons.push(illustrationByRequest ? 'illustrations_by_request' : 'ai_fallback_used')
     if (decision.asset_type === 'typographic_fallback') reasons.push('typographic_fallback_used')
     if (Array.isArray(decision.reason_codes)) {
       reasons.push(...decision.reason_codes.filter(

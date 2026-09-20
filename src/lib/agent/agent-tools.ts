@@ -1784,7 +1784,7 @@ async function executeGenerateFullPipeline(
   let operatorPhotos: string[] | undefined
   if (modality === 'carousel') {
     try {
-      operatorPhotos = resolveOperatorSlidePhotos(args.slide_photos, workspaceId)
+      operatorPhotos = resolveOperatorSlidePhotos(args.slide_photos, workspaceId, photoPolicy)
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) }
     }
