@@ -204,3 +204,29 @@ describe('carousel slides (ENG-567)', () => {
     expect(media?.slides).toHaveLength(20)
   })
 })
+
+describe('ENG-777 — the kind of post, decided from the row before anything is charged', () => {
+  it('a Sidecar row is a carousel and carries its timestamp', async () => {
+    listItemsMock.mockResolvedValue([{ ...SIDECAR_ROW, timestamp: '2026-09-18T10:00:00.000Z' }])
+    const media = await resolveSocialPostMedia('https://www.instagram.com/p/Da2NuNXD4iD/')
+    expect(media?.kind).toBe('carousel')
+    expect(media?.postedAt).toBe('2026-09-18T10:00:00.000Z')
+  })
+
+  it('an Image row is a single image; a Video row (or a videoUrl) is a video', async () => {
+    listItemsMock.mockResolvedValue([{ ...SIDECAR_ROW, type: 'Image', images: [] }])
+    expect((await resolveSocialPostMedia('https://www.instagram.com/p/Da2NuNXD4iD/'))?.kind).toBe('image')
+    listItemsMock.mockResolvedValue([{ ...SIDECAR_ROW, type: 'Video', images: [], videoUrl: 'https://scontent.cdninstagram.com/v/clip.mp4' }])
+    expect((await resolveSocialPostMedia('https://www.instagram.com/p/Da2NuNXD4iD/'))?.kind).toBe('video')
+  })
+
+  it('records the Apify spend on the workspace ledger when a sink is given', async () => {
+    const inserts: Array<Record<string, unknown>> = []
+    const service = { from: () => ({ insert: async (row: Record<string, unknown>) => { inserts.push(row); return { error: null } } }) }
+    await resolveSocialPostMedia('https://www.instagram.com/p/Da2NuNXD4iD/', {
+      service: service as never, workspaceId: '11111111-1111-1111-1111-111111111111', actorUserId: 'user-1',
+    })
+    expect(inserts).toHaveLength(1)
+    expect(inserts[0]).toMatchObject({ client_workspace_id: '11111111-1111-1111-1111-111111111111', actor_user_id: 'user-1' })
+  })
+})

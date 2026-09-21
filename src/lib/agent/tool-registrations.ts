@@ -336,7 +336,11 @@ export function createAgentToolRegistry(
             + 'A pasted VIDEO link belongs here too — YouTube, TikTok, or an Instagram reel — and is '
             + 'how a video the operator handed you becomes something content can be generated from: '
             + 'it is watched as a source (3 credits each, at most '
-            + `${MAX_VIDEO_SOURCES_PER_RESEARCH} per call) and cited with a receipt.`,
+            + `${MAX_VIDEO_SOURCES_PER_RESEARCH} per call) and cited with a receipt. `
+            // ENG-777 — the photo/carousel twin of the sentence above, for the same reason it exists.
+            + 'An Instagram PHOTO or CAROUSEL post link belongs here too: its caption and every slide\'s '
+            + 'on-screen text are read as a citable source (1 credit) — never ask the operator to paste '
+            + 'a caption you can read yourself.',
           ),
         from_library_article_id: id(
           'When these `source_urls` came from a search_articles result, the `id` of that library '

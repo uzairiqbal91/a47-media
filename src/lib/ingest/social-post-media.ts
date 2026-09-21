@@ -79,6 +79,14 @@ export interface SocialPostMedia {
    * `slides[0]` is always the cover that `imageUrl` names.
    */
   slides: SocialPostSlide[]
+  /**
+   * ENG-777 — what the post IS, read off the actor row (`type: Image | Sidecar | Video`, or a
+   * `videoUrl`). Decided BEFORE anything is charged: a `/p/…` link is a photo, a carousel or a video
+   * and only the row can tell, so the research path resolves first and watches only a video.
+   */
+  kind: 'image' | 'carousel' | 'video'
+  /** ISO 8601 post time, when the row carries one — the source's `published_date`. */
+  postedAt?: string
 }
 
 /** Instagram carousels cap at 20 slides; anything past that is not a carousel we recognise. */
@@ -108,6 +116,19 @@ export function carouselSlidesFrom(row: unknown, coverUrl: string): SocialPostSl
     }
   }
   return slides.length >= 2 ? slides : [cover]
+}
+
+/**
+ * ENG-777 — an Instagram `/p/<code>` link: a photo, a carousel, or (rarely) a video. Reels and IGTV
+ * links are videos by construction and keep the watch-first order; only this shape is resolved first.
+ */
+export function isInstagramPhotoPostUrl(url: string): boolean {
+  try {
+    const u = new URL(url)
+    return /(^|\.)instagram\.com$/.test(u.hostname.toLowerCase()) && /^\/p\/[^/]+/.test(u.pathname)
+  } catch {
+    return false
+  }
 }
 
 /** True for a social POST url we can attempt to resolve. Instagram only in v1 (KTD22). */
@@ -142,7 +163,11 @@ function firstImageUrl(row: unknown): string | null {
  * Resolve one social post to its cover image. Returns null on ANY failure — an unresolvable
  * reference must degrade to the existing honest refusal, never throw into the turn.
  */
-export async function resolveSocialPostMedia(url: string): Promise<SocialPostMedia | null> {
+export async function resolveSocialPostMedia(
+  url: string,
+  /** ENG-777 — the workspace cost ledger, as the clip fetch takes. Absent for the reference path. */
+  sink?: CostSink,
+): Promise<SocialPostMedia | null> {
   if (!isApifyConfigured() || !isResolvableSocialPost(url)) return null
 
   try {
@@ -155,6 +180,8 @@ export async function resolveSocialPostMedia(url: string): Promise<SocialPostMed
       { timeoutSecs: RESOLVE_WAIT_SECS, waitMs: RESOLVE_WAIT_SECS * 1000, maxChargeUsd: SINGLE_POST_MAX_CHARGE_USD },
     )
 
+    // Record the spend BEFORE judging the rows: a run that produced nothing usable still billed.
+    await recordApifyCost(sink, run, 'social_post_resolve')
     if (!run.datasetId || run.status !== 'SUCCEEDED') return null
     const items = await fetchDatasetItems(run.datasetId)
     const row = items[0]
@@ -162,11 +189,20 @@ export async function resolveSocialPostMedia(url: string): Promise<SocialPostMed
     if (!imageUrl) return null
 
     const r = (row ?? {}) as Record<string, unknown>
+    const slides = carouselSlidesFrom(row, imageUrl)
+    const kind: SocialPostMedia['kind'] =
+      r.type === 'Video' || (typeof r.videoUrl === 'string' && r.videoUrl.length > 0)
+        ? 'video'
+        : r.type === 'Sidecar' || slides.length > 1
+          ? 'carousel'
+          : 'image'
     return {
       imageUrl,
       ...(typeof r.caption === 'string' ? { caption: r.caption.slice(0, 2_000) } : {}),
       ...(typeof r.ownerUsername === 'string' ? { authorHandle: `@${r.ownerUsername}` } : {}),
-      slides: carouselSlidesFrom(row, imageUrl),
+      slides,
+      kind,
+      ...(typeof r.timestamp === 'string' && r.timestamp ? { postedAt: r.timestamp } : {}),
     }
   } catch (err) {
     console.warn('[social-post-media] resolve failed', {

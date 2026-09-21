@@ -15,12 +15,25 @@ vi.hoisted(() => {
 
 const watchMock = vi.fn()
 vi.mock('@/lib/agent/watch-video-run', () => ({ watchVideoTarget: (...a: unknown[]) => watchMock(...a) }))
+// ENG-777 — the post path: one Apify resolve decides the kind, then the shared slide read.
+const resolveMock = vi.fn()
+vi.mock('@/lib/ingest/social-post-media', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ingest/social-post-media')>()
+  return { ...actual, resolveSocialPostMedia: (...a: unknown[]) => resolveMock(...a) }
+})
+const downloadMock = vi.fn()
+const readSlidesMock = vi.fn()
+vi.mock('@/lib/agent/carousel-slide-read', () => ({
+  downloadSlideParts: (...a: unknown[]) => downloadMock(...a),
+  readCarouselSlides: (...a: unknown[]) => readSlidesMock(...a),
+}))
 
 import {
   createOperatorVideoReader,
   MAX_VIDEO_SOURCES_PER_RESEARCH,
 } from '@/lib/agent/operator-video-source'
 import { WatchVideoError, WATCH_VIDEO_CREDIT_COST } from '@/lib/agent/watch-video'
+import { READ_IMAGE_URL_CREDIT_COST } from '@/lib/agent/tool-costs'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 const WS = '11111111-1111-1111-1111-111111111111'
@@ -70,6 +83,9 @@ beforeEach(() => {
   calls = []
   client = makeClient()
   watchMock.mockResolvedValue(WATCHED)
+  resolveMock.mockResolvedValue(null)
+  downloadMock.mockResolvedValue({ parts: [{ base64: 'QUJD', mimeType: 'image/jpeg', label: 'Slide 1 of 1:' }], videoSlides: [], unreadSlides: [] })
+  readSlidesMock.mockResolvedValue({ slides: [{ index: 1, on_screen_text: 'Trishika, Mumbai: $18 a month on ChatGPT', description: 'a portrait' }] })
 })
 
 describe('handles — free, and only what the watch path reads', () => {
@@ -199,5 +215,118 @@ describe('the per-call ceiling — a pasted list is not a budget', () => {
     const out = await r.read('https://www.tiktok.com/@tiktok')
     expect(out.ok).toBe(false)
     expect(calls).toHaveLength(0)
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ENG-777 — an Instagram photo or carousel post is read as a SOURCE, not sent to the reel fetcher.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('ENG-777 — a pasted Instagram photo/carousel becomes a source', () => {
+  const POST = 'https://www.instagram.com/p/DdUKA-hICr1/'
+  const CAROUSEL = {
+    imageUrl: 'https://scontent.cdninstagram.com/v/cover.jpg',
+    caption: 'How three AI workers spend on chatbots',
+    authorHandle: '@restofworld',
+    postedAt: '2026-09-18T10:00:00.000Z',
+    kind: 'carousel' as const,
+    slides: [
+      { index: 1, kind: 'image' as const, url: 'https://scontent.cdninstagram.com/v/cover.jpg' },
+      { index: 2, kind: 'image' as const, url: 'https://scontent.cdninstagram.com/v/slide2.jpg' },
+    ],
+  }
+
+  it('resolves the post FIRST (attributed to the workspace), charges ONE credit, and returns caption + every slide\'s words as a silent-video shape', async () => {
+    resolveMock.mockResolvedValueOnce(CAROUSEL)
+    readSlidesMock.mockResolvedValueOnce({ slides: [
+      { index: 1, on_screen_text: 'Trishika, Mumbai: $18 a month on ChatGPT', description: 'portrait' },
+      { index: 2, on_screen_text: 'Phillip, Taoyuan: $20 on Claude', description: 'portrait' },
+    ] })
+    const out = await makeReader().read(POST)
+    expect(out.ok).toBe(true)
+    if (!out.ok) return
+    expect(out.video.transcript).toBe('') // silent by construction → `video_captions`
+    expect(out.video.onScreenText).toBe('[Slide 1] Trishika, Mumbai: $18 a month on ChatGPT\n[Slide 2] Phillip, Taoyuan: $20 on Claude')
+    expect(out.video.caption).toBe('How three AI workers spend on chatbots')
+    expect(out.video.author).toBe('@restofworld')
+    expect(out.video.postedAt).toBe('2026-09-18T10:00:00.000Z')
+    expect(out.video.platform).toBe('instagram')
+    expect(out.video.canonicalUrl).toBe(POST)
+    // The resolve carried the workspace cost sink, so the Apify spend is attributed.
+    expect(resolveMock).toHaveBeenCalledWith(POST, expect.objectContaining({ workspaceId: WS, actorUserId: USER }))
+    // ONE credit, the image-read price, never the video price; the reel fetcher never ran.
+    expect(calls.map((c) => c.fn)).toEqual(['deduct_credits'])
+    expect(calls[0].args.p_amount).toBe(READ_IMAGE_URL_CREDIT_COST)
+    expect(watchMock).not.toHaveBeenCalled()
+  })
+
+  it('the post charge has its own dedupe id, stable across a replay and distinct from the video charge', async () => {
+    resolveMock.mockResolvedValue(CAROUSEL)
+    await makeReader().read(POST)
+    await makeReader().read(POST)
+    const ids = calls.filter((c) => c.fn === 'deduct_credits').map((c) => c.args.p_dedupe_id)
+    expect(ids[0]).toBe(ids[1])
+    expect(ids[0]).toMatch(/^[0-9a-f-]{36}$/)
+    resolveMock.mockResolvedValueOnce({ ...CAROUSEL, kind: 'video' as const })
+    await makeReader().read(POST) // a `/p/` VIDEO takes the watch path under a different id
+    const videoId = calls[calls.length - 1].args.p_dedupe_id
+    expect(videoId).not.toBe(ids[0])
+  })
+
+  it('a `/p/` link that resolves to a VIDEO falls through to the watch path exactly as before', async () => {
+    resolveMock.mockResolvedValueOnce({ ...CAROUSEL, kind: 'video' as const })
+    const out = await makeReader().read(POST)
+    expect(out.ok).toBe(true)
+    expect(watchMock).toHaveBeenCalledTimes(1)
+    expect(calls[0].args.p_amount).toBe(WATCH_VIDEO_CREDIT_COST)
+    expect(readSlidesMock).not.toHaveBeenCalled()
+  })
+
+  it('an unresolvable `/p/` link (Apify gave nothing) falls through to the watch path — the old behaviour', async () => {
+    resolveMock.mockResolvedValueOnce(null)
+    await makeReader().read(POST)
+    expect(watchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('a reel is NEVER resolved first — it stays watch-first with no extra Apify call', async () => {
+    await makeReader().read(REEL)
+    expect(resolveMock).not.toHaveBeenCalled()
+    expect(watchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('a failed slide read after the charge refunds the ONE credit', async () => {
+    resolveMock.mockResolvedValueOnce(CAROUSEL)
+    readSlidesMock.mockRejectedValueOnce(new Error('OpenRouter Vision API error: 502'))
+    const out = await makeReader().read(POST)
+    expect(out.ok).toBe(false)
+    if (out.ok) return
+    expect(out.reason).toBe('fetch_failed')
+    expect(calls.map((c) => c.fn)).toEqual(['deduct_credits', 'refund_credits'])
+    expect(calls[1].args.p_amount).toBe(READ_IMAGE_URL_CREDIT_COST)
+  })
+
+  it('no downloadable slide at all is refused and refunded, never read as an empty source', async () => {
+    resolveMock.mockResolvedValueOnce(CAROUSEL)
+    downloadMock.mockResolvedValueOnce({ parts: [], videoSlides: [], unreadSlides: [1, 2] })
+    const out = await makeReader().read(POST)
+    expect(out.ok).toBe(false)
+    expect(calls.map((c) => c.fn)).toEqual(['deduct_credits', 'refund_credits'])
+    expect(readSlidesMock).not.toHaveBeenCalled()
+  })
+
+  it('posts share the per-call cap with videos, so research\'s credit quote stays an upper bound', async () => {
+    resolveMock.mockResolvedValue(CAROUSEL)
+    const r = makeReader({ maxVideos: 2 })
+    expect((await r.read(POST)).ok).toBe(true)
+    expect((await r.read('https://www.instagram.com/p/DdEy97xj9P-/')).ok).toBe(true)
+    const third = await r.read(TIKTOK)
+    expect(third.ok).toBe(false)
+    if (!third.ok) expect(third.reason).toBe('fan_out_exceeded')
+  })
+
+  it('a post read does not spend the per-turn WATCH budget', async () => {
+    resolveMock.mockResolvedValueOnce(CAROUSEL)
+    const turnUrls = { watchVideoCalls: 0 }
+    await makeReader({ turnUrls }).read(POST)
+    expect(turnUrls.watchVideoCalls).toBe(0)
   })
 })
