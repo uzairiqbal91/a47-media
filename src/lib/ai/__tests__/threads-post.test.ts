@@ -16,7 +16,7 @@ vi.mock('@/lib/net/safe-fetch', async (orig) => {
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fetchThreadsPost, isThreadsHost, parseThreadsEmbed, threadsPostRef } from '@/lib/ai/threads-post'
+import { THREADS_UA, fetchThreadsPost, isThreadsHost, parseThreadsEmbed, threadsPostRef } from '@/lib/ai/threads-post'
 import { isSocialHost } from '@/lib/net/social-hosts'
 
 const PAGE = readFileSync(join(process.cwd(), 'src/lib/ai/__tests__/fixtures/threads-embed-nasa.html'), 'utf8')
@@ -76,6 +76,13 @@ describe('fetchThreadsPost', () => {
     expect(url).toBe(`${POST}/embed`)
     expect(opts.connectTimeIpCheck).toBe(true)
   })
+  it('identifies as a plain reader, never as Chrome (Chrome gets the client-rendered shell with no post body)', async () => {
+    await fetchThreadsPost(POST)
+    const [, init] = safeFetchMock.mock.calls[0] as [string, { headers: Record<string, string> }]
+    expect(init.headers['user-agent']).toBe(THREADS_UA)
+    expect(THREADS_UA).not.toMatch(/Chrome|Chromium|Edg\//)
+  })
+
   it('a profile link is refused as unsupported_target with NO fetch', async () => {
     const res = await fetchThreadsPost('https://www.threads.com/@nasa')
     expect(res).toEqual({ ok: false, reason: 'unsupported_target' })

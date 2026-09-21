@@ -24,8 +24,13 @@ const THREADS_FETCH_TIMEOUT_MS = 8_000
 const MAX_EMBED_BYTES = 1_500_000
 const MAX_TEXT_CHARS = 10_000
 const MAX_IMAGES = 20
-/** A desktop UA: the embed answers a plain client too, but this is the shape Meta serves widest. */
-const THREADS_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36 A47-SourceReader/1.0'
+/**
+ * A plain reader identity, deliberately NOT a Chrome one. Measured 2026-09-21: to a Chrome
+ * user-agent the embed answers a 280 KB client-rendered shell with no post body (the staging
+ * read of the NASA post failed on exactly this); to any non-Chrome client (bare Mozilla/5.0,
+ * Safari, curl, facebookexternalhit, this string) it answers the 76 KB server-rendered page.
+ */
+export const THREADS_UA = 'Mozilla/5.0 (compatible; A47-SourceReader/1.0; +https://a47media.com)'
 
 export interface ThreadsPost {
   /** The post text, decoded, as written. */
