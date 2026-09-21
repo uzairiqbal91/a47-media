@@ -53,6 +53,7 @@ import {
   isFacebookVideoUrl,
   isResolvableSocialPost,
   parseFacebookPostItem,
+  genericFbcdnVideoUrl,
   parseFacebookVideoItem,
   resolveSocialPostMedia,
 } from '@/lib/ingest/social-post-media'
@@ -165,15 +166,29 @@ describe('resolveSocialPostMedia — a Facebook post in the Instagram shape', ()
 })
 
 describe('parseFacebookVideoItem', () => {
-  it('picks the HD MP4 on fbcdn.net, converts duration ms → s, and drops the placeholder title', () => {
+  it('picks the HD MP4, moves it to the generic CDN host, converts duration ms → s, and drops the placeholder title', () => {
     const v = parseFacebookVideoItem(VIDEO_ROW)
-    expect(v?.videoUrl).toMatch(/^https:\/\/video\.fhan3-4\.fna\.fbcdn\.net\/.*\.mp4/)
+    // The recorded row names an ISP cache node (`video.fhan3-4.fna.fbcdn.net`) that a cloud network
+    // cannot reach; the same signed path on the generic host serves the same bytes.
+    expect(v?.videoUrl).toMatch(/^https:\/\/video\.xx\.fbcdn\.net\/o1\/v\/t2\/f2\/m366\/.*\.mp4\?sig=trimmed$/)
     expect(v?.durationSeconds).toBe(192)
     expect(v?.title).toBeUndefined() // "- Facebook Reel" is not a caption
   })
   it('a row with only audio, or no medias, is nothing', () => {
     expect(parseFacebookVideoItem({ result: { medias: [{ url: 'https://x.fbcdn.net/a.mp3', type: 'audio' }] } })).toBeNull()
     expect(parseFacebookVideoItem({ result: {} })).toBeNull()
+  })
+})
+
+describe('genericFbcdnVideoUrl', () => {
+  it.each([
+    ['https://video.fsgn5-6.fna.fbcdn.net/o1/v/t2/f2/m366/AQM.mp4?_nc_cat=106&oh=abc', 'https://video.xx.fbcdn.net/o1/v/t2/f2/m366/AQM.mp4?_nc_cat=106&oh=abc'],
+    ['https://scontent.fkul10-1.fna.fbcdn.net/v/x.mp4?a=1', 'https://video.xx.fbcdn.net/v/x.mp4?a=1'],
+    ['https://video.xx.fbcdn.net/v/x.mp4?a=1', 'https://video.xx.fbcdn.net/v/x.mp4?a=1'],
+    ['https://api.apify.com/v2/key-value-stores/x/records/y', 'https://api.apify.com/v2/key-value-stores/x/records/y'],
+    ['not a url', 'not a url'],
+  ])('%s → %s', (input, expected) => {
+    expect(genericFbcdnVideoUrl(input)).toBe(expected)
   })
 })
 

@@ -710,6 +710,27 @@ export type FacebookVideoFetchResult =
       costUsd?: number | null
     }
 
+/**
+ * ENG-773 fix 1 — the actor's MP4 url names the CDN node nearest ITS egress, e.g.
+ * `video.fsgn5-6.fna.fbcdn.net`: an ISP-embedded cache (`fna` = Facebook Network Appliance) that
+ * resolves to that ISP's address space and is unreachable from a cloud network. Staging's first
+ * watch failed at connect ("fetch failed") on exactly this while the same url downloaded from a
+ * laptop in 1 s. The signature covers the path and query, not the host, so the generic
+ * `video.xx.fbcdn.net` serves the same bytes (measured: HTTP 200, identical content-length).
+ */
+export function genericFbcdnVideoUrl(url: string): string {
+  try {
+    const u = new URL(url)
+    if (/\.fbcdn\.net$/i.test(u.hostname) && u.hostname.toLowerCase() !== 'video.xx.fbcdn.net') {
+      u.hostname = 'video.xx.fbcdn.net'
+      return u.toString()
+    }
+    return url
+  } catch {
+    return url
+  }
+}
+
 /** Read the video actor's row (`{ url, result: { medias[], duration, title } }`) into our shape. */
 export function parseFacebookVideoItem(row: unknown): FacebookVideo | null {
   if (!row || typeof row !== 'object') return null
@@ -722,7 +743,7 @@ export function parseFacebookVideoItem(row: unknown): FacebookVideo | null {
   const durationMs = typeof result.duration === 'number' && Number.isFinite(result.duration) && result.duration > 0 ? result.duration : null
   const title = typeof result.title === 'string' ? result.title.replace(/^[-\s]+/, '').trim() : ''
   return {
-    videoUrl: pick.url as string,
+    videoUrl: genericFbcdnVideoUrl(pick.url as string),
     ...(durationMs ? { durationSeconds: Math.round(durationMs / 1000) } : {}),
     ...(title && !/^Facebook (Reel|Video)$/i.test(title) ? { title } : {}),
   }
