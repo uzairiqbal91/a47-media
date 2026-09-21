@@ -14,6 +14,7 @@ import {
   normaliseSetName,
   ReferenceSetError,
   reorderReferenceSet,
+  selectReferenceSetAsStyle,
   setReferenceSetItemEnabled,
   setReferenceSetItemRole,
 } from '@/lib/brand/reference-sets'
@@ -275,5 +276,71 @@ describe('ENG-788 — a picture inside a set is never off by the grader\'s hand'
     await appendReferenceSetItem(client, WS, SET, B)
     expect(writes.find((w) => w.table === 'brand_kit_assets')).toMatchObject({ op: 'update', payload: { is_usable: true } })
     expect(writes.find((w) => w.op === 'insert')).toMatchObject({ payload: { asset_id: B, restored_from_grader: true } })
+  })
+})
+
+describe('selectReferenceSetAsStyle — the kit write (ENG-785)', () => {
+  const items = [
+    { set_id: SET, asset_id: A, position: 0, role: 'cover', enabled: true, restored_from_grader: false },
+    { set_id: SET, asset_id: B, position: 1, role: null, enabled: true, restored_from_grader: false },
+    { set_id: SET, asset_id: C, position: 2, role: null, enabled: false, restored_from_grader: false },
+    { set_id: SET, asset_id: D, position: 3, role: 'closing', enabled: true, restored_from_grader: false },
+  ]
+  /** The fake above answers assets and items; the kit read + guarded write are added here. */
+  function kitAwareClient(assets: Array<{ id: string; is_usable: boolean | null }>, identity: Record<string, unknown> = {}) {
+    const base = fakeClient({ items, assets })
+    const kitUpdates: Array<Record<string, unknown>> = []
+    const inner = base.client as unknown as { from: (table: string) => unknown }
+    const client = {
+      from(table: string) {
+        if (table !== 'brand_kits') return inner.from(table)
+        return {
+          select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { id: KIT, visual_identity: identity }, error: null }) }) }),
+          update: (row: Record<string, unknown>) => {
+            kitUpdates.push(row)
+            return { eq: () => ({ select: async () => ({ data: [{ visual_identity: row.visual_identity }], error: null }) }) }
+          },
+        }
+      },
+    } as never
+    return { client, kitUpdates }
+  }
+
+  it('writes enabled + usable slides in position order, roles cover / content / closing, count, and the set keys; drops the stale profile', async () => {
+    const { client, kitUpdates } = kitAwareClient([{ id: A, is_usable: null }, { id: B, is_usable: true }, { id: C, is_usable: true }, { id: D, is_usable: null }], { palette: ['#000'], carousel_style_profile: { stale: true } })
+    const result = await selectReferenceSetAsStyle(client, WS, SET)
+    const written = kitUpdates[0].visual_identity as Record<string, unknown>
+    expect(written).toMatchObject({
+      palette: ['#000'],
+      style_reference_kind: 'reference_set',
+      style_reference_asset_ids: [A, B, D],
+      style_reference_slide_count: 3,
+      style_reference_complete: true,
+      style_reference_assignments: [
+        { asset_id: A, slide_class: 'cover' },
+        { asset_id: B, slide_class: 'content' },
+        { asset_id: D, slide_class: 'closing' },
+      ],
+      style_reference_set_id: SET,
+      style_reference_set_name: 'Set',
+    })
+    expect('carousel_style_profile' in written).toBe(false)
+    expect(result.selection.missingRoles).toEqual([])
+    expect(result.switchedOffNow).toEqual([])
+  })
+
+  it('a picture switched off for AI is left out even though its slide is on, and its role is then missing', async () => {
+    const { client } = kitAwareClient([{ id: A, is_usable: false }, { id: B, is_usable: true }, { id: C, is_usable: true }, { id: D, is_usable: null }])
+    const result = await selectReferenceSetAsStyle(client, WS, SET)
+    expect(result.selection.assetIds).toEqual([B, D])
+    expect(result.selection.missingRoles).toEqual(['cover'])
+  })
+
+  it('refuses a set with nothing that can be a style, and a set that is not this workspace\'s', async () => {
+    const { client, kitUpdates } = kitAwareClient([{ id: A, is_usable: false }, { id: B, is_usable: false }, { id: C, is_usable: true }, { id: D, is_usable: false }])
+    await expect(selectReferenceSetAsStyle(client, WS, SET)).rejects.toMatchObject({ status: 400 })
+    expect(kitUpdates).toHaveLength(0)
+    const missing = fakeClient({ set: null })
+    await expect(selectReferenceSetAsStyle(missing.client, WS, SET)).rejects.toMatchObject({ status: 404 })
   })
 })

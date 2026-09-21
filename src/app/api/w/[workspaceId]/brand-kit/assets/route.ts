@@ -11,14 +11,12 @@ import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
 import { dropStyleReferences, restoreVisualIdentity, roleLabel, StyleReferenceConflictError } from '@/lib/ingest/style-reference-roles'
 import {
   appendReferenceSetItem,
-  deriveReferenceSetSelection,
   restoreSwitchedOffPictures,
   isUuid,
   loadReferenceSet,
   loadReferenceSets,
-  loadUsableByAssetId,
-  MAX_REFERENCE_SET_SLIDES,
   ReferenceSetError,
+  selectReferenceSetAsStyle,
 } from '@/lib/brand/reference-sets'
 import { MAX_AVATAR_SIZE, ALLOWED_AVATAR_TYPES } from '@/types/brand-kit'
 
@@ -1056,64 +1054,19 @@ export async function PATCH(
       if (!isUuid(setId)) {
         return NextResponse.json({ error: 'style_reference_set_id must be the id of a reference set' }, { status: 400 })
       }
-      const set = await loadReferenceSet(client, workspaceId, setId)
-      if (!set) return NextResponse.json({ error: 'Set not found' }, { status: 404 })
-      const usable = await loadUsableByAssetId(client, workspaceId, set.items.map((item) => item.assetId))
-      const selection = deriveReferenceSetSelection(set, usable)
-      if (selection.assetIds.length === 0) {
-        return NextResponse.json(
-          { error: 'This set has no slide that can be a style — switch at least one on' },
-          { status: 400 },
-        )
-      }
-      if (selection.assetIds.length > MAX_REFERENCE_SET_SLIDES) {
-        return NextResponse.json(
-          { error: `A style can use at most ${MAX_REFERENCE_SET_SLIDES} slides — switch some off` },
-          { status: 400 },
-        )
-      }
-      const { data: kit, error: kitError } = await client
-        .from('brand_kits')
-        .select('id, visual_identity')
-        .eq('client_workspace_id', workspaceId)
-        .maybeSingle()
-      if (kitError || !kit) {
-        return NextResponse.json({ error: 'Brand kit not found' }, { status: 404 })
-      }
-      const currentIdentity =
-        (kit as { visual_identity?: Record<string, unknown> | null }).visual_identity ?? {}
-      const {
-        carousel_style_profile: _staleProfile,
-        style_reference_assignments: _staleAssignments,
-        ...identityWithoutProfile
-      } = currentIdentity
-      const { data: storedRows, error: updateError } = await client
-        .from('brand_kits')
-        .update({
-          visual_identity: {
-            ...identityWithoutProfile,
-            style_reference_asset_ids: selection.assetIds,
-            style_reference_slide_count: selection.slideCount,
-            style_reference_complete: true,
-            style_reference_kind: 'reference_set',
-            style_reference_assignments: selection.assignments,
-            style_reference_set_id: set.id,
-            style_reference_set_name: set.name,
-          },
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', (kit as { id: string }).id)
-        .select('visual_identity')
-      if (updateError) {
+      let selected: Awaited<ReturnType<typeof selectReferenceSetAsStyle>>
+      try {
+        selected = await selectReferenceSetAsStyle(client, workspaceId, setId)
+      } catch (error) {
+        if (error instanceof ReferenceSetError) return NextResponse.json({ error: error.message }, { status: error.status })
+        console.error('[brand-kit/assets] could not select the set as the style:', (error as Error).message)
         return NextResponse.json({ error: 'Failed to save style references' }, { status: 500 })
       }
-      const stored = ((storedRows ?? []) as Array<{ visual_identity?: Record<string, unknown> | null }>)[0]?.visual_identity ?? {}
-      const storedIds = Array.isArray(stored.style_reference_asset_ids) ? (stored.style_reference_asset_ids as string[]) : []
-      const switchedOffNow = selection.assetIds.filter((id) => !storedIds.includes(id))
+      const { stored, selection, switchedOffNow } = selected
       return NextResponse.json({
         success: true,
         ...(switchedOffNow.length > 0 ? { switched_off_asset_ids: switchedOffNow } : {}),
-        style_reference_asset_ids: storedIds,
+        style_reference_asset_ids: Array.isArray(stored.style_reference_asset_ids) ? stored.style_reference_asset_ids : [],
         style_reference_slide_count: stored.style_reference_slide_count ?? null,
         style_reference_complete: stored.style_reference_complete ?? false,
         style_reference_kind: stored.style_reference_kind ?? null,

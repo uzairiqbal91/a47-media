@@ -208,6 +208,69 @@ export async function loadUsableByAssetId(
   return new Map(((data ?? []) as Array<{ id: string; is_usable: boolean | null }>).map((row) => [row.id, row.is_usable]))
 }
 
+/**
+ * ENG-785 — make a set the kit's chosen style. The caller names the set; everything else (ids in
+ * position order, Cover / Ending / content roles, count) is derived from the set's rows here AND
+ * again by the database on the write (migration 20260922_01), so what is stored is what every
+ * later read finds. Returns what was stored plus the roles nobody holds.
+ */
+export async function selectReferenceSetAsStyle(
+  client: SupabaseClient,
+  workspaceId: string,
+  setId: string,
+): Promise<{
+  stored: Record<string, unknown>
+  selection: ReferenceSetSelection
+  set: ReferenceSet
+  /** Slides the database left out because their picture went off between the read and the write. */
+  switchedOffNow: string[]
+}> {
+  const set = await loadReferenceSet(client, workspaceId, setId)
+  if (!set) throw new ReferenceSetError('Set not found', 404)
+  const usable = await loadUsableByAssetId(client, workspaceId, set.items.map((item) => item.assetId))
+  const selection = deriveReferenceSetSelection(set, usable)
+  if (selection.assetIds.length === 0) {
+    throw new ReferenceSetError('This set has no slide that can be a style — switch at least one on', 400)
+  }
+  if (selection.assetIds.length > MAX_REFERENCE_SET_SLIDES) {
+    throw new ReferenceSetError(`A style can use at most ${MAX_REFERENCE_SET_SLIDES} slides — switch some off`, 400)
+  }
+  const { data: kit, error: kitError } = await client
+    .from('brand_kits')
+    .select('id, visual_identity')
+    .eq('client_workspace_id', workspaceId)
+    .maybeSingle()
+  if (kitError || !kit) throw new ReferenceSetError('Brand kit not found', 404)
+  const currentIdentity = (kit as { visual_identity?: Record<string, unknown> | null }).visual_identity ?? {}
+  // A profile describes ONE selection; the previous one's goes with it.
+  const {
+    carousel_style_profile: _staleProfile,
+    style_reference_assignments: _staleAssignments,
+    ...identityWithoutProfile
+  } = currentIdentity
+  const { data: storedRows, error: updateError } = await client
+    .from('brand_kits')
+    .update({
+      visual_identity: {
+        ...identityWithoutProfile,
+        style_reference_asset_ids: selection.assetIds,
+        style_reference_slide_count: selection.slideCount,
+        style_reference_complete: true,
+        style_reference_kind: 'reference_set',
+        style_reference_assignments: selection.assignments,
+        style_reference_set_id: set.id,
+        style_reference_set_name: set.name,
+      },
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', (kit as { id: string }).id)
+    .select('visual_identity')
+  if (updateError) throw new Error(`reference sets: could not save the style: ${updateError.message}`)
+  const stored = ((storedRows ?? []) as Array<{ visual_identity?: Record<string, unknown> | null }>)[0]?.visual_identity ?? {}
+  const storedIds = Array.isArray(stored.style_reference_asset_ids) ? (stored.style_reference_asset_ids as string[]) : []
+  return { stored, selection, set, switchedOffNow: selection.assetIds.filter((id) => !storedIds.includes(id)) }
+}
+
 export class ReferenceSetError extends Error {
   constructor(message: string, readonly status: 400 | 404 | 409) {
     super(message)
@@ -309,7 +372,7 @@ export async function findReferenceSetByPostUrl(
  */
 export async function materialiseCarouselSet(
   client: SupabaseClient,
-  input: { workspaceId: string; brandKitId: string; ingestRunId: string; postKey: string; name?: string },
+  input: { workspaceId: string; brandKitId: string; ingestRunId: string; postKey: string; name?: string; origin?: ReferenceSetOrigin },
 ): Promise<{ set: ReferenceSet; created: boolean; restoredAssetIds: string[] }> {
   const { data: occurrenceRows, error } = await client
     .from('brand_kit_asset_sources')
@@ -346,7 +409,7 @@ export async function materialiseCarouselSet(
     workspaceId: input.workspaceId,
     brandKitId: input.brandKitId,
     name: input.name ?? carouselSetName(occurrences[0].source_timestamp, postUrl),
-    origin: 'instagram_carousel',
+    origin: input.origin ?? 'instagram_carousel',
     assetIds: present.slice(0, MAX_REFERENCE_SET_SLIDES),
     sourcePostUrl: postUrl,
     ingestRunId: input.ingestRunId,

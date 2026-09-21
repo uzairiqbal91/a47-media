@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { toast } from 'sonner'
 import { carouselStyleReferenceIds } from '@/lib/content/carousel-style-selection'
-import { Loader2, Instagram, Upload, Trash2, Eye, EyeOff, ImageIcon, ChevronRight, Check, LayoutGrid } from 'lucide-react'
+import { Loader2, Instagram, Upload, Trash2, Eye, EyeOff, ImageIcon, ChevronRight, Check, LayoutGrid, Link2 } from 'lucide-react'
 import { ReferenceSetCard, type ReferenceSetTile } from './ReferenceSetCard'
 import type { ReferenceSet, ReferenceSetItemRole } from '@/lib/brand/reference-sets'
 import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
@@ -136,6 +136,8 @@ interface VisualIdentity {
 // source-type agnostic and Basics starts the run through the same ingest endpoint.
 const SOURCES = [
   { id: 'instagram' as const, label: 'Instagram', Icon: Instagram, placeholder: '@handle or instagram.com/handle' },
+  // ENG-787 — one post (a photo or a carousel) becomes a set and the chosen style at once.
+  { id: 'instagram_post' as const, label: 'Post link', Icon: Link2, placeholder: 'instagram.com/p/… — one photo or carousel post' },
 ]
 
 const STALE_RUN_AFTER_MS = 6 * 60 * 1000
@@ -153,6 +155,10 @@ function runLabel(r: IngestRun, now = Date.now()): { text: string; tone: 'busy' 
       return { text: `Scraping ${r.source_type} "${r.source_ref}"…`, tone: 'busy' }
     case 'completed':
       {
+        if (r.source_type === 'instagram_post') {
+          const saved = (r.image_mirrored_count ?? 0) + (r.image_reused_count ?? 0)
+          return { text: `instagram post ${r.source_ref} — ${saved} slide${saved === 1 ? '' : 's'} saved`, tone: 'ok' }
+        }
         if (r.source_type === 'website') {
           const count = r.item_count ?? 0
           return {
@@ -181,9 +187,11 @@ function runLabel(r: IngestRun, now = Date.now()): { text: string; tone: 'busy' 
       }
     case 'failed':
       return {
-        text: `${r.source_type} "${r.source_ref}" — ${
+        text: `${r.source_type === 'instagram_post' ? 'instagram post' : r.source_type} "${r.source_ref}" — ${
           r.source_type === 'website'
             ? 'could not read its public HTML and stylesheets'
+            : r.failure_reason === 'not_a_photo_post'
+            ? 'that post is a video, not a photo or carousel'
             : r.failure_reason === 'private_or_unavailable'
             ? r.source_type === 'youtube'
               // A /channel/UC… URL frequently returns nothing from the scraper even for a public
@@ -200,7 +208,7 @@ function runLabel(r: IngestRun, now = Date.now()): { text: string; tone: 'busy' 
 }
 
 export function BrandSources({ workspaceId }: { workspaceId: string }) {
-  const [sourceType, setSourceType] = useState<'instagram' | 'website'>('instagram')
+  const [sourceType, setSourceType] = useState<'instagram' | 'instagram_post' | 'website'>('instagram')
   const [sourceRef, setSourceRef] = useState('')
   const [triggering, setTriggering] = useState(false)
   const [uploading, setUploading] = useState(false)
@@ -344,7 +352,40 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
-        toast.error(data.error || 'Could not start the scrape')
+        toast.error(data.error || (sourceType === 'instagram_post' ? 'Could not read that post' : 'Could not start the scrape'))
+        return
+      }
+      if (sourceType === 'instagram_post') {
+        // ENG-787 — the post was read in the request: its slides are a set and the chosen style.
+        // The layout read starts now, as it does after any style selection.
+        const set = data.set as ReferenceSet | undefined
+        if (set) {
+          replaceSet(set)
+          const slides = set.items.length
+          const fromVideo = typeof data.videoCoverCount === 'number' ? data.videoCoverCount : 0
+          const missing = Array.isArray(data.missingRoles) ? (data.missingRoles as string[]) : []
+          toast.success(
+            data.reused
+              ? `That post is already the set "${set.name}" — selected as your style again, nothing new was pulled`
+              : `${slides} slide${slides === 1 ? '' : 's'} saved${fromVideo > 0 ? `, ${fromVideo} from ${fromVideo === 1 ? 'a video cover' : 'video covers'}` : ''}. Selected as your style.`
+                + (missing.length > 0 ? ` No ${missing.map((role) => (role === 'cover' ? 'Cover' : 'Ending')).join(' or ')} yet — pick one on the set card.` : ''),
+          )
+        }
+        setSourceRef('')
+        await refresh()
+        setStyleAnalysisState({ status: 'analysing', message: 'Analysing words, layout, fonts, and image positions…' })
+        try {
+          const analysisRes = await fetch(`/api/w/${workspaceId}/brand-kit/style-analysis`, { method: 'POST' })
+          const analysisData = await analysisRes.json().catch(() => ({}))
+          if (!analysisRes.ok || analysisData.status !== 'ready') {
+            setStyleAnalysisState({ status: 'ready', message: 'Style ready for AI generation. Editable layout analysis failed; raw generation is unaffected.' })
+          } else {
+            setIdentity((current) => ({ ...(current ?? {}), carousel_style_profile: analysisData.profile }))
+            setStyleAnalysisState({ status: 'ready', message: 'Style ready — layout analysed.' })
+          }
+        } catch {
+          setStyleAnalysisState({ status: 'ready', message: 'Style ready for AI generation. Editable layout analysis could not start.' })
+        }
         return
       }
       if (data.alreadyRunning) {
@@ -1220,7 +1261,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       const g = build(
         source.key,
         label,
-        `${source.sourceType === 'instagram' ? 'Instagram' : source.sourceType === 'website' ? 'website' : source.sourceType} · read ${when}`,
+        `${source.sourceType === 'instagram' ? 'Instagram' : source.sourceType === 'instagram_post' ? 'Instagram post' : source.sourceType === 'website' ? 'website' : source.sourceType} · read ${when}`,
         'source',
         source,
         new Set(source.assetIds),

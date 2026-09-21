@@ -45,7 +45,7 @@ export interface MirrorInput {
   sourceUrl: string
   kind?: 'image' | 'logo' | 'video_thumbnail'
   caption?: string | null
-  sourceType?: 'instagram' | 'youtube' | 'website'
+  sourceType?: 'instagram' | 'instagram_post' | 'youtube' | 'website'
   sourcePostUrl?: string | null
   sourcePostKey?: string | null
   sourceTimestamp?: string | null

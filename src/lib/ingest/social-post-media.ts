@@ -269,6 +269,36 @@ export function isInstagramPhotoPostUrl(url: string): boolean {
   }
 }
 
+/**
+ * ENG-787 — an Instagram REEL / IGTV link (`/reel/`, `/reels/`, `/tv/`, `/share/reel/`, or the
+ * owner-prefixed `/<handle>/reel/`). Refused as a style before anything is paid for: a reel is a
+ * video, and a video is not a carousel style.
+ */
+export function isInstagramReelUrl(url: string): boolean {
+  try {
+    const u = new URL(url)
+    if (!/(^|\.)instagram\.com$/.test(u.hostname.toLowerCase())) return false
+    const segments = u.pathname.split('/').filter(Boolean).map((segment) => segment.toLowerCase())
+    if (['reel', 'reels', 'tv'].includes(segments[0] ?? '')) return true
+    if (segments[0] === 'share' && ['reel', 'reels', 'tv'].includes(segments[1] ?? '')) return true
+    return segments.length >= 3 && ['reel', 'reels', 'tv'].includes(segments[1])
+  } catch {
+    return false
+  }
+}
+
+/** `https://www.instagram.com/p/<code>/` — one spelling for a post link, whatever was pasted. */
+export function canonicalInstagramPostUrl(url: string): string | null {
+  try {
+    const u = new URL(/^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`)
+    if (!/(^|\.)instagram\.com$/.test(u.hostname.toLowerCase())) return null
+    const match = /^\/(?:[^/]+\/)?p\/([^/?#]+)/.exec(u.pathname)
+    return match ? `https://www.instagram.com/p/${match[1]}/` : null
+  } catch {
+    return null
+  }
+}
+
 /** True for a social POST url we can attempt to resolve: Instagram (KTD22), Threads (ENG-774), Facebook (ENG-773). */
 export function isResolvableSocialPost(url: string): boolean {
   if (!isSocialHost(url)) return false

@@ -24,7 +24,7 @@ vi.mock('@/lib/ingest/mirror-images', async (orig) => {
 })
 const lib = vi.hoisted(() => ({
   loadReferenceSet: vi.fn(),
-  loadUsableByAssetId: vi.fn(),
+  selectReferenceSetAsStyle: vi.fn(),
   appendReferenceSetItem: vi.fn(),
   restoreSwitchedOffPictures: vi.fn(),
 }))
@@ -85,73 +85,71 @@ function actorWith(client: unknown) {
 }
 
 describe('PATCH { style_reference_set_id } — the set is the style', () => {
-  it('derives ids, roles and count from the set: enabled + usable slides in position order', async () => {
-    const { client, kitUpdates } = kitClient({ palette: ['#000'], carousel_style_profile: { stale: true }, style_reference_assignments: [{ asset_id: 'old', slide_class: 'cover' }] })
+  // The derivation itself (enabled + usable slides in position order, roles, missing roles) lives
+  // in `selectReferenceSetAsStyle` and is pinned in `src/lib/brand/__tests__/reference-sets.test.ts`;
+  // here the route's own job is pinned: the id check, the answer's shape, and the refusals' status.
+  it('answers with what was stored plus the roles nobody holds', async () => {
+    const { client } = kitClient()
     actorWith(client)
-    lib.loadReferenceSet.mockResolvedValue(aSet)
-    lib.loadUsableByAssetId.mockResolvedValue(new Map([[A, null], [B, true], [C, true], [D, null]]))
+    lib.selectReferenceSetAsStyle.mockResolvedValue({
+      set: aSet,
+      selection: { assetIds: [A, B, D], assignments: [], slideCount: 3, missingRoles: [] },
+      stored: {
+        style_reference_kind: 'reference_set',
+        style_reference_asset_ids: [A, B, D],
+        style_reference_slide_count: 3,
+        style_reference_complete: true,
+        style_reference_assignments: [
+          { asset_id: A, slide_class: 'cover' },
+          { asset_id: B, slide_class: 'content' },
+          { asset_id: D, slide_class: 'closing' },
+        ],
+        style_reference_set_id: SET,
+        style_reference_set_name: 'Upload 22 Sep',
+      },
+      switchedOffNow: [],
+    })
 
     const res = await PATCH(req({ style_reference_set_id: SET }), { params })
     expect(res.status).toBe(200)
-    const body = await res.json()
-    expect(body).toMatchObject({
+    expect(await res.json()).toMatchObject({
       success: true,
       style_reference_kind: 'reference_set',
       style_reference_asset_ids: [A, B, D],
       style_reference_slide_count: 3,
       style_reference_complete: true,
-      style_reference_assignments: [
-        { asset_id: A, slide_class: 'cover' },
-        { asset_id: B, slide_class: 'content' },
-        { asset_id: D, slide_class: 'closing' },
-      ],
       style_reference_set_id: SET,
       style_reference_set_name: 'Upload 22 Sep',
       missing_roles: [],
     })
-    const written = kitUpdates[0].visual_identity as Record<string, unknown>
-    expect(written.palette).toEqual(['#000'])
-    expect('carousel_style_profile' in written).toBe(false)
-    expect(lib.loadReferenceSet).toHaveBeenCalledWith(client, WS, SET)
+    expect(lib.selectReferenceSetAsStyle).toHaveBeenCalledWith(client, WS, SET)
   })
 
-  it('a picture switched off for AI is left out of the selection even though its slide is on', async () => {
+  it('names the roles nobody holds and the slides the database left out', async () => {
     const { client } = kitClient()
     actorWith(client)
-    lib.loadReferenceSet.mockResolvedValue(aSet)
-    lib.loadUsableByAssetId.mockResolvedValue(new Map([[A, false], [B, true], [C, true], [D, null]]))
+    lib.selectReferenceSetAsStyle.mockResolvedValue({
+      set: aSet,
+      selection: { assetIds: [A, B], assignments: [], slideCount: 2, missingRoles: ['cover', 'closing'] },
+      stored: { style_reference_asset_ids: [B] },
+      switchedOffNow: [A],
+    })
     const body = await (await PATCH(req({ style_reference_set_id: SET }), { params })).json()
-    expect(body.style_reference_asset_ids).toEqual([B, D])
-    expect(body.missing_roles).toEqual(['cover'])
+    expect(body.missing_roles).toEqual(['cover', 'closing'])
+    expect(body.switched_off_asset_ids).toEqual([A])
+    expect(body.style_reference_asset_ids).toEqual([B])
   })
 
-  it('names the roles nobody holds so the screen can warn — Cover and Ending are optional', async () => {
+  it('a library refusal keeps its status and message; a malformed id never reaches the library', async () => {
     const { client } = kitClient()
     actorWith(client)
-    lib.loadReferenceSet.mockResolvedValue({ ...aSet, items: [item(A, 0), item(B, 1)] })
-    lib.loadUsableByAssetId.mockResolvedValue(new Map([[A, null], [B, null]]))
-    const res = await PATCH(req({ style_reference_set_id: SET }), { params })
-    expect(res.status).toBe(200)
-    expect((await res.json()).missing_roles).toEqual(['cover', 'closing'])
-  })
-
-  it('a set with nothing switched on is refused and nothing is written', async () => {
-    const { client, kitUpdates } = kitClient()
-    actorWith(client)
-    lib.loadReferenceSet.mockResolvedValue({ ...aSet, items: [item(A, 0, null, false)] })
-    lib.loadUsableByAssetId.mockResolvedValue(new Map([[A, null]]))
-    const res = await PATCH(req({ style_reference_set_id: SET }), { params })
-    expect(res.status).toBe(400)
-    expect(kitUpdates).toHaveLength(0)
-  })
-
-  it('a set from another workspace, or a malformed id, is refused before the kit is read', async () => {
-    const { client, kitUpdates } = kitClient()
-    actorWith(client)
-    lib.loadReferenceSet.mockResolvedValue(null)
+    lib.selectReferenceSetAsStyle.mockRejectedValue(new ReferenceSetError('Set not found', 404))
     expect((await PATCH(req({ style_reference_set_id: SET }), { params })).status).toBe(404)
+    lib.selectReferenceSetAsStyle.mockRejectedValue(new ReferenceSetError('This set has no slide that can be a style — switch at least one on', 400))
+    expect((await PATCH(req({ style_reference_set_id: SET }), { params })).status).toBe(400)
+    lib.selectReferenceSetAsStyle.mockClear()
     expect((await PATCH(req({ style_reference_set_id: 'nope' }), { params })).status).toBe(400)
-    expect(kitUpdates).toHaveLength(0)
+    expect(lib.selectReferenceSetAsStyle).not.toHaveBeenCalled()
   })
 
   it('the flat-list body cannot claim the set kind — the server derives that kind, never accepts it', async () => {
@@ -165,6 +163,7 @@ describe('PATCH { style_reference_set_id } — the set is the style', () => {
     }), { params })
     expect(res.status).toBe(400)
     expect(kitUpdates).toHaveLength(0)
+    expect(lib.selectReferenceSetAsStyle).not.toHaveBeenCalled()
   })
 })
 
