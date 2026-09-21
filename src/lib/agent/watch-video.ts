@@ -76,7 +76,8 @@ export const MAX_YOUTUBE_SECONDS = 150 * 60
  * therefore always cut, silently, at word 1,300 — the audit measured the model's cap and never saw
  * this one because it sat behind it. The instruction now asks for a transcript that FITS (about a
  * thousand words, condensed with timestamps when the speech is longer), and a reply that still
- * overruns is cut here at a sentence end and marked partial rather than cut silently downstream.
+ * overruns is cut here at a sentence end and marked partial rather than cut downstream (which
+ * since ENG-789 at least names its cut with a visible marker).
  */
 export const TRANSCRIPT_MAX_CHARS = 7_600
 /** The word budget the instruction states. ~6k characters, under {@link TRANSCRIPT_MAX_CHARS}. */

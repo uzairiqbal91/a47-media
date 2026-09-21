@@ -480,9 +480,35 @@ function safeValue(schema: z.ZodTypeAny): SafeShape {
   return { projection: schema, strict: schema }
 }
 
+/**
+ * ENG-789 — the marker a clipped string ends with, so the model can SAY a field was cut instead of
+ * describing text it never saw. `max` is the budget the field was clipped to.
+ */
+export function clipMarker(max: number): string {
+  return ` … [cut at ${max.toLocaleString('en-US')} characters]`
+}
+
+/**
+ * ENG-789 — clip `value` to `max` characters and NAME the cut.
+ *
+ * Every string in a tool result was `slice`d to its budget in silence; a `watch_video` transcript
+ * over ~10 minutes of speech was always cut at word 1,300 and the model narrated the rest from
+ * memory (the 2026-09-21 audit measured the vendor's cap and never saw this one behind it). The
+ * marker sits INSIDE the budget, so the strict twin (`.max(max)`) and the durable ledger's own
+ * 8,000-per-string ceiling (`safe-effect-result.ts`) accept the clipped value unchanged. A budget
+ * too small to hold both the marker and at least as much text again (labels, ids, enum-like
+ * strings) keeps the bare slice — a 40-character label that is mostly marker names nothing.
+ */
+export function clipString(value: string, max: number): string {
+  if (value.length <= max) return value
+  const marker = clipMarker(max)
+  if (marker.length * 2 > max) return value.slice(0, max)
+  return value.slice(0, max - marker.length) + marker
+}
+
 function safeString(max: number, min = 0): SafeShape {
   return {
-    projection: z.string().min(min).transform((value) => value.slice(0, max)),
+    projection: z.string().min(min).transform((value) => clipString(value, max)),
     strict: z.string().min(min).max(max),
   }
 }
