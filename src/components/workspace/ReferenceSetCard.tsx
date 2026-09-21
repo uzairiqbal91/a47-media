@@ -132,8 +132,10 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
       data-testid={`reference-set-${set.id}`}
       aria-busy={busy}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+      {/* Stacks on a phone (the name row, then the buttons); one row from `sm` up. A single
+          flex-wrap row let the name shrink to nothing under the buttons at 390px. */}
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           {renaming ? (
             <Input
               autoFocus
@@ -161,12 +163,12 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
               <Pencil className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
             </button>
           )}
-          <span className="shrink-0 font-sans text-[11px] text-muted-foreground">
+          <span className="whitespace-nowrap font-sans text-[11px] text-muted-foreground">
             {ORIGIN_LABEL[set.origin]} · {items.length} slide{items.length === 1 ? '' : 's'}
             {liveCount < items.length ? ` · ${items.length - liveCount} off` : ''}
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             variant={selected ? 'secondary' : 'outline'}
