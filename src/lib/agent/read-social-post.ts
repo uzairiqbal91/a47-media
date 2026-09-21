@@ -22,7 +22,7 @@
  * Node-only (the X adapter fetches through `safeFetch`). Reached from `agent-tools.ts`, never from
  * the workflow-safe registry.
  */
-import { fetchXPost, fetchXThread, isXArticle, isXHost, threadText, xStatusId } from '@/lib/ai/x-post'
+import { fetchXPost, fetchXThread, isXArticle, isXHost, threadCacheFor, threadText, xStatusId, type XThreadCache } from '@/lib/ai/x-post'
 import { fetchThreadsPost, isThreadsHost, threadsPostRef } from '@/lib/ai/threads-post'
 
 export interface ReadSocialPostData {
@@ -57,7 +57,11 @@ const NOTE =
 /** Every platform this tool reads today, named so a refusal can say what to do instead. */
 export const READ_SOCIAL_POST_PLATFORMS = ['X (x.com / twitter.com) posts', 'Threads (threads.com) posts'] as const
 
-export async function executeReadSocialPost(args: Record<string, unknown>): Promise<ReadSocialPostResult> {
+export async function executeReadSocialPost(
+  args: Record<string, unknown>,
+  /** ENG-792 — the turn's URL state, whose thread cache the research read shares. */
+  turnUrls?: { xThreads?: XThreadCache } | null,
+): Promise<ReadSocialPostResult> {
   const raw = typeof args.url === 'string' ? args.url.trim() : ''
   let parsed: URL
   try {
@@ -136,7 +140,7 @@ export async function executeReadSocialPost(args: Record<string, unknown>): Prom
   const { post } = result
   // ENG-776 — the author's own follow-ups, numbered, read from the conversation through the
   // bounded Apify actor; on any failure the single tweet, exactly as before.
-  const thread = await fetchXThread(post)
+  const thread = await fetchXThread(post, { cache: threadCacheFor(turnUrls) })
   return {
     success: true,
     data: {

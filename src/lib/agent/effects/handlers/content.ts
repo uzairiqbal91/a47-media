@@ -22,6 +22,7 @@ import { readWorkspaceResearchPosture } from '@/lib/clients/lens-writer-constrai
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
 import { createOperatorVideoReader } from '@/lib/agent/operator-video-source'
+import { threadCacheFor } from '@/lib/ai/x-post'
 import { isSourceClass } from '@/lib/content/sources'
 import { MAX_CITED_SOURCES } from '@/lib/content/source-budget'
 import {
@@ -1615,6 +1616,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           // saved after this handler returns, so the increment persists for the rest of the turn.
           turnUrls: turnState.urls,
         }),
+        // ENG-792 — the same cache `read_social_post` fills; saved with `turnState` after this handler.
+        threadCache: threadCacheFor(turnState.urls),
       })
       if (!result.ok) {
         // ENG-714 — only a failure ABOUT the link marks it refused (the inline rule). An outage or a

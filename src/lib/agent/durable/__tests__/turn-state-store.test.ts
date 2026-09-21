@@ -225,3 +225,33 @@ describe('persisted turn state — the recency window (ENG-335 U2)', () => {
     expect(state.effectiveDays).toBeNull()
   })
 })
+
+describe('persisted turn state — the X thread cache (ENG-792)', () => {
+  const THREAD = {
+    tweets: [
+      { id: '2100306604344132055', text: 'This starry view…', createdAt: 'Wed Sep 16 19:31:30 +0000 2026', outboundLinks: ['https://science.nasa.gov/webb-brown-dwarfs'] },
+      { id: '2100306607850561752', text: 'Brown dwarfs are sometimes called "failed stars."', createdAt: null, outboundLinks: [] },
+    ],
+    truncated: false,
+    dropped: 0,
+    lookup: 'ok' as const,
+  }
+
+  it('round-trips a thread read this turn, so the research read after read_social_post finds it', async () => {
+    const { client } = taskClient({})
+    await saveAgentTurnState(client, TASK_ID, WORKSPACE_ID, {
+      ...freshState(),
+      urls: { urls: [], xThreads: { '2100306604344132055': THREAD } },
+    })
+    const loaded = await loadAgentTurnState(client, TASK_ID, WORKSPACE_ID)
+    expect(loaded.urls.xThreads).toEqual({ '2100306604344132055': THREAD })
+  })
+
+  it('a row persisted without the cache still loads, and the context carries the same urls object', async () => {
+    const { client } = taskClient({ turnState: { urls: { urls: [] }, research: { outcome: null } } })
+    const loaded = await loadAgentTurnState(client, TASK_ID, WORKSPACE_ID)
+    expect(loaded.urls.xThreads).toBeUndefined()
+    const context = agentToolContextFromTurnState(TASK_ID, loaded)
+    expect(context.urls).toBe(loaded.urls)
+  })
+})

@@ -376,15 +376,51 @@ export function assembleThread(
 }
 
 /**
+ * ENG-792 — threads already read THIS TURN, keyed on the head tweet id.
+ *
+ * "Make me a carousel based on this thread" has the model call `read_social_post` first (free)
+ * and then `research_topic` with the same URL pinned, whose operator read calls {@link fetchXThread}
+ * again: two identical actor runs, ~$0.024 and ~10 s each, for one thread. The cache lives on the
+ * turn's persisted URL state (`TurnUrlState.xThreads`), which every tool step loads and saves, so
+ * the second read reuses the first's rows whichever runtime served it. Only a lookup that READ the
+ * conversation is kept; a failed one is retried. Bounded at {@link X_THREAD_CACHE_MAX} entries.
+ */
+export type XThreadCache = Record<string, XThread>
+export const X_THREAD_CACHE_MAX = 5
+
+/** The turn's thread cache, created on first use; `undefined` for a caller with no turn state. */
+export function threadCacheFor(holder: { xThreads?: XThreadCache } | null | undefined): XThreadCache | undefined {
+  if (!holder) return undefined
+  holder.xThreads ??= {}
+  return holder.xThreads
+}
+
+function rememberThread(cache: XThreadCache, id: string, thread: XThread): void {
+  const keys = Object.keys(cache)
+  for (let i = 0; keys.length - i >= X_THREAD_CACHE_MAX; i++) delete cache[keys[i]]
+  cache[id] = thread
+}
+
+/**
  * Read the conversation under `post` through the Apify actor and rebuild the author's thread.
  * Never throws; on any failure the thread is the head tweet alone — the pre-ENG-776 read, not a
- * refusal. `sink` records the run's cost on the workspace ledger when the caller has one.
+ * refusal. `sink` records the run's cost on the workspace ledger when the caller has one. `cache`
+ * (ENG-792) is the turn's {@link XThreadCache}: a thread read earlier this turn is returned from it
+ * without a second actor run.
  */
-export async function fetchXThread(post: XPost, opts: { signal?: AbortSignal; sink?: CostSink } = {}): Promise<XThread> {
+export async function fetchXThread(
+  post: XPost,
+  opts: { signal?: AbortSignal; sink?: CostSink; cache?: XThreadCache } = {},
+): Promise<XThread> {
   const id = xStatusId(post.statusUrl)
   const head: XThreadTweet = { id: id ?? '', text: post.text, createdAt: post.createdAt, outboundLinks: post.outboundLinks }
   const single = (lookup: XThreadLookup): XThread => ({ tweets: [head], truncated: false, dropped: 0, lookup })
   if (!id || !post.authorHandle) return single('not_attempted')
+  const cached = id && opts.cache ? opts.cache[id] : undefined
+  if (cached) {
+    console.info(`[x-thread] @${post.authorHandle} conversation ${id} reused from this turn's cache (${cached.tweets.length} tweets)`)
+    return cached
+  }
   if (!hasApifyToken()) return single('not_attempted')
   // Every fail-open path SAYS WHY (ENG-776 fix 1). The first staging run fell back to the single
   // tweet in silence; the cause was only found by re-probing from a laptop. A fallback nobody can
@@ -415,12 +451,15 @@ export async function fetchXThread(post: XPost, opts: { signal?: AbortSignal; si
   const conversation = parseConversationItems(items)
   if (conversation.tweets.length === 0) {
     console.warn(`[x-thread] @${post.authorHandle} conversation ${id} came back empty (${items.length} rows, $${run.costUsd ?? '?'})`)
-    return { ...single('ok') }
+    const empty = single('ok')
+    if (opts.cache) rememberThread(opts.cache, id, empty)
+    return empty
   }
   const thread = assembleThread(head, post.authorHandle, conversation)
   if (thread.tweets.length === 1) {
     console.warn(`[x-thread] @${post.authorHandle} conversation (${conversation.tweets.length} rows) has no self-reply to ${id}`)
   }
+  if (opts.cache) rememberThread(opts.cache, id, thread)
   return thread
 }
 

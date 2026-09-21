@@ -22,6 +22,22 @@ const persistedTurnStateSchema = z.strictObject({
     // below: an undeclared key fails the save and a rejected load wipes the turn. Optional so a row
     // persisted before the field existed still loads. Counts `watch_video` charges this turn.
     watchVideoCalls: z.number().int().min(0).max(1_000).optional(),
+    // ENG-792 — declared HERE in the change that first writes it (same reason as above). X threads
+    // read this turn, keyed on the head tweet id; bounded like the thread itself is.
+    xThreads: z.record(
+      z.string().regex(/^\d{1,25}$/),
+      z.strictObject({
+        tweets: z.array(z.strictObject({
+          id: z.string().max(25),
+          text: z.string().max(10_000),
+          createdAt: z.string().max(100).nullable(),
+          outboundLinks: z.array(z.string().max(4_000)).max(100),
+        })).max(30),
+        truncated: z.boolean(),
+        dropped: z.number().int().min(0).max(10_000),
+        lookup: z.enum(['ok', 'throttled', 'failed', 'not_attempted']),
+      }),
+    ).optional(),
   }),
   research: z.strictObject({
     outcome: z.enum(['factual', 'unverified']).nullable(),

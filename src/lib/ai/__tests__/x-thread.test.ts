@@ -39,9 +39,12 @@ import {
   threadText,
   MAX_THREAD_CHARS,
   MAX_THREAD_TWEETS,
+  threadCacheFor,
   X_THREAD_ACTOR,
+  X_THREAD_CACHE_MAX,
   X_THREAD_MAX_CHARGE_USD,
   type XPost,
+  type XThreadCache,
 } from '@/lib/ai/x-post'
 
 const ROWS = JSON.parse(readFileSync(join(process.cwd(), 'src/lib/ai/__tests__/fixtures/x-conversation-nasa.json'), 'utf8')) as unknown[]
@@ -176,5 +179,61 @@ describe('fetchXThread', () => {
     expect(thread2.tweets).toHaveLength(1)
     expect(thread2.lookup).toBe('not_attempted')
     expect(runActorBoundedMock).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * ENG-792 — "make a carousel from this thread" reads the same thread twice in one turn
+ * (`read_social_post`, then research's pinned read); the turn's cache makes the second read free.
+ */
+describe('fetchXThread — the per-turn cache (ENG-792)', () => {
+  it('the second read of the same head reuses the first\'s rows: ONE actor run, same thread', async () => {
+    const cache: XThreadCache = {}
+    const first = await fetchXThread(HEAD, { cache })
+    const second = await fetchXThread(HEAD, { cache })
+    expect(runActorBoundedMock).toHaveBeenCalledTimes(1)
+    expect(second).toEqual(first)
+    expect(second.tweets.map((t) => t.id)).toEqual([HEAD_ID, REPLY_ID])
+    expect(Object.keys(cache)).toEqual([HEAD_ID])
+  })
+
+  it('a failed lookup is NOT cached — the next read tries again', async () => {
+    const cache: XThreadCache = {}
+    runActorBoundedMock.mockImplementationOnce(async () => ({ ...RUN, status: 'FAILED', datasetId: null }))
+    const failed = await fetchXThread(HEAD, { cache })
+    expect(failed.lookup).toBe('failed')
+    expect(cache).toEqual({})
+    const ok = await fetchXThread(HEAD, { cache })
+    expect(ok.lookup).toBe('ok')
+    expect(runActorBoundedMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('an empty conversation (a real single tweet) is cached too, so it is not scraped twice', async () => {
+    const cache: XThreadCache = {}
+    fetchDatasetItemsMock.mockImplementation(async () => [])
+    await fetchXThread(HEAD, { cache })
+    await fetchXThread(HEAD, { cache })
+    expect(runActorBoundedMock).toHaveBeenCalledTimes(1)
+    expect(cache[HEAD_ID]?.lookup).toBe('ok')
+  })
+
+  it('is bounded: the oldest entry leaves when the cap is reached', async () => {
+    const cache: XThreadCache = {}
+    for (let n = 0; n <= X_THREAD_CACHE_MAX; n++) {
+      const id = `21003066043441${String(n).padStart(5, '0')}`
+      await fetchXThread({ ...HEAD, statusUrl: `https://x.com/NASA/status/${id}` }, { cache })
+    }
+    expect(Object.keys(cache)).toHaveLength(X_THREAD_CACHE_MAX)
+    expect(cache['2100306604344100000']).toBeUndefined()
+  })
+
+  it('threadCacheFor creates the cache on the turn state once and hands back the same object', () => {
+    const urls: { xThreads?: XThreadCache } = {}
+    const a = threadCacheFor(urls)
+    const b = threadCacheFor(urls)
+    expect(a).toBe(b)
+    expect(urls.xThreads).toBe(a)
+    expect(threadCacheFor(null)).toBeUndefined()
+    expect(threadCacheFor(undefined)).toBeUndefined()
   })
 })

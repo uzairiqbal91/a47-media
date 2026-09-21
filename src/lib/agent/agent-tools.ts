@@ -129,6 +129,7 @@ import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { downloadSlideParts, readCarouselSlides, type CarouselRead, type SlidePart } from './carousel-slide-read'
 import { watchVideoTarget } from './watch-video-run'
 import { executeReadSocialPost } from './read-social-post'
+import { threadCacheFor, type XThreadCache } from '@/lib/ai/x-post'
 import { createOperatorVideoReader } from './operator-video-source'
 import {
   rehostExternalImage,
@@ -261,6 +262,13 @@ export interface TurnUrlState {
   urls: TrackedUrl[]
   /** ENG-83 — `watch_video` charges this turn, against `MAX_WATCH_VIDEO_PER_TURN`. */
   watchVideoCalls?: number
+  /**
+   * ENG-792 — X threads read this turn, keyed on the head tweet id, so `read_social_post` and the
+   * research read of the same pinned URL run the tweet scraper once between them. Created on first
+   * use by `threadCacheFor`; declared in the persisted schema (`turn-state-store.ts`) or the save
+   * would reject it.
+   */
+  xThreads?: XThreadCache
 }
 
 /**
@@ -828,7 +836,7 @@ export async function executeAgentTool(
 
       case 'read_social_post':
         // ENG-775 — a free read, no actor-scoped effect: the post is context, never a source.
-        return await executeReadSocialPost(validatedArgs)
+        return await executeReadSocialPost(validatedArgs, context?.urls)
 
       case 'generate_full_pipeline':
         // ENG-334 — the ONE generation executor that never received the per-turn context, which is
@@ -1304,6 +1312,9 @@ async function executeResearchTopic(
       // can make many of them in one message.
       ...(context?.urls ? { turnUrls: context.urls } : {}),
     }),
+    // ENG-792 — the thread cache `read_social_post` fills, so a pinned X URL it already read this
+    // turn is not scraped a second time here.
+    ...(context?.urls ? { threadCache: threadCacheFor(context.urls) } : {}),
   })
   if (!result.ok) {
     // ENG-176 U6 — a pinned read that failed leaves its URL REFUSED for the whole turn, so no

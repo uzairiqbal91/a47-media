@@ -7,6 +7,7 @@ import {
   GROK_SEARCH_MODEL,
 } from '@/lib/ai'
 import { SMALL_JOB_MODEL } from '@/lib/ai/text-models'
+import type { XThreadCache } from '@/lib/ai/x-post'
 import { topicResearchSystemPrompt, topicSynthesisPrompt } from '@/lib/ai/search-prompts'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 import { looksLikeAbsenceReport, absenceReportMessage } from '@/lib/ai/absence-report'
@@ -1871,6 +1872,8 @@ export async function researchTopicToArticle(params: {
    * pipeline and the Studio search route pass none and are unchanged.
    */
   videoReader?: OperatorVideoReader
+  /** ENG-792 — the turn's X thread cache, threaded to the pinned read. Agent chat only. */
+  threadCache?: XThreadCache
 }): Promise<ResearchTopicResult> {
   // R12 — check the RAW argument, before `sanitizeForPrompt` slices it to 200 chars and could cut a
   // long URL's scheme out of view.
@@ -1995,6 +1998,7 @@ export async function researchTopicToArticle(params: {
       // ENG-568 — absent for every caller but agent chat, which is what keeps a pasted video a
       // refusal everywhere it has always been one.
       ...(params.videoReader ? { videoReader: params.videoReader } : {}),
+      ...(params.threadCache ? { threadCache: params.threadCache } : {}),
     }))
 
     // TERMINAL only for a URL the OPERATOR pasted (R14/R16/KTD3). No search substitute, no partial

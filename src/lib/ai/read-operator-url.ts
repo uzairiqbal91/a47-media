@@ -61,7 +61,7 @@ import {
 } from '@/lib/ai/verify-sources'
 import { PAID_SCAN_HEAD_CHARS } from '@/lib/ai/source-quality'
 import { EXCERPT_MAX_CHARS, MAX_PINNED_SOURCES } from '@/lib/content/source-budget'
-import { fetchXPost, fetchXThread, isXHost, isXArticle, threadText } from '@/lib/ai/x-post'
+import { fetchXPost, fetchXThread, isXHost, isXArticle, threadText, type XThreadCache } from '@/lib/ai/x-post'
 import { fetchThreadsPost, isThreadsHost } from '@/lib/ai/threads-post'
 import { isSocialHost } from '@/lib/net/social-hosts'
 import type { WebSource } from '@/lib/ai/research-topic'
@@ -225,6 +225,11 @@ export interface ReadOperatorUrlOptions {
    * module needs no import from the acquisition layer to make it.
    */
   videoReader?: OperatorVideoReader
+  /**
+   * ENG-792 — the turn's X thread cache. A pinned thread `read_social_post` already read this turn
+   * is reused instead of running the tweet scraper again. Absent for every caller but agent chat.
+   */
+  threadCache?: XThreadCache
 }
 
 /** What the watch path gives back for a pasted video, in the shape a source needs. */
@@ -559,7 +564,7 @@ export async function readOperatorUrl(
     // ENG-776 — the author's own follow-ups, read from the conversation through the bounded Apify
     // actor. Fail-open to the single tweet; never a refusal. Operator-pinned only: this branch is
     // already trust-gated, and a FOLLOWED link never reaches it.
-    const thread = await fetchXThread(post.post, { signal: opts.signal })
+    const thread = await fetchXThread(post.post, { signal: opts.signal, cache: opts.threadCache })
     const page: FetchedSourcePage = {
       finalUrl: post.post.statusUrl,
       httpStatus: 200,
