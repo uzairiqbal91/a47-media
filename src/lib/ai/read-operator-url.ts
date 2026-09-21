@@ -293,6 +293,35 @@ function videoHeadline(video: OperatorVideoRead): string {
   return who ? `${who} on ${platformLabel}` : `A video on ${platformLabel}`
 }
 
+/**
+ * ENG-781 — a caption short enough to BE the headline, for YOUTUBE only: there the watch path puts
+ * the video's title in `caption` (ENG-778), and a title is a headline. A TikTok or Instagram
+ * caption is the poster's post text — "Everything changing next month" — which is what the video
+ * says, not what it is called, and stays the caption with the platform label as headline.
+ */
+const MAX_CAPTION_HEADLINE_CHARS = 120
+function captionAsHeadline(caption: string | undefined): string | null {
+  const one = (caption ?? '').replace(/\s+/g, ' ').trim()
+  if (!one || one.length > MAX_CAPTION_HEADLINE_CHARS) return null
+  if (/#\w+\s+#\w+/.test(one)) return null // hashtag soup is a caption, never a title
+  return one
+}
+
+/**
+ * ENG-781 — is this `candidate.title` one of the LABELS this module makes up when a page has no
+ * headline ("A video on YouTube", "@nasa on TikTok", a bare hostname), rather than the page's own
+ * statement of its subject? Kept next to `videoHeadline` and `hostLabel`, which produce them, so a
+ * new label cannot be added without this predicate seeing it. A consumer deriving a piece's subject
+ * from a pinned source must never take one of these for the subject.
+ */
+export function isPlatformLabelTitle(title: string): boolean {
+  const t = (title ?? '').trim()
+  if (!t || t === 'Web') return true
+  if (/^(?:A video|@\S+) on (?:YouTube|TikTok|Instagram)$/.test(t)) return true
+  // A bare hostname: no spaces, at least one dot, nothing but host characters.
+  return /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(t)
+}
+
 /** A readable host label from a URL, mirroring the research path's `sourceNameFromUrl`. */
 function hostLabel(url: string): string {
   try {
@@ -448,7 +477,9 @@ export async function readOperatorUrl(
       // there is none they are what the video puts on screen. Every part is the platform's, none
       // is ours.
       text: [caption, transcript || onScreenText].filter(Boolean).join(' '),
-      headline: videoHeadline(watched.video),
+      // ENG-781 — a short caption IS the headline (a YouTube title); otherwise the platform label,
+      // which `isPlatformLabelTitle` lets a consumer tell apart from a real subject.
+      headline: (watched.video.platform === 'youtube' ? captionAsHeadline(watched.video.caption) : null) ?? videoHeadline(watched.video),
       docTitle: '',
     }
     const { source, thin, excerptChars } = pinnedSurvivorFromPage(url, page, {

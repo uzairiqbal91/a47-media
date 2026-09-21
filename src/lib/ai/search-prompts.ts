@@ -238,7 +238,19 @@ DATE WINDOW — HARD BOUND:
   guess a date to make one fit — an omitted date is handled correctly; an invented one is not.`
 }
 
-export function topicSynthesisPrompt(protectedTopic: string, posture: ResearchPosture): string {
+export function topicSynthesisPrompt(
+  protectedTopic: string,
+  posture: ResearchPosture,
+  opts: {
+    /**
+     * ENG-781 — false when the protected topic was DERIVED from a pinned source (a video title, a
+     * page's opening line) rather than typed by the operator. The operator's own words make a fine
+     * H1; a derived line does not, and the article's own headline is what becomes the protected
+     * topic downstream. Default true: every operator-typed evergreen run is byte-identical.
+     */
+    exactTitle?: boolean
+  } = {},
+): string {
   if (posture === 'current_news') {
     return `${TOPIC_SYNTHESIS_PROMPT}
 
@@ -246,10 +258,13 @@ CURRENT-NEWS POSTURE:
 - Keep the protected topic as the subject while explaining why the verified development matters now.`
   }
 
+  const h1Rule = opts.exactTitle === false
+    ? `- The subject is: "${sanitizeForPrompt(protectedTopic, 200)}". Write an analytical H1 about that subject.`
+    : `- Use the exact protected topic as the H1: "${sanitizeForPrompt(protectedTopic, 200)}"`
   return `${TOPIC_SYNTHESIS_PROMPT}
 
 EVERGREEN POSTURE:
-- Use the exact protected topic as the H1: "${sanitizeForPrompt(protectedTopic, 200)}"
+${h1Rule}
 - Recent developments may illustrate the topic; never replace it
 - Explain enduring mechanisms, history, and significance. Do not manufacture a why-now news peg.`
 }

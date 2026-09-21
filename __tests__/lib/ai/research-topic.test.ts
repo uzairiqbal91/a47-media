@@ -2322,6 +2322,119 @@ describe('ENG-176 U5 — research_topic accepts operator URLs as URLs', () => {
     expect(persisted[0].excerpt).toContain('we actually read')
   })
 
+  // ── ENG-781 — the SUBJECT of a pasted-link run is what the link says, not the model's guess ──
+  describe('ENG-781 — subject from the pinned link', () => {
+    const YT = 'https://www.youtube.com/watch?v=Sempwv5MPMQ'
+    const LANDERS_EXCERPT =
+      "Moon Base: Lunar Landers (August 2026 Update) Firefly Aerospace's Blue Ghost lander touched down in March. Voyager Technologies is preparing Griffin-1. Blue Origin's Blue Moon Mark 1 follows. Intuitive Machines flies Nova-C again. Northrop Grumman rounds out the five."
+    const LANDERS_SYNTH = `# NASA lines up five commercial lunar landers
+
+## Overview
+Five companies are building landers for NASA's Moon base plan, from Firefly's Blue Ghost to Northrop Grumman's entry.
+
+## Details
+Firefly, Voyager, Blue Origin, Intuitive Machines and Northrop Grumman each carry part of the plan.`
+
+    function videoRead(over: Record<string, unknown> = {}) {
+      return pinnedRead(YT, {
+        source: {
+          candidate: { title: 'A video on YouTube', url: YT, source_name: 'YouTube' },
+          finalUrl: YT,
+          excerpt: LANDERS_EXCERPT,
+          excerptHash: 'hash-yt',
+          excerptVersion: 2,
+          score: 10,
+          headSlice: LANDERS_EXCERPT,
+        },
+        ...over,
+      })
+    }
+
+    async function runDerived(topic: string, extra: Record<string, unknown> = {}) {
+      const cap: { insert?: Record<string, unknown> } = {}
+      vi.mocked(callOpenRouter).mockReset()
+      vi.mocked(callOpenRouter)
+        .mockResolvedValueOnce(RESEARCH_JSON) // step 1: corroborating search
+        .mockResolvedValueOnce(LANDERS_SYNTH) // step 2: synthesis
+      const result = await researchTopicToArticle({
+        deadlineAt: TEST_DEADLINE_AT,
+        topic,
+        sourceUrls: [YT],
+        userId: 'user-1',
+        serviceClient: serviceClient(cap),
+        ...extra,
+      })
+      const synthesisCall = vi.mocked(callOpenRouter).mock.calls[1]
+      return { result, insert: cap.insert, system: String(synthesisCall?.[0] ?? ''), input: String(synthesisCall?.[1] ?? '') }
+    }
+
+    it('the placeholder topic never becomes the subject: the writer is told the video\'s subject, the operator\'s words ride as the request', async () => {
+      vi.mocked(readOperatorUrls).mockResolvedValue([videoRead()])
+      const { result, insert, input } = await runDerived('YouTube video analysis')
+      expect(result.ok).toBe(true)
+      expect(input).toMatch(/^Topic: Moon Base: Lunar Landers \(August 2026 Update\)/m)
+      expect(input).toContain('Operator request: YouTube video analysis')
+      expect(input).toMatch(/structured reference article about "Moon Base: Lunar Landers/)
+      // The PROTECTED TOPIC every generation stage keeps is our own headline, never the placeholder.
+      expect(insert?.search_keyword).toBe('NASA lines up five commercial lunar landers')
+      expect(insert?.title).toBe('NASA lines up five commercial lunar landers')
+      // …and such a row is never a reuse candidate keyed on a derived string.
+      expect(insert?.research_cacheable).toBe(false)
+      expect(insert?.research_topic_embedding).toBeNull()
+    })
+
+    it('a real headline on the pinned page is the subject verbatim', async () => {
+      vi.mocked(readOperatorUrls).mockResolvedValue([videoRead({
+        source: { ...videoRead().source, candidate: { title: 'NASA Moon Base: five landers, one plan', url: YT, source_name: 'NASA' } },
+      })])
+      const { input } = await runDerived('YouTube video analysis')
+      expect(input).toMatch(/^Topic: NASA Moon Base: five landers, one plan$/m)
+    })
+
+    it('the operator\'s real angle survives as the request line (never dropped, never the subject)', async () => {
+      vi.mocked(readOperatorUrls).mockResolvedValue([videoRead()])
+      const { input } = await runDerived('the funding angle, for first-time founders')
+      expect(input).toMatch(/^Topic: Moon Base/m)
+      expect(input).toContain('Operator request: the funding angle, for first-time founders')
+    })
+
+    it('a library-first run keeps the operator\'s topic as the subject (source #1\'s headline is one story among several)', async () => {
+      vi.mocked(readOperatorUrls).mockResolvedValue([videoRead()])
+      // The library provenance lookup reads `news` — give this run a client that answers it.
+      const cap: { insert?: Record<string, unknown> } = {}
+      const libraryClient = {
+        from() {
+          return {
+            insert(payload: Record<string, unknown>) { cap.insert = payload; return Promise.resolve({ error: null }) },
+            select() { return { eq() { return { maybeSingle: async () => ({ data: { sources: [{ url: YT, title: 't', source_name: 's' }] }, error: null }) } } } },
+          }
+        },
+      } as unknown as SupabaseClient
+      const { input } = await runDerived('lunar lander contracts', { fromLibraryArticleId: '11111111-1111-1111-1111-111111111111', serviceClient: libraryClient })
+      const insert = cap.insert
+      expect(input).toMatch(/^Topic: lunar lander contracts$/m)
+      expect(input).not.toContain('Operator request:')
+      expect(insert?.search_keyword).toBe('lunar lander contracts')
+    })
+
+    it('a thin read (label title, no usable text) falls back to the operator\'s topic — the pre-ENG-781 behaviour', async () => {
+      vi.mocked(readOperatorUrls).mockResolvedValue([videoRead({
+        source: { ...videoRead().source, excerpt: 'hi', headSlice: 'hi' },
+      })])
+      const { input, insert } = await runDerived('YouTube video analysis')
+      expect(input).toMatch(/^Topic: YouTube video analysis$/m)
+      expect(insert?.search_keyword).toBe('YouTube video analysis')
+    })
+
+    it('evergreen + derived: the H1 is the article\'s own, not the derived line forced as a title', async () => {
+      vi.mocked(readOperatorUrls).mockResolvedValue([videoRead()])
+      const { system, insert } = await runDerived('YouTube video analysis', { posture: 'evergreen' })
+      expect(system).toContain('Write an analytical H1')
+      expect(system).not.toContain('Use the exact protected topic as the H1')
+      expect(insert?.title).toBe('NASA lines up five commercial lunar landers')
+    })
+  })
+
   it('writes source_type user_url when operator URLs were supplied, user_topic when not', async () => {
     vi.mocked(readOperatorUrls).mockResolvedValue([pinnedRead(PASTED)])
     const withUrls = await run([PASTED])
