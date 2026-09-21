@@ -83,11 +83,23 @@ export const TRANSCRIPT_MAX_CHARS = 7_600
 export const TRANSCRIPT_MAX_WORDS = 1_000
 
 /**
- * ENG-778 — the answer budget. It was 8,192, and on a 53-minute video 7,866 of those went to the
- * model's own thinking (`finish_reason: length`, transcript of the first ninety seconds, tool said
- * success). Reasoning is now `low` AND the budget is four times wider.
+ * ENG-778 — the answer budget. On a 53-minute video 7,866 of these 8,192 once went to the model's
+ * own thinking (`finish_reason: length`, transcript of the first ninety seconds, tool said
+ * success); reasoning is now `low`, which measured at ZERO reasoning tokens, and the instruction
+ * asks for a transcript that fits ({@link TRANSCRIPT_MAX_WORDS}: measured 1,086–1,260 output
+ * tokens on that same video). Widening this to 32,768 was tried (#1054/#1057) and every watch from
+ * Vercel then hung to the 200 s timeout or came back `finish_reason: error`, while the identical
+ * request from a laptop finished in 30–45 s and the 8,192 shape had worked from production the
+ * same morning. The cause is on the provider's side and unknown; the budget that works is kept.
  */
-export const WATCH_VIDEO_MAX_TOKENS = 32_768
+export const WATCH_VIDEO_MAX_TOKENS = 8_192
+
+/**
+ * ENG-778 — the YouTube leg's vendor timeout. Nothing runs in front of the model call on this leg
+ * (no Apify run, no download, no shrink), so it may take nearly all of the executor's 300 s
+ * ceiling; the clip legs keep 200 s because their acquisition steps spend the rest.
+ */
+export const YOUTUBE_WATCH_TIMEOUT_MS = 270_000
 
 /** D11: 200 MB at source this pass; 500 MB needs resumable uploads and is a follow-up. */
 export const MAX_SOURCE_VIDEO_BYTES = 200 * 1024 * 1024
@@ -354,6 +366,7 @@ async function runWatch(
   video: { url: string } | { base64: string; mimeType?: string },
   userText: string,
   provider: OpenRouterProviderRouting,
+  timeout = 200_000,
 ): Promise<WatchReply> {
   const options = {
     provider,
@@ -362,8 +375,8 @@ async function runWatch(
     // ENG-778 — think less, transcribe more. `none` is refused by this model (HTTP 400); `low` is
     // the floor it honours.
     reasoning: { effort: 'low' as const },
-    // Leave headroom under the chat route's 300s maxDuration for the model's follow-up turn.
-    timeout: 200_000,
+    // Leave headroom under the executor's 300s ceiling for whatever ran before this call.
+    timeout,
     // Single attempt: a 200s video-ingest timeout can't be usefully retried in a serverless window.
     maxRetries: 1,
   }
@@ -456,7 +469,7 @@ export async function analyzeYouTubeVideo(
       // Pin to the one provider that accepts a YouTube URL; no silent reroute (U1/KTD1).
       only: [OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO],
       allow_fallbacks: false,
-    })
+    }, YOUTUBE_WATCH_TIMEOUT_MS)
   } catch (e) {
     const msg = (e as Error).message || ''
     // With AI Studio pinned and the dead-pin class already handled by the fallback, a 404 here
@@ -466,6 +479,17 @@ export async function analyzeYouTubeVideo(
       throw new WatchVideoError(
         'unavailable',
         'That video could not be read — it may be private, age-restricted, removed, or region-locked.',
+      )
+    }
+    // ENG-778 — a bare 400 after ~40 s is what the model returns when the video overflows its
+    // context (measured: everything from ~3 h 10 m). When the free length check could not read
+    // the length (YouTube refuses Vercel's address on both routes), this is the only place the
+    // ceiling can be named. The message says "probably": a 400 is also what an unfetchable video
+    // can produce, and the operator is told both.
+    if (/\b400\b/.test(msg)) {
+      throw new WatchVideoError(
+        'too_long',
+        `The video model could not process that video. That usually means it is longer than the agent can watch (about ${formatDuration(MAX_YOUTUBE_SECONDS)}), or that YouTube would not hand it over.`,
       )
     }
     throw new WatchVideoError('vendor_error', msg || 'The video analysis failed.')

@@ -58,6 +58,7 @@ import {
   TRANSCRIPT_MAX_CHARS,
   WATCH_VIDEO_CREDIT_COST,
   WATCH_VIDEO_MAX_TOKENS,
+  YOUTUBE_WATCH_TIMEOUT_MS,
 } from '@/lib/agent/watch-video'
 import { OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO, GEMINI_VIDEO_MODEL } from '@/lib/ai/openrouter'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -304,12 +305,23 @@ describe('splitAnalysis', () => {
 describe('ENG-778 — long videos', () => {
   const FULL = '## TRANSCRIPT\nWelcome to 6.006.\n\n## BREAKDOWN\n**Hook:** chalk.'
 
-  it('sends reasoning=low with the widened answer budget', async () => {
+  it('sends reasoning=low with the measured answer budget, and gives the YouTube leg the long timeout', async () => {
     await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
-    const opts = videoMock.mock.calls[0][3] as { maxTokens: number; reasoning?: { effort: string } }
+    const opts = videoMock.mock.calls[0][3] as { maxTokens: number; reasoning?: { effort: string }; timeout: number }
     expect(opts.maxTokens).toBe(WATCH_VIDEO_MAX_TOKENS)
-    expect(opts.maxTokens).toBeGreaterThanOrEqual(32_768)
     expect(opts.reasoning).toEqual({ effort: 'low' })
+    expect(opts.timeout).toBe(YOUTUBE_WATCH_TIMEOUT_MS)
+    expect(opts.timeout).toBeGreaterThan(200_000)
+    expect(opts.timeout).toBeLessThan(300_000)
+  })
+
+  it('a bare 400 on a YouTube link is refused BY NAME with the ceiling in the sentence, and refunded', async () => {
+    videoMock.mockRejectedValueOnce(new Error('OpenRouter Video API error: 400'))
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/longer than the agent can watch \(about 2 h 30 m\)/)
+    expect(res.error).toMatch(/refunded/)
+    expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
   })
 
   it('a finish_reason of length marks the result partial and the note says INCOMPLETE first', async () => {

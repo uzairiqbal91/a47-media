@@ -92,7 +92,24 @@ export async function fetchYouTubeVideoInfo(
   const viaPage = await fetchViaWatchPage(url, doFetch, timeoutMs)
   if (viaPage) return viaPage
   console.warn(`[youtube-metadata] length unknown for ${videoId ?? url} (player endpoint and watch page both gave nothing)`)
-  return null
+  // oEmbed carries no length, but it is an embedder-facing API that answers a datacenter address,
+  // and the TITLE is what the source chain needs when the length could not be read.
+  const viaOEmbed = await fetchViaOEmbed(url, doFetch, timeoutMs)
+  return viaOEmbed
+}
+
+async function fetchViaOEmbed(url: string, doFetch: typeof fetch, timeoutMs: number): Promise<YouTubeVideoInfo | null> {
+  try {
+    const response = await doFetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`, {
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!response.ok) return null
+    const data = (await response.json()) as { title?: unknown }
+    const title = typeof data.title === 'string' ? data.title.trim() : ''
+    return title ? { durationSeconds: null, title } : null
+  } catch {
+    return null
+  }
 }
 
 async function fetchViaPlayerEndpoint(videoId: string, doFetch: typeof fetch, timeoutMs: number): Promise<YouTubeVideoInfo | null> {

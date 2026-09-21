@@ -61,6 +61,21 @@ describe('fetchYouTubeVideoInfo', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2)
   })
 
+  it('when YouTube refuses both length routes, oEmbed still supplies the title (length stays unknown)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) =>
+      String(input).includes('/oembed')
+        ? new Response(JSON.stringify({ title: 'Lecture 1: Algorithmic Thinking' }), { status: 200 })
+        : new Response('stub', { status: 200 }),
+    ) as unknown as typeof fetch
+    await expect(fetchYouTubeVideoInfo('https://www.youtube.com/watch?v=HtSuA80QTyo', { fetchImpl })).resolves.toEqual({
+      durationSeconds: null,
+      title: 'Lecture 1: Algorithmic Thinking',
+    })
+    expect(fetchImpl).toHaveBeenCalledTimes(3)
+    warn.mockRestore()
+  })
+
   it('fails OPEN and says so: both routes empty, a non-200, or a network error is null', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const notOk = vi.fn(async () => new Response('nope', { status: 429 })) as unknown as typeof fetch
