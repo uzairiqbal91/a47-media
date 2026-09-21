@@ -1312,6 +1312,74 @@ describe('ChatPanel durable workflow integration', () => {
     }
   })
 
+  it('a question card on screen keeps the composer open while the stream is still running, and a typed reply answers it (ENG-780)', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval'] })
+    try {
+      mocks.sendMessages.mockImplementation(async () => {
+        transportOptions().onConversationId?.('conversation-1')
+        transportOptions().onTaskId?.('task-zombie')
+        return new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: 'text-start', id: 'hang' })
+            controller.enqueue({ type: 'text-delta', id: 'hang', delta: 'Let me check one thing' })
+          },
+        })
+      })
+      const answerPosts: unknown[] = []
+      vi.mocked(fetch).mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.endsWith('/conversations?limit=20')) return jsonResponse({ conversations: [] })
+        if (url.endsWith('/conversations/conversation-1/messages')) return jsonResponse({ messages: [] })
+        if (url.endsWith('/conversations/conversation-1/active-task')) {
+          // Parked on ONE question while the stream above is still open.
+          return jsonResponse({
+            task: {
+              ...PARKED_ON_QUESTION.task,
+              pendingQuestions: {
+                ...PARKED_ON_QUESTION.task.pendingQuestions,
+                questions: [{ question: 'Which angle should this carousel take?', options: ['The science', 'Why it matters'] }],
+              },
+            },
+          })
+        }
+        if (url.endsWith('/tasks/task-zombie/input')) {
+          answerPosts.push(JSON.parse(String(init?.body)))
+          return jsonResponse({ success: true })
+        }
+        return jsonResponse({ error: `Unhandled ${url}` }, { status: 404 })
+      }) as never)
+
+      render(<ChatPanel />)
+      const input = await screen.findByPlaceholderText(/Message Acme agent/)
+      fireEvent.change(input, { target: { value: 'Make me a carousel' } })
+      fireEvent.click(screen.getByTitle('Send'))
+      expect(await screen.findByText('Let me check one thing')).toBeInTheDocument()
+
+      await act(async () => {
+        vi.advanceTimersByTime(ACTIVE_TASK_POLL_MS)
+        await Promise.resolve()
+      })
+      expect(await screen.findByText('Which angle should this carousel take?')).toBeInTheDocument()
+
+      // The stream is still open, yet the box is usable and the button is Send, not Stop.
+      const composer = screen.getByPlaceholderText(/Message Acme agent/)
+      expect(composer).not.toBeDisabled()
+      expect(screen.queryByTitle('Stop')).toBeNull()
+      fireEvent.change(composer, { target: { value: 'Why it matters, in plain words' } })
+      fireEvent.click(screen.getByTitle('Send'))
+
+      await waitFor(() => expect(answerPosts).toHaveLength(1))
+      expect(answerPosts[0]).toMatchObject({
+        waitSequence: 5,
+        answers: [{ questionIndex: 0, source: 'free_text', answer: 'Why it matters, in plain words' }],
+      })
+      // Answered the card — never opened a second turn.
+      expect(mocks.sendMessages).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a row that flips to waiting AFTER the first re-check still surfaces its card (ENG-780)', async () => {
     const saved = PARK_RECHECK_DELAYS.ms
     PARK_RECHECK_DELAYS.ms = [20, 20, 20]

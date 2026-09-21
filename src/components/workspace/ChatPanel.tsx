@@ -2034,6 +2034,30 @@ export function ChatPanel() {
    */
   const handleSend = useCallback(async (overrideText?: string) => {
     const text = (overrideText ?? input).trim()
+
+    // ENG-478 D4 — the composer is never locked, so whatever is typed while a question is on
+    // screen ANSWERS it. This must come before anything below: `setActiveTask(null)` would wipe
+    // the question card, and the chat route would then try to open a second turn on a
+    // conversation whose task is still non-terminal, which the
+    // `agent_tasks_one_nonterminal_conversation` unique index rejects. The operator would lose the
+    // card AND get an error, with the task left parked until it expired.
+    //
+    // ENG-780 — and before the STREAM guard. A parked task can keep its stream open for minutes
+    // (measured on staging: card on screen at 16:46, stream still open at 16:47), and the poll
+    // shows the card the moment the server parks. Behind the guard, the typed answer went nowhere.
+    if (
+      text
+      && activeTask?.pendingQuestions?.canAnswer
+      // ENG-540 — and only if the card is actually on screen here. A tab holding a refused send
+      // hides another turn's question; swallowing what is typed into an invisible card would lose
+      // the words with nothing to show for them.
+      && queueOwnsThisTab(queuedSendRef.current, activeTask.taskId, startedTaskIdRef.current)
+      && clarifyingRef.current?.answerCurrent(text)
+    ) {
+      setInput('')
+      return
+    }
+
     const readyAttachments = attachments.filter((attachment) => (
       attachment.path && !attachment.uploading
     ))
@@ -2054,25 +2078,6 @@ export function ChatPanel() {
     // position; scrolling up again during the reply disarms it once more, as before.
     shouldAutoScrollRef.current = true
     smoothScrollOnceRef.current = true
-
-    // ENG-478 D4 — the composer is never locked, so whatever is typed while a question is on
-    // screen ANSWERS it. This must come before anything below: `setActiveTask(null)` would wipe
-    // the question card, and the chat route would then try to open a second turn on a
-    // conversation whose task is still non-terminal, which the
-    // `agent_tasks_one_nonterminal_conversation` unique index rejects. The operator would lose the
-    // card AND get an error, with the task left parked until it expired.
-    if (
-      text
-      && activeTask?.pendingQuestions?.canAnswer
-      // ENG-540 — and only if the card is actually on screen here. A tab holding a refused send
-      // hides another turn's question; swallowing what is typed into an invisible card would lose
-      // the words with nothing to show for them.
-      && queueOwnsThisTab(queuedSendRef.current, activeTask.taskId, startedTaskIdRef.current)
-      && clarifyingRef.current?.answerCurrent(text)
-    ) {
-      setInput('')
-      return
-    }
 
     // ENG-540 — a queued send is still trying, and a second one would take the id the retry needs.
     //
@@ -2664,11 +2669,14 @@ export function ChatPanel() {
             // `transition-colors`, not `transition-all` — the height is set in
             // JS on every keystroke and animating it lags behind the caret.
             className="w-full border border-black/10 rounded-2xl px-4 py-2.5 text-[13px] font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors disabled:bg-muted/40 disabled:cursor-not-allowed"
+            // ENG-780 — a question card on screen keeps the box open even while the stream is
+            // still running: the card says "Your reply answers question 1 of 2", and a disabled
+            // box under that sentence is the lock ENG-478 D4 forbids (watched on staging).
             disabled={
-              streaming || queueLocksComposer || !canReply || loadedArchived || loadingMessages
+              (streaming && !questionAwaitingAnswer) || queueLocksComposer || !canReply || loadedArchived || loadingMessages
             }
           />
-          {stopChrome.showStopControl ? (
+          {stopChrome.showStopControl && !questionAwaitingAnswer ? (
             <button
               onClick={handleStop}
               className="w-11 h-11 lg:w-9 lg:h-9 rounded-full bg-muted-foreground text-white flex items-center justify-center hover:bg-foreground transition-colors flex-shrink-0"
