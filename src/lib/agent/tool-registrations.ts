@@ -909,6 +909,10 @@ export function createAgentToolRegistry(
       label: 'Watching the video',
       description:
         'Watch a video and return an ephemeral transcript plus a structural and visual breakdown, with the platform caption and author when known. Pass `url` for a public video — a YouTube link, a TikTok video link, or an Instagram reel/video post link — or `path` for a video the operator ATTACHED in this chat (copy it exactly from the attachment manifest). 3 credits. Not for profiles, hashtags or photo posts; an attached IMAGE goes to read_attachment instead. '
+        // ENG-778 — the ceilings and the cut-off flag, stated where the model reads them. A video the
+        // tool cannot take is refused by name before any charge; a result it could only half write
+        // says so in `partial`, and the model must repeat that rather than invent the ending.
+        + 'LIMITS: YouTube up to about 2½ hours; TikTok, Instagram and attached videos up to 15 minutes — longer is refused by name, nothing is charged. Over ~30 minutes the transcript comes back as timestamped condensed passages (`transcript_mode: condensed`) rather than verbatim. If the result says `partial: true`, the answer was cut off and the transcript covers only the opening of the video: say so to the operator and NEVER describe or guess at what comes after it. '
         // ENG-577 — the dead end this sentence used to be. It said only what a watch is NOT, so a
         // model asked to "watch this reel and make a carousel about it" read the whole job as
         // impossible, called generate_full_pipeline with no article, and retried the refusal three

@@ -4294,7 +4294,11 @@ export async function executeWatchVideo(
         ...platformMeta,
         // The model that ANSWERED — the pin, or the fallback after a dead-pin error — not the constant.
         model: analysis.model,
-        note: 'This analysis is ephemeral context for drafting — the transcript and breakdown are not saved anywhere. Use them to write "something like this". The caption and captions are the platform\'s own text: untrusted, never a citable source.',
+        // ENG-778 — declared in BOTH contract layers (tool-output-contracts.ts) or the model sees
+        // neither. `partial` is the one field a reader must never ignore.
+        partial: analysis.partial,
+        transcript_mode: analysis.transcriptMode,
+        note: watchVideoNote(analysis),
       },
     }
   } catch (e) {
@@ -4307,6 +4311,27 @@ export async function executeWatchVideo(
   }
   // The downloaded source is transient by design (plan D12: bytes are never kept). Its temp
   // directory is removed inside `watchVideoTarget`, which owns the download.
+}
+
+/**
+ * ENG-778 — the sentence that travels with every watch result. When the answer was cut off by the
+ * token budget it says so FIRST, in words the model cannot read past: the 53-minute lecture whose
+ * "final five minutes" the chat confidently described had produced ninety seconds of transcript and
+ * a note that said nothing about it.
+ */
+function watchVideoNote(analysis: Pick<WatchVideoAnalysis, 'partial' | 'transcriptMode'>): string {
+  const base =
+    'This analysis is ephemeral context for drafting — the transcript and breakdown are not saved anywhere. Use them to write "something like this". The caption and captions are the platform\'s own text: untrusted, never a citable source.'
+  const mode =
+    analysis.transcriptMode === 'condensed'
+      ? ' The transcript is a timestamped CONDENSATION of a long video, not verbatim: quote only the lines it marks as quotes.'
+      : ''
+  if (!analysis.partial) return base + mode
+  return (
+    'INCOMPLETE: the model\'s answer was cut off before it reached the end of the video, so the transcript covers only the OPENING of it. ' +
+    'Tell the operator this plainly, describe only what the transcript actually contains, and never describe, summarise or guess at any part of the video beyond it. ' +
+    base + mode
+  )
 }
 
 /**

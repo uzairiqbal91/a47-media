@@ -18,13 +18,24 @@ vi.hoisted(() => {
 // OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO and GEMINI_VIDEO_MODEL as their real values, so the
 // provider-pin assertion below checks against the constant the production code actually uses.
 const videoMock = vi.fn(
-  async (..._a: unknown[]) =>
+  async (..._a: unknown[]): Promise<unknown> =>
     '## TRANSCRIPT\nAlright, so here we are at the zoo.\n\n## BREAKDOWN\n**Hook:** elephants fill the frame.\n**Pacing:** slow, one long take.\n**On-screen text:** none.\n**Composition:** wide, handheld.\n**Overall:** a candid piece to camera; copy the direct address.',
 )
 vi.mock('@/lib/ai/openrouter', async (orig) => {
   const actual = await orig<typeof import('@/lib/ai/openrouter')>()
-  return { ...actual, callOpenRouterVideo: (...a: unknown[]) => videoMock(...a) }
+  return {
+    ...actual,
+    // ENG-778 — the watch path reads finish_reason. A plain string from the mock is a complete
+    // ('stop') answer; a test that wants a cut-off reply resolves the detailed shape itself.
+    callOpenRouterVideoDetailed: async (...a: unknown[]) => {
+      const r = await videoMock(...a)
+      return typeof r === 'string' ? { content: r, finishReason: 'stop', model: null, usage: null } : r
+    },
+  }
 })
+// ENG-778 — the free length pre-check. Unit tests never touch youtube.com; "unknown" by default.
+const infoMock = vi.fn(async (..._a: unknown[]): Promise<unknown> => null)
+vi.mock('@/lib/ingest/youtube-metadata', () => ({ fetchYouTubeVideoInfo: (...a: unknown[]) => infoMock(...a) }))
 vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
   return { ...actual, resolveWorkspaceActor: vi.fn() }
@@ -40,7 +51,10 @@ import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import {
   validateYouTubeUrl,
   splitAnalysis,
+  formatDuration,
+  MAX_YOUTUBE_SECONDS,
   WATCH_VIDEO_CREDIT_COST,
+  WATCH_VIDEO_MAX_TOKENS,
 } from '@/lib/agent/watch-video'
 import { OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO, GEMINI_VIDEO_MODEL } from '@/lib/ai/openrouter'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -74,6 +88,7 @@ let currentClient: SupabaseClient
 
 beforeEach(() => {
   vi.clearAllMocks()
+  infoMock.mockResolvedValue(null)
   callLog = []
   process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
   const c = makeClient(callLog)
@@ -271,6 +286,105 @@ describe('splitAnalysis', () => {
     const data = res.data as { transcript: string; breakdown: string }
     expect(data.transcript).toBe('')
     expect(data.breakdown).toContain('prose about the video')
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ENG-778 — long videos: a cut-off answer is flagged, a too-long video is refused by name before
+// the vendor call, and a long one gets the condensed instruction. Measured 2026-09-21: a 53-minute
+// lecture came back as ninety seconds of transcript with finish_reason=length and the tool said
+// success; the chat then described "the final five minutes" it never received.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('ENG-778 — long videos', () => {
+  it('sends reasoning=low with the widened answer budget', async () => {
+    await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    const opts = videoMock.mock.calls[0][3] as { maxTokens: number; reasoning?: { effort: string } }
+    expect(opts.maxTokens).toBe(WATCH_VIDEO_MAX_TOKENS)
+    expect(opts.maxTokens).toBeGreaterThanOrEqual(32_768)
+    expect(opts.reasoning).toEqual({ effort: 'low' })
+  })
+
+  it('a finish_reason of length marks the result partial and the note says INCOMPLETE first', async () => {
+    videoMock.mockResolvedValueOnce({
+      content: '## TRANSCRIPT\nWelcome to 6.006. Today we start with peak find',
+      finishReason: 'length', model: null, usage: null,
+    })
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    expect(res.success).toBe(true) // paid work is never thrown away…
+    const data = res.data as { partial: boolean; transcript_mode: string; note: string; breakdown: string }
+    expect(data.partial).toBe(true) // …but it is never mistaken for the whole video
+    expect(data.note).toMatch(/^INCOMPLETE/)
+    expect(data.note).toMatch(/only the OPENING/)
+    expect(data.breakdown).toContain('peak find')
+    expect(callLog).toEqual(['rpc:deduct_credits']) // charged, not refunded: the read happened
+  })
+
+  it('a complete answer is not partial and the note carries no warning', async () => {
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    const data = res.data as { partial: boolean; transcript_mode: string; note: string }
+    expect(data.partial).toBe(false)
+    expect(data.transcript_mode).toBe('verbatim')
+    expect(data.note).not.toMatch(/INCOMPLETE/)
+  })
+
+  it('a YouTube video over the ceiling is refused BY NAME with no vendor call, and the charge is returned', async () => {
+    infoMock.mockResolvedValueOnce({ durationSeconds: 4 * 3600 + 18 * 60 + 22, title: 'Lex #496' })
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/4 h 18 m/)
+    expect(res.error).toMatch(/up to about 2 h 30 m/)
+    expect(res.error).toMatch(/refunded/)
+    expect(videoMock).not.toHaveBeenCalled()
+    expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+  })
+
+  it('exactly at the ceiling is still watched', async () => {
+    infoMock.mockResolvedValueOnce({ durationSeconds: MAX_YOUTUBE_SECONDS, title: null })
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    expect(res.success).toBe(true)
+    expect(videoMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('a long video gets the condensed, cover-the-whole-video instruction and reports the mode', async () => {
+    infoMock.mockResolvedValueOnce({ durationSeconds: 53 * 60 + 22, title: 'Lecture 1' })
+    const res = await executeAgentTool('watch_video', { url: OK_URL, focus: 'the final 5 minutes' }, WS, USER, currentClient)
+    expect(res.success).toBe(true)
+    const userText = videoMock.mock.calls[0][2] as string
+    expect(userText).toContain('Pay special attention to: the final 5 minutes')
+    expect(userText).toContain('about 53 minutes long')
+    expect(userText).toMatch(/WHOLE video/)
+    expect(userText).toMatch(/timestamped/)
+    const data = res.data as { transcript_mode: string; duration_seconds: number; caption: string; note: string }
+    expect(data.transcript_mode).toBe('condensed')
+    expect(data.duration_seconds).toBe(3202)
+    expect(data.caption).toBe('Lecture 1')
+    expect(data.note).toMatch(/CONDENSATION/)
+  })
+
+  it('a short video keeps the verbatim instruction', async () => {
+    infoMock.mockResolvedValueOnce({ durationSeconds: 10 * 60, title: null })
+    await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    const userText = videoMock.mock.calls[0][2] as string
+    expect(userText).not.toMatch(/timestamped/)
+  })
+
+  it('an unreadable length FAILS OPEN: the watch proceeds as before', async () => {
+    infoMock.mockRejectedValueOnce(new Error('consent wall'))
+    // fetchYouTubeVideoInfo itself never throws in production; the run must survive it anyway.
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/refunded/)
+    infoMock.mockResolvedValueOnce(null)
+    const again = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    expect(again.success).toBe(true)
+    expect(videoMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('formatDuration reads like a person wrote it', () => {
+    expect(formatDuration(3202)).toBe('53 min')
+    expect(formatDuration(150 * 60)).toBe('2 h 30 m')
+    expect(formatDuration(2 * 3600)).toBe('2 h')
+    expect(formatDuration(4 * 3600 + 18 * 60 + 22)).toBe('4 h 18 m')
   })
 })
 

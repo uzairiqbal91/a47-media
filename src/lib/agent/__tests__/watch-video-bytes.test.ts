@@ -14,7 +14,14 @@ const videoMock = vi.fn(
 )
 vi.mock('@/lib/ai/openrouter', async (orig) => {
   const actual = await orig<typeof import('@/lib/ai/openrouter')>()
-  return { ...actual, callOpenRouterVideo: (...a: unknown[]) => videoMock(...a) }
+  return {
+    ...actual,
+    // ENG-778 — a string from the mock is a complete ('stop') answer.
+    callOpenRouterVideoDetailed: async (...a: unknown[]) => {
+      const r = await videoMock(...a)
+      return typeof r === 'string' ? { content: r, finishReason: 'stop', model: null, usage: null } : r
+    },
+  }
 })
 
 import {

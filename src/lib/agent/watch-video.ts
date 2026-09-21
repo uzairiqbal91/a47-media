@@ -25,7 +25,7 @@
  */
 
 import {
-  callOpenRouterVideo,
+  callOpenRouterVideoDetailed,
   GEMINI_VIDEO_FALLBACK_MODEL,
   GEMINI_VIDEO_MODEL,
   OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO,
@@ -58,6 +58,29 @@ export const SHRINK_ABOVE_BYTES = 40 * 1024 * 1024
 
 /** Andre's agreed scope (2026-09-07 D2): uploads and social clips up to about fifteen minutes. */
 export const MAX_VIDEO_SECONDS = 15 * 60
+
+/**
+ * ENG-778 — the most YouTube the watch can take, refused BEFORE the vendor call when the length is
+ * known. Measured 2026-09-21: Gemini ingests ~91 tokens per second of video, so ~3 h 10 m fills the
+ * 1,048,576-token context and the call dies with a bare 400 after ~40 s; a 2 h 03 m video ingested
+ * in 75 s. Two and a half hours leaves the answer room inside the 200 s call budget.
+ */
+export const MAX_YOUTUBE_SECONDS = 150 * 60
+
+/**
+ * ENG-778 — from here the transcript is CONDENSED rather than verbatim. A verbatim transcript of a
+ * two-hour conversation is ~25k tokens, which the model cannot write inside the call budget; a
+ * timestamped condensation that reaches the ending is what a writer can actually use, and it is
+ * honest about being one (`transcriptMode`). Under this the transcript stays verbatim, as before.
+ */
+export const LONG_VIDEO_SECONDS = 30 * 60
+
+/**
+ * ENG-778 — the answer budget. It was 8,192, and on a 53-minute video 7,866 of those went to the
+ * model's own thinking (`finish_reason: length`, transcript of the first ninety seconds, tool said
+ * success). Reasoning is now `low` AND the budget is four times wider.
+ */
+export const WATCH_VIDEO_MAX_TOKENS = 32_768
 
 /** D11: 200 MB at source this pass; 500 MB needs resumable uploads and is a follow-up. */
 export const MAX_SOURCE_VIDEO_BYTES = 200 * 1024 * 1024
@@ -112,7 +135,7 @@ export type WatchVideoErrorCode =
   | 'bad_host' // parseable, but not a host we can watch (AE5 refusal)
   | 'unavailable' // the platform says private / removed / age- or region-restricted
   | 'too_large' // more bytes than any transport we have will carry
-  | 'too_long' // longer than the agreed fifteen minutes
+  | 'too_long' // longer than the agreed fifteen minutes (clips) or two and a half hours (YouTube)
   | 'unsupported_post' // a post shape we do not read (a TikTok photo slideshow, a carousel here)
   | 'vendor_error' // any other failure from the video call
 
@@ -212,6 +235,16 @@ export interface WatchVideoAnalysis {
   raw: string
   /** Which model actually answered — the pin, or the fallback after a dead-pin error. */
   model: string
+  /**
+   * ENG-778 — true when the model's answer was cut off by the token budget (`finish_reason:
+   * length`). The transcript then covers the OPENING of the video, not the video, and every reader
+   * must say so instead of presenting an ending it never received.
+   */
+  partial: boolean
+  /** OpenRouter's normalised finish_reason, or null when the provider omitted it. */
+  finishReason: string | null
+  /** `verbatim` under {@link LONG_VIDEO_SECONDS}; `condensed` (timestamped passages) above it. */
+  transcriptMode: 'verbatim' | 'condensed'
 }
 
 /**
@@ -252,11 +285,30 @@ export function splitAnalysis(
   }
 }
 
-function watchInstruction(focus?: string): string {
+/** Pure: which transcript shape a video of this length gets. Unknown length → verbatim, as before. */
+export function transcriptModeFor(durationSeconds?: number | null): 'verbatim' | 'condensed' {
+  return typeof durationSeconds === 'number' && Number.isFinite(durationSeconds) && durationSeconds > LONG_VIDEO_SECONDS
+    ? 'condensed'
+    : 'verbatim'
+}
+
+export function watchInstruction(focus?: string, durationSeconds?: number | null): string {
   const trimmedFocus = (focus ?? '').trim()
-  return trimmedFocus
+  const base = trimmedFocus
     ? `Watch this video. Pay special attention to: ${trimmedFocus}. Still return BOTH the "## TRANSCRIPT" and "## BREAKDOWN" sections in full.`
     : 'Watch this video and return the "## TRANSCRIPT" and "## BREAKDOWN" sections exactly as instructed.'
+  if (transcriptModeFor(durationSeconds) !== 'condensed') return base
+  // ENG-778 — a long video. Verbatim would not fit the answer budget; what matters is that the
+  // transcript reaches the END, because a writer handed the opening minutes and told nothing else
+  // will invent the rest.
+  const minutes = Math.round((durationSeconds as number) / 60)
+  return (
+    `${base}\n\nThis video is about ${minutes} minutes long. The TRANSCRIPT section must cover the WHOLE video from the ` +
+    'first minute to the last: write it as timestamped passages ([mm:ss] or [h:mm:ss]) that condense the speech ' +
+    'faithfully, quoting verbatim where the exact words matter (names, numbers, claims, the closing remarks). ' +
+    'Keep the transcript under about 5,000 words. Never stop before the video ends, and never fill in anything ' +
+    'you did not watch.'
+  )
 }
 
 /**
@@ -269,37 +321,52 @@ export function isDeadModelPinError(message: string): boolean {
   return /No allowed providers|No endpoints found|is not a valid model|model .{0,80}not (?:found|available)/i.test(message)
 }
 
+interface WatchReply {
+  raw: string
+  model: string
+  finishReason: string | null
+}
+
 async function runWatch(
   video: { url: string } | { base64: string; mimeType?: string },
   userText: string,
   provider: OpenRouterProviderRouting,
-): Promise<{ raw: string; model: string }> {
+): Promise<WatchReply> {
   const options = {
     provider,
-    // A long transcript will silently truncate at the 4096 default (the carousel lesson).
-    maxTokens: 8192,
+    // ENG-778 — the budget the model's thinking AND its answer share; see WATCH_VIDEO_MAX_TOKENS.
+    maxTokens: WATCH_VIDEO_MAX_TOKENS,
+    // ENG-778 — think less, transcribe more. `none` is refused by this model (HTTP 400); `low` is
+    // the floor it honours.
+    reasoning: { effort: 'low' as const },
     // Leave headroom under the chat route's 300s maxDuration for the model's follow-up turn.
     timeout: 200_000,
     // Single attempt: a 200s video-ingest timeout can't be usefully retried in a serverless window.
     maxRetries: 1,
   }
   try {
-    const raw = await callOpenRouterVideo(WATCH_VIDEO_SYSTEM, video, userText, { ...options, model: GEMINI_VIDEO_MODEL })
-    return { raw, model: GEMINI_VIDEO_MODEL }
+    const reply = await callOpenRouterVideoDetailed(WATCH_VIDEO_SYSTEM, video, userText, { ...options, model: GEMINI_VIDEO_MODEL })
+    return { raw: reply.content, model: GEMINI_VIDEO_MODEL, finishReason: reply.finishReason }
   } catch (e) {
     const msg = (e as Error).message || ''
     if (!isDeadModelPinError(msg)) throw e
     console.warn(`[watch_video] ${GEMINI_VIDEO_MODEL} has no provider on this route; falling back to ${GEMINI_VIDEO_FALLBACK_MODEL}`)
-    const raw = await callOpenRouterVideo(WATCH_VIDEO_SYSTEM, video, userText, { ...options, model: GEMINI_VIDEO_FALLBACK_MODEL })
-    return { raw, model: GEMINI_VIDEO_FALLBACK_MODEL }
+    const reply = await callOpenRouterVideoDetailed(WATCH_VIDEO_SYSTEM, video, userText, { ...options, model: GEMINI_VIDEO_FALLBACK_MODEL })
+    return { raw: reply.content, model: GEMINI_VIDEO_FALLBACK_MODEL, finishReason: reply.finishReason }
   }
 }
 
-function finishAnalysis(raw: string, model: string): WatchVideoAnalysis {
+function finishAnalysis(reply: WatchReply, transcriptMode: 'verbatim' | 'condensed'): WatchVideoAnalysis {
+  const { raw, model, finishReason } = reply
   if (!raw.trim()) {
     throw new WatchVideoError('vendor_error', 'The model returned an empty analysis.')
   }
-  return { ...splitAnalysis(raw), raw, model }
+  // ENG-778 — `length` means the budget ran out mid-answer. The split below still salvages whatever
+  // came back (never drop paid work), but the result is flagged so no reader can mistake the
+  // opening minutes for the whole video.
+  const partial = finishReason === 'length'
+  if (partial) console.warn(`[watch_video] ${model} answer truncated (finish_reason=length, ${raw.length} chars)`)
+  return { ...splitAnalysis(raw), raw, model, partial, finishReason, transcriptMode }
 }
 
 /**
@@ -313,10 +380,26 @@ function finishAnalysis(raw: string, model: string): WatchVideoAnalysis {
 export async function analyzeYouTubeVideo(
   url: string,
   focus?: string,
+  opts: {
+    /**
+     * ENG-778 — the length from the free pre-check, when it could be read. Over
+     * {@link MAX_YOUTUBE_SECONDS} the watch is refused HERE, before the vendor call; unknown
+     * (`null`/`undefined`) proceeds as before and relies on `finish_reason`.
+     */
+    durationSeconds?: number | null
+  } = {},
 ): Promise<WatchVideoAnalysis> {
-  let result: { raw: string; model: string }
+  const duration = opts.durationSeconds
+  if (typeof duration === 'number' && Number.isFinite(duration) && duration > MAX_YOUTUBE_SECONDS) {
+    throw new WatchVideoError(
+      'too_long',
+      `That video is ${formatDuration(duration)} long; the agent can watch YouTube videos up to about ${formatDuration(MAX_YOUTUBE_SECONDS)}.`,
+    )
+  }
+  const transcriptMode = transcriptModeFor(duration)
+  let result: WatchReply
   try {
-    result = await runWatch({ url }, watchInstruction(focus), {
+    result = await runWatch({ url }, watchInstruction(focus, duration), {
       // Pin to the one provider that accepts a YouTube URL; no silent reroute (U1/KTD1).
       only: [OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO],
       allow_fallbacks: false,
@@ -334,7 +417,16 @@ export async function analyzeYouTubeVideo(
     }
     throw new WatchVideoError('vendor_error', msg || 'The video analysis failed.')
   }
-  return finishAnalysis(result.raw, result.model)
+  return finishAnalysis(result, transcriptMode)
+}
+
+/** "2 h 30 m" / "53 min" — for the operator-facing refusal. */
+export function formatDuration(seconds: number): string {
+  const total = Math.round(seconds / 60)
+  const h = Math.floor(total / 60)
+  const m = total % 60
+  if (h === 0) return `${m} min`
+  return m === 0 ? `${h} h` : `${h} h ${m} m`
 }
 
 export interface VideoBytesInput {
@@ -372,7 +464,7 @@ export async function analyzeVideoBytes(input: VideoBytesInput, focus?: string):
     ? `${watchInstruction(focus)}\n\nCaptions supplied by the platform (machine-generated; verify them against the audio and correct them in the transcript):\n${seed}`
     : watchInstruction(focus)
 
-  let result: { raw: string; model: string }
+  let result: WatchReply
   try {
     result = await runWatch(
       { base64: bytes.toString('base64'), mimeType: input.mimeType || 'video/mp4' },
@@ -386,5 +478,6 @@ export async function analyzeVideoBytes(input: VideoBytesInput, focus?: string):
     }
     throw new WatchVideoError('vendor_error', msg || 'The video analysis failed.')
   }
-  return finishAnalysis(result.raw, result.model)
+  // Clips are capped at fifteen minutes, so the transcript is always verbatim here.
+  return finishAnalysis(result, 'verbatim')
 }

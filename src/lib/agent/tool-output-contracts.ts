@@ -369,6 +369,10 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     caption: z.string().optional(),
     duration_seconds: z.number().int().nonnegative().optional(),
     model: z.string(),
+    // ENG-778 — optional for the durable-replay reason above: a result recorded before the flag
+    // existed carries neither, and an absent `partial` reads as "not known to be cut off".
+    partial: z.boolean().optional(),
+    transcript_mode: z.enum(['verbatim', 'condensed']).optional(),
     note: z.string(),
   })),
   /**
@@ -972,6 +976,9 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     on_screen_text: safeOptional(safeText),
     duration_seconds: safeOptional(safeValue(z.number().int().nonnegative().max(24 * 3600))),
     model: safeStatus,
+    /** ENG-778 — the strict twin; both layers or the model never sees the cut-off flag. */
+    partial: safeOptional(safeBoolean),
+    transcript_mode: safeOptional(safeValue(z.enum(['verbatim', 'condensed']))),
     note: safeText,
   })),
   /** ENG-482 — the strict twin of the loose shape above. Both layers or the model sees neither. */
