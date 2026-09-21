@@ -16,7 +16,16 @@ vi.hoisted(() => {
 const fetchMock = vi.fn()
 vi.mock('@/lib/ai/x-post', async (orig) => {
   const actual = await orig<typeof import('@/lib/ai/x-post')>()
-  return { ...actual, fetchXPost: (...a: unknown[]) => fetchMock(...a) }
+  return {
+    ...actual,
+    fetchXPost: (...a: unknown[]) => fetchMock(...a),
+    // ENG-776 — the thread lookup is a second network call; this suite pins the single-post read.
+    fetchXThread: async (post: { text: string; createdAt: string | null; outboundLinks: string[]; statusUrl: string }) => ({
+      tweets: [{ id: actual.xStatusId(post.statusUrl) ?? '', text: post.text, createdAt: post.createdAt, outboundLinks: post.outboundLinks }],
+      truncated: false,
+      dropped: 0,
+    }),
+  }
 })
 vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()

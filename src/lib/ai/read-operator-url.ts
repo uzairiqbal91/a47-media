@@ -61,7 +61,7 @@ import {
 } from '@/lib/ai/verify-sources'
 import { PAID_SCAN_HEAD_CHARS } from '@/lib/ai/source-quality'
 import { EXCERPT_MAX_CHARS, MAX_PINNED_SOURCES } from '@/lib/content/source-budget'
-import { fetchXPost, isXHost, isXArticle } from '@/lib/ai/x-post'
+import { fetchXPost, fetchXThread, isXHost, isXArticle, threadText } from '@/lib/ai/x-post'
 import { isSocialHost } from '@/lib/net/social-hosts'
 import type { WebSource } from '@/lib/ai/research-topic'
 
@@ -509,11 +509,16 @@ export async function readOperatorUrl(
     if (!post.ok) {
       return { ok: false, url, finalUrl: url, reason: post.reason, httpStatus: null }
     }
+    // ENG-776 — the author's own follow-ups, when the thread is recent enough to be on their
+    // timeline page. Fail-open to the single tweet; never a refusal. Operator-pinned only: this
+    // branch is already trust-gated, and a FOLLOWED link never reaches it.
+    const thread = await fetchXThread(post.post, { signal: opts.signal })
     const page: FetchedSourcePage = {
       finalUrl: post.post.statusUrl,
       httpStatus: 200,
-      // The post text IS the body. There is no article extraction to do and none to fake.
-      text: post.post.text,
+      // The post text IS the body — every tweet of the author's thread, numbered, head first.
+      // There is no article extraction to do and none to fake.
+      text: threadText(thread),
       // The author is the post's own subject line — the closest thing a post has to a headline, and
       // what {@link pinnedSurvivorFromPage} scores the excerpt window against. A post is almost
       // always shorter than the allowance anyway, in which case the window scan is a no-op.
@@ -532,7 +537,8 @@ export async function readOperatorUrl(
       source,
       thin,
       excerptChars,
-      outboundLinks: post.post.outboundLinks,
+      // Every tweet's links, head first, deduped — the one-hop follow sees the whole thread's.
+      outboundLinks: Array.from(new Set(thread.tweets.flatMap((t) => t.outboundLinks))),
     }
     return opts.noFollow ? read : { ...read, followed: await followOutboundLinks(read, opts) }
   }

@@ -234,3 +234,197 @@ export async function fetchXPost(url: string, opts: { signal?: AbortSignal } = {
     },
   }
 }
+
+/* ────────────────────────── ENG-776: the author's own follow-ups ────────────────────────── */
+
+/**
+ * The author's public timeline page. Free and unauthenticated like the tweet endpoint, and the one
+ * free place that says WHICH tweet each tweet replies to (`in_reply_to_status_id_str`) — the
+ * `tweet-result` endpoint carries no reply list, and the official conversation search is a paid
+ * API tier this platform does not hold. The page embeds its data as Next.js `__NEXT_DATA__` JSON.
+ *
+ * Limitation, stated to the model too: the page lists the author's ~20 most recent tweets, so a
+ * thread is rebuilt only while it is that recent. Anything older reads as the head tweet alone —
+ * exactly what every X link read before ENG-776.
+ */
+const TIMELINE_ENDPOINT = 'https://syndication.twitter.com/srv/timeline-profile/screen-name'
+/** The page is ~130 KB for a busy account; three times that is plenty, and bounded. */
+const MAX_TIMELINE_BYTES = 1_500_000
+/** A thread is the AUTHOR'S replies to their own previous tweet, in order. Bounded twice. */
+export const MAX_THREAD_TWEETS = 25
+/**
+ * Keeps the head tweet first inside the source excerpt: `EXCERPT_MAX_CHARS` is 4,000 and the
+ * excerpt selector scores windows against the author name, which for a 7,000-char thread would
+ * keep an arbitrary window rather than the opening. Cutting here, whole tweets only, keeps "1/ …"
+ * at the top and names how many were dropped.
+ */
+export const MAX_THREAD_CHARS = 3_800
+
+export interface XThreadTweet {
+  id: string
+  text: string
+  createdAt: string | null
+  outboundLinks: string[]
+}
+
+export interface XThread {
+  /** The head tweet first, then the author's own replies in reply order. */
+  tweets: XThreadTweet[]
+  /** True when the chain was cut by {@link MAX_THREAD_TWEETS} or {@link MAX_THREAD_CHARS}. */
+  truncated: boolean
+  /** Reply tweets that exist on the timeline but were cut. Zero when nothing was dropped. */
+  dropped: number
+}
+
+/** The author's timeline as parsed: each tweet with what it replies to and who wrote it. */
+export interface ParsedTimeline {
+  tweets: XThreadTweet[]
+  /** `in_reply_to_status_id_str` per tweet, index-aligned with `tweets`. */
+  replyTo: (string | null)[]
+  /** The author handle per tweet, index-aligned with `tweets`. */
+  authors: (string | null)[]
+}
+
+/** Pure. Read every tweet the embedded timeline JSON carries; a bad page yields nothing. */
+export function parseTimelineTweets(html: string): ParsedTimeline {
+  const out: ParsedTimeline = { tweets: [], replyTo: [], authors: [] }
+  const m = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/)
+  if (!m) return out
+  let data: unknown
+  try {
+    data = JSON.parse(m[1])
+  } catch {
+    return out
+  }
+  const entries = (((data as Record<string, unknown>)?.props as Record<string, unknown>)?.pageProps as Record<string, unknown>)?.timeline
+  const list = entries && typeof entries === 'object' ? (entries as Record<string, unknown>).entries : null
+  if (!Array.isArray(list)) return out
+  for (const entry of list) {
+    const tweet = (entry as Record<string, unknown>)?.content && typeof (entry as Record<string, unknown>).content === 'object'
+      ? ((entry as Record<string, unknown>).content as Record<string, unknown>).tweet
+      : null
+    if (!tweet || typeof tweet !== 'object') continue
+    const t = tweet as Record<string, unknown>
+    const id = typeof t.id_str === 'string' && /^\d{1,25}$/.test(t.id_str) ? t.id_str : null
+    const text = (typeof t.full_text === 'string' ? t.full_text : typeof t.text === 'string' ? t.text : '').trim()
+    if (!id || !text) continue
+    const user = (t.user && typeof t.user === 'object' ? t.user : {}) as Record<string, unknown>
+    const handle = typeof user.screen_name === 'string' && /^[A-Za-z0-9_]{1,15}$/.test(user.screen_name) ? user.screen_name : null
+    const entities = (t.entities && typeof t.entities === 'object' ? t.entities : {}) as Record<string, unknown>
+    const urls = Array.isArray(entities.urls) ? entities.urls : []
+    const outboundLinks: string[] = []
+    for (const u of urls) {
+      const expanded = u && typeof u === 'object' ? (u as Record<string, unknown>).expanded_url : null
+      if (typeof expanded !== 'string') continue
+      try {
+        const { protocol } = new URL(expanded)
+        if (protocol === 'http:' || protocol === 'https:') outboundLinks.push(expanded)
+      } catch { /* not a URL */ }
+    }
+    out.tweets.push({ id, text, createdAt: typeof t.created_at === 'string' ? t.created_at : null, outboundLinks: Array.from(new Set(outboundLinks)) })
+    out.replyTo.push(typeof t.in_reply_to_status_id_str === 'string' ? t.in_reply_to_status_id_str : null)
+    out.authors.push(handle)
+  }
+  return out
+}
+
+/** Numeric-string order without BigInt (the build targets pre-ES2020): shorter is smaller, else lexical. */
+function compareIds(a: string, b: string): number {
+  if (a.length !== b.length) return a.length - b.length
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+/**
+ * Pure. Walk the chain "a tweet by `authorHandle` that replies to the previous tweet" from the head,
+ * in order. Other people's replies never count (the operator's definition of a thread). Bounded by
+ * tweet count and by characters, whole tweets only, head always kept.
+ */
+export function assembleThread(
+  head: XThreadTweet,
+  authorHandle: string,
+  timeline: ParsedTimeline,
+): XThread {
+  const tweets: XThreadTweet[] = [head]
+  let chars = head.text.length
+  let truncated = false
+  let dropped = 0
+  let current = head.id
+  const seen = new Set([head.id])
+  for (let hops = 0; hops < MAX_THREAD_TWEETS * 2; hops++) {
+    let nextIndex = -1
+    for (let i = 0; i < timeline.tweets.length; i++) {
+      if (timeline.replyTo[i] === current && timeline.authors[i]?.toLowerCase() === authorHandle.toLowerCase() && !seen.has(timeline.tweets[i].id)) {
+        // The EARLIEST reply by the author to this tweet is the thread's next post.
+        if (nextIndex === -1 || compareIds(timeline.tweets[i].id, timeline.tweets[nextIndex].id) < 0) nextIndex = i
+      }
+    }
+    if (nextIndex === -1) break
+    const next = timeline.tweets[nextIndex]
+    seen.add(next.id)
+    current = next.id
+    if (tweets.length >= MAX_THREAD_TWEETS || chars + next.text.length + 2 > MAX_THREAD_CHARS) {
+      truncated = true
+      dropped += 1
+      continue // keep walking only to COUNT what was dropped
+    }
+    tweets.push(next)
+    chars += next.text.length + 2
+  }
+  return { tweets, truncated, dropped }
+}
+
+/**
+ * Fetch the author's timeline and rebuild the thread under `post`. Never throws; on any failure
+ * the thread is the head tweet alone — the pre-ENG-776 read, not a refusal.
+ */
+export async function fetchXThread(post: XPost, opts: { signal?: AbortSignal } = {}): Promise<XThread> {
+  const id = xStatusId(post.statusUrl)
+  const head: XThreadTweet = { id: id ?? '', text: post.text, createdAt: post.createdAt, outboundLinks: post.outboundLinks }
+  const single: XThread = { tweets: [head], truncated: false, dropped: 0 }
+  if (!id || !post.authorHandle) return single
+  let res: Response
+  try {
+    res = await safeFetch(
+      `${TIMELINE_ENDPOINT}/${encodeURIComponent(post.authorHandle)}`,
+      {
+        signal: opts.signal ?? AbortSignal.timeout(X_FETCH_TIMEOUT_MS),
+        headers: { 'user-agent': X_UA, accept: 'text/html' },
+      },
+      { connectTimeIpCheck: true },
+    )
+  } catch {
+    return single
+  }
+  if (!res.ok) {
+    void res.body?.cancel().catch(() => {})
+    return single
+  }
+  let html = ''
+  try {
+    const reader = res.body?.getReader()
+    if (!reader) return single
+    const chunks: Uint8Array[] = []
+    let total = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value) continue
+      total += value.length
+      if (total > MAX_TIMELINE_BYTES) {
+        await reader.cancel()
+        return single
+      }
+      chunks.push(value)
+    }
+    html = new TextDecoder().decode(Buffer.concat(chunks))
+  } catch {
+    return single
+  }
+  return assembleThread(head, post.authorHandle, parseTimelineTweets(html))
+}
+
+/** "1/ … \n\n2/ …" — the thread as one source text, numbered so a writer can cite a position. */
+export function threadText(thread: XThread): string {
+  if (thread.tweets.length === 1) return thread.tweets[0].text
+  return thread.tweets.map((t, i) => `${i + 1}/ ${t.text}`).join('\n\n')
+}

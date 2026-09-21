@@ -22,7 +22,7 @@
  * Node-only (the X adapter fetches through `safeFetch`). Reached from `agent-tools.ts`, never from
  * the workflow-safe registry.
  */
-import { fetchXPost, isXArticle, isXHost, xStatusId } from '@/lib/ai/x-post'
+import { fetchXPost, fetchXThread, isXArticle, isXHost, threadText, xStatusId } from '@/lib/ai/x-post'
 
 export interface ReadSocialPostData {
   platform: 'x'
@@ -35,6 +35,10 @@ export interface ReadSocialPostData {
   posted_at: string | null
   /** Un-shortened links the post points at, in order. */
   outbound_links: string[]
+  /** ENG-776 — how many of the author's own tweets `text` holds (1 = no thread found). */
+  thread_count: number
+  /** ENG-776 — true when the thread had more tweets than fit; `text` is the opening. */
+  thread_truncated: boolean
   note: string
 }
 
@@ -90,17 +94,24 @@ export async function executeReadSocialPost(args: Record<string, unknown>): Prom
   }
 
   const { post } = result
+  // ENG-776 — the author's own follow-ups, numbered, when the thread is recent enough to be on
+  // their timeline page; otherwise the single tweet, exactly as before.
+  const thread = await fetchXThread(post)
   return {
     success: true,
     data: {
       platform: 'x',
       url: post.statusUrl,
-      text: post.text,
+      text: threadText(thread),
       author: post.authorName,
       author_handle: post.authorHandle,
       posted_at: post.createdAt,
-      outbound_links: post.outboundLinks,
-      note: NOTE,
+      outbound_links: Array.from(new Set(thread.tweets.flatMap((t) => t.outboundLinks))),
+      thread_count: thread.tweets.length,
+      thread_truncated: thread.truncated,
+      note: thread.tweets.length > 1
+        ? `${NOTE} The text holds ${thread.tweets.length} tweets by the author (the thread), numbered; other people's replies are not included.`
+        : NOTE,
     },
   }
 }

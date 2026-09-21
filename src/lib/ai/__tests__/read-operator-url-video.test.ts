@@ -17,7 +17,16 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 const fetchXPostMock = vi.fn()
 vi.mock('@/lib/ai/x-post', async (orig) => {
   const actual = await orig<typeof import('@/lib/ai/x-post')>()
-  return { ...actual, fetchXPost: (...a: unknown[]) => fetchXPostMock(...a) }
+  return {
+    ...actual,
+    fetchXPost: (...a: unknown[]) => fetchXPostMock(...a),
+    // ENG-776 — the thread lookup is a second network call; these suites pin the single-post read.
+    fetchXThread: async (post: { text: string; createdAt: string | null; outboundLinks: string[]; statusUrl: string }) => ({
+      tweets: [{ id: actual.xStatusId(post.statusUrl) ?? '', text: post.text, createdAt: post.createdAt, outboundLinks: post.outboundLinks }],
+      truncated: false,
+      dropped: 0,
+    }),
+  }
 })
 const fetchSourcePageMock = vi.fn()
 vi.mock('@/lib/ai/verify-sources', async (orig) => {

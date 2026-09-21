@@ -24,7 +24,16 @@ vi.mock('@/lib/ai/x-post', async (orig) => {
   const actual = await orig<typeof import('@/lib/ai/x-post')>()
   // `isXHost` / `xStatusId` stay REAL — recognition is part of what these tests exercise. Only the
   // network call is doubled.
-  return { ...actual, fetchXPost: (...a: unknown[]) => xPostMock(...a) }
+  return {
+    ...actual,
+    fetchXPost: (...a: unknown[]) => xPostMock(...a),
+    // ENG-776 — the thread lookup is a second network call; this suite pins the single-post read.
+    fetchXThread: async (post: { text: string; createdAt: string | null; outboundLinks: string[]; statusUrl: string }) => ({
+      tweets: [{ id: actual.xStatusId(post.statusUrl) ?? '', text: post.text, createdAt: post.createdAt, outboundLinks: post.outboundLinks }],
+      truncated: false,
+      dropped: 0,
+    }),
+  }
 })
 
 const judgeMock = vi.fn()

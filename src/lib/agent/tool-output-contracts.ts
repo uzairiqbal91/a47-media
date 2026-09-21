@@ -359,6 +359,9 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     author_handle: z.string().nullable(),
     posted_at: z.string().nullable(),
     outbound_links: z.array(z.string()),
+    // ENG-776 — optional: a replay of a result recorded before threads existed carries neither.
+    thread_count: z.number().int().positive().optional(),
+    thread_truncated: z.boolean().optional(),
     note: z.string(),
   })),
   read_attachment: outputSchema(z.object({
@@ -978,7 +981,10 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     author: safeStatus,
     author_handle: safeNullable(safeStatus),
     posted_at: safeNullable(safeStatus),
-    outbound_links: safeArray(safeUrl, 20),
+    outbound_links: safeArray(safeUrl, 60),
+    /** ENG-776 — the strict twin. */
+    thread_count: safeOptional(safeCount),
+    thread_truncated: safeOptional(safeBoolean),
     note: safeText,
   })),
   read_attachment: safeOutputContract(safeObject({
