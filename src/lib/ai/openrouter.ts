@@ -1399,6 +1399,8 @@ export interface CallOpenRouterVideoOptions {
    * and the visible transcript stopped after ninety seconds with `finish_reason: length`.
    */
   reasoning?: OpenRouterReasoning
+  /** ENG-779 — the job name on the `ai_call_usage` row (e.g. `watch.safety_retry`). */
+  tag?: string | null
 }
 
 /**
@@ -1414,7 +1416,7 @@ export async function callOpenRouterVideoDetailed(
   userText: string,
   options: CallOpenRouterVideoOptions = {}
 ): Promise<OpenRouterCompletion> {
-  const { temperature = 0.3, maxTokens = 4096, model, timeout = 240_000, provider, maxRetries = 1, reasoning } = options
+  const { temperature = 0.3, maxTokens = 4096, model, timeout = 240_000, provider, maxRetries = 1, reasoning, tag } = options
 
   const videoPart: VisionContentPart = 'url' in video
     ? { type: 'video_url' as const, video_url: { url: video.url } }
@@ -1435,5 +1437,5 @@ export async function callOpenRouterVideoDetailed(
     ...(reasoning && { reasoning }),
   }
 
-  return callOpenRouterBaseDetailed(payload, timeout, 'Video API', maxRetries)
+  return callOpenRouterBaseDetailed(payload, timeout, 'Video API', maxRetries, tag)
 }

@@ -77,9 +77,12 @@ export { MAX_VIDEO_SOURCES_PER_RESEARCH } from './tool-costs'
  * Map a watch failure onto the vocabulary `readOperatorUrl` already speaks, so the operator gets one
  * set of words whether a link was a dead page or an unwatchable video.
  */
-function reasonFor(error: unknown): 'unsupported_target' | 'empty_body' | 'fetch_failed' {
+function reasonFor(error: unknown): 'unsupported_target' | 'empty_body' | 'fetch_failed' | 'safety_blocked' {
   if (error instanceof WatchVideoError) {
     switch (error.code) {
+      // ENG-779 — its own word, so the operator hears "safety filter", not "the site refused".
+      case 'safety_blocked':
+        return 'safety_blocked'
       // The platform says no: private, removed, region-locked, or a shape we do not read.
       case 'unavailable':
       case 'unsupported_post':

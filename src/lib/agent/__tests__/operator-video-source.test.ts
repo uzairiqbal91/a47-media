@@ -330,3 +330,14 @@ describe('ENG-777 — a pasted Instagram photo/carousel becomes a source', () =>
     expect(turnUrls.watchVideoCalls).toBe(0)
   })
 })
+
+describe('ENG-779 — a safety-blocked watch keeps its name through the source path', () => {
+  it('maps safety_blocked to its own refusal reason and refunds', async () => {
+    watchMock.mockRejectedValueOnce(new WatchVideoError('safety_blocked', 'blocked twice'))
+    const out = await makeReader().read(TIKTOK)
+    expect(out.ok).toBe(false)
+    if (out.ok) return
+    expect(out.reason).toBe('safety_blocked')
+    expect(calls.map((c) => c.fn)).toEqual(['deduct_credits', 'refund_credits'])
+  })
+})

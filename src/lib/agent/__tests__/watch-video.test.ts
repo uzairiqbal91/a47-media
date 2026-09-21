@@ -59,6 +59,7 @@ import {
   WATCH_VIDEO_CREDIT_COST,
   WATCH_VIDEO_MAX_TOKENS,
   YOUTUBE_WATCH_TIMEOUT_MS,
+  SAFETY_RETRY_TAG,
 } from '@/lib/agent/watch-video'
 import { OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO, GEMINI_VIDEO_MODEL } from '@/lib/ai/openrouter'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -436,6 +437,47 @@ describe('ENG-778 — long videos', () => {
     const again = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
     expect(again.success).toBe(true)
     expect(videoMock).toHaveBeenCalledTimes(1)
+  })
+
+  // ENG-779 — the safety filter. Measured on prod 2026-09-21: the same NASA reel passed twice and
+  // was refused once (`finish_reason: content_filter`, null content), and the null reached the
+  // operator as "Cannot read properties of null (reading 'trim')".
+  it('a content_filter reply (null content) is retried ONCE on the same model, tagged, and a clean second answer succeeds', async () => {
+    videoMock
+      .mockResolvedValueOnce({ content: null, finishReason: 'content_filter', model: null, usage: null })
+      .mockResolvedValueOnce(FULL)
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    expect(res.success).toBe(true)
+    expect(videoMock).toHaveBeenCalledTimes(2)
+    const first = videoMock.mock.calls[0][3] as { model: string; tag?: string }
+    const second = videoMock.mock.calls[1][3] as { model: string; tag?: string }
+    expect(second.model).toBe(first.model) // never a different model on a moderation refusal
+    expect(first.tag).toBeUndefined()
+    expect(second.tag).toBe(SAFETY_RETRY_TAG)
+    expect(callLog).toEqual(['rpc:deduct_credits']) // one charge, no refund: the read happened
+  })
+
+  it('blocked twice → a NAMED refusal, refunded, and never a JavaScript error string', async () => {
+    videoMock
+      .mockResolvedValueOnce({ content: null, finishReason: 'content_filter', model: null, usage: null })
+      .mockResolvedValueOnce({ content: null, finishReason: 'content_filter', model: null, usage: null })
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/safety filter blocked this video/)
+    expect(res.error).toMatch(/attach the file/)
+    expect(res.error).toMatch(/refunded/)
+    expect(res.error).not.toMatch(/trim|TypeError|null/)
+    expect(videoMock).toHaveBeenCalledTimes(2)
+    expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+  })
+
+  it('a null content with any other finish is treated as blocked too, never .trim()ed', async () => {
+    videoMock
+      .mockResolvedValueOnce({ content: null, finishReason: 'stop', model: null, usage: null })
+      .mockResolvedValueOnce(FULL)
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    expect(res.success).toBe(true)
+    expect(videoMock).toHaveBeenCalledTimes(2)
   })
 
   it('pure helpers: formatDuration, detectTranscriptMode, clipTranscript', () => {

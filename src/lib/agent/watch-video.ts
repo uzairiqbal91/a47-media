@@ -156,6 +156,7 @@ export type WatchVideoErrorCode =
   | 'too_large' // more bytes than any transport we have will carry
   | 'too_long' // longer than the agreed fifteen minutes (clips) or two and a half hours (YouTube)
   | 'unsupported_post' // a post shape we do not read (a TikTok photo slideshow, a carousel here)
+  | 'safety_blocked' // ENG-779: the model's safety filter refused the video, twice
   | 'vendor_error' // any other failure from the video call
 
 export class WatchVideoError extends Error {
@@ -362,6 +363,22 @@ interface WatchReply {
   finishReason: string | null
 }
 
+/**
+ * ENG-779 — the provider's safety filter refused the video. OpenRouter reports it as
+ * `finish_reason: content_filter` with a NULL `content` (0 tokens billed), and the reply's text is
+ * the one thing every reader trusted to be a string — `null.trim()` reached the operator verbatim.
+ * A non-string reply with any other finish is treated the same way: there is no answer to read.
+ */
+function isSafetyBlocked(reply: { raw: unknown; finishReason: string | null }): boolean {
+  return reply.finishReason === 'content_filter' || typeof reply.raw !== 'string'
+}
+
+/** The tag on the retry's `ai_call_usage` row, so the filter's hit rate can be counted. */
+export const SAFETY_RETRY_TAG = 'watch.safety_retry'
+
+const SAFETY_BLOCKED_MESSAGE =
+  "The video model's safety filter blocked this video, twice. Nothing about it was read. Try again in a minute, or attach the file to the chat instead of the link."
+
 async function runWatch(
   video: { url: string } | { base64: string; mimeType?: string },
   userText: string,
@@ -380,16 +397,28 @@ async function runWatch(
     // Single attempt: a 200s video-ingest timeout can't be usefully retried in a serverless window.
     maxRetries: 1,
   }
+  const attempt = async (model: string, tag?: string): Promise<WatchReply> => {
+    const reply = await callOpenRouterVideoDetailed(WATCH_VIDEO_SYSTEM, video, userText, { ...options, model, ...(tag ? { tag } : {}) })
+    return { raw: reply.content, model, finishReason: reply.finishReason }
+  }
+  let reply: WatchReply
   try {
-    const reply = await callOpenRouterVideoDetailed(WATCH_VIDEO_SYSTEM, video, userText, { ...options, model: GEMINI_VIDEO_MODEL })
-    return { raw: reply.content, model: GEMINI_VIDEO_MODEL, finishReason: reply.finishReason }
+    reply = await attempt(GEMINI_VIDEO_MODEL)
   } catch (e) {
     const msg = (e as Error).message || ''
     if (!isDeadModelPinError(msg)) throw e
     console.warn(`[watch_video] ${GEMINI_VIDEO_MODEL} has no provider on this route; falling back to ${GEMINI_VIDEO_FALLBACK_MODEL}`)
-    const reply = await callOpenRouterVideoDetailed(WATCH_VIDEO_SYSTEM, video, userText, { ...options, model: GEMINI_VIDEO_FALLBACK_MODEL })
-    return { raw: reply.content, model: GEMINI_VIDEO_FALLBACK_MODEL, finishReason: reply.finishReason }
+    reply = await attempt(GEMINI_VIDEO_FALLBACK_MODEL)
   }
+  // ENG-779 — one retry on the SAME model (never a different one on a moderation refusal — a
+  // standing rule here), then a named refusal. Measured: the filter fired on 1 of 3 watches of a
+  // harmless NASA reel, so a single retry recovers most of them; the tag makes the rest countable.
+  if (isSafetyBlocked(reply)) {
+    console.warn(`[watch_video] ${reply.model} safety filter blocked the video (finish_reason=${reply.finishReason}); retrying once`)
+    reply = await attempt(reply.model, SAFETY_RETRY_TAG)
+    if (isSafetyBlocked(reply)) throw new WatchVideoError('safety_blocked', SAFETY_BLOCKED_MESSAGE)
+  }
+  return reply
 }
 
 /** Cut at the last sentence end (or word) inside the cap. Pure. */
@@ -403,7 +432,9 @@ export function clipTranscript(transcript: string, maxChars = TRANSCRIPT_MAX_CHA
 
 function finishAnalysis(reply: WatchReply): WatchVideoAnalysis {
   const { raw, model, finishReason } = reply
-  if (!raw.trim()) {
+  // `runWatch` already turned a non-string reply into a named refusal; this is the belt to that
+  // brace, so no reader below can ever reach `.trim()` on something that is not text.
+  if (typeof raw !== 'string' || !raw.trim()) {
     throw new WatchVideoError('vendor_error', 'The model returned an empty analysis.')
   }
   const split = splitAnalysis(raw)
@@ -471,6 +502,7 @@ export async function analyzeYouTubeVideo(
       allow_fallbacks: false,
     }, YOUTUBE_WATCH_TIMEOUT_MS)
   } catch (e) {
+    if (e instanceof WatchVideoError) throw e // ENG-779 — a named refusal keeps its name
     const msg = (e as Error).message || ''
     // With AI Studio pinned and the dead-pin class already handled by the fallback, a 404 here
     // means YouTube itself refused the fetch (private / removed / age- or region-restricted).
@@ -549,6 +581,7 @@ export async function analyzeVideoBytes(input: VideoBytesInput, focus?: string):
       { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
     )
   } catch (e) {
+    if (e instanceof WatchVideoError) throw e // ENG-779 — a named refusal keeps its name
     const msg = (e as Error).message || ''
     if (/\b413\b/.test(msg) || /exceeds the provider maximum size|Request Entity Too Large/i.test(msg)) {
       throw new WatchVideoError('too_large', 'That video is too large to send to the model in one piece.')

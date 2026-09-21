@@ -2774,6 +2774,8 @@ const PINNED_FAILURE_MESSAGES: Record<OperatorReadFailureReason, string> = {
   // mention JavaScript, a login, or the page failing to load: no page was fetched, the watch
   // succeeded, and a refusal that describes the wrong event sends the agent off retrying a fetch
   // that never happens.
+  safety_blocked: 'the video model\'s safety filter blocked that video, twice — nothing was read. Try '
+    + 'again in a minute, or attach the file instead of the link.',
   empty_video: 'I read that post and it has no words in it — no speech, no caption and no text '
     + 'on screen — so there is nothing in it to quote or cite. I can still describe what is in it; '
     + 'to write a piece from it, give me a source that has words.',

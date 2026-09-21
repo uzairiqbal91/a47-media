@@ -101,6 +101,9 @@ export type OperatorReadFailureReason =
    * and the agent relayed it as "the research tool encountered an issue" and retried.
    */
   | 'empty_video'
+  /** ENG-779 — the video model's safety filter refused the clip twice. Named so the operator is
+   *  told to retry or attach the file, not that "the site refused the request". */
+  | 'safety_blocked'
 
 /**
  * The trust class a read runs under (ENG-176 KTD9 / KTD27). ONE input decides both the social-host
