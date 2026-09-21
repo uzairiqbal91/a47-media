@@ -1,18 +1,33 @@
 /**
  * ENG-776 — an X THREAD is the author's own follow-up tweets, in order.
  *
- * The timeline page is public, unauthenticated and undocumented, so the fixture is a RECORDED page
- * body (NASA's timeline, captured 2026-09-21, trimmed to the head tweet, its self-reply and one
- * unrelated tweet). The properties pinned: the chain is walked from the head by "same author, replies
- * to the previous tweet"; other authors and unrelated tweets never join; the caps hold whole tweets
- * and keep the head first; and every failure degrades to the single tweet, never a refusal.
+ * The conversation is read through the Apify tweet scraper (Andre's decision 2026-09-21, after the
+ * free timeline page proved throttled per source address from Vercel). The fixture is the RECORDED
+ * dataset of NASA's conversation (captured 2026-09-21, trimmed to NASA's self-reply, NASA's reply to
+ * a fan, that fan, a Starlink ad and three other replies). The properties pinned: the chain is walked
+ * from the head by "same author, replies to the previous tweet"; other authors, unrelated rows and
+ * the author's replies to OTHER people never join; the caps hold whole tweets and keep the head
+ * first; every failure degrades to the single tweet with a named reason, never a refusal; and the
+ * run's cost is recorded when a sink is given.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const safeFetchMock = vi.fn()
-vi.mock('@/lib/net/safe-fetch', async (orig) => {
-  const actual = await orig<typeof import('@/lib/net/safe-fetch')>()
-  return { ...actual, safeFetch: (...a: unknown[]) => safeFetchMock(...a) }
+const runActorBoundedMock = vi.fn<(...a: unknown[]) => Promise<unknown>>()
+const fetchDatasetItemsMock = vi.fn<(...a: unknown[]) => Promise<unknown>>()
+const hasApifyTokenMock = vi.fn(() => true)
+vi.mock('@/lib/ingest/apify', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ingest/apify')>()
+  return {
+    ...actual,
+    runActorBounded: (...a: unknown[]) => runActorBoundedMock(...a),
+    fetchDatasetItems: (...a: unknown[]) => fetchDatasetItemsMock(...a),
+    hasApifyToken: () => hasApifyTokenMock(),
+  }
+})
+const recordApifyCostMock = vi.fn<(...a: unknown[]) => Promise<void>>(async () => undefined)
+vi.mock('@/lib/clip-reel/fetch-instagram-clip', async (orig) => {
+  const actual = await orig<typeof import('@/lib/clip-reel/fetch-instagram-clip')>()
+  return { ...actual, recordApifyCost: (...a: unknown[]) => recordApifyCostMock(...a) }
 })
 
 import { readFileSync } from 'node:fs'
@@ -20,15 +35,17 @@ import { join } from 'node:path'
 import {
   assembleThread,
   fetchXThread,
-  parseTimelineTweets,
+  parseConversationItems,
   threadText,
   MAX_THREAD_CHARS,
   MAX_THREAD_TWEETS,
+  X_THREAD_ACTOR,
+  X_THREAD_MAX_CHARGE_USD,
   type XPost,
 } from '@/lib/ai/x-post'
 
-const TIMELINE_JSON = readFileSync(join(process.cwd(), 'src/lib/ai/__tests__/fixtures/x-timeline-profile-nasa.json'), 'utf8')
-const PAGE = `<html><body><div>noise</div><script id="__NEXT_DATA__" type="application/json">${TIMELINE_JSON}</script></body></html>`
+const ROWS = JSON.parse(readFileSync(join(process.cwd(), 'src/lib/ai/__tests__/fixtures/x-conversation-nasa.json'), 'utf8')) as unknown[]
+const RUN = { status: 'SUCCEEDED', datasetId: 'ds_nasa', costUsd: 0.012, runId: 'run_nasa' }
 
 const HEAD_ID = '2100306604344132055'
 const REPLY_ID = '2100306607850561752'
@@ -41,33 +58,30 @@ const HEAD: XPost = {
   statusUrl: `https://x.com/NASA/status/${HEAD_ID}`,
 }
 
-function htmlResponse(body: string, status = 200): Response {
-  return new Response(new Uint8Array(Buffer.from(body)) as unknown as BodyInit, { status, headers: { 'content-type': 'text/html' } })
-}
-
 beforeEach(() => {
   vi.clearAllMocks()
-  safeFetchMock.mockImplementation(async () => htmlResponse(PAGE))
+  hasApifyTokenMock.mockReturnValue(true)
+  runActorBoundedMock.mockImplementation(async () => RUN)
+  fetchDatasetItemsMock.mockImplementation(async () => ROWS)
 })
 
-describe('parseTimelineTweets', () => {
-  it('reads id, text, reply target, author and links out of the embedded page JSON', () => {
-    const tl = parseTimelineTweets(PAGE)
+describe('parseConversationItems', () => {
+  it('reads id, text, reply target, author and links out of the actor rows', () => {
+    const tl = parseConversationItems(ROWS)
     const i = tl.tweets.findIndex((t) => t.id === REPLY_ID)
     expect(i).toBeGreaterThanOrEqual(0)
     expect(tl.replyTo[i]).toBe(HEAD_ID)
     expect(tl.authors[i]).toBe('NASA')
     expect(tl.tweets[i].text).toContain('failed stars')
   })
-  it('a page without the JSON, or with broken JSON, yields nothing', () => {
-    expect(parseTimelineTweets('<html>login wall</html>').tweets).toHaveLength(0)
-    expect(parseTimelineTweets('<script id="__NEXT_DATA__" type="application/json">{not json</script>').tweets).toHaveLength(0)
+  it('rows without an id or text, or that are not objects, are skipped', () => {
+    expect(parseConversationItems([null, 'x', { id: 'abc', fullText: 'no' }, { id: '1', text: '' }]).tweets).toHaveLength(0)
   })
 })
 
 describe('assembleThread', () => {
   it('walks the author\'s own replies from the head, in order, and ignores everything else', () => {
-    const thread = assembleThread({ id: HEAD_ID, text: HEAD.text, createdAt: HEAD.createdAt, outboundLinks: HEAD.outboundLinks }, 'NASA', parseTimelineTweets(PAGE))
+    const thread = assembleThread({ id: HEAD_ID, text: HEAD.text, createdAt: HEAD.createdAt, outboundLinks: HEAD.outboundLinks }, 'NASA', parseConversationItems(ROWS))
     expect(thread.tweets.map((t) => t.id)).toEqual([HEAD_ID, REPLY_ID])
     expect(thread.tweets[1].text).toContain('"failed stars."')
     expect(thread.truncated).toBe(false)
@@ -75,7 +89,7 @@ describe('assembleThread', () => {
   })
 
   it('a reply by SOMEONE ELSE never joins the thread', () => {
-    const tl = parseTimelineTweets(PAGE)
+    const tl = parseConversationItems(ROWS)
     const i = tl.tweets.findIndex((t) => t.id === REPLY_ID)
     tl.authors[i] = 'someoneelse'
     const thread = assembleThread({ id: HEAD_ID, text: HEAD.text, createdAt: null, outboundLinks: [] }, 'NASA', tl)
@@ -84,7 +98,7 @@ describe('assembleThread', () => {
 
   it('caps by tweet count and by characters, whole tweets, head always first, and counts what it dropped', () => {
     // A synthetic 40-tweet chain by the author.
-    const tl = parseTimelineTweets(PAGE)
+    const tl = parseConversationItems(ROWS)
     // Chain onto the real self-reply (the earliest reply to the head wins), then 40 more.
     let prev = REPLY_ID
     for (let n = 1; n <= 40; n++) {
@@ -105,45 +119,62 @@ describe('assembleThread', () => {
 })
 
 describe('fetchXThread', () => {
-  it('fetches the author\'s timeline (bounded, SSRF-checked) and returns the head + its self-replies', async () => {
+  it('runs the tweet-scraper actor ONCE, bounded and cost-capped, on the head\'s conversation id and returns the head + its self-replies', async () => {
     const thread = await fetchXThread(HEAD)
     expect(thread.tweets.map((t) => t.id)).toEqual([HEAD_ID, REPLY_ID])
     expect(thread.lookup).toBe('ok')
-    expect(safeFetchMock).toHaveBeenCalledTimes(1)
-    const [url, , opts] = safeFetchMock.mock.calls[0] as [string, unknown, { connectTimeIpCheck: boolean }]
-    expect(url).toBe('https://syndication.twitter.com/srv/timeline-profile/screen-name/NASA')
-    expect(opts.connectTimeIpCheck).toBe(true)
+    expect(runActorBoundedMock).toHaveBeenCalledTimes(1)
+    const [actor, input, opts] = runActorBoundedMock.mock.calls[0] as [string, Record<string, unknown>, Record<string, unknown>]
+    expect(actor).toBe(X_THREAD_ACTOR)
+    expect(input).toEqual({ conversationIds: [HEAD_ID], maxItems: 60 })
+    expect(opts.maxChargeUsd).toBe(X_THREAD_MAX_CHARGE_USD)
+    expect(fetchDatasetItemsMock).toHaveBeenCalledWith('ds_nasa')
     expect(threadText(thread)).toMatch(/^1\/ This starry view/)
     expect(threadText(thread)).toContain('2/ @NASAWebb Brown dwarfs form like stars do')
   })
 
-  it('says WHY it fell open: a 429 is named as X throttling', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    safeFetchMock.mockImplementationOnce(async () => htmlResponse('', 429))
+  it('NASA\'s reply to a FAN in the same conversation never joins the thread', async () => {
     const thread = await fetchXThread(HEAD)
-    expect(thread.tweets).toHaveLength(1)
-    expect(thread.lookup).toBe('throttled')
-    expect(String(warn.mock.calls[0]?.[0])).toMatch(/HTTP 429 — X is throttling/)
-    warn.mockRestore()
+    expect(thread.tweets.map((t) => t.id)).not.toContain('2100308906723430863')
+  })
+
+  it('records the run\'s cost on the ledger when a sink is given, under its own operation name', async () => {
+    const sink = { service: {} as never, workspaceId: 'ws_1', actorUserId: 'u_1' }
+    await fetchXThread(HEAD, { sink })
+    expect(recordApifyCostMock).toHaveBeenCalledWith(sink, RUN, 'x_thread_lookup')
   })
 
   it.each([
-    ['a non-200 page', async () => htmlResponse('nope', 503)],
-    ['a login wall with no JSON', async () => htmlResponse('<html>sign in</html>')],
-    ['a network error', async () => { throw new Error('ECONNRESET') }],
-  ])('fails OPEN on %s: the single tweet, never a refusal', async (_label, impl) => {
-    safeFetchMock.mockImplementationOnce(impl)
+    ['the actor cannot start', () => { runActorBoundedMock.mockRejectedValueOnce(new Error('APIFY down')) }, /actor start failed \(APIFY down\)/],
+    ['the run ends other than SUCCEEDED', () => { runActorBoundedMock.mockResolvedValueOnce({ ...RUN, status: 'FAILED', datasetId: null }) }, /ended FAILED/],
+    ['the run did not settle', () => { runActorBoundedMock.mockResolvedValueOnce({ ...RUN, status: 'RUNNING', indeterminate: true }) }, /did not settle \(RUNNING\)/],
+    ['the dataset cannot be read', () => { fetchDatasetItemsMock.mockRejectedValueOnce(new Error('ECONNRESET')) }, /dataset read failed \(ECONNRESET\)/],
+  ])('fails OPEN when %s: the single tweet with the reason logged, never a refusal', async (_label, arrange, reason) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    arrange()
     const thread = await fetchXThread(HEAD)
     expect(thread.tweets.map((t) => t.id)).toEqual([HEAD_ID])
     expect(thread.truncated).toBe(false)
     expect(thread.lookup).toBe('failed')
     expect(threadText(thread)).toBe(HEAD.text)
+    expect(String(warn.mock.calls[0]?.[0])).toMatch(reason)
+    warn.mockRestore()
   })
 
-  it('a post with no handle is never looked up', async () => {
-    const thread = await fetchXThread({ ...HEAD, authorHandle: null, statusUrl: `https://x.com/i/status/${HEAD_ID}` })
+  it('an empty conversation is a real single tweet: lookup ok, one tweet', async () => {
+    fetchDatasetItemsMock.mockResolvedValueOnce([])
+    const thread = await fetchXThread(HEAD)
     expect(thread.tweets).toHaveLength(1)
+    expect(thread.lookup).toBe('ok')
+  })
+
+  it('a post with no handle, or no Apify token, is never looked up', async () => {
+    const thread = await fetchXThread({ ...HEAD, authorHandle: null, statusUrl: `https://x.com/i/status/${HEAD_ID}` })
     expect(thread.lookup).toBe('not_attempted')
-    expect(safeFetchMock).not.toHaveBeenCalled()
+    hasApifyTokenMock.mockReturnValue(false)
+    const thread2 = await fetchXThread(HEAD)
+    expect(thread2.tweets).toHaveLength(1)
+    expect(thread2.lookup).toBe('not_attempted')
+    expect(runActorBoundedMock).not.toHaveBeenCalled()
   })
 })

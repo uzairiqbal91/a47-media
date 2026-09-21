@@ -143,21 +143,21 @@ describe('registration', () => {
 })
 
 describe('ENG-776 fix 2 — a single tweet is never called "the whole thread" when the lookup failed', () => {
-  it('says the follow-ups are unknown when X throttled the timeline page', async () => {
+  it('says the follow-ups are unknown when the conversation lookup failed', async () => {
     const { fetchXThread } = await import('@/lib/ai/x-post')
     const original = fetchXThread
     void original
     const mod = await import('@/lib/ai/x-post')
     const spy = vi.spyOn(mod, 'fetchXThread').mockResolvedValueOnce({
       tweets: [{ id: '2100588142734590227', text: POST.text, createdAt: POST.createdAt, outboundLinks: POST.outboundLinks }],
-      truncated: false, dropped: 0, lookup: 'throttled',
+      truncated: false, dropped: 0, lookup: 'failed',
     })
     const res = await executeReadSocialPost({ url: TWEET })
     expect(res.success).toBe(true)
     if (!res.success) return
-    expect(res.data.thread_lookup).toBe('throttled')
+    expect(res.data.thread_lookup).toBe('failed')
     expect(res.data.note).toMatch(/FOLLOW-UPS UNKNOWN/)
-    expect(res.data.note).toMatch(/X is throttling/)
+    expect(res.data.note).toMatch(/lookup failed/)
     expect(res.data.note).toMatch(/never say the thread is a single tweet/)
     spy.mockRestore()
   })

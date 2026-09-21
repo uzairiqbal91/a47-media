@@ -134,8 +134,8 @@ export async function executeReadSocialPost(args: Record<string, unknown>): Prom
   }
 
   const { post } = result
-  // ENG-776 — the author's own follow-ups, numbered, when the thread is recent enough to be on
-  // their timeline page; otherwise the single tweet, exactly as before.
+  // ENG-776 — the author's own follow-ups, numbered, read from the conversation through the
+  // bounded Apify actor; on any failure the single tweet, exactly as before.
   const thread = await fetchXThread(post)
   return {
     success: true,
@@ -153,8 +153,8 @@ export async function executeReadSocialPost(args: Record<string, unknown>): Prom
       note: thread.tweets.length > 1
         ? `${NOTE} The text holds ${thread.tweets.length} tweets by the author (the thread), numbered; other people's replies are not included.`
         : thread.lookup === 'ok'
-          ? `${NOTE} The author's recent timeline shows no follow-up tweet under this one.`
-          : `${NOTE} FOLLOW-UPS UNKNOWN: the author's timeline could not be read right now (${thread.lookup === 'throttled' ? 'X is throttling that page' : 'lookup failed'}), so this may be the first tweet of a longer thread. Tell the operator the follow-ups could not be fetched; never say the thread is a single tweet.`,
+          ? `${NOTE} The conversation was read and holds no follow-up tweet by the author under this one.`
+          : `${NOTE} FOLLOW-UPS UNKNOWN: the conversation could not be read right now (${thread.lookup === 'not_attempted' ? 'lookup not attempted' : 'lookup failed'}), so this may be the first tweet of a longer thread. Tell the operator the follow-ups could not be fetched; never say the thread is a single tweet.`,
     },
   }
 }

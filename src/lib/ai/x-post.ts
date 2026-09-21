@@ -24,6 +24,8 @@
  */
 
 import { safeFetch } from '@/lib/net/safe-fetch'
+import { fetchDatasetItems, hasApifyToken, runActorBounded, type BoundedRunResult } from '@/lib/ingest/apify'
+import { recordApifyCost, type CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 
 /** Hosts whose `/status/<id>` URLs this adapter recognises. Suffix-matched, mirroring `isSocialHost`,
  *  so `mobile.x.com` is covered and `x.com.evil.example` is not. */
@@ -238,18 +240,19 @@ export async function fetchXPost(url: string, opts: { signal?: AbortSignal } = {
 /* ────────────────────────── ENG-776: the author's own follow-ups ────────────────────────── */
 
 /**
- * The author's public timeline page. Free and unauthenticated like the tweet endpoint, and the one
- * free place that says WHICH tweet each tweet replies to (`in_reply_to_status_id_str`) — the
- * `tweet-result` endpoint carries no reply list, and the official conversation search is a paid
- * API tier this platform does not hold. The page embeds its data as Next.js `__NEXT_DATA__` JSON.
- *
- * Limitation, stated to the model too: the page lists the author's ~20 most recent tweets, so a
- * thread is rebuilt only while it is that recent. Anything older reads as the head tweet alone —
- * exactly what every X link read before ENG-776.
+ * ENG-776 — the conversation is read through an Apify actor (Andre's decision 2026-09-21). The
+ * free syndication timeline page worked from a laptop and was throttled per source address from
+ * Vercel (HTTP 429 for 15+ min), so staging only ever read the head tweet. The actor answers a
+ * `conversationIds` search with every reply in the conversation (never the head — that is what the
+ * syndication read already holds); measured 30 rows in 9 s for $0.012 ($0.0004 per row).
  */
-const TIMELINE_ENDPOINT = 'https://syndication.twitter.com/srv/timeline-profile/screen-name'
-/** The page is ~130 KB for a busy account; three times that is plenty, and bounded. */
-const MAX_TIMELINE_BYTES = 1_500_000
+export const X_THREAD_ACTOR = 'apidojo/tweet-scraper'
+/** Rows asked for. Other people's replies are in the same list, so this is well above the 25 kept. */
+const X_THREAD_MAX_ITEMS = 60
+const X_THREAD_ACTOR_TIMEOUT_SECS = 60
+const X_THREAD_WAIT_MS = 45_000
+/** Hard cap per lookup; at $0.0004 a row this is ~125 rows, twice the ask. */
+export const X_THREAD_MAX_CHARGE_USD = 0.05
 /** A thread is the AUTHOR'S replies to their own previous tweet, in order. Bounded twice. */
 export const MAX_THREAD_TWEETS = 25
 /**
@@ -268,11 +271,13 @@ export interface XThreadTweet {
 }
 
 /**
- * ENG-776 fix 2 — whether the follow-ups were actually looked for. `ok` means the author's timeline
- * was read (a single tweet then really is a single tweet, as far as that page shows); `throttled`
- * means X refused the page for this address (HTTP 429 — measured to last 10+ minutes); `failed`
- * is any other reason. A reader that only sees one tweet cannot tell these apart without it, and
- * the chat told the operator "it's a single tweet" about a thread that was merely unreachable.
+ * ENG-776 fix 2 — whether the follow-ups were actually looked for. `ok` means the conversation was
+ * read (a single tweet then really is a single tweet); `failed` is any actor failure, named in the
+ * log; `not_attempted` means no id, no handle or no Apify token. `throttled` was the syndication
+ * page's HTTP 429 and is no longer produced now the actor does the lookup; it stays in the type so
+ * the tool contract that lists it is unchanged. A reader that only sees one tweet cannot tell these
+ * apart without it, and the chat once told the operator "it's a single tweet" about a thread that
+ * was merely unreachable.
  */
 export type XThreadLookup = 'ok' | 'throttled' | 'failed' | 'not_attempted'
 
@@ -287,7 +292,7 @@ export interface XThread {
   lookup: XThreadLookup
 }
 
-/** The author's timeline as parsed: each tweet with what it replies to and who wrote it. */
+/** The conversation as parsed: each tweet with what it replies to and who wrote it. */
 export interface ParsedTimeline {
   tweets: XThreadTweet[]
   /** `in_reply_to_status_id_str` per tweet, index-aligned with `tweets`. */
@@ -296,31 +301,17 @@ export interface ParsedTimeline {
   authors: (string | null)[]
 }
 
-/** Pure. Read every tweet the embedded timeline JSON carries; a bad page yields nothing. */
-export function parseTimelineTweets(html: string): ParsedTimeline {
+/** Pure. Map the actor's dataset rows into the reply graph; a row missing its id or text is skipped. */
+export function parseConversationItems(items: unknown[]): ParsedTimeline {
   const out: ParsedTimeline = { tweets: [], replyTo: [], authors: [] }
-  const m = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/)
-  if (!m) return out
-  let data: unknown
-  try {
-    data = JSON.parse(m[1])
-  } catch {
-    return out
-  }
-  const entries = (((data as Record<string, unknown>)?.props as Record<string, unknown>)?.pageProps as Record<string, unknown>)?.timeline
-  const list = entries && typeof entries === 'object' ? (entries as Record<string, unknown>).entries : null
-  if (!Array.isArray(list)) return out
-  for (const entry of list) {
-    const tweet = (entry as Record<string, unknown>)?.content && typeof (entry as Record<string, unknown>).content === 'object'
-      ? ((entry as Record<string, unknown>).content as Record<string, unknown>).tweet
-      : null
-    if (!tweet || typeof tweet !== 'object') continue
-    const t = tweet as Record<string, unknown>
-    const id = typeof t.id_str === 'string' && /^\d{1,25}$/.test(t.id_str) ? t.id_str : null
-    const text = (typeof t.full_text === 'string' ? t.full_text : typeof t.text === 'string' ? t.text : '').trim()
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue
+    const t = item as Record<string, unknown>
+    const id = typeof t.id === 'string' && /^\d{1,25}$/.test(t.id) ? t.id : null
+    const text = (typeof t.fullText === 'string' ? t.fullText : typeof t.text === 'string' ? t.text : '').trim()
     if (!id || !text) continue
-    const user = (t.user && typeof t.user === 'object' ? t.user : {}) as Record<string, unknown>
-    const handle = typeof user.screen_name === 'string' && /^[A-Za-z0-9_]{1,15}$/.test(user.screen_name) ? user.screen_name : null
+    const author = (t.author && typeof t.author === 'object' ? t.author : {}) as Record<string, unknown>
+    const handle = typeof author.userName === 'string' && /^[A-Za-z0-9_]{1,15}$/.test(author.userName) ? author.userName : null
     const entities = (t.entities && typeof t.entities === 'object' ? t.entities : {}) as Record<string, unknown>
     const urls = Array.isArray(entities.urls) ? entities.urls : []
     const outboundLinks: string[] = []
@@ -332,8 +323,8 @@ export function parseTimelineTweets(html: string): ParsedTimeline {
         if (protocol === 'http:' || protocol === 'https:') outboundLinks.push(expanded)
       } catch { /* not a URL */ }
     }
-    out.tweets.push({ id, text, createdAt: typeof t.created_at === 'string' ? t.created_at : null, outboundLinks: Array.from(new Set(outboundLinks)) })
-    out.replyTo.push(typeof t.in_reply_to_status_id_str === 'string' ? t.in_reply_to_status_id_str : null)
+    out.tweets.push({ id, text, createdAt: typeof t.createdAt === 'string' ? t.createdAt : null, outboundLinks: Array.from(new Set(outboundLinks)) })
+    out.replyTo.push(typeof t.inReplyToId === 'string' ? t.inReplyToId : null)
     out.authors.push(handle)
   }
   return out
@@ -385,66 +376,50 @@ export function assembleThread(
 }
 
 /**
- * Fetch the author's timeline and rebuild the thread under `post`. Never throws; on any failure
- * the thread is the head tweet alone — the pre-ENG-776 read, not a refusal.
+ * Read the conversation under `post` through the Apify actor and rebuild the author's thread.
+ * Never throws; on any failure the thread is the head tweet alone — the pre-ENG-776 read, not a
+ * refusal. `sink` records the run's cost on the workspace ledger when the caller has one.
  */
-export async function fetchXThread(post: XPost, opts: { signal?: AbortSignal } = {}): Promise<XThread> {
+export async function fetchXThread(post: XPost, opts: { signal?: AbortSignal; sink?: CostSink } = {}): Promise<XThread> {
   const id = xStatusId(post.statusUrl)
   const head: XThreadTweet = { id: id ?? '', text: post.text, createdAt: post.createdAt, outboundLinks: post.outboundLinks }
   const single = (lookup: XThreadLookup): XThread => ({ tweets: [head], truncated: false, dropped: 0, lookup })
   if (!id || !post.authorHandle) return single('not_attempted')
+  if (!hasApifyToken()) return single('not_attempted')
   // Every fail-open path SAYS WHY (ENG-776 fix 1). The first staging run fell back to the single
-  // tweet in silence; the cause — X throttling this page per source address with a 429 — was only
-  // found by re-probing from a laptop. A fallback nobody can see is a fallback nobody can fix.
-  const fallOpen = (why: string, lookup: XThreadLookup = 'failed'): XThread => {
+  // tweet in silence; the cause was only found by re-probing from a laptop. A fallback nobody can
+  // see is a fallback nobody can fix.
+  const fallOpen = (why: string): XThread => {
     console.warn(`[x-thread] thread lookup for @${post.authorHandle} fell back to the single tweet: ${why}`)
-    return single(lookup)
+    return single('failed')
   }
-  let res: Response
+  let run: BoundedRunResult
   try {
-    res = await safeFetch(
-      `${TIMELINE_ENDPOINT}/${encodeURIComponent(post.authorHandle)}`,
-      {
-        signal: opts.signal ?? AbortSignal.timeout(X_FETCH_TIMEOUT_MS),
-        headers: { 'user-agent': X_UA, accept: 'text/html' },
-      },
-      { connectTimeIpCheck: true },
+    run = await runActorBounded(
+      X_THREAD_ACTOR,
+      { conversationIds: [id], maxItems: X_THREAD_MAX_ITEMS },
+      { timeoutSecs: X_THREAD_ACTOR_TIMEOUT_SECS, waitMs: X_THREAD_WAIT_MS, maxChargeUsd: X_THREAD_MAX_CHARGE_USD },
     )
   } catch (error) {
-    return fallOpen(`fetch failed (${error instanceof Error ? error.message : String(error)})`)
+    return fallOpen(`actor start failed (${error instanceof Error ? error.message : String(error)})`)
   }
-  if (!res.ok) {
-    void res.body?.cancel().catch(() => {})
-    return res.status === 429
-      ? fallOpen('HTTP 429 — X is throttling the timeline page for this address', 'throttled')
-      : fallOpen(`HTTP ${res.status}`)
-  }
-  let html = ''
+  await recordApifyCost(opts.sink, run, 'x_thread_lookup')
+  if (run.indeterminate) return fallOpen(`actor run ${run.runId} did not settle (${run.status})`)
+  if (run.status !== 'SUCCEEDED' || !run.datasetId) return fallOpen(`actor run ${run.runId} ended ${run.status}`)
+  let items: unknown[]
   try {
-    const reader = res.body?.getReader()
-    if (!reader) return fallOpen('empty body')
-    const chunks: Uint8Array[] = []
-    let total = 0
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (!value) continue
-      total += value.length
-      if (total > MAX_TIMELINE_BYTES) {
-        await reader.cancel()
-        return fallOpen(`page over ${MAX_TIMELINE_BYTES} bytes`)
-      }
-      chunks.push(value)
-    }
-    html = new TextDecoder().decode(Buffer.concat(chunks))
+    items = await fetchDatasetItems(run.datasetId)
   } catch (error) {
-    return fallOpen(`read failed (${error instanceof Error ? error.message : String(error)})`)
+    return fallOpen(`dataset read failed (${error instanceof Error ? error.message : String(error)})`)
   }
-  const timeline = parseTimelineTweets(html)
-  if (timeline.tweets.length === 0) return fallOpen(`no timeline JSON in a ${html.length}-byte page`)
-  const thread = assembleThread(head, post.authorHandle, timeline)
+  const conversation = parseConversationItems(items)
+  if (conversation.tweets.length === 0) {
+    console.warn(`[x-thread] @${post.authorHandle} conversation ${id} came back empty (${items.length} rows, $${run.costUsd ?? '?'})`)
+    return { ...single('ok') }
+  }
+  const thread = assembleThread(head, post.authorHandle, conversation)
   if (thread.tweets.length === 1) {
-    console.warn(`[x-thread] @${post.authorHandle} timeline (${timeline.tweets.length} tweets) has no self-reply to ${id}`)
+    console.warn(`[x-thread] @${post.authorHandle} conversation (${conversation.tweets.length} rows) has no self-reply to ${id}`)
   }
   return thread
 }

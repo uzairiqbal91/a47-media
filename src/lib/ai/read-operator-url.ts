@@ -542,9 +542,9 @@ export async function readOperatorUrl(
     if (!post.ok) {
       return { ok: false, url, finalUrl: url, reason: post.reason, httpStatus: null }
     }
-    // ENG-776 — the author's own follow-ups, when the thread is recent enough to be on their
-    // timeline page. Fail-open to the single tweet; never a refusal. Operator-pinned only: this
-    // branch is already trust-gated, and a FOLLOWED link never reaches it.
+    // ENG-776 — the author's own follow-ups, read from the conversation through the bounded Apify
+    // actor. Fail-open to the single tweet; never a refusal. Operator-pinned only: this branch is
+    // already trust-gated, and a FOLLOWED link never reaches it.
     const thread = await fetchXThread(post.post, { signal: opts.signal })
     const page: FetchedSourcePage = {
       finalUrl: post.post.statusUrl,

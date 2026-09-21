@@ -24,6 +24,11 @@ import { ApifyClient } from 'apify-client'
  */
 
 /** The env var. `APIFY_TOKEN` is what the plan names; `APIFY_API_KEY` is what this repo already has. */
+/** True when a token is configured — for callers that fail OPEN without one instead of throwing. */
+export function hasApifyToken(): boolean {
+  return Boolean(process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim())
+}
+
 function apifyToken(): string {
   const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
   if (!token) {
