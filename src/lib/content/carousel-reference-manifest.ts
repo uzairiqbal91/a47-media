@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CarouselRenderInput } from '@/lib/content/carousel-render-contract'
 import {
   loadSelectedStyleReferenceUrls,
+  referenceSetContentOrdinal,
   type CarouselReferenceSlideClass,
 } from '@/lib/content/carousel-style-profile'
 import type { CarouselAiReferenceMode } from '@/lib/content/carousel-ai-models'
@@ -27,9 +28,52 @@ export interface RawCarouselStyleReference {
   sourceAssetId?: string
 }
 
+/** Equal counts preserve positions; mismatched counts sample the complete reference sequence. */
+function sampledStyleIndex(index: number, targetCount: number, referenceCount: number): number {
+  return referenceCount === 1 || targetCount <= 1
+    ? 0
+    : Math.round(index * (referenceCount - 1) / (targetCount - 1))
+}
+
+/**
+ * ENG-785 — a reference SET's slides have roles (one Cover, one Ending, many middle), so its raw
+ * routing is by role, not by position: the cover slide anchors on the set's Cover, the closer on
+ * its Ending, and the middle slides rotate through the middle references in set order (a 7-slide
+ * piece from three middle slides uses them 1, 2, 3, 1, 2). Null for every other kind, which keeps
+ * the positional sampling exactly as it was.
+ */
+function referenceSetRoleIndexes(
+  profile: CarouselRenderInput['styleProfile'] | undefined,
+  referenceCount: number,
+): { cover: number[]; content: number[]; closing: number[] } | null {
+  if (profile?.referenceKind !== 'reference_set' || referenceCount === 0) return null
+  const byRole = { cover: [] as number[], content: [] as number[], closing: [] as number[] }
+  for (let index = 0; index < referenceCount; index += 1) {
+    const slideClass = profile.referenceSequence.find((entry) => entry.position === index + 1)?.slideClass ?? 'content'
+    byRole[slideClass].push(index)
+  }
+  return byRole
+}
+
+function referenceSetStyleIndex(
+  byRole: { cover: number[]; content: number[]; closing: number[] },
+  slide: { kind: string; position: number },
+  index: number,
+  targetCount: number,
+  referenceCount: number,
+): number {
+  const slideClass: CarouselReferenceSlideClass = slide.kind === 'cover' ? 'cover' : slide.kind === 'close' ? 'closing' : 'content'
+  if (slideClass === 'cover' && byRole.cover.length > 0) return byRole.cover[0]
+  if (slideClass === 'closing' && byRole.closing.length > 0) return byRole.closing[0]
+  if (byRole.content.length > 0) return byRole.content[referenceSetContentOrdinal(slide.position, byRole.content.length)]
+  // A set with no middle slides at all: the ends borrow the nearest, as positional sampling would.
+  return sampledStyleIndex(index, targetCount, referenceCount)
+}
+
 /**
  * Pure raw-reference routing shared by production and the ENG-375 audit harness.
- * Equal counts preserve positions; mismatched counts sample the complete reference sequence.
+ * Equal counts preserve positions; mismatched counts sample the complete reference sequence — except
+ * for a reference SET (ENG-785), whose slides are routed by role (see `referenceSetRoleIndexes`).
  */
 export function buildRawCarouselReferenceManifests(params: {
   input: CarouselRenderInput
@@ -37,12 +81,13 @@ export function buildRawCarouselReferenceManifests(params: {
   contentReferenceUrls?: Array<string | undefined>
 }): CarouselReferenceManifest[] {
   const targetCount = params.input.slides.length
+  const byRole = referenceSetRoleIndexes(params.input.styleProfile, params.styleReferences.length)
   return params.input.slides.map((slide, index) => {
     const entries: CarouselReferenceManifestEntry[] = []
     if (params.styleReferences.length > 0) {
-      const styleIndex = params.styleReferences.length === 1 || targetCount <= 1
-        ? 0
-        : Math.round(index * (params.styleReferences.length - 1) / (targetCount - 1))
+      const styleIndex = byRole
+        ? referenceSetStyleIndex(byRole, slide, index, targetCount, params.styleReferences.length)
+        : sampledStyleIndex(index, targetCount, params.styleReferences.length)
       const style = params.styleReferences[styleIndex]
       if (style?.url) {
         entries.push({

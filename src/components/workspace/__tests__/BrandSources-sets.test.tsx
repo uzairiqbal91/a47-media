@@ -222,7 +222,7 @@ describe('making sets', () => {
     fireEvent.change(input, { target: { files } })
     await waitFor(() => expect(calls.filter((c) => c.method === 'POST' && c.url.endsWith('/brand-kit/assets'))).toHaveLength(2))
     const made = calls.find((c) => c.method === 'POST' && c.url.endsWith('/reference-sets'))
-    expect(made?.body).toEqual({ asset_ids: [] })
+    expect(made?.body).toEqual({ asset_ids: [], name: expect.stringMatching(/^Upload \d{1,2} [A-Z][a-z]{2}$/) })
     for (const upload of calls.filter((c) => c.method === 'POST' && c.url.endsWith('/brand-kit/assets'))) {
       expect(upload.form?.get('set_id')).toBe('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')
     }
@@ -247,7 +247,7 @@ describe('making sets', () => {
     fireEvent.click(screen.getByLabelText(`Select picture ${L3}`))
     expect(within(toolbar).getByText('3 selected')).toBeInTheDocument()
     fireEvent.click(within(toolbar).getByRole('button', { name: /Make a set from selected/ }))
-    await waitFor(() => expect(calls.find((c) => c.method === 'POST' && c.url.endsWith('/reference-sets'))?.body).toEqual({ asset_ids: [L2, L1, L3] }))
+    await waitFor(() => expect(calls.find((c) => c.method === 'POST' && c.url.endsWith('/reference-sets'))?.body).toEqual({ asset_ids: [L2, L1, L3], name: expect.stringMatching(/^Upload \d{1,2} [A-Z][a-z]{2}$/) }))
     await waitFor(() => expect(screen.getByTestId('reference-set-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')).toBeInTheDocument())
     expect(screen.queryByRole('toolbar')).toBeNull()
   })

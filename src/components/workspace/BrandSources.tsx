@@ -142,6 +142,12 @@ const SOURCES = [
 
 const STALE_RUN_AFTER_MS = 6 * 60 * 1000
 
+/** "Upload 22 Sep" in the person's own day — the server would name it after UTC (ENG-786). */
+function localUploadSetName(now: Date = new Date()): string {
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+  return `Upload ${now.getDate()} ${months[now.getMonth()]}`
+}
+
 function runLabel(r: IngestRun, now = Date.now()): { text: string; tone: 'busy' | 'ok' | 'bad' } {
   switch (r.status) {
     case 'running':
@@ -442,7 +448,8 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         const made = await fetch(`/api/w/${workspaceId}/brand-kit/reference-sets`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ asset_ids: [] }),
+          // Named after the day where the person sits, not the server's UTC day.
+          body: JSON.stringify({ asset_ids: [], name: localUploadSetName() }),
         })
         const data = (await made.json().catch(() => ({}))) as { error?: string; set?: ReferenceSet }
         if (!made.ok || !data.set) {
@@ -589,7 +596,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       const res = await fetch(`/api/w/${workspaceId}/brand-kit/reference-sets`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ asset_ids: ids }),
+        body: JSON.stringify({ asset_ids: ids, name: localUploadSetName() }),
       })
       const data = (await res.json().catch(() => ({}))) as { error?: string; set?: ReferenceSet }
       if (!res.ok || !data.set) {
