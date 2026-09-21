@@ -1525,6 +1525,13 @@ export function isValidModelId(id: string): id is ModelId {
   return id in AI_VIDEO_MODELS
 }
 
+export function isHiddenVideoModel(modelId: ModelId): boolean {
+  const model = AI_VIDEO_MODELS[modelId]
+  return 'hidden' in model && model.hidden === true
+}
+
+export const HIDDEN_VIDEO_MODEL_UNAVAILABLE = 'This video model is no longer available'
+
 /** Fail-closed admission gate for registered models whose commercial contract is not ready. */
 export function isModelReadyForSubmission(modelId: ModelId): boolean {
   const model = AI_VIDEO_MODELS[modelId]

@@ -166,7 +166,7 @@ describe('POST /api/ai-videos persisted options', () => {
     mockCreateServiceClient.mockImplementation(async () => serviceClient())
   })
 
-  it.each(['seedance-1-5', 'seedance-2-0'])(
+  it.each(['seedance-2-0'])(
     'never stores the shared webhook secret on a %s row',
     async (model) => {
       const options = await storedOptions({ model, options: {} })
@@ -197,10 +197,15 @@ describe('POST /api/ai-videos persisted options', () => {
     expect(options.safetyIdentifier).toBeUndefined()
   })
 
-  it('uses the selected account key for a direct Seedance 1.5 submit', async () => {
-    await storedOptions({ model: 'seedance-1-5', options: {} })
-
-    expect(state.submittedKeys).toEqual(['ark-key-1'])
+  it('rejects a Seedance 1.5 submit instead of routing a new job', async () => {
+    const response = await POST(new NextRequest('http://localhost/api/ai-videos', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'A newsroom establishing shot', model: 'seedance-1-5', options: {} }),
+    }))
+    expect(response.status).toBe(400)
+    expect(state.inserted).toHaveLength(0)
+    expect(state.submitted).toHaveLength(0)
   })
 
   it('persists validated reference-video duration as estimate metadata', async () => {
@@ -271,23 +276,21 @@ describe('POST /api/ai-videos persisted options', () => {
 
   it('translates a legacy I2V image alias into the canonical first frame', async () => {
     const options = await storedOptions({
-      model: 'wan2.7-i2v',
+      model: 'wan3.0-i2v',
       options: { imgUrl: OWN('checked.png'), img_url: 'https://attacker.example/probe.jpg' },
     })
 
-    expect(options.media).toEqual([{ type: 'first_frame', url: OWN('checked.png'), name: 'input.jpg' }])
-    expect(options.imgUrl).toBeUndefined()
+    expect(options.imgUrl).toBe(OWN('checked.png'))
     expect(JSON.stringify(options)).not.toContain('attacker.example')
   })
 
-  it('persists every R2V reference voice beside its visual media', async () => {
+  it('persists every R2V reference beside its visual media', async () => {
     const options = await storedOptions({
-      model: 'wan2.7-r2v',
+      model: 'wan3.0-r2v',
       options: { media: [{
         type: 'reference_image',
         url: OWN('presenter.png'),
         name: 'presenter.png',
-        reference_voice: OWN('presenter.wav'),
       }] },
     })
 
@@ -295,7 +298,6 @@ describe('POST /api/ai-videos persisted options', () => {
       type: 'reference_image',
       url: OWN('presenter.png'),
       name: 'presenter.png',
-      reference_voice: OWN('presenter.wav'),
     }])
   })
 

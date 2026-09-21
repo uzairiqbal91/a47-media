@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getVideoModelSelection, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getVideoModelSelection, isHiddenVideoModel, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import type { SubmitFormData } from './AiVideoStudio'
@@ -225,6 +225,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
 
   // Model capability flags — declared early so handlers below can reference them
   const isSeedance = selectedModelId === 'seedance-1-5'
+  const hiddenSelectedModel = isHiddenVideoModel(selectedModelId)
   const isSeedance2Model = isSeedance2(selectedModelId)
   const lockedRatio = lockedRatioForRequest(selectedModelId, s2References)
   const isI2V = 'requiresImage' in modelConfig && modelConfig.requiresImage === true
@@ -640,6 +641,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   }
 
   async function handleEnhancePrompt() {
+    if (hiddenSelectedModel) {
+      toast.error(HIDDEN_VIDEO_MODEL_UNAVAILABLE)
+      return
+    }
     if (isEnhancing || prompt.trim().length === 0) return
     // Enhance from the ORIGINAL base, not the enhanced text, so re-clicking re-rolls
     // a fresh enhancement instead of compounding (and stays under the input cap). If
@@ -702,6 +707,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
+    if (hiddenSelectedModel) {
+      toast.error(HIDDEN_VIDEO_MODEL_UNAVAILABLE)
+      return
+    }
     if (isSubmitting || isImportingReference || promptLength === 0 || promptLength > maxPromptChars) return
     if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingR2vVideo || isUploadingWanMedia || isUploadingAudio || isUploadingGemini || isUploadingEditVideo || isUploadingKlingRef || isUploadingMotionVideo || isUploadingMotionImage) return
 
@@ -1084,7 +1093,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                 variant="outline"
                 size="sm"
                 onClick={handleEnhancePrompt}
-                disabled={isEnhancing || isSubmitting || mediaRefsBlockEnhance}
+                disabled={hiddenSelectedModel || isEnhancing || isSubmitting || mediaRefsBlockEnhance}
                 className="gap-1 text-[10px] h-6 px-1.5 text-primary border-primary/30 hover:bg-primary/10 hover:text-primary disabled:opacity-40"
                 title={mediaRefsBlockEnhance ? 'Enhance is not available when video or audio references are attached' : undefined}
               >
@@ -1636,6 +1645,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         <Button
           type="submit"
           disabled={
+            hiddenSelectedModel ||
             isSubmitting ||
             isImportingReference ||
             promptLength === 0 ||

@@ -137,7 +137,7 @@ describe('VideoGeneratorForm model transitions', () => {
         isSubmitting={false}
         availableSlots={1}
         prefillData={{
-          model: 'wan2.7-t2v',
+          model: 'wan3.0-t2v',
           prompt: 'A newsroom at dawn',
           options: { duration: 10, resolution: '1080P', quantity: 2, ratio: '16:9' },
         }}
@@ -161,19 +161,19 @@ describe('VideoGeneratorForm model transitions', () => {
         isSubmitting={false}
         availableSlots={1}
         prefillData={{
-          model: 'wan2.7-i2v',
+          model: 'happyhorse-1.1-i2v',
           prompt: 'Animate this newsroom portrait',
           options: { imgUrl: 'https://example.test/source.png', duration: 5, resolution: '720P' },
         }}
       />,
     )
 
-    await screen.findByRole('img', { name: 'Start image' })
+    await screen.findByRole('img', { name: 'Image 1' })
     fireEvent.click(screen.getByRole('button', { name: /Generate/i }))
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
     expect(promptField()).toHaveValue('Animate this newsroom portrait')
-    expect(screen.getByRole('img', { name: 'Start image' })).toHaveAttribute('src', 'https://example.test/source.png')
+    expect(screen.getByRole('img', { name: 'Image 1' })).toHaveAttribute('src', 'https://example.test/source.png')
 
     onSubmit.mockResolvedValue(submitAccepted())
     rerender(
@@ -186,14 +186,11 @@ describe('VideoGeneratorForm model transitions', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: /Generate/i }))
 
-    await waitFor(() => expect(screen.queryByRole('img', { name: 'Start image' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'Image 1' })).not.toBeInTheDocument())
     expect(promptField()).toHaveValue('')
   })
 
-  it('round-trips a Seedance 1.5 style reference through a retry', async () => {
-    // handleSubmit strips every media key from `options` and rebuilds from visible state, so a
-    // key with no state home is dropped in silence — the retry renders a different subject at
-    // full price with nothing on screen to show what changed.
+  it('does not submit a hidden Seedance 1.5 retry', async () => {
     const onSubmit = vi.fn().mockResolvedValue(submitAccepted())
     render(
       <VideoGeneratorForm
@@ -208,14 +205,11 @@ describe('VideoGeneratorForm model transitions', () => {
       />,
     )
 
-    openAdvancedSettings()
     await waitFor(() => expect(screen.getByText(/Historical model/)).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: /Generate/i }))
-
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
-    expect(onSubmit.mock.calls[0][0].options).toMatchObject({
-      referenceImageUrl: 'https://example.test/style.png',
-    })
+    const generate = screen.getByRole('button', { name: /Generate/i })
+    expect(generate).toBeDisabled()
+    fireEvent.click(generate)
+    expect(onSubmit).not.toHaveBeenCalled()
   })
 
   it('clears old retry media before restoring the next Gemini retry', async () => {

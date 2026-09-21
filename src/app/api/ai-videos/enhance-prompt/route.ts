@@ -4,7 +4,7 @@ import { callOpenRouter, callOpenRouterVision, GEMINI_FLASH_MODEL } from '@/lib/
 import { PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
 import { buildKlingEnhanceSystemPrompt } from '@/lib/ai/kling-enhance-prompt'
 import { buildSeedanceEnhanceSystemPrompt } from '@/lib/ai/seedance-enhance-prompt'
-import { AI_VIDEO_MODELS, getModelProvider, getModelAudioDefault, isValidModelId, type ModelId } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, getModelProvider, getModelAudioDefault, isValidModelId, isHiddenVideoModel, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId } from '@/lib/ai/ai-video-models'
 import { condensePromptIfNeeded } from '@/lib/ai/condense-prompt'
 import { needsWebSearch } from '@/lib/ai/topic-classifier'
 import { searchTopicContext } from '@/lib/ai/search-topic-context'
@@ -71,7 +71,10 @@ export async function POST(request: NextRequest) {
   }
 
   const { prompt, model, generateAudio, duration, firstFrameUrl, lastFrameUrl, referenceImageUrl, references, motionImageUrl, referenceImageUrls } = body as Record<string, unknown>
-  const modelStr = typeof model === 'string' ? model : 'seedance-1-5'
+  if (typeof model === 'string' && isValidModelId(model) && isHiddenVideoModel(model)) {
+    return NextResponse.json({ error: HIDDEN_VIDEO_MODEL_UNAVAILABLE }, { status: 400 })
+  }
+  const modelStr = typeof model === 'string' ? model : 'seedance-2-0'
   const isWanModel = modelStr.startsWith('wan')
   const isSeedanceModel = modelStr.startsWith('seedance')
   const isSeedance25 = modelStr === 'seedance-2-5'

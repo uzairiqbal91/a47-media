@@ -64,7 +64,7 @@ describe('prompt enhancer model wiring', () => {
   it('keeps long-prompt condensation on the cheap model too', async () => {
     const response = await enhanceVideoPrompt(new NextRequest('http://localhost/api/ai-videos/enhance-prompt', {
       method: 'POST',
-      body: JSON.stringify({ prompt: 'A'.repeat(1_550), model: 'seedance-1-5' }),
+      body: JSON.stringify({ prompt: 'A'.repeat(2_600), model: 'kling-3-0' }),
     }))
 
     expect(response.status).toBe(200)

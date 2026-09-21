@@ -25,6 +25,7 @@ import {
   getVisibleModelGroups,
   getVisibleProviderGroups,
   isModelReadyForSubmission,
+  isHiddenVideoModel,
   modelIdForPickerProduct,
   pickerSelectionLabel,
   isSeedance2,
@@ -89,6 +90,8 @@ describe('model family presentation', () => {
     expect(visible).not.toContain('wan2.7-r2v')
     expect(visible).toContain('wan3.0-t2v')
     expect(isValidModelId('wan2.7-t2v')).toBe(true)
+    expect(isHiddenVideoModel('wan2.7-t2v')).toBe(true)
+    expect(isHiddenVideoModel('wan3.0-t2v')).toBe(false)
     expect(isValidModelId('seedance-2-0-fast')).toBe(true)
   })
 
