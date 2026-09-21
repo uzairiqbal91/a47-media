@@ -135,9 +135,11 @@ export async function POST(
       )
     }
 
+    // An EMPTY set is allowed: a multi-file upload makes the set first and sends each file with
+    // its id, so a failed file leaves a hole, not a broken set (ENG-786).
     const assetIds = Array.isArray(body.asset_ids) ? body.asset_ids.filter(isUuid) : []
-    if (!Array.isArray(body.asset_ids) || assetIds.length !== body.asset_ids.length || assetIds.length === 0) {
-      return NextResponse.json({ error: 'asset_ids must be a non-empty list of picture ids' }, { status: 400 })
+    if (!Array.isArray(body.asset_ids) || assetIds.length !== body.asset_ids.length) {
+      return NextResponse.json({ error: 'asset_ids must be a list of picture ids' }, { status: 400 })
     }
     const name = body.name === undefined || body.name === null || body.name === ''
       ? defaultUploadSetName()

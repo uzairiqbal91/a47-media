@@ -96,8 +96,13 @@ describe('POST — a set from loose pictures', () => {
     await POST(req({ asset_ids: [A], name: '  Launch deck ' }), { params })
     expect(lib.createReferenceSet).toHaveBeenCalledWith(client, expect.objectContaining({ name: 'Launch deck' }))
   })
-  it('refuses an empty or malformed id list, and a name past the limit', async () => {
-    expect((await POST(req({ asset_ids: [] }), { params })).status).toBe(400)
+  it('an empty set is allowed — a multi-file upload makes the set first, then sends each file into it', async () => {
+    lib.createReferenceSet.mockResolvedValue({ ...aSet, items: [] })
+    expect((await POST(req({ asset_ids: [] }), { params })).status).toBe(201)
+    expect(lib.createReferenceSet).toHaveBeenCalledWith(client, expect.objectContaining({ assetIds: [] }))
+  })
+  it('refuses a malformed id list, and a name past the limit', async () => {
+    expect((await POST(req({ asset_ids: 'nope' }), { params })).status).toBe(400)
     expect((await POST(req({ asset_ids: [A, 'nope'] }), { params })).status).toBe(400)
     expect((await POST(req({ asset_ids: [A], name: 'x'.repeat(121) }), { params })).status).toBe(400)
     expect(lib.createReferenceSet).not.toHaveBeenCalled()
