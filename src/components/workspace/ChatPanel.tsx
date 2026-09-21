@@ -317,6 +317,11 @@ const TERMINAL_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled'])
 
 export const ACTIVE_TASK_POLL_MS = 15_000
 export const ACTIVE_TASK_GONE_POLLS = 2
+/**
+ * ENG-780 — gaps between the post-finish park re-checks: 2.5 s, then 7.5 s, then 15 s after the
+ * stream closed. An object rather than a bare array so a test can shorten the gaps in place.
+ */
+export const PARK_RECHECK_DELAYS = { ms: [2_500, 5_000, 7_500] }
 const DEAD_TURN_NOTICE =
   "This turn stopped before it finished. If the article already appeared in the feed, it's saved — you can keep going."
 const SLOW_TURN_NOTICE =
@@ -971,17 +976,30 @@ export function ChatPanel() {
   const settleDeadTurn = useCallback((notice: string) => {
     if (deadTurnHandledRef.current) return
     deadTurnHandledRef.current = true
-    const chat = chatRef.current
-    if (chat) {
-      const next = settleRunningToolParts(chat.messages, 'all-failed')
-      if (next !== chat.messages) chat.setMessages(next)
-      void chat.stop()
-    }
-    resumeAbortRef.current?.abort()
-    resumeAbortRef.current = null
-    setActiveTask(null)
-    setPendingGeneration(false)
-    appendNote(notice)
+    void (async () => {
+      // ENG-780 — a task PARKED on a question is not dead. Stamping its steps "stopped" and
+      // clearing the task took the card off the screen while the server still held the turn;
+      // with no card and no stream the poll stopped, so nothing brought it back, and a message
+      // typed afterwards queued behind a wait only a reload could reveal. Ask first: if the
+      // server says `waiting` on `user_input`, show the card and keep listening.
+      const parked = await fetchParkedTaskRef.current?.() ?? null
+      if (parked) {
+        deadTurnHandledRef.current = false
+        setActiveTask(parked)
+        return
+      }
+      const chat = chatRef.current
+      if (chat) {
+        const next = settleRunningToolParts(chat.messages, 'all-failed')
+        if (next !== chat.messages) chat.setMessages(next)
+        void chat.stop()
+      }
+      resumeAbortRef.current?.abort()
+      resumeAbortRef.current = null
+      setActiveTask(null)
+      setPendingGeneration(false)
+      appendNote(notice)
+    })()
   }, [appendNote, setPendingGeneration])
 
   const handleTurnFinish = useCallback(async (
@@ -1068,13 +1086,25 @@ export function ChatPanel() {
     refreshConversationsRef.current?.()
     await refreshPersistedMessages()
 
-    // One late re-check, for the narrow race where the row has not flipped to `waiting` by the time
-    // the stream closed. Bounded to a single shot and adopting only a parked task, so the worst it
-    // can do is surface a card a beat late — never resurrect a spinner on a finished turn.
+    // Late re-checks, for the race where the row has not flipped to `waiting` by the time the
+    // stream closed. Bounded to three shots and adopting only a parked task, so the worst it can
+    // do is surface a card a beat late — never resurrect a spinner on a finished turn.
+    //
+    // ENG-780 — three, not one. After a handover the panel holds no task and no stream, so the
+    // 15-second poll does not run; a row that flipped after the single 2.5-second shot was never
+    // seen, and the card only appeared after a reload (watched on staging, 2026-09-21 11:58 UTC).
     if (parkRecheckRef.current) clearTimeout(parkRecheckRef.current)
-    parkRecheckRef.current = setTimeout(() => {
-      void fetchParkedTaskRef.current?.().then((late) => { if (late) setActiveTask(late) })
-    }, 2_500)
+    const recheck = (attempt: number) => {
+      if (attempt >= PARK_RECHECK_DELAYS.ms.length) return
+      parkRecheckRef.current = setTimeout(() => {
+        parkRecheckRef.current = null
+        void fetchParkedTaskRef.current?.().then((late) => {
+          if (late) setActiveTask(late)
+          else recheck(attempt + 1)
+        })
+      }, PARK_RECHECK_DELAYS.ms[attempt])
+    }
+    recheck(0)
   }, [bumpFeedRefresh, refreshPersistedMessages, setPendingGeneration, settleDeadTurn])
 
   const chat = useChat({
