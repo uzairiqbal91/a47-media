@@ -78,9 +78,11 @@ describe('classifyWatchUrl — free, before any spend', () => {
     ['https://www.tiktok.com/@tiktok', /profile or page/],
     ['https://www.tiktok.com/tag/news', /profile or page/],
     ['https://www.instagram.com/a47news.ai/', /profile, not one post/],
-    ['https://vimeo.com/12345', /Only YouTube, TikTok and Instagram/],
-    ['https://tiktok.com.evil.example/@x/video/1', /Only YouTube, TikTok and Instagram/],
-    ['https://www.tiktok.com.evil.example/video/1', /Only YouTube, TikTok and Instagram/],
+    ['https://vimeo.com/12345', /Only YouTube, TikTok, Instagram and Facebook/],
+    ['https://tiktok.com.evil.example/@x/video/1', /Only YouTube, TikTok, Instagram and Facebook/],
+    ['https://www.tiktok.com.evil.example/video/1', /Only YouTube, TikTok, Instagram and Facebook/],
+    ['https://www.facebook.com/NASA', /Facebook page, group or short link/],
+    ['https://fb.watch/abc123/', /Only YouTube, TikTok, Instagram and Facebook/],
   ])('refuses %s', (url, message) => {
     const r = classifyWatchUrl(url)
     expect(r.ok).toBe(false)

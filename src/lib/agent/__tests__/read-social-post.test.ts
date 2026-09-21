@@ -96,7 +96,7 @@ describe('read_social_post — the free read', () => {
     if (!ig.success) {
       expect(ig.error).toMatch(/Only X/)
       expect(ig.error).toMatch(/read_image_url/)
-      expect(ig.error).toMatch(/Facebook posts cannot be read yet/)
+      expect(ig.error).toMatch(/Facebook POST goes to read_image_url/)
     }
     expect(fetchMock).not.toHaveBeenCalled()
   })
@@ -188,12 +188,13 @@ describe('ENG-774 — a Threads post reads through the same free tool', () => {
     expect(dead.success).toBe(false)
     if (!dead.success) expect(dead.error).toMatch(/deleted, private, or the embed is unavailable/)
   })
-  it('the non-X refusal no longer says Threads cannot be read', async () => {
+  it('the non-X refusal routes a Facebook post to read_image_url and a Facebook video to watch_video (ENG-773)', async () => {
     const fb = await executeReadSocialPost({ url: 'https://www.facebook.com/NASA/posts/1' })
     expect(fb.success).toBe(false)
     if (!fb.success) {
-      expect(fb.error).toMatch(/Facebook posts cannot be read yet/)
-      expect(fb.error).not.toMatch(/Threads and Facebook/)
+      expect(fb.error).toMatch(/Facebook POST goes to read_image_url/)
+      expect(fb.error).toMatch(/Facebook VIDEO to watch_video/)
+      expect(fb.error).not.toMatch(/cannot be read yet/)
     }
   })
 })

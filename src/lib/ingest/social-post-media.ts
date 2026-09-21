@@ -58,6 +58,143 @@ const POST_ACTOR = 'apify/instagram-scraper'
  */
 const RESOLVE_WAIT_SECS = 75
 
+/* ────────────────────────── ENG-773: Facebook posts and videos ────────────────────────── */
+
+/**
+ * ENG-773 — one Facebook POST by URL (text, page, time, photos). Recorded 2026-09-21 against
+ * NASA's Moon-night post (`fixtures/facebook-post.json`): `startUrls` + `resultsLimit: 1` +
+ * `captionText: true` answers in ~5 s with `text`, `link`, `time`, `pageName`, `user.name` and
+ * `media[].photo_image.uri`. For a REEL url the same actor returns `message.text` and `video.id`
+ * but no playable url (`fixtures/facebook-reel-post.json`), which is why videos need the second actor.
+ */
+export const FACEBOOK_POST_ACTOR = 'apify/facebook-posts-scraper'
+/**
+ * The MP4 for a Facebook reel or video. Recorded 2026-09-21 (`fixtures/facebook-video-download.json`):
+ * `{ url }` → `result.medias[]` with direct HD/SD MP4 links on `*.fbcdn.net`, `result.duration` (ms)
+ * and `result.title`. It charges a START fee (measured $0.09) plus $0.003 per result, so the cap
+ * below is the one number that decides whether it runs at all: a $0.10 probe cap aborted a run that
+ * had already produced its row.
+ */
+export const FACEBOOK_VIDEO_ACTOR = 'easyapi/facebook-video-download'
+export const FACEBOOK_VIDEO_MAX_CHARGE_USD = 0.25
+const FACEBOOK_VIDEO_TIMEOUT_SECS = 90
+const FACEBOOK_VIDEO_WAIT_MS = 75_000
+/**
+ * The bytes may come only from Facebook's media CDN. Deliberately NARROWER than
+ * `INSTAGRAM_MEDIA_HOST_SUFFIXES` (which also lists `facebook.com`/`instagram.com`, page hosts): the
+ * url is actor output, and an HTML page is not a video. Keep the two lists in sight of each other.
+ */
+export const FACEBOOK_MEDIA_HOST_SUFFIXES = ['fbcdn.net'] as const
+
+/** `facebook.com` and its mobile/basic subdomains. `fb.watch` short links are deferred (a redirect hop). */
+export function isFacebookHost(url: string): boolean {
+  try {
+    return /^(?:www\.|m\.|web\.|mbasic\.|business\.)?facebook\.com$/.test(new URL(url).hostname.toLowerCase().replace(/\.$/, ''))
+  } catch {
+    return false
+  }
+}
+
+/** `/<page>/posts/<id>` and the modern copy-link `/share/p/<code>` — one post. A page or a group is not. */
+export function isFacebookPostUrl(url: string): boolean {
+  if (!isFacebookHost(url)) return false
+  try {
+    const path = new URL(url).pathname
+    return /^\/[^/]+\/posts\/[^/]+/.test(path) || /^\/share\/p\/[^/]+/.test(path)
+  } catch {
+    return false
+  }
+}
+
+/** `/reel/<id>`, `/<page>/videos/<id>`, `/watch?v=<id>`, `/share/(v|r)/<code>` — one video. */
+export function isFacebookVideoUrl(url: string): boolean {
+  if (!isFacebookHost(url)) return false
+  try {
+    const u = new URL(url)
+    const path = u.pathname
+    if (/^\/reel\/\d+/.test(path)) return true
+    if (/^\/[^/]+\/videos\/[^/]+/.test(path)) return true
+    if (/^\/watch\/?$/.test(path) && /^\d+$/.test(u.searchParams.get('v') ?? '')) return true
+    return /^\/share\/[vr]\/[^/]+/.test(path)
+  } catch {
+    return false
+  }
+}
+
+export interface FacebookPost {
+  text?: string
+  /** The page's display name — becomes the author label. */
+  pageName?: string
+  /** ISO 8601 from the row's `time` / `creation_time`. */
+  postedAt?: string
+  /** Full-size photo urls, in order. */
+  images: string[]
+  /** True when the row carries a video id — the posts actor cannot play it, the video actor can. */
+  hasVideo: boolean
+  postUrl: string
+}
+
+/** Read one posts-scraper row into our shape. The keys are the ones the 2026-09-21 recordings carry. */
+export function parseFacebookPostItem(row: unknown, requestedUrl: string): FacebookPost | null {
+  if (!row || typeof row !== 'object') return null
+  const r = row as Record<string, unknown>
+  const message = r.message && typeof r.message === 'object' ? (r.message as Record<string, unknown>) : null
+  const text = (typeof r.text === 'string' ? r.text : typeof message?.text === 'string' ? message.text : '').trim()
+  const user = r.user && typeof r.user === 'object' ? (r.user as Record<string, unknown>) : null
+  const pageName = (typeof r.pageName === 'string' ? r.pageName : typeof user?.name === 'string' ? user.name : '').trim()
+  const images: string[] = []
+  for (const m of Array.isArray(r.media) ? r.media : []) {
+    if (!m || typeof m !== 'object') continue
+    const mm = m as Record<string, unknown>
+    const photo = mm.photo_image && typeof mm.photo_image === 'object' ? (mm.photo_image as Record<string, unknown>).uri : null
+    const url = typeof photo === 'string' ? photo : typeof mm.thumbnail === 'string' ? mm.thumbnail : null
+    if (url && url.startsWith('https://') && !images.includes(url)) images.push(url)
+    if (images.length >= MAX_CAROUSEL_SLIDES) break
+  }
+  const video = r.video && typeof r.video === 'object' ? (r.video as Record<string, unknown>) : null
+  const hasVideo = typeof video?.id === 'string' && video.id.length > 0
+  let postedAt: string | undefined
+  if (typeof r.time === 'string' && r.time) postedAt = r.time
+  else if (typeof r.creation_time === 'number' && Number.isFinite(r.creation_time)) postedAt = new Date(r.creation_time * 1000).toISOString()
+  if (!text && images.length === 0 && !hasVideo) return null
+  const postUrl = typeof r.facebookUrl === 'string' && r.facebookUrl.startsWith('https://') ? r.facebookUrl : requestedUrl
+  return {
+    ...(text ? { text: text.slice(0, 2_000) } : {}),
+    ...(pageName ? { pageName } : {}),
+    ...(postedAt ? { postedAt } : {}),
+    images,
+    hasVideo,
+    postUrl,
+  }
+}
+
+/**
+ * Fetch ONE Facebook post's row through the posts actor. Null on any failure — the caller's honest
+ * refusal is the floor. The spend is recorded BEFORE the rows are judged.
+ */
+export async function fetchFacebookPost(url: string, sink?: CostSink): Promise<FacebookPost | null> {
+  if (!isApifyConfigured()) return null
+  try {
+    const run = await runActorBounded(
+      FACEBOOK_POST_ACTOR,
+      { startUrls: [{ url }], resultsLimit: 1, captionText: true },
+      { timeoutSecs: RESOLVE_WAIT_SECS, waitMs: RESOLVE_WAIT_SECS * 1000, maxChargeUsd: SINGLE_POST_MAX_CHARGE_USD },
+    )
+    await recordApifyCost(sink, run, 'facebook_post_fetch')
+    if (!run.datasetId || run.status !== 'SUCCEEDED') {
+      console.warn(`[social-post-media] facebook post run ${run.runId} ended ${run.status}`)
+      return null
+    }
+    const items = await fetchDatasetItems(run.datasetId)
+    const post = parseFacebookPostItem(items[0], url)
+    if (!post) console.warn(`[social-post-media] facebook post row unreadable (${items.length} rows) for ${url}`)
+    return post
+  } catch (err) {
+    console.warn('[social-post-media] facebook post fetch failed', { url, error: err instanceof Error ? err.message : String(err) })
+    return null
+  }
+}
+
 /**
  * One slide of a carousel, in the order Instagram shows them. ENG-567: measured 2026-09-07 against
  * five live carousels — `childPosts[]` carries every slide, distinct, in order, and `childPosts[0]`
@@ -132,10 +269,12 @@ export function isInstagramPhotoPostUrl(url: string): boolean {
   }
 }
 
-/** True for a social POST url we can attempt to resolve: Instagram (KTD22) and, ENG-774, Threads. */
+/** True for a social POST url we can attempt to resolve: Instagram (KTD22), Threads (ENG-774), Facebook (ENG-773). */
 export function isResolvableSocialPost(url: string): boolean {
   if (!isSocialHost(url)) return false
   if (isThreadsHost(url)) return threadsPostRef(url) !== null
+  // ENG-773 — a Facebook POST (not a video: those are watched, and a page is not a post).
+  if (isFacebookHost(url)) return isFacebookPostUrl(url)
   try {
     const u = new URL(url)
     if (!/(^|\.)instagram\.com$/.test(u.hostname.toLowerCase())) return false
@@ -188,6 +327,27 @@ export async function resolveSocialPostMedia(
     }
   }
 
+  // ENG-773 — a Facebook post through the posts actor: its photos are the slides and its text the
+  // caption, exactly the Instagram shape, so read_image_url and the research post path read it the
+  // same way. A post with no photo resolves to nothing (there is no image to look at); a row that
+  // is really a video is named so the caller can route it to the watch path.
+  if (isFacebookHost(url)) {
+    const post = await fetchFacebookPost(url, sink)
+    if (!post) return null
+    if (post.images.length === 0) {
+      if (post.hasVideo) console.warn(`[social-post-media] ${url} is a Facebook video, not a photo post`)
+      return null
+    }
+    return {
+      imageUrl: post.images[0],
+      ...(post.text ? { caption: post.text } : {}),
+      ...(post.pageName ? { authorHandle: post.pageName } : {}),
+      slides: post.images.map((imageUrl, i) => ({ index: i + 1, kind: 'image' as const, url: imageUrl })),
+      kind: post.hasVideo ? 'video' : post.images.length > 1 ? 'carousel' : 'image',
+      ...(post.postedAt ? { postedAt: post.postedAt } : {}),
+    }
+  }
+
   if (!isApifyConfigured()) return null
 
   try {
@@ -235,7 +395,7 @@ export async function resolveSocialPostMedia(
 
 /* ────────────────────────── ENG-83: which video links we can watch ────────────────────────── */
 
-export type WatchPlatform = 'youtube' | 'tiktok' | 'instagram'
+export type WatchPlatform = 'youtube' | 'tiktok' | 'instagram' | 'facebook'
 
 export type WatchTarget =
   | {
@@ -319,10 +479,20 @@ export function classifyWatchUrl(raw: string): WatchTarget {
       message: 'That is an Instagram profile, not one post. Paste the link to a single reel or post.',
     }
   }
+  // ENG-773 — Facebook. A POST url is claimed too, exactly as an Instagram `/p/` is: the research
+  // reader re-routes it to the post path, and the watch path refuses it by name before any spend.
+  if (isFacebookHost(trimmed)) {
+    if (isFacebookVideoUrl(trimmed) || isFacebookPostUrl(trimmed)) return { ok: true, platform: 'facebook', url: parsed.toString() }
+    return {
+      ok: false,
+      code: 'bad_host',
+      message: 'That is a Facebook page, group or short link, not one post or video. Paste the link to a single Facebook reel, video or post (fb.watch short links are not supported yet).',
+    }
+  }
   return {
     ok: false,
     code: 'bad_host',
-    message: `Only YouTube, TikTok and Instagram video links can be watched right now (got "${host}").`,
+    message: `Only YouTube, TikTok, Instagram and Facebook video links can be watched right now (got "${host}").`,
   }
 }
 
@@ -523,6 +693,91 @@ export async function fetchTikTokCaptions(captionsUrl: string): Promise<string |
   }
 }
 
+export interface FacebookVideo {
+  /** A direct MP4 on `*.fbcdn.net` — HD when offered, else SD. Signed and short-lived: download now. */
+  videoUrl: string
+  durationSeconds?: number
+  title?: string
+}
+
+export type FacebookVideoFetchResult =
+  | { ok: true; video: FacebookVideo; runId: string; costUsd: number | null }
+  | {
+      ok: false
+      code: 'unavailable' | 'vendor_error' | 'indeterminate'
+      reason: string
+      runId?: string
+      costUsd?: number | null
+    }
+
+/** Read the video actor's row (`{ url, result: { medias[], duration, title } }`) into our shape. */
+export function parseFacebookVideoItem(row: unknown): FacebookVideo | null {
+  if (!row || typeof row !== 'object') return null
+  const r = row as Record<string, unknown>
+  const result = r.result && typeof r.result === 'object' ? (r.result as Record<string, unknown>) : r
+  const medias = Array.isArray(result.medias) ? (result.medias as Array<Record<string, unknown>>) : []
+  const videos = medias.filter((m) => m && typeof m === 'object' && m.type === 'video' && typeof m.url === 'string' && m.url.startsWith('https://'))
+  const pick = videos.find((m) => m.quality === 'HD') ?? videos[0]
+  if (!pick) return null
+  const durationMs = typeof result.duration === 'number' && Number.isFinite(result.duration) && result.duration > 0 ? result.duration : null
+  const title = typeof result.title === 'string' ? result.title.replace(/^[-\s]+/, '').trim() : ''
+  return {
+    videoUrl: pick.url as string,
+    ...(durationMs ? { durationSeconds: Math.round(durationMs / 1000) } : {}),
+    ...(title && !/^Facebook (Reel|Video)$/i.test(title) ? { title } : {}),
+  }
+}
+
+/**
+ * Fetch ONE Facebook video's MP4 location through the video actor. Does not download the bytes —
+ * {@link acquireSocialVideo} does, behind the host allowlist. Mirrors {@link fetchTikTokPostVideo}:
+ * spend recorded before judging rows, an unsettled run escalated (never treated as failed).
+ */
+export async function fetchFacebookVideo(videoUrl: string, sink?: CostSink): Promise<FacebookVideoFetchResult> {
+  if (!isApifyConfigured()) {
+    return { ok: false, code: 'vendor_error', reason: 'Video fetching is not configured (APIFY_TOKEN is unset).' }
+  }
+  let run
+  try {
+    run = await runActorBounded(
+      FACEBOOK_VIDEO_ACTOR,
+      { url: videoUrl },
+      { timeoutSecs: FACEBOOK_VIDEO_TIMEOUT_SECS, waitMs: FACEBOOK_VIDEO_WAIT_MS, maxChargeUsd: FACEBOOK_VIDEO_MAX_CHARGE_USD },
+    )
+  } catch (error) {
+    return { ok: false, code: 'vendor_error', reason: error instanceof Error ? error.message : 'Facebook video lookup failed' }
+  }
+  await recordApifyCost(sink, run, 'facebook_video_fetch')
+
+  if (run.indeterminate) {
+    if (sink) {
+      await reportOpsAlert(sink.service, {
+        kind: 'facebook_fetch_indeterminate',
+        dedupeKey: run.runId,
+        message: `Facebook video lookup ended in an unknown state (${run.status}) — Apify may have been charged.`
+          + ' The operator\'s credits were already refunded automatically; check the Apify run, not the credit ledger.',
+        context: { runId: run.runId, videoUrl, status: run.status, workspaceId: sink.workspaceId },
+      }).catch(() => undefined)
+    }
+    return {
+      ok: false,
+      code: 'indeterminate',
+      reason: 'The Facebook video lookup did not finish in time and its outcome is unknown — it has been flagged for review.',
+      runId: run.runId,
+      costUsd: run.costUsd,
+    }
+  }
+  if (run.status !== 'SUCCEEDED' || !run.datasetId) {
+    return { ok: false, code: 'vendor_error', reason: `Facebook video lookup ${run.status.toLowerCase()}.`, runId: run.runId, costUsd: run.costUsd }
+  }
+  const items = await fetchDatasetItems(run.datasetId)
+  const parsed = parseFacebookVideoItem(items[0])
+  if (!parsed) {
+    return { ok: false, code: 'unavailable', reason: 'That Facebook video could not be read — it may be private, removed, or not a video.', runId: run.runId, costUsd: run.costUsd }
+  }
+  return { ok: true, video: parsed, runId: run.runId, costUsd: run.costUsd }
+}
+
 /* ────────────────────────── ENG-83: bytes on disk, ready to watch ────────────────────────── */
 
 export type AcquiredSocialVideo =
@@ -577,7 +832,7 @@ export interface AcquireSocialVideoOptions {
 }
 
 /**
- * Turn a TikTok or Instagram post link into a video file on disk, plus what the platform says about
+ * Turn a TikTok, Instagram or Facebook post link into a video file on disk, plus what the platform says about
  * it. Every hop is bounded: the actor run by deadline and dollars, the download by host allowlist
  * and a streaming byte cap. The caller decides what to do with the bytes (`decideVideoTransport`).
  */
@@ -618,6 +873,43 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
       durationSeconds: fetched.video.durationSeconds,
       postedAt: fetched.video.postedAt,
       ...(seed ? { seedTranscript: seed } : {}),
+      runId: fetched.runId,
+      costUsd: fetched.costUsd,
+    }
+  }
+
+  // ENG-773 — Facebook. A POST url is checked with the cheap posts actor first, so a photo post is
+  // refused by name before the video actor's start fee is paid; a reel/video url goes straight to
+  // the video actor, and the posts actor is asked afterwards (fail-open) for the caption and page.
+  if (target.platform === 'facebook') {
+    let post: FacebookPost | null = null
+    if (isFacebookPostUrl(target.url)) {
+      post = await fetchFacebookPost(target.url, options.sink)
+      if (!post) return { ok: false, code: 'unavailable', reason: 'That Facebook post could not be read — it may be private, removed, or not a public page post.' }
+      if (!post.hasVideo) {
+        return { ok: false, code: 'unsupported_post', reason: 'That is a Facebook photo or text post, not a video — read it with read_image_url, or pass it to research as a source.' }
+      }
+    }
+    const fetched = await fetchFacebookVideo(target.url, options.sink)
+    if (!fetched.ok) return { ok: false, code: fetched.code, reason: fetched.reason }
+    const download = await downloadBoundedVideo(fetched.video.videoUrl, {
+      destPath,
+      maxBytes: options.maxBytes,
+      allowHostSuffixes: FACEBOOK_MEDIA_HOST_SUFFIXES,
+      connectTimeIpCheck: true,
+    })
+    if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason }
+    if (!post) post = await fetchFacebookPost(target.url, options.sink)
+    return {
+      ok: true,
+      platform: 'facebook',
+      path: download.path,
+      bytes: download.bytes,
+      sourceUrl: target.url,
+      ...(post?.pageName ? { authorHandle: post.pageName } : {}),
+      ...(post?.text ? { caption: post.text } : fetched.video.title ? { caption: fetched.video.title } : {}),
+      ...(fetched.video.durationSeconds ? { durationSeconds: fetched.video.durationSeconds } : {}),
+      ...(post?.postedAt ? { postedAt: post.postedAt } : {}),
       runId: fetched.runId,
       costUsd: fetched.costUsd,
     }

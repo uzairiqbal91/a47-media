@@ -39,7 +39,7 @@ export interface WatchedVideo {
   analysis: WatchVideoAnalysis
   /** The canonical PUBLIC url of what was watched — never a signed or token-bearing one (R20). */
   sourceUrl: string
-  platform: 'youtube' | 'tiktok' | 'instagram'
+  platform: 'youtube' | 'tiktok' | 'instagram' | 'facebook'
   /** `@handle`, when the platform reports one. */
   author?: string
   /** The platform's own caption. Untrusted text, carried as context. */
@@ -62,7 +62,7 @@ export interface WatchVideoRunOptions {
  * Watch a classified video URL and return its analysis plus what the platform says about it.
  *
  * Throws {@link WatchVideoError} for every refusal, so a caller's single refund guard covers all of
- * them. YouTube is fetched BY GEMINI from the URL; TikTok and Instagram bytes are fetched by us,
+ * them. YouTube is fetched BY GEMINI from the URL; TikTok, Instagram and Facebook bytes are fetched by us,
  * shrunk when large, and sent inline. The temp directory is always removed.
  */
 export async function watchVideoTarget(

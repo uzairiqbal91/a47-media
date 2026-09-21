@@ -239,7 +239,7 @@ export interface OperatorVideoRead {
    * centred" would put our reading of a font into a cited excerpt.
    */
   onScreenText?: string
-  platform: 'youtube' | 'tiktok' | 'instagram'
+  platform: 'youtube' | 'tiktok' | 'instagram' | 'facebook'
   /** `@handle` or the channel/author name, used as the outlet label. */
   author?: string
   /** The platform's own caption. Context that rides ahead of the transcript, never a claim. */
@@ -290,9 +290,21 @@ function isSilentTranscript(transcript: string): boolean {
   return /^(there (is|are) )?no (spoken words|speech|audible speech|dialogue|spoken audio)( in (this|the) (video|clip))?$/.test(bare)
 }
 
+/**
+ * One label per platform, in the shape {@link isPlatformLabelTitle} recognises. A platform missing
+ * here is a type error; a platform missing from the regex there is the ENG-774 fix-2 bug (the label
+ * became the story's subject).
+ */
+const VIDEO_PLATFORM_LABELS: Record<OperatorVideoRead['platform'], string> = {
+  youtube: 'YouTube',
+  tiktok: 'TikTok',
+  instagram: 'Instagram',
+  facebook: 'Facebook',
+}
+
 /** "@handle on TikTok" — a video's closest thing to a headline, and what the excerpt scores against. */
 function videoHeadline(video: OperatorVideoRead): string {
-  const platformLabel = video.platform === 'youtube' ? 'YouTube' : video.platform === 'tiktok' ? 'TikTok' : 'Instagram'
+  const platformLabel = VIDEO_PLATFORM_LABELS[video.platform]
   const who = (video.author ?? '').trim()
   return who ? `${who} on ${platformLabel}` : `A video on ${platformLabel}`
 }
@@ -324,7 +336,9 @@ export function isPlatformLabelTitle(title: string): boolean {
   // Every label our own readers write as a headline. Missing one is not harmless: ENG-781 takes a
   // non-label headline as the story's SUBJECT, so a missing platform turned "@nasa on Threads" into a
   // piece about NASA's social-media presence instead of the post (staging, 2026-09-21).
-  if (/^(?:A video|A post|@\S+) on (?:YouTube|TikTok|Instagram|Threads|X)$/.test(t)) return true
+  // Handles are `@name`; a Facebook PAGE name has spaces ("NASA on Facebook"), so that platform
+  // alone accepts any name — a real headline ending "… on Facebook" is not a shape we write.
+  if (/^(?:(?:A video|A post|@\S+) on (?:YouTube|TikTok|Instagram|Threads|X|Facebook)|.{1,300} on Facebook)$/.test(t)) return true
   // A bare hostname: no spaces, at least one dot, nothing but host characters.
   return /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(t)
 }

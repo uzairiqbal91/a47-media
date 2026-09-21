@@ -416,11 +416,11 @@ describe('ENG-781 — pinnedSubject: what the pasted link says it is about', () 
     expect(subject!.endsWith('.')).toBe(true)
   })
 
-  it.each(['A video on YouTube', '@nasa on TikTok', '@nasa on Threads', 'A post on Threads', '@NASA on X', 'A post on X', 'thestar.com.my', 'Web', ''])('%s is a label, not a subject', (title) => {
+  it.each(['A video on YouTube', '@nasa on TikTok', '@nasa on Threads', 'A post on Threads', '@NASA on X', 'A post on X', 'A video on Facebook', 'NASA on Facebook', 'NASA - National Aeronautics and Space Administration on Facebook', 'thestar.com.my', 'Web', ''])('%s is a label, not a subject', (title) => {
     expect(isPlatformLabelTitle(title)).toBe(true)
   })
 
-  it.each(['NASA lines up five landers', 'Budget 2026 unveiled'])('%s is a real title', (title) => {
+  it.each(['NASA lines up five landers', 'Budget 2026 unveiled', 'Musk on X: the platform that ate the news'])('%s is a real title', (title) => {
     expect(isPlatformLabelTitle(title)).toBe(false)
   })
 

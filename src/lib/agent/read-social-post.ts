@@ -110,7 +110,7 @@ export async function executeReadSocialPost(args: Record<string, unknown>): Prom
       error:
         `Only ${READ_SOCIAL_POST_PLATFORMS.join(', ')} can be read here right now (got "${parsed.hostname}"). ` +
         'An Instagram post or carousel goes to read_image_url, a video to watch_video, and an account to read_social_account. ' +
-        'Facebook posts cannot be read yet — say so plainly.',
+        'A Facebook POST goes to read_image_url (caption + photos, 1 credit) and a Facebook VIDEO to watch_video; a Facebook page is not readable.',
     }
   }
   if (isXArticle(raw) || !xStatusId(raw)) {

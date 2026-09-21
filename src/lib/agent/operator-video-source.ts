@@ -35,6 +35,7 @@ import {
   isInstagramPhotoPostUrl,
   resolveSocialPostMedia,
   type SocialPostMedia,
+  isFacebookPostUrl,
 } from '@/lib/ingest/social-post-media'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { MAX_WATCH_VIDEO_PER_TURN, WATCH_VIDEO_CREDIT_COST, WatchVideoError } from './watch-video'
@@ -125,7 +126,8 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
       // resolve (attributed to the workspace), before any counter or charge: a photo or carousel is
       // read as a SOURCE below; a video (rare under `/p/`) falls through to the watch path exactly as
       // before. `/reel/` links never come here — they are videos by construction and stay watch-first.
-      if (target.platform === 'instagram' && isInstagramPhotoPostUrl(url)) {
+      // ENG-773 — a Facebook `/posts/` link takes the same road: photos + caption as a source.
+      if ((target.platform === 'instagram' && isInstagramPhotoPostUrl(url)) || (target.platform === 'facebook' && isFacebookPostUrl(url))) {
         const media = await resolveSocialPostMedia(url, {
           service: deps.serviceClient,
           workspaceId: deps.workspaceId,
@@ -133,7 +135,7 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
         })
         if (media && media.kind !== 'video') {
           watched += 1
-          return await readPostSource(url, media, deps)
+          return await readPostSource(url, media, target.platform, deps)
         }
       }
 
@@ -213,6 +215,7 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
 async function readPostSource(
   url: string,
   media: SocialPostMedia,
+  platform: 'instagram' | 'facebook',
   deps: OperatorVideoReaderDeps,
 ): Promise<Awaited<ReturnType<OperatorVideoReader['read']>>> {
   // Same per-URL dedupe as the video charge, with a suffix so a `/p/` video that later takes the
@@ -249,7 +252,7 @@ async function readPostSource(
       video: {
         transcript: '',
         onScreenText,
-        platform: 'instagram',
+        platform,
         canonicalUrl: url,
         ...(media.authorHandle ? { author: media.authorHandle } : {}),
         ...(media.caption ? { caption: media.caption } : {}),

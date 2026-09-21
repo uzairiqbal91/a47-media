@@ -298,6 +298,8 @@ const VIDEO_HOST_SUFFIXES = [
   'youtube-nocookie.com',
   'vimeo.com',
   'tiktok.com',
+  // ENG-773 — a Facebook video is watched, a Facebook post is read; neither is a text source.
+  'facebook.com',
 ] as const
 
 /**
@@ -3699,7 +3701,8 @@ export async function executeReadImageUrl(
   let resolvedFrom: string | null = null
   let media: SocialPostMedia | null = null
   if (isResolvableSocialPost(url)) {
-    media = await resolveSocialPostMedia(url)
+    // ENG-773 — attributed to the workspace: a Facebook resolve is a paid actor run.
+    media = await resolveSocialPostMedia(url, { service: serviceClient, workspaceId: scoped.workspaceId, actorUserId: scoped.actorUserId })
     if (media) {
       fetchUrl = media.imageUrl
       resolvedFrom = url
@@ -4042,7 +4045,7 @@ export async function executeWatchVideo(
   if (!rawUrl && !rawPath) {
     return {
       success: false,
-      error: 'Pass either url — a public YouTube, TikTok or Instagram video link — or path, the exact path of a video the operator attached in this chat.',
+      error: 'Pass either url — a public YouTube, TikTok, Instagram or Facebook video link — or path, the exact path of a video the operator attached in this chat.',
     }
   }
   if (rawUrl && rawPath) {
@@ -4133,7 +4136,7 @@ export async function executeWatchVideo(
     // For an upload the identity IS the workspace path — never the signed URL, whose token must not
     // reach the transcript (R20).
     let sourceUrl = uploaded ? uploaded.path : target!.url
-    let platform: 'youtube' | 'tiktok' | 'instagram' | 'upload' = uploaded ? 'upload' : target!.platform
+    let platform: 'youtube' | 'tiktok' | 'instagram' | 'facebook' | 'upload' = uploaded ? 'upload' : target!.platform
     let platformMeta: { author?: string; caption?: string; duration_seconds?: number } = {}
 
     if (uploaded) {
