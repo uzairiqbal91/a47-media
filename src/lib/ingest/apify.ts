@@ -302,12 +302,23 @@ const NON_TERMINAL_RUN_STATUSES = new Set(['READY', 'RUNNING', 'TIMING-OUT', 'AB
 export async function runActorBounded(
   actorId: string,
   input: Record<string, unknown>,
-  options: { timeoutSecs: number; waitMs: number; maxChargeUsd?: number },
+  options: {
+    timeoutSecs: number
+    waitMs: number
+    maxChargeUsd?: number
+    /**
+     * ENG-791 — the run's memory, in MB. Absent, the actor's own default applies. A pay-per-event
+     * actor's START fee is charged per GB of memory (one event per GB, minimum one), so a
+     * metadata lookup left at a 2 GB default pays that fee twice.
+     */
+    memoryMbytes?: number
+  },
 ): Promise<BoundedRunResult> {
   const client = apifyClient()
   const started = await client.actor(actorId).start(input, {
     timeout: options.timeoutSecs,
     maxTotalChargeUsd: options.maxChargeUsd ?? SINGLE_POST_MAX_CHARGE_USD,
+    ...(options.memoryMbytes ? { memory: options.memoryMbytes } : {}),
   })
 
   const runClient = client.run(started.id)

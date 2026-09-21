@@ -71,12 +71,18 @@ export const FACEBOOK_POST_ACTOR = 'apify/facebook-posts-scraper'
 /**
  * The MP4 for a Facebook reel or video. Recorded 2026-09-21 (`fixtures/facebook-video-download.json`):
  * `{ url }` → `result.medias[]` with direct HD/SD MP4 links on `*.fbcdn.net`, `result.duration` (ms)
- * and `result.title`. It charges a START fee (measured $0.09) plus $0.003 per result, so the cap
- * below is the one number that decides whether it runs at all: a $0.10 probe cap aborted a run that
- * had already produced its row.
+ * and `result.title`. It charges a START fee plus $0.003 per result, so the cap below is the one
+ * number that decides whether it runs at all: a $0.10 probe cap aborted a run that had already
+ * produced its row.
+ *
+ * ENG-791 — the start fee is $0.09 PER GB of memory, and the actor's default is 2 GB, so every
+ * watch paid $0.18 before its $0.003 row for a ~10 s metadata lookup. Probed 2026-09-22 at 1 GB
+ * with the NASA reel (`run NU9VgNJX4HCgGTPSo`): SUCCEEDED in 7.2 s, 3 media rows, one start event,
+ * $0.090. The cap follows: $0.09 + $0.003 + platform usage sits well inside $0.15.
  */
 export const FACEBOOK_VIDEO_ACTOR = 'easyapi/facebook-video-download'
-export const FACEBOOK_VIDEO_MAX_CHARGE_USD = 0.25
+export const FACEBOOK_VIDEO_MAX_CHARGE_USD = 0.15
+export const FACEBOOK_VIDEO_MEMORY_MBYTES = 1_024
 const FACEBOOK_VIDEO_TIMEOUT_SECS = 90
 const FACEBOOK_VIDEO_WAIT_MS = 75_000
 /**
@@ -793,7 +799,12 @@ export async function fetchFacebookVideo(videoUrl: string, sink?: CostSink): Pro
     run = await runActorBounded(
       FACEBOOK_VIDEO_ACTOR,
       { url: videoUrl },
-      { timeoutSecs: FACEBOOK_VIDEO_TIMEOUT_SECS, waitMs: FACEBOOK_VIDEO_WAIT_MS, maxChargeUsd: FACEBOOK_VIDEO_MAX_CHARGE_USD },
+      {
+        timeoutSecs: FACEBOOK_VIDEO_TIMEOUT_SECS,
+        waitMs: FACEBOOK_VIDEO_WAIT_MS,
+        maxChargeUsd: FACEBOOK_VIDEO_MAX_CHARGE_USD,
+        memoryMbytes: FACEBOOK_VIDEO_MEMORY_MBYTES,
+      },
     )
   } catch (error) {
     return { ok: false, code: 'vendor_error', reason: error instanceof Error ? error.message : 'Facebook video lookup failed' }

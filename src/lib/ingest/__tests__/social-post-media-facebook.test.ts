@@ -48,6 +48,7 @@ import {
   FACEBOOK_POST_ACTOR,
   FACEBOOK_VIDEO_ACTOR,
   FACEBOOK_VIDEO_MAX_CHARGE_USD,
+  FACEBOOK_VIDEO_MEMORY_MBYTES,
   isFacebookHost,
   isFacebookPostUrl,
   isFacebookVideoUrl,
@@ -202,6 +203,11 @@ describe('fetchFacebookVideo', () => {
     expect(input).toEqual({ url: REEL })
     expect(opts.maxChargeUsd).toBe(FACEBOOK_VIDEO_MAX_CHARGE_USD)
     expect(FACEBOOK_VIDEO_MAX_CHARGE_USD).toBeGreaterThan(0.1) // a $0.10 cap aborted the probe after its row existed
+    // ENG-791 — the start fee is per GB; at the 2 GB default every watch paid it twice. 1 GB was
+    // probed with the NASA reel (SUCCEEDED, 3 media rows, $0.090) and the cap holds above $0.093.
+    expect(opts.memoryMbytes).toBe(FACEBOOK_VIDEO_MEMORY_MBYTES)
+    expect(FACEBOOK_VIDEO_MEMORY_MBYTES).toBe(1_024)
+    expect(FACEBOOK_VIDEO_MAX_CHARGE_USD).toBeGreaterThan(0.093)
     expect(costMock).toHaveBeenCalledWith(SINK, RUN, 'facebook_video_fetch')
   })
   it('an unsettled run is escalated with the refund-already-done wording, and reported as indeterminate', async () => {
