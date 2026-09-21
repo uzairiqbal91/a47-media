@@ -4,6 +4,7 @@ import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
 import { mergeMediaItems, normalizeImage, normalizeVideo, normalizeVoice, normalizeSoundScene } from '@/lib/media-library/normalize'
 import { AUDIO_SCENE_BUCKET } from '@/lib/ai/audio-scene-references'
 import { getAudioSceneFeature } from '@/lib/ai/audio-scene-feature'
+import { withStudioImagePlayback, withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 import { canonicalizeLibraryTimestamp, decodeCursor, encodeCursor, hasLibraryContinuation, parseMediaLibraryFilters } from '@/lib/media-library/query'
 import type { MediaLibraryItem, MediaMetadata, MediaType } from '@/lib/media-library/types'
 
@@ -46,14 +47,14 @@ export async function GET(request: NextRequest) {
 
   if (active.includes('image')) {
     add('image', 'image', (supabase.from('ai_image_generations' as never) as any)
-      .select('id,prompt,created_at,status,image_url,model,source,deleted_at')
+      .select('id,publisher_id,prompt,created_at,status,image_url,model,source,deleted_at')
       .eq('publisher_id', user.id)
       .neq('status', 'failed')
       .is('deleted_at', null))
   }
   if (active.includes('video')) {
     add('video', 'video', (supabase.from('ai_video_generations' as never) as any)
-      .select('id,prompt,negative_prompt,options,created_at,status,video_url,duration_sec,credits_refunded,model,source')
+      .select('id,publisher_id,prompt,negative_prompt,options,created_at,status,video_url,storage_path,storage_provider,duration_sec,credits_refunded,model,source')
       .eq('publisher_id', user.id)
       .neq('status', 'failed'))
     add('video', 'avatar', (supabase.from('ai_avatar_generations' as never) as any)
@@ -88,6 +89,16 @@ export async function GET(request: NextRequest) {
   const results = await Promise.all(sources.map(async (source) => ({ source, result: await source.query })))
   if (results.some(({ result }) => result.error)) {
     return NextResponse.json({ error: 'Failed to load media library' }, { status: 500 })
+  }
+
+  const service = await createServiceClient()
+  for (const entry of results) {
+    if (entry.source.kind === 'image' && entry.result.data?.length) {
+      entry.result.data = await withStudioImagePlayback(service, user, entry.result.data)
+    }
+    if (entry.source.kind === 'video' && entry.result.data?.length) {
+      entry.result.data = await withStudioVideoPlayback(service, user, entry.result.data)
+    }
   }
 
   const ids = results.flatMap(({ result }) => result.data ?? []).map((row: any) => row.id)

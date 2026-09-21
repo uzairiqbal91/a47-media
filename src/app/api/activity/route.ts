@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { mergeActivityItems, normalizeCreditActivity, normalizeGenerationActivity, normalizeNotificationActivity } from '@/lib/activity/normalize'
+import { withStudioImagePlayback, withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 
 const LIMIT = 30
 
@@ -18,10 +19,21 @@ export async function GET(_request?: NextRequest) {
     const credits = (supabase.from('credit_transactions') as any).select('id,created_at,amount,type,description').eq('publisher_id', user.id).order('created_at', { ascending: false }).limit(LIMIT)
     const [notificationResult, unreadResult, imageResult, videoResult, voiceResult, creditResult] = await Promise.all([notifications, unread, images, videos, voices, credits])
     if ([notificationResult, unreadResult, imageResult, videoResult, voiceResult, creditResult].some((result: any) => result.error)) return NextResponse.json({ error: 'Failed to load activity' }, { status: 500 })
+    const service = await createServiceClient()
+    const signedImages = await withStudioImagePlayback(
+      service,
+      user,
+      (imageResult.data ?? []).map((row: Record<string, unknown>) => ({ ...row, publisher_id: user.id })),
+    )
+    const signedVideos = await withStudioVideoPlayback(
+      service,
+      user,
+      (videoResult.data ?? []).map((row: Record<string, unknown>) => ({ ...row, publisher_id: user.id })),
+    )
     const items = mergeActivityItems([
       ...(notificationResult.data ?? []).map(normalizeNotificationActivity),
-      ...(imageResult.data ?? []).map((row: Record<string, unknown>) => normalizeGenerationActivity('image', row)),
-      ...(videoResult.data ?? []).map((row: Record<string, unknown>) => normalizeGenerationActivity('video', row)),
+      ...signedImages.map((row: Record<string, unknown>) => normalizeGenerationActivity('image', row)),
+      ...signedVideos.map((row: Record<string, unknown>) => normalizeGenerationActivity('video', row)),
       ...(voiceResult.data ?? []).map((row: Record<string, unknown>) => normalizeGenerationActivity('voice', row)),
       ...(creditResult.data ?? []).map(normalizeCreditActivity),
     ])

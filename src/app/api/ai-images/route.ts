@@ -39,6 +39,7 @@ import { isSeedreamConfigured, generateSingleImage, downloadAndReupload } from '
 import { generateGptImage } from '@/lib/ai/gpt-image'
 import { callGeminiImageGen } from '@/lib/ai/gemini-image'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
+import { withStudioImagePlayback } from '@/lib/storage/studio-signed-playback'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { mergeAiImageMetadata, type AiImageMetadataRow } from '@/lib/ai/ai-image-metadata'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
@@ -587,7 +588,8 @@ export async function GET() {
       return NextResponse.json({ error: 'Failed to fetch images' }, { status: 500 })
     }
 
-    const imageRows = (images ?? []) as AiImageGeneration[]
+    let imageRows = (images ?? []) as AiImageGeneration[]
+    imageRows = await withStudioImagePlayback(await createServiceClient(), user, imageRows)
     const imageIds = imageRows.map(image => image.id)
     const { data: metadataRows, error: metadataError } = imageIds.length
       ? await (supabase.from('media_asset_metadata' as never) as any)

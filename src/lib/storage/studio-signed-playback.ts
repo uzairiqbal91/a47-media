@@ -1,0 +1,114 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { parseSupabaseVideoUrl } from '@/lib/storage/parseSupabaseVideoUrl'
+import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
+
+export const AI_VIDEO_BUCKET = 'ai_videos'
+export const VIDEO_SIGNED_TTL_SECONDS = 3600
+export const IMAGE_SIGNED_TTL_SECONDS = 600
+
+/** Set STUDIO_SIGNED_PLAYBACK=0 to keep stored public URLs (rollback). */
+export function studioSignedPlaybackEnabled(user: { id: string; email?: string | null }): boolean {
+  if (process.env.STUDIO_SIGNED_PLAYBACK === '0') return false
+  return Boolean(user.id)
+}
+
+export function studioObjectPathFromPublicUrl(
+  url: string | null | undefined,
+  expectedBucket: string,
+  ownerId: string,
+): string | null {
+  if (!url) return null
+  const { bucket, path } = parseSupabaseVideoUrl(url)
+  if (bucket !== expectedBucket) return null
+  if (!path || path === url) return null
+  const folder = path.split('/')[0]
+  if (folder !== ownerId) return null
+  return path
+}
+
+export function videoObjectPathForSign(row: {
+  publisher_id: string
+  storage_path?: string | null
+  storage_provider?: string | null
+  video_url?: string | null
+}): string | null {
+  if (row.storage_provider === 'tos') return null
+  const stored = row.storage_path?.trim()
+  if (stored && stored.split('/')[0] === row.publisher_id) return stored
+  return studioObjectPathFromPublicUrl(row.video_url, AI_VIDEO_BUCKET, row.publisher_id)
+}
+
+export function imageObjectPathForSign(row: {
+  publisher_id: string
+  image_url?: string | null
+}): string | null {
+  return studioObjectPathFromPublicUrl(row.image_url, AI_IMAGE_BUCKET, row.publisher_id)
+}
+
+export async function withStudioVideoPlayback<T extends {
+  publisher_id: string
+  storage_path?: string | null
+  storage_provider?: string | null
+  video_url?: string | null
+}>(
+  service: SupabaseClient,
+  user: { id: string; email?: string | null },
+  rows: T[],
+): Promise<T[]> {
+  if (!studioSignedPlaybackEnabled(user) || rows.length === 0) return rows
+  const pathByIndex = rows.map((row) => videoObjectPathForSign(row))
+  const signed = await signStudioObjectUrls(
+    service,
+    AI_VIDEO_BUCKET,
+    pathByIndex.filter((path): path is string => Boolean(path)),
+    VIDEO_SIGNED_TTL_SECONDS,
+  )
+  return rows.map((row, index) => {
+    const path = pathByIndex[index]
+    const signedUrl = path ? signed.get(path) : undefined
+    return signedUrl ? { ...row, video_url: signedUrl } : row
+  })
+}
+
+export async function withStudioImagePlayback<T extends {
+  publisher_id: string
+  image_url?: string | null
+}>(
+  service: SupabaseClient,
+  user: { id: string; email?: string | null },
+  rows: T[],
+): Promise<T[]> {
+  if (!studioSignedPlaybackEnabled(user) || rows.length === 0) return rows
+  const pathByIndex = rows.map((row) => imageObjectPathForSign(row))
+  const signed = await signStudioObjectUrls(
+    service,
+    AI_IMAGE_BUCKET,
+    pathByIndex.filter((path): path is string => Boolean(path)),
+    IMAGE_SIGNED_TTL_SECONDS,
+  )
+  return rows.map((row, index) => {
+    const path = pathByIndex[index]
+    const signedUrl = path ? signed.get(path) : undefined
+    return signedUrl ? { ...row, image_url: signedUrl } : row
+  })
+}
+
+export async function signStudioObjectUrls(
+  service: SupabaseClient,
+  bucket: string,
+  paths: string[],
+  ttlSeconds: number,
+): Promise<Map<string, string>> {
+  const unique = [...new Set(paths.filter(Boolean))]
+  const urlByPath = new Map<string, string>()
+  if (unique.length === 0) return urlByPath
+  const { data, error } = await service.storage.from(bucket).createSignedUrls(unique, ttlSeconds)
+  if (error) {
+    console.error('[studio-signed-playback] createSignedUrls failed', error.message)
+    return urlByPath
+  }
+  for (const item of data ?? []) {
+    if (item.path && item.signedUrl && !item.error) urlByPath.set(item.path, item.signedUrl)
+  }
+  return urlByPath
+}

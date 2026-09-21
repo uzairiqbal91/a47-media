@@ -8,6 +8,7 @@ import { submitWanJob, getDashScopeUserMessage, buildWanInput, buildWanOptions }
 import { generateGeminiVideo, reconcileGeminiCredit } from '@/lib/ai/gemini-video-provider'
 import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { deleteVideoFromStorage } from '@/lib/storage/upload-video'
+import { withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
 import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, getModelResolutionChoices, isModelReadyForSubmission, klingMotionCapSeconds, resolveModelResolution, resolveModelImageUrl, validateVideoModelMediaShape, resolveStrictFrameRatio, WAN3_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
@@ -170,7 +171,8 @@ export async function GET(request: NextRequest) {
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
 
-  const videoRows = (data ?? []) as AiVideoGeneration[]
+  let videoRows = (data ?? []) as AiVideoGeneration[]
+  videoRows = await withStudioVideoPlayback(await createServiceClient(), user, videoRows)
   const videoIds = videoRows.map(video => video.id)
   const { data: metadataRows } = videoIds.length
     ? await (supabase.from('media_asset_metadata' as never) as any)

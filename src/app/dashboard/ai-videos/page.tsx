@@ -1,10 +1,11 @@
 import { redirect } from 'next/navigation'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { AiVideoStudio } from '@/components/ai-videos/AiVideoStudio'
 import { LowCreditBanner } from '@/components/shared/LowCreditBanner'
 import { CreationModeNav } from '@/components/creation/CreationModeNav'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { mergeAiVideoMetadata, type AiVideoMetadataRow } from '@/lib/ai/ai-video-metadata'
+import { withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 
 export const metadata = {
   title: 'AI Videos | A47 Media Workbench',
@@ -25,7 +26,8 @@ export default async function AiVideosPage() {
     .order('created_at', { ascending: false })
     .limit(PAGE_SIZE)
 
-  const videoRows = (videos ?? []) as AiVideoGeneration[]
+  let videoRows = (videos ?? []) as AiVideoGeneration[]
+  videoRows = await withStudioVideoPlayback(await createServiceClient(), user, videoRows)
   const videoIds = videoRows.map(video => video.id)
   const { data: metadataRows } = videoIds.length
     ? await (supabase.from('media_asset_metadata' as never) as any)

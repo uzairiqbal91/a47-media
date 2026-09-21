@@ -1,0 +1,114 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  AI_VIDEO_BUCKET,
+  imageObjectPathForSign,
+  studioObjectPathFromPublicUrl,
+  studioSignedPlaybackEnabled,
+  signStudioObjectUrls,
+  videoObjectPathForSign,
+  withStudioVideoPlayback,
+} from './studio-signed-playback'
+
+describe('studioSignedPlaybackEnabled', () => {
+  const prev = process.env.STUDIO_SIGNED_PLAYBACK
+
+  afterEach(() => {
+    if (prev === undefined) delete process.env.STUDIO_SIGNED_PLAYBACK
+    else process.env.STUDIO_SIGNED_PLAYBACK = prev
+  })
+
+  it('enables every logged-in Studio user', () => {
+    delete process.env.STUDIO_SIGNED_PLAYBACK
+    expect(studioSignedPlaybackEnabled({ id: 'other', email: 'someone@example.com' })).toBe(true)
+    expect(studioSignedPlaybackEnabled({ id: 'ken', email: 'ken@a47.ae' })).toBe(true)
+  })
+
+  it('can be rolled back with STUDIO_SIGNED_PLAYBACK=0', () => {
+    process.env.STUDIO_SIGNED_PLAYBACK = '0'
+    expect(studioSignedPlaybackEnabled({ id: 'other', email: 'someone@example.com' })).toBe(false)
+  })
+})
+
+describe('path extraction', () => {
+  const owner = 'a69e93c4-894f-4cb3-8c49-24660d58f41e'
+
+  it('takes a video storage_path owned by the publisher', () => {
+    expect(videoObjectPathForSign({
+      publisher_id: owner,
+      storage_path: `${owner}/clip.mp4`,
+      storage_provider: 'supabase',
+      video_url: 'https://cdn.example/ignore.mp4',
+    })).toBe(`${owner}/clip.mp4`)
+  })
+
+  it('does not sign TOS rows', () => {
+    expect(videoObjectPathForSign({
+      publisher_id: owner,
+      storage_path: `${owner}/clip.mp4`,
+      storage_provider: 'tos',
+    })).toBeNull()
+  })
+
+  it('parses a public Supabase image URL for the owner folder', () => {
+    const url = `https://proj.supabase.co/storage/v1/object/public/ai-generated-images/${owner}/pic.png`
+    expect(imageObjectPathForSign({ publisher_id: owner, image_url: url })).toBe(`${owner}/pic.png`)
+  })
+
+  it('refuses another user folder', () => {
+    const url = 'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/someone-else/pic.png'
+    expect(studioObjectPathFromPublicUrl(url, 'ai-generated-images', owner)).toBeNull()
+  })
+})
+
+describe('signStudioObjectUrls', () => {
+  it('maps signed URLs and skips failures', async () => {
+    const createSignedUrls = vi.fn(async () => ({
+      data: [
+        { path: 'a/one.mp4', signedUrl: 'https://signed/one', error: null },
+        { path: 'a/two.mp4', signedUrl: '', error: 'missing' },
+      ],
+      error: null,
+    }))
+    const signed = await signStudioObjectUrls(
+      { storage: { from: () => ({ createSignedUrls }) } } as never,
+      AI_VIDEO_BUCKET,
+      ['a/one.mp4', 'a/one.mp4', 'a/two.mp4'],
+      3600,
+    )
+    expect(createSignedUrls).toHaveBeenCalledWith(['a/one.mp4', 'a/two.mp4'], 3600)
+    expect(signed.get('a/one.mp4')).toBe('https://signed/one')
+    expect(signed.has('a/two.mp4')).toBe(false)
+  })
+
+  it('returns empty and keeps public fallback when signing errors', async () => {
+    const signed = await signStudioObjectUrls(
+      { storage: { from: () => ({ createSignedUrls: async () => ({ data: null, error: { message: 'nope' } }) }) } } as never,
+      AI_VIDEO_BUCKET,
+      ['a/one.mp4'],
+      3600,
+    )
+    expect(signed.size).toBe(0)
+  })
+})
+
+describe('withStudioVideoPlayback', () => {
+  it('mints signed URLs for any logged-in user', async () => {
+    const rows = [{
+      publisher_id: 'user-1',
+      storage_path: 'user-1/a.mp4',
+      storage_provider: 'supabase' as const,
+      video_url: 'https://public.example/a.mp4',
+    }]
+    const createSignedUrls = vi.fn(async () => ({
+      data: [{ path: 'user-1/a.mp4', signedUrl: 'https://signed/a', error: null }],
+      error: null,
+    }))
+    const out = await withStudioVideoPlayback(
+      { storage: { from: () => ({ createSignedUrls }) } } as never,
+      { id: 'user-1', email: 'other@example.com' },
+      rows,
+    )
+    expect(createSignedUrls).toHaveBeenCalled()
+    expect(out[0].video_url).toBe('https://signed/a')
+  })
+})
