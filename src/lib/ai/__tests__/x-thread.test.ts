@@ -116,6 +116,15 @@ describe('fetchXThread', () => {
     expect(threadText(thread)).toContain('2/ @NASAWebb Brown dwarfs form like stars do')
   })
 
+  it('says WHY it fell open: a 429 is named as X throttling', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    safeFetchMock.mockImplementationOnce(async () => htmlResponse('', 429))
+    const thread = await fetchXThread(HEAD)
+    expect(thread.tweets).toHaveLength(1)
+    expect(String(warn.mock.calls[0]?.[0])).toMatch(/HTTP 429 — X is throttling/)
+    warn.mockRestore()
+  })
+
   it.each([
     ['a non-200 page', async () => htmlResponse('nope', 503)],
     ['a login wall with no JSON', async () => htmlResponse('<html>sign in</html>')],

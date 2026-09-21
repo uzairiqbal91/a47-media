@@ -382,6 +382,13 @@ export async function fetchXThread(post: XPost, opts: { signal?: AbortSignal } =
   const head: XThreadTweet = { id: id ?? '', text: post.text, createdAt: post.createdAt, outboundLinks: post.outboundLinks }
   const single: XThread = { tweets: [head], truncated: false, dropped: 0 }
   if (!id || !post.authorHandle) return single
+  // Every fail-open path SAYS WHY (ENG-776 fix 1). The first staging run fell back to the single
+  // tweet in silence; the cause — X throttling this page per source address with a 429 — was only
+  // found by re-probing from a laptop. A fallback nobody can see is a fallback nobody can fix.
+  const fallOpen = (why: string): XThread => {
+    console.warn(`[x-thread] thread lookup for @${post.authorHandle} fell back to the single tweet: ${why}`)
+    return single
+  }
   let res: Response
   try {
     res = await safeFetch(
@@ -392,17 +399,17 @@ export async function fetchXThread(post: XPost, opts: { signal?: AbortSignal } =
       },
       { connectTimeIpCheck: true },
     )
-  } catch {
-    return single
+  } catch (error) {
+    return fallOpen(`fetch failed (${error instanceof Error ? error.message : String(error)})`)
   }
   if (!res.ok) {
     void res.body?.cancel().catch(() => {})
-    return single
+    return fallOpen(res.status === 429 ? 'HTTP 429 — X is throttling the timeline page for this address' : `HTTP ${res.status}`)
   }
   let html = ''
   try {
     const reader = res.body?.getReader()
-    if (!reader) return single
+    if (!reader) return fallOpen('empty body')
     const chunks: Uint8Array[] = []
     let total = 0
     for (;;) {
@@ -412,15 +419,21 @@ export async function fetchXThread(post: XPost, opts: { signal?: AbortSignal } =
       total += value.length
       if (total > MAX_TIMELINE_BYTES) {
         await reader.cancel()
-        return single
+        return fallOpen(`page over ${MAX_TIMELINE_BYTES} bytes`)
       }
       chunks.push(value)
     }
     html = new TextDecoder().decode(Buffer.concat(chunks))
-  } catch {
-    return single
+  } catch (error) {
+    return fallOpen(`read failed (${error instanceof Error ? error.message : String(error)})`)
   }
-  return assembleThread(head, post.authorHandle, parseTimelineTweets(html))
+  const timeline = parseTimelineTweets(html)
+  if (timeline.tweets.length === 0) return fallOpen(`no timeline JSON in a ${html.length}-byte page`)
+  const thread = assembleThread(head, post.authorHandle, timeline)
+  if (thread.tweets.length === 1) {
+    console.warn(`[x-thread] @${post.authorHandle} timeline (${timeline.tweets.length} tweets) has no self-reply to ${id}`)
+  }
+  return thread
 }
 
 /** "1/ … \n\n2/ …" — the thread as one source text, numbered so a writer can cite a position. */
