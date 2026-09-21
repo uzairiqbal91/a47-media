@@ -26,6 +26,11 @@ vi.mock('@/lib/ingest/apify', async (orig) => {
   }
 })
 
+const threadsMock = vi.fn()
+vi.mock('@/lib/ai/threads-post', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ai/threads-post')>()
+  return { ...actual, fetchThreadsPost: (...a: unknown[]) => threadsMock(...a) }
+})
 import { resolveSocialPostMedia, isResolvableSocialPost } from '@/lib/ingest/social-post-media'
 
 /** The recorded live shape, trimmed to the fields this module reads. */
@@ -228,5 +233,22 @@ describe('ENG-777 — the kind of post, decided from the row before anything is 
     })
     expect(inserts).toHaveLength(1)
     expect(inserts[0]).toMatchObject({ client_workspace_id: '11111111-1111-1111-1111-111111111111', actor_user_id: 'user-1' })
+  })
+})
+
+describe('ENG-774 — a Threads post resolves through its embed, with no Apify run', () => {
+  const THREADS = 'https://www.threads.com/@nasa/post/DdhbVBwlRP_'
+  it('is resolvable, and yields caption + every photo as slides (carousel) without touching Apify', async () => {
+    expect(isResolvableSocialPost(THREADS)).toBe(true)
+    expect(isResolvableSocialPost('https://www.threads.com/@nasa')).toBe(false)
+    threadsMock.mockResolvedValueOnce({ ok: true, post: { text: 'Moon Joy', authorHandle: 'nasa', images: ['https://scontent.cdninstagram.com/a.jpg', 'https://scontent.cdninstagram.com/b.jpg'], postUrl: THREADS } })
+    const media = await resolveSocialPostMedia(THREADS)
+    expect(media).toMatchObject({ imageUrl: 'https://scontent.cdninstagram.com/a.jpg', caption: 'Moon Joy', authorHandle: '@nasa', kind: 'carousel' })
+    expect(media?.slides.map((s) => s.index)).toEqual([1, 2])
+    expect(runMock).not.toHaveBeenCalled()
+  })
+  it('a text-only Threads post (no photos) resolves to nothing — there is no image to look at', async () => {
+    threadsMock.mockResolvedValueOnce({ ok: true, post: { text: 'words only', authorHandle: 'nasa', images: [], postUrl: THREADS } })
+    expect(await resolveSocialPostMedia(THREADS)).toBeNull()
   })
 })

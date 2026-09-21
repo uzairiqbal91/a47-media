@@ -43,6 +43,7 @@ import {
 } from '@/lib/clip-reel/fetch-instagram-clip'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { validateYouTubeUrl } from '@/lib/agent/watch-video'
+import { fetchThreadsPost, isThreadsHost, threadsPostRef } from '@/lib/ai/threads-post'
 
 /**
  * Handles single posts by direct URL (Instagram posts, reels, carousels), unlike
@@ -131,9 +132,10 @@ export function isInstagramPhotoPostUrl(url: string): boolean {
   }
 }
 
-/** True for a social POST url we can attempt to resolve. Instagram only in v1 (KTD22). */
+/** True for a social POST url we can attempt to resolve: Instagram (KTD22) and, ENG-774, Threads. */
 export function isResolvableSocialPost(url: string): boolean {
   if (!isSocialHost(url)) return false
+  if (isThreadsHost(url)) return threadsPostRef(url) !== null
   try {
     const u = new URL(url)
     if (!/(^|\.)instagram\.com$/.test(u.hostname.toLowerCase())) return false
@@ -168,7 +170,25 @@ export async function resolveSocialPostMedia(
   /** ENG-777 — the workspace cost ledger, as the clip fetch takes. Absent for the reference path. */
   sink?: CostSink,
 ): Promise<SocialPostMedia | null> {
-  if (!isApifyConfigured() || !isResolvableSocialPost(url)) return null
+  if (!isResolvableSocialPost(url)) return null
+
+  // ENG-774 — a Threads post resolves through its public embed page: no Apify run, no cost. Its
+  // photos are the slides and its text the caption, so read_image_url and the research post path
+  // (ENG-777) read a Threads post exactly as they read an Instagram one.
+  if (isThreadsHost(url)) {
+    const result = await fetchThreadsPost(url)
+    if (!result.ok || result.post.images.length === 0) return null
+    const { post } = result
+    return {
+      imageUrl: post.images[0],
+      ...(post.text ? { caption: post.text.slice(0, 2_000) } : {}),
+      ...(post.authorHandle ? { authorHandle: `@${post.authorHandle}` } : {}),
+      slides: post.images.map((imageUrl, i) => ({ index: i + 1, kind: 'image' as const, url: imageUrl })),
+      kind: post.images.length > 1 ? 'carousel' : 'image',
+    }
+  }
+
+  if (!isApifyConfigured()) return null
 
   try {
     // BOUNDED — see the module note. `runActorBounded` carries the actor's own timeout, OUR poll

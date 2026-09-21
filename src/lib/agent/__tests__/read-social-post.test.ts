@@ -28,6 +28,11 @@ vi.mock('@/lib/ai/x-post', async (orig) => {
     }),
   }
 })
+const threadsMock = vi.fn()
+vi.mock('@/lib/ai/threads-post', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ai/threads-post')>()
+  return { ...actual, fetchThreadsPost: (...a: unknown[]) => threadsMock(...a) }
+})
 vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
   return { ...actual, resolveWorkspaceActor: vi.fn() }
@@ -91,7 +96,7 @@ describe('read_social_post — the free read', () => {
     if (!ig.success) {
       expect(ig.error).toMatch(/Only X/)
       expect(ig.error).toMatch(/read_image_url/)
-      expect(ig.error).toMatch(/Threads and Facebook posts cannot be read yet/)
+      expect(ig.error).toMatch(/Facebook posts cannot be read yet/)
     }
     expect(fetchMock).not.toHaveBeenCalled()
   })
@@ -155,5 +160,40 @@ describe('ENG-776 fix 2 — a single tweet is never called "the whole thread" wh
     expect(res.data.note).toMatch(/X is throttling/)
     expect(res.data.note).toMatch(/never say the thread is a single tweet/)
     spy.mockRestore()
+  })
+})
+
+describe('ENG-774 — a Threads post reads through the same free tool', () => {
+  const THREADS = 'https://www.threads.com/@nasa/post/DdhbVBwlRP_'
+  beforeEach(() => {
+    threadsMock.mockResolvedValue({ ok: true, post: { text: 'We brought some Moon Joy to NFL Sunday!', authorHandle: 'nasa', images: ['https://scontent.cdninstagram.com/a.jpg', 'https://scontent.cdninstagram.com/b.jpg', 'https://scontent.cdninstagram.com/c.jpg'], postUrl: THREADS } })
+  })
+  it('returns text, author and the photo URLs, free, and points the model at read_image_url for the photos', async () => {
+    const res = await executeAgentTool('read_social_post', { url: THREADS }, WS, USER, client)
+    expect(res.success).toBe(true)
+    const data = res.data as Record<string, unknown>
+    expect(data.platform).toBe('threads')
+    expect(data.text).toContain('Moon Joy')
+    expect(data.author_handle).toBe('nasa')
+    expect(data.image_urls).toHaveLength(3)
+    expect(String(data.note)).toMatch(/3 photos .*read_image_url/)
+    expect(rpcLog).toEqual([])
+  })
+  it('a Threads profile is refused as not a single post; a dead post is a plain error', async () => {
+    const profile = await executeReadSocialPost({ url: 'https://www.threads.com/@nasa' })
+    expect(profile.success).toBe(false)
+    if (!profile.success) expect(profile.error).toMatch(/not a single post/)
+    threadsMock.mockResolvedValueOnce({ ok: false, reason: 'fetch_failed' })
+    const dead = await executeReadSocialPost({ url: THREADS })
+    expect(dead.success).toBe(false)
+    if (!dead.success) expect(dead.error).toMatch(/deleted, private, or the embed is unavailable/)
+  })
+  it('the non-X refusal no longer says Threads cannot be read', async () => {
+    const fb = await executeReadSocialPost({ url: 'https://www.facebook.com/NASA/posts/1' })
+    expect(fb.success).toBe(false)
+    if (!fb.success) {
+      expect(fb.error).toMatch(/Facebook posts cannot be read yet/)
+      expect(fb.error).not.toMatch(/Threads and Facebook/)
+    }
   })
 })

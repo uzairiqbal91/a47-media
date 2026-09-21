@@ -352,7 +352,7 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
   })),
   // ENG-775 — declared in BOTH layers or the model sees nothing of the post it asked about.
   read_social_post: outputSchema(z.object({
-    platform: z.enum(['x']),
+    platform: z.enum(['x', 'threads']),
     url: z.string(),
     text: z.string(),
     author: z.string(),
@@ -363,6 +363,8 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     thread_count: z.number().int().positive().optional(),
     thread_truncated: z.boolean().optional(),
     thread_lookup: z.enum(['ok', 'throttled', 'failed', 'not_attempted']).optional(),
+    // ENG-774 — a Threads post's photos, for read_image_url to describe.
+    image_urls: z.array(z.string()).optional(),
     note: z.string(),
   })),
   read_attachment: outputSchema(z.object({
@@ -976,7 +978,7 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
   })),
   /** ENG-775 — the strict twin of the loose shape above. */
   read_social_post: safeOutputContract(safeObject({
-    platform: safeValue(z.enum(['x'])),
+    platform: safeValue(z.enum(['x', 'threads'])),
     url: safeUrl,
     text: safeText,
     author: safeStatus,
@@ -987,6 +989,7 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     thread_count: safeOptional(safeCount),
     thread_truncated: safeOptional(safeBoolean),
     thread_lookup: safeOptional(safeValue(z.enum(['ok', 'throttled', 'failed', 'not_attempted']))),
+    image_urls: safeOptional(safeArray(safeUrl, 20)),
     note: safeText,
   })),
   read_attachment: safeOutputContract(safeObject({

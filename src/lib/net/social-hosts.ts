@@ -56,6 +56,10 @@ export const SOCIAL_HOST_SUFFIXES = [
    */
   'reddit.com',
   'linkedin.com',
+  // ENG-774 — Threads. ADDED (the safe direction): a Threads URL a search turns up is a user post
+  // and must not pass as a non-social source; the operator-pinned read has its own adapter.
+  'threads.com',
+  'threads.net',
 ] as const
 
 /**

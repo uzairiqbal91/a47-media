@@ -62,6 +62,7 @@ import {
 import { PAID_SCAN_HEAD_CHARS } from '@/lib/ai/source-quality'
 import { EXCERPT_MAX_CHARS, MAX_PINNED_SOURCES } from '@/lib/content/source-budget'
 import { fetchXPost, fetchXThread, isXHost, isXArticle, threadText } from '@/lib/ai/x-post'
+import { fetchThreadsPost, isThreadsHost } from '@/lib/ai/threads-post'
 import { isSocialHost } from '@/lib/net/social-hosts'
 import type { WebSource } from '@/lib/ai/research-topic'
 
@@ -501,6 +502,35 @@ export async function readOperatorUrl(
     source.sourceClass = silent ? 'video_captions' : 'video'
     // No outbound links: a transcript is speech, and a URL "heard" in speech is not a link anyone
     // clicked. Following one would be inventing a citation the operator never pointed at.
+    return { ok: true, url, source, thin, excerptChars, outboundLinks: [] }
+  }
+
+  // ── ENG-774: a Threads post the OPERATOR pasted, through its public embed page ──
+  // Same trust gate as the X adapter: only an operator-pinned read reaches here (the social-host
+  // refusal above already turned a FOLLOWED Threads link away). Text-only as a source; the
+  // photos are read by read_image_url / the research post path, never cited as words here.
+  if (isThreadsHost(url)) {
+    const post = await fetchThreadsPost(url, { signal: opts.signal })
+    if (!post.ok) {
+      return { ok: false, url, finalUrl: url, reason: post.reason, httpStatus: null }
+    }
+    if (!post.post.text) {
+      return { ok: false, url, finalUrl: post.post.postUrl, reason: 'empty_body', httpStatus: 200 }
+    }
+    const page: FetchedSourcePage = {
+      finalUrl: post.post.postUrl,
+      httpStatus: 200,
+      text: post.post.text,
+      headline: post.post.authorHandle ? `@${post.post.authorHandle} on Threads` : 'A post on Threads',
+      docTitle: '',
+    }
+    const { source, thin, excerptChars } = pinnedSurvivorFromPage(url, page, {
+      maxExcerptChars: opts.maxExcerptChars,
+      outletLabel: post.post.authorHandle ? `@${post.post.authorHandle}` : 'Threads',
+      trust,
+    })
+    // The poster's typed words — the same class a silent video or an Instagram carousel carries.
+    source.sourceClass = 'video_captions'
     return { ok: true, url, source, thin, excerptChars, outboundLinks: [] }
   }
 

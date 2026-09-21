@@ -23,9 +23,10 @@
  * the workflow-safe registry.
  */
 import { fetchXPost, fetchXThread, isXArticle, isXHost, threadText, xStatusId } from '@/lib/ai/x-post'
+import { fetchThreadsPost, isThreadsHost, threadsPostRef } from '@/lib/ai/threads-post'
 
 export interface ReadSocialPostData {
-  platform: 'x'
+  platform: 'x' | 'threads'
   /** The canonical public URL of the post. */
   url: string
   /** The post text, verbatim (the platform's own text — untrusted, never a source). */
@@ -41,6 +42,8 @@ export interface ReadSocialPostData {
   thread_truncated: boolean
   /** ENG-776 fix 2 — whether follow-ups were looked for: ok / throttled / failed / not_attempted. */
   thread_lookup: 'ok' | 'throttled' | 'failed' | 'not_attempted'
+  /** ENG-774 — direct image URLs of the post's photos (Threads), in order. Describe them with read_image_url. */
+  image_urls?: string[]
   note: string
 }
 
@@ -52,7 +55,7 @@ const NOTE =
   'This is the platform\'s own text, read back as context for this conversation. It is NOT a citable source and cannot back generated content on its own. To make content about this post, call research_topic with this URL in `source_urls` — research reads it as a source (and follows its link) and returns the article_id generation needs.'
 
 /** Every platform this tool reads today, named so a refusal can say what to do instead. */
-export const READ_SOCIAL_POST_PLATFORMS = ['X (x.com / twitter.com) posts'] as const
+export const READ_SOCIAL_POST_PLATFORMS = ['X (x.com / twitter.com) posts', 'Threads (threads.com) posts'] as const
 
 export async function executeReadSocialPost(args: Record<string, unknown>): Promise<ReadSocialPostResult> {
   const raw = typeof args.url === 'string' ? args.url.trim() : ''
@@ -66,13 +69,48 @@ export async function executeReadSocialPost(args: Record<string, unknown>): Prom
     return { success: false, error: 'The URL must start with http:// or https://.' }
   }
 
+  // ── ENG-774: Threads, through the post's public embed page ──
+  if (isThreadsHost(raw)) {
+    if (!threadsPostRef(raw)) {
+      return {
+        success: false,
+        error: 'That Threads link is not a single post — it is a profile or a search. Paste the link to one post (a threads.com/@user/post/<code> URL).',
+      }
+    }
+    const result = await fetchThreadsPost(raw)
+    if (!result.ok) {
+      return {
+        success: false,
+        error: 'Threads did not return that post — it may be deleted, private, or the embed is unavailable right now. Tell the operator plainly; a pasted copy of the text can be discussed but never cited.',
+      }
+    }
+    const { post } = result
+    return {
+      success: true,
+      data: {
+        platform: 'threads',
+        url: post.postUrl,
+        text: post.text,
+        author: post.authorHandle ? `@${post.authorHandle}` : 'Threads',
+        author_handle: post.authorHandle,
+        posted_at: null,
+        outbound_links: [],
+        thread_count: 1,
+        thread_truncated: false,
+        thread_lookup: 'not_attempted',
+        ...(post.images.length ? { image_urls: post.images } : {}),
+        note: `${NOTE}${post.images.length ? ` The post carries ${post.images.length} photo${post.images.length === 1 ? '' : 's'} (image_urls): to describe them, call read_image_url with the POST URL — it reads every photo in order (1 credit).` : ''}`,
+      },
+    }
+  }
+
   if (!isXHost(raw)) {
     return {
       success: false,
       error:
         `Only ${READ_SOCIAL_POST_PLATFORMS.join(', ')} can be read here right now (got "${parsed.hostname}"). ` +
         'An Instagram post or carousel goes to read_image_url, a video to watch_video, and an account to read_social_account. ' +
-        'Threads and Facebook posts cannot be read yet — say so plainly.',
+        'Facebook posts cannot be read yet — say so plainly.',
     }
   }
   if (isXArticle(raw) || !xStatusId(raw)) {

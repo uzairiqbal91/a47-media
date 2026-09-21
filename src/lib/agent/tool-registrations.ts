@@ -873,7 +873,7 @@ export function createAgentToolRegistry(
       name: 'read_image_url',
       label: 'Reading the image',
       description:
-        'Read and describe a public image URL, re-hosting it into this workspace so it can be reused as a visual reference. An Instagram post link is resolved to its image; an Instagram CAROUSEL returns every slide in order (on-screen text verbatim, a description each, the narrative across slides, and the style to copy). 1 credit either way.',
+        'Read and describe a public image URL, re-hosting it into this workspace so it can be reused as a visual reference. An Instagram post link is resolved to its image; an Instagram CAROUSEL returns every slide in order (on-screen text verbatim, a description each, the narrative across slides, and the style to copy). 1 credit either way. A Threads (threads.com) post link is resolved to its photos the same way (ENG-774).',
       inputSchema: z.object({
         url: workflowHttpUrl('The public http(s) image URL').max(2_048),
         question: z.string().trim().max(500).optional().describe('Optional focus for the visual analysis.'),
@@ -891,9 +891,10 @@ export function createAgentToolRegistry(
       // question; the description says where the SOURCE path is, so neither is mistaken for the other.
       description:
         'Read ONE social post back as context: the post\'s text, author, date and the links it points at — and, for an X thread, the author\'s own follow-up tweets in order (numbered 1/, 2/ …; other people\'s replies never). This is BEST-EFFORT: it works only while the thread is recent enough to sit on the author\'s public timeline page and X is not throttling that page, so a thread can come back as its first tweet alone — then say so and never claim there was no thread. FREE — no credits, no article. '
-        + 'Takes an X (x.com / twitter.com) post link (an x.com/<user>/status/<id> URL). Use it when the operator wants a post READ, quoted, summarised or explained — "what does this tweet say?" — and for nothing more. '
+        + 'Takes an X (x.com / twitter.com) post link (an x.com/<user>/status/<id> URL) or a Threads post link (threads.com/@user/post/<code>). Use it when the operator wants a post READ, quoted, summarised or explained — "what does this tweet say?" — and for nothing more. '
         + 'What it returns is context for THIS CONVERSATION and is never a citable source. TO MAKE CONTENT *ABOUT* A POST, call research_topic with the same URL in `source_urls`: research reads the post as a source, follows its link, and returns the article_id generation needs. '
-        + 'Never send an X link to read_image_url (it is a page, not an image). Instagram posts go to read_image_url, videos to watch_video, accounts to read_social_account; Threads and Facebook posts cannot be read yet — say so plainly instead of trying other tools.',
+        + 'Also takes a Threads (threads.com) post link: text, author and its photo URLs (describe the photos with read_image_url on the same URL). '
+        + 'Never send an X link to read_image_url (it is a page, not an image). Instagram posts go to read_image_url, videos to watch_video, accounts to read_social_account; Facebook posts cannot be read yet — say so plainly instead of trying other tools.',
       inputSchema: z.object({
         url: workflowHttpUrl('The public link to ONE post — an x.com or twitter.com status URL').max(2_048),
       }),
