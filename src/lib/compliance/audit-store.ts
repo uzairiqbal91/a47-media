@@ -2,9 +2,9 @@
  * Compliance audit store (U2 / R6, R7) — the app-side wrapper over the atomic
  * append_compliance_audit_and_transition RPC, chain loading, and verification.
  *
- * The HMAC is computed HERE (audit-chain.ts) over the server-resolved content and passed
- * into the RPC; the DB never sees the key (KTD3). `actorId` MUST be the authenticated
- * session uid resolved by the calling route (never a request-body value) — AE14.
+ * Each transition writes a plain audit row: actor (session uid + email), action, reason,
+ * and created_at. HMAC signing is optional. `actorId` / `actorEmail` MUST come from the
+ * authenticated session (never a request-body value) — AE14.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -14,8 +14,8 @@ import {
   type ChainVerifyResult,
   HMAC_SCHEMA_VERSION,
   computeGenesisPrevHash,
-  computePayloadHmac,
   isAuditKeyConfigured,
+  prepareAuditPayload,
   verifyChain,
   verifyChainFrom,
 } from './audit-chain';
@@ -45,9 +45,11 @@ export interface AppendParams {
   action: string;
   decision?: string | null;
   /** server-resolved authenticated uid — the legally-attributable actor. null ⇒ a system action
-   * (e.g. the publish-rollup cron): the DB actor_id column is left null, while the SIGNED content
+   * (e.g. the publish-rollup cron): the DB actor_id column is left null, while content.actorId
    * records the literal 'system' for the audit trail. */
   actorId: string | null;
+  /** server-resolved session email. null when the actor is a system job or email is unavailable. */
+  actorEmail?: string | null;
   rulesetSnapshotId?: string | null;
   renderedOutputHash?: string | null;
   detail?: Record<string, unknown>;
@@ -71,6 +73,7 @@ function buildContent(params: AppendParams): AuditEntryContent {
     action: params.action,
     decision: params.decision ?? null,
     actorId: params.actorId ?? 'system',
+    actorEmail: params.actorEmail ?? null,
     rulesetSnapshotId: params.rulesetSnapshotId ?? null,
     renderedOutputHash: params.renderedOutputHash ?? null,
     detail: params.detail ?? {},
@@ -91,15 +94,12 @@ async function workspaceCreatedAtIso(client: DbClient, workspaceId: string): Pro
 }
 
 /**
- * Append one audit row + apply the gate transition atomically. Throws if the audit key is
- * not configured (fail loud, never silently skip the audit — R6/R7).
+ * Append one audit row + apply the gate transition atomically.
+ * HMAC is optional: missing keys write an unsigned row and still complete the transition.
  */
 export async function appendAuditAndTransition(client: DbClient, params: AppendParams): Promise<AppendResult> {
-  if (!isAuditKeyConfigured()) {
-    throw new Error('Compliance audit HMAC key not configured — refusing to transition without a signed audit trail');
-  }
   const content = buildContent(params);
-  const { hmac, keyVersion, canonical } = computePayloadHmac(content);
+  const { hmac, keyVersion, canonical } = prepareAuditPayload(content);
   const createdIso = await workspaceCreatedAtIso(client, params.clientWorkspaceId);
   const genesisPrevHash = computeGenesisPrevHash(params.clientWorkspaceId, createdIso);
 
@@ -318,9 +318,9 @@ export async function invalidateWorkspaceCheckpoint(client: DbClient, workspaceI
 }
 
 /**
- * Fail-closed publish gate (R7): verify the chain before allowing a publish/retract for the
- * workspace. On a detected break, page P0 and THROW — the workspace's publishes are blocked
- * until the incident is resolved. (Posture chosen 2026-06-19: fail-closed.)
+ * Publish-time chain check (R7): when HMAC keys are configured, verify the chain before
+ * allowing a publish/retract. On a detected break, page P0 and THROW. When keys are unset,
+ * this is a no-op — transitions must not fail closed on missing HMAC.
  *
  * Hot-path cost (U4 / #265): verifies only the TAIL past the last trusted checkpoint instead of
  * re-HMAC'ing genesis→head on every publish. The checkpoint is advanced by the anchor cron after
@@ -332,6 +332,9 @@ export async function invalidateWorkspaceCheckpoint(client: DbClient, workspaceI
  * verify — strictly more work, never less (fail-closed).
  */
 export async function assertChainHealthyForPublish(client: DbClient, workspaceId: string): Promise<void> {
+  // Plain-audit mode: no HMAC key means no signed-chain gate. Transitions and publish must
+  // still succeed; the audit row itself is the record (who / action / reason / when).
+  if (!isAuditKeyConfigured()) return;
   const checkpoint = await loadWorkspaceCheckpoint(client, workspaceId);
   const result = await verifyWorkspaceChainFrom(client, workspaceId, checkpoint.seq, checkpoint.entryHash ?? '');
   if (!result.ok) {

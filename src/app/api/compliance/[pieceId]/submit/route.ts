@@ -4,7 +4,13 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient, createServiceClient } from '@/lib/supabase/server';
-import { gateErrorToHttp, loadPiece, resolveActorContext, submitForApproval } from '@/lib/compliance/gate';
+import {
+  gateErrorToHttp,
+  loadPiece,
+  resolveActorContext,
+  sessionActorFromUser,
+  submitForApproval,
+} from '@/lib/compliance/gate';
 
 type Params = { params: Promise<{ pieceId: string }> };
 
@@ -19,11 +25,16 @@ export async function POST(_req: NextRequest, { params }: Params) {
   const service = await createServiceClient();
   try {
     const piece = await loadPiece(service, pieceId);
-    const actor = await resolveActorContext(service, piece, user.id);
+    const session = sessionActorFromUser(user);
+    const actor = await resolveActorContext(service, piece, session.userId);
     if (!actor.isStaff && !actor.isCreator) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
-    const result = await submitForApproval(service, { pieceId, userId: user.id });
+    const result = await submitForApproval(service, {
+      pieceId,
+      userId: session.userId,
+      actorEmail: session.actorEmail,
+    });
     return NextResponse.json({ ok: true, result });
   } catch (e) {
     const { status, body } = gateErrorToHttp(e);

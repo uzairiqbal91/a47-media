@@ -131,7 +131,7 @@ export interface RetractResult {
  */
 export async function retractPiece(
   client: DbClient,
-  args: { pieceId: string; actorId: string; reason?: string },
+  args: { pieceId: string; actorId: string; actorEmail?: string | null; reason?: string },
 ): Promise<RetractResult> {
   const piece = await loadPiece(client, args.pieceId);
   if (!['published', 'partially_published', 'publish_failed'].includes(piece.status)) {
@@ -170,6 +170,7 @@ export async function retractPiece(
     action: 'retract',
     decision: args.reason ?? null,
     actorId: args.actorId,
+    actorEmail: args.actorEmail ?? null,
     detail: { reason: args.reason ?? null, channelOutcomes, stillLive },
   });
 

@@ -39,7 +39,7 @@ vi.mock('@/lib/compliance/ruleset-store', () => ({
   createRulesetSnapshot: (...a: unknown[]) => createRulesetSnapshot(...a),
 }));
 
-import { approvePiece, onContentEdited, loadPieceArtifact, GateError, isRegulatedVideoUnsupported, computeArtifactHash as gateComputeArtifactHash } from '@/lib/compliance/gate';
+import { approvePiece, onContentEdited, loadPieceArtifact, GateError, isRegulatedVideoUnsupported, computeArtifactHash as gateComputeArtifactHash, rejectPiece } from '@/lib/compliance/gate';
 import { assertPublishAllowed, PublishBlockedError } from '@/lib/compliance/publish-guard';
 
 // ── A flexible chainable Supabase stub: each table returns its canned row regardless of filters ──
@@ -119,6 +119,34 @@ describe('approvePiece — separation of duties (R4, KTD5)', () => {
     });
     await expect(approvePiece(client, { pieceId: 'p1', userId: 'approver' }))
       .rejects.toMatchObject({ code: 'unresolved_approver' });
+  });
+});
+
+describe('rejectPiece — session actor + reason persist on the audit append', () => {
+  it('passes session uid/email and reason through; does not invent identity from detail', async () => {
+    const client = makeClient({
+      compliance_pieces: { ...PIECE },
+      publishers: { display_name: 'Approver', name: null, is_staff: false },
+      compliance_workspace_approvers: { id: 'appr-row' },
+    });
+    await rejectPiece(client, {
+      pieceId: 'p1',
+      userId: 'approver',
+      actorEmail: 'approver@a47.ai',
+      reason: 'off-brief',
+      expectedVersion: 1,
+    });
+    expect(appendAuditAndTransition).toHaveBeenCalledWith(
+      client,
+      expect.objectContaining({
+        action: 'reject',
+        newStatus: 'rejected',
+        actorId: 'approver',
+        actorEmail: 'approver@a47.ai',
+        decision: 'off-brief',
+        detail: { reason: 'off-brief' },
+      }),
+    );
   });
 });
 

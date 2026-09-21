@@ -8,7 +8,14 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient, createServiceClient } from '@/lib/supabase/server';
-import { approvePiece, gateErrorToHttp, loadPiece, resolveActorContext } from '@/lib/compliance/gate';
+import {
+  approvePiece,
+  gateErrorToHttp,
+  loadPiece,
+  readComplianceGateBody,
+  resolveActorContext,
+  sessionActorFromUser,
+} from '@/lib/compliance/gate';
 
 type Params = { params: Promise<{ pieceId: string }> };
 
@@ -20,17 +27,22 @@ export async function POST(req: NextRequest, { params }: Params) {
   } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-  const body = await req.json().catch(() => ({}));
-  const expectedVersion = typeof body?.expectedVersion === 'number' ? body.expectedVersion : undefined;
+  const session = sessionActorFromUser(user);
+  const { expectedVersion } = readComplianceGateBody(await req.json().catch(() => ({})));
 
   const service = await createServiceClient();
   try {
     const piece = await loadPiece(service, pieceId);
-    const actor = await resolveActorContext(service, piece, user.id);
+    const actor = await resolveActorContext(service, piece, session.userId);
     // Gate the route to approvers (the RPC re-checks SoD + authority authoritatively).
     if (!actor.isApprover) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
-    const result = await approvePiece(service, { pieceId, userId: user.id, expectedVersion });
+    const result = await approvePiece(service, {
+      pieceId,
+      userId: session.userId,
+      actorEmail: session.actorEmail,
+      expectedVersion,
+    });
     return NextResponse.json({ ok: true, result });
   } catch (e) {
     const { status, body: errBody } = gateErrorToHttp(e);

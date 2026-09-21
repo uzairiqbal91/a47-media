@@ -230,7 +230,8 @@ N8N_CALLBACK_SECRET=
 STRIPE_SECRET_KEY=
 STRIPE_WEBHOOK_SECRET=
 
-# Compliance (WORM audit storage + HMAC)
+# Compliance (optional HMAC signing + WORM audit storage)
+# HMAC is optional. Gate transitions persist a plain audit row without this key.
 COMPLIANCE_AUDIT_HMAC_KEY=
 COMPLIANCE_WORM_BUCKET=
 

@@ -5,6 +5,8 @@ import {
   assertTransition,
   computeArtifactHash,
   gateErrorToHttp,
+  readComplianceGateBody,
+  sessionActorFromUser,
 } from '@/lib/compliance/gate';
 
 describe('gate transition matrix (HTD spine)', () => {
@@ -52,6 +54,39 @@ describe('computeArtifactHash', () => {
     const a = computeArtifactHash({ slides: ['a', 'b'] });
     const b = computeArtifactHash({ slides: ['a', 'b!'] });
     expect(a).not.toBe(b);
+  });
+});
+
+describe('session actor identity (never from the request body)', () => {
+  it('takes email and uid from the authenticated session only', () => {
+    expect(sessionActorFromUser({ id: 'user-1', email: '  kaho@a47.ai  ' })).toEqual({
+      userId: 'user-1',
+      actorEmail: 'kaho@a47.ai',
+    });
+  });
+
+  it('drops blank session email rather than inventing one', () => {
+    expect(sessionActorFromUser({ id: 'user-1', email: '   ' })).toEqual({
+      userId: 'user-1',
+      actorEmail: null,
+    });
+  });
+
+  it('ignores forged actor fields on the request body', () => {
+    const body = {
+      reason: 'off-brief',
+      expectedVersion: 3,
+      actorId: 'forged-actor',
+      actorEmail: 'forged@evil.test',
+      userId: 'forged-user',
+    };
+    expect(readComplianceGateBody(body)).toEqual({ reason: 'off-brief', expectedVersion: 3 });
+    expect(readComplianceGateBody(body)).not.toHaveProperty('actorId');
+    expect(readComplianceGateBody(body)).not.toHaveProperty('actorEmail');
+    expect(sessionActorFromUser({ id: 'session-user', email: 'real@a47.ai' })).toEqual({
+      userId: 'session-user',
+      actorEmail: 'real@a47.ai',
+    });
   });
 });
 

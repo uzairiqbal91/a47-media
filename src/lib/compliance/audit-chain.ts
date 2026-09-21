@@ -1,19 +1,12 @@
 /**
- * Compliance audit chain — application-side HMAC + chain verification (U2 / KTD3, R6, R7).
+ * Compliance audit chain — optional HMAC + chain verification (U2 / KTD3, R6, R7).
  *
- * Trust model (KTD3): the HMAC key lives ONLY in the application layer (env/KMS) and is
- * NEVER sent to Postgres. The app computes `payload_hmac = HMAC_SHA256(key, canonical(content))`
- * over the *signed content* and passes it into the append RPC. The DB derives the chain
- * linkage `entry_hash = sha256(prev_hash || seq || payload_hmac)` under a FOR UPDATE lock —
- * sha256 needs no secret, so seq/prev_hash can be assigned atomically inside the RPC while
- * the secret stays out of Postgres entirely.
- *
- * Tamper-evidence guarantee (stated precisely): this detects DB-only tampering and table
- * loss. Mutating any signed content field makes `payload_hmac` fail to recompute (the
- * attacker lacks the key); mutating seq/prev_hash breaks the `entry_hash` linkage. It does
- * NOT defend against a combined app-runtime + key compromise — hence the WORM anchor acts
- * as an independent witness, and the key's trust domain MUST be separate from the
- * service_role key, CRON_SECRET, and WORM credentials.
+ * Product model (2026-09): gate transitions persist a plain audit row (actor, action, reason,
+ * timestamp). HMAC signing is optional. Missing COMPLIANCE_AUDIT_HMAC_* must not fail a
+ * submit / approve / reject / retract / publish. When keys are present, the app still computes
+ * `payload_hmac = HMAC_SHA256(key, canonical(content))` and the DB derives
+ * `entry_hash = sha256(prev_hash || seq || payload_hmac)`. When keys are absent, append uses
+ * UNSIGNED sentinels so the existing NOT NULL RPC/columns keep working without a migration.
  */
 
 import { createHmac, createHash, timingSafeEqual } from 'node:crypto';
@@ -24,17 +17,23 @@ export const HMAC_SCHEMA_VERSION = 1;
 /** Sentinel for the genesis link (seq 0). Real seq starts at 1. */
 export const GENESIS_SEQ = 0;
 
+/** Stored when HMAC keys are unset so the existing RPC can still INSERT (columns stay NOT NULL). */
+export const UNSIGNED_PAYLOAD_HMAC = 'unsigned';
+export const UNSIGNED_HMAC_KEY_VERSION = 0;
+
 /**
- * The signed content of one audit entry. Everything here is covered by the HMAC.
- * `actorId` is resolved server-side from auth.getUser() and never from a request body (R6, AE14).
+ * The content of one audit entry. When HMAC keys are configured this object is what is signed.
+ * `actorId` / `actorEmail` are resolved server-side from auth.getUser() and never from a request body.
  */
 export interface AuditEntryContent {
   hmacSchemaVersion: number;
   clientWorkspaceId: string;
   compliancePieceId: string | null;
   action: string; // gate transition: 'submit' | 'approve' | 'reject' | 'edit_void' | 'publish' | 'retract' | ...
-  decision: string | null; // 'approved' | 'rejected' | null
+  decision: string | null; // 'approved' | 'rejected' | reason text | null
   actorId: string; // server-resolved auth uid — the legally-attributable actor
+  /** Session email when the route had one. Optional on historical rows. */
+  actorEmail?: string | null;
   rulesetSnapshotId: string | null;
   renderedOutputHash: string | null;
   /** Free-form context (prompts, model versions, channel outcomes, reason). Must be JSON-stable. */
@@ -99,9 +98,28 @@ export function loadAuditKeys(): { keys: Map<number, string>; currentVersion: nu
   return { keys, currentVersion };
 }
 
-/** True when at least one HMAC key is present. Wiring uses this to fail loudly, not silently. */
+/** True when at least one HMAC key is present. Signing is optional; transitions must not require this. */
 export function isAuditKeyConfigured(): boolean {
   return loadAuditKeys() !== null;
+}
+
+/**
+ * Canonical payload for the append RPC. Signs when keys exist; otherwise writes unsigned sentinels
+ * so the existing NOT NULL HMAC columns / RPC still accept the row.
+ */
+export function prepareAuditPayload(content: AuditEntryContent): {
+  hmac: string;
+  keyVersion: number;
+  canonical: string;
+} {
+  if (!isAuditKeyConfigured()) {
+    return {
+      hmac: UNSIGNED_PAYLOAD_HMAC,
+      keyVersion: UNSIGNED_HMAC_KEY_VERSION,
+      canonical: canonicalize(content),
+    };
+  }
+  return computePayloadHmac(content);
 }
 
 function requireKey(version: number): string {
@@ -243,7 +261,7 @@ export function verifyChain(
     if (typeof row.canonical !== 'string' || row.canonical.length === 0) {
       return { ok: false, rowsChecked: row.seq - 1, brokenAtSeq: row.seq, reason: 'missing canonical signed content' };
     }
-    if (!verifyPayloadHmac(row.canonical, row.payloadHmac, row.hmacKeyVersion)) {
+    if (isAuditKeyConfigured() && !verifyPayloadHmac(row.canonical, row.payloadHmac, row.hmacKeyVersion)) {
       return { ok: false, rowsChecked: row.seq - 1, brokenAtSeq: row.seq, reason: 'payload HMAC mismatch (content tampered)' };
     }
     const expectedEntryHash = computeEntryHash(row.prevHash, row.seq, row.payloadHmac);
@@ -296,7 +314,7 @@ export function verifyChainFrom(
     if (typeof row.canonical !== 'string' || row.canonical.length === 0) {
       return { ok: false, rowsChecked: row.seq - (trustedSeq + 1), brokenAtSeq: row.seq, reason: 'missing canonical signed content' };
     }
-    if (!verifyPayloadHmac(row.canonical, row.payloadHmac, row.hmacKeyVersion)) {
+    if (isAuditKeyConfigured() && !verifyPayloadHmac(row.canonical, row.payloadHmac, row.hmacKeyVersion)) {
       return { ok: false, rowsChecked: row.seq - (trustedSeq + 1), brokenAtSeq: row.seq, reason: 'payload HMAC mismatch (content tampered)' };
     }
     const expectedEntryHash = computeEntryHash(row.prevHash, row.seq, row.payloadHmac);
