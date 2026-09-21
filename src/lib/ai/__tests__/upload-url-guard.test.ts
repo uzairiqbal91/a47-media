@@ -24,6 +24,10 @@ describe('isOwnSupabaseUpload', () => {
 
   it('accepts the caller’s own upload path', () => {
     expect(isOwnSupabaseUpload(`${base}/${ME}/uploads/clip.mp4`, ME)).toBe(true)
+    expect(isOwnSupabaseUpload(
+      `${SUPA}/storage/v1/object/sign/ai_videos/${ME}/uploads/clip.mp4?token=secret`,
+      ME,
+    )).toBe(true)
   })
 
   it('returns the decoded exact path without query strings', () => {
@@ -43,7 +47,6 @@ describe('isOwnSupabaseUpload', () => {
     `${base}/${ME}/uploads/./clip.mp4`,
     `${base}/victim/../${ME}/uploads/clip.mp4`,
     `${base}/${ME}/uploads/%ZZ.mp4`,
-    `${SUPA}/storage/v1/object/sign/ai_videos/${ME}/uploads/clip.mp4`,
     `https://proj.supabase.co.evil.test/storage/v1/object/public/ai_videos/${ME}/uploads/clip.mp4`,
   ])('rejects ambiguous or non-object path %s in both guards', url => {
     expect(ownAiVideoStoragePath(url, ME)).toBeNull()
@@ -114,6 +117,10 @@ describe('ownAiImageStoragePath', () => {
   it('returns the storage path for the caller’s persisted AI image', () => {
     expect(ownAiImageStoragePath(
       `${SUPA}/storage/v1/object/public/ai-generated-images/${ME}/generated/image.webp`,
+      ME,
+    )).toBe(`${ME}/generated/image.webp`)
+    expect(ownAiImageStoragePath(
+      `${SUPA}/storage/v1/object/sign/ai-generated-images/${ME}/generated/image.webp?token=secret`,
       ME,
     )).toBe(`${ME}/generated/image.webp`)
   })

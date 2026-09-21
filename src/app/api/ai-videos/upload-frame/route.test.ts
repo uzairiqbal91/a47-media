@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => {
     upload: vi.fn(),
     createSignedUploadUrl: vi.fn(),
     getPublicUrl: vi.fn(),
+    createSignedUrls: vi.fn(),
   }
 })
 
@@ -26,7 +27,7 @@ vi.mock('@/lib/supabase/server', () => ({
     storage: {
       from: vi.fn((bucket: string) => bucket === 'ai-generated-images'
         ? { download: mocks.download }
-        : { upload: mocks.upload, createSignedUploadUrl: mocks.createSignedUploadUrl, getPublicUrl: mocks.getPublicUrl }),
+        : { upload: mocks.upload, createSignedUploadUrl: mocks.createSignedUploadUrl, getPublicUrl: mocks.getPublicUrl, createSignedUrls: mocks.createSignedUrls }),
     },
   })),
 }))
@@ -38,6 +39,10 @@ describe('POST /api/ai-videos/upload-frame with a source creation', () => {
     vi.clearAllMocks()
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://project.supabase.co'
     mocks.getUser.mockResolvedValue({ data: { user: { id: 'publisher-1' } }, error: null })
+    mocks.createSignedUrls.mockImplementation(async (paths: string[]) => ({
+      data: paths.map(path => ({ path, signedUrl: `https://signed.test/${path}`, error: null })),
+      error: null,
+    }))
   })
 
   it('copies the authenticated user’s image into their video-upload path', async () => {
@@ -62,6 +67,9 @@ describe('POST /api/ai-videos/upload-frame with a source creation', () => {
       expect.any(Uint8Array),
       { contentType: 'image/png', upsert: false },
     )
+    expect(await response.json()).toEqual({
+      url: expect.stringMatching(/^https:\/\/signed\.test\/publisher-1\/uploads\/\d+\.png$/),
+    })
   })
 
   it('creates a direct upload for a HappyHorse reference image up to 20 MB', async () => {
@@ -80,9 +88,10 @@ describe('POST /api/ai-videos/upload-frame with a source creation', () => {
 
     expect(response.status).toBe(200)
     expect(mocks.createSignedUploadUrl).toHaveBeenCalledWith(expect.stringMatching(/^publisher-1\/uploads\/reference-\d+\.png$/))
+    expect(mocks.createSignedUrls).not.toHaveBeenCalled()
     expect(await response.json()).toEqual(expect.objectContaining({
       signedUrl: 'https://storage.test/signed',
-      publicUrl: 'https://project.supabase.co/storage/v1/object/public/ai_videos/publisher-1/uploads/reference.png',
+      publicUrl: expect.stringMatching(/^https:\/\/project\.supabase\.co\/storage\/v1\/object\/public\/ai_videos\/publisher-1\/uploads\/reference-\d+\.png$/),
     }))
   })
 

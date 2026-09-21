@@ -97,6 +97,26 @@ export async function withStudioImagePlayback<T extends {
   })
 }
 
+export function studioPublicObjectUrl(bucket: string, path: string): string {
+  const base = process.env.NEXT_PUBLIC_SUPABASE_URL?.replace(/\/$/, '')
+  if (!base) throw new Error('NEXT_PUBLIC_SUPABASE_URL is not configured')
+  return `${base}/storage/v1/object/public/${bucket}/${path}`
+}
+
+/** Signed URL for a new Studio HTTP response. Fail closed unless playback is rolled back. */
+export async function studioSignedResponseUrl(
+  service: SupabaseClient,
+  bucket: string,
+  path: string,
+  ttlSeconds: number,
+): Promise<string> {
+  if (process.env.STUDIO_SIGNED_PLAYBACK === '0') return studioPublicObjectUrl(bucket, path)
+  const signed = await signStudioObjectUrls(service, bucket, [path], ttlSeconds)
+  const url = signed.get(path)
+  if (!url) throw new Error(`Failed to sign ${bucket}/${path}`)
+  return url
+}
+
 export async function signStudioObjectUrls(
   service: SupabaseClient,
   bucket: string,

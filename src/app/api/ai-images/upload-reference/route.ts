@@ -6,6 +6,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { MAX_REFERENCE_IMAGE_SIZE, ACCEPTED_IMAGE_TYPES, STORAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { ownAiImageStoragePath } from '@/lib/ai/upload-url-guard'
+import { IMAGE_SIGNED_TTL_SECONDS, studioSignedResponseUrl } from '@/lib/storage/studio-signed-playback'
 
 export async function POST(request: NextRequest) {
   try {
@@ -22,16 +23,23 @@ export async function POST(request: NextRequest) {
       }
       const { data: image, error } = await supabase
         .from('ai_image_generations')
-        .select('image_url')
+        .select('image_url, storage_path')
         .eq('id', body.sourceImageId)
         .eq('publisher_id', user.id)
         .is('deleted_at', null)
         .maybeSingle()
       if (error) return NextResponse.json({ error: 'Failed to load source image' }, { status: 500 })
-      if (!image?.image_url || !ownAiImageStoragePath(image.image_url, user.id)) {
+      const stored = typeof image?.storage_path === 'string' ? image.storage_path.trim() : ''
+      const sourcePath = stored.split('/')[0] === user.id
+        ? stored
+        : (image?.image_url ? ownAiImageStoragePath(image.image_url, user.id) : null)
+      if (!sourcePath) {
         return NextResponse.json({ error: 'Source image not found' }, { status: 404 })
       }
-      return NextResponse.json({ url: image.image_url })
+      const serviceClient = await createServiceClient()
+      return NextResponse.json({
+        url: await studioSignedResponseUrl(serviceClient, STORAGE_BUCKET, sourcePath, IMAGE_SIGNED_TTL_SECONDS),
+      })
     }
 
     const formData = await request.formData()
@@ -65,11 +73,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Upload failed' }, { status: 500 })
     }
 
-    const { data: publicUrlData } = serviceClient.storage
-      .from(STORAGE_BUCKET)
-      .getPublicUrl(storagePath)
-
-    return NextResponse.json({ url: publicUrlData.publicUrl })
+    return NextResponse.json({
+      url: await studioSignedResponseUrl(serviceClient, STORAGE_BUCKET, storagePath, IMAGE_SIGNED_TTL_SECONDS),
+    })
   } catch (error) {
     console.error('[AI Images] Upload error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

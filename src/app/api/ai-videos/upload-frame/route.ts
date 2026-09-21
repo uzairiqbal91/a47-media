@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { STORAGE_BUCKET as IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { ownAiImageStoragePath } from '@/lib/ai/upload-url-guard'
 import { HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB } from '@/lib/ai/ai-video-models'
+import { studioPublicObjectUrl, studioSignedResponseUrl, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
 
 const BUCKET = 'ai_videos'
 const MAX_FILE_SIZE = 4 * 1024 * 1024   // 4MB — matches Vercel body limit
@@ -68,21 +69,27 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ error: 'Failed to create upload URL' }, { status: 500 })
         }
         recordSignedImageUpload(user.id)
-        const { data: publicUrlData } = serviceClient.storage.from(BUCKET).getPublicUrl(storagePath)
-        return NextResponse.json({ signedUrl: signedData.signedUrl, publicUrl: publicUrlData.publicUrl })
+        return NextResponse.json({
+          signedUrl: signedData.signedUrl,
+          // Object is not uploaded yet — createSignedUrls would 500. Public-shaped until PR-C.
+          publicUrl: studioPublicObjectUrl(BUCKET, storagePath),
+        })
       }
       if (!body || typeof body.sourceImageId !== 'string') {
         return NextResponse.json({ error: 'Invalid source image' }, { status: 400 })
       }
       const { data: image, error } = await supabase
         .from('ai_image_generations')
-        .select('image_url')
+        .select('image_url, storage_path')
         .eq('id', body.sourceImageId)
         .eq('publisher_id', user.id)
         .is('deleted_at', null)
         .maybeSingle()
       if (error) return NextResponse.json({ error: 'Failed to load source image' }, { status: 500 })
-      const sourcePath = image?.image_url ? ownAiImageStoragePath(image.image_url, user.id) : null
+      const stored = typeof image?.storage_path === 'string' ? image.storage_path.trim() : ''
+      const sourcePath = stored.split('/')[0] === user.id
+        ? stored
+        : (image?.image_url ? ownAiImageStoragePath(image.image_url, user.id) : null)
       if (!sourcePath) return NextResponse.json({ error: 'Source image not found' }, { status: 404 })
 
       const serviceClient = await createServiceClient()
@@ -96,8 +103,9 @@ export async function POST(request: NextRequest) {
       const fileName = `${user.id}/uploads/${Date.now()}.${ext}`
       const { error: uploadError } = await serviceClient.storage.from(BUCKET).upload(fileName, bytes, { contentType: detectedType, upsert: false })
       if (uploadError) return NextResponse.json({ error: 'Failed to upload image' }, { status: 500 })
-      const { data: publicUrlData } = serviceClient.storage.from(BUCKET).getPublicUrl(fileName)
-      return NextResponse.json({ url: publicUrlData.publicUrl })
+      return NextResponse.json({
+        url: await studioSignedResponseUrl(serviceClient, BUCKET, fileName, VIDEO_SIGNED_TTL_SECONDS),
+      })
     }
 
     const formData = await request.formData()
@@ -139,9 +147,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Failed to upload image' }, { status: 500 })
     }
 
-    const { data: publicUrlData } = serviceClient.storage.from(BUCKET).getPublicUrl(fileName)
-
-    return NextResponse.json({ url: publicUrlData.publicUrl })
+    return NextResponse.json({
+      url: await studioSignedResponseUrl(serviceClient, BUCKET, fileName, VIDEO_SIGNED_TTL_SECONDS),
+    })
   } catch (error) {
     console.error('[Upload Frame] Error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

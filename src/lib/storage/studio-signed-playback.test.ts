@@ -4,6 +4,7 @@ import {
   imageObjectPathForSign,
   studioObjectPathFromPublicUrl,
   studioSignedPlaybackEnabled,
+  studioSignedResponseUrl,
   signStudioObjectUrls,
   videoObjectPathForSign,
   withStudioVideoPlayback,
@@ -49,8 +50,8 @@ describe('path extraction', () => {
     })).toBeNull()
   })
 
-  it('parses a public Supabase image URL for the owner folder', () => {
-    const url = `https://proj.supabase.co/storage/v1/object/public/ai-generated-images/${owner}/pic.png`
+  it('parses a signed Supabase image URL for the owner folder', () => {
+    const url = `https://proj.supabase.co/storage/v1/object/sign/ai-generated-images/${owner}/pic.png?token=abc`
     expect(imageObjectPathForSign({ publisher_id: owner, image_url: url })).toBe(`${owner}/pic.png`)
   })
 
@@ -96,6 +97,39 @@ describe('signStudioObjectUrls', () => {
       3600,
     )
     expect(signed.size).toBe(0)
+  })
+})
+
+describe('studioSignedResponseUrl', () => {
+  const prev = process.env.STUDIO_SIGNED_PLAYBACK
+  const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+
+  afterEach(() => {
+    if (prev === undefined) delete process.env.STUDIO_SIGNED_PLAYBACK
+    else process.env.STUDIO_SIGNED_PLAYBACK = prev
+    if (prevUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
+    else process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl
+  })
+
+  it('fails closed when signing returns nothing', async () => {
+    delete process.env.STUDIO_SIGNED_PLAYBACK
+    await expect(studioSignedResponseUrl(
+      { storage: { from: () => ({ createSignedUrls: async () => ({ data: [], error: null }) }) } } as never,
+      AI_VIDEO_BUCKET,
+      'user-1/a.mp4',
+      3600,
+    )).rejects.toThrow('Failed to sign')
+  })
+
+  it('returns a public URL when playback is rolled back', async () => {
+    process.env.STUDIO_SIGNED_PLAYBACK = '0'
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+    await expect(studioSignedResponseUrl(
+      { storage: { from: () => ({ createSignedUrls: async () => ({ data: [], error: null }) }) } } as never,
+      AI_VIDEO_BUCKET,
+      'user-1/a.mp4',
+      3600,
+    )).resolves.toBe('https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/a.mp4')
   })
 })
 

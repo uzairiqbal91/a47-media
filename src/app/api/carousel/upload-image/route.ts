@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { IMAGE_SIGNED_TTL_SECONDS, studioSignedResponseUrl } from '@/lib/storage/studio-signed-playback'
 
 const STORAGE_BUCKET = 'ai-generated-images'
 const MAX_FILE_SIZE = 4 * 1024 * 1024 // 4MB — must stay under Vercel's 4.5MB API route body limit
@@ -59,13 +60,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Failed to upload image' }, { status: 500 })
     }
 
-    const { data: publicUrlData } = serviceClient.storage
-      .from(STORAGE_BUCKET)
-      .getPublicUrl(fileName)
-
-    console.log('[Upload Image] Success for user:', user.id.slice(0, 8))
-
-    return NextResponse.json({ image_url: publicUrlData.publicUrl })
+    return NextResponse.json({
+      image_url: await studioSignedResponseUrl(
+        serviceClient,
+        STORAGE_BUCKET,
+        fileName,
+        IMAGE_SIGNED_TTL_SECONDS,
+      ),
+    })
   } catch (error) {
     console.error('[Upload Image] Error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

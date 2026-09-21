@@ -39,7 +39,7 @@ import { isSeedreamConfigured, generateSingleImage, downloadAndReupload } from '
 import { generateGptImage } from '@/lib/ai/gpt-image'
 import { callGeminiImageGen } from '@/lib/ai/gemini-image'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
-import { withStudioImagePlayback } from '@/lib/storage/studio-signed-playback'
+import { IMAGE_SIGNED_TTL_SECONDS, studioSignedResponseUrl, withStudioImagePlayback } from '@/lib/storage/studio-signed-playback'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { mergeAiImageMetadata, type AiImageMetadataRow } from '@/lib/ai/ai-image-metadata'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
@@ -497,7 +497,21 @@ export async function POST(request: NextRequest) {
             .update({ status: 'completed', image_url: permanentUrl, storage_path: storagePath })
             .eq('id', row.id)
 
-          return { id: row.id, status: 'completed' as const, image_url: permanentUrl }
+          try {
+            return {
+              id: row.id,
+              status: 'completed' as const,
+              image_url: await studioSignedResponseUrl(
+                serviceClient,
+                STORAGE_BUCKET,
+                storagePath,
+                IMAGE_SIGNED_TTL_SECONDS,
+              ),
+            }
+          } catch (signError) {
+            console.error(`[AI Images] Sign-at-read failed for ${row.id}:`, signError)
+            return { id: row.id, status: 'completed' as const, image_url: permanentUrl }
+          }
         } catch (err) {
           const errorMessage = err instanceof Error ? err.message : 'Unknown error'
           console.error(`[AI Images] Generation failed for ${row.id}:`, errorMessage)
