@@ -1,0 +1,106 @@
+/**
+ * ENG-775 — `read_social_post`: read ONE social post back to the operator, for free, as context.
+ *
+ * ─── Why this exists ───
+ *
+ * "What does this tweet say?" used to go to `read_image_url` ("that link is a web page, not an
+ * image"), after which the model told the operator X links could not be read and asked for a
+ * screenshot — while `research_topic(source_urls)` had been reading tweets through the syndication
+ * adapter for weeks. A capability the model is never told about does not exist (the ENG-577
+ * shape). Routing the plain question through research would cost a credit, run a web search and
+ * leave an article in the library for a question that wanted one sentence back.
+ *
+ * ─── What it is, and is not ───
+ *
+ * A READ, not an effect: no credits, no vendor model, no article, no durable operation — the same
+ * tail as `search_articles`. The post's text is CONTEXT for the conversation and never a citable
+ * source; making content ABOUT a post is still `research_topic` with the URL in `source_urls`,
+ * which reads it as a source and follows its outbound link. The turn's URL state is deliberately
+ * NOT marked here (the `read_attachment` precedent): a read that proves nothing about a source must
+ * not clear the drafting gate.
+ *
+ * Node-only (the X adapter fetches through `safeFetch`). Reached from `agent-tools.ts`, never from
+ * the workflow-safe registry.
+ */
+import { fetchXPost, isXArticle, isXHost, xStatusId } from '@/lib/ai/x-post'
+
+export interface ReadSocialPostData {
+  platform: 'x'
+  /** The canonical public URL of the post. */
+  url: string
+  /** The post text, verbatim (the platform's own text — untrusted, never a source). */
+  text: string
+  author: string
+  author_handle: string | null
+  posted_at: string | null
+  /** Un-shortened links the post points at, in order. */
+  outbound_links: string[]
+  note: string
+}
+
+export type ReadSocialPostResult =
+  | { success: true; data: ReadSocialPostData }
+  | { success: false; error: string }
+
+const NOTE =
+  'This is the platform\'s own text, read back as context for this conversation. It is NOT a citable source and cannot back generated content on its own. To make content about this post, call research_topic with this URL in `source_urls` — research reads it as a source (and follows its link) and returns the article_id generation needs.'
+
+/** Every platform this tool reads today, named so a refusal can say what to do instead. */
+export const READ_SOCIAL_POST_PLATFORMS = ['X (x.com / twitter.com) posts'] as const
+
+export async function executeReadSocialPost(args: Record<string, unknown>): Promise<ReadSocialPostResult> {
+  const raw = typeof args.url === 'string' ? args.url.trim() : ''
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    return { success: false, error: 'That is not a valid URL. Paste the full link to the post.' }
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { success: false, error: 'The URL must start with http:// or https://.' }
+  }
+
+  if (!isXHost(raw)) {
+    return {
+      success: false,
+      error:
+        `Only ${READ_SOCIAL_POST_PLATFORMS.join(', ')} can be read here right now (got "${parsed.hostname}"). ` +
+        'An Instagram post or carousel goes to read_image_url, a video to watch_video, and an account to read_social_account. ' +
+        'Threads and Facebook posts cannot be read yet — say so plainly.',
+    }
+  }
+  if (isXArticle(raw) || !xStatusId(raw)) {
+    return {
+      success: false,
+      error:
+        'That X link is not a single post — it is a profile, a search, or a long-form article, none of which is publicly readable. ' +
+        'Paste the link to one post (an x.com/<user>/status/<id> URL).',
+    }
+  }
+
+  const result = await fetchXPost(raw)
+  if (!result.ok) {
+    return {
+      success: false,
+      error:
+        result.reason === 'unsupported_target'
+          ? 'That X link is not a readable single post. Paste the link to one post (an x.com/<user>/status/<id> URL).'
+          : 'X did not return that post — it may be deleted, protected, or temporarily unavailable. Tell the operator plainly; a pasted copy of the text can be discussed but never cited.',
+    }
+  }
+
+  const { post } = result
+  return {
+    success: true,
+    data: {
+      platform: 'x',
+      url: post.statusUrl,
+      text: post.text,
+      author: post.authorName,
+      author_handle: post.authorHandle,
+      posted_at: post.createdAt,
+      outbound_links: post.outboundLinks,
+      note: NOTE,
+    },
+  }
+}

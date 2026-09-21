@@ -486,7 +486,7 @@ export function createAgentToolRegistry(
       inputSchema: z.object({
         account: z.string().trim().min(1).max(300).describe(
           'The Instagram profile link (e.g. https://www.instagram.com/lovindubai/) or the @handle. '
-          + 'A link to a SINGLE post is not an account — that goes to read_image_url, or watch_video '
+          + 'A link to a SINGLE post is not an account — that goes to read_image_url (Instagram), read_social_post (X), or watch_video '
           + 'for a video.',
         ),
         // A DURATION, never a date. Same scar as research_topic's `topic` and scan_trending's
@@ -877,6 +877,24 @@ export function createAgentToolRegistry(
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: READ_IMAGE_URL_CREDIT_COST, timeoutMs: 180_000,
       retry: 'proven_pre_submit_only', operationKeys: ['analyze_image'],
+    }),
+    register({
+      name: 'read_social_post',
+      label: 'Reading the post',
+      // ENG-775 — "what does this tweet say?" went to read_image_url ("a web page, not an image"),
+      // and the model then told the operator X links could not be read at all, while research had
+      // been reading tweets as sources for weeks. This is the free, article-free read for the plain
+      // question; the description says where the SOURCE path is, so neither is mistaken for the other.
+      description:
+        'Read ONE social post back as context: the post\'s text, author, date and the links it points at. FREE — no credits, no article. '
+        + 'Takes an X (x.com / twitter.com) post link (an x.com/<user>/status/<id> URL). Use it when the operator wants a post READ, quoted, summarised or explained — "what does this tweet say?" — and for nothing more. '
+        + 'What it returns is context for THIS CONVERSATION and is never a citable source. TO MAKE CONTENT *ABOUT* A POST, call research_topic with the same URL in `source_urls`: research reads the post as a source, follows its link, and returns the article_id generation needs. '
+        + 'Never send an X link to read_image_url (it is a page, not an image). Instagram posts go to read_image_url, videos to watch_video, accounts to read_social_account; Threads and Facebook posts cannot be read yet — say so plainly instead of trying other tools.',
+      inputSchema: z.object({
+        url: workflowHttpUrl('The public link to ONE post — an x.com or twitter.com status URL').max(2_048),
+      }),
+      executionClass: 'read', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
     }),
     register({
       name: 'read_attachment',

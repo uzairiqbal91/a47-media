@@ -27,6 +27,8 @@ export const EXPECTED_AGENT_TOOLS = [
   'resolve_partial_video',
   'reframe_as_opinion',
   'read_image_url',
+  // ENG-775 — one social POST read back as context, free. X today; Threads/Facebook plug in here.
+  'read_social_post',
   'read_attachment',
   'watch_video',
   'remember_desk_habit',

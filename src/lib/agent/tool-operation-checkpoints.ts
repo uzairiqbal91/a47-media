@@ -131,6 +131,8 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
       sourceQuality: sourceQualityReportSchema.optional(),
       /** The run's searched-slot target, carried so the replayed note can size "thin" correctly. */
       searchFillTarget: z.number().int().min(0).max(50).optional(),
+      /** ENG-775 — how many pasted sources the run cited; the note counts them. Optional for replay. */
+      pinnedCount: z.number().int().min(0).max(50).optional(),
       // ENG-578 — DECLARED HERE OR THE OPERATION DIES. `research` emits this whenever the cited set
       // is social-only, and this schema is `.strict()`: an undeclared key is not stripped, it is a
       // rejection (`INVALID_HANDLER_RESULT`) that fails an operation whose real work already
@@ -147,6 +149,8 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
       recency: recencyWindowReportSchema.optional(),
       sourceQuality: sourceQualityReportSchema.optional(),
       searchFillTarget: z.number().int().min(0).max(50).optional(),
+      /** ENG-775 — the twin of the `research` field; `persistArticle` writes it onto its own checkpoint. */
+      pinnedCount: z.number().int().min(0).max(50).optional(),
       /** ENG-578 — the twin of the field above; `persistArticle` writes it onto its own checkpoint. */
       unverifiedReason: unverifiedReason.optional(),
     }).strict(),
@@ -165,6 +169,8 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
     read_account_posts: z.object({ completed: z.literal(true) }).strict(),
   },
   search_articles: {},
+  // ENG-775 — a free read with no operation, like search_articles.
+  read_social_post: {},
   generate_full_pipeline: {
     prepare: pipelineCheckpoint({
       runId: checkpointId,

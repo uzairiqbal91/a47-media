@@ -191,6 +191,7 @@ export function toolStepDetail(toolName: string, args: unknown, result?: unknown
     case 'list_content_feed':
       return trim([a.status, a.format].filter(Boolean).join(' · '))
     case 'read_image_url':
+    case 'read_social_post':
     case 'watch_video':
       return host(a.url)
     case 'complete_task':

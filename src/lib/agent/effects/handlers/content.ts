@@ -244,6 +244,8 @@ export interface ContentEffectCapabilities {
     sourceQuality: SourceQualityReport
     /** ENG-276 — the run's searched-slot target, so the rebuilt note can size "thin" correctly. */
     searchFillTarget: number
+    /** ENG-775 — how many operator-pasted sources the run cited, so the note counts them. */
+    pinnedCount: number
     /**
      * ENG-176 U8 / ENG-568 — why this cited set cannot be called verified, when it cannot.
      *
@@ -272,6 +274,8 @@ export interface ContentEffectCapabilities {
       sourceQuality?: SourceQualityReport
       /** ENG-276 — the run's searched-slot target, so a replayed note sizes "thin" correctly. */
       searchFillTarget?: number
+      /** ENG-775 — threaded from the `research` checkpoint, exactly like `searchFillTarget`. */
+      pinnedCount?: number
       /** ENG-176 U8 / ENG-568 — threaded from the `research` checkpoint; see its declaration. */
       unverifiedReason?: string
       client: SupabaseClient
@@ -284,6 +288,7 @@ export interface ContentEffectCapabilities {
       recency?: RecencyWindowReport
       sourceQuality?: SourceQualityReport
       searchFillTarget?: number
+      pinnedCount?: number
       unverifiedReason?: string
     }
     result: unknown
@@ -1184,6 +1189,8 @@ export function createContentEffectHandlers(
           searchFillTarget: typeof research.searchFillTarget === 'number'
             ? research.searchFillTarget
             : undefined,
+          // ENG-775 — same optional pass-through as `searchFillTarget`.
+          pinnedCount: typeof research.pinnedCount === 'number' ? research.pinnedCount : undefined,
           // ENG-578 — THREADED, not re-derived. `persistArticle` already knew how to emit
           // `unverified_reason` (ENG-568) and was never handed one on this path: the field was
           // written onto the `research` checkpoint and then simply not read back out here, so the
@@ -1683,6 +1690,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         recency: result.article.recency,
         sourceQuality: result.article.source_quality,
         searchFillTarget: result.article.search_fill_target,
+        // ENG-775 — written here, read back in `persist_article`; declared on BOTH checkpoint schemas.
+        pinnedCount: result.article.pinned_urls.length,
         ...(result.article.unverified_reason ? { unverifiedReason: result.article.unverified_reason } : {}),
       }
     },
@@ -1705,6 +1714,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           ...(input.recency ? { recency: input.recency } : {}),
           ...(input.sourceQuality ? { sourceQuality: input.sourceQuality } : {}),
           ...(input.searchFillTarget === undefined ? {} : { searchFillTarget: input.searchFillTarget }),
+          ...(input.pinnedCount === undefined ? {} : { pinnedCount: input.pinnedCount }),
           ...(input.unverifiedReason ? { unverifiedReason: input.unverifiedReason } : {}),
         },
         result: {
@@ -1727,7 +1737,13 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             // plausible target on a legacy replay is better than dropping the whole block, and a
             // legacy replay by definition had no pinned URLs recorded to subtract.
             ...(input.sourceQuality
-              ? sourceQualityFields(input.sourceQuality, input.searchFillTarget ?? MAX_CITED_SOURCES)
+              ? sourceQualityFields(
+                  input.sourceQuality,
+                  input.searchFillTarget ?? MAX_CITED_SOURCES,
+                  // ENG-775 — DURABLE/INLINE PARITY: the inline producer counts `pinned_urls`; here
+                  // the count rides the checkpoint (a legacy replay has none → the old wording).
+                  input.pinnedCount ?? 0,
+                )
               : {}),
             // ENG-176 U8 / ENG-568 — DURABLE/INLINE PARITY. The inline producer has emitted this
             // since U8; this half never did, so on the runtime that actually serves live chat the

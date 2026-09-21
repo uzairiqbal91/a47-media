@@ -125,6 +125,10 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     articles: [{ id: 'a', title: 't', summary: 's', date: '2026-07-23' }],
     count: 1,
   },
+  read_social_post: {
+    platform: 'x', url: 'https://x.com/NASA/status/1', text: 'Greetings from astronaut camp!', author: 'NASA',
+    author_handle: 'NASA', posted_at: '2026-09-20T12:00:00.000Z', outbound_links: ['https://www.nasa.gov/x'], note: 'n',
+  },
   generate_full_pipeline: {
     runId: 'r',
     format: 'text',

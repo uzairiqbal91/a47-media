@@ -127,6 +127,7 @@ import {
 } from '@/lib/ingest/social-post-media'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { watchVideoTarget } from './watch-video-run'
+import { executeReadSocialPost } from './read-social-post'
 import { createOperatorVideoReader } from './operator-video-source'
 import {
   rehostExternalImage,
@@ -821,6 +822,10 @@ export async function executeAgentTool(
       case 'search_articles':
         return await executeSearchArticles(validatedArgs, userId, serviceClient)
 
+      case 'read_social_post':
+        // ENG-775 — a free read, no actor-scoped effect: the post is context, never a source.
+        return await executeReadSocialPost(validatedArgs)
+
       case 'generate_full_pipeline':
         // ENG-334 — the ONE generation executor that never received the per-turn context, which is
         // why it could not use the article identity research had already recorded there.
@@ -1407,7 +1412,7 @@ async function executeResearchTopic(
       // ENG-276 R8/R11 — the gate's report, on EVERY success. Same module the durable producer emits,
       // so the model sees an identical block whichever path ran; a field emitted by only one producer
       // is a field that appears and disappears depending on which runtime handled the turn.
-      ...sourceQualityFields(result.article.source_quality, result.article.search_fill_target),
+      ...sourceQualityFields(result.article.source_quality, result.article.search_fill_target, result.article.pinned_urls.length),
       // Carry the real cited sources through — NOT just the count. Two consumers need them:
       // (1) the model's next turn, so it can cite real URLs instead of hallucinating them; and
       // (2) the chat UI, which renders them as clickable citations under the reply. The shape is

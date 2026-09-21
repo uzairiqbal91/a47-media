@@ -171,7 +171,7 @@ export function parseInstagramAccountRef(
         reason: 'single_post',
         message:
           'That is a link to ONE post, not to an account. This tool lists what an account posted; '
-          + 'to read a single post use read_image_url, and to read a single video use watch_video.',
+          + 'to read a single Instagram post use read_image_url, a single X post read_social_post, and a single video watch_video.',
       }
     }
     return { ok: true, handle: first }

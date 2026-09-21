@@ -350,6 +350,17 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     video_slides: z.array(z.number().int().positive()).optional(),
     unread_slides: z.array(z.number().int().positive()).optional(),
   })),
+  // ENG-775 — declared in BOTH layers or the model sees nothing of the post it asked about.
+  read_social_post: outputSchema(z.object({
+    platform: z.enum(['x']),
+    url: z.string(),
+    text: z.string(),
+    author: z.string(),
+    author_handle: z.string().nullable(),
+    posted_at: z.string().nullable(),
+    outbound_links: z.array(z.string()),
+    note: z.string(),
+  })),
   read_attachment: outputSchema(z.object({
     description: z.string(),
     path: z.string(),
@@ -958,6 +969,17 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     style: safeOptional(safeText),
     video_slides: safeOptional(safeArray(safeValue(z.number().int().positive().max(20)), 20)),
     unread_slides: safeOptional(safeArray(safeValue(z.number().int().positive().max(20)), 20)),
+  })),
+  /** ENG-775 — the strict twin of the loose shape above. */
+  read_social_post: safeOutputContract(safeObject({
+    platform: safeValue(z.enum(['x'])),
+    url: safeUrl,
+    text: safeText,
+    author: safeStatus,
+    author_handle: safeNullable(safeStatus),
+    posted_at: safeNullable(safeStatus),
+    outbound_links: safeArray(safeUrl, 20),
+    note: safeText,
   })),
   read_attachment: safeOutputContract(safeObject({
     description: safeText,
