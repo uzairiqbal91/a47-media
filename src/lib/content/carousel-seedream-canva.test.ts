@@ -6,6 +6,8 @@ import {
   readSeedreamCanvaState,
   seedreamCanvaManifestFor,
   seedreamCanvaSlideIsActive,
+  seedreamCanvaSlideIsOverdue,
+  SEEDREAM_CANVA_OVERDUE_MS,
   SEEDREAM_CANVA_STALE_MS,
   withSeedreamCanvaSlide,
   type SeedreamCanvaSlide,
@@ -41,6 +43,39 @@ describe('seedream canva state', () => {
     expect(publicSeedreamCanvaSlide(stuck, now)).toMatchObject({ status: 'failed' })
     expect(seedreamCanvaSlideIsActive(slide(), now)).toBe(true)
     expect(publicSeedreamCanvaSlide(slide(), now)).not.toHaveProperty('runToken')
+  })
+
+  it('calls a slide overdue once nothing has looked at it for the overdue window', () => {
+    const silent = slide({ updatedAt: new Date(now - SEEDREAM_CANVA_OVERDUE_MS - 1).toISOString() })
+    expect(seedreamCanvaSlideIsOverdue(silent, now)).toBe(true)
+    expect(publicSeedreamCanvaSlide(silent, now)).toMatchObject({ overdue: true })
+  })
+
+  it('does not call a slide overdue while the workflow keeps checking its slow provider job', () => {
+    const waiting = slide({
+      updatedAt: new Date(now - SEEDREAM_CANVA_OVERDUE_MS - 60_000).toISOString(),
+      heartbeatAt: new Date(now - 20_000).toISOString(),
+    })
+    expect(seedreamCanvaSlideIsOverdue(waiting, now)).toBe(false)
+    expect(publicSeedreamCanvaSlide(waiting, now)).not.toHaveProperty('overdue')
+  })
+
+  it('keeps a heart-beating slide out of the stale window too', () => {
+    const waiting = slide({
+      updatedAt: new Date(now - SEEDREAM_CANVA_STALE_MS - 1).toISOString(),
+      heartbeatAt: new Date(now - 30_000).toISOString(),
+    })
+    expect(seedreamCanvaSlideIsActive(waiting, now)).toBe(true)
+    expect(publicSeedreamCanvaSlide(waiting, now)).not.toMatchObject({ status: 'failed' })
+  })
+
+  it('still fails a slide whose heartbeat stopped, so a dead workflow does not spin forever', () => {
+    const abandoned = slide({
+      updatedAt: new Date(now - SEEDREAM_CANVA_STALE_MS - 60_000).toISOString(),
+      heartbeatAt: new Date(now - SEEDREAM_CANVA_STALE_MS - 1).toISOString(),
+    })
+    expect(seedreamCanvaSlideIsActive(abandoned, now)).toBe(false)
+    expect(publicSeedreamCanvaSlide(abandoned, now)).toMatchObject({ status: 'failed' })
   })
 
   it('returns a manifest only for a ready slide', () => {

@@ -10,8 +10,19 @@ const inputSchema = z.strictObject({
   action: z.enum(['prepare', 'fix', 'regenerate', 'scan']),
 })
 
-/** 15 minutes of checks. A slower job keeps running; "Try again" later picks up the same paid job. */
-const MAX_CHECKS = 90
+/**
+ * Two hours of checks, at ten seconds apart.
+ *
+ * This counts queue time, not work time. Layer jobs run a few at a time across the whole platform,
+ * so a slide in a thirteen-slide carousel — or any slide while several workspaces are preparing at
+ * once — can sit queued far longer than it takes to layer. The old fifteen-minute budget expired on
+ * slides that were still waiting their turn, and the operator had to press "Try again" on work that
+ * had never started. The check itself is cheap: it reads one row and stamps a heartbeat.
+ *
+ * It stays bounded so a job that dies without a final status cannot leave a slide checking forever;
+ * a slide that outlives this still keeps its paid layer job, and "Try again" picks the same one up.
+ */
+const MAX_CHECKS = 720
 
 async function startSeedreamCanvaSlideStep(input: z.infer<typeof inputSchema>): Promise<boolean> {
   'use step'
