@@ -34,6 +34,8 @@ export type SeedreamLayerProcessingResult = {
   id: string
   status: string
   error?: string
+  /** Set when an unclaimed job is now bound to a different workflow run, or to none. */
+  ownedElsewhere?: boolean
 }
 
 function dimensions(size: string): { width: number; height: number } {
@@ -225,17 +227,20 @@ async function processClaimedSeedreamLayerJob(
   }
 }
 
-async function loadSeedreamLayerJobStatus(
+async function loadSeedreamLayerJobState(
   client: SupabaseClient,
   decompositionId: string,
-): Promise<string> {
+): Promise<{ status: string; workflowRunId: string | null }> {
   const { data, error } = await client
     .from('image_layer_decompositions')
-    .select('status')
+    .select('status,workflow_run_id')
     .eq('id', decompositionId)
     .maybeSingle()
   if (error || !data?.status) throw new Error('Layer job status could not be loaded')
-  return String(data.status)
+  return {
+    status: String(data.status),
+    workflowRunId: typeof data.workflow_run_id === 'string' ? data.workflow_run_id : null,
+  }
 }
 
 export async function processSeedreamLayerJob(
@@ -259,10 +264,12 @@ export async function processSeedreamLayerJob(
   if (claimError) throw new Error(`Layer workflow claim failed: ${claimError.message}`)
   const claim = (Array.isArray(claims) ? claims[0] : claims) as LayerClaim | undefined
   if (!claim) {
+    const state = await loadSeedreamLayerJobState(client, input.decompositionId)
     return {
       claimed: false,
       id: input.decompositionId,
-      status: await loadSeedreamLayerJobStatus(client, input.decompositionId),
+      status: state.status,
+      ownedElsewhere: state.workflowRunId !== input.workflowRunId.trim(),
     }
   }
   return await processClaimedSeedreamLayerJob(client, claim)

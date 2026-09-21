@@ -42,6 +42,40 @@ describe('Seedream layer decomposition workflow', () => {
     expect(mocks.release).not.toHaveBeenCalled()
   })
 
+  it('keeps waiting for provider capacity well past the old one-minute limit', async () => {
+    const queued = { claimed: false, id: decompositionId, status: 'queued', ownedElsewhere: false }
+    for (let wait = 0; wait < 100; wait += 1) mocks.process.mockResolvedValueOnce(queued)
+    mocks.process.mockResolvedValueOnce({ claimed: true, id: decompositionId, status: 'ready' })
+
+    await expect(seedreamLayerDecompositionWorkflow({ decompositionId }))
+      .resolves.toEqual({ decompositionId, status: 'ready' })
+    expect(mocks.sleep).toHaveBeenCalledTimes(100)
+    expect(mocks.sleep).toHaveBeenCalledWith('10s')
+    expect(mocks.release).not.toHaveBeenCalled()
+  })
+
+  it('releases its binding once the two-hour capacity wait runs out', async () => {
+    mocks.process.mockResolvedValue({
+      claimed: false, id: decompositionId, status: 'queued', ownedElsewhere: false,
+    })
+
+    await expect(seedreamLayerDecompositionWorkflow({ decompositionId }))
+      .resolves.toEqual({ decompositionId, status: 'deferred' })
+    expect(mocks.sleep).toHaveBeenCalledTimes(720)
+    expect(mocks.release).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops waiting without releasing when recovery gave the job to another run', async () => {
+    mocks.process.mockResolvedValueOnce({
+      claimed: false, id: decompositionId, status: 'queued', ownedElsewhere: true,
+    })
+
+    await expect(seedreamLayerDecompositionWorkflow({ decompositionId }))
+      .resolves.toEqual({ decompositionId, status: 'superseded' })
+    expect(mocks.sleep).not.toHaveBeenCalled()
+    expect(mocks.release).not.toHaveBeenCalled()
+  })
+
   it('exits without processing when another workflow owns the exact job', async () => {
     mocks.bind.mockResolvedValue({ won: false, originEnv: 'development', providerConcurrency: 1 })
     await expect(seedreamLayerDecompositionWorkflow({ decompositionId }))

@@ -9,6 +9,11 @@ import {
 
 const inputSchema = z.strictObject({ decompositionId: z.string().uuid() })
 const MAX_PROCESSING_PASSES = 12
+// Waiting for provider capacity is not progress, so it has its own budget. A carousel queues
+// every slide at once behind a small provider limit; releasing after a minute left jobs with no
+// worker wherever the re-dispatch cron does not run (preview, local). 720 x 10s = 2 hours,
+// matching the slide workflow's wait.
+const MAX_CAPACITY_WAITS = 720
 
 export type SeedreamLayerWorkflowResult = {
   decompositionId: string
@@ -27,7 +32,9 @@ export async function seedreamLayerDecompositionWorkflow(
   })
   if (!binding.won) return { decompositionId: parsed.decompositionId, status: 'duplicate_start' }
 
-  for (let pass = 0; pass < MAX_PROCESSING_PASSES; pass += 1) {
+  let progressPasses = 0
+  let capacityWaits = 0
+  while (progressPasses < MAX_PROCESSING_PASSES) {
     try {
       const result = await processSeedreamLayerJobStep({
         decompositionId: parsed.decompositionId,
@@ -41,7 +48,17 @@ export async function seedreamLayerDecompositionWorkflow(
       if (result.status === 'provider_unknown') {
         return { decompositionId: parsed.decompositionId, status: 'provider_unknown' }
       }
-      if (result.status === 'queued') await sleep('5s')
+      // Stale-run recovery handed the job to another run, so that run carries it from here.
+      if (!result.claimed && result.ownedElsewhere) {
+        return { decompositionId: parsed.decompositionId, status: 'superseded' }
+      }
+      if (result.status === 'queued') {
+        if (capacityWaits >= MAX_CAPACITY_WAITS) break
+        capacityWaits += 1
+        await sleep('10s')
+        continue
+      }
+      progressPasses += 1
     } catch {
       await releaseSeedreamLayerWorkflowStep({
         decompositionId: parsed.decompositionId,

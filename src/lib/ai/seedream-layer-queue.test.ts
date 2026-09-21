@@ -108,4 +108,16 @@ describe('Seedream layer paid-provider claim safety', () => {
       p_decomposition_id: 'job-1', p_claim_token: 'claim-1',
     })
   })
+
+  it.each([
+    ['this run still owns the waiting job', 'run-1', false],
+    ['recovery rebound the job to another run', 'run-2', true],
+    ['recovery released the job to no run', null, true],
+  ])('reports ownership of an unclaimed job when %s', async (_label, workflowRunId, ownedElsewhere) => {
+    const rpc = vi.fn().mockResolvedValueOnce({ data: [], error: null })
+    const from = vi.fn().mockReturnValueOnce(updateBuilder({ status: 'queued', workflow_run_id: workflowRunId }))
+
+    await expect(processSeedreamLayerJob({ rpc, from } as unknown as SupabaseClient, input))
+      .resolves.toEqual({ claimed: false, id: 'job-1', status: 'queued', ownedElsewhere })
+  })
 })
