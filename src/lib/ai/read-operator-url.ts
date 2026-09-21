@@ -321,7 +321,10 @@ function captionAsHeadline(caption: string | undefined): string | null {
 export function isPlatformLabelTitle(title: string): boolean {
   const t = (title ?? '').trim()
   if (!t || t === 'Web') return true
-  if (/^(?:A video|@\S+) on (?:YouTube|TikTok|Instagram)$/.test(t)) return true
+  // Every label our own readers write as a headline. Missing one is not harmless: ENG-781 takes a
+  // non-label headline as the story's SUBJECT, so a missing platform turned "@nasa on Threads" into a
+  // piece about NASA's social-media presence instead of the post (staging, 2026-09-21).
+  if (/^(?:A video|A post|@\S+) on (?:YouTube|TikTok|Instagram|Threads|X)$/.test(t)) return true
   // A bare hostname: no spaces, at least one dot, nothing but host characters.
   return /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(t)
 }
@@ -549,10 +552,11 @@ export async function readOperatorUrl(
       // The post text IS the body — every tweet of the author's thread, numbered, head first.
       // There is no article extraction to do and none to fake.
       text: threadText(thread),
-      // The author is the post's own subject line — the closest thing a post has to a headline, and
-      // what {@link pinnedSurvivorFromPage} scores the excerpt window against. A post is almost
+      // Our own label, in the shape {@link isPlatformLabelTitle} recognises, so ENG-781 takes the
+      // post's opening words as the story's subject rather than the author's display name. It is
+      // also what {@link pinnedSurvivorFromPage} scores the excerpt window against; a post is almost
       // always shorter than the allowance anyway, in which case the window scan is a no-op.
-      headline: post.post.authorName,
+      headline: post.post.authorHandle ? `@${post.post.authorHandle} on X` : 'A post on X',
       docTitle: '',
     }
     const { source, thin, excerptChars } = pinnedSurvivorFromPage(url, page, {

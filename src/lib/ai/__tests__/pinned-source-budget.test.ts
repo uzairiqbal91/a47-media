@@ -416,12 +416,21 @@ describe('ENG-781 — pinnedSubject: what the pasted link says it is about', () 
     expect(subject!.endsWith('.')).toBe(true)
   })
 
-  it.each(['A video on YouTube', '@nasa on TikTok', 'thestar.com.my', 'Web', ''])('%s is a label, not a subject', (title) => {
+  it.each(['A video on YouTube', '@nasa on TikTok', '@nasa on Threads', 'A post on Threads', '@NASA on X', 'A post on X', 'thestar.com.my', 'Web', ''])('%s is a label, not a subject', (title) => {
     expect(isPlatformLabelTitle(title)).toBe(true)
   })
 
   it.each(['NASA lines up five landers', 'Budget 2026 unveiled'])('%s is a real title', (title) => {
     expect(isPlatformLabelTitle(title)).toBe(false)
+  })
+
+  it('a Threads post read as a source is about its opening words, not "@nasa on Threads" (staging 2026-09-21)', () => {
+    const subject = pinnedSubject([src({
+      title: '@nasa on Threads',
+      excerpt: 'We brought some Moon Joy to NFL Sunday! Today, Baltimore native and Artemis II Commander Reid Wiseman was the first-ever “Leader of the Uprising” for the Baltimore @Ravens.',
+    })])
+    expect(subject).toMatch(/^We brought some Moon Joy to NFL Sunday! Today, Baltimore native and Artemis II Commander Reid Wiseman/)
+    expect(subject!.length).toBeLessThanOrEqual(140)
   })
 
   it('a thin read (label title, almost no text) → null, never a two-word subject', () => {
