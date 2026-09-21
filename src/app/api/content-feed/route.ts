@@ -6,6 +6,7 @@ import {
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
+import { actorCanRetract } from '@/lib/compliance/actor-can-retract'
 import {
   generatedContentTitle,
   protectedTopicFromRunMetadata,
@@ -181,7 +182,7 @@ export async function GET(req: NextRequest) {
       new Set(((autoTasks ?? []) as { conversation_id: string | null }[]).map((t) => t.conversation_id).filter((c): c is string => !!c)),
     )
     if (ids.length === 0) {
-      return NextResponse.json({ items: [], nextCursor: null, hasMore: false, regulated })
+      return NextResponse.json({ items: [], nextCursor: null, hasMore: false, regulated, canRetract: false })
     }
     automationConvIds = new Set(ids)
     automationFilterIds = ids
@@ -438,6 +439,34 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  // ENG-147 — regulated cards need the bound compliance piece so Retract can call /retract.
+  // Unregulated feeds skip the join: there is no piece and the button is hidden.
+  const pieceByOutputId = new Map<string, { id: string; status: string }>()
+  let canRetract = false
+  if (regulated && feedItems.length > 0) {
+    const outputIds = feedItems.map((item) => item.id)
+    const [piecesRes, retractAuth] = await Promise.all([
+      actor.client
+        .from('compliance_pieces')
+        .select('id, content_output_id, status')
+        .in('content_output_id', outputIds),
+      actorCanRetract(actor.client, workspaceId, user.id),
+    ])
+    if (piecesRes.error) {
+      console.error('[content-feed] compliance piece lookup failed:', piecesRes.error.message)
+    }
+    for (const piece of (piecesRes.data ?? []) as {
+      id: string
+      content_output_id: string | null
+      status: string
+    }[]) {
+      if (piece.content_output_id && !pieceByOutputId.has(piece.content_output_id)) {
+        pieceByOutputId.set(piece.content_output_id, { id: piece.id, status: piece.status })
+      }
+    }
+    canRetract = retractAuth
+  }
+
   // Build next cursor from last item
   let nextCursor: string | null = null
   if (hasMore && feedItems.length > 0) {
@@ -540,6 +569,8 @@ export async function GET(req: NextRequest) {
       // Agent multi-scene video (U5): the review surface links off `kind` + `videoStatus`.
       videoStatus: item.video_status ?? null,
       kind: content?.kind ?? null,
+      compliancePieceId: pieceByOutputId.get(item.id)?.id ?? null,
+      compliancePieceStatus: pieceByOutputId.get(item.id)?.status ?? null,
     }
   })
 
@@ -548,5 +579,6 @@ export async function GET(req: NextRequest) {
     nextCursor,
     hasMore,
     regulated,
+    canRetract,
   })
 }

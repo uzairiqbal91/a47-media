@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { initials } from '@/lib/format/initials'
 import type { FeedRenderStatus } from '@/lib/content/feed-image-status'
+import { canShowRetract } from '@/lib/compliance/retract-eligibility'
 
 /**
  * What the empty picture slot SAYS — ENG-475.
@@ -160,6 +161,12 @@ export interface FeedItem {
    * shipped, no completed verdict. False for a legacy piece, a carousel, and a clean pass alike.
    */
   notCheckedYet?: boolean
+  /**
+   * ENG-147 — the bound `compliance_pieces` row for this output, when the workspace is regulated.
+   * Null on unregulated feeds and on regulated rows that never entered the gate.
+   */
+  compliancePieceId?: string | null
+  compliancePieceStatus?: string | null
 }
 
 /** Marker for the agent multi-scene storyboard (mirrors AGENT_VIDEO_STORYBOARD_KIND, kept as a literal
@@ -174,6 +181,12 @@ interface ContentFeedItemProps {
   regulated?: boolean
   onApprove: (id: string) => void
   onReject: (id: string) => void
+  onRetract?: (id: string) => void
+  /**
+   * ENG-147 — viewer is staff or a workspace approver. `false` hides Retract (the route 403s).
+   * `true` / omitted keep the button when the piece itself is retractable.
+   */
+  canRetract?: boolean | null
   onPublish?: (id: string) => void
   /**
    * ENG-496 — workspace has at least one connected destination (WordPress or a social).
@@ -391,10 +404,12 @@ function ItemActions({
   regulated,
   onApprove,
   onReject,
+  onRetract,
+  canRetract,
   onPublish,
   hasConnectedDestination,
   isActioning,
-}: Pick<ContentFeedItemProps, 'item' | 'workspaceId' | 'regulated' | 'onApprove' | 'onReject' | 'onPublish' | 'hasConnectedDestination' | 'isActioning'>) {
+}: Pick<ContentFeedItemProps, 'item' | 'workspaceId' | 'regulated' | 'onApprove' | 'onReject' | 'onRetract' | 'canRetract' | 'onPublish' | 'hasConnectedDestination' | 'isActioning'>) {
   // A multi-scene storyboard is reviewed on its own surface (per-scene edit + approve-and-render), not
   // via the generic Approve button (which would mark it approved WITHOUT starting the render). Route the
   // operator there instead.
@@ -432,7 +447,7 @@ function ItemActions({
   }
   return (
     <>
-      {item.reviewStatus === 'pending_review' && (
+      {(item.reviewStatus === 'pending_review' || item.reviewStatus === 'draft') && (
         <div className="flex gap-1.5">
           <Button size="sm" className="text-[11px] h-11 lg:h-7 px-3" onClick={() => onApprove(item.id)} disabled={isActioning}>
             Approve
@@ -442,9 +457,20 @@ function ItemActions({
           </Button>
         </div>
       )}
-      {item.reviewStatus === 'draft' && (
-        <Button size="sm" variant="outline" className="text-[11px] h-11 lg:h-7 px-3" onClick={() => onApprove(item.id)} disabled={isActioning}>
-          Approve
+      {canShowRetract({
+        regulated,
+        compliancePieceId: item.compliancePieceId,
+        compliancePieceStatus: item.compliancePieceStatus,
+        canRetract,
+      }) && onRetract && (
+        <Button
+          size="sm"
+          variant="outline"
+          className="text-[11px] h-11 lg:h-7 px-3"
+          onClick={() => onRetract(item.id)}
+          disabled={isActioning}
+        >
+          Retract
         </Button>
       )}
       {/* ENG-552 item 3 — `sociallyPublished`, not just `reviewStatus`. Before ENG-713 a
@@ -483,6 +509,8 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
   fromThisChat,
   onApprove,
   onReject,
+  onRetract,
+  canRetract,
   onPublish,
   hasConnectedDestination,
   onOpen,
@@ -563,7 +591,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
         </button>
         <div className="px-3 pb-3 mt-auto flex items-center justify-between gap-2">
           <span className={cn('text-[11px] font-medium', statusLabel.className)}>{statusLabel.text}</span>
-          <ItemActions item={item} workspaceId={workspaceId} regulated={regulated} onApprove={onApprove} onReject={onReject} onPublish={onPublish} hasConnectedDestination={hasConnectedDestination} isActioning={isActioning} />
+          <ItemActions item={item} workspaceId={workspaceId} regulated={regulated} onApprove={onApprove} onReject={onReject} onRetract={onRetract} canRetract={canRetract} onPublish={onPublish} hasConnectedDestination={hasConnectedDestination} isActioning={isActioning} />
         </div>
       </div>
     )
@@ -670,6 +698,8 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           regulated={regulated}
           onApprove={onApprove}
           onReject={onReject}
+          onRetract={onRetract}
+          canRetract={canRetract}
           onPublish={onPublish}
           hasConnectedDestination={hasConnectedDestination}
           isActioning={isActioning}

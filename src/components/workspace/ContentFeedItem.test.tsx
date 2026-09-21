@@ -509,3 +509,81 @@ describe('a socially published piece reads as Published', () => {
     expect(screen.getByText('Rejected')).toBeInTheDocument()
   })
 })
+
+describe('Draft Reject parity (ENG-505 slice)', () => {
+  it('offers Reject beside Approve on a non-regulated draft', () => {
+    renderCard({ reviewStatus: 'draft' })
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeInTheDocument()
+  })
+
+  it('keeps the regulated draft on the compliance gate — no local Approve or Reject', () => {
+    render(
+      <ContentFeedItem
+        item={item({ reviewStatus: 'draft' })}
+        workspaceId="ws-1"
+        regulated
+        onApprove={() => {}}
+        onReject={() => {}}
+        onOpen={() => {}}
+      />,
+    )
+    expect(screen.getByText(/approve through the compliance gate/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^approve$/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^reject$/i })).toBeNull()
+  })
+})
+
+describe('Retract on a regulated published piece (ENG-147)', () => {
+  function renderRetract(over: {
+    item?: FeedItem
+    canRetract?: boolean
+  } = {}) {
+    return render(
+      <ContentFeedItem
+        item={item({
+          reviewStatus: 'approved',
+          sociallyPublished: true,
+          compliancePieceId: 'cp-1',
+          compliancePieceStatus: 'published',
+        })}
+        workspaceId="ws-1"
+        regulated
+        onApprove={() => {}}
+        onReject={() => {}}
+        onRetract={() => {}}
+        onOpen={() => {}}
+        {...over}
+      />,
+    )
+  }
+
+  it('shows Retract when regulated + published piece + piece id', () => {
+    renderRetract()
+    expect(screen.getByRole('button', { name: 'Retract' })).toBeInTheDocument()
+  })
+
+  it('hides Retract without a piece id', () => {
+    renderRetract({
+      item: item({
+        reviewStatus: 'approved',
+        sociallyPublished: true,
+        compliancePieceId: null,
+        compliancePieceStatus: 'published',
+      }),
+    })
+    expect(screen.queryByRole('button', { name: 'Retract' })).toBeNull()
+  })
+
+  it('hides Retract when the viewer would 403', () => {
+    renderRetract({ canRetract: false })
+    expect(screen.queryByRole('button', { name: 'Retract' })).toBeNull()
+  })
+
+  it('clears the 44px floor on Retract', () => {
+    renderRetract()
+    const retract = screen.getByRole('button', { name: 'Retract' })
+    expect(retract.className).toContain('h-11')
+    expect(retract.className).toContain('lg:h-7')
+  })
+})

@@ -8,7 +8,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { appendAuditAndTransition } from './audit-store';
-import { type CompliancePiece, loadPiece } from './gate';
+import { type CompliancePiece, GateError, loadPiece } from './gate';
 import { deletePlatformPost } from '@/lib/social/platform-delete';
 
 type DbClient = SupabaseClient<any, any, any>;
@@ -125,9 +125,9 @@ export interface RetractResult {
  * with a recorded per-platform outcome; the piece is marked retracted and the audit row is
  * written EVEN IF every delete fails; any still-live channel is surfaced for manual escalation.
  *
- * v1.0 has no per-platform delete integration yet, so each live channel records a failed outcome
- * and is surfaced as still-live — which is exactly the AE16 path. Real platform deletes are a
- * follow-up; the recording + retracted-marking + still-live surfacing are the load-bearing parts.
+ * Legacy direct LinkedIn + X posts are deleted via stored owner tokens. PostForMe platforms
+ * (IG / TikTok / YT / FB, and PostForMe-published LinkedIn / X) are unsupported and stay in
+ * `stillLive` for a manual takedown. A 404 (already gone) counts as deleted.
  */
 export async function retractPiece(
   client: DbClient,
@@ -135,7 +135,10 @@ export async function retractPiece(
 ): Promise<RetractResult> {
   const piece = await loadPiece(client, args.pieceId);
   if (!['published', 'partially_published', 'publish_failed'].includes(piece.status)) {
-    throw new Error(`piece ${args.pieceId} is ${piece.status}; nothing to retract`);
+    throw new GateError(
+      'illegal_transition',
+      `piece ${args.pieceId} is ${piece.status}; nothing to retract`,
+    );
   }
 
   const channelOutcomes: RetractResult['channelOutcomes'] = [];

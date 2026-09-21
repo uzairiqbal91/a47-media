@@ -15,6 +15,7 @@ import {
 } from '@/lib/content/feed-image-status'
 import { ContentDetailPanel } from './ContentDetailPanel'
 import { RejectDialog } from './RejectDialog'
+import { RetractDialog } from './RetractDialog'
 import { PublishDialog } from './PublishDialog'
 import { Loader2 } from 'lucide-react'
 import { IN_FLIGHT_RUN_STATUSES, RUN_STATUSES_WITHOUT_A_ROW_YET } from '@/lib/content/graphics-queue-status'
@@ -150,6 +151,8 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   // #399: regulated workspaces decide content through the compliance gate — the review route 403s
   // Approve/Reject, so hide those buttons feed-wide. One value for the whole (workspace-scoped) feed.
   const [regulated, setRegulated] = useState(false)
+  const [canRetract, setCanRetract] = useState(false)
+  const [retractingId, setRetractingId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const loadingMoreRef = useRef(false)
@@ -240,7 +243,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     async (cursor?: string) => {
       // Chat-scoped feed with no conversation started yet → nothing to show.
       if (scoped && !conversationId) {
-        return { items: [] as FeedItem[], nextCursor: null, hasMore: false, regulated: false }
+        return { items: [] as FeedItem[], nextCursor: null, hasMore: false, regulated: false, canRetract: false }
       }
       const params = new URLSearchParams({ workspace_id: workspace.id })
       if (statusFilter && statusFilter !== 'all') params.set('status', statusFilter)
@@ -255,7 +258,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       }
       const serverDate = Date.parse(res.headers.get('date') ?? '')
       if (Number.isFinite(serverDate)) clockSkewMsRef.current = Date.now() - serverDate
-      return res.json() as Promise<{ items: FeedItem[]; nextCursor: string | null; hasMore: boolean; regulated?: boolean }>
+      return res.json() as Promise<{ items: FeedItem[]; nextCursor: string | null; hasMore: boolean; regulated?: boolean; canRetract?: boolean }>
     },
     [workspace.id, statusFilter, formatFilter, sourceFilter, scoped, conversationId]
   )
@@ -280,6 +283,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
         setNextCursor(data.nextCursor)
         setHasMore(data.hasMore)
         setRegulated(data.regulated ?? false)
+        setCanRetract(data.canRetract ?? false)
       })
       .catch(() => {
         if (!cancelled) toast.error('Failed to load content feed')
@@ -324,6 +328,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           setHasMore(data.hasMore)
         }
         setRegulated(data.regulated ?? false)
+        setCanRetract(data.canRetract ?? false)
       })
       .catch(() => {
         // Relinquish this fetch's generation claim: had it kept it, a still-in-flight older
@@ -514,6 +519,81 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   const handleReject = useCallback((id: string) => {
     setRejectingId(id)
   }, [])
+
+  const handleRetract = useCallback((id: string) => {
+    setRetractingId(id)
+  }, [])
+
+  const applyRetractResult = useCallback((id: string, stillLive: string[]) => {
+    reviewEpochRef.current.set(id, (reviewEpochRef.current.get(id) ?? 0) + 1)
+    setItems((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              compliancePieceStatus: 'retracted',
+              sociallyPublished: stillLive.length > 0 ? true : false,
+            }
+          : item,
+      ),
+    )
+  }, [])
+
+  const handleRetractConfirm = useCallback(
+    async (reason: string): Promise<SubmitResult> => {
+      if (!retractingId) return submitRefused('Nothing is selected to retract.')
+      const item = items.find((entry) => entry.id === retractingId)
+      const pieceId = item?.compliancePieceId
+      if (!pieceId) return submitRefused('This piece has no compliance record to retract.')
+      const id = retractingId
+      setActioningId(id)
+
+      try {
+        const res = await fetch(`/api/compliance/${pieceId}/retract`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason }),
+        })
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string
+          retracted?: boolean
+          channelOutcomes?: Array<{ platform: string; deleted: boolean; error?: string }>
+          stillLive?: string[]
+        }
+        if (!res.ok) {
+          return submitRefused(data.error || 'Failed to retract')
+        }
+        const stillLive = data.stillLive ?? []
+        const outcomes = data.channelOutcomes ?? []
+        const removed = outcomes.filter((channel) => channel.deleted).map((channel) => channel.platform)
+        setRetractingId(null)
+        applyRetractResult(id, stillLive)
+        if (stillLive.length > 0) {
+          toast.warning('Still live — remove these posts by hand', {
+            description: [
+              stillLive.join(', '),
+              removed.length > 0 ? `Removed: ${removed.join(', ')}` : null,
+            ]
+              .filter(Boolean)
+              .join('. '),
+            duration: 12_000,
+          })
+        } else {
+          toast.success('Retracted', {
+            description: removed.length > 0
+              ? `Removed from ${removed.join(', ')}.`
+              : 'No live posts needed deleting.',
+          })
+        }
+        return submitAccepted()
+      } catch {
+        return submitRefused('Could not reach the server. Check your connection and try again.')
+      } finally {
+        setActioningId(null)
+      }
+    },
+    [retractingId, items, applyRetractResult],
+  )
 
   const handlePublish = useCallback((id: string) => {
     if (hasConnectedDestination === false) return
@@ -1106,6 +1186,14 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     />
   )
 
+  const retractSheet = (
+    <RetractDialog
+      open={!!retractingId}
+      onOpenChange={(open) => !open && setRetractingId(null)}
+      onConfirm={handleRetractConfirm}
+    />
+  )
+
   const publishDialog = publishingId && (
       <PublishDialog
         open={!!publishingId}
@@ -1140,6 +1228,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   const overlays = (
     <>
       {rejectSheet}
+      {retractSheet}
       {publishDialog}
     </>
   )
@@ -1158,8 +1247,10 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           workspaceId={workspace.id}
           fromThisChat={!!pinConversationId && item.conversationId === pinConversationId}
           regulated={regulated}
+          canRetract={canRetract}
           onApprove={handleApprove}
           onReject={handleReject}
+          onRetract={handleRetract}
           onPublish={handlePublish}
           hasConnectedDestination={hasConnectedDestination}
           onOpen={setOpenId}
@@ -1185,6 +1276,8 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           // its own copy of the same rules. `handleRejectConfirm` closes the piece once the
           // rejection is ACCEPTED; a refusal leaves it open with the reason showing.
           onRequestReject={(id) => setRejectingId(id)}
+          onRequestRetract={(id) => setRetractingId(id)}
+          retracted={items.find((entry) => entry.id === openId)?.compliancePieceStatus === 'retracted'}
         />
         {overlays}
       </>
