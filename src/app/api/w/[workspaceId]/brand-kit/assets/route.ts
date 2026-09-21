@@ -12,6 +12,7 @@ import { dropStyleReferences, restoreVisualIdentity, roleLabel, StyleReferenceCo
 import {
   appendReferenceSetItem,
   deriveReferenceSetSelection,
+  restoreSwitchedOffPictures,
   isUuid,
   loadReferenceSet,
   loadReferenceSets,
@@ -545,6 +546,7 @@ export async function POST(
     // One write path into brand_kit_assets — reuse the scrape's persister (sha1-dup `23505` swallow +
     // the CDN-signature guard). `ingestRunId: null` + empty sourceUrl mark it as an upload.
     let persistedId: string | null = null
+    let wasSwitchedOff = false
     try {
       // A workspace has one active primary logo. Archive previous logos instead of turning them
       // into generic image references; an old publisher mark must never leak into Seedream style
@@ -569,6 +571,16 @@ export async function POST(
         { storagePath, sha1, sourceUrl: '' },
       )
       persistedId = persisted.id
+      if (setId) {
+        // Content-addressed dedupe may have found a row the grader had switched off; the set item
+        // records that it came back on by joining (ENG-788).
+        const { data: priorRow } = await client
+          .from('brand_kit_assets')
+          .select('is_usable')
+          .eq('id', persisted.id)
+          .maybeSingle()
+        wasSwitchedOff = (priorRow as { is_usable?: boolean | null } | null)?.is_usable === false
+      }
       // Content-addressed dedupe may resolve an asset previously uploaded as a generic image.
       // Explicitly promote that row so the carousel renderer's `kind = logo` lookup can find it.
       if (kind === 'logo') {
@@ -593,9 +605,15 @@ export async function POST(
 
     // ENG-785 — join the set. The picture is stored either way; a failure here is reported as one
     // (the screen re-tries the join), never as a lost upload.
+    //
+    // ENG-788 — a set slide is NEVER switched off by the text grader: carousel slides are
+    // text-heavy by design. It joins switched on with the grader's attempt already stamped, so
+    // the upload-time scorer below is skipped and the backlog cron (which also leaves set members
+    // alone) has nothing to decide. The set's per-slide eye is the only way it goes dark.
     if (setId && persistedId) {
       try {
-        await appendReferenceSetItem(client, workspaceId, setId, persistedId)
+        await restoreSwitchedOffPictures(client, workspaceId, [persistedId])
+        await appendReferenceSetItem(client, workspaceId, setId, persistedId, { restoredFromGrader: wasSwitchedOff })
       } catch (setError) {
         if (setError instanceof ReferenceSetError) {
           return NextResponse.json({ error: setError.message, asset_id: persistedId }, { status: setError.status })
@@ -608,7 +626,7 @@ export async function POST(
     // #345: score this reference for text density (best-effort) so a text-heavy upload is kept out
     // of Seedream conditioning. Resolved by content address (brand kit + sha1) since persist has no
     // return. Never blocks the upload — an unscored asset fails open (still usable).
-    if (kind === 'image') await scoreUploadedBrandAsset(client, { brandKitId, sha1 })
+    if (kind === 'image' && !setId) await scoreUploadedBrandAsset(client, { brandKitId, sha1 })
 
     return NextResponse.json({ success: true, kind, asset_id: persistedId, ...(setId ? { set_id: setId } : {}) })
   } catch (error) {

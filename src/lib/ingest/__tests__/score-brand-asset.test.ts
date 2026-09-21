@@ -232,6 +232,9 @@ describe('the selectors — "unscored" means text_density IS NULL for every call
 
     expect(queries.find((q) => q.method === 'is')?.args).toEqual(['text_density', null])
     expect(queries.find((q) => q.method === 'limit')?.args).toEqual([MAX_ASSETS_TO_SCORE])
+    // ENG-788 — a picture inside a reference set is never picked: left-embed the items, keep null.
+    expect(String(queries.find((q) => q.method === 'select')?.args[0])).toContain('brand_kit_reference_set_items!left(asset_id)')
+    expect(queries.filter((q) => q.method === 'is').map((q) => q.args)).toContainEqual(['brand_kit_reference_set_items', null])
   })
 
   it('the background pass — oldest first, fresh scrapes and recent failures left alone, spend tagged', async () => {
@@ -241,8 +244,10 @@ describe('the selectors — "unscored" means text_density IS NULL for every call
 
     const result = await scoreUnscoredBrandAssets(service, now)
 
-    expect(queries.slice(0, 7).map((q) => q.method)).toEqual(['select', 'eq', 'is', 'lt', 'or', 'order', 'limit'])
+    expect(queries.slice(0, 8).map((q) => q.method)).toEqual(['select', 'eq', 'is', 'is', 'lt', 'or', 'order', 'limit'])
     expect(queries.find((q) => q.method === 'is')?.args).toEqual(['text_density', null])
+    // ENG-788 — set members are left alone by the backlog pass too.
+    expect(queries.filter((q) => q.method === 'is').map((q) => q.args)).toContainEqual(['brand_kit_reference_set_items', null])
     // Scraped and uploaded alike — an unscored upload can be chosen as Cover just the same.
     expect(queries.find((q) => q.method === 'not')).toBeUndefined()
     expect(queries.find((q) => q.method === 'lt')?.args).toEqual(['created_at', new Date(now.getTime() - BACKLOG_MIN_AGE_MS).toISOString()])

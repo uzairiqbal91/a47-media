@@ -229,8 +229,6 @@ export async function createReferenceSet(
     assetIds: string[]
     sourcePostUrl?: string | null
     ingestRunId?: string | null
-    /** ENG-788 — which of the pictures the grader had switched off, put back on by joining. */
-    restoredFromGrader?: ReadonlySet<string>
   },
 ): Promise<ReferenceSet> {
   const ids = Array.from(new Set(input.assetIds))
@@ -239,10 +237,17 @@ export async function createReferenceSet(
     throw new ReferenceSetError(`A set holds at most ${MAX_REFERENCE_SET_SLIDES} slides`, 400)
   }
   if (ids.some((id) => !isUuid(id))) throw new ReferenceSetError('Every picture id must be a valid id', 400)
+  const restored = new Set<string>()
   if (ids.length > 0) {
     const owned = await loadUsableByAssetId(client, input.workspaceId, ids)
     const missing = ids.filter((id) => !owned.has(id))
     if (missing.length > 0) throw new ReferenceSetError('One or more pictures were not found', 404)
+    // ENG-788 — a picture inside a set is never off by the grader's hand; the set's own per-slide
+    // eye is the only way a slide goes dark. A picture that was off when it joined comes back on
+    // and the item says so (a person's own eye-off cannot be told apart today — the ticket says
+    // so — so every off picture comes back on, and the screen names how many).
+    for (const id of ids) if (owned.get(id) === false) restored.add(id)
+    if (restored.size > 0) await restoreSwitchedOffPictures(client, input.workspaceId, Array.from(restored))
   }
   const { data: setRow, error: setError } = await client
     .from('brand_kit_reference_sets')
@@ -268,7 +273,7 @@ export async function createReferenceSet(
         set_id: set.id,
         asset_id: assetId,
         position,
-        restored_from_grader: input.restoredFromGrader?.has(assetId) ?? false,
+        restored_from_grader: restored.has(assetId),
       })))
     if (itemError) {
       // Leave no half-made set behind: the rows cascade with it.
@@ -335,19 +340,8 @@ export async function materialiseCarouselSet(
   const present = assetIds.filter((id) => usable.has(id))
   if (present.length === 0) throw new ReferenceSetError('Carousel not found', 404)
 
-  // ENG-788 — a slide the grader switched off comes back on when the carousel becomes a set;
-  // recorded on the item so the screen can say so. (A picture switched off by a PERSON cannot
-  // be told apart today — the ticket says so — so every off slide comes back on.)
-  const restored = present.filter((id) => usable.get(id) === false)
-  if (restored.length > 0) {
-    const { error: restoreError } = await client
-      .from('brand_kit_assets')
-      .update({ is_usable: true })
-      .eq('client_workspace_id', input.workspaceId)
-      .in('id', restored)
-    if (restoreError) throw new Error(`reference sets: could not switch the slides back on: ${restoreError.message}`)
-  }
-
+  // ENG-788 — a slide the grader switched off comes back on when the carousel becomes a set
+  // (`createReferenceSet` does that for every set and marks the item), so the toast can say so.
   const set = await createReferenceSet(client, {
     workspaceId: input.workspaceId,
     brandKitId: input.brandKitId,
@@ -356,9 +350,28 @@ export async function materialiseCarouselSet(
     assetIds: present.slice(0, MAX_REFERENCE_SET_SLIDES),
     sourcePostUrl: postUrl,
     ingestRunId: input.ingestRunId,
-    restoredFromGrader: new Set(restored),
   })
-  return { set, created: true, restoredAssetIds: restored }
+  return { set, created: true, restoredAssetIds: restoredAssetIdsOf(set) }
+}
+
+/** The slides of a set that were off by the grader's hand and came back on by joining it (ENG-788). */
+export function restoredAssetIdsOf(set: Pick<ReferenceSet, 'items'>): string[] {
+  return set.items.filter((item) => item.restoredFromGrader).map((item) => item.assetId)
+}
+
+/**
+ * ENG-788 — switch pictures back on and stamp the grader's attempt, so neither the upload-time
+ * scorer nor the backlog cron decides their eye again. The set's per-slide `enabled` is the only
+ * eye a set slide has from here.
+ */
+export async function restoreSwitchedOffPictures(client: SupabaseClient, workspaceId: string, assetIds: string[]): Promise<void> {
+  if (assetIds.length === 0) return
+  const { error } = await client
+    .from('brand_kit_assets')
+    .update({ is_usable: true, text_density_checked_at: new Date().toISOString() })
+    .eq('client_workspace_id', workspaceId)
+    .in('id', assetIds)
+  if (error) throw new Error(`reference sets: could not switch the slides back on: ${error.message}`)
 }
 
 /** "Carousel · 22 Sep" — a scraped carousel's set name, from its post date when it has one. */
@@ -504,10 +517,13 @@ export async function appendReferenceSetItem(
   }
   const owned = await loadUsableByAssetId(client, workspaceId, [assetId])
   if (!owned.has(assetId)) throw new ReferenceSetError('Picture not found', 404)
+  // ENG-788 — the same rule as a new set: a picture that was off comes back on by joining.
+  const restoredFromGrader = options.restoredFromGrader ?? owned.get(assetId) === false
+  if (owned.get(assetId) === false) await restoreSwitchedOffPictures(client, workspaceId, [assetId])
   const position = set.items.reduce((max, item) => Math.max(max, item.position), -1) + 1
   const { error } = await client
     .from('brand_kit_reference_set_items')
-    .insert({ set_id: setId, asset_id: assetId, position, restored_from_grader: options.restoredFromGrader ?? false })
+    .insert({ set_id: setId, asset_id: assetId, position, restored_from_grader: restoredFromGrader })
   if (error) throw new Error(`reference sets: could not add the slide: ${error.message}`)
   await touchSet(client, setId)
   return requireSet(client, workspaceId, setId)

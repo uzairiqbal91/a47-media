@@ -15,7 +15,8 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
   return { ...actual, resolveWorkspaceActor: vi.fn() }
 })
-vi.mock('@/lib/ingest/score-brand-asset', () => ({ scoreUploadedBrandAsset: vi.fn() }))
+const scoreMock = vi.fn()
+vi.mock('@/lib/ingest/score-brand-asset', () => ({ scoreUploadedBrandAsset: (...args: unknown[]) => scoreMock(...args) }))
 const persistMock = vi.fn()
 vi.mock('@/lib/ingest/mirror-images', async (orig) => {
   const actual = await orig<typeof import('@/lib/ingest/mirror-images')>()
@@ -25,6 +26,7 @@ const lib = vi.hoisted(() => ({
   loadReferenceSet: vi.fn(),
   loadUsableByAssetId: vi.fn(),
   appendReferenceSetItem: vi.fn(),
+  restoreSwitchedOffPictures: vi.fn(),
 }))
 vi.mock('@/lib/brand/reference-sets', async (orig) => {
   const actual = await orig<typeof import('@/lib/brand/reference-sets')>()
@@ -168,7 +170,7 @@ describe('PATCH { style_reference_set_id } — the set is the style', () => {
 
 describe('POST with set_id — the upload joins the set as it lands', () => {
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
-  function uploadClient() {
+  function uploadClient(priorEye: boolean | null = null) {
     const storageUploads: string[] = []
     return {
       storageUploads,
@@ -176,6 +178,10 @@ describe('POST with set_id — the upload joins the set as it lands', () => {
         from(table: string) {
           if (table === 'client_workspaces') {
             return { select: () => ({ eq: () => ({ single: async () => ({ data: { brand_kit_id: KIT }, error: null }) }) }) }
+          }
+          if (table === 'brand_kit_assets') {
+            // The prior-eye read after persist (a sha1 dedupe may have found a switched-off row).
+            return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { is_usable: priorEye }, error: null }) }) }) }
           }
           throw new Error(`unexpected table ${table}`)
         },
@@ -195,7 +201,7 @@ describe('POST with set_id — the upload joins the set as it lands', () => {
     return { formData: async () => form } as never
   }
 
-  it('appends the stored picture to the set and answers with both ids', async () => {
+  it('appends the stored picture to the set, switched ON and never graded (ENG-788), and answers with both ids', async () => {
     const { client } = uploadClient()
     actorWith(client)
     lib.loadReferenceSet.mockResolvedValue(aSet)
@@ -204,7 +210,20 @@ describe('POST with set_id — the upload joins the set as it lands', () => {
     const res = await POST(formRequest({ set_id: SET }), { params })
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ success: true, kind: 'image', asset_id: B, set_id: SET })
-    expect(lib.appendReferenceSetItem).toHaveBeenCalledWith(client, WS, SET, B)
+    expect(lib.restoreSwitchedOffPictures).toHaveBeenCalledWith(client, WS, [B])
+    expect(lib.appendReferenceSetItem).toHaveBeenCalledWith(client, WS, SET, B, { restoredFromGrader: false })
+    expect(scoreMock).not.toHaveBeenCalled()
+  })
+
+  it('a re-uploaded picture the grader had switched off joins the set back on, and the item says so', async () => {
+    const { client } = uploadClient(false)
+    actorWith(client)
+    lib.loadReferenceSet.mockResolvedValue(aSet)
+    persistMock.mockResolvedValue({ id: B })
+    lib.appendReferenceSetItem.mockResolvedValue(aSet)
+    await POST(formRequest({ set_id: SET }), { params })
+    expect(lib.appendReferenceSetItem).toHaveBeenCalledWith(client, WS, SET, B, { restoredFromGrader: true })
+    expect(scoreMock).not.toHaveBeenCalled()
   })
 
   it('a set that is not this workspace’s is refused BEFORE the bytes are stored', async () => {
@@ -244,5 +263,8 @@ describe('POST with set_id — the upload joins the set as it lands', () => {
     expect(await res.json()).toEqual({ success: true, kind: 'image', asset_id: B })
     expect(lib.loadReferenceSet).not.toHaveBeenCalled()
     expect(lib.appendReferenceSetItem).not.toHaveBeenCalled()
+    // A loose upload keeps today's rule: graded, and switched off when text-heavy.
+    expect(scoreMock).toHaveBeenCalledWith(client, { brandKitId: KIT, sha1: expect.any(String) })
+    expect(lib.restoreSwitchedOffPictures).not.toHaveBeenCalled()
   })
 })

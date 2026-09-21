@@ -225,12 +225,17 @@ describe('materialiseCarouselSet — a scraped carousel becomes a set on first e
     const { client, writes } = fakeClient({
       occurrences,
       assets: [{ id: A, is_usable: null }, { id: B, is_usable: false }, { id: C, is_usable: true }],
-      items: [],
+      // What the re-read finds after the insert: the rows below are what the insert wrote.
+      items: [
+        { set_id: SET, asset_id: B, position: 0, role: null, enabled: true, restored_from_grader: true },
+        { set_id: SET, asset_id: A, position: 1, role: null, enabled: true, restored_from_grader: false },
+        { set_id: SET, asset_id: C, position: 2, role: null, enabled: true, restored_from_grader: false },
+      ],
     })
     const result = await materialiseCarouselSet(client, { workspaceId: WS, brandKitId: KIT, ingestRunId: RUN, postKey: 'X1' })
     expect(result.created).toBe(true)
     expect(result.restoredAssetIds).toEqual([B])
-    expect(writes.find((w) => w.table === 'brand_kit_assets')).toMatchObject({ op: 'update', payload: { is_usable: true }, filters: expect.arrayContaining([['id', [B]]]) })
+    expect(writes.find((w) => w.table === 'brand_kit_assets')).toMatchObject({ op: 'update', payload: { is_usable: true, text_density_checked_at: expect.any(String) }, filters: expect.arrayContaining([['id', [B]]]) })
     expect(writes.find((w) => w.table === 'brand_kit_reference_sets' && w.op === 'insert')).toMatchObject({
       payload: { origin: 'instagram_carousel', source_post_url: 'https://www.instagram.com/p/X1/', ingest_run_id: RUN, name: 'Carousel · 20 Sep' },
     })
@@ -251,5 +256,24 @@ describe('materialiseCarouselSet — a scraped carousel becomes a set on first e
   it('a carousel that is not there is not found', async () => {
     const { client } = fakeClient({ occurrences: [] })
     await expect(materialiseCarouselSet(client, { workspaceId: WS, brandKitId: KIT, ingestRunId: RUN, postKey: 'nope' })).rejects.toMatchObject({ status: 404 })
+  })
+})
+
+describe('ENG-788 — a picture inside a set is never off by the grader\'s hand', () => {
+  it('a set made from loose pictures switches grader-off members back on and marks the items', async () => {
+    const { client, writes } = fakeClient({ assets: [{ id: A, is_usable: null }, { id: B, is_usable: false }], items: [] })
+    const { createReferenceSet } = await import('@/lib/brand/reference-sets')
+    await createReferenceSet(client, { workspaceId: WS, brandKitId: KIT, name: 'Upload 22 Sep', origin: 'upload', assetIds: [A, B] })
+    expect(writes.find((w) => w.table === 'brand_kit_assets')).toMatchObject({ op: 'update', payload: { is_usable: true }, filters: expect.arrayContaining([['id', [B]]]) })
+    const itemInsert = writes.find((w) => w.table === 'brand_kit_reference_set_items' && w.op === 'insert')
+    expect((itemInsert?.payload as Array<{ asset_id: string; restored_from_grader: boolean }>).map((row) => [row.asset_id, row.restored_from_grader]))
+      .toEqual([[A, false], [B, true]])
+  })
+
+  it('a picture appended to a set comes back on the same way', async () => {
+    const { client, writes } = fakeClient({ items: [], assets: [{ id: B, is_usable: false }] })
+    await appendReferenceSetItem(client, WS, SET, B)
+    expect(writes.find((w) => w.table === 'brand_kit_assets')).toMatchObject({ op: 'update', payload: { is_usable: true } })
+    expect(writes.find((w) => w.op === 'insert')).toMatchObject({ payload: { asset_id: B, restored_from_grader: true } })
   })
 })
