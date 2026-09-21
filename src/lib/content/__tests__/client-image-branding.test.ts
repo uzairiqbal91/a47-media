@@ -29,25 +29,43 @@ function makeClient(opts: {
   visualIdentity?: unknown
   colorOverrides?: unknown
   assets?: AssetRow[]
+  /** The reads the scraped assets came from — what makes a picture belong to a SOURCE (ENG-772). */
+  runs?: Array<{ id: string; source_type: string; source_ref: string; created_at: string }>
   /** Ad-hoc paths whose objects are GONE (expired) — signing returns null for these. */
   missingObjects?: string[]
 }) {
   const missing = new Set(opts.missingObjects ?? [])
   const assets = opts.assets ?? []
+  const runs = opts.runs ?? []
   const signed: Array<{ bucket: string; paths: string[] }> = []
 
   const b: Record<string, unknown> = {}
   let table = ''
+  let inFilter: { col: string; values: unknown[] } | null = null
   b.from = (t: string) => {
     table = t
+    inFilter = null
     return b
   }
   b.select = () => b
   b.eq = () => b
   b.is = () => b
-  b.in = () => b
+  // `.in('id', [...])` is honoured: the loader fetches the operator's selected pictures by id,
+  // separately from the pool, and the scraped branch fetches the runs of the pool's pictures.
+  b.in = (col: string, values: unknown[]) => {
+    inFilter = { col, values }
+    return b
+  }
   b.order = () => b
-  b.limit = async () => ({ data: table === 'brand_kit_assets' ? assets : [], error: null })
+  const rowsNow = () => {
+    const match = (row: Record<string, unknown>) => !inFilter || inFilter.values.includes(row[inFilter.col])
+    if (table === 'brand_kit_assets') return assets.filter((a) => match(a as unknown as Record<string, unknown>))
+    if (table === 'brand_kit_ingest_runs') return runs.filter((r) => match(r as unknown as Record<string, unknown>))
+    return []
+  }
+  b.limit = async (n: number) => ({ data: rowsNow().slice(0, n), error: null })
+  // A builder awaited without a terminal (`.select().in()`), as the real one is.
+  b.then = (resolve: (v: { data: unknown[]; error: null }) => void) => resolve({ data: rowsNow(), error: null })
   b.maybeSingle = async () =>
     table === 'brand_kits'
       ? {
@@ -142,6 +160,100 @@ describe('AE1 — no attachment: brand images + style directive (R7/R8)', () => 
       `signed:${BRAND_KIT_BUCKET}:${WS}/kit-1/selected-b.jpg`,
     ])
     expect(branding.refTier).toBe('scraped')
+  })
+})
+
+// ENG-772 — the fallback used to take the four cleanest of the newest THIRTY pictures overall,
+// and an Instagram read brings sixty: the handles read earlier were never in the room, and a
+// hand-picked slide older than the newest thirty silently dropped out.
+describe('ENG-772 — the scraped fallback spans every source; a selection is honoured by id', () => {
+  const scraped = (run: string, n: number, density: number): AssetRow => ({
+    id: `${run}-${n}`,
+    storage_path: `${WS}/${run}/${n}.jpg`,
+    ingest_run_id: run,
+    is_usable: true,
+    text_density: density,
+  })
+  const read = (id: string, handle: string, hour: number, sourceType = 'instagram') => ({
+    id,
+    source_type: sourceType,
+    source_ref: `https://www.instagram.com/${handle}/`,
+    created_at: new Date(Date.UTC(2026, 8, 21, hour)).toISOString(),
+  })
+
+  it('takes one picture from each source in turn — cleanest source first, cleanest of each first', async () => {
+    const { client } = makeClient({
+      visualIdentity: VI,
+      runs: [read('r-new', 'holler.academy', 8), read('r-mid', 'date.uae', 7), read('r-old', 'khamsa', 6)],
+      // Newest first, as the pool query orders them. The newest read's pictures are the busiest,
+      // so a global cleanest-four would have taken every slot from the two older reads — and the
+      // newest read would have had none.
+      assets: [
+        scraped('r-new', 0, 0.12),
+        scraped('r-new', 1, 0.14),
+        scraped('r-mid', 0, 0.05),
+        scraped('r-mid', 1, 0.02),
+        scraped('r-old', 0, 0.01),
+        scraped('r-old', 1, 0.03),
+      ],
+    })
+
+    const branding = await loadClientImageBranding(WS, client)
+
+    expect(branding.referenceImageUrls).toEqual([
+      `signed:${BRAND_KIT_BUCKET}:${WS}/r-old/0.jpg`, // the source with the cleanest picture
+      `signed:${BRAND_KIT_BUCKET}:${WS}/r-mid/1.jpg`,
+      `signed:${BRAND_KIT_BUCKET}:${WS}/r-new/0.jpg`, // the busiest source still gets its turn
+      `signed:${BRAND_KIT_BUCKET}:${WS}/r-old/1.jpg`, // second round starts over
+    ])
+    expect(branding.refTier).toBe('scraped')
+  })
+
+  it('at equal density a YouTube source takes its turn after the others; the newer read breaks the rest', async () => {
+    const { client } = makeClient({
+      visualIdentity: VI,
+      runs: [read('r-yt', 'acme', 8, 'youtube'), read('r-ig-old', 'khamsa', 6), read('r-ig-new', 'date.uae', 7)],
+      assets: [scraped('r-yt', 0, 0.1), scraped('r-ig-old', 0, 0.1), scraped('r-ig-new', 0, 0.1)],
+    })
+
+    const branding = await loadClientImageBranding(WS, client)
+
+    expect(branding.referenceImageUrls).toEqual([
+      `signed:${BRAND_KIT_BUCKET}:${WS}/r-ig-new/0.jpg`,
+      `signed:${BRAND_KIT_BUCKET}:${WS}/r-ig-old/0.jpg`,
+      `signed:${BRAND_KIT_BUCKET}:${WS}/r-yt/0.jpg`,
+    ])
+  })
+
+  it('an operator-selected picture older than the fallback pool is still the one used', async () => {
+    const selected = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const { client } = makeClient({
+      visualIdentity: { ...VI, style_reference_asset_ids: [selected] },
+      runs: [read('r-new', 'holler.academy', 8), read('r-old', 'khamsa', 6)],
+      assets: [
+        // A thousand newer pictures fill the pool; the selected one sits behind all of them.
+        ...Array.from({ length: 1000 }, (_, n) => scraped('r-new', n, 0.1)),
+        { ...scraped('r-old', 0, 0.2), id: selected },
+      ],
+    })
+
+    const branding = await loadClientImageBranding(WS, client)
+
+    expect(branding.referenceImageUrls).toEqual([`signed:${BRAND_KIT_BUCKET}:${WS}/r-old/0.jpg`])
+    expect(branding.refTier).toBe('scraped')
+  })
+
+  it('a selected picture switched off for AI is not resurrected by the id read', async () => {
+    const selected = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const { client } = makeClient({
+      visualIdentity: { ...VI, style_reference_asset_ids: [selected] },
+      runs: [read('r-new', 'holler.academy', 8)],
+      assets: [scraped('r-new', 0, 0.1), { ...scraped('r-new', 1, 0.5), id: selected, is_usable: false }],
+    })
+
+    const branding = await loadClientImageBranding(WS, client)
+
+    expect(branding.referenceImageUrls).toEqual([`signed:${BRAND_KIT_BUCKET}:${WS}/r-new/0.jpg`])
   })
 })
 

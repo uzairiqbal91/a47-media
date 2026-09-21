@@ -39,7 +39,7 @@ function serviceClient(
       b.eq = chain
       b.in = chain
       b.order = chain
-      b.limit = () =>
+      const page = () =>
         Promise.resolve({
           data:
             table === 'brand_kit_assets'
@@ -54,6 +54,9 @@ function serviceClient(
                 ? errors.runs ?? null
                 : null,
         })
+      b.limit = page
+      // ENG-772 — the gallery reads in pages (`.range`); a fixture smaller than one page is one page.
+      b.range = page
       // The brand_kits visual-identity read (Stage 2b) uses maybeSingle().
       b.maybeSingle = () =>
         Promise.resolve({
@@ -185,6 +188,7 @@ describe('GET brand-kit assets', () => {
       visualIdentity: null,
       sources: [],
       uploads: { assetIds: [] },
+      truncated: false,
     })
     expect(createSignedUrls).not.toHaveBeenCalled() // no assets -> no signing round-trip
   })

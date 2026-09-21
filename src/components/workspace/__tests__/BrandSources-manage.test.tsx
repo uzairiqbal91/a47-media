@@ -662,6 +662,22 @@ describe('references grouped by source (ENG-481 round 2)', () => {
     }
   })
 
+  // ENG-772 — the server carries every picture up to a ceiling it names; past it the screen says
+  // so, instead of presenting a page as the whole workspace ("121 images from 3 sources" over 477).
+  it('says when the workspace holds more pictures than the page lists — and stays quiet otherwise', async () => {
+    mockGroupedFetch()
+    const { unmount } = render(<BrandSources workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByTestId('reference-group-instagram:@takaful')).toBeInTheDocument())
+    expect(screen.queryByText(/more pictures than this page lists/)).toBeNull()
+    unmount()
+
+    global.fetch = vi.fn(async () =>
+      new Response(JSON.stringify({ ...GROUPED, truncated: true }), { status: 200 }),
+    ) as unknown as typeof fetch
+    render(<BrandSources workspaceId={WS} />)
+    await waitFor(() => expect(screen.getByText(/more pictures than this page lists/)).toBeInTheDocument())
+  })
+
   it('"Remove source" confirms inline, names the count and the past-posts rule, then sends the source', async () => {
     const { calls } = mockGroupedFetch()
     render(<BrandSources workspaceId={WS} />)

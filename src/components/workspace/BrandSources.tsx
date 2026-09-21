@@ -209,6 +209,8 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   const [confirmCounts, setConfirmCounts] = useState<{ removed: number; kept: number } | null>(null)
   const [armingSourceKey, setArmingSourceKey] = useState<string | null>(null)
   const [carousels, setCarousels] = useState<CarouselGroup[]>([])
+  /** ENG-772 — the server holds more pictures than one response carries; said under the header. */
+  const [truncated, setTruncated] = useState(false)
   const [runs, setRuns] = useState<IngestRun[]>([])
   const [identity, setIdentity] = useState<VisualIdentity | null>(null)
   const [selectingStyleKey, setSelectingStyleKey] = useState<string | null>(null)
@@ -241,10 +243,12 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         visualIdentity: VisualIdentity | null
         sources?: SourceGroup[]
         uploads?: { assetIds: string[] }
+        truncated?: boolean
       } = await res.json()
       setRuns(data.runs ?? [])
       setSources(data.sources ?? [])
       setUploadIds(data.uploads?.assetIds ?? [])
+      setTruncated(data.truncated === true)
       // Only sync assets — and the identity, which the eye toggle now writes from its response —
       // if no optimistic toggle/delete happened while this fetch was in flight; otherwise a stale
       // snapshot would revert a toggle, resurrect a deleted tile, or put a dropped role back. The
@@ -733,10 +737,10 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   /**
    * Ask the server what this removal would take, then arm the confirm with ITS number.
    *
-   * The row's own count comes from the gallery, which the GET caps at 120 assets — on a large kit
-   * it can be a fraction of what a removal would actually delete. The confirm is the last thing
-   * the operator reads before an irreversible act, so the number in it comes from the same pass
-   * that does the deleting.
+   * The row's own count comes from the gallery, which stops at the server's ceiling and counts a
+   * picture shared between sources once per source — it is not the number of rows a removal
+   * touches. The confirm is the last thing the operator reads before an irreversible act, so the
+   * number in it comes from the same pass that does the deleting.
    */
   async function armRemoval(group: SourceGroup | 'uploads') {
     const key = group === 'uploads' ? 'uploads' : group.key
@@ -1468,6 +1472,12 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
             {groupedAssetCount} image{groupedAssetCount === 1 ? '' : 's'} from {referenceGroups.length} source{referenceGroups.length === 1 ? '' : 's'}
             {assets.some((a) => !a.usable) ? ` · ${assets.filter((a) => !a.usable).length} AI refs off` : ''}
           </p>
+          {truncated && (
+            <p role="note" className="rounded-md border border-border bg-muted/30 px-3 py-2 font-sans text-xs text-muted-foreground">
+              This workspace holds more pictures than this page lists. The newest are shown; the
+              rest are kept, not lost.
+            </p>
+          )}
           {styleAnalysisState && (
             <div
               role="status"
