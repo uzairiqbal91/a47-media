@@ -26,6 +26,7 @@ vi.mock('apify-client', () => ({
 import {
   ACTORS,
   COST_SETTLE_RECHECK_MS,
+  COST_SETTLE_RECHECKS,
   MAX_CHARGE_USD,
   RUN_TIMEOUT_SECS,
   fetchRun,
@@ -220,8 +221,13 @@ describe('runCostUsd — ENG-790', () => {
     expect(runCostUsd(PPE_POST_RUN)).toBeCloseTo(0.006, 6)
   })
 
-  it('the run total wins when it is present — it also carries platform usage the events do not', () => {
+  it('the run total wins when it covers the events — it also carries platform usage the events do not', () => {
     expect(runCostUsd({ ...PPE_POST_RUN, usageTotalUsd: 0.18305 })).toBe(0.18305)
+  })
+
+  it('a partial total below the events sum loses to the events sum', () => {
+    // A Facebook video run settled with $0.000051 of platform usage and its $0.09 start fee still to come.
+    expect(runCostUsd({ ...PPE_POST_RUN, usageTotalUsd: 0.000051 })).toBeCloseTo(0.006, 6)
   })
 
   it('an event with no price is skipped, and a record with no pricing keeps the total it has', () => {
@@ -237,27 +243,69 @@ describe('runActorBounded — ENG-790 cost at settle', () => {
     startMock.mockResolvedValue({ id: 'run-ppe', status: 'RUNNING' })
   })
 
-  it('records the events-derived cost, with no second read, when the events are on the record', async () => {
-    waitForFinishMock.mockResolvedValue(PPE_POST_RUN)
-    const run = await runActorBounded('some/actor', {}, { timeoutSecs: 30, waitMs: 30_000 })
-    expect(run.costUsd).toBeCloseTo(0.006, 6)
-    expect(run.status).toBe('SUCCEEDED')
-    expect(runGetMock).not.toHaveBeenCalled()
-  })
-
-  it('re-reads a pay-per-event run once, after a short delay, when neither the total nor the events have landed', async () => {
+  it('re-reads once a second until an event has landed AND the run\'s own total covers the events', async () => {
     vi.useFakeTimers()
     try {
-      waitForFinishMock.mockResolvedValue({ ...PPE_POST_RUN, chargedEventCounts: {} })
-      runGetMock.mockResolvedValue({ ...PPE_POST_RUN, usageTotalUsd: 0.0061 })
+      // MEASURED: at settle every count is present and ZERO, total 0 (run ppxyfhHwwyqPo4bUF); the
+      // start fee lands first (a caption lookup re-read at 1.5 s recorded $0.001 of $0.005); the
+      // total lands last.
+      const unsettled = { ...PPE_POST_RUN, chargedEventCounts: { post: 0, 'actor-start': 0 } }
+      waitForFinishMock.mockResolvedValue(unsettled)
+      runGetMock
+        .mockResolvedValueOnce({ ...PPE_POST_RUN, chargedEventCounts: { post: 0, 'actor-start': 1 } }) // +1 s
+        .mockResolvedValueOnce(PPE_POST_RUN) // +2 s: both events, total still 0
+        .mockResolvedValueOnce({ ...PPE_POST_RUN, usageTotalUsd: 0.0061 }) // +3 s: the total
+        .mockResolvedValue({ ...PPE_POST_RUN, usageTotalUsd: 0.0061 })
       const pending = runActorBounded('some/actor', {}, { timeoutSecs: 30, waitMs: 30_000 })
-      await vi.advanceTimersByTimeAsync(COST_SETTLE_RECHECK_MS)
+      await vi.advanceTimersByTimeAsync(COST_SETTLE_RECHECK_MS * COST_SETTLE_RECHECKS)
       const run = await pending
       expect(run.costUsd).toBe(0.0061)
-      expect(runGetMock).toHaveBeenCalledTimes(1)
+      expect(runGetMock).toHaveBeenCalledTimes(3)
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('a total above zero that does not yet cover the events is NOT accepted', async () => {
+    vi.useFakeTimers()
+    try {
+      // The Facebook video run that settled at $0.000051 with its $0.09 start fee still to come.
+      const platformOnly = { ...PPE_POST_RUN, usageTotalUsd: 0.000051, chargedEventCounts: { post: 0, 'actor-start': 0 } }
+      waitForFinishMock.mockResolvedValue(platformOnly)
+      runGetMock
+        .mockResolvedValueOnce({ ...platformOnly, chargedEventCounts: { post: 1, 'actor-start': 1 } }) // events, partial total
+        .mockResolvedValue({ ...PPE_POST_RUN, usageTotalUsd: 0.0062 })
+      const pending = runActorBounded('some/actor', {}, { timeoutSecs: 30, waitMs: 30_000 })
+      await vi.advanceTimersByTimeAsync(COST_SETTLE_RECHECK_MS * COST_SETTLE_RECHECKS)
+      const run = await pending
+      expect(run.costUsd).toBe(0.0062)
+      expect(runGetMock).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('when the polls run out, records the higher of the two readings rather than 0', async () => {
+    vi.useFakeTimers()
+    try {
+      const unsettled = { ...PPE_POST_RUN, chargedEventCounts: { post: 0, 'actor-start': 0 } }
+      waitForFinishMock.mockResolvedValue(unsettled)
+      runGetMock.mockResolvedValueOnce(unsettled).mockResolvedValue(PPE_POST_RUN) // events, never a total
+      const pending = runActorBounded('some/actor', {}, { timeoutSecs: 30, waitMs: 30_000 })
+      await vi.advanceTimersByTimeAsync(COST_SETTLE_RECHECK_MS * COST_SETTLE_RECHECKS)
+      const run = await pending
+      expect(run.costUsd).toBeCloseTo(0.006, 6)
+      expect(runGetMock).toHaveBeenCalledTimes(COST_SETTLE_RECHECKS)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a run priced at settle (events landed, total covers them) is recorded with no re-read', async () => {
+    waitForFinishMock.mockResolvedValue({ ...PPE_POST_RUN, usageTotalUsd: 0.18 })
+    const run = await runActorBounded('some/actor', {}, { timeoutSecs: 30, waitMs: 30_000 })
+    expect(run.costUsd).toBe(0.18)
+    expect(runGetMock).not.toHaveBeenCalled()
   })
 
   it('does not wait on a run that is not pay-per-event', async () => {

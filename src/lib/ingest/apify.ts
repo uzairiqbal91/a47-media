@@ -301,51 +301,75 @@ export interface RunCostRecord {
   } | null
 }
 
-/**
- * ENG-790 — what a run cost, read the moment it settles.
- *
- * `usageTotalUsd` is what the ledger recorded, and for a PAY_PER_EVENT actor it is still **0** when
- * the run reaches a terminal status: the total lands seconds later, after the poll has returned.
- * Every posts-scraper, tweet-scraper and Instagram resolve therefore wrote `$0.000000` to the
- * workspace ledger (staging, 2026-09-21: 4 of 4 `facebook_post_fetch` rows, real cost $0.005 each).
- * The run record carries the charged events and the actor's price per event at that same moment,
- * so the cost is summed from those when the total is not yet there. The total wins when it is
- * present because it also carries platform usage the events do not (a video download settled at
- * $0.183 against $0.183 of events; a start-fee actor bills per GB of memory as extra start events).
- */
-export function runCostUsd(run: RunCostRecord | null | undefined): number | null {
-  if (!run) return null
+/** The two prices a run record carries, each `null` when absent. */
+function runPrices(run: RunCostRecord | null | undefined): { total: number | null; events: number | null; eventsLanded: boolean } {
+  if (!run) return { total: null, events: null, eventsLanded: false }
   const total = typeof run.usageTotalUsd === 'number' && Number.isFinite(run.usageTotalUsd) ? run.usageTotalUsd : null
-  if (total !== null && total > 0) return total
   const prices = run.pricingInfo?.pricingPerEvent?.actorChargeEvents
   const counts = run.chargedEventCounts
-  if (!prices || !counts) return total
-  let sum = 0
+  if (!prices || !counts) return { total, events: null, eventsLanded: false }
+  let events = 0
+  let eventsLanded = false
   for (const [event, count] of Object.entries(counts)) {
     const price = prices[event]?.eventPriceUsd
     if (typeof price !== 'number' || typeof count !== 'number' || !Number.isFinite(price) || !Number.isFinite(count)) continue
-    sum += price * count
+    if (count > 0) eventsLanded = true
+    events += price * count
   }
-  return sum > 0 ? sum : total
+  return { total, events, eventsLanded }
 }
 
 /**
- * ENG-790 — how long to wait before re-reading a settled pay-per-event run whose charged events
- * have not landed either. One re-read, only on that branch, so a run whose events ARE on the record
- * (the common case) pays nothing for it.
+ * ENG-790 — what a run cost, from the record as it stands: the run's own total when it is at least
+ * what the charged events imply, else the events sum, else the total. Both can be behind the truth
+ * on a freshly settled pay-per-event run (see {@link settledCostUsd}); this is the best reading of
+ * ONE record, and the higher of the two is the less wrong one.
  */
-export const COST_SETTLE_RECHECK_MS = 1_500
+export function runCostUsd(run: RunCostRecord | null | undefined): number | null {
+  const { total, events } = runPrices(run)
+  if (total === null) return events
+  if (events === null) return total
+  return Math.max(total, events)
+}
+
+/**
+ * ENG-790 — the re-read schedule for a settled pay-per-event run whose cost has not landed.
+ *
+ * `usageTotalUsd` was recorded the moment the run reached a terminal status, and for a pay-per-event
+ * actor that is NOT when the charge is known. MEASURED 2026-09-22:
+ * - `apify/facebook-posts-scraper` (run `ppxyfhHwwyqPo4bUF`): at settle every charged-event count is
+ *   present and ZERO and the total is 0; the counts land ~2 s after settle, the total ~4 s after.
+ * - The events land ONE AT A TIME: a caption lookup (`EmXiEPHHOh6007qjG`) re-read at 1.5 s saw the
+ *   start fee alone and recorded $0.001 for a $0.005 run.
+ * - The total can be ABOVE ZERO and still partial: a Facebook video run (`tvHbhEKA3FSm1dkw7`)
+ *   settled with $0.000051 of platform usage and its $0.09 start fee not yet on the record, while an
+ *   identical run four minutes earlier (`TjmEBQvGQKk2jyYEz`) had the fee at settle.
+ * So a read is accepted only once at least one charged event has landed AND the run's total is at
+ * least the events sum (the total then includes them). Otherwise re-read once a second, up to
+ * {@link COST_SETTLE_RECHECKS} times, and record the higher of the two readings when the polls run
+ * out. A flat-price or free actor is never polled.
+ */
+export const COST_SETTLE_RECHECK_MS = 1_000
+export const COST_SETTLE_RECHECKS = 6
+
+function landedTotal(run: RunCostRecord): number | null {
+  const { total, events, eventsLanded } = runPrices(run)
+  return eventsLanded && total !== null && events !== null && total >= events ? total : null
+}
 
 async function settledCostUsd(
   run: RunCostRecord,
   reread: () => Promise<RunCostRecord | null | undefined>,
 ): Promise<number | null> {
-  const first = runCostUsd(run)
-  if (first !== null && first > 0) return first
-  if (run.pricingInfo?.pricingModel !== 'PAY_PER_EVENT') return first
-  await new Promise((resolve) => setTimeout(resolve, COST_SETTLE_RECHECK_MS))
-  const again = await reread().catch(() => undefined)
-  return again ? runCostUsd(again) ?? first : first
+  if (run.pricingInfo?.pricingModel !== 'PAY_PER_EVENT') return runCostUsd(run)
+  let latest: RunCostRecord = run
+  for (let attempt = 0; ; attempt++) {
+    const landed = landedTotal(latest)
+    if (landed !== null) return landed
+    if (attempt >= COST_SETTLE_RECHECKS) return runCostUsd(latest)
+    await new Promise((resolve) => setTimeout(resolve, COST_SETTLE_RECHECK_MS))
+    latest = (await reread().catch(() => undefined)) ?? latest
+  }
 }
 
 /**
