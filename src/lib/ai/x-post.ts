@@ -267,6 +267,15 @@ export interface XThreadTweet {
   outboundLinks: string[]
 }
 
+/**
+ * ENG-776 fix 2 — whether the follow-ups were actually looked for. `ok` means the author's timeline
+ * was read (a single tweet then really is a single tweet, as far as that page shows); `throttled`
+ * means X refused the page for this address (HTTP 429 — measured to last 10+ minutes); `failed`
+ * is any other reason. A reader that only sees one tweet cannot tell these apart without it, and
+ * the chat told the operator "it's a single tweet" about a thread that was merely unreachable.
+ */
+export type XThreadLookup = 'ok' | 'throttled' | 'failed' | 'not_attempted'
+
 export interface XThread {
   /** The head tweet first, then the author's own replies in reply order. */
   tweets: XThreadTweet[]
@@ -274,6 +283,8 @@ export interface XThread {
   truncated: boolean
   /** Reply tweets that exist on the timeline but were cut. Zero when nothing was dropped. */
   dropped: number
+  /** See {@link XThreadLookup}. */
+  lookup: XThreadLookup
 }
 
 /** The author's timeline as parsed: each tweet with what it replies to and who wrote it. */
@@ -370,7 +381,7 @@ export function assembleThread(
     tweets.push(next)
     chars += next.text.length + 2
   }
-  return { tweets, truncated, dropped }
+  return { tweets, truncated, dropped, lookup: 'ok' }
 }
 
 /**
@@ -380,14 +391,14 @@ export function assembleThread(
 export async function fetchXThread(post: XPost, opts: { signal?: AbortSignal } = {}): Promise<XThread> {
   const id = xStatusId(post.statusUrl)
   const head: XThreadTweet = { id: id ?? '', text: post.text, createdAt: post.createdAt, outboundLinks: post.outboundLinks }
-  const single: XThread = { tweets: [head], truncated: false, dropped: 0 }
-  if (!id || !post.authorHandle) return single
+  const single = (lookup: XThreadLookup): XThread => ({ tweets: [head], truncated: false, dropped: 0, lookup })
+  if (!id || !post.authorHandle) return single('not_attempted')
   // Every fail-open path SAYS WHY (ENG-776 fix 1). The first staging run fell back to the single
   // tweet in silence; the cause — X throttling this page per source address with a 429 — was only
   // found by re-probing from a laptop. A fallback nobody can see is a fallback nobody can fix.
-  const fallOpen = (why: string): XThread => {
+  const fallOpen = (why: string, lookup: XThreadLookup = 'failed'): XThread => {
     console.warn(`[x-thread] thread lookup for @${post.authorHandle} fell back to the single tweet: ${why}`)
-    return single
+    return single(lookup)
   }
   let res: Response
   try {
@@ -404,7 +415,9 @@ export async function fetchXThread(post: XPost, opts: { signal?: AbortSignal } =
   }
   if (!res.ok) {
     void res.body?.cancel().catch(() => {})
-    return fallOpen(res.status === 429 ? 'HTTP 429 — X is throttling the timeline page for this address' : `HTTP ${res.status}`)
+    return res.status === 429
+      ? fallOpen('HTTP 429 — X is throttling the timeline page for this address', 'throttled')
+      : fallOpen(`HTTP ${res.status}`)
   }
   let html = ''
   try {

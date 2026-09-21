@@ -25,6 +25,7 @@ vi.mock('@/lib/ai/x-post', async (orig) => {
       tweets: [{ id: actual.xStatusId(post.statusUrl) ?? '', text: post.text, createdAt: post.createdAt, outboundLinks: post.outboundLinks }],
       truncated: false,
       dropped: 0,
+      lookup: 'ok' as const,
     }),
   }
 })

@@ -39,6 +39,8 @@ export interface ReadSocialPostData {
   thread_count: number
   /** ENG-776 — true when the thread had more tweets than fit; `text` is the opening. */
   thread_truncated: boolean
+  /** ENG-776 fix 2 — whether follow-ups were looked for: ok / throttled / failed / not_attempted. */
+  thread_lookup: 'ok' | 'throttled' | 'failed' | 'not_attempted'
   note: string
 }
 
@@ -109,9 +111,12 @@ export async function executeReadSocialPost(args: Record<string, unknown>): Prom
       outbound_links: Array.from(new Set(thread.tweets.flatMap((t) => t.outboundLinks))),
       thread_count: thread.tweets.length,
       thread_truncated: thread.truncated,
+      thread_lookup: thread.lookup,
       note: thread.tweets.length > 1
         ? `${NOTE} The text holds ${thread.tweets.length} tweets by the author (the thread), numbered; other people's replies are not included.`
-        : NOTE,
+        : thread.lookup === 'ok'
+          ? `${NOTE} The author's recent timeline shows no follow-up tweet under this one.`
+          : `${NOTE} FOLLOW-UPS UNKNOWN: the author's timeline could not be read right now (${thread.lookup === 'throttled' ? 'X is throttling that page' : 'lookup failed'}), so this may be the first tweet of a longer thread. Tell the operator the follow-ups could not be fetched; never say the thread is a single tweet.`,
     },
   }
 }

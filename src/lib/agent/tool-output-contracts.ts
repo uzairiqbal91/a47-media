@@ -362,6 +362,7 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     // ENG-776 — optional: a replay of a result recorded before threads existed carries neither.
     thread_count: z.number().int().positive().optional(),
     thread_truncated: z.boolean().optional(),
+    thread_lookup: z.enum(['ok', 'throttled', 'failed', 'not_attempted']).optional(),
     note: z.string(),
   })),
   read_attachment: outputSchema(z.object({
@@ -985,6 +986,7 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     /** ENG-776 — the strict twin. */
     thread_count: safeOptional(safeCount),
     thread_truncated: safeOptional(safeBoolean),
+    thread_lookup: safeOptional(safeValue(z.enum(['ok', 'throttled', 'failed', 'not_attempted']))),
     note: safeText,
   })),
   read_attachment: safeOutputContract(safeObject({

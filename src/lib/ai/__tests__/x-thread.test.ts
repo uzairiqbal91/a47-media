@@ -108,6 +108,7 @@ describe('fetchXThread', () => {
   it('fetches the author\'s timeline (bounded, SSRF-checked) and returns the head + its self-replies', async () => {
     const thread = await fetchXThread(HEAD)
     expect(thread.tweets.map((t) => t.id)).toEqual([HEAD_ID, REPLY_ID])
+    expect(thread.lookup).toBe('ok')
     expect(safeFetchMock).toHaveBeenCalledTimes(1)
     const [url, , opts] = safeFetchMock.mock.calls[0] as [string, unknown, { connectTimeIpCheck: boolean }]
     expect(url).toBe('https://syndication.twitter.com/srv/timeline-profile/screen-name/NASA')
@@ -121,6 +122,7 @@ describe('fetchXThread', () => {
     safeFetchMock.mockImplementationOnce(async () => htmlResponse('', 429))
     const thread = await fetchXThread(HEAD)
     expect(thread.tweets).toHaveLength(1)
+    expect(thread.lookup).toBe('throttled')
     expect(String(warn.mock.calls[0]?.[0])).toMatch(/HTTP 429 — X is throttling/)
     warn.mockRestore()
   })
@@ -134,12 +136,14 @@ describe('fetchXThread', () => {
     const thread = await fetchXThread(HEAD)
     expect(thread.tweets.map((t) => t.id)).toEqual([HEAD_ID])
     expect(thread.truncated).toBe(false)
+    expect(thread.lookup).toBe('failed')
     expect(threadText(thread)).toBe(HEAD.text)
   })
 
   it('a post with no handle is never looked up', async () => {
     const thread = await fetchXThread({ ...HEAD, authorHandle: null, statusUrl: `https://x.com/i/status/${HEAD_ID}` })
     expect(thread.tweets).toHaveLength(1)
+    expect(thread.lookup).toBe('not_attempted')
     expect(safeFetchMock).not.toHaveBeenCalled()
   })
 })

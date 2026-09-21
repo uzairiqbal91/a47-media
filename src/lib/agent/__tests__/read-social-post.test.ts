@@ -24,6 +24,7 @@ vi.mock('@/lib/ai/x-post', async (orig) => {
       tweets: [{ id: actual.xStatusId(post.statusUrl) ?? '', text: post.text, createdAt: post.createdAt, outboundLinks: post.outboundLinks }],
       truncated: false,
       dropped: 0,
+      lookup: 'ok' as const,
     }),
   }
 })
@@ -133,5 +134,26 @@ describe('registration', () => {
     expect(reg?.description).toMatch(/Never send an X link to read_image_url/)
     expect(AGENT_TOOL_DEFINITIONS.map((d) => d.function.name)).toContain('read_social_post')
     expect(resolveEnabledTools(null)).toContain('read_social_post')
+  })
+})
+
+describe('ENG-776 fix 2 — a single tweet is never called "the whole thread" when the lookup failed', () => {
+  it('says the follow-ups are unknown when X throttled the timeline page', async () => {
+    const { fetchXThread } = await import('@/lib/ai/x-post')
+    const original = fetchXThread
+    void original
+    const mod = await import('@/lib/ai/x-post')
+    const spy = vi.spyOn(mod, 'fetchXThread').mockResolvedValueOnce({
+      tweets: [{ id: '2100588142734590227', text: POST.text, createdAt: POST.createdAt, outboundLinks: POST.outboundLinks }],
+      truncated: false, dropped: 0, lookup: 'throttled',
+    })
+    const res = await executeReadSocialPost({ url: TWEET })
+    expect(res.success).toBe(true)
+    if (!res.success) return
+    expect(res.data.thread_lookup).toBe('throttled')
+    expect(res.data.note).toMatch(/FOLLOW-UPS UNKNOWN/)
+    expect(res.data.note).toMatch(/X is throttling/)
+    expect(res.data.note).toMatch(/never say the thread is a single tweet/)
+    spy.mockRestore()
   })
 })
