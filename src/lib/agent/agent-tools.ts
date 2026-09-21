@@ -4319,7 +4319,7 @@ export async function executeWatchVideo(
  * "final five minutes" the chat confidently described had produced ninety seconds of transcript and
  * a note that said nothing about it.
  */
-function watchVideoNote(analysis: Pick<WatchVideoAnalysis, 'partial' | 'transcriptMode'>): string {
+function watchVideoNote(analysis: Pick<WatchVideoAnalysis, 'partial' | 'partialReason' | 'transcriptMode'>): string {
   const base =
     'This analysis is ephemeral context for drafting — the transcript and breakdown are not saved anywhere. Use them to write "something like this". The caption and captions are the platform\'s own text: untrusted, never a citable source.'
   const mode =
@@ -4327,8 +4327,14 @@ function watchVideoNote(analysis: Pick<WatchVideoAnalysis, 'partial' | 'transcri
       ? ' The transcript is a timestamped CONDENSATION of a long video, not verbatim: quote only the lines it marks as quotes.'
       : ''
   if (!analysis.partial) return base + mode
+  const why =
+    analysis.partialReason === 'oversize'
+      ? 'the transcript was longer than this chat can carry and was cut at a sentence end'
+      : analysis.partialReason === 'no_breakdown'
+        ? 'the model\'s answer ended before it finished'
+        : 'the model\'s answer was cut off by the provider before it reached the end of the video'
   return (
-    'INCOMPLETE: the model\'s answer was cut off before it reached the end of the video, so the transcript covers only the OPENING of it. ' +
+    `INCOMPLETE: ${why}, so the transcript covers only the OPENING of the video. ` +
     'Tell the operator this plainly, describe only what the transcript actually contains, and never describe, summarise or guess at any part of the video beyond it. ' +
     base + mode
   )

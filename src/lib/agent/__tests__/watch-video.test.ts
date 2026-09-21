@@ -51,8 +51,11 @@ import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import {
   validateYouTubeUrl,
   splitAnalysis,
+  clipTranscript,
+  detectTranscriptMode,
   formatDuration,
   MAX_YOUTUBE_SECONDS,
+  TRANSCRIPT_MAX_CHARS,
   WATCH_VIDEO_CREDIT_COST,
   WATCH_VIDEO_MAX_TOKENS,
 } from '@/lib/agent/watch-video'
@@ -279,13 +282,16 @@ describe('splitAnalysis', () => {
     expect(onScreenText).toBe('')
   })
 
-  it('through the tool, a malformed reply still succeeds with the analysis preserved', async () => {
+  it('through the tool, a malformed reply still succeeds with the analysis preserved — and is marked partial (ENG-778)', async () => {
     videoMock.mockResolvedValueOnce('no headings, just prose about the video')
     const res = await executeAgentTool('watch_video', { url: 'https://youtu.be/abc' }, WS, USER, currentClient)
     expect(res.success).toBe(true)
-    const data = res.data as { transcript: string; breakdown: string }
+    const data = res.data as { transcript: string; breakdown: string; partial: boolean; note: string }
     expect(data.transcript).toBe('')
     expect(data.breakdown).toContain('prose about the video')
+    // No `## BREAKDOWN` means the answer ended before it finished: never a silent success.
+    expect(data.partial).toBe(true)
+    expect(data.note).toMatch(/^INCOMPLETE: the model's answer ended before it finished/)
   })
 })
 
@@ -296,6 +302,8 @@ describe('splitAnalysis', () => {
 // success; the chat then described "the final five minutes" it never received.
 // ─────────────────────────────────────────────────────────────────────────────
 describe('ENG-778 — long videos', () => {
+  const FULL = '## TRANSCRIPT\nWelcome to 6.006.\n\n## BREAKDOWN\n**Hook:** chalk.'
+
   it('sends reasoning=low with the widened answer budget', async () => {
     await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
     const opts = videoMock.mock.calls[0][3] as { maxTokens: number; reasoning?: { effort: string } }
@@ -319,12 +327,38 @@ describe('ENG-778 — long videos', () => {
     expect(callLog).toEqual(['rpc:deduct_credits']) // charged, not refunded: the read happened
   })
 
+  it('a finish_reason of error (an HTTP 200 whose answer Gemini gave up on — staging 2026-09-21) is partial too', async () => {
+    videoMock.mockResolvedValueOnce({
+      content: '## TRANSCRIPT\nThe following content is provided under a Creative Commons license. Hi, I am Srini',
+      finishReason: 'error', model: null, usage: null,
+    })
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    expect(res.success).toBe(true)
+    const data = res.data as { partial: boolean; note: string }
+    expect(data.partial).toBe(true)
+    expect(data.note).toMatch(/^INCOMPLETE: the model's answer was cut off by the provider/)
+  })
+
   it('a complete answer is not partial and the note carries no warning', async () => {
+    videoMock.mockResolvedValueOnce(FULL)
     const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
     const data = res.data as { partial: boolean; transcript_mode: string; note: string }
     expect(data.partial).toBe(false)
     expect(data.transcript_mode).toBe('verbatim')
     expect(data.note).not.toMatch(/INCOMPLETE/)
+  })
+
+  it('a transcript over what the chat can carry is cut at a sentence end and marked partial (oversize)', async () => {
+    const sentence = 'The professor explains peak finding again in slightly different words. '
+    const long = sentence.repeat(Math.ceil((TRANSCRIPT_MAX_CHARS + 2_000) / sentence.length))
+    videoMock.mockResolvedValueOnce(`## TRANSCRIPT\n${long}\n\n## BREAKDOWN\n**Hook:** chalk.`)
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    const data = res.data as { partial: boolean; transcript: string; note: string; breakdown: string }
+    expect(data.partial).toBe(true)
+    expect(data.transcript.length).toBeLessThanOrEqual(TRANSCRIPT_MAX_CHARS)
+    expect(data.transcript.endsWith('.')).toBe(true)
+    expect(data.note).toMatch(/^INCOMPLETE: the transcript was longer than this chat can carry/)
+    expect(data.breakdown).toContain('chalk') // the breakdown survived the cut
   })
 
   it('a YouTube video over the ceiling is refused BY NAME with no vendor call, and the charge is returned', async () => {
@@ -345,27 +379,39 @@ describe('ENG-778 — long videos', () => {
     expect(videoMock).toHaveBeenCalledTimes(1)
   })
 
-  it('a long video gets the condensed, cover-the-whole-video instruction and reports the mode', async () => {
+  it('the instruction ALWAYS states the word budget and the condense-to-the-end rule, and names the length when known', async () => {
     infoMock.mockResolvedValueOnce({ durationSeconds: 53 * 60 + 22, title: 'Lecture 1' })
     const res = await executeAgentTool('watch_video', { url: OK_URL, focus: 'the final 5 minutes' }, WS, USER, currentClient)
     expect(res.success).toBe(true)
     const userText = videoMock.mock.calls[0][2] as string
     expect(userText).toContain('Pay special attention to: the final 5 minutes')
     expect(userText).toContain('about 53 minutes long')
+    expect(userText).toMatch(/at most about 1,000 words/)
     expect(userText).toMatch(/WHOLE video/)
     expect(userText).toMatch(/timestamped/)
-    const data = res.data as { transcript_mode: string; duration_seconds: number; caption: string; note: string }
-    expect(data.transcript_mode).toBe('condensed')
+    const data = res.data as { duration_seconds: number; caption: string }
     expect(data.duration_seconds).toBe(3202)
     expect(data.caption).toBe('Lecture 1')
-    expect(data.note).toMatch(/CONDENSATION/)
   })
 
-  it('a short video keeps the verbatim instruction', async () => {
-    infoMock.mockResolvedValueOnce({ durationSeconds: 10 * 60, title: null })
+  it('an unknown length still gets the budget and the condense rule — the model, not our check, decides', async () => {
+    infoMock.mockResolvedValueOnce(null)
     await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
     const userText = videoMock.mock.calls[0][2] as string
-    expect(userText).not.toMatch(/timestamped/)
+    expect(userText).not.toMatch(/minutes long/)
+    expect(userText).toMatch(/at most about 1,000 words/)
+    expect(userText).toMatch(/condense it into timestamped passages/)
+  })
+
+  it('transcript_mode is read off the reply: timestamped passages → condensed, and the note says so', async () => {
+    videoMock.mockResolvedValueOnce(
+      '## TRANSCRIPT\n[00:00] Welcome to 6.006.\n[12:30] Peak finding in 1D.\n[41:05] The 2D case.\n[52:40] "I owe that gentleman a cushion."\n\n## BREAKDOWN\n**Hook:** chalk.',
+    )
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    const data = res.data as { transcript_mode: string; partial: boolean; note: string }
+    expect(data.transcript_mode).toBe('condensed')
+    expect(data.partial).toBe(false)
+    expect(data.note).toMatch(/CONDENSATION/)
   })
 
   it('an unreadable length FAILS OPEN: the watch proceeds as before', async () => {
@@ -380,11 +426,17 @@ describe('ENG-778 — long videos', () => {
     expect(videoMock).toHaveBeenCalledTimes(1)
   })
 
-  it('formatDuration reads like a person wrote it', () => {
+  it('pure helpers: formatDuration, detectTranscriptMode, clipTranscript', () => {
     expect(formatDuration(3202)).toBe('53 min')
     expect(formatDuration(150 * 60)).toBe('2 h 30 m')
     expect(formatDuration(2 * 3600)).toBe('2 h')
     expect(formatDuration(4 * 3600 + 18 * 60 + 22)).toBe('4 h 18 m')
+    expect(detectTranscriptMode('plain speech with no markers')).toBe('verbatim')
+    expect(detectTranscriptMode('[00:01] a [00:02] b')).toBe('verbatim') // two is not a pattern
+    expect(detectTranscriptMode('[00:01] a [00:02] b [1:02:03] c')).toBe('condensed')
+    expect(clipTranscript('short')).toEqual({ text: 'short', clipped: false })
+    const cut = clipTranscript('First sentence. Second sentence. Third sentence that runs long.', 40)
+    expect(cut).toEqual({ text: 'First sentence. Second sentence.', clipped: true })
   })
 })
 

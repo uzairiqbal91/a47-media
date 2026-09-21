@@ -68,12 +68,19 @@ export const MAX_VIDEO_SECONDS = 15 * 60
 export const MAX_YOUTUBE_SECONDS = 150 * 60
 
 /**
- * ENG-778 — from here the transcript is CONDENSED rather than verbatim. A verbatim transcript of a
- * two-hour conversation is ~25k tokens, which the model cannot write inside the call budget; a
- * timestamped condensation that reaches the ending is what a writer can actually use, and it is
- * honest about being one (`transcriptMode`). Under this the transcript stays verbatim, as before.
+ * ENG-778 — the most transcript one watch result may carry, in characters.
+ *
+ * Not a model limit: a CHAT limit. Every string in a tool result is projected to 8,000 characters
+ * before the model reads it (`tool-output-contracts.ts` safeText) and the durable ledger refuses a
+ * longer one (`safe-effect-result.ts`). A verbatim transcript of anything over ~10 minutes was
+ * therefore always cut, silently, at word 1,300 — the audit measured the model's cap and never saw
+ * this one because it sat behind it. The instruction now asks for a transcript that FITS (about a
+ * thousand words, condensed with timestamps when the speech is longer), and a reply that still
+ * overruns is cut here at a sentence end and marked partial rather than cut silently downstream.
  */
-export const LONG_VIDEO_SECONDS = 30 * 60
+export const TRANSCRIPT_MAX_CHARS = 7_600
+/** The word budget the instruction states. ~6k characters, under {@link TRANSCRIPT_MAX_CHARS}. */
+export const TRANSCRIPT_MAX_WORDS = 1_000
 
 /**
  * ENG-778 — the answer budget. It was 8,192, and on a 53-minute video 7,866 of those went to the
@@ -236,14 +243,22 @@ export interface WatchVideoAnalysis {
   /** Which model actually answered — the pin, or the fallback after a dead-pin error. */
   model: string
   /**
-   * ENG-778 — true when the model's answer was cut off by the token budget (`finish_reason:
-   * length`). The transcript then covers the OPENING of the video, not the video, and every reader
+   * ENG-778 — true when the answer is known NOT to be the whole video: the provider stopped early
+   * (`finish_reason` other than `stop` — `length`, `error`, `content_filter`…), the reply never
+   * reached its `## BREAKDOWN` section, or the transcript overran what the chat can carry and was
+   * cut here. The transcript then covers the OPENING of the video, not the video, and every reader
    * must say so instead of presenting an ending it never received.
    */
   partial: boolean
+  /** Why `partial` is true; absent when it is false. */
+  partialReason?: 'finish_reason' | 'no_breakdown' | 'oversize'
   /** OpenRouter's normalised finish_reason, or null when the provider omitted it. */
   finishReason: string | null
-  /** `verbatim` under {@link LONG_VIDEO_SECONDS}; `condensed` (timestamped passages) above it. */
+  /**
+   * `condensed` when the model wrote timestamped passages (what the instruction asks for whenever
+   * the speech would not fit the word budget); `verbatim` otherwise. Read off the reply itself,
+   * because the model — which can see the whole video — is the one that decides.
+   */
   transcriptMode: 'verbatim' | 'condensed'
 }
 
@@ -285,11 +300,16 @@ export function splitAnalysis(
   }
 }
 
-/** Pure: which transcript shape a video of this length gets. Unknown length → verbatim, as before. */
-export function transcriptModeFor(durationSeconds?: number | null): 'verbatim' | 'condensed' {
-  return typeof durationSeconds === 'number' && Number.isFinite(durationSeconds) && durationSeconds > LONG_VIDEO_SECONDS
-    ? 'condensed'
-    : 'verbatim'
+/** `[12:34]` / `[1:02:03]` — the timestamp markers a condensed transcript carries. */
+const TIMESTAMP_MARKER = /\[\d{1,2}:\d{2}(?::\d{2})?\]/g
+
+/**
+ * Pure: read the transcript's shape off the reply. Three or more timestamp markers is a
+ * condensation; a verbatim transcript carries none (the prompt never asks for them there).
+ */
+export function detectTranscriptMode(transcript: string): 'verbatim' | 'condensed' {
+  const markers = transcript.match(TIMESTAMP_MARKER)
+  return markers && markers.length >= 3 ? 'condensed' : 'verbatim'
 }
 
 export function watchInstruction(focus?: string, durationSeconds?: number | null): string {
@@ -297,17 +317,20 @@ export function watchInstruction(focus?: string, durationSeconds?: number | null
   const base = trimmedFocus
     ? `Watch this video. Pay special attention to: ${trimmedFocus}. Still return BOTH the "## TRANSCRIPT" and "## BREAKDOWN" sections in full.`
     : 'Watch this video and return the "## TRANSCRIPT" and "## BREAKDOWN" sections exactly as instructed.'
-  if (transcriptModeFor(durationSeconds) !== 'condensed') return base
-  // ENG-778 — a long video. Verbatim would not fit the answer budget; what matters is that the
-  // transcript reaches the END, because a writer handed the opening minutes and told nothing else
-  // will invent the rest.
-  const minutes = Math.round((durationSeconds as number) / 60)
+  // ENG-778 — the budget is stated to the model EVERY time, and the model decides whether the
+  // speech fits it: it can see the whole video, while our own length check can fail (YouTube served
+  // Vercel a stub on the first staging run and the check came back empty). What must never happen
+  // again is a transcript that stops in the opening minutes because the budget ran out — the
+  // reader was then handed the start of a lecture and told nothing else.
+  const known = typeof durationSeconds === 'number' && Number.isFinite(durationSeconds) && durationSeconds > 0
+    ? ` This video is about ${Math.max(1, Math.round(durationSeconds / 60))} minutes long.`
+    : ''
   return (
-    `${base}\n\nThis video is about ${minutes} minutes long. The TRANSCRIPT section must cover the WHOLE video from the ` +
-    'first minute to the last: write it as timestamped passages ([mm:ss] or [h:mm:ss]) that condense the speech ' +
-    'faithfully, quoting verbatim where the exact words matter (names, numbers, claims, the closing remarks). ' +
-    'Keep the transcript under about 5,000 words. Never stop before the video ends, and never fill in anything ' +
-    'you did not watch.'
+    `${base}\n\nTRANSCRIPT SIZE: at most about ${TRANSCRIPT_MAX_WORDS.toLocaleString('en-US')} words.${known} ` +
+    'If the spoken content is longer than that (roughly anything over eight minutes of speech), do NOT stop early: ' +
+    'condense it into timestamped passages ([mm:ss] or [h:mm:ss]) that cover the WHOLE video from the first minute ' +
+    'to the last, quoting verbatim where the exact words matter (names, numbers, claims, the closing remarks). ' +
+    'Never stop before the video ends, and never fill in anything you did not watch.'
   )
 }
 
@@ -356,17 +379,48 @@ async function runWatch(
   }
 }
 
-function finishAnalysis(reply: WatchReply, transcriptMode: 'verbatim' | 'condensed'): WatchVideoAnalysis {
+/** Cut at the last sentence end (or word) inside the cap. Pure. */
+export function clipTranscript(transcript: string, maxChars = TRANSCRIPT_MAX_CHARS): { text: string; clipped: boolean } {
+  if (transcript.length <= maxChars) return { text: transcript, clipped: false }
+  const head = transcript.slice(0, maxChars)
+  const sentenceEnd = Math.max(head.lastIndexOf('. '), head.lastIndexOf('.\n'), head.lastIndexOf('? '), head.lastIndexOf('! '))
+  const cut = sentenceEnd > maxChars * 0.6 ? sentenceEnd + 1 : Math.max(head.lastIndexOf(' '), 0)
+  return { text: head.slice(0, cut || maxChars).trim(), clipped: true }
+}
+
+function finishAnalysis(reply: WatchReply): WatchVideoAnalysis {
   const { raw, model, finishReason } = reply
   if (!raw.trim()) {
     throw new WatchVideoError('vendor_error', 'The model returned an empty analysis.')
   }
-  // ENG-778 — `length` means the budget ran out mid-answer. The split below still salvages whatever
-  // came back (never drop paid work), but the result is flagged so no reader can mistake the
-  // opening minutes for the whole video.
-  const partial = finishReason === 'length'
-  if (partial) console.warn(`[watch_video] ${model} answer truncated (finish_reason=length, ${raw.length} chars)`)
-  return { ...splitAnalysis(raw), raw, model, partial, finishReason, transcriptMode }
+  const split = splitAnalysis(raw)
+  // ENG-778 — three ways a reply is known to be less than the video, checked in the order they
+  // happen. The split above still salvages whatever came back (never drop paid work), but the
+  // result is flagged so no reader can mistake the opening minutes for the whole video.
+  //  1. The provider stopped early: `length` (budget), `error` (Gemini gave up mid-answer — seen on
+  //     staging 2026-09-21 with an HTTP 200), `content_filter`. Only `stop` is a finished answer; a
+  //     null finish_reason is a provider that did not say, and is trusted as before.
+  //  2. The reply never reached `## BREAKDOWN`: the prompt puts it last, so its absence means the
+  //     answer ended before the transcript did.
+  //  3. The transcript overran what the chat can carry and was cut here.
+  let partialReason: WatchVideoAnalysis['partialReason']
+  if (finishReason !== null && finishReason !== 'stop') partialReason = 'finish_reason'
+  else if (!raw.includes(BREAKDOWN_SENTINEL)) partialReason = 'no_breakdown'
+  const clipped = clipTranscript(split.transcript)
+  if (!partialReason && clipped.clipped) partialReason = 'oversize'
+  if (partialReason) {
+    console.warn(`[watch_video] ${model} answer is partial (${partialReason}, finish_reason=${finishReason}, ${raw.length} chars)`)
+  }
+  return {
+    ...split,
+    transcript: clipped.text,
+    raw,
+    model,
+    partial: partialReason !== undefined,
+    ...(partialReason ? { partialReason } : {}),
+    finishReason,
+    transcriptMode: detectTranscriptMode(split.transcript),
+  }
 }
 
 /**
@@ -396,7 +450,6 @@ export async function analyzeYouTubeVideo(
       `That video is ${formatDuration(duration)} long; the agent can watch YouTube videos up to about ${formatDuration(MAX_YOUTUBE_SECONDS)}.`,
     )
   }
-  const transcriptMode = transcriptModeFor(duration)
   let result: WatchReply
   try {
     result = await runWatch({ url }, watchInstruction(focus, duration), {
@@ -417,7 +470,7 @@ export async function analyzeYouTubeVideo(
     }
     throw new WatchVideoError('vendor_error', msg || 'The video analysis failed.')
   }
-  return finishAnalysis(result, transcriptMode)
+  return finishAnalysis(result)
 }
 
 /** "2 h 30 m" / "53 min" — for the operator-facing refusal. */
@@ -478,6 +531,5 @@ export async function analyzeVideoBytes(input: VideoBytesInput, focus?: string):
     }
     throw new WatchVideoError('vendor_error', msg || 'The video analysis failed.')
   }
-  // Clips are capped at fifteen minutes, so the transcript is always verbatim here.
-  return finishAnalysis(result, 'verbatim')
+  return finishAnalysis(result)
 }
