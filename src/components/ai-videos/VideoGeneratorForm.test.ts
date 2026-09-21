@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { UploadedReference } from './ReferenceUploadZone'
 import {
+  collectCameraAssets,
   lockedRatioForRequest,
   mediaReferencesBlockEnhance,
   requestHasFirstFrame,
+  resolveSubmitCameraPrompt,
   uploadHappyHorseReferenceImage,
 } from './VideoGeneratorForm'
+import { cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 
 const videoReference: UploadedReference = {
   type: 'video',
@@ -64,6 +67,96 @@ describe('Seedance 2.5 frame-ratio UI', () => {
 
   it('does not lock Seedance 2.0, which declares no strict-frame ratio', () => {
     expect(lockedRatioForRequest('seedance-2-0', [frame('first_frame')])).toBeUndefined()
+  })
+})
+
+describe('collectCameraAssets', () => {
+  const empty = {
+    firstFrameUrl: null as string | null,
+    lastFrameUrl: null as string | null,
+    i2vImageUrl: null as string | null,
+    wanI2vHasFirst: false,
+    wanI2vHasLast: false,
+    useWanI2vMedia: false,
+    legacyReferenceImageUrl: null as string | null,
+    klingRefCount: 0,
+  }
+
+  it('uses Seedance reference roles in API order', () => {
+    expect(collectCameraAssets({
+      ...empty,
+      seedance2: true,
+      references: [
+        { type: 'image', role: 'last_frame' },
+        { type: 'image', role: 'first_frame' },
+      ],
+    })).toEqual([
+      { kind: 'Image', purpose: 'first_frame' },
+      { kind: 'Image', purpose: 'last_frame' },
+    ])
+  })
+
+  it('falls back to frame URL slots when the model is not Seedance 2.x', () => {
+    expect(collectCameraAssets({
+      ...empty,
+      seedance2: false,
+      references: [],
+      firstFrameUrl: 'https://storage.test/start.png',
+      lastFrameUrl: 'https://storage.test/end.png',
+    })).toEqual([
+      { kind: 'Image', purpose: 'first_frame' },
+      { kind: 'Image', purpose: 'last_frame' },
+    ])
+  })
+})
+
+describe('resolveSubmitCameraPrompt', () => {
+  const freehand = 'A chef plates a dish. Camera: orbit clockwise around the subject.'
+  const staticLine = cameraPhrase('static')
+  const orbitLine = cameraPhrase('orbit_cw')
+  const firstFrame = [{ kind: 'Image' as const, purpose: 'first_frame' as const }]
+
+  it('keeps freehand Camera text when the control was never touched', () => {
+    expect(resolveSubmitCameraPrompt({
+      prompt: freehand,
+      showCameraControl: true,
+      cameraTouched: false,
+      cameraLine: staticLine,
+      cameraAssets: [],
+      refTokens: true,
+    })).toBe(freehand)
+  })
+
+  it('maps uploaded frames without forcing Static when Camera was never touched', () => {
+    expect(resolveSubmitCameraPrompt({
+      prompt: freehand,
+      showCameraControl: true,
+      cameraTouched: false,
+      cameraLine: staticLine,
+      cameraAssets: firstFrame,
+      refTokens: true,
+    })).toBe(
+      'A chef plates a dish. Assets: @Image 1 as the first frame. Camera: orbit clockwise around the subject.',
+    )
+  })
+
+  it('replaces the Camera line when the user did touch the control', () => {
+    expect(resolveSubmitCameraPrompt({
+      prompt: freehand,
+      showCameraControl: true,
+      cameraTouched: true,
+      cameraLine: staticLine,
+      cameraAssets: [],
+      refTokens: true,
+    })).toBe('A chef plates a dish. Camera: static locked-off shot, no camera movement.')
+    expect(resolveSubmitCameraPrompt({
+      prompt: 'A chef plates a dish. Camera: static locked-off shot, no camera movement.',
+      showCameraControl: true,
+      cameraTouched: true,
+      cameraLine: orbitLine,
+      cameraAssets: [],
+      refTokens: true,
+    })).toBe(freehand)
   })
 })
 

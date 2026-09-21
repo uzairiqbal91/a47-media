@@ -150,6 +150,120 @@ export function cameraPhrase(key: string): string | undefined {
   return CAMERA_VOCAB.find(m => m.key === key)?.phrase
 }
 
+/** One `Camera: ….` clause the Studio control owns. Replaced, never stacked. */
+const CAMERA_SENTENCE = /\s*Camera:\s+[^.]*\./i
+/** One `Assets: ….` mapping clause. Replaced when uploads change; never stacked. */
+const ASSETS_SENTENCE = /\s*Assets:\s+[^.]*\./i
+
+export type CameraAssetPurpose =
+  | 'first_frame'
+  | 'last_frame'
+  | 'reference_image'
+  | 'reference_video'
+  | 'reference_audio'
+
+export interface CameraAsset {
+  kind: Seedance2RefKind
+  purpose: CameraAssetPurpose
+}
+
+export interface ApplyCameraOptions {
+  /** Seedance 2.x understands `@Image N`. Other models get plain "uploaded …" mapping. */
+  refTokens?: boolean
+}
+
+const PURPOSE_LABEL: Record<CameraAssetPurpose, string> = {
+  first_frame: 'the first frame',
+  last_frame: 'the last frame',
+  reference_image: 'a subject or scene reference',
+  reference_video: 'an action and camera reference',
+  reference_audio: 'an audio reference',
+}
+
+const ASSET_ROLE_ORDER: readonly CameraAssetPurpose[] = [
+  'first_frame',
+  'last_frame',
+  'reference_image',
+  'reference_video',
+  'reference_audio',
+]
+
+function squeezePrompt(value: string): string {
+  return value.replace(/\s+/g, ' ').trim()
+}
+
+function assetKind(type: string, role: string): Seedance2RefKind {
+  if (type === 'video' || role === 'reference_video') return 'Video'
+  if (type === 'audio' || role === 'reference_audio') return 'Audio'
+  return 'Image'
+}
+
+/** Same order as Seedance `content[]`: first frame, last frame, then other images/videos/audio. */
+export function cameraAssetsFromSeedanceRefs(
+  refs: ReadonlyArray<{ type: string; role: string }>,
+): CameraAsset[] {
+  return ASSET_ROLE_ORDER.flatMap(role =>
+    refs
+      .filter(ref => ref.role === role)
+      .map(ref => ({ kind: assetKind(ref.type, ref.role), purpose: role })),
+  )
+}
+
+function cameraAssetsSentence(assets: readonly CameraAsset[], refTokens: boolean): string {
+  if (assets.length === 0) return ''
+  let imageN = 1
+  let videoN = 1
+  let audioN = 1
+  const parts = assets.map(asset => {
+    const role = PURPOSE_LABEL[asset.purpose]
+    if (!refTokens) {
+      return `the uploaded ${role.replace(/^the /, '').replace(/^an /, '')}`
+    }
+    const token = asset.kind === 'Video'
+      ? refToken('Video', videoN++)
+      : asset.kind === 'Audio'
+        ? refToken('Audio', audioN++)
+        : refToken('Image', imageN++)
+    return `${token} as ${role}`
+  })
+  return `Assets: ${parts.join('; ')}.`
+}
+
+export function stripCameraAssets(prompt: string): string {
+  return squeezePrompt(prompt.replace(ASSETS_SENTENCE, ' '))
+}
+
+export function applyCameraAssets(
+  prompt: string,
+  assets: readonly CameraAsset[] = [],
+  opts: ApplyCameraOptions = {},
+): string {
+  const sentence = cameraAssetsSentence(assets, opts.refTokens === true)
+  const stripped = stripCameraAssets(prompt)
+  if (!sentence) return stripped
+  if (CAMERA_SENTENCE.test(stripped)) {
+    return squeezePrompt(stripped.replace(CAMERA_SENTENCE, ` ${sentence}$&`))
+  }
+  if (!stripped) return sentence
+  return squeezePrompt(`${stripped} ${sentence}`)
+}
+
+export function applyCameraPhrase(
+  prompt: string,
+  phrase: string,
+  assets: readonly CameraAsset[] = [],
+  opts: ApplyCameraOptions = {},
+): string {
+  const sentence = `Camera: ${phrase}.`
+  const trimmed = stripCameraPhrase(prompt)
+  const withCamera = trimmed ? `${trimmed} ${sentence}` : sentence
+  return applyCameraAssets(withCamera, assets, opts)
+}
+
+export function stripCameraPhrase(prompt: string): string {
+  return squeezePrompt(prompt.replace(CAMERA_SENTENCE, ' '))
+}
+
 /** Validated moves that sit at a given arousal band (speed can shift a move — see camera-grammar.md). */
 export function cameraMovesFor(band: CameraIntensity): CameraMove[] {
   return CAMERA_VOCAB.filter(m => m.intensity === band)

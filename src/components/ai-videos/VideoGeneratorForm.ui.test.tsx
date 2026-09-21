@@ -43,7 +43,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     await waitFor(() => expect(toastMocks.error).toHaveBeenCalledWith('Image is too large. Maximum file size is 4 MB.'))
   })
 
-  it('does not render camera movement or prompt guide controls beside the prompt', () => {
+  it('does not restore the old camera combobox beside the prompt', () => {
     render(
       <VideoGeneratorForm
         onSubmit={vi.fn().mockResolvedValue(submitAccepted())}
@@ -54,6 +54,107 @@ describe('VideoGeneratorForm settings hierarchy', () => {
 
     expect(screen.queryByRole('combobox', { name: 'Insert a camera move' })).not.toBeInTheDocument()
     expect(screen.queryByText('Prompt guide ↗')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Static' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByRole('button', { name: 'Slow push-in' })).not.toBeInTheDocument()
+  })
+
+  it('reveals CAMERA_VOCAB shots when Camera is set to Move', async () => {
+    const user = userEvent.setup()
+    render(
+      <VideoGeneratorForm
+        onSubmit={vi.fn().mockResolvedValue(submitAccepted())}
+        isSubmitting={false}
+        availableSlots={2}
+      />,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Move' }))
+    expect(screen.getByRole('button', { name: 'Slow push-in' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Orbit clockwise' })).toBeInTheDocument()
+  })
+
+  it('writes the chosen shot into the prompt, and replaces it instead of stacking', async () => {
+    const user = userEvent.setup()
+    render(
+      <VideoGeneratorForm
+        onSubmit={vi.fn().mockResolvedValue(submitAccepted())}
+        isSubmitting={false}
+        availableSlots={2}
+      />,
+    )
+
+    const prompt = screen.getByRole('textbox', { name: 'Describe your video' })
+    await user.type(prompt, 'A chef plates a dish.')
+
+    await user.click(screen.getByRole('button', { name: 'Move' }))
+    await user.click(screen.getByRole('button', { name: 'Slow push-in' }))
+    expect(prompt).toHaveValue(
+      'A chef plates a dish. Camera: a slow, almost imperceptible push in toward the subject.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Orbit clockwise' }))
+    expect(prompt).toHaveValue(
+      'A chef plates a dish. Camera: orbit clockwise around the subject.',
+    )
+    expect((prompt as HTMLTextAreaElement).value.match(/Camera:/g)).toHaveLength(1)
+
+    await user.click(screen.getByRole('button', { name: 'Static' }))
+    expect(prompt).toHaveValue(
+      'A chef plates a dish. Camera: static locked-off shot, no camera movement.',
+    )
+  })
+
+  it('names uploaded first and last frames in the camera rewrite', async () => {
+    const user = userEvent.setup()
+    const onSubmit = vi.fn().mockResolvedValue(submitAccepted())
+    render(
+      <VideoGeneratorForm
+        onSubmit={onSubmit}
+        isSubmitting={false}
+        availableSlots={2}
+        prefillData={{
+          model: 'seedance-2-5',
+          prompt: 'A chef plates a dish.',
+          options: {
+            references: [
+              { type: 'image', url: 'https://storage.test/first.png', role: 'first_frame' },
+              { type: 'image', url: 'https://storage.test/last.png', role: 'last_frame' },
+            ],
+          },
+        }}
+      />,
+    )
+
+    const prompt = await screen.findByRole('textbox', { name: 'Describe your video' })
+    await user.click(screen.getByRole('button', { name: 'Move' }))
+    await user.click(screen.getByRole('button', { name: 'Orbit clockwise' }))
+    const mapped =
+      'A chef plates a dish. Assets: @Image 1 as the first frame; @Image 2 as the last frame. Camera: orbit clockwise around the subject.'
+    expect(prompt).toHaveValue(mapped)
+
+    await user.click(screen.getByRole('button', { name: /Generate 1 video/ }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ prompt: mapped }))
+  })
+
+  it('keeps freehand Camera text on Generate when the Camera control was never touched', async () => {
+    const user = userEvent.setup()
+    const onSubmit = vi.fn().mockResolvedValue(submitAccepted())
+    const freehand = 'A chef plates a dish. Camera: orbit clockwise around the subject.'
+    render(
+      <VideoGeneratorForm
+        onSubmit={onSubmit}
+        isSubmitting={false}
+        availableSlots={2}
+        prefillData={{ model: 'seedance-2-5', prompt: freehand, options: {} }}
+      />,
+    )
+
+    expect(screen.getByRole('button', { name: 'Static' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('textbox', { name: 'Describe your video' })).toHaveValue(freehand)
+
+    await user.click(screen.getByRole('button', { name: /Generate 1 video/ }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ prompt: freehand }))
+    expect(onSubmit.mock.calls[0]?.[0]?.prompt).not.toMatch(/static locked-off/i)
   })
 
   it('keeps primary choices visible and advanced choices collapsed by default', async () => {
