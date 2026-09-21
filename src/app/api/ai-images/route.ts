@@ -444,6 +444,7 @@ export async function POST(request: NextRequest) {
             .eq('id', row.id)
 
           let permanentUrl: string
+          let storagePath: string
 
           if (usesAspectRatio) {
             // GPT/Gemini path: shared base64 references → generate → upload.
@@ -473,8 +474,9 @@ export async function POST(request: NextRequest) {
             }
 
             const ext = contentType.includes('png') ? 'png' : 'jpg'
+            storagePath = `${user.id}/${row.id}.${ext}`
             permanentUrl = await uploadImageToStorage(
-              buffer, contentType, `${user.id}/${row.id}.${ext}`, serviceClient, STORAGE_BUCKET,
+              buffer, contentType, storagePath, serviceClient, STORAGE_BUCKET,
             )
           } else {
             // Seedream path: CDN URL → download → reupload
@@ -486,12 +488,13 @@ export async function POST(request: NextRequest) {
               refUrls.length > 0 ? refUrls : undefined,
               isPro ? SEEDREAM_PRO_MODEL : undefined,
             )
-            permanentUrl = await downloadAndReupload(tempUrl, `${user.id}/${row.id}.png`, serviceClient, STORAGE_BUCKET)
+            storagePath = `${user.id}/${row.id}.png`
+            permanentUrl = await downloadAndReupload(tempUrl, storagePath, serviceClient, STORAGE_BUCKET)
           }
 
           await serviceClient
             .from('ai_image_generations')
-            .update({ status: 'completed', image_url: permanentUrl })
+            .update({ status: 'completed', image_url: permanentUrl, storage_path: storagePath })
             .eq('id', row.id)
 
           return { id: row.id, status: 'completed' as const, image_url: permanentUrl }

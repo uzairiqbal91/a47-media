@@ -123,6 +123,7 @@ export interface AiImageGeneration {
   quality?: GptImage2Quality | null
   status: ImageStatus
   image_url?: string | null
+  storage_path?: string | null
   reference_image_url?: string | null
   batch_id?: string | null
   error_message?: string | null

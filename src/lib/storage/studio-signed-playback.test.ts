@@ -54,6 +54,14 @@ describe('path extraction', () => {
     expect(imageObjectPathForSign({ publisher_id: owner, image_url: url })).toBe(`${owner}/pic.png`)
   })
 
+  it('prefers a stored image storage_path over the public URL', () => {
+    expect(imageObjectPathForSign({
+      publisher_id: owner,
+      storage_path: `${owner}/stored.png`,
+      image_url: 'https://cdn.example/ignore.png',
+    })).toBe(`${owner}/stored.png`)
+  })
+
   it('refuses another user folder', () => {
     const url = 'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/someone-else/pic.png'
     expect(studioObjectPathFromPublicUrl(url, 'ai-generated-images', owner)).toBeNull()

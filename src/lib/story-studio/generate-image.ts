@@ -126,7 +126,7 @@ export async function generateStoryImage(input: GenerateStoryImageInput): Promis
 
     await serviceClient
       .from('ai_image_generations')
-      .update({ status: 'completed', image_url: imageUrl })
+      .update({ status: 'completed', image_url: imageUrl, storage_path: storagePath })
       .eq('id', row.id)
 
     return { rowId: row.id, imageUrl, storagePath }

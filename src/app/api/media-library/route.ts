@@ -47,7 +47,7 @@ export async function GET(request: NextRequest) {
 
   if (active.includes('image')) {
     add('image', 'image', (supabase.from('ai_image_generations' as never) as any)
-      .select('id,publisher_id,prompt,created_at,status,image_url,model,source,deleted_at')
+      .select('id,publisher_id,prompt,created_at,status,image_url,storage_path,model,source,deleted_at')
       .eq('publisher_id', user.id)
       .neq('status', 'failed')
       .is('deleted_at', null))

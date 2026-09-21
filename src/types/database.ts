@@ -2045,6 +2045,7 @@ export type Database = {
           error_message: string | null
           id: string
           image_url: string | null
+          storage_path: string | null
           model: string
           media_request_id: string | null
           negative_prompt: string | null
@@ -2064,6 +2065,7 @@ export type Database = {
           error_message?: string | null
           id?: string
           image_url?: string | null
+          storage_path?: string | null
           model?: string
           media_request_id?: string | null
           negative_prompt?: string | null
@@ -2083,6 +2085,7 @@ export type Database = {
           error_message?: string | null
           id?: string
           image_url?: string | null
+          storage_path?: string | null
           model?: string
           media_request_id?: string | null
           negative_prompt?: string | null

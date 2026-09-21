@@ -72,7 +72,7 @@ export async function persistSeedreamAiImageEditResult(params: {
   if (uploadError) throw new Error(`Edited image upload failed: ${uploadError.message}`)
   const imageUrl = params.client.storage.from(STORAGE_BUCKET).getPublicUrl(storagePath).data.publicUrl
   const { data: completed, error: completionError } = await params.client.from('ai_image_generations')
-    .update({ status: 'completed', image_url: imageUrl, updated_at: new Date().toISOString() })
+    .update({ status: 'completed', image_url: imageUrl, storage_path: storagePath, updated_at: new Date().toISOString() })
     .eq('id', params.editId)
     .eq('publisher_id', params.publisherId)
     .select('*')

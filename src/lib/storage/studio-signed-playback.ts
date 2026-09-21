@@ -40,8 +40,11 @@ export function videoObjectPathForSign(row: {
 
 export function imageObjectPathForSign(row: {
   publisher_id: string
+  storage_path?: string | null
   image_url?: string | null
 }): string | null {
+  const stored = row.storage_path?.trim()
+  if (stored && stored.split('/')[0] === row.publisher_id) return stored
   return studioObjectPathFromPublicUrl(row.image_url, AI_IMAGE_BUCKET, row.publisher_id)
 }
 
@@ -72,6 +75,7 @@ export async function withStudioVideoPlayback<T extends {
 
 export async function withStudioImagePlayback<T extends {
   publisher_id: string
+  storage_path?: string | null
   image_url?: string | null
 }>(
   service: SupabaseClient,
