@@ -10,22 +10,27 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 const startMock = vi.fn()
 const actorMock = vi.fn(() => ({ start: startMock }))
 const runGetMock = vi.fn()
+const waitForFinishMock = vi.fn()
+const abortMock = vi.fn()
 const listItemsMock = vi.fn()
 
 // `new ApifyClient(...)` — the mock must be constructible, so a real function, not an arrow.
 vi.mock('apify-client', () => ({
   ApifyClient: class {
     actor = actorMock
-    run = () => ({ get: runGetMock })
+    run = () => ({ get: runGetMock, waitForFinish: waitForFinishMock, abort: abortMock })
     dataset = () => ({ listItems: listItemsMock })
   },
 }))
 
 import {
   ACTORS,
+  COST_SETTLE_RECHECK_MS,
   MAX_CHARGE_USD,
   RUN_TIMEOUT_SECS,
   fetchRun,
+  runActorBounded,
+  runCostUsd,
   isApifyConfigured,
   normalizeInstagramProfileUrl,
   normalizeInstagramUsername,
@@ -190,6 +195,76 @@ describe('fetchRun', () => {
   it('returns null for a run Apify has never heard of', async () => {
     runGetMock.mockResolvedValue(undefined)
     expect(await fetchRun('forged')).toBeNull()
+  })
+})
+
+/**
+ * ENG-790 — a pay-per-event run's `usageTotalUsd` is still 0 the moment it settles; the total lands
+ * seconds later. The record's charged events and per-event prices are there at that moment, so the
+ * ledger reads the cost from them. `PPE_POST_RUN` is the shape of a `facebook_post_fetch` run
+ * (staging, 2026-09-21: four ledger rows at $0.000000 for a $0.005 run each).
+ */
+const PPE_POST_RUN = {
+  status: 'SUCCEEDED',
+  defaultDatasetId: 'ds-post',
+  usageTotalUsd: 0,
+  chargedEventCounts: { post: 1, 'actor-start': 1 },
+  pricingInfo: {
+    pricingModel: 'PAY_PER_EVENT',
+    pricingPerEvent: { actorChargeEvents: { post: { eventPriceUsd: 0.005 }, 'actor-start': { eventPriceUsd: 0.001 } } },
+  },
+}
+
+describe('runCostUsd — ENG-790', () => {
+  it('sums the charged events when the run total is still 0', () => {
+    expect(runCostUsd(PPE_POST_RUN)).toBeCloseTo(0.006, 6)
+  })
+
+  it('the run total wins when it is present — it also carries platform usage the events do not', () => {
+    expect(runCostUsd({ ...PPE_POST_RUN, usageTotalUsd: 0.18305 })).toBe(0.18305)
+  })
+
+  it('an event with no price is skipped, and a record with no pricing keeps the total it has', () => {
+    expect(runCostUsd({ ...PPE_POST_RUN, chargedEventCounts: { mystery: 3, post: 1 } })).toBeCloseTo(0.005, 6)
+    expect(runCostUsd({ usageTotalUsd: 0 })).toBe(0)
+    expect(runCostUsd({ usageTotalUsd: null })).toBeNull()
+    expect(runCostUsd(null)).toBeNull()
+  })
+})
+
+describe('runActorBounded — ENG-790 cost at settle', () => {
+  beforeEach(() => {
+    startMock.mockResolvedValue({ id: 'run-ppe', status: 'RUNNING' })
+  })
+
+  it('records the events-derived cost, with no second read, when the events are on the record', async () => {
+    waitForFinishMock.mockResolvedValue(PPE_POST_RUN)
+    const run = await runActorBounded('some/actor', {}, { timeoutSecs: 30, waitMs: 30_000 })
+    expect(run.costUsd).toBeCloseTo(0.006, 6)
+    expect(run.status).toBe('SUCCEEDED')
+    expect(runGetMock).not.toHaveBeenCalled()
+  })
+
+  it('re-reads a pay-per-event run once, after a short delay, when neither the total nor the events have landed', async () => {
+    vi.useFakeTimers()
+    try {
+      waitForFinishMock.mockResolvedValue({ ...PPE_POST_RUN, chargedEventCounts: {} })
+      runGetMock.mockResolvedValue({ ...PPE_POST_RUN, usageTotalUsd: 0.0061 })
+      const pending = runActorBounded('some/actor', {}, { timeoutSecs: 30, waitMs: 30_000 })
+      await vi.advanceTimersByTimeAsync(COST_SETTLE_RECHECK_MS)
+      const run = await pending
+      expect(run.costUsd).toBe(0.0061)
+      expect(runGetMock).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not wait on a run that is not pay-per-event', async () => {
+    waitForFinishMock.mockResolvedValue({ status: 'SUCCEEDED', defaultDatasetId: 'ds', usageTotalUsd: 0, pricingInfo: { pricingModel: 'FREE' } })
+    const run = await runActorBounded('some/actor', {}, { timeoutSecs: 30, waitMs: 30_000 })
+    expect(run.costUsd).toBe(0)
+    expect(runGetMock).not.toHaveBeenCalled()
   })
 })
 

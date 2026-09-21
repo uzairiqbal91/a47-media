@@ -245,7 +245,9 @@ export async function fetchRun(externalRunId: string): Promise<FetchedRun | null
   return {
     status: run.status,
     defaultDatasetId: run.defaultDatasetId ?? null,
-    usageTotalUsd: run.usageTotalUsd ?? null,
+    // ENG-790 — the same reading the bounded runner uses: a pay-per-event total of 0 at settle is
+    // summed from the charged events rather than recorded as free.
+    usageTotalUsd: runCostUsd(run),
   }
 }
 
@@ -267,7 +269,11 @@ export const SINGLE_POST_MAX_CHARGE_USD = 0.05
 export interface BoundedRunResult {
   status: string
   datasetId: string | null
-  /** What Apify says the run actually cost. Recorded, never assumed from a constant. */
+  /**
+   * What Apify says the run actually cost. Recorded, never assumed from a constant. See
+   * {@link runCostUsd}: for a pay-per-event actor the run's own total is still 0 the moment it
+   * settles, so this is summed from the charged events instead.
+   */
   costUsd: number | null
   runId: string
   /**
@@ -284,6 +290,63 @@ export interface BoundedRunResult {
  * then reads a null dataset id as a failure.
  */
 const NON_TERMINAL_RUN_STATUSES = new Set(['READY', 'RUNNING', 'TIMING-OUT', 'ABORTING'])
+
+/** The slice of an Apify run record {@link runCostUsd} reads. Every field is optional on the wire. */
+export interface RunCostRecord {
+  usageTotalUsd?: number | null
+  chargedEventCounts?: Record<string, number> | null
+  pricingInfo?: {
+    pricingModel?: string
+    pricingPerEvent?: { actorChargeEvents?: Record<string, { eventPriceUsd?: number }> }
+  } | null
+}
+
+/**
+ * ENG-790 — what a run cost, read the moment it settles.
+ *
+ * `usageTotalUsd` is what the ledger recorded, and for a PAY_PER_EVENT actor it is still **0** when
+ * the run reaches a terminal status: the total lands seconds later, after the poll has returned.
+ * Every posts-scraper, tweet-scraper and Instagram resolve therefore wrote `$0.000000` to the
+ * workspace ledger (staging, 2026-09-21: 4 of 4 `facebook_post_fetch` rows, real cost $0.005 each).
+ * The run record carries the charged events and the actor's price per event at that same moment,
+ * so the cost is summed from those when the total is not yet there. The total wins when it is
+ * present because it also carries platform usage the events do not (a video download settled at
+ * $0.183 against $0.183 of events; a start-fee actor bills per GB of memory as extra start events).
+ */
+export function runCostUsd(run: RunCostRecord | null | undefined): number | null {
+  if (!run) return null
+  const total = typeof run.usageTotalUsd === 'number' && Number.isFinite(run.usageTotalUsd) ? run.usageTotalUsd : null
+  if (total !== null && total > 0) return total
+  const prices = run.pricingInfo?.pricingPerEvent?.actorChargeEvents
+  const counts = run.chargedEventCounts
+  if (!prices || !counts) return total
+  let sum = 0
+  for (const [event, count] of Object.entries(counts)) {
+    const price = prices[event]?.eventPriceUsd
+    if (typeof price !== 'number' || typeof count !== 'number' || !Number.isFinite(price) || !Number.isFinite(count)) continue
+    sum += price * count
+  }
+  return sum > 0 ? sum : total
+}
+
+/**
+ * ENG-790 — how long to wait before re-reading a settled pay-per-event run whose charged events
+ * have not landed either. One re-read, only on that branch, so a run whose events ARE on the record
+ * (the common case) pays nothing for it.
+ */
+export const COST_SETTLE_RECHECK_MS = 1_500
+
+async function settledCostUsd(
+  run: RunCostRecord,
+  reread: () => Promise<RunCostRecord | null | undefined>,
+): Promise<number | null> {
+  const first = runCostUsd(run)
+  if (first !== null && first > 0) return first
+  if (run.pricingInfo?.pricingModel !== 'PAY_PER_EVENT') return first
+  await new Promise((resolve) => setTimeout(resolve, COST_SETTLE_RECHECK_MS))
+  const again = await reread().catch(() => undefined)
+  return again ? runCostUsd(again) ?? first : first
+}
 
 /**
  * Start an actor and wait for it with a HARD deadline, aborting the run if the deadline passes.
@@ -337,7 +400,7 @@ export async function runActorBounded(
         return {
           status: settled.status,
           datasetId: settled.defaultDatasetId ?? null,
-          costUsd: settled.usageTotalUsd ?? null,
+          costUsd: await settledCostUsd(settled, () => runClient.get()),
           runId: started.id,
           indeterminate: settled.status !== 'SUCCEEDED',
         }
@@ -345,7 +408,7 @@ export async function runActorBounded(
       return {
         status: settled?.status ?? 'UNKNOWN',
         datasetId: settled?.defaultDatasetId ?? null,
-        costUsd: settled?.usageTotalUsd ?? null,
+        costUsd: runCostUsd(settled),
         runId: started.id,
         indeterminate: true,
       }
@@ -357,7 +420,7 @@ export async function runActorBounded(
   return {
     status: run.status,
     datasetId: run.defaultDatasetId ?? null,
-    costUsd: run.usageTotalUsd ?? null,
+    costUsd: await settledCostUsd(run, () => runClient.get()),
     runId: started.id,
   }
 }
