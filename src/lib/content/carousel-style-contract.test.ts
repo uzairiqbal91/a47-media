@@ -436,3 +436,39 @@ describe('ENG-427 — requested counts above the preset ceiling', () => {
     expect(readCarouselStyleContractFromCopy({ style_contract: contract })).toEqual(contract)
   })
 })
+
+describe('ENG-785 — a reference SET is a seed: the requested count wins, always by role', () => {
+  const fiveSlideSet = {
+    selectedReferenceAssetIds: ['cover', 'c1', 'c2', 'c3', 'ending'],
+    selectedReferenceSlideCount: 5,
+    selectedReferenceComplete: true,
+    selectedReferenceKind: 'reference_set',
+  }
+
+  it.each([3, 7, 10])('gives the operator %i slides from a five-slide set', (requested) => {
+    expect(resolveCarouselStyleContract({ ...fiveSlideSet, requestedSlideCount: requested })).toMatchObject({
+      slideCount: requested,
+      selectedReferenceCount: 5,
+      fidelityMode: 'brand_adapted',
+      countMismatch: true,
+      exactPositionMapping: false,
+      reasonCode: 'single_image_seed_adapted',
+      warning: expect.stringContaining('rotate through the set'),
+    })
+  })
+
+  it('even when the counts agree it stays a role mapping, never position-for-position', () => {
+    expect(resolveCarouselStyleContract({ ...fiveSlideSet, requestedSlideCount: 5 })).toMatchObject({
+      slideCount: 5,
+      fidelityMode: 'brand_adapted',
+      countMismatch: false,
+      exactPositionMapping: false,
+      reasonCode: 'single_image_seed_adapted',
+    })
+  })
+
+  it('a preset default against a set is still the preset', () => {
+    expect(resolveCarouselStyleContract({ ...fiveSlideSet, requestedSlideCount: 7, requestedSlideCountSource: 'format_preset' }))
+      .toMatchObject({ slideCount: 7, reasonCode: 'single_image_seed_adapted' })
+  })
+})

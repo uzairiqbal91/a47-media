@@ -462,6 +462,19 @@ ${brand.lensMarkdown}`)
         const declaredSlides = vi.style_reference_slide_count ?? availableSlides
         if (vi.style_reference_kind === 'single_image_seed') {
           viLines.push('- Selected style: one-image design seed; match one classified slide and derive the remaining carousel layouts')
+        } else if (vi.style_reference_kind === 'reference_set') {
+          // ENG-785 — a named set: Cover / Ending where the person set them, every other slide is
+          // middle content the renderer rotates through; the requested slide count wins.
+          const roles = vi.style_reference_assignments ?? []
+          const contentCount = roles.filter((role) => role.slide_class === 'content').length
+          const hasCover = roles.some((role) => role.slide_class === 'cover')
+          const hasEnding = roles.some((role) => role.slide_class === 'closing')
+          const name = vi.style_reference_set_name?.trim() ? ` "${cap(vi.style_reference_set_name, 80)}"` : ''
+          viLines.push(
+            `- Selected style: reference set${name} — ${availableSlides} slide${availableSlides === 1 ? '' : 's'} `
+            + `(${hasCover ? 'cover' : 'no cover, brand-safe fallback'}; ${contentCount} content slide${contentCount === 1 ? '' : 's'} rotated through the middle; `
+            + `${hasEnding ? 'ending' : 'no ending, brand-safe fallback'}); the requested slide count decides how many slides are generated`,
+          )
         } else {
           const completeness = vi.style_reference_complete === false
             ? `partial (${availableSlides} of ${declaredSlides} slides available)`

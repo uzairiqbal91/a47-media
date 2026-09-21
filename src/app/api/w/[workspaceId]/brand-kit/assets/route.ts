@@ -9,6 +9,16 @@ import {
 import { BRAND_KIT_BUCKET, persistAsset } from '@/lib/ingest/mirror-images'
 import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
 import { dropStyleReferences, restoreVisualIdentity, roleLabel, StyleReferenceConflictError } from '@/lib/ingest/style-reference-roles'
+import {
+  appendReferenceSetItem,
+  deriveReferenceSetSelection,
+  isUuid,
+  loadReferenceSet,
+  loadReferenceSets,
+  loadUsableByAssetId,
+  MAX_REFERENCE_SET_SLIDES,
+  ReferenceSetError,
+} from '@/lib/brand/reference-sets'
 import { MAX_AVATAR_SIZE, ALLOWED_AVATAR_TYPES } from '@/types/brand-kit'
 
 /**
@@ -126,7 +136,7 @@ export async function GET(
   // feed is its first ten, and the source rows below are grouped from it. Before this the source
   // list was derived from a newest-120 page of PICTURES, so a handle whose pictures had aged out
   // of the page had no row at all — "121 images from 3 sources" over 477 pictures from 8 reads.
-  const [runsRead, assetsRead, kitResult] = await Promise.all([
+  const [runsRead, assetsRead, kitResult, referenceSets] = await Promise.all([
     readAllRows<RunRow>(
       (from, to) =>
         client
@@ -158,7 +168,13 @@ export async function GET(
       .select('visual_identity')
       .eq('client_workspace_id', workspaceId)
       .maybeSingle(),
+    // ENG-785 — the workspace's reference SETS (named, ordered, with roles), for the set cards.
+    loadReferenceSets(client, workspaceId).catch((error: Error) => ({ error: error.message })),
   ])
+  if ('error' in referenceSets) {
+    console.error('[brand-kit/assets] failed to load reference sets:', referenceSets.error)
+    return NextResponse.json({ error: 'Failed to load brand assets' }, { status: 500 })
+  }
   if ('error' in runsRead || 'error' in assetsRead || kitResult.error) {
     const message =
       ('error' in runsRead && runsRead.error) ||
@@ -401,6 +417,7 @@ export async function GET(
     visualIdentity,
     sources: sourceList,
     uploads,
+    referenceSets,
     // ENG-772 — true when the workspace holds more pictures than one response carries
     // (`MAX_GALLERY_ASSETS`); the screen says so rather than presenting a page as the whole.
     truncated,
@@ -448,6 +465,13 @@ export async function POST(
     const requestedKind = formData.get('kind')
     const kind = requestedKind === 'logo' ? 'logo' : 'image'
     if (!file) return NextResponse.json({ error: 'No file provided' }, { status: 400 })
+    // ENG-785 — a file uploaded INTO a set joins it as it lands (appended last). The set is made
+    // first, then each file is sent with its id, so a failed file leaves a hole, not a broken set.
+    const requestedSetId = formData.get('set_id')
+    const setId = typeof requestedSetId === 'string' && requestedSetId.length > 0 ? requestedSetId : null
+    if (setId !== null && (!isUuid(setId) || kind !== 'image')) {
+      return NextResponse.json({ error: 'set_id must be the id of a reference set, and a logo cannot join one' }, { status: 400 })
+    }
 
     if (file.size > MAX_AVATAR_SIZE) {
       return NextResponse.json({ error: 'File must be under 10MB' }, { status: 400 })
@@ -499,6 +523,12 @@ export async function POST(
       return NextResponse.json({ error: 'Failed to prepare brand kit' }, { status: 500 })
     }
 
+    // A set that is not this workspace's is "not found" BEFORE the bytes are stored, so a bad id
+    // never leaves a loose picture behind that the person meant to be a slide.
+    if (setId && !(await loadReferenceSet(client, workspaceId, setId))) {
+      return NextResponse.json({ error: 'Set not found' }, { status: 404 })
+    }
+
     // Content-addressed, workspace-keyed path (NEVER user-keyed — see the {userId} trap in
     // mirror-images.ts). Re-uploading the same file is one asset (sha1 dedup in persistAsset).
     const sha1 = createHash('sha1').update(buffer).digest('hex')
@@ -514,6 +544,7 @@ export async function POST(
 
     // One write path into brand_kit_assets — reuse the scrape's persister (sha1-dup `23505` swallow +
     // the CDN-signature guard). `ingestRunId: null` + empty sourceUrl mark it as an upload.
+    let persistedId: string | null = null
     try {
       // A workspace has one active primary logo. Archive previous logos instead of turning them
       // into generic image references; an old publisher mark must never leak into Seedream style
@@ -537,6 +568,7 @@ export async function POST(
         },
         { storagePath, sha1, sourceUrl: '' },
       )
+      persistedId = persisted.id
       // Content-addressed dedupe may resolve an asset previously uploaded as a generic image.
       // Explicitly promote that row so the carousel renderer's `kind = logo` lookup can find it.
       if (kind === 'logo') {
@@ -559,12 +591,26 @@ export async function POST(
       return NextResponse.json({ error: 'Failed to save image' }, { status: 500 })
     }
 
+    // ENG-785 — join the set. The picture is stored either way; a failure here is reported as one
+    // (the screen re-tries the join), never as a lost upload.
+    if (setId && persistedId) {
+      try {
+        await appendReferenceSetItem(client, workspaceId, setId, persistedId)
+      } catch (setError) {
+        if (setError instanceof ReferenceSetError) {
+          return NextResponse.json({ error: setError.message, asset_id: persistedId }, { status: setError.status })
+        }
+        console.error('[brand-kit/assets] upload stored but could not join the set:', (setError as Error).message)
+        return NextResponse.json({ error: 'The picture was saved but could not join the set', asset_id: persistedId }, { status: 500 })
+      }
+    }
+
     // #345: score this reference for text density (best-effort) so a text-heavy upload is kept out
     // of Seedream conditioning. Resolved by content address (brand kit + sha1) since persist has no
     // return. Never blocks the upload — an unscored asset fails open (still usable).
     if (kind === 'image') await scoreUploadedBrandAsset(client, { brandKitId, sha1 })
 
-    return NextResponse.json({ success: true, kind })
+    return NextResponse.json({ success: true, kind, asset_id: persistedId, ...(setId ? { set_id: setId } : {}) })
   } catch (error) {
     console.error('Error in POST /api/w/[workspaceId]/brand-kit/assets:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
@@ -980,6 +1026,87 @@ export async function PATCH(
     const { client } = actor
 
     const body = await request.json().catch(() => ({}))
+
+    // ─── ENG-785: a SET is the chosen style ───
+    //
+    // The caller names the set; the server derives everything else from the set's rows (enabled
+    // slides in position order, Cover / Ending where set, `content` for the rest) — never from
+    // request fields. The database re-derives the same on every later write of the kit
+    // (migration 20260922_01), so what is stored here is what every later read finds.
+    if (body?.style_reference_set_id !== undefined) {
+      const setId = body.style_reference_set_id
+      if (!isUuid(setId)) {
+        return NextResponse.json({ error: 'style_reference_set_id must be the id of a reference set' }, { status: 400 })
+      }
+      const set = await loadReferenceSet(client, workspaceId, setId)
+      if (!set) return NextResponse.json({ error: 'Set not found' }, { status: 404 })
+      const usable = await loadUsableByAssetId(client, workspaceId, set.items.map((item) => item.assetId))
+      const selection = deriveReferenceSetSelection(set, usable)
+      if (selection.assetIds.length === 0) {
+        return NextResponse.json(
+          { error: 'This set has no slide that can be a style — switch at least one on' },
+          { status: 400 },
+        )
+      }
+      if (selection.assetIds.length > MAX_REFERENCE_SET_SLIDES) {
+        return NextResponse.json(
+          { error: `A style can use at most ${MAX_REFERENCE_SET_SLIDES} slides — switch some off` },
+          { status: 400 },
+        )
+      }
+      const { data: kit, error: kitError } = await client
+        .from('brand_kits')
+        .select('id, visual_identity')
+        .eq('client_workspace_id', workspaceId)
+        .maybeSingle()
+      if (kitError || !kit) {
+        return NextResponse.json({ error: 'Brand kit not found' }, { status: 404 })
+      }
+      const currentIdentity =
+        (kit as { visual_identity?: Record<string, unknown> | null }).visual_identity ?? {}
+      const {
+        carousel_style_profile: _staleProfile,
+        style_reference_assignments: _staleAssignments,
+        ...identityWithoutProfile
+      } = currentIdentity
+      const { data: storedRows, error: updateError } = await client
+        .from('brand_kits')
+        .update({
+          visual_identity: {
+            ...identityWithoutProfile,
+            style_reference_asset_ids: selection.assetIds,
+            style_reference_slide_count: selection.slideCount,
+            style_reference_complete: true,
+            style_reference_kind: 'reference_set',
+            style_reference_assignments: selection.assignments,
+            style_reference_set_id: set.id,
+            style_reference_set_name: set.name,
+          },
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', (kit as { id: string }).id)
+        .select('visual_identity')
+      if (updateError) {
+        return NextResponse.json({ error: 'Failed to save style references' }, { status: 500 })
+      }
+      const stored = ((storedRows ?? []) as Array<{ visual_identity?: Record<string, unknown> | null }>)[0]?.visual_identity ?? {}
+      const storedIds = Array.isArray(stored.style_reference_asset_ids) ? (stored.style_reference_asset_ids as string[]) : []
+      const switchedOffNow = selection.assetIds.filter((id) => !storedIds.includes(id))
+      return NextResponse.json({
+        success: true,
+        ...(switchedOffNow.length > 0 ? { switched_off_asset_ids: switchedOffNow } : {}),
+        style_reference_asset_ids: storedIds,
+        style_reference_slide_count: stored.style_reference_slide_count ?? null,
+        style_reference_complete: stored.style_reference_complete ?? false,
+        style_reference_kind: stored.style_reference_kind ?? null,
+        style_reference_assignments: stored.style_reference_assignments ?? [],
+        style_reference_set_id: stored.style_reference_set_id ?? null,
+        style_reference_set_name: stored.style_reference_set_name ?? null,
+        // Cover / Ending are optional: the screen warns, the renderer falls back brand-safe.
+        missing_roles: selection.missingRoles,
+      })
+    }
+
     if (Array.isArray(body?.style_reference_asset_ids)) {
       const requestedIds: string[] = Array.from(
         new Set<string>(
@@ -1108,9 +1235,12 @@ export async function PATCH(
         (kit as { visual_identity?: Record<string, unknown> | null }).visual_identity ?? {}
       // A profile describes ONE selected carousel. Never carry its geometry across a new selection;
       // the next render will analyze and cache the newly selected references.
+      // ENG-785 — a set-backed selection's keys go with it: a flat selection is not a set.
       const {
         carousel_style_profile: _staleProfile,
         style_reference_assignments: _staleAssignments,
+        style_reference_set_id: _staleSetId,
+        style_reference_set_name: _staleSetName,
         ...identityWithoutProfile
       } = currentIdentity
       // ENG-705 — the eye was checked above, but the background scorer could switch one of these

@@ -104,11 +104,14 @@ interface VisualIdentity {
   style_reference_asset_ids?: string[]
   style_reference_slide_count?: number
   style_reference_complete?: boolean
-  style_reference_kind?: 'single_image_seed' | 'multi_seed_set' | 'complete_carousel' | 'partial_carousel'
+  style_reference_kind?: 'single_image_seed' | 'multi_seed_set' | 'reference_set' | 'complete_carousel' | 'partial_carousel'
   style_reference_assignments?: Array<{
     asset_id: string
     slide_class: 'cover' | 'content' | 'closing'
   }>
+  /** ENG-785 — the set a `reference_set` selection is derived from. */
+  style_reference_set_id?: string
+  style_reference_set_name?: string
   carousel_style_profile?: TextFreeSlideProfileLike & {
     layoutAnalysisVersion?: number
     referenceAnalysis?: { slides?: Array<{ components?: unknown[] }> }

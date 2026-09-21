@@ -188,6 +188,8 @@ describe('GET brand-kit assets', () => {
       visualIdentity: null,
       sources: [],
       uploads: { assetIds: [] },
+      // ENG-785 — the workspace's reference sets ride along; none yet.
+      referenceSets: [],
       truncated: false,
     })
     expect(createSignedUrls).not.toHaveBeenCalled() // no assets -> no signing round-trip

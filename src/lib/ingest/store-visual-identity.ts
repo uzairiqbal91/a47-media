@@ -78,6 +78,8 @@ export async function storeVisualIdentityFromIngest(
           style_reference_complete?: unknown
           style_reference_kind?: unknown
           style_reference_assignments?: unknown
+          style_reference_set_id?: unknown
+          style_reference_set_name?: unknown
           carousel_style_profile?: unknown
           website_signal?: unknown
         } | null
@@ -91,6 +93,10 @@ export async function storeVisualIdentityFromIngest(
     // role dropdowns blank after every scrape while the ids and kind survived (seen on prod
     // 2026-09-16: `multi_seed_set` with no assignments).
     const selectedAssignments = currentVisualIdentity?.style_reference_assignments
+    // ENG-785 — a set-backed selection is re-derived by the database from its set id; drop the id
+    // here and a re-scrape would turn the set selection into a flat list.
+    const selectedSetId = currentVisualIdentity?.style_reference_set_id
+    const selectedSetName = currentVisualIdentity?.style_reference_set_name
     const selectedProfile = currentVisualIdentity?.carousel_style_profile
     const websiteSignal = currentVisualIdentity?.website_signal
     const refreshedIdentity = {
@@ -113,6 +119,8 @@ export async function storeVisualIdentityFromIngest(
           ...(Array.isArray(selectedAssignments)
             ? { style_reference_assignments: selectedAssignments }
             : {}),
+          ...(typeof selectedSetId === 'string' ? { style_reference_set_id: selectedSetId } : {}),
+          ...(typeof selectedSetName === 'string' ? { style_reference_set_name: selectedSetName } : {}),
           ...(selectedProfile ? { carousel_style_profile: selectedProfile } : {}),
         }
       : refreshedIdentity
