@@ -321,31 +321,10 @@ export async function resolveWorkspaceBrandVoice(
     if (!voiceSlug) return null
     return voiceSource === 'voice_samples'
       ? await resolveStudioCatalogueVoice(voiceSlug, client)
-      : await resolveVideoCatalogueVoice(voiceSlug, client)
+      : null
   } catch {
     return null
   }
-}
-
-/**
- * The ElevenLabs narration list the video pipeline was built on (`video_voices`).
- *
- * Still resolved because every voice stored before ENG-481 PR 2 named this catalogue, and three of
- * its voices exist nowhere else. It is no longer what the picker OFFERS: only one of its four rows
- * has a sample anyone can play.
- */
-async function resolveVideoCatalogueVoice(
-  slug: string,
-  client: SupabaseClient,
-): Promise<VoiceConfig | null> {
-  const { data } = await client
-    .from('video_voices')
-    .select('elevenlabs_voice_id')
-    .eq('slug', slug)
-    .eq('status', 'active')
-    .maybeSingle()
-  const voiceId = (data as { elevenlabs_voice_id?: string | null } | null)?.elevenlabs_voice_id
-  return voiceId ? { type: 'elevenlabs', voiceId } : null
 }
 
 /**
@@ -371,7 +350,7 @@ async function resolveVideoCatalogueVoice(
  * happily, show as "in use", and resolve to null — every piece falling back to the house narrator
  * with nothing reporting it.
  */
-export const RESOLVABLE_VOICE_PROVIDERS = ['dashscope', 'elevenlabs'] as const
+export const RESOLVABLE_VOICE_PROVIDERS = ['dashscope'] as const
 
 async function resolveStudioCatalogueVoice(
   slug: string,
@@ -385,7 +364,6 @@ async function resolveStudioCatalogueVoice(
   const row = data as { voice_id?: string | null; provider?: string | null } | null
   const voiceId = row?.voice_id
   if (!voiceId) return null
-  if (row?.provider === 'elevenlabs') return { type: 'elevenlabs', voiceId }
   if (row?.provider === 'dashscope') return { type: 'stock', voiceId: voiceId as QwenTTSVoice }
   // Anything else is a provider this function has not learned to shape. Null, not a guess: the
   // write gate admits only RESOLVABLE_VOICE_PROVIDERS, so reaching here means the catalogue grew

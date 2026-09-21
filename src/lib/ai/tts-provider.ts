@@ -8,7 +8,6 @@
 
 import type { QwenTTSVoice } from './dashscope-tts'
 import { DashScopeProvider, getDashScopeVoiceCloneAdapter } from './dashscope-tts'
-import { ElevenLabsProvider } from './elevenlabs-tts'
 import { IlmuProvider } from './ilmu-tts'
 import { isValidVoiceForModel, ILMU_TTS_MODEL } from './ai-voice-models'
 import {
@@ -31,7 +30,6 @@ export type VoiceConfig =
   | { type: 'stock'; voiceId: QwenTTSVoice }
   | { type: 'design'; dashscopeVoiceId: string; model?: string }
   | VoiceCloneConfig
-  | { type: 'elevenlabs'; voiceId: string }
   | { type: 'ilmu'; voiceId: string }
 
 /**
@@ -89,7 +87,6 @@ export interface TTSProvider {
 // ============================================
 
 let dashScopeProviderInstance: TTSProvider | undefined
-let elevenLabsProviderInstance: TTSProvider | undefined
 let ilmuProviderInstance: TTSProvider | undefined
 
 /**
@@ -97,13 +94,6 @@ let ilmuProviderInstance: TTSProvider | undefined
  * Lazily instantiates providers on first use.
  */
 export function getProvider(config: VoiceConfig): TTSProvider {
-  if (config.type === 'elevenlabs') {
-    if (!elevenLabsProviderInstance) {
-      elevenLabsProviderInstance = new ElevenLabsProvider()
-    }
-    return elevenLabsProviderInstance
-  }
-
   if (config.type === 'ilmu') {
     // Refused HERE, before any vendor spend. `getProviderName` also refuses an
     // 'ilmu' config, but it is called at the END of the shared audio pipeline —
@@ -164,8 +154,6 @@ export function getVoiceIdFromConfig(config: VoiceConfig): string {
       return config.dashscopeVoiceId
     case 'clone':
       return `clone:${config.dashscopeVoiceId}`
-    case 'elevenlabs':
-      return config.voiceId
     case 'ilmu':
       return config.voiceId
     default:
@@ -185,10 +173,8 @@ export function getVoiceIdFromConfig(config: VoiceConfig): string {
  * does for the same config, and turns a future silent mislabel into an obvious
  * one-line fix (widen this union and `AudioFileMetadata.provider` together).
  */
-export function getProviderName(config: VoiceConfig): 'dashscope' | 'elevenlabs' {
+export function getProviderName(config: VoiceConfig): 'dashscope' {
   switch (config.type) {
-    case 'elevenlabs':
-      return 'elevenlabs'
     case 'stock':
     case 'design':
     case 'clone':
@@ -204,9 +190,7 @@ export function getProviderName(config: VoiceConfig): 'dashscope' | 'elevenlabs'
 // VOICE CONFIG VALIDATION
 // ============================================
 
-const VALID_VOICE_CONFIG_TYPES = ['stock', 'design', 'clone', 'elevenlabs', 'ilmu'] as const
-// ElevenLabs voice IDs are 20-char alphanumeric strings
-const ELEVENLABS_VOICE_ID_PATTERN = /^[a-zA-Z0-9]{15,30}$/
+const VALID_VOICE_CONFIG_TYPES = ['stock', 'design', 'clone', 'ilmu'] as const
 
 /**
  * Validate a VoiceConfig from an untrusted source (request body).
@@ -221,15 +205,6 @@ export function validateVoiceConfig(config: unknown): string | null {
 
   if (!c.type || !VALID_VOICE_CONFIG_TYPES.includes(c.type as typeof VALID_VOICE_CONFIG_TYPES[number])) {
     return `Invalid voice config type: ${String(c.type)}. Must be one of: ${VALID_VOICE_CONFIG_TYPES.join(', ')}`
-  }
-
-  if (c.type === 'elevenlabs') {
-    if (!c.voiceId || typeof c.voiceId !== 'string') {
-      return 'ElevenLabs voice config must include a voiceId string'
-    }
-    if (!ELEVENLABS_VOICE_ID_PATTERN.test(c.voiceId)) {
-      return 'Invalid ElevenLabs voice ID format'
-    }
   }
 
   if (c.type === 'stock') {

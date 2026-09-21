@@ -90,26 +90,14 @@ async function readNarrationVoice(
   slug: string,
   source: VoiceSource,
 ): Promise<BrandSoundSummary['narrationVoice']> {
-  // The slug alone does not say which catalogue holds it, and the two are independent. Reading
-  // the wrong one returns nothing, which the card renders as "no voice chosen" — telling the
-  // operator their voice is unset moments after they set it.
-  if (source === 'voice_samples') {
-    const { data } = await client
-      .from('voice_samples')
-      .select('slug, voice_label')
-      .eq('slug', slug)
-      .maybeSingle()
-    const row = data as { slug: string; voice_label: string } | null
-    return row ? { slug: row.slug, name: row.voice_label } : null
-  }
+  if (source !== 'voice_samples') return null
   const { data } = await client
-    .from('video_voices')
-    .select('slug, name')
+    .from('voice_samples')
+    .select('slug, voice_label')
     .eq('slug', slug)
-    .eq('status', 'active')
     .maybeSingle()
-  const row = data as { slug: string; name: string } | null
-  return row ? { slug: row.slug, name: row.name } : null
+  const row = data as { slug: string; voice_label: string } | null
+  return row ? { slug: row.slug, name: row.voice_label } : null
 }
 
 async function readClonedVoice(

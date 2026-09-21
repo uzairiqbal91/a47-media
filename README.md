@@ -206,7 +206,6 @@ TOS_BUCKET=
 
 # Retired legacy avatar integration — retained only until safe removal
 HEYGEN_API_KEY=
-ELEVENLABS_API_KEY=
 
 # Video workers (VPS)
 VIDEO_WORKER_URL=

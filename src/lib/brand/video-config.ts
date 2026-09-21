@@ -38,7 +38,7 @@ export type VideoQualityTier = (typeof VIDEO_QUALITY_TIERS)[number]
  * adds a `voice_samples` row named `liam`, every workspace reading a bare `liam` would silently
  * change voice. Storing the catalogue makes resolution a lookup rather than a search.
  */
-export const VOICE_SOURCES = ['video_voices', 'voice_samples'] as const
+export const VOICE_SOURCES = ['voice_samples'] as const
 export type VoiceSource = (typeof VOICE_SOURCES)[number]
 
 /**
@@ -46,7 +46,7 @@ export type VoiceSource = (typeof VOICE_SOURCES)[number]
  * `video_voices` slug, so absence is that catalogue and NOT "unknown" — a stored voice must keep
  * resolving after this ships.
  */
-export const LEGACY_VOICE_SOURCE: VoiceSource = 'video_voices'
+export const LEGACY_VOICE_SOURCE: VoiceSource = 'voice_samples'
 
 export interface VideoConfig {
   /** Which catalogue {@link voiceSlug} belongs to. Always resolved when `voiceSlug` is set,
@@ -96,17 +96,22 @@ export function resolveVideoConfig(raw: unknown): VideoConfig {
   const drop = (field: string, err: unknown) =>
     console.warn(`[video-config] dropping malformed "${field}" to native default:`, err)
 
+  let voiceSlug: string | null = null
   if (obj.voiceSlug != null) {
     const r = nonEmptyString.safeParse(obj.voiceSlug)
-    if (r.success) resolved.voiceSlug = r.data
+    if (r.success) voiceSlug = r.data
     else drop('voiceSlug', r.error)
   }
   // Read only beside a slug: a source without one names nothing, and letting it through would put
   // a value in the field that the serializer then drops, so a round trip would not be stable.
-  if (resolved.voiceSlug && obj.voiceSource != null) {
+  if (voiceSlug && obj.voiceSource != null) {
     const r = z.enum(VOICE_SOURCES).safeParse(obj.voiceSource)
-    if (r.success) resolved.voiceSource = r.data
-    else drop('voiceSource', r.error)
+    if (r.success) {
+      resolved.voiceSource = r.data
+      resolved.voiceSlug = voiceSlug
+    } else {
+      drop('voiceSource', r.error)
+    }
   }
 
   if (obj.visualStyle != null) {
@@ -145,11 +150,7 @@ export function serializeVideoConfig(config: Partial<VideoConfig>): Record<strin
   const out: Record<string, unknown> = {}
   if (config.voiceSlug) {
     out.voiceSlug = config.voiceSlug
-    // Only meaningful beside a slug, and only worth storing when it is not the legacy default —
-    // so an untouched row keeps serializing byte-identically.
-    if (config.voiceSource && config.voiceSource !== LEGACY_VOICE_SOURCE) {
-      out.voiceSource = config.voiceSource
-    }
+    out.voiceSource = 'voice_samples'
   }
   if (config.visualStyle) out.visualStyle = config.visualStyle
   // aspectRatio is stored only when it diverges from the vertical default.

@@ -570,16 +570,9 @@ async function resolveNarrationVoice(
   const brandVoice = await resolveWorkspaceBrandVoice(workspaceId, serviceClient)
   if (brandVoice) return brandVoice
 
-  // No brand voice chosen: the house default, exactly as before. Returning null here instead
-  // would render every existing client's video silent — the state most of them are in.
-  const { data: def } = await serviceClient
-    .from('video_voices')
-    .select('elevenlabs_voice_id')
-    .eq('status', 'active')
-    .eq('is_default', true)
-    .maybeSingle()
-  const id = (def as { elevenlabs_voice_id?: string } | null)?.elevenlabs_voice_id
-  return id ? { type: 'elevenlabs', voiceId: id } : null
+  // No brand voice chosen: use the supported house voice. Returning null here would render a
+  // paid scene silently after its generation has already been created.
+  return { type: 'stock', voiceId: 'Aiden' }
 }
 
 // ─── Reconcile (drain cron) ───

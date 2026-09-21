@@ -96,6 +96,3 @@ export { classifyArticleTopics } from './article-classifier'
 // TTS provider abstraction
 export { getProvider, getVoiceIdFromConfig, getProviderName, validateVoiceConfig } from './tts-provider'
 export type { TTSProvider, TTSOptions, VoiceConfig } from './tts-provider'
-
-// ElevenLabs TTS
-export { ElevenLabsProvider, prepareElevenLabsText } from './elevenlabs-tts'

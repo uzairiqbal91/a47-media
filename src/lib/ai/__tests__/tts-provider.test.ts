@@ -25,7 +25,6 @@ vi.mock('../dashscope-tts', () => ({
       : mockQwenAudioCloneSynthesis,
   }),
 }))
-vi.mock('../elevenlabs-tts', () => ({ ElevenLabsProvider: class {} }))
 vi.mock('../ilmu-tts', () => ({ IlmuProvider: class {} }))
 
 import { getProvider, getVoiceIdFromConfig } from '../tts-provider'

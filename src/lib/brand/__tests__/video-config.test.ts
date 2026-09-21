@@ -3,7 +3,6 @@ import {
   resolveVideoConfig,
   serializeVideoConfig,
   defaultVideoConfig,
-  LEGACY_VOICE_SOURCE,
   type VideoConfig,
 } from '../video-config'
 import { DEFAULT_ASPECT_RATIO } from '@/types/story-studio'
@@ -12,13 +11,14 @@ describe('resolveVideoConfig', () => {
   it('happy path: a fully-set config resolves every field verbatim', () => {
     const raw = {
       voiceSlug: 'ali',
+      voiceSource: 'voice_samples',
       visualStyle: 'anime',
       aspectRatio: '16:9',
       preferredModel: 'seedance-2-0',
       qualityTier: '1080p',
     }
     expect(resolveVideoConfig(raw)).toEqual<VideoConfig>({
-      voiceSource: 'video_voices',
+      voiceSource: 'voice_samples',
       voiceSlug: 'ali',
       visualStyle: 'anime',
       aspectRatio: '16:9',
@@ -47,7 +47,7 @@ describe('resolveVideoConfig', () => {
   })
 
   it('edge: partially-set (only voice) → other fields fall back to defaults', () => {
-    const r = resolveVideoConfig({ voiceSlug: 'aisha' })
+    const r = resolveVideoConfig({ voiceSlug: 'aisha', voiceSource: 'voice_samples' })
     expect(r.voiceSlug).toBe('aisha')
     expect(r.aspectRatio).toBe(DEFAULT_ASPECT_RATIO)
     expect(r.visualStyle).toBeNull()
@@ -107,6 +107,7 @@ describe('serializeVideoConfig', () => {
     })
     expect(out).toEqual({
       voiceSlug: 'ali',
+      voiceSource: 'voice_samples',
       visualStyle: 'anime',
       qualityTier: '720p',
     })
@@ -138,12 +139,12 @@ describe('serializeVideoConfig', () => {
  */
 describe('a field nothing on screen edits still survives the round trip', () => {
   it('keeps voiceSlug across resolve → serialize, alongside an edited sibling', () => {
-    const loaded = resolveVideoConfig({ voiceSlug: 'ali', aspectRatio: '9:16', visualStyle: 'cinematic' })
+    const loaded = resolveVideoConfig({ voiceSlug: 'ali', voiceSource: 'voice_samples', aspectRatio: '9:16', visualStyle: 'cinematic' })
     const afterAnEditElsewhere = { ...loaded, aspectRatio: '16:9' as const }
 
     const stored = serializeVideoConfig(afterAnEditElsewhere)
 
-    expect(stored).toMatchObject({ voiceSlug: 'ali', aspectRatio: '16:9', visualStyle: 'cinematic' })
+    expect(stored).toMatchObject({ voiceSlug: 'ali', voiceSource: 'voice_samples', aspectRatio: '16:9', visualStyle: 'cinematic' })
   })
 })
 
@@ -155,10 +156,11 @@ describe('a field nothing on screen edits still survives the round trip', () => 
  * client onto a different voice.
  */
 describe('which catalogue the stored voice came from', () => {
-  it('reads a row written before the catalogue was recorded as the legacy one', () => {
-    // The whole back-compatibility claim: every voice already in the database must keep resolving.
-    expect(resolveVideoConfig({ voiceSlug: 'liam' }).voiceSource).toBe(LEGACY_VOICE_SOURCE)
-    expect(LEGACY_VOICE_SOURCE).toBe('video_voices')
+  it('drops an unlabelled retired catalogue voice without dropping its sibling settings', () => {
+    expect(resolveVideoConfig({ voiceSlug: 'liam', visualStyle: 'anime' })).toMatchObject({
+      voiceSlug: null,
+      visualStyle: 'anime',
+    })
   })
 
   it('reads back a voice chosen from the studio catalogue', () => {
@@ -168,10 +170,9 @@ describe('which catalogue the stored voice came from', () => {
     })
   })
 
-  it('falls back to the legacy catalogue rather than dropping a voice it cannot label', () => {
+  it('drops a voice whose catalogue source is not active', () => {
     const config = resolveVideoConfig({ voiceSlug: 'liam', voiceSource: 'nonsense' })
-    expect(config.voiceSlug).toBe('liam')
-    expect(config.voiceSource).toBe(LEGACY_VOICE_SOURCE)
+    expect(config.voiceSlug).toBeNull()
   })
 
   it('ignores a source with no voice beside it, so a round trip is stable', () => {
@@ -182,12 +183,11 @@ describe('which catalogue the stored voice came from', () => {
     expect(resolveVideoConfig(serializeVideoConfig(resolved))).toEqual(resolved)
   })
 
-  it('stores the studio catalogue and leaves a legacy voice byte-identical', () => {
+  it('stores only the active studio catalogue', () => {
     expect(serializeVideoConfig({ voiceSlug: 'aiden', voiceSource: 'voice_samples' }))
       .toEqual({ voiceSlug: 'aiden', voiceSource: 'voice_samples' })
-    // An untouched legacy row must not GROW a field just because the code learned about sources.
-    expect(serializeVideoConfig({ voiceSlug: 'liam', voiceSource: 'video_voices' }))
-      .toEqual({ voiceSlug: 'liam' })
+    expect(serializeVideoConfig({ voiceSlug: 'liam', voiceSource: 'video_voices' as never }))
+      .toEqual({ voiceSlug: 'liam', voiceSource: 'voice_samples' })
   })
 
   it('round-trips a studio voice through save and reload', () => {
