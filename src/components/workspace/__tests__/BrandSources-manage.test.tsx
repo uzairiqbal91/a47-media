@@ -628,7 +628,7 @@ describe('references grouped by source (ENG-481 round 2)', () => {
     uploads: { assetIds: ['up-1'] },
   }
 
-  function mockGroupedFetch(options: { inSets?: number } = {}) {
+  function mockGroupedFetch(options: { inSets?: number; removed?: number; kept?: number; inStyle?: number } = {}) {
     const calls: Array<{ url: string; method: string; body?: unknown }> = []
     global.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       const method = init?.method ?? 'GET'
@@ -638,7 +638,7 @@ describe('references grouped by source (ENG-481 round 2)', () => {
         // The dry run and the real removal answer the same numbers — that is the point of asking
         // the same pass twice.
         return new Response(
-          JSON.stringify({ success: true, removed: 2, kept: 1, inSets: options.inSets ?? 0, storageFailures: 0, ...(parsed.dryRun ? { dryRun: true } : {}) }),
+          JSON.stringify({ success: true, removed: options.removed ?? 2, kept: options.kept ?? 1, inSets: options.inSets ?? 0, inStyle: options.inStyle ?? 0, storageFailures: 0, ...(parsed.dryRun ? { dryRun: true } : {}) }),
           { status: 200 },
         )
       }
@@ -736,6 +736,45 @@ describe('references grouped by source (ENG-481 round 2)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Remove all' }))
     })
     expect(screen.queryByText(/in a set will stay/)).toBeNull()
+  })
+
+  // ENG-804 — one button for the loose pile, with the server's count and a style warning.
+  it('"Clear old loose pictures" asks the server first, warns about the chosen style, then deletes', async () => {
+    const { calls } = mockGroupedFetch({ removed: 7, inStyle: 2 })
+    render(<BrandSources workspaceId={WS} />)
+    await waitFor(() => screen.getByTestId('clear-loose'))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Clear old loose pictures' }))
+    })
+    expect(calls.some((c) => c.method === 'DELETE' && JSON.stringify(c.body) === JSON.stringify({ loose: true, dryRun: true }))).toBe(true)
+    expect(screen.getByText(/Delete 7 old loose pictures\? Your sets, logo and Instagram accounts stay/)).toBeInTheDocument()
+    expect(screen.getByText(/2 of them are in your chosen style/)).toBeInTheDocument()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    })
+    await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && JSON.stringify(c.body) === JSON.stringify({ loose: true }))).toBe(true))
+    await waitFor(() => expect(vi.mocked(toast.success)).toHaveBeenCalledWith(expect.stringMatching(/Cleared 7 old pictures/)))
+  })
+
+  it('when there is nothing to clear or remove, says so and offers only Close', async () => {
+    mockGroupedFetch({ removed: 0, kept: 0, inSets: 12 })
+    render(<BrandSources workspaceId={WS} />)
+    await waitFor(() => screen.getByTestId('clear-loose'))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Clear old loose pictures' }))
+    })
+    expect(screen.getByText(/Nothing to clear/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    })
+    // ENG-807 leftover — "Remove all" with nothing to remove no longer asks "Remove 0 …?".
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Remove all' }))
+    })
+    expect(screen.getByText(/Nothing to remove here\./)).toBeInTheDocument()
+    expect(screen.getByText(/12 images in a set stay/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^remove$/i })).toBeNull()
   })
 
   it('"Remove all" on the uploads row sends the uploads flag', async () => {
