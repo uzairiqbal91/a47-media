@@ -60,7 +60,7 @@ export function LogoPlacementControl({ workspaceId, hasLogo }: { workspaceId: st
       setPlacement(stored)
       toast.success(
         stored
-          ? `New carousels and Graphics put the logo ${describeLogoPlacement(stored)}, ${stored.size}.`
+          ? `New carousels and Graphics put the logo in the ${describeLogoPlacement(stored)}, ${stored.size}.`
           : 'The logo follows the chosen style again.',
       )
     } catch (error) {
@@ -91,7 +91,7 @@ export function LogoPlacementControl({ workspaceId, hasLogo }: { workspaceId: st
       </div>
       <p className="font-sans text-xs text-muted-foreground">
         {placement
-          ? `Every new carousel slide and Graphic puts the logo ${describeLogoPlacement(placement)}, ${placement.size}.`
+          ? `Every new carousel slide and Graphic puts the logo in the ${describeLogoPlacement(placement)}, ${placement.size}.`
           : 'Now: the logo goes wherever the chosen style had its own logo. Pick a spot to fix it on every slide.'}
         {!hasLogo && ' Upload a logo above first; with no logo there is nothing to place.'}
       </p>
