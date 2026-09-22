@@ -275,9 +275,25 @@ function contentStageRecord(stage: CarouselContentStageRecord | undefined, conte
           pictures: stage.pictures,
           skipped_out_of_time: stage.skippedOutOfTime,
           elapsed_ms: stage.elapsedMs,
+          // ENG-806 — each picture's wall time, so a slow stage names its slow picture.
+          picture_ms: stage.pictureMs ?? null,
         }
       : null,
   }
+}
+
+/**
+ * ENG-806 — where one slide's time went, in wall-clock ms. `wait` is how long the slide queued for
+ * a painter (five paint at once); `paint` the whole image ladder, success or not; `normalize` the
+ * ENG-712 OCR + crop (its OCR share is `text_geometry.measured_ms`); `upload` the slide PNG;
+ * `rescue` the template fallback when there was one. A step that did not run is null.
+ */
+interface SlideTiming {
+  wait: number
+  paint: number | null
+  normalize: number | null
+  upload: number | null
+  rescue: number | null
 }
 
 /**
@@ -396,6 +412,23 @@ export async function renderAiReferenceCarouselForRun(params: {
     method: 'ai_reference',
     promptVersion,
   })
+  // ENG-806 — the render's own clock: `content_render_variants.updated_at` keeps moving after the
+  // render (selection, edits), so it cannot say how long the render took.
+  const setupStartedAt = Date.now()
+  let paintingStartedAt: number | null = null
+  let paintingMs: number | null = null
+  const timingsRecord = () => {
+    const finishedAt = Date.now()
+    return {
+      started_at: new Date(contextStartedAt).toISOString(),
+      finished_at: new Date(finishedAt).toISOString(),
+      total_ms: finishedAt - contextStartedAt,
+      context_load_ms: contextLoadMs,
+      // Reference materialisation + manifests + planning: between the context load and the painters.
+      setup_ms: (paintingStartedAt ?? finishedAt) - setupStartedAt,
+      painting_ms: paintingMs,
+    }
+  }
   const urls = new Array<string>(context.input.slides.length).fill('')
   const slideMetadata = new Array<Record<string, unknown>>(context.input.slides.length)
   const models = new Set<string>()
@@ -544,6 +577,14 @@ export async function renderAiReferenceCarouselForRun(params: {
     const renderNext = async (): Promise<void> => {
       while (nextIndex < context.input.slides.length) {
         const index = nextIndex++
+        const slideStartedAt = Date.now()
+        const timing: SlideTiming = {
+          wait: slideStartedAt - (paintingStartedAt ?? slideStartedAt),
+          paint: null,
+          normalize: null,
+          upload: null,
+          rescue: null,
+        }
         const slide = context.input.slides[index]
         const manifest = manifests[index]
         const typographyResolution = referenceMode === 'structured'
@@ -563,6 +604,23 @@ export async function renderAiReferenceCarouselForRun(params: {
         // What the ladder returned, if it did — so a failure AFTER the painting (OCR, upload) is
         // recorded against the model that painted, with the rungs before it (ENG-616).
         let painted: GraphicImageResult | null = null
+        // ENG-806 — written onto whatever record this slide ended with, on every path out.
+        const recordTiming = () => {
+          if (!slideMetadata[index]) return
+          slideMetadata[index] = {
+            ...slideMetadata[index],
+            timing_ms: { ...timing, total: Date.now() - slideStartedAt },
+            ...(painted?.timings
+              ? {
+                  ladder_timing: {
+                    references_ms: painted.timings.referencesMs,
+                    rungs: painted.timings.rungs,
+                  },
+                }
+              : {}),
+          }
+        }
+        const paintStartedAt = Date.now()
         try {
           // Reuse the production graphic tool. Raw whole-slide defaults to GPT Image 2; operators
           // can still choose another explicit provider or the shared fallback ladder in the UI.
@@ -604,10 +662,12 @@ export async function renderAiReferenceCarouselForRun(params: {
             resolution: '1K',
           })
           painted = result
+          timing.paint = Date.now() - paintStartedAt
           models.add(result.model)
           // ENG-711 — the prompt above was built for the provider's real canvas. ENG-712 — the model
           // does not follow those margins anyway, so the slide is measured: OCR on the full
           // provider image, the kept rows chosen from the word boxes, then the verdict on the crop.
+          const normalizeStartedAt = Date.now()
           const normalized = await normalizePaintedSlide({
             bytes: result.bytes,
             ocr: ocr?.worker ?? null,
@@ -622,6 +682,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             })),
             brandTokens,
           })
+          timing.normalize = Date.now() - normalizeStartedAt
           const paintedGeometry = {
             // ENG-711 — the canvas the painting model was given and what the normalization cut.
             provider_aspect: providerCanvasFor(result.model)
@@ -642,6 +703,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             const offenders = normalized.verdict.offenders
               .map((offender) => `"${offender.text}" ${offender.overshootPx}px past the ${offender.edge}`)
               .join(', ')
+            const rescueStartedAt = Date.now()
             try {
               await rescueWithTemplate({
                 index,
@@ -660,7 +722,9 @@ export async function renderAiReferenceCarouselForRun(params: {
                     : { painted_url: params.serviceClient.storage.from('A47').getPublicUrl(paintedPath).data.publicUrl }),
                 },
               })
+              timing.rescue = Date.now() - rescueStartedAt
             } catch (rescueError) {
+              timing.rescue = Date.now() - rescueStartedAt
               // The template could not be composed. A hole fails the whole piece; the painted slide
               // is a slide, cut word and all, and `text_outside_safe_area` holds a routine publish
               // for a human (publish-headless). Ship it flagged rather than fail the card.
@@ -695,15 +759,18 @@ export async function renderAiReferenceCarouselForRun(params: {
                 ...paintedGeometry,
               }
             }
+            recordTiming()
             continue
           }
           // Deliberately outside Graphic/{runId}: that namespace has a storage trigger which projects
           // uploads into the legacy selected output. A comparison render must remain isolated.
           const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
+          const uploadStartedAt = Date.now()
           const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, normalized.png, {
             contentType: 'image/png',
             upsert: true,
           })
+          timing.upload = Date.now() - uploadStartedAt
           if (uploadError) throw new Error(`upload failed: ${uploadError.message}`)
           urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
           slideMetadata[index] = {
@@ -748,6 +815,8 @@ export async function renderAiReferenceCarouselForRun(params: {
             error instanceof GraphicModerationError
             || (error as { name?: string } | null)?.name === 'GraphicModerationError'
           const causeCode = refused ? 'image_model_refused' : 'ai_reference_render_failed'
+          // The ladder itself failed (nothing painted): its time is still the paint step's.
+          if (!painted) timing.paint = Date.now() - paintStartedAt
           // Every rung failed on availability: the ladder lists them (accepted by name too, as above).
           const exhausted =
             error instanceof GraphicLadderExhaustedError
@@ -769,6 +838,7 @@ export async function renderAiReferenceCarouselForRun(params: {
               : painted
                 ? [...painted.fellBackFrom, { model: painted.model, error: message }]
                 : [{ model: requestedModel, error: message }]
+          const rescueStartedAt = Date.now()
           try {
             await rescueWithTemplate({
               index,
@@ -779,7 +849,9 @@ export async function renderAiReferenceCarouselForRun(params: {
               guidance,
               typographyResolution,
             })
+            timing.rescue = Date.now() - rescueStartedAt
           } catch (fallbackError) {
+            timing.rescue = Date.now() - rescueStartedAt
             // The template rescue itself failed (a satori error, say). This slide is a genuine gap;
             // it counts against `rendered` and the piece fails honestly, naming both causes.
             slideMetadata[index] = {
@@ -799,13 +871,16 @@ export async function renderAiReferenceCarouselForRun(params: {
             }
           }
         }
+        recordTiming()
       }
     }
+    paintingStartedAt = Date.now()
     await Promise.all(
       Array.from({
         length: Math.min(CAROUSEL_AI_MAX_CONCURRENCY, context.input.slides.length),
       }, () => renderNext()),
     )
+    paintingMs = Date.now() - paintingStartedAt
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     console.error('[ai-reference-carousel] setup failed', {
@@ -843,6 +918,7 @@ export async function renderAiReferenceCarouselForRun(params: {
         // ENG-722 — a render that ran out of time before painting says which stage spent it.
         ...contentStageRecord(context.contentStage, contextLoadMs),
         provider_window_ms: providerWindowMs ?? null,
+        timings: timingsRecord(),
       },
     })
     return {
@@ -984,6 +1060,8 @@ export async function renderAiReferenceCarouselForRun(params: {
       // skipped, and what it cost — beside what the whole context load (brand, search, matcher,
       // photos AND pictures) cost. The next starved deck names its cause.
       ...contentStageRecord(context.contentStage, contextLoadMs),
+      // ENG-806 — start, finish and where the time went; per slide it is `slides[].timing_ms`.
+      timings: timingsRecord(),
       slides: slideMetadata,
     },
   })

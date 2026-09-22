@@ -570,6 +570,53 @@ describe('ENG-454 — a failed slide keeps its position', () => {
     expect(urls.some((url) => url === '')).toBe(false)
     urls.forEach((url, index) => expect(url).toContain(`slide-${index + 1}.png`))
   })
+
+  // ENG-806 — the render's own clock, per slide and for the whole variant: `updated_at` keeps
+  // moving after the render (selection, edits), so it cannot say how long a render took.
+  it('ENG-806 — records where each slide\'s time went, the ladder\'s rungs, and the render\'s start, finish and phases', async () => {
+    const { serviceClient } = harness([3])
+    const onePixelPng = Buffer.from(ONE_PIXEL_PNG.split(',')[1], 'base64')
+    generateImageMock.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      return {
+        bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [],
+        timings: { referencesMs: 12, rungs: [{ model: 'gpt-image-2', ms: 40, outcome: 'painted' }] },
+      }
+    })
+
+    await renderAiReferenceCarouselForRun({
+      runId: 'run-454', serviceClient, expectedWorkspaceId: 'ws-454', referenceMode: 'raw',
+    })
+
+    const metadata = completeVariantMock.mock.calls.at(-1)![0].renderMetadata as {
+      timings: { total_ms: number; painting_ms: number }
+      slides: Array<Record<string, unknown>>
+    }
+    expect(metadata.timings).toMatchObject({
+      started_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+      finished_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+      total_ms: expect.any(Number),
+      context_load_ms: expect.any(Number),
+      setup_ms: expect.any(Number),
+      painting_ms: expect.any(Number),
+    })
+    expect(metadata.timings.painting_ms).toBeGreaterThanOrEqual(5)
+    expect(metadata.timings.total_ms).toBeGreaterThanOrEqual(metadata.timings.painting_ms)
+
+    // A slide that shipped: every step it ran has a time, and the ladder's rungs ride along.
+    const shipped = metadata.slides[0]
+    expect(shipped.timing_ms).toEqual({
+      wait: expect.any(Number), paint: expect.any(Number), normalize: expect.any(Number),
+      upload: expect.any(Number), rescue: null, total: expect.any(Number),
+    })
+    const shippedTiming = shipped.timing_ms as { paint: number; total: number }
+    expect(shippedTiming.paint).toBeGreaterThanOrEqual(5)
+    expect(shippedTiming.total).toBeGreaterThanOrEqual(shippedTiming.paint)
+    expect(shipped.ladder_timing).toEqual({ references_ms: 12, rungs: [{ model: 'gpt-image-2', ms: 40, outcome: 'painted' }] })
+
+    // A slide whose upload failed after painting went to the template: its rescue is timed too.
+    expect(metadata.slides[2].timing_ms).toMatchObject({ paint: expect.any(Number), upload: expect.any(Number), rescue: expect.any(Number) })
+  })
 })
 
 /**

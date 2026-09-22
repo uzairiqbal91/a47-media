@@ -96,6 +96,8 @@ describe('the ladder picks GPT Image 2 first', () => {
     const result = await generateGraphicImage({ prompt: 'a doodle' })
     expect(result.model).toBe('gpt-image-2')
     expect(result.fellBackFrom).toEqual([])
+    // ENG-806 — one painted rung, with its time; no references were given, so that step is ~0.
+    expect(result.timings).toEqual({ referencesMs: expect.any(Number), rungs: [{ model: 'gpt-image-2', ms: expect.any(Number), outcome: 'painted' }] })
     expect(modelOf(imageGenMock.mock.calls[0])).toBe(GPT_IMAGE_2_OPENROUTER_MODEL)
     expect(seedreamMock).not.toHaveBeenCalled()
   })
@@ -209,6 +211,12 @@ describe('a fallback rung gets a real share of the budget (ENG-616)', () => {
       expect(result.fellBackFrom).toEqual([{ model: 'gpt-image-2', error: 'OpenRouter timed out' }])
       const nanoOpts = geminiImageGenMock.mock.calls[0][1] as { timeoutMs?: number }
       expect(nanoOpts.timeoutMs).toBeGreaterThanOrEqual(44_000)
+      // ENG-806 — each rung it reached, in order, with its time: the primary spent its window.
+      expect(result.timings?.rungs.map((rung) => [rung.model, rung.outcome])).toEqual([
+        ['gpt-image-2', 'failed'],
+        ['nano-banana-pro', 'painted'],
+      ])
+      expect(result.timings!.rungs[0].ms).toBeGreaterThanOrEqual(plan.budgetMs - 60_000)
     } finally {
       vi.useRealTimers()
     }

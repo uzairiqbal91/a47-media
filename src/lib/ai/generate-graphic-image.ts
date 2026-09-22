@@ -90,6 +90,15 @@ export interface GraphicImageResult {
     /** The describer was asked and could not answer; the image travelled undescribed, as before. */
     styleDescriptionFailed?: true
   }>
+  /**
+   * ENG-806 — where the ladder's time went: each rung it reached, in order, with its wall time
+   * (a rung's time includes waiting for the shared references), and how long fetching, describing
+   * and face-masking the references took on its own. Timing only — nothing decides on it.
+   */
+  timings?: {
+    referencesMs: number | null
+    rungs: Array<{ model: GraphicModel; ms: number; outcome: 'painted' | 'failed' | 'skipped' }>
+  }
 }
 
 export interface GenerateGraphicImageOptions {
@@ -385,6 +394,7 @@ export async function generateGraphicImage(
   let inlining: Promise<void> | undefined
   let referenceTrace: GraphicImageResult['referenceTrace'] = []
   let styleDescriptions: string[] = []
+  let referencesMs: number | null = null
   /**
    * The inlined references, waited for within THIS rung's window (`forModel`): reference work —
    * fetching, resizing, describing, face-masking, each with the vision providers' own retries —
@@ -399,12 +409,14 @@ export async function generateGraphicImage(
     if (inlined === undefined) {
       if (inlining === undefined) {
         inlining = (async () => {
+          const referencesStartedAt = Date.now()
           const result = refUrls.length
             ? await inlineReferences(refUrls, referenceLabels, opts.describeStyleReferences === true)
             : { images: [], trace: [], styleDescriptions: [] }
           inlined = result.images
           referenceTrace = result.trace
           styleDescriptions = result.styleDescriptions
+          referencesMs = Date.now() - referencesStartedAt
         })().catch((error: unknown) => {
           inlining = undefined
           throw error
@@ -571,6 +583,7 @@ export async function generateGraphicImage(
   const ladder = configuredModels.map((model) => rungByModel.get(model)!)
 
   const fellBackFrom: Array<{ model: GraphicModel; error: string }> = []
+  const rungTimings: NonNullable<GraphicImageResult['timings']>['rungs'] = []
 
   for (const rung of ladder) {
     // Do not START a rung that cannot finish. A rung begun with seconds left burns them and then
@@ -578,11 +591,14 @@ export async function generateGraphicImage(
     // time left to store it.
     if (remainingMs() < MIN_LADDER_RUNG_MS) {
       fellBackFrom.push({ model: rung.model, error: 'skipped: out of time budget' })
+      rungTimings.push({ model: rung.model, ms: 0, outcome: 'skipped' })
       continue
     }
     buildBasePrompt(rung.model)
+    const rungStartedAt = Date.now()
     try {
       const { bytes, contentType } = await rung.run()
+      rungTimings.push({ model: rung.model, ms: Date.now() - rungStartedAt, outcome: 'painted' })
       if (fellBackFrom.length > 0) {
         console.warn('[graphic-image] fell back', { produced: rung.model, after: fellBackFrom })
       }
@@ -592,8 +608,16 @@ export async function generateGraphicImage(
       // Every rung now inlines the same masked references, so there is one trace rather than a
       // per-provider reconstruction. The Seedream branch that used to build its own is gone with
       // the URL passthrough it described.
-      return { bytes, contentType, model: rung.model, fellBackFrom, referenceTrace }
+      return {
+        bytes,
+        contentType,
+        model: rung.model,
+        fellBackFrom,
+        referenceTrace,
+        timings: { referencesMs, rungs: rungTimings },
+      }
     } catch (err) {
+      rungTimings.push({ model: rung.model, ms: Date.now() - rungStartedAt, outcome: 'failed' })
       const message = err instanceof Error ? err.message : String(err)
       if (isModerationRefusal(message)) {
         // A verdict, not an outage. Stop — see the module note on provider-shopping.
