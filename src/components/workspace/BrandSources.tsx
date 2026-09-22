@@ -215,10 +215,30 @@ function runLabel(r: IngestRun, now = Date.now()): { text: string; tone: 'busy' 
 }
 
 /** ENG-807 — a bulk removal never takes a slide that sits in a set; the confirm and toast say so. */
-function inSetsNote(inSets: number, verb: 'will stay' | 'stayed'): string {
+function inSetsNote(inSets: number, verb: 'will stay' | 'stayed' | 'stay'): string {
   if (inSets <= 0) return ''
   const them = inSets === 1 ? 'it' : 'them'
   return ` ${inSets} image${inSets === 1 ? '' : 's'} in a set ${verb}. To remove ${them}, take ${them} out of the set first.`
+}
+
+/** What a bulk removal is aimed at: one source, every upload, or (ENG-804) the loose pile. */
+type RemovalTarget = SourceGroup | 'uploads' | 'loose'
+function removalKey(target: RemovalTarget): string {
+  return typeof target === 'string' ? target : target.key
+}
+function removalBody(target: RemovalTarget): Record<string, unknown> {
+  if (target === 'uploads') return { uploads: true }
+  if (target === 'loose') return { loose: true }
+  return { source: { sourceType: target.sourceType, sourceRef: target.sourceRef } }
+}
+/**
+ * ENG-804 (leftover of ENG-807) — the dry run found nothing this removal would do. For "Remove
+ * source" a shared picture that stays still lets the source itself be removed, so only a source
+ * with nothing removed AND nothing kept is a no-op; "Remove all" with nothing removed always is.
+ */
+function nothingToRemove(kind: string, counts: { removed: number; kept: number } | null): boolean {
+  if (!counts || counts.removed > 0) return false
+  return kind === 'uploads' || counts.kept === 0
 }
 
 export function BrandSources({ workspaceId }: { workspaceId: string }) {
@@ -237,7 +257,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   const groupDetailsRef = useRef(new Map<string, HTMLDetailsElement>())
   const [removingSourceKey, setRemovingSourceKey] = useState<string | null>(null)
   /** What the SERVER says this removal would take, asked when the confirm is armed. */
-  const [confirmCounts, setConfirmCounts] = useState<{ removed: number; kept: number; inSets: number } | null>(null)
+  const [confirmCounts, setConfirmCounts] = useState<{ removed: number; kept: number; inSets: number; inStyle: number } | null>(null)
   const [armingSourceKey, setArmingSourceKey] = useState<string | null>(null)
   const [carousels, setCarousels] = useState<CarouselGroup[]>([])
   // ENG-786 — reference SETS (ENG-785): named, ordered, with roles. Every edit answers with the
@@ -1006,23 +1026,19 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
    * touches. The confirm is the last thing the operator reads before an irreversible act, so the
    * number in it comes from the same pass that does the deleting.
    */
-  async function armRemoval(group: SourceGroup | 'uploads') {
-    const key = group === 'uploads' ? 'uploads' : group.key
+  async function armRemoval(group: RemovalTarget) {
+    const key = removalKey(group)
     setArmingSourceKey(key)
     setConfirmCounts(null)
     try {
       const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(
-          group === 'uploads'
-            ? { uploads: true, dryRun: true }
-            : { source: { sourceType: group.sourceType, sourceRef: group.sourceRef }, dryRun: true },
-        ),
+        body: JSON.stringify({ ...removalBody(group), dryRun: true }),
       })
-      const data = (await res.json().catch(() => ({}))) as { error?: string; removed?: number; kept?: number; inSets?: number }
+      const data = (await res.json().catch(() => ({}))) as { error?: string; removed?: number; kept?: number; inSets?: number; inStyle?: number }
       if (!res.ok) throw new Error(data.error || 'Could not read the source')
-      setConfirmCounts({ removed: data.removed ?? 0, kept: data.kept ?? 0, inSets: data.inSets ?? 0 })
+      setConfirmCounts({ removed: data.removed ?? 0, kept: data.kept ?? 0, inSets: data.inSets ?? 0, inStyle: data.inStyle ?? 0 })
       setConfirmingSourceKey(key)
       const row = groupDetailsRef.current.get(key)
       if (row) row.open = true
@@ -1033,8 +1049,8 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     }
   }
 
-  async function removeSource(group: SourceGroup | 'uploads') {
-    const key = group === 'uploads' ? 'uploads' : group.key
+  async function removeSource(group: RemovalTarget) {
+    const key = removalKey(group)
     if (removingSourceKey) return
     setRemovingSourceKey(key)
     mutationSeqRef.current += 1
@@ -1042,11 +1058,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(
-          group === 'uploads'
-            ? { uploads: true }
-            : { source: { sourceType: group.sourceType, sourceRef: group.sourceRef } },
-        ),
+        body: JSON.stringify(removalBody(group)),
       })
       const data = (await res.json().catch(() => ({}))) as {
         error?: string
@@ -1058,7 +1070,9 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       const kept = `${data.kept ? ` ${data.kept} shared with another source stayed.` : ''}${inSetsNote(data.inSets ?? 0, 'stayed')}`
       // The references are gone the moment this answers; the image files are deleted just after,
       // and anything left behind is swept within ten minutes (ENG-710). Nothing to warn about.
-      toast.success(`Removed ${data.removed ?? 0} reference${data.removed === 1 ? '' : 's'}.${kept}`)
+      toast.success(group === 'loose'
+        ? `Cleared ${data.removed ?? 0} old picture${data.removed === 1 ? '' : 's'}. Your sets, logo and Instagram accounts are untouched.`
+        : `Removed ${data.removed ?? 0} reference${data.removed === 1 ? '' : 's'}.${kept}`)
       setConfirmingSourceKey(null)
       setConfirmCounts(null)
       await refresh()
@@ -1303,6 +1317,76 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
 
   const groupedAssetCount = referenceGroups.reduce((total, group) => total + group.count, 0)
 
+  /**
+   * ENG-804 — one button for the pile under the sets: old uploads, website pictures and earlier
+   * reads that are in no set and came from no Instagram account or post link. Same two-step as
+   * "Remove source": the server's dry run names the number first, then the operator confirms.
+   */
+  function renderClearLoose() {
+    const confirming = confirmingSourceKey === 'loose'
+    const removing = removingSourceKey === 'loose'
+    const nothing = confirming && (confirmCounts?.removed ?? 0) === 0
+    return (
+      <div className="rounded-lg border border-border bg-card px-4 py-3" data-testid="clear-loose">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="font-sans text-xs text-muted-foreground">
+            Sets and Instagram accounts are what shape the look. Old uploads and website pictures below can be cleared in one go.
+          </p>
+          {!confirming && (
+            <button
+              type="button"
+              disabled={removingSourceKey !== null || armingSourceKey !== null}
+              onClick={() => void armRemoval('loose')}
+              className="font-sans text-xs text-muted-foreground hover:text-destructive disabled:opacity-50"
+            >
+              {armingSourceKey === 'loose' ? 'Checking…' : 'Clear old loose pictures'}
+            </button>
+          )}
+        </div>
+        {confirming && (
+          <div className={`mt-3 space-y-2 rounded-md border p-3 ${nothing ? 'border-border bg-muted/30' : 'border-destructive/30 bg-destructive/5'}`}>
+            <p className="font-sans text-xs text-foreground">
+              {nothing
+                ? 'Nothing to clear: every picture here is in a set, is the logo, or came from an Instagram account.'
+                : `Delete ${confirmCounts?.removed ?? 0} old loose picture${confirmCounts?.removed === 1 ? '' : 's'}? Your sets, logo and Instagram accounts stay. This cannot be undone — past posts keep their images.`}
+              {!nothing && confirmCounts?.inStyle
+                ? ` ${confirmCounts.inStyle} of them ${confirmCounts.inStyle === 1 ? 'is' : 'are'} in your chosen style, so the chosen style will be cleared — pick a set as the style afterwards.`
+                : ''}
+            </p>
+            <div className="flex gap-2">
+              {!nothing && (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  disabled={removing}
+                  onClick={() => void removeSource('loose')}
+                  className="h-7 px-2 text-xs"
+                >
+                  {removing && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+                  Delete
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={removing}
+                onClick={() => {
+                  setConfirmingSourceKey(null)
+                  setConfirmCounts(null)
+                }}
+                className="h-7 px-2 text-xs"
+              >
+                {nothing ? 'Close' : 'Keep'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+    )
+  }
+
   function renderReferenceGroup(group: ReferenceGroup) {
     const groupCarousels = group.carousels
     const groupSingles = group.singles
@@ -1345,7 +1429,30 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
             </button>
           )}
         </summary>
-        {confirming && (
+        {confirming && nothingToRemove(group.kind, confirmCounts) && (
+          <div className="mx-4 mb-3 space-y-2 rounded-md border border-border bg-muted/30 p-3">
+            <p className="font-sans text-xs text-foreground">
+              Nothing to remove here.
+              {inSetsNote(confirmCounts?.inSets ?? 0, 'stay')}
+              {confirmCounts?.kept
+                ? ` ${confirmCounts.kept} image${confirmCounts.kept === 1 ? '' : 's'} shared with another source stay.`
+                : ''}
+            </p>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setConfirmingSourceKey(null)
+                setConfirmCounts(null)
+              }}
+              className="h-7 px-2 text-xs"
+            >
+              Close
+            </Button>
+          </div>
+        )}
+        {confirming && !nothingToRemove(group.kind, confirmCounts) && (
           <div className="mx-4 mb-3 space-y-2 rounded-md border border-destructive/30 bg-destructive/5 p-3">
             <p className="font-sans text-xs text-foreground">
               Remove{' '}
@@ -1878,6 +1985,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
               </div>
             </details>
           )}
+          {referenceGroups.length > 0 && renderClearLoose()}
           {referenceGroups.map((group) => renderReferenceGroup(group))}
         </div>
       ) : (
