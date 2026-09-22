@@ -6,7 +6,7 @@ import {
   GEMINI_FLASH_LATEST_MODEL,
   parseAIResponse,
 } from '@/lib/ai/openrouter'
-import type { CarouselCopyrightFlag } from './carousel-seedream-canva'
+import type { CarouselCopyrightFlag, SeedreamTextKeptAsImageReason } from './carousel-seedream-canva'
 
 /** Canva-available Google Fonts the text pass may choose from. */
 export const SEEDREAM_CANVA_FONT_FAMILIES = [
@@ -118,6 +118,8 @@ const textLayerSchema = z.object({
   italic: z.boolean().optional(),
   align: z.enum(['left', 'center', 'right']).optional(),
   lines: z.array(z.array(textRunSchema).min(1)).optional(),
+  on_shape: z.boolean().optional(),
+  reason: z.string().optional(),
 })
 const textAnalysisSchema = z.object({ layers: z.array(textLayerSchema).default([]) })
 
@@ -127,6 +129,8 @@ export type SeedreamTextLayerSpec = {
   fontWeight: number
   align: 'left' | 'center' | 'right'
   lines: Array<Array<{ text: string; color: string }>>
+  /** The letters sit on a plain box in the same layer; the box is rebuilt as a Canva shape. */
+  onShape?: boolean
 }
 
 export function parseSeedreamTextAnalysis(raw: unknown, layerIndexes: Set<number>): Map<number, SeedreamTextLayerSpec> {
@@ -142,27 +146,50 @@ export function parseSeedreamTextAnalysis(raw: unknown, layerIndexes: Set<number
       fontWeight: Math.round((layer.weight ?? 400) / 100) * 100,
       align: layer.align ?? 'left',
       lines: layer.lines,
+      ...(layer.on_shape ? { onShape: true } : {}),
     })
   }
   return specs
 }
 
+/** Image layers the model says carry words; logos and plain graphics are pictures by nature. */
+export function parseSeedreamTextKeptAsImage(raw: unknown, layerIndexes: Set<number>): SeedreamTextKeptAsImageReason[] {
+  const parsed = textAnalysisSchema.safeParse(raw)
+  if (!parsed.success) return []
+  return parsed.data.layers.flatMap((layer): SeedreamTextKeptAsImageReason[] => {
+    if (layer.kind !== 'image' || !layerIndexes.has(layer.z)) return []
+    if (layer.reason === 'text_on_shape') return ['text_on_shape']
+    if (layer.reason === 'stylised_text') return ['stylised_text']
+    return []
+  })
+}
+
+export type SeedreamTextAnalysis = {
+  specs: Map<number, SeedreamTextLayerSpec>
+  keptAsImage: SeedreamTextKeptAsImageReason[]
+}
+
 const TEXT_SYSTEM = `You turn image layers split from a finished carousel slide into Canva-editable text where that is safe.
 
 For each LAYER decide kind:
-- "text" ONLY if the layer is plain lettering: no logo mark, no shape/pill/box behind the letters, no outline, glow, shadow, or 3D effect.
-- "image" for everything else. Logos are always "image".
+- "text" when the layer is lettering a reader reads as words: a headline, one line of a headline, body copy, a label, a date. A light drop shadow, thin outline or soft glow is fine; Canva shows the letters without that effect.
+  - When the letters sit on a plain single-colour box, pill, badge or highlight in the same layer, it is still "text": add "on_shape":true. Canva rebuilds the box as a shape behind the text.
+- "image" for everything else, with a reason:
+  - "logo" for logos and brand wordmarks (always image).
+  - "text_on_shape" when the letters sit on a box that is NOT one flat colour (gradient, photo, texture, torn paper, odd outline).
+  - "stylised_text" when the letters are 3D, extruded, textured, distorted or set on a curve.
+  - "graphic" for photos, icons, shapes and lines without words.
 
 For text layers give the exact wording broken into the visual lines as shown, each line as colour runs, plus the closest font from this list: ${SEEDREAM_CANVA_FONT_FAMILIES.join(', ')}. Match letter shapes carefully (look at a, g, y, t, 1, R). Give weight (100-900) and alignment.
 
-Return JSON only: {"layers":[{"z":1,"kind":"image"},{"z":5,"kind":"text","font":"Inter","weight":700,"align":"left","lines":[[{"text":"Hello ","color":"#1a1a1a"},{"text":"world","color":"#d14141"}]]}]}`
+Return JSON only: {"layers":[{"z":1,"kind":"image","reason":"graphic"},{"z":5,"kind":"text","font":"Inter","weight":700,"align":"left","lines":[[{"text":"Hello ","color":"#1a1a1a"},{"text":"world","color":"#d14141"}]]},{"z":6,"kind":"text","on_shape":true,"font":"Montserrat","weight":700,"align":"center","lines":[[{"text":"22 September 2026","color":"#ffffff"}]]}]}`
 
 export async function analyseSeedreamTextLayers(params: {
   image: Buffer
   canvas: { width: number; height: number }
   layers: SeedreamLayerDescriptor[]
-}): Promise<Map<number, SeedreamTextLayerSpec>> {
-  if (params.layers.length === 0) return new Map()
+}): Promise<SeedreamTextAnalysis> {
+  if (params.layers.length === 0) return { specs: new Map(), keptAsImage: [] }
   const image = await visionImage(params.image)
   const layerList = [
     `Slide canvas: ${params.canvas.width}x${params.canvas.height}px. Boxes are [x1,y1,x2,y2] in those pixels.`,
@@ -185,7 +212,12 @@ export async function analyseSeedreamTextLayers(params: {
           responseFormat: { type: 'json_object' },
         },
       )
-      return parseSeedreamTextAnalysis(parseAIResponse(raw), new Set(params.layers.map((layer) => layer.zIndex)))
+      const parsed = parseAIResponse(raw)
+      const layerIndexes = new Set(params.layers.map((layer) => layer.zIndex))
+      return {
+        specs: parseSeedreamTextAnalysis(parsed, layerIndexes),
+        keptAsImage: parseSeedreamTextKeptAsImage(parsed, layerIndexes),
+      }
     } catch (error) {
       lastError = error
     }
@@ -197,14 +229,6 @@ export type SeedreamStoredCopyField = { field: string; value: string }
 
 function copyTokens(value: string): string[] {
   return value.normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(/\s+/).filter(Boolean)
-}
-
-function copyOverlap(left: string, right: string): number {
-  const a = new Set(copyTokens(left))
-  const b = new Set(copyTokens(right))
-  if (a.size === 0 || b.size === 0) return 0
-  const shared = [...a].filter((token) => b.has(token)).length
-  return shared / new Set([...a, ...b]).size
 }
 
 /** The layer's own line breaks and colours, re-applied to the stored words. */
@@ -262,28 +286,71 @@ function applyStoredWords(spec: SeedreamTextLayerSpec, value: string): SeedreamT
   return { ...spec, lines }
 }
 
+/** Longest in-order run of shared words; tolerates a word Gemini misread or skipped. */
+function commonWordCount(left: string[], right: string[]): number {
+  let previous = new Array<number>(right.length + 1).fill(0)
+  for (const word of left) {
+    const current = new Array<number>(right.length + 1).fill(0)
+    for (let index = 0; index < right.length; index += 1) {
+      current[index + 1] = word === right[index]
+        ? previous[index] + 1
+        : Math.max(previous[index + 1], current[index])
+    }
+    previous = current
+  }
+  return previous[right.length]
+}
+
+type CopyWindow = { field: string; start: number; end: number; score: number; value: string }
+
+/** Every stretch of each stored field that this layer could be showing, best first. */
+function copyWindows(read: string[], copy: SeedreamStoredCopyField[], minimumOverlap: number): CopyWindow[] {
+  const slack = Math.ceil(read.length * 0.2)
+  return copy.flatMap((field) => {
+    const words = field.value.trim().split(/\s+/).filter(Boolean)
+    const normalized = words.map((word) => copyTokens(word).join(' '))
+    const windows: CopyWindow[] = []
+    for (let length = Math.max(1, read.length - slack); length <= Math.min(words.length, read.length + slack); length += 1) {
+      for (let start = 0; start + length <= words.length; start += 1) {
+        const score = commonWordCount(read, normalized.slice(start, start + length)) / Math.max(read.length, length)
+        if (score >= minimumOverlap) {
+          windows.push({ field: field.field, start, end: start + length, score, value: words.slice(start, start + length).join(' ') })
+        }
+      }
+    }
+    return windows
+  }).sort((left, right) => right.score - left.score || (right.end - right.start) - (left.end - left.start))
+}
+
 /**
  * Editable text uses the slide's stored copy, never words read back from pixels. Gemini only says
- * which layers are plain lettering and how they look; each is matched to one stored field, and a
- * layer that matches none stays a picture.
+ * which layers are plain lettering and how they look. Seedream often splits a headline into one
+ * layer per line, so each layer binds to the stretch of a stored field it shows, and one field can
+ * feed several layers as long as their stretches do not overlap. A layer that matches none stays a
+ * picture.
  */
 export function bindSeedreamTextToStoredCopy(
   specs: Map<number, SeedreamTextLayerSpec>,
   copy: SeedreamStoredCopyField[],
   minimumOverlap = 0.6,
 ): Map<number, SeedreamTextLayerSpec> {
-  const pairs = [...specs.values()].flatMap((spec) => {
-    const read = spec.lines.map((line) => line.map((run) => run.text).join('')).join(' ')
-    return copy
-      .filter((field) => field.value.trim())
-      .map((field) => ({ spec, field, score: copyOverlap(read, field.value) }))
-  }).sort((left, right) => right.score - left.score)
+  const layers = [...specs.values()].map((spec) => ({
+    spec,
+    read: spec.lines.flatMap((line) => line.map((run) => run.text).join('').split(/\s+/))
+      .map((word) => copyTokens(word).join(' '))
+      .filter(Boolean),
+  })).filter((layer) => layer.read.length > 0)
+  // Bigger layers claim their words first, so a one-word line cannot take a word out of the body.
+  layers.sort((left, right) => right.read.length - left.read.length)
+  const claimed = new Map<string, Array<[number, number]>>()
   const bound = new Map<number, SeedreamTextLayerSpec>()
-  const usedFields = new Set<string>()
-  for (const pair of pairs) {
-    if (pair.score < minimumOverlap || bound.has(pair.spec.zIndex) || usedFields.has(pair.field.field)) continue
-    bound.set(pair.spec.zIndex, applyStoredWords(pair.spec, pair.field.value))
-    usedFields.add(pair.field.field)
+  for (const layer of layers) {
+    const window = copyWindows(layer.read, copy, minimumOverlap).find((candidate) => (
+      !(claimed.get(candidate.field) ?? []).some(([start, end]) => candidate.start < end && start < candidate.end)
+    ))
+    if (!window) continue
+    claimed.set(window.field, [...(claimed.get(window.field) ?? []), [window.start, window.end]])
+    bound.set(layer.spec.zIndex, applyStoredWords(layer.spec, window.value))
   }
   return bound
 }

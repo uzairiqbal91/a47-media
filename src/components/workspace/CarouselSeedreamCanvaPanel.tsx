@@ -23,6 +23,7 @@ export interface SeedreamCanvaSlideView {
   approvedFix?: SeedreamFixView
   layerCount?: number
   textLayerCount?: number
+  textKeptAsImage?: Array<'text_on_shape' | 'stylised_text' | 'no_matching_copy' | 'not_measurable' | 'not_checked'>
   error?: string
   errorKind?: 'seedream_unprocessable' | 'insufficient_credits' | 'edit_busy' | 'unexpected'
   /** Still marked as working long after a normal run would have finished. */
@@ -36,6 +37,25 @@ const NEEDS_CHOICE: SlideStatus[] = ['flagged', 'blocked', 'fix_review', 'failed
 /** Shown before the operator starts paid Seedream work. */
 const COST_NOTE = 'Seedream layers hold up to 5 credits per slide and charge 1–5 by size. An automatic fix or redraw costs 1 credit. Preparing a slide again reuses layers you already paid for.'
 const BLOCKED_MESSAGE = "Seedream blocked this slide for copyright but didn't say which part."
+
+const KEPT_AS_IMAGE_LABEL = {
+  text_on_shape: 'text on a shape',
+  stylised_text: 'styled lettering',
+  no_matching_copy: "wording didn't match the slide copy",
+  not_measurable: "text couldn't be fitted",
+} as const
+
+/** Why worded layers went to Canva as pictures, so the count is never a silent zero. */
+function keptAsImageNote(reasons: SeedreamCanvaSlideView['textKeptAsImage']): string | null {
+  if (!reasons?.length) return null
+  if (reasons.includes('not_checked')) return "The text check didn't finish, so all text stays as pictures. Prepare again to retry."
+  const counts = new Map<keyof typeof KEPT_AS_IMAGE_LABEL, number>()
+  for (const reason of reasons) {
+    if (reason !== 'not_checked') counts.set(reason, (counts.get(reason) ?? 0) + 1)
+  }
+  const parts = [...counts].map(([reason, count]) => `${KEPT_AS_IMAGE_LABEL[reason]}${count > 1 ? ` (${count})` : ''}`)
+  return `${reasons.length} text ${reasons.length === 1 ? 'layer stays a picture' : 'layers stay pictures'}: ${parts.join(', ')}.`
+}
 
 const spinner = <Loader2 aria-hidden className="h-3 w-3 animate-spin" />
 const warning = <AlertTriangle aria-hidden className="h-3 w-3" />
@@ -275,6 +295,7 @@ export function CarouselSeedreamCanvaPanel({
           const position = index + 1
           const slide = byPosition.get(position)
           const status = slide?.status ?? 'idle'
+          const keptAsImage = keptAsImageNote(slide?.textKeptAsImage)
           const meta = STATUS_META[status]
           const active = slide ? ACTIVE.includes(slide.status) : false
           const pendingFix = status === 'fix_review' ? slide?.pendingFix : undefined
@@ -492,6 +513,7 @@ export function CarouselSeedreamCanvaPanel({
                         {slide?.method === 'gpt_image_2' ? ' · GPT Image 2 scan' : ' · Seedream'}
                         {slide?.approvedFix ? (slide.approvedFix.reason === 'unprocessable' ? ' · redrawn by Seedream' : ' · copyright fix applied') : ''}
                       </p>
+                      {keptAsImage && <p className="text-amber-700">{keptAsImage}</p>}
                       <div className="grid gap-1.5">
                         <Button
                           size="sm"

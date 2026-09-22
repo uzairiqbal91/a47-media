@@ -48,6 +48,19 @@ const fixSchema = z.object({
   reason: seedreamCanvaFixReasonSchema.optional(),
 }).strict()
 
+/**
+ * Why a layer that shows words still went to Canva as a picture. `not_checked` means the text pass
+ * itself failed, so nothing on the slide was converted.
+ */
+export const SEEDREAM_TEXT_KEPT_AS_IMAGE_REASONS = [
+  'text_on_shape',
+  'stylised_text',
+  'no_matching_copy',
+  'not_measurable',
+  'not_checked',
+] as const
+export type SeedreamTextKeptAsImageReason = typeof SEEDREAM_TEXT_KEPT_AS_IMAGE_REASONS[number]
+
 export const seedreamCanvaSlideSchema = z.object({
   position: z.number().int().positive(),
   status: z.enum([
@@ -95,6 +108,8 @@ export const seedreamCanvaSlideSchema = z.object({
   manifest: editableCarouselManifestSchema.optional(),
   layerCount: z.number().int().min(0).optional(),
   textLayerCount: z.number().int().min(0).optional(),
+  /** One entry per worded layer that stayed a picture. */
+  textKeptAsImage: z.array(z.enum(SEEDREAM_TEXT_KEPT_AS_IMAGE_REASONS)).max(64).optional(),
   /** Operator-facing explanation; never raw provider output. */
   error: z.string().max(1_000).optional(),
   /** Lets the UI pick the right next step for a failure. */

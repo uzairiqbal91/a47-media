@@ -8,6 +8,7 @@ import {
   parseSeedreamLayerAssetSrc,
   seedreamLayerAssetSrc,
   snapColor,
+  splitSeedreamShapeLayer,
 } from './seedream-canva-manifest'
 
 /** A transparent layer with solid rectangles standing in for lines of lettering. */
@@ -70,6 +71,52 @@ describe('measureSeedreamTextLayer', () => {
   })
 })
 
+describe('splitSeedreamShapeLayer', () => {
+  const red: [number, number, number] = [200, 60, 50]
+  const white: [number, number, number] = [255, 255, 255]
+
+  it('separates a flat date badge into its box and the letters on it', () => {
+    // A 300x60 red badge with two white "words", placed at (40, 700) on the canvas.
+    const rgba = layer(300, 60, [
+      { x: 0, y: 0, w: 300, h: 60, rgb: red },
+      { x: 30, y: 18, w: 100, h: 24, rgb: white },
+      { x: 150, y: 18, w: 120, h: 24, rgb: white },
+    ])
+    const split = splitSeedreamShapeLayer({ rgba, width: 300, height: 60, box: [40, 700, 340, 760] })
+    expect(split).not.toBeNull()
+    expect(split!.box).toEqual({ x: 40, y: 700, width: 300, height: 60 })
+    expect(split!.fill).toBe('#c83c32')
+    expect(split!.borderRadiusPx).toBe(0)
+    // Only the letters stay opaque, so the text measures like plain lettering.
+    const geometry = measureSeedreamTextLayer({
+      rgba: split!.textRgba, width: 300, height: 60, box: [40, 700, 340, 760],
+      canvas: { width: 1080, height: 1350 }, lines: ['22 SEPTEMBER'], align: 'center',
+    })
+    expect(geometry?.palette).toEqual(['#ffffff'])
+    expect(geometry!.fontSizePx).toBeCloseTo(24 / 0.72, 0)
+  })
+
+  it('reads the corner radius of a pill', () => {
+    const rgba = layer(200, 40, [
+      { x: 10, y: 0, w: 180, h: 40, rgb: red },
+      { x: 0, y: 10, w: 200, h: 20, rgb: red },
+      { x: 40, y: 12, w: 120, h: 16, rgb: white },
+    ])
+    expect(splitSeedreamShapeLayer({ rgba, width: 200, height: 40, box: [0, 0, 200, 40] })?.borderRadiusPx).toBe(10)
+  })
+
+  it('keeps a layer as a picture when it is not one flat box', () => {
+    // Loose letters with no box behind them.
+    const loose = layer(300, 60, [{ x: 0, y: 0, w: 80, h: 60, rgb: white }, { x: 200, y: 0, w: 80, h: 60, rgb: white }])
+    expect(splitSeedreamShapeLayer({ rgba: loose, width: 300, height: 60, box: [0, 0, 300, 60] })).toBeNull()
+    // A stepped gradient: no single colour covers most of it.
+    const stripes = layer(300, 60, Array.from({ length: 6 }, (_, index) => ({
+      x: index * 50, y: 0, w: 50, h: 60, rgb: [40 * index, 100, 200 - 30 * index] as [number, number, number],
+    })))
+    expect(splitSeedreamShapeLayer({ rgba: stripes, width: 300, height: 60, box: [0, 0, 300, 60] })).toBeNull()
+  })
+})
+
 describe('snapColor', () => {
   it('snaps a model colour guess to the nearest measured ink colour', () => {
     expect(snapColor('#d14141', ['#ffffff', '#c82828'])).toBe('#c82828')
@@ -112,6 +159,35 @@ describe('buildSeedreamCanvaManifest', () => {
     expect(text.spans).toEqual([{ text: 'HELLO\n', color: '#ffffff' }, { text: 'WORLD', color: '#c82828' }])
     expect(text.lineSpacingPx).toBe(80)
     expect(text.maxLines).toBe(2)
+  })
+
+  it('puts an editable box under text that sat on a shape', () => {
+    const manifest = buildSeedreamCanvaManifest({
+      position: 1,
+      sourceVariantId: 'variant-1',
+      canvas: { width: 1080, height: 1350, background: '#ffffff' },
+      baseUrl: 'https://assets.example/base.jpg',
+      layers: [{ zIndex: 4, url: 'https://assets.example/z04.png', name: 'Date badge', box: [60, 1000, 400, 1060] }],
+      text: new Map([[4, {
+        spec: {
+          zIndex: 4, fontFamily: 'Montserrat', fontWeight: 700, align: 'center' as const, onShape: true,
+          lines: [[{ text: '22 September 2026', color: '#ffffff' }]],
+        },
+        geometry: { box: { x: 0.07, y: 0.745, width: 0.3, height: 0.035 }, fontSizePx: 30, lineSpacingPx: 36, palette: ['#ffffff'] },
+        shape: { box: { x: 60, y: 1000, width: 340, height: 60 }, fill: '#c83c32', borderRadiusPx: 4, textRgba: new Uint8Array(0) },
+      }]]),
+    })
+    expect(manifest.elements.map((element) => element.id)).toEqual([
+      'slide-1-seedream-background',
+      'slide-1-seedream-z4-shape',
+      'slide-1-seedream-z4-text',
+    ])
+    const box = manifest.elements[1]
+    expect(box.type).toBe('rectangle')
+    if (box.type !== 'rectangle') return
+    expect(box.fill).toBe('#c83c32')
+    expect(box.borderRadiusPx).toBe(4)
+    expect(box.box.x).toBeCloseTo(60 / 1080, 4)
   })
 })
 

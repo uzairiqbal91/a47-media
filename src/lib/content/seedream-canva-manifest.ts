@@ -234,6 +234,97 @@ export function measureSeedreamTextLayer(params: {
   }
 }
 
+export type SeedreamShapeSplit = {
+  /** The plain box behind the letters, in canvas pixels. */
+  box: { x: number; y: number; width: number; height: number }
+  fill: string
+  borderRadiusPx: number
+  /** The same layer with only the letters left opaque, for `measureSeedreamTextLayer`. */
+  textRgba: Uint8Array
+}
+
+/**
+ * Split a layer that is lettering on a plain box (a date badge, a pill label) into the box and
+ * the letters. Returns null unless most of the layer is one flat colour filling a rectangle, so a
+ * gradient, photo or odd-shaped banner stays a picture.
+ */
+export function splitSeedreamShapeLayer(params: {
+  rgba: Uint8Array
+  width: number
+  height: number
+  /** Layer box on the canvas, [x1, y1, x2, y2]. The RGBA buffer is already scaled to this box. */
+  box: [number, number, number, number]
+}): SeedreamShapeSplit | null {
+  const { rgba, width, height } = params
+  const pixels = width * height
+  let left = width
+  let right = -1
+  let top = height
+  let bottom = -1
+  let opaque = 0
+  const buckets = new Map<string, { count: number; r: number; g: number; b: number }>()
+  for (let index = 0; index < pixels; index += 1) {
+    if (rgba[index * 4 + 3] <= 230) continue
+    const x = index % width
+    const y = Math.floor(index / width)
+    left = Math.min(left, x)
+    right = Math.max(right, x)
+    top = Math.min(top, y)
+    bottom = Math.max(bottom, y)
+    opaque += 1
+    const r = rgba[index * 4]
+    const g = rgba[index * 4 + 1]
+    const b = rgba[index * 4 + 2]
+    const key = `${r >> 3}:${g >> 3}:${b >> 3}`
+    const bucket = buckets.get(key) ?? { count: 0, r: 0, g: 0, b: 0 }
+    bucket.count += 1
+    bucket.r += r
+    bucket.g += g
+    bucket.b += b
+    buckets.set(key, bucket)
+  }
+  if (right < left || bottom < top) return null
+  const boxWidth = right - left + 1
+  const boxHeight = bottom - top + 1
+  // A pill loses its corners; anything much emptier than that is not a box.
+  if (opaque < boxWidth * boxHeight * 0.8) return null
+
+  const dominant = [...buckets.values()].sort((a, b) => b.count - a.count)[0]
+  const fill: [number, number, number] = [dominant.r / dominant.count, dominant.g / dominant.count, dominant.b / dominant.count]
+  const distance = (index: number) => (
+    (rgba[index * 4] - fill[0]) ** 2 + (rgba[index * 4 + 1] - fill[1]) ** 2 + (rgba[index * 4 + 2] - fill[2]) ** 2
+  )
+  const textRgba = new Uint8Array(rgba.length)
+  let flat = 0
+  let letters = 0
+  for (let index = 0; index < pixels; index += 1) {
+    if (rgba[index * 4 + 3] <= 230) continue
+    const d = distance(index)
+    if (d <= 45 ** 2) flat += 1
+    if (d > 80 ** 2) {
+      textRgba.set(rgba.subarray(index * 4, index * 4 + 3), index * 4)
+      textRgba[index * 4 + 3] = 255
+      letters += 1
+    }
+  }
+  // Text rarely covers more than half a badge; a mostly mixed layer is a gradient or a picture.
+  if (flat < opaque * 0.45 || letters < opaque * 0.01) return null
+
+  // The left edge starts its first opaque pixel one corner radius below the top.
+  let radius = 0
+  for (let y = top; y <= bottom; y += 1) {
+    if (rgba[(y * width + left) * 4 + 3] > 128) break
+    radius += 1
+  }
+  const [boxX, boxY] = params.box
+  return {
+    box: { x: boxX + left, y: boxY + top, width: boxWidth, height: boxHeight },
+    fill: toHex(...fill),
+    borderRadiusPx: Math.min(radius, Math.floor(boxHeight / 2)),
+    textRgba,
+  }
+}
+
 export function snapColor(color: string, palette: string[]): string {
   if (palette.length === 0) return color.toLowerCase()
   const [r, g, b] = hexToRgb(color)
@@ -268,7 +359,7 @@ export function buildSeedreamCanvaManifest(params: {
   canvas: { width: number; height: number; background: string }
   baseUrl: string
   layers: SeedreamCanvaLayerInput[]
-  text: Map<number, { spec: SeedreamTextLayerSpec; geometry: SeedreamTextGeometry }>
+  text: Map<number, { spec: SeedreamTextLayerSpec; geometry: SeedreamTextGeometry; shape?: SeedreamShapeSplit }>
 }): EditableCarouselManifest {
   const prefix = `slide-${params.position}-seedream`
   const elements: EditableCarouselElement[] = [{
@@ -289,7 +380,22 @@ export function buildSeedreamCanvaManifest(params: {
     const name = (layer.name ?? `Layer ${layer.zIndex}`).slice(0, 120)
     const text = params.text.get(layer.zIndex)
     if (text) {
-      const { spec, geometry } = text
+      const { spec, geometry, shape } = text
+      if (shape) {
+        // Same z as the text and pushed first, so the export's stable sort keeps the box underneath.
+        elements.push({
+          id: `${prefix}-z${layer.zIndex}-shape`,
+          name: `${name} box`.slice(0, 120),
+          type: 'rectangle',
+          box: normalizedBox([shape.box.x, shape.box.y, shape.box.x + shape.box.width, shape.box.y + shape.box.height], params.canvas),
+          zIndex: layer.zIndex,
+          locked: false,
+          origin: 'detected',
+          warnings: [],
+          fill: shape.fill,
+          borderRadiusPx: shape.borderRadiusPx,
+        })
+      }
       const spans = spec.lines.flatMap((line, lineIndex) => line.map((run, runIndex) => ({
         text: runIndex === line.length - 1 && lineIndex < spec.lines.length - 1 ? `${run.text}\n` : run.text,
         color: snapColor(run.color, geometry.palette),

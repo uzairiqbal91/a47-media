@@ -24,6 +24,7 @@ import {
   type CarouselCopyrightFlag,
   type SeedreamCanvaFixReason,
   type SeedreamCanvaSlide,
+  type SeedreamTextKeptAsImageReason,
 } from './carousel-seedream-canva'
 import type { SeedreamBoundingBoxSelection } from './carousel-seedream-edit'
 import {
@@ -31,6 +32,7 @@ import {
   bindSeedreamTextToStoredCopy,
   checkCarouselSlideCopyright,
   type SeedreamStoredCopyField,
+  type SeedreamTextAnalysis,
   type SeedreamTextLayerSpec,
 } from './carousel-seedream-canva-vision'
 import {
@@ -38,6 +40,8 @@ import {
   measureSeedreamTextLayer,
   rasterizeLayerIntoBox,
   seedreamLayerAssetSrc,
+  splitSeedreamShapeLayer,
+  type SeedreamShapeSplit,
   type SeedreamTextGeometry,
 } from './seedream-canva-manifest'
 import { createLazyCarouselOcrSession } from './eval/carousel-ocr-worker'
@@ -342,18 +346,23 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
 
   // Gemini only says which layers are plain lettering and how they look; the words come from the stored copy.
   const copy = await loadStoredCopy(client, variant, position)
-  const specs = copy.length === 0 || layers.length === 0
-    ? new Map<number, SeedreamTextLayerSpec>()
-    : bindSeedreamTextToStoredCopy(
-      await analyseSeedreamTextLayers({
-        image: await download(slide.approvedFix?.imageUrl ?? slide.sourceImageUrl),
-        canvas,
-        layers: layers.map(({ zIndex, name, description, box }) => ({ zIndex, name, description, box })),
-      }).catch(() => new Map<number, SeedreamTextLayerSpec>()),
-      copy,
-    )
+  let analysis: SeedreamTextAnalysis | null = { specs: new Map(), keptAsImage: [] }
+  if (copy.length > 0 && layers.length > 0) {
+    analysis = await analyseSeedreamTextLayers({
+      image: await download(slide.approvedFix?.imageUrl ?? slide.sourceImageUrl),
+      canvas,
+      layers: layers.map(({ zIndex, name, description, box }) => ({ zIndex, name, description, box })),
+    }).catch(() => null)
+  }
+  const specs = bindSeedreamTextToStoredCopy(analysis?.specs ?? new Map(), copy)
+  const keptAsImage: SeedreamTextKeptAsImageReason[] = analysis
+    ? [
+      ...analysis.keptAsImage,
+      ...[...analysis.specs.keys()].filter((zIndex) => !specs.has(zIndex)).map(() => 'no_matching_copy' as const),
+    ]
+    : ['not_checked']
 
-  const text = new Map<number, { spec: SeedreamTextLayerSpec; geometry: SeedreamTextGeometry }>()
+  const text = new Map<number, { spec: SeedreamTextLayerSpec; geometry: SeedreamTextGeometry; shape?: SeedreamShapeSplit }>()
   for (const layer of layers) {
     const spec = specs.get(layer.zIndex)
     if (!spec) continue
@@ -362,14 +371,21 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
       .download(layer.asset.storage_path)
     if (downloadError || !file) throw new Error(`Saved layer ${layer.zIndex} could not be downloaded`)
     const raster = await rasterizeLayerIntoBox(Buffer.from(await file.arrayBuffer()), layer.box)
+    const shape = spec.onShape ? splitSeedreamShapeLayer({ ...raster, box: layer.box }) : null
+    if (spec.onShape && !shape) {
+      keptAsImage.push('text_on_shape')
+      continue
+    }
     const geometry = measureSeedreamTextLayer({
       ...raster,
+      rgba: shape?.textRgba ?? raster.rgba,
       box: layer.box,
       canvas,
       lines: spec.lines.map((line) => line.map((run) => run.text).join('')),
       align: spec.align,
     })
-    if (geometry) text.set(layer.zIndex, { spec, geometry })
+    if (geometry) text.set(layer.zIndex, { spec, geometry, ...(shape ? { shape } : {}) })
+    else keptAsImage.push('not_measurable')
   }
 
   const manifest = buildSeedreamCanvaManifest({
@@ -392,6 +408,7 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
     manifest,
     layerCount: layers.length + 1,
     textLayerCount: text.size,
+    textKeptAsImage: keptAsImage.length > 0 ? keptAsImage.slice(0, 64) : undefined,
     error: undefined,
     errorKind: undefined,
     errorDetail: undefined,
@@ -588,6 +605,7 @@ async function runScan(client: SupabaseClient, variant: CarouselRenderVariant, s
       manifest: result.manifest,
       layerCount: result.manifest!.elements.length,
       textLayerCount: result.manifest!.elements.filter((element) => element.type === 'text').length,
+      textKeptAsImage: undefined,
       error: undefined,
     }))
   } finally {
