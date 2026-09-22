@@ -73,7 +73,7 @@ export async function GET(_request: Request, { params }: Params) {
     service
       .from('voice_samples')
       .select('slug, voice_label, description, gender, provider, public_url')
-      .neq('provider', 'ilmu')
+      .eq('provider', 'dashscope')
       .order('provider', { ascending: true })
       .order('voice_label', { ascending: true }),
   ])

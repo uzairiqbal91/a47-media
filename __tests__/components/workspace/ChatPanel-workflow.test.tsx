@@ -41,6 +41,7 @@ import {
   ChatPanel,
   ACTIVE_TASK_POLL_MS,
   ACTIVE_TASK_GONE_POLLS,
+  PARK_RECHECK_DELAYS,
   shouldAdoptPolledTaskAfterStop,
 } from '@/components/workspace/ChatPanel'
 
@@ -1226,9 +1227,196 @@ describe('ChatPanel durable workflow integration', () => {
         await Promise.resolve()
       })
 
-      expect(screen.getAllByText(/This turn stopped before it finished/).length).toBeGreaterThan(0)
+      await waitFor(() => {
+        expect(screen.getAllByText(/This turn stopped before it finished/).length).toBeGreaterThan(0)
+      })
     } finally {
       vi.useRealTimers()
+    }
+  })
+
+  // ENG-780 — the "Asking you" step showed "This step stopped before it finished" and the typed
+  // reply queued behind a wait only a reload could reveal. Two guards, two tests.
+  const PARKED_ON_QUESTION = {
+    task: {
+      id: 'task-zombie',
+      status: 'waiting',
+      waitReason: 'user_input',
+      currentStage: 'clarify',
+      waitSequence: 5,
+      inputWaitSequence: 5,
+      pendingApprovals: [],
+      pendingQuestions: {
+        id: 'q-1',
+        waitSequence: 5,
+        canAnswer: true,
+        expiresAt: '2026-09-22T00:00:00.000Z',
+        questions: [{ question: 'How many slides would you like?', options: ['5 slides', '7 slides'] }],
+      },
+    },
+  }
+
+  it('a task the poll lost sight of but the server says is PARKED on a question gets its card back, not a dead-turn stamp (ENG-780)', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval'] })
+    try {
+      mocks.sendMessages.mockImplementation(async () => {
+        transportOptions().onConversationId?.('conversation-1')
+        transportOptions().onTaskId?.('task-zombie')
+        return new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: 'text-start', id: 'hang' })
+            controller.enqueue({ type: 'text-delta', id: 'hang', delta: 'Creating the content' })
+          },
+        })
+      })
+      let polls = 0
+      vi.mocked(fetch).mockImplementation((async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.endsWith('/conversations?limit=20')) return jsonResponse({ conversations: [] })
+        if (url.endsWith('/conversations/conversation-1/messages')) return jsonResponse({ messages: [] })
+        if (url.endsWith('/conversations/conversation-1/active-task')) {
+          polls += 1
+          if (polls === 1) {
+            return jsonResponse({
+              task: { id: 'task-zombie', status: 'running', currentStage: 'running', waitSequence: 0, pendingApprovals: [] },
+            })
+          }
+          // Two misses: the poll decides the turn is dead and calls settleDeadTurn …
+          if (polls <= 3) return jsonResponse({ task: null, latest: { id: 'task-zombie', status: 'running' } })
+          // … which now asks once more, and the server says the task merely parked.
+          return jsonResponse(PARKED_ON_QUESTION)
+        }
+        return jsonResponse({ error: `Unhandled ${url}` }, { status: 404 })
+      }) as never)
+
+      render(<ChatPanel />)
+      const input = await screen.findByPlaceholderText(/Message Acme agent/)
+      fireEvent.change(input, { target: { value: 'Make me a carousel' } })
+      fireEvent.click(screen.getByTitle('Send'))
+      expect(await screen.findByText('Creating the content')).toBeInTheDocument()
+
+      await act(async () => {
+        vi.advanceTimersByTime(ACTIVE_TASK_POLL_MS)
+        await Promise.resolve()
+        vi.advanceTimersByTime(ACTIVE_TASK_POLL_MS)
+        await Promise.resolve()
+        vi.advanceTimersByTime(ACTIVE_TASK_POLL_MS * ACTIVE_TASK_GONE_POLLS)
+        await Promise.resolve()
+      })
+
+      expect(await screen.findByText('How many slides would you like?')).toBeInTheDocument()
+      expect(screen.queryByText(/This turn stopped before it finished/)).toBeNull()
+      expect(screen.queryByText(/This step stopped before it finished/)).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a question card on screen keeps the composer open while the stream is still running, and a typed reply answers it (ENG-780)', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval'] })
+    try {
+      mocks.sendMessages.mockImplementation(async () => {
+        transportOptions().onConversationId?.('conversation-1')
+        transportOptions().onTaskId?.('task-zombie')
+        return new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: 'text-start', id: 'hang' })
+            controller.enqueue({ type: 'text-delta', id: 'hang', delta: 'Let me check one thing' })
+          },
+        })
+      })
+      const answerPosts: unknown[] = []
+      vi.mocked(fetch).mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.endsWith('/conversations?limit=20')) return jsonResponse({ conversations: [] })
+        if (url.endsWith('/conversations/conversation-1/messages')) return jsonResponse({ messages: [] })
+        if (url.endsWith('/conversations/conversation-1/active-task')) {
+          // Parked on ONE question while the stream above is still open.
+          return jsonResponse({
+            task: {
+              ...PARKED_ON_QUESTION.task,
+              pendingQuestions: {
+                ...PARKED_ON_QUESTION.task.pendingQuestions,
+                questions: [{ question: 'Which angle should this carousel take?', options: ['The science', 'Why it matters'] }],
+              },
+            },
+          })
+        }
+        if (url.endsWith('/tasks/task-zombie/input')) {
+          answerPosts.push(JSON.parse(String(init?.body)))
+          return jsonResponse({ success: true })
+        }
+        return jsonResponse({ error: `Unhandled ${url}` }, { status: 404 })
+      }) as never)
+
+      render(<ChatPanel />)
+      const input = await screen.findByPlaceholderText(/Message Acme agent/)
+      fireEvent.change(input, { target: { value: 'Make me a carousel' } })
+      fireEvent.click(screen.getByTitle('Send'))
+      expect(await screen.findByText('Let me check one thing')).toBeInTheDocument()
+
+      await act(async () => {
+        vi.advanceTimersByTime(ACTIVE_TASK_POLL_MS)
+        await Promise.resolve()
+      })
+      expect(await screen.findByText('Which angle should this carousel take?')).toBeInTheDocument()
+
+      // The stream is still open, yet the box is usable and the button is Send, not Stop.
+      const composer = screen.getByPlaceholderText(/Message Acme agent/)
+      expect(composer).not.toBeDisabled()
+      expect(screen.queryByTitle('Stop')).toBeNull()
+      fireEvent.change(composer, { target: { value: 'Why it matters, in plain words' } })
+      fireEvent.click(screen.getByTitle('Send'))
+
+      await waitFor(() => expect(answerPosts).toHaveLength(1))
+      expect(answerPosts[0]).toMatchObject({
+        waitSequence: 5,
+        answers: [{ questionIndex: 0, source: 'free_text', answer: 'Why it matters, in plain words' }],
+      })
+      // Answered the card — never opened a second turn.
+      expect(mocks.sendMessages).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a row that flips to waiting AFTER the first re-check still surfaces its card (ENG-780)', async () => {
+    const saved = PARK_RECHECK_DELAYS.ms
+    PARK_RECHECK_DELAYS.ms = [20, 20, 20]
+    try {
+      mocks.sendMessages.mockImplementation(async () => {
+        transportOptions().onConversationId?.('conversation-1')
+        transportOptions().onTaskId?.('task-zombie')
+        return chunkStream([
+          { type: 'text-start', id: 'text-1' },
+          { type: 'text-delta', id: 'text-1', delta: 'Let me ask you something' },
+          { type: 'finish', finishReason: 'stop' },
+        ])
+      })
+      let reads = 0
+      vi.mocked(fetch).mockImplementation((async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.endsWith('/conversations?limit=20')) return jsonResponse({ conversations: [] })
+        if (url.endsWith('/conversations/conversation-1/messages')) return jsonResponse({ messages: [] })
+        if (url.endsWith('/conversations/conversation-1/active-task')) {
+          reads += 1
+          // The finish read and the first re-check see nothing; the row flips before the second.
+          if (reads <= 2) return jsonResponse({ task: null })
+          return jsonResponse(PARKED_ON_QUESTION)
+        }
+        return jsonResponse({ error: `Unhandled ${url}` }, { status: 404 })
+      }) as never)
+
+      render(<ChatPanel />)
+      const input = await screen.findByPlaceholderText(/Message Acme agent/)
+      fireEvent.change(input, { target: { value: 'Make me a carousel' } })
+      fireEvent.click(screen.getByTitle('Send'))
+      expect(await screen.findByText('Let me ask you something')).toBeInTheDocument()
+
+      expect(await screen.findByText('How many slides would you like?', undefined, { timeout: 3_000 })).toBeInTheDocument()
+      expect(reads).toBeGreaterThanOrEqual(3)
+    } finally {
+      PARK_RECHECK_DELAYS.ms = saved
     }
   })
 })

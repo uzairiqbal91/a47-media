@@ -30,11 +30,18 @@
 import { createHash } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { classifyWatchUrl } from '@/lib/ingest/social-post-media'
+import {
+  classifyWatchUrl,
+  isInstagramPhotoPostUrl,
+  resolveSocialPostMedia,
+  type SocialPostMedia,
+  isFacebookPostUrl,
+} from '@/lib/ingest/social-post-media'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { MAX_WATCH_VIDEO_PER_TURN, WATCH_VIDEO_CREDIT_COST, WatchVideoError } from './watch-video'
-import { MAX_VIDEO_SOURCES_PER_RESEARCH } from './tool-costs'
+import { MAX_VIDEO_SOURCES_PER_RESEARCH, READ_IMAGE_URL_CREDIT_COST } from './tool-costs'
 import { watchVideoTarget } from './watch-video-run'
+import { downloadSlideParts, readCarouselSlides } from './carousel-slide-read'
 import type { OperatorVideoReader } from '@/lib/ai/read-operator-url'
 
 export interface OperatorVideoReaderDeps {
@@ -71,9 +78,12 @@ export { MAX_VIDEO_SOURCES_PER_RESEARCH } from './tool-costs'
  * Map a watch failure onto the vocabulary `readOperatorUrl` already speaks, so the operator gets one
  * set of words whether a link was a dead page or an unwatchable video.
  */
-function reasonFor(error: unknown): 'unsupported_target' | 'empty_body' | 'fetch_failed' {
+function reasonFor(error: unknown): 'unsupported_target' | 'empty_body' | 'fetch_failed' | 'safety_blocked' {
   if (error instanceof WatchVideoError) {
     switch (error.code) {
+      // ENG-779 — its own word, so the operator hears "safety filter", not "the site refused".
+      case 'safety_blocked':
+        return 'safety_blocked'
       // The platform says no: private, removed, region-locked, or a shape we do not read.
       case 'unavailable':
       case 'unsupported_post':
@@ -105,13 +115,35 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
       if (watched >= cap) {
         return { ok: false, reason: 'fan_out_exceeded' }
       }
+      const target = classifyWatchUrl(url)
+      if (!target.ok) return { ok: false, reason: 'unsupported_target' }
+
+      // ── ENG-777: an Instagram `/p/…` link is a photo or a carousel until the row says otherwise ──
+      //
+      // `classifyWatchUrl` claims every Instagram post, so a pasted carousel used to reach the reel
+      // fetcher, fail with "no downloadable video", and research told the operator to paste the
+      // caption the chat had read one message earlier. The kind is decided FIRST, from one Apify
+      // resolve (attributed to the workspace), before any counter or charge: a photo or carousel is
+      // read as a SOURCE below; a video (rare under `/p/`) falls through to the watch path exactly as
+      // before. `/reel/` links never come here — they are videos by construction and stay watch-first.
+      // ENG-773 — a Facebook `/posts/` link takes the same road: photos + caption as a source.
+      if ((target.platform === 'instagram' && isInstagramPhotoPostUrl(url)) || (target.platform === 'facebook' && isFacebookPostUrl(url))) {
+        const media = await resolveSocialPostMedia(url, {
+          service: deps.serviceClient,
+          workspaceId: deps.workspaceId,
+          actorUserId: deps.actorUserId,
+        })
+        if (media && media.kind !== 'video') {
+          watched += 1
+          return await readPostSource(url, media, target.platform, deps)
+        }
+      }
+
       // The TURN ceiling, shared with `watch_video`. Checked before any spend.
       const turnCap = deps.maxPerTurn ?? MAX_WATCH_VIDEO_PER_TURN
       if (deps.turnUrls && (deps.turnUrls.watchVideoCalls ?? 0) >= turnCap) {
         return { ok: false, reason: 'fan_out_exceeded' }
       }
-      const target = classifyWatchUrl(url)
-      if (!target.ok) return { ok: false, reason: 'unsupported_target' }
       watched += 1
       // Count it against the TURN before the charge, so a failure cannot buy a retry loop a free
       // slot. `watch_video` increments the same field on the same object.
@@ -170,5 +202,72 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
         return { ok: false, reason: reasonFor(error) }
       }
     },
+  }
+}
+
+/**
+ * ENG-777 — read a photo or carousel post as a SOURCE: caption + every slide's verbatim on-screen
+ * text, the poster's own words, charged like `read_image_url` (one credit, one read). Returned in
+ * the video reader's shape with an empty transcript so `readOperatorUrl`'s silent-video branch
+ * pins it as `video_captions` — the class whose rule ("what the post says in writing, never what
+ * anyone said") is exactly a carousel's. Refunded in ONE place on any failure after the charge.
+ */
+async function readPostSource(
+  url: string,
+  media: SocialPostMedia,
+  platform: 'instagram' | 'facebook',
+  deps: OperatorVideoReaderDeps,
+): Promise<Awaited<ReturnType<OperatorVideoReader['read']>>> {
+  // Same per-URL dedupe as the video charge, with a suffix so a `/p/` video that later takes the
+  // watch path is charged under its own id: two reads, two charges, each replay-safe.
+  const dedupeId = dedupeUuidFromIdempotencyKey(
+    `${deps.idempotencyKey}:${createHash('sha256').update(url).digest('hex')}:post`,
+  )
+  const { error: deductError } = await deps.serviceClient.rpc('deduct_credits', {
+    p_publisher_id: deps.actorUserId,
+    p_amount: READ_IMAGE_URL_CREDIT_COST,
+    p_description: 'Agent post source read (research_topic)',
+    p_related_id: null,
+    p_dedupe_id: dedupeId,
+  })
+  if (deductError) {
+    console.error('[agent-credits] deduct_credits failed (post source):', deductError.message)
+    return { ok: false, reason: 'fetch_failed' }
+  }
+
+  try {
+    const total = media.slides.length
+    const downloaded = await downloadSlideParts(media.slides, total)
+    if (downloaded.parts.length === 0) {
+      throw new WatchVideoError('unavailable', 'No slide of that post could be downloaded.')
+    }
+    const read = await readCarouselSlides(downloaded.parts, total, { videoSlides: downloaded.videoSlides })
+    const onScreenText = read.slides
+      .map((slide) => slide.on_screen_text.trim())
+      .filter(Boolean)
+      .map((text, i, all) => (all.length > 1 ? `[Slide ${read.slides[i].index}] ${text}` : text))
+      .join('\n')
+    return {
+      ok: true,
+      video: {
+        transcript: '',
+        onScreenText,
+        platform,
+        canonicalUrl: url,
+        ...(media.authorHandle ? { author: media.authorHandle } : {}),
+        ...(media.caption ? { caption: media.caption } : {}),
+        ...(media.postedAt ? { postedAt: media.postedAt } : {}),
+      },
+    }
+  } catch (error) {
+    const { error: refundError } = await deps.serviceClient.rpc('refund_credits', {
+      p_publisher_id: deps.actorUserId,
+      p_amount: READ_IMAGE_URL_CREDIT_COST,
+      p_description: 'post source read refund',
+      p_related_id: null,
+      p_video_gen_id: null,
+    })
+    if (refundError) console.error('[post-source] refund failed:', refundError.message)
+    return { ok: false, reason: reasonFor(error) }
   }
 }

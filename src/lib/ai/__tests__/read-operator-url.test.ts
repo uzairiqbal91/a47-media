@@ -24,13 +24,29 @@ vi.mock('@/lib/ai/x-post', async (orig) => {
   const actual = await orig<typeof import('@/lib/ai/x-post')>()
   // `isXHost` / `xStatusId` stay REAL — recognition is part of what these tests exercise. Only the
   // network call is doubled.
-  return { ...actual, fetchXPost: (...a: unknown[]) => xPostMock(...a) }
+  return {
+    ...actual,
+    fetchXPost: (...a: unknown[]) => xPostMock(...a),
+    // ENG-776 — the thread lookup is a second network call; this suite pins the single-post read.
+    fetchXThread: async (post: { text: string; createdAt: string | null; outboundLinks: string[]; statusUrl: string }) => ({
+      tweets: [{ id: actual.xStatusId(post.statusUrl) ?? '', text: post.text, createdAt: post.createdAt, outboundLinks: post.outboundLinks }],
+      truncated: false,
+      dropped: 0,
+      lookup: 'ok' as const,
+    }),
+  }
 })
 
 const judgeMock = vi.fn()
 vi.mock('@/lib/ai/grounded-judge', async (orig) => {
   const actual = await orig<typeof import('@/lib/ai/grounded-judge')>()
   return { ...actual, judgeGrounded: (...a: unknown[]) => judgeMock(...a) }
+})
+
+const threadsMock = vi.fn()
+vi.mock('@/lib/ai/threads-post', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ai/threads-post')>()
+  return { ...actual, fetchThreadsPost: (...a: unknown[]) => threadsMock(...a) }
 })
 
 import { createHash } from 'node:crypto'
@@ -745,5 +761,28 @@ describe('U3 — one hop from the post, and only one', () => {
     expect(dest?.ok).toBe(false)
     if (dest?.ok !== false) return
     expect(dest.reason).toBe('fan_out_exceeded')
+  })
+})
+
+describe('ENG-774 — a Threads post the operator pasted is a source (its typed words)', () => {
+  const THREADS = 'https://www.threads.com/@nasa/post/DdhbVBwlRP_'
+  it('pins the post text as video_captions, labelled by the author; a followed Threads link is still refused', async () => {
+    threadsMock.mockResolvedValue({ ok: true, post: { text: 'We brought some Moon Joy to NFL Sunday! Reid Wiseman was the first-ever Leader of the Uprising.', authorHandle: 'nasa', images: ['https://scontent.cdninstagram.com/a.jpg'], postUrl: THREADS } })
+    const read = await readOperatorUrl(THREADS, { trust: 'operator' })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.source.sourceClass).toBe('video_captions')
+    expect(read.source.excerpt).toContain('Moon Joy')
+    expect(read.source.candidate.source_name).toBe('@nasa')
+    expect(read.source.candidate.operator_pinned).toBe(true)
+    const followed = await readOperatorUrl(THREADS, { trust: 'search' })
+    expect(followed.ok).toBe(false)
+    if (!followed.ok) expect(followed.reason).toBe('social_host')
+  })
+  it('a Threads post with no text is empty_body, never an excerpt of nothing', async () => {
+    threadsMock.mockResolvedValueOnce({ ok: true, post: { text: '', authorHandle: 'nasa', images: ['https://scontent.cdninstagram.com/a.jpg'], postUrl: THREADS } })
+    const read = await readOperatorUrl(THREADS, { trust: 'operator' })
+    expect(read.ok).toBe(false)
+    if (!read.ok) expect(read.reason).toBe('empty_body')
   })
 })

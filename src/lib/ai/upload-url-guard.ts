@@ -87,7 +87,7 @@ export function isOwnAiImageReferenceUrl(url: string, userId: string): boolean {
   return objectPath.startsWith(`${userId}/`) && objectPath.length > userId.length + 1
 }
 
-/** Where the user's own AI-video uploads live: `<supabase>/storage/v1/object/public/ai_videos/<uid>/uploads/`. */
+/** Where the user's own AI-video uploads live: public or signed `ai_videos/<uid>/uploads/`. */
 export function isOwnSupabaseUpload(url: string, userId: string): boolean {
   return ownAiVideoStoragePath(url, userId) !== null
 }
@@ -117,7 +117,14 @@ export function ownAiVideoStoragePath(url: string, userId: string): string | nul
     decodedPath.includes('..') || decodedPath.includes('//') || decodedPath.includes('\\') ||
     /[\u0000-\u001f\u007f?#]/.test(decodedPath) || decodedPath.split('/').includes('.')) return null
 
-  const bucketPrefix = '/storage/v1/object/public/ai_videos/'
+  const publicPrefix = '/storage/v1/object/public/ai_videos/'
+  const signedPrefix = '/storage/v1/object/sign/ai_videos/'
+  const bucketPrefix = decodedPath.startsWith(publicPrefix)
+    ? publicPrefix
+    : decodedPath.startsWith(signedPrefix)
+      ? signedPrefix
+      : null
+  if (!bucketPrefix) return null
   const ownerPrefix = `${bucketPrefix}${userId}/uploads/`
   return decodedPath.startsWith(ownerPrefix) && decodedPath.length > ownerPrefix.length && !decodedPath.endsWith('/')
     ? decodedPath.slice(bucketPrefix.length)
@@ -141,7 +148,16 @@ export function ownAiImageStoragePath(url: string, userId: string): string | nul
   try { decodedPath = decodeURIComponent(parsed.pathname) } catch { return null }
   if (decodedPath.includes('..') || decodedPath.includes('//')) return null
 
-  const bucketPrefix = `/storage/v1/object/public/${AI_IMAGE_BUCKET}/`
-  const prefix = `${bucketPrefix}${userId}/`
-  return decodedPath.startsWith(prefix) ? decodedPath.slice(bucketPrefix.length) : null
+  const publicPrefix = `/storage/v1/object/public/${AI_IMAGE_BUCKET}/`
+  const signedPrefix = `/storage/v1/object/sign/${AI_IMAGE_BUCKET}/`
+  const bucketPrefix = decodedPath.startsWith(publicPrefix)
+    ? publicPrefix
+    : decodedPath.startsWith(signedPrefix)
+      ? signedPrefix
+      : null
+  if (!bucketPrefix) return null
+  const objectPath = decodedPath.slice(bucketPrefix.length)
+  return objectPath.startsWith(`${userId}/`) && objectPath.length > userId.length + 1
+    ? objectPath
+    : null
 }

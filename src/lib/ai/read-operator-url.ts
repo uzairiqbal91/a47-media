@@ -61,7 +61,8 @@ import {
 } from '@/lib/ai/verify-sources'
 import { PAID_SCAN_HEAD_CHARS } from '@/lib/ai/source-quality'
 import { EXCERPT_MAX_CHARS, MAX_PINNED_SOURCES } from '@/lib/content/source-budget'
-import { fetchXPost, isXHost, isXArticle } from '@/lib/ai/x-post'
+import { fetchXPost, fetchXThread, isXHost, isXArticle, threadText, type XThreadCache } from '@/lib/ai/x-post'
+import { fetchThreadsPost, isThreadsHost } from '@/lib/ai/threads-post'
 import { isSocialHost } from '@/lib/net/social-hosts'
 import type { WebSource } from '@/lib/ai/research-topic'
 
@@ -101,6 +102,9 @@ export type OperatorReadFailureReason =
    * and the agent relayed it as "the research tool encountered an issue" and retried.
    */
   | 'empty_video'
+  /** ENG-779 — the video model's safety filter refused the clip twice. Named so the operator is
+   *  told to retry or attach the file, not that "the site refused the request". */
+  | 'safety_blocked'
 
 /**
  * The trust class a read runs under (ENG-176 KTD9 / KTD27). ONE input decides both the social-host
@@ -221,6 +225,11 @@ export interface ReadOperatorUrlOptions {
    * module needs no import from the acquisition layer to make it.
    */
   videoReader?: OperatorVideoReader
+  /**
+   * ENG-792 — the turn's X thread cache. A pinned thread `read_social_post` already read this turn
+   * is reused instead of running the tweet scraper again. Absent for every caller but agent chat.
+   */
+  threadCache?: XThreadCache
 }
 
 /** What the watch path gives back for a pasted video, in the shape a source needs. */
@@ -235,7 +244,7 @@ export interface OperatorVideoRead {
    * centred" would put our reading of a font into a cited excerpt.
    */
   onScreenText?: string
-  platform: 'youtube' | 'tiktok' | 'instagram'
+  platform: 'youtube' | 'tiktok' | 'instagram' | 'facebook'
   /** `@handle` or the channel/author name, used as the outlet label. */
   author?: string
   /** The platform's own caption. Context that rides ahead of the transcript, never a claim. */
@@ -286,11 +295,57 @@ function isSilentTranscript(transcript: string): boolean {
   return /^(there (is|are) )?no (spoken words|speech|audible speech|dialogue|spoken audio)( in (this|the) (video|clip))?$/.test(bare)
 }
 
+/**
+ * One label per platform, in the shape {@link isPlatformLabelTitle} recognises. A platform missing
+ * here is a type error; a platform missing from the regex there is the ENG-774 fix-2 bug (the label
+ * became the story's subject).
+ */
+const VIDEO_PLATFORM_LABELS: Record<OperatorVideoRead['platform'], string> = {
+  youtube: 'YouTube',
+  tiktok: 'TikTok',
+  instagram: 'Instagram',
+  facebook: 'Facebook',
+}
+
 /** "@handle on TikTok" — a video's closest thing to a headline, and what the excerpt scores against. */
 function videoHeadline(video: OperatorVideoRead): string {
-  const platformLabel = video.platform === 'youtube' ? 'YouTube' : video.platform === 'tiktok' ? 'TikTok' : 'Instagram'
+  const platformLabel = VIDEO_PLATFORM_LABELS[video.platform]
   const who = (video.author ?? '').trim()
   return who ? `${who} on ${platformLabel}` : `A video on ${platformLabel}`
+}
+
+/**
+ * ENG-781 — a caption short enough to BE the headline, for YOUTUBE only: there the watch path puts
+ * the video's title in `caption` (ENG-778), and a title is a headline. A TikTok or Instagram
+ * caption is the poster's post text — "Everything changing next month" — which is what the video
+ * says, not what it is called, and stays the caption with the platform label as headline.
+ */
+const MAX_CAPTION_HEADLINE_CHARS = 120
+function captionAsHeadline(caption: string | undefined): string | null {
+  const one = (caption ?? '').replace(/\s+/g, ' ').trim()
+  if (!one || one.length > MAX_CAPTION_HEADLINE_CHARS) return null
+  if (/#\w+\s+#\w+/.test(one)) return null // hashtag soup is a caption, never a title
+  return one
+}
+
+/**
+ * ENG-781 — is this `candidate.title` one of the LABELS this module makes up when a page has no
+ * headline ("A video on YouTube", "@nasa on TikTok", a bare hostname), rather than the page's own
+ * statement of its subject? Kept next to `videoHeadline` and `hostLabel`, which produce them, so a
+ * new label cannot be added without this predicate seeing it. A consumer deriving a piece's subject
+ * from a pinned source must never take one of these for the subject.
+ */
+export function isPlatformLabelTitle(title: string): boolean {
+  const t = (title ?? '').trim()
+  if (!t || t === 'Web') return true
+  // Every label our own readers write as a headline. Missing one is not harmless: ENG-781 takes a
+  // non-label headline as the story's SUBJECT, so a missing platform turned "@nasa on Threads" into a
+  // piece about NASA's social-media presence instead of the post (staging, 2026-09-21).
+  // Handles are `@name`; a Facebook PAGE name has spaces ("NASA on Facebook"), so that platform
+  // alone accepts any name — a real headline ending "… on Facebook" is not a shape we write.
+  if (/^(?:(?:A video|A post|@\S+) on (?:YouTube|TikTok|Instagram|Threads|X|Facebook)|.{1,300} on Facebook)$/.test(t)) return true
+  // A bare hostname: no spaces, at least one dot, nothing but host characters.
+  return /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(t)
 }
 
 /** A readable host label from a URL, mirroring the research path's `sourceNameFromUrl`. */
@@ -448,7 +503,9 @@ export async function readOperatorUrl(
       // there is none they are what the video puts on screen. Every part is the platform's, none
       // is ours.
       text: [caption, transcript || onScreenText].filter(Boolean).join(' '),
-      headline: videoHeadline(watched.video),
+      // ENG-781 — a short caption IS the headline (a YouTube title); otherwise the platform label,
+      // which `isPlatformLabelTitle` lets a consumer tell apart from a real subject.
+      headline: (watched.video.platform === 'youtube' ? captionAsHeadline(watched.video.caption) : null) ?? videoHeadline(watched.video),
       docTitle: '',
     }
     const { source, thin, excerptChars } = pinnedSurvivorFromPage(url, page, {
@@ -470,20 +527,55 @@ export async function readOperatorUrl(
     return { ok: true, url, source, thin, excerptChars, outboundLinks: [] }
   }
 
+  // ── ENG-774: a Threads post the OPERATOR pasted, through its public embed page ──
+  // Same trust gate as the X adapter: only an operator-pinned read reaches here (the social-host
+  // refusal above already turned a FOLLOWED Threads link away). Text-only as a source; the
+  // photos are read by read_image_url / the research post path, never cited as words here.
+  if (isThreadsHost(url)) {
+    const post = await fetchThreadsPost(url, { signal: opts.signal })
+    if (!post.ok) {
+      return { ok: false, url, finalUrl: url, reason: post.reason, httpStatus: null }
+    }
+    if (!post.post.text) {
+      return { ok: false, url, finalUrl: post.post.postUrl, reason: 'empty_body', httpStatus: 200 }
+    }
+    const page: FetchedSourcePage = {
+      finalUrl: post.post.postUrl,
+      httpStatus: 200,
+      text: post.post.text,
+      headline: post.post.authorHandle ? `@${post.post.authorHandle} on Threads` : 'A post on Threads',
+      docTitle: '',
+    }
+    const { source, thin, excerptChars } = pinnedSurvivorFromPage(url, page, {
+      maxExcerptChars: opts.maxExcerptChars,
+      outletLabel: post.post.authorHandle ? `@${post.post.authorHandle}` : 'Threads',
+      trust,
+    })
+    // The poster's typed words — the same class a silent video or an Instagram carousel carries.
+    source.sourceClass = 'video_captions'
+    return { ok: true, url, source, thin, excerptChars, outboundLinks: [] }
+  }
+
   if (isXHost(url)) {
     const post = await fetchXPost(url, { signal: opts.signal })
     if (!post.ok) {
       return { ok: false, url, finalUrl: url, reason: post.reason, httpStatus: null }
     }
+    // ENG-776 — the author's own follow-ups, read from the conversation through the bounded Apify
+    // actor. Fail-open to the single tweet; never a refusal. Operator-pinned only: this branch is
+    // already trust-gated, and a FOLLOWED link never reaches it.
+    const thread = await fetchXThread(post.post, { signal: opts.signal, cache: opts.threadCache })
     const page: FetchedSourcePage = {
       finalUrl: post.post.statusUrl,
       httpStatus: 200,
-      // The post text IS the body. There is no article extraction to do and none to fake.
-      text: post.post.text,
-      // The author is the post's own subject line — the closest thing a post has to a headline, and
-      // what {@link pinnedSurvivorFromPage} scores the excerpt window against. A post is almost
+      // The post text IS the body — every tweet of the author's thread, numbered, head first.
+      // There is no article extraction to do and none to fake.
+      text: threadText(thread),
+      // Our own label, in the shape {@link isPlatformLabelTitle} recognises, so ENG-781 takes the
+      // post's opening words as the story's subject rather than the author's display name. It is
+      // also what {@link pinnedSurvivorFromPage} scores the excerpt window against; a post is almost
       // always shorter than the allowance anyway, in which case the window scan is a no-op.
-      headline: post.post.authorName,
+      headline: post.post.authorHandle ? `@${post.post.authorHandle} on X` : 'A post on X',
       docTitle: '',
     }
     const { source, thin, excerptChars } = pinnedSurvivorFromPage(url, page, {
@@ -498,7 +590,8 @@ export async function readOperatorUrl(
       source,
       thin,
       excerptChars,
-      outboundLinks: post.post.outboundLinks,
+      // Every tweet's links, head first, deduped — the one-hop follow sees the whole thread's.
+      outboundLinks: Array.from(new Set(thread.tweets.flatMap((t) => t.outboundLinks))),
     }
     return opts.noFollow ? read : { ...read, followed: await followOutboundLinks(read, opts) }
   }

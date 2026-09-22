@@ -15,6 +15,8 @@ import { readPipelineSource, functionBody } from './pipeline-source'
 vi.mock('@/lib/ai/openrouter', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ai/openrouter')>()),
   callOpenRouterWithFinishReason: vi.fn(),
+  // Copy-fit imports this module directly. A real call waits on the 30s provider timeout.
+  callOpenRouter: vi.fn().mockResolvedValue('{}'),
 }))
 vi.mock('@/lib/ai', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ai')>()),

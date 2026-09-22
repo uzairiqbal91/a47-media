@@ -3,7 +3,10 @@ import {
   type AuditChainRow,
   type AuditEntryContent,
   HMAC_SCHEMA_VERSION,
+  UNSIGNED_HMAC_KEY_VERSION,
+  UNSIGNED_PAYLOAD_HMAC,
   canonicalize,
+  prepareAuditPayload,
   computeEntryHash,
   computeGenesisPrevHash,
   computePayloadHmac,
@@ -212,5 +215,15 @@ describe('key configuration', () => {
     const set = loadAuditKeys();
     expect(set?.currentVersion).toBe(1);
     expect(set?.keys.get(1)).toBe('solo-key');
+  });
+
+  it('prepareAuditPayload writes unsigned sentinels when no HMAC key is set', () => {
+    delete process.env.COMPLIANCE_AUDIT_HMAC_KEYS;
+    delete process.env.COMPLIANCE_AUDIT_HMAC_KEY;
+    const signed = prepareAuditPayload(content(1, { actorEmail: 'kaho@a47.ai', action: 'reject' }));
+    expect(signed.hmac).toBe(UNSIGNED_PAYLOAD_HMAC);
+    expect(signed.keyVersion).toBe(UNSIGNED_HMAC_KEY_VERSION);
+    expect(signed.canonical).toContain('kaho@a47.ai');
+    expect(signed.canonical).toContain('reject');
   });
 });

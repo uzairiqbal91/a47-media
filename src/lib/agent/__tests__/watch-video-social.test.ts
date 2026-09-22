@@ -32,6 +32,8 @@ vi.mock('@/lib/agent/watch-video', async (orig) => {
 })
 const prepareMock = vi.fn()
 vi.mock('@/lib/agent/prepare-video', () => ({ prepareVideoForAnalysis: (...a: unknown[]) => prepareMock(...a) }))
+// ENG-778 — never touch youtube.com from a unit test; "length unknown" keeps the old path.
+vi.mock('@/lib/ingest/youtube-metadata', () => ({ fetchYouTubeVideoInfo: async () => null }))
 vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
   return { ...actual, resolveWorkspaceActor: vi.fn() }

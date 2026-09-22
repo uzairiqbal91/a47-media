@@ -350,6 +350,23 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     video_slides: z.array(z.number().int().positive()).optional(),
     unread_slides: z.array(z.number().int().positive()).optional(),
   })),
+  // ENG-775 — declared in BOTH layers or the model sees nothing of the post it asked about.
+  read_social_post: outputSchema(z.object({
+    platform: z.enum(['x', 'threads']),
+    url: z.string(),
+    text: z.string(),
+    author: z.string(),
+    author_handle: z.string().nullable(),
+    posted_at: z.string().nullable(),
+    outbound_links: z.array(z.string()),
+    // ENG-776 — optional: a replay of a result recorded before threads existed carries neither.
+    thread_count: z.number().int().positive().optional(),
+    thread_truncated: z.boolean().optional(),
+    thread_lookup: z.enum(['ok', 'throttled', 'failed', 'not_attempted']).optional(),
+    // ENG-774 — a Threads post's photos, for read_image_url to describe.
+    image_urls: z.array(z.string()).optional(),
+    note: z.string(),
+  })),
   read_attachment: outputSchema(z.object({
     description: z.string(),
     path: z.string(),
@@ -364,11 +381,15 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     source_url: z.string(),
     // ENG-83 — declared HERE and in the safe half below, or the model sees neither. Optional because
     // a durable replay of a version-1 result carries none of them.
-    platform: z.enum(['youtube', 'tiktok', 'instagram', 'upload']).optional(),
+    platform: z.enum(['youtube', 'tiktok', 'instagram', 'facebook', 'upload']).optional(),
     author: z.string().optional(),
     caption: z.string().optional(),
     duration_seconds: z.number().int().nonnegative().optional(),
     model: z.string(),
+    // ENG-778 — optional for the durable-replay reason above: a result recorded before the flag
+    // existed carries neither, and an absent `partial` reads as "not known to be cut off".
+    partial: z.boolean().optional(),
+    transcript_mode: z.enum(['verbatim', 'condensed']).optional(),
     note: z.string(),
   })),
   /**
@@ -459,9 +480,35 @@ function safeValue(schema: z.ZodTypeAny): SafeShape {
   return { projection: schema, strict: schema }
 }
 
+/**
+ * ENG-789 — the marker a clipped string ends with, so the model can SAY a field was cut instead of
+ * describing text it never saw. `max` is the budget the field was clipped to.
+ */
+export function clipMarker(max: number): string {
+  return ` … [cut at ${max.toLocaleString('en-US')} characters]`
+}
+
+/**
+ * ENG-789 — clip `value` to `max` characters and NAME the cut.
+ *
+ * Every string in a tool result was `slice`d to its budget in silence; a `watch_video` transcript
+ * over ~10 minutes of speech was always cut at word 1,300 and the model narrated the rest from
+ * memory (the 2026-09-21 audit measured the vendor's cap and never saw this one behind it). The
+ * marker sits INSIDE the budget, so the strict twin (`.max(max)`) and the durable ledger's own
+ * 8,000-per-string ceiling (`safe-effect-result.ts`) accept the clipped value unchanged. A budget
+ * too small to hold both the marker and at least as much text again (labels, ids, enum-like
+ * strings) keeps the bare slice — a 40-character label that is mostly marker names nothing.
+ */
+export function clipString(value: string, max: number): string {
+  if (value.length <= max) return value
+  const marker = clipMarker(max)
+  if (marker.length * 2 > max) return value.slice(0, max)
+  return value.slice(0, max - marker.length) + marker
+}
+
 function safeString(max: number, min = 0): SafeShape {
   return {
-    projection: z.string().min(min).transform((value) => value.slice(0, max)),
+    projection: z.string().min(min).transform((value) => clipString(value, max)),
     strict: z.string().min(min).max(max),
   }
 }
@@ -955,6 +1002,22 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     video_slides: safeOptional(safeArray(safeValue(z.number().int().positive().max(20)), 20)),
     unread_slides: safeOptional(safeArray(safeValue(z.number().int().positive().max(20)), 20)),
   })),
+  /** ENG-775 — the strict twin of the loose shape above. */
+  read_social_post: safeOutputContract(safeObject({
+    platform: safeValue(z.enum(['x', 'threads'])),
+    url: safeUrl,
+    text: safeText,
+    author: safeStatus,
+    author_handle: safeNullable(safeStatus),
+    posted_at: safeNullable(safeStatus),
+    outbound_links: safeArray(safeUrl, 60),
+    /** ENG-776 — the strict twin. */
+    thread_count: safeOptional(safeCount),
+    thread_truncated: safeOptional(safeBoolean),
+    thread_lookup: safeOptional(safeValue(z.enum(['ok', 'throttled', 'failed', 'not_attempted']))),
+    image_urls: safeOptional(safeArray(safeUrl, 20)),
+    note: safeText,
+  })),
   read_attachment: safeOutputContract(safeObject({
     description: safeText,
     path: safeUrl,
@@ -965,13 +1028,16 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     breakdown: safeText,
     source_url: safeUrl,
     /** ENG-83 — the strict twin of the four fields above. */
-    platform: safeOptional(safeValue(z.enum(['youtube', 'tiktok', 'instagram', 'upload']))),
+    platform: safeOptional(safeValue(z.enum(['youtube', 'tiktok', 'instagram', 'facebook', 'upload']))),
     author: safeOptional(safeStatus),
     caption: safeOptional(safeText),
     /** ENG-577 — declared in BOTH layers or the model never sees it. */
     on_screen_text: safeOptional(safeText),
     duration_seconds: safeOptional(safeValue(z.number().int().nonnegative().max(24 * 3600))),
     model: safeStatus,
+    /** ENG-778 — the strict twin; both layers or the model never sees the cut-off flag. */
+    partial: safeOptional(safeBoolean),
+    transcript_mode: safeOptional(safeValue(z.enum(['verbatim', 'condensed']))),
     note: safeText,
   })),
   /** ENG-482 — the strict twin of the loose shape above. Both layers or the model sees neither. */

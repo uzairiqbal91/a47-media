@@ -26,6 +26,11 @@ vi.mock('@/lib/ingest/apify', async (orig) => {
   }
 })
 
+const threadsMock = vi.fn()
+vi.mock('@/lib/ai/threads-post', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ai/threads-post')>()
+  return { ...actual, fetchThreadsPost: (...a: unknown[]) => threadsMock(...a) }
+})
 import { resolveSocialPostMedia, isResolvableSocialPost } from '@/lib/ingest/social-post-media'
 
 /** The recorded live shape, trimmed to the fields this module reads. */
@@ -202,5 +207,48 @@ describe('carousel slides (ENG-567)', () => {
     listItemsMock.mockResolvedValue([{ ...SIDECAR_ROW, childPosts: Array.from({ length: 30 }, (_, i) => child(i + 1)) }])
     const media = await resolveSocialPostMedia('https://www.instagram.com/p/ABC/')
     expect(media?.slides).toHaveLength(20)
+  })
+})
+
+describe('ENG-777 — the kind of post, decided from the row before anything is charged', () => {
+  it('a Sidecar row is a carousel and carries its timestamp', async () => {
+    listItemsMock.mockResolvedValue([{ ...SIDECAR_ROW, timestamp: '2026-09-18T10:00:00.000Z' }])
+    const media = await resolveSocialPostMedia('https://www.instagram.com/p/Da2NuNXD4iD/')
+    expect(media?.kind).toBe('carousel')
+    expect(media?.postedAt).toBe('2026-09-18T10:00:00.000Z')
+  })
+
+  it('an Image row is a single image; a Video row (or a videoUrl) is a video', async () => {
+    listItemsMock.mockResolvedValue([{ ...SIDECAR_ROW, type: 'Image', images: [] }])
+    expect((await resolveSocialPostMedia('https://www.instagram.com/p/Da2NuNXD4iD/'))?.kind).toBe('image')
+    listItemsMock.mockResolvedValue([{ ...SIDECAR_ROW, type: 'Video', images: [], videoUrl: 'https://scontent.cdninstagram.com/v/clip.mp4' }])
+    expect((await resolveSocialPostMedia('https://www.instagram.com/p/Da2NuNXD4iD/'))?.kind).toBe('video')
+  })
+
+  it('records the Apify spend on the workspace ledger when a sink is given', async () => {
+    const inserts: Array<Record<string, unknown>> = []
+    const service = { from: () => ({ insert: async (row: Record<string, unknown>) => { inserts.push(row); return { error: null } } }) }
+    await resolveSocialPostMedia('https://www.instagram.com/p/Da2NuNXD4iD/', {
+      service: service as never, workspaceId: '11111111-1111-1111-1111-111111111111', actorUserId: 'user-1',
+    })
+    expect(inserts).toHaveLength(1)
+    expect(inserts[0]).toMatchObject({ client_workspace_id: '11111111-1111-1111-1111-111111111111', actor_user_id: 'user-1' })
+  })
+})
+
+describe('ENG-774 — a Threads post resolves through its embed, with no Apify run', () => {
+  const THREADS = 'https://www.threads.com/@nasa/post/DdhbVBwlRP_'
+  it('is resolvable, and yields caption + every photo as slides (carousel) without touching Apify', async () => {
+    expect(isResolvableSocialPost(THREADS)).toBe(true)
+    expect(isResolvableSocialPost('https://www.threads.com/@nasa')).toBe(false)
+    threadsMock.mockResolvedValueOnce({ ok: true, post: { text: 'Moon Joy', authorHandle: 'nasa', images: ['https://scontent.cdninstagram.com/a.jpg', 'https://scontent.cdninstagram.com/b.jpg'], postUrl: THREADS } })
+    const media = await resolveSocialPostMedia(THREADS)
+    expect(media).toMatchObject({ imageUrl: 'https://scontent.cdninstagram.com/a.jpg', caption: 'Moon Joy', authorHandle: '@nasa', kind: 'carousel' })
+    expect(media?.slides.map((s) => s.index)).toEqual([1, 2])
+    expect(runMock).not.toHaveBeenCalled()
+  })
+  it('a text-only Threads post (no photos) resolves to nothing — there is no image to look at', async () => {
+    threadsMock.mockResolvedValueOnce({ ok: true, post: { text: 'words only', authorHandle: 'nasa', images: [], postUrl: THREADS } })
+    expect(await resolveSocialPostMedia(THREADS)).toBeNull()
   })
 })

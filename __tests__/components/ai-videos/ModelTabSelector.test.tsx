@@ -39,7 +39,7 @@ describe('ModelTabSelector', () => {
   it('keeps a hidden historical model displayable without exposing it as a new choice', () => {
     render(<ModelTabSelector selectedModel="seedance-1-5" onSelect={vi.fn()} />)
 
-    expect(screen.getByText(/Historical model/)).toBeInTheDocument()
+    expect(screen.getByText(/Historical model — this video model is no longer available/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Choose video model' })).toHaveTextContent('Seedance 1.5')
 
     fireEvent.click(screen.getByRole('button', { name: 'Choose video model' }))

@@ -6,6 +6,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { IMAGE_SIGNED_TTL_SECONDS, studioSignedResponseUrl } from '@/lib/storage/studio-signed-playback'
 
 import {
   SEEDREAM_MODEL,
@@ -184,14 +185,13 @@ export async function POST(request: NextRequest) {
       })
     }
 
-    const { data: publicUrlData } = serviceClient.storage
-      .from(STORAGE_BUCKET)
-      .getPublicUrl(fileName)
-
-    console.log('[Generate Image] Success for user:', user.id.slice(0, 8), 'remaining:', remaining)
-
     return NextResponse.json({
-      image_url: publicUrlData.publicUrl,
+      image_url: await studioSignedResponseUrl(
+        serviceClient,
+        STORAGE_BUCKET,
+        fileName,
+        IMAGE_SIGNED_TTL_SECONDS,
+      ),
       remaining,
       persistent: true,
     })

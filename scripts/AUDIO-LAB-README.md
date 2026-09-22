@@ -15,7 +15,6 @@ No database writes — all output is saved locally to `experiments/`.
 | `SUPABASE_SERVICE_ROLE_KEY` | Always |
 | `OPENROUTER_API_KEY` | Script generation (Phase 1) |
 | `DASHSCOPE_API_KEY` | DashScope TTS |
-| `ELEVENLABS_API_KEY` | ElevenLabs TTS |
 
 ## Quick Start
 
@@ -166,15 +165,6 @@ Cloned voices (prefix with `clone:`):
 
 Default chunk size: **500 chars**
 
-### ElevenLabs
-
-Pass the voice ID directly (find via `--list-voices elevenlabs`):
-```bash
---provider elevenlabs --voice "JBFqnCBsd6RMkjVDRZzb"
-```
-
-Default chunk size: **2000 chars**
-
 ## Output
 
 Each run saves to `experiments/<YYYY-MM-DD_HH-mm-ss>/`:
@@ -226,10 +216,6 @@ npx tsx scripts/audio-lab.ts --run-id <uuid> \
   --tts-only experiments/2026-02-24_10-55-32/script.json \
   --provider dashscope --voice Cherry --play
 
-# Synthesize with ElevenLabs
-npx tsx scripts/audio-lab.ts --run-id <uuid> \
-  --tts-only experiments/2026-02-24_10-55-32/script.json \
-  --provider elevenlabs --voice "JBFqnCBsd6RMkjVDRZzb" --play
 ```
 
 ### Iterate on prompt quality
@@ -268,7 +254,6 @@ scripts/audio-lab/
   tts-providers/
     types.ts                      TTSProvider interface
     dashscope.ts                  DashScope Qwen3-TTS wrapper
-    elevenlabs.ts                 ElevenLabs TTS (PCM → WAV)
 ```
 
 **Pipeline flow:**

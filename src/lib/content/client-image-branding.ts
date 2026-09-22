@@ -45,6 +45,12 @@ export interface ClientImageBranding {
 /** Enough to steer style; more just slows Seedream (each ref adds fetch + conditioning time). */
 const MAX_REFERENCE_IMAGES = 4
 const SIGNED_URL_TTL_SECONDS = 3600
+/**
+ * ENG-772 — the newest pictures the scraped/uploaded fallback chooses from: PostgREST's own cap,
+ * so the read is exactly what it asks for. Sixteen Instagram reads' worth; hand-picked style
+ * references are fetched by id and never depend on it.
+ */
+const REFERENCE_POOL_LIMIT = 1000
 
 export async function loadClientImageBranding(
   clientWorkspaceId: string | null | undefined,
@@ -80,31 +86,51 @@ export async function loadClientImageBranding(
     //   2. Otherwise SCRAPED, ranked cleanest-first by the #345 text-density score, then YouTube
     //      thumbnails (text/face/logo heavy) last.
     // Kind is still 'image' only (logos get painted INTO the output).
-    const { data: rows } = await serviceClient
-      .from('brand_kit_assets')
-      .select('id, storage_path, ingest_run_id, is_usable, text_density')
-      .eq('client_workspace_id', clientWorkspaceId)
-      .eq('kind', 'image')
-      .order('created_at', { ascending: false })
-      .limit(30)
-
+    //
+    // ENG-772 — two reads, not one window. The operator's hand-picked style references are
+    // fetched BY ID, so a picture chosen from an older read is honoured however many pictures
+    // arrived after it; the fallback pool is the newest `REFERENCE_POOL_LIMIT` pictures. The old
+    // single newest-30 read served both, and an Instagram read brings ~60: a selected slide older
+    // than the newest thirty silently dropped out of this loader, and the fallback never saw past
+    // half of the latest handle.
     type Ref = { id: string; storage_path: string; ingest_run_id: string | null; is_usable: boolean | null; text_density: number | null }
+    const preferredIds = vi?.style_reference_asset_ids ?? []
+    const [{ data: rows }, { data: preferredRows }] = await Promise.all([
+      serviceClient
+        .from('brand_kit_assets')
+        .select('id, storage_path, ingest_run_id, is_usable, text_density')
+        .eq('client_workspace_id', clientWorkspaceId)
+        .eq('kind', 'image')
+        .order('created_at', { ascending: false })
+        .limit(REFERENCE_POOL_LIMIT),
+      preferredIds.length === 0
+        ? Promise.resolve({ data: [] as unknown[] })
+        : serviceClient
+            .from('brand_kit_assets')
+            .select('id, storage_path, ingest_run_id, is_usable, text_density')
+            .eq('client_workspace_id', clientWorkspaceId)
+            .eq('kind', 'image')
+            .in('id', preferredIds)
+            .order('created_at', { ascending: false }),
+    ])
+
     // #345: EXCLUDE text-heavy refs (`is_usable === false` — a screenshot / quote-card / meme makes
     // Seedream hallucinate unreadable letterforms into the field). NULL (unscored or legacy) FAILS
     // OPEN: still usable — so a workspace with no scores yet behaves exactly as before.
+    const isUsable = (r: Ref & { storage_path: string | null }): r is Ref => Boolean(r.storage_path) && r.is_usable !== false
     const rawRows = (rows ?? []) as Array<Ref & { storage_path: string | null }>
-    const usable = rawRows.filter((r): r is Ref => Boolean(r.storage_path) && r.is_usable !== false)
+    const usable = rawRows.filter(isUsable)
     const excludedForText = rawRows.length - usable.length
 
     // Rank cleanest-first: lower text_density beats higher; an unscored ref sits neutrally between a
-    // known-clean and a known-busy one. This SUBSUMES the old YouTube-last heuristic (a genuinely
-    // clean thumbnail now ranks on its real score), which stays only as an equal-density tiebreak.
+    // known-clean and a known-busy one. Within a source this is the whole order; YouTube-last is
+    // decided between SOURCES, in the scraped branch below.
     const NEUTRAL_DENSITY = 0.5
     const density = (r: Ref) => r.text_density ?? NEUTRAL_DENSITY
 
-    const preferredIds = new Set(vi?.style_reference_asset_ids ?? [])
-    const preferred = usable.filter((r) => preferredIds.has(r.id))
+    const preferred = ((preferredRows ?? []) as Array<Ref & { storage_path: string | null }>).filter(isUsable)
     const uploaded = usable.filter((r) => !r.ingest_run_id)
+    let scrapedSources = 0
     let chosen: Ref[]
     if (preferred.length > 0) {
       chosen = preferred
@@ -119,37 +145,64 @@ export async function loadClientImageBranding(
         .map(({ r }) => r)
         .slice(0, MAX_REFERENCE_IMAGES)
     } else {
-      // Map each scraped asset's ingest run → source_type for the YouTube-last tiebreak. A missing
-      // source_type is treated as non-YouTube (rank 0). Stable sort keeps recency within a rank.
+      // ENG-772 — the scraped fallback spans every SOURCE the workspace has read: the slots go
+      // round the sources in turn, each giving its cleanest picture first. Before this the four
+      // slots went to the four cleanest of the newest thirty pictures overall, and an Instagram
+      // read brings sixty — so adding a handle did not widen the pool, it replaced it, and the
+      // handles read before were not in the room at all. The order of turns is the #345 order
+      // applied to sources: the source whose best picture is cleanest goes first (a genuinely
+      // clean YouTube thumbnail still ranks on its real score), YouTube breaks an equal-density
+      // tie (its thumbnails run text, face and logo heavy), and the most recent read breaks the
+      // rest. Within a source: cleanest first, then most recent. A source is a run's
+      // (source_type, source_ref), as the gallery groups them.
       const runIds = Array.from(new Set(usable.map((r) => r.ingest_run_id).filter((id): id is string => Boolean(id))))
-      const sourceByRun = new Map<string, string>()
+      type Run = { id: string; source_type: string | null; source_ref: string | null; created_at: string | null }
+      const runsById = new Map<string, Run>()
       if (runIds.length > 0) {
         const { data: runs } = await serviceClient
           .from('brand_kit_ingest_runs')
-          .select('id, source_type')
+          .select('id, source_type, source_ref, created_at')
           .in('id', runIds)
-        for (const run of (runs ?? []) as Array<{ id: string; source_type: string | null }>) {
-          if (run.source_type) sourceByRun.set(run.id, run.source_type)
-        }
+        for (const run of (runs ?? []) as Run[]) runsById.set(run.id, run)
       }
-      const isYouTube = (r: Ref) =>
-        r.ingest_run_id ? sourceByRun.get(r.ingest_run_id) === 'youtube' : false
-      chosen = usable
-        .map((r, i) => ({ r, i }))
+      const runOf = (r: Ref) => (r.ingest_run_id ? runsById.get(r.ingest_run_id) : undefined)
+      const byRank = (a: { r: Ref; i: number }, b: { r: Ref; i: number }) => density(a.r) - density(b.r) || a.i - b.i
+      const buckets = new Map<string, { latestRunAt: string; youtube: boolean; members: Array<{ r: Ref; i: number }> }>()
+      usable.forEach((r, i) => {
+        const run = runOf(r)
+        const key = run?.source_ref ? `${run.source_type}:${run.source_ref}` : `run:${r.ingest_run_id}`
+        const bucket = buckets.get(key) ?? { latestRunAt: '', youtube: run?.source_type === 'youtube', members: [] }
+        if (run?.created_at && run.created_at > bucket.latestRunAt) bucket.latestRunAt = run.created_at
+        bucket.members.push({ r, i })
+        buckets.set(key, bucket)
+      })
+      const turns = Array.from(buckets.values())
+        .map((bucket) => ({ ...bucket, members: bucket.members.sort(byRank) }))
         .sort(
           (a, b) =>
-            density(a.r) - density(b.r) ||
-            (isYouTube(a.r) ? 1 : 0) - (isYouTube(b.r) ? 1 : 0) ||
-            a.i - b.i,
+            density(a.members[0].r) - density(b.members[0].r) ||
+            (a.youtube ? 1 : 0) - (b.youtube ? 1 : 0) ||
+            b.latestRunAt.localeCompare(a.latestRunAt),
         )
-        .map(({ r }) => r)
-        .slice(0, MAX_REFERENCE_IMAGES)
+      scrapedSources = turns.length
+      chosen = []
+      for (let round = 0; chosen.length < MAX_REFERENCE_IMAGES; round++) {
+        let took = false
+        for (const bucket of turns) {
+          const next = bucket.members[round]
+          if (!next) continue
+          chosen.push(next.r)
+          took = true
+          if (chosen.length === MAX_REFERENCE_IMAGES) break
+        }
+        if (!took) break
+      }
     }
     const paths = chosen.map((r) => r.storage_path)
     if (paths.length > 0) {
       console.log(
         `[client-image-branding] ${paths.length} reference(s) for ${clientWorkspaceId}: ` +
-          `${preferred.length > 0 ? 'operator-selected style' : uploaded.length > 0 ? 'uploaded (curated)' : 'scraped (text-density ranked)'}` +
+          `${preferred.length > 0 ? 'operator-selected style' : uploaded.length > 0 ? 'uploaded (curated)' : `scraped (text-density ranked, ${scrapedSources} source(s) in turn)`}` +
           `${excludedForText > 0 ? `; ${excludedForText} text-heavy excluded (#345)` : ''}`,
       )
     }

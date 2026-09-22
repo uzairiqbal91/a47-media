@@ -22,6 +22,7 @@ import { POST } from './route'
 import { normalizeAutoVideoCandidate } from '@/lib/ai/ai-video-auto-plan'
 import type { AutoVideoInputs } from '@/lib/ai/ai-video-auto-contracts'
 import * as videoModels from '@/lib/ai/ai-video-models'
+import { HIDDEN_VIDEO_MODEL_UNAVAILABLE } from '@/lib/ai/ai-video-models'
 import { __resetRateLimitForTests } from '@/lib/api/rate-limit'
 
 vi.mock('server-only', () => ({}))
@@ -45,19 +46,42 @@ describe('POST /api/ai-videos model media validation', () => {
   afterEach(() => __resetRateLimitForTests())
 
   it.each([
+    'seedance-1-5',
+    'happyhorse-1.0-t2v',
+    'happyhorse-1.0-i2v',
+    'happyhorse-1.0-r2v',
+    'wan2.7-t2v',
+    'wan2.7-i2v',
+    'wan2.7-r2v',
+  ] as const)('rejects hidden %s before creating the credit-capable service client', async (model) => {
+    const response = await POST(request({
+      model,
+      options: model === 'wan2.7-i2v' || model === 'happyhorse-1.0-i2v'
+        ? { imgUrl: OWN_UPLOAD }
+        : model === 'wan2.7-r2v' || model === 'happyhorse-1.0-r2v'
+          ? { media: [{ type: 'reference_image', url: OWN_UPLOAD, name: 'reference.png' }] }
+          : {},
+    }))
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: HIDDEN_VIDEO_MODEL_UNAVAILABLE })
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
+
+  it.each([
     {
       name: 'I2V without a source image',
-      body: { model: 'wan2.7-i2v', options: {} },
+      body: { model: 'wan3.0-i2v', options: {} },
       error: 'An image is required for Image-to-Video',
     },
     {
       name: 'R2V without references',
-      body: { model: 'wan2.7-r2v', options: {} },
+      body: { model: 'wan3.0-r2v', options: {} },
       error: 'At least one reference is required for Reference-to-Video',
     },
     {
       name: 'T2V with stale I2V media',
-      body: { model: 'wan2.7-t2v', options: { imgUrl: 'https://example.test/stale.png' } },
+      body: { model: 'wan3.0-t2v', options: { imgUrl: 'https://example.test/stale.png' } },
       error: 'A source image is not supported for this model mode',
     },
     {
@@ -85,13 +109,13 @@ describe('POST /api/ai-videos model media validation', () => {
   })
 
   it.each([
-    { name: 'Seedance frame', body: { model: 'seedance-1-5', options: { firstFrameUrl: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/%2e%2e/%2e%2e/victim/x.png' } } },
+    { name: 'Seedance frame', body: { model: 'seedance-2-0', options: { firstFrameUrl: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/%2e%2e/%2e%2e/victim/x.png' } } },
     { name: 'Seedance reference', body: { model: 'seedance-2-0', options: { references: [{ type: 'image', role: 'reference_image', url: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/%2e%2e/%2e%2e/victim/x.png' }] } } },
     { name: 'HappyHorse I2V image', body: { model: 'happyhorse-1.1-i2v', options: { imgUrl: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/%2e%2e/%2e%2e/victim/x.png' } } },
     { name: 'HappyHorse R2V media', body: { model: 'happyhorse-1.1-r2v', options: { media: [{ type: 'image', url: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/%2e%2e/%2e%2e/victim/x.png' }] } } },
-    { name: 'Wan I2V image', body: { model: 'wan2.7-i2v', options: { imgUrl: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/%2e%2e/%2e%2e/victim/x.png' } } },
-    { name: 'Wan R2V media', body: { model: 'wan2.7-r2v', options: { media: [{ type: 'image', url: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/%2e%2e/%2e%2e/victim/x.png' }] } } },
-    { name: 'Wan audio', body: { model: 'wan2.7-t2v', options: { audioUrl: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/%2e%2e/%2e%2e/victim/x.mp3' } } },
+    { name: 'Wan I2V image', body: { model: 'wan3.0-i2v', options: { imgUrl: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/%2e%2e/%2e%2e/victim/x.png' } } },
+    { name: 'Wan R2V media', body: { model: 'wan3.0-r2v', options: { media: [{ type: 'image', url: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/%2e%2e/%2e%2e/victim/x.png' }] } } },
+    { name: 'Wan audio', body: { model: 'wan3.0-t2v', options: { audioUrl: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/%2e%2e/%2e%2e/victim/x.mp3' } } },
   ])('rejects traversal-shaped $name URLs before creating the service client', async ({ body }) => {
     const response = await POST(request(body))
 
@@ -116,8 +140,8 @@ describe('POST /api/ai-videos model media validation', () => {
       ] } },
     },
     {
-      name: 'an R2V video duration outside 1..30 seconds',
-      body: { model: 'wan2.7-r2v', options: { media: [{ type: 'reference_video', url: OWN_UPLOAD, name: 'person.mp4', durationSec: 31 }] } },
+      name: 'an R2V video duration outside 1..15 seconds',
+      body: { model: 'wan3.0-r2v', options: { media: [{ type: 'reference_video', url: OWN_UPLOAD, name: 'person.mp4', durationSec: 31 }] } },
     },
   ])('rejects $name before creating the credit-capable service client', async ({ body }) => {
     const response = await POST(request(body))
@@ -131,10 +155,10 @@ describe('POST /api/ai-videos model media validation', () => {
   // every real generation. The newly-added cross-shape refusals can only turn accepted
   // submissions into 400s, so at least one case has to prove the accept path still exists.
   it.each([
-    { name: 'T2V with no media at all', body: { model: 'wan2.7-t2v', options: {} } },
-    { name: 'I2V with an owned source image', body: { model: 'wan2.7-i2v', options: { imgUrl: OWN_UPLOAD } } },
-    { name: 'I2V using the img_url alias', body: { model: 'wan2.7-i2v', options: { img_url: OWN_UPLOAD } } },
-    { name: 'R2V with owned reference media', body: { model: 'wan2.7-r2v', options: { media: [{ type: 'reference_image', url: OWN_UPLOAD, name: 'reference.png' }] } } },
+    { name: 'T2V with no media at all', body: { model: 'wan3.0-t2v', options: {} } },
+    { name: 'I2V with an owned source image', body: { model: 'wan3.0-i2v', options: { imgUrl: OWN_UPLOAD } } },
+    { name: 'I2V using the img_url alias', body: { model: 'wan3.0-i2v', options: { img_url: OWN_UPLOAD } } },
+    { name: 'R2V with owned reference media', body: { model: 'wan3.0-r2v', options: { media: [{ type: 'reference_image', url: OWN_UPLOAD, name: 'reference.png' }] } } },
     { name: 'Seedance 2.0 with an owned reference', body: { model: 'seedance-2-0', options: { references: [{ type: 'image', role: 'reference_image', url: OWN_UPLOAD }] } } },
   ])('lets well-formed $name through to the credit path', async ({ body }) => {
     mockCreateServiceClient.mockRejectedValue(new Error('SERVICE_CLIENT_REACHED'))
@@ -157,13 +181,12 @@ describe('POST /api/ai-videos model media validation', () => {
       name: 'a continuation clip',
       media: [{ type: 'first_clip', url: OWN_UPLOAD, name: 'clip.mp4', durationSec: 4 }],
     },
-  ])('lets canonical Wan I2V $name through to the credit path', async ({ media }) => {
-    mockCreateServiceClient.mockRejectedValue(new Error('SERVICE_CLIENT_REACHED'))
-
+  ])('does not admit retired Wan 2.7 I2V $name as a new job', async ({ media }) => {
     const response = await POST(request({ model: 'wan2.7-i2v', options: { media } }))
 
-    expect(mockCreateServiceClient).toHaveBeenCalled()
-    expect(response.status).not.toBe(400)
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: HIDDEN_VIDEO_MODEL_UNAVAILABLE })
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
   })
 
   it('checks the img_url alias when it is the one in play', async () => {
@@ -172,7 +195,7 @@ describe('POST /api/ai-videos model media validation', () => {
     // `img_url` submitted to the provider. One resolver now answers both questions: the losing
     // alias is inert (next case), and the winning one is always the checked one.
     const response = await POST(request({
-      model: 'wan2.7-i2v',
+      model: 'wan3.0-i2v',
       options: { img_url: 'https://attacker.example/probe.jpg' },
     }))
 
@@ -184,7 +207,7 @@ describe('POST /api/ai-videos model media validation', () => {
     mockCreateServiceClient.mockRejectedValue(new Error('SERVICE_CLIENT_REACHED'))
 
     const response = await POST(request({
-      model: 'wan2.7-i2v',
+      model: 'wan3.0-i2v',
       options: { imgUrl: OWN_UPLOAD, img_url: 'https://attacker.example/probe.jpg' },
     }))
 
@@ -346,7 +369,7 @@ describe('POST /api/ai-videos Auto envelope', () => {
     expect(response.status).toBe(404)
     expect(mockCreateServiceClient).not.toHaveBeenCalled()
     mockCreateServiceClient.mockRejectedValue(new Error('SERVICE_CLIENT_REACHED'))
-    await POST(request({ model: 'wan2.7-t2v', options: {} }))
+    await POST(request({ model: 'wan3.0-t2v', options: {} }))
     expect(mockCreateServiceClient).toHaveBeenCalledOnce()
   })
 

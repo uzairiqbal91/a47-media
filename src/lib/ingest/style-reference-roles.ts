@@ -104,6 +104,9 @@ function prune(
       delete next.style_reference_kind
       delete next.style_reference_assignments
       delete next.style_reference_asset_ids
+      // ENG-785 — a set-backed selection's set keys go with it.
+      delete next.style_reference_set_id
+      delete next.style_reference_set_name
     }
   }
 

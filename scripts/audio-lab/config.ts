@@ -20,7 +20,7 @@ const ScriptConfigSchema = z.object({
 })
 
 const TTSConfigSchema = z.object({
-  provider: z.enum(['dashscope', 'elevenlabs']).default('dashscope'),
+  provider: z.literal('dashscope').default('dashscope'),
   voice: z.string().default('Neil'),
   guestVoice: z.string().default('Elias'),
   silenceGapSeconds: z.number().positive().nullable().default(null),

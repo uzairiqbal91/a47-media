@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
 const { getUser, from } = vi.hoisted(() => ({ getUser: vi.fn(), from: vi.fn() }))
-vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({ auth: { getUser }, from }) }))
+vi.mock('@/lib/supabase/server', () => ({
+  createClient: async () => ({ auth: { getUser }, from }),
+  createServiceClient: async () => ({ storage: { from: () => ({ createSignedUrls: async () => ({ data: [], error: null }) }) } }),
+}))
 import { GET } from './route'
 
 function query(data: unknown[], count: number | null = null) {

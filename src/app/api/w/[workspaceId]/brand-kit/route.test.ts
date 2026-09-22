@@ -109,7 +109,7 @@ describe('one brand voice', () => {
   const send = (body: unknown) => ({ json: async () => body }) as never
 
   it('linking a clone clears the stock voice it replaces, keeping the other video defaults', async () => {
-    storedVideoConfig = { voiceSlug: 'liam', aspectRatio: '16:9', visualStyle: 'cinematic' }
+    storedVideoConfig = { voiceSlug: 'liam', voiceSource: 'voice_samples', aspectRatio: '16:9', visualStyle: 'cinematic' }
 
     const res = await POST(send({ cloned_voice_id: 'clone-1' }), context)
 

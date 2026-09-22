@@ -1,0 +1,33 @@
+{
+ "url": "https://www.facebook.com/reel/1762614364778936",
+ "result": {
+  "url": "https://www.facebook.com/reel/1762614364778936",
+  "source": "facebook",
+  "author": "User",
+  "title": "- Facebook Reel",
+  "thumbnail": "https://scontent.fhan3-2.fna.fbcdn.net/v/t15.5256-10/793802747_28190196363998965_786802107321805630_n.jpg?sig=trimmed",
+  "duration": 191765,
+  "type": "multiple",
+  "error": false,
+  "medias": [
+   {
+    "url": "https://video.fhan3-4.fna.fbcdn.net/o1/v/t2/f2/m366/AQMcYhY6_B5ItOUkBMkuYpoHCOBEFbvpq1OCgfpv7hHc5d9qbUvgL_DLFmwlozAUGYDLrvX0q8Om4yhVdJ_FoDzx6vzz-qIcTctXCzi_s5BNaQ.mp4?sig=trimmed",
+    "quality": "HD",
+    "extension": "mp4",
+    "type": "video"
+   },
+   {
+    "url": "https://video.fhan3-5.fna.fbcdn.net/o1/v/t2/f2/m412/AQNdwwkbVkOC3CX_Ee_NRxzAdWW7WGza_2A3cMAgL035JBKeJO7v6knIZfa4g8MxJGVFqv6fE0AeRZqylXPo4LpdN-oqCs4b45JT9kZaZA.mp4?sig=trimmed",
+    "quality": "SD",
+    "extension": "mp4",
+    "type": "video"
+   },
+   {
+    "url": "https://video.fhan4-4.fna.fbcdn.net/o1/v/t2/f2/m412/AQNx76g_sh5h8KCbHQzDxdnAONZ2LQS2Gr2CCO9XqQn-AQb45gc4ntvOtvoGibJp06REzzMG_pOTy_0eQmwvCjA-Auu0w6UfteVyJFA.mp4?sig=trimmed",
+    "quality": "Audio",
+    "extension": "mp3",
+    "type": "audio"
+   }
+  ]
+ }
+}

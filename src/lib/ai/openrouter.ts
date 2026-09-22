@@ -1381,16 +1381,42 @@ export async function callOpenRouterVideo(
   systemPrompt: string,
   video: { url: string } | { base64: string; mimeType?: string },
   userText: string,
-  options: {
-    temperature?: number
-    maxTokens?: number
-    model?: string
-    timeout?: number
-    provider?: OpenRouterProviderRouting
-    maxRetries?: number
-  } = {}
+  options: CallOpenRouterVideoOptions = {}
 ): Promise<string> {
-  const { temperature = 0.3, maxTokens = 4096, model, timeout = 240_000, provider, maxRetries = 1 } = options
+  return (await callOpenRouterVideoDetailed(systemPrompt, video, userText, options)).content
+}
+
+export interface CallOpenRouterVideoOptions {
+  temperature?: number
+  maxTokens?: number
+  model?: string
+  timeout?: number
+  provider?: OpenRouterProviderRouting
+  maxRetries?: number
+  /**
+   * ENG-778 — see {@link OpenRouterReasoning}. The video model is a THINKING model and its thinking
+   * spends `max_tokens`: measured on a 53-minute video, 7,866 of an 8,192 budget went to reasoning
+   * and the visible transcript stopped after ninety seconds with `finish_reason: length`.
+   */
+  reasoning?: OpenRouterReasoning
+  /** ENG-779 — the job name on the `ai_call_usage` row (e.g. `watch.safety_retry`). */
+  tag?: string | null
+}
+
+/**
+ * The same video call, returning the completion WITH its finish_reason (ENG-778).
+ *
+ * A transcript that ends because the answer budget ran out is not a transcript of the video; it is
+ * a transcript of its opening. `finish_reason` is the one signal that cannot be faked by a reply
+ * that happens to end on a full stop, so the watch path reads it and marks the result partial.
+ */
+export async function callOpenRouterVideoDetailed(
+  systemPrompt: string,
+  video: { url: string } | { base64: string; mimeType?: string },
+  userText: string,
+  options: CallOpenRouterVideoOptions = {}
+): Promise<OpenRouterCompletion> {
+  const { temperature = 0.3, maxTokens = 4096, model, timeout = 240_000, provider, maxRetries = 1, reasoning, tag } = options
 
   const videoPart: VisionContentPart = 'url' in video
     ? { type: 'video_url' as const, video_url: { url: video.url } }
@@ -1408,7 +1434,8 @@ export async function callOpenRouterVideo(
     max_tokens: maxTokens,
     stream: false,
     ...(provider && { provider }),
+    ...(reasoning && { reasoning }),
   }
 
-  return callOpenRouterBase(payload, timeout, 'Video API', maxRetries)
+  return callOpenRouterBaseDetailed(payload, timeout, 'Video API', maxRetries, tag)
 }

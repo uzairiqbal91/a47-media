@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
+import { HIDDEN_VIDEO_MODEL_UNAVAILABLE } from '@/lib/ai/ai-video-models'
 
 const OWN = (name: string) => `https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/${name}`
 
@@ -108,9 +109,9 @@ describe('normalizeVideoSubmission', () => {
   })
 
   it.each([
-    ['wan2.7-t2v', { audioUrl: OWN('audio.mp3') }, { audioUrl: OWN('audio.mp3') }],
-    ['wan2.7-i2v', { imgUrl: OWN('frame.png') }, { media: [{ type: 'first_frame', url: OWN('frame.png'), name: 'input.jpg' }] }],
-    ['wan2.7-r2v', { media: [{ type: 'reference_image', url: OWN('reference.png'), name: 'reference.png' }] }, { media: [{ type: 'reference_image', url: OWN('reference.png'), name: 'reference.png' }] }],
+    ['wan3.0-t2v', { audioUrl: OWN('audio.mp3') }, { audioUrl: OWN('audio.mp3') }],
+    ['wan3.0-i2v', { imgUrl: OWN('frame.png') }, { imgUrl: OWN('frame.png') }],
+    ['wan3.0-r2v', { media: [{ type: 'reference_image', url: OWN('reference.png'), name: 'reference.png' }] }, { media: [{ type: 'reference_image', url: OWN('reference.png'), name: 'reference.png' }] }],
     ['gemini-omni-flash', { firstFrameUrl: OWN('first.png'), referenceUrls: [OWN('reference.png')] }, { firstFrameUrl: OWN('first.png'), referenceUrls: [OWN('reference.png')] }],
     ['kling-3-0', {}, { generateAudio: false }],
     ['kling-3-0-omni', { referenceImageUrls: [OWN('reference.png')] }, { referenceImageUrls: [OWN('reference.png')] }],
@@ -120,24 +121,21 @@ describe('normalizeVideoSubmission', () => {
     expect(result).toMatchObject({ ok: true, value: { providerOptions: expect.objectContaining(expectedOptions) } })
   })
 
-  it('puts I2V driving audio in media rather than input audio URL', () => {
-    const result = normalize({
+  it('refuses hidden models before media or pricing work', () => {
+    expect(normalize({
       prompt: 'The presenter speaks to camera',
       model: 'wan2.7-i2v',
       options: { media: [
         { type: 'first_frame', url: OWN('presenter.png'), name: 'presenter.png' },
         { type: 'driving_audio', url: OWN('line.wav'), name: 'line.wav', durationSec: 4 },
       ] },
+    })).toEqual({
+      ok: false, code: 'model_hidden', message: HIDDEN_VIDEO_MODEL_UNAVAILABLE,
     })
-
-    expect(result).toMatchObject({ ok: true, value: {
-      providerOptions: { media: expect.arrayContaining([expect.objectContaining({ type: 'driving_audio' })]) },
-    } })
-    if (result.ok) expect(result.value.providerOptions).not.toHaveProperty('audioUrl')
   })
 
   it('rejects invalid model media and invalid resolution', () => {
-    expect(normalize({ prompt: 'A scene', model: 'wan2.7-i2v', options: {} })).toEqual({
+    expect(normalize({ prompt: 'A scene', model: 'wan3.0-i2v', options: {} })).toEqual({
       ok: false, code: 'invalid_media', message: 'An image is required for Image-to-Video',
     })
     expect(normalize({ prompt: 'A scene', model: 'seedance-2-0-mini', options: { resolution: '1080p' } })).toEqual({

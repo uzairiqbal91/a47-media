@@ -19,7 +19,7 @@ export function parseSupabaseVideoUrl(publicUrl: string): { bucket: string; path
     let bucket: string
     let pathStartIndex: number
 
-    if (segments[0] === 'public') {
+    if (segments[0] === 'public' || segments[0] === 'sign' || segments[0] === 'authenticated') {
       bucket = segments[1]
       pathStartIndex = 2
     } else {

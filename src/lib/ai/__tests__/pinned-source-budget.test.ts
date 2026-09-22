@@ -26,8 +26,9 @@ import {
   derivePinnedCeiling,
   perSourceExcerptAllowance,
 } from '@/lib/content/source-budget'
-import { selectCitedSurvivors, buildSynthesisInput, buildCorroborationQuery } from '@/lib/ai/research-topic'
+import { selectCitedSurvivors, buildSynthesisInput, buildCorroborationQuery, pinnedSubject } from '@/lib/ai/research-topic'
 import type { WebSource } from '@/lib/ai/research-topic'
+import { isPlatformLabelTitle } from '@/lib/ai/read-operator-url'
 import type { VerifiedSource } from '@/lib/ai/verify-sources'
 import { normalizeSources } from '@/lib/content/sources'
 import { buildVerifiedSet } from '@/lib/content/claim-check'
@@ -386,5 +387,64 @@ describe('buildCorroborationQuery', () => {
     ])
     expect(q).toContain('Ministry confirms ringgit intervention')
     expect(q).toContain('Officials said')
+  })
+})
+
+
+describe('ENG-781 — pinnedSubject: what the pasted link says it is about', () => {
+  function src(over: Partial<{ title: string; excerpt: string }>): VerifiedSource {
+    const excerpt = over.excerpt ?? 'Moon Base: Lunar Landers (August 2026 Update) Firefly Aerospace\'s Blue Ghost lander touched down in March. Voyager Technologies is preparing Griffin-1. Blue Origin\'s Blue Moon Mark 1 follows.'
+    return {
+      candidate: { title: over.title ?? 'A video on YouTube', url: 'https://www.youtube.com/watch?v=Sempwv5MPMQ', source_name: 'YouTube' },
+      finalUrl: 'https://www.youtube.com/watch?v=Sempwv5MPMQ',
+      excerpt, excerptHash: 'h', excerptVersion: 2, score: 10, headSlice: excerpt,
+    }
+  }
+
+  it('nothing pinned → null (the operator topic stays the subject)', () => {
+    expect(pinnedSubject([])).toBeNull()
+  })
+
+  it('a real headline wins outright', () => {
+    expect(pinnedSubject([src({ title: 'NASA lines up five commercial lunar landers' })])).toBe('NASA lines up five commercial lunar landers')
+  })
+
+  it('our own platform label is NOT a subject: the opening of the text is, cut at a sentence end', () => {
+    const subject = pinnedSubject([src({})])
+    expect(subject).toMatch(/^Moon Base: Lunar Landers \(August 2026 Update\)/)
+    expect(subject!.length).toBeLessThanOrEqual(140)
+    expect(subject!.endsWith('.')).toBe(true)
+  })
+
+  it.each(['A video on YouTube', '@nasa on TikTok', '@nasa on Threads', 'A post on Threads', '@NASA on X', 'A post on X', 'A video on Facebook', 'NASA on Facebook', 'NASA - National Aeronautics and Space Administration on Facebook', 'thestar.com.my', 'Web', ''])('%s is a label, not a subject', (title) => {
+    expect(isPlatformLabelTitle(title)).toBe(true)
+  })
+
+  it.each(['NASA lines up five landers', 'Budget 2026 unveiled', 'Musk on X: the platform that ate the news'])('%s is a real title', (title) => {
+    expect(isPlatformLabelTitle(title)).toBe(false)
+  })
+
+  it('a Threads post read as a source is about its opening words, not "@nasa on Threads" (staging 2026-09-21)', () => {
+    const subject = pinnedSubject([src({
+      title: '@nasa on Threads',
+      excerpt: 'We brought some Moon Joy to NFL Sunday! Today, Baltimore native and Artemis II Commander Reid Wiseman was the first-ever “Leader of the Uprising” for the Baltimore @Ravens.',
+    })])
+    expect(subject).toMatch(/^We brought some Moon Joy to NFL Sunday! Today, Baltimore native and Artemis II Commander Reid Wiseman/)
+    expect(subject!.length).toBeLessThanOrEqual(140)
+  })
+
+  it('a thin read (label title, almost no text) → null, never a two-word subject', () => {
+    expect(pinnedSubject([src({ excerpt: 'hi there' })])).toBeNull()
+  })
+
+  it('strips URLs and collapses whitespace before taking the lead', () => {
+    const subject = pinnedSubject([src({ excerpt: 'Greetings   from astronaut camp! https://t.co/abc123 Meet the 2026 candidates.' })])
+    expect(subject).toBe('Greetings from astronaut camp! Meet the 2026 candidates.')
+  })
+
+  it('buildCorroborationQuery no longer prefixes a platform label to the search', () => {
+    const q = buildCorroborationQuery('t', [src({})])
+    expect(q).not.toContain('A video on YouTube')
+    expect(q).toContain('Moon Base')
   })
 })

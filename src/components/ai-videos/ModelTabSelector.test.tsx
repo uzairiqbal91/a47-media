@@ -79,7 +79,7 @@ describe('ModelTabSelector', () => {
   it('shows the historical retry note for a hidden selected model', () => {
     render(<ModelTabSelector selectedModel="seedance-1-5" onSelect={vi.fn()} />)
 
-    expect(screen.getByText('Historical model — available for this retry, but not for new generations.')).toBeInTheDocument()
+    expect(screen.getByText(/Historical model — this video model is no longer available/i)).toBeInTheDocument()
   })
 
   it('shows provider marks without repeating the provider chip on each row', () => {

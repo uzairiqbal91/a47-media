@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   callOpenRouter,
   callOpenRouterVideo,
+  callOpenRouterVideoDetailed,
   callOpenRouterVision,
   callOpenRouterWithMessages,
   GEMINI_VIDEO_MODEL,
@@ -39,6 +40,26 @@ describe('callOpenRouterVideo', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     delete process.env.OPENROUTER_API_KEY
+  })
+
+  it('ENG-778: forwards `reasoning` and omits it when unset', async () => {
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+    await callOpenRouterVideo('sys', { url: 'https://www.youtube.com/watch?v=x' }, 'go', { reasoning: { effort: 'low' } })
+    expect(firstPayload(fetchMock).reasoning).toEqual({ effort: 'low' })
+    fetchMock.mockClear()
+    await callOpenRouterVideo('sys', { url: 'https://www.youtube.com/watch?v=x' }, 'go')
+    expect(firstPayload(fetchMock)).not.toHaveProperty('reasoning')
+  })
+
+  it('ENG-778: the detailed variant returns finish_reason with the content', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(JSON.stringify({ choices: [{ message: { content: 'half a transcript' }, finish_reason: 'length' }] }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      })))
+    const out = await callOpenRouterVideoDetailed('sys', { url: 'https://www.youtube.com/watch?v=x' }, 'go', { maxTokens: 32_768 })
+    expect(out.content).toBe('half a transcript')
+    expect(out.finishReason).toBe('length')
+    expect(firstPayload(fetch as unknown as ReturnType<typeof vi.fn>).max_tokens).toBe(32_768)
   })
 
   it('builds a video_url part from a public URL and defaults to the probe-verified model', async () => {

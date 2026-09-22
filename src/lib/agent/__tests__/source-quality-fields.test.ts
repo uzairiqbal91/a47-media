@@ -205,3 +205,25 @@ describe('recordSourceQualityDrops — the audit row (R6)', () => {
     warn.mockRestore()
   })
 })
+
+describe('ENG-775 — the pasted links count', () => {
+  it('a thin run that cited pinned sources says so, and never "written from 0 sources"', () => {
+    const { source_quality } = sourceQualityFields(report({ final_searched_count: 0 }), 3, 2)
+    expect(source_quality.note).toContain('written from 2 sources the operator pasted plus 0 sources found by search')
+    expect(source_quality.note).toContain('the web search added nothing')
+    expect(source_quality.note).toContain('do NOT call the piece unsourced or the link unreadable')
+    expect(source_quality.note).not.toMatch(/written from 0 sources rather than/)
+  })
+
+  it('with no pinned sources the wording is byte-identical to before', () => {
+    const before = sourceQualityFields(report({ final_searched_count: 1 }), FILL_TARGET)
+    const after = sourceQualityFields(report({ final_searched_count: 1 }), FILL_TARGET, 0)
+    expect(after).toEqual(before)
+    expect(before.source_quality.note).toContain('written from 1 source rather than the 5 it aims for')
+  })
+
+  it('a full run is unchanged whatever was pinned', () => {
+    const { source_quality } = sourceQualityFields(report({ final_searched_count: 5 }), FILL_TARGET, 2)
+    expect(source_quality.note).toContain('still has its full set of sources')
+  })
+})

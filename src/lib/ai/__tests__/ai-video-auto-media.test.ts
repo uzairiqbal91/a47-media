@@ -82,12 +82,19 @@ describe('verifyAutoVideoUploads', () => {
   it.each([
     'https://evil.test/storage/v1/object/public/ai_videos/user-123/uploads/1',
     `${ORIGIN}/storage/v1/object/public/ai_videos/victim/uploads/1`,
-    `${ORIGIN}/storage/v1/object/sign/ai_videos/user-123/uploads/1?token=x`,
   ])('rejects unsafe URL %s before storage access', async url => {
     const store = storage({})
     expect(await verifyAutoVideoUploads(store.client, USER, [reference('image'), { ...reference('image', 2), url }]))
       .toEqual({ ok: false, reason: 'unsafe_reference' })
     expect(store.from).not.toHaveBeenCalled()
+  })
+
+  it('treats a signed URL for the caller’s own upload as owned storage', async () => {
+    const store = storage({})
+    const url = `${ORIGIN}/storage/v1/object/sign/ai_videos/${USER}/uploads/1?token=x`
+    expect(await verifyAutoVideoUploads(store.client, USER, [{ ...reference('image'), url }]))
+      .toEqual({ ok: false, reason: 'metadata_failed' })
+    expect(store.from).toHaveBeenCalled()
   })
 
   it('rejects missing objects, metadata errors, and misleading object names', async () => {

@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => {
     query,
     getUser: vi.fn(),
     createServiceClient: vi.fn(),
+    createSignedUrls: vi.fn(),
+    upload: vi.fn(),
   }
 })
 
@@ -29,6 +31,18 @@ describe('POST /api/ai-images/upload-reference with a source creation', () => {
     vi.clearAllMocks()
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://project.supabase.co'
     mocks.getUser.mockResolvedValue({ data: { user: { id: 'publisher-1' } }, error: null })
+    mocks.createSignedUrls.mockImplementation(async (paths: string[]) => ({
+      data: paths.map(path => ({ path, signedUrl: `https://signed.test/${path}`, error: null })),
+      error: null,
+    }))
+    mocks.createServiceClient.mockResolvedValue({
+      storage: {
+        from: () => ({
+          createSignedUrls: mocks.createSignedUrls,
+          upload: mocks.upload,
+        }),
+      },
+    })
   })
 
   it('returns only the authenticated user’s persisted image URL', async () => {
@@ -42,7 +56,7 @@ describe('POST /api/ai-images/upload-reference with a source creation', () => {
     }))
 
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ url: imageUrl })
+    expect(await response.json()).toEqual({ url: 'https://signed.test/publisher-1/output.webp' })
     expect(mocks.query.eq).toHaveBeenCalledWith('publisher_id', 'publisher-1')
   })
 })

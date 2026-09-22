@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { studioSignedResponseUrl, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
 
 export const maxDuration = 30
 
@@ -64,9 +65,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Failed to upload audio' }, { status: 500 })
     }
 
-    const { data: publicUrlData } = serviceClient.storage.from(BUCKET).getPublicUrl(fileName)
-
-    return NextResponse.json({ url: publicUrlData.publicUrl })
+    return NextResponse.json({
+      url: await studioSignedResponseUrl(serviceClient, BUCKET, fileName, VIDEO_SIGNED_TTL_SECONDS),
+    })
   } catch (error) {
     console.error('[Upload Audio] Error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

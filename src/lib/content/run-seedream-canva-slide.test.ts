@@ -198,6 +198,32 @@ describe('startSeedreamCanvaSlide / continueSeedreamCanvaSlide', () => {
     expect(stored()).toMatchObject({ status: 'layering' })
   })
 
+  it('keeps a queued slide alive when its heartbeat loses the race for the shared row', async () => {
+    const { params, stored } = setup({
+      status: 'layering',
+      decompositionId: LAYER_JOB_ID,
+      updatedAt: new Date(Date.now() - 5 * 60_000).toISOString(),
+    }, {
+      image_layer_decompositions: [{ id: LAYER_JOB_ID, status: 'processing', error_message: null }],
+    })
+    // Every slide of a carousel writes one variant row, so a heartbeat (retries: 1) can exhaust its
+    // single compare-and-set attempt against a sibling's real state write.
+    const patchMock = vi.mocked((await import('./carousel-render-variants')).updateCarouselRenderVariantMetadataIf)
+    const realPatch = patchMock.getMockImplementation()!
+    patchMock.mockImplementation(async (args) => {
+      if (args.retries === 1) throw new Error('render variant metadata patch conflicted too many times')
+      return await realPatch(args)
+    })
+
+    try {
+      await expect(continueSeedreamCanvaSlide(params)).resolves.toBe(true)
+      expect(stored()).toMatchObject({ status: 'layering' })
+      expect(stored().errorKind).toBeUndefined()
+    } finally {
+      patchMock.mockImplementation(realPatch)
+    }
+  })
+
   it('offers the redraw when the refunded layer job could not split the picture', async () => {
     const { params, stored } = setup({ status: 'layering', decompositionId: LAYER_JOB_ID }, {
       image_layer_decompositions: [{ id: LAYER_JOB_ID, status: 'failed', error_message: 'InvalidParameter: The image content could not be processed for layer decomposition' }],

@@ -7,7 +7,9 @@ import {
   isCarouselStyleProfileReady,
   loadSelectedStyleReferenceUrls,
   normalizeCarouselReferenceSequence,
+  referenceSetContentOrdinal,
   resolveCarouselReferenceEntry,
+  resolveStyleReferenceAssignments,
   resolveCarouselSlideTextSlots,
   sanitizeCarouselStyleVisionOutput,
   withWebsitePaletteEvidence,
@@ -464,5 +466,92 @@ describe('carouselStyleProfileSchema', () => {
     expect(measured?.headingTargetLines).toBeGreaterThanOrEqual(3)
     expect(measured?.headingSizePx).toBeGreaterThanOrEqual(70)
     expect(measured?.headingUppercaseLikely).toBe(true)
+  })
+})
+
+describe('ENG-785 — a reference SET: one cover, one ending, MANY content slides in rotation', () => {
+  const A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'
+  const B = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'
+  const C = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3'
+  const D = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4'
+  const E = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5'
+
+  it('keeps every content assignment (dedupe by picture only); a seed set still dedupes by class', () => {
+    const assignments = [
+      { asset_id: A, slide_class: 'cover' },
+      { asset_id: B, slide_class: 'content' },
+      { asset_id: C, slide_class: 'content' },
+      { asset_id: C, slide_class: 'content' },
+      { asset_id: D, slide_class: 'content' },
+      { asset_id: E, slide_class: 'closing' },
+    ]
+    expect(resolveStyleReferenceAssignments(
+      { style_reference_kind: 'reference_set', style_reference_assignments: assignments },
+      [A, B, C, D, E],
+    ).map((entry) => entry.assetId)).toEqual([A, B, C, D, E])
+    expect(resolveStyleReferenceAssignments(
+      { style_reference_kind: 'multi_seed_set', style_reference_assignments: assignments },
+      [A, B, C, D, E],
+    ).map((entry) => entry.assetId)).toEqual([A, B, E])
+    // A second cover is still one too many, whatever the kind.
+    expect(resolveStyleReferenceAssignments(
+      { style_reference_kind: 'reference_set', style_reference_assignments: [{ asset_id: A, slide_class: 'cover' }, { asset_id: B, slide_class: 'cover' }] },
+      [A, B],
+    )).toHaveLength(1)
+  })
+
+  it('a 7-slide piece from three content slides uses them 1, 2, 3, 1, 2 across the middle', () => {
+    expect([2, 3, 4, 5, 6].map((position) => referenceSetContentOrdinal(position, 3))).toEqual([0, 1, 2, 0, 1])
+    expect(referenceSetContentOrdinal(1, 3)).toBe(0)
+    expect(referenceSetContentOrdinal(5, 0)).toBe(0)
+  })
+
+  it('resolves the cover and ending to theirs and rotates the middle through the content references', () => {
+    const profile = carouselStyleProfileSchema.parse({
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceKind: 'reference_set',
+      referenceSequence: [
+        { position: 1, archetypeId: 'cover', slideClass: 'cover' },
+        { position: 2, archetypeId: 'photo-explainer', slideClass: 'content' },
+        { position: 3, archetypeId: 'text-editorial', slideClass: 'content' },
+        { position: 4, archetypeId: 'photo-explainer', slideClass: 'content' },
+        { position: 5, archetypeId: 'close-cta', slideClass: 'closing' },
+      ],
+    })
+    const middle = [2, 3, 4, 5, 6].map((position) =>
+      resolveCarouselReferenceEntry(profile, { position, kind: 'news' })?.position,
+    )
+    expect(middle).toEqual([2, 3, 4, 2, 3])
+    expect(resolveCarouselReferenceEntry(profile, { position: 1, kind: 'cover' })?.position).toBe(1)
+    expect(resolveCarouselReferenceEntry(profile, { position: 7, kind: 'close', styleArchetypeRole: 'close_cta' })?.position).toBe(5)
+  })
+
+  it('a set with no cover or ending hands those slides nothing — the renderer falls back brand-safe', () => {
+    const profile = carouselStyleProfileSchema.parse({
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceKind: 'reference_set',
+      referenceSequence: [
+        { position: 1, archetypeId: 'text-editorial', slideClass: 'content' },
+        { position: 2, archetypeId: 'text-editorial', slideClass: 'content' },
+      ],
+    })
+    expect(resolveCarouselReferenceEntry(profile, { position: 1, kind: 'cover' })).toBeUndefined()
+    expect(resolveCarouselReferenceEntry(profile, { position: 5, kind: 'close', styleArchetypeRole: 'close_cta' })).toBeUndefined()
+    expect(resolveCarouselReferenceEntry(profile, { position: 2, kind: 'news' })?.position).toBe(1)
+    expect(resolveCarouselReferenceEntry(profile, { position: 3, kind: 'news' })?.position).toBe(2)
+  })
+
+  it('the profile schema accepts a set of twenty assignments and the new kind', () => {
+    const ids = Array.from({ length: 20 }, (_, index) => `aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa${String(index).padStart(3, '0')}`)
+    const parsed = carouselStyleProfileSchema.safeParse({
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceKind: 'reference_set',
+      referenceAssetIds: ids,
+      referenceAssignments: ids.map((assetId, index) => ({
+        assetId,
+        slideClass: index === 0 ? 'cover' : index === 19 ? 'closing' : 'content',
+      })),
+    })
+    expect(parsed.success).toBe(true)
   })
 })

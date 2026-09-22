@@ -10,6 +10,7 @@ import {
   modelIdForPickerProduct,
   pickerSelectionLabel,
   providerLabel,
+  HIDDEN_VIDEO_MODEL_UNAVAILABLE,
   type ModelId,
 } from '@/lib/ai/ai-video-models'
 
@@ -182,7 +183,7 @@ export function ModelTabSelector({ selectedModel, onSelect, showAuto = true, aut
 
       {!selectedIsVisible && (
         <p className="mt-2 text-xs text-muted-foreground">
-          Historical model — available for this retry, but not for new generations.
+          Historical model — {HIDDEN_VIDEO_MODEL_UNAVAILABLE.toLowerCase()}. Pick a current model to generate.
         </p>
       )}
     </div>

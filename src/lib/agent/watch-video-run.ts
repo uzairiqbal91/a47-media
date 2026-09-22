@@ -25,6 +25,7 @@ import { join } from 'node:path'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { acquireSocialVideo, type WatchTarget } from '@/lib/ingest/social-post-media'
+import { fetchYouTubeVideoInfo } from '@/lib/ingest/youtube-metadata'
 import {
   analyzeVideoBytes,
   analyzeYouTubeVideo,
@@ -38,7 +39,7 @@ export interface WatchedVideo {
   analysis: WatchVideoAnalysis
   /** The canonical PUBLIC url of what was watched — never a signed or token-bearing one (R20). */
   sourceUrl: string
-  platform: 'youtube' | 'tiktok' | 'instagram'
+  platform: 'youtube' | 'tiktok' | 'instagram' | 'facebook'
   /** `@handle`, when the platform reports one. */
   author?: string
   /** The platform's own caption. Untrusted text, carried as context. */
@@ -61,7 +62,7 @@ export interface WatchVideoRunOptions {
  * Watch a classified video URL and return its analysis plus what the platform says about it.
  *
  * Throws {@link WatchVideoError} for every refusal, so a caller's single refund guard covers all of
- * them. YouTube is fetched BY GEMINI from the URL; TikTok and Instagram bytes are fetched by us,
+ * them. YouTube is fetched BY GEMINI from the URL; TikTok, Instagram and Facebook bytes are fetched by us,
  * shrunk when large, and sent inline. The temp directory is always removed.
  */
 export async function watchVideoTarget(
@@ -69,9 +70,20 @@ export async function watchVideoTarget(
   opts: WatchVideoRunOptions,
 ): Promise<WatchedVideo> {
   if (target.platform === 'youtube') {
+    // ENG-778 — a free look at the length first, so a four-hour video is refused by name instead of
+    // dying as a bare 400 after the charge. Fail-open: an unreadable page means "length unknown"
+    // and the watch proceeds exactly as before.
+    const info = await fetchYouTubeVideoInfo(target.url)
+    const durationSeconds = info?.durationSeconds ?? null
     // Nothing is downloaded: the AI Studio pin is the one provider that fetches a YouTube URL itself.
-    const analysis = await analyzeYouTubeVideo(target.url, opts.focus)
-    return { analysis, sourceUrl: target.url, platform: 'youtube' }
+    const analysis = await analyzeYouTubeVideo(target.url, opts.focus, { durationSeconds })
+    return {
+      analysis,
+      sourceUrl: target.url,
+      platform: 'youtube',
+      ...(durationSeconds ? { durationSeconds } : {}),
+      ...(info?.title ? { caption: info.title } : {}),
+    }
   }
 
   const tmpDir = await mkdtemp(join(tmpdir(), 'a47-watch-'))

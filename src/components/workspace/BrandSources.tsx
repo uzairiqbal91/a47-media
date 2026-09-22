@@ -6,7 +6,9 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { toast } from 'sonner'
 import { carouselStyleReferenceIds } from '@/lib/content/carousel-style-selection'
-import { Loader2, Instagram, Upload, Trash2, Eye, EyeOff, ImageIcon, ChevronRight } from 'lucide-react'
+import { Loader2, Instagram, Upload, Trash2, Eye, EyeOff, ImageIcon, ChevronRight, Check, LayoutGrid, Link2 } from 'lucide-react'
+import { ReferenceSetCard, type ReferenceSetTile } from './ReferenceSetCard'
+import type { ReferenceSet, ReferenceSetItemRole } from '@/lib/brand/reference-sets'
 import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
 import {
   textFreeReferenceSlidePositions,
@@ -104,11 +106,14 @@ interface VisualIdentity {
   style_reference_asset_ids?: string[]
   style_reference_slide_count?: number
   style_reference_complete?: boolean
-  style_reference_kind?: 'single_image_seed' | 'multi_seed_set' | 'complete_carousel' | 'partial_carousel'
+  style_reference_kind?: 'single_image_seed' | 'multi_seed_set' | 'reference_set' | 'complete_carousel' | 'partial_carousel'
   style_reference_assignments?: Array<{
     asset_id: string
     slide_class: 'cover' | 'content' | 'closing'
   }>
+  /** ENG-785 — the set a `reference_set` selection is derived from. */
+  style_reference_set_id?: string
+  style_reference_set_name?: string
   carousel_style_profile?: TextFreeSlideProfileLike & {
     layoutAnalysisVersion?: number
     referenceAnalysis?: { slides?: Array<{ components?: unknown[] }> }
@@ -131,9 +136,17 @@ interface VisualIdentity {
 // source-type agnostic and Basics starts the run through the same ingest endpoint.
 const SOURCES = [
   { id: 'instagram' as const, label: 'Instagram', Icon: Instagram, placeholder: '@handle or instagram.com/handle' },
+  // ENG-787 — one post (a photo or a carousel) becomes a set and the chosen style at once.
+  { id: 'instagram_post' as const, label: 'Post link', Icon: Link2, placeholder: 'instagram.com/p/… — one photo or carousel post' },
 ]
 
 const STALE_RUN_AFTER_MS = 6 * 60 * 1000
+
+/** "Upload 22 Sep" in the person's own day — the server would name it after UTC (ENG-786). */
+function localUploadSetName(now: Date = new Date()): string {
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+  return `Upload ${now.getDate()} ${months[now.getMonth()]}`
+}
 
 function runLabel(r: IngestRun, now = Date.now()): { text: string; tone: 'busy' | 'ok' | 'bad' } {
   switch (r.status) {
@@ -148,6 +161,10 @@ function runLabel(r: IngestRun, now = Date.now()): { text: string; tone: 'busy' 
       return { text: `Scraping ${r.source_type} "${r.source_ref}"…`, tone: 'busy' }
     case 'completed':
       {
+        if (r.source_type === 'instagram_post') {
+          const saved = (r.image_mirrored_count ?? 0) + (r.image_reused_count ?? 0)
+          return { text: `instagram post ${r.source_ref} — ${saved} slide${saved === 1 ? '' : 's'} saved`, tone: 'ok' }
+        }
         if (r.source_type === 'website') {
           const count = r.item_count ?? 0
           return {
@@ -176,9 +193,11 @@ function runLabel(r: IngestRun, now = Date.now()): { text: string; tone: 'busy' 
       }
     case 'failed':
       return {
-        text: `${r.source_type} "${r.source_ref}" — ${
+        text: `${r.source_type === 'instagram_post' ? 'instagram post' : r.source_type} "${r.source_ref}" — ${
           r.source_type === 'website'
             ? 'could not read its public HTML and stylesheets'
+            : r.failure_reason === 'not_a_photo_post'
+            ? 'that post is a video, not a photo or carousel'
             : r.failure_reason === 'private_or_unavailable'
             ? r.source_type === 'youtube'
               // A /channel/UC… URL frequently returns nothing from the scraper even for a public
@@ -195,7 +214,7 @@ function runLabel(r: IngestRun, now = Date.now()): { text: string; tone: 'busy' 
 }
 
 export function BrandSources({ workspaceId }: { workspaceId: string }) {
-  const [sourceType, setSourceType] = useState<'instagram' | 'website'>('instagram')
+  const [sourceType, setSourceType] = useState<'instagram' | 'instagram_post' | 'website'>('instagram')
   const [sourceRef, setSourceRef] = useState('')
   const [triggering, setTriggering] = useState(false)
   const [uploading, setUploading] = useState(false)
@@ -209,6 +228,16 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   const [confirmCounts, setConfirmCounts] = useState<{ removed: number; kept: number } | null>(null)
   const [armingSourceKey, setArmingSourceKey] = useState<string | null>(null)
   const [carousels, setCarousels] = useState<CarouselGroup[]>([])
+  // ENG-786 — reference SETS (ENG-785): named, ordered, with roles. Every edit answers with the
+  // set as the server now holds it, and that answer is what the screen shows.
+  const [referenceSets, setReferenceSets] = useState<ReferenceSet[]>([])
+  const [busySetIds, setBusySetIds] = useState<Set<string>>(new Set())
+  /** "Make a set from selected": tick loose pictures, then one click makes the set. */
+  const [selectMode, setSelectMode] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [makingSet, setMakingSet] = useState(false)
+  /** ENG-772 — the server holds more pictures than one response carries; said under the header. */
+  const [truncated, setTruncated] = useState(false)
   const [runs, setRuns] = useState<IngestRun[]>([])
   const [identity, setIdentity] = useState<VisualIdentity | null>(null)
   const [selectingStyleKey, setSelectingStyleKey] = useState<string | null>(null)
@@ -241,10 +270,13 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         visualIdentity: VisualIdentity | null
         sources?: SourceGroup[]
         uploads?: { assetIds: string[] }
+        referenceSets?: ReferenceSet[]
+        truncated?: boolean
       } = await res.json()
       setRuns(data.runs ?? [])
       setSources(data.sources ?? [])
       setUploadIds(data.uploads?.assetIds ?? [])
+      setTruncated(data.truncated === true)
       // Only sync assets — and the identity, which the eye toggle now writes from its response —
       // if no optimistic toggle/delete happened while this fetch was in flight; otherwise a stale
       // snapshot would revert a toggle, resurrect a deleted tile, or put a dropped role back. The
@@ -253,6 +285,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         setIdentity(data.visualIdentity ?? null)
         setAssets(data.assets ?? [])
         setCarousels(data.carousels ?? [])
+        setReferenceSets(data.referenceSets ?? [])
       }
     } catch {
       /* transient — the poll will try again */
@@ -325,7 +358,40 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
-        toast.error(data.error || 'Could not start the scrape')
+        toast.error(data.error || (sourceType === 'instagram_post' ? 'Could not read that post' : 'Could not start the scrape'))
+        return
+      }
+      if (sourceType === 'instagram_post') {
+        // ENG-787 — the post was read in the request: its slides are a set and the chosen style.
+        // The layout read starts now, as it does after any style selection.
+        const set = data.set as ReferenceSet | undefined
+        if (set) {
+          replaceSet(set)
+          const slides = set.items.length
+          const fromVideo = typeof data.videoCoverCount === 'number' ? data.videoCoverCount : 0
+          const missing = Array.isArray(data.missingRoles) ? (data.missingRoles as string[]) : []
+          toast.success(
+            data.reused
+              ? `That post is already the set "${set.name}" — selected as your style again, nothing new was pulled`
+              : `${slides} slide${slides === 1 ? '' : 's'} saved${fromVideo > 0 ? `, ${fromVideo} from ${fromVideo === 1 ? 'a video cover' : 'video covers'}` : ''}. Selected as your style.`
+                + (missing.length > 0 ? ` No ${missing.map((role) => (role === 'cover' ? 'Cover' : 'Ending')).join(' or ')} yet — pick one on the set card.` : ''),
+          )
+        }
+        setSourceRef('')
+        await refresh()
+        setStyleAnalysisState({ status: 'analysing', message: 'Analysing words, layout, fonts, and image positions…' })
+        try {
+          const analysisRes = await fetch(`/api/w/${workspaceId}/brand-kit/style-analysis`, { method: 'POST' })
+          const analysisData = await analysisRes.json().catch(() => ({}))
+          if (!analysisRes.ok || analysisData.status !== 'ready') {
+            setStyleAnalysisState({ status: 'ready', message: 'Style ready for AI generation. Editable layout analysis failed; raw generation is unaffected.' })
+          } else {
+            setIdentity((current) => ({ ...(current ?? {}), carousel_style_profile: analysisData.profile }))
+            setStyleAnalysisState({ status: 'ready', message: 'Style ready — layout analysed.' })
+          }
+        } catch {
+          setStyleAnalysisState({ status: 'ready', message: 'Style ready for AI generation. Editable layout analysis could not start.' })
+        }
         return
       }
       if (data.alreadyRunning) {
@@ -372,7 +438,27 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     if (files.length === 0) return
     setUploading(true)
     let ok = 0
+    // ENG-786 — several files at once become ONE set (Andre's decision 05); one file stays loose.
+    // The set is made first, then each file is sent with its id, so a failed file leaves a hole,
+    // not a broken set.
+    let setId: string | null = null
+    let setName: string | null = null
     try {
+      if (files.length > 1) {
+        const made = await fetch(`/api/w/${workspaceId}/brand-kit/reference-sets`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          // Named after the day where the person sits, not the server's UTC day.
+          body: JSON.stringify({ asset_ids: [], name: localUploadSetName() }),
+        })
+        const data = (await made.json().catch(() => ({}))) as { error?: string; set?: ReferenceSet }
+        if (!made.ok || !data.set) {
+          toast.error(data.error || 'Could not make a set for these files')
+          return
+        }
+        setId = data.set.id
+        setName = data.set.name
+      }
       for (const file of files) {
         try {
           if (await isHeicFile(file)) {
@@ -382,6 +468,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
           const blob = await compressToJpeg(file, { cropAspect: null, maxEdge: 1536 })
           const form = new FormData()
           form.append('file', blob, 'reference.jpg')
+          if (setId) form.append('set_id', setId)
           const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`, { method: 'POST', body: form })
           if (res.ok) {
             ok++
@@ -394,13 +481,151 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         }
       }
       if (ok > 0) {
-        toast.success(`Uploaded ${ok} reference${ok === 1 ? '' : 's'}`)
+        toast.success(
+          setId
+            ? `Uploaded ${ok} slide${ok === 1 ? '' : 's'} into the set "${setName}" — rename it, drag to reorder, and pick a Cover and Ending`
+            : `Uploaded ${ok} reference${ok === 1 ? '' : 's'}`,
+        )
         refresh()
       }
     } finally {
       setUploading(false)
       if (fileInputRef.current) fileInputRef.current.value = ''
     }
+  }
+
+  // ─── ENG-786: sets ───
+
+  function setBusySet(id: string, busy: boolean) {
+    setBusySetIds((prev) => {
+      const next = new Set(prev)
+      if (busy) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+
+  function replaceSet(next: ReferenceSet) {
+    setReferenceSets((prev) => (prev.some((set) => set.id === next.id) ? prev.map((set) => (set.id === next.id ? next : set)) : [next, ...prev]))
+  }
+
+  /** One edit on a set. The answer carries the set as stored; the kit's selection may have moved with it, so the identity is refetched. */
+  async function editSet(setId: string, body: Record<string, unknown>, done?: (data: Record<string, unknown>) => void) {
+    setBusySet(setId, true)
+    mutationSeqRef.current += 1
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/brand-kit/reference-sets`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ set_id: setId, ...body }),
+      })
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown> & { error?: string; set?: ReferenceSet; to_set?: ReferenceSet }
+      if (!res.ok || !data.set) {
+        toast.error(data.error || 'Could not update the set')
+        return
+      }
+      replaceSet(data.set)
+      if (data.to_set) replaceSet(data.to_set)
+      done?.(data)
+      await refresh()
+    } catch {
+      toast.error('Could not update the set')
+    } finally {
+      setBusySet(setId, false)
+    }
+  }
+
+  async function deleteSet(set: ReferenceSet) {
+    setBusySet(set.id, true)
+    mutationSeqRef.current += 1
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/brand-kit/reference-sets`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ set_id: set.id }),
+      })
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        toast.error(data.error || 'Could not delete the set')
+        return
+      }
+      setReferenceSets((prev) => prev.filter((candidate) => candidate.id !== set.id))
+      toast.success(`Deleted the set "${set.name}" — its pictures stay`)
+      await refresh()
+    } catch {
+      toast.error('Could not delete the set')
+    } finally {
+      setBusySet(set.id, false)
+    }
+  }
+
+  /** ENG-785 step 5 — a scraped carousel becomes a set the first time it is edited. */
+  async function materialiseCarousel(carousel: CarouselGroup) {
+    const key = `${carousel.ingestRunId}:${carousel.postKey}`
+    setBusySet(key, true)
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/brand-kit/reference-sets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from_carousel: { ingestRunId: carousel.ingestRunId, postKey: carousel.postKey } }),
+      })
+      const data = (await res.json().catch(() => ({}))) as { error?: string; set?: ReferenceSet; created?: boolean; restored_asset_ids?: string[] }
+      if (!res.ok || !data.set) {
+        toast.error(data.error || 'Could not turn this carousel into a set')
+        return
+      }
+      replaceSet(data.set)
+      const restored = data.restored_asset_ids?.length ?? 0
+      toast.success(
+        `"${data.set.name}" is now a set — rename it, drag to reorder, pick a Cover and Ending`
+          + (restored > 0 ? `. ${restored} slide${restored === 1 ? '' : 's'} the grader had switched off ${restored === 1 ? 'is' : 'are'} back on` : ''),
+      )
+      await refresh()
+    } catch {
+      toast.error('Could not turn this carousel into a set')
+    } finally {
+      setBusySet(key, false)
+    }
+  }
+
+  async function makeSetFromSelected() {
+    const ids = Array.from(selectedIds)
+    if (ids.length === 0) return
+    setMakingSet(true)
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/brand-kit/reference-sets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ asset_ids: ids, name: localUploadSetName() }),
+      })
+      const data = (await res.json().catch(() => ({}))) as { error?: string; set?: ReferenceSet }
+      if (!res.ok || !data.set) {
+        toast.error(data.error || 'Could not make the set')
+        return
+      }
+      replaceSet(data.set)
+      setSelectedIds(new Set())
+      setSelectMode(false)
+      const restored = data.set.items.filter((item) => item.restoredFromGrader).length
+      toast.success(
+        `Made the set "${data.set.name}" from ${ids.length} picture${ids.length === 1 ? '' : 's'}`
+          + (restored > 0 ? ` — ${restored} the grader had switched off ${restored === 1 ? 'is' : 'are'} back on` : ''),
+      )
+      await refresh()
+    } catch {
+      toast.error('Could not make the set')
+    } finally {
+      setMakingSet(false)
+    }
+  }
+
+  function toggleSelected(assetId: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(assetId)) next.delete(assetId)
+      else next.add(assetId)
+      return next
+    })
   }
 
   async function uploadPrimaryLogo(file: File | null) {
@@ -524,6 +749,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     complete,
     kind,
     assignments,
+    setId,
     successMessage,
   }: {
     key: string
@@ -532,7 +758,9 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     complete: boolean
     kind: NonNullable<VisualIdentity['style_reference_kind']>
     assignments?: NonNullable<VisualIdentity['style_reference_assignments']>
-    successMessage: (storedSlideCount: number, storedComplete: boolean) => string
+    /** ENG-786 — a SET is selected by its id; the server derives ids and roles from its rows. */
+    setId?: string
+    successMessage: (storedSlideCount: number, storedComplete: boolean, data: Record<string, unknown>) => string
   }) {
     if (ids.length === 0) {
       toast.error('This reference has no images to analyze')
@@ -544,13 +772,17 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          style_reference_asset_ids: ids,
-          style_reference_slide_count: slideCount,
-          style_reference_complete: complete,
-          style_reference_kind: kind,
-          ...(assignments ? { style_reference_assignments: assignments } : {}),
-        }),
+        body: JSON.stringify(
+          setId
+            ? { style_reference_set_id: setId }
+            : {
+                style_reference_asset_ids: ids,
+                style_reference_slide_count: slideCount,
+                style_reference_complete: complete,
+                style_reference_kind: kind,
+                ...(assignments ? { style_reference_assignments: assignments } : {}),
+              },
+        ),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
@@ -565,6 +797,8 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         style_reference_complete: data.style_reference_complete,
         style_reference_kind: data.style_reference_kind,
         style_reference_assignments: data.style_reference_assignments,
+        style_reference_set_id: data.style_reference_set_id ?? undefined,
+        style_reference_set_name: data.style_reference_set_name ?? undefined,
         // The server drops the previous selection's profile on a new selection (a profile
         // describes ONE selected carousel); mirror it, so nothing derived from the old style —
         // the ENG-706 note included — outlives the selection it described.
@@ -603,7 +837,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         // by the server (ENG-705); the selection stored is shorter than the one asked for.
         const leftOut = Array.isArray(data.switched_off_asset_ids) ? (data.switched_off_asset_ids as string[]).length : 0
         toast.success(
-          successMessage(data.style_reference_slide_count, data.style_reference_complete)
+          successMessage(data.style_reference_slide_count, data.style_reference_complete, data)
             + (leftOut > 0 ? ` — ${leftOut} picture${leftOut === 1 ? ' was' : 's were'} just switched off for AI and left out` : ''),
         )
       } catch {
@@ -634,6 +868,28 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         storedComplete === false
           ? `Partial style selected — ${ids.length} of ${storedSlideCount} slides are available, so future ${storedSlideCount}-slide carousels will be brand-adapted`
           : `Style selected — exact-reference carousels will use ${storedSlideCount} slides`,
+    })
+  }
+
+  async function selectSetStyle(set: ReferenceSet) {
+    const live = set.items.filter((item) => item.enabled && isUsableAsset(item.assetId)).map((item) => item.assetId)
+    await saveStyleReference({
+      key: `set:${set.id}`,
+      ids: live,
+      slideCount: live.length,
+      complete: true,
+      kind: 'reference_set',
+      setId: set.id,
+      successMessage: (storedSlideCount, _complete, data) => {
+        const roles = Array.isArray(data.style_reference_assignments) ? (data.style_reference_assignments as Array<{ slide_class: string }>) : []
+        const cover = roles.some((role) => role.slide_class === 'cover')
+        const ending = roles.some((role) => role.slide_class === 'closing')
+        const middle = roles.filter((role) => role.slide_class === 'content').length
+        const parts = [cover ? 'a Cover' : null, `${middle} middle slide${middle === 1 ? '' : 's'}`, ending ? 'an Ending' : null].filter(Boolean)
+        const missing = [!cover ? 'Cover' : null, !ending ? 'Ending' : null].filter(Boolean)
+        return `Style selected — "${set.name}", ${storedSlideCount} slide${storedSlideCount === 1 ? '' : 's'}: ${parts.join(', ')}`
+          + (missing.length > 0 ? `. No ${missing.join(' or ')} — a brand-safe fallback will be used` : '')
+      },
     })
   }
 
@@ -733,10 +989,10 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   /**
    * Ask the server what this removal would take, then arm the confirm with ITS number.
    *
-   * The row's own count comes from the gallery, which the GET caps at 120 assets — on a large kit
-   * it can be a fraction of what a removal would actually delete. The confirm is the last thing
-   * the operator reads before an irreversible act, so the number in it comes from the same pass
-   * that does the deleting.
+   * The row's own count comes from the gallery, which stops at the server's ceiling and counts a
+   * picture shared between sources once per source — it is not the number of rows a removal
+   * touches. The confirm is the last thing the operator reads before an irreversible act, so the
+   * number in it comes from the same pass that does the deleting.
    */
   async function armRemoval(group: SourceGroup | 'uploads') {
     const key = group === 'uploads' ? 'uploads' : group.key
@@ -798,11 +1054,23 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     }
   }
 
+  // ENG-786 — a picture inside a set is shown on its set card, not as a loose single; a scraped
+  // carousel that became a set (matched by its post URL) is shown as that set, not twice.
+  const setMemberIds = useMemo(() => new Set(referenceSets.flatMap((set) => set.items.map((item) => item.assetId))), [referenceSets])
+  const materialisedPostUrls = useMemo(() => new Set(referenceSets.map((set) => set.sourcePostUrl).filter((url): url is string => Boolean(url))), [referenceSets])
   const carouselAssetIds = new Set(carousels.flatMap((group) => group.slides.map((slide) => slide.id)))
   // Logos have their own explicit role and must never become a style/layout reference.
   const ungroupedAssets = assets.filter(
-    (asset) => asset.kind !== 'logo' && !carouselAssetIds.has(asset.id),
+    (asset) => asset.kind !== 'logo' && !carouselAssetIds.has(asset.id) && !setMemberIds.has(asset.id),
   )
+  const setTilesById = useMemo(() => {
+    const map = new Map<string, ReferenceSetTile>()
+    for (const asset of assets) map.set(asset.id, { id: asset.id, url: asset.url, usable: asset.usable })
+    for (const group of carousels) for (const slide of group.slides) if (!map.has(slide.id)) map.set(slide.id, { id: slide.id, url: slide.url, usable: slide.usable })
+    return map
+  }, [assets, carousels])
+  const isSelectedSet = (set: ReferenceSet) =>
+    identity?.style_reference_kind === 'reference_set' && identity?.style_reference_set_id === set.id
   const primaryLogo = assets.find((asset) => asset.kind === 'logo' && asset.usable) ?? null
 
   // ENG-706 — computed from the stored profile, so it is right after a scan AND after a reload.
@@ -869,6 +1137,19 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
           <span className="absolute top-1 left-1 rounded bg-black/60 px-1 py-0.5 text-[9px] font-medium text-white">
             Uploaded
           </span>
+        )}
+        {selectMode && asset.kind === 'image' && (
+          <button
+            type="button"
+            onClick={() => toggleSelected(asset.id)}
+            aria-pressed={selectedIds.has(asset.id)}
+            aria-label={selectedIds.has(asset.id) ? `Unselect picture ${asset.id}` : `Select picture ${asset.id}`}
+            className={`absolute inset-0 flex items-start justify-end p-1 ${selectedIds.has(asset.id) ? 'bg-primary/20 ring-2 ring-inset ring-primary' : 'bg-black/10'}`}
+          >
+            <span className={`grid h-5 w-5 place-items-center rounded border ${selectedIds.has(asset.id) ? 'border-primary bg-primary text-primary-foreground' : 'border-white bg-black/50 text-transparent'}`}>
+              <Check className="h-3 w-3" />
+            </span>
+          </button>
         )}
         {!asset.usable && (
           <span
@@ -968,10 +1249,12 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       memberIds: Set<string>,
       runIds: Set<string>,
     ): ReferenceGroup | null => {
-      const groupCarousels = carousels.filter((c) => runIds.has(c.ingestRunId))
+      const groupCarousels = carousels.filter((c) => runIds.has(c.ingestRunId) && !(c.postUrl && materialisedPostUrls.has(c.postUrl)))
       const inCarousels = new Set(groupCarousels.flatMap((c) => c.slides.map((slide) => slide.id)))
       const singles = ungroupedAssets.filter((a) => memberIds.has(a.id) && !inCarousels.has(a.id) && !placed.has(a.id))
-      const count = singles.length + groupCarousels.reduce((n, c) => n + c.slides.length, 0)
+      // Pictures of this source that live on a set card still count as this source's.
+      const inSets = Array.from(memberIds).filter((id) => setMemberIds.has(id) && !inCarousels.has(id)).length
+      const count = singles.length + groupCarousels.reduce((n, c) => n + c.slides.length, 0) + inSets
       if (count === 0) return null
       singles.forEach((a) => placed.add(a.id))
       inCarousels.forEach((id) => placed.add(id))
@@ -985,7 +1268,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       const g = build(
         source.key,
         label,
-        `${source.sourceType === 'instagram' ? 'Instagram' : source.sourceType === 'website' ? 'website' : source.sourceType} · read ${when}`,
+        `${source.sourceType === 'instagram' ? 'Instagram' : source.sourceType === 'instagram_post' ? 'Instagram post' : source.sourceType === 'website' ? 'website' : source.sourceType} · read ${when}`,
         'source',
         source,
         new Set(source.assetIds),
@@ -1118,6 +1401,20 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
                         ? 'Rescan'
                         : 'Selected style'
                       : 'Use this style'}
+                  </Button>
+                  {/* ENG-786 — the same controls as an uploaded set: the first edit turns this
+                      read-time group into a set (ENG-785 step 5); selecting it as is keeps today's path. */}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={busySetIds.has(`${carousel.ingestRunId}:${carousel.postKey}`)}
+                    onClick={() => void materialiseCarousel(carousel)}
+                    className="h-7 px-2 text-xs"
+                    title="Rename it, reorder the slides, pick a Cover and Ending, switch slides off"
+                  >
+                    {busySetIds.has(`${carousel.ingestRunId}:${carousel.postKey}`) && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+                    Edit as a set
                   </Button>
                   {carousel.postUrl && (
                     <a
@@ -1466,8 +1763,38 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
                 reference, so `assets.length` reads one higher than the rows below it add up to.
                 The number shown has to come from the thing it describes. */}
             {groupedAssetCount} image{groupedAssetCount === 1 ? '' : 's'} from {referenceGroups.length} source{referenceGroups.length === 1 ? '' : 's'}
+            {referenceSets.length > 0 ? ` · ${referenceSets.length} set${referenceSets.length === 1 ? '' : 's'}` : ''}
             {assets.some((a) => !a.usable) ? ` · ${assets.filter((a) => !a.usable).length} AI refs off` : ''}
+            {ungroupedAssets.some((a) => a.kind === 'image') && (
+              <>
+                {' · '}
+                <button
+                  type="button"
+                  onClick={() => { setSelectMode((on) => !on); setSelectedIds(new Set()) }}
+                  className="font-sans text-xs text-primary hover:underline"
+                >
+                  {selectMode ? 'Cancel selecting' : 'Select pictures to make a set'}
+                </button>
+              </>
+            )}
           </p>
+          {selectMode && (
+            <div role="toolbar" aria-label="Make a set from selected" className="sticky bottom-2 z-10 flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2 shadow-sm">
+              <span className="font-sans text-xs text-foreground">{selectedIds.size} selected</span>
+              <Button type="button" size="sm" disabled={selectedIds.size === 0 || makingSet} onClick={() => void makeSetFromSelected()} className="h-7 px-2 text-xs">
+                {makingSet ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <LayoutGrid className="mr-1 h-3 w-3" />}
+                Make a set from selected
+              </Button>
+              <Button type="button" variant="ghost" size="sm" onClick={() => { setSelectMode(false); setSelectedIds(new Set()) }} className="h-7 px-2 text-xs">Cancel</Button>
+              <span className="font-sans text-[11px] text-muted-foreground">Tick loose pictures below; the order you tick is the slide order.</span>
+            </div>
+          )}
+          {truncated && (
+            <p role="note" className="rounded-md border border-border bg-muted/30 px-3 py-2 font-sans text-xs text-muted-foreground">
+              This workspace holds more pictures than this page lists. The newest are shown; the
+              rest are kept, not lost.
+            </p>
+          )}
           {styleAnalysisState && (
             <div
               role="status"
@@ -1489,6 +1816,46 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
             <p role="note" className="rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 font-sans text-xs text-foreground">
               {textFreeNote}
             </p>
+          )}
+          {/* ENG-786 — sets first: the thing a person shapes by hand sits above the raw sources. */}
+          {referenceSets.length > 0 && (
+            <details open className="group/source rounded-lg border border-border bg-card" data-testid="reference-sets">
+              <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
+                <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open/source:rotate-90" aria-hidden="true" />
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate font-sans text-sm font-medium text-foreground">Sets</span>
+                  <span className="font-sans text-[11px] text-muted-foreground">
+                    {referenceSets.length} set{referenceSets.length === 1 ? '' : 's'} · one is the chosen style at a time; order is the slide order
+                  </span>
+                </span>
+              </summary>
+              <div className="space-y-3 border-t border-border px-4 py-3">
+                {referenceSets.map((set) => (
+                  <ReferenceSetCard
+                    key={set.id}
+                    set={set}
+                    tilesById={setTilesById}
+                    otherSets={referenceSets.filter((other) => other.id !== set.id).map((other) => ({ id: other.id, name: other.name }))}
+                    selected={isSelectedSet(set)}
+                    selecting={selectingStyleKey !== null}
+                    selectingThis={selectingStyleKey === `set:${set.id}`}
+                    busy={busySetIds.has(set.id)}
+                    note={isSelectedSet(set) ? textFreeNote : null}
+                    onUseStyle={() => void selectSetStyle(set)}
+                    onRename={(name) => void editSet(set.id, { action: 'rename', name }, () => toast.success(`Renamed to "${name}"`))}
+                    onReorder={(assetIds) => void editSet(set.id, { action: 'reorder', asset_ids: assetIds })}
+                    onSetRole={(assetId, role: ReferenceSetItemRole | null) => void editSet(set.id, { action: 'set_role', asset_id: assetId, role })}
+                    onSetEnabled={(assetId, enabled) => void editSet(set.id, { action: 'set_enabled', asset_id: assetId, enabled }, (data) => {
+                      const dropped = data.dropped_role as string | null | undefined
+                      if (!enabled) toast.success(dropped ? `Slide off — its ${dropped === 'cover' ? 'Cover' : 'Ending'} role was removed` : 'Slide off — it is left out of the style')
+                    })}
+                    onRemoveItem={(assetId) => void editSet(set.id, { action: 'remove_item', asset_id: assetId }, () => toast.success('Slide taken out of the set — the picture stays'))}
+                    onMoveItem={(assetId, toSetId) => void editSet(set.id, { action: 'move_item', asset_id: assetId, to_set_id: toSetId })}
+                    onDelete={() => void deleteSet(set)}
+                  />
+                ))}
+              </div>
+            </details>
           )}
           {referenceGroups.map((group) => renderReferenceGroup(group))}
         </div>

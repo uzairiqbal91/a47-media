@@ -24,6 +24,11 @@ import { ApifyClient } from 'apify-client'
  */
 
 /** The env var. `APIFY_TOKEN` is what the plan names; `APIFY_API_KEY` is what this repo already has. */
+/** True when a token is configured — for callers that fail OPEN without one instead of throwing. */
+export function hasApifyToken(): boolean {
+  return Boolean(process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim())
+}
+
 function apifyToken(): string {
   const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
   if (!token) {
@@ -240,7 +245,9 @@ export async function fetchRun(externalRunId: string): Promise<FetchedRun | null
   return {
     status: run.status,
     defaultDatasetId: run.defaultDatasetId ?? null,
-    usageTotalUsd: run.usageTotalUsd ?? null,
+    // ENG-790 — the same reading the bounded runner uses: a pay-per-event total of 0 at settle is
+    // summed from the charged events rather than recorded as free.
+    usageTotalUsd: runCostUsd(run),
   }
 }
 
@@ -262,7 +269,11 @@ export const SINGLE_POST_MAX_CHARGE_USD = 0.05
 export interface BoundedRunResult {
   status: string
   datasetId: string | null
-  /** What Apify says the run actually cost. Recorded, never assumed from a constant. */
+  /**
+   * What Apify says the run actually cost. Recorded, never assumed from a constant. See
+   * {@link runCostUsd}: for a pay-per-event actor the run's own total is still 0 the moment it
+   * settles, so this is summed from the charged events instead.
+   */
   costUsd: number | null
   runId: string
   /**
@@ -279,6 +290,87 @@ export interface BoundedRunResult {
  * then reads a null dataset id as a failure.
  */
 const NON_TERMINAL_RUN_STATUSES = new Set(['READY', 'RUNNING', 'TIMING-OUT', 'ABORTING'])
+
+/** The slice of an Apify run record {@link runCostUsd} reads. Every field is optional on the wire. */
+export interface RunCostRecord {
+  usageTotalUsd?: number | null
+  chargedEventCounts?: Record<string, number> | null
+  pricingInfo?: {
+    pricingModel?: string
+    pricingPerEvent?: { actorChargeEvents?: Record<string, { eventPriceUsd?: number }> }
+  } | null
+}
+
+/** The two prices a run record carries, each `null` when absent. */
+function runPrices(run: RunCostRecord | null | undefined): { total: number | null; events: number | null; eventsLanded: boolean } {
+  if (!run) return { total: null, events: null, eventsLanded: false }
+  const total = typeof run.usageTotalUsd === 'number' && Number.isFinite(run.usageTotalUsd) ? run.usageTotalUsd : null
+  const prices = run.pricingInfo?.pricingPerEvent?.actorChargeEvents
+  const counts = run.chargedEventCounts
+  if (!prices || !counts) return { total, events: null, eventsLanded: false }
+  let events = 0
+  let eventsLanded = false
+  for (const [event, count] of Object.entries(counts)) {
+    const price = prices[event]?.eventPriceUsd
+    if (typeof price !== 'number' || typeof count !== 'number' || !Number.isFinite(price) || !Number.isFinite(count)) continue
+    if (count > 0) eventsLanded = true
+    events += price * count
+  }
+  return { total, events, eventsLanded }
+}
+
+/**
+ * ENG-790 — what a run cost, from the record as it stands: the run's own total when it is at least
+ * what the charged events imply, else the events sum, else the total. Both can be behind the truth
+ * on a freshly settled pay-per-event run (see {@link settledCostUsd}); this is the best reading of
+ * ONE record, and the higher of the two is the less wrong one.
+ */
+export function runCostUsd(run: RunCostRecord | null | undefined): number | null {
+  const { total, events } = runPrices(run)
+  if (total === null) return events
+  if (events === null) return total
+  return Math.max(total, events)
+}
+
+/**
+ * ENG-790 — the re-read schedule for a settled pay-per-event run whose cost has not landed.
+ *
+ * `usageTotalUsd` was recorded the moment the run reached a terminal status, and for a pay-per-event
+ * actor that is NOT when the charge is known. MEASURED 2026-09-22:
+ * - `apify/facebook-posts-scraper` (run `ppxyfhHwwyqPo4bUF`): at settle every charged-event count is
+ *   present and ZERO and the total is 0; the counts land ~2 s after settle, the total ~4 s after.
+ * - The events land ONE AT A TIME: a caption lookup (`EmXiEPHHOh6007qjG`) re-read at 1.5 s saw the
+ *   start fee alone and recorded $0.001 for a $0.005 run.
+ * - The total can be ABOVE ZERO and still partial: a Facebook video run (`tvHbhEKA3FSm1dkw7`)
+ *   settled with $0.000051 of platform usage and its $0.09 start fee not yet on the record, while an
+ *   identical run four minutes earlier (`TjmEBQvGQKk2jyYEz`) had the fee at settle.
+ * So a read is accepted only once at least one charged event has landed AND the run's total is at
+ * least the events sum (the total then includes them). Otherwise re-read once a second, up to
+ * {@link COST_SETTLE_RECHECKS} times, and record the higher of the two readings when the polls run
+ * out. A flat-price or free actor is never polled.
+ */
+export const COST_SETTLE_RECHECK_MS = 1_000
+export const COST_SETTLE_RECHECKS = 6
+
+function landedTotal(run: RunCostRecord): number | null {
+  const { total, events, eventsLanded } = runPrices(run)
+  return eventsLanded && total !== null && events !== null && total >= events ? total : null
+}
+
+async function settledCostUsd(
+  run: RunCostRecord,
+  reread: () => Promise<RunCostRecord | null | undefined>,
+): Promise<number | null> {
+  if (run.pricingInfo?.pricingModel !== 'PAY_PER_EVENT') return runCostUsd(run)
+  let latest: RunCostRecord = run
+  for (let attempt = 0; ; attempt++) {
+    const landed = landedTotal(latest)
+    if (landed !== null) return landed
+    if (attempt >= COST_SETTLE_RECHECKS) return runCostUsd(latest)
+    await new Promise((resolve) => setTimeout(resolve, COST_SETTLE_RECHECK_MS))
+    latest = (await reread().catch(() => undefined)) ?? latest
+  }
+}
 
 /**
  * Start an actor and wait for it with a HARD deadline, aborting the run if the deadline passes.
@@ -297,12 +389,23 @@ const NON_TERMINAL_RUN_STATUSES = new Set(['READY', 'RUNNING', 'TIMING-OUT', 'AB
 export async function runActorBounded(
   actorId: string,
   input: Record<string, unknown>,
-  options: { timeoutSecs: number; waitMs: number; maxChargeUsd?: number },
+  options: {
+    timeoutSecs: number
+    waitMs: number
+    maxChargeUsd?: number
+    /**
+     * ENG-791 — the run's memory, in MB. Absent, the actor's own default applies. A pay-per-event
+     * actor's START fee is charged per GB of memory (one event per GB, minimum one), so a
+     * metadata lookup left at a 2 GB default pays that fee twice.
+     */
+    memoryMbytes?: number
+  },
 ): Promise<BoundedRunResult> {
   const client = apifyClient()
   const started = await client.actor(actorId).start(input, {
     timeout: options.timeoutSecs,
     maxTotalChargeUsd: options.maxChargeUsd ?? SINGLE_POST_MAX_CHARGE_USD,
+    ...(options.memoryMbytes ? { memory: options.memoryMbytes } : {}),
   })
 
   const runClient = client.run(started.id)
@@ -321,7 +424,7 @@ export async function runActorBounded(
         return {
           status: settled.status,
           datasetId: settled.defaultDatasetId ?? null,
-          costUsd: settled.usageTotalUsd ?? null,
+          costUsd: await settledCostUsd(settled, () => runClient.get()),
           runId: started.id,
           indeterminate: settled.status !== 'SUCCEEDED',
         }
@@ -329,7 +432,7 @@ export async function runActorBounded(
       return {
         status: settled?.status ?? 'UNKNOWN',
         datasetId: settled?.defaultDatasetId ?? null,
-        costUsd: settled?.usageTotalUsd ?? null,
+        costUsd: runCostUsd(settled),
         runId: started.id,
         indeterminate: true,
       }
@@ -341,7 +444,7 @@ export async function runActorBounded(
   return {
     status: run.status,
     datasetId: run.defaultDatasetId ?? null,
-    costUsd: run.usageTotalUsd ?? null,
+    costUsd: await settledCostUsd(run, () => runClient.get()),
     runId: started.id,
   }
 }

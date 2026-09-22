@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { PhoneDecisionBar } from './PhoneDecisionBar'
+import { canShowRetract } from '@/lib/compliance/retract-eligibility'
 import { reviewAffordances } from './review-affordances'
 import { phoneExcerpt, PHONE_EXCERPT_PARAGRAPHS } from '@/lib/content/phone-excerpt'
 import { usePathname } from 'next/navigation'
@@ -253,6 +254,10 @@ interface ContentDetail {
   renderRun?: FeedRenderRunFacts | null
   /** #399 — a regulated workspace decides through the compliance route; the review call 403s. */
   regulated?: boolean
+  /** ENG-147 — bound compliance piece for Retract. */
+  compliancePieceId?: string | null
+  compliancePieceStatus?: string | null
+  canRetract?: boolean | null
   guidelineVerdict?: string | null
   guidelineViolations?: GuidelineViolationLine[]
   /**
@@ -384,6 +389,8 @@ export function ContentDetailPanel({
   onClose,
   onReviewChanged,
   onRequestReject,
+  onRequestRetract,
+  retracted,
 }: {
   contentOutputId: string
   /** The workspace this piece belongs to — the pinned bar's compliance link needs it (R14). */
@@ -399,6 +406,10 @@ export function ContentDetailPanel({
   onReviewChanged?: (id: string, reviewStatus: string) => void
   /** Hands off to the feed's EXISTING rejection-reason dialog rather than growing a second one. */
   onRequestReject?: (id: string) => void
+  /** Hands off to the feed's Retract dialog (ENG-147). */
+  onRequestRetract?: (id: string) => void
+  /** Feed already applied a retract — hide the button without waiting for a refetch. */
+  retracted?: boolean
 }) {
   const [detail, setDetail] = useState<ContentDetail | null>(null)
   const [loading, setLoading] = useState(true)
@@ -501,6 +512,23 @@ export function ContentDetailPanel({
           Back to feed
         </button>
         {detail && <span className="ml-2 font-display font-semibold text-sm truncate">{detail.title}</span>}
+        {detail &&
+          onRequestRetract &&
+          canShowRetract({
+            regulated: detail.regulated,
+            compliancePieceId: detail.compliancePieceId,
+            compliancePieceStatus: retracted ? 'retracted' : detail.compliancePieceStatus,
+            canRetract: detail.canRetract,
+          }) && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="ml-auto text-[11px] h-11 lg:h-7 px-3"
+              onClick={() => onRequestRetract(detail.id)}
+            >
+              Retract
+            </Button>
+          )}
       </div>
 
       {/* `phone-decision-bar-clearance` only while a bar is actually pinned over this region —

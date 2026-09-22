@@ -103,7 +103,7 @@ function describeCount(count: number): string {
  * that buries the actionable half. Thin is the case that changes what the operator should DO — the
  * piece rests on less evidence than intended — so it leads.
  */
-function buildNote(report: SourceQualityReport, fillTarget: number): string {
+function buildNote(report: SourceQualityReport, fillTarget: number, pinnedCount: number): string {
   const reasons = report.reasons.map(describeReason).join(' and ')
   const removed = `The source quality gate removed ${describeCount(report.dropped_count)} before `
     + `writing — ${reasons}.`
@@ -119,6 +119,16 @@ function buildNote(report: SourceQualityReport, fillTarget: number): string {
     : report.refill_skipped_no_budget
       ? 'There was no time or fetch budget left to search again.'
       : 'No further search was attempted.'
+  // ENG-775 — the pasted links COUNT. "Written from 0 sources" on a run that cited two pinned
+  // sources made the model tell the operator their link "appears to be a future date". The
+  // searched count is what fell short of the target; the pinned ones are the evidence it has.
+  if (pinnedCount > 0) {
+    return `${removed} ${recovery} The piece is written from ${describeCount(pinnedCount)} the operator `
+      + `pasted plus ${describeCount(report.final_searched_count)} found by search, rather than the `
+      + `${fillTarget} searched ${fillTarget === 1 ? 'source' : 'sources'} it aims for. The pasted `
+      + `${pinnedCount === 1 ? 'source is' : 'sources are'} the evidence: TELL THE OPERATOR the web search added `
+      + `${report.final_searched_count === 0 ? 'nothing' : 'little'} and why, and do NOT call the piece unsourced or the link unreadable.`
+  }
   return `${removed} ${recovery} The piece is written from `
     + `${describeCount(report.final_searched_count)} rather than the ${fillTarget} it aims for. `
     + 'TELL THE OPERATOR THIS before describing the piece: say that the evidence is thin and why, '
@@ -135,10 +145,12 @@ function buildNote(report: SourceQualityReport, fillTarget: number): string {
 export function sourceQualityFields(
   report: SourceQualityReport,
   fillTarget: number,
+  /** ENG-775 — how many sources the operator pasted and the run cited. Default 0: the old wording. */
+  pinnedCount = 0,
 ): SourceQualityFields {
   // R11's trigger is a DROP, not thinness. A run that removed nothing gets the facts with an empty
   // note: the model has something to answer "did you filter anything?" with, and nothing to announce.
-  const note = report.dropped_count > 0 ? buildNote(report, fillTarget) : ''
+  const note = report.dropped_count > 0 ? buildNote(report, fillTarget, pinnedCount) : ''
   return { source_quality: { ...report, note } }
 }
 

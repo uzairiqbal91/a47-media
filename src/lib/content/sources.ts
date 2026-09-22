@@ -83,11 +83,14 @@ export function sourceClassNote(sourceClass: SourceClass): string {
     // Handed the `video` note, a writer working from a caption would attribute the poster's typed
     // words to a speaker, and the claim judge would enforce that same wrong rule: both would agree,
     // and both would be describing something nobody said out loud.
+    // ENG-777 — a photo or carousel POST the operator supplied reads through the same class: its
+    // caption and the words on its slides are typed by the poster, which is exactly this rule.
     case 'video_captions':
-      return 'a video the operator supplied that has NO SPEECH — this text is its caption and the '
-        + 'words shown on screen. Attribute it as what the post says in writing, never as anything '
-        + 'anyone said, and never write that a speaker, narrator or voice claimed it. Quote only '
-        + 'words this text actually contains, and never describe it as a published report'
+      return 'a social post, or a video with NO SPEECH, that the operator supplied — this text is '
+        + 'its caption and the words shown on screen or on its slides. Attribute it as what the post '
+        + 'says in writing, never as anything anyone said, and never write that a speaker, narrator '
+        + 'or voice claimed it. Quote only words this text actually contains, and never describe it '
+        + 'as a published report'
   }
 }
 

@@ -391,6 +391,26 @@ export interface ActorContext {
   displayName: string | null;
 }
 
+/** Session identity for audit rows. Built only from auth.getUser() — never from a request body. */
+export interface SessionActor {
+  userId: string;
+  actorEmail: string | null;
+}
+
+export function sessionActorFromUser(user: { id: string; email?: string | null }): SessionActor {
+  const email = typeof user.email === 'string' ? user.email.trim() : '';
+  return { userId: user.id, actorEmail: email.length > 0 ? email : null };
+}
+
+/** Allowed gate body fields. Actor identity is intentionally ignored here. */
+export function readComplianceGateBody(body: unknown): { reason: string; expectedVersion?: number } {
+  const rec = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
+  return {
+    reason: typeof rec.reason === 'string' ? rec.reason : '',
+    ...(typeof rec.expectedVersion === 'number' ? { expectedVersion: rec.expectedVersion } : {}),
+  };
+}
+
 export async function resolveActorContext(client: DbClient, piece: CompliancePiece, userId: string): Promise<ActorContext> {
   const [{ data: pub }, { data: appr }] = await Promise.all([
     client.from('publishers').select('display_name, name, is_staff').eq('id', userId).maybeSingle(),
@@ -442,7 +462,7 @@ export async function checkSubmitPreconditions(client: DbClient, workspaceId: st
  */
 export async function submitForApproval(
   client: DbClient,
-  args: { pieceId: string; userId: string },
+  args: { pieceId: string; userId: string; actorEmail?: string | null },
 ): Promise<AppendResult> {
   const piece = await loadPiece(client, args.pieceId);
   assertTransition(piece.status, 'in_approval_queue');
@@ -520,6 +540,7 @@ export async function submitForApproval(
     newStatus: 'in_approval_queue',
     action: 'submit',
     actorId: args.userId,
+    actorEmail: args.actorEmail ?? null,
     // ENG-404 U4 (KTD3) — the ruleset's fingerprint AT SUBMIT. Dropdowns make a mid-queue
     // jurisdiction change reachable (it used to need a hand-typed edit in the SQL editor), so
     // approve compares this against the ruleset in force at approval and re-runs the advisory check
@@ -567,7 +588,7 @@ async function lastSubmitRulesetHash(client: DbClient, pieceId: string): Promise
 
 export async function approvePiece(
   client: DbClient,
-  args: { pieceId: string; userId: string; expectedVersion?: number },
+  args: { pieceId: string; userId: string; actorEmail?: string | null; expectedVersion?: number },
 ): Promise<AppendResult> {
   const piece = await loadPiece(client, args.pieceId);
   // Idempotent re-approve is allowed even though approved→approved isn't in the matrix.
@@ -650,6 +671,7 @@ export async function approvePiece(
     newStatus: 'approved',
     action: 'approve',
     actorId: args.userId,
+    actorEmail: args.actorEmail ?? null,
     rulesetSnapshotId: snapshot.id,
     renderedOutputHash: artifactHash,
     approval: { approverName: actor.displayName, approvedArtifactHash: artifactHash },
@@ -667,7 +689,7 @@ export async function approvePiece(
 /** Reject a queued piece with a reason (R7). Only a workspace approver may reject. */
 export async function rejectPiece(
   client: DbClient,
-  args: { pieceId: string; userId: string; reason: string; expectedVersion?: number },
+  args: { pieceId: string; userId: string; actorEmail?: string | null; reason: string; expectedVersion?: number },
 ): Promise<AppendResult> {
   const piece = await loadPiece(client, args.pieceId);
   assertTransition(piece.status, 'rejected');
@@ -685,6 +707,7 @@ export async function rejectPiece(
     action: 'reject',
     decision: reason,
     actorId: args.userId,
+    actorEmail: args.actorEmail ?? null,
     detail: { reason },
   });
 }
@@ -696,7 +719,7 @@ export async function rejectPiece(
  */
 export async function voidApprovalForEdit(
   client: DbClient,
-  args: { pieceId: string; userId: string | null; reason?: string; expectedVersion?: number },
+  args: { pieceId: string; userId: string | null; actorEmail?: string | null; reason?: string; expectedVersion?: number },
 ): Promise<AppendResult | null> {
   const piece = await loadPiece(client, args.pieceId);
   // No-op if already a draft (nothing to void).
@@ -711,6 +734,7 @@ export async function voidApprovalForEdit(
     action: 'edit_void',
     decision: args.reason ?? 'edit',
     actorId: args.userId,
+    actorEmail: args.actorEmail ?? null,
     detail: { reason: args.reason ?? 'edit' },
   });
 }

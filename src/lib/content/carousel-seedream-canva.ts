@@ -65,6 +65,14 @@ export const seedreamCanvaSlideSchema = z.object({
   ]),
   runToken: z.string().min(1),
   updatedAt: z.string().min(1),
+  /**
+   * Last time the workflow looked at this slide's provider job and found it still running.
+   *
+   * A queued Seedream job changes nothing about the slide for minutes at a time, so `updatedAt`
+   * alone cannot tell "the provider is slow" from "the workflow died". The check step stamps this
+   * while it waits, and the staleness and overdue windows measure from whichever is newer.
+   */
+  heartbeatAt: z.string().min(1).optional(),
   sourceImageUrl: z.string().min(1),
   /** The operator whose credits the Seedream jobs reserve. Never sent to the browser. */
   publisherId: z.string().min(1).optional(),
@@ -107,11 +115,23 @@ export function readSeedreamCanvaState(metadata: Record<string, unknown> | undef
   return parsed.success ? parsed.data : { version: SEEDREAM_CANVA_VERSION, slides: [] }
 }
 
+/**
+ * The last sign of life for a slide: a state change, or a check that found its job still running.
+ *
+ * Returns `null` when neither timestamp can be read, which the callers treat as "assume alive".
+ */
+export function seedreamCanvaSlideLastSignalAt(slide: SeedreamCanvaSlide): number | null {
+  const stamps = [slide.updatedAt, slide.heartbeatAt]
+    .map((value) => (value ? Date.parse(value) : Number.NaN))
+    .filter((value) => Number.isFinite(value))
+  return stamps.length > 0 ? Math.max(...stamps) : null
+}
+
 export function seedreamCanvaSlideIsActive(slide: SeedreamCanvaSlide | undefined, now = Date.now()): boolean {
   if (!slide || !(SEEDREAM_CANVA_ACTIVE_STATUSES as readonly string[]).includes(slide.status)) return false
-  const updatedAt = Date.parse(slide.updatedAt)
+  const lastSignal = seedreamCanvaSlideLastSignalAt(slide)
   // A dev-server restart or a killed workflow must not leave a slide spinning forever.
-  return !Number.isFinite(updatedAt) || now - updatedAt < SEEDREAM_CANVA_STALE_MS
+  return lastSignal === null || now - lastSignal < SEEDREAM_CANVA_STALE_MS
 }
 
 export function withSeedreamCanvaSlide(
@@ -125,11 +145,17 @@ export function withSeedreamCanvaSlide(
   }
 }
 
-/** Still marked as working, but far longer than any normal run (for example the server restarted mid-job). */
+/**
+ * Still marked as working, and nothing has looked at it for far longer than a normal run — the
+ * workflow behind it is gone (a deploy, a restart, a crashed step).
+ *
+ * A slow provider is NOT overdue: the check step stamps `heartbeatAt` every time it finds the job
+ * still running, so a slide that is merely queued keeps reporting itself as working.
+ */
 export function seedreamCanvaSlideIsOverdue(slide: SeedreamCanvaSlide | undefined, now = Date.now()): boolean {
   if (!seedreamCanvaSlideIsActive(slide, now)) return false
-  const updatedAt = Date.parse(slide!.updatedAt)
-  return Number.isFinite(updatedAt) && now - updatedAt >= SEEDREAM_CANVA_OVERDUE_MS
+  const lastSignal = seedreamCanvaSlideLastSignalAt(slide!)
+  return lastSignal !== null && now - lastSignal >= SEEDREAM_CANVA_OVERDUE_MS
 }
 
 /** The ready manifest for a slide, if the Seedream (or per-slide GPT) preparation finished. */

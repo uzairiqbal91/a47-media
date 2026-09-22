@@ -108,6 +108,14 @@ type MutableScoreBatchResult = Omit<{ -readonly [K in keyof ScoreBatchResult]: S
 }
 
 const SCORABLE_COLUMNS = 'id, storage_path, client_workspace_id, is_usable'
+/**
+ * ENG-788 — a picture inside a reference SET is never scored: carousel slides are text-heavy by
+ * design and the set's own per-slide eye is the only way one goes dark. The selectors anti-join
+ * the set items (a left embed filtered to null), so a member never even reaches the model.
+ */
+const SET_MEMBERSHIP_EMBED = 'brand_kit_reference_set_items!left(asset_id)'
+const SCORABLE_COLUMNS_OUTSIDE_SETS = `${SCORABLE_COLUMNS}, ${SET_MEMBERSHIP_EMBED}`
+const NOT_IN_A_SET = ['brand_kit_reference_set_items', null] as const
 
 /** Score a concrete set of asset rows (already selected by the caller). Signs in one batch, scores
  *  with bounded concurrency, writes each result independently. Never throws. */
@@ -283,10 +291,11 @@ export async function scoreIngestRunAssets(service: SupabaseClient, ingestRunId:
   try {
     const { data } = await service
       .from('brand_kit_assets')
-      .select(SCORABLE_COLUMNS)
+      .select(SCORABLE_COLUMNS_OUTSIDE_SETS)
       .eq('ingest_run_id', ingestRunId)
       .eq('kind', 'image')
       .is('text_density', null)
+      .is(...NOT_IN_A_SET)
       .limit(MAX_ASSETS_TO_SCORE)
     await scoreBrandKitAssets(service, (data ?? []) as ScorableAsset[])
   } catch (e) {
@@ -308,12 +317,13 @@ export async function scoreUnscoredBrandAssets(
   try {
     const { data, error } = await service
       .from('brand_kit_assets')
-      .select(SCORABLE_COLUMNS)
+      .select(SCORABLE_COLUMNS_OUTSIDE_SETS)
       .eq('kind', 'image')
       // Scraped AND uploaded: an upload whose upload-time score timed out is the same failure
       // shape (a text-heavy poster, never scored, free to be Cover). The age fence and the
       // attempt stamp keep this pass off a fresh upload its own scorer is still on.
       .is('text_density', null)
+      .is(...NOT_IN_A_SET)
       .lt('created_at', new Date(now.getTime() - BACKLOG_MIN_AGE_MS).toISOString())
       .or(`text_density_checked_at.is.null,text_density_checked_at.lt.${new Date(now.getTime() - BACKLOG_RETRY_AFTER_MS).toISOString()}`)
       .order('created_at', { ascending: true })
@@ -338,9 +348,10 @@ export async function scoreUploadedBrandAsset(
   try {
     const { data } = await service
       .from('brand_kit_assets')
-      .select(SCORABLE_COLUMNS)
+      .select(SCORABLE_COLUMNS_OUTSIDE_SETS)
       .eq('brand_kit_id', input.brandKitId)
       .eq('sha1', input.sha1)
+      .is(...NOT_IN_A_SET)
       .maybeSingle()
     if (data) await scoreBrandKitAssets(service, [data as ScorableAsset])
   } catch (e) {

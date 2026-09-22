@@ -1,10 +1,11 @@
 import { redirect } from 'next/navigation'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { AiImageStudio } from '@/components/ai-images/AiImageStudio'
 import { LowCreditBanner } from '@/components/shared/LowCreditBanner'
 import { CreationModeNav } from '@/components/creation/CreationModeNav'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { mergeAiImageMetadata, type AiImageMetadataRow } from '@/lib/ai/ai-image-metadata'
+import { withStudioImagePlayback } from '@/lib/storage/studio-signed-playback'
 
 export const metadata = {
   title: 'AI Images | A47 Media Workbench',
@@ -25,7 +26,8 @@ export default async function AiImagesPage() {
     .order('created_at', { ascending: false })
     .limit(50)
 
-  const imageRows = (images ?? []) as AiImageGeneration[]
+  let imageRows = (images ?? []) as AiImageGeneration[]
+  imageRows = await withStudioImagePlayback(await createServiceClient(), user, imageRows)
   const maxConcurrent = parseInt(process.env.MAX_USER_CONCURRENT_IMAGES ?? '4', 10) || 4
   const imageIds = imageRows.map(image => image.id)
   const { data: metadataRows } = imageIds.length

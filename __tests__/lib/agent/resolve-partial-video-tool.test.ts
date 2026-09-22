@@ -69,6 +69,7 @@ function stubClient(opts: StubOpts = {}) {
     b.maybeSingle = async () => {
       if (table === 'compliance_workspace_config') return { data: opts.regulated ? { jurisdiction: 'UAE-DFSA' } : null, error: null }
       if (table === 'content_outputs') return { data: opts.co === undefined ? partialCo() : opts.co, error: null }
+      if (table === 'agent_tasks') return { data: { execution_profile: 'workspace' }, error: null }
       return { data: null, error: null }
     }
     return b

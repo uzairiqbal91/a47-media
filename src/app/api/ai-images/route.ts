@@ -39,6 +39,7 @@ import { isSeedreamConfigured, generateSingleImage, downloadAndReupload } from '
 import { generateGptImage } from '@/lib/ai/gpt-image'
 import { callGeminiImageGen } from '@/lib/ai/gemini-image'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
+import { IMAGE_SIGNED_TTL_SECONDS, studioSignedResponseUrl, withStudioImagePlayback } from '@/lib/storage/studio-signed-playback'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { mergeAiImageMetadata, type AiImageMetadataRow } from '@/lib/ai/ai-image-metadata'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
@@ -443,6 +444,7 @@ export async function POST(request: NextRequest) {
             .eq('id', row.id)
 
           let permanentUrl: string
+          let storagePath: string
 
           if (usesAspectRatio) {
             // GPT/Gemini path: shared base64 references → generate → upload.
@@ -472,8 +474,9 @@ export async function POST(request: NextRequest) {
             }
 
             const ext = contentType.includes('png') ? 'png' : 'jpg'
+            storagePath = `${user.id}/${row.id}.${ext}`
             permanentUrl = await uploadImageToStorage(
-              buffer, contentType, `${user.id}/${row.id}.${ext}`, serviceClient, STORAGE_BUCKET,
+              buffer, contentType, storagePath, serviceClient, STORAGE_BUCKET,
             )
           } else {
             // Seedream path: CDN URL → download → reupload
@@ -485,15 +488,30 @@ export async function POST(request: NextRequest) {
               refUrls.length > 0 ? refUrls : undefined,
               isPro ? SEEDREAM_PRO_MODEL : undefined,
             )
-            permanentUrl = await downloadAndReupload(tempUrl, `${user.id}/${row.id}.png`, serviceClient, STORAGE_BUCKET)
+            storagePath = `${user.id}/${row.id}.png`
+            permanentUrl = await downloadAndReupload(tempUrl, storagePath, serviceClient, STORAGE_BUCKET)
           }
 
           await serviceClient
             .from('ai_image_generations')
-            .update({ status: 'completed', image_url: permanentUrl })
+            .update({ status: 'completed', image_url: permanentUrl, storage_path: storagePath })
             .eq('id', row.id)
 
-          return { id: row.id, status: 'completed' as const, image_url: permanentUrl }
+          try {
+            return {
+              id: row.id,
+              status: 'completed' as const,
+              image_url: await studioSignedResponseUrl(
+                serviceClient,
+                STORAGE_BUCKET,
+                storagePath,
+                IMAGE_SIGNED_TTL_SECONDS,
+              ),
+            }
+          } catch (signError) {
+            console.error(`[AI Images] Sign-at-read failed for ${row.id}:`, signError)
+            return { id: row.id, status: 'completed' as const, image_url: permanentUrl }
+          }
         } catch (err) {
           const errorMessage = err instanceof Error ? err.message : 'Unknown error'
           console.error(`[AI Images] Generation failed for ${row.id}:`, errorMessage)
@@ -587,7 +605,8 @@ export async function GET() {
       return NextResponse.json({ error: 'Failed to fetch images' }, { status: 500 })
     }
 
-    const imageRows = (images ?? []) as AiImageGeneration[]
+    let imageRows = (images ?? []) as AiImageGeneration[]
+    imageRows = await withStudioImagePlayback(await createServiceClient(), user, imageRows)
     const imageIds = imageRows.map(image => image.id)
     const { data: metadataRows, error: metadataError } = imageIds.length
       ? await (supabase.from('media_asset_metadata' as never) as any)

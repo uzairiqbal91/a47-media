@@ -4,7 +4,12 @@ import {
   constraintTail,
   withConstraintTail,
   negativesList,
+  applyCameraPhrase,
+  applyCameraAssets,
+  cameraAssetsFromSeedanceRefs,
   CAMERA_VOCAB,
+  stripCameraPhrase,
+  stripCameraAssets,
   cameraPhrase,
   cameraMovesFor,
   STYLE_NEGATIVES,
@@ -95,6 +100,55 @@ describe('CAMERA_VOCAB', () => {
   it('cameraPhrase resolves a known key and returns undefined otherwise', () => {
     expect(cameraPhrase('orbit_cw')).toContain('orbit clockwise')
     expect(cameraPhrase('does_not_exist')).toBeUndefined()
+  })
+  it('applyCameraPhrase replaces a previous Camera sentence instead of stacking', () => {
+    const once = applyCameraPhrase('A chef plates a dish.', 'static locked-off shot, no camera movement')
+    expect(once).toBe('A chef plates a dish. Camera: static locked-off shot, no camera movement.')
+    const twice = applyCameraPhrase(once, 'orbit clockwise around the subject')
+    expect(twice).toBe('A chef plates a dish. Camera: orbit clockwise around the subject.')
+    expect(twice.match(/Camera:/g)).toHaveLength(1)
+    expect(stripCameraPhrase(twice)).toBe('A chef plates a dish.')
+  })
+  it('maps Seedance uploads by role without restating the photo', () => {
+    const assets = cameraAssetsFromSeedanceRefs([
+      { type: 'image', role: 'reference_image' },
+      { type: 'image', role: 'last_frame' },
+      { type: 'image', role: 'first_frame' },
+      { type: 'video', role: 'reference_video' },
+    ])
+    const once = applyCameraPhrase(
+      'A chef plates a dish.',
+      'orbit clockwise around the subject',
+      assets,
+      { refTokens: true },
+    )
+    expect(once).toBe(
+      'A chef plates a dish. Assets: @Image 1 as the first frame; @Image 2 as the last frame; @Image 3 as a subject or scene reference; @Video 1 as an action and camera reference. Camera: orbit clockwise around the subject.',
+    )
+    const swapped = applyCameraPhrase(once, 'a slow, almost imperceptible push in toward the subject', assets, { refTokens: true })
+    expect(swapped.match(/Assets:/g)).toHaveLength(1)
+    expect(swapped.match(/Camera:/g)).toHaveLength(1)
+    expect(swapped).toContain('Camera: a slow, almost imperceptible push in toward the subject.')
+    expect(stripCameraAssets(stripCameraPhrase(swapped))).toBe('A chef plates a dish.')
+  })
+  it('names uploads in plain language when the model does not take @Image tokens', () => {
+    expect(applyCameraPhrase(
+      'Hold on the speaker.',
+      'static locked-off shot, no camera movement',
+      [{ kind: 'Image', purpose: 'first_frame' }],
+    )).toBe(
+      'Hold on the speaker. Assets: the uploaded first frame. Camera: static locked-off shot, no camera movement.',
+    )
+  })
+  it('applyCameraAssets replaces the mapping when uploads change', () => {
+    const withFirst = applyCameraAssets('A calm scene.', [{ kind: 'Image', purpose: 'first_frame' }], { refTokens: true })
+    expect(withFirst).toBe('A calm scene. Assets: @Image 1 as the first frame.')
+    const withBoth = applyCameraAssets(withFirst, [
+      { kind: 'Image', purpose: 'first_frame' },
+      { kind: 'Image', purpose: 'last_frame' },
+    ], { refTokens: true })
+    expect(withBoth).toBe('A calm scene. Assets: @Image 1 as the first frame; @Image 2 as the last frame.')
+    expect(applyCameraAssets(withBoth, [])).toBe('A calm scene.')
   })
   it('every move carries an intensity band + emotional effect', () => {
     for (const m of CAMERA_VOCAB) {

@@ -1,0 +1,147 @@
+[
+ {
+  "type": "tweet",
+  "id": "2100306607850561752",
+  "url": "https://x.com/NASA/status/2100306607850561752",
+  "text": "Brown dwarfs form like stars do, but never become hot enough to fuse ordinary hydrogen into helium. This is why they are sometimes referred to as \"failed stars.\"\n\nBrown dwarfs are smaller and cooler than the Sun and have complex planet-like outer atmospheres including clouds and molecules like water.",
+  "fullText": "@NASAWebb Brown dwarfs form like stars do, but never become hot enough to fuse ordinary hydrogen into helium. This is why they are sometimes referred to as \"failed stars.\"\n\nBrown dwarfs are smaller and cooler than the Sun and have complex planet-like outer atmospheres including clouds and",
+  "createdAt": "Wed Sep 16 19:31:31 +0000 2026",
+  "isReply": true,
+  "inReplyToId": "2100306604344132055",
+  "conversationId": "2100306604344132055",
+  "inReplyToUsername": "NASA",
+  "entities": {
+   "urls": []
+  },
+  "author": {
+   "type": "user",
+   "userName": "NASA",
+   "name": "NASA",
+   "id": "11348282"
+  }
+ },
+ {
+  "type": "tweet",
+  "id": "2100308906723430863",
+  "url": "https://x.com/NASA/status/2100308906723430863",
+  "text": "@jaseguin55 We think so too! 😍",
+  "fullText": "@jaseguin55 We think so too! 😍",
+  "createdAt": "Wed Sep 16 19:40:39 +0000 2026",
+  "isReply": true,
+  "inReplyToId": "2100306826814165349",
+  "conversationId": "2100306604344132055",
+  "inReplyToUsername": "jaseguin55",
+  "entities": {
+   "urls": []
+  },
+  "author": {
+   "type": "user",
+   "userName": "NASA",
+   "name": "NASA",
+   "id": "11348282"
+  }
+ },
+ {
+  "type": "tweet",
+  "id": "2100306826814165349",
+  "url": "https://x.com/jaseguin55/status/2100306826814165349",
+  "text": "@NASA @NASAWebb Pretty!!",
+  "fullText": "@NASA @NASAWebb Pretty!!",
+  "createdAt": "Wed Sep 16 19:32:23 +0000 2026",
+  "isReply": true,
+  "inReplyToId": "2100306604344132055",
+  "conversationId": "2100306604344132055",
+  "inReplyToUsername": "NASA",
+  "entities": {
+   "urls": []
+  },
+  "author": {
+   "type": "user",
+   "userName": "jaseguin55",
+   "name": "Jason",
+   "id": "124031626"
+  }
+ },
+ {
+  "type": "tweet",
+  "id": "2080392509671534884",
+  "url": "https://x.com/Starlink/status/2080392509671534884",
+  "text": "Get connected with fast, reliable internet for streaming, video calls, online gaming and more.\n\nOrder online in minutes.",
+  "fullText": "Get connected with fast, reliable internet for streaming, video calls, online gaming and more.\n\nOrder online in minutes.",
+  "createdAt": "Thu Jul 23 20:40:00 +0000 2026",
+  "isReply": false,
+  "conversationId": "2100306604344132055",
+  "entities": {
+   "urls": []
+  },
+  "author": {
+   "type": "user",
+   "userName": "Starlink",
+   "name": "Starlink",
+   "id": "1330170106501079041"
+  }
+ },
+ {
+  "type": "tweet",
+  "id": "2100646319207444649",
+  "url": "https://x.com/iAmThEReAlViPxx/status/2100646319207444649",
+  "text": "@NASA @NASAWebb Where are the brown dwarfs in the photo?",
+  "fullText": "@NASA @NASAWebb Where are the brown dwarfs in the photo?",
+  "createdAt": "Thu Sep 17 18:01:25 +0000 2026",
+  "isReply": true,
+  "inReplyToId": "2100306604344132055",
+  "conversationId": "2100306604344132055",
+  "inReplyToUsername": "NASA",
+  "entities": {
+   "urls": []
+  },
+  "author": {
+   "type": "user",
+   "userName": "iAmThEReAlViPxx",
+   "name": "REID BROWN",
+   "id": "2082907218815459328"
+  }
+ },
+ {
+  "type": "tweet",
+  "id": "2100385363780870230",
+  "url": "https://x.com/KamdenGrifja4m/status/2100385363780870230",
+  "text": "@NASA @NASAWebb These unusually low-mass brown dwarfs could sharpen models of star and planet formation.",
+  "fullText": "@NASA @NASAWebb These unusually low-mass brown dwarfs could sharpen models of star and planet formation.",
+  "createdAt": "Thu Sep 17 00:44:28 +0000 2026",
+  "isReply": true,
+  "inReplyToId": "2100306604344132055",
+  "conversationId": "2100306604344132055",
+  "inReplyToUsername": "NASA",
+  "entities": {
+   "urls": []
+  },
+  "author": {
+   "type": "user",
+   "userName": "KamdenGrifja4m",
+   "name": "Kamden Griffiths",
+   "id": "2093252853359951874"
+  }
+ },
+ {
+  "type": "tweet",
+  "id": "2100345997788434550",
+  "url": "https://x.com/SophiaReed6w1f/status/2100345997788434550",
+  "text": "@NASA @NASAWebb Deuterium-burning line is ~13 Jupiter masses, so these are barely half that\n\nBasically failed-star candidates that didn't even fail hard enough to qualify as failures",
+  "fullText": "@NASA @NASAWebb Deuterium-burning line is ~13 Jupiter masses, so these are barely half that\n\nBasically failed-star candidates that didn't even fail hard enough to qualify as failures",
+  "createdAt": "Wed Sep 16 22:08:03 +0000 2026",
+  "isReply": true,
+  "inReplyToId": "2100306604344132055",
+  "conversationId": "2100306604344132055",
+  "inReplyToUsername": "NASA",
+  "entities": {
+   "urls": []
+  },
+  "author": {
+   "type": "user",
+   "userName": "SophiaReed6w1f",
+   "name": "Sophia Reed",
+   "id": "2076664328909111296"
+  }
+ }
+]

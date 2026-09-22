@@ -49,7 +49,7 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
 }))
 
-import { ChatPanel } from '@/components/workspace/ChatPanel'
+import { ACTIVE_TASK_POLL_MS, ChatPanel } from '@/components/workspace/ChatPanel'
 import { AGENT_BUSY_CODE } from '@/lib/agent/client/chat-send-errors'
 import {
   QUEUE_MAX_WAIT_MS,
@@ -187,10 +187,12 @@ describe('ChatPanel — a send the server refused', () => {
   /** The running turn stops on a question, and this tab hears about it during a retry. */
   async function park() {
     liveTask = parkedOnQuestion()
+    // The poll only runs while a send is still in flight, and it first fires at
+    // ACTIVE_TASK_POLL_MS. Keep this retry pending across that tick.
     mocks.sendMessages.mockImplementationOnce(() => new Promise((_resolve, reject) => {
-      setTimeout(() => reject(refusedSend()), 10_000)
+      setTimeout(() => reject(refusedSend()), ACTIVE_TASK_POLL_MS + 5_000)
     }))
-    await act(async () => { await vi.advanceTimersByTimeAsync(QUEUE_RETRY_BASE_MS + 12_000) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(ACTIVE_TASK_POLL_MS + 1_000) })
   }
 
   /**

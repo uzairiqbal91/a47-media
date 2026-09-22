@@ -317,6 +317,11 @@ const TERMINAL_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled'])
 
 export const ACTIVE_TASK_POLL_MS = 15_000
 export const ACTIVE_TASK_GONE_POLLS = 2
+/**
+ * ENG-780 — gaps between the post-finish park re-checks: 2.5 s, then 7.5 s, then 15 s after the
+ * stream closed. An object rather than a bare array so a test can shorten the gaps in place.
+ */
+export const PARK_RECHECK_DELAYS = { ms: [2_500, 5_000, 7_500] }
 const DEAD_TURN_NOTICE =
   "This turn stopped before it finished. If the article already appeared in the feed, it's saved — you can keep going."
 const SLOW_TURN_NOTICE =
@@ -971,17 +976,30 @@ export function ChatPanel() {
   const settleDeadTurn = useCallback((notice: string) => {
     if (deadTurnHandledRef.current) return
     deadTurnHandledRef.current = true
-    const chat = chatRef.current
-    if (chat) {
-      const next = settleRunningToolParts(chat.messages, 'all-failed')
-      if (next !== chat.messages) chat.setMessages(next)
-      void chat.stop()
-    }
-    resumeAbortRef.current?.abort()
-    resumeAbortRef.current = null
-    setActiveTask(null)
-    setPendingGeneration(false)
-    appendNote(notice)
+    void (async () => {
+      // ENG-780 — a task PARKED on a question is not dead. Stamping its steps "stopped" and
+      // clearing the task took the card off the screen while the server still held the turn;
+      // with no card and no stream the poll stopped, so nothing brought it back, and a message
+      // typed afterwards queued behind a wait only a reload could reveal. Ask first: if the
+      // server says `waiting` on `user_input`, show the card and keep listening.
+      const parked = await fetchParkedTaskRef.current?.() ?? null
+      if (parked) {
+        deadTurnHandledRef.current = false
+        setActiveTask(parked)
+        return
+      }
+      const chat = chatRef.current
+      if (chat) {
+        const next = settleRunningToolParts(chat.messages, 'all-failed')
+        if (next !== chat.messages) chat.setMessages(next)
+        void chat.stop()
+      }
+      resumeAbortRef.current?.abort()
+      resumeAbortRef.current = null
+      setActiveTask(null)
+      setPendingGeneration(false)
+      appendNote(notice)
+    })()
   }, [appendNote, setPendingGeneration])
 
   const handleTurnFinish = useCallback(async (
@@ -1068,13 +1086,25 @@ export function ChatPanel() {
     refreshConversationsRef.current?.()
     await refreshPersistedMessages()
 
-    // One late re-check, for the narrow race where the row has not flipped to `waiting` by the time
-    // the stream closed. Bounded to a single shot and adopting only a parked task, so the worst it
-    // can do is surface a card a beat late — never resurrect a spinner on a finished turn.
+    // Late re-checks, for the race where the row has not flipped to `waiting` by the time the
+    // stream closed. Bounded to three shots and adopting only a parked task, so the worst it can
+    // do is surface a card a beat late — never resurrect a spinner on a finished turn.
+    //
+    // ENG-780 — three, not one. After a handover the panel holds no task and no stream, so the
+    // 15-second poll does not run; a row that flipped after the single 2.5-second shot was never
+    // seen, and the card only appeared after a reload (watched on staging, 2026-09-21 11:58 UTC).
     if (parkRecheckRef.current) clearTimeout(parkRecheckRef.current)
-    parkRecheckRef.current = setTimeout(() => {
-      void fetchParkedTaskRef.current?.().then((late) => { if (late) setActiveTask(late) })
-    }, 2_500)
+    const recheck = (attempt: number) => {
+      if (attempt >= PARK_RECHECK_DELAYS.ms.length) return
+      parkRecheckRef.current = setTimeout(() => {
+        parkRecheckRef.current = null
+        void fetchParkedTaskRef.current?.().then((late) => {
+          if (late) setActiveTask(late)
+          else recheck(attempt + 1)
+        })
+      }, PARK_RECHECK_DELAYS.ms[attempt])
+    }
+    recheck(0)
   }, [bumpFeedRefresh, refreshPersistedMessages, setPendingGeneration, settleDeadTurn])
 
   const chat = useChat({
@@ -2004,6 +2034,30 @@ export function ChatPanel() {
    */
   const handleSend = useCallback(async (overrideText?: string) => {
     const text = (overrideText ?? input).trim()
+
+    // ENG-478 D4 — the composer is never locked, so whatever is typed while a question is on
+    // screen ANSWERS it. This must come before anything below: `setActiveTask(null)` would wipe
+    // the question card, and the chat route would then try to open a second turn on a
+    // conversation whose task is still non-terminal, which the
+    // `agent_tasks_one_nonterminal_conversation` unique index rejects. The operator would lose the
+    // card AND get an error, with the task left parked until it expired.
+    //
+    // ENG-780 — and before the STREAM guard. A parked task can keep its stream open for minutes
+    // (measured on staging: card on screen at 16:46, stream still open at 16:47), and the poll
+    // shows the card the moment the server parks. Behind the guard, the typed answer went nowhere.
+    if (
+      text
+      && activeTask?.pendingQuestions?.canAnswer
+      // ENG-540 — and only if the card is actually on screen here. A tab holding a refused send
+      // hides another turn's question; swallowing what is typed into an invisible card would lose
+      // the words with nothing to show for them.
+      && queueOwnsThisTab(queuedSendRef.current, activeTask.taskId, startedTaskIdRef.current)
+      && clarifyingRef.current?.answerCurrent(text)
+    ) {
+      setInput('')
+      return
+    }
+
     const readyAttachments = attachments.filter((attachment) => (
       attachment.path && !attachment.uploading
     ))
@@ -2024,25 +2078,6 @@ export function ChatPanel() {
     // position; scrolling up again during the reply disarms it once more, as before.
     shouldAutoScrollRef.current = true
     smoothScrollOnceRef.current = true
-
-    // ENG-478 D4 — the composer is never locked, so whatever is typed while a question is on
-    // screen ANSWERS it. This must come before anything below: `setActiveTask(null)` would wipe
-    // the question card, and the chat route would then try to open a second turn on a
-    // conversation whose task is still non-terminal, which the
-    // `agent_tasks_one_nonterminal_conversation` unique index rejects. The operator would lose the
-    // card AND get an error, with the task left parked until it expired.
-    if (
-      text
-      && activeTask?.pendingQuestions?.canAnswer
-      // ENG-540 — and only if the card is actually on screen here. A tab holding a refused send
-      // hides another turn's question; swallowing what is typed into an invisible card would lose
-      // the words with nothing to show for them.
-      && queueOwnsThisTab(queuedSendRef.current, activeTask.taskId, startedTaskIdRef.current)
-      && clarifyingRef.current?.answerCurrent(text)
-    ) {
-      setInput('')
-      return
-    }
 
     // ENG-540 — a queued send is still trying, and a second one would take the id the retry needs.
     //
@@ -2634,11 +2669,14 @@ export function ChatPanel() {
             // `transition-colors`, not `transition-all` — the height is set in
             // JS on every keystroke and animating it lags behind the caret.
             className="w-full border border-black/10 rounded-2xl px-4 py-2.5 text-[13px] font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors disabled:bg-muted/40 disabled:cursor-not-allowed"
+            // ENG-780 — a question card on screen keeps the box open even while the stream is
+            // still running: the card says "Your reply answers question 1 of 2", and a disabled
+            // box under that sentence is the lock ENG-478 D4 forbids (watched on staging).
             disabled={
-              streaming || queueLocksComposer || !canReply || loadedArchived || loadingMessages
+              (streaming && !questionAwaitingAnswer) || queueLocksComposer || !canReply || loadedArchived || loadingMessages
             }
           />
-          {stopChrome.showStopControl ? (
+          {stopChrome.showStopControl && !questionAwaitingAnswer ? (
             <button
               onClick={handleStop}
               className="w-11 h-11 lg:w-9 lg:h-9 rounded-full bg-muted-foreground text-white flex items-center justify-center hover:bg-foreground transition-colors flex-shrink-0"

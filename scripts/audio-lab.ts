@@ -24,7 +24,6 @@ import { generateScript } from './audio-lab/script-generator'
 import { synthesizeAudio, estimateTTSCalls } from './audio-lab/synthesizer'
 import { resolveOutputDir, saveExperiment } from './audio-lab/output'
 import { DashScopeProvider } from './audio-lab/tts-providers/dashscope'
-import { ElevenLabsProvider } from './audio-lab/tts-providers/elevenlabs'
 import type { TTSProvider } from './audio-lab/tts-providers/types'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
 import type { AudioScriptOutput, PodcastScriptOutput } from '@/types/audio-content'
@@ -48,8 +47,6 @@ function validateEnv(mode: CliMode, provider: string) {
   if (mode.type !== 'script-only' && mode.type !== 'dry-run') {
     if (provider === 'dashscope') {
       required.push(['DASHSCOPE_API_KEY', 'DashScope API key'])
-    } else if (provider === 'elevenlabs') {
-      required.push(['ELEVENLABS_API_KEY', 'ElevenLabs API key'])
     }
   }
 
@@ -67,8 +64,7 @@ function validateEnv(mode: CliMode, provider: string) {
 function createProvider(name: string): TTSProvider {
   switch (name) {
     case 'dashscope': return new DashScopeProvider()
-    case 'elevenlabs': return new ElevenLabsProvider()
-    default: throw new Error(`Unknown TTS provider: "${name}". Valid: dashscope, elevenlabs`)
+    default: throw new Error(`Unknown TTS provider: "${name}". Valid: dashscope`)
   }
 }
 

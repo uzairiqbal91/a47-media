@@ -28,6 +28,14 @@ const mocks = vi.hoisted(() => {
       ? mediaRequestQuery
       : generationQuery),
     rpc: vi.fn(async () => ({ error: null })),
+    storage: {
+      from: vi.fn(() => ({
+        createSignedUrls: vi.fn(async (paths: string[]) => ({
+          data: paths.map(path => ({ path, signedUrl: `https://signed.test/${path}`, error: null })),
+          error: null,
+        })),
+      })),
+    },
   }
 
   return {

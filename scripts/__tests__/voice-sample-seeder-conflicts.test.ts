@@ -5,7 +5,6 @@ import { describe, expect, it } from 'vitest'
 describe('legacy voice sample seeders', () => {
   it.each([
     ['scripts/seed-ilmu-voice-samples.ts', "provider: 'ilmu'", 'model: ILMU_TTS_MODEL'],
-    ['scripts/seed-elevenlabs-voices.ts', "provider: 'elevenlabs'", "model: 'eleven_multilingual_v2'"],
   ])('%s upserts previews with the provider/model/voice composite identity', async (
     path,
     provider,

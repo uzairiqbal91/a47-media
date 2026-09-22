@@ -29,28 +29,38 @@ function makeClient(opts: {
   updateMatched?: number
   listRows?: Array<Record<string, unknown>>
   sourceRows?: Array<Record<string, unknown>>
+  runRows?: Array<Record<string, unknown>>
+  rangeError?: string
 }) {
   const touchedTables = new Set<string>()
   const removed: string[][] = []
   const deletes: Array<Record<string, unknown>> = []
   const updates: Array<Record<string, unknown>> = []
+  const ranges: Array<{ table: string; from: number; to: number }> = []
   const b: Record<string, unknown> = {}
   let table = ''
+  const rowsFor = (t: string) =>
+    t === 'brand_kit_assets'
+      ? (opts.listRows ?? [])
+      : t === 'brand_kit_asset_sources'
+        ? (opts.sourceRows ?? [])
+        : t === 'brand_kit_ingest_runs'
+          ? (opts.runRows ?? [])
+          : []
   b.from = (t: string) => { table = t; touchedTables.add(t); return b }
   b.select = () => b
   b.eq = () => b
   b.in = () => b
   b.is = () => b
   b.order = () => b
-  b.limit = async () => ({
-    data:
-      table === 'brand_kit_assets'
-        ? (opts.listRows ?? [])
-        : table === 'brand_kit_asset_sources'
-          ? (opts.sourceRows ?? [])
-          : [],
-    error: null,
-  })
+  b.limit = async () => ({ data: rowsFor(table), error: null })
+  // The GET pages with `.range(from, to)` (inclusive, PostgREST-style); serve the slice so a
+  // fixture larger than one page exercises the stitching.
+  b.range = async (from: number, to: number) => {
+    ranges.push({ table, from, to })
+    if (opts.rangeError) return { data: null, error: { message: opts.rangeError } }
+    return { data: rowsFor(table).slice(from, to + 1), error: null }
+  }
   b.maybeSingle = async () => ({ data: opts.asset ?? null, error: null })
   b.single = b.maybeSingle
   b.delete = () => {
@@ -82,7 +92,7 @@ function makeClient(opts: {
       }),
     },
   }
-  return { client, touchedTables, removed, deletes, updates }
+  return { client, touchedTables, removed, deletes, updates, ranges }
 }
 
 function req(body: unknown) {
@@ -214,6 +224,7 @@ describe('GET brand-kit/assets — the usable flag reaches the UI (R15)', () => 
 
   it('returns ordered carousel groups without removing the legacy flat assets', async () => {
     const c = makeClient({
+      runRows: [run('run-1', 'https://www.instagram.com/acme/', '2026-07-27T10:00:00.000Z')],
       listRows: [
         { id: 'slide-2', storage_path: 'p2', kind: 'image', source_url: 'cdn-2', ingest_run_id: 'run-1', is_usable: true, width: null, height: null },
         { id: 'slide-1', storage_path: 'p1', kind: 'image', source_url: 'cdn-1', ingest_run_id: 'run-1', is_usable: true, width: null, height: null },
@@ -258,5 +269,117 @@ describe('GET brand-kit/assets — the usable flag reaches the UI (R15)', () => 
       'slide-1',
       'slide-2',
     ])
+  })
+})
+
+function run(id: string, sourceRef: string, createdAt: string, sourceType = 'instagram') {
+  return {
+    id,
+    source_type: sourceType,
+    source_ref: sourceRef,
+    status: 'partial',
+    item_count: 30,
+    failure_reason: 'partial_images',
+    image_attempted_count: 60,
+    image_mirrored_count: 60,
+    image_reused_count: 0,
+    image_skipped_count: 0,
+    image_truncated_count: 0,
+    created_at: createdAt,
+    updated_at: createdAt,
+  }
+}
+
+/** `count` scraped pictures under one run, newest first, ids `${runId}-${n}`. */
+function pictures(runId: string, count: number) {
+  return Array.from({ length: count }, (_, n) => ({
+    id: `${runId}-${n}`,
+    storage_path: `${runId}/${n}.jpg`,
+    kind: 'image',
+    source_url: null,
+    ingest_run_id: runId,
+    is_usable: true,
+    width: null,
+    height: null,
+  }))
+}
+
+// ENG-772 — "121 images from 3 sources" over 477 pictures from 8 reads: the source rows were
+// derived from a newest-120 page of pictures, so a handle whose pictures had aged out of the
+// page had no row at all. The list now comes from every run, and the pictures are read in pages.
+describe('GET brand-kit/assets — every source, not the sources inside one page (ENG-772)', () => {
+  const handles = [
+    'holler.academy',
+    'date.uae',
+    'khamsa',
+    'joinmondaygirl',
+    'cj.cawley.design',
+    'camillemoore',
+    'thefuturishere',
+    'a47news.ai',
+  ]
+  // Newest read first, as the query orders them; 60 pictures each, as an Instagram read brings.
+  const runRows = handles.map((h, i) =>
+    run(`run-${i}`, `https://www.instagram.com/${h}/`, new Date(Date.UTC(2026, 8, 21, 8 - i)).toISOString()),
+  )
+  const listRows = runRows.flatMap((r) => pictures(r.id, 60))
+
+  it('lists all eight handles with their full counts across more than one page of pictures', async () => {
+    const c = makeClient({ runRows, listRows })
+    actorWith(c.client)
+    const res = await GET({} as never, { params })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+
+    expect(body.assets).toHaveLength(480)
+    expect(body.truncated).toBe(false)
+    expect(body.sources.map((s: { sourceRef: string }) => s.sourceRef)).toEqual(
+      handles.map((h) => `https://www.instagram.com/${h}/`),
+    )
+    for (const source of body.sources as Array<{ assetIds: string[]; runIds: string[] }>) {
+      expect(source.assetIds).toHaveLength(60)
+      expect(source.runIds).toHaveLength(1)
+    }
+    // The status feed is still the newest ten runs, not every run.
+    expect(body.runs).toHaveLength(8)
+  })
+
+  it('reads the pictures a page at a time and stitches the pages', async () => {
+    const wide = handles.map((h, i) =>
+      run(`run-${i}`, `https://www.instagram.com/${h}/`, new Date(Date.UTC(2026, 8, 21, 8 - i)).toISOString()),
+    )
+    // 1,240 pictures: the second page is where the last three handles live.
+    const c = makeClient({ runRows: wide, listRows: wide.flatMap((r) => pictures(r.id, 155)) })
+    actorWith(c.client)
+    const body = await (await GET({} as never, { params })).json()
+
+    expect(body.assets).toHaveLength(1240)
+    expect(body.sources).toHaveLength(8)
+    expect(body.truncated).toBe(false)
+    const assetPages = c.ranges.filter((r) => r.table === 'brand_kit_assets').map((r) => [r.from, r.to])
+    expect(assetPages).toEqual([[0, 999], [1000, 1999]])
+  })
+
+  it('says when the workspace holds more than one response carries', async () => {
+    // Fifty-one reads of 60: one past the ceiling of 3,000 pictures.
+    const many = Array.from({ length: 51 }, (_, i) =>
+      run(`run-${i}`, `https://www.instagram.com/h${i}/`, new Date(Date.UTC(2026, 8, 21, 0, 0, 51 - i)).toISOString()),
+    )
+    const c = makeClient({ runRows: many, listRows: many.flatMap((r) => pictures(r.id, 60)) })
+    actorWith(c.client)
+    const body = await (await GET({} as never, { params })).json()
+
+    expect(body.assets).toHaveLength(3000)
+    expect(body.truncated).toBe(true)
+    // The newest reads are the ones kept; the read that fell past the ceiling is the oldest.
+    expect(body.sources).toHaveLength(50)
+    expect(body.sources.map((s: { sourceRef: string }) => s.sourceRef)).not.toContain('https://www.instagram.com/h50/')
+  })
+
+  it('reports a failed page as a failed load, never as a shorter workspace', async () => {
+    const c = makeClient({ runRows, listRows, rangeError: 'boom' })
+    actorWith(c.client)
+    const res = await GET({} as never, { params })
+    expect(res.status).toBe(500)
   })
 })

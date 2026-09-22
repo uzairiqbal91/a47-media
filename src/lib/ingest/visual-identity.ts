@@ -75,12 +75,27 @@ const visualIdentitySchema = z.object({
   style_reference_slide_count: z.number().int().min(1).max(100).optional(),
   /** Whether every declared source position was available when the style was selected. */
   style_reference_complete: z.boolean().optional(),
-  /** How the operator-selected reference should be interpreted by carousel generation. */
+  /**
+   * How the operator-selected reference should be interpreted by carousel generation.
+   * `multi_seed_set` (one picture per role) was written by the Look screen since 2026-09 but
+   * missing here until ENG-785; `reference_set` is a named set (ENG-785): Cover / Ending optional,
+   * many content slides, derived from `brand_kit_reference_sets` by the database.
+   */
   style_reference_kind: z.enum([
     'single_image_seed',
+    'multi_seed_set',
+    'reference_set',
     'complete_carousel',
     'partial_carousel',
   ]).optional(),
+  /** Cover / Content / Ending per selected picture (`multi_seed_set`, `reference_set`). */
+  style_reference_assignments: z.array(z.object({
+    asset_id: z.string().uuid(),
+    slide_class: z.enum(['cover', 'content', 'closing']),
+  })).max(20).optional(),
+  /** ENG-785 — the set a `reference_set` selection is derived from, and its name for prompts. */
+  style_reference_set_id: z.string().uuid().optional(),
+  style_reference_set_name: z.string().max(120).optional(),
   /** Cached layout analysis for the selected carousel. Cleared when the operator changes style. */
   carousel_style_profile: carouselStyleProfileSchema.optional(),
   /** Website CSS/HTML evidence, parsed by us and kept separate from model-derived image evidence. */

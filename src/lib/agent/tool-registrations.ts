@@ -336,7 +336,11 @@ export function createAgentToolRegistry(
             + 'A pasted VIDEO link belongs here too — YouTube, TikTok, or an Instagram reel — and is '
             + 'how a video the operator handed you becomes something content can be generated from: '
             + 'it is watched as a source (3 credits each, at most '
-            + `${MAX_VIDEO_SOURCES_PER_RESEARCH} per call) and cited with a receipt.`,
+            + `${MAX_VIDEO_SOURCES_PER_RESEARCH} per call) and cited with a receipt. `
+            // ENG-777 — the photo/carousel twin of the sentence above, for the same reason it exists.
+            + 'An Instagram PHOTO or CAROUSEL post link belongs here too: its caption and every slide\'s '
+            + 'on-screen text are read as a citable source (1 credit) — never ask the operator to paste '
+            + 'a caption you can read yourself.',
           ),
         from_library_article_id: id(
           'When these `source_urls` came from a search_articles result, the `id` of that library '
@@ -486,7 +490,7 @@ export function createAgentToolRegistry(
       inputSchema: z.object({
         account: z.string().trim().min(1).max(300).describe(
           'The Instagram profile link (e.g. https://www.instagram.com/lovindubai/) or the @handle. '
-          + 'A link to a SINGLE post is not an account — that goes to read_image_url, or watch_video '
+          + 'A link to a SINGLE post is not an account — that goes to read_image_url (Instagram), read_social_post (X), or watch_video '
           + 'for a video.',
         ),
         // A DURATION, never a date. Same scar as research_topic's `topic` and scan_trending's
@@ -869,7 +873,7 @@ export function createAgentToolRegistry(
       name: 'read_image_url',
       label: 'Reading the image',
       description:
-        'Read and describe a public image URL, re-hosting it into this workspace so it can be reused as a visual reference. An Instagram post link is resolved to its image; an Instagram CAROUSEL returns every slide in order (on-screen text verbatim, a description each, the narrative across slides, and the style to copy). 1 credit either way.',
+        'Read and describe a public image URL, re-hosting it into this workspace so it can be reused as a visual reference. An Instagram post link is resolved to its image; an Instagram CAROUSEL returns every slide in order (on-screen text verbatim, a description each, the narrative across slides, and the style to copy). 1 credit either way. A Threads (threads.com) post link is resolved to its photos the same way (ENG-774), and so is a Facebook post link (facebook.com/<page>/posts/… or /share/p/…): its caption plus every photo, 1 credit (ENG-773).',
       inputSchema: z.object({
         url: workflowHttpUrl('The public http(s) image URL').max(2_048),
         question: z.string().trim().max(500).optional().describe('Optional focus for the visual analysis.'),
@@ -877,6 +881,25 @@ export function createAgentToolRegistry(
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: READ_IMAGE_URL_CREDIT_COST, timeoutMs: 180_000,
       retry: 'proven_pre_submit_only', operationKeys: ['analyze_image'],
+    }),
+    register({
+      name: 'read_social_post',
+      label: 'Reading the post',
+      // ENG-775 — "what does this tweet say?" went to read_image_url ("a web page, not an image"),
+      // and the model then told the operator X links could not be read at all, while research had
+      // been reading tweets as sources for weeks. This is the free, article-free read for the plain
+      // question; the description says where the SOURCE path is, so neither is mistaken for the other.
+      description:
+        'Read ONE social post back as context: the post\'s text, author, date and the links it points at — and, for an X thread, the author\'s own follow-up tweets in order (numbered 1/, 2/ …; other people\'s replies never). This is BEST-EFFORT: the follow-ups come from a bounded conversation lookup that can fail, so a thread can come back as its first tweet alone — then say so and never claim there was no thread. FREE — no credits, no article. '
+        + 'Takes an X (x.com / twitter.com) post link (an x.com/<user>/status/<id> URL) or a Threads post link (threads.com/@user/post/<code>). Use it when the operator wants a post READ, quoted, summarised or explained — "what does this tweet say?" — and for nothing more. '
+        + 'What it returns is context for THIS CONVERSATION and is never a citable source. TO MAKE CONTENT *ABOUT* A POST, call research_topic with the same URL in `source_urls`: research reads the post as a source, follows its link, and returns the article_id generation needs. '
+        + 'Also takes a Threads (threads.com) post link: text, author and its photo URLs (describe the photos with read_image_url on the same URL). '
+        + 'Never send an X link to read_image_url (it is a page, not an image). Instagram and Facebook posts go to read_image_url (caption + photos), videos to watch_video, accounts to read_social_account.',
+      inputSchema: z.object({
+        url: workflowHttpUrl('The public link to ONE post — an x.com or twitter.com status URL').max(2_048),
+      }),
+      executionClass: 'read', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
     }),
     register({
       name: 'read_attachment',
@@ -903,12 +926,16 @@ export function createAgentToolRegistry(
     register({
       name: 'watch_video',
       // ENG-83 widened the input from YouTube-only to three platforms; ENG-566 added `path` and made
-      // `url` optional. Bumped again so an effect recorded under either older shape is never
-      // replayed against this one.
-      version: 3,
+      // `url` optional; ENG-773 added Facebook to the output's `platform`. Bumped each time so an
+      // effect recorded under an older shape is never replayed against this one.
+      version: 4,
       label: 'Watching the video',
       description:
-        'Watch a video and return an ephemeral transcript plus a structural and visual breakdown, with the platform caption and author when known. Pass `url` for a public video — a YouTube link, a TikTok video link, or an Instagram reel/video post link — or `path` for a video the operator ATTACHED in this chat (copy it exactly from the attachment manifest). 3 credits. Not for profiles, hashtags or photo posts; an attached IMAGE goes to read_attachment instead. '
+        'Watch a video and return an ephemeral transcript plus a structural and visual breakdown, with the platform caption and author when known. Pass `url` for a public video — a YouTube link, a TikTok video link, an Instagram reel/video post link, or a Facebook reel/video link (facebook.com/reel/…, /<page>/videos/…, /watch?v=…) — or `path` for a video the operator ATTACHED in this chat (copy it exactly from the attachment manifest). 3 credits. Not for profiles, hashtags or photo posts; an attached IMAGE goes to read_attachment instead. '
+        // ENG-778 — the ceilings and the cut-off flag, stated where the model reads them. A video the
+        // tool cannot take is refused by name before any charge; a result it could only half write
+        // says so in `partial`, and the model must repeat that rather than invent the ending.
+        + 'LIMITS: YouTube up to about 2½ hours; TikTok, Instagram, Facebook and attached videos up to 15 minutes — longer is refused by name, nothing is charged. The transcript is capped at about 1,000 words: for anything over ~8 minutes of speech it comes back as timestamped condensed passages covering the whole video (`transcript_mode: condensed`) rather than verbatim. If the result says `partial: true`, the answer was cut off and the transcript covers only the opening of the video: say so to the operator and NEVER describe or guess at what comes after it. '
         // ENG-577 — the dead end this sentence used to be. It said only what a watch is NOT, so a
         // model asked to "watch this reel and make a carousel about it" read the whole job as
         // impossible, called generate_full_pipeline with no article, and retried the refusal three
@@ -925,7 +952,7 @@ export function createAgentToolRegistry(
       // Two optional inputs rather than a union: the SDK's AJV rejects top-level composition, and the
       // executor refuses "neither" and "both" with sentences the model can act on.
       inputSchema: z.object({
-        url: workflowHttpUrl('The public YouTube, TikTok or Instagram video URL').max(2_048).optional(),
+        url: workflowHttpUrl('The public YouTube, TikTok, Instagram or Facebook video URL').max(2_048).optional(),
         path: z.string().trim().min(1).max(4_000).optional()
           .describe('The exact workspace path of a video the operator attached in this chat.'),
         focus: z.string().trim().max(500).optional().describe('Optional analysis focus.'),

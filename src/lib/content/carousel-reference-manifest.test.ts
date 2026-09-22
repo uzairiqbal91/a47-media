@@ -3,9 +3,13 @@ import type { CarouselRenderInput } from '@/lib/content/carousel-render-contract
 
 const loadStyleUrlsMock = vi.fn()
 
-vi.mock('@/lib/content/carousel-style-profile', () => ({
-  loadSelectedStyleReferenceUrls: (...args: unknown[]) => loadStyleUrlsMock(...args),
-}))
+vi.mock('@/lib/content/carousel-style-profile', async (orig) => {
+  const actual = await orig<typeof import('@/lib/content/carousel-style-profile')>()
+  return {
+    referenceSetContentOrdinal: actual.referenceSetContentOrdinal,
+    loadSelectedStyleReferenceUrls: (...args: unknown[]) => loadStyleUrlsMock(...args),
+  }
+})
 
 import {
   buildCarouselReferenceManifests,
@@ -277,6 +281,53 @@ describe('raw reference mapping', () => {
     })
 
     expect(manifests.map((manifest) => manifest.entries[0]?.position)).toEqual([1, 4, 7])
+  })
+
+  it('ENG-785 — a reference SET routes by role: cover → its Cover, closer → its Ending, the middle rotates 1, 2, 3, 1, 2', async () => {
+    // Set of five: Cover, three middle slides, Ending.
+    loadStyleUrlsMock.mockResolvedValue(Array.from({ length: 5 }, (_, index) => refUrl(index + 1)))
+    const setProfile = {
+      referenceKind: 'reference_set',
+      referenceSequence: [
+        { position: 1, archetypeId: 'cover', slideClass: 'cover' },
+        { position: 2, archetypeId: 'text-editorial', slideClass: 'content' },
+        { position: 3, archetypeId: 'photo-explainer', slideClass: 'content' },
+        { position: 4, archetypeId: 'text-editorial', slideClass: 'content' },
+        { position: 5, archetypeId: 'close-cta', slideClass: 'closing' },
+      ],
+    } as unknown as CarouselRenderInput['styleProfile']
+    const sevenSlides = [1, 2, 3, 4, 5, 6, 7].map((position) => ({
+      ...rawSlide(position),
+      kind: position === 1 ? 'cover' : position === 7 ? 'close' : 'news',
+    })) as CarouselRenderInput['slides']
+    const manifests = await buildCarouselReferenceManifests({
+      client: {} as never,
+      input: { ...input, styleProfile: setProfile, slides: sevenSlides },
+      styleReferenceAssetIds: Array.from({ length: 5 }, (_, index) => `asset-${index + 1}`),
+      mode: 'raw',
+    })
+    expect(manifests.map((manifest) => manifest.entries[0]?.position)).toEqual([1, 2, 3, 4, 2, 3, 5])
+    expect(manifests.every((manifest) => manifest.entries[0]?.role === 'style')).toBe(true)
+  })
+
+  it('ENG-785 — a set with no Cover or Ending still hands the ends a middle slide, never nothing', async () => {
+    loadStyleUrlsMock.mockResolvedValue([refUrl(1), refUrl(2)])
+    const setProfile = {
+      referenceKind: 'reference_set',
+      referenceSequence: [
+        { position: 1, archetypeId: 'text-editorial', slideClass: 'content' },
+        { position: 2, archetypeId: 'text-editorial', slideClass: 'content' },
+      ],
+    } as unknown as CarouselRenderInput['styleProfile']
+    const slides = [1, 2, 3, 4].map((position) => ({ ...rawSlide(position), kind: position === 1 ? 'cover' : position === 4 ? 'close' : 'news' })) as CarouselRenderInput['slides']
+    const manifests = await buildCarouselReferenceManifests({
+      client: {} as never,
+      input: { ...input, styleProfile: setProfile, slides },
+      styleReferenceAssetIds: ['asset-1', 'asset-2'],
+      mode: 'raw',
+    })
+    // cover (position 1) → ordinal 0 → ref 1; middles 2, 3 → refs 1, 2; closer (position 4) → ordinal 2 % 2 = 0 → ref 1
+    expect(manifests.map((manifest) => manifest.entries[0]?.position)).toEqual([1, 1, 2, 1])
   })
 })
 

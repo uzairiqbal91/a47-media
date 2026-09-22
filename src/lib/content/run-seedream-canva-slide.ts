@@ -18,6 +18,7 @@ import {
   SEEDREAM_CANVA_UNKNOWN_MESSAGE,
   SEEDREAM_CANVA_UNPROCESSABLE_MESSAGE,
   readSeedreamCanvaState,
+  seedreamCanvaSlideLastSignalAt,
   SEEDREAM_CANVA_METADATA_KEY,
   withSeedreamCanvaSlide,
   type CarouselCopyrightFlag,
@@ -111,6 +112,41 @@ async function writeSlide(
     },
   })
   return result.applied
+}
+
+/** Stamped no more often than this: a heartbeat is only there to prove the workflow is alive. */
+const HEARTBEAT_INTERVAL_MS = 60_000
+
+/**
+ * Say "this run is still alive" without changing the slide.
+ *
+ * A Seedream layer job can sit queued for many minutes, during which nothing about the slide
+ * changes, and the operator was shown "this has probably stopped" while the workflow was in fact
+ * still checking it every ten seconds. The heartbeat separates a slow provider from a dead run.
+ */
+async function touchSlideHeartbeat(
+  client: SupabaseClient,
+  variantId: string,
+  runToken: string,
+  position: number,
+): Promise<void> {
+  // A heartbeat is disposable, so nothing it hits may reach the caller: every slide of a carousel
+  // shares one variant row, and thirteen workflows stamping it will lose compare-and-set races.
+  // A lost heartbeat costs one check; letting it throw would fail a slide that is merely queued.
+  await updateCarouselRenderVariantMetadataIf({
+    client,
+    retries: 1,
+    variantId,
+    buildPatch: (current) => {
+      const state = readSeedreamCanvaState(current.renderMetadata)
+      const slide = state.slides.find((candidate) => candidate.position === position)
+      if (!slide || slide.runToken !== runToken) return null
+      const lastSignal = seedreamCanvaSlideLastSignalAt(slide)
+      if (lastSignal !== null && Date.now() - lastSignal < HEARTBEAT_INTERVAL_MS) return null
+      const next = { ...slide, heartbeatAt: new Date().toISOString() }
+      return { [SEEDREAM_CANVA_METADATA_KEY]: withSeedreamCanvaSlide(state, next) }
+    },
+  }).catch(() => undefined)
 }
 
 function toSelectionCoordinate(value: number): number {
@@ -605,9 +641,12 @@ export async function continueSeedreamCanvaSlide(params: RunParams): Promise<boo
     const loaded = await loadOwnSlide(params)
     if (!loaded) return false
     const { variant, slide } = loaded
-    if (slide.status === 'layering') return await continuePrepare(params.client, variant, slide)
-    if (slide.status === 'fixing') return await continueFix(params.client, variant, slide)
-    return false
+    let waiting = false
+    if (slide.status === 'layering') waiting = await continuePrepare(params.client, variant, slide)
+    else if (slide.status === 'fixing') waiting = await continueFix(params.client, variant, slide)
+    // Only while the job is still running: a finished check has already written the slide's result.
+    if (waiting) await touchSlideHeartbeat(params.client, params.variantId, params.runToken, params.position)
+    return waiting
   } catch (error) {
     await markUnexpected(params, error)
     return false

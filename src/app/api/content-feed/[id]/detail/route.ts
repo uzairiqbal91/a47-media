@@ -15,6 +15,7 @@ import { listCarouselRenderVariants, type CarouselRenderVariant } from '@/lib/co
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
 import { CLIP_REEL_KIND } from '@/lib/content/agent-media-kinds'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
+import { actorCanRetract } from '@/lib/compliance/actor-can-retract'
 import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requirements-flag'
 import { isMissingWritingRuleColumn, type WritingRuleCheck } from '@/lib/content/writing-rule-flag'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
@@ -343,6 +344,23 @@ export async function GET(
     ? await isRegulatedWorkspace(service, row.client_workspace_id)
     : false
 
+  let compliancePieceId: string | null = null
+  let compliancePieceStatus: string | null = null
+  let canRetract = false
+  if (regulated && row.client_workspace_id) {
+    const [{ data: piece }, retractAuth] = await Promise.all([
+      service
+        .from('compliance_pieces')
+        .select('id, status')
+        .eq('content_output_id', row.id)
+        .maybeSingle(),
+      actorCanRetract(service, row.client_workspace_id, user.id),
+    ])
+    compliancePieceId = (piece?.id as string | undefined) ?? null
+    compliancePieceStatus = (piece?.status as string | undefined) ?? null
+    canRetract = retractAuth
+  }
+
   // ENG-535: a CLIP REEL carries its own title on `content` and has no `news` row behind it.
   // Nested `content.content.title` is still ignored (writer scaffolding). Carousel cover
   // copy and the run's protected topic name the piece when `news.title` is missing.
@@ -391,6 +409,10 @@ export async function GET(
     createdAt: row.created_at ?? null,
     // #399 — who may act, never what may be read.
     regulated,
+    // ENG-147 — bound compliance piece so Retract can call the existing /retract route.
+    compliancePieceId,
+    compliancePieceStatus,
+    canRetract,
     // ─── The stored checks the attention panel renders (ENG-370 R1, R3) ───
     // Each field is null/empty when its check never ran. NULL means "never judged" here exactly as
     // it does on the row; it is never rendered as a pass.

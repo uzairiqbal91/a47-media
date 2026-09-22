@@ -14,6 +14,7 @@ import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { reconcileGenerationFailure } from '@/lib/ai/reconcile-generation-failure'
 import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
 import { reconcileWan3Completion } from '@/lib/ai/wan3-reconcile'
+import { withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 
 function isStorageProvider(v: unknown): v is StorageProvider {
   return v === 'supabase' || v === 'tos'
@@ -49,6 +50,10 @@ export async function GET(
 
   // Terminal statuses — return immediately, no external API call needed
   if (['completed', 'failed', 'cancelled'].includes(row.status)) {
+    if (row.status === 'completed') {
+      const [signed] = await withStudioVideoPlayback(serviceClient, user, [row])
+      return NextResponse.json(signed)
+    }
     return NextResponse.json(row)
   }
 
@@ -252,6 +257,10 @@ export async function GET(
     }
   }
 
+  if (row.status === 'completed') {
+    const [signed] = await withStudioVideoPlayback(serviceClient, user, [row])
+    return NextResponse.json(signed)
+  }
   return NextResponse.json(row)
 }
 

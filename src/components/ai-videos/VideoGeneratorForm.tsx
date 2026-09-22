@@ -1,13 +1,13 @@
 'use client'
 
-import { useState, useEffect, useRef, useCallback, forwardRef, useImperativeHandle } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo, forwardRef, useImperativeHandle } from 'react'
 import { toast } from 'sonner'
 import { Sparkles, Zap, X as XIcon, Volume2, Music, ChevronDown, Upload, Loader2, Undo2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getVideoModelSelection, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getVideoModelSelection, isHiddenVideoModel, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import type { SubmitFormData } from './AiVideoStudio'
@@ -21,7 +21,16 @@ import {
 import { FrameUploadSlot } from './video-form/FrameUploadSlot'
 import { ImageDropZone } from './video-form/ImageDropZone'
 import { ToggleSwitch } from './video-form/ToggleSwitch'
+import { CameraMoveControl, type CameraMode } from './video-form/CameraMoveControl'
 import { RatioSelector, DurationSlider, ResolutionPills, QuantityPills } from './video-form/OptionControls'
+import {
+  applyCameraAssets,
+  applyCameraPhrase,
+  cameraAssetsFromSeedanceRefs,
+  cameraPhrase,
+  stripCameraPhrase,
+  type CameraAsset,
+} from '@/lib/ai/seedance-prompt-kit'
 import { WanI2vInputSection, type WanInputUploads } from './video-form/WanI2vInputSection'
 import { WanR2vInputSection } from './video-form/WanR2vInputSection'
 import { getWanR2vDurationBounds, parseWan27Media, type WanI2vMedia, type WanR2vMedia } from '@/lib/ai/wan-video-inputs'
@@ -128,6 +137,53 @@ export function requestHasFirstFrame(references: UploadedReference[]): boolean {
   return references.some(reference => reference.role === 'first_frame')
 }
 
+/** Uploads the camera rewrite should name, in Seedance content[] order. */
+export function collectCameraAssets(input: {
+  seedance2: boolean
+  references: Array<{ type: string; role: string }>
+  firstFrameUrl: string | null
+  lastFrameUrl: string | null
+  i2vImageUrl: string | null
+  wanI2vHasFirst: boolean
+  wanI2vHasLast: boolean
+  useWanI2vMedia: boolean
+  legacyReferenceImageUrl: string | null
+  klingRefCount: number
+}): CameraAsset[] {
+  if (input.seedance2) return cameraAssetsFromSeedanceRefs(input.references)
+  const assets: CameraAsset[] = []
+  if (input.useWanI2vMedia) {
+    if (input.wanI2vHasFirst) assets.push({ kind: 'Image', purpose: 'first_frame' })
+    if (input.wanI2vHasLast) assets.push({ kind: 'Image', purpose: 'last_frame' })
+  } else {
+    if (input.firstFrameUrl) assets.push({ kind: 'Image', purpose: 'first_frame' })
+    if (input.lastFrameUrl) assets.push({ kind: 'Image', purpose: 'last_frame' })
+    if (input.i2vImageUrl) assets.push({ kind: 'Image', purpose: 'first_frame' })
+  }
+  if (input.legacyReferenceImageUrl) assets.push({ kind: 'Image', purpose: 'reference_image' })
+  for (let i = 0; i < input.klingRefCount; i += 1) {
+    assets.push({ kind: 'Image', purpose: 'reference_image' })
+  }
+  return assets
+}
+
+/** Submit-path camera rewrite. Force a Camera: shot only after the user touches the control. */
+export function resolveSubmitCameraPrompt(input: {
+  prompt: string
+  showCameraControl: boolean
+  cameraTouched: boolean
+  cameraLine?: string
+  cameraAssets: readonly CameraAsset[]
+  refTokens: boolean
+}): string {
+  if (!input.showCameraControl) return input.prompt
+  if (input.cameraTouched && input.cameraLine) {
+    return applyCameraPhrase(input.prompt, input.cameraLine, input.cameraAssets, { refTokens: input.refTokens })
+  }
+  if (input.cameraAssets.length === 0) return input.prompt
+  return applyCameraAssets(input.prompt, input.cameraAssets, { refTokens: input.refTokens })
+}
+
 function hasWanI2vVisualAnchor(media: WanI2vMedia[]): boolean {
   return media.some(item => item.type === 'first_frame' || item.type === 'first_clip')
 }
@@ -138,6 +194,8 @@ export const VideoGeneratorForm = forwardRef<VideoGeneratorFormHandle, VideoGene
 function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = false, prefillData, availableSlots, onAutoSelect }, ref) {
   const [selectedModelId, setSelectedModelId] = useState<ModelId>('seedance-2-0')
   const [prompt, setPrompt] = useState('')
+  const [cameraMode, setCameraMode] = useState<CameraMode>('static')
+  const [cameraMoveKey, setCameraMoveKey] = useState<string | null>(null)
   const [negativePrompt, setNegativePrompt] = useState('')
   const [options, setOptions] = useState<Record<string, unknown>>(getDefaultOptions('seedance-2-0'))
   const [isEnhancing, setIsEnhancing] = useState(false)
@@ -225,6 +283,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
 
   // Model capability flags — declared early so handlers below can reference them
   const isSeedance = selectedModelId === 'seedance-1-5'
+  const hiddenSelectedModel = isHiddenVideoModel(selectedModelId)
   const isSeedance2Model = isSeedance2(selectedModelId)
   const lockedRatio = lockedRatioForRequest(selectedModelId, s2References)
   const isI2V = 'requiresImage' in modelConfig && modelConfig.requiresImage === true
@@ -384,6 +443,38 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const isDashScopeModel = modelConfig.provider === 'dashscope'
   const isGoogleModel = modelConfig.provider === 'google'
   const isGoogleEdit = isGoogleModel && geminiMode === 'edit'
+  const showCameraControl = !isGoogleEdit && !(klingMotion && (options.characterOrientation ?? 'video') === 'video')
+  const cameraAssets = useMemo(
+    () => collectCameraAssets({
+      seedance2: isSeedance2Model,
+      references: s2References,
+      firstFrameUrl,
+      lastFrameUrl,
+      i2vImageUrl,
+      wanI2vHasFirst: hasWanI2vVisualAnchor(wanI2vMedia),
+      wanI2vHasLast: wanI2vMedia.some(item => item.type === 'last_frame'),
+      useWanI2vMedia: isI2V && hasWan27InputContract,
+      legacyReferenceImageUrl,
+      klingRefCount: klingRefUrls.length,
+    }),
+    [
+      isSeedance2Model, s2References, firstFrameUrl, lastFrameUrl, i2vImageUrl,
+      wanI2vMedia, isI2V, hasWan27InputContract, legacyReferenceImageUrl, klingRefUrls.length,
+    ],
+  )
+  const cameraRefTokens = isSeedance2Model
+  const cameraTouchedRef = useRef(false)
+  const rewriteCameraPrompt = useCallback((current: string, phrase: string | null) => {
+    if (!phrase) return applyCameraAssets(stripCameraPhrase(current), cameraAssets, { refTokens: cameraRefTokens })
+    return applyCameraPhrase(current, phrase, cameraAssets, { refTokens: cameraRefTokens })
+  }, [cameraAssets, cameraRefTokens])
+
+  useEffect(() => {
+    if (!showCameraControl || !cameraTouchedRef.current) return
+    const cameraKey = cameraMode === 'static' ? 'static' : cameraMoveKey
+    const phrase = cameraKey ? cameraPhrase(cameraKey) ?? null : null
+    setPrompt(current => rewriteCameraPrompt(current, phrase))
+  }, [showCameraControl, cameraMode, cameraMoveKey, rewriteCameraPrompt])
   const maxFileSizeMB = isHappyHorseR2V
     ? HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB
     : hasWan27InputContract ? MAX_FILE_SIZE_MB_WAN
@@ -640,6 +731,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   }
 
   async function handleEnhancePrompt() {
+    if (hiddenSelectedModel) {
+      toast.error(HIDDEN_VIDEO_MODEL_UNAVAILABLE)
+      return
+    }
     if (isEnhancing || prompt.trim().length === 0) return
     // Enhance from the ORIGINAL base, not the enhanced text, so re-clicking re-rolls
     // a fresh enhancement instead of compounding (and stays under the input cap). If
@@ -700,8 +795,31 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     setLastEnhanced(null)
   }
 
+  function handleCameraModeChange(next: CameraMode) {
+    cameraTouchedRef.current = true
+    setCameraMode(next)
+    if (next === 'static') {
+      setCameraMoveKey(null)
+      const phrase = cameraPhrase('static')
+      if (phrase) setPrompt(current => rewriteCameraPrompt(current, phrase))
+      return
+    }
+    setPrompt(current => rewriteCameraPrompt(current, null))
+  }
+
+  function handleCameraMoveSelect(key: string) {
+    cameraTouchedRef.current = true
+    setCameraMoveKey(key)
+    const phrase = cameraPhrase(key)
+    if (phrase) setPrompt(current => rewriteCameraPrompt(current, phrase))
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
+    if (hiddenSelectedModel) {
+      toast.error(HIDDEN_VIDEO_MODEL_UNAVAILABLE)
+      return
+    }
     if (isSubmitting || isImportingReference || promptLength === 0 || promptLength > maxPromptChars) return
     if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingR2vVideo || isUploadingWanMedia || isUploadingAudio || isUploadingGemini || isUploadingEditVideo || isUploadingKlingRef || isUploadingMotionVideo || isUploadingMotionImage) return
 
@@ -736,6 +854,21 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       toast.error('Motion Control needs a motion video and an appearance image.')
       return
     }
+
+    if (showCameraControl && cameraMode === 'move' && !cameraMoveKey) {
+      toast.error('Pick a camera shot, or switch Camera back to Static.')
+      return
+    }
+    const cameraKey = cameraMode === 'static' ? 'static' : cameraMoveKey
+    const cameraLine = cameraKey ? cameraPhrase(cameraKey) : undefined
+    const submitPrompt = resolveSubmitCameraPrompt({
+      prompt,
+      showCameraControl,
+      cameraTouched: cameraTouchedRef.current,
+      cameraLine,
+      cameraAssets,
+      refTokens: cameraRefTokens,
+    })
 
     const submitOptions: Record<string, unknown> = { ...options }
 
@@ -825,7 +958,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     }
 
     const result = await onSubmit({
-      prompt,
+      prompt: submitPrompt,
       negativePrompt: isSeedance2Model ? undefined : (negativePrompt.trim() || undefined),
       model: selectedModelId,
       options: submitOptions,
@@ -837,6 +970,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     if (!result?.accepted) return
 
     setPrompt('')
+    setCameraMode('static')
+    setCameraMoveKey(null)
+    cameraTouchedRef.current = false
     setOriginalPrompt(null)
     setLastEnhanced(null)
     setNegativePrompt('')
@@ -1084,7 +1220,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                 variant="outline"
                 size="sm"
                 onClick={handleEnhancePrompt}
-                disabled={isEnhancing || isSubmitting || mediaRefsBlockEnhance}
+                disabled={hiddenSelectedModel || isEnhancing || isSubmitting || mediaRefsBlockEnhance}
                 className="gap-1 text-[10px] h-6 px-1.5 text-primary border-primary/30 hover:bg-primary/10 hover:text-primary disabled:opacity-40"
                 title={mediaRefsBlockEnhance ? 'Enhance is not available when video or audio references are attached' : undefined}
               >
@@ -1410,6 +1546,15 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           </>
         )}
 
+        {showCameraControl && (
+          <CameraMoveControl
+            mode={cameraMode}
+            moveKey={cameraMoveKey}
+            onModeChange={handleCameraModeChange}
+            onMoveSelect={handleCameraMoveSelect}
+          />
+        )}
+
         {/* Aspect ratio (icon-grid for Seedance, pill-group for Wan T2V) */}
         {hasRatio && (lockedRatio ? (
           <div className="flex items-center justify-between">
@@ -1636,6 +1781,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         <Button
           type="submit"
           disabled={
+            hiddenSelectedModel ||
             isSubmitting ||
             isImportingReference ||
             promptLength === 0 ||

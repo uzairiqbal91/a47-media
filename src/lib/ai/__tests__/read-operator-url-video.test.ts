@@ -17,7 +17,17 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 const fetchXPostMock = vi.fn()
 vi.mock('@/lib/ai/x-post', async (orig) => {
   const actual = await orig<typeof import('@/lib/ai/x-post')>()
-  return { ...actual, fetchXPost: (...a: unknown[]) => fetchXPostMock(...a) }
+  return {
+    ...actual,
+    fetchXPost: (...a: unknown[]) => fetchXPostMock(...a),
+    // ENG-776 — the thread lookup is a second network call; these suites pin the single-post read.
+    fetchXThread: async (post: { text: string; createdAt: string | null; outboundLinks: string[]; statusUrl: string }) => ({
+      tweets: [{ id: actual.xStatusId(post.statusUrl) ?? '', text: post.text, createdAt: post.createdAt, outboundLinks: post.outboundLinks }],
+      truncated: false,
+      dropped: 0,
+      lookup: 'ok' as const,
+    }),
+  }
 })
 const fetchSourcePageMock = vi.fn()
 vi.mock('@/lib/ai/verify-sources', async (orig) => {
@@ -224,5 +234,34 @@ describe('the boundaries that keep this from being a hole', () => {
     await readOperatorUrl(TIKTOK, { videoReader: r })
     expect(handles).toHaveBeenCalledWith(TIKTOK)
     expect(r.read).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-777 — a photo or carousel post read as a source', () => {
+  const POST = 'https://www.instagram.com/p/DdUKA-hICr1/'
+  const POST_READ = {
+    transcript: '',
+    onScreenText: '[Slide 1] Trishika, Mumbai: $18 a month on ChatGPT\n[Slide 2] Phillip, Taoyuan: $20 on Claude',
+    platform: 'instagram' as const,
+    author: '@restofworld',
+    caption: 'How three AI workers spend on chatbots',
+    postedAt: '2026-09-18T10:00:00.000Z',
+    canonicalUrl: POST,
+  }
+
+  it('pins the caption and every slide\'s words as `video_captions`, dated and labelled by the poster', async () => {
+    const read = await readOperatorUrl(POST, {
+      trust: 'operator',
+      videoReader: reader({ handles: (u) => u.includes('instagram.com'), read: vi.fn(async () => ({ ok: true as const, video: POST_READ })) }),
+    })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.source.sourceClass).toBe('video_captions')
+    expect(read.source.excerpt).toContain('How three AI workers spend on chatbots')
+    expect(read.source.excerpt).toContain('Phillip, Taoyuan: $20 on Claude')
+    expect(read.source.candidate.url).toBe(POST)
+    expect(read.source.candidate.published_date).toBe('2026-09-18T10:00:00.000Z')
+    expect(read.source.candidate.source_name).toBe('@restofworld')
+    expect(read.source.candidate.operator_pinned).toBe(true)
   })
 })

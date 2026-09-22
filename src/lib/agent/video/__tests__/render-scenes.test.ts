@@ -28,11 +28,13 @@ vi.mock('@/lib/story-studio/model-routing', () => ({
 vi.mock('@/lib/ai/ai-video-models', () => ({ calculateVideoCreditCost: (_m: string, d: number) => d }))
 vi.mock('@/lib/ai/story-studio/prompts', () => ({ buildKeyframePrompt: (p: string) => p }))
 vi.mock('@/lib/ai/audio-utils', () => ({ chunkTextForTTS: (t: string) => [t], concatenateWavBuffers: (b: ArrayBuffer[]) => b[0] }))
-vi.mock('@/lib/ai/elevenlabs-tts', () => ({
-  ElevenLabsProvider: class {
+vi.mock('@/lib/ai/dashscope-tts', () => ({
+  DashScopeProvider: class {
+    defaultChunkSize = 500
     prepareText = (t: string) => t
     synthesize = async () => new ArrayBuffer(44)
   },
+  getDashScopeVoiceCloneAdapter: () => ({ synthesize: async () => ({ audioBuffer: new ArrayBuffer(44) }) }),
 }))
 vi.mock('@/lib/credits/refund-video-credits', () => ({ refundVideoCredits: vi.fn(async () => true) }))
 
@@ -108,9 +110,8 @@ function makeClient(db: {
         return { data: db.gens[filters.id as string] ?? null, error: null }
       }
     }
-    // Narration voice resolution: no brand kit → falls back to the default active video_voice.
+    // Narration voice resolution: no brand kit → falls back to DashScope house voice.
     if (table === 'client_workspaces') return { data: { brand_kit_id: null }, error: null }
-    if (table === 'video_voices') return { data: { elevenlabs_voice_id: 'el-voice-1' }, error: null }
     return { data: null, error: null }
   }
   function builder(table: string) {

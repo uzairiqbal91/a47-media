@@ -3,6 +3,8 @@ import {
   type AuditChainRow,
   type AuditEntryContent,
   HMAC_SCHEMA_VERSION,
+  UNSIGNED_HMAC_KEY_VERSION,
+  UNSIGNED_PAYLOAD_HMAC,
   canonicalize,
   computeEntryHash,
   computeGenesisPrevHash,
@@ -11,6 +13,7 @@ import {
 } from '@/lib/compliance/audit-chain';
 import {
   AuditChainBrokenError,
+  appendAuditAndTransition,
   assertChainHealthyForPublish,
   invalidateWorkspaceCheckpoint,
   loadWorkspaceChainRowsAfter,
@@ -293,6 +296,102 @@ describe('assertChainHealthyForPublish — checkpoint-driven, fail-closed (#265)
     });
     await expect(assertChainHealthyForPublish(client, WS)).resolves.toBeUndefined();
     expect(calls.fullLoads).toBe(1);
+    expect(calls.tailGt).toEqual([]);
+  });
+});
+
+describe('appendAuditAndTransition — plain audit without HMAC', () => {
+  const PIECE = '22222222-2222-2222-2222-222222222222';
+  const ACTOR = '33333333-3333-3333-3333-333333333333';
+
+  function clearHmacEnv() {
+    delete process.env.COMPLIANCE_AUDIT_HMAC_KEYS;
+    delete process.env.COMPLIANCE_AUDIT_HMAC_KEY;
+    delete process.env.COMPLIANCE_AUDIT_HMAC_KEY_VERSION;
+  }
+
+  it('completes the transition and writes an unsigned audit row when HMAC env is unset', async () => {
+    clearHmacEnv();
+    const rpc = vi.fn(async () => ({
+      data: { seq: 7, entry_hash: 'plain-entry', piece_version: 4 },
+      error: null,
+    }));
+    const { client } = makeClient({ dbRows: [] });
+    (client as { rpc: typeof rpc }).rpc = rpc;
+
+    const result = await appendAuditAndTransition(client, {
+      clientWorkspaceId: WS,
+      compliancePieceId: PIECE,
+      expectedVersion: 3,
+      newStatus: 'rejected',
+      action: 'reject',
+      decision: 'off-brief',
+      actorId: ACTOR,
+      actorEmail: 'approver@a47.ai',
+      detail: { reason: 'off-brief' },
+    });
+
+    expect(result).toEqual({
+      seq: 7,
+      entryHash: 'plain-entry',
+      approvalId: null,
+      pieceVersion: 4,
+      alreadyApproved: false,
+    });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc.mock.calls[0][0]).toBe('append_compliance_audit_and_transition');
+    const args = rpc.mock.calls[0][1] as Record<string, unknown>;
+    expect(args.p_payload_hmac).toBe(UNSIGNED_PAYLOAD_HMAC);
+    expect(args.p_hmac_key_version).toBe(UNSIGNED_HMAC_KEY_VERSION);
+    expect(args.p_action).toBe('reject');
+    expect(args.p_decision).toBe('off-brief');
+    expect(args.p_actor_id).toBe(ACTOR);
+    const content = args.p_content as Record<string, unknown>;
+    expect(content.action).toBe('reject');
+    expect(content.actorId).toBe(ACTOR);
+    expect(content.actorEmail).toBe('approver@a47.ai');
+    expect(content.decision).toBe('off-brief');
+    expect(content.detail).toEqual({ reason: 'off-brief' });
+    expect(typeof args.p_content_canonical).toBe('string');
+    expect(String(args.p_content_canonical)).toContain('approver@a47.ai');
+  });
+
+  it('persists retract action + reason + session actor, ignoring any extra detail identity', async () => {
+    clearHmacEnv();
+    const rpc = vi.fn(async () => ({
+      data: { seq: 8, entry_hash: 'retract-entry', piece_version: 5 },
+      error: null,
+    }));
+    const { client } = makeClient({ dbRows: [] });
+    (client as { rpc: typeof rpc }).rpc = rpc;
+
+    await appendAuditAndTransition(client, {
+      clientWorkspaceId: WS,
+      compliancePieceId: PIECE,
+      expectedVersion: 4,
+      newStatus: 'retracted',
+      action: 'retract',
+      decision: 'legal hold',
+      actorId: ACTOR,
+      actorEmail: 'staff@a47.ai',
+      detail: { reason: 'legal hold', actorId: 'body-forged-id', actorEmail: 'forged@evil.test' },
+    });
+
+    const args = rpc.mock.calls[0][1] as Record<string, unknown>;
+    const content = args.p_content as Record<string, unknown>;
+    expect(content.action).toBe('retract');
+    expect(content.actorId).toBe(ACTOR);
+    expect(content.actorEmail).toBe('staff@a47.ai');
+    expect(content.decision).toBe('legal hold');
+    expect(args.p_actor_id).toBe(ACTOR);
+    expect(args.p_payload_hmac).toBe(UNSIGNED_PAYLOAD_HMAC);
+  });
+
+  it('assertChainHealthyForPublish is a no-op without HMAC keys (does not fail closed)', async () => {
+    clearHmacEnv();
+    const { client, calls } = makeClient({ dbRows: [] });
+    await expect(assertChainHealthyForPublish(client, WS)).resolves.toBeUndefined();
+    expect(calls.fullLoads).toBe(0);
     expect(calls.tailGt).toEqual([]);
   });
 });

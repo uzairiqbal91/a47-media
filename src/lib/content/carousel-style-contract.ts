@@ -182,6 +182,7 @@ function resolveAgainstSelectedStyle(
     : null
   const explicitReferenceKind = input.selectedReferenceKind === 'single_image_seed'
     || input.selectedReferenceKind === 'multi_seed_set'
+    || input.selectedReferenceKind === 'reference_set'
     || input.selectedReferenceKind === 'complete_carousel'
     || input.selectedReferenceKind === 'partial_carousel'
     ? input.selectedReferenceKind
@@ -205,13 +206,20 @@ function resolveAgainstSelectedStyle(
    * count. Measured on prod 2026-09-11: nine pieces across Myco Sports, Aurum Story and Daman
    * Markets (prod) shipped exactly 3 slides whatever was asked — 2→3, 5→3, 8→3.
    */
-  const referenceIsSeed = referenceKind === 'single_image_seed' || referenceKind === 'multi_seed_set'
+  //
+  // ENG-785 — a `reference_set` is the same shape with many middle slides: its stored slide count
+  // is how many slides are switched on in the set, not a deck length, so it is a seed too and the
+  // requested count wins. Even when the counts happen to match, a set without a Cover or an
+  // Ending has no position-for-position structure to preserve, so it always takes the role path.
+  const referenceIsSeed = referenceKind === 'single_image_seed'
+    || referenceKind === 'multi_seed_set'
+    || referenceKind === 'reference_set'
 
   if (selectedReferenceCount > 0) {
     const resolvedReferenceSlideCount = clampSlideCount(referenceSlideCount)
     const countMismatch = resolvedReferenceSlideCount !== requestedSlideCount
 
-    if (referenceIsSeed && countMismatch) {
+    if (referenceIsSeed && (countMismatch || referenceKind === 'reference_set')) {
       return {
         slideCount: requestedSlideCount,
         requestedSlideCount,
@@ -221,10 +229,13 @@ function resolveAgainstSelectedStyle(
         referenceSlideCount,
         referenceComplete,
         fidelityMode: 'brand_adapted',
-        countMismatch: true,
+        countMismatch,
         exactPositionMapping: false,
         reasonCode: 'single_image_seed_adapted',
-        warning: referenceKind === 'multi_seed_set'
+        warning: referenceKind === 'reference_set'
+          ? `The selected reference set (${selectedReferenceCount} slide${selectedReferenceCount === 1 ? '' : 's'}) is being used as design seeds for ${requestedSlideCount} slides. `
+            + 'The cover and ending follow their reference slides where the set has them; the middle slides rotate through the set\'s content slides in order; a role the set lacks uses a brand-safe fallback layout.'
+          : referenceKind === 'multi_seed_set'
           ? `${selectedReferenceCount} selected style image(s) are being used as design seeds for ${requestedSlideCount} slides. `
             + 'Slides whose role (cover, content, closing) has a seed follow its layout; the remaining slides use derived layouts in the same design language.'
           : `One selected image is being used as a design seed for ${requestedSlideCount} slides. `

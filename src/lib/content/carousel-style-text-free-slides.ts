@@ -25,7 +25,7 @@
 type Presence = 'required' | 'optional' | 'forbidden'
 
 export interface TextFreeSlideProfileLike {
-  referenceKind?: 'none' | 'single_image_seed' | 'multi_seed_set' | 'complete_carousel' | 'partial_carousel'
+  referenceKind?: 'none' | 'single_image_seed' | 'multi_seed_set' | 'reference_set' | 'complete_carousel' | 'partial_carousel'
   /** The exact selection the profile describes — the ids its positions number. */
   referenceAssetIds?: ReadonlyArray<string>
   referenceSequence?: ReadonlyArray<{

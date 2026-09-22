@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { studioPublicObjectUrl } from '@/lib/storage/studio-signed-playback'
 
 /**
  * Video upload for Seedance 2.0 multimodal references.
@@ -10,7 +11,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
  * 2. Server validates + creates signed upload URL
  * 3. Client uploads directly to Supabase using signed URL (bucket file_size_limit
  *    enforces the real size cap server-side — see 20260415_ai_videos_bucket_limits.sql)
- * 4. Client uses the public URL as a reference in the generation request
+ * 4. Client uses the returned playback URL as a reference in the generation request
  */
 
 const BUCKET = 'ai_videos'
@@ -85,14 +86,12 @@ export async function POST(request: NextRequest) {
 
     recordAttempt(user.id)
 
-    // Build the public URL the client will use as reference
-    const { data: publicUrlData } = serviceClient.storage.from(BUCKET).getPublicUrl(storagePath)
-
     return NextResponse.json({
       signedUrl: signedData.signedUrl,
       token: signedData.token,
       path: storagePath,
-      publicUrl: publicUrlData.publicUrl,
+      // Object is not uploaded yet — createSignedUrls would 500. Public-shaped until PR-C.
+      publicUrl: studioPublicObjectUrl(BUCKET, storagePath),
     })
   } catch (error) {
     console.error('[Upload Video] Error:', error)

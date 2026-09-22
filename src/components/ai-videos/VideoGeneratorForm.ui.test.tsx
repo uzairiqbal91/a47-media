@@ -22,7 +22,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     expect(screen.getByRole('button', { name: /Enhance/ })).toBeInTheDocument()
   })
 
-  it.each(['wan2.7-t2v', 'wan2.7-i2v', 'wan2.7-r2v'] as const)('uses native Prompt Extend instead of Enhance for %s', model => {
+  it.each(['wan3.0-t2v', 'wan3.0-i2v', 'wan3.0-r2v'] as const)('uses native Prompt Extend instead of Enhance for %s', model => {
     render(<VideoGeneratorForm onSubmit={vi.fn()} isSubmitting={false} availableSlots={2}
       prefillData={{ model, prompt: 'A camera moves through a forest', options: {} }}
     />)
@@ -43,7 +43,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     await waitFor(() => expect(toastMocks.error).toHaveBeenCalledWith('Image is too large. Maximum file size is 4 MB.'))
   })
 
-  it('does not render camera movement or prompt guide controls beside the prompt', () => {
+  it('does not restore the old camera combobox beside the prompt', () => {
     render(
       <VideoGeneratorForm
         onSubmit={vi.fn().mockResolvedValue(submitAccepted())}
@@ -54,6 +54,107 @@ describe('VideoGeneratorForm settings hierarchy', () => {
 
     expect(screen.queryByRole('combobox', { name: 'Insert a camera move' })).not.toBeInTheDocument()
     expect(screen.queryByText('Prompt guide ↗')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Static' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByRole('button', { name: 'Slow push-in' })).not.toBeInTheDocument()
+  })
+
+  it('reveals CAMERA_VOCAB shots when Camera is set to Move', async () => {
+    const user = userEvent.setup()
+    render(
+      <VideoGeneratorForm
+        onSubmit={vi.fn().mockResolvedValue(submitAccepted())}
+        isSubmitting={false}
+        availableSlots={2}
+      />,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Move' }))
+    expect(screen.getByRole('button', { name: 'Slow push-in' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Orbit clockwise' })).toBeInTheDocument()
+  })
+
+  it('writes the chosen shot into the prompt, and replaces it instead of stacking', async () => {
+    const user = userEvent.setup()
+    render(
+      <VideoGeneratorForm
+        onSubmit={vi.fn().mockResolvedValue(submitAccepted())}
+        isSubmitting={false}
+        availableSlots={2}
+      />,
+    )
+
+    const prompt = screen.getByRole('textbox', { name: 'Describe your video' })
+    await user.type(prompt, 'A chef plates a dish.')
+
+    await user.click(screen.getByRole('button', { name: 'Move' }))
+    await user.click(screen.getByRole('button', { name: 'Slow push-in' }))
+    expect(prompt).toHaveValue(
+      'A chef plates a dish. Camera: a slow, almost imperceptible push in toward the subject.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Orbit clockwise' }))
+    expect(prompt).toHaveValue(
+      'A chef plates a dish. Camera: orbit clockwise around the subject.',
+    )
+    expect((prompt as HTMLTextAreaElement).value.match(/Camera:/g)).toHaveLength(1)
+
+    await user.click(screen.getByRole('button', { name: 'Static' }))
+    expect(prompt).toHaveValue(
+      'A chef plates a dish. Camera: static locked-off shot, no camera movement.',
+    )
+  })
+
+  it('names uploaded first and last frames in the camera rewrite', async () => {
+    const user = userEvent.setup()
+    const onSubmit = vi.fn().mockResolvedValue(submitAccepted())
+    render(
+      <VideoGeneratorForm
+        onSubmit={onSubmit}
+        isSubmitting={false}
+        availableSlots={2}
+        prefillData={{
+          model: 'seedance-2-5',
+          prompt: 'A chef plates a dish.',
+          options: {
+            references: [
+              { type: 'image', url: 'https://storage.test/first.png', role: 'first_frame' },
+              { type: 'image', url: 'https://storage.test/last.png', role: 'last_frame' },
+            ],
+          },
+        }}
+      />,
+    )
+
+    const prompt = await screen.findByRole('textbox', { name: 'Describe your video' })
+    await user.click(screen.getByRole('button', { name: 'Move' }))
+    await user.click(screen.getByRole('button', { name: 'Orbit clockwise' }))
+    const mapped =
+      'A chef plates a dish. Assets: @Image 1 as the first frame; @Image 2 as the last frame. Camera: orbit clockwise around the subject.'
+    expect(prompt).toHaveValue(mapped)
+
+    await user.click(screen.getByRole('button', { name: /Generate 1 video/ }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ prompt: mapped }))
+  })
+
+  it('keeps freehand Camera text on Generate when the Camera control was never touched', async () => {
+    const user = userEvent.setup()
+    const onSubmit = vi.fn().mockResolvedValue(submitAccepted())
+    const freehand = 'A chef plates a dish. Camera: orbit clockwise around the subject.'
+    render(
+      <VideoGeneratorForm
+        onSubmit={onSubmit}
+        isSubmitting={false}
+        availableSlots={2}
+        prefillData={{ model: 'seedance-2-5', prompt: freehand, options: {} }}
+      />,
+    )
+
+    expect(screen.getByRole('button', { name: 'Static' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('textbox', { name: 'Describe your video' })).toHaveValue(freehand)
+
+    await user.click(screen.getByRole('button', { name: /Generate 1 video/ }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ prompt: freehand }))
+    expect(onSubmit.mock.calls[0]?.[0]?.prompt).not.toMatch(/static locked-off/i)
   })
 
   it('keeps primary choices visible and advanced choices collapsed by default', async () => {
@@ -157,12 +258,12 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     expect(screen.queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument()
   })
 
-  it('submits an R2V video with its voice reference', async () => {
+  it('submits an R2V video reference', async () => {
     const user = userEvent.setup()
     const onSubmit = vi.fn().mockResolvedValue(submitAccepted())
     render(<VideoGeneratorForm onSubmit={onSubmit} isSubmitting={false} availableSlots={2}
-      prefillData={{ model: 'wan2.7-r2v', prompt: 'Video 1 talks', options: {
-        media: [{ type: 'reference_video', url: 'https://storage.test/actor.mp4', name: 'actor.mp4', durationSec: 7, reference_voice: 'https://storage.test/actor.wav' }],
+      prefillData={{ model: 'wan3.0-r2v', prompt: 'Video 1 talks', options: {
+        media: [{ type: 'reference_video', url: 'https://storage.test/actor.mp4', name: 'actor.mp4', durationSec: 7 }],
       } }}
     />)
 
@@ -170,7 +271,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
 
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
       options: expect.objectContaining({
-        media: [expect.objectContaining({ type: 'reference_video', reference_voice: 'https://storage.test/actor.wav' })],
+        media: [expect.objectContaining({ type: 'video', url: 'https://storage.test/actor.mp4' })],
       }),
     }))
   })
@@ -178,7 +279,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
   it('caps R2V at ten seconds when it has a video reference', async () => {
     toastMocks.info.mockClear()
     render(<VideoGeneratorForm onSubmit={vi.fn()} isSubmitting={false} availableSlots={2}
-      prefillData={{ model: 'wan2.7-r2v', prompt: 'Video 1 talks', options: {
+      prefillData={{ model: 'wan3.0-r2v', prompt: 'Video 1 talks', options: {
         duration: 15,
         media: [{ type: 'reference_video', url: 'https://storage.test/actor.mp4', name: 'actor.mp4', durationSec: 7 }],
       } }}
@@ -187,41 +288,32 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     const duration = await screen.findByRole('slider', { name: 'Duration' })
     expect(duration).toHaveAttribute('max', '10')
     expect(duration).toHaveValue('10')
-    expect(toastMocks.info).toHaveBeenCalledWith('Reference video added: duration was reduced to 10 seconds.')
   })
 
-  it('submits a typed Wan I2V start-frame mode with driving audio', async () => {
+  it('submits Wan I2V with an owned start image', async () => {
     const user = userEvent.setup()
     const onSubmit = vi.fn().mockResolvedValue(submitAccepted())
-    const media = [
-      { type: 'first_frame', url: 'https://storage.test/start.png', name: 'start.png' },
-      { type: 'driving_audio', url: 'https://storage.test/line.mp3', name: 'line.mp3', durationSec: 4 },
-    ]
     render(<VideoGeneratorForm onSubmit={onSubmit} isSubmitting={false} availableSlots={2}
-      prefillData={{ model: 'wan2.7-i2v', prompt: 'The speaker turns to camera', options: { media } }}
+      prefillData={{ model: 'wan3.0-i2v', prompt: 'The speaker turns to camera', options: { imgUrl: 'https://storage.test/start.png' } }}
     />)
 
     await user.click(await screen.findByRole('button', { name: /Generate 1 video/ }))
 
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
-      options: expect.objectContaining({ media }),
+      options: expect.objectContaining({ imgUrl: 'https://storage.test/start.png' }),
     }))
-    expect(screen.queryByText('Custom soundtrack')).not.toBeInTheDocument()
   })
 
   it('does not submit Wan I2V after its only visual anchor is removed', async () => {
     const user = userEvent.setup()
     const onSubmit = vi.fn().mockResolvedValue(submitAccepted())
     render(<VideoGeneratorForm onSubmit={onSubmit} isSubmitting={false} availableSlots={2}
-      prefillData={{ model: 'wan2.7-i2v', prompt: 'The speaker turns to camera', options: {
-        media: [
-          { type: 'first_frame', url: 'https://storage.test/start.png', name: 'start.png' },
-          { type: 'driving_audio', url: 'https://storage.test/line.mp3', name: 'line.mp3', durationSec: 4 },
-        ],
+      prefillData={{ model: 'happyhorse-1.1-i2v', prompt: 'The speaker turns to camera', options: {
+        imgUrl: 'https://storage.test/start.png',
       } }}
     />)
 
-    await user.click(await screen.findByRole('button', { name: 'Remove Start image' }))
+    await user.click(await screen.findByRole('button', { name: 'Remove image 1' }))
     const generate = screen.getByRole('button', { name: /Generate 1 video/ })
     expect(generate).toBeDisabled()
     await user.click(generate)
@@ -231,14 +323,14 @@ describe('VideoGeneratorForm settings hierarchy', () => {
   it('clears typed Wan R2V media after an accepted submit', async () => {
     const user = userEvent.setup()
     render(<VideoGeneratorForm onSubmit={vi.fn().mockResolvedValue(submitAccepted())} isSubmitting={false} availableSlots={2}
-      prefillData={{ model: 'wan2.7-r2v', prompt: 'Image 1 moves', options: {
+      prefillData={{ model: 'wan3.0-r2v', prompt: 'Image 1 moves', options: {
         media: [{ type: 'reference_image', url: 'https://storage.test/cat.png', name: 'cat.png' }],
       } }}
     />)
 
     await user.click(await screen.findByRole('button', { name: /Generate 1 video/ }))
 
-    await waitFor(() => expect(screen.getByText('References (0/5)')).toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'Image 1' })).not.toBeInTheDocument())
   })
 
   it('uses the Wan R2V prompt example', async () => {

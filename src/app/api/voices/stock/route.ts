@@ -12,16 +12,17 @@ import type { StockVoice } from '@/types/database'
 export async function GET(request: NextRequest) {
   try {
     const supabase = await createServiceClient()
-    const provider = request.nextUrl.searchParams.get('provider')
+  const provider = request.nextUrl.searchParams.get('provider')
+
+    if (provider && provider !== 'dashscope') {
+      return NextResponse.json({ error: 'Unsupported voice provider' }, { status: 400 })
+    }
 
     let query = supabase
       .from('voice_samples')
       .select('voice_id, voice_label, slug, description, gender, public_url, provider, model')
+      .eq('provider', 'dashscope')
       .order('voice_label', { ascending: true })
-
-    if (provider) {
-      query = query.eq('provider', provider)
-    }
 
     const { data, error } = await query
 

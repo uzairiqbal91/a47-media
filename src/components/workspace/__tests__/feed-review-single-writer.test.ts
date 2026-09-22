@@ -58,8 +58,11 @@ describe('feed review state has exactly one writer', () => {
 
   it('bumps the epoch inside applyReviewResult, not at its call sites', () => {
     // The bump belongs to the writer. Leaving it to callers is the same defect one level up.
+    // applyRetractResult (ENG-147) is the second sanctioned writer: it does not touch
+    // reviewStatus, but it does patch sociallyPublished / compliancePieceStatus and must
+    // invalidate an in-flight image-status snapshot the same way.
     const bumps = [...code.matchAll(/reviewEpochRef\.current\.set\(/g)].length
-    expect(bumps, GUIDANCE).toBe(1)
+    expect(bumps, GUIDANCE).toBe(2)
   })
 
   /**

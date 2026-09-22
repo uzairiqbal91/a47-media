@@ -9,6 +9,15 @@ import {
 import { BRAND_KIT_BUCKET, persistAsset } from '@/lib/ingest/mirror-images'
 import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
 import { dropStyleReferences, restoreVisualIdentity, roleLabel, StyleReferenceConflictError } from '@/lib/ingest/style-reference-roles'
+import {
+  appendReferenceSetItem,
+  restoreSwitchedOffPictures,
+  isUuid,
+  loadReferenceSet,
+  loadReferenceSets,
+  ReferenceSetError,
+  selectReferenceSetAsStyle,
+} from '@/lib/brand/reference-sets'
 import { MAX_AVATAR_SIZE, ALLOWED_AVATAR_TYPES } from '@/types/brand-kit'
 
 /**
@@ -20,6 +29,76 @@ import { MAX_AVATAR_SIZE, ALLOWED_AVATAR_TYPES } from '@/types/brand-kit'
  * picks up within ten minutes.
  */
 export const maxDuration = 60
+
+/** Rows come back in pages of this many; PostgREST's own cap is 1,000, so a page never silently truncates. */
+const ROW_PAGE = 1000
+/**
+ * ENG-772 — the most pictures one gallery response carries. Past it the response says so
+ * (`truncated: true`) instead of quietly showing a page as if it were the whole workspace. Fifty
+ * Instagram reads' worth; the largest workspace on 2026-09-21 held 477.
+ */
+const MAX_GALLERY_ASSETS = 3000
+/** The status feed at the top of the screen: the newest runs, whatever their state. */
+const RECENT_RUNS_SHOWN = 10
+
+type RunRow = {
+  id: string
+  source_type: string
+  source_ref: string
+  status: string
+  item_count: number | null
+  failure_reason: string | null
+  image_attempted_count: number | null
+  image_mirrored_count: number | null
+  image_reused_count: number | null
+  image_skipped_count: number | null
+  image_truncated_count: number | null
+  created_at: string
+  updated_at?: string
+}
+type AssetRow = {
+  id: string
+  storage_path: string
+  kind: string
+  source_url: string | null
+  ingest_run_id: string | null
+  is_usable: boolean | null
+  width: number | null
+  height: number | null
+}
+type OccurrenceRow = {
+  asset_id: string
+  ingest_run_id: string
+  source_post_url: string | null
+  source_post_key: string
+  source_timestamp: string | null
+  caption: string | null
+  slide_index: number
+  slide_count: number
+}
+
+/**
+ * Every row a query names, `ROW_PAGE` at a time, up to `ceiling` — or an error, never a short set
+ * passed off as complete. `truncated` means the ceiling was reached with the last page still full:
+ * there may be more. Offset pages, not keyset: a row landing mid-read (a scrape in progress) can
+ * shift a window by one, and on a display surface the next poll heals that; the orphan sweep,
+ * which deletes, pages by key for exactly that reason.
+ */
+async function readAllRows<T>(
+  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+  ceiling: number,
+): Promise<{ rows: T[]; truncated: boolean } | { error: string }> {
+  const rows: T[] = []
+  for (let from = 0; from < ceiling; from += ROW_PAGE) {
+    const to = Math.min(from + ROW_PAGE, ceiling) - 1
+    const { data, error } = await page(from, to)
+    if (error) return { error: error.message }
+    const batch = data ?? []
+    rows.push(...batch)
+    if (batch.length < to - from + 1) return { rows, truncated: false }
+  }
+  return { rows, truncated: true }
+}
 
 /**
  * GET /api/w/[workspaceId]/brand-kit/assets
@@ -52,21 +131,35 @@ export async function GET(
   if (!actor.ok) return workspaceActorErrorResponse(actor)
   const { client } = actor // service client — authorization already done
 
-  const [assetResult, runResult, kitResult] = await Promise.all([
-    client
-      .from('brand_kit_assets')
-      .select('id, storage_path, kind, source_url, ingest_run_id, width, height, is_usable, created_at')
-      .eq('client_workspace_id', workspaceId)
-      .order('created_at', { ascending: false })
-      .limit(120),
-    client
-      .from('brand_kit_ingest_runs')
-      .select(
-        'id, source_type, source_ref, status, item_count, failure_reason, image_attempted_count, image_mirrored_count, image_reused_count, image_skipped_count, image_truncated_count, created_at, updated_at',
-      )
-      .eq('client_workspace_id', workspaceId)
-      .order('created_at', { ascending: false })
-      .limit(10),
+  // ENG-772 — every run of the workspace, newest first, is the spine of the response: the status
+  // feed is its first ten, and the source rows below are grouped from it. Before this the source
+  // list was derived from a newest-120 page of PICTURES, so a handle whose pictures had aged out
+  // of the page had no row at all — "121 images from 3 sources" over 477 pictures from 8 reads.
+  const [runsRead, assetsRead, kitResult, referenceSets] = await Promise.all([
+    readAllRows<RunRow>(
+      (from, to) =>
+        client
+          .from('brand_kit_ingest_runs')
+          .select(
+            'id, source_type, source_ref, status, item_count, failure_reason, image_attempted_count, image_mirrored_count, image_reused_count, image_skipped_count, image_truncated_count, created_at, updated_at',
+          )
+          .eq('client_workspace_id', workspaceId)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to),
+      MAX_GALLERY_ASSETS,
+    ),
+    readAllRows<AssetRow>(
+      (from, to) =>
+        client
+          .from('brand_kit_assets')
+          .select('id, storage_path, kind, source_url, ingest_run_id, width, height, is_usable, created_at')
+          .eq('client_workspace_id', workspaceId)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to),
+      MAX_GALLERY_ASSETS,
+    ),
     // The visual identity read from the scrape (Stage 2b) — what the agent learns of the client's
     // look. Null until a scrape has been read.
     client
@@ -74,87 +167,65 @@ export async function GET(
       .select('visual_identity')
       .eq('client_workspace_id', workspaceId)
       .maybeSingle(),
+    // ENG-785 — the workspace's reference SETS (named, ordered, with roles), for the set cards.
+    loadReferenceSets(client, workspaceId).catch((error: Error) => ({ error: error.message })),
   ])
-  if (assetResult.error || runResult.error || kitResult.error) {
-    const error = assetResult.error ?? runResult.error ?? kitResult.error
-    console.error('[brand-kit/assets] failed to load gallery:', error?.message)
+  if ('error' in referenceSets) {
+    console.error('[brand-kit/assets] failed to load reference sets:', referenceSets.error)
+    return NextResponse.json({ error: 'Failed to load brand assets' }, { status: 500 })
+  }
+  if ('error' in runsRead || 'error' in assetsRead || kitResult.error) {
+    const message =
+      ('error' in runsRead && runsRead.error) ||
+      ('error' in assetsRead && assetsRead.error) ||
+      kitResult.error?.message
+    console.error('[brand-kit/assets] failed to load gallery:', message)
     return NextResponse.json({ error: 'Failed to load brand assets' }, { status: 500 })
   }
 
-  const assetRows = assetResult.data
-  const runRows = runResult.data
+  const allRuns = runsRead.rows
+  const runRows = allRuns.slice(0, RECENT_RUNS_SHOWN)
+  const assets = assetsRead.rows
   const kitRow = kitResult.data
 
-  const assets = (assetRows ?? []) as Array<{
-    id: string
-    storage_path: string
-    kind: string
-    source_url: string | null
-    ingest_run_id: string | null
-    is_usable: boolean | null
-    width: number | null
-    height: number | null
-  }>
-  const assetIds = assets.map((asset) => asset.id)
-  const { data: sourceRows } =
-    assetIds.length === 0
-      ? { data: [] }
-      : await client
-          .from('brand_kit_asset_sources')
-          .select(
-            'asset_id, ingest_run_id, source_post_url, source_post_key, source_timestamp, caption, slide_index, slide_count',
-          )
-          .in('asset_id', assetIds)
-          .order('source_timestamp', { ascending: false, nullsFirst: false })
-          .order('slide_index', { ascending: true })
-          .limit(500)
-
-  const sources = (sourceRows ?? []) as Array<{
-    asset_id: string
-    ingest_run_id: string
-    source_post_url: string | null
-    source_post_key: string
-    source_timestamp: string | null
-    caption: string | null
-    slide_index: number
-    slide_count: number
-  }>
+  // Occurrences by RUN, not by the loaded asset ids: the run ids are the workspace's own (scoped
+  // above), the column is the leading key of the table's unique index, and the list is a few
+  // dozen ids where the asset list is hundreds. An occurrence whose picture is not loaded (past
+  // the ceiling, or a row removed mid-read) is simply never looked up.
+  const allRunIds = allRuns.map((run) => run.id)
+  const occurrencesRead =
+    allRunIds.length === 0
+      ? { rows: [] as OccurrenceRow[], truncated: false }
+      : await readAllRows<OccurrenceRow>(
+          (from, to) =>
+            client
+              .from('brand_kit_asset_sources')
+              .select(
+                'asset_id, ingest_run_id, source_post_url, source_post_key, source_timestamp, caption, slide_index, slide_count',
+              )
+              .in('ingest_run_id', allRunIds)
+              .order('source_timestamp', { ascending: false, nullsFirst: false })
+              .order('slide_index', { ascending: true })
+              .order('id', { ascending: true })
+              .range(from, to),
+          MAX_GALLERY_ASSETS * 2,
+        )
+  if ('error' in occurrencesRead) {
+    console.error('[brand-kit/assets] failed to load gallery occurrences:', occurrencesRead.error)
+    return NextResponse.json({ error: 'Failed to load brand assets' }, { status: 500 })
+  }
+  const sources = occurrencesRead.rows
+  const truncated = assetsRead.truncated || occurrencesRead.truncated
   const latestSourceByAsset = new Map<string, (typeof sources)[number]>()
   for (const source of sources) {
     if (!latestSourceByAsset.has(source.asset_id)) latestSourceByAsset.set(source.asset_id, source)
   }
 
-  // ENG-481 round 2 — the runs these assets came from, by id. The recent-runs list above is the
-  // status feed (last 10); an asset from an older run would otherwise have no source to be grouped
-  // under. Fetched by the ids actually seen rather than by raising the limit.
-  const runIdsSeen = Array.from(
-    new Set([
-      ...assets.map((a) => a.ingest_run_id).filter((id): id is string => typeof id === 'string'),
-      ...sources.map((source) => source.ingest_run_id),
-    ]),
-  )
-  const { data: seenRunRows } =
-    runIdsSeen.length === 0
-      ? { data: [] }
-      : await client
-          .from('brand_kit_ingest_runs')
-          .select('id, source_type, source_ref, status, created_at, updated_at')
-          .eq('client_workspace_id', workspaceId)
-          .in('id', runIdsSeen)
-  const runsById = new Map<string, { id: string; source_type: string; source_ref: string; status: string; created_at: string; updated_at?: string }>()
-  for (const run of [...(runRows ?? []), ...(seenRunRows ?? [])] as Array<{
-    id: string
-    source_type: string
-    source_ref: string
-    status: string
-    created_at: string
-    updated_at?: string
-  }>) {
-    runsById.set(run.id, run)
-  }
+  const runsById = new Map<string, RunRow>()
+  for (const run of allRuns) runsById.set(run.id, run)
 
-  // Sign every path in one batch (up to 40) rather than N round-trips. `createSignedUrls` returns
-  // one entry per input path; a path that fails to sign is dropped rather than shown broken.
+  // Sign every path in one batch rather than N round-trips. `createSignedUrls` returns one entry
+  // per input path; a path that fails to sign is dropped rather than shown broken.
   let signed: Array<{
     id: string
     url: string
@@ -175,25 +246,26 @@ export async function GET(
     } | null
   }> = []
   if (assets.length > 0) {
-    const { data: signedList, error: signingError } = await client.storage
-      .from(BRAND_KIT_BUCKET)
-      .createSignedUrls(
-        assets.map((a) => a.storage_path),
-        3600,
-      )
-    const failedEntries = (signedList ?? []).filter((entry) => entry.error || !entry.signedUrl)
-    if (signingError || failedEntries.length > 0) {
-      console.error(
-        '[brand-kit/assets] failed to sign gallery assets:',
-        signingError?.message ?? `${failedEntries.length} object(s) could not be signed`,
-      )
-      return NextResponse.json({ error: 'Failed to load brand asset files' }, { status: 502 })
+    // One signing call per page of paths, so the request body stays bounded at the ceiling; at
+    // today's sizes (hundreds) that is still the single call it always was.
+    const urlByPath = new Map<string, string>()
+    const paths = assets.map((a) => a.storage_path)
+    for (let from = 0; from < paths.length; from += ROW_PAGE) {
+      const { data: signedList, error: signingError } = await client.storage
+        .from(BRAND_KIT_BUCKET)
+        .createSignedUrls(paths.slice(from, from + ROW_PAGE), 3600)
+      const failedEntries = (signedList ?? []).filter((entry) => entry.error || !entry.signedUrl)
+      if (signingError || failedEntries.length > 0) {
+        console.error(
+          '[brand-kit/assets] failed to sign gallery assets:',
+          signingError?.message ?? `${failedEntries.length} object(s) could not be signed`,
+        )
+        return NextResponse.json({ error: 'Failed to load brand asset files' }, { status: 502 })
+      }
+      for (const s of signedList ?? []) {
+        if (s.signedUrl && !s.error) urlByPath.set(s.path as string, s.signedUrl)
+      }
     }
-    const urlByPath = new Map(
-      (signedList ?? [])
-        .filter((s) => s.signedUrl && !s.error)
-        .map((s) => [s.path as string, s.signedUrl as string]),
-    )
     signed = assets
       .map((a) => ({
         ...(() => {
@@ -340,10 +412,14 @@ export async function GET(
   return NextResponse.json({
     assets: signed,
     carousels,
-    runs: runRows ?? [],
+    runs: runRows,
     visualIdentity,
     sources: sourceList,
     uploads,
+    referenceSets,
+    // ENG-772 — true when the workspace holds more pictures than one response carries
+    // (`MAX_GALLERY_ASSETS`); the screen says so rather than presenting a page as the whole.
+    truncated,
   })
 }
 
@@ -388,6 +464,13 @@ export async function POST(
     const requestedKind = formData.get('kind')
     const kind = requestedKind === 'logo' ? 'logo' : 'image'
     if (!file) return NextResponse.json({ error: 'No file provided' }, { status: 400 })
+    // ENG-785 — a file uploaded INTO a set joins it as it lands (appended last). The set is made
+    // first, then each file is sent with its id, so a failed file leaves a hole, not a broken set.
+    const requestedSetId = formData.get('set_id')
+    const setId = typeof requestedSetId === 'string' && requestedSetId.length > 0 ? requestedSetId : null
+    if (setId !== null && (!isUuid(setId) || kind !== 'image')) {
+      return NextResponse.json({ error: 'set_id must be the id of a reference set, and a logo cannot join one' }, { status: 400 })
+    }
 
     if (file.size > MAX_AVATAR_SIZE) {
       return NextResponse.json({ error: 'File must be under 10MB' }, { status: 400 })
@@ -439,6 +522,12 @@ export async function POST(
       return NextResponse.json({ error: 'Failed to prepare brand kit' }, { status: 500 })
     }
 
+    // A set that is not this workspace's is "not found" BEFORE the bytes are stored, so a bad id
+    // never leaves a loose picture behind that the person meant to be a slide.
+    if (setId && !(await loadReferenceSet(client, workspaceId, setId))) {
+      return NextResponse.json({ error: 'Set not found' }, { status: 404 })
+    }
+
     // Content-addressed, workspace-keyed path (NEVER user-keyed — see the {userId} trap in
     // mirror-images.ts). Re-uploading the same file is one asset (sha1 dedup in persistAsset).
     const sha1 = createHash('sha1').update(buffer).digest('hex')
@@ -454,6 +543,8 @@ export async function POST(
 
     // One write path into brand_kit_assets — reuse the scrape's persister (sha1-dup `23505` swallow +
     // the CDN-signature guard). `ingestRunId: null` + empty sourceUrl mark it as an upload.
+    let persistedId: string | null = null
+    let wasSwitchedOff = false
     try {
       // A workspace has one active primary logo. Archive previous logos instead of turning them
       // into generic image references; an old publisher mark must never leak into Seedream style
@@ -477,6 +568,17 @@ export async function POST(
         },
         { storagePath, sha1, sourceUrl: '' },
       )
+      persistedId = persisted.id
+      if (setId) {
+        // Content-addressed dedupe may have found a row the grader had switched off; the set item
+        // records that it came back on by joining (ENG-788).
+        const { data: priorRow } = await client
+          .from('brand_kit_assets')
+          .select('is_usable')
+          .eq('id', persisted.id)
+          .maybeSingle()
+        wasSwitchedOff = (priorRow as { is_usable?: boolean | null } | null)?.is_usable === false
+      }
       // Content-addressed dedupe may resolve an asset previously uploaded as a generic image.
       // Explicitly promote that row so the carousel renderer's `kind = logo` lookup can find it.
       if (kind === 'logo') {
@@ -499,12 +601,32 @@ export async function POST(
       return NextResponse.json({ error: 'Failed to save image' }, { status: 500 })
     }
 
+    // ENG-785 — join the set. The picture is stored either way; a failure here is reported as one
+    // (the screen re-tries the join), never as a lost upload.
+    //
+    // ENG-788 — a set slide is NEVER switched off by the text grader: carousel slides are
+    // text-heavy by design. It joins switched on with the grader's attempt already stamped, so
+    // the upload-time scorer below is skipped and the backlog cron (which also leaves set members
+    // alone) has nothing to decide. The set's per-slide eye is the only way it goes dark.
+    if (setId && persistedId) {
+      try {
+        await restoreSwitchedOffPictures(client, workspaceId, [persistedId])
+        await appendReferenceSetItem(client, workspaceId, setId, persistedId, { restoredFromGrader: wasSwitchedOff })
+      } catch (setError) {
+        if (setError instanceof ReferenceSetError) {
+          return NextResponse.json({ error: setError.message, asset_id: persistedId }, { status: setError.status })
+        }
+        console.error('[brand-kit/assets] upload stored but could not join the set:', (setError as Error).message)
+        return NextResponse.json({ error: 'The picture was saved but could not join the set', asset_id: persistedId }, { status: 500 })
+      }
+    }
+
     // #345: score this reference for text density (best-effort) so a text-heavy upload is kept out
     // of Seedream conditioning. Resolved by content address (brand kit + sha1) since persist has no
     // return. Never blocks the upload — an unscored asset fails open (still usable).
-    if (kind === 'image') await scoreUploadedBrandAsset(client, { brandKitId, sha1 })
+    if (kind === 'image' && !setId) await scoreUploadedBrandAsset(client, { brandKitId, sha1 })
 
-    return NextResponse.json({ success: true, kind })
+    return NextResponse.json({ success: true, kind, asset_id: persistedId, ...(setId ? { set_id: setId } : {}) })
   } catch (error) {
     console.error('Error in POST /api/w/[workspaceId]/brand-kit/assets:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
@@ -541,7 +663,7 @@ export async function DELETE(
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>
     // `dryRun` answers "what would this remove?" with the SAME pass that does the removing, so the
     // number the operator confirms cannot disagree with the number that is deleted. The gallery's
-    // own count comes from the GET's capped 120 assets and would understate a large kit.
+    // own count stops at `MAX_GALLERY_ASSETS` and counts a shared picture once per source.
     const dryRun = body.dryRun === true
 
     // ─── ENG-481 round 2: remove a whole SOURCE, or every upload ───
@@ -709,8 +831,8 @@ const BULK_REMOVABLE_KINDS_FILTER = 'logo'
  *
  * `dryRun` answers "what would this remove?" without writing anything. The confirm on the screen
  * asks for it, so the number the operator agrees to is computed by the SAME pass that does the
- * deleting — the gallery's own count is capped at the 120 assets the GET returns and would
- * understate a large kit badly.
+ * deleting — the gallery's own count stops at `MAX_GALLERY_ASSETS` and counts a shared picture
+ * once per source, so it is not the number of rows a removal touches.
  *
  * Removing the website source also drops `visual_identity.website_signal`. The colours and
  * typefaces already merged from it stay — the blob is one merged document, not per-source — and
@@ -920,6 +1042,42 @@ export async function PATCH(
     const { client } = actor
 
     const body = await request.json().catch(() => ({}))
+
+    // ─── ENG-785: a SET is the chosen style ───
+    //
+    // The caller names the set; the server derives everything else from the set's rows (enabled
+    // slides in position order, Cover / Ending where set, `content` for the rest) — never from
+    // request fields. The database re-derives the same on every later write of the kit
+    // (migration 20260922_01), so what is stored here is what every later read finds.
+    if (body?.style_reference_set_id !== undefined) {
+      const setId = body.style_reference_set_id
+      if (!isUuid(setId)) {
+        return NextResponse.json({ error: 'style_reference_set_id must be the id of a reference set' }, { status: 400 })
+      }
+      let selected: Awaited<ReturnType<typeof selectReferenceSetAsStyle>>
+      try {
+        selected = await selectReferenceSetAsStyle(client, workspaceId, setId)
+      } catch (error) {
+        if (error instanceof ReferenceSetError) return NextResponse.json({ error: error.message }, { status: error.status })
+        console.error('[brand-kit/assets] could not select the set as the style:', (error as Error).message)
+        return NextResponse.json({ error: 'Failed to save style references' }, { status: 500 })
+      }
+      const { stored, selection, switchedOffNow } = selected
+      return NextResponse.json({
+        success: true,
+        ...(switchedOffNow.length > 0 ? { switched_off_asset_ids: switchedOffNow } : {}),
+        style_reference_asset_ids: Array.isArray(stored.style_reference_asset_ids) ? stored.style_reference_asset_ids : [],
+        style_reference_slide_count: stored.style_reference_slide_count ?? null,
+        style_reference_complete: stored.style_reference_complete ?? false,
+        style_reference_kind: stored.style_reference_kind ?? null,
+        style_reference_assignments: stored.style_reference_assignments ?? [],
+        style_reference_set_id: stored.style_reference_set_id ?? null,
+        style_reference_set_name: stored.style_reference_set_name ?? null,
+        // Cover / Ending are optional: the screen warns, the renderer falls back brand-safe.
+        missing_roles: selection.missingRoles,
+      })
+    }
+
     if (Array.isArray(body?.style_reference_asset_ids)) {
       const requestedIds: string[] = Array.from(
         new Set<string>(
@@ -1048,9 +1206,12 @@ export async function PATCH(
         (kit as { visual_identity?: Record<string, unknown> | null }).visual_identity ?? {}
       // A profile describes ONE selected carousel. Never carry its geometry across a new selection;
       // the next render will analyze and cache the newly selected references.
+      // ENG-785 — a set-backed selection's keys go with it: a flat selection is not a set.
       const {
         carousel_style_profile: _staleProfile,
         style_reference_assignments: _staleAssignments,
+        style_reference_set_id: _staleSetId,
+        style_reference_set_name: _staleSetName,
         ...identityWithoutProfile
       } = currentIdentity
       // ENG-705 — the eye was checked above, but the background scorer could switch one of these

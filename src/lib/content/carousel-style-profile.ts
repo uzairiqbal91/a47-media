@@ -125,8 +125,14 @@ export function carouselSlideClassForArchetypeRole(
 function isCarouselReferenceKind(value: unknown): value is CarouselStyleProfile['referenceKind'] {
   return value === 'single_image_seed' ||
     value === 'multi_seed_set' ||
+    value === 'reference_set' ||
     value === 'complete_carousel' ||
     value === 'partial_carousel'
+}
+
+/** A kind whose slides are ROLE seeds (Cover / Content / Ending), not a position-for-position deck. */
+export function isSeedSetReferenceKind(kind: unknown): kind is 'multi_seed_set' | 'reference_set' {
+  return kind === 'multi_seed_set' || kind === 'reference_set'
 }
 
 function resolveCarouselReferenceKind(
@@ -141,7 +147,7 @@ function resolveCarouselReferenceKind(
   return 'complete_carousel'
 }
 
-function resolveStyleReferenceAssignments(
+export function resolveStyleReferenceAssignments(
   visual: Record<string, unknown> | null,
   selectedIds: string[],
 ): CarouselStyleReferenceAssignment[] {
@@ -155,14 +161,30 @@ function resolveStyleReferenceAssignments(
     })
     return result.success && selectedIds.includes(result.data.assetId) ? [result.data] : []
   })
+  // ENG-785 — a reference SET has one Cover, one Ending, and MANY content slides; a seed set
+  // (`multi_seed_set`) is exactly one picture per class. Both dedupe by picture; only the seed set
+  // dedupes content by class.
+  const manyContent = visual?.style_reference_kind === 'reference_set'
   const seenAssets = new Set<string>()
   const seenClasses = new Set<CarouselReferenceSlideClass>()
   return parsed.filter((assignment) => {
-    if (seenAssets.has(assignment.assetId) || seenClasses.has(assignment.slideClass)) return false
+    const classTaken = seenClasses.has(assignment.slideClass)
+      && !(manyContent && assignment.slideClass === 'content')
+    if (seenAssets.has(assignment.assetId) || classTaken) return false
     seenAssets.add(assignment.assetId)
     seenClasses.add(assignment.slideClass)
     return true
   })
+}
+
+/**
+ * ENG-785 — which of a set's content references a generated slide takes: they rotate in set
+ * order across the middle of the deck. Slide 1 is the cover, so middle slide N is the (N-2)th
+ * content ordinal; a 7-slide piece from three content slides uses them 1, 2, 3, 1, 2.
+ */
+export function referenceSetContentOrdinal(slidePosition: number, contentCount: number): number {
+  if (contentCount <= 0) return 0
+  return Math.max(0, slidePosition - 2) % contentCount
 }
 
 function resolveSlideClassForReferenceSlide(
@@ -531,6 +553,15 @@ export function resolveCarouselReferenceEntry(
   if (profile.referenceKind === 'multi_seed_set') {
     const slideClass = resolveSlideClassForReferenceSlide(profile, slide)
     return profile.referenceSequence.find((entry) => entry.slideClass === slideClass)
+  }
+  if (profile.referenceKind === 'reference_set') {
+    // ENG-785 — Cover and Ending are the set's one each; the middle slides ROTATE through every
+    // content reference in set order instead of all copying the first.
+    const slideClass = resolveSlideClassForReferenceSlide(profile, slide)
+    const matching = profile.referenceSequence.filter((entry) => entry.slideClass === slideClass)
+    if (matching.length === 0) return undefined
+    if (slideClass !== 'content') return matching[0]
+    return matching[referenceSetContentOrdinal(slide.position, matching.length)]
   }
   if (profile.referenceKind !== 'single_image_seed') {
     /**
@@ -1002,13 +1033,17 @@ export const carouselStyleProfileSchema = z.object({
     'none',
     'single_image_seed',
     'multi_seed_set',
+    'reference_set',
     'complete_carousel',
     'partial_carousel',
   ]).default('none'),
   /** Exact selection fingerprint; prevents a slow stale scan from being reused for new assets. */
   referenceAssetIds: z.array(z.string().uuid()).max(20).default([]),
-  /** Explicit operator assignments for independent cover/content/closing design seeds. */
-  referenceAssignments: z.array(carouselStyleReferenceAssignmentSchema).max(3).default([]),
+  /**
+   * Explicit operator assignments: one per selected picture. Three for a seed set (one per class);
+   * up to the selection cap for a reference SET, whose middle is many content slides (ENG-785).
+   */
+  referenceAssignments: z.array(carouselStyleReferenceAssignmentSchema).max(20).default([]),
   /** Model/pixel evidence retained so the operator can audit what was actually detected. */
   referenceAnalysis: referenceCarouselAnalysisSchema.optional(),
   /** Normalized semantic style evidence derived from raw scan and website CSS provenance. */
@@ -1906,7 +1941,7 @@ export async function resolveCarouselStyleProfile(
   const measuredIndex = assignedCoverIndex >= 0
     ? selectedIds.indexOf(referenceAssignments[assignedCoverIndex].assetId)
     : 0
-  const measuredIsCover = referenceKind !== 'multi_seed_set' || assignedCoverIndex >= 0
+  const measuredIsCover = !isSeedSetReferenceKind(referenceKind) || assignedCoverIndex >= 0
   const measured = await measureSelectedCover(selectedReferenceUrls[measuredIndex])
   if (measured) {
     const archetypePalettes = await Promise.all(

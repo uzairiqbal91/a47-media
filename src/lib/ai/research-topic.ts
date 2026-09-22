@@ -7,6 +7,7 @@ import {
   GROK_SEARCH_MODEL,
 } from '@/lib/ai'
 import { SMALL_JOB_MODEL } from '@/lib/ai/text-models'
+import type { XThreadCache } from '@/lib/ai/x-post'
 import { topicResearchSystemPrompt, topicSynthesisPrompt } from '@/lib/ai/search-prompts'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 import { looksLikeAbsenceReport, absenceReportMessage } from '@/lib/ai/absence-report'
@@ -42,6 +43,7 @@ import {
 // The cycle here is TYPE-ONLY in the other direction: `read-operator-url.ts` imports `WebSource` from
 // this module with `import type`, which is erased, so there is no runtime cycle.
 import {
+  isPlatformLabelTitle,
   readOperatorUrls,
   type OperatorReadFailureReason,
   type OperatorUrlRead,
@@ -1574,9 +1576,19 @@ ${noteLine}Summary: ${corpus}`
  * page content, merely from a different fetch — and it is now text WE fetched and a judge already
  * read); and the page title stays a data field inside the block, never an interpolated heading.
  */
-export function buildSynthesisInput(topic: string, survivors: VerifiedSource[]): string {
+export function buildSynthesisInput(
+  topic: string,
+  survivors: VerifiedSource[],
+  /**
+   * ENG-781 — the operator's own words when `topic` was DERIVED from a pinned source. "Make me a
+   * carousel based on this video" is an angle and a format, not a subject; it rides along so the
+   * writer can honour it, and it is never the thing the article is about.
+   */
+  operatorRequest?: string | null,
+): string {
+  const request = (operatorRequest ?? '').trim()
   return `
-Topic: ${topic}
+Topic: ${topic}${request ? `\nOperator request: ${request}` : ''}
 
 ## Web Research Results
 ${survivors
@@ -1693,19 +1705,55 @@ function flattenReads(reads: OperatorUrlRead[]): Array<{ origin: ReadOrigin; rea
 export function buildCorroborationQuery(topic: string, pinned: VerifiedSource[]): string {
   if (pinned.length === 0) return topic
   const first = pinned[0]
-  // Strip URLs — a `t.co` link is noise in a search query — then take the opening sentences, which
-  // is where a post states its subject.
-  const text = (first.excerpt || '')
-    .replace(/\bhttps?:\/\/\S+/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
+  const text = pinnedLeadText(first)
   if (text.length < 20) return topic
   const query = text.slice(0, 180).trim()
   // The page's own headline, when it has one distinct from the body, sharpens the query further.
+  // ENG-781 — but never one of our own labels ("A video on YouTube"), which sharpens nothing.
   const title = (first.candidate.title || '').trim()
-  return title && !query.toLowerCase().includes(title.toLowerCase()) && title.length > 12
+  return title && !query.toLowerCase().includes(title.toLowerCase()) && title.length > 12 && !isPlatformLabelTitle(title)
     ? `${title} ${query}`.slice(0, 200)
     : query
+}
+
+/** The pinned source's body with URLs stripped (a `t.co` link is noise) and whitespace collapsed. */
+function pinnedLeadText(source: VerifiedSource): string {
+  return (source.excerpt || '')
+    .replace(/\bhttps?:\/\/\S+/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** The most subject a derived line may carry. Under `sanitizeForPrompt`'s 200 and short enough to read as one. */
+const PINNED_SUBJECT_MAX_CHARS = 140
+
+/**
+ * ENG-781 — what the FIRST pinned source says it is about, for a run where the operator's `topic`
+ * cannot be the subject.
+ *
+ * "Make me a carousel based on this video" gives the model nothing to put in `topic` but a guess,
+ * made before anything was read ("YouTube video analysis"). The writer then wrote about the guess,
+ * and `search_keyword` carried it into every generation stage as the protected topic. The subject
+ * of such a run is what the link says it is: its headline when it has one of its own, else the
+ * opening of its text. Null when the read gave neither (a thin page, a label-only video with no
+ * caption) — the caller then keeps the operator's topic, which is the pre-ENG-781 behaviour.
+ *
+ * Pure. Same first-source, URL-stripped text `buildCorroborationQuery` searches on; the caller
+ * sanitises the result before it reaches a prompt or a row.
+ */
+export function pinnedSubject(pinned: VerifiedSource[]): string | null {
+  if (pinned.length === 0) return null
+  const first = pinned[0]
+  const title = (first.candidate.title || '').replace(/\s+/g, ' ').trim()
+  if (title.length > 12 && !isPlatformLabelTitle(title)) return title.slice(0, 200)
+  const text = pinnedLeadText(first)
+  if (text.length < 20) return null
+  if (text.length <= PINNED_SUBJECT_MAX_CHARS) return text
+  // Cut at a sentence end when one falls inside the window, else at a word.
+  const head = text.slice(0, PINNED_SUBJECT_MAX_CHARS)
+  const sentenceEnd = Math.max(head.lastIndexOf('. '), head.lastIndexOf('? '), head.lastIndexOf('! '))
+  const cut = sentenceEnd >= 40 ? sentenceEnd + 1 : head.lastIndexOf(' ')
+  return head.slice(0, cut > 20 ? cut : PINNED_SUBJECT_MAX_CHARS).trim()
 }
 
 /**
@@ -1824,6 +1872,8 @@ export async function researchTopicToArticle(params: {
    * pipeline and the Studio search route pass none and are unchanged.
    */
   videoReader?: OperatorVideoReader
+  /** ENG-792 — the turn's X thread cache, threaded to the pinned read. Agent chat only. */
+  threadCache?: XThreadCache
 }): Promise<ResearchTopicResult> {
   // R12 — check the RAW argument, before `sanitizeForPrompt` slices it to 200 chars and could cut a
   // long URL's scheme out of view.
@@ -1948,6 +1998,7 @@ export async function researchTopicToArticle(params: {
       // ENG-568 — absent for every caller but agent chat, which is what keeps a pasted video a
       // refusal everywhere it has always been one.
       ...(params.videoReader ? { videoReader: params.videoReader } : {}),
+      ...(params.threadCache ? { threadCache: params.threadCache } : {}),
     }))
 
     // TERMINAL only for a URL the OPERATOR pasted (R14/R16/KTD3). No search substitute, no partial
@@ -1991,6 +2042,23 @@ export async function researchTopicToArticle(params: {
     pinned = ok.slice(0, MAX_CITED_SET_SIZE).map((r) => r.source)
     pinnedThin = ok.filter((r) => r.thin).map((r) => r.url)
   }
+
+  // ── ENG-781: for a pasted link, the SUBJECT is what the link says, not what the model guessed ──
+  //
+  // The model must fill `topic` before it has read anything, so for "make a carousel based on this
+  // video" it wrote a placeholder ("YouTube video analysis") and the piece was written about the
+  // placeholder. From here on `subject` is what the writer is told the piece is about, what the
+  // relevance judge scores against, the title fallback and the protected topic; the operator's own
+  // words ride along as the request line. NOT for a library-first run: there the model passed a
+  // library article's `source_urls` plus the operator's real subject, and source #1's headline is
+  // one story among several, not the ask.
+  const derivedSubject =
+    sourceUrls.length > 0 && !params.fromLibraryArticleId
+      ? pinnedSubject(pinned)
+      : null
+  const subject = derivedSubject && derivedSubject.length >= 3 ? sanitizeForPrompt(derivedSubject, 200) : topic
+  const subjectDerived = subject !== topic
+  const operatorRequest = subjectDerived ? topic : null
 
   // The shared outage result — retrieval came up empty on BOTH backends, or the judge was degenerate.
   // Transient by nature, so the message says "try again", NOT "no story for this topic" (KTD8). Kept
@@ -2053,7 +2121,9 @@ export async function researchTopicToArticle(params: {
     const corroborationQuery = sanitizeForPrompt(buildCorroborationQuery(topic, pinned), 200)
     const searchResult = await findVerifiedResearchSources(
       corroborationQuery,
-      topic,
+      // ENG-781 — judged against the SUBJECT: a searched page about the video's own story must not be
+      // dropped for being off "YouTube video analysis".
+      subject,
       // Same budget the pinned reads drew from — see `fetchBudget` above.
       fetchBudget,
       posture,
@@ -2159,9 +2229,9 @@ export async function researchTopicToArticle(params: {
   }
 
   // ── Step 2: synthesize a structured reference article — from the VERIFIED survivors only ──
-  const synthesisInput = buildSynthesisInput(topic, survivors)
+  const synthesisInput = buildSynthesisInput(subject, survivors, operatorRequest)
 
-  const synthesizedArticle = await callOpenRouter(topicSynthesisPrompt(topic, posture), synthesisInput, {
+  const synthesizedArticle = await callOpenRouter(topicSynthesisPrompt(subject, posture, { exactTitle: !subjectDerived }), synthesisInput, {
     temperature: 0.4,
     maxTokens: 2048,
     // Deadline safety: this runs under a 120s route AFTER verifySources (~60s worst case). The
@@ -2182,7 +2252,11 @@ export async function researchTopicToArticle(params: {
 
   // Title = first markdown H1; summary = the Overview section (or the opening paragraph).
   const titleMatch = synthesizedArticle.match(/^#\s+(.+)$/m)
-  const articleTitle = posture === 'evergreen' ? topic : (titleMatch ? titleMatch[1].trim() : topic)
+  // ENG-781 — a derived subject is never forced as the H1 (a video title or a page's opening line
+  // makes a poor headline); the article's own H1 wins, the subject is the fallback.
+  const articleTitle = subjectDerived
+    ? (titleMatch ? titleMatch[1].trim() : subject)
+    : posture === 'evergreen' ? topic : (titleMatch ? titleMatch[1].trim() : topic)
   /**
    * ENG-443 — refuse an article that is about the SEARCH rather than the subject.
    *
@@ -2313,7 +2387,10 @@ export async function researchTopicToArticle(params: {
 
   // ENG-442 — computed here rather than at the top of the call so a run that never reaches the
   // insert (a refused pinned read, an empty window) does not pay for an embedding it will not store.
-  const topicEmbedding = await embedResearchTopic(topic)
+  // ENG-781 — a run whose subject was derived from a pasted link is never a reuse candidate: its
+  // `search_keyword` is not the operator's ask, so keying the cache on either string would match
+  // the wrong things. No embedding, `research_cacheable` false, nothing to spend.
+  const topicEmbedding = subjectDerived ? null : await embedResearchTopic(topic)
 
   const { error: insertError } = await params.serviceClient.from('news').insert({
     id: safeId,
@@ -2333,7 +2410,10 @@ export async function researchTopicToArticle(params: {
     // publishes it ungated, which is the fail-open this plan closes, not one it may open.
     source_type: sourceUrls.length > 0 ? pinnedProvenance : 'user_topic',
     publisher_id: params.userId,
-    search_keyword: topic,
+    // ENG-781 — the PROTECTED TOPIC every generation stage keeps (`protectedTopicContext` in
+    // pipeline.ts reads this column first). For a derived run it is the article's own headline,
+    // never the placeholder the model typed before reading the link.
+    search_keyword: subjectDerived ? articleTitle : topic,
     research_posture: posture,
     // ENG-442 — what makes this row reusable later.
     //
@@ -2698,7 +2778,9 @@ const PINNED_FAILURE_MESSAGES: Record<OperatorReadFailureReason, string> = {
   // mention JavaScript, a login, or the page failing to load: no page was fetched, the watch
   // succeeded, and a refusal that describes the wrong event sends the agent off retrying a fetch
   // that never happens.
-  empty_video: 'I watched that video and it has no words in it — no speech, no caption and no text '
-    + 'on screen — so there is nothing in it to quote or cite. I can still describe what happens in '
-    + 'it; to write a piece from it, give me a source that has words.',
+  safety_blocked: 'the video model\'s safety filter blocked that video, twice — nothing was read. Try '
+    + 'again in a minute, or attach the file instead of the link.',
+  empty_video: 'I read that post and it has no words in it — no speech, no caption and no text '
+    + 'on screen — so there is nothing in it to quote or cite. I can still describe what is in it; '
+    + 'to write a piece from it, give me a source that has words.',
 }

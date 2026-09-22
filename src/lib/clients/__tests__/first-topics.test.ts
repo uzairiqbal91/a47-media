@@ -280,19 +280,24 @@ describe('suggestFirstTopics — an angle that cannot be sourced is never offere
       // "Berita Terkini": "terkini" is "latest", a two-day window, and the writer detects it on the
       // composed chat message for EVERY topic in that workspace. The picker must start there too.
       const now = new Date('2026-09-18T00:00:00Z')
-      const topic = 'Fintech licensing under the new CMA rules'
-      const message = composeFirstArticleInstruction({ topic, workspaceName: 'Berita Terkini' })
-      expect(detectRecency(topic, now).timeWordsPresent).toBe(false)
-      expect(detectRecency(message, now)).toMatchObject({ timeWordsPresent: true, requestedDays: 2 })
+      vi.useFakeTimers({ now })
+      try {
+        const topic = 'Fintech licensing under the new CMA rules'
+        const message = composeFirstArticleInstruction({ topic, workspaceName: 'Berita Terkini' })
+        expect(detectRecency(topic, now).timeWordsPresent).toBe(false)
+        expect(detectRecency(message, now)).toMatchObject({ timeWordsPresent: true, requestedDays: 2 })
 
-      modelReturns([{ topic, reason: 'r' }])
-      tavilySearchWithStatus.mockResolvedValue({ sources: [], status: 'empty' })
-      await suggest({ workspaceName: 'Berita Terkini' })
+        modelReturns([{ topic, reason: 'r' }])
+        tavilySearchWithStatus.mockResolvedValue({ sources: [], status: 'empty' })
+        await suggest({ workspaceName: 'Berita Terkini' })
 
-      // 2 → 7 → 30 → 365 → open: five rungs, the first two days wide.
-      expect(tavilySearchWithStatus).toHaveBeenCalledTimes(5)
-      const first = (tavilySearchWithStatus.mock.calls[0][2] as { startDate: string | null }).startDate
-      expect(first).toBe('2026-09-16')
+        // 2 → 7 → 30 → 365 → open: five rungs, the first two days wide.
+        expect(tavilySearchWithStatus).toHaveBeenCalledTimes(5)
+        const first = (tavilySearchWithStatus.mock.calls[0][2] as { startDate: string | null }).startDate
+        expect(first).toBe('2026-09-16')
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('anchors the window on the operator\'s publisher timezone, as the writer\'s turn does', async () => {

@@ -62,7 +62,7 @@ describe('a cloned brand voice', () => {
     expect(voice).toMatchObject({ type: 'clone', dashscopeVoiceId: 'ds-voice-1' })
   })
 
-  it('falls through to the stock voice while the clone is still being built', async () => {
+  it('does not resolve a retired legacy voice while the clone is still being built', async () => {
     // `resolveClonedVoiceConfig` only returns a READY row. A half-built clone is not a voice, and
     // failing the piece over it would be worse than reading it in the voice they also chose.
     const voice = await resolveWorkspaceBrandVoice(
@@ -73,12 +73,12 @@ describe('a cloned brand voice', () => {
         stockVoice: { elevenlabs_voice_id: 'el-liam' },
       }),
     )
-    expect(voice).toEqual({ type: 'elevenlabs', voiceId: 'el-liam' })
+    expect(voice).toBeNull()
   })
 })
 
 describe('a stock brand voice', () => {
-  it('is served to AUDIO too — the half that could never name one before', async () => {
+  it('does not serve a retired legacy voice to audio', async () => {
     const voice = await resolveWorkspaceBrandVoice(
       'ws-1',
       makeClient({
@@ -86,7 +86,7 @@ describe('a stock brand voice', () => {
         stockVoice: { elevenlabs_voice_id: 'el-liam' },
       }),
     )
-    expect(voice).toEqual({ type: 'elevenlabs', voiceId: 'el-liam' })
+    expect(voice).toBeNull()
   })
 
   it('is null when the configured slug names no ACTIVE voice', async () => {
@@ -159,23 +159,23 @@ describe('a stock brand voice, by catalogue', () => {
     expect((client as unknown as { reads: string[] }).reads).not.toContain('video_voices')
   })
 
-  it('serves an ElevenLabs row from the studio catalogue as an ElevenLabs voice', async () => {
+  it('does not resolve an ElevenLabs row from the studio catalogue', async () => {
     const client = makeClient({
       kit: kitWith({ voiceSlug: 'elevenlabs-liam', voiceSource: 'voice_samples' }),
       studioVoice: { voice_id: 'el-voice-1', provider: 'elevenlabs' },
     })
-    expect(await resolveWorkspaceBrandVoice('ws-1', client)).toEqual({ type: 'elevenlabs', voiceId: 'el-voice-1' })
+    expect(await resolveWorkspaceBrandVoice('ws-1', client)).toBeNull()
   })
 
-  it('still resolves a voice stored before the catalogue was recorded', async () => {
+  it('does not query the retired catalogue for an unlabelled stored voice', async () => {
     // The back-compatibility guarantee. No workspace had one at ship time, but a row written the
     // hour before deploy must not lose its voice.
     const client = makeClient({
       kit: kitWith({ voiceSlug: 'liam' }),
       stockVoice: { elevenlabs_voice_id: 'el-liam' },
     })
-    expect(await resolveWorkspaceBrandVoice('ws-1', client)).toEqual({ type: 'elevenlabs', voiceId: 'el-liam' })
-    expect((client as unknown as { reads: string[] }).reads).toContain('video_voices')
+    expect(await resolveWorkspaceBrandVoice('ws-1', client)).toBeNull()
+    expect((client as unknown as { reads: string[] }).reads).not.toContain('video_voices')
     expect((client as unknown as { reads: string[] }).reads).not.toContain('voice_samples')
   })
 

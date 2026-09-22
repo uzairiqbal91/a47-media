@@ -21,6 +21,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { WorkspaceProvider } from '../WorkspaceProvider'
 import { ContentFeed } from '../ContentFeed'
 import { IMAGE_STATUS_MAX_IDS } from '@/lib/content/feed-image-status'
+import { ACTIVE_RUNS_POLL_MS } from '../useActiveRunsPoller'
 
 // `WorkspaceProvider` calls `router.refresh()` to re-read the awaiting-review count from the
 // server (ENG-439 U4/KTD3), so anything rendering the real provider needs a router here.
@@ -319,7 +320,7 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
 
     // Asked at all — the behaviour the age gate made impossible.
-    await vi.advanceTimersByTimeAsync(10_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(statusCalls.length).toBeGreaterThan(0))
 
     // And the operator is TOLD, rather than left with the format name on a grey card.
@@ -349,7 +350,7 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
 
     // Progress is named, not merely spun.
-    await vi.advanceTimersByTimeAsync(10_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(screen.getAllByText(/drawing 2\/5/i).length).toBeGreaterThan(0))
 
     // Twenty minutes in — past both the old age window and its derived poll budget.
@@ -373,11 +374,11 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     renderFeed()
     await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
 
-    await vi.advanceTimersByTimeAsync(10_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(screen.getAllByText(/drawing 0\/5/i).length).toBeGreaterThan(0))
 
     renderStateForAll = { state: 'rendering', renderedSlides: 3, expectedSlides: 5 }
-    await vi.advanceTimersByTimeAsync(10_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(screen.getAllByText(/drawing 3\/5/i).length).toBeGreaterThan(0))
   })
 
@@ -461,7 +462,7 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
 
     // The poll is issued; its response is parked.
-    await vi.advanceTimersByTimeAsync(6_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(statusCalls.length).toBeGreaterThan(0))
     vi.useRealTimers()
 
@@ -510,7 +511,7 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     let release!: () => void
     holdStatusResponse = new Promise<void>((r) => { release = r })
     imagesReady = true
-    await vi.advanceTimersByTimeAsync(6_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(statusCalls.length).toBe(1))
 
     fireEvent.click(screen.getByRole('button', { name: /approve/i }))
@@ -522,7 +523,7 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     // The suppressed card must still be asked about. Before the fix the id left the pending set on
     // that same response and was never queried again.
     const before = statusCalls.length
-    await vi.advanceTimersByTimeAsync(12_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     expect(statusCalls.length).toBeGreaterThan(before)
     expect(statusCalls[statusCalls.length - 1]).toContain('co-carousel')
   })
@@ -543,7 +544,7 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
 
     imagesReady = true
-    await vi.advanceTimersByTimeAsync(6_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(statusCalls.length).toBeGreaterThan(0))
 
     const settled = statusCalls.length
@@ -565,7 +566,7 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     renderFeed()
     await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
 
-    await vi.advanceTimersByTimeAsync(6_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(statusCalls.length).toBe(1))
 
     await vi.advanceTimersByTimeAsync(60_000)
@@ -608,15 +609,15 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
 
     statusHttpStatus = 500
-    await vi.advanceTimersByTimeAsync(6_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(warn).toHaveBeenCalledTimes(1))
 
     statusHttpStatus = 200
-    await vi.advanceTimersByTimeAsync(6_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(statusCalls.length).toBeGreaterThan(1))
 
     statusHttpStatus = 403
-    await vi.advanceTimersByTimeAsync(12_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(warn).toHaveBeenCalledTimes(2))
     expect(warn.mock.calls[1][1]).toBe('HTTP 403')
     warn.mockRestore()
@@ -635,7 +636,7 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     renderFeed()
     await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
 
-    await vi.advanceTimersByTimeAsync(6_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(statusCalls.length).toBeGreaterThan(0))
     const ids = new URLSearchParams(statusCalls[0].split('?')[1]).get('ids')!.split(',')
     expect(ids).toEqual(['co-carousel'])
@@ -660,7 +661,7 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     renderFeed()
     await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
 
-    await vi.advanceTimersByTimeAsync(6_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(statusCalls.length).toBeGreaterThan(0))
     const ids = new URLSearchParams(statusCalls[0].split('?')[1]).get('ids')!.split(',')
     expect(ids.length).toBe(IMAGE_STATUS_MAX_IDS)
@@ -685,12 +686,12 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     renderFeed()
     await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
 
-    await vi.advanceTimersByTimeAsync(6_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(statusCalls.length).toBe(1))
     expect(warn).toHaveBeenCalledTimes(1)
 
     // Still asking. Before the fix the card was retired here and never polled again.
-    await vi.advanceTimersByTimeAsync(12_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     expect(statusCalls.length).toBeGreaterThan(1)
     warn.mockRestore()
   })
@@ -717,7 +718,7 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     renderFeed()
     await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
 
-    await vi.advanceTimersByTimeAsync(6_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(statusCalls.length).toBeGreaterThan(0))
     const ids = new URLSearchParams(statusCalls[0].split('?')[1]).get('ids')!.split(',')
     expect(new Set(ids).size).toBe(IMAGE_STATUS_MAX_IDS)
@@ -740,14 +741,14 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
 
     statusHttpStatus = 500
-    await vi.advanceTimersByTimeAsync(6_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(statusCalls.length).toBe(1))
     expect(toast.error).not.toHaveBeenCalled()
 
     statusHttpStatus = 200
-    await vi.advanceTimersByTimeAsync(6_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     statusHttpStatus = 403
-    await vi.advanceTimersByTimeAsync(12_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
   })
 
@@ -767,7 +768,7 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     renderFeed()
     await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
 
-    await vi.advanceTimersByTimeAsync(60_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS * 6)
     await waitFor(() => expect(statusCalls.length).toBeGreaterThan(5))
     expect(warn).toHaveBeenCalledTimes(1)
     warn.mockRestore()
@@ -788,7 +789,7 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     renderFeed()
     await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
 
-    await vi.advanceTimersByTimeAsync(6_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
   })
 
@@ -807,7 +808,7 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     renderFeed()
     await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
 
-    await vi.advanceTimersByTimeAsync(6_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
     warn.mockRestore()
   })
@@ -855,7 +856,7 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     const { rerender } = renderFeed()
     await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
 
-    await vi.advanceTimersByTimeAsync(6_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(statusCalls.length).toBe(1))
     // Retired: unmentioned means "no such row".
     await vi.advanceTimersByTimeAsync(30_000)
@@ -867,7 +868,7 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     // Back home, and the row is answerable again.
     omitFromReady = []
 
-    await vi.advanceTimersByTimeAsync(12_000)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
     await waitFor(() => expect(statusCalls.length).toBeGreaterThan(1))
   })
 })

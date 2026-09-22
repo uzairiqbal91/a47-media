@@ -5,6 +5,8 @@ import {
   getModelDurationBounds,
   getModelResolutionChoices,
   isValidModelId,
+  isHiddenVideoModel,
+  HIDDEN_VIDEO_MODEL_UNAVAILABLE,
   isModelReadyForSubmission,
   isSeedance2,
   klingMotionCapSeconds,
@@ -55,6 +57,7 @@ export interface NormalizedVideoSubmission {
 export type VideoNormalizationErrorCode =
   | 'invalid_model'
   | 'invalid_prompt'
+  | 'model_hidden'
   | 'model_not_ready'
   | 'prompt_too_long'
   | 'invalid_negative_prompt'
@@ -147,6 +150,7 @@ export function normalizeVideoSubmission(
   const modelConfig = AI_VIDEO_MODELS[model]
   const prompt = draft.prompt?.trim()
   if (!prompt) return invalid('invalid_prompt', 'Prompt is required')
+  if (isHiddenVideoModel(model)) return invalid('model_hidden', HIDDEN_VIDEO_MODEL_UNAVAILABLE)
   if (!isModelReadyForSubmission(model)) return invalid('model_not_ready', 'This video model is not ready for submission')
   if (prompt.length > modelConfig.maxPromptChars) return invalid('prompt_too_long', `Prompt exceeds ${modelConfig.maxPromptChars} characters`)
   if (draft.negativePrompt !== undefined && draft.negativePrompt.length > modelConfig.maxNegativePromptChars) {

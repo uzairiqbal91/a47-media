@@ -30,6 +30,7 @@ vi.mock('@/lib/compliance/regulated', () => ({
 
 import { GET } from './route'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 
 const WS = 'ws-1'
 const CONV_A = '11111111-2222-3333-4444-555555555555'
@@ -90,6 +91,12 @@ function makeQuery(data: unknown[], recorded: RecordedQuery, error: { message: s
     recorded.limit.push(n)
     return q
   }
+  q.is = () => q
+  q.maybeSingle = () => {
+    recorded.awaited = true
+    const row = Array.isArray(data) ? data[0] ?? null : data
+    return Promise.resolve(error ? { data: null, error } : { data: row ?? null, error: null })
+  }
   q.then = (resolve: (v: unknown) => unknown) => {
     recorded.awaited = true
     // PostgREST shape: an errored query resolves { data: null, error } — never rejects.
@@ -103,6 +110,8 @@ function makeActorClient(fixtures: {
   agentTasks?: unknown[]
   publishers?: unknown[]
   contentOutputPosts?: unknown[]
+  compliancePieces?: unknown[]
+  complianceWorkspaceApprovers?: unknown[]
   /** When set, the content_outputs / publishers queries resolve with this postgrest error. */
   contentOutputsError?: { message: string }
   publishersError?: { message: string }
@@ -120,7 +129,11 @@ function makeActorClient(fixtures: {
               ? (fixtures.publishers ?? [])
               : table === 'content_output_posts'
                 ? (fixtures.contentOutputPosts ?? [])
-                : []
+                : table === 'compliance_pieces'
+                  ? (fixtures.compliancePieces ?? [])
+                  : table === 'compliance_workspace_approvers'
+                    ? (fixtures.complianceWorkspaceApprovers ?? [])
+                    : []
       const error =
         table === 'content_outputs'
           ? (fixtures.contentOutputsError ?? null)
@@ -789,5 +802,34 @@ describe('GET /api/content-feed — keyset pagination (ENG-651)', () => {
     expect(body.nextCursor).toBe(
       Buffer.from('2026-07-22T00:00:00Z|11111111-1111-4111-8111-111111111111').toString('base64'),
     )
+  })
+})
+
+describe('GET /api/content-feed — compliance piece join (ENG-147)', () => {
+  it('does not join compliance_pieces on an unregulated workspace', async () => {
+    const { client, queries } = makeActorClient({ contentOutputs: [coItem()] })
+    authorize(client)
+
+    const body = await (await GET(req())).json()
+    expect(queries.some((q) => q.table === 'compliance_pieces')).toBe(false)
+    expect(body.items[0].compliancePieceId).toBeNull()
+    expect(body.canRetract).toBe(false)
+  })
+
+  it('joins the bound piece by content_output_id when the workspace is regulated', async () => {
+    vi.mocked(isRegulatedWorkspace).mockResolvedValueOnce(true)
+    const { client, queries } = makeActorClient({
+      contentOutputs: [coItem({ review_status: 'approved' })],
+      compliancePieces: [{ id: 'cp-1', content_output_id: 'co-1', status: 'published' }],
+      publishers: [{ id: 'staff-b', is_staff: true, display_name: 'Staff', name: 'Staff', avatar_url: null }],
+    })
+    authorize(client)
+
+    const body = await (await GET(req())).json()
+    const pieceQuery = queries.find((q) => q.table === 'compliance_pieces')
+    expect(pieceQuery?.in).toContainEqual(['content_output_id', ['co-1']])
+    expect(body.items[0].compliancePieceId).toBe('cp-1')
+    expect(body.items[0].compliancePieceStatus).toBe('published')
+    expect(body.canRetract).toBe(true)
   })
 })

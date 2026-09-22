@@ -674,7 +674,9 @@ export function compileCarouselReferenceLayouts(
       (candidate) => candidate.id === entry.archetypeId,
     )
     if (!slide || !archetype) return entry
-    const targetSlideClass = profile.referenceKind === 'multi_seed_set'
+    // A seed set's classes are the operator's own (Cover / Content / Ending picked by hand, or a
+    // set's roles — ENG-785); a scraped deck's come from the pixels.
+    const targetSlideClass = profile.referenceKind === 'multi_seed_set' || profile.referenceKind === 'reference_set'
       ? entry.slideClass
       : slide.slideClass ?? entry.slideClass
     if (

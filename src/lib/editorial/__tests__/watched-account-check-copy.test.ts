@@ -87,7 +87,7 @@ describe('watchedAccountInputRefusal', () => {
    * suite exists because the first version of the setup route returned those messages verbatim, so
    * a client who pasted a link to a post would have been told to "use read_image_url".
    */
-  const MODEL_FACING = /read_image_url|watch_video|this tool|say that plainly|research_topic/i
+  const MODEL_FACING = /read_image_url|read_social_post|watch_video|this tool|say that plainly|research_topic/i
 
   it('never shows a client the model-facing wording', () => {
     const inputs = [

@@ -67,6 +67,7 @@ function table(name = 'content_outputs') {
       return builder
     },
     eq: () => builder,
+    is: () => builder,
     order: () => builder,
     limit: () => builder,
     single: async () => {
@@ -96,6 +97,7 @@ vi.mock('@/lib/social/posting-registry', () => ({ getPostablePlatforms: () => []
 vi.mock('@/lib/compliance/regulated', () => ({ isRegulatedWorkspace: vi.fn(async () => false) }))
 
 import { GET } from './route'
+import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 
 const params = Promise.resolve({ id: 'co-1' })
 
@@ -110,6 +112,7 @@ beforeEach(() => {
   absentColumns = []
   selects = []
   vi.restoreAllMocks()
+  vi.mocked(isRegulatedWorkspace).mockResolvedValue(false)
 })
 
 describe('the §15 record travels verbatim', () => {
@@ -316,7 +319,6 @@ describe('the sources line is the gate’s own answer, never a guess', () => {
 
 describe('the payload carries what the panel needs to decide who may act', () => {
   it('reports the workspace regulation flag from the server, not from the request', async () => {
-    const { isRegulatedWorkspace } = await import('@/lib/compliance/regulated')
     vi.mocked(isRegulatedWorkspace).mockResolvedValue(true)
     expect((await payload()).regulated).toBe(true)
   })
