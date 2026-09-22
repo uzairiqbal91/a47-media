@@ -721,6 +721,8 @@ describe('references grouped by source (ENG-481 round 2)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Remove all' }))
     })
     expect(screen.getByText(/3 images in a set will stay\. To remove them, take them out of the set first\./)).toBeInTheDocument()
+    // The confirm lives inside the collapsed row: arming must open it, or the text is invisible.
+    expect((screen.getByTestId('reference-group-uploads') as HTMLDetailsElement).open).toBe(true)
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /^remove$/i }))
     })
