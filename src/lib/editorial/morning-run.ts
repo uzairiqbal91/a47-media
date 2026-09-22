@@ -249,6 +249,7 @@ async function planTheDay(
         thin_reason: thinness.reason,
         feed_health: pack.feedHealth,
         scan_summaries: pack.scanSummaries,
+        jev_shadow: pack.jevShadow,
       },
       cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls },
     })
@@ -279,6 +280,7 @@ async function planTheDay(
         attempts: asked.attempts,
         model_refusals: asked.refusals,
         scan_summaries: pack.scanSummaries,
+        jev_shadow: pack.jevShadow,
       },
       cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts },
     })
@@ -340,6 +342,7 @@ async function planTheDay(
         thin_reason: 'model_declined',
         validator_notes: validated.notes,
         scan_summaries: pack.scanSummaries,
+        jev_shadow: pack.jevShadow,
       },
       cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts },
     })
@@ -407,6 +410,7 @@ async function planTheDay(
       parked: validated.parked.length,
       validator_notes: validated.notes,
       scan_summaries: pack.scanSummaries,
+      jev_shadow: pack.jevShadow,
     },
     cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts },
   })
