@@ -628,7 +628,7 @@ describe('references grouped by source (ENG-481 round 2)', () => {
     uploads: { assetIds: ['up-1'] },
   }
 
-  function mockGroupedFetch() {
+  function mockGroupedFetch(options: { inSets?: number } = {}) {
     const calls: Array<{ url: string; method: string; body?: unknown }> = []
     global.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       const method = init?.method ?? 'GET'
@@ -638,7 +638,7 @@ describe('references grouped by source (ENG-481 round 2)', () => {
         // The dry run and the real removal answer the same numbers — that is the point of asking
         // the same pass twice.
         return new Response(
-          JSON.stringify({ success: true, removed: 2, kept: 1, storageFailures: 0, ...(parsed.dryRun ? { dryRun: true } : {}) }),
+          JSON.stringify({ success: true, removed: 2, kept: 1, inSets: options.inSets ?? 0, storageFailures: 0, ...(parsed.dryRun ? { dryRun: true } : {}) }),
           { status: 200 },
         )
       }
@@ -709,6 +709,31 @@ describe('references grouped by source (ENG-481 round 2)', () => {
       ).toBe(true),
     )
     await waitFor(() => expect(vi.mocked(toast.success)).toHaveBeenCalledWith(expect.stringMatching(/Removed 2 references/)))
+  })
+
+  // ENG-807 — a set slide is never collateral of a bulk removal; the confirm and the toast say
+  // how many stay, and how to remove them on purpose.
+  it('says how many set pictures stay, in the confirm and in the toast — and stays quiet when none do', async () => {
+    mockGroupedFetch({ inSets: 3 })
+    const { unmount } = render(<BrandSources workspaceId={WS} />)
+    await waitFor(() => screen.getByTestId('reference-group-uploads'))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Remove all' }))
+    })
+    expect(screen.getByText(/3 images in a set will stay\. To remove them, take them out of the set first\./)).toBeInTheDocument()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^remove$/i }))
+    })
+    await waitFor(() => expect(vi.mocked(toast.success)).toHaveBeenCalledWith(expect.stringMatching(/3 images in a set stayed/)))
+    unmount()
+
+    mockGroupedFetch()
+    render(<BrandSources workspaceId={WS} />)
+    await waitFor(() => screen.getByTestId('reference-group-uploads'))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Remove all' }))
+    })
+    expect(screen.queryByText(/in a set will stay/)).toBeNull()
   })
 
   it('"Remove all" on the uploads row sends the uploads flag', async () => {

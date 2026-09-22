@@ -213,6 +213,13 @@ function runLabel(r: IngestRun, now = Date.now()): { text: string; tone: 'busy' 
   }
 }
 
+/** ENG-807 — a bulk removal never takes a slide that sits in a set; the confirm and toast say so. */
+function inSetsNote(inSets: number, verb: 'will stay' | 'stayed'): string {
+  if (inSets <= 0) return ''
+  const them = inSets === 1 ? 'it' : 'them'
+  return ` ${inSets} image${inSets === 1 ? '' : 's'} in a set ${verb}. To remove ${them}, take ${them} out of the set first.`
+}
+
 export function BrandSources({ workspaceId }: { workspaceId: string }) {
   const [sourceType, setSourceType] = useState<'instagram' | 'instagram_post' | 'website'>('instagram')
   const [sourceRef, setSourceRef] = useState('')
@@ -225,7 +232,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   const [confirmingSourceKey, setConfirmingSourceKey] = useState<string | null>(null)
   const [removingSourceKey, setRemovingSourceKey] = useState<string | null>(null)
   /** What the SERVER says this removal would take, asked when the confirm is armed. */
-  const [confirmCounts, setConfirmCounts] = useState<{ removed: number; kept: number } | null>(null)
+  const [confirmCounts, setConfirmCounts] = useState<{ removed: number; kept: number; inSets: number } | null>(null)
   const [armingSourceKey, setArmingSourceKey] = useState<string | null>(null)
   const [carousels, setCarousels] = useState<CarouselGroup[]>([])
   // ENG-786 — reference SETS (ENG-785): named, ordered, with roles. Every edit answers with the
@@ -1008,9 +1015,9 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
             : { source: { sourceType: group.sourceType, sourceRef: group.sourceRef }, dryRun: true },
         ),
       })
-      const data = (await res.json().catch(() => ({}))) as { error?: string; removed?: number; kept?: number }
+      const data = (await res.json().catch(() => ({}))) as { error?: string; removed?: number; kept?: number; inSets?: number }
       if (!res.ok) throw new Error(data.error || 'Could not read the source')
-      setConfirmCounts({ removed: data.removed ?? 0, kept: data.kept ?? 0 })
+      setConfirmCounts({ removed: data.removed ?? 0, kept: data.kept ?? 0, inSets: data.inSets ?? 0 })
       setConfirmingSourceKey(key)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Could not read the source')
@@ -1038,9 +1045,10 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         error?: string
         removed?: number
         kept?: number
+        inSets?: number
       }
       if (!res.ok) throw new Error(data.error || 'Could not remove the source')
-      const kept = data.kept ? ` ${data.kept} shared with another source stayed.` : ''
+      const kept = `${data.kept ? ` ${data.kept} shared with another source stayed.` : ''}${inSetsNote(data.inSets ?? 0, 'stayed')}`
       // The references are gone the moment this answers; the image files are deleted just after,
       // and anything left behind is swept within ten minutes (ENG-710). Nothing to warn about.
       toast.success(`Removed ${data.removed ?? 0} reference${data.removed === 1 ? '' : 's'}.${kept}`)
@@ -1337,6 +1345,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
               {confirmCounts?.kept
                 ? ` ${confirmCounts.kept} image${confirmCounts.kept === 1 ? '' : 's'} shared with another source will stay.`
                 : ''}
+              {inSetsNote(confirmCounts?.inSets ?? 0, 'will stay')}
               {group.kind === 'source' && group.source?.sourceType === 'website'
                 ? ' Colours and typefaces already read from it stay until you re-read another source.'
                 : ''}

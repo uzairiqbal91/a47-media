@@ -744,10 +744,14 @@ export async function DELETE(
   }
 }
 
+/**
+ * `kept` = shared with a surviving source (or an upload a scrape reused). `inSets` = would have
+ * gone, but the picture is a slide in a reference set (ENG-807), so it stays.
+ */
 type RemovalOutcome =
-  | { removed: number; kept: number; dryRun: true }
+  | { removed: number; kept: number; inSets: number; dryRun: true }
   /** The rows are gone; these objects are still in the bucket and are deleted after the response. */
-  | { removed: number; kept: number; storagePaths: string[] }
+  | { removed: number; kept: number; inSets: number; storagePaths: string[] }
   | { error: string; status: number }
 
 /**
@@ -820,6 +824,33 @@ async function removeStorageObjects(client: SupabaseClient, storagePaths: string
 const BULK_REMOVABLE_KINDS_FILTER = 'logo'
 
 /**
+ * ENG-807 — which of `assetIds` are slides in a reference set. A bulk removal never takes them.
+ *
+ * `brand_kit_reference_set_items.asset_id` is ON DELETE CASCADE, so deleting the picture's row
+ * silently takes the slide out of a set the person built by hand — and since ENG-786 uploading
+ * several files at once MAKES a set, so "Remove all" under "Uploaded by you" emptied every upload
+ * set. Deleting the set, or one slide with its own bin, is how a set picture goes. `assetIds` are
+ * already scoped to the workspace by the caller's read. Returns null when the read fails: a
+ * removal that cannot tell what is in a set must not guess.
+ */
+async function loadSetMemberIds(client: SupabaseClient, assetIds: string[]): Promise<Set<string> | null> {
+  const members = new Set<string>()
+  // Chunked: every id goes into the query string.
+  for (let i = 0; i < assetIds.length; i += 100) {
+    const { data, error } = await client
+      .from('brand_kit_reference_set_items')
+      .select('asset_id')
+      .in('asset_id', assetIds.slice(i, i + 100))
+    if (error) {
+      console.error('[brand-kit/assets] could not read set membership; removing nothing:', error.message)
+      return null
+    }
+    for (const row of (data ?? []) as Array<{ asset_id: string }>) members.add(row.asset_id)
+  }
+  return members
+}
+
+/**
  * Remove one source — every run of (type, ref) — and what it alone brought in.
  *
  * Order matters, and it is the reverse of what reads well: prune the selection FIRST (a failure
@@ -877,7 +908,7 @@ async function removeSource(
     occurrencesByAsset.set(row.asset_id, set)
   }
 
-  const toDelete: Array<{ id: string; storage_path: string }> = []
+  const wouldDelete: Array<{ id: string; storage_path: string; ingest_run_id: string | null }> = []
   const toRepoint: Array<{ id: string; runId: string }> = []
   let kept = 0
   for (const asset of assets) {
@@ -894,11 +925,22 @@ async function removeSource(
       }
       continue
     }
-    toDelete.push({ id: asset.id, storage_path: asset.storage_path })
+    wouldDelete.push(asset)
   }
 
+  const setMembers = await loadSetMemberIds(client, wouldDelete.map((a) => a.id))
+  if (!setMembers) return { error: 'Failed to read the references', status: 500 }
+  const toDelete = wouldDelete.filter((a) => !setMembers.has(a.id))
+  const inSets = wouldDelete.filter((a) => setMembers.has(a.id))
+  // A set picture that stays keeps the run it hangs from: `ingest_run_id` is ON DELETE SET NULL
+  // and NULL reads as "uploaded", so dropping that run would relabel a scraped slide an upload.
+  // The source therefore stays on the screen, showing only what its sets still use.
+  const runsKeptForSets = new Set(
+    inSets.map((a) => a.ingest_run_id).filter((runId): runId is string => runId !== null && removedRunIds.has(runId)),
+  )
+
   if (options.dryRun) {
-    return { removed: toDelete.length, kept, dryRun: true }
+    return { removed: toDelete.length, kept, inSets: inSets.length, dryRun: true }
   }
 
   const priorIdentity = await dropStyleReferences(
@@ -950,16 +992,19 @@ async function removeSource(
     return { error: 'Removed the references, but the source could not be cleared. Reload and try again.', status: 500 }
   }
 
-  const { error: runDeleteError } = await client
-    .from('brand_kit_ingest_runs')
-    .delete()
-    .eq('client_workspace_id', workspaceId)
-    .in('id', Array.from(removedRunIds))
-  if (runDeleteError) {
-    console.error('[brand-kit/assets] run rows could not be removed (references already gone):', runDeleteError.message)
+  const runsToDelete = Array.from(removedRunIds).filter((runId) => !runsKeptForSets.has(runId))
+  if (runsToDelete.length > 0) {
+    const { error: runDeleteError } = await client
+      .from('brand_kit_ingest_runs')
+      .delete()
+      .eq('client_workspace_id', workspaceId)
+      .in('id', runsToDelete)
+    if (runDeleteError) {
+      console.error('[brand-kit/assets] run rows could not be removed (references already gone):', runDeleteError.message)
+    }
   }
 
-  return { removed: toDelete.length, kept, storagePaths: toDelete.map((a) => a.storage_path) }
+  return { removed: toDelete.length, kept, inSets: inSets.length, storagePaths: toDelete.map((a) => a.storage_path) }
 }
 
 /**
@@ -985,7 +1030,9 @@ async function removeUploads(
     .is('ingest_run_id', null)
   if (error) return { error: 'Failed to read the uploads', status: 500 }
   const candidates = (rows ?? []) as Array<{ id: string; storage_path: string }>
-  if (candidates.length === 0) return options.dryRun ? { removed: 0, kept: 0, dryRun: true } : { removed: 0, kept: 0, storagePaths: [] }
+  if (candidates.length === 0) {
+    return options.dryRun ? { removed: 0, kept: 0, inSets: 0, dryRun: true } : { removed: 0, kept: 0, inSets: 0, storagePaths: [] }
+  }
 
   const { data: occurrenceRows, error: occurrenceError } = await client
     .from('brand_kit_asset_sources')
@@ -995,13 +1042,17 @@ async function removeUploads(
   const shared = new Set(
     ((occurrenceRows ?? []) as Array<{ asset_id: string }>).map((row) => row.asset_id),
   )
-  const uploads = candidates.filter((a) => !shared.has(a.id))
-  const kept = candidates.length - uploads.length
+  const unshared = candidates.filter((a) => !shared.has(a.id))
+  const kept = candidates.length - unshared.length
+  const setMembers = await loadSetMemberIds(client, unshared.map((a) => a.id))
+  if (!setMembers) return { error: 'Failed to read the uploads', status: 500 }
+  const uploads = unshared.filter((a) => !setMembers.has(a.id))
+  const inSets = unshared.length - uploads.length
 
   if (options.dryRun) {
-    return { removed: uploads.length, kept, dryRun: true }
+    return { removed: uploads.length, kept, inSets, dryRun: true }
   }
-  if (uploads.length === 0) return { removed: 0, kept, storagePaths: [] }
+  if (uploads.length === 0) return { removed: 0, kept, inSets, storagePaths: [] }
 
   const priorIdentity = await dropStyleReferences(client, workspaceId, uploads.map((a) => a.id))
   const { error: deleteError } = await client
@@ -1015,7 +1066,7 @@ async function removeUploads(
   }
 
   // Storage objects go after the response — see `respondAfterRemoval`.
-  return { removed: uploads.length, kept, storagePaths: uploads.map((a) => a.storage_path) }
+  return { removed: uploads.length, kept, inSets, storagePaths: uploads.map((a) => a.storage_path) }
 }
 
 /**
