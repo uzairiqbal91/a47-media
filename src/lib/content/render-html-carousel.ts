@@ -181,6 +181,8 @@ export interface CarouselContentStageRecord extends CarouselContentStagePlan {
   skippedOutOfTime: number
   /** Wall time the stage spent drawing (and checking) pictures. */
   elapsedMs: number
+  /** ENG-806 — each picture's own wall time, in the order the stage was given them. */
+  pictureMs?: number[]
 }
 
 export interface RenderHtmlCarouselResult {
@@ -1673,7 +1675,9 @@ export async function loadHtmlCarouselContext(
     deadlineAt: options.deadlineAt,
   })
   const stageStartedAt = Date.now()
-  const aiAssets = await mapWithConcurrency(unresolvedSlides, assetConcurrency, async (slide) => {
+  const pictureMs = new Array<number>(unresolvedSlides.length).fill(0)
+  const aiAssets = await mapWithConcurrency(unresolvedSlides, assetConcurrency, async (slide, pictureIndex) => {
+    const pictureStartedAt = Date.now()
     const requirement = requirementByPosition.get(slide.position)
     const fallbackReason = unresolvedCarouselPhotoReason({
       matcherStatus: imageMatch.status,
@@ -1709,6 +1713,8 @@ export async function loadHtmlCarouselContext(
       fallbackModels: options.contentAssetFallbackModels,
       budgetMs: stagePlan.perPictureBudgetMs,
       stageDeadlineAt: stagePlan.stageDeadlineAt,
+    }).finally(() => {
+      pictureMs[pictureIndex] = Date.now() - pictureStartedAt
     })
   })
   const contentStage: CarouselContentStageRecord | undefined = unresolvedSlides.length
@@ -1717,6 +1723,7 @@ export async function loadHtmlCarouselContext(
         pictures: unresolvedSlides.length,
         skippedOutOfTime: aiAssets.filter((asset) => asset.asset.reasonCodes?.includes('content_picture_out_of_time')).length,
         elapsedMs: Date.now() - stageStartedAt,
+        pictureMs,
       }
     : undefined
   const aiAssetsByPosition = new Map(unresolvedSlides.map((slide, index) => [
