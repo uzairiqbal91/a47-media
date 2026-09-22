@@ -65,6 +65,9 @@ function blockedLine(): Record<string, unknown> | undefined {
 beforeEach(() => {
   judgeMock.mockReset()
   delete process.env.CLAIM_CHECK_ENABLED
+  // The non-gating shadow judge runs only when this key is present; without it the shadow is a
+  // `no_key` no-op and the KTD15 no-fetch assertion below stays about the primary path.
+  delete process.env.TYPESAFE_API_KEY
   // Any real fetch during the claim check is a bug — KTD15 forbids a re-fetch on the publish path.
   fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => {
     throw new Error('no outbound fetch is allowed during the claim check')
@@ -174,6 +177,30 @@ describe('checkClaims', () => {
     judgeMock.mockResolvedValue(SUPPORTED)
     await checkClaims({ body: 'body', sources: NYPOST_SOURCES, contentClass: 'factual' })
     expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('the shadow judge cannot change the verdict: a shadow that blocks, or throws, leaves a supported piece ok', async () => {
+    // With a key present the shadow DOES call out — and this file's fetch spy throws on contact. That
+    // is the worst case for the shadow (transport failure) and it must be invisible to the gate.
+    process.env.TYPESAFE_API_KEY = 'test-key'
+    judgeMock.mockResolvedValue(SUPPORTED)
+    const r = await checkClaims({ body: 'The rate was held at 3.5% [NY Post].', sources: NYPOST_SOURCES, contentClass: 'factual', outputId: 'out-9' })
+    expect(r.ok).toBe(true)
+    expect(r.reason).toBeUndefined()
+    const calls = warnSpy.mock.calls as unknown as unknown[][]
+    const compared = calls.find((c) => c[0] === '[claim-check-shadow] compared')?.[1] as Record<string, unknown> | undefined
+    expect(compared).toMatchObject({ outputId: 'out-9', primaryVerdict: 'supported', primaryBlocked: false, shadowRan: false, shadowReason: 'error' })
+    // The comparison line carries no body or excerpt text (R7).
+    expect(JSON.stringify(compared)).not.toMatch(/NY Post|hospital|rate was held/)
+  })
+
+  it('logs a comparison line on the blocked path too, with the primary verdict', async () => {
+    judgeMock.mockResolvedValue(UNSUPPORTED)
+    const r = await checkClaims({ body: 'body', sources: NYPOST_SOURCES, contentClass: 'factual' })
+    expect(r.ok).toBe(false)
+    const calls = warnSpy.mock.calls as unknown as unknown[][]
+    const compared = calls.find((c) => c[0] === '[claim-check-shadow] compared')?.[1] as Record<string, unknown> | undefined
+    expect(compared).toMatchObject({ primaryVerdict: 'unsupported', primaryBlocked: true, primaryJudgeFailed: false, shadowRan: false, shadowReason: 'no_key' })
   })
 
   it('puts excerpts+outlet in the UNTRUSTED slot, the body in the WRAPPED checkedText slot (NOT the question), and marks outlets meaningful', async () => {

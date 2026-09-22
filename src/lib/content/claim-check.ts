@@ -37,6 +37,7 @@
  */
 
 import { judgeGrounded, MAX_MULTI_SOURCE_BODY_LENGTH, type VerdictSchema } from '@/lib/ai/grounded-judge'
+import { logShadowComparison, runClaimCheckShadow, type ShadowEntry } from './claim-check-shadow'
 import { normalizeSources, type Source } from './sources'
 import type { ContentClass } from './content-class'
 import {
@@ -183,6 +184,12 @@ export interface VerifiedSet {
   trimmed: boolean
   /** True when at least one INCLUDED source carries post-fix evidence (`excerpt_v >= 2`). */
   hasPostFixEvidence: boolean
+  /**
+   * The same post-budget entries as `text`, structured — what the shadow judge reads as JSON
+   * (`claim-check-shadow.ts`). Identical outlet labels and identical trimmed excerpts, so the two
+   * judges see byte-equal evidence and a disagreement is about judgment, not input.
+   */
+  entries: ShadowEntry[]
 }
 
 /**
@@ -306,7 +313,7 @@ export function buildVerifiedSet(sources: Source[], budget: number): VerifiedSet
     })
   })
   if (entries.length === 0) {
-    return { text: '', count: 0, excerptChars: [], trimmed: false, hasPostFixEvidence: false }
+    return { text: '', count: 0, excerptChars: [], trimmed: false, hasPostFixEvidence: false, entries: [] }
   }
 
   const framing = entries.map((e) => entryFraming(e.citationIndex, e.outlet))
@@ -332,11 +339,13 @@ export function buildVerifiedSet(sources: Source[], budget: number): VerifiedSet
   let trimmed = false
   const parts: string[] = []
   const excerptChars: number[] = []
+  const structured: ShadowEntry[] = []
   entries.forEach((e, i) => {
     const included = e.excerpt.slice(0, allowance[i])
     if (included.length < e.excerpt.length) trimmed = true
     excerptChars.push(included.length)
     parts.push(framing[i] + included)
+    structured.push({ outlet: e.outlet, excerpt: included })
   })
 
   return {
@@ -345,6 +354,7 @@ export function buildVerifiedSet(sources: Source[], budget: number): VerifiedSet
     excerptChars,
     trimmed,
     hasPostFixEvidence: entries.some((e) => e.version >= MIN_EXCERPT_VERSION),
+    entries: structured,
   }
 }
 
@@ -489,6 +499,22 @@ export async function checkClaims(args: CheckClaimsArgs): Promise<ClaimCheckResu
     return { ok: true }
   }
 
+  // SHADOW judge (non-gating) — started here so it runs in parallel with the primary call and is
+  // settled by `withShadow` below at every post-judge exit. It never rejects (`runClaimCheckShadow`
+  // contains every failure), so it cannot turn a verdict into a throw; and it is awaited only after
+  // the primary verdict exists, so it cannot change one. See `claim-check-shadow.ts`.
+  const shadow = runClaimCheckShadow({ body, entries: set.entries, outputId: args.outputId })
+  const withShadow = async (result: ClaimCheckResult): Promise<ClaimCheckResult> => {
+    logShadowComparison({
+      outputId: args.outputId,
+      primaryVerdict: result.diagnostics?.verdict ?? CLAIM_VERDICT_SCHEMA.closedVerdict,
+      primaryBlocked: !result.ok,
+      primaryJudgeFailed: result.diagnostics?.judgeFailed ?? true,
+      shadow: await shadow,
+    })
+    return result
+  }
+
   let verdict: Awaited<ReturnType<typeof runJudgeTrials>>
   try {
     verdict = await runJudgeTrials(config, {
@@ -511,7 +537,7 @@ export async function checkClaims(args: CheckClaimsArgs): Promise<ClaimCheckResu
       score: CLAIM_VERDICT_SCHEMA.closedScore,
       judgeFailed: true,
     })
-    return {
+    return withShadow({
       ok: false,
       reason: BLOCKED_JUDGE_FAILED_REASON,
       overridable: false,
@@ -522,7 +548,7 @@ export async function checkClaims(args: CheckClaimsArgs): Promise<ClaimCheckResu
         judgeFailed: true,
         trialVerdicts: [],
       },
-    }
+    })
   }
 
   const diagnostics: ClaimCheckDiagnostics = {
@@ -543,7 +569,7 @@ export async function checkClaims(args: CheckClaimsArgs): Promise<ClaimCheckResu
       score: verdict.score,
       judgeFailed: true,
     })
-    return { ok: false, reason: BLOCKED_JUDGE_FAILED_REASON, overridable: false, diagnostics }
+    return withShadow({ ok: false, reason: BLOCKED_JUDGE_FAILED_REASON, overridable: false, diagnostics })
   }
 
   // `unclear` is adverse UNLESS the configuration says otherwise (ENG-171 lever 2). The shipped
@@ -578,8 +604,8 @@ export async function checkClaims(args: CheckClaimsArgs): Promise<ClaimCheckResu
     // OVERRIDABLE (KTD8): the judge ran and returned an adverse verdict. A human may acknowledge
     // this one. Contrast the judge-failure branch above, which stays a hard stop — presenting
     // "publish anyway?" on an outage would invite an operator to wave through an unjudged piece.
-    return { ok: false, reason: BLOCKED_UNSUPPORTED_REASON, overridable: true, diagnostics }
+    return withShadow({ ok: false, reason: BLOCKED_UNSUPPORTED_REASON, overridable: true, diagnostics })
   }
 
-  return { ok: true, diagnostics }
+  return withShadow({ ok: true, diagnostics })
 }
