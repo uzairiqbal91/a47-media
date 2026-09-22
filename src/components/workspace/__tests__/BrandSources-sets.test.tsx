@@ -223,10 +223,11 @@ describe('making sets', () => {
     await waitFor(() => expect(calls.filter((c) => c.method === 'POST' && c.url.endsWith('/brand-kit/assets'))).toHaveLength(2))
     const made = calls.find((c) => c.method === 'POST' && c.url.endsWith('/reference-sets'))
     expect(made?.body).toEqual({ asset_ids: [], name: expect.stringMatching(/^Upload \d{1,2} [A-Z][a-z]{2}$/) })
+    const setName = (made?.body as { name: string }).name
     for (const upload of calls.filter((c) => c.method === 'POST' && c.url.endsWith('/brand-kit/assets'))) {
       expect(upload.form?.get('set_id')).toBe('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')
     }
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('Uploaded 2 slides into the set "Upload 22 Sep"')))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringContaining(`Uploaded 2 slides into the set "${setName}"`)))
 
     calls.length = 0
     fireEvent.change(input, { target: { files: [files[0]] } })

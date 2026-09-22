@@ -15,6 +15,8 @@ const AUTO_MODEL_PRIORITY = [
   'seedream',
   'seedream-pro',
   'gpt-image-2',
+  'gpt-image-2.5-flare',
+  'gpt-image-2.5-sunburst',
   'nano-banana-flash',
   'nano-banana-pro',
 ] as const satisfies readonly ImageModelId[]
@@ -74,13 +76,13 @@ export const AUTO_IMAGE_INTENT_LABELS: Record<AutoImageIntent, string> = {
 }
 
 const AUTO_MODEL_RANKINGS: Record<AutoImageIntent, readonly ImageModelId[]> = {
-  new_image: ['nano-banana-flash', 'seedream', 'gpt-image-2', 'nano-banana-pro', 'seedream-pro'],
-  reference_edit: ['seedream-pro', 'gpt-image-2', 'nano-banana-pro', 'nano-banana-flash', 'seedream'],
-  precise_composition: ['seedream-pro', 'nano-banana-pro', 'gpt-image-2', 'nano-banana-flash', 'seedream'],
-  text_layout: ['nano-banana-pro', 'gpt-image-2', 'nano-banana-flash', 'seedream-pro', 'seedream'],
-  product_brand: ['nano-banana-pro', 'seedream-pro', 'gpt-image-2', 'nano-banana-flash', 'seedream'],
-  character_consistency: ['nano-banana-pro', 'nano-banana-flash', 'seedream-pro', 'gpt-image-2', 'seedream'],
-  fast_draft: ['nano-banana-flash', 'seedream', 'gpt-image-2', 'nano-banana-pro', 'seedream-pro'],
+  new_image: ['nano-banana-flash', 'seedream', 'gpt-image-2', 'nano-banana-pro', 'seedream-pro', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
+  reference_edit: ['seedream-pro', 'gpt-image-2', 'nano-banana-pro', 'nano-banana-flash', 'seedream', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
+  precise_composition: ['seedream-pro', 'nano-banana-pro', 'gpt-image-2', 'nano-banana-flash', 'seedream', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
+  text_layout: ['nano-banana-pro', 'gpt-image-2', 'nano-banana-flash', 'seedream-pro', 'seedream', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
+  product_brand: ['nano-banana-pro', 'seedream-pro', 'gpt-image-2', 'nano-banana-flash', 'seedream', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
+  character_consistency: ['nano-banana-pro', 'nano-banana-flash', 'seedream-pro', 'gpt-image-2', 'seedream', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
+  fast_draft: ['nano-banana-flash', 'seedream', 'gpt-image-2', 'nano-banana-pro', 'seedream-pro', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
 }
 
 export interface AutoImagePlan {

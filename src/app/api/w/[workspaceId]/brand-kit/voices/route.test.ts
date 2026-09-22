@@ -150,11 +150,13 @@ describe('what comes back', () => {
     expect(body.clones[0].name).toBe('Amna')
   })
 
-  it('offers the studio catalogue, minus the provider the audio pipeline cannot render', async () => {
-    // ILMU is excluded at the source: `getProvider` and `getProviderName` both throw for it, so
-    // offering one would be offering a voice that fails at generation time.
+  it('offers the studio catalogue the audio pipeline can render', async () => {
+    // DashScope is the live catalogue. ILMU and ElevenLabs are not offered: the pipeline cannot
+    // render them, and the retired `video_voices` table is not read.
     await call()
-    expect(filters).toContainEqual(['voice_samples', 'provider', 'ilmu'])
+    expect(filters).toContainEqual(['voice_samples', 'provider', 'dashscope'])
+    expect(filters).not.toContainEqual(['voice_samples', 'provider', 'ilmu'])
+    expect(filters).not.toContainEqual(['voice_samples', 'provider', 'elevenlabs'])
     expect(filters.map(([table]) => table)).not.toContain('video_voices')
   })
 
@@ -207,10 +209,11 @@ describe('which voice is in force', () => {
     expect(body.brandVoice).toEqual({ kind: 'clone', id: 'clone-1' })
   })
 
-  it('reports a voice stored before the catalogue was recorded as the legacy one', async () => {
+  it('reports nothing for a slug stored before the catalogue recorded a source', async () => {
+    // A bare `voiceSlug` with no `voiceSource` is not a live voice. The retired `video_voices`
+    // catalogue is not reconstructed from it.
     kitRow = { cloned_voice_id: null, video_config: { voiceSlug: 'liam' } }
-    expect((await (await call()).json()).brandVoice)
-      .toEqual({ kind: 'stock', slug: 'liam', source: 'video_voices' })
+    expect((await (await call()).json()).brandVoice).toBeNull()
   })
 
   it('reports nothing chosen when neither is set', async () => {

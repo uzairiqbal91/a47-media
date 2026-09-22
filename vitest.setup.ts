@@ -1,5 +1,19 @@
 import '@testing-library/jest-dom';
 
+// jsdom's Blob has no `stream()`. Node's undici `Response` reads `body.stream()`, so
+// `new Response(new Blob(...))` throws before upload tests can see the request.
+if (typeof Blob !== 'undefined' && typeof Blob.prototype.stream !== 'function') {
+  Blob.prototype.stream = function stream(this: Blob) {
+    const blob = this;
+    return new ReadableStream({
+      async start(controller) {
+        controller.enqueue(new Uint8Array(await blob.arrayBuffer()));
+        controller.close();
+      },
+    });
+  };
+}
+
 // jsdom doesn't implement these browser APIs. Framer Motion (useInView / useScroll)
 // and matchMedia-based hooks (useReducedMotion) need them present in component tests.
 if (typeof window !== 'undefined') {

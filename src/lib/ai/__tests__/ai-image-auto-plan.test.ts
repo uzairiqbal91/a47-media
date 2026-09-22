@@ -20,6 +20,8 @@ const allAvailable: ImageModelAvailability = {
   seedream: true,
   'seedream-pro': true,
   'gpt-image-2': true,
+  'gpt-image-2.5-flare': true,
+  'gpt-image-2.5-sunburst': true,
   'nano-banana-flash': true,
   'nano-banana-pro': true,
 }
@@ -46,6 +48,8 @@ describe('AI image Auto plan policy', () => {
       'seedream',
       'seedream-pro',
       'gpt-image-2',
+      'gpt-image-2.5-flare',
+      'gpt-image-2.5-sunburst',
       'nano-banana-flash',
       'nano-banana-pro',
     ])
@@ -96,6 +100,8 @@ describe('AI image Auto plan policy', () => {
 
     expect(candidates.map(candidate => candidate.model)).toEqual([
       'gpt-image-2',
+      'gpt-image-2.5-flare',
+      'gpt-image-2.5-sunburst',
       'nano-banana-flash',
       'nano-banana-pro',
     ])

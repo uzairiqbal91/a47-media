@@ -332,8 +332,9 @@ describe('POST workspace brand-kit — the studio catalogue arm', () => {
     const res = await POST(req({ narration_voice: { slug: 'cherry', source: 'voice_samples' } }), { params })
 
     expect(res.status).toBe(200)
-    expect(admittedProviders).toEqual(expect.arrayContaining(['dashscope', 'elevenlabs']))
+    expect(admittedProviders).toEqual(['dashscope'])
     expect(admittedProviders).not.toContain('ilmu')
+    expect(admittedProviders).not.toContain('elevenlabs')
     expect(captured.update!.video_config).toMatchObject({ voiceSlug: 'cherry', voiceSource: 'voice_samples' })
   })
 

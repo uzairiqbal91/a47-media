@@ -86,8 +86,9 @@ describe('Auto studio integration', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     await userEvent.click(screen.getByRole('button', { name: 'Create video' }))
     expect(screen.getByRole('textbox', { name: 'Prompt' })).toHaveValue('')
-    await userEvent.click(screen.getByRole('button', { name: 'Choose model' }))
-    expect(JSON.parse(screen.getByTestId('manual-prefill').textContent!)).toEqual({ prompt: '' })
+    await userEvent.click(screen.getByRole('button', { name: 'Choose video model' }))
+    await userEvent.click(screen.getByRole('option', { name: /Seedance 2\.5/i }))
+    expect(JSON.parse(screen.getByTestId('manual-prefill').textContent!)).toEqual({ prompt: '', model: 'seedance-2-5' })
   })
 
   it.each([false, true])('switches a gallery retry to Manual before opening the form (phone=%s)', async isPhone => {
@@ -96,7 +97,6 @@ describe('Auto studio integration', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Open video: A newsroom at dawn' }))
     await userEvent.click(await screen.findByRole('button', { name: 'Refine video' }))
     await waitFor(() => expect(screen.getByTestId('manual-prefill')).toHaveTextContent('A newsroom at dawn'))
-    expect(screen.getByRole('button', { name: 'Choose model' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.queryByRole('region', { name: 'Automatic video generator' })).not.toBeInTheDocument()
     if (isPhone) expect(screen.getByRole('dialog', { name: 'New video' })).toBeInTheDocument()
   })
@@ -115,7 +115,7 @@ describe('Auto studio integration', () => {
       expect(screen.queryByRole('region', { name: 'Automatic video generator' })).not.toBeInTheDocument()
       await userEvent.click(screen.getByRole('button', { name: 'Create video' }))
     }
-    expect(screen.getAllByRole('group', { name: 'Video creation mode' })).toHaveLength(1)
+    expect(screen.queryByRole('group', { name: 'Video creation mode' })).not.toBeInTheDocument()
     expect(screen.getAllByRole('region', { name: 'Automatic video generator' })).toHaveLength(1)
     expect(screen.queryByRole('button', { name: 'Generate' })).not.toBeInTheDocument()
     fireEvent.change(screen.getByRole('textbox', { name: 'Prompt' }), { target: { value: 'A forest at dawn' } })
@@ -124,7 +124,6 @@ describe('Auto studio integration', () => {
     const post = fetch.mock.calls.find(([url, init]) => url === '/api/ai-videos' && init?.method === 'POST')!
     expect(JSON.parse(post[1].body)).toEqual({ autoPlan, autoInputs: { prompt: 'A forest at dawn', references: [] } })
     expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
-    expect(screen.getByRole('button', { name: 'Choose model' })).toBeDisabled()
     await act(async () => { acknowledge({ ok: true, status: 200, json: async () => ({ ids: ['auto-video'] }) }) })
     await waitFor(() => expect(document.querySelectorAll('[data-processing]')).toHaveLength(1))
     if (isPhone) await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())

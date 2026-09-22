@@ -57,6 +57,9 @@ export interface ParsedOpenRouterUsage {
 }
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+/** Token counts are non-negative integers. A negative or fractional total is not a count. */
+const tokenCount = (v: unknown): number | null =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null
 
 /** Read OpenRouter's `usage` object (chat, embeddings and images all use the same shape). */
 export function parseOpenRouterUsage(raw: unknown): ParsedOpenRouterUsage | null {
@@ -65,11 +68,11 @@ export function parseOpenRouterUsage(raw: unknown): ParsedOpenRouterUsage | null
   const promptDetails = (u.prompt_tokens_details ?? null) as Record<string, unknown> | null
   const completionDetails = (u.completion_tokens_details ?? null) as Record<string, unknown> | null
   return {
-    promptTokens: num(u.prompt_tokens),
-    completionTokens: num(u.completion_tokens),
-    totalTokens: num(u.total_tokens),
-    reasoningTokens: num(completionDetails?.reasoning_tokens),
-    cachedTokens: num(promptDetails?.cached_tokens),
+    promptTokens: tokenCount(u.prompt_tokens),
+    completionTokens: tokenCount(u.completion_tokens),
+    totalTokens: tokenCount(u.total_tokens),
+    reasoningTokens: tokenCount(completionDetails?.reasoning_tokens),
+    cachedTokens: tokenCount(promptDetails?.cached_tokens),
     costUsd: num(u.cost),
   }
 }
