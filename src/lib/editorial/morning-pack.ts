@@ -2,6 +2,7 @@ import type { EditorialRoutineRow } from '@/types/database'
 import type { BrandAudience } from './brand-audience'
 import type { UnreportedStory } from './social-origin'
 import type { HeadStart, ResolvedLead } from './watched-story-leads'
+import type { JevShadowReport } from './watched-story-jev'
 
 import { z } from 'zod'
 
@@ -330,6 +331,12 @@ export interface MorningPack {
    * `vendor_calls` was wrong in one direction or the other every morning.
    */
   vendorCalls: number
+  /**
+   * ENG-796 — what Jev would have said about the watch-list stories, beside what the OpenRouter
+   * judges did say. Diagnostic only: the run persists it and nothing reads it back. Absent when
+   * the watch-list step did not run.
+   */
+  jevShadow?: JevShadowReport
 }
 
 /**
