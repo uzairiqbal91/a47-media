@@ -47,8 +47,8 @@ describe('LogoPlacementControl', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Bottom left' })).toHaveAttribute('aria-pressed', 'true'))
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Small' })) })
     expect(posts.at(-1)).toEqual({ logo_placement: { position: 'bottom-left', size: 'small' } })
-    await waitFor(() => expect(screen.getByText(/puts the logo bottom-left corner, small/)).toBeInTheDocument())
-    expect(vi.mocked(toast.success)).toHaveBeenCalledWith(expect.stringMatching(/bottom-left corner, small/))
+    await waitFor(() => expect(screen.getByText(/puts the logo in the bottom-left corner, small/)).toBeInTheDocument())
+    expect(vi.mocked(toast.success)).toHaveBeenCalledWith(expect.stringMatching(/put the logo in the bottom-left corner, small/))
   })
 
   it('"Follow the style" clears a stored setting', async () => {
