@@ -127,6 +127,8 @@ export interface CarouselRenderTheme {
   brandMarkUrl?: string
   /** Durable private-storage identity used by server-side exports after signed display URLs expire. */
   brandMarkStoragePath?: string
+  /** ENG-803 — the brand's own logo position and size; when set it wins over the reference's slot. */
+  logoPlacement?: LogoPlacement | null
 }
 
 export interface CarouselFontProvenance {
@@ -211,3 +213,4 @@ export interface RenderedCarouselSlide {
 import type { CarouselStyleProfile } from '@/lib/content/carousel-style-profile'
 import type { GeneratedFigureCheck } from '@/lib/content/generated-figure-check'
 import type { CarouselSubjectKind } from '@/lib/content/carousel-subject-requirement'
+import type { LogoPlacement } from '@/lib/brand/logo-placement'

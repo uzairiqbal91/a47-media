@@ -14,6 +14,7 @@ vi.mock('@/lib/content/carousel-style-profile', async (orig) => {
 import {
   buildCarouselReferenceManifests,
   carouselBrandIsolationReasonCodes,
+  sanitizeCarouselReferenceManifest,
 } from '@/lib/content/carousel-reference-manifest'
 
 const input: CarouselRenderInput = {
@@ -81,6 +82,42 @@ describe('carousel reference manifests', () => {
       expect.objectContaining({ role: 'content', url: 'https://storage.example/existing-ai-content.png' }),
     ])
     expect(manifest.entries.some((entry) => entry.url.includes('story-not-an-image'))).toBe(false)
+  })
+})
+
+describe('ENG-803 — a logo the brand placed is stamped, not painted', () => {
+  const withLogo = (logoPlacement: CarouselRenderInput['theme']['logoPlacement']): CarouselRenderInput => ({
+    ...input,
+    theme: { ...input.theme, brandMarkUrl: 'https://storage.example/workspace-logo.png', logoPlacement },
+  })
+
+  it('keeps the LOGO reference when no placement is set — today\'s behaviour', async () => {
+    const [manifest] = await buildCarouselReferenceManifests({ client: {} as never, input: withLogo(null), styleReferenceAssetIds: ['layout-asset-1'] })
+    expect(manifest.entries.some((entry) => entry.role === 'logo')).toBe(true)
+    expect(manifest.logoStamped).toBeUndefined()
+    expect(carouselBrandIsolationReasonCodes(manifest)).toContain('workspace_logo_fidelity_review_required')
+  })
+
+  it('drops the LOGO reference and marks the manifest stamped, on BOTH builders', async () => {
+    const placed = withLogo({ position: 'bottom-left', size: 'small' })
+    for (const mode of [undefined, 'raw'] as const) {
+      const [manifest] = await buildCarouselReferenceManifests({ client: {} as never, input: placed, styleReferenceAssetIds: ['layout-asset-1'], mode })
+      expect(manifest.entries.some((entry) => entry.role === 'logo')).toBe(false)
+      expect(manifest.logoStamped).toBe(true)
+      expect(carouselBrandIsolationReasonCodes(manifest)).toEqual(expect.arrayContaining(['workspace_logo_stamped']))
+      expect(carouselBrandIsolationReasonCodes(manifest)).not.toContain('workspace_logo_missing')
+      expect(sanitizeCarouselReferenceManifest(manifest)).toMatchObject({ logo_stamped: true })
+    }
+  })
+
+  it('a placement with no logo uploaded stamps nothing and says the logo is missing', async () => {
+    const [manifest] = await buildCarouselReferenceManifests({
+      client: {} as never,
+      input: { ...input, theme: { ...input.theme, logoPlacement: { position: 'bottom-left', size: 'small' } } },
+      styleReferenceAssetIds: ['layout-asset-1'],
+    })
+    expect(manifest.logoStamped).toBeUndefined()
+    expect(carouselBrandIsolationReasonCodes(manifest)).toContain('workspace_logo_missing')
   })
 })
 

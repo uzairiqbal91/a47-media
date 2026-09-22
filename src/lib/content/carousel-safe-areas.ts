@@ -36,6 +36,7 @@ import {
   type CarouselReferenceLayout,
   type CarouselStyleProfile,
 } from '@/lib/content/carousel-style-profile'
+import { logoPlacementBox, type LogoPlacement } from '@/lib/brand/logo-placement'
 
 export const CAROUSEL_SAFE_AREA_CONTRACT_VERSION = 1 as const
 
@@ -106,7 +107,7 @@ export interface CarouselProtectedRegion {
   id: string
   kind: CarouselProtectedRegionKind
   box: CarouselNormalizedBox
-  source: 'reference_layout' | 'workspace_logo_default'
+  source: 'reference_layout' | 'workspace_logo_default' | 'workspace_logo_setting'
   confidence: number | null
 }
 
@@ -343,11 +344,21 @@ function slotTypography(
 function protectedRegionsFor(params: {
   layout: CarouselReferenceLayout | undefined
   hasBrandMark: boolean
+  logoPlacement?: LogoPlacement | null
 }): CarouselProtectedRegion[] {
   const regions: CarouselProtectedRegion[] = []
   const { layout } = params
 
-  if (layout?.logoSlot) {
+  // ENG-803 — the brand's own setting wins over the reference's slot: the logo is drawn THERE.
+  if (params.hasBrandMark && params.logoPlacement) {
+    regions.push({
+      id: 'logo',
+      kind: 'logo',
+      box: normalizeBox(logoPlacementBox(params.logoPlacement).box),
+      source: 'workspace_logo_setting',
+      confidence: null,
+    })
+  } else if (layout?.logoSlot) {
     regions.push({
       id: 'logo',
       kind: 'logo',
@@ -474,6 +485,8 @@ export function resolveCarouselSafeAreaContract(params: {
   }
   canvas?: { width: number; height: number }
   hasBrandMark?: boolean
+  /** ENG-803 — the brand's logo setting; when set (with a brand mark) it is the logo's region. */
+  logoPlacement?: LogoPlacement | null
   /** Sample of the copy that will be placed; picks the script the budgets are measured in. */
   copySample?: string
 }): CarouselSafeAreaContract {
@@ -524,6 +537,7 @@ export function resolveCarouselSafeAreaContract(params: {
   const protectedRegions = protectedRegionsFor({
     layout,
     hasBrandMark: params.hasBrandMark ?? false,
+    logoPlacement: params.logoPlacement,
   })
   const headerZone = unionBox(
     protectedRegions.filter((region) => bottom(region.box) <= HEADER_ZONE_BOTTOM).map((region) => region.box),
