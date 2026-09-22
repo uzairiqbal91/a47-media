@@ -8,7 +8,8 @@
  * named-person figure ban) are stated here again in the same words rather than by refactoring that
  * file into exported blocks; a test pins the ban string to its source so the two cannot drift.
  */
-import { NAMED_PERSON_FIGURE_BAN } from '@/lib/content/carousel-ai-reference-prompt'
+import { NAMED_PERSON_FIGURE_BAN, stampedLogoRule } from '@/lib/content/carousel-ai-reference-prompt'
+import type { LogoPlacement } from '@/lib/brand/logo-placement'
 import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import type { PictureBrief } from '@/lib/ai/picture-brief-prompts'
 import { pictureBriefWords } from '@/lib/ai/picture-brief-prompts'
@@ -29,6 +30,8 @@ export interface GraphicPaintPromptInput {
   namedPerson: boolean
   /** Words a previous attempt got wrong — the redraw names them so the model spells them exactly. */
   misspelled?: string[]
+  /** ENG-803 — the brand's logo setting; with `manifest.logoStamped` the painter leaves that corner clear. */
+  logoPlacement?: LogoPlacement | null
 }
 
 function clean(value: string): string {
@@ -66,7 +69,7 @@ TEXT SAFE AREA — HARD CONSTRAINT:${trimLine}
 - Every glyph of every text element must keep a clear margin of at least ${px.top}px from the top, ${px.right}px from the right, ${px.bottom}px from the bottom and ${px.left}px from the left edge.
 - No text may be cropped or bleed off an edge. If the copy will not fit, set it smaller — never let a character leave the safe area.
 - Decorative shapes and the brand mark may extend past it. Text may not.
-
+${stampedLogoRule(manifest, input.logoPlacement)}
 Use the attached references according to their labels:
 ${roleGuide}
 

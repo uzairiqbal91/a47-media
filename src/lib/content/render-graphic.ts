@@ -44,6 +44,7 @@ import {
   buildCarouselReferenceManifests,
   carouselBrandIsolationReasonCodes,
   sanitizeCarouselReferenceManifest,
+  type CarouselReferenceManifest,
 } from '@/lib/content/carousel-reference-manifest'
 import { isNamedPersonSlideAsset } from '@/lib/content/carousel-render-contract'
 import {
@@ -76,6 +77,10 @@ import {
   type RenderAiReferenceCarouselResult,
 } from '@/lib/content/render-ai-reference-carousel'
 import { loadHtmlCarouselContext } from '@/lib/content/render-html-carousel'
+import sharp from 'sharp'
+import { brandLogoOverlay } from '@/lib/content/carousel-satori-compositor'
+import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
+import type { LogoPlacement } from '@/lib/brand/logo-placement'
 
 /** How many paints a Graphic may spend: the first, and one redraw when the words came out wrong. */
 export const GRAPHIC_MAX_PAINT_ATTEMPTS = 2
@@ -206,6 +211,7 @@ export async function renderGraphicForRun(params: {
       slide,
       canvas,
       hasBrandMark,
+      logoPlacement: context.input.theme.logoPlacement,
       copySample: expectedWords.join(' '),
     }))
     const promptFor = (model: string, misspelled: string[]) => {
@@ -224,6 +230,7 @@ export async function renderGraphicForRun(params: {
         trim,
         namedPerson,
         misspelled,
+        logoPlacement: context.input.theme.logoPlacement,
       })
     }
 
@@ -275,8 +282,17 @@ export async function renderGraphicForRun(params: {
     // The last attempt is the one that ships: a redraw that still mismatches is flagged, not
     // replaced by the first attempt (which mismatched too).
     const final = attempts[attempts.length - 1]
+    // ENG-803 — the brand set where its logo goes: stamp the exact file there now, AFTER the word
+    // check (the logo must not read as unexpected text) and on the kept canvas (it cannot be trimmed).
+    const stamp = await stampGraphicLogo({
+      png: final.normalized.png,
+      manifest,
+      canvas,
+      brandMarkUrl: context.input.theme.brandMarkUrl,
+      logoPlacement: context.input.theme.logoPlacement,
+    })
     const path = `CarouselVariants/${params.runId}/${variant.id}/slide-1.png`
-    const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, final.normalized.png, {
+    const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, stamp.png, {
       contentType: 'image/png',
       upsert: true,
     })
@@ -301,6 +317,7 @@ export async function renderGraphicForRun(params: {
         ...wordCheckCodes,
         ...(cutAtEdge.length > 0 ? [PAINTED_TEXT_CUT_AT_EDGE_CODE] : []),
         ...carouselBrandIsolationReasonCodes(manifest),
+        ...stamp.reasonCodes,
         ...(final.result.referenceTrace.some((entry) => (entry.facesMasked ?? 0) > 0) ? ['reference_faces_masked'] : []),
       ],
       model: final.result.model,
@@ -450,4 +467,34 @@ function safeSummaryFor(check: GraphicWordCheck, outsideSafeArea: boolean, brief
     parts.push(`Text is cut off at the edge of the picture: ${cutAtEdge.slice(0, 3).map((line) => `"${line}"`).join(', ')} — check it before approving.`)
   }
   return parts.join(' ')
+}
+
+/**
+ * ENG-803 — stamp the workspace logo onto a painted Graphic at the brand's chosen spot. A logo that
+ * cannot be fetched leaves the picture unstamped and says so (`workspace_logo_stamp_failed`).
+ */
+async function stampGraphicLogo(params: {
+  png: Buffer
+  manifest: CarouselReferenceManifest
+  canvas: { width: number; height: number }
+  brandMarkUrl?: string
+  logoPlacement?: LogoPlacement | null
+}): Promise<{ png: Buffer; reasonCodes: string[] }> {
+  if (!params.manifest.logoStamped || !params.brandMarkUrl) return { png: params.png, reasonCodes: [] }
+  try {
+    const downloaded = await downloadImageAsBase64(params.brandMarkUrl)
+    const layer = downloaded
+      ? await brandLogoOverlay({
+          logo: Buffer.from(downloaded.base64, 'base64'),
+          width: params.canvas.width,
+          height: params.canvas.height,
+          logoPlacement: params.logoPlacement,
+        })
+      : null
+    if (!layer) return { png: params.png, reasonCodes: ['workspace_logo_stamp_failed'] }
+    return { png: await sharp(params.png).composite([layer]).png().toBuffer(), reasonCodes: [] }
+  } catch (error) {
+    console.warn('[render-graphic] logo stamp failed', error instanceof Error ? error.message : String(error))
+    return { png: params.png, reasonCodes: ['workspace_logo_stamp_failed'] }
+  }
 }

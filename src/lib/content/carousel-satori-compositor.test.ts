@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import sharp from 'sharp'
 import {
+  brandLogoOverlay,
   composeSatoriCarouselSlide,
   layoutSatoriSlideText,
   legibilityTreatmentsFor,
@@ -105,6 +106,46 @@ describe('composeSatoriCarouselSlide', () => {
     expect(px(400, 75)[0]).toBeGreaterThan(200)
     expect(px(400, 75)[1]).toBeLessThan(80)
     expect(px(400, 100)[0]).toBeLessThan(120)
+  })
+
+  // ENG-803 — the brand's setting wins over the reference slot, and the logo hugs the corner it names.
+  it('stamps the logo in the brand\'s chosen corner, not the reference slot, hugging that edge', async () => {
+    const wideLogo = await sharp({ create: { width: 400, height: 80, channels: 4, background: '#ff0000' } }).png().toBuffer()
+    const layer = await brandLogoOverlay({
+      logo: wideLogo, width: 1080, height: 1350,
+      logoPlacement: { position: 'bottom-left', size: 'small' },
+      detectedBox: { x: 0.7, y: 0.08, width: 0.2, height: 0.08 },
+    })
+    const meta = await sharp(layer!.input as Buffer).metadata()
+    // Small = 10% of 1080 wide; the 5:1 logo fills the width and keeps its aspect.
+    expect(meta.width).toBe(108)
+    expect(layer!.left).toBe(Math.round(0.04 * 1080))
+    // Bottom-aligned inside its box: its lower edge sits 4% above the canvas bottom.
+    expect((layer!.top ?? 0) + (meta.height ?? 0)).toBe(Math.round((0.96 - 0.08) * 1350) + Math.round(0.08 * 1350))
+  })
+
+  it('without a setting keeps today\'s placement: the reference slot, logo centred in it', async () => {
+    const wideLogo = await sharp({ create: { width: 400, height: 80, channels: 4, background: '#ff0000' } }).png().toBuffer()
+    const layer = await brandLogoOverlay({
+      logo: wideLogo, width: 1080, height: 1350,
+      detectedBox: { x: 0.7, y: 0.08, width: 0.2, height: 0.08 },
+    })
+    expect(layer!.left).toBe(Math.round(0.7 * 1080))
+  })
+
+  it('the composed slide carries the logo in the chosen corner when the theme has a setting', async () => {
+    const redLogo = await sharp({ create: { width: 200, height: 200, channels: 4, background: '#ff0000' } }).png().toBuffer()
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: '' }, archetype: { ...archetype, gradientOpacity: 0 } as CarouselSlideArchetype,
+      headlineSlot: slot({ presence: 'forbidden' }), bodySlot: slot({ presence: 'forbidden' }),
+      theme: { ...theme, logoPlacement: { position: 'bottom-right', size: 'large' } }, width: W, height: H, logo: redLogo,
+    })
+    const raw = await sharp(result.composite).raw().toBuffer({ resolveWithObject: true })
+    const red = (x: number, y: number) => raw.data[(y * raw.info.width + x) * raw.info.channels] > 200
+    // Large box bottom-right on 540x675: x 0.76–0.96, y 0.80–0.96 → the square logo hugs the right edge.
+    expect(red(Math.round(0.94 * W), Math.round(0.9 * H))).toBe(true)
+    // The top-right default spot stays empty.
+    expect(red(Math.round(0.9 * W), Math.round(0.08 * H))).toBe(false)
   })
 
   it('places a text-free generated visual inside the detected media box', async () => {

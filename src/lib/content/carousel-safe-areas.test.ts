@@ -154,6 +154,27 @@ describe('resolveCarouselSafeAreaContract', () => {
 })
 
 describe('protected logo and header regions', () => {
+  // ENG-803 — the brand's own setting wins: the logo is drawn THERE, so that is what copy avoids.
+  it('uses the brand logo setting as the logo region, over the default and over a reference slot', () => {
+    const contract = resolveCarouselSafeAreaContract({
+      profile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+      slide: editorialSlide,
+      canvas,
+      hasBrandMark: true,
+      logoPlacement: { position: 'bottom-left', size: 'small' },
+    })
+    const logo = contract.protectedRegions.find((region) => region.kind === 'logo')
+    expect(logo?.source).toBe('workspace_logo_setting')
+    expect(logo?.box.x).toBeCloseTo(0.04)
+    expect((logo?.box.y ?? 0) + (logo?.box.height ?? 0)).toBeCloseTo(0.96)
+    // A setting with no logo to place protects nothing.
+    const noMark = resolveCarouselSafeAreaContract({
+      profile: DEFAULT_CAROUSEL_STYLE_PROFILE, slide: editorialSlide, canvas, hasBrandMark: false,
+      logoPlacement: { position: 'bottom-left', size: 'small' },
+    })
+    expect(noMark.protectedRegions.some((region) => region.kind === 'logo')).toBe(false)
+  })
+
   it('registers a workspace logo as a protected region even with no detected slot', () => {
     const contract = resolveCarouselSafeAreaContract({
       profile: DEFAULT_CAROUSEL_STYLE_PROFILE,

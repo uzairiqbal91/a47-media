@@ -25,6 +25,7 @@ import {
   type CarouselResolvedTextSlot,
   type CarouselSafeAreaContract,
 } from '@/lib/content/carousel-safe-areas'
+import type { LogoPlacement } from '@/lib/brand/logo-placement'
 
 export interface CarouselResolvedCopySlots {
   archetype: CarouselSlideArchetype
@@ -83,7 +84,7 @@ export function resolveCarouselCopySlots(
     styleArchetypeId?: string
     styleArchetypeRole?: CarouselArchetypeRole
   },
-  options?: { hasBrandMark?: boolean; copySample?: string; canvas?: { width: number; height: number } },
+  options?: { hasBrandMark?: boolean; logoPlacement?: LogoPlacement | null; copySample?: string; canvas?: { width: number; height: number } },
 ): CarouselResolvedCopySlots {
   const slots = resolveCarouselSlideTextSlots(profile, slide)
   const safeArea = resolveCarouselSafeAreaContract({
@@ -91,6 +92,7 @@ export function resolveCarouselCopySlots(
     slide,
     canvas: options?.canvas,
     hasBrandMark: options?.hasBrandMark,
+    logoPlacement: options?.logoPlacement,
     copySample: options?.copySample,
   })
   return {

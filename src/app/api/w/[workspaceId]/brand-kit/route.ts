@@ -14,6 +14,7 @@ import {
 import { RESOLVABLE_VOICE_PROVIDERS } from '@/lib/brand/brand-identity'
 import { serializeWatermarkSettings } from '@/lib/brand/watermark-settings'
 import { parseBrandColorOverrides } from '@/lib/brand/brand-color-overrides'
+import { parseLogoPlacement } from '@/lib/brand/logo-placement'
 
 export const maxDuration = 30
 
@@ -104,6 +105,18 @@ export async function POST(
     if (colorOverridesProvided) {
       try {
         colorOverridesStored = parseBrandColorOverrides(body.color_overrides)
+      } catch (error) {
+        return NextResponse.json({ error: (error as Error).message }, { status: 400 })
+      }
+    }
+
+    // ENG-803 — the logo's position and size. `null` clears it (back to following the reference);
+    // an absent field leaves it unchanged; a malformed value is refused, never coerced.
+    const logoPlacementProvided = Object.prototype.hasOwnProperty.call(body, 'logo_placement')
+    let logoPlacementStored: ReturnType<typeof parseLogoPlacement> = null
+    if (logoPlacementProvided) {
+      try {
+        logoPlacementStored = parseLogoPlacement(body.logo_placement)
       } catch (error) {
         return NextResponse.json({ error: (error as Error).message }, { status: 400 })
       }
@@ -381,6 +394,7 @@ export async function POST(
         .update({
           ...(body.colors && { colors: body.colors }),
           ...(colorOverridesProvided && { color_overrides: colorOverridesStored ?? {} }),
+          ...(logoPlacementProvided && { logo_placement: logoPlacementStored }),
           ...(body.templates !== undefined && { templates: body.templates }),
           ...(body.guidelines !== undefined && { guidelines: body.guidelines }),
           ...(body.avatar_url !== undefined && { avatar_url: body.avatar_url }),
@@ -414,6 +428,7 @@ export async function POST(
           client_workspace_id: workspaceId,
           colors: body.colors || DEFAULT_BRAND_COLORS,
           ...(colorOverridesProvided && { color_overrides: colorOverridesStored ?? {} }),
+          ...(logoPlacementProvided && { logo_placement: logoPlacementStored }),
           templates: body.templates || [],
           guidelines: body.guidelines || null,
           avatar_url: body.avatar_url || null,

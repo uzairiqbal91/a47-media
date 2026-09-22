@@ -683,3 +683,43 @@ describe("an attachment strips the brand palette's AUTHORITY, not just its image
     expect(guidance.colors.background.source).toBe('attached_style_reference')
   })
 })
+
+describe('ENG-803 — a stamped logo is not painted: the painter leaves its corner clear', () => {
+  const input = (logoPlacement: unknown) => ({
+    runId: 'run-803', contentOutputId: 'output-803', width: 1080, height: 1350,
+    slides: [{ position: 1 }],
+    theme: {
+      brandName: 'A47', background: '#000000', foreground: '#ffffff', accent: '#ff5500',
+      headingFont: 'sans', bodyFont: 'sans', brandMarkUrl: 'https://cdn.example/logo.png', logoPlacement,
+    },
+  }) as never
+  const slide = {
+    position: 1, kind: 'cover', headline: 'A headline', body: 'A body.',
+    asset: { assetType: 'real_photo', reasonCode: 'matched' },
+  } as never
+
+  it('names the corner and forbids painting any logo when the manifest is stamped', () => {
+    const manifest: CarouselReferenceManifest = {
+      version: 1, slidePosition: 1, logoStamped: true,
+      entries: [{ role: 'style', url: 'https://cdn.example/style.png' }],
+    }
+    const placed = input({ position: 'bottom-left', size: 'small' })
+    for (const prompt of [
+      buildCarouselAiRawReferencePrompt({ input: placed, slide, manifest }),
+      buildCarouselAiReferencePrompt({ input: placed, slide, manifest }),
+    ]) {
+      expect(prompt).toContain('LOGO AREA — HARD CONSTRAINT')
+      expect(prompt).toContain('bottom-left corner')
+      expect(prompt).toContain('Do not paint any logo')
+    }
+  })
+
+  it('reads exactly as before when the logo is not stamped', () => {
+    const manifest: CarouselReferenceManifest = {
+      version: 1, slidePosition: 1,
+      entries: [{ role: 'style', url: 'https://cdn.example/style.png' }, { role: 'logo', url: 'https://cdn.example/logo.png' }],
+    }
+    const prompt = buildCarouselAiRawReferencePrompt({ input: input(null), slide, manifest })
+    expect(prompt).not.toContain('LOGO AREA')
+  })
+})

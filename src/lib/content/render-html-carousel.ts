@@ -1323,6 +1323,8 @@ export async function loadHtmlCarouselContext(
     fontProvenance: resolvedFonts,
     brandMarkUrl: brandMark?.signedUrl,
     brandMarkStoragePath: brandMark?.storagePath,
+    // ENG-803 — the brand's own logo position and size; null = follow the reference, as before.
+    logoPlacement: brand.logoPlacement ?? null,
   }, brand.colorOverrides)
   const verifiedSources = normalizeSources(news.sources)
   const sourceLine = carouselSourceLine(news.sources)
@@ -1351,6 +1353,7 @@ export async function loadHtmlCarouselContext(
             slide: { position: index + 1, kind },
             canvas: { width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT },
             hasBrandMark: Boolean(brandMark?.signedUrl),
+            logoPlacement: brand.logoPlacement ?? null,
             copySample: sourceLine,
           }).slots.footer,
           { width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT },
@@ -2047,6 +2050,7 @@ export async function composeHtmlFallbackSlide(params: {
   const theme = context.input.theme
   const copySlots = resolveCarouselCopySlots(context.input.styleProfile, slide, {
     hasBrandMark: Boolean(theme.brandMarkUrl?.trim()),
+    logoPlacement: theme.logoPlacement,
     copySample: `${slide.headline} ${slide.body ?? ''}`,
     canvas: { width: context.input.width, height: context.input.height },
   })
@@ -2158,6 +2162,7 @@ export async function renderHtmlCarouselForRun(
       const slide = context.input.slides[index]
       const copySlots = resolveCarouselCopySlots(context.input.styleProfile, slide, {
         hasBrandMark: Boolean(theme.brandMarkUrl?.trim()),
+        logoPlacement: theme.logoPlacement,
         copySample: `${slide.headline} ${slide.body ?? ''}`,
         canvas: { width: context.input.width, height: context.input.height },
       })

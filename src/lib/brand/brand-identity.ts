@@ -20,6 +20,7 @@
  * generating without its workspace context.
  */
 
+import { safeLogoPlacement, type LogoPlacement } from '@/lib/brand/logo-placement'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   assembleLensForDisplay,
@@ -156,6 +157,8 @@ export interface BrandIdentity {
   colors: Record<string, string> | null
   /** Explicit workspace operator corrections; detected visual evidence remains in visualIdentity. */
   colorOverrides?: BrandColorOverrides | null
+  /** ENG-803 — the brand's logo position and size; null = follow the style reference. */
+  logoPlacement?: LogoPlacement | null
   guidelines: string | null
   /** The CURRENT + APPROVED editorial guideline markdown, or null. */
   editorialGuideline: string | null
@@ -224,6 +227,7 @@ function emptyIdentity(workspaceId: string): BrandIdentity {
     visualIdentity: null,
     colors: null,
     colorOverrides: null,
+    logoPlacement: null,
     guidelines: null,
     editorialGuideline: null,
     editorialGuidelineResult: { outcome: 'none', guideline: null },
@@ -880,7 +884,7 @@ export async function loadBrandIdentity(
             id, name
           ),
           brand_kits!client_workspaces_brand_kit_id_fkey (
-            id, colors, color_overrides, guidelines, avatar_url, visual_identity, video_config, cloned_voice_id
+            id, colors, color_overrides, logo_placement, guidelines, avatar_url, visual_identity, video_config, cloned_voice_id
           )
         `)
         .eq('id', workspaceId)
@@ -946,7 +950,7 @@ export async function loadBrandIdentity(
 
     const kit = firstOrSelf(
       (ws?.brand_kits ?? null) as
-        | (BrandKitRow & { visual_identity?: VisualIdentity | null; video_config?: unknown; cloned_voice_id?: string | null })
+        | (BrandKitRow & { visual_identity?: VisualIdentity | null; video_config?: unknown; cloned_voice_id?: string | null; logo_placement?: unknown })
         | null,
     )
     const visualIdentity = kit?.visual_identity ?? null
@@ -988,6 +992,7 @@ export async function loadBrandIdentity(
       visualIdentity,
       colors: kit?.colors ?? null,
       colorOverrides,
+      logoPlacement: safeLogoPlacement(kit?.logo_placement),
       guidelines: kit?.guidelines ?? null,
       editorialGuideline: editorialGuidelineResult.guideline?.markdown ?? null,
       editorialGuidelineResult,

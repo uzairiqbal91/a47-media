@@ -6,6 +6,7 @@ import type {
 } from '@/lib/content/carousel-render-contract'
 import { isNamedPersonSlideAsset } from '@/lib/content/carousel-render-contract'
 import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
+import { describeLogoPlacement, logoPlacementBox, type LogoPlacement } from '@/lib/brand/logo-placement'
 import {
   DEFAULT_CAROUSEL_STYLE_PROFILE,
   resolveCarouselReferenceEntry,
@@ -302,6 +303,7 @@ export function buildCarouselAiGuidanceContract(params: {
     slide,
     canvas: { width: input.width, height: input.height },
     hasBrandMark: Boolean(input.theme.brandMarkUrl?.trim()),
+    logoPlacement: input.theme.logoPlacement,
     copySample: `${slide.headline} ${slide.body ?? ''}`,
   })
   const layoutSource = referenceLayout ? 'reference_layout' : 'archetype_fallback'
@@ -547,6 +549,22 @@ export function buildCarouselAiGuidanceContract(params: {
  */
 export const NAMED_PERSON_FIGURE_BAN = '- NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH: do not draw any human figure at all — no person, silhouette, outline, shadow-shape, crowd, bust, hand, arm or partial body, and none added from STYLE. A faceless figure is still a figure. Empty podiums, chairs and microphones are fine; nobody stands at them.'
 
+/**
+ * ENG-803 — the brand set where its logo goes, so the renderer STAMPS the real file there after
+ * painting (the LOGO reference is not sent). The painter's only job is to leave that corner clear.
+ * Empty when the logo is not stamped: the prompt then reads exactly as it did.
+ */
+export function stampedLogoRule(manifest: CarouselReferenceManifest, placement: LogoPlacement | null | undefined): string {
+  if (!manifest.logoStamped || !placement) return ''
+  const { box } = logoPlacementBox(placement)
+  return `
+LOGO AREA — HARD CONSTRAINT:
+- The brand logo is added to this slide AFTER you paint, in the ${describeLogoPlacement(placement)} (about ${Math.round(box.width * 100)}% of the width by ${Math.round(box.height * 100)}% of the height, in from the edge).
+- Leave that area clear: no text, no logo, no wordmark, no placeholder, no badge there. Keep the background there calm so the logo will read.
+- Do not paint any logo, brand name mark or watermark anywhere on the slide. A logo or placeholder visible in STYLE or LAYOUT is not to be reproduced, in its own spot or anywhere else.
+`
+}
+
 function namedPersonSlide(slide: CarouselRenderSlide): boolean {
   return isNamedPersonSlideAsset(slide.asset)
 }
@@ -617,7 +635,7 @@ BRAND ISOLATION — HARD CONSTRAINT:
 - When STRUCTURED GUIDANCE includes layout.logo.value.box, place the approved LOGO inside that exact normalized box. Do not move it toward the subject, panel, or page centre.
 - If no LOGO reference exists, leave the logo slot empty. Never invent a logo and never use a template/reference logo as fallback.
 - The final image must not contain any residual template publisher branding underneath or beside the workspace logo.
-
+${stampedLogoRule(manifest, input.theme.logoPlacement)}
 ${safeAreaBlock}
 
 ${roleGuide}
@@ -677,6 +695,7 @@ export function buildCarouselAiRawReferencePrompt(params: {
     slide,
     canvas: { width: input.width, height: input.height },
     hasBrandMark: Boolean(input.theme.brandMarkUrl?.trim()),
+    logoPlacement: input.theme.logoPlacement,
     copySample: `${slide.headline} ${slide.body ?? ''}`,
   })
   const canvas = { width: input.width, height: input.height }
@@ -691,7 +710,7 @@ TEXT SAFE AREA — HARD CONSTRAINT:${trimLine}
 - Every glyph of every text element must keep a clear margin of at least ${px.top}px from the top, ${px.right}px from the right, ${px.bottom}px from the bottom and ${px.left}px from the left edge.
 - No text may be cropped or bleed off an edge. If the copy will not fit, set it smaller — never let a character leave the safe area.
 - Decorative shapes and the brand mark may extend past it. Text may not.
-
+${stampedLogoRule(manifest, input.theme.logoPlacement)}
 Use the attached references according to their labels:
 ${roleGuide}
 

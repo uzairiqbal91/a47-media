@@ -48,6 +48,7 @@ import {
 } from '@/lib/content/carousel-render-variants'
 import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 import { composeHtmlFallbackSlide, loadHtmlCarouselContext, type CarouselContentStageRecord } from '@/lib/content/render-html-carousel'
+import { brandLogoOverlay } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { serializeCarouselSemanticAssignments } from '@/lib/content/carousel-semantic-assignment'
 import {
@@ -507,6 +508,27 @@ export async function renderAiReferenceCarouselForRun(params: {
     const hasBrandMark = Boolean(context.input.theme.brandMarkUrl?.trim())
 
     /**
+     * ENG-803 — the brand set where its logo goes, so the painter was told to leave that corner
+     * clear and the exact logo file is stamped there now, on the final 1080x1350 slide (after the
+     * crop, so it cannot be trimmed). A logo that cannot be fetched leaves the slide unstamped and
+     * says so on the record — never a painted stand-in.
+     */
+    const stampLogo = async (png: Buffer, manifest: CarouselReferenceManifest): Promise<{ png: Buffer; reasonCodes: string[] }> => {
+      if (!manifest.logoStamped) return { png, reasonCodes: [] }
+      try {
+        const logo = await loadFallbackLogo()
+        const layer = logo
+          ? await brandLogoOverlay({ logo, width: WIDTH, height: HEIGHT, logoPlacement: context.input.theme.logoPlacement })
+          : null
+        if (!layer) return { png, reasonCodes: ['workspace_logo_stamp_failed'] }
+        return { png: await sharp(png).composite([layer]).png().toBuffer(), reasonCodes: [] }
+      } catch (error) {
+        console.warn('[ai-reference-carousel] logo stamp failed', { runId: params.runId, error: error instanceof Error ? error.message : String(error) })
+        return { png, reasonCodes: ['workspace_logo_stamp_failed'] }
+      }
+    }
+
+    /**
      * ENG-615 / ENG-712 — compose THIS slide with the brand template so the card completes with a
      * template-styled slide in the gap: when the image model refused or failed (615), and now when
      * it painted a word past the safe area (712). Uploads the composite (and its clean background
@@ -678,6 +700,7 @@ export async function renderAiReferenceCarouselForRun(params: {
               slide,
               canvas: { width: WIDTH, height: HEIGHT },
               hasBrandMark,
+              logoPlacement: context.input.theme.logoPlacement,
               copySample: `${slide.headline} ${slide.body ?? ''}`,
             })),
             brandTokens,
@@ -729,7 +752,8 @@ export async function renderAiReferenceCarouselForRun(params: {
               // is a slide, cut word and all, and `text_outside_safe_area` holds a routine publish
               // for a human (publish-headless). Ship it flagged rather than fail the card.
               const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
-              const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, normalized.png, {
+              const stampedFlagged = await stampLogo(normalized.png, manifest)
+              const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, stampedFlagged.png, {
                 contentType: 'image/png',
                 upsert: true,
               })
@@ -744,6 +768,7 @@ export async function renderAiReferenceCarouselForRun(params: {
                   'text_outside_safe_area',
                   'html_fallback_failed',
                   ...carouselBrandIsolationReasonCodes(manifest),
+                  ...stampedFlagged.reasonCodes,
                   ...contentAssetReviewCodes(slide),
                 ],
                 model: result.model,
@@ -765,8 +790,9 @@ export async function renderAiReferenceCarouselForRun(params: {
           // Deliberately outside Graphic/{runId}: that namespace has a storage trigger which projects
           // uploads into the legacy selected output. A comparison render must remain isolated.
           const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
+          const stamped = await stampLogo(normalized.png, manifest)
           const uploadStartedAt = Date.now()
-          const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, normalized.png, {
+          const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, stamped.png, {
             contentType: 'image/png',
             upsert: true,
           })
@@ -783,6 +809,7 @@ export async function renderAiReferenceCarouselForRun(params: {
               ...(result.fellBackFrom.length > 0 ? ['provider_fallback'] : []),
               ...paintedTextReasonCodes(normalized.geometry),
               ...carouselBrandIsolationReasonCodes(manifest),
+              ...stamped.reasonCodes,
               ...contentAssetReviewCodes(slide),
               // ENG-422: surfaced as a reason code, not left buried in the trace, so a reviewer can
               // see at a glance that a likeness was removed from this slide's references.

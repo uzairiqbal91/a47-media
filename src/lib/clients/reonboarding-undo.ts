@@ -388,6 +388,7 @@ async function undoLook(
     'visual_identity',
     'colors',
     'color_overrides',
+    'logo_placement',
     'templates',
     'guidelines',
     'avatar_url',

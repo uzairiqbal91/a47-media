@@ -17,6 +17,7 @@ import {
 } from '@/lib/content/carousel-style-text-free-slides'
 import { BrandFonts } from './BrandFonts'
 import { BrandColors } from './BrandColors'
+import { LogoPlacementControl } from './LogoPlacementControl'
 
 /**
  * Brand Sources — the operator-facing trigger for brand-image ingestion.
@@ -1689,6 +1690,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
             </p>
           </div>
         </div>
+        <LogoPlacementControl workspaceId={workspaceId} hasLogo={Boolean(primaryLogo)} />
       </div>
       <BrandColors workspaceId={workspaceId} detectedPalette={identity?.palette} />
 
