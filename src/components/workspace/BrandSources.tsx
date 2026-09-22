@@ -230,6 +230,10 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   const [sources, setSources] = useState<SourceGroup[]>([])
   const [uploadIds, setUploadIds] = useState<string[]>([])
   const [confirmingSourceKey, setConfirmingSourceKey] = useState<string | null>(null)
+  // ENG-807 — the confirm renders INSIDE its group's <details>, and the Remove button sits on the
+  // summary (clicking it must not toggle the row), so on a collapsed row the confirm was hidden:
+  // the button vanished and nothing else seemed to happen. Arming opens the row.
+  const groupDetailsRef = useRef(new Map<string, HTMLDetailsElement>())
   const [removingSourceKey, setRemovingSourceKey] = useState<string | null>(null)
   /** What the SERVER says this removal would take, asked when the confirm is armed. */
   const [confirmCounts, setConfirmCounts] = useState<{ removed: number; kept: number; inSets: number } | null>(null)
@@ -1019,6 +1023,8 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       if (!res.ok) throw new Error(data.error || 'Could not read the source')
       setConfirmCounts({ removed: data.removed ?? 0, kept: data.kept ?? 0, inSets: data.inSets ?? 0 })
       setConfirmingSourceKey(key)
+      const row = groupDetailsRef.current.get(key)
+      if (row) row.open = true
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Could not read the source')
     } finally {
@@ -1305,6 +1311,10 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     return (
       <details
         key={group.key}
+        ref={(el) => {
+          if (el) groupDetailsRef.current.set(group.key, el)
+          else groupDetailsRef.current.delete(group.key)
+        }}
         className="group/source rounded-lg border border-border bg-card"
         data-testid={`reference-group-${group.key}`}
       >
