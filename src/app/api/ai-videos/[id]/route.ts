@@ -14,6 +14,7 @@ import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { reconcileGenerationFailure } from '@/lib/ai/reconcile-generation-failure'
 import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
 import { reconcileWan3Completion } from '@/lib/ai/wan3-reconcile'
+import { withPortraitReferencePreviews } from '@/lib/ai/byteplus-library'
 import { withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 
 function isStorageProvider(v: unknown): v is StorageProvider {
@@ -51,22 +52,43 @@ export async function GET(
   // Terminal statuses — return immediately, no external API call needed
   if (['completed', 'failed', 'cancelled'].includes(row.status)) {
     if (row.status === 'completed') {
-      const [signed] = await withStudioVideoPlayback(serviceClient, user, [row])
+      const [signed] = await withPortraitReferencePreviews(
+        serviceClient,
+        await withStudioVideoPlayback(serviceClient, user, [row]),
+      )
       return NextResponse.json(signed)
     }
     return NextResponse.json(row)
   }
 
-  // If queued (pending + no task ID), include queue position
+  // Queued jobs have no task id yet. The status check is what moves them on localhost,
+  // including a virtual portrait that is still being accepted. Production also has the
+  // queue cron; this claim is safe if both run.
   if (row.status === 'pending' && !row.external_task_id) {
+    try {
+      await drainPendingJobs(serviceClient)
+    } catch (err) {
+      console.error('[ai-videos] Queue drain failed:', err)
+    }
+    const { data: fresh } = await serviceClient
+      .from('ai_video_generations')
+      .select('*')
+      .eq('id', row.id)
+      .eq('publisher_id', user.id)
+      .maybeSingle()
+    const current = fresh ?? row
+    delete (current as Record<string, unknown>).account_index
+    if (current.status !== 'pending' || current.external_task_id) {
+      return NextResponse.json(current)
+    }
     const { count: position } = await serviceClient
       .from('ai_video_generations')
       .select('*', { count: 'exact', head: true })
       .eq('status', 'pending')
       .is('external_task_id', null)
-      .lte('created_at', row.created_at)
+      .lte('created_at', current.created_at)
 
-    return NextResponse.json({ ...row, queue_position: position ?? 0 })
+    return NextResponse.json({ ...current, queue_position: position ?? 0 })
   }
 
   // If webhook is currently downloading, don't interfere — return current state

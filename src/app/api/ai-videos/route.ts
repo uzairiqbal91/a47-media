@@ -30,6 +30,8 @@ import { checkRateLimit } from '@/lib/api/rate-limit'
 import { previewMp4Buffer } from '@/lib/ops/preview-media-fixtures'
 import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { uploadVideoToStorage } from '@/lib/storage/upload-video'
+import { prepareStaffSeedanceReferences } from '@/lib/ai/byteplus-library'
+import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits } from '@/lib/ai/seedance-face-portrait'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
 // (~34s measured) + up to a 60s file-poll. generateGeminiVideo self-bounds to OVERALL_BUDGET_MS
@@ -779,6 +781,37 @@ export async function POST(req: NextRequest) {
   perVideoCost = submission.perVideoCost
   totalCost = submission.totalCost
 
+  // A Seedance 2.0 / 2.5 image or video with a real face is registered as a virtual portrait,
+  // then swapped for asset:// before we charge. No face stays a normal URL. Audio is never a portrait.
+  // A file still being checked stays pending and keeps the credit. A rejected file stops here.
+  if (provider === 'byteplus' && isSeedance2Model && Array.isArray(submission.providerOptions.references)) {
+    const references = submission.providerOptions.references as Seedance2Reference[]
+    if (references.length > 0) {
+      let prepared: Awaited<ReturnType<typeof prepareStaffSeedanceReferences>>
+      try {
+        const registered = await registerDetectedFacePortraits(serviceClient, user.id, references)
+        if (registered.rejected) {
+          return NextResponse.json({ error: registered.rejected }, { status: 400 })
+        }
+        prepared = await prepareStaffSeedanceReferences(serviceClient, user.id, references)
+      } catch (err) {
+        console.error('[ai-videos] face library lookup failed:', err)
+        return NextResponse.json({ error: 'Could not check the face library. Try again.' }, { status: 500 })
+      }
+      if (prepared.rejected) {
+        return NextResponse.json({ error: prepared.rejected }, { status: 400 })
+      }
+      const holdsPortrait = prepared.references.some(ref => ref.url.startsWith('asset://'))
+      submission.providerOptions = {
+        ...submission.providerOptions,
+        references: prepared.references,
+        facePortraitChecked: true,
+        ...(prepared.pending ? { byteplusLibraryPending: true } : {}),
+        ...(holdsPortrait ? { virtualPortraitRelease: 'pending' } : {}),
+      }
+    }
+  }
+
   // Upfront credit deduction
   const modelLabel = AI_VIDEO_MODELS[model].label
   const description = `${modelLabel} video — ${quantity > 1 ? `${quantity}× ` : ''}${duration}s @ ${resolution} — ${totalCost} credits`
@@ -1080,8 +1113,10 @@ export async function POST(req: NextRequest) {
 
   // Submit to provider
   if (provider === 'byteplus') {
-    if (shouldQueue) {
-      console.log(`[ai-videos] Provider queue active (byteplus ${providerActiveCount}/${providerCap}), queuing ${rowIds.length} job(s)`)
+    if (shouldQueue || providerOpts.byteplusLibraryPending === true) {
+      console.log(providerOpts.byteplusLibraryPending === true
+        ? `[ai-videos] Face library still checking, queuing ${rowIds.length} job(s)`
+        : `[ai-videos] Provider queue active (byteplus ${providerActiveCount}/${providerCap}), queuing ${rowIds.length} job(s)`)
       return NextResponse.json({ ids: rowIds, status: 'pending' }, { status: 202 })
     }
 
@@ -1133,6 +1168,21 @@ export async function POST(req: NextRequest) {
         } catch (err) {
           console.error('[ai-videos] Seedance submission error for row', rowId, ':', err)
           const errDetail = err instanceof Error ? err.message : 'Unknown error'
+          if (isSeedance2Model && (errDetail.includes('PrivacyInformation') || errDetail.includes('InputImageSensitiveContentDetected'))) {
+            try {
+              const recovered = await retrySeedanceReferencesAsPortraits(serviceClient, user.id, providerOpts)
+              if (recovered.ok) {
+                await serviceClient
+                  .from('ai_video_generations')
+                  .update({ status: 'pending', error_message: null, options: recovered.options })
+                  .eq('id', rowId)
+                console.log(`[ai-videos] real-person block on ${rowId}; queued the virtual portrait retry`)
+                return
+              }
+            } catch (recoverErr) {
+              console.error('[ai-videos] virtual portrait retry failed:', recoverErr)
+            }
+          }
           // Parse BytePlus error codes into user-friendly messages
           let errMsg = `Failed to submit: ${errDetail}`.slice(0, 200)
           if (errDetail.includes('InvalidParameter') && errDetail.includes('pixel count')) {

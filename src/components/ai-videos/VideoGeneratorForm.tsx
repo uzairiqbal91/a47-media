@@ -246,7 +246,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   // Seedance 2.0 multimodal references
   const [s2Mode, setS2Mode] = useState<Seedance2Mode>('none')
   const [s2References, setS2References] = useState<UploadedReference[]>([])
-
   // Kling Omni scene/style reference images (optional, cap from registry maxReferenceImages).
   // Kling frames reuse firstFrameUrl/lastFrameUrl above (same upload endpoint, same slots).
   const [klingRefUrls, setKlingRefUrls] = useState<string[]>([])

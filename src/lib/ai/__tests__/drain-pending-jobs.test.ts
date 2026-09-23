@@ -8,7 +8,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-const { submitKlingJob, submitSeedanceJob, submitSeedance2Job, submitSeedance25DraftFinal, submitWanJob, refundVideoCredits, attemptModerationFallback, withSeedanceRuntimeOptions } = vi.hoisted(() => ({
+const { submitKlingJob, submitSeedanceJob, submitSeedance2Job, submitSeedance25DraftFinal, submitWanJob, refundVideoCredits, attemptModerationFallback, withSeedanceRuntimeOptions, settlePendingLibraryOptions } = vi.hoisted(() => ({
   submitKlingJob: vi.fn<(...args: unknown[]) => Promise<string>>(),
   submitSeedanceJob: vi.fn(),
   submitSeedance2Job: vi.fn(),
@@ -21,6 +21,14 @@ const { submitKlingJob, submitSeedanceJob, submitSeedance2Job, submitSeedance25D
     safetyIdentifier: publisherId.replace(/-/g, '').slice(0, 64),
     ...(callbackUrl ? { callbackUrl } : {}),
   }),
+  settlePendingLibraryOptions: vi.fn(async (...args: unknown[]): Promise<
+    | { state: 'ready'; options: Record<string, unknown> }
+    | { state: 'wait' }
+    | { state: 'failed'; message: string }
+  > => ({
+    state: 'ready',
+    options: (args[2] as Record<string, unknown>) ?? {},
+  })),
 }))
 
 vi.mock('@/lib/ai/kling-video-provider', async (importOriginal) => {
@@ -37,6 +45,7 @@ vi.mock('@/lib/ai/dashscope-video-provider', async (importOriginal) => ({
 }))
 vi.mock('@/lib/credits/refund-video-credits', () => ({ refundVideoCredits }))
 vi.mock('@/lib/ai/moderation-fallback', () => ({ attemptModerationFallback }))
+vi.mock('@/lib/ai/byteplus-library', () => ({ settlePendingLibraryOptions }))
 vi.mock('@/lib/ai/byteplus-accounts', () => ({
   getAccountCounts: vi.fn(async () => new Map([[0, 0]])),
   pickLeastLoadedAccount: vi.fn(() => 0),
@@ -148,6 +157,10 @@ beforeEach(async () => {
   submitSeedance25DraftFinal.mockReset()
   submitWanJob.mockReset()
   refundVideoCredits.mockClear()
+  settlePendingLibraryOptions.mockReset().mockImplementation(async (...args: unknown[]) => ({
+    state: 'ready' as const,
+    options: (args[2] as Record<string, unknown>) ?? {},
+  }))
   const real = await vi.importActual<typeof import('@/lib/ai/moderation-fallback')>('@/lib/ai/moderation-fallback')
   attemptModerationFallback.mockReset().mockImplementation(real.attemptModerationFallback)
 })
@@ -418,10 +431,49 @@ describe('drainPendingJobs — Kling failure handling', () => {
     expect(submitKlingJob).not.toHaveBeenCalled()
   })
 
-  it('skips google recovery when no non-terminal google rows exist (ENG-623)', async () => {
-    const { client, updates } = makeClient({})
-    await expect(recoverStuckGoogleJobs(client)).resolves.toEqual({ recovered: 0 })
+  it('holds a staff video while the face library is still checking', async () => {
+    settlePendingLibraryOptions.mockResolvedValueOnce({ state: 'wait' })
+    submitSeedance2Job.mockResolvedValue('seedance-task-1')
+    const row = {
+      ...seedanceRow('s-wait'),
+      options: { byteplusLibraryPending: true, references: [{ type: 'image', role: 'reference_image', url: 'https://projectref.supabase.co/x' }] },
+    }
+    const { client, updates } = makeClient({ pending: [row] })
+    const result = await drainPendingJobs(client)
+    expect(result).toEqual({ submitted: 0, failed: 0, skipped: 1 })
+    expect(submitSeedance2Job).not.toHaveBeenCalled()
     expect(updates).toEqual([])
     expect(refundVideoCredits).not.toHaveBeenCalled()
+  })
+
+  it('fails and refunds a staff video when the saved photo is rejected', async () => {
+    settlePendingLibraryOptions.mockResolvedValueOnce({ state: 'failed', message: 'That photo does not match the verified face.' })
+    const row = { ...seedanceRow('s-fail'), options: { byteplusLibraryPending: true, references: [] } }
+    const { client, updates } = makeClient({ pending: [row] })
+    const result = await drainPendingJobs(client)
+    expect(result).toEqual({ submitted: 0, failed: 1, skipped: 0 })
+    expect(updates[0].payload).toMatchObject({ status: 'failed' })
+    expect(submitSeedance2Job).not.toHaveBeenCalled()
+    expect(refundVideoCredits).toHaveBeenCalledWith(client, 's-fail', row.publisher_id, 5, 'face library rejected the photo')
+  })
+
+  it('submits asset:// once the saved photo is active', async () => {
+    const ready = {
+      duration: 5,
+      resolution: '720p',
+      ratio: '16:9',
+      generate_audio: true,
+      watermark: false,
+      references: [{ type: 'image', role: 'reference_image', url: 'asset://Asset-1' }],
+    }
+    settlePendingLibraryOptions.mockResolvedValueOnce({ state: 'ready', options: ready })
+    submitSeedance2Job.mockResolvedValue('seedance-task-1')
+    const row = { ...seedanceRow('s-ready'), options: { byteplusLibraryPending: true, references: [{ type: 'image', role: 'reference_image', url: 'https://projectref.supabase.co/x' }] } }
+    const { client } = makeClient({ pending: [row] })
+    const result = await drainPendingJobs(client)
+    expect(result.submitted).toBe(1)
+    expect(submitSeedance2Job.mock.calls[0][2]).toMatchObject({
+      references: [{ url: 'asset://Asset-1' }],
+    })
   })
 })

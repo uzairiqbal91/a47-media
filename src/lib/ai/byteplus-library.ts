@@ -1,0 +1,470 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+import type { Seedance2Reference } from '@/lib/ai/ai-video-providers'
+import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
+import { AI_VIDEO_BUCKET, signStudioObjectUrls, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
+import {
+  arkAssetAlreadyGone,
+  createAigcAssetGroup,
+  createArkAsset,
+  deleteArkAsset,
+  getArkAssetStatus,
+  listAigcAssetGroups,
+} from '@/lib/ai/byteplus-openapi'
+
+export type LibraryAssetStatus = 'processing' | 'active' | 'failed'
+
+export const VIRTUAL_PORTRAIT_GROUP_NAME = 'a47-virtual-portraits'
+
+export function virtualPortraitToken(publisherId: string): string {
+  return `virtual:${publisherId}`
+}
+
+export interface LibraryAssetRow {
+  source_path: string
+  byteplus_asset_id: string | null
+  status: LibraryAssetStatus
+  group_id?: string | null
+}
+
+const ASSET_URI = /^asset:\/\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
+
+export function byteplusAssetUri(assetId: string): string {
+  return `asset://${assetId}`
+}
+
+export function isBytePlusAssetUri(url: string): boolean {
+  return ASSET_URI.test(url)
+}
+
+/** A saved photo is sent once. A rejected photo is not sent again. */
+export function registrationDecision(status: LibraryAssetStatus | null): 'create' | 'reuse' | 'reject' {
+  if (status === null) return 'create'
+  if (status === 'failed') return 'reject'
+  return 'reuse'
+}
+
+export function applyLibraryToReferences(
+  references: Seedance2Reference[],
+  rows: LibraryAssetRow[],
+  pathOf: (url: string) => string | null,
+): { references: Seedance2Reference[]; pending: boolean; rejected: string | null } {
+  const byPath = new Map(rows.map(row => [row.source_path, row]))
+  const next: Seedance2Reference[] = []
+  let pending = false
+  for (const reference of references) {
+    if (isBytePlusAssetUri(reference.url)) {
+      next.push(reference)
+      continue
+    }
+    const path = pathOf(reference.url)
+    const row = path ? byPath.get(path) : undefined
+    if (!row) {
+      next.push(reference)
+      continue
+    }
+    if (row.status === 'failed') {
+      return {
+        references,
+        pending: false,
+        rejected: 'BytePlus did not accept that virtual portrait. Use a different image.',
+      }
+    }
+    if (row.status !== 'active' || !row.byteplus_asset_id) {
+      pending = true
+      next.push(reference)
+      continue
+    }
+    next.push({
+      ...reference,
+      url: byteplusAssetUri(row.byteplus_asset_id),
+      ...(path ? { previewPath: path } : {}),
+    })
+  }
+  return { references: next, pending, rejected: null }
+}
+
+type LibraryClient = SupabaseClient
+
+export async function loadLibraryAssets(
+  client: LibraryClient,
+  publisherId: string,
+  sourcePaths: string[],
+): Promise<LibraryAssetRow[]> {
+  if (sourcePaths.length === 0) return []
+  const { data, error } = await client
+    .from('byteplus_library_assets' as never)
+    .select('source_path, byteplus_asset_id, status, group_id')
+    .eq('publisher_id', publisherId)
+    .in('source_path', sourcePaths)
+  if (error) throw new Error(error.message)
+  return (data ?? []) as LibraryAssetRow[]
+}
+
+/** One AIGC group per staff member. Real-person scan groups are never created or reused. */
+export async function ensureVirtualPortraitGroup(
+  client: LibraryClient,
+  publisherId: string,
+): Promise<{ personId: string; groupId: string }> {
+  const token = virtualPortraitToken(publisherId)
+  const { data: existing, error } = await client
+    .from('byteplus_library_people' as never)
+    .select('id, group_id')
+    .eq('publisher_id', publisherId)
+    .eq('byted_token', token)
+    .maybeSingle()
+  if (error) throw new Error(error.message)
+  const row = existing as { id: string; group_id: string | null } | null
+  if (row?.group_id) return { personId: row.id, groupId: row.group_id }
+
+  const groups = await listAigcAssetGroups()
+  const named = groups.find(group => group.name === VIRTUAL_PORTRAIT_GROUP_NAME)
+  const groupId = named?.id ?? await createAigcAssetGroup(VIRTUAL_PORTRAIT_GROUP_NAME)
+  const saved = row
+    ? await client
+      .from('byteplus_library_people' as never)
+      .update({ group_id: groupId, status: 'verified', updated_at: new Date().toISOString() } as never)
+      .eq('id', row.id)
+      .eq('publisher_id', publisherId)
+      .select('id')
+      .maybeSingle()
+    : await client
+      .from('byteplus_library_people' as never)
+      .insert({
+        publisher_id: publisherId,
+        byted_token: token,
+        group_id: groupId,
+        status: 'verified',
+      } as never)
+      .select('id')
+      .maybeSingle()
+  if (saved.error || !saved.data) throw new Error(saved.error?.message || 'Could not save the virtual portrait group')
+  return { personId: (saved.data as { id: string }).id, groupId }
+}
+
+function arkAssetType(assetType: 'image' | 'video' | 'audio'): 'Image' | 'Video' | 'Audio' {
+  if (assetType === 'video') return 'Video'
+  if (assetType === 'audio') return 'Audio'
+  return 'Image'
+}
+
+async function pollCreatedAsset(assetId: string): Promise<LibraryAssetStatus> {
+  let status: LibraryAssetStatus = 'processing'
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      status = await getArkAssetStatus(assetId)
+    } catch {
+      return 'processing'
+    }
+    if (status !== 'processing') return status
+    await new Promise(resolve => setTimeout(resolve, 400))
+  }
+  return status
+}
+
+/**
+ * Put one owned upload into this person's virtual-portrait group.
+ * A file BytePlus already refused is not sent again.
+ */
+export async function registerOwnedVirtualPortrait(
+  client: LibraryClient,
+  publisherId: string,
+  url: string,
+  assetType: 'image' | 'video' | 'audio',
+): Promise<{ id: string; status: LibraryAssetStatus; reused: boolean; rejected: boolean }> {
+  const sourcePath = ownAiVideoStoragePath(url, publisherId)
+  if (!sourcePath) throw new Error('Upload the file through AI Videos first.')
+  const personRow = await ensureVirtualPortraitGroup(client, publisherId)
+  const { data: existing, error: existingError } = await client
+    .from('byteplus_library_assets' as never)
+    .select('id, status, byteplus_asset_id, group_id')
+    .eq('publisher_id', publisherId)
+    .eq('source_path', sourcePath)
+    .maybeSingle()
+  if (existingError) throw new Error(existingError.message)
+  const existingRow = existing as { id: string; status: LibraryAssetStatus; byteplus_asset_id: string | null; group_id: string } | null
+  const sameGroup = existingRow?.group_id === personRow.groupId
+  const decision = sameGroup ? registrationDecision(existingRow?.status ?? null) : 'create'
+  if (decision === 'reject') return { id: existingRow?.id ?? '', status: 'failed', reused: false, rejected: true }
+  if (decision === 'reuse' && existingRow) {
+    return { id: existingRow.id, status: existingRow.status, reused: true, rejected: false }
+  }
+
+  const assetWrite = {
+    publisher_id: publisherId,
+    person_id: personRow.personId,
+    group_id: personRow.groupId,
+    source_path: sourcePath,
+    asset_type: assetType,
+    status: 'processing' as const,
+    byteplus_asset_id: null,
+  }
+  const { data: inserted, error: insertError } = existingRow && !sameGroup
+    ? await client
+      .from('byteplus_library_assets' as never)
+      .update(assetWrite as never)
+      .eq('id', existingRow.id)
+      .eq('publisher_id', publisherId)
+      .select('id')
+      .single()
+    : await client
+      .from('byteplus_library_assets' as never)
+      .insert(assetWrite as never)
+      .select('id')
+      .single()
+  const insertedRow = inserted as { id: string } | null
+  if (insertError?.code === '23505') throw new Error('That file is already being checked.')
+  if (insertError || !insertedRow) throw new Error(insertError?.message || 'Could not save that file.')
+
+  if (existingRow && !sameGroup && existingRow.byteplus_asset_id) {
+    try {
+      await deleteArkAsset(existingRow.byteplus_asset_id)
+    } catch (err) {
+      if (!arkAssetAlreadyGone(err)) console.error('[byteplus-library] old asset release failed')
+    }
+  }
+
+  let assetId: string
+  try {
+    assetId = await createArkAsset(personRow.groupId, url, arkAssetType(assetType))
+  } catch (err) {
+    await client.from('byteplus_library_assets' as never).delete().eq('id', insertedRow.id).eq('publisher_id', publisherId)
+    throw err
+  }
+  const status = await pollCreatedAsset(assetId)
+  const { error: updateError } = await client
+    .from('byteplus_library_assets' as never)
+    .update({ byteplus_asset_id: assetId, status, updated_at: new Date().toISOString() } as never)
+    .eq('id', insertedRow.id)
+    .eq('publisher_id', publisherId)
+  if (updateError) throw new Error(updateError.message)
+  return { id: insertedRow.id, status, reused: false, rejected: status === 'failed' }
+}
+
+async function virtualPortraitGroupId(client: LibraryClient, publisherId: string): Promise<string | null> {
+  const { data, error } = await client
+    .from('byteplus_library_people' as never)
+    .select('group_id')
+    .eq('publisher_id', publisherId)
+    .eq('byted_token', virtualPortraitToken(publisherId))
+    .maybeSingle()
+  if (error) throw new Error(error.message)
+  const groupId = (data as { group_id: string | null } | null)?.group_id
+  return groupId || null
+}
+
+/** Staff Seedance jobs swap a saved virtual portrait for asset://. Real-person groups are ignored. */
+export async function prepareStaffSeedanceReferences(
+  client: LibraryClient,
+  publisherId: string,
+  references: Seedance2Reference[],
+): Promise<{ references: Seedance2Reference[]; pending: boolean; rejected: string | null }> {
+  const { data: isStaff, error } = await client.rpc('is_staff', { uid: publisherId })
+  if (error || isStaff !== true) return { references, pending: false, rejected: null }
+  const paths = references.flatMap(reference => {
+    const path = ownAiVideoStoragePath(reference.url, publisherId)
+    return path ? [path] : []
+  })
+  const groupId = await virtualPortraitGroupId(client, publisherId)
+  const rows = (await loadLibraryAssets(client, publisherId, paths)).filter(row => row.group_id === groupId)
+  return applyLibraryToReferences(references, rows, url => ownAiVideoStoragePath(url, publisherId))
+}
+
+async function refreshProcessingRows(client: LibraryClient, publisherId: string, rows: LibraryAssetRow[]): Promise<LibraryAssetRow[]> {
+  const refreshed: LibraryAssetRow[] = []
+  for (const row of rows) {
+    if (row.status !== 'processing' || !row.byteplus_asset_id) {
+      refreshed.push(row)
+      continue
+    }
+    try {
+      const status = await getArkAssetStatus(row.byteplus_asset_id)
+      if (status !== row.status) {
+        await client
+          .from('byteplus_library_assets' as never)
+          .update({ status } as never)
+          .eq('publisher_id', publisherId)
+          .eq('byteplus_asset_id', row.byteplus_asset_id)
+      }
+      refreshed.push({ ...row, status })
+    } catch {
+      refreshed.push(row)
+    }
+  }
+  return refreshed
+}
+
+/**
+ * A queued staff video waits here until BytePlus marks the photo Active.
+ * A still-processing photo stays pending. A failed photo fails the job.
+ */
+export async function settlePendingLibraryOptions(
+  client: LibraryClient,
+  publisherId: string,
+  options: Record<string, unknown>,
+): Promise<{ state: 'ready'; options: Record<string, unknown> } | { state: 'wait' } | { state: 'failed'; message: string }> {
+  if (options.byteplusLibraryPending !== true || !Array.isArray(options.references)) {
+    return { state: 'ready', options }
+  }
+  const references = options.references.filter((entry): entry is Seedance2Reference => {
+    if (!entry || typeof entry !== 'object') return false
+    const ref = entry as Seedance2Reference
+    return typeof ref.url === 'string' && (ref.type === 'image' || ref.type === 'video' || ref.type === 'audio')
+  })
+  const paths = references.flatMap(reference => {
+    const path = ownAiVideoStoragePath(reference.url, publisherId)
+    return path ? [path] : []
+  })
+  const groupId = await virtualPortraitGroupId(client, publisherId)
+  const rows = (await refreshProcessingRows(client, publisherId, await loadLibraryAssets(client, publisherId, paths)))
+    .filter(row => row.group_id === groupId)
+  const prepared = applyLibraryToReferences(references, rows, url => ownAiVideoStoragePath(url, publisherId))
+  if (prepared.rejected) return { state: 'failed', message: prepared.rejected }
+  if (prepared.pending) return { state: 'wait' }
+  const next: Record<string, unknown> = { ...options, references: prepared.references }
+  delete next.byteplusLibraryPending
+  if (prepared.references.some(reference => isBytePlusAssetUri(reference.url))) {
+    next.virtualPortraitRelease = 'pending'
+  }
+  return { state: 'ready', options: next }
+}
+
+export function portraitAssetIds(options: unknown): string[] {
+  if (!options || typeof options !== 'object') return []
+  const references = (options as { references?: unknown }).references
+  if (!Array.isArray(references)) return []
+  return references.flatMap(entry => {
+    if (!entry || typeof entry !== 'object') return []
+    const url = (entry as { url?: unknown }).url
+    if (typeof url !== 'string' || !isBytePlusAssetUri(url)) return []
+    return [url.slice('asset://'.length)]
+  })
+}
+
+function ownedPreviewPath(publisherId: string, value: unknown): string | null {
+  return typeof value === 'string' && value.startsWith(`${publisherId}/`) ? value : null
+}
+
+/**
+ * The detail view cannot render asset://. Sign the original file instead.
+ * `url` stays the portrait id so a retry still submits asset://.
+ */
+export async function withPortraitReferencePreviews<T extends { publisher_id: string; options?: unknown }>(
+  service: SupabaseClient,
+  rows: T[],
+): Promise<T[]> {
+  const lookups: { publisherId: string; assetId: string }[] = []
+  for (const row of rows) {
+    const options = row.options
+    const references = options && typeof options === 'object' && Array.isArray((options as { references?: unknown }).references)
+      ? (options as { references: unknown[] }).references
+      : []
+    for (const reference of references) {
+      if (!reference || typeof reference !== 'object') continue
+      const record = reference as { url?: unknown; previewPath?: unknown }
+      if (typeof record.url !== 'string' || !isBytePlusAssetUri(record.url)) continue
+      if (ownedPreviewPath(row.publisher_id, record.previewPath)) continue
+      lookups.push({ publisherId: row.publisher_id, assetId: record.url.slice('asset://'.length) })
+    }
+  }
+
+  const pathByAsset = new Map<string, string>()
+  if (lookups.length > 0) {
+    const { data } = await service
+      .from('byteplus_library_assets' as never)
+      .select('publisher_id, byteplus_asset_id, source_path')
+      .in('publisher_id', [...new Set(lookups.map(item => item.publisherId))])
+      .in('byteplus_asset_id', [...new Set(lookups.map(item => item.assetId))])
+    for (const asset of (data ?? []) as { publisher_id: string; byteplus_asset_id: string | null; source_path: string }[]) {
+      if (!asset.byteplus_asset_id) continue
+      const path = ownedPreviewPath(asset.publisher_id, asset.source_path)
+      if (path) pathByAsset.set(`${asset.publisher_id}:${asset.byteplus_asset_id}`, path)
+    }
+  }
+
+  const paths: string[] = []
+  const pathByRow = rows.map(row => {
+    const options = row.options
+    const references = options && typeof options === 'object' && Array.isArray((options as { references?: unknown }).references)
+      ? (options as { references: unknown[] }).references
+      : []
+    return references.map(reference => {
+      if (!reference || typeof reference !== 'object') return null
+      const record = reference as { url?: unknown; previewPath?: unknown }
+      const stored = ownedPreviewPath(row.publisher_id, record.previewPath)
+      const lookedUp = typeof record.url === 'string' && isBytePlusAssetUri(record.url)
+        ? pathByAsset.get(`${row.publisher_id}:${record.url.slice('asset://'.length)}`) ?? null
+        : null
+      const path = stored ?? lookedUp
+      if (path) paths.push(path)
+      return path
+    })
+  })
+  const signed = await signStudioObjectUrls(service, AI_VIDEO_BUCKET, paths, VIDEO_SIGNED_TTL_SECONDS)
+
+  return rows.map((row, rowIndex) => {
+    const options = row.options
+    if (!options || typeof options !== 'object' || !Array.isArray((options as { references?: unknown }).references)) return row
+    const references = (options as { references: unknown[] }).references.map((reference, refIndex) => {
+      const path = pathByRow[rowIndex][refIndex]
+      const previewUrl = path ? signed.get(path) : undefined
+      return previewUrl && reference && typeof reference === 'object' ? { ...reference, previewUrl } : reference
+    })
+    return { ...row, options: { ...(options as Record<string, unknown>), references } }
+  })
+}
+
+const OPEN_GENERATION = ['pending', 'processing', 'downloading']
+
+/** Delete virtual portraits for a finished video once no other open job still needs them. */
+export async function releaseVirtualPortraits(
+  client: LibraryClient,
+  publisherId: string,
+  generationId: string,
+  options: unknown,
+): Promise<void> {
+  if (!options || typeof options !== 'object') return
+  const record = options as Record<string, unknown>
+  if (record.virtualPortraitRelease !== 'pending') return
+  const groupId = await virtualPortraitGroupId(client, publisherId)
+  const ids = portraitAssetIds(record)
+  let held = false
+  for (const assetId of ids) {
+    const { data, error } = await client
+      .from('byteplus_library_assets' as never)
+      .select('id, group_id')
+      .eq('publisher_id', publisherId)
+      .eq('byteplus_asset_id', assetId)
+      .maybeSingle()
+    if (error) throw new Error(error.message)
+    const asset = data as { id: string; group_id: string } | null
+    if (!asset || asset.group_id !== groupId) continue
+    const { data: openRows, error: openError } = await client
+      .from('ai_video_generations')
+      .select('id, options')
+      .eq('publisher_id', publisherId)
+      .in('status', OPEN_GENERATION)
+      .neq('id', generationId)
+      .limit(30)
+    if (openError) throw new Error(openError.message)
+    const busy = (openRows ?? []).some(row => portraitAssetIds(row.options).includes(assetId))
+    if (busy) {
+      held = true
+      continue
+    }
+    try {
+      await deleteArkAsset(assetId)
+    } catch (err) {
+      if (!arkAssetAlreadyGone(err)) {
+        held = true
+        continue
+      }
+    }
+    await client.from('byteplus_library_assets' as never).delete().eq('id', asset.id).eq('publisher_id', publisherId)
+  }
+  if (held) return
+  await client
+    .from('ai_video_generations')
+    .update({ options: { ...record, virtualPortraitRelease: 'done' } })
+    .eq('id', generationId)
+    .eq('publisher_id', publisherId)
+}

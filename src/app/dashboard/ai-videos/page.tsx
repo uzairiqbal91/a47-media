@@ -5,6 +5,7 @@ import { LowCreditBanner } from '@/components/shared/LowCreditBanner'
 import { CreationModeNav } from '@/components/creation/CreationModeNav'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { mergeAiVideoMetadata, type AiVideoMetadataRow } from '@/lib/ai/ai-video-metadata'
+import { withPortraitReferencePreviews } from '@/lib/ai/byteplus-library'
 import { withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 
 export const metadata = {
@@ -27,7 +28,9 @@ export default async function AiVideosPage() {
     .limit(PAGE_SIZE)
 
   let videoRows = (videos ?? []) as AiVideoGeneration[]
-  videoRows = await withStudioVideoPlayback(await createServiceClient(), user, videoRows)
+  const service = await createServiceClient()
+  videoRows = await withStudioVideoPlayback(service, user, videoRows)
+  videoRows = await withPortraitReferencePreviews(service, videoRows)
   const videoIds = videoRows.map(video => video.id)
   const { data: metadataRows } = videoIds.length
     ? await (supabase.from('media_asset_metadata' as never) as any)

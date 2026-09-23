@@ -145,11 +145,15 @@ function videoReferences(
           : role === "last_frame"
             ? "Last frame"
             : `${kind === "image" ? "Image" : kind === "video" ? "Video" : "Audio"} reference ${index + 1}`;
-      add(
-        kind,
-        nonEmptyString(reference.fileName) ?? fallbackLabel,
-        reference.url,
-      );
+      const label = nonEmptyString(reference.fileName) ?? fallbackLabel;
+      const preview = nonEmptyString(reference.previewUrl);
+      const stored = nonEmptyString(reference.url);
+      const display = preview ?? (stored && !stored.startsWith("asset://") ? stored : null);
+      if (!display) {
+        if (stored) references.push({ kind, label, url: "" });
+        return;
+      }
+      add(kind, label, display);
     });
   }
 
@@ -200,6 +204,17 @@ function ReferencePreview({ reference }: { reference: VideoReference }) {
     </span>
   );
 
+  if (!reference.url) {
+    return (
+      <div className="flex w-16 flex-col items-center gap-1 text-center">
+        {fallback}
+        <span className="line-clamp-2 text-[10px] leading-tight text-muted-foreground">
+          {reference.label}
+        </span>
+      </div>
+    );
+  }
+
   return (
     <a
       href={reference.url}
@@ -207,13 +222,14 @@ function ReferencePreview({ reference }: { reference: VideoReference }) {
       rel="noopener noreferrer"
       className="flex w-16 flex-col items-center gap-1 text-center"
     >
-      {reference.kind === "image" ? (
+      {reference.kind === "image" && !unavailable ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
           src={reference.url}
           alt={reference.label}
           loading="lazy"
           decoding="async"
+          onError={() => setUnavailable(true)}
           className="h-14 w-14 rounded-[12px] border border-border object-cover"
         />
       ) : reference.kind === "video" && !unavailable ? (

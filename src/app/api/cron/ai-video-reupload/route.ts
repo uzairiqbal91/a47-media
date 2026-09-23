@@ -13,6 +13,7 @@ import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { pollWanJob } from '@/lib/ai/dashscope-video-provider'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { hasReuploadWork } from '@/lib/ai/video-generation-idle'
+import { releaseVirtualPortraits } from '@/lib/ai/byteplus-library'
 
 export const maxDuration = 120
 
@@ -110,7 +111,7 @@ export async function GET(request: NextRequest) {
 
   const { data: rows } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, provider_video_url, credit_cost, completed_at, client_workspace_id')
+    .select('id, publisher_id, provider_video_url, credit_cost, completed_at, client_workspace_id, options')
     .eq('reupload_status', 'pending')
     .order('completed_at', { ascending: true })
     .limit(BATCH_SIZE)
@@ -217,6 +218,8 @@ export async function GET(request: NextRequest) {
         }
         processed++
       }
+      await releaseVirtualPortraits(serviceClient, row.publisher_id, row.id, row.options)
+        .catch(err => console.error('[reupload] virtual portrait release failed:', row.id, err instanceof Error ? err.message : err))
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
       console.error(`[reupload] failed ${row.id}:`, message)
@@ -316,6 +319,18 @@ export async function GET(request: NextRequest) {
     }
   } else {
     console.log(`[reupload] skipping retry recovery — main batch took ${elapsedMs}ms (budget: ${RETRY_TIME_BUDGET_MS}ms)`)
+  }
+
+  const { data: heldPortraits } = await serviceClient
+    .from('ai_video_generations')
+    .select('id, publisher_id, options')
+    .eq('status', 'completed')
+    .eq('reupload_status', 'completed')
+    .contains('options', { virtualPortraitRelease: 'pending' })
+    .limit(5)
+  for (const held of heldPortraits ?? []) {
+    await releaseVirtualPortraits(serviceClient, held.publisher_id, held.id, held.options)
+      .catch(err => console.error('[reupload] virtual portrait release failed:', held.id, err instanceof Error ? err.message : err))
   }
 
   console.log(`[reupload] batch: ${processed} processed, ${failed} failed, ${skipped} skipped, ${retryRecovered} recovered`)

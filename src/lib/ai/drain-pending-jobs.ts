@@ -15,7 +15,7 @@
  */
 
 import { SupabaseClient } from '@supabase/supabase-js'
-import { seedance2OptionsFromStored, submitSeedanceJob, submitSeedance2Job, submitSeedance25DraftFinal, withSeedanceRuntimeOptions, type SeedanceOptions } from '@/lib/ai/ai-video-providers'
+import { seedance2OptionsFromStored, submitSeedanceJob, submitSeedance2Job, submitSeedance25DraftFinal, withSeedanceRuntimeOptions, type Seedance2Reference, type SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { withConstraintTail } from '@/lib/ai/seedance-prompt-kit'
 import { isModelReadyForSubmission, isSeedance2, isValidModelId, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { submitWanJob, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
@@ -25,6 +25,9 @@ import { FalKlingApiError, falKlingEndpointFromStored, getKlingTransport, submit
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/lib/ai/byteplus-accounts'
+import { prepareStaffSeedanceReferences, settlePendingLibraryOptions } from '@/lib/ai/byteplus-library'
+import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits } from '@/lib/ai/seedance-face-portrait'
+import { isFaceBlockError } from '@/lib/story-studio/model-routing'
 import { countActiveByProvider, getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { hasGoogleNonterminalJobs, hasPendingUnsubmittedJobs } from '@/lib/ai/video-generation-idle'
 import { studioDurableValue } from '@/lib/storage/studio-signed-playback'
@@ -177,6 +180,102 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
 
       const apiKey = getKeyForAccount(accountIndex)
 
+      const storedOptions = (row.options && typeof row.options === 'object')
+        ? { ...(row.options as Record<string, unknown>) }
+        : {}
+      if (
+        isSeedance2(row.model)
+        && storedOptions.facePortraitChecked !== true
+        && Array.isArray(storedOptions.references)
+        && storedOptions.references.length > 0
+        && typeof client.rpc === 'function'
+      ) {
+        try {
+          const references = storedOptions.references.filter((entry): entry is Seedance2Reference => {
+            if (!entry || typeof entry !== 'object') return false
+            const ref = entry as Seedance2Reference
+            return typeof ref.url === 'string' && (ref.type === 'image' || ref.type === 'video' || ref.type === 'audio')
+          })
+          const registered = await registerDetectedFacePortraits(client, row.publisher_id, references)
+          const prepared = registered.rejected
+            ? null
+            : await prepareStaffSeedanceReferences(client, row.publisher_id, references)
+          const rejected = registered.rejected ?? prepared?.rejected ?? null
+          if (rejected) {
+            const { data: failed } = await client
+              .from('ai_video_generations')
+              .update({ status: 'failed', error_message: rejected.slice(0, 200) })
+              .eq('id', row.id)
+              .eq('status', 'pending')
+              .select('id')
+              .maybeSingle()
+            if (!failed) {
+              result.skipped++
+              continue
+            }
+            await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'face library rejected the photo')
+            result.failed++
+            continue
+          }
+          if (prepared) {
+            const holdsPortrait = prepared.references.some(ref => ref.url.startsWith('asset://'))
+            const next = {
+              ...storedOptions,
+              references: prepared.references,
+              facePortraitChecked: true,
+              ...(prepared.pending ? { byteplusLibraryPending: true } : {}),
+              ...(holdsPortrait ? { virtualPortraitRelease: 'pending' } : {}),
+            }
+            if (!prepared.pending) delete next.byteplusLibraryPending
+            Object.assign(storedOptions, next)
+            row.options = storedOptions as typeof row.options
+            await client
+              .from('ai_video_generations')
+              .update({ options: storedOptions as typeof row.options })
+              .eq('id', row.id)
+              .eq('status', 'pending')
+          }
+        } catch (err) {
+          console.error(`[drain] face portrait check failed for ${row.id}:`, err)
+        }
+      }
+      if (storedOptions.byteplusLibraryPending === true) {
+        let settled: Awaited<ReturnType<typeof settlePendingLibraryOptions>>
+        try {
+          settled = await settlePendingLibraryOptions(client, row.publisher_id, storedOptions)
+        } catch (err) {
+          console.error(`[drain] Face library check failed for ${row.id}:`, err)
+          result.skipped++
+          continue
+        }
+        if (settled.state === 'wait') {
+          result.skipped++
+          continue
+        }
+        if (settled.state === 'failed') {
+          const { data: failed } = await client
+            .from('ai_video_generations')
+            .update({ status: 'failed', error_message: settled.message.slice(0, 200) })
+            .eq('id', row.id)
+            .eq('status', 'pending')
+            .select('id')
+            .maybeSingle()
+          if (!failed) {
+            result.skipped++
+            continue
+          }
+          await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'face library rejected the photo')
+          result.failed++
+          continue
+        }
+        row.options = settled.options as typeof row.options
+        await client
+          .from('ai_video_generations')
+          .update({ options: settled.options as typeof row.options })
+          .eq('id', row.id)
+          .eq('status', 'pending')
+      }
+
       // CAS guard: claim the row by transitioning pending → processing + set account_index
       // If another drain call already claimed it, this returns null
       const { data: claimed } = await client
@@ -272,26 +371,51 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           result.skipped++
           console.warn(`[drain] 429 for job ${row.id} on account ${accountIndex}`)
           continue
-        } else if (
-          draftRole !== 'preview'
+        }
+        let portraitGiveUp = false
+        if (isSeedance2(row.model) && isFaceBlockError(message)) {
+          try {
+            const recovered = await retrySeedanceReferencesAsPortraits(client, row.publisher_id, opts)
+            if (recovered.ok) {
+              await client
+                .from('ai_video_generations')
+                .update({
+                  status: 'pending',
+                  account_index: null,
+                  processing_started_at: null,
+                  error_message: null,
+                  options: recovered.options,
+                })
+                .eq('id', row.id)
+              result.skipped++
+              console.log(`[drain] real-person block on ${row.id}; queued the virtual portrait retry`)
+              continue
+            }
+            portraitGiveUp = recovered.giveUp
+          } catch (recoverErr) {
+            console.error(`[drain] virtual portrait retry failed for ${row.id}:`, recoverErr)
+          }
+        }
+        if (
+          !portraitGiveUp
+          && draftRole !== 'preview'
           && draftRole !== 'final'
           && await attemptModerationFallback(client, row as unknown as FallbackRow, message)
         ) {
-          // Seedance real-person block → re-routed to the next model (HappyHorse), status back to
-          // pending, charge kept. The next drain cycle resubmits it; do NOT fail/refund here.
+          // HappyHorse is only the backup after a virtual-portrait retry cannot run.
+          // Charge stays. The next drain cycle resubmits. Do not fail or refund here.
           // Draft previews and 1080p finals stay on Seedance: another model cannot keep the take.
           result.skipped++
           console.log(`[drain] moderation fallback re-routed job ${row.id} (was ${row.model})`)
           continue
-        } else {
-          await client
-            .from('ai_video_generations')
-            .update({ status: 'failed', error_message: `Queue submission failed: ${message.slice(0, 200)}` })
-            .eq('id', row.id)
-          await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'queue submission failed')
-          result.failed++
-          console.error(`[drain] Failed job ${row.id}:`, message)
         }
+        await client
+          .from('ai_video_generations')
+          .update({ status: 'failed', error_message: `Queue submission failed: ${message.slice(0, 200)}` })
+          .eq('id', row.id)
+        await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'queue submission failed')
+        result.failed++
+        console.error(`[drain] Failed job ${row.id}:`, message)
       }
     } else if (rowProvider === 'dashscope') {
       // DashScope: single API key, bounded submissions per drain to avoid rate limits.

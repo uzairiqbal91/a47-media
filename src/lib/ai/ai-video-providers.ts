@@ -85,6 +85,11 @@ export interface Seedance2Reference {
   role: Seedance2ReferenceRole
   /** Estimate metadata only; omitted from the provider request content. */
   durationSec?: number
+  /**
+   * Our storage path for the original file. The provider only receives `url`
+   * (`asset://` once a portrait is active). The detail view signs this path.
+   */
+  previewPath?: string
 }
 
 /** Classify only canonical references accepted by server validation; duration metadata is inert. */
