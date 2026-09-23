@@ -6,7 +6,12 @@ import { parseEditableCarouselDocument } from './editable-carousel-manifest'
 import { fitEditableTextSize } from './build-editable-carousel-document'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
-import { fitLayerToBox, parseSeedreamLayerAssetSrc, SEEDREAM_LAYER_ASSET_SCHEME } from './seedream-canva-manifest'
+import {
+  fitLayerToBox,
+  parseSeedreamLayerAssetSrc,
+  seedreamCanvaExportFontSize,
+  SEEDREAM_LAYER_ASSET_SCHEME,
+} from './seedream-canva-manifest'
 
 const PAGE_WIDTH_IN = 8
 const PAGE_HEIGHT_IN = 10
@@ -393,6 +398,7 @@ function textRuns(element: Extract<EditableCarouselElement, { type: 'text' }>, f
         color: color(span.color ?? element.color),
         transparency,
         bold: (span.fontWeight ?? element.fontWeight) >= 600,
+        italic: element.italic === true,
         fontFace: element.fontFamily,
         charSpacing: element.letterSpacingEm ? element.letterSpacingEm * fontSizePt : undefined,
         ...(breakLine ? { breakLine: true } : {}),
@@ -492,9 +498,12 @@ export async function exportEditableCarouselPptx(params: {
           line: { color: color(element.to), transparency: 100 },
         })
       } else {
-        // Pixel-measured text (Seedream layers) already has its true size and spacing.
+        // Pixel-measured Seedream text keeps its line spacing; still shrink to the Canva font width at export.
         const measured = element.lineSpacingPx !== undefined
-        const fontSizePt = (measured ? element.fontSizePx : substitutionSafeFontSize(element, manifest.canvas)) * pxToPt
+        const fontSizePx = measured
+          ? seedreamCanvaExportFontSize(element, manifest.canvas)
+          : substitutionSafeFontSize(element, manifest.canvas)
+        const fontSizePt = fontSizePx * pxToPt
         if (element.background) {
           const radius = cornerRadiusInches(element.borderRadiusPx, box, manifest.canvas.width)
           slide.addShape(radius > 0 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect, {
@@ -512,6 +521,7 @@ export async function exportEditableCarouselPptx(params: {
           fontSize: fontSizePt,
           charSpacing: element.letterSpacingEm ? element.letterSpacingEm * fontSizePt : undefined,
           bold: element.fontWeight >= 600,
+          italic: element.italic === true,
           color: color(element.color),
           transparency: element.visibility === 'hidden' ? 100 : 0,
           breakLine: false,

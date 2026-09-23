@@ -3,6 +3,7 @@ import { z } from 'zod'
 
 import {
   callOpenRouterVision,
+  FONT_VISION_MODEL,
   GEMINI_FLASH_LATEST_MODEL,
   parseAIResponse,
 } from '@/lib/ai/openrouter'
@@ -13,14 +14,15 @@ export const SEEDREAM_CANVA_FONT_FAMILIES = [
   'Inter', 'Plus Jakarta Sans', 'Figtree', 'Manrope', 'Outfit', 'Urbanist', 'DM Sans', 'Poppins',
   'Montserrat', 'Lexend', 'Onest', 'Albert Sans', 'Red Hat Display', 'Sora', 'Bebas Neue', 'Oswald',
   'Anton', 'Archivo', 'Barlow Condensed', 'Playfair Display', 'Lora', 'Merriweather', 'DM Serif Display',
+  'Permanent Marker', 'Caveat', 'Patrick Hand', 'Shadows Into Light', 'Architects Daughter', 'Kalam',
 ] as const
 
 const hex = z.string().regex(/^#[0-9a-f]{6}$/i)
 
-async function visionImage(buffer: Buffer) {
+async function visionImage(buffer: Buffer, width = 864) {
   const image = await sharp(buffer)
-    .resize({ width: 864, height: 1080, fit: 'inside', withoutEnlargement: true })
-    .jpeg({ quality: 86 })
+    .resize({ width, height: Math.round(width * 1.25), fit: 'inside', withoutEnlargement: true })
+    .jpeg({ quality: width > 864 ? 92 : 86 })
     .toBuffer()
   return { base64: image.toString('base64'), mimeType: 'image/jpeg' }
 }
@@ -115,7 +117,9 @@ const textLayerSchema = z.object({
   kind: z.enum(['text', 'image']),
   font: z.string().optional(),
   weight: z.number().int().min(100).max(900).optional(),
+  cap_px: z.number().positive().optional(),
   italic: z.boolean().optional(),
+  box: z.array(z.number()).length(4).optional(),
   align: z.enum(['left', 'center', 'right']).optional(),
   lines: z.array(z.array(textRunSchema).min(1)).optional(),
   on_shape: z.boolean().optional(),
@@ -127,10 +131,24 @@ export type SeedreamTextLayerSpec = {
   zIndex: number
   fontFamily: string
   fontWeight: number
+  /** Height of the layer's capital letters in canvas pixels, as the model read it off the slide. */
+  capHeightPx?: number
+  italic?: boolean
+  /** Where the letters start and end on the canvas, [x1, y1, x2, y2], as the model read them. */
+  inkBox?: [number, number, number, number]
   align: 'left' | 'center' | 'right'
   lines: Array<Array<{ text: string; color: string }>>
   /** The letters sit on a plain box in the same layer; the box is rebuilt as a Canva shape. */
   onShape?: boolean
+}
+
+/** A model box is only worth keeping when it is the right way round and big enough to hold words. */
+function modelInkBox(box: number[] | undefined): [number, number, number, number] | null {
+  if (!box) return null
+  const [x1, y1, x2, y2] = box.map((value) => Math.round(value))
+  if (!(x2 - x1 >= 8) || !(y2 - y1 >= 8)) return null
+  if ([x1, y1, x2, y2].some((value) => !Number.isFinite(value) || value < 0)) return null
+  return [x1, y1, x2, y2]
 }
 
 export function parseSeedreamTextAnalysis(raw: unknown, layerIndexes: Set<number>): Map<number, SeedreamTextLayerSpec> {
@@ -144,6 +162,9 @@ export function parseSeedreamTextAnalysis(raw: unknown, layerIndexes: Set<number
       zIndex: layer.z,
       fontFamily: families.get((layer.font ?? '').trim().toLocaleLowerCase()) ?? 'Inter',
       fontWeight: Math.round((layer.weight ?? 400) / 100) * 100,
+      ...(layer.cap_px && layer.cap_px > 1 ? { capHeightPx: layer.cap_px } : {}),
+      ...(layer.italic ? { italic: true } : {}),
+      ...(modelInkBox(layer.box) ? { inkBox: modelInkBox(layer.box)! } : {}),
       align: layer.align ?? 'left',
       lines: layer.lines,
       ...(layer.on_shape ? { onShape: true } : {}),
@@ -180,9 +201,9 @@ For each LAYER decide kind:
   - "stylised_text" when the letters are 3D, extruded, textured, distorted or set on a curve.
   - "graphic" for photos, icons, shapes and lines without words.
 
-For text layers give the exact wording broken into the visual lines as shown, each line as colour runs, plus the closest font from this list: ${SEEDREAM_CANVA_FONT_FAMILIES.join(', ')}. Match letter shapes carefully (look at a, g, y, t, 1, R). Give weight (100-900) and alignment.
+For text layers give the exact wording broken into the visual lines as shown, each line as colour runs, plus the closest font from this list: ${SEEDREAM_CANVA_FONT_FAMILIES.join(', ')}. Keep a trailing space on every word except the last on the line. Marker, brush, or handwritten lettering is Permanent Marker, Caveat, Patrick Hand, Shadows Into Light, Architects Daughter, or Kalam — not Inter. Match letter shapes carefully (look at a, g, y, t, 1, R). Give weight (100-900) and alignment, "italic":true for slanted lettering, "box": [x1,y1,x2,y2] in slide pixels drawn tight around the letters themselves — where the lettering starts and ends, not the layer box and not any coloured panel behind it — and "cap_px": how tall the capital letters are in slide pixels (measure a capital or a tall letter like b, d, h, k, l from its top down to the line the letters sit on, and use the layer box height as your ruler).
 
-Return JSON only: {"layers":[{"z":1,"kind":"image","reason":"graphic"},{"z":5,"kind":"text","font":"Inter","weight":700,"align":"left","lines":[[{"text":"Hello ","color":"#1a1a1a"},{"text":"world","color":"#d14141"}]]},{"z":6,"kind":"text","on_shape":true,"font":"Montserrat","weight":700,"align":"center","lines":[[{"text":"22 September 2026","color":"#ffffff"}]]}]}`
+Return JSON only: {"layers":[{"z":1,"kind":"image","reason":"graphic"},{"z":5,"kind":"text","font":"Inter","weight":700,"cap_px":72,"box":[74,282,452,363],"align":"left","lines":[[{"text":"Hello ","color":"#1a1a1a"},{"text":"world","color":"#d14141"}]]},{"z":6,"kind":"text","on_shape":true,"font":"Montserrat","weight":700,"cap_px":24,"box":[430,290,900,330],"align":"center","lines":[[{"text":"22 September 2026","color":"#ffffff"}]]}]}`
 
 export async function analyseSeedreamTextLayers(params: {
   image: Buffer
@@ -225,10 +246,135 @@ export async function analyseSeedreamTextLayers(params: {
   throw lastError ?? new Error('Text layer analysis failed')
 }
 
+/** What the lettering pass reads off one text layer. */
+export type SeedreamLayerFont = {
+  fontFamily: string
+  fontWeight: number
+  capHeightPx?: number
+  italic?: boolean
+}
+
+const layerFontSchema = z.object({
+  z: z.number().int().positive(),
+  font: z.string().optional(),
+  weight: z.number().int().min(100).max(900).optional(),
+  cap_px: z.number().positive().optional(),
+  italic: z.boolean().optional(),
+})
+const layerFontAnalysisSchema = z.object({ layers: z.array(layerFontSchema).default([]) })
+
+export function parseSeedreamLayerFonts(raw: unknown, layerIndexes: Set<number>): Map<number, SeedreamLayerFont> {
+  const parsed = layerFontAnalysisSchema.safeParse(raw)
+  if (!parsed.success) throw new Error('Lettering analysis returned an invalid response')
+  const families = new Map(SEEDREAM_CANVA_FONT_FAMILIES.map((family) => [family.toLocaleLowerCase(), family]))
+  const fonts = new Map<number, SeedreamLayerFont>()
+  for (const layer of parsed.data.layers) {
+    if (!layerIndexes.has(layer.z)) continue
+    // A name outside the list is a guess at a font Canva cannot set, so the layer keeps what it had.
+    const fontFamily = families.get((layer.font ?? '').trim().toLocaleLowerCase())
+    if (!fontFamily || !layer.weight) continue
+    fonts.set(layer.z, {
+      fontFamily,
+      fontWeight: Math.round(layer.weight / 100) * 100,
+      ...(layer.cap_px && layer.cap_px > 1 ? { capHeightPx: layer.cap_px } : {}),
+      ...(layer.italic ? { italic: true } : {}),
+    })
+  }
+  return fonts
+}
+
+const FONT_SYSTEM = `You name the typeface used on a finished social-media slide.
+
+You get the slide picture and a list of LAYERS, each one piece of lettering already read off it: its box [x1,y1,x2,y2] in slide pixels and the words it shows. Look at that part of the picture and answer about the lettering there.
+
+For each layer give:
+- "font": the closest match from this list ONLY: ${SEEDREAM_CANVA_FONT_FAMILIES.join(', ')}.
+- "weight": 100-900, how heavy the strokes are (400 normal, 700 bold, 800-900 very heavy).
+- "cap_px": how tall the capital letters are in slide pixels — measure a capital or a tall letter like b, d, h, k, l from its top down to the line the letters sit on, using the layer box height as your ruler.
+- "italic": true only when the letters slant.
+
+How to choose the font:
+- Judge the letter shapes, not the mood: a, g, y, t, e, R, G, 1. Is "a" one storey or two? Is "g" one storey or two? Is "t" cut straight or slanted? Are the ends of strokes flat or angled?
+- Judge the width too. Set the same words in your candidate at the same capital height: if they would run noticeably wider or narrower than the picture, it is the wrong font. Montserrat, Poppins and Sora are wide; Inter, Archivo, Figtree, Manrope and Urbanist are narrower; Bebas Neue, Oswald, Anton and Barlow Condensed are condensed.
+- Serifs (little feet on the strokes) mean Playfair Display, Lora, Merriweather or DM Serif Display. Marker, brush or handwriting means Permanent Marker, Caveat, Patrick Hand, Shadows Into Light, Architects Daughter or Kalam. Never answer with a handwritten or serif font for plain lettering, or the other way round.
+
+Return JSON only: {"layers":[{"z":5,"font":"Archivo","weight":800,"cap_px":72},{"z":6,"font":"Lora","weight":400,"cap_px":24,"italic":true}]}`
+
+/**
+ * Names the font, weight, lettering height and slant on each text layer.
+ *
+ * A second look, deliberately separate from {@link analyseSeedreamTextLayers}: that pass has to
+ * split layers, read wording and colours, and judging a typeface on top of all that is where it
+ * slips. The caller keeps the first pass's answer for any layer this one does not name.
+ */
+export async function analyseSeedreamLayerFonts(params: {
+  image: Buffer
+  canvas: { width: number; height: number }
+  layers: Array<{ zIndex: number; box: [number, number, number, number]; text: string }>
+  model?: string
+}): Promise<Map<number, SeedreamLayerFont>> {
+  if (params.layers.length === 0) return new Map()
+  // Letter shapes live in the fine detail, so this pass sees the slide at its own size.
+  const image = await visionImage(params.image, params.canvas.width)
+  const layerList = [
+    `Slide canvas: ${params.canvas.width}x${params.canvas.height}px. Boxes are [x1,y1,x2,y2] in those pixels.`,
+    ...params.layers.map((layer) => (
+      `LAYER z=${layer.zIndex} box=${JSON.stringify(layer.box)} words=${JSON.stringify(layer.text.slice(0, 120))}`
+    )),
+  ].join('\n')
+  const raw = await callOpenRouterVision(
+    FONT_SYSTEM,
+    [image],
+    `${layerList}\n\nReturn the JSON object only.`,
+    {
+      temperature: 0,
+      maxTokens: 2_000,
+      timeout: 90_000,
+      model: params.model ?? FONT_VISION_MODEL,
+      responseFormat: { type: 'json_object' },
+    },
+  )
+  return parseSeedreamLayerFonts(parseAIResponse(raw), new Set(params.layers.map((layer) => layer.zIndex)))
+}
+
+/** The lettering pass's reading replaces the layer pass's guess, layer by layer. */
+export function applySeedreamLayerFonts(
+  specs: Map<number, SeedreamTextLayerSpec>,
+  fonts: Map<number, SeedreamLayerFont>,
+): Map<number, SeedreamTextLayerSpec> {
+  const merged = new Map(specs)
+  for (const [zIndex, spec] of specs) {
+    const font = fonts.get(zIndex)
+    if (!font) continue
+    const { capHeightPx, italic, ...rest } = spec
+    merged.set(zIndex, {
+      ...rest,
+      fontFamily: font.fontFamily,
+      fontWeight: font.fontWeight,
+      ...(font.capHeightPx ?? capHeightPx ? { capHeightPx: font.capHeightPx ?? capHeightPx } : {}),
+      ...(font.italic ?? italic ? { italic: true } : {}),
+    })
+  }
+  return merged
+}
+
 export type SeedreamStoredCopyField = { field: string; value: string }
 
 function copyTokens(value: string): string[] {
   return value.normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(/\s+/).filter(Boolean)
+}
+
+function lettersOf(value: string): string {
+  return value.normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+}
+
+/** Join colour runs into one line, inserting a space when Gemini omitted the gap between words. */
+export function joinSeedreamLineRuns(runs: Array<{ text: string }>): string {
+  return runs.reduce((text, run, index) => {
+    if (index === 0) return run.text
+    const needsSpace = /\S$/.test(text) && /^\S/.test(run.text)
+    return `${text}${needsSpace ? ' ' : ''}${run.text}`
+  }, '')
 }
 
 /** The layer's own line breaks and colours, re-applied to the stored words. */
@@ -306,6 +452,7 @@ type CopyWindow = { field: string; start: number; end: number; score: number; va
 /** Every stretch of each stored field that this layer could be showing, best first. */
 function copyWindows(read: string[], copy: SeedreamStoredCopyField[], minimumOverlap: number): CopyWindow[] {
   const slack = Math.ceil(read.length * 0.2)
+  const readLetters = lettersOf(read.join(''))
   return copy.flatMap((field) => {
     const words = field.value.trim().split(/\s+/).filter(Boolean)
     const normalized = words.map((word) => copyTokens(word).join(' '))
@@ -315,6 +462,28 @@ function copyWindows(read: string[], copy: SeedreamStoredCopyField[], minimumOve
         const score = commonWordCount(read, normalized.slice(start, start + length)) / Math.max(read.length, length)
         if (score >= minimumOverlap) {
           windows.push({ field: field.field, start, end: start + length, score, value: words.slice(start, start + length).join(' ') })
+        }
+      }
+    }
+    // Gemini often returns a line with no spaces ("Dalamucapanpenutup"). Match the letters to a
+    // stretch of stored words so the export keeps the real wording and gaps.
+    if (windows.length === 0 && readLetters.length >= 6) {
+      const wordLetters = words.map((word) => lettersOf(word))
+      let prefix = ''
+      const prefixAt = wordLetters.map((part) => {
+        prefix += part
+        return prefix
+      })
+      for (let start = 0; start < words.length; start += 1) {
+        const before = start === 0 ? '' : prefixAt[start - 1]
+        for (let end = start + 1; end <= words.length; end += 1) {
+          const span = prefixAt[end - 1].slice(before.length)
+          if (span.length < readLetters.length * 0.7 || span.length > readLetters.length * 1.3) continue
+          if (span !== readLetters && !span.includes(readLetters) && !readLetters.includes(span)) continue
+          const score = Math.min(span.length, readLetters.length) / Math.max(span.length, readLetters.length)
+          if (score >= 0.75) {
+            windows.push({ field: field.field, start, end, score, value: words.slice(start, end).join(' ') })
+          }
         }
       }
     }
@@ -336,7 +505,7 @@ export function bindSeedreamTextToStoredCopy(
 ): Map<number, SeedreamTextLayerSpec> {
   const layers = [...specs.values()].map((spec) => ({
     spec,
-    read: spec.lines.flatMap((line) => line.map((run) => run.text).join('').split(/\s+/))
+    read: spec.lines.flatMap((line) => joinSeedreamLineRuns(line).split(/\s+/))
       .map((word) => copyTokens(word).join(' '))
       .filter(Boolean),
   })).filter((layer) => layer.read.length > 0)

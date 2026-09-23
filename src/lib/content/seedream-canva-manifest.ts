@@ -5,8 +5,13 @@ import {
   type EditableCarouselElement,
   type EditableCarouselManifest,
 } from './editable-carousel-manifest'
-import type { SeedreamTextLayerSpec } from './carousel-seedream-canva-vision'
-import { chooseSeedreamCanvaFont, seedreamCanvaLineHasAscent, type SeedreamCanvaFontLine } from './seedream-canva-fonts'
+import { joinSeedreamLineRuns, type SeedreamTextLayerSpec } from './carousel-seedream-canva-vision'
+import {
+  chooseSeedreamCanvaFont,
+  seedreamCanvaLineHasAscent,
+  seedreamCanvaTextWidthPx,
+  type SeedreamCanvaFontLine,
+} from './seedream-canva-fonts'
 
 export const SEEDREAM_CANVA_MANIFEST_FIXTURE = 'seedream_layers_v1'
 
@@ -61,6 +66,8 @@ export type SeedreamTextGeometry = {
   /** Set when a Canva font matches the lettering's widths better than the model's guess. */
   fontFamily?: string
   fontWeight?: number
+  /** Letter spacing that brings the chosen font's lines to the width they have in the picture. */
+  letterSpacingEm?: number
 }
 
 type Band = { top: number; bottom: number }
@@ -169,6 +176,67 @@ function median(values: number[]): number {
   return sorted[Math.floor(sorted.length / 2)] ?? 0
 }
 
+/** When glow or shadow splits one line into several ink bands, keep the band that carries most of the letters. */
+function dominantBand(bands: Band[], alpha: Uint8Array, width: number): Band {
+  return bands.reduce((best, band) => {
+    const score = (band.bottom - band.top) * bandInkWidth(alpha, width, band)
+    const bestScore = (best.bottom - best.top) * bandInkWidth(alpha, width, best)
+    return score >= bestScore ? band : best
+  })
+}
+
+/** How far outside the model's box a letter may still be read, as a share of the box. */
+const MODEL_INK_BOX_SLACK = 0.06
+/**
+ * A window keeping less of the layer's ink than this is the model pointing at the wrong thing.
+ *
+ * Low on purpose: a layer where the model's box matters is one carrying a graphic as well as words,
+ * and a rule or an arrow can easily be half the ink. What this rejects is a box that lands nowhere
+ * near the lettering, which keeps almost none of it.
+ */
+const MODEL_INK_BOX_MIN_SHARE = 0.45
+
+/**
+ * Which pixels of a layer are its lettering, as the model pointed them out.
+ *
+ * A layer is not always only words: a rule, an arrow or a corner of artwork can ride along in the
+ * same cut-out, and it lands in the same band of ink as a line of text, which makes that line
+ * measure far too tall or too wide. The model reads the slide as a person does and can say where
+ * the letters start and end, so ink outside that window is left out of the reading — but only when
+ * the window still holds most of the layer's ink, since a wrong box would throw the words away.
+ */
+function seedreamLetteringWindow(params: {
+  rgba: Uint8Array
+  width: number
+  height: number
+  box: [number, number, number, number]
+  inkBox?: [number, number, number, number]
+}): (x: number, y: number) => boolean {
+  const all = () => true
+  if (!params.inkBox) return all
+  const [boxX, boxY, boxRight, boxBottom] = params.box
+  const scaleX = params.width / Math.max(1, boxRight - boxX)
+  const scaleY = params.height / Math.max(1, boxBottom - boxY)
+  // The model points, it does not measure: the window is its box with a letter's worth of slack.
+  const padX = Math.max(8, (params.inkBox[2] - params.inkBox[0]) * MODEL_INK_BOX_SLACK) * scaleX
+  const padY = Math.max(8, (params.inkBox[3] - params.inkBox[1]) * MODEL_INK_BOX_SLACK) * scaleY
+  const left = (params.inkBox[0] - boxX) * scaleX - padX
+  const top = (params.inkBox[1] - boxY) * scaleY - padY
+  const right = (params.inkBox[2] - boxX) * scaleX + padX
+  const bottom = (params.inkBox[3] - boxY) * scaleY + padY
+  const inside = (x: number, y: number) => x >= left && x <= right && y >= top && y <= bottom
+  let ink = 0
+  let kept = 0
+  for (let y = 0; y < params.height; y += 1) {
+    for (let x = 0; x < params.width; x += 1) {
+      if (params.rgba[(y * params.width + x) * 4 + 3] <= 100) continue
+      ink += 1
+      if (inside(x, y)) kept += 1
+    }
+  }
+  return ink > 0 && kept >= ink * MODEL_INK_BOX_MIN_SHARE ? inside : all
+}
+
 /**
  * Measure a text layer from its alpha channel so the editable text box lands where the pixels were:
  * font size from line ink height, exact line spacing from the distance between lines, and the
@@ -180,12 +248,15 @@ export function measureSeedreamTextLayer(params: {
   height: number
   /** Layer box on the canvas, [x1, y1, x2, y2]. The RGBA buffer is already scaled to this box. */
   box: [number, number, number, number]
+  /** Where the model saw the letters, [x1, y1, x2, y2] on the canvas. Ink outside it is not read. */
+  inkBox?: [number, number, number, number]
   canvas: { width: number; height: number }
   lines: string[]
   align: 'left' | 'center' | 'right'
 }): SeedreamTextGeometry | null {
   const { rgba, width, height } = params
   const alpha = new Uint8Array(width * height)
+  const lettering = seedreamLetteringWindow(params)
   let minX = width
   let maxX = -1
   const buckets = new Map<string, { count: number; r: number; g: number; b: number }>()
@@ -193,7 +264,7 @@ export function measureSeedreamTextLayer(params: {
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       const index = y * width + x
-      const a = rgba[index * 4 + 3]
+      const a = lettering(x, y) ? rgba[index * 4 + 3] : 0
       alpha[index] = a
       if (a > 100) {
         minX = Math.min(minX, x)
@@ -226,48 +297,66 @@ export function measureSeedreamTextLayer(params: {
   const baselines = sameCount ? bands.map((band) => bandBaseline(alpha, width, band)) : []
   const sizes = sameCount
     ? bands.map((band, index) => (seedreamCanvaLineHasAscent(params.lines[index])
-      ? (baselines[index] - band.top) / 0.72
+      ? (baselines[index] - band.top) / TYPICAL_CAP_HEIGHT_EM
       : (band.bottom - band.top) / inkHeightEm(params.lines[index])))
     : [(bands.at(-1)!.bottom - bands[0].top) / Math.max(1, lineCount) / 1.15]
-  const fontSizePx = Math.max(8, median(sizes))
-  // Baseline = the measured one, or ink top + the line's ascent (x-height for lowercase-only lines).
-  const baseline = (band: Band, line: string) => {
-    const index = bands.indexOf(band)
-    return sameCount && seedreamCanvaLineHasAscent(line) ? baselines[index] : band.top + inkAscentEm(line) * fontSizePx
-  }
-  const lineSpacingPx = lineCount > 1
-    ? sameCount
-      ? Math.max(fontSizePx * 0.8,
-        (baseline(bands.at(-1)!, params.lines.at(-1)!) - baseline(bands[0], params.lines[0])) / (lineCount - 1))
-      : Math.max(fontSizePx * 0.8, (bands.at(-1)!.bottom - bands[0].top - fontSizePx * 0.93) / (lineCount - 1))
-    : fontSizePx * 1.2
 
-  const firstBaseline = boxY + baseline(bands[0], params.lines[0])
-  // PowerPoint and Canva place the first baseline about 0.8 of the exact line spacing below the top.
-  const top = firstBaseline - lineSpacingPx * 0.8
   const inkLeft = boxX + minX
   const inkRight = boxX + maxX + 1
   const inkWidth = inkRight - inkLeft
-  // Per-line ink widths when the lines were found; otherwise the longest line spans the whole ink.
-  const fontLines = sameCount
-    ? bands.map((band, index) => ({
-      text: params.lines[index],
+
+  let fontSizePx: number
+  let lineSpacingPx: number
+  let top: number
+  let boxHeight: number
+  let fontLines: SeedreamCanvaFontLine[]
+
+  if (lineCount === 1) {
+    const line = params.lines[0]
+    const band = sameCount ? bands[0] : dominantBand(bands, alpha, width)
+    fontSizePx = Math.max(8, sameCount ? sizes[0] : (band.bottom - band.top) / inkHeightEm(line))
+    lineSpacingPx = fontSizePx * 1.2
+    top = boxY + band.top - fontSizePx * 0.04
+    boxHeight = (band.bottom - band.top) + fontSizePx * (DESCENDERS.test(line) ? 0.22 : 0.06)
+    fontLines = [{
+      text: line,
       inkWidthPx: bandInkWidth(alpha, width, band),
-      sizePx: round(sizes[index], 1),
-      ...(seedreamCanvaLineHasAscent(params.lines[index]) ? { ascentPx: baselines[index] - band.top } : {}),
-    }))
-    : [{
-      text: [...params.lines].sort((left, right) => right.length - left.length)[0] ?? '',
-      inkWidthPx: inkWidth,
       sizePx: round(fontSizePx, 1),
+      ...(seedreamCanvaLineHasAscent(line) && sameCount ? { ascentPx: baselines[0] - band.top } : {}),
     }]
+  } else {
+    fontSizePx = Math.max(8, sameCount ? Math.min(...sizes) : median(sizes))
+    const baseline = (band: Band, line: string) => {
+      const index = bands.indexOf(band)
+      return sameCount && seedreamCanvaLineHasAscent(line) ? baselines[index] : band.top + inkAscentEm(line) * fontSizePx
+    }
+    lineSpacingPx = sameCount
+      ? Math.max(fontSizePx * 0.8,
+        (baseline(bands.at(-1)!, params.lines.at(-1)!) - baseline(bands[0], params.lines[0])) / (lineCount - 1))
+      : Math.max(fontSizePx * 0.8, (bands.at(-1)!.bottom - bands[0].top - fontSizePx * 0.93) / (lineCount - 1))
+    const firstBaseline = boxY + baseline(bands[0], params.lines[0])
+    top = firstBaseline - lineSpacingPx * 0.8
+    boxHeight = lineSpacingPx * lineCount + fontSizePx * 0.3
+    fontLines = sameCount
+      ? bands.map((band, index) => ({
+        text: params.lines[index],
+        inkWidthPx: bandInkWidth(alpha, width, band),
+        sizePx: round(sizes[index], 1),
+        ...(seedreamCanvaLineHasAscent(params.lines[index]) ? { ascentPx: baselines[index] - band.top } : {}),
+      }))
+      : [{
+        text: [...params.lines].sort((left, right) => right.length - left.length)[0] ?? '',
+        inkWidthPx: inkWidth,
+        sizePx: round(fontSizePx, 1),
+      }]
+  }
+
   const boxWidth = inkWidth * 1.1 + fontSizePx * 0.2
   const left = params.align === 'center'
     ? (inkLeft + inkRight) / 2 - boxWidth / 2
     : params.align === 'right'
       ? inkRight - boxWidth + fontSizePx * 0.05
       : inkLeft - fontSizePx * 0.05
-  const boxHeight = lineSpacingPx * lineCount + fontSizePx * 0.3
 
   const x = Math.max(0, left)
   const y = Math.max(0, top)
@@ -298,40 +387,257 @@ export function measureSeedreamTextLayer(params: {
 type SeedreamTextEntry = { spec: SeedreamTextLayerSpec; geometry: SeedreamTextGeometry }
 
 /**
- * Swap each text layer's font for the Canva font whose letter widths match the picture, and shrink
- * the size so no line wraps. Layers with the same model guess (one headline split per line) are
- * chosen together so they keep one font; each layer then fits its own lines.
+ * Canva draws the line with its own copy of the font and its own rounding, so a box that just fits
+ * our measurement can still wrap on import. Every text box carries this much spare width (ENG-802).
  */
-export function fitSeedreamCanvaFonts<T extends SeedreamTextEntry>(text: Map<number, T>): Map<number, T> {
-  const groups = new Map<string, T[]>()
-  for (const entry of text.values()) {
-    const key = `${entry.spec.fontFamily}|${entry.spec.fontWeight}`
-    groups.set(key, [...(groups.get(key) ?? []), entry])
+const SEEDREAM_CANVA_WRAP_MARGIN = 1.08
+/** Spare width inside a text box, either side, as a share of the font size. */
+const BOX_SIDE_MARGIN = 0.12
+
+/** After a Canva font is chosen, widen the box when needed so that font at this size still fits the ink width. */
+/** The largest size at which `text` and its box's spare width still fit across the slide. */
+function seedreamCanvaLineSizeLimitPx(family: string, weight: number, text: string, canvasWidth: number): number {
+  const widthEm = seedreamCanvaTextWidthPx(family, weight, text, 1)
+  if (!widthEm) return Infinity
+  return canvasWidth / (widthEm * SEEDREAM_CANVA_WRAP_MARGIN + BOX_SIDE_MARGIN)
+}
+
+function applySeedreamCanvaFontFit(params: {
+  geometry: SeedreamTextGeometry
+  fontFamily: string
+  fontWeight: number
+  fontSizePx: number
+  letterSpacingEm: number
+  lines: string[]
+  align: 'left' | 'center' | 'right'
+  canvas: { width: number; height: number }
+}): SeedreamTextGeometry {
+  const { geometry, canvas } = params
+  const inkWidthPx = Math.max(0, ...(geometry.fontLines?.map((line) => line.inkWidthPx) ?? [0]))
+  const margin = params.fontSizePx * BOX_SIDE_MARGIN
+  // Letters pulled together are covered by the plain width; letters spread apart need the room.
+  const spread = Math.max(0, params.letterSpacingEm) * params.fontSizePx
+  const renderedWidths = params.lines.map((line) => {
+    const width = seedreamCanvaTextWidthPx(params.fontFamily, params.fontWeight, line, params.fontSizePx)
+    return width === null ? null : width + spread * Math.max(1, [...line].length - 1)
+  })
+  const contentWidthPx = Math.max(inkWidthPx, ...renderedWidths.filter((width): width is number => width !== null), 1)
+    * SEEDREAM_CANVA_WRAP_MARGIN + margin
+  const currentLeftPx = geometry.box.x * canvas.width
+  const currentWidthPx = geometry.box.width * canvas.width
+  const boxWidthPx = Math.max(currentWidthPx, contentWidthPx)
+  const leftPx = params.align === 'center'
+    ? currentLeftPx + (currentWidthPx - boxWidthPx) / 2
+    : params.align === 'right'
+      ? currentLeftPx + currentWidthPx - boxWidthPx
+      : currentLeftPx
+  return {
+    ...geometry,
+    fontSizePx: params.fontSizePx,
+    fontFamily: params.fontFamily,
+    fontWeight: params.fontWeight,
+    ...(params.letterSpacingEm ? { letterSpacingEm: round(params.letterSpacingEm, 3) } : {}),
+    box: {
+      x: round(Math.max(0, leftPx) / canvas.width),
+      y: geometry.box.y,
+      width: round(Math.min(1, boxWidthPx / canvas.width)),
+      height: geometry.box.height,
+    },
   }
-  const fitted = new Map<T, SeedreamTextGeometry>()
-  for (const entries of groups.values()) {
-    const { fontFamily, fontWeight } = entries[0].spec
+}
+
+/** Layers this close in lettering height are the same kind of copy, so they share one font. */
+const SAME_BLOCK_SIZE_RATIO = 1.35
+/** Capitals take about this share of the font size, averaged over the Canva fonts. */
+const TYPICAL_CAP_HEIGHT_EM = 0.72
+/**
+ * How far the model's lettering height may sit from the pixels before it is thrown away.
+ *
+ * ENG-802, measured on production slides: asked how tall the capitals are, both Gemini Flash and
+ * GPT-4o answer around a third short (45px where the pixels read 73px, which is the real height).
+ * A vision model reads a picture, it does not measure one, so its number is only ever a stand-in
+ * for a reading the pixels could not give, and a wild stand-in is worse than none.
+ */
+const MODEL_CAP_HEIGHT_SPREAD = 0.6
+/** A line of text stands this much taller than its font size, ascender to descender. */
+const LINE_BOX_HEIGHT = 1.25
+/** Layers whose lettering is this close in height were drawn at one size: the rest is measuring noise. */
+const SAME_SIZE_RATIO = 1.12
+
+/**
+ * The lettering heights to fit from.
+ *
+ * A band of ink measures the lettering exactly when the band is one line of this layer's text and
+ * the line carries a capital or a tall letter to measure from. Where it does not — a graphic caught
+ * in the band, or stored copy that wraps differently from the picture — there is nothing to measure
+ * and the model's reading of the slide stands in, as long as it is in the same country as the
+ * pixels. A measured line keeps its own reading: the pixels are the ruler, the model is not.
+ */
+function seedreamCanvaFontLines(entry: SeedreamTextEntry): SeedreamCanvaFontLine[] {
+  const lines = entry.geometry.fontLines ?? []
+  const capHeightPx = entry.spec.capHeightPx
+  if (!capHeightPx) return lines
+  const modelSize = capHeightPx / TYPICAL_CAP_HEIGHT_EM
+  return lines.map((line) => {
+    if (line.ascentPx) return line
+    if (Math.abs(modelSize / line.sizePx - 1) > MODEL_CAP_HEIGHT_SPREAD) return line
+    return {
+      ...line,
+      sizePx: round(modelSize, 1),
+      ...(seedreamCanvaLineHasAscent(line.text) ? { ascentPx: capHeightPx } : {}),
+    }
+  })
+}
+
+/** The size that stands for a layer when blocks are formed: its tallest line. */
+function blockSizePx(entry: SeedreamTextEntry): number {
+  return Math.max(0, ...seedreamCanvaFontLines(entry).map((line) => line.sizePx))
+}
+
+/** Split layers sorted by size wherever the next one is more than `ratio` taller than the group's smallest. */
+function clusterBySize<T>(layers: T[], sizeOf: (layer: T) => number, ratio: number): T[][] {
+  const clusters: T[][] = []
+  let cluster: T[] = []
+  let smallest = 0
+  for (const layer of [...layers].sort((left, right) => sizeOf(left) - sizeOf(right))) {
+    if (cluster.length > 0 && sizeOf(layer) > smallest * ratio) {
+      clusters.push(cluster)
+      cluster = []
+    }
+    if (cluster.length === 0) smallest = sizeOf(layer)
+    cluster.push(layer)
+  }
+  if (cluster.length > 0) clusters.push(cluster)
+  return clusters
+}
+
+/**
+ * Group the layers that make up one block of copy: Seedream draws a headline as a layer per line,
+ * and each line alone is too little lettering to tell fonts apart, so the lines end up in different
+ * fonts and sizes. Layers join a block when the model read them as the same font and weight and
+ * their lettering is about as tall.
+ */
+function seedreamCanvaTextBlocks<T extends SeedreamTextEntry>(text: Map<number, T>): Array<Array<[number, T]>> {
+  const byGuess = new Map<string, Array<[number, T]>>()
+  for (const [zIndex, entry] of text) {
+    const key = `${entry.spec.fontFamily}|${entry.spec.fontWeight}`
+    byGuess.set(key, [...(byGuess.get(key) ?? []), [zIndex, entry]])
+  }
+  return [...byGuess.values()].flatMap((layers) => (
+    clusterBySize(layers, ([, entry]) => blockSizePx(entry), SAME_BLOCK_SIZE_RATIO)
+  ))
+}
+
+/**
+ * Pick the Canva font and size that match the lettering, one block of copy at a time, then widen
+ * each box so the line does not wrap on import. Every layer in a block keeps the same font, weight
+ * and size, so a headline split over three layers still reads as one headline.
+ */
+export function fitSeedreamCanvaFonts<T extends SeedreamTextEntry>(
+  text: Map<number, T>,
+  canvas: { width: number; height: number },
+): Map<number, T> {
+  const fitted = new Map(text)
+  for (const block of seedreamCanvaTextBlocks(text)) {
+    const [, first] = block[0]
+    const linesOf = ([, entry]: [number, T]) => seedreamCanvaFontLines(entry)
     const choice = chooseSeedreamCanvaFont({
-      family: fontFamily,
-      weight: fontWeight,
-      lines: entries.flatMap((entry) => entry.geometry.fontLines ?? []),
+      family: first.spec.fontFamily,
+      weight: first.spec.fontWeight,
+      lines: block.flatMap(linesOf),
     })
     if (!choice) continue
-    for (const entry of entries) {
-      const size = choice.fitSize(entry.geometry.fontLines ?? [])
+    // One font for the whole block, but only layers drawn at the same size share a size: lines of one
+    // headline differ by measuring noise, while a headline and a standfirst differ on purpose.
+    for (const group of clusterBySize(block, (layer) => choice.measuredSize(linesOf(layer)), SAME_SIZE_RATIO)) {
+      const texts = group.flatMap(([, entry]) => entry.spec.lines.map((line) => joinSeedreamLineRuns(line)))
+      const groupLines = group.flatMap(linesOf)
+      // Spacing first, size second: the letters keep the height they have in the picture, and the
+      // gaps between them take up whatever width this font gets wrong. Only what spacing cannot
+      // cover comes off the size, which is what used to leave text sitting small in its panel.
+      const tracking = choice.trackingEm(groupLines, choice.measuredSize(groupLines))
+      // A box cannot grow past the slide, so a line that would then be wider has to be set smaller.
+      const size = Math.min(choice.fitSize(groupLines, tracking), ...texts.map((text) => (
+        seedreamCanvaLineSizeLimitPx(choice.fontFamily, choice.fontWeight, text, canvas.width)
+      )))
       if (!(size > 0)) continue
-      fitted.set(entry, {
-        ...entry.geometry,
-        fontSizePx: round(Math.max(8, size), 1),
-        fontFamily: choice.fontFamily,
-        fontWeight: choice.fontWeight,
-      })
+      for (const [zIndex, entry] of group) {
+        fitted.set(zIndex, {
+          ...entry,
+          geometry: applySeedreamCanvaFontFit({
+            geometry: entry.geometry,
+            fontFamily: choice.fontFamily,
+            fontWeight: choice.fontWeight,
+            fontSizePx: round(Math.max(8, size), 1),
+            letterSpacingEm: tracking,
+            lines: entry.spec.lines.map((line) => joinSeedreamLineRuns(line)),
+            align: entry.spec.align,
+            canvas,
+          }),
+        })
+      }
     }
   }
-  return new Map([...text].map(([zIndex, entry]) => {
-    const geometry = fitted.get(entry)
-    return [zIndex, geometry ? { ...entry, geometry } : entry]
-  }))
+  return trimSeedreamCanvaOverlaps(fitted, canvas)
+}
+
+/**
+ * Two text boxes that overlap import as text sitting on top of text, because Canva fills a box from
+ * its top. Where a box reaches into the top of the box below it, and the two share horizontal space,
+ * the upper box is shortened to end where the lower one starts — but never below the height its own
+ * lines need, since a box too short for its text hides it.
+ */
+function trimSeedreamCanvaOverlaps<T extends SeedreamTextEntry>(
+  text: Map<number, T>,
+  canvas: { height: number },
+): Map<number, T> {
+  const boxes = [...text].sort(([, left], [, right]) => left.geometry.box.y - right.geometry.box.y)
+  const trimmed = new Map(text)
+  for (let index = 0; index < boxes.length; index += 1) {
+    const [zIndex, entry] = boxes[index]
+    const { box, fontSizePx, lineSpacingPx } = entry.geometry
+    let bottom = box.y + box.height
+    for (const [, below] of boxes.slice(index + 1)) {
+      const other = below.geometry.box
+      const sharesWidth = other.x < box.x + box.width && box.x < other.x + other.width
+      if (sharesWidth && other.y > box.y) bottom = Math.min(bottom, other.y)
+    }
+    const lineCount = Math.max(1, entry.spec.lines.length)
+    const neededPx = (lineCount - 1) * lineSpacingPx + fontSizePx * LINE_BOX_HEIGHT
+    bottom = Math.max(bottom, box.y + neededPx / canvas.height)
+    if (bottom >= box.y + box.height) continue
+    trimmed.set(zIndex, {
+      ...entry,
+      geometry: { ...entry.geometry, box: { ...box, height: round(bottom - box.y) } },
+    })
+  }
+  return trimmed
+}
+
+/** Shrink a measured Seedream size until every line fits its box in the chosen Canva font. */
+export function seedreamCanvaExportFontSize(
+  element: {
+    text: string
+    fontFamily: string
+    fontWeight: number
+    fontSizePx: number
+    letterSpacingEm?: number
+    box: { width: number }
+  },
+  canvas: { width: number },
+): number {
+  const lines = element.text.split('\n').filter((line) => line.length > 0)
+  const widthPx = element.box.width * canvas.width
+  if (lines.length === 0 || widthPx <= 0) return element.fontSizePx
+  for (let size = element.fontSizePx; size >= 8; size -= 0.5) {
+    const fits = lines.every((line) => {
+      const rendered = seedreamCanvaTextWidthPx(element.fontFamily, element.fontWeight, line, size)
+      const spacing = (element.letterSpacingEm ?? 0) * size * Math.max(1, [...line].length - 1)
+      return rendered === null || rendered + spacing <= widthPx
+    })
+    if (fits) return round(size, 1)
+  }
+  return 8
 }
 
 export type SeedreamShapeSplit = {
@@ -425,6 +731,177 @@ export function splitSeedreamShapeLayer(params: {
   }
 }
 
+export type SeedreamAccentShape = {
+  /** The block of colour on the canvas, in pixels. */
+  box: { x: number; y: number; width: number; height: number }
+  fill: string
+  borderRadiusPx: number
+}
+
+export type SeedreamAccentSplit = {
+  shapes: SeedreamAccentShape[]
+  /** The same layer with the accents erased, so only the lettering is measured. */
+  textRgba: Uint8Array
+}
+
+/** Ink this small is a speck of a letter, a stray dot or a stroke end, never a drawn block. */
+const ACCENT_MIN_AREA_PX = 24
+/**
+ * How solidly a block of ink must fill its own box before it counts as a drawn shape. Ink is
+ * weighed by how opaque each pixel is, and measured against the box less a one-pixel rim: a thin
+ * rule shrunk into its slide box is two solid columns between two half-lit ones, and asking such a
+ * rule to fill its box whole would throw it away.
+ */
+const ACCENT_MIN_FILL = 0.75
+/** One flat colour: how far a block's pixels may sit from its average colour, per channel. */
+const ACCENT_MAX_COLOUR_SPREAD = 40
+/** Only pixels this solid have the block's own colour; the rest are its blended edge. */
+const ACCENT_CORE_ALPHA = 250
+/** A block holding more ink than this share of the layer is the lettering itself, not an accent. */
+const ACCENT_MAX_INK_SHARE = 0.35
+/**
+ * How much bigger than the layer's usual mark a block has to be. A drawn rule outruns the letters
+ * around it, whether it is a bar down a paragraph or a short dash under a heading, while a full
+ * stop or the dot on an "i" falls well under the usual mark and stays part of the words.
+ */
+const ACCENT_MIN_SIZE_VS_MARKS = 1.5
+/** Give up rather than crawl: a layer this busy is a picture, and pictures are left alone. */
+const ACCENT_MAX_PARTS = 4_000
+
+/**
+ * Find the drawn blocks inside a text layer: the rule down the side of a paragraph, the underline,
+ * the little square before a bullet. Seedream hands these to us baked into the same layer as the
+ * words, so turning the layer into editable text used to lose them.
+ *
+ * Nothing here knows what a slide looks like. A block is kept when it is one flat colour filling
+ * its own box, when it is a small part of the layer's ink, when it is longer than the layer's usual
+ * mark, and when no other mark stands beside it the way letters stand beside each other — which is
+ * what tells a rule apart from the stem of an "l" or a full stop.
+ */
+/** The middle mark's longest side, which stands in for the size of a letter in the layer. */
+function usualMark(marks: Array<{ left: number; top: number; right: number; bottom: number }>): number {
+  const sizes = marks.map((mark) => Math.max(mark.right - mark.left + 1, mark.bottom - mark.top + 1)).sort((a, b) => a - b)
+  return sizes[Math.floor(sizes.length / 2)]
+}
+
+export function findSeedreamAccentShapes(params: {
+  rgba: Uint8Array
+  width: number
+  height: number
+  /** Layer box on the canvas, [x1, y1, x2, y2]. The RGBA buffer is already scaled to this box. */
+  box: [number, number, number, number]
+}): SeedreamAccentSplit | null {
+  const { rgba, width, height } = params
+  const pixels = width * height
+  const labels = new Int32Array(pixels).fill(-1)
+  type Part = {
+    left: number; top: number; right: number; bottom: number
+    area: number
+    /** The block's ink, counted by how opaque each pixel is. */
+    weight: number
+    /** Pixels solid enough to carry the block's own colour, and their colour, summed. */
+    core: number; r: number; g: number; b: number
+  }
+  const parts: Part[] = []
+  const stack: number[] = []
+  let ink = 0
+  for (let start = 0; start < pixels; start += 1) {
+    if (rgba[start * 4 + 3] <= 128 || labels[start] >= 0) continue
+    if (parts.length >= ACCENT_MAX_PARTS) return null
+    const label = parts.length
+    const part: Part = { left: width, top: height, right: -1, bottom: -1, area: 0, weight: 0, core: 0, r: 0, g: 0, b: 0 }
+    parts.push(part)
+    labels[start] = label
+    stack.push(start)
+    while (stack.length > 0) {
+      const index = stack.pop()!
+      const x = index % width
+      const y = (index - x) / width
+      part.left = Math.min(part.left, x)
+      part.right = Math.max(part.right, x)
+      part.top = Math.min(part.top, y)
+      part.bottom = Math.max(part.bottom, y)
+      part.area += 1
+      part.weight += rgba[index * 4 + 3] / 255
+      ink += 1
+      if (rgba[index * 4 + 3] >= ACCENT_CORE_ALPHA) {
+        part.core += 1
+        part.r += rgba[index * 4]
+        part.g += rgba[index * 4 + 1]
+        part.b += rgba[index * 4 + 2]
+      }
+      const neighbours = [x > 0 ? index - 1 : -1, x < width - 1 ? index + 1 : -1, y > 0 ? index - width : -1, y < height - 1 ? index + width : -1]
+      for (const next of neighbours) {
+        if (next < 0 || labels[next] >= 0 || rgba[next * 4 + 3] <= 128) continue
+        labels[next] = label
+        stack.push(next)
+      }
+    }
+  }
+  if (ink === 0) return null
+
+  const textRgba = new Uint8Array(rgba)
+  const clear = (label: number) => {
+    const part = parts[label]
+    for (let y = part.top; y <= part.bottom; y += 1) {
+      for (let x = part.left; x <= part.right; x += 1) {
+        const index = y * width + x
+        if (labels[index] === label) textRgba.fill(0, index * 4, index * 4 + 4)
+      }
+    }
+  }
+  const [boxX, boxY] = params.box
+  const shapes: SeedreamAccentShape[] = []
+  const marks = parts.filter((part) => part.area >= ACCENT_MIN_AREA_PX)
+  for (let label = 0; label < parts.length; label += 1) {
+    const part = parts[label]
+    const partWidth = part.right - part.left + 1
+    const partHeight = part.bottom - part.top + 1
+    if (part.area < ACCENT_MIN_AREA_PX) continue
+    if (part.area > ink * ACCENT_MAX_INK_SHARE) continue
+    const solidBox = Math.max(1, partWidth - 1) * Math.max(1, partHeight - 1)
+    if (part.weight < solidBox * ACCENT_MIN_FILL) continue
+    const others = marks.filter((mark) => mark !== part)
+    if (others.length > 0 && Math.max(partWidth, partHeight) < usualMark(others) * ACCENT_MIN_SIZE_VS_MARKS) continue
+    // An accent sits clear of the words: beside them, above them or below them, never among them.
+    // A dash, a hyphen and a full stop all fail this, because they stand within the writing.
+    const words = {
+      left: Math.min(...others.map((other) => other.left)),
+      right: Math.max(...others.map((other) => other.right)),
+      top: Math.min(...others.map((other) => other.top)),
+      bottom: Math.max(...others.map((other) => other.bottom)),
+    }
+    const clearOfWords = others.length === 0
+      || part.right < words.left || part.left > words.right
+      || part.bottom < words.top || part.top > words.bottom
+    if (!clearOfWords) continue
+    if (part.core === 0) continue
+    const fill: [number, number, number] = [part.r / part.core, part.g / part.core, part.b / part.core]
+    // Edge pixels are the block's colour mixed with what is behind it, so only the core is judged.
+    let flat = true
+    for (let y = part.top; y <= part.bottom && flat; y += 1) {
+      for (let x = part.left; x <= part.right; x += 1) {
+        const index = y * width + x
+        if (labels[index] !== label || rgba[index * 4 + 3] < ACCENT_CORE_ALPHA) continue
+        if (Math.abs(rgba[index * 4] - fill[0]) > ACCENT_MAX_COLOUR_SPREAD
+          || Math.abs(rgba[index * 4 + 1] - fill[1]) > ACCENT_MAX_COLOUR_SPREAD
+          || Math.abs(rgba[index * 4 + 2] - fill[2]) > ACCENT_MAX_COLOUR_SPREAD) {
+          flat = false
+          break
+        }
+      }
+    }
+    if (!flat) continue
+    shapes.push({
+      box: { x: boxX + part.left, y: boxY + part.top, width: partWidth, height: partHeight },
+      fill: toHex(...fill),
+      borderRadiusPx: 0,
+    })
+    clear(label)
+  }
+  return shapes.length > 0 ? { shapes, textRgba } : null
+}
+
 export function snapColor(color: string, palette: string[]): string {
   if (palette.length === 0) return color.toLowerCase()
   const [r, g, b] = hexToRgb(color)
@@ -459,11 +936,16 @@ export function buildSeedreamCanvaManifest(params: {
   canvas: { width: number; height: number; background: string }
   baseUrl: string
   layers: SeedreamCanvaLayerInput[]
-  text: Map<number, { spec: SeedreamTextLayerSpec; geometry: SeedreamTextGeometry; shape?: SeedreamShapeSplit }>
+  text: Map<number, {
+    spec: SeedreamTextLayerSpec
+    geometry: SeedreamTextGeometry
+    shape?: SeedreamShapeSplit
+    accents?: SeedreamAccentShape[]
+  }>
   shade?: SeedreamShade | null
 }): EditableCarouselManifest {
   const prefix = `slide-${params.position}-seedream`
-  const textByZ = fitSeedreamCanvaFonts(params.text)
+  const textByZ = fitSeedreamCanvaFonts(params.text, params.canvas)
   // The shade sits over every picture layer; editable text and boxes are lifted above it.
   const shadeZ = params.shade ? Math.max(0, ...params.layers.map((layer) => layer.zIndex)) + 1 : 0
   const elements: EditableCarouselElement[] = [{
@@ -484,9 +966,23 @@ export function buildSeedreamCanvaManifest(params: {
     const name = (layer.name ?? `Layer ${layer.zIndex}`).slice(0, 120)
     const text = textByZ.get(layer.zIndex)
     if (text) {
-      const { spec, geometry, shape } = text
+      const { spec, geometry, shape, accents } = text
+      // Same z as the text and pushed first, so the export's stable sort keeps these underneath.
+      for (const [accentIndex, accent] of (accents ?? []).entries()) {
+        elements.push({
+          id: `${prefix}-z${layer.zIndex}-accent-${accentIndex + 1}`,
+          name: `${name} accent`.slice(0, 120),
+          type: 'rectangle',
+          box: normalizedBox([accent.box.x, accent.box.y, accent.box.x + accent.box.width, accent.box.y + accent.box.height], params.canvas),
+          zIndex: layer.zIndex + shadeZ,
+          locked: false,
+          origin: 'detected',
+          warnings: [],
+          fill: accent.fill,
+          borderRadiusPx: accent.borderRadiusPx,
+        })
+      }
       if (shape) {
-        // Same z as the text and pushed first, so the export's stable sort keeps the box underneath.
         elements.push({
           id: `${prefix}-z${layer.zIndex}-shape`,
           name: `${name} box`.slice(0, 120),
@@ -500,11 +996,16 @@ export function buildSeedreamCanvaManifest(params: {
           borderRadiusPx: shape.borderRadiusPx,
         })
       }
-      const spans = spec.lines.flatMap((line, lineIndex) => line.map((run, runIndex) => ({
-        text: runIndex === line.length - 1 && lineIndex < spec.lines.length - 1 ? `${run.text}\n` : run.text,
-        color: snapColor(run.color, geometry.palette),
-      })))
-      const lineText = spec.lines.map((line) => line.map((run) => run.text).join(''))
+      const spans = spec.lines.flatMap((line, lineIndex) => line.map((run, runIndex) => {
+        const next = line[runIndex + 1]
+        const gap = next && /\S$/.test(run.text) && /^\S/.test(next.text) ? ' ' : ''
+        const closeLine = runIndex === line.length - 1 && lineIndex < spec.lines.length - 1
+        return {
+          text: `${run.text}${gap}${closeLine ? '\n' : ''}`,
+          color: snapColor(run.color, geometry.palette),
+        }
+      }))
+      const lineText = spec.lines.map((line) => joinSeedreamLineRuns(line))
       elements.push({
         id: `${prefix}-z${layer.zIndex}-text`,
         name,
@@ -520,8 +1021,10 @@ export function buildSeedreamCanvaManifest(params: {
         fontFamily: geometry.fontFamily ?? spec.fontFamily,
         fontSizePx: geometry.fontSizePx,
         fontWeight: geometry.fontWeight ?? spec.fontWeight,
+        ...(spec.italic ? { italic: true } : {}),
         lineHeight: round(geometry.lineSpacingPx / geometry.fontSizePx, 3),
         lineSpacingPx: geometry.lineSpacingPx,
+        ...(geometry.letterSpacingEm ? { letterSpacingEm: geometry.letterSpacingEm } : {}),
         align: spec.align,
         paddingPx: 0,
         borderRadiusPx: 0,

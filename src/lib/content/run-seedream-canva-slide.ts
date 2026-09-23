@@ -28,9 +28,12 @@ import {
 } from './carousel-seedream-canva'
 import type { SeedreamBoundingBoxSelection } from './carousel-seedream-edit'
 import {
+  analyseSeedreamLayerFonts,
   analyseSeedreamTextLayers,
+  applySeedreamLayerFonts,
   bindSeedreamTextToStoredCopy,
   checkCarouselSlideCopyright,
+  joinSeedreamLineRuns,
   type SeedreamStoredCopyField,
   type SeedreamTextAnalysis,
   type SeedreamTextLayerSpec,
@@ -38,10 +41,12 @@ import {
 import {
   buildSeedreamCanvaManifest,
   buildSeedreamShadeLayer,
+  findSeedreamAccentShapes,
   measureSeedreamTextLayer,
   rasterizeLayerIntoBox,
   seedreamLayerAssetSrc,
   splitSeedreamShapeLayer,
+  type SeedreamAccentShape,
   type SeedreamShapeSplit,
   type SeedreamTextGeometry,
 } from './seedream-canva-manifest'
@@ -367,7 +372,22 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
       layers: layers.map(({ zIndex, name, description, box }) => ({ zIndex, name, description, box })),
     }).catch(() => null)
   }
-  const specs = bindSeedreamTextToStoredCopy(analysis?.specs ?? new Map(), copy)
+  let specs = bindSeedreamTextToStoredCopy(analysis?.specs ?? new Map(), copy)
+  // A second look at the lettering alone, because naming a typeface is the one thing the layer pass
+  // above gets wrong often enough to shrink the text. Its silence leaves that pass's guess standing.
+  if (specs.size > 0) {
+    const fonts = await analyseSeedreamLayerFonts({
+      image: original,
+      canvas,
+      layers: layers.flatMap((layer) => {
+        const spec = specs.get(layer.zIndex)
+        return spec
+          ? [{ zIndex: layer.zIndex, box: layer.box, text: spec.lines.map((line) => joinSeedreamLineRuns(line)).join(' ') }]
+          : []
+      }),
+    }).catch(() => new Map())
+    specs = applySeedreamLayerFonts(specs, fonts)
+  }
   const keptAsImage: SeedreamTextKeptAsImageReason[] = analysis
     ? [
       ...analysis.keptAsImage,
@@ -375,7 +395,12 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
     ]
     : ['not_checked']
 
-  const text = new Map<number, { spec: SeedreamTextLayerSpec; geometry: SeedreamTextGeometry; shape?: SeedreamShapeSplit }>()
+  const text = new Map<number, {
+    spec: SeedreamTextLayerSpec
+    geometry: SeedreamTextGeometry
+    shape?: SeedreamShapeSplit
+    accents?: SeedreamAccentShape[]
+  }>()
   for (const layer of layers) {
     const spec = specs.get(layer.zIndex)
     if (!spec) continue
@@ -385,15 +410,30 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
       keptAsImage.push('text_on_shape')
       continue
     }
-    const geometry = measureSeedreamTextLayer({
+    // Rules, underlines and other blocks drawn into the same layer as the words. They are rebuilt
+    // as Canva rectangles and wiped from the pixels, so they neither vanish nor skew the measuring.
+    const accents = findSeedreamAccentShapes({
       ...raster,
       rgba: shape?.textRgba ?? raster.rgba,
       box: layer.box,
+    })
+    const geometry = measureSeedreamTextLayer({
+      ...raster,
+      rgba: accents?.textRgba ?? shape?.textRgba ?? raster.rgba,
+      box: layer.box,
+      ...(spec.inkBox ? { inkBox: spec.inkBox } : {}),
       canvas,
-      lines: spec.lines.map((line) => line.map((run) => run.text).join('')),
+      lines: spec.lines.map((line) => joinSeedreamLineRuns(line)),
       align: spec.align,
     })
-    if (geometry) text.set(layer.zIndex, { spec, geometry, ...(shape ? { shape } : {}) })
+    if (geometry) {
+      text.set(layer.zIndex, {
+        spec,
+        geometry,
+        ...(shape ? { shape } : {}),
+        ...(accents ? { accents: accents.shapes } : {}),
+      })
+    }
     else keptAsImage.push('not_measurable')
   }
 

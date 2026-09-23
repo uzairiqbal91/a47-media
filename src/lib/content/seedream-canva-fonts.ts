@@ -1,8 +1,41 @@
 import { SEEDREAM_CANVA_FONT_METRICS } from './fonts/seedream-canva-font-metrics'
 
 const SERIF_FAMILIES = new Set(['Playfair Display', 'Lora', 'Merriweather', 'DM Serif Display'])
-/** Gemini's own pick stays when its widths are this close to the lettering. */
-const KEEP_GUESS_WITHIN = 0.05
+const HANDWRITTEN_FAMILIES = new Set([
+  'Permanent Marker', 'Caveat', 'Patrick Hand', 'Shadows Into Light', 'Architects Daughter', 'Kalam',
+])
+/**
+ * The model's own pick stays when its widths are this close to the lettering.
+ *
+ * Kept tight on purpose (ENG-802). Whatever font is chosen, the size is then pulled down until no
+ * line runs wider than it does in the picture, so a font 5% wider than the real one costs 5% of the
+ * letter height — which reads on the slide as text that no longer fills its panel. A name the model
+ * offers is worth keeping only while it costs the lettering nothing.
+ */
+const KEEP_GUESS_WITHIN = 0.02
+/**
+ * How far a font's letters may be pulled together, or pushed apart, to match the width of the
+ * lettering in the picture.
+ *
+ * No two fonts set the same words to the same width, so a font picked on its letter shapes is a few
+ * percent out either way. Taking that out of the letter gaps keeps the letter height the picture
+ * shows; taking it out of the size instead is what leaves text no longer filling its panel. Past
+ * this the two fonts are simply different shapes, and the size has to give after all.
+ */
+const TRACKING_LIMIT_EM = 0.05
+/** A font of another style (serif, marker script, plain sans) must fit this much better to win. */
+const CROSS_STYLE_MARGIN = 0.15
+/**
+ * When no Canva font comes within this much of the lettering's widths, the measurement itself is
+ * wrong (ink from a graphic read as a letter top), so widths cannot pick a font and the model's does.
+ */
+const UNUSABLE_WIDTH_ERROR = 0.35
+
+function fontStyle(family: string): 'serif' | 'hand' | 'sans' {
+  if (SERIF_FAMILIES.has(family)) return 'serif'
+  if (HANDWRITTEN_FAMILIES.has(family)) return 'hand'
+  return 'sans'
+}
 /**
  * Lighter weights are narrower, so width alone drifts toward thin fonts. Each 100 of weight away
  * from what the model saw costs as much as a 5% width miss.
@@ -85,8 +118,15 @@ export type SeedreamCanvaFontLine = {
 export type SeedreamCanvaFontChoice = {
   fontFamily: string
   fontWeight: number
+  /** The size the lettering's height implies, before any shrinking to fit the width. */
+  measuredSize: (lines: SeedreamCanvaFontLine[]) => number
   /** The size the letter height implies, shrunk until none of `lines` runs wider than in the picture. */
-  fitSize: (lines: SeedreamCanvaFontLine[]) => number
+  fitSize: (lines: SeedreamCanvaFontLine[], trackingEm?: number) => number
+  /**
+   * Letter spacing, as a share of the font size, that brings this font's lines to the width they
+   * have in the picture at `sizePx`. Negative pulls letters together, positive spreads them.
+   */
+  trackingEm: (lines: SeedreamCanvaFontLine[], sizePx: number) => number
 }
 
 /**
@@ -103,9 +143,8 @@ export function chooseSeedreamCanvaFont(params: {
   const usable = (line: SeedreamCanvaFontLine) => Boolean(line.text.trim()) && line.inkWidthPx > 0 && line.sizePx > 0
   const lines = params.lines.filter(usable)
   if (lines.length === 0) return null
-  const serif = SERIF_FAMILIES.has(params.family)
+  const guessStyle = fontStyle(params.family)
   const families = [...new Set(Object.keys(SEEDREAM_CANVA_FONT_METRICS).map((key) => key.split('|')[0]))]
-    .filter((family) => SERIF_FAMILIES.has(family) === serif)
   // Each font's own cap or ascender height turns the measured ascent into a size.
   const sizeOf = (metrics: FontMetrics, line: SeedreamCanvaFontLine) => (
     line.ascentPx && ascentEm(metrics, line.text) > 0 ? line.ascentPx / ascentEm(metrics, line.text) : line.sizePx
@@ -114,36 +153,70 @@ export function chooseSeedreamCanvaFont(params: {
   const score = (family: string, weight: number) => {
     const metrics = fontMetrics(family, weight)
     if (!metrics) return null
-    const error = lines.reduce((sum, line) => (
+    const widthError = lines.reduce((sum, line) => (
       sum + Math.abs((textWidthEm(metrics, line.text) * sizeOf(metrics, line)) / line.inkWidthPx - 1)
-    ), 0) / lines.length + (Math.abs(weight - params.weight) / 100) * WEIGHT_PENALTY_PER_100
-    return { family, weight, metrics, error }
+    ), 0) / lines.length
+    const extras = (Math.abs(weight - params.weight) / 100) * WEIGHT_PENALTY_PER_100
+    return { family, weight, metrics, widthError, extras, error: widthError + extras }
   }
+  const better = (left: NonNullable<ReturnType<typeof score>>, right: NonNullable<ReturnType<typeof score>>) => (
+    left.error - right.error
+    || Math.abs(left.weight - params.weight) - Math.abs(right.weight - params.weight)
+  )
   // Weights within 200 of the guess; a family with one weight (Bebas Neue, Anton) offers only that.
   const nearest = (family: string) => weightsOf(family)
     .filter((weight, _, all) => all.length === 1 || Math.abs(weight - params.weight) <= 200)
     .flatMap((weight) => score(family, weight) ?? [])
-    .sort((left, right) => left.error - right.error || Math.abs(left.weight - params.weight) - Math.abs(right.weight - params.weight))[0]
+    .sort(better)[0]
 
   // Only a measured cap height gives a size exact enough for widths to tell fonts apart. Otherwise the
   // model's font stays and is just sized to fit.
   const measured = lines.every((line) => line.ascentPx)
   const guess = measured ? nearest(params.family) : score(params.family, params.weight) ?? nearest(params.family)
-  const best = measured
-    ? families.flatMap((family) => nearest(family) ?? []).sort((left, right) => left.error - right.error)[0]
-    : undefined
-  const pick = guess && (!best || guess.error <= Math.max(KEEP_GUESS_WITHIN, best.error)) ? guess : best
+  const ranked = measured ? families.flatMap((family) => nearest(family) ?? []).sort(better) : []
+  const sameStyle = ranked.find((candidate) => fontStyle(candidate.family) === guessStyle)
+  // The model reads a serif, a marker script or a plain sans off the picture more surely than letter
+  // widths can. Another style only wins when its letters fit far better, which is what happens when
+  // the model fell back to a plain sans for lettering it did not recognise.
+  const best = sameStyle && ranked[0] && ranked[0].error + CROSS_STYLE_MARGIN >= sameStyle.error
+    ? sameStyle
+    : ranked[0]
+  const trusted = best && best.error <= UNUSABLE_WIDTH_ERROR ? best : null
+  const pick = guess && (!trusted || guess.error <= trusted.error + KEEP_GUESS_WITHIN) ? guess : trusted
   if (!pick) return null
+
+  const measuredSize = (fitLines: SeedreamCanvaFontLine[]) => {
+    const fitting = fitLines.filter(usable)
+    if (fitting.length === 0) return 0
+    const sizes = fitting.map((line) => sizeOf(pick.metrics, line)).sort((left, right) => left - right)
+    return sizes[Math.floor(sizes.length / 2)]
+  }
+
+  /** Letter gaps in a line: what letter spacing is added to. */
+  const gapsIn = (text: string) => Math.max(1, [...text].length - 1)
+  const median = (values: number[]) => values.sort((left, right) => left - right)[Math.floor(values.length / 2)]
 
   return {
     fontFamily: pick.family,
     fontWeight: pick.weight,
-    fitSize: (fitLines) => {
+    measuredSize,
+    fitSize: (fitLines, trackingEm = 0) => {
       const fitting = fitLines.filter(usable)
       if (fitting.length === 0) return 0
-      const sizes = fitting.map((line) => sizeOf(pick.metrics, line)).sort((left, right) => left - right)
-      const widest = Math.min(...fitting.map((line) => line.inkWidthPx / textWidthEm(pick.metrics, line.text)))
-      return Math.min(sizes[Math.floor(sizes.length / 2)], widest)
+      // A line whose stored copy does not match what was drawn measures far too narrow, so the
+      // typical line, not the narrowest, caps the size. Export shrinks any line that still overruns.
+      const byWidth = fitting.map((line) => (
+        line.inkWidthPx / (textWidthEm(pick.metrics, line.text) + trackingEm * gapsIn(line.text))
+      ))
+      return Math.min(measuredSize(fitting), median(byWidth))
+    },
+    trackingEm: (fitLines, sizePx) => {
+      const fitting = fitLines.filter(usable)
+      if (fitting.length === 0 || !(sizePx > 0)) return 0
+      const needed = fitting.map((line) => (
+        (line.inkWidthPx / sizePx - textWidthEm(pick.metrics, line.text)) / gapsIn(line.text)
+      ))
+      return Math.max(-TRACKING_LIMIT_EM, Math.min(TRACKING_LIMIT_EM, median(needed)))
     },
   }
 }

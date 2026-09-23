@@ -72,6 +72,12 @@ export const PERPLEXITY_SONAR_MODEL = 'perplexity/sonar'
 export const GROK_SEARCH_MODEL = 'x-ai/grok-4.3:online'
 // For lightweight classification (topic classifier gate)
 export const HAIKU_MODEL = 'anthropic/claude-haiku-4.5'
+// Naming the typeface on a finished slide, for Prepare for Canva (ENG-802). Gemini Flash reads the
+// words well but names fonts 15-20% too wide (Montserrat for a narrow grotesque, Sora for Archivo),
+// and the wrong name drags the size down with it. This is a separate, small call on the lettering
+// alone, so the model can be changed here without touching the layer pass. Not 3.5 Sonnet: that one
+// is retired, and OpenRouter answers "No endpoints found" rather than routing it anywhere.
+export const FONT_VISION_MODEL = 'qwen/qwen3-vl-235b-a22b-instruct'
 const MAX_RETRIES = 3
 const RETRY_DELAY = 1000 // 1 second
 

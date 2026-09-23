@@ -93,6 +93,7 @@ const textElementSchema = z.object({
   requestedFontSizePx: z.number().positive().optional(),
   fontSizePx: z.number().positive(),
   fontWeight: z.number().int().min(100).max(1000),
+  italic: z.boolean().optional(),
   lineHeight: z.number().positive(),
   /**
    * Exact baseline-to-baseline distance measured from pixels (Seedream layers). When present the
