@@ -310,7 +310,7 @@ export function normalizeVideoSubmission(
     if (audioUrl && supportsAudio) referencedUploads.push({ url: audioUrl, type: 'audio' })
   }
 
-  const billableDuration = duration === -1 ? 15 : duration
+  const billableDuration = duration === -1 ? max : duration
   const seedance25Tier = model === 'seedance-2-5' ? classifySeedance25InputTier(references) : undefined
   const referenceVideoDuration = references.reduce((sum, ref) => ref.role === 'reference_video' ? sum + (ref.durationSec ?? 0) : sum, 0)
   const holdSeconds = references.some(ref => ref.role === 'reference_video')

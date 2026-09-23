@@ -219,7 +219,7 @@ export const AI_VIDEO_MODELS = {
         labels: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'Smart'] as const,
         default: 'adaptive',
       },
-      duration: { label: 'Duration', type: 'range' as const, min: 4, max: 15, step: 1, default: 5, suffix: 's' },
+      duration: { label: 'Duration', type: 'range' as const, min: 4, max: 30, step: 1, default: 5, suffix: 's' },
       resolution: { label: 'Resolution', type: 'pill-group' as const, choices: ['720p'] as const, default: '720p' },
       quantity: { label: 'Videos', type: 'range' as const, min: 1, max: 2, step: 1, default: 1, suffix: '' },
       generateAudio: {

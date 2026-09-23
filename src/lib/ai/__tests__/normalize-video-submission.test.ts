@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
-import { HIDDEN_VIDEO_MODEL_UNAVAILABLE } from '@/lib/ai/ai-video-models'
+import { calculateVideoCreditCost, HIDDEN_VIDEO_MODEL_UNAVAILABLE } from '@/lib/ai/ai-video-models'
 
 const OWN = (name: string) => `https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/${name}`
 
@@ -90,6 +90,38 @@ describe('normalizeVideoSubmission', () => {
       expect(result.value.perVideoCost).toBe(
         calculateSeedance25ReservationCredits(5, 'with-reference-video', referenceSeconds),
       )
+    }
+  })
+
+  it('keeps Seedance 2.5 output duration up to 30s and still clamps 2.0 at 15s', () => {
+    expect(normalize({
+      prompt: 'A long tracking shot',
+      model: 'seedance-2-5',
+      options: { duration: 30, resolution: '720p', quantity: 1 },
+    })).toMatchObject({ ok: true, value: { duration: 30 } })
+    expect(normalize({
+      prompt: 'A long tracking shot',
+      model: 'seedance-2-0',
+      options: { duration: 30, resolution: '720p', quantity: 1 },
+    })).toMatchObject({ ok: true, value: { duration: 15 } })
+  })
+
+  it('holds smart duration at the model max (15s on 2.0, 30s on 2.5)', () => {
+    const seedance20 = normalize({
+      prompt: 'A tracking shot',
+      model: 'seedance-2-0',
+      options: { duration: -1, resolution: '720p', quantity: 1 },
+    })
+    const seedance25 = normalize({
+      prompt: 'A tracking shot',
+      model: 'seedance-2-5',
+      options: { duration: -1, resolution: '720p', quantity: 1 },
+    })
+    expect(seedance20).toMatchObject({ ok: true, value: { duration: -1 } })
+    expect(seedance25).toMatchObject({ ok: true, value: { duration: -1 } })
+    if (seedance20.ok && seedance25.ok) {
+      expect(seedance20.value.perVideoCost).toBe(calculateVideoCreditCost('seedance-2-0', 15, '720p'))
+      expect(seedance25.value.perVideoCost).toBe(calculateSeedance25ReservationCredits(30, 'without-reference-video'))
     }
   })
 

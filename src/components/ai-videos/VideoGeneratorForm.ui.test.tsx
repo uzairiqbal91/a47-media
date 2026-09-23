@@ -217,6 +217,21 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     expect(screen.getByRole('slider', { name: 'Duration' })).toBeInTheDocument()
   })
 
+  it('lets Seedance 2.5 pick up to 30 seconds', async () => {
+    render(
+      <VideoGeneratorForm
+        onSubmit={vi.fn().mockResolvedValue(submitAccepted())}
+        isSubmitting={false}
+        availableSlots={2}
+        prefillData={{ model: 'seedance-2-5', prompt: 'A long tracking shot' }}
+      />,
+    )
+
+    const duration = await screen.findByRole('slider', { name: 'Duration' })
+    await waitFor(() => expect(duration).toHaveAttribute('max', '30'))
+    expect(duration).toHaveAttribute('min', '4')
+  })
+
   it('keeps Manual text, first/last frame, and reference modes in the form', async () => {
     const user = userEvent.setup()
     render(<VideoGeneratorForm onSubmit={vi.fn()} isSubmitting={false} availableSlots={2} />)

@@ -223,6 +223,7 @@ describe('model family presentation', () => {
   })
 
   it('registers Seedance 2.5 as a ready 720p-only Seedance variant', () => {
+    expect(AI_VIDEO_MODELS['seedance-2-5'].options.duration.max).toBe(30)
     expect(AI_VIDEO_MODELS['seedance-2-5'].modelId).toBe('dreamina-seedance-2-5-260628')
     expect(getVideoModelSelection('seedance-2-5')).toMatchObject({
       family: 'seedance',
@@ -432,7 +433,7 @@ describe('registry-derived bounds match the pre-refactor route behaviour (ENG-20
     ['seedance-2-0',       { min: 4, max: 15, resDefault: '720p', audio: true }],
     ['seedance-2-0-fast',  { min: 4, max: 15, resDefault: '720p', audio: true }],
     ['seedance-2-0-mini',  { min: 4, max: 15, resDefault: '720p', audio: true }],
-    ['seedance-2-5',       { min: 4, max: 15, resDefault: '720p', audio: true }],
+    ['seedance-2-5',       { min: 4, max: 30, resDefault: '720p', audio: true }],
     ['gemini-omni-flash',  { min: 10, max: 10, resDefault: '720p', audio: undefined }],
     ['happyhorse-1.0-t2v', { min: 2, max: 15, resDefault: '720P', audio: undefined }],
     ['happyhorse-1.0-i2v', { min: 2, max: 15, resDefault: '720P', audio: undefined }],

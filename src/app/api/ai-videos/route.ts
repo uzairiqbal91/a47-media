@@ -745,8 +745,8 @@ export async function POST(req: NextRequest) {
   // `resolution` was resolved against this model's registry before service-role access. An
   // omitted value uses the registry default; an explicit unsupported value has already 400ed.
   // Calculate total credit cost (model-aware)
-  // Smart duration (-1): charge for max duration (15s) upfront, actual cost adjusted after completion
-  const billableDuration = duration === -1 ? 15 : duration
+  // Smart duration (-1): charge the model's max duration upfront, then reconcile after completion.
+  const billableDuration = duration === -1 ? maxDurationForModel : duration
   if (hasWan3VideoReference && wan3ReferenceVideoDurationSec + billableDuration > 30) {
     return NextResponse.json({ error: 'WAN 3.0 input and output video duration must not exceed 30 seconds' }, { status: 400 })
   }
