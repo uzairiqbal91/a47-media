@@ -19,7 +19,7 @@ export default async function StudioLayout({ children }: { children: React.React
 
   const { data: isStaff, error: staffError } = await supabase.rpc('is_staff', { uid: user.id })
   if (staffError) throw new Error('Unable to verify Studio access')
-  if (!isStaff) redirect('/mission-control/preview')
+  if (!isStaff) redirect('/dashboard')
 
   return (
     <div className="studio-theme h-dvh w-full overflow-hidden bg-[#F6F1E9] text-[#1A1714]">

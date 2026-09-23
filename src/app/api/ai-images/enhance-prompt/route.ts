@@ -5,6 +5,7 @@ import { needsWebSearch } from '@/lib/ai/topic-classifier'
 import { searchTopicContext } from '@/lib/ai/search-topic-context'
 import { AI_IMAGE_MODELS, isImageModelId } from '@/lib/ai/ai-image-models'
 import { PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
+import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 
 export const maxDuration = 60
 
@@ -90,6 +91,10 @@ export async function POST(request: NextRequest) {
     if (!isValidImageUrl(url, user.id)) {
       return NextResponse.json({ error: 'Image URL must be uploaded through the upload endpoint' }, { status: 400 })
     }
+  }
+
+  if (previewVendorsMustMock()) {
+    return NextResponse.json({ enhancedPrompt: prompt.trim() })
   }
 
   try {

@@ -21,6 +21,7 @@ import {
   IMAGE_AUTO_ROUTER_MODEL,
   callOpenRouterVisionDetailed,
 } from '@/lib/ai/openrouter'
+import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 
 const ROUTER_WARNING = 'Automatic recommendation fallback was used.'
 const ROUTER_IMAGE_FORMATS = {
@@ -126,6 +127,7 @@ export async function routeAutoVideoPlan(
   routerMedia: AutoVideoRouterMedia,
 ): Promise<AutoVideoPlan> {
   const inputs = autoVideoInputsSchema.parse(rawInputs)
+  if (previewVendorsMustMock()) return fallback(inputs, availability, Date.now(), 'preview_mock')
   const capabilities = eligibleAutoVideoCapabilities(inputs, availability)
   const maxRouterMediaItems = Math.min(
     MAX_ROUTER_MEDIA_ITEMS,

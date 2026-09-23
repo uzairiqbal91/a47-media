@@ -33,6 +33,7 @@ export default async function MissionControlPreviewLayout({
   const creditBalance = creditsResult.data?.balance ?? null
   const publisher = publisherResult.data
   const isStaff = publisher?.is_staff ?? false
+  if (!isStaff) redirect('/dashboard')
   const publisherName = accountDisplayName(formatPublisherDisplayName(publisher), user)
   const avatarUrl = publisher?.avatar_url ?? user.user_metadata?.avatar_url ?? null
 

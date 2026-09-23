@@ -14,6 +14,8 @@
  * Customization endpoint: POST /api/v1/services/audio/tts/customization
  */
 
+import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
+
 const DASHSCOPE_ENDPOINT = 'https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation'
 const DASHSCOPE_CUSTOMIZATION_ENDPOINT = 'https://dashscope-intl.aliyuncs.com/api/v1/services/audio/tts/customization'
 const MAX_RETRIES = 3
@@ -219,6 +221,7 @@ export interface SynthesizeResult {
  * Downloads the WAV binary immediately (URL has 24h TTL).
  */
 export async function synthesizeSpeech(options: SynthesizeOptions): Promise<SynthesizeResult> {
+  assertLiveVendorCallsAllowed('dashscope')
   const {
     text,
     voice = 'Cherry',
@@ -266,6 +269,7 @@ export async function synthesizeCloneSpeech(options: {
   sampleRate?: number
   prepareAudioUrl?: (url: string) => string | null
 }): Promise<SynthesizeResult> {
+  assertLiveVendorCallsAllowed('dashscope')
   const {
     text,
     dashscopeVoiceId,

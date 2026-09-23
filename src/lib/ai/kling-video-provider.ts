@@ -25,6 +25,7 @@
  */
 
 import { foldNegativeIntoPrompt } from '@/lib/ai/seedance-prompt-kit'
+import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
 
 // Both api.klingai.com and api-singapore.klingai.com accept the same key (verified live
 // 2026-07-30); singapore is the documented example host and the closer region.
@@ -322,6 +323,7 @@ export async function submitKlingJob(
   options: KlingSubmitOptions,
   negativePrompt?: string | null
 ): Promise<string> {
+  assertLiveVendorCallsAllowed('kling')
   const apiKey = getApiKey()
   const { path, body } = buildKlingRequest(modelId, prompt, options, negativePrompt)
   const requestBody = JSON.stringify(body)

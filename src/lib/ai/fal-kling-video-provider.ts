@@ -3,6 +3,7 @@ import type { JsonWebKey as CryptoJsonWebKey } from 'crypto'
 import sharp from 'sharp'
 import { foldNegativeIntoPrompt } from '@/lib/ai/seedance-prompt-kit'
 import { klingSubmitOptionsFromStored, type KlingFailureClass, type KlingSubmitOptions, type KlingTaskState } from '@/lib/ai/kling-video-provider'
+import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
 
 const FAL_QUEUE_BASE = 'https://queue.fal.run'
 // FAL returns queue lifecycle URLs at the model-family level, not the inference endpoint
@@ -231,6 +232,7 @@ export async function submitFalKlingJob(args: {
   negativePrompt?: string | null
   webhookUrl?: string
 }): Promise<string> {
+  assertLiveVendorCallsAllowed('fal')
   const input = buildFalKlingInput(args.endpointId, args.prompt, args.options, args.negativePrompt)
   const url = new URL(`${FAL_QUEUE_BASE}/${args.endpointId}`)
   if (args.webhookUrl) url.searchParams.set('fal_webhook', args.webhookUrl)

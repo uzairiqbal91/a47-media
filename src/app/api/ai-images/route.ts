@@ -51,6 +51,8 @@ import {
   type ImageModelAvailability,
 } from '@/lib/ai/ai-image-auto-plan'
 import { isOwnAiImageReferenceUrl } from '@/lib/ai/upload-url-guard'
+import { previewPngBuffer } from '@/lib/ops/preview-media-fixtures'
+import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 
 const AutoImagePlanSchema = z.object({
   version: z.literal(1),
@@ -89,6 +91,9 @@ const aiImageRequestSchema = z.object({
 }).passthrough()
 
 function configuredAutoImageModels(): ImageModelAvailability {
+  if (previewVendorsMustMock()) {
+    return Object.fromEntries(VALID_MODELS.map((model) => [model, true])) as ImageModelAvailability
+  }
   const seedream = isSeedreamConfigured()
   const gemini = Boolean(process.env.GEMINI_API_KEY)
   return {
@@ -248,10 +253,11 @@ export async function POST(request: NextRequest) {
     }
 
     // Check provider is configured
-    if (isGemini && !process.env.GEMINI_API_KEY) {
+    const previewMock = previewVendorsMustMock()
+    if (!previewMock && isGemini && !process.env.GEMINI_API_KEY) {
       return NextResponse.json({ error: 'Gemini image generation not configured' }, { status: 503 })
     }
-    if (!usesAspectRatio && !isSeedreamConfigured()) {
+    if (!previewMock && !usesAspectRatio && !isSeedreamConfigured()) {
       return NextResponse.json({ error: 'Image generation not configured' }, { status: 503 })
     }
 
@@ -446,7 +452,12 @@ export async function POST(request: NextRequest) {
           let permanentUrl: string
           let storagePath: string
 
-          if (usesAspectRatio) {
+          if (previewMock) {
+            storagePath = `${user.id}/${row.id}.png`
+            permanentUrl = await uploadImageToStorage(
+              previewPngBuffer(), 'image/png', storagePath, serviceClient, STORAGE_BUCKET,
+            )
+          } else if (usesAspectRatio) {
             // GPT/Gemini path: shared base64 references → generate → upload.
             if (referenceLoadError) throw new Error(referenceLoadError)
 

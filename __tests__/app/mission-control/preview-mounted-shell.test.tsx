@@ -30,10 +30,11 @@ describe('mounted preview shell credit isolation', () => {
   it.each([null, 37])('keeps balance %s without browser database, subscription, or credit API calls', async (balance) => {
     vi.useFakeTimers()
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network forbidden'))
-    const query = { select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), maybeSingle: vi.fn().mockResolvedValue({ data: balance === null ? null : { balance }, error: null }) }
+    const credits = { select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), maybeSingle: vi.fn().mockResolvedValue({ data: balance === null ? null : { balance }, error: null }) }
+    const publishers = { select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), maybeSingle: vi.fn().mockResolvedValue({ data: { is_staff: true, name: 'Staff', display_name: 'Staff' }, error: null }) }
     vi.mocked(createClient).mockResolvedValue({
       auth: { getUser: vi.fn().mockResolvedValue({ data: { user: { id: 'preview-user', email: 'preview@example.com', user_metadata: {} } } }) },
-      from: vi.fn(() => query),
+      from: vi.fn((table: string) => table === 'credits' ? credits : publishers),
     } as never)
 
     render(await PreviewLayout({ children: <CreditConsumer /> }))
@@ -51,10 +52,11 @@ describe('mounted preview shell credit isolation', () => {
   it('frames the immersive product routes without calling the experience a preview', async () => {
     pathname = '/mission-control/preview/meranti-coffee'
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network unavailable'))
-    const query = { select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }) }
+    const credits = { select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }) }
+    const publishers = { select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), maybeSingle: vi.fn().mockResolvedValue({ data: { is_staff: true, name: 'Staff', display_name: 'Staff' }, error: null }) }
     vi.mocked(createClient).mockResolvedValue({
       auth: { getUser: vi.fn().mockResolvedValue({ data: { user: { id: 'preview-user', email: 'preview@example.com', user_metadata: {} } } }) },
-      from: vi.fn(() => query),
+      from: vi.fn((table: string) => table === 'credits' ? credits : publishers),
     } as never)
 
     render(await PreviewLayout({ children: <p>Client workspace</p> }))

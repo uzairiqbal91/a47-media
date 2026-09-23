@@ -8,6 +8,7 @@
 
 import { AI_VIDEO_MODELS, isSeedance2, resolveStrictFrameRatio } from '@/lib/ai/ai-video-models'
 import { parseSeedance25TotalTokens, type Seedance25InputTier } from '@/lib/ai/seedance-2-5-pricing'
+import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
 
 // ============================================================
 // SSRF Protection — allowlist of trusted video CDN hostnames
@@ -216,6 +217,7 @@ export async function submitSeedance2Job(
   options: Seedance2Options,
   apiKeyOverride?: string
 ): Promise<string> {
+  assertLiveVendorCallsAllowed('byteplus')
   const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
 
@@ -295,6 +297,7 @@ export async function submitSeedanceJob(
   negativePrompt?: string | null,
   apiKeyOverride?: string
 ): Promise<string> {
+  assertLiveVendorCallsAllowed('byteplus')
   const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
 

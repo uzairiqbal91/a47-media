@@ -13,6 +13,7 @@
  * the proven probe in scripts/test-gemini-omni.mjs.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
 import { downloadAndUploadVideo, type StorageProvider } from '@/lib/storage/upload-video'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 
@@ -170,6 +171,7 @@ export async function generateGeminiVideo(
     editVideoUrl?: string    // edit — the user's uploaded clip to transform (Files API)
   },
 ): Promise<{ videoUrl: string; storagePath: string; storageProvider: StorageProvider; outputSeconds?: number }> {
+  assertLiveVendorCallsAllowed('gemini')
   const key = process.env.GEMINI_API_KEY
   if (!key) throw new Error('GEMINI_API_KEY is not configured')
 

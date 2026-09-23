@@ -15,6 +15,7 @@ import {
   IMAGE_AUTO_ROUTER_MODEL,
   callOpenRouterVisionDetailed,
 } from '@/lib/ai/openrouter'
+import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 
 const ROUTER_WARNING = 'Automatic recommendation fallback was used.'
 
@@ -76,6 +77,7 @@ export async function routeAutoImagePlan(
   thumbnails: readonly string[],
 ): Promise<AutoImagePlan> {
   const startedAt = Date.now()
+  if (previewVendorsMustMock()) return fallback(inputs, availability, startedAt, 'preview_mock')
   const candidates = eligibleAutoImageModels(inputs, availability)
 
   try {

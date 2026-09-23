@@ -50,6 +50,7 @@ Code, database schemas, and tests remain authoritative. Do not add a rule here w
 - Kling can return HTTP 200 with a non-zero failure code. Over-limit submissions requeue with the charge held and must use `klingSubmitOptionsFromStored()`.
 - Until retired media code is removed, preserve its safety invariants: manual-run `story_*` DDL, archive semantics, both-path `video_generation_id` cleanup, and generation-specific refunds.
 - AI Voice billing uses `billableCharacters` and `calculateVoiceCreditCost`; `countWords` is display-only and must never determine charges.
+- Vercel branch previews (`VERCEL_ENV=preview`, branch not `staging` / `main`) must not call live BytePlus / FAL / DashScope / Gemini / voice wallets unless `PREVIEW_ALLOW_LIVE_VENDORS=true`. Default is mocked Studio generation (`src/lib/ops/preview-vendor-safety.ts`). `stg.a47media.com` is the `staging` branch domain: it also runs as `VERCEL_ENV=preview` and must stay on live vendors, so the gate keys on `VERCEL_GIT_COMMIT_REF`. Branch-preview checkout must use a `sk_test_` Stripe key.
 
 ## Build and merge safety
 

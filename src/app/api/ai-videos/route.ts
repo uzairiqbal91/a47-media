@@ -27,6 +27,9 @@ import { autoVideoInputsSchema, autoVideoPlanSchema } from '@/lib/ai/ai-video-au
 import { getAutoVideoModelAvailability, submissionDraftFromAutoPlan } from '@/lib/ai/ai-video-auto-plan'
 import { verifyAutoVideoUploads, verifyHappyHorseR2VImages } from '@/lib/ai/ai-video-auto-media'
 import { checkRateLimit } from '@/lib/api/rate-limit'
+import { previewMp4Buffer } from '@/lib/ops/preview-media-fixtures'
+import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
+import { uploadVideoToStorage } from '@/lib/storage/upload-video'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
 // (~34s measured) + up to a 60s file-poll. generateGeminiVideo self-bounds to OVERALL_BUDGET_MS
@@ -1040,6 +1043,30 @@ export async function POST(req: NextRequest) {
       .update({ parent_video_id: validatedParentVideoId } as Record<string, unknown>)
       .in('id', rowIds)
       .then(() => {}, () => {})
+  }
+
+  if (previewVendorsMustMock()) {
+    await Promise.all(rowIds.map(async (rowId) => {
+      const uploaded = await uploadVideoToStorage(previewMp4Buffer(), user.id, rowId, serviceClient)
+      const { error: completeErr } = await serviceClient
+        .from('ai_video_generations')
+        .update({
+          status: 'completed',
+          video_url: uploaded.videoUrl,
+          provider_video_url: uploaded.videoUrl,
+          storage_path: uploaded.storagePath,
+          storage_provider: uploaded.storageProvider,
+          reupload_status: 'completed',
+          completed_at: new Date().toISOString(),
+          completed_via: 'sync',
+        })
+        .eq('id', rowId)
+        .eq('status', 'pending')
+      if (completeErr) {
+        console.error('[ai-videos] Preview mock completion write failed for row', rowId, ':', completeErr)
+      }
+    }))
+    return NextResponse.json({ ids: rowIds, status: 'completed' })
   }
 
   // Submit to provider

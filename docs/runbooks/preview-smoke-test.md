@@ -1,6 +1,6 @@
 # Smoke-testing a branch on its preview deployment
 
-*Last updated: 2026-08-30*
+*Last updated: 2026-09-21*
 
 Before this existed, anything inside the durable agent workflow could only be tested **after** merge,
 on production, against live client data. This runbook is the replacement.
@@ -42,6 +42,37 @@ on production, against live client data. This runbook is the replacement.
 
 ---
 
+## B2C stranger path (ENG-725)
+
+Use this after env-health (step 2). Do **not** click Generate until `previewWalletSafe` is `true` and `vendorMode` is `mock`.
+
+Mock applies to **branch previews only**. `stg.a47media.com` is the `staging` branch domain; it reports `vercelEnv: preview` but `vercelGitCommitRef: staging`, so it stays `vendorMode: live` and spends real wallets. Production and `main` do the same.
+
+Localhost proof: run `PREVIEW_FORCE_VENDOR_MOCK=true npm run dev` and confirm `http://localhost:3000/api/internal/env-health` reports `vendorMode: mock` before clicking Generate. The force flag is ignored on production and on the `staging` / `main` branches, and `PREVIEW_ALLOW_LIVE_*` cannot undo it.
+
+1. Open the preview URL `/`. Sign up at `/auth/sign-up` (email/password or Google). Complete `/onboarding`. You should land on `/dashboard` with 30 credits.
+2. Generate once each: `/dashboard/ai-images`, `/dashboard/ai-videos`, `/dashboard/ai-voice`. Rows complete with fixture media. Credits deduct. No BytePlus / FAL / DashScope / Gemini / ILMU / ElevenLabs / Seed Audio HTTP leaves the deployment.
+3. Confirm Person A cannot open Person B’s media (signed playback + `publisher_id` filters; ENG-691 / ENG-692).
+4. Mission Control is staff-only. A stranger hitting `/mission-control` or `/mission-control/preview` is sent to `/dashboard`.
+5. Pay / credits:
+   - **If Preview has `STRIPE_SECRET_KEY=sk_test_…` plus matching `STRIPE_PRICE_*` and `STRIPE_WEBHOOK_SECRET`:** open `/dashboard/settings?tab=billing`, buy a tier, pay with Stripe's standard Visa test card from [docs.stripe.com/testing](https://docs.stripe.com/testing#cards) / any future expiry / any CVC / any ZIP. Forward the test webhook to `/api/webhook/stripe` (`stripe listen --forward-to https://<preview-url>/api/webhook/stripe` or a Stripe test-mode endpoint for that URL). Credits increment after `checkout.session.completed`.
+   - **If those Preview vars are unset (current project state):** checkout returns 503. Do not set a live `sk_live_` key on Preview. Add Preview-scoped test keys, or (operators only) `PREVIEW_ALLOW_LIVE_STRIPE=true` — that charges a real card.
+
+Env-health extras (names only, never values): `vercelGitCommitRef`, `vendorMode`, `liveVendorKeysPresent`, `stripeMode`, `previewWalletSafe`.
+
+Preview env names:
+
+| Name | Preview value |
+|---|---|
+| `PREVIEW_ALLOW_LIVE_VENDORS` | unset / not `true` |
+| `PREVIEW_ALLOW_LIVE_STRIPE` | unset / not `true` |
+| `PREVIEW_FORCE_VENDOR_MOCK` | localhost proof only; not needed on Vercel |
+| `STRIPE_SECRET_KEY` | `sk_test_…` (Preview-only) |
+| `STRIPE_WEBHOOK_SECRET` | test-mode signing secret |
+| `STRIPE_PRICE_STARTER` … `STRIPE_PRICE_ENTERPRISE` | test Price IDs |
+
+---
+
 ## What preview still cannot prove
 
 Say so out loud rather than assuming a green preview means green production.
@@ -51,7 +82,8 @@ Say so out loud rather than assuming a green preview means green production.
 | Connecting a **new** LinkedIn or X account | `LINKEDIN_REDIRECT_URI` / `X_REDIRECT_URI` are registered with the providers as fixed production URLs and cannot be per-deployment | production, deliberately |
 | **Constraint enforcement** behaviour | `CONSTRAINT_ENFORCEMENT_ENABLED` / `_WORKSPACES` are Production-scoped, so preview runs on `HOUSE_DEFAULT_CONSTRAINTS` | production |
 | Anything depending on **real client content** | staging holds one synthetic operator and no client data, by design | production, read-only |
-| **Stripe** checkout | Stripe variables are Production-scoped | production |
+| **Live vendor** image / video / voice | Branch previews mock Studio generate unless `PREVIEW_ALLOW_LIVE_VENDORS=true` | `stg.a47media.com` (staging branch, live), production, or an explicit live-override (do not use for strangers) |
+| **Stripe** checkout | No Stripe vars are on this Vercel project today. Preview refuses `sk_live_` and unset keys unless `PREVIEW_ALLOW_LIVE_STRIPE=true` | Preview with `sk_test_` keys, or production |
 | A cron's **own schedule** | Vercel activates crons on production deployments only; step 5 pokes them by hand | production |
 
 ---

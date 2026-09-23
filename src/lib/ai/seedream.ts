@@ -10,6 +10,7 @@ import {
   isAllowedImageHost,
 } from '@/lib/ai/ai-image-models'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { assertLiveVendorCallsAllowed, previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 
 const ARK_API_KEY = process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
 
@@ -31,6 +32,7 @@ function sleepWithJitter(ms: number): Promise<void> {
 
 /** Check if Seedream API is configured (API key present) */
 export function isSeedreamConfigured(): boolean {
+  if (previewVendorsMustMock()) return true
   return !!ARK_API_KEY
 }
 
@@ -44,6 +46,7 @@ export async function generateSingleImage(
   referenceImageUrls?: string[],
   model?: string,
 ): Promise<{ tempUrl: string }> {
+  assertLiveVendorCallsAllowed('byteplus')
   const effectiveModel = model || SEEDREAM_MODEL
   // output_format ('png') is supported by any Seedream 5.0 model (Lite + Pro); 4.5/4.0 default to jpeg
   const is50 = effectiveModel.includes('5-0')

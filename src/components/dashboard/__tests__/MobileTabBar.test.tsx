@@ -51,9 +51,7 @@ describe('nav partition', () => {
       expect.objectContaining({ label: 'Mission Control', href: '/mission-control' })
     )
     expect(partitionNavItems(false).pinned.map((i) => i.label)).not.toContain('Mission Control')
-    expect(partitionNavItems(false).overflow).toContainEqual(
-      expect.objectContaining({ label: 'Mission Control', href: '/mission-control/preview' })
-    )
+    expect(partitionNavItems(false).overflow).toEqual([])
   })
 
   it('loses no destination in the split', () => {
@@ -199,13 +197,8 @@ describe('MobileTabBar', () => {
     unmount()
 
     render(<MobileTabBar isStaff={false} />)
-    await userEvent.click(screen.getByRole('button', { name: 'More' }))
-    const previewSheet = await screen.findByRole('dialog')
-    expect(within(previewSheet).getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
-      'href',
-      '/mission-control/preview'
-    )
-    expect(within(previewSheet).queryByText('Preview')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'More' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Mission Control/ })).not.toBeInTheDocument()
   })
 
   it('closes the More sheet on a route change', async () => {

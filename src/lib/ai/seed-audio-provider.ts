@@ -2,6 +2,8 @@ import 'server-only'
 import { request, type RequestOptions } from 'node:https'
 import type { ClientRequest, IncomingMessage } from 'node:http'
 import { AUDIO_SCENE_MODEL, AUDIO_SCENE_DURATION, AUDIO_SCENE_MAX_PROMPT_CHARS, AUDIO_SCENE_MAX_REFERENCES, type AudioSceneOutputConfig, type AudioScenePromptPart } from './audio-scene-model'
+import { previewMp3Buffer } from '@/lib/ops/preview-media-fixtures'
+import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 
 const SEED_AUDIO_ENDPOINT = 'https://voice.ap-southeast-1.bytepluses.com/api/v3/tts/create'
 const RESPONSE_BYTE_CAP = 16 * 1024 * 1024
@@ -157,6 +159,17 @@ async function readResult(response: IncomingMessage): Promise<SeedAudioResult> {
 }
 
 export async function createSeedAudio(input: SeedAudioRequestInput): Promise<SeedAudioResult> {
+  if (previewVendorsMustMock()) {
+    const audio = previewMp3Buffer()
+    return {
+      audio,
+      mimeType: 'audio/mpeg',
+      durationSeconds: 1,
+      originalDurationSeconds: 1,
+      statusCode: 200,
+      providerCode: 0,
+    }
+  }
   const body = JSON.stringify(buildSeedAudioRequest(input))
   const apiKey = process.env.BYTEPLUS_SEED_AUDIO_API_KEY
   if (!apiKey?.trim()) throw new SeedAudioError('Audio generation is not configured.', 'provider_not_configured', 'definite', false)

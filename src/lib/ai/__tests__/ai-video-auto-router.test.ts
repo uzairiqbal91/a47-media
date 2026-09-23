@@ -51,9 +51,19 @@ const completion = (content: unknown) => ({
 afterEach(() => {
   visionDetailedMock.mockReset()
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
 })
 
 describe('routeAutoVideoPlan', () => {
+  it('uses the deterministic plan without calling OpenRouter when vendors are mocked (ENG-725)', async () => {
+    vi.stubEnv('PREVIEW_FORCE_VENDOR_MOCK', 'true')
+
+    const plan = await routeAutoVideoPlan(inputs, availability, media)
+
+    expect(visionDetailedMock).not.toHaveBeenCalled()
+    expect(plan.source).not.toBe('ai')
+  })
+
   it('includes advisory durations without reference URLs, filenames, or audio bytes', async () => {
     visionDetailedMock.mockResolvedValue(completion(JSON.stringify({
       model: 'seedance-2-0', operation: 'reference_guided', referenceUses: [

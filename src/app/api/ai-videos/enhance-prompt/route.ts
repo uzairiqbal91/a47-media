@@ -10,6 +10,7 @@ import { needsWebSearch } from '@/lib/ai/topic-classifier'
 import { searchTopicContext } from '@/lib/ai/search-topic-context'
 import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { refToken } from '@/lib/ai/seedance-prompt-kit'
+import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 
 export const maxDuration = 60
 
@@ -104,6 +105,9 @@ export async function POST(request: NextRequest) {
   // Accept up to the model's limit (+100 textarea buffer); condense if somehow over.
   if (prompt.trim().length > charLimit + 100) {
     return NextResponse.json({ error: 'Prompt too long' }, { status: 400 })
+  }
+  if (previewVendorsMustMock()) {
+    return NextResponse.json({ enhancedPrompt: prompt.trim().slice(0, charLimit) })
   }
   const inputPrompt = await condensePromptIfNeeded(prompt.trim(), charLimit)
 

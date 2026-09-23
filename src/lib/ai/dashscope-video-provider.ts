@@ -10,6 +10,7 @@
 
 import { AI_VIDEO_MODELS } from './ai-video-models'
 import { parseWan27Media, type WanI2vMedia, type WanR2vMedia } from './wan-video-inputs'
+import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
 
 const DASHSCOPE_BASE = 'https://dashscope-intl.aliyuncs.com/api/v1'
 
@@ -202,6 +203,7 @@ export async function submitWanJob(
   input: WanInput,
   options: WanOptions
 ): Promise<string> {
+  assertLiveVendorCallsAllowed('dashscope')
   const apiKey = process.env.DASHSCOPE_API_KEY
   if (!apiKey) throw new Error('DASHSCOPE_API_KEY not configured')
 
