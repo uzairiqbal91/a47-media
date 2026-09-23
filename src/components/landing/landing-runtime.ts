@@ -1,0 +1,660 @@
+// Behaviour for the signed-out homepage, ported from Fish's landing prototype v38.
+// The markup is rendered by <Landing />; this wires the interactive parts inside that root:
+// the curved 3D wall, the typed headline word, recipes filling the prompt box, the use-case
+// tabs, the gap-free gallery, the recipe dialog, the FAQ and the footer clip.
+// Everything it attaches is removed by the returned cleanup.
+
+import { EXAMPLES, EXAMPLE_MEDIA, FAQS, RAILS, STEP_ART, type Example, type Rail } from './landing-data'
+
+export const LANDING_DRAFT_KEY = 'a47.landing.draft'
+
+interface LandingOptions {
+  /** Client-side navigation (the app router). */
+  navigate: (href: string) => void
+}
+
+type WallGeometry = { R: number; P: number; step: number; max: number; px: number }
+
+const BY_ID: Record<string, Example> = Object.fromEntries(EXAMPLES.map((e) => [e.id, e]))
+const hasMedia = (ex: Example) => ex.type === 'Voice' || !!EXAMPLE_MEDIA[ex.id]
+const hasClip = (ex: Example) => !!EXAMPLE_MEDIA[ex.id]?.clip
+const WALL = ['rooftop', 'kitchen', 'necklace', 'cat', 'launch', 'knafeh', 'run', 'perfume', 'flatlay', 'car', 'podcast', 'sneakerbox']
+  .map((id) => BY_ID[id])
+  .filter((ex): ex is Example => !!ex && hasMedia(ex))
+const modelLine = (ex: Example) => (ex.todo ? 'Model to confirm' : `Made on ${ex.model}`)
+
+// Headline words, and the wall examples each one turns the hero to.
+const WORDS = ['reel', 'ad', 'product shot', 'voiceover', 'post', 'story']
+const CUE: Record<string, string[]> = {
+  reel: ['cat'],
+  ad: ['kitchen', 'car'],
+  'product shot': ['necklace', 'perfume', 'sneakerbox'],
+  voiceover: ['launch', 'podcast'],
+  post: ['rooftop', 'knafeh', 'flatlay'],
+  story: ['run'],
+}
+
+// Collage placement for the loose cut-outs (the images collage keeps the box it was cut from).
+const PLACE: Record<string, { cls: string; x: number; y: number; w: number }> = {
+  video_collage: { cls: 'v-base', x: 0, y: 12, w: 84 },
+  steps: { cls: 'v-steps', x: 1, y: 77, w: 72 },
+  play: { cls: 'v-play', x: 84, y: 34, w: 14 },
+  runner: { cls: 'v-runner', x: 32, y: 12, w: 52 },
+  head: { cls: 'o-head', x: 2, y: 6, w: 54 },
+  wave: { cls: 'o-wave', x: 50, y: 26, w: 44 },
+  column: { cls: 'o-col', x: 70, y: 50, w: 30 },
+}
+const IMG_CLS = ['i-group', 'i-t1', 'i-t2', 'i-t3', 'i-rock']
+
+// Gallery: height as a share of the column width: [natural, least, most].
+const GALLERY_ORDER = ['knafeh', 'perfume', 'poster', 'kitchen', 'dune', 'necklace', 'podcast', 'cat', 'flatlay', 'run', 'sneakerbox', 'car', 'sprinkler', 'day', 'rooftop', 'launch', 'recipe', 'unboxing', 'pour', 'sneaker', 'desk', 'bakery', 'label']
+const G_H: Record<Example['ratio'], [number, number, number]> = {
+  '9:16': [16 / 9, 1.1, 16 / 9],
+  '16:9': [9 / 16, 9 / 16, 0.8],
+  '1:1': [1, 0.85, 1.25],
+  Audio: [1, 0.8, 1.6],
+}
+
+function posterLayers(ex: Example, { clip = true } = {}): string {
+  if (ex.type === 'Voice') {
+    const i = EXAMPLES.indexOf(ex)
+    const bars = Array.from({ length: 16 }, (_, k) => `<b style="height:${18 + Math.round(Math.abs(Math.sin(k * 1.7 + i)) * 70)}%"></b>`).join('')
+    return `<span class="poster voice" aria-hidden="true"></span><span class="wave" aria-hidden="true">${bars}</span>`
+  }
+  const m = EXAMPLE_MEDIA[ex.id]
+  if (!m) return '<span class="poster" aria-hidden="true"></span>'
+  return `<img class="photo" src="${m.poster}" alt="" decoding="async" draggable="false">`
+    + (clip && m.clip ? `<video class="clip" src="${m.clip}" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"></video>` : '')
+}
+
+function cardInner(ex: Example): string {
+  const icon = ex.type === 'Voice' ? '♪' : ex.type === 'Image' ? '◻' : '▶'
+  return `
+    ${posterLayers(ex)}
+    <span class="shade" aria-hidden="true"></span>
+    <span class="top"><span class="tag">${ex.tag}</span><span class="len">${icon} ${ex.len}</span></span>
+    <span class="cap"><span class="cap-title">${ex.title}</span><span class="cap-use">Use this prompt ↓</span></span>
+    ${hasClip(ex) ? '<span class="progress" aria-hidden="true"><i></i></span>' : ''}`
+}
+
+function tileHTML(ex: Example): string {
+  return `<button type="button" class="tile${hasClip(ex) ? ' has-clip' : ''}" data-id="${ex.id}" aria-label="Open the recipe: ${ex.title}">
+    <span class="ph${ex.type === 'Voice' ? ' is-voice' : ''}" style="aspect-ratio:4 / 5">${posterLayers(ex)}<span class="tag">${ex.tag} · ${ex.type === 'Image' ? ex.ratio : ex.len}</span></span>
+    <span class="t-title">${ex.title}</span>
+    <span class="t-meta">${modelLine(ex)}</span>
+    <span class="t-open">See the recipe</span>
+  </button>`
+}
+
+function artHTML(col: 'images' | 'video' | 'voice'): string {
+  return (STEP_ART[col] || []).map((p, i) => {
+    const at = (p.id && PLACE[p.id]) || { cls: IMG_CLS[i] || '', x: p.x, y: p.y, w: p.w }
+    const box = `left:${at.x}%;top:${at.y}%;width:${at.w}%`
+    const img = `<img src="${p.src}" alt="" loading="lazy" decoding="async" draggable="false"`
+    if (!p.bars) return `${img} class="p ${at.cls}" style="${box}">`
+    // The voice strokes ride on top of their plate, each with its own delay so they read as speech.
+    const bars = p.bars.map((b, k) => `<b style="left:${b.x}%;top:${b.y}%;width:${b.w}%;height:${b.h}%;--d:${k * 70}ms"></b>`).join('')
+    return `<span class="p ${at.cls}" style="${box}">${img}>${bars}</span>`
+  }).join('')
+}
+
+// Gallery bands: tiles go tallest-first into the lightest column, keep the curated order inside
+// each column, then every column is cropped to one shared height so the wall ends on a straight line.
+function galleryHTML(batch: Example[], cols: number): string {
+  const items = batch.map((ex, i) => { const [h, lo, hi] = G_H[ex.ratio]; return { ex, i, h, lo, hi } })
+  const col = Array.from({ length: Math.min(cols, items.length) }, () => ({ list: [] as typeof items, h: 0 }))
+  ;[...items].sort((a, b) => b.h - a.h || a.i - b.i).forEach((t) => {
+    const c = col.reduce((m, x) => (x.h < m.h ? x : m))
+    c.list.push(t)
+    c.h += t.h
+  })
+  const sum = (c: (typeof col)[number], k: 'lo' | 'hi') => c.list.reduce((n, t) => n + t[k], 0)
+  const lo = Math.max(...col.map((c) => sum(c, 'lo')))
+  const hi = Math.min(...col.map((c) => sum(c, 'hi')))
+  const avg = col.reduce((n, c) => n + c.h, 0) / col.length
+  const H = lo <= hi ? Math.min(hi, Math.max(lo, avg)) : (lo + hi) / 2
+  col.forEach((c) => {
+    c.list.sort((a, b) => a.i - b.i)
+    const d = H - c.h
+    const room = c.list.map((t) => (d > 0 ? t.hi - t.h : t.h - t.lo))
+    const R = room.reduce((n, r) => n + r, 0)
+    c.list.forEach((t, k) => { t.h += R >= Math.abs(d) ? (d * room[k]) / R : (d * t.h) / c.h })
+  })
+  return col.map((c) => `<div class="g-col">${c.list.map(({ ex, h }) =>
+    `<button type="button" class="g-tile${hasClip(ex) ? ' has-clip' : ''}" data-id="${ex.id}" style="aspect-ratio:1 / ${h.toFixed(4)}" aria-label="Open the recipe: ${ex.title}">${posterLayers(ex)}<span class="g-shade" aria-hidden="true"></span><span class="g-cap"><b>${ex.title}</b><span>${modelLine(ex)} · ${ex.len}</span></span></button>`).join('')}</div>`).join('')
+}
+
+export function initLanding(host: HTMLElement, { navigate }: LandingOptions): () => void {
+  const $ = <T extends Element = HTMLElement>(s: string) => host.querySelector<T>(s)
+  const $$ = <T extends Element = HTMLElement>(s: string) => [...host.querySelectorAll<T>(s)]
+  const need = <T extends Element = HTMLElement>(s: string) => {
+    const el = $<T>(s)
+    if (!el) throw new Error(`Landing: missing ${s}`)
+    return el
+  }
+
+  const ctrl = new AbortController()
+  const { signal } = ctrl
+  const on = (el: EventTarget, type: string, fn: (e: Event) => void) => el.addEventListener(type, fn, { signal })
+  const timers = new Set<ReturnType<typeof setTimeout>>()
+  const later = (fn: () => void, ms: number) => { const t = setTimeout(() => { timers.delete(t); fn() }, ms); timers.add(t); return t }
+  const observers: IntersectionObserver[] = []
+  let disposed = false
+  let frame = 0
+
+  // ── Toast ───────────────────────────────────────────────────────
+  const toastEl = need('#toast')
+  let toastTimer: ReturnType<typeof setTimeout> | undefined
+  function toast(msg: string) {
+    toastEl.textContent = msg
+    toastEl.classList.add('show')
+    if (toastTimer) clearTimeout(toastTimer)
+    toastTimer = later(() => toastEl.classList.remove('show'), 2600)
+  }
+
+  // ── Clip playback: hover (fine pointer) or pick. Reduced motion never plays. ──
+  const reduceMQ = matchMedia('(prefers-reduced-motion: reduce)')
+  const smallMQ = matchMedia('(max-width: 760px)')
+  const finePointer = matchMedia('(hover: hover) and (pointer: fine)')
+  let reduce = reduceMQ.matches
+
+  function playClip(el: Element | null) {
+    const v = el?.querySelector<HTMLVideoElement>('video.clip')
+    if (!el || !v || reduce) return
+    // Older engines return undefined from play(); wrap so both shapes settle the same way.
+    Promise.resolve(v.play()).then(() => el.classList.add('playing')).catch(() => {})
+  }
+  function stopClip(el: Element | null) {
+    const v = el?.querySelector<HTMLVideoElement>('video.clip')
+    if (!el || !v) return
+    v.pause()
+    el.classList.remove('playing')
+    if (v.readyState) v.currentTime = 0
+  }
+  // Track the card under the pointer instead of trusting enter/leave pairs: the wall moves
+  // under a still cursor, and a picked card keeps playing when the pointer leaves it.
+  let hoverHost: Element | null = null
+  const setHover = (el: Element | null) => {
+    if (el === hoverHost) return
+    if (hoverHost && !hoverHost.classList.contains('is-picked')) stopClip(hoverHost)
+    hoverHost = el
+    if (el) playClip(el)
+  }
+  on(host, 'pointerover', (e) => { if (finePointer.matches) setHover((e.target as Element).closest('.card, .tile, .g-tile')) })
+  on(host, 'pointerout', (e) => { if (!(e as PointerEvent).relatedTarget) setHover(null) })
+
+  // ── Hero: the curved wall ───────────────────────────────────────
+  const stage = need('#stage'), ring = need('#ring'), wall = need('#wall'), tip = need('#addedTip')
+  const promptEl = need<HTMLTextAreaElement>('#prompt'), send = need<HTMLButtonElement>('#send'), box = need<HTMLFormElement>('#box')
+  const source = need('#source'), sourceText = need('#sourceText')
+  const typeBtns = $$<HTMLButtonElement>('.type')
+  const N = WALL.length
+  const DRIFT = 0.16 // cards per second
+
+  let G: WallGeometry = { R: 560, P: 640, step: 1, max: 52, px: 166 }
+  let s = 0
+  let anim: { from: number; to: number; t0: number; dur: number } | null = null
+  let hovering = false, dragging = false, justDragged = false
+  let picked: Example | null = null, pickedEdited = false
+  let typer = 0, last = performance.now()
+  let tipTimer: ReturnType<typeof setTimeout> | undefined
+
+  ring.replaceChildren() // idempotent if the page is set up twice (React dev remounts)
+  const cards = WALL.map((ex) => {
+    const el = document.createElement('button')
+    el.type = 'button'
+    el.className = 'card' + (hasClip(ex) ? ' has-clip' : '') + (ex.type === 'Voice' ? ' is-voice' : '')
+    el.setAttribute('aria-label', `Use this prompt: ${ex.title} (${ex.type})`)
+    el.innerHTML = cardInner(ex)
+    const v = el.querySelector<HTMLVideoElement>('video.clip')
+    const bar = el.querySelector<HTMLElement>('.progress i')
+    if (v && bar) on(v, 'timeupdate', () => { bar.style.width = `${(v.currentTime / (v.duration || 1)) * 100}%` })
+    on(el, 'click', () => { if (!justDragged) useRecipe(ex, { fromWall: true }) })
+    ring.appendChild(el)
+    return el
+  })
+
+  // You stand inside a cylinder of clips. Cards are sized from the band's height so the
+  // outermost one fills it exactly.
+  function geometry() {
+    const small = smallMQ.matches
+    const R = small ? 460 : 560 // cylinder radius
+    const P = small ? 520 : 640 // camera distance
+    const max = small ? 44 : wall.clientHeight < 300 ? 46 : 52
+    const gap = small ? 12 : 18
+    const grow = P / (P - R * (1 - Math.cos((max * Math.PI) / 180)))
+    const ch = Math.max(140, Math.round(wall.clientHeight / grow))
+    const cw = Math.round(ch * 0.5625) // 9:16
+    host.style.setProperty('--cw', `${cw}px`)
+    host.style.setProperty('--ch', `${ch}px`)
+    G = { R, P, step: (((cw + gap) / R) * 180) / Math.PI, max, px: cw + gap }
+    stage.style.perspective = `${P}px`
+    // No transform on the ring itself: a parent pushed past the camera (R > P) still renders its
+    // children but breaks hit-testing, so each card carries the full move.
+    ring.style.transform = ''
+  }
+  function offset(i: number) {
+    let d = (((i - s) % N) + N) % N
+    if (d > N / 2) d -= N
+    return d
+  }
+  function layout() {
+    if (reduce) return
+    for (let i = 0; i < N; i++) {
+      const el = cards[i]
+      const theta = offset(i) * G.step
+      const visible = Math.abs(theta) < G.max
+      const lift = WALL[i] === picked ? ' translateZ(46px) scale(1.04)' : ''
+      el.style.transform = `translateZ(${G.R}px) rotateY(${-theta}deg) translateZ(${-G.R}px)${lift}`
+      el.style.visibility = visible ? 'visible' : 'hidden'
+      el.style.setProperty('--dim', (1 - Math.min(Math.abs(theta) / G.max, 1) * 0.22).toFixed(3))
+      el.tabIndex = visible ? 0 : -1
+      el.setAttribute('aria-hidden', visible ? 'false' : 'true')
+    }
+  }
+  function tick(now: number) {
+    const dt = Math.min(0.05, (now - last) / 1000)
+    last = now
+    if (!reduce) {
+      if (anim) {
+        const t = Math.min(1, (now - anim.t0) / anim.dur)
+        const e = 1 - Math.pow(1 - t, 3)
+        s = anim.from + (anim.to - anim.from) * e
+        if (t >= 1) anim = null
+      } else if (!dragging && !hovering && !picked && !document.hidden) {
+        s += DRIFT * dt
+      }
+      layout()
+    }
+    frame = requestAnimationFrame(tick)
+  }
+  const animateTo = (target: number, dur = 520) => { anim = { from: s, to: target, t0: performance.now(), dur } }
+
+  // ── Any recipe on the page fills the hero box ───────────────────
+  const clearCue = () => $$('.is-cue').forEach((c) => c.classList.remove('is-cue'))
+  function useRecipe(ex: Example, { fromWall = false } = {}) {
+    picked = ex
+    clearCue()
+    pickedEdited = false
+    const wi = WALL.indexOf(ex)
+    cards.forEach((c, k) => { c.classList.toggle('is-picked', k === wi); if (k !== wi) stopClip(c) })
+    if (wi >= 0 && !reduce) animateTo(s + offset(wi))
+    if (wi >= 0) playClip(cards[wi])
+    setType(ex.type, true)
+    source.hidden = false
+    sourceText.textContent = `From “${ex.title}”`
+    typeInto(ex.prompt)
+    box.classList.remove('flash'); void box.offsetWidth; box.classList.add('flash')
+    if (fromWall) {
+      showTip()
+      if (smallMQ.matches) box.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' })
+    } else {
+      need('#ask').scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' })
+      toast(`“${ex.title}” is in the box. Change anything, then create.`)
+    }
+  }
+  function clearPick() {
+    picked = null
+    cards.forEach((c) => { c.classList.remove('is-picked'); stopClip(c) })
+    source.hidden = true
+  }
+  function typeInto(text: string) {
+    cancelAnimationFrame(typer)
+    if (reduce) { promptEl.value = text; refresh(); return }
+    let k = 0
+    promptEl.value = ''
+    const step = () => {
+      k = Math.min(text.length, k + 3)
+      promptEl.value = text.slice(0, k)
+      refresh()
+      typer = k < text.length ? requestAnimationFrame(step) : 0
+    }
+    typer = requestAnimationFrame(step)
+  }
+  function showTip() {
+    if (reduce) return
+    if (tipTimer) clearTimeout(tipTimer)
+    tip.classList.add('show')
+    tipTimer = later(() => tip.classList.remove('show'), 1700)
+  }
+  function setType(type: string, fromPick = false) {
+    typeBtns.forEach((b) => {
+      const isOn = b.dataset.type === type
+      b.setAttribute('aria-checked', isOn ? 'true' : 'false')
+      if (isOn && fromPick) { b.classList.remove('pulse'); void b.offsetWidth; b.classList.add('pulse') }
+    })
+  }
+  const currentType = () => (typeBtns.find((b) => b.getAttribute('aria-checked') === 'true') || typeBtns[0])?.dataset.type ?? 'Video'
+  function refresh() {
+    promptEl.style.height = 'auto'
+    promptEl.style.height = Math.min(promptEl.scrollHeight, 180) + 'px'
+    send.disabled = !promptEl.value.trim()
+  }
+  on(promptEl, 'input', () => {
+    cancelAnimationFrame(typer)
+    if (picked && !pickedEdited) { pickedEdited = true; sourceText.textContent = `Edited from “${picked.title}”` }
+    if (!promptEl.value.trim() && picked) clearPick()
+    refresh()
+  })
+  on(promptEl, 'keydown', (e) => {
+    const k = e as KeyboardEvent
+    if (k.key === 'Enter' && !k.shiftKey && !k.isComposing) { k.preventDefault(); if (!send.disabled) box.requestSubmit() }
+  })
+  on(need('#clearSource'), 'click', () => { cancelAnimationFrame(typer); clearPick(); promptEl.value = ''; refresh(); promptEl.focus() })
+  typeBtns.forEach((b, i) => {
+    on(b, 'click', () => setType(b.dataset.type ?? 'Video'))
+    on(b, 'keydown', (e) => {
+      const k = (e as KeyboardEvent).key
+      if (k !== 'ArrowRight' && k !== 'ArrowLeft') return
+      const n = typeBtns[(i + (k === 'ArrowRight' ? 1 : typeBtns.length - 1)) % typeBtns.length]
+      setType(n.dataset.type ?? 'Video')
+      n.focus()
+    })
+  })
+
+  on(need('#prev'), 'click', () => animateTo(Math.round(s) - 1))
+  on(need('#next'), 'click', () => animateTo(Math.round(s) + 1))
+  on(wall, 'mouseenter', () => { hovering = true })
+  on(wall, 'mouseleave', () => { hovering = false })
+  on(wall, 'focusin', () => { hovering = true })
+  on(wall, 'focusout', () => { hovering = false })
+  on(wall, 'keydown', (e) => {
+    const k = e as KeyboardEvent
+    if (reduce) return
+    if (k.key === 'ArrowRight') { k.preventDefault(); animateTo(Math.round(s) + 1) }
+    if (k.key === 'ArrowLeft') { k.preventDefault(); animateTo(Math.round(s) - 1) }
+  })
+  let drag: { x: number; s0: number; id: number; moved: boolean } | null = null
+  on(stage, 'pointerdown', (e) => {
+    const p = e as PointerEvent
+    if (reduce || p.button !== 0) return
+    drag = { x: p.clientX, s0: s, id: p.pointerId, moved: false }
+    anim = null
+  })
+  on(stage, 'pointermove', (e) => {
+    const p = e as PointerEvent
+    if (!drag || p.pointerId !== drag.id) return
+    const dx = p.clientX - drag.x
+    if (!drag.moved && Math.abs(dx) > 6) {
+      drag.moved = true
+      dragging = true
+      stage.classList.add('is-dragging')
+      stage.setPointerCapture(p.pointerId)
+    }
+    if (drag.moved) s = drag.s0 - dx / G.px
+  })
+  const endDrag = (e: Event) => {
+    const p = e as PointerEvent
+    if (!drag || p.pointerId !== drag.id) return
+    if (drag.moved) {
+      justDragged = true
+      later(() => { justDragged = false }, 0)
+      animateTo(Math.round(s), 380)
+    }
+    dragging = false
+    drag = null
+    stage.classList.remove('is-dragging')
+  }
+  on(stage, 'pointerup', endDrag)
+  on(stage, 'pointercancel', endDrag)
+
+  // ── Headline word: typed out, held, deleted, next word. Reduced motion swaps instantly. ──
+  // Each word turns the wall to the nearest example of that kind and shows its category.
+  function cueHero(word: string) {
+    clearCue()
+    const ids = CUE[word]
+    if (!ids || picked || reduce || document.hidden || dragging || hovering) return
+    const idxs = ids.map((id) => WALL.findIndex((e) => e.id === id)).filter((k) => k >= 0)
+    if (!idxs.length) return
+    const wi = idxs.reduce((b, k) => (Math.abs(offset(k)) < Math.abs(offset(b)) ? k : b))
+    animateTo(s + offset(wi), 900)
+    cards[wi].classList.add('is-cue')
+  }
+  const rot = need('#rot')
+  const rotText = need('.rot-text')
+  const wait = (ms: number) => new Promise<void>((r) => later(r, ms))
+  const whenVisible = () => (document.hidden
+    ? new Promise<void>((r) => document.addEventListener('visibilitychange', () => r(), { once: true, signal }))
+    : null)
+  async function typewriter() {
+    const HOLD = 2000, TYPE = 85, ERASE = 42, GAP = 280
+    let w = 0
+    while (!disposed) {
+      await wait(HOLD)
+      await whenVisible()
+      if (disposed) return
+      const next = WORDS[(w + 1) % WORDS.length]
+      if (reduce) { w = (w + 1) % WORDS.length; rotText.textContent = next; continue }
+      rot.classList.add('typing')
+      for (let t = rotText.textContent ?? ''; t.length; ) { t = t.slice(0, -1); rotText.textContent = t; await wait(ERASE); if (disposed) return }
+      await wait(GAP)
+      for (let k = 1; k <= next.length; k++) { rotText.textContent = next.slice(0, k); await wait(TYPE + Math.random() * 60 - 20); if (disposed) return }
+      w = (w + 1) % WORDS.length
+      rot.classList.remove('typing')
+      cueHero(next)
+    }
+  }
+  void typewriter()
+
+  // ── What you can make: the collage columns ──────────────────────
+  ;(['images', 'video', 'voice'] as const).forEach((col) => { const el = $(`#art-${col}`); if (el) el.innerHTML = artHTML(col) })
+  // No hover on touch, so each column snaps once as it scrolls in.
+  if (!reduce && !finePointer.matches && 'IntersectionObserver' in window) {
+    const artIO = new IntersectionObserver((es) => es.forEach((en) => {
+      if (!en.isIntersecting) return
+      artIO.unobserve(en.target)
+      en.target.classList.add('playing')
+      later(() => en.target.classList.remove('playing'), 1200)
+    }), { threshold: 0.45 })
+    $$('.step').forEach((el) => artIO.observe(el))
+    observers.push(artIO)
+  }
+
+  // ── Use-case tabs ───────────────────────────────────────────────
+  const tabsEl = need('#tabs'), panel = need('#panel')
+  let rail: Rail = RAILS[0]
+  tabsEl.replaceChildren()
+  RAILS.forEach((r, i) => {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.className = 'chip-btn'
+    b.id = `tab-${r.id}`
+    b.setAttribute('role', 'tab')
+    b.textContent = r.label
+    on(b, 'click', () => showRail(r))
+    on(b, 'keydown', (e) => {
+      const k = (e as KeyboardEvent).key
+      if (k !== 'ArrowRight' && k !== 'ArrowLeft') return
+      const n = RAILS[(i + (k === 'ArrowRight' ? 1 : RAILS.length - 1)) % RAILS.length]
+      showRail(n)
+      $(`#tab-${n.id}`)?.focus()
+    })
+    tabsEl.appendChild(b)
+  })
+  function showRail(r: Rail) {
+    rail = r
+    $$('#tabs .chip-btn').forEach((b) => {
+      const isOn = b.id === `tab-${r.id}`
+      b.setAttribute('aria-selected', isOn ? 'true' : 'false')
+      b.tabIndex = isOn ? 0 : -1
+    })
+    panel.setAttribute('aria-labelledby', `tab-${r.id}`)
+    need('#panelTitle').textContent = r.title
+    need('#panelText').textContent = r.text
+    need('#panelTiles').innerHTML = EXAMPLES.filter((e) => e.rail === r.id && hasMedia(e)).slice(0, 3).map(tileHTML).join('')
+  }
+  on(need('#panelCta'), 'click', () => { const ex = EXAMPLES.find((e) => e.rail === rail.id && hasMedia(e)); if (ex) useRecipe(ex) })
+  showRail(RAILS[0])
+  // The footer's Use cases column opens the matching tab.
+  $$<HTMLAnchorElement>('.foot [data-rail]').forEach((a) => on(a, 'click', (e) => {
+    e.preventDefault()
+    const r = RAILS.find((x) => x.id === a.dataset.rail)
+    if (r) showRail(r)
+    need('#cases').scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
+  }))
+
+  // ── Gallery: one tight wall that grows as you scroll ────────────
+  const masonry = need('#masonry')
+  const moreWrap = need('.made-more')
+  const GALLERY = GALLERY_ORDER.map((id) => BY_ID[id]).filter((ex): ex is Example => !!ex && hasMedia(ex))
+  const galleryCols = () => { const w = masonry.clientWidth || innerWidth; return w < 560 ? 2 : Math.min(5, Math.max(3, Math.floor(w / 230))) }
+  let gCols = 0, gShown = 0
+  function addBand() {
+    let size = gCols === 2 ? 8 : gCols * 2
+    // Don't leave a stray tile for a band of its own: fold a short remainder into this one.
+    if (GALLERY.length - gShown - size < gCols) size = GALLERY.length - gShown
+    const batch = GALLERY.slice(gShown, gShown + size)
+    if (batch.length) {
+      masonry.insertAdjacentHTML('beforeend', galleryHTML(batch, gCols))
+      gShown += batch.length
+    }
+    if (gShown >= GALLERY.length) moreWrap.classList.add('in')
+  }
+  function drawGallery() {
+    gCols = galleryCols()
+    masonry.style.setProperty('--g-cols', String(gCols))
+    masonry.innerHTML = ''
+    gShown = 0
+    moreWrap.classList.toggle('in', reduce)
+    addBand()
+  }
+  drawGallery()
+  // The button sits just under the wall, so it doubles as the "you've reached the end" marker.
+  const moreIO = new IntersectionObserver((es) => es.forEach((en) => { if (en.isIntersecting) addBand() }), { rootMargin: '240px' })
+  moreIO.observe(moreWrap)
+  observers.push(moreIO)
+
+  // ── Recipe dialog ───────────────────────────────────────────────
+  const recipeDlg = need<HTMLDialogElement>('#recipe'), recipeBody = need('#recipeBody')
+  function recipeArt(ex: Example) {
+    const m = EXAMPLE_MEDIA[ex.id]
+    if (!m) return posterLayers(ex, { clip: false })
+    if (m.clip) return `<video class="r-media" src="${m.clip}" poster="${m.poster}" controls muted loop playsinline${reduce ? '' : ' autoplay'}></video>`
+    return `<img class="r-media" src="${m.poster}" alt="${ex.title}, made with ${ex.model}">`
+  }
+  function openRecipe(ex: Example) {
+    recipeBody.innerHTML = `
+      <div class="r-art${ex.type === 'Voice' ? ' is-voice' : ''}">${recipeArt(ex)}</div>
+      <div class="r-body">
+        <p class="r-kicker">${ex.tag}</p>
+        <h2 id="recipeTitle">${ex.title}</h2>
+        <div class="r-meta"><span>${ex.type}</span><span>${ex.ratio}</span>${ex.type === 'Image' ? '' : `<span>${ex.len}</span>`}</div>
+        <div><div class="r-label">Prompt</div><p class="r-prompt"></p></div>
+        <dl class="r-grid">
+          <dt>Model</dt><dd>${ex.todo ? 'To confirm' : ex.model}</dd>
+          <dt>Cost</dt><dd>Shown before you create</dd>
+        </dl>
+        <div class="r-actions">
+          <button class="pill" type="button" data-use>Use this recipe</button>
+          <button class="pill ghost" type="button" data-soon="Explore">More like this</button>
+        </div>
+      </div>`
+    const p = recipeBody.querySelector('.r-prompt')
+    if (p) p.textContent = ex.prompt
+    recipeBody.querySelector('[data-use]')?.addEventListener('click', () => { recipeDlg.close(); useRecipe(ex) }, { signal })
+    recipeDlg.showModal()
+  }
+  on(host, 'click', (e) => {
+    const t = (e.target as Element).closest<HTMLElement>('.tile, .g-tile')
+    const ex = t?.dataset.id ? BY_ID[t.dataset.id] : undefined
+    if (ex) openRecipe(ex)
+  })
+  on(need('#closeRecipe'), 'click', () => recipeDlg.close())
+  on(recipeDlg, 'close', () => recipeBody.querySelector('video')?.pause())
+  on(recipeDlg, 'click', (e) => { if (e.target === recipeDlg) recipeDlg.close() })
+
+  // ── FAQ ─────────────────────────────────────────────────────────
+  need('#qs').innerHTML = FAQS.map((f) => `<details${f.id ? ` id="${f.id}"` : ''}><summary>${f.q}</summary><div class="a"><p>${f.a}</p></div></details>`).join('')
+
+  // ── Sign-up: keep what they typed so the studio can pick it up later ──
+  function goSignUp() {
+    const text = promptEl.value.trim()
+    try {
+      if (text) sessionStorage.setItem(LANDING_DRAFT_KEY, JSON.stringify({ prompt: text, type: currentType(), from: picked?.id ?? null }))
+    } catch {
+      // Private mode or storage blocked: sign-up still works, the prompt just isn't carried.
+    }
+    navigate('/auth/sign-up')
+  }
+  on(box, 'submit', (e) => { e.preventDefault(); if (!send.disabled) goSignUp() })
+  on(need('#attach'), 'click', goSignUp)
+  on(need('#startCreating'), 'click', (e) => { e.preventDefault(); goSignUp() })
+
+  // ── Pages and features that aren't live yet ─────────────────────
+  on(host, 'click', (e) => {
+    const target = e.target as Element
+    const soon = target.closest<HTMLElement>('[data-soon]')
+    if (soon) {
+      e.preventDefault()
+      soon.closest('dialog')?.close()
+      toast(`${soon.dataset.soon} is coming soon.`)
+      return
+    }
+    const fq = target.closest('[data-faq-open]')
+    if (fq) { const d = $<HTMLDetailsElement>(fq.getAttribute('href') ?? ''); if (d) d.open = true }
+  })
+  // No waitlist or newsletter service exists yet, so these say so instead of pretending to save.
+  const notYet = (formSel: string, inputSel: string, msg: string) => {
+    const form = $<HTMLFormElement>(formSel), input = $<HTMLInputElement>(inputSel)
+    if (!form || !input) return
+    on(form, 'submit', (e) => {
+      e.preventDefault()
+      if (!input.checkValidity()) { input.reportValidity(); return }
+      toast(msg)
+    })
+  }
+  notYet('#wait', '#waitEmail', 'The Mission Control waitlist opens soon.')
+  notYet('#news', '#newsEmail', 'Product updates by email are coming soon.')
+
+  // ── Footer clip: no audio, loads only near the footer, never under reduced motion ──
+  const footVid = $<HTMLVideoElement>('#footVid')
+  const saveData = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData
+  if (footVid && (reduce || saveData)) {
+    footVid.classList.add('still') // the poster frame is the ground
+  } else if (footVid) {
+    footVid.muted = true
+    const footIO = new IntersectionObserver((entries) => entries.forEach((en) => {
+      if (!en.isIntersecting) { footVid.pause(); return }
+      if (!footVid.getAttribute('src') && footVid.dataset.src) footVid.setAttribute('src', footVid.dataset.src)
+      Promise.resolve(footVid.play()).then(() => footVid.classList.add('on')).catch(() => {})
+    }), { rootMargin: '300px' })
+    const foot = $('.foot')
+    if (foot) footIO.observe(foot)
+    observers.push(footIO)
+  }
+
+  // ── Reduced motion: flat row, nothing moves ─────────────────────
+  function applyMotion() {
+    reduce = reduceMQ.matches
+    host.classList.toggle('flat', reduce)
+    if (reduce) cards.forEach((c) => { c.style.transform = ''; c.style.visibility = ''; c.tabIndex = 0; c.setAttribute('aria-hidden', 'false') })
+    geometry()
+    layout()
+  }
+  on(reduceMQ, 'change', applyMotion)
+  on(smallMQ, 'change', () => { geometry(); layout() })
+  let resizeFrame = 0
+  on(window, 'resize', () => {
+    if (galleryCols() !== gCols) drawGallery()
+    if (resizeFrame) return
+    resizeFrame = requestAnimationFrame(() => { resizeFrame = 0; geometry(); layout() })
+  })
+
+  applyMotion()
+  refresh()
+  frame = requestAnimationFrame(tick)
+
+  return () => {
+    disposed = true
+    ctrl.abort()
+    cancelAnimationFrame(frame)
+    cancelAnimationFrame(typer)
+    cancelAnimationFrame(resizeFrame)
+    timers.forEach(clearTimeout)
+    timers.clear()
+    observers.forEach((o) => o.disconnect())
+    cards.forEach((c) => c.remove())
+    tabsEl.replaceChildren()
+    if (recipeDlg.open) recipeDlg.close()
+  }
+}

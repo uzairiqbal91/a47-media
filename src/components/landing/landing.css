@@ -1,0 +1,469 @@
+/* Signed-out homepage, ported from Fish's landing prototype v38.
+   Every rule is scoped under .landing-v38 so nothing leaks into the app. */
+/* v11 · official palette, fewer tropes. Decisions are logged in
+     ~/A47/04_Design/Landing-Design-Decisions.md — read it before changing anything here. */
+.landing-v38 {
+    --bg: #F7F8F9;          /* official background */
+    --ink: #242424;         /* official text */
+    --accent: #973126;      /* official coral (brand book "Rust") — the only accent */
+    --surface: #FFFFFF;
+    --fill: #EEF0F2;        /* neutral panels behind mocks */
+    --muted: #5F6368;       /* secondary text, 5.9:1 on --bg */
+    --soft: #8A8F96;        /* placeholders only */
+    --rule: #E2E5E9;
+    --rule-strong: #CDD1D6;
+    --accent-wash: rgba(151, 49, 38, .08);
+    --ink-deep: #1C1C1C;    /* ink, one step darker: the footer ground only (v33) */
+    --serif: var(--font-fraunces), Georgia, serif;
+    --sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --cw: 148px;
+    --ch: 263px;
+    color-scheme: light;
+  }
+/* The app's Tailwind preflight is global. Put back the browser defaults this page was drawn
+   against (content-box sizing, inline media), so its measurements stay the prototype's.
+   Page rules below are more specific and still win. */
+.landing-v38 *, .landing-v38 *::before, .landing-v38 *::after { box-sizing: content-box; }
+.landing-v38 img, .landing-v38 svg, .landing-v38 video { display: revert; vertical-align: revert; max-width: revert; }
+.landing-v38 { background: var(--bg); scroll-behavior: smooth; }
+.landing-v38 { margin: 0; background: var(--bg); color: var(--ink); font: 400 16px/1.55 var(--sans); -webkit-font-smoothing: antialiased; overflow-x: clip; }
+.landing-v38 [hidden] { display: none !important; }
+.landing-v38 button, .landing-v38 input, .landing-v38 textarea { font: inherit; color: inherit; }
+.landing-v38 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.landing-v38 h1, .landing-v38 h2, .landing-v38 h3, .landing-v38 p { margin: 0; }
+.landing-v38 .wrap { max-width: 1200px; margin-inline: auto; padding-inline: clamp(16px, 3.6vw, 48px); }
+/* Eyebrow: the style guide, verbatim. Two uses on the whole page — keep it that way. */
+.landing-v38 .eyebrow { font-family: var(--sans); font-weight: 600; font-size: 0.8125rem; text-transform: uppercase; letter-spacing: 0.08em; color: #973126; line-height: 1.3; }
+.landing-v38 .rule { border: 0; border-top: 1px solid var(--rule); margin: 0; }
+.landing-v38 h2 { font: 500 clamp(30px, 3.2vw, 44px)/1.08 var(--serif); letter-spacing: -0.015em; text-wrap: balance; }
+.landing-v38 h3 { font: 500 clamp(21px, 1.9vw, 24px)/1.2 var(--serif); letter-spacing: -0.01em; }
+.landing-v38 .sec { padding-block: clamp(48px, 6vw, 80px); }
+.landing-v38 .sec-head { display: grid; gap: 12px; max-width: 640px; }
+.landing-v38 .sec-head p:not(.eyebrow) { color: var(--muted); max-width: 52ch; }
+/* ── Buttons: the brand book's CTA, white on rust, 6px corners (v25). Tabs and filters are underlined text. ── */
+.landing-v38 .pill {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 44px; padding: 0 20px; border-radius: 6px;
+    border: 1px solid var(--accent); background: var(--accent); color: #fff; font: 500 14.5px/1 var(--sans);
+    text-decoration: none; cursor: pointer; white-space: nowrap;
+    transition: background-color .15s ease, color .15s ease, border-color .15s ease, transform .16s var(--ease-out);
+  }
+.landing-v38 .pill:active { transform: scale(.97); }
+.landing-v38 .pill.ghost { background: transparent; color: var(--ink); border-color: var(--rule-strong); }
+.landing-v38 .pill.sm { height: 36px; padding: 0 16px; font-size: 14px; }
+.landing-v38 .textlink { font: 500 14px/1 var(--sans); color: var(--ink); text-decoration: none; background: none; border: 0; padding: 6px 0; cursor: pointer; }
+.landing-v38 .chip-btn { border: 0; border-bottom: 2px solid transparent; background: transparent; border-radius: 0; padding: 8px 0 6px; font: 500 15px/1 var(--sans); color: var(--muted); cursor: pointer; white-space: nowrap; transition: color .15s ease, border-color .15s ease; }
+.landing-v38 .chip-btn[aria-selected="true"], .landing-v38 .chip-btn[aria-checked="true"] { color: var(--ink); border-bottom-color: var(--ink); }
+@media (hover: hover) and (pointer: fine) {
+  .landing-v38 .pill:hover { background: var(--ink); border-color: var(--ink); }
+  .landing-v38 .pill.ghost:hover { background: var(--surface); border-color: var(--ink); color: var(--ink); }
+  .landing-v38 .textlink:hover { color: var(--accent); }
+  .landing-v38 .chip-btn:hover { color: var(--ink); }
+}
+/* ── Nav ─────────────────────────────────────────────────────────── */
+.landing-v38 .nav { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-block: 16px; position: relative; z-index: 6; }
+.landing-v38 .wordmark { display: block; color: var(--ink); text-decoration: none; }
+.landing-v38 .wordmark svg { display: block; height: 22px; width: auto; }
+/* No section links in the header (Fish, 22 Sep): the page is read top to bottom. */
+.landing-v38 .actions { display: flex; align-items: center; gap: 20px; }
+/* ── Hero: the curved wall ───────────────────────────────────────── */
+/* The band the curve lives in. Card size is worked out from this height (v29), so the outermost
+     card fills it exactly and nothing is cut off. It also follows screen height, to keep the box above the fold. */
+.landing-v38 .wall { position: relative; height: clamp(260px, min(26vw, calc(100vh - 470px)), 420px); margin-top: -4px; user-select: none; }
+/* Clipped sideways only, so the arc can lean out of its band without being cut (v29). */
+.landing-v38 .stage { position: absolute; inset: 0; z-index: 1; overflow-x: clip; overflow-y: visible; perspective: 660px; perspective-origin: 50% 50%; cursor: grab; touch-action: pan-y; }
+.landing-v38 .stage.is-dragging { cursor: grabbing; }
+.landing-v38 .ring { position: absolute; left: 50%; top: 50%; width: 0; height: 0; transform-style: preserve-3d; }
+/* Square corners on every card, tile, panel, box and dialog (Fish, v23: editorial). Buttons and inputs take the brand's 6px (v25).
+     No drop shadows on cards (v25): hairlines instead; the prompt box is the one raised object. */
+.landing-v38 .card {
+    position: absolute; left: calc(var(--cw) / -2); top: calc(var(--ch) / -2);
+    width: var(--cw); height: var(--ch); padding: 0; border: 0; border-radius: 0; box-sizing: border-box;
+    overflow: hidden; cursor: pointer; background: #C9CDD2; text-align: left;
+    backface-visibility: hidden; will-change: transform;
+    filter: brightness(var(--dim, 1));
+  }
+.landing-v38 .card > * { position: absolute; }
+.landing-v38 .card .shade { inset: 0; background: linear-gradient(to bottom, rgba(20,20,20,0) 50%, rgba(20,20,20,.6) 100%); }
+.landing-v38 .card .top { top: 8px; left: 8px; right: 8px; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.landing-v38 .card .cap { left: 10px; right: 10px; bottom: 12px; display: grid; gap: 5px; color: #fff; }
+.landing-v38 .cap-title { font: 600 14px/1.25 var(--sans); text-wrap: balance; }
+.landing-v38 .cap-use { font: 600 11.5px/1.2 var(--sans); color: #fff; white-space: nowrap; }
+/* Hero cards (Fish, v18): just the media by default · only the category on hover/focus ·
+     the full label once picked (category, length, title, "Use this prompt ↓") — never the prompt, it goes into the box. */
+.landing-v38 .card :is(.shade, .top .tag, .top .len, .cap) { opacity: 0; transition: opacity .2s ease; }
+.landing-v38 .card:focus-visible .top .tag { opacity: 1; }
+.landing-v38 .card.is-picked :is(.shade, .top .tag, .top .len, .cap) { opacity: 1; }
+.landing-v38 .progress { left: 0; right: 0; bottom: 0; height: 2px; background: rgba(255,255,255,.25); }
+.landing-v38 .progress i { display: block; height: 100%; width: 0; background: #fff; }
+.landing-v38 .card:not(.playing) .progress, .landing-v38 .card:not(.is-picked) .progress { opacity: 0; }
+@media (hover: hover) and (pointer: fine) {
+  .landing-v38 .card:not(.has-clip):hover .photo { transform: scale(1.04); }
+  .landing-v38 .card:hover .top .tag { opacity: 1; }
+}
+.landing-v38 .card.is-picked { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
+.landing-v38 .card.is-cue .top .tag { opacity: 1; }
+/* the headline's word points at this card (v25) */
+.landing-v38 .tag, .landing-v38 .len { font: 600 10.5px/1 var(--sans); color: var(--ink); background: rgba(255,255,255,.92); padding: 4px 6px; border-radius: 0; white-space: nowrap; }
+.landing-v38 .len { font-variant-numeric: tabular-nums; }
+.landing-v38 .card .top .tag { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.landing-v38 .card .top .len { flex: none; }
+.landing-v38 .arrow { position: absolute; top: 50%; z-index: 3; width: 36px; height: 36px; margin-top: -18px; border-radius: 6px; border: 1px solid var(--rule-strong); background: var(--surface); color: var(--ink); font-size: 17px; line-height: 1; cursor: pointer; display: grid; place-items: center; transition: border-color .15s ease, transform .16s var(--ease-out); }
+.landing-v38 .arrow:active { transform: scale(.95); }
+@media (hover: hover) and (pointer: fine) {
+  .landing-v38 .arrow:hover { border-color: var(--ink); }
+}
+.landing-v38 .arrow.prev { left: clamp(12px, 2vw, 32px); }
+.landing-v38 .arrow.next { right: clamp(12px, 2vw, 32px); }
+.landing-v38 .added-tip { position: absolute; left: 50%; top: calc(50% - var(--ch) / 2 - 38px); z-index: 4; transform: translate(-50%, 4px); opacity: 0; pointer-events: none; font: 600 12.5px/1 var(--sans); color: var(--accent); background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 7px 11px; transition: opacity .2s ease, transform .25s var(--ease-out); }
+.landing-v38 .added-tip.show { opacity: 1; transform: translate(-50%, 0); }
+/* ── Hero: the ask ───────────────────────────────────────────────── */
+/* Breathing room between the wall and the headline (Fish, 22 Sep): the title sits clear of every card. */
+.landing-v38 .ask { position: relative; z-index: 3; display: grid; justify-items: center; gap: 14px; margin-top: clamp(48px, 5.4vw, 84px); padding: 0 16px 40px; scroll-margin-top: 24px; }
+/* the arc now reaches lower, so the headline keeps its breathing room (v29) */
+.landing-v38 h1 { text-align: center; text-wrap: balance; font: 600 clamp(44px, 5vw, 72px)/1.02 var(--serif); letter-spacing: -0.02em; }
+/* The rotating word is the one accent in the headline: it's the variable, so it gets the colour. */
+.landing-v38 h1 .rot { display: inline-block; white-space: nowrap; font-style: normal; color: var(--accent); min-height: 1em; }
+/* upright: the brand book keeps italics out of headlines (v25) */
+.landing-v38 h1 .rot::after { content: ""; display: inline-block; width: .04em; height: .72em; margin-left: .06em; vertical-align: -.02em; background: var(--ink); animation: landing-caret 1s steps(1) infinite; }
+.landing-v38 h1 .rot.typing::after { animation: none; }
+@keyframes landing-caret { 50% { opacity: 0; } }
+.landing-v38 .box { width: 100%; max-width: 680px; box-sizing: border-box; margin-top: 4px; background: var(--surface); border: 1px solid var(--rule-strong); border-radius: 0; padding: 16px; display: grid; gap: 12px; box-shadow: 0 1px 2px rgba(36,36,36,.04), 0 10px 28px rgba(36,36,36,.06); transition: border-color .15s ease, box-shadow .2s ease; }
+/* 16px inside (Fish, v22): nothing hugs the edge */
+/* No ring on the box (Fish, v28): typing or taking a prompt just presses it in a little. */
+/* Typing shows as a darker, pressed-in box (Fish, v30). The rust focus ring was too loud for
+     an editorial page, and the box itself carries the state. */
+.landing-v38 .box:focus-within { border-color: var(--ink); box-shadow: inset 0 1px 5px rgba(36,36,36,.07), 0 1px 2px rgba(36,36,36,.04); }
+.landing-v38 textarea:focus-visible, .landing-v38 input:focus-visible { outline: none; }
+@media (hover: hover) and (pointer: fine) {
+  .landing-v38 .box:hover { box-shadow: 0 1px 2px rgba(36,36,36,.04), 0 12px 30px rgba(36,36,36,.09); }
+}
+.landing-v38 .box.flash { animation: landing-flash .45s var(--ease-out); }
+@keyframes landing-flash {
+    0% { box-shadow: inset 0 2px 8px rgba(36,36,36,.13), 0 1px 2px rgba(36,36,36,.04); border-color: var(--ink); }
+    100% { box-shadow: inset 0 0 0 rgba(36,36,36,0), 0 1px 2px rgba(36,36,36,.04), 0 10px 28px rgba(36,36,36,.06); border-color: var(--rule-strong); }
+  }
+.landing-v38 .source { justify-self: start; display: inline-flex; align-items: center; gap: 6px; font: 500 12.5px/1 var(--sans); color: var(--accent); background: var(--accent-wash); padding: 6px 6px 6px 11px; border-radius: 0; }
+.landing-v38 .source button { border: 0; background: none; cursor: pointer; width: 20px; height: 20px; border-radius: 5px; color: var(--muted); }
+.landing-v38 .source button:hover { background: rgba(36,36,36,.07); color: var(--ink); }
+.landing-v38 .row { display: flex; align-items: flex-start; gap: 10px; }
+.landing-v38 .attach, .landing-v38 .send { flex: 0 0 auto; width: 40px; height: 40px; border-radius: 6px; display: grid; place-items: center; cursor: pointer; transition: background-color .15s ease, border-color .15s ease, transform .16s var(--ease-out); }
+.landing-v38 .attach:active, .landing-v38 .send:not(:disabled):active { transform: scale(.94); }
+.landing-v38 .attach { border: 1px solid var(--rule-strong); background: transparent; font-size: 20px; color: var(--muted); }
+.landing-v38 .send { border: 0; background: var(--accent); color: #fff; font-size: 16px; }
+@media (hover: hover) and (pointer: fine) {
+  .landing-v38 .attach:hover { border-color: var(--ink); color: var(--ink); }
+  .landing-v38 .send:hover:not(:disabled) { background: var(--ink); }
+}
+.landing-v38 .send:disabled { background: var(--fill); color: var(--soft); cursor: not-allowed; }
+.landing-v38 textarea { flex: 1 1 auto; min-width: 0; border: 0; outline: none; resize: none; background: transparent; font: 400 16px/1.5 var(--sans); padding: 8px 0 0; min-height: 32px; max-height: 180px; }
+.landing-v38 textarea::placeholder { color: var(--soft); }
+.landing-v38 .types { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.landing-v38 .type { border: 1px solid var(--rule-strong); background: transparent; border-radius: 6px; padding: 6px 12px; font: 500 13px/1 var(--sans); cursor: pointer; transition: background-color .15s ease, color .15s ease, border-color .15s ease; }
+@media (hover: hover) and (pointer: fine) {
+  .landing-v38 .type:hover { border-color: var(--ink); }
+}
+.landing-v38 .type[aria-checked="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
+.landing-v38 .type.pulse { animation: landing-pulse .4s var(--ease-out); }
+@keyframes landing-pulse { 40% { transform: scale(1.06); } }
+/* ── Placeholder photos: flat colour, no film filter, no grain ───── */
+.landing-v38 .poster { inset: 0; background: #C9CDD2; }
+.landing-v38 .photo { inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; transform: scale(1.02); transition: transform 5s linear; }
+/* Clip sits over its still and fades in once it is actually playing. */
+.landing-v38 .clip { inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .25s ease; pointer-events: none; }
+.landing-v38 .playing .clip { opacity: 1; }
+/* Voice has no picture: a charcoal card with a still waveform (no fake playback). */
+.landing-v38 .poster.voice { background: var(--ink); }
+.landing-v38 .wave { left: 14%; right: 14%; top: 34%; height: 30%; display: flex; align-items: center; justify-content: space-between; }
+.landing-v38 .wave b { display: block; width: 3px; border-radius: 2px; background: rgba(255,255,255,.85); transform-origin: center; }
+@keyframes landing-bounce { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(.45); } }
+/* ── Models line ─────────────────────────────────────────────────── */
+/* Model makers as a grey logo strip (Fish, 22 Sep). "Runs on" stays so it never reads as "trusted by". */
+.landing-v38 .models { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 14px 40px; padding-block: 22px; }
+.landing-v38 .models-lead { font-size: 14px; color: var(--muted); }
+.landing-v38 .logos { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 14px 40px; list-style: none; margin: 0; padding: 0; color: #7C8187; }
+.landing-v38 .logo { display: inline-flex; align-items: center; gap: 7px; }
+.landing-v38 .logo svg { display: block; height: 22px; width: auto; }
+/* ── What you can make: three collage columns (Fish's art direction, v26) ──
+     Paper-cut collages built from Fish's cut-outs (build-step-art.py). Each column is a square
+     stage; every piece sits where it was cut from, so the collage reassembles exactly and each
+     piece can still move on its own. Still at rest, snapping on hover with steps() timing, like
+     a flip-book. Nothing moves with reduced motion. */
+.landing-v38 .make-head { max-width: 540px; gap: 20px; }
+.landing-v38 .make-rule { display: block; width: 64px; height: auto; }
+.landing-v38 h2 .hi { color: var(--accent); }
+/* one rust word in a headline, upright — the same move as the hero's (Fish, v34) */
+.landing-v38 .steps { --col-gap: clamp(40px, 6vw, 80px); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: var(--col-gap); margin-top: clamp(32px, 4vw, 56px); }
+.landing-v38 .step { position: relative; display: grid; gap: 20px; align-content: start; }
+.landing-v38 .step + .step::before { content: ""; position: absolute; top: 0; bottom: 0; left: calc(var(--col-gap) / -2); border-left: 1px solid var(--rule-strong); }
+.landing-v38 .art { position: relative; aspect-ratio: 1 / 1; }
+.landing-v38 .art .p { position: absolute; display: block; height: auto; }
+/* Rust, like the eyebrow: Fish asked for it on all three labels (v34), so the page now carries five rust labels, not two. */
+.landing-v38 .k-label { font: 600 12px/1 var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--accent); }
+.landing-v38 .step-copy { display: grid; gap: 10px; }
+.landing-v38 .step-copy h3 { font: 500 clamp(22px, 2vw, 27px)/1.15 var(--serif); letter-spacing: -0.01em; }
+.landing-v38 .step-copy p:not(.k-label) { color: var(--muted); font-size: 16px; max-width: 32ch; }
+.landing-v38 .v-runner { opacity: 0; }
+/* The voice strokes are lifted off their triangle by build-step-art.py and drawn here, so each
+     one can move on its own, like someone speaking (Fish, v30). */
+.landing-v38 .o-wave { display: block; }
+.landing-v38 .o-wave img { display: block; width: 100%; height: auto; }
+.landing-v38 .o-wave b { position: absolute; background: #1C1C1C; border-radius: 99px; transform-origin: 50% 50%; }
+/* The snap. Two frames per move, never a smooth glide. */
+@media (hover: hover) and (pointer: fine) {
+  .landing-v38 .art .p { transition: transform .16s steps(2); }
+  .landing-v38 .step:hover .i-group, .landing-v38 .step:focus-within .i-group { transform: translateX(-5px); }
+  .landing-v38 .step:hover .i-t1, .landing-v38 .step:focus-within .i-t1 { transform: translateY(-7px); transition-delay: .02s; }
+  .landing-v38 .step:hover .i-t2, .landing-v38 .step:focus-within .i-t2 { transform: translateY(6px); transition-delay: .07s; }
+  .landing-v38 .step:hover .i-t3, .landing-v38 .step:focus-within .i-t3 { transform: translateY(-5px); transition-delay: .12s; }
+  .landing-v38 .step:hover .i-rock, .landing-v38 .step:focus-within .i-rock { transform: translate(4px, -6px); transition-delay: .06s; }
+  .landing-v38 .step:hover .v-base, .landing-v38 .step:focus-within .v-base { transform: translateX(4px); }
+  .landing-v38 .step:hover .v-steps, .landing-v38 .step:focus-within .v-steps { transform: translateY(-6px); transition-delay: .08s; }
+  .landing-v38 .step:hover .v-play, .landing-v38 .step:focus-within .v-play { transform: scale(1.09); transition-delay: .04s; }
+  .landing-v38 .step:hover .v-runner, .landing-v38 .step:focus-within .v-runner { animation: landing-frames .52s steps(1) both; }
+  .landing-v38 .step:hover .o-head, .landing-v38 .step:focus-within .o-head { transform: translateX(-4px); }
+  .landing-v38 .step:hover .o-wave b, .landing-v38 .step:focus-within .o-wave b { animation: landing-speak .78s steps(1) infinite var(--d); }
+  .landing-v38 .step:hover .o-col, .landing-v38 .step:focus-within .o-col { transform: translateY(-6px); transition-delay: .06s; }
+}
+/* Touch has no hover, so each column plays its snap once when it first scrolls in. */
+.landing-v38 .step.playing .i-group { transform: translateX(-5px); }
+.landing-v38 .step.playing .i-t1 { transform: translateY(-7px); }
+.landing-v38 .step.playing .i-t2 { transform: translateY(6px); }
+.landing-v38 .step.playing .i-t3 { transform: translateY(-5px); }
+.landing-v38 .step.playing .i-rock { transform: translate(4px, -6px); }
+.landing-v38 .step.playing .v-base { transform: translateX(4px); }
+.landing-v38 .step.playing .v-steps { transform: translateY(-6px); }
+.landing-v38 .step.playing .v-play { transform: scale(1.09); }
+.landing-v38 .step.playing .v-runner { animation: landing-frames .52s steps(1) both; }
+.landing-v38 .step.playing .o-head { transform: translateX(-4px); }
+.landing-v38 .step.playing .o-wave b { animation: landing-speak .78s steps(1) infinite var(--d); }
+.landing-v38 .step.playing .o-col { transform: translateY(-6px); }
+.landing-v38 .step.playing .p { transition: transform .16s steps(2); }
+@keyframes landing-frames {
+    0% { opacity: 1; transform: translateX(-17%); }
+    30% { opacity: 1; transform: translateX(-9%); }
+    60% { opacity: 1; transform: translateX(0); }
+    100% { opacity: 0; transform: translateX(0); }
+  }
+@keyframes landing-speak {
+    0%, 100% { transform: scaleY(1); }
+    20% { transform: scaleY(.42); }
+    40% { transform: scaleY(.88); }
+    60% { transform: scaleY(.55); }
+    80% { transform: scaleY(1.1); }
+  }
+/* ── Use cases ───────────────────────────────────────────────────── */
+.landing-v38 .tabs { display: flex; flex-wrap: wrap; gap: 8px 28px; margin-top: 24px; border-bottom: 1px solid var(--rule); }
+.landing-v38 .panel { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 2.1fr); gap: clamp(24px, 4vw, 48px); margin-top: 24px; align-items: start; }
+.landing-v38 .panel-copy { display: grid; gap: 12px; align-content: start; padding-top: 4px; }
+.landing-v38 .panel-copy p { color: var(--muted); }
+.landing-v38 .panel-copy .pill { justify-self: start; margin-top: 4px; }
+.landing-v38 .panel-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+/* Tiles: photo + caption underneath */
+.landing-v38 .tile { display: grid; gap: 6px; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; color: var(--ink); width: 100%; }
+.landing-v38 .tile .ph { position: relative; width: 100%; overflow: hidden; border-radius: 0; background: #C9CDD2; margin-bottom: 4px; }
+.landing-v38 .tile .ph > * { position: absolute; }
+.landing-v38 .tile .ph .tag { top: 8px; left: 8px; }
+.landing-v38 .tile .t-title { font: 500 15px/1.3 var(--sans); }
+.landing-v38 .tile .t-meta { font: 400 13px/1.4 var(--sans); color: var(--muted); }
+.landing-v38 .tile .t-open { font: 500 13px/1 var(--sans); color: var(--accent); opacity: 0; transition: opacity .15s ease; }
+.landing-v38 .tile:hover .t-open, .landing-v38 .tile:focus-visible .t-open { opacity: 1; }
+.landing-v38 #cases[hidden] { display: none; }
+/* ── Made with A47 ───────────────────────────────────────────────── */
+.landing-v38 .made-top { display: flex; flex-wrap: wrap; align-items: end; gap: 16px 24px; }
+/* One tight wall, no gaps (Fish, v23; ref. Midjourney Explore). JS deals tiles into columns and
+     crops each column to a shared height, so the wall ends on one straight line. */
+.landing-v38 .masonry { display: grid; grid-template-columns: repeat(var(--g-cols, 5), minmax(0, 1fr)); align-items: start; margin-top: 24px; }
+.landing-v38 .g-col { display: flex; flex-direction: column; min-width: 0; }
+.landing-v38 .g-tile { position: relative; display: block; width: 100%; padding: 0; border: 0; border-radius: 0; overflow: hidden; background: #C9CDD2; color: #fff; font: inherit; text-align: left; cursor: pointer; }
+.landing-v38 .g-tile > * { position: absolute; }
+.landing-v38 .g-shade { inset: 0; background: linear-gradient(to bottom, rgba(20,20,20,0) 50%, rgba(20,20,20,.62) 100%); }
+.landing-v38 .g-cap { left: 12px; right: 12px; bottom: 12px; display: grid; gap: 4px; }
+.landing-v38 .g-cap b { font: 600 14px/1.25 var(--sans); }
+.landing-v38 .g-cap span { font: 400 12.5px/1.3 var(--sans); color: rgba(255,255,255,.85); }
+/* Just the picture at rest; title and model on hover or keyboard focus. */
+.landing-v38 .g-tile :is(.g-shade, .g-cap) { opacity: 0; transition: opacity .2s ease; }
+.landing-v38 .g-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.landing-v38 .g-tile:focus-visible :is(.g-shade, .g-cap) { opacity: 1; }
+@media (hover: hover) and (pointer: fine) {
+  .landing-v38 .g-tile:hover :is(.g-shade, .g-cap) { opacity: 1; }
+}
+/* The wall keeps giving as you scroll; at the end the Explore button rises into place (v29). */
+.landing-v38 .made-more { margin-top: 24px; display: flex; justify-content: center; opacity: 0; transform: translateY(16px); transition: opacity .3s ease, transform .45s var(--ease-out); }
+.landing-v38 .made-more.in { opacity: 1; transform: none; }
+@media (hover: hover) and (pointer: fine) {
+  .landing-v38 .made-more .pill.ghost:hover { background: var(--ink); border-color: var(--ink); color: #fff; }
+}
+/* ── Mission Control: Fish's collage (v38, built from Fish's cut-outs) ── */
+/* Copy left, scene right. The scene takes the larger share so the posts and the approve
+     step still read; below 1180px it goes full width under the copy. */
+.landing-v38 .mc { display: grid; grid-template-columns: minmax(0, .7fr) minmax(0, 1.3fr); gap: clamp(32px, 4vw, 56px); align-items: center; }
+@media (max-width: 1179px) {
+  .landing-v38 .mc { grid-template-columns: 1fr; }
+}
+.landing-v38 .mc-copy { display: grid; gap: 14px; justify-items: start; }
+.landing-v38 .mc-copy .eyebrow + .mc-rule { display: block; width: 56px; height: 4px; background: var(--accent); margin-top: -4px; }
+.landing-v38 .mc-copy .lede { color: var(--muted); max-width: 40ch; font-size: 16.5px; }
+.landing-v38 .wait { display: flex; gap: 8px; width: min(440px, 100%); margin-top: 6px; }
+.landing-v38 .wait input { flex: 1; min-width: 0; height: 44px; border-radius: 6px; border: 1px solid var(--rule-strong); background: var(--surface); padding: 0 18px; font-size: 15px; outline: none; transition: border-color .15s ease; }
+.landing-v38 .wait input:focus { border-color: var(--ink); }
+.landing-v38 .wait input::placeholder { color: var(--soft); }
+.landing-v38 .wait .pill svg { width: 15px; height: 15px; }
+/* build-mc-art.py writes the pieces into the MC-ART block, placed in percentages of this box,
+     which has the reference's shape, so the whole scene scales as one piece. */
+.landing-v38 .mc-art { position: relative; container-type: inline-size; aspect-ratio: 1566 / 808; width: 100%; }
+.landing-v38 .mc-art > * { position: absolute; }
+.landing-v38 .mc-p { height: auto; max-width: none; user-select: none; }
+/* The lines the cut-outs don't carry: a hairline across the sun, the first post's tick down to
+     the timeline, and the cable looping round the joystick. Drawn in the reference's own pixels,
+     in the cut-outs' own ink, between the blocks and the arm. */
+.landing-v38 .mc-wire { inset: 0; width: 100%; height: 100%; z-index: 35; overflow: visible; }
+.landing-v38 .mc-wire path { fill: none; stroke: #140A05; stroke-width: 3; stroke-linecap: round; }
+.landing-v38 .mc-wire .hair { stroke-width: 1.4; }
+.landing-v38 .mc-wire circle { fill: #F5EDE0; stroke: #140A05; stroke-width: 2.6; }
+/* The approve step, set on Fish's red block. On a phone-sized scene it's too small to read,
+     so it goes and the lede carries it. */
+.landing-v38 .mc-say { display: grid; place-items: center; z-index: 120; color: #fff; font: 600 1.3cqw/1 var(--sans); letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; }
+@container (max-width: 560px) {
+  .landing-v38 .mc-say { display: none; }
+}
+/* ── FAQ ─────────────────────────────────────────────────────────── */
+.landing-v38 .faq-grid { display: grid; grid-template-columns: minmax(0, .7fr) minmax(0, 2fr); gap: clamp(24px, 4vw, 56px); }
+.landing-v38 .qs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 36px; align-content: start; }
+.landing-v38 details { border-top: 1px solid var(--rule); }
+.landing-v38 summary { list-style: none; cursor: pointer; display: flex; gap: 14px; align-items: baseline; justify-content: space-between; padding: 14px 0; font: 500 15.5px/1.35 var(--sans); }
+.landing-v38 summary::-webkit-details-marker { display: none; }
+.landing-v38 summary::after { content: "+"; flex: none; font: 400 19px/1 var(--sans); color: var(--muted); transition: transform .2s var(--ease-out); }
+.landing-v38 details[open] summary::after { transform: rotate(45deg); color: var(--accent); }
+.landing-v38 details .a { padding: 0 0 16px; color: var(--muted); font-size: 14.5px; display: grid; gap: 8px; max-width: 46ch; }
+/* ── Footer: the dark masthead (v33, Fish's reference) ───────────── */
+/* One dark slab closes the page, with the wordmark oversized behind it and cut by the
+     bottom edge. Flat ground on purpose: no photograph, no gradient, no grain. */
+.landing-v38 .foot { position: relative; margin-top: clamp(56px, 7vw, 96px); padding-top: clamp(48px, 5.6vw, 76px); background: var(--ink-deep); color: var(--bg); overflow: hidden; }
+.landing-v38 .foot .wrap { position: relative; z-index: 1; }
+/* The ground (v35, Fish): the footer clip dimmed into the dark, the way Flora does it —
+     full bleed, low opacity, the ink showing through. Silent, always. When it can't play it
+     holds its own poster frame, so the footer never needs a second picture (v36). */
+.landing-v38 .foot-media { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+.landing-v38 .foot-media > * { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: cover; }
+.landing-v38 .foot-vid { opacity: 0; filter: brightness(.45) saturate(.85); transition: opacity .8s linear; }
+.landing-v38 .foot-vid.on, .landing-v38 .foot-vid.still { opacity: .5; }
+.landing-v38 .foot-ghost { position: absolute; z-index: 0; left: clamp(16px, 3.6vw, 48px); right: clamp(16px, 3.6vw, 48px); bottom: 0; color: #FFFFFF; opacity: .07; transform: translateY(24%); pointer-events: none; }
+.landing-v38 .foot-ghost svg { display: block; width: 100%; height: auto; }
+.landing-v38 .foot-ghost svg path { fill: currentColor; }
+.landing-v38 .foot-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) repeat(4, minmax(0, .62fr)); gap: 44px 24px; }
+.landing-v38 .masthead { display: grid; gap: 22px; align-content: start; justify-items: start; }
+.landing-v38 .masthead .wordmark { color: var(--bg); }
+.landing-v38 .masthead .wordmark svg { height: 25px; }
+.landing-v38 .masthead .wordmark svg path { fill: currentColor; }
+.landing-v38 .cright { font-size: 14px; line-height: 1.55; color: rgba(247, 248, 249, .72); }
+.landing-v38 .social { display: flex; gap: 6px; margin-left: -8px; }
+.landing-v38 .social a { display: inline-flex; padding: 8px; color: rgba(247, 248, 249, .72); transition: color .15s ease; }
+.landing-v38 .social svg { display: block; width: 18px; height: 18px; }
+.landing-v38 .social svg.solid { width: 16.5px; height: 16.5px; }
+/* the X mark is filled, so it sits a touch smaller than the outlined two */
+.landing-v38 .col h4 { margin: 0 0 14px; font: 600 14px/1 var(--sans); color: var(--bg); }
+.landing-v38 .col ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+/* .72, not .62: the ground moves now, so the text has to sit on top of it (v35). Worst case 5.1:1 over the clip's brightest frame. */
+.landing-v38 .col a { color: rgba(247, 248, 249, .72); text-decoration: none; font-size: 14px; transition: color .15s ease; }
+/* The strip that carries the credit line and the one thing the footer still does. */
+.landing-v38 .foot-base { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 18px 40px;
+               margin-top: clamp(40px, 4.6vw, 60px); padding-top: 20px; padding-bottom: clamp(96px, 12vw, 168px);
+               border-top: 1px solid rgba(247, 248, 249, .2); }
+.landing-v38 .colophon { font-size: 13px; line-height: 1.6; color: rgba(247, 248, 249, .72); max-width: 48ch; }
+.landing-v38 .news { display: grid; gap: 10px; justify-items: end; }
+.landing-v38 .news-label { font-size: 13px; color: rgba(247, 248, 249, .72); }
+.landing-v38 .news form { display: flex; align-items: center; gap: 8px; }
+.landing-v38 .news input { width: 210px; height: 36px; border: 1px solid rgba(247, 248, 249, .3); border-radius: 6px; background: rgba(28, 28, 28, .45); color: var(--bg); outline: none; font-size: 14px; padding: 0 14px; transition: border-color .15s ease; }
+.landing-v38 .news input::placeholder { color: rgba(247, 248, 249, .62); }
+.landing-v38 .news input:focus { border-color: rgba(247, 248, 249, .6); }
+.landing-v38 .foot .ok { color: var(--bg); background: rgba(247, 248, 249, .1); }
+.landing-v38 .foot :focus-visible { outline-color: var(--bg); }
+@media (hover: hover) and (pointer: fine) {
+  .landing-v38 .col a:hover, .landing-v38 .social a:hover { color: var(--bg); }
+  .landing-v38 .foot .pill:hover { background: var(--bg); border-color: var(--bg); color: var(--ink); }
+}
+/* ── Dialogs: fade + slight scale in, instant out ────────────────── */
+.landing-v38 dialog { border: 1px solid var(--rule); border-radius: 0; padding: 28px; width: min(440px, calc(100% - 32px)); box-sizing: border-box; max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow: auto; background: var(--surface); color: var(--ink); }
+.landing-v38 dialog[open] { opacity: 1; transform: none; transition: opacity .2s ease, transform .22s var(--ease-out); }
+@starting-style {
+  .landing-v38 dialog[open] { opacity: 0; transform: scale(.97) translateY(6px); }
+}
+.landing-v38 dialog::backdrop { background: rgba(36,36,36,.4); }
+.landing-v38 .carry-type { font: 600 12.5px/1 var(--sans); color: var(--accent); }
+.landing-v38 .carry-text { font-size: 14px; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.landing-v38 .close { position: absolute; top: 12px; right: 12px; z-index: 2; width: 32px; height: 32px; border: 0; border-radius: 6px; background: rgba(255,255,255,.92); cursor: pointer; color: var(--muted); font-size: 15px; }
+.landing-v38 .close:hover { color: var(--ink); background: var(--fill); }
+/* The popup always fits the screen: it caps its height and scrolls inside, so the buttons at the
+     bottom can't be cut off (v32). The close button stays pinned, because the scrolling happens inside. */
+.landing-v38 #recipe { width: min(820px, calc(100% - 32px)); max-height: calc(100vh - 40px); max-height: calc(100dvh - 40px); padding: 0; overflow: hidden; }
+.landing-v38 #recipe[open] { display: grid; }
+/* grid, so the recipe below can be capped by the popup and scroll inside it */
+.landing-v38 .recipe { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1fr); min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.landing-v38 .r-art { position: relative; min-height: 380px; background: #151515; }
+.landing-v38 .r-art .r-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.landing-v38 .r-art > * { position: absolute; }
+.landing-v38 .r-body { padding: 28px; display: grid; gap: 16px; align-content: start; }
+.landing-v38 .r-kicker { font: 500 13px/1 var(--sans); color: var(--muted); }
+.landing-v38 .r-body h2 { font-size: 28px; line-height: 1.05; padding-right: 30px; }
+.landing-v38 .r-meta { display: flex; flex-wrap: wrap; gap: 6px; }
+.landing-v38 .r-meta span { font: 500 12px/1 var(--sans); border: 1px solid var(--rule-strong); border-radius: 0; padding: 5px 9px; }
+.landing-v38 .r-label { font: 600 13px/1 var(--sans); color: var(--muted); margin-bottom: 8px; }
+.landing-v38 .r-prompt { font: 400 16px/1.55 var(--sans); }
+.landing-v38 .r-grid { display: grid; grid-template-columns: auto 1fr; gap: 8px 18px; font-size: 14px; margin: 0; }
+.landing-v38 .r-grid dt { font: 600 13px/1.6 var(--sans); color: var(--muted); }
+.landing-v38 .r-grid dd { margin: 0; }
+.landing-v38 .r-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
+.landing-v38 .toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); z-index: 30; transform: translate(-50%, 10px); opacity: 0; pointer-events: none; background: var(--ink); color: #fff; font-size: 14px; padding: 10px 16px; border-radius: 6px; transition: opacity .2s ease, transform .25s var(--ease-out); max-width: calc(100% - 32px); text-align: center; }
+.landing-v38 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+/* ── Flat fallback: reduced motion ──────────────────────────────── */
+.landing-v38.flat .wall { height: auto; margin-top: 8px; }
+.landing-v38.flat .wall::after, .landing-v38.flat .arrow, .landing-v38.flat .added-tip { display: none; }
+.landing-v38.flat .stage { position: relative; perspective: none; overflow-x: auto; cursor: auto; scroll-snap-type: x mandatory; padding: 8px 0 18px; }
+.landing-v38.flat .ring { position: static; width: auto; height: auto; transform: none !important; display: flex; gap: 14px; padding-inline: 16px; }
+.landing-v38.flat .card { position: relative; left: auto; top: auto; flex: 0 0 var(--cw); transform: none !important; visibility: visible !important; filter: none; scroll-snap-align: center; }
+.landing-v38.flat .ask { margin-top: 12px; }
+/* ── Tablet / phone ──────────────────────────────────────────────── */
+@media (max-width: 999px) {
+  .landing-v38 .steps { grid-template-columns: 1fr; max-width: 420px; margin-inline: auto; }
+  .landing-v38 .step { padding: 32px 0; border-top: 1px solid var(--rule-strong); }
+  .landing-v38 .step:first-child { border-top: 0; padding-top: 0; }
+  .landing-v38 .step + .step::before { display: none; }
+  .landing-v38 .panel, .landing-v38 .faq-grid, .landing-v38 .mc { grid-template-columns: 1fr; }
+  .landing-v38 .foot-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .landing-v38 .masthead { grid-column: 1 / -1; }
+  .landing-v38 .recipe { grid-template-columns: 1fr; }
+  .landing-v38 .r-art { min-height: 0; aspect-ratio: 16 / 10; max-height: 38vh; max-height: 38dvh; }
+}
+@media (max-width: 760px) {
+  .landing-v38 .signin { display: none; }
+  .landing-v38 .models, .landing-v38 .logos { gap: 12px 26px; }
+  .landing-v38 .logo svg { height: 18px; }
+  .landing-v38 .wordmark svg { height: 19px; }
+  .landing-v38 .arrow { display: none; }
+  .landing-v38 .ask { margin-top: 52px; }
+  .landing-v38 .tabs { flex-wrap: nowrap; overflow-x: auto; margin-inline: calc(-1 * clamp(16px, 3.6vw, 48px)); padding-inline: clamp(16px, 3.6vw, 48px); padding-bottom: 4px; scrollbar-width: none; }
+  .landing-v38 .tabs::-webkit-scrollbar { display: none; }
+  .landing-v38 .tabs .chip-btn { flex: none; }
+  .landing-v38 .panel-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .landing-v38 .panel-tiles .tile:nth-child(3) { display: none; }
+  .landing-v38 .wait { flex-direction: column; }
+  .landing-v38 .wait input { flex: none; }
+  .landing-v38 .qs { grid-template-columns: 1fr; }
+  .landing-v38 .foot-grid { grid-template-columns: 1fr 1fr; gap: 34px 24px; }
+  .landing-v38 .foot-ghost { left: -10%; right: -10%; transform: translateY(18%); }
+  .landing-v38 .foot-base { flex-direction: column; align-items: stretch; }
+  .landing-v38 .news { justify-items: start; }
+  .landing-v38 .news form { width: 100%; }
+  .landing-v38 .news input { flex: 1; width: auto; min-width: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .landing-v38 { scroll-behavior: auto; }
+  .landing-v38 h1 .rot::after { display: none; }
+  /* Keep opacity fades; drop movement. */
+  .landing-v38 *, .landing-v38 *::before, .landing-v38 *::after { animation: none !important; }
+  .landing-v38 .poster, .landing-v38 .pill, .landing-v38 .chip-btn, .landing-v38 .arrow, .landing-v38 .attach, .landing-v38 .send, .landing-v38 .toast, .landing-v38 .added-tip, .landing-v38 dialog[open] { transition-property: opacity, background-color, border-color, color !important; }
+  .landing-v38 .art .p { transition: none !important; animation: none !important; transform: none !important; }
+  .landing-v38 .v-runner { opacity: 0 !important; }
+  .landing-v38 .foot-vid { opacity: .5 !important; }
+}
