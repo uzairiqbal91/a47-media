@@ -1,4 +1,4 @@
-/* Signed-out homepage, ported from Fish's landing prototype v38.
+/* Signed-out homepage, ported from Fish's landing prototype v39.
    Every rule is scoped under .landing-v38 so nothing leaks into the app. */
 /* v11 · official palette, fewer tropes. Decisions are logged in
      ~/A47/04_Design/Landing-Design-Decisions.md — read it before changing anything here. */
@@ -52,13 +52,10 @@
 .landing-v38 .pill.ghost { background: transparent; color: var(--ink); border-color: var(--rule-strong); }
 .landing-v38 .pill.sm { height: 36px; padding: 0 16px; font-size: 14px; }
 .landing-v38 .textlink { font: 500 14px/1 var(--sans); color: var(--ink); text-decoration: none; background: none; border: 0; padding: 6px 0; cursor: pointer; }
-.landing-v38 .chip-btn { border: 0; border-bottom: 2px solid transparent; background: transparent; border-radius: 0; padding: 8px 0 6px; font: 500 15px/1 var(--sans); color: var(--muted); cursor: pointer; white-space: nowrap; transition: color .15s ease, border-color .15s ease; }
-.landing-v38 .chip-btn[aria-selected="true"], .landing-v38 .chip-btn[aria-checked="true"] { color: var(--ink); border-bottom-color: var(--ink); }
 @media (hover: hover) and (pointer: fine) {
   .landing-v38 .pill:hover { background: var(--ink); border-color: var(--ink); }
   .landing-v38 .pill.ghost:hover { background: var(--surface); border-color: var(--ink); color: var(--ink); }
   .landing-v38 .textlink:hover { color: var(--accent); }
-  .landing-v38 .chip-btn:hover { color: var(--ink); }
 }
 /* ── Nav ─────────────────────────────────────────────────────────── */
 .landing-v38 .nav { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-block: 16px; position: relative; z-index: 6; }
@@ -69,7 +66,9 @@
 /* ── Hero: the curved wall ───────────────────────────────────────── */
 /* The band the curve lives in. Card size is worked out from this height (v29), so the outermost
      card fills it exactly and nothing is cut off. It also follows screen height, to keep the box above the fold. */
-.landing-v38 .wall { position: relative; height: clamp(260px, min(26vw, calc(100vh - 470px)), 420px); margin-top: -4px; user-select: none; }
+/* 32px under the nav (Fish, 23 Sep: "a bit crammed"). The band gives the 32px back on short
+   screens (100vh - 502px), so the prompt box still sits above the fold on laptops. */
+.landing-v38 .wall { position: relative; height: clamp(260px, min(26vw, calc(100vh - 502px)), 420px); margin-top: 32px; user-select: none; }
 /* Clipped sideways only, so the arc can lean out of its band without being cut (v29). */
 .landing-v38 .stage { position: absolute; inset: 0; z-index: 1; overflow-x: clip; overflow-y: visible; perspective: 660px; perspective-origin: 50% 50%; cursor: grab; touch-action: pan-y; }
 .landing-v38 .stage.is-dragging { cursor: grabbing; }
@@ -252,23 +251,92 @@
     60% { transform: scaleY(.55); }
     80% { transform: scaleY(1.1); }
   }
-/* ── Use cases ───────────────────────────────────────────────────── */
-.landing-v38 .tabs { display: flex; flex-wrap: wrap; gap: 8px 28px; margin-top: 24px; border-bottom: 1px solid var(--rule); }
-.landing-v38 .panel { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 2.1fr); gap: clamp(24px, 4vw, 48px); margin-top: 24px; align-items: start; }
-.landing-v38 .panel-copy { display: grid; gap: 12px; align-content: start; padding-top: 4px; }
-.landing-v38 .panel-copy p { color: var(--muted); }
-.landing-v38 .panel-copy .pill { justify-self: start; margin-top: 4px; }
-.landing-v38 .panel-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-/* Tiles: photo + caption underneath */
-.landing-v38 .tile { display: grid; gap: 6px; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; color: var(--ink); width: 100%; }
-.landing-v38 .tile .ph { position: relative; width: 100%; overflow: hidden; border-radius: 0; background: #C9CDD2; margin-bottom: 4px; }
-.landing-v38 .tile .ph > * { position: absolute; }
-.landing-v38 .tile .ph .tag { top: 8px; left: 8px; }
-.landing-v38 .tile .t-title { font: 500 15px/1.3 var(--sans); }
-.landing-v38 .tile .t-meta { font: 400 13px/1.4 var(--sans); color: var(--muted); }
-.landing-v38 .tile .t-open { font: 500 13px/1 var(--sans); color: var(--accent); opacity: 0; transition: opacity .15s ease; }
-.landing-v38 .tile:hover .t-open, .landing-v38 .tile:focus-visible .t-open { opacity: 1; }
-.landing-v38 #cases[hidden] { display: none; }
+/* ── Use cases, variation B: scroll-driven showcase (Fish, v24) ───
+     One media card pinned for a screen of scroll per use case. Layout and motion follow
+     Fish's "Scroll-Driven Feature Showcase" brief; the brand wins where they clash:
+     square card (v23), Fraunces + Inter, no arrow on the CTA, video only once the section
+     is on screen (never on load) and always pausable. Vertical outputs play uncropped in a
+     frame over a blur of their own colours; wide ones fill the card. */
+.landing-v38 .fs { position: relative; height: calc(var(--fs-n, 5) * 100vh); height: calc(var(--fs-n, 5) * 100svh); }
+.landing-v38 .fs[hidden] { display: none; }
+.landing-v38 .fs-stage { position: sticky; top: 0; height: 100vh; height: 100svh; display: grid; place-items: center; overflow: hidden; }
+.landing-v38 .fs-inner { --fs-w: min(75vw, 1100px, calc((100vh - 190px) * 2)); width: var(--fs-w); display: grid; gap: 24px; }
+@supports (height: 100svh) {
+  .landing-v38 .fs-inner { --fs-w: min(75vw, 1100px, calc((100svh - 190px) * 2)); }
+}
+.landing-v38 .fs-head { display: grid; gap: 12px; }
+.landing-v38 .fs-card { position: relative; aspect-ratio: 2 / 1; overflow: hidden; border-radius: 0; background: var(--ink); box-shadow: 0 30px 80px -20px rgba(36,36,36,.28); }
+.landing-v38 .fs-media, .landing-v38 .fs-layer, .landing-v38 .fs-scrim { position: absolute; inset: 0; }
+.landing-v38 .fs-layer { opacity: 0; filter: blur(8px); transition: opacity .65s cubic-bezier(0.4, 0, 0.2, 1), filter .65s cubic-bezier(0.4, 0, 0.2, 1); }
+.landing-v38 .fs-layer.on { opacity: 1; filter: blur(0); }
+.landing-v38 .fs-layer > img, .landing-v38 .fs-layer > video, .landing-v38 .fs-frame > img, .landing-v38 .fs-frame > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.landing-v38 .fs-amb { transform: scale(1.15); filter: blur(36px) saturate(1.15) brightness(.78); }
+.landing-v38 .fs-frame { position: absolute; top: 32px; right: 48px; height: calc(100% - 64px); aspect-ratio: 9 / 16; overflow: hidden; border-radius: 0; background: rgba(255,255,255,.06); box-shadow: 0 0 0 1px rgba(255,255,255,.14), 0 18px 40px -12px rgba(0,0,0,.45); }
+.landing-v38 .fs-frame > :not(img):not(video) { position: absolute; }
+.landing-v38 .fs-cap { position: absolute; z-index: 1; left: 8px; bottom: 8px; max-width: calc(100% - 16px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 11.5px/1 var(--sans); color: #fff; padding: 6px 8px; background: rgba(20,20,20,.32); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+.landing-v38 .fs-layer:not(.is-frame) > .fs-cap { left: auto; right: 64px; bottom: 16px; }
+.landing-v38 .fs-scrim { pointer-events: none; background: linear-gradient(90deg, rgba(20,20,20,.55) 0%, rgba(20,20,20,0) 45%); }
+.landing-v38 .fs-list { position: absolute; z-index: 2; left: 32px; top: clamp(24px, calc((100% - 420px) / 2), 64px); margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+/* Frosted glass: it takes its tint from the footage underneath. */
+.landing-v38 .fs-item { position: relative; width: var(--pw, auto); overflow: hidden; border-radius: 6px; color: #fff; background: rgba(255,255,255,.12); -webkit-backdrop-filter: blur(16px) saturate(140%); backdrop-filter: blur(16px) saturate(140%); box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); transition: width .5s var(--ease-out), border-radius .5s var(--ease-out), background-color .5s var(--ease-out); }
+.landing-v38 .fs-item.on { width: min(360px, calc(var(--fs-w) - 64px)); border-radius: 0; background: rgba(255,255,255,.16); }
+.landing-v38 .fs-pill { display: block; width: 100%; border: 0; background: none; color: inherit; text-align: left; white-space: nowrap; cursor: pointer; padding: 10px 18px; font: 600 16px/1.25 var(--serif); letter-spacing: -0.01em; transition: padding .5s var(--ease-out), font-size .5s var(--ease-out); }
+.landing-v38 .fs-item.on .fs-pill { padding: 20px 20px 0; font-size: 20px; cursor: default; }
+.landing-v38 .fs-pill:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
+.landing-v38 .fs-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .45s var(--ease-out) .1s; }
+.landing-v38 .fs-item.on .fs-body { grid-template-rows: 1fr; transition-delay: 0s; }
+.landing-v38 .fs-body-in { min-height: 0; overflow: hidden; }
+.landing-v38 .fs-body-in > * { opacity: 0; transform: translateY(8px); transition: opacity .15s ease, transform .15s ease; }
+.landing-v38 .fs-item.on .fs-body-in > * { opacity: 1; transform: none; transition: opacity .35s ease .15s, transform .45s var(--ease-out) .15s; }
+.landing-v38 .fs-item.on .fs-body-in > :nth-child(2) { transition-delay: .21s; }
+.landing-v38 .fs-body-in p { margin: 0; padding: 8px 20px 0; font: 400 15px/1.5 var(--sans); color: rgba(255,255,255,.72); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.landing-v38 .pill.fs-cta { margin: 16px 20px 20px; height: 36px; padding: 0 18px; background: var(--surface); border-color: var(--surface); color: var(--ink); font-weight: 600; font-size: 14px; }
+.landing-v38 .fs-prog { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; opacity: 0; transition: opacity .2s ease; }
+.landing-v38 .fs-item.on .fs-prog { opacity: 1; }
+.landing-v38 .fs-prog i { display: block; height: 100%; background: rgba(255,255,255,.6); transform-origin: left; transform: scaleX(0); }
+.landing-v38 .fs-count { display: none; position: absolute; z-index: 2; left: 16px; top: 16px; margin: 0; font: 600 12px/1 var(--sans); color: #fff; font-variant-numeric: tabular-nums; padding: 7px 10px; border-radius: 0; background: rgba(255,255,255,.14); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+.landing-v38 .fs-toggle { position: absolute; z-index: 3; right: 16px; bottom: 16px; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 6px; display: grid; place-items: center; color: #fff; cursor: pointer; background: rgba(255,255,255,.14); -webkit-backdrop-filter: blur(16px) saturate(140%); backdrop-filter: blur(16px) saturate(140%); box-shadow: inset 0 0 0 1px rgba(255,255,255,.1); transition: transform .16s var(--ease-out); }
+.landing-v38 .fs-toggle:active { transform: scale(.94); }
+.landing-v38 .fs-toggle[hidden] { display: none; }
+.landing-v38 .fs-sound { right: 60px; }
+.landing-v38 .fs-toggle svg { width: 13px; height: 13px; }
+@media (hover: hover) and (pointer: fine) {
+  .landing-v38 .pill.fs-cta:hover { background: var(--fill); border-color: var(--fill); color: var(--ink); }
+  .landing-v38 .fs-item:not(.on):hover { background: rgba(255,255,255,.2); }
+}
+@media (min-width: 768px) and (max-width: 1179px) {
+  .landing-v38 .fs-inner { --fs-w: min(90vw, calc((100vh - 190px) * 1.6)); }
+  .landing-v38 .fs-card { aspect-ratio: 16 / 10; }
+  .landing-v38 .fs-list { left: 24px; top: 24px; }
+  .landing-v38 .fs-frame { top: 24px; right: 24px; height: calc(100% - 48px); }
+}
+@media (max-width: 767px) {
+  .landing-v38 .fs-inner { --fs-w: min(calc(100vw - 32px), calc((100vh - 170px) * .8)); gap: 16px; }
+  .landing-v38 .fs-card { aspect-ratio: 4 / 5; }
+  .landing-v38 .fs-amb, .landing-v38 .fs-cap { display: none; }
+  .landing-v38 .fs-frame { inset: 0; height: auto; aspect-ratio: auto; background: none; box-shadow: none; }
+  .landing-v38 .fs-scrim { background: linear-gradient(to top, rgba(20,20,20,.72) 0%, rgba(20,20,20,0) 62%); }
+  .landing-v38 .fs-list { left: 16px; right: 16px; top: auto; bottom: 16px; }
+  .landing-v38 .fs-item:not(.on) { display: none; }
+  .landing-v38 .fs-item.on { width: auto; }
+  .landing-v38 .fs-count { display: block; }
+  .landing-v38 .fs-toggle { top: 16px; bottom: auto; }
+}
+@media (max-width: 767px) {
+  @supports (height: 100svh) {
+    .landing-v38 .fs-inner { --fs-w: min(calc(100vw - 32px), calc((100svh - 170px) * .8)); }
+  }
+}
+@media (min-width: 768px) and (max-width: 1179px) {
+  @supports (height: 100svh) {
+    .landing-v38 .fs-inner { --fs-w: min(90vw, calc((100svh - 190px) * 1.6)); }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .landing-v38 .fs-layer, .landing-v38 .fs-item, .landing-v38 .fs-pill, .landing-v38 .fs-body, .landing-v38 .fs-body-in > *, .landing-v38 .fs-prog { transition: none !important; }
+  .landing-v38 .fs-layer { filter: none !important; }
+  .landing-v38 .fs-toggle { display: none; }
+}
 /* ── Made with A47 ───────────────────────────────────────────────── */
 .landing-v38 .made-top { display: flex; flex-wrap: wrap; align-items: end; gap: 16px 24px; }
 /* One tight wall, no gaps (Fish, v23; ref. Midjourney Explore). JS deals tiles into columns and
@@ -351,7 +419,7 @@
 .landing-v38 .foot-ghost { position: absolute; z-index: 0; left: clamp(16px, 3.6vw, 48px); right: clamp(16px, 3.6vw, 48px); bottom: 0; color: #FFFFFF; opacity: .07; transform: translateY(24%); pointer-events: none; }
 .landing-v38 .foot-ghost svg { display: block; width: 100%; height: auto; }
 .landing-v38 .foot-ghost svg path { fill: currentColor; }
-.landing-v38 .foot-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) repeat(4, minmax(0, .62fr)); gap: 44px 24px; }
+.landing-v38 .foot-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, .62fr)); gap: 44px 24px; }
 .landing-v38 .masthead { display: grid; gap: 22px; align-content: start; justify-items: start; }
 .landing-v38 .masthead .wordmark { color: var(--bg); }
 .landing-v38 .masthead .wordmark svg { height: 25px; }
@@ -429,8 +497,8 @@
   .landing-v38 .step { padding: 32px 0; border-top: 1px solid var(--rule-strong); }
   .landing-v38 .step:first-child { border-top: 0; padding-top: 0; }
   .landing-v38 .step + .step::before { display: none; }
-  .landing-v38 .panel, .landing-v38 .faq-grid, .landing-v38 .mc { grid-template-columns: 1fr; }
-  .landing-v38 .foot-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .landing-v38 .faq-grid, .landing-v38 .mc { grid-template-columns: 1fr; }
+  .landing-v38 .foot-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .landing-v38 .masthead { grid-column: 1 / -1; }
   .landing-v38 .recipe { grid-template-columns: 1fr; }
   .landing-v38 .r-art { min-height: 0; aspect-ratio: 16 / 10; max-height: 38vh; max-height: 38dvh; }
@@ -441,12 +509,11 @@
   .landing-v38 .logo svg { height: 18px; }
   .landing-v38 .wordmark svg { height: 19px; }
   .landing-v38 .arrow { display: none; }
+  .landing-v38 .wall { margin-top: 16px; }
   .landing-v38 .ask { margin-top: 52px; }
-  .landing-v38 .tabs { flex-wrap: nowrap; overflow-x: auto; margin-inline: calc(-1 * clamp(16px, 3.6vw, 48px)); padding-inline: clamp(16px, 3.6vw, 48px); padding-bottom: 4px; scrollbar-width: none; }
-  .landing-v38 .tabs::-webkit-scrollbar { display: none; }
-  .landing-v38 .tabs .chip-btn { flex: none; }
-  .landing-v38 .panel-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .landing-v38 .panel-tiles .tile:nth-child(3) { display: none; }
+  /* The gallery stops at 800px and fades out just above the Explore button (Fish, 23 Sep). */
+  .landing-v38 .masonry { position: relative; max-height: 800px; overflow: hidden; }
+  .landing-v38 .masonry::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 120px; background: linear-gradient(to bottom, rgba(247, 248, 249, 0), rgba(247, 248, 249, .9)); pointer-events: none; }
   .landing-v38 .wait { flex-direction: column; }
   .landing-v38 .wait input { flex: none; }
   .landing-v38 .qs { grid-template-columns: 1fr; }
@@ -462,7 +529,7 @@
   .landing-v38 h1 .rot::after { display: none; }
   /* Keep opacity fades; drop movement. */
   .landing-v38 *, .landing-v38 *::before, .landing-v38 *::after { animation: none !important; }
-  .landing-v38 .poster, .landing-v38 .pill, .landing-v38 .chip-btn, .landing-v38 .arrow, .landing-v38 .attach, .landing-v38 .send, .landing-v38 .toast, .landing-v38 .added-tip, .landing-v38 dialog[open] { transition-property: opacity, background-color, border-color, color !important; }
+  .landing-v38 .poster, .landing-v38 .pill, .landing-v38 .arrow, .landing-v38 .attach, .landing-v38 .send, .landing-v38 .toast, .landing-v38 .added-tip, .landing-v38 dialog[open] { transition-property: opacity, background-color, border-color, color !important; }
   .landing-v38 .art .p { transition: none !important; animation: none !important; transform: none !important; }
   .landing-v38 .v-runner { opacity: 0 !important; }
   .landing-v38 .foot-vid { opacity: .5 !important; }

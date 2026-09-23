@@ -1,9 +1,10 @@
 /**
  * The signed-out homepage (Fish's landing v38).
  *
- * The page is static markup plus a runtime that fills in the wall, tabs, gallery and FAQ.
- * These checks cover what a stranger relies on: the way into an account, the prompt
- * carried to sign-up, the tabs, and forms that don't pretend to save an email.
+ * The page is static markup plus a runtime that fills in the wall, the use-case showcase,
+ * the gallery and the FAQ. These checks cover what a stranger relies on: the way into an
+ * account, the prompt carried to sign-up, the showcase, and forms that don't pretend to
+ * save an email.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, within } from '@testing-library/react'
@@ -18,6 +19,9 @@ import { FAQS, RAILS } from '../landing-data'
 beforeEach(() => {
   push.mockClear()
   sessionStorage.clear()
+  // jsdom has no layout, so it doesn't implement scrolling.
+  Element.prototype.scrollIntoView = vi.fn()
+  window.scrollTo = vi.fn() as unknown as typeof window.scrollTo
 })
 
 describe('Landing — signed-out homepage', () => {
@@ -29,20 +33,28 @@ describe('Landing — signed-out homepage', () => {
     expect(screen.getByRole('link', { name: 'For business' })).toHaveAttribute('href', '/for-business')
   })
 
-  it('fills the wall, the tabs and the FAQ', () => {
+  it('fills the wall, the use-case showcase and the FAQ', () => {
     const { container } = render(<Landing />)
     expect(container.querySelectorAll('#ring .card')).toHaveLength(12)
-    const tabs = within(screen.getByRole('tablist', { name: 'Use cases' })).getAllByRole('tab')
-    expect(tabs.map((t) => t.textContent)).toEqual(RAILS.map((r) => r.label))
-    expect(tabs[0]).toHaveAttribute('aria-selected', 'true')
+    const pills = [...container.querySelectorAll('#fsList .fs-pill')]
+    expect(pills.map((b) => b.textContent)).toEqual(RAILS.map((r) => r.label))
+    expect(pills[0]).toHaveAttribute('aria-current', 'true')
+    expect(container.querySelector('#fsCount')).toHaveTextContent('01 / 05')
     expect(container.querySelectorAll('#qs details')).toHaveLength(FAQS.length)
   })
 
-  it('switches the use-case panel from a tab', () => {
+  it("puts a use case's recipe in the prompt box", () => {
     const { container } = render(<Landing />)
-    fireEvent.click(screen.getByRole('tab', { name: 'Product hero' }))
-    expect(container.querySelector('#panelTitle')).toHaveTextContent(RAILS.find((r) => r.id === 'product')!.title)
-    expect(screen.getByRole('tab', { name: 'Product hero' })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(container.querySelector('.fs-item.on .fs-cta')!)
+    expect(container.querySelector('#sourceText')).toHaveTextContent('From “Dune at sunrise”')
+    expect(screen.getByRole('radio', { name: 'Video' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('leaves the unbuilt use-case pages out of the footer', () => {
+    render(<Landing />)
+    const footer = screen.getByRole('contentinfo')
+    expect(within(footer).queryByRole('heading', { name: 'Use cases' })).not.toBeInTheDocument()
+    expect(within(footer).getByRole('heading', { name: 'Product' })).toBeInTheDocument()
   })
 
   it('carries the typed prompt to sign-up', () => {

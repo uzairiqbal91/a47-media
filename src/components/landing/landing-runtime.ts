@@ -1,10 +1,10 @@
-// Behaviour for the signed-out homepage, ported from Fish's landing prototype v38.
+// Behaviour for the signed-out homepage, ported from Fish's landing prototype v39.
 // The markup is rendered by <Landing />; this wires the interactive parts inside that root:
 // the curved 3D wall, the typed headline word, recipes filling the prompt box, the use-case
-// tabs, the gap-free gallery, the recipe dialog, the FAQ and the footer clip.
+// showcase, the gap-free gallery, the recipe dialog, the FAQ and the footer clip.
 // Everything it attaches is removed by the returned cleanup.
 
-import { EXAMPLES, EXAMPLE_MEDIA, FAQS, RAILS, STEP_ART, type Example, type Rail } from './landing-data'
+import { EXAMPLES, EXAMPLE_MEDIA, FAQS, RAILS, STEP_ART, type Example, type RailId } from './landing-data'
 
 export const LANDING_DRAFT_KEY = 'a47.landing.draft'
 
@@ -77,13 +77,53 @@ function cardInner(ex: Example): string {
     ${hasClip(ex) ? '<span class="progress" aria-hidden="true"><i></i></span>' : ''}`
 }
 
-function tileHTML(ex: Example): string {
-  return `<button type="button" class="tile${hasClip(ex) ? ' has-clip' : ''}" data-id="${ex.id}" aria-label="Open the recipe: ${ex.title}">
-    <span class="ph${ex.type === 'Voice' ? ' is-voice' : ''}" style="aspect-ratio:4 / 5">${posterLayers(ex)}<span class="tag">${ex.tag} · ${ex.type === 'Image' ? ex.ratio : ex.len}</span></span>
-    <span class="t-title">${ex.title}</span>
-    <span class="t-meta">${modelLine(ex)}</span>
-    <span class="t-open">See the recipe</span>
-  </button>`
+// Use cases: one real output per use case, shown in the scroll-driven showcase (Fish, v24;
+// the default since v39). Wide outputs fill the card; the rest play uncropped in a frame.
+// The voice case carries its audio, so it gets a sound button (Fish, v31).
+const SHOWCASE: { rail: RailId; id: string; sound?: boolean }[] = [
+  { rail: 'posts', id: 'dune' },
+  { rail: 'ugc', id: 'kitchen' },
+  { rail: 'product', id: 'perfume' },
+  { rail: 'story', id: 'run' },
+  { rail: 'voice', id: 'sprinkler', sound: true },
+]
+interface Feature {
+  title: string
+  description: string
+  ex: Example
+  clip: string | null
+  still: string | null
+  fit: 'cover' | 'frame'
+  ratio: string
+  sound: boolean
+}
+const FEATURES: Feature[] = SHOWCASE.flatMap(({ rail, id, sound }) => {
+  const r = RAILS.find((x) => x.id === rail), ex = BY_ID[id], m = EXAMPLE_MEDIA[id]
+  if (!r || !ex) return []
+  return [{
+    title: r.label,
+    description: r.text,
+    ex,
+    clip: m?.clip ?? null,
+    still: m?.poster ?? null,
+    fit: m && m.w / m.h > 1.2 ? 'cover' : 'frame',
+    ratio: m ? `${m.w} / ${m.h}` : '9 / 16',
+    sound: !!sound,
+  }]
+})
+const ICON_PAUSE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2h3.2v12H3.5zM9.3 2h3.2v12H9.3z" fill="currentColor"/></svg>'
+const ICON_PLAY = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.2 14 8 4 13.8z" fill="currentColor"/></svg>'
+const ICON_MUTED = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.4 6.2h2.3L7.8 3.4v9.2L4.7 9.8H2.4z" fill="currentColor" stroke-linejoin="round"/><path d="M10.6 6.2l3.2 3.6M13.8 6.2l-3.2 3.6"/></svg>'
+const ICON_SOUND = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.4 6.2h2.3L7.8 3.4v9.2L4.7 9.8H2.4z" fill="currentColor" stroke-linejoin="round"/><path d="M10.4 6c.8.8.8 3.2 0 4M12.6 4.2c1.6 1.7 1.6 5.9 0 7.6"/></svg>'
+
+function featureLayer(f: Feature): string {
+  const cap = `<span class="fs-cap">${f.ex.title} · ${modelLine(f.ex)}</span>`
+  const img = f.still ? `<img src="${f.still}" alt="" decoding="async" draggable="false">` : ''
+  const vid = f.clip ? `<video class="fs-vid" data-src="${f.clip}" poster="${f.still ?? ''}" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"></video>` : ''
+  if (f.fit === 'cover') return `<div class="fs-layer">${img}${vid}${cap}</div>`
+  const inner = f.ex.type === 'Voice' ? posterLayers(f.ex) : img + vid
+  const amb = f.still ? `<img class="fs-amb" src="${f.still}" alt="" decoding="async" draggable="false">` : ''
+  return `<div class="fs-layer is-frame">${amb}<div class="fs-frame" style="aspect-ratio:${f.ratio}">${inner}${cap}</div></div>`
 }
 
 function artHTML(col: 'images' | 'video' | 'voice'): string {
@@ -450,48 +490,137 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
     observers.push(artIO)
   }
 
-  // ── Use-case tabs ───────────────────────────────────────────────
-  const tabsEl = need('#tabs'), panel = need('#panel')
-  let rail: Rail = RAILS[0]
-  tabsEl.replaceChildren()
-  RAILS.forEach((r, i) => {
-    const b = document.createElement('button')
-    b.type = 'button'
-    b.className = 'chip-btn'
-    b.id = `tab-${r.id}`
-    b.setAttribute('role', 'tab')
-    b.textContent = r.label
-    on(b, 'click', () => showRail(r))
-    on(b, 'keydown', (e) => {
-      const k = (e as KeyboardEvent).key
-      if (k !== 'ArrowRight' && k !== 'ArrowLeft') return
-      const n = RAILS[(i + (k === 'ArrowRight' ? 1 : RAILS.length - 1)) % RAILS.length]
-      showRail(n)
-      $(`#tab-${n.id}`)?.focus()
-    })
-    tabsEl.appendChild(b)
-  })
-  function showRail(r: Rail) {
-    rail = r
-    $$('#tabs .chip-btn').forEach((b) => {
-      const isOn = b.id === `tab-${r.id}`
-      b.setAttribute('aria-selected', isOn ? 'true' : 'false')
-      b.tabIndex = isOn ? 0 : -1
-    })
-    panel.setAttribute('aria-labelledby', `tab-${r.id}`)
-    need('#panelTitle').textContent = r.title
-    need('#panelText').textContent = r.text
-    need('#panelTiles').innerHTML = EXAMPLES.filter((e) => e.rail === r.id && hasMedia(e)).slice(0, 3).map(tileHTML).join('')
+  // ── Use cases: the scroll-driven showcase ───────────────────────
+  // One card pinned for a screen of scroll per use case. Scroll is the only source of truth:
+  // a pill (or an arrow key) scrolls to its segment. Clips load only near the section, play
+  // only while it's on screen, and can be paused; sound needs the viewer's own tap.
+  const fs = need('#casesShow'), fsMedia = need('#fsMedia'), fsList = need('#fsList'), fsCount = need('#fsCount')
+  const fsToggle = need<HTMLButtonElement>('#fsToggle'), fsSound = need<HTMLButtonElement>('#fsSound')
+  const FSN = FEATURES.length
+  const two = (n: number) => String(n).padStart(2, '0')
+  let fsIdx = -1, fsTick = 0, fsInView = false, fsPaused = false, fsAudible = false
+  fs.style.setProperty('--fs-n', String(FSN))
+  fsMedia.innerHTML = FEATURES.map(featureLayer).join('')
+  fsList.innerHTML = FEATURES.map((f, i) => `<li class="fs-item">
+    <button type="button" class="fs-pill" data-i="${i}">${f.title}</button>
+    <div class="fs-body" inert><div class="fs-body-in"><p>${f.description}</p><button type="button" class="pill fs-cta" data-i="${i}">Use this recipe</button></div></div>
+    <span class="fs-prog" aria-hidden="true"><i></i></span>
+  </li>`).join('')
+  const fsItems = [...fsList.children] as HTMLElement[]
+  const fsLayers = [...fsMedia.children] as HTMLElement[]
+  // Closed pills keep their own width, so the width can animate to the open card's.
+  function fsMeasure() {
+    const probe = document.createElement('span')
+    probe.className = 'fs-pill'
+    probe.style.cssText = 'position:absolute;visibility:hidden;width:auto;left:-9999px'
+    fsList.appendChild(probe)
+    fsItems.forEach((li, i) => { probe.textContent = FEATURES[i].title; li.style.setProperty('--pw', `${Math.ceil(probe.getBoundingClientRect().width)}px`) })
+    probe.remove()
   }
-  on(need('#panelCta'), 'click', () => { const ex = EXAMPLES.find((e) => e.rail === rail.id && hasMedia(e)); if (ex) useRecipe(ex) })
-  showRail(RAILS[0])
-  // The footer's Use cases column opens the matching tab.
-  $$<HTMLAnchorElement>('.foot [data-rail]').forEach((a) => on(a, 'click', (e) => {
-    e.preventDefault()
-    const r = RAILS.find((x) => x.id === a.dataset.rail)
-    if (r) showRail(r)
-    need('#cases').scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
-  }))
+  fsMeasure()
+  document.fonts?.ready.then(() => { if (!disposed) fsMeasure() })
+  const fsVid = (i: number) => fsLayers[i]?.querySelector<HTMLVideoElement>('video') ?? null
+  function fsLoad(i: number) {
+    const v = fsVid(i)
+    if (!v || v.getAttribute('src') || reduce || !v.dataset.src) return
+    v.src = v.dataset.src
+    v.preload = 'metadata'
+  }
+  function fsPlay() {
+    const v = fsVid(fsIdx)
+    if (!v || reduce || fsPaused || !fsInView) return
+    fsLoad(fsIdx)
+    // Muted unless this use case carries sound and the viewer asked for it.
+    v.muted = !(fsAudible && FEATURES[fsIdx].sound)
+    Promise.resolve(v.play()).catch(() => { v.muted = true; Promise.resolve(v.play()).catch(() => {}) })
+  }
+  function fsPauseAll() { fsLayers.forEach((_, i) => { const v = fsVid(i); if (v) { v.pause(); v.muted = true } }) }
+  function fsSetToggle() {
+    fsToggle.innerHTML = fsPaused ? ICON_PLAY : ICON_PAUSE
+    fsToggle.setAttribute('aria-label', fsPaused ? 'Play videos' : 'Pause videos')
+  }
+  function fsSetSound() {
+    fsSound.innerHTML = fsAudible ? ICON_SOUND : ICON_MUTED
+    fsSound.setAttribute('aria-pressed', fsAudible ? 'true' : 'false')
+    fsSound.setAttribute('aria-label', fsAudible ? 'Turn sound off' : 'Turn sound on')
+  }
+  function fsActivate(i: number) {
+    const prev = fsIdx
+    fsIdx = i
+    fsItems.forEach((li, k) => {
+      const isOn = k === i
+      li.classList.toggle('on', isOn)
+      const b = li.querySelector('.fs-pill')
+      if (isOn) b?.setAttribute('aria-current', 'true')
+      else b?.removeAttribute('aria-current')
+      const body = li.querySelector<HTMLElement>('.fs-body')
+      if (body) body.inert = !isOn
+    })
+    fsLayers.forEach((L, k) => L.classList.toggle('on', k === i))
+    fsCount.textContent = `${two(i + 1)} / ${two(FSN)}`
+    fsToggle.hidden = !fsVid(i) || reduce // nothing moving, nothing to pause
+    fsSound.hidden = !FEATURES[i].sound || !fsVid(i) || reduce
+    fsLoad(i)
+    fsLoad(i + 1)
+    const v = fsVid(i)
+    if (v && v.readyState) v.currentTime = 0
+    fsPlay()
+    // Pause the outgoing clip once its fade has finished.
+    if (prev >= 0 && prev !== i) later(() => { if (fsIdx !== prev) fsVid(prev)?.pause() }, 700)
+  }
+  const fsTrack = () => fs.offsetHeight - innerHeight
+  function fsUpdate() {
+    fsTick = 0
+    const track = fsTrack()
+    const p = track > 0 ? Math.min(1, Math.max(0, -fs.getBoundingClientRect().top / track)) : 0
+    const i = Math.min(FSN - 1, Math.floor(p * FSN))
+    if (i !== fsIdx) fsActivate(i)
+    const bar = fsItems[i]?.querySelector<HTMLElement>('.fs-prog i')
+    if (bar) bar.style.transform = `scaleX(${Math.min(1, p * FSN - i).toFixed(3)})`
+  }
+  const fsSchedule = () => { if (!fsTick) fsTick = requestAnimationFrame(fsUpdate) }
+  window.addEventListener('scroll', fsSchedule, { passive: true, signal })
+  on(window, 'resize', fsSchedule)
+  function fsGo(i: number) {
+    const top = scrollY + fs.getBoundingClientRect().top + (i * fsTrack()) / FSN + 1
+    scrollTo({ top, behavior: reduce ? 'auto' : 'smooth' })
+  }
+  on(fsList, 'click', (e) => {
+    const target = e.target as Element
+    const cta = target.closest<HTMLElement>('.fs-cta')
+    if (cta) { useRecipe(FEATURES[Number(cta.dataset.i)].ex); return }
+    const b = target.closest<HTMLElement>('.fs-pill')
+    if (b && Number(b.dataset.i) !== fsIdx) fsGo(Number(b.dataset.i))
+  })
+  on(fs, 'keydown', (e) => {
+    const k = e as KeyboardEvent
+    if ((k.key !== 'ArrowDown' && k.key !== 'ArrowUp') || !(k.target as Element).closest('.fs-list')) return
+    k.preventDefault()
+    const n = Math.min(FSN - 1, Math.max(0, fsIdx + (k.key === 'ArrowDown' ? 1 : -1)))
+    fsGo(n)
+    fsItems[n].querySelector<HTMLElement>('.fs-pill')?.focus({ preventScroll: true })
+  })
+  on(fsSound, 'click', () => {
+    fsAudible = !fsAudible
+    fsSetSound()
+    const v = fsVid(fsIdx)
+    if (v) { v.muted = !fsAudible; if (fsAudible) fsPlay() }
+  })
+  on(fsToggle, 'click', () => {
+    fsPaused = !fsPaused
+    fsSetToggle()
+    if (fsPaused) fsPauseAll()
+    else fsPlay()
+  })
+  fsSetToggle()
+  fsSetSound()
+  // Nothing loads until the section is close; everything pauses when it leaves the screen.
+  const fsNear = new IntersectionObserver(([en]) => { if (en?.isIntersecting) { fsLoad(Math.max(0, fsIdx)); fsLoad(Math.max(0, fsIdx) + 1) } }, { rootMargin: '100% 0px' })
+  const fsSeen = new IntersectionObserver(([en]) => { fsInView = !!en?.isIntersecting; if (fsInView) fsPlay(); else fsPauseAll() })
+  fsNear.observe(fs)
+  fsSeen.observe(fs)
+  observers.push(fsNear, fsSeen)
+  fsUpdate()
 
   // ── Gallery: one tight wall that grows as you scroll ────────────
   const masonry = need('#masonry')
@@ -500,6 +629,8 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
   const galleryCols = () => { const w = masonry.clientWidth || innerWidth; return w < 560 ? 2 : Math.min(5, Math.max(3, Math.floor(w / 230))) }
   let gCols = 0, gShown = 0
   function addBand() {
+    // Phones show one band, cut at 800px with a fade (Fish, 23 Sep), so later bands would load unseen.
+    if (smallMQ.matches && gShown > 0) { moreWrap.classList.add('in'); return }
     let size = gCols === 2 ? 8 : gCols * 2
     // Don't leave a stray tile for a band of its own: fold a short remainder into this one.
     if (GALLERY.length - gShown - size < gCols) size = GALLERY.length - gShown
@@ -515,7 +646,7 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
     masonry.style.setProperty('--g-cols', String(gCols))
     masonry.innerHTML = ''
     gShown = 0
-    moreWrap.classList.toggle('in', reduce)
+    moreWrap.classList.toggle('in', reduce || smallMQ.matches)
     addBand()
   }
   drawGallery()
@@ -653,8 +784,9 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
     timers.forEach(clearTimeout)
     timers.clear()
     observers.forEach((o) => o.disconnect())
+    cancelAnimationFrame(fsTick)
+    fsPauseAll()
     cards.forEach((c) => c.remove())
-    tabsEl.replaceChildren()
     if (recipeDlg.open) recipeDlg.close()
   }
 }

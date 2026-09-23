@@ -7,8 +7,8 @@ import { initLanding } from './landing-runtime'
 import { ModelLogos, SocialLinks, Wordmark } from './LandingMarks'
 import './landing.css'
 
-// The signed-out homepage, ported from Fish's landing prototype v38 (look signed by Fish).
-// The wall cards, tabs, gallery, collages and FAQ are filled in by landing-runtime.ts.
+// The signed-out homepage, ported from Fish's landing prototype v39 (look signed by Fish).
+// The wall cards, use-case showcase, gallery, collages and FAQ are filled in by landing-runtime.ts.
 export function Landing() {
   const rootRef = useRef<HTMLDivElement>(null)
   const router = useRouter()
@@ -107,20 +107,24 @@ export function Landing() {
           </div>
         </section>
 
-        {/* 4 · Use cases */}
-        <section className="wrap sec" id="cases">
-          <div className="sec-head">
-            <p className="eyebrow">Use cases</p>
-            <h2>Start from a recipe for what you post</h2>
-          </div>
-          <div className="tabs" role="tablist" aria-label="Use cases" id="tabs"></div>
-          <div className="panel" role="tabpanel" id="panel">
-            <div className="panel-copy">
-              <h3 id="panelTitle"></h3>
-              <p id="panelText"></p>
-              <button className="pill ghost sm" type="button" id="panelCta">Use this recipe</button>
+        {/* 4 · Use cases: the scroll-driven showcase (Fish, v24; the default since v39).
+            One pinned media card per use case; scrolling (or a pill) moves between them. */}
+        <section className="fs" id="casesShow" aria-labelledby="fsHead">
+          <div className="fs-stage">
+            <div className="fs-inner">
+              <div className="fs-head">
+                <p className="eyebrow">Use cases</p>
+                <h2 id="fsHead">Start from a recipe for what you post</h2>
+              </div>
+              <div className="fs-card">
+                <div className="fs-media" id="fsMedia" aria-hidden="true"></div>
+                <div className="fs-scrim" aria-hidden="true"></div>
+                <p className="fs-count" id="fsCount" aria-hidden="true"></p>
+                <ol className="fs-list" id="fsList" aria-label="Use cases"></ol>
+                <button className="fs-toggle fs-sound" id="fsSound" type="button" aria-pressed="false" aria-label="Turn sound on" hidden></button>
+                <button className="fs-toggle" id="fsToggle" type="button" aria-label="Pause videos"></button>
+              </div>
             </div>
-            <div className="panel-tiles" id="panelTiles"></div>
           </div>
         </section>
 
@@ -209,13 +213,6 @@ export function Landing() {
             <li><a href="#mission-control">Mission Control</a></li>
             <li><a href="#" data-soon="Models">Models</a></li>
             <li><a href="#faq-free" data-faq-open="">Pricing</a></li>
-          </ul></div>
-          <div className="col"><h4>Use cases</h4><ul>
-            <li><a href="#cases" data-rail="posts">Posts &amp; reels</a></li>
-            <li><a href="#cases" data-rail="ugc">UGC ads</a></li>
-            <li><a href="#cases" data-rail="product">Product hero</a></li>
-            <li><a href="#cases" data-rail="story">Story-style ads</a></li>
-            <li><a href="#cases" data-rail="voice">Voiceover</a></li>
           </ul></div>
           <div className="col"><h4>Company</h4><ul>
             <li><Link href="/company">About</Link></li>
