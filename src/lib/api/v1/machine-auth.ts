@@ -4,6 +4,7 @@ import type { DeskReadResult } from '@/lib/api/v1/desk-read-schemas'
 
 export const V1_UNAUTHORIZED_BODY = { error: 'Unauthorized' as const }
 export const V1_NOT_FOUND_BODY = { error: 'not_found' as const }
+export const V1_FORBIDDEN_BODY = { error: 'Forbidden' as const }
 export const V1_SERVER_ERROR_BODY = { error: 'server_error' as const }
 
 function safeCompare(a: string, b: string): boolean {
@@ -56,6 +57,10 @@ export function notFoundResponse(): NextResponse {
   return NextResponse.json(V1_NOT_FOUND_BODY, { status: 404 })
 }
 
+export function forbiddenResponse(): NextResponse {
+  return NextResponse.json(V1_FORBIDDEN_BODY, { status: 403 })
+}
+
 export function serverErrorResponse(): NextResponse {
   return NextResponse.json(V1_SERVER_ERROR_BODY, { status: 500 })
 }
@@ -65,6 +70,8 @@ export function deskReadHttpResponse<T>(result: DeskReadResult<T>): NextResponse
   switch (result.reason) {
     case 'not_found':
       return notFoundResponse()
+    case 'forbidden':
+      return forbiddenResponse()
     case 'server_error':
       return serverErrorResponse()
     default: {
