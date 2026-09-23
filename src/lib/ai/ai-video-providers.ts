@@ -61,7 +61,7 @@ const ARK_BASE = 'https://ark.ap-southeast.bytepluses.com/api/v3'
 export interface SeedanceOptions {
   ratio: string           // '16:9', '9:16', '1:1', '4:3', '3:4', 'adaptive'
   duration: number        // 4–12 integer seconds
-  resolution: string      // '720p' | '1080p'
+  resolution: string      // '720p' | '1080p' | '4k'
   generate_audio: boolean
   watermark: boolean
   firstFrameUrl?: string      // optional — triggers I2V mode
@@ -98,7 +98,7 @@ export function classifySeedance25InputTier(
 export interface Seedance2Options {
   ratio: string
   duration: number        // 4–15, or -1 for smart
-  resolution: string      // registry-validated (Standard: 720p/1080p; Fast/Mini: 720p)
+  resolution: string      // registry-validated (Standard: 720p/1080p/4k; Fast/Mini: 720p)
   generate_audio: boolean
   watermark: boolean
   callbackUrl?: string

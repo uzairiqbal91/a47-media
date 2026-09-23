@@ -42,7 +42,7 @@ export type KlingModelId = 'kling-3.0' | 'kling-3.0-turbo' | 'kling-3.0-omni'
 
 export interface KlingSubmitOptions {
   duration: number            // 3–15 integer seconds (ignored by Motion Control — output follows the motion video)
-  resolution: string          // '720p' | '1080p' (4k exists upstream, deliberately not exposed)
+  resolution: string          // '720p' | '1080p' | '4k' (4k on 3.0/Omni only; Turbo/Motion stay HD)
   aspectRatio: string         // '16:9' | '9:16' | '1:1' — sent only when no first frame; MC has no such field
   generateAudio: boolean      // → settings.audio 'native'|'off'; Motion Control maps to 'original'|'off' (R18)
   callbackUrl?: string

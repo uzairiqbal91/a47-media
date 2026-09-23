@@ -92,7 +92,7 @@ export const AI_VIDEO_MODELS = {
       resolution: {
         label: 'Resolution',
         type: 'pill-group' as const,
-        choices: ['720p', '1080p'] as const,
+        choices: ['720p', '1080p', '4k'] as const,
         default: '720p',
       },
       quantity: {
@@ -806,7 +806,7 @@ export const AI_VIDEO_MODELS = {
     label: 'Kling 3.0',
     provider: 'kling' as const,
     modelId: 'kling-3.0',
-    description: 'Kling — first+last frame, optional native audio, 720p/1080p',
+    description: 'Kling — first+last frame, optional native audio, 720p/1080p/4K',
     maxPromptChars: 2500,
     // Kling has no negative_prompt field; negatives fold inline via the shared prompt kit.
     // Kept for shape parity with every other entry, same as gemini-omni-flash.
@@ -834,7 +834,7 @@ export const AI_VIDEO_MODELS = {
       resolution: {
         label: 'Resolution',
         type: 'pill-group' as const,
-        choices: ['720p', '1080p'] as const,
+        choices: ['720p', '1080p', '4k'] as const,
         default: '720p',
       },
       quantity: {
@@ -946,7 +946,7 @@ export const AI_VIDEO_MODELS = {
       resolution: {
         label: 'Resolution',
         type: 'pill-group' as const,
-        choices: ['720p', '1080p'] as const,
+        choices: ['720p', '1080p', '4k'] as const,
         default: '720p',
       },
       quantity: {
@@ -1462,9 +1462,20 @@ const TARGET_GROSS_MARGIN = 0.30
 const NET_PROVIDER_BUDGET_PER_CREDIT_USD = MIN_REVENUE_PER_CREDIT_USD * (1 - TARGET_GROSS_MARGIN)
 
 const SEEDANCE_WITH_VIDEO_PROVIDER_USD_PER_COMBINED_SECOND: Partial<Record<ModelId, Partial<Record<string, number>>>> = {
-  'seedance-2-0': { '720p': 0.09288, '1080p': 0.22842 },
+  'seedance-2-0': { '720p': 0.09288, '1080p': 0.22842, '4k': 0.9498444 },
   'seedance-2-0-fast': { '720p': 0.07128 },
   'seedance-2-0-mini': { '720p': 0.04536 },
+}
+
+/** ENG-693: Seedance 2.0 4K = 9 cr/s; Kling 3.0/Omni 4K = 3 cr/s. 720p/1080p stay 1/2. */
+function outputCreditsPerSecond(model: string, resolution: string): number {
+  const res = resolution.toLowerCase()
+  if (res === '4k') {
+    if (model === 'kling-3-0' || model === 'kling-3-0-omni') return 3
+    return 9
+  }
+  if (res === '1080p') return 2
+  return 1
 }
 
 const WAN3_PROVIDER_USD_PER_COMBINED_SECOND: Partial<Record<string, number>> = {
@@ -1482,10 +1493,8 @@ export function calculateVideoCreditCost(
   resolution: string,
   inputVideoDuration = 0,
 ): number {
-  // Resolution-only, model-agnostic: 1 cr/s @ 720p, 2 cr/s @ 1080p. Gemini Omni is 720p
-  // → 1 cr/s (10 cr per 10s clip). Cost ~$0.10/s → ~59% margin at Starter ($0.25/cr).
-  const is1080 = resolution === '1080P' || resolution === '1080p'
-  const rate = is1080 ? 2 : 1
+  // 1 cr/s @ 720p, 2 @ 1080p. 4K is per-SKU (ENG-693): Seedance 2.0 = 9, Kling 3.0/Omni = 3.
+  const rate = outputCreditsPerSecond(model, resolution)
   const outputOnlyCost = duration * rate
   if (inputVideoDuration <= 0) return outputOnlyCost
 
@@ -1513,7 +1522,7 @@ export function calculateSeedanceCreditsFromCompletionTokens(
 ): number | null {
   if (!isSeedance2(model) || !Number.isFinite(completionTokens) || completionTokens <= 0) return null
   const providerUsdPerMillion = model === 'seedance-2-0'
-    ? (resolution.toLowerCase() === '1080p' ? 4.7 : 4.3)
+    ? (resolution.toLowerCase() === '4k' ? 9.5 : resolution.toLowerCase() === '1080p' ? 4.7 : 4.3)
     : model === 'seedance-2-0-fast'
       ? 3.3
       : 2.1

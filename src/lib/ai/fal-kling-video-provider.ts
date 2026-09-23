@@ -18,24 +18,30 @@ export type KlingTransport = 'fal' | 'direct'
 export type FalKlingEndpointId =
   | 'fal-ai/kling-video/v3/standard/text-to-video'
   | 'fal-ai/kling-video/v3/pro/text-to-video'
+  | 'fal-ai/kling-video/v3/4k/text-to-video'
   | 'fal-ai/kling-video/v3/standard/image-to-video'
   | 'fal-ai/kling-video/v3/pro/image-to-video'
+  | 'fal-ai/kling-video/v3/4k/image-to-video'
   | 'fal-ai/kling-video/v3/turbo/standard/text-to-video'
   | 'fal-ai/kling-video/v3/turbo/pro/text-to-video'
   | 'fal-ai/kling-video/o3/standard/reference-to-video'
   | 'fal-ai/kling-video/o3/pro/reference-to-video'
+  | 'fal-ai/kling-video/o3/4k/reference-to-video'
   | 'fal-ai/kling-video/v3/standard/motion-control'
   | 'fal-ai/kling-video/v3/pro/motion-control'
 
 const FAL_KLING_ENDPOINTS = new Set<FalKlingEndpointId>([
   'fal-ai/kling-video/v3/standard/text-to-video',
   'fal-ai/kling-video/v3/pro/text-to-video',
+  'fal-ai/kling-video/v3/4k/text-to-video',
   'fal-ai/kling-video/v3/standard/image-to-video',
   'fal-ai/kling-video/v3/pro/image-to-video',
+  'fal-ai/kling-video/v3/4k/image-to-video',
   'fal-ai/kling-video/v3/turbo/standard/text-to-video',
   'fal-ai/kling-video/v3/turbo/pro/text-to-video',
   'fal-ai/kling-video/o3/standard/reference-to-video',
   'fal-ai/kling-video/o3/pro/reference-to-video',
+  'fal-ai/kling-video/o3/4k/reference-to-video',
   'fal-ai/kling-video/v3/standard/motion-control',
   'fal-ai/kling-video/v3/pro/motion-control',
 ])
@@ -130,7 +136,11 @@ export function resolveFalKlingEndpoint(
   modelSlug: string,
   options: Pick<KlingSubmitOptions, 'resolution' | 'firstFrameUrl' | 'lastFrameUrl' | 'referenceImageUrls' | 'motionControl'>,
 ): FalKlingEndpointId {
-  const quality = options.resolution === '1080p' ? 'pro' : 'standard'
+  const is4k = options.resolution.toLowerCase() === '4k'
+  if (is4k && (modelSlug === 'kling-3-0-turbo' || modelSlug === 'kling-3-0-motion' || options.motionControl)) {
+    throw new FalKlingApiError('Kling Turbo and Motion Control do not support 4K on FAL', 'config')
+  }
+  const quality = is4k ? '4k' : options.resolution === '1080p' ? 'pro' : 'standard'
   if (modelSlug === 'kling-3-0-motion' || options.motionControl) {
     return `fal-ai/kling-video/v3/${quality}/motion-control` as FalKlingEndpointId
   }

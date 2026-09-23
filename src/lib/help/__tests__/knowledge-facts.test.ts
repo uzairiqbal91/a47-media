@@ -97,6 +97,8 @@ describe('renderVideoCosts — derived from the costing function, not from its r
     const out = renderVideoCosts()
     expect(out).toContain(`${calculateVideoCreditCost('', 1, '720p')} credit per second at 720p`)
     expect(out).toContain(`${calculateVideoCreditCost('', 1, '1080p')} credits per second at 1080p`)
+    expect(out).toContain(`${calculateVideoCreditCost('seedance-2-0', 1, '4k')} credits per second on Seedance 2.0`)
+    expect(out).toContain(`${calculateVideoCreditCost('kling-3-0', 1, '4k')} on Kling 3.0/Omni`)
     expect(out).toContain(`${calculateVideoCreditCost('', 5, '720p')} credits`)
   })
 })

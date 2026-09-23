@@ -299,6 +299,34 @@ describe('POST /api/ai-videos model media validation', () => {
     expect(response.status).not.toBe(400)
   })
 
+  it.each(['seedance-2-0', 'kling-3-0', 'kling-3-0-omni'] as const)(
+    'accepts 4k for %s before credits',
+    async (model) => {
+      mockCreateServiceClient.mockRejectedValue(new Error('SERVICE_CLIENT_REACHED'))
+
+      const response = await POST(request({
+        model,
+        options: { resolution: '4K' },
+      }))
+
+      expect(mockCreateServiceClient).toHaveBeenCalled()
+      expect(response.status).not.toBe(400)
+    },
+  )
+
+  it.each(['seedance-2-5', 'kling-3-0-turbo'] as const)(
+    'rejects 4k for %s before credits',
+    async (model) => {
+      const response = await POST(request({
+        model,
+        options: { resolution: '4k' },
+      }))
+
+      expect(response.status).toBe(400)
+      expect(mockCreateServiceClient).not.toHaveBeenCalled()
+    },
+  )
+
   it.each([Number.NaN, -1, 1.9, 15.1, Number.POSITIVE_INFINITY, '8', null])(
     'rejects unsafe reference-video duration metadata %j before credits',
     async (durationSec) => {
