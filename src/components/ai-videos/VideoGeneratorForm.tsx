@@ -814,8 +814,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     if (phrase) setPrompt(current => rewriteCameraPrompt(current, phrase))
   }
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault()
+  async function handleSubmit(e?: React.FormEvent, draftPreview = false) {
+    e?.preventDefault()
     if (hiddenSelectedModel) {
       toast.error(HIDDEN_VIDEO_MODEL_UNAVAILABLE)
       return
@@ -962,6 +962,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       negativePrompt: isSeedance2Model ? undefined : (negativePrompt.trim() || undefined),
       model: selectedModelId,
       options: submitOptions,
+      ...(draftPreview ? { draftPreview: true } : {}),
     })
 
     // Only clear on an accepted submit. A rejection (402 insufficient credits, 429 rate limit,
@@ -1059,6 +1060,31 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             : 0,
       )
   const totalCreditCost = perVideoCost * quantity
+  const previewCreditCost = seedance25Tier
+    ? calculateSeedance25ReservationCredits(estimateDurationSec, seedance25Tier, seedance25ReferenceSeconds, '480p')
+    : 0
+  const generateDisabled =
+    hiddenSelectedModel ||
+    isSubmitting ||
+    isImportingReference ||
+    promptLength === 0 ||
+    promptLength > maxPromptChars ||
+    negativePrompt.length > maxNegativeChars ||
+    isUploadingFirst ||
+    isUploadingLast ||
+    isUploadingI2v ||
+    isUploadingR2v ||
+    isUploadingR2vVideo ||
+    isUploadingWanMedia ||
+    isUploadingAudio ||
+    isUploadingGemini ||
+    isUploadingEditVideo ||
+    (isGoogleEdit && !geminiEditVideoUrl) ||
+    (isI2V && hasWan27InputContract && !hasWanI2vVisualAnchor(wanI2vMedia)) ||
+    (isI2V && !hasWan27InputContract && !i2vImageUrl) ||
+    (isR2V && hasWan27InputContract && !wanR2vMedia.some(item => item.type === 'reference_image' || item.type === 'reference_video')) ||
+    (isR2V && !hasWan27InputContract && r2vImageUrls.length === 0 && !r2vVideoUrl) ||
+    availableSlots === 0
   // Check which options this model has (isSeedance/isSeedance2Model/isI2V/isR2V/supportsAudio declared above)
   const hasRatio = 'ratio' in modelOptions
   const hasDuration = 'duration' in modelOptions
@@ -1780,31 +1806,32 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         {availableSlots === 0 && !isSubmitting && (
           <p className="text-xs text-amber-500 mb-2 text-center">All slots in use — wait for a video to finish.</p>
         )}
+        {selectedModelId === 'seedance-2-5' && (
+          <div className="mb-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={generateDisabled}
+              onClick={() => void handleSubmit(undefined, true)}
+              className="w-full gap-1.5 rounded-xl lg:rounded-sm"
+            >
+              {isSubmitting ? (
+                <>
+                  <Spinner className="h-4 w-4" />
+                  Generating...
+                </>
+              ) : (
+                <>Preview 480p · {previewCreditCost} {previewCreditCost === 1 ? 'credit' : 'credits'}</>
+              )}
+            </Button>
+            <p className="mt-1 text-center text-[10px] text-muted-foreground/70">
+              A low-resolution look at this exact take. 1080p is a second charge if you keep it.
+            </p>
+          </div>
+        )}
         <Button
           type="submit"
-          disabled={
-            hiddenSelectedModel ||
-            isSubmitting ||
-            isImportingReference ||
-            promptLength === 0 ||
-            promptLength > maxPromptChars ||
-            negativePrompt.length > maxNegativeChars ||
-            isUploadingFirst ||
-            isUploadingLast ||
-            isUploadingI2v ||
-            isUploadingR2v ||
-            isUploadingR2vVideo ||
-            isUploadingWanMedia ||
-            isUploadingAudio ||
-            isUploadingGemini ||
-            isUploadingEditVideo ||
-            (isGoogleEdit && !geminiEditVideoUrl) ||
-            (isI2V && hasWan27InputContract && !hasWanI2vVisualAnchor(wanI2vMedia)) ||
-            (isI2V && !hasWan27InputContract && !i2vImageUrl) ||
-            (isR2V && hasWan27InputContract && !wanR2vMedia.some(item => item.type === 'reference_image' || item.type === 'reference_video')) ||
-            (isR2V && !hasWan27InputContract && r2vImageUrls.length === 0 && !r2vVideoUrl) ||
-            availableSlots === 0
-          }
+          disabled={generateDisabled}
           className="w-full gap-1.5 rounded-xl lg:rounded-sm"
         >
           {isSubmitting ? (

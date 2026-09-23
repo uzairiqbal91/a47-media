@@ -34,6 +34,21 @@ describe('normalizeVideoSubmission', () => {
     })
   })
 
+  it('forces a Seedance 2.5 preview to one 480p draft at the preview hold', () => {
+    const result = normalizeVideoSubmission({
+      prompt: 'A bottle on a bathroom shelf',
+      model: 'seedance-2-5',
+      options: { duration: 5, resolution: '720p', quantity: 2, ratio: '9:16' },
+    }, { pricingMode: 'manual', seedanceDraftPreview: true })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.resolution).toBe('480p')
+    expect(result.value.quantity).toBe(1)
+    expect(result.value.seedanceDraftRole).toBe('preview')
+    expect(result.value.perVideoCost).toBe(calculateSeedance25ReservationCredits(5, 'without-reference-video', 0, '480p'))
+    expect(result.value.providerOptions).not.toHaveProperty('draft')
+  })
+
   it('normalizes Seedance references and keeps runtime metadata out of stored options', () => {
     const result = normalize({
       prompt: 'Animate the source clip',

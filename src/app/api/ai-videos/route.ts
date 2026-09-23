@@ -221,7 +221,7 @@ export async function POST(req: NextRequest) {
 
   const raw = body as Record<string, unknown>
   const hasAutoField = 'autoPlan' in raw || 'autoInputs' in raw
-  const hasManualField = ['prompt', 'negativePrompt', 'model', 'options', 'parentVideoId'].some(key => key in raw)
+  const hasManualField = ['prompt', 'negativePrompt', 'model', 'options', 'parentVideoId', 'draftPreview'].some(key => key in raw)
   if (hasAutoField && hasManualField) {
     return NextResponse.json({ error: 'Auto and Manual fields cannot be combined' }, { status: 400 })
   }
@@ -286,12 +286,20 @@ export async function POST(req: NextRequest) {
 
   const negativePromptStr = (typeof negativePrompt === 'string' ? negativePrompt : undefined)
 
+  const draftPreview = raw.draftPreview === true
+  if (draftPreview && model !== 'seedance-2-5') {
+    return NextResponse.json({ error: 'Preview is only available for Seedance 2.5' }, { status: 400 })
+  }
+
   const normalizedResult = normalizeVideoSubmission({
     prompt,
     negativePrompt: negativePromptStr,
     model,
     options: safeOptions,
-  }, { pricingMode: autoEnvelope ? 'auto_conservative' : 'manual' })
+  }, {
+    pricingMode: autoEnvelope ? 'auto_conservative' : 'manual',
+    seedanceDraftPreview: draftPreview,
+  })
   if (!normalizedResult.ok) {
     if (autoEnvelope) return autoPlanStale()
     return NextResponse.json({ error: normalizedResult.message }, {
@@ -998,6 +1006,7 @@ export async function POST(req: NextRequest) {
       billing_policy_version: SEEDANCE_25_PRICING_POLICY_VERSION,
       usage_reconciliation_status: 'pending',
     }),
+    ...(submission.seedanceDraftRole === 'preview' && { seedance_draft_role: 'preview' }),
     ...(hasWan3VideoReference && {
       usage_reconciliation_status: 'pending' as const,
     }),
@@ -1098,10 +1107,14 @@ export async function POST(req: NextRequest) {
           // note where callbackUrl is built.
           let taskId: string
           if (isSeedance2Model) {
+            const storedSeedance = seedance2OptionsFromStored(providerOpts)
+            const seedanceSubmitOptions = submission.seedanceDraftRole === 'preview'
+              ? { ...storedSeedance, draft: true, resolution: '480p' }
+              : storedSeedance
             taskId = await submitSeedance2Job(
               modelConfig.modelId,
               withConstraintTail(prompt.trim()),
-              withSeedanceRuntimeOptions(seedance2OptionsFromStored(providerOpts), user.id, callbackUrl),
+              withSeedanceRuntimeOptions(seedanceSubmitOptions, user.id, callbackUrl),
               apiKey,
             )
           } else {

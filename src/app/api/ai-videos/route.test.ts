@@ -401,7 +401,7 @@ describe('POST /api/ai-videos Auto envelope', () => {
     expect(mockCreateServiceClient).toHaveBeenCalledOnce()
   })
 
-  it.each(['prompt', 'negativePrompt', 'model', 'options', 'parentVideoId'])(
+  it.each(['prompt', 'negativePrompt', 'model', 'options', 'parentVideoId', 'draftPreview'])(
     'rejects Auto mixed with the Manual %s field', async field => {
       const response = await POST(autoRequest({ ...envelope(), [field]: null }))
       expect(response.status).toBe(400)

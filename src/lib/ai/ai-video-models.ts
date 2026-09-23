@@ -1663,6 +1663,8 @@ export interface AiVideoGeneration {
   display_name?: string | null
   is_favorite?: boolean
   parent_video_id?: string | null
+  seedance_draft_role?: 'preview' | 'final' | null
+  seedance_draft_task_id?: string | null
   reupload_status?: 'pending' | 'uploading' | 'completed' | 'failed' | null
   /** Present only in the unified Creative archive. */
   sourceLabel?: string

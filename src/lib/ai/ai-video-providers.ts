@@ -104,6 +104,8 @@ export interface Seedance2Options {
   callbackUrl?: string
   references?: Seedance2Reference[]
   safetyIdentifier?: string  // hashed user ID
+  /** Seedance 2.5 only. Forces a 480p draft task. Never read this from stored options. */
+  draft?: boolean
 }
 
 const SEEDANCE2_REFERENCE_ROLES: readonly Seedance2ReferenceRole[] = [
@@ -234,9 +236,10 @@ export async function submitSeedance2Job(
     // this call is the backstop, not the only application. Idempotent: adaptive → adaptive.
     ratio: resolveStrictFrameRatio(modelId, options.ratio, references),
     duration: options.duration,
-    resolution: options.resolution,
+    resolution: options.draft ? '480p' : options.resolution,
     generate_audio: options.generate_audio,
     watermark: options.watermark,
+    ...(options.draft ? { draft: true } : {}),
     ...(options.callbackUrl && { callback_url: options.callbackUrl }),
     ...(options.safetyIdentifier && { safety_identifier: options.safetyIdentifier }),
   })
@@ -275,6 +278,74 @@ export async function submitSeedance2Job(
   }
 
   throw lastError ?? new Error('Seedance 2.0 submit failed after retries')
+}
+
+/**
+ * Promote a succeeded Seedance 2.5 draft to 1080p.
+ * BytePlus reuses the prompt, pictures, sound, length, and shape. Sending them again is an error.
+ * Resolution, watermark, callback, and the user id must be sent: omitted fields use the model
+ * default, not the draft's value. mp4 is the webpage-compatible output format.
+ */
+export function seedance25DraftFinalRequest(input: {
+  modelId: string
+  draftTaskId: string
+  callbackUrl?: string
+  safetyIdentifier?: string
+}): Record<string, unknown> {
+  return {
+    model: input.modelId,
+    content: [{ type: 'draft_task', draft_task: { id: input.draftTaskId } }],
+    resolution: '1080p',
+    watermark: false,
+    output_format: 'mp4',
+    ...(input.callbackUrl ? { callback_url: input.callbackUrl } : {}),
+    ...(input.safetyIdentifier ? { safety_identifier: input.safetyIdentifier } : {}),
+  }
+}
+
+export async function submitSeedance25DraftFinal(
+  modelId: string,
+  draftTaskId: string,
+  runtime: { callbackUrl?: string; safetyIdentifier?: string },
+  apiKeyOverride?: string,
+): Promise<string> {
+  const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+  if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
+  if (!draftTaskId) throw new Error('Seedance 2.5 draft promotion requires the preview task id')
+
+  const requestBody = JSON.stringify(seedance25DraftFinalRequest({
+    modelId,
+    draftTaskId,
+    callbackUrl: runtime.callbackUrl,
+    safetyIdentifier: runtime.safetyIdentifier,
+  }))
+
+  let lastError: Error | null = null
+  for (let attempt = 0; attempt <= SUBMIT_MAX_RETRIES; attempt++) {
+    if (attempt > 0) {
+      const delay = SUBMIT_BASE_DELAY_MS * Math.pow(2, attempt - 1)
+      console.warn(`[seedance2] draft final retry ${attempt}/${SUBMIT_MAX_RETRIES} after ${delay}ms base delay`)
+      await sleepWithJitter(delay)
+    }
+    const res = await fetch(`${ARK_BASE}/contents/generations/tasks`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: requestBody,
+      signal: AbortSignal.timeout(30_000),
+    })
+    if (res.ok) {
+      const data = await res.json()
+      if (!data.id) throw new Error('Seedance 2.5 draft final: no task id in response')
+      return data.id
+    }
+    const body = await res.text().catch(() => '')
+    lastError = new Error(`Seedance 2.5 draft final failed: ${res.status} ${body.slice(0, 200)}`)
+    if (!isRetryableStatus(res.status)) throw lastError
+  }
+  throw lastError ?? new Error('Seedance 2.5 draft final failed after retries')
 }
 
 // Retry config for transient failures (429 rate-limit, 5xx server errors)

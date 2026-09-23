@@ -1,4 +1,9 @@
-import { calculateSeedance25FinalCredits, type Seedance25InputTier } from '@/lib/ai/seedance-2-5-pricing'
+import {
+  calculateSeedance25FinalCredits,
+  seedance25ResolutionForPolicy,
+  type Seedance25BillableResolution,
+  type Seedance25InputTier,
+} from '@/lib/ai/seedance-2-5-pricing'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 export type Seedance25ReconciliationStatus =
@@ -17,9 +22,10 @@ export function decideSeedance25Reconciliation(
   reservedCredits: number,
   totalTokens: number | undefined,
   tier: Seedance25InputTier,
+  resolution: Seedance25BillableResolution = '720p',
 ): Seedance25ReconciliationDecision {
   if (totalTokens === undefined) return { status: 'missing-usage' }
-  const finalCredits = calculateSeedance25FinalCredits(totalTokens, tier)
+  const finalCredits = calculateSeedance25FinalCredits(totalTokens, tier, resolution)
   if (finalCredits === null) return { status: 'missing-usage' }
   if (finalCredits < reservedCredits) {
     return {
@@ -38,6 +44,7 @@ type Seedance25BillingRow = {
   model: string
   credit_cost: number
   billing_input_tier?: string | null
+  billing_policy_version?: string | null
 }
 
 function isSeedance25Tier(value: unknown): value is Seedance25InputTier {
@@ -55,7 +62,12 @@ export async function reconcileSeedance25Completion(
     return 'retryable-error'
   }
 
-  const decision = decideSeedance25Reconciliation(row.credit_cost, totalTokens, row.billing_input_tier)
+  const decision = decideSeedance25Reconciliation(
+    row.credit_cost,
+    totalTokens,
+    row.billing_input_tier,
+    seedance25ResolutionForPolicy(row.billing_policy_version),
+  )
   if (decision.status === 'missing-usage') {
     await client.from('ai_video_generations').update({ usage_reconciliation_status: 'missing-usage' }).eq('id', row.id)
     return decision.status

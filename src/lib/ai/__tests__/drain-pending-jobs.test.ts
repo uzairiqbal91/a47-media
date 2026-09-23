@@ -8,10 +8,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-const { submitKlingJob, submitSeedanceJob, submitSeedance2Job, submitWanJob, refundVideoCredits, attemptModerationFallback, withSeedanceRuntimeOptions } = vi.hoisted(() => ({
+const { submitKlingJob, submitSeedanceJob, submitSeedance2Job, submitSeedance25DraftFinal, submitWanJob, refundVideoCredits, attemptModerationFallback, withSeedanceRuntimeOptions } = vi.hoisted(() => ({
   submitKlingJob: vi.fn<(...args: unknown[]) => Promise<string>>(),
   submitSeedanceJob: vi.fn(),
   submitSeedance2Job: vi.fn(),
+  submitSeedance25DraftFinal: vi.fn<(...args: unknown[]) => Promise<string>>(),
   submitWanJob: vi.fn(),
   refundVideoCredits: vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true),
   attemptModerationFallback: vi.fn<typeof import('@/lib/ai/moderation-fallback').attemptModerationFallback>(),
@@ -28,7 +29,7 @@ vi.mock('@/lib/ai/kling-video-provider', async (importOriginal) => {
 })
 vi.mock('@/lib/ai/ai-video-providers', async (importOriginal) => {
   const real = await importOriginal<typeof import('@/lib/ai/ai-video-providers')>()
-  return { ...real, submitSeedanceJob, submitSeedance2Job, withSeedanceRuntimeOptions }
+  return { ...real, submitSeedanceJob, submitSeedance2Job, submitSeedance25DraftFinal, withSeedanceRuntimeOptions }
 })
 vi.mock('@/lib/ai/dashscope-video-provider', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ai/dashscope-video-provider')>()),
@@ -144,6 +145,7 @@ beforeEach(async () => {
   submitKlingJob.mockReset().mockResolvedValue('kling-task-1')
   submitSeedanceJob.mockReset()
   submitSeedance2Job.mockReset()
+  submitSeedance25DraftFinal.mockReset()
   submitWanJob.mockReset()
   refundVideoCredits.mockClear()
   const real = await vi.importActual<typeof import('@/lib/ai/moderation-fallback')>('@/lib/ai/moderation-fallback')
@@ -200,6 +202,52 @@ describe('drainPendingJobs — provider-scoped admission (KTD1)', () => {
     })
     expect(row.options).not.toHaveProperty('safetyIdentifier')
     expect(row.options).not.toHaveProperty('callbackUrl')
+  })
+
+  it('sends a Seedance 2.5 preview as a 480p draft and does not hop models on a face block', async () => {
+    submitSeedance2Job.mockRejectedValueOnce(new Error('InputImageSensitiveContentDetected.PrivacyInformation'))
+    const row = {
+      ...seedanceRow('preview-1'),
+      model: 'seedance-2-5',
+      seedance_draft_role: 'preview',
+      media_request_id: 'request-1',
+      options: { duration: 5, resolution: '720p', references: [{ url: 'https://example.test/frame.png', role: 'first_frame' }] },
+    }
+    const { client, updates } = makeClient({
+      pending: [row],
+      receipt: { id: 'request-1', publisher_id: row.publisher_id, settings: { routingMode: 'manual' } },
+    })
+
+    const result = await drainPendingJobs(client)
+
+    expect(submitSeedance2Job.mock.calls[0][2]).toMatchObject({ draft: true, resolution: '480p' })
+    expect(attemptModerationFallback).not.toHaveBeenCalled()
+    expect(result).toEqual({ submitted: 0, failed: 1, skipped: 0 })
+    expect(updates.map(update => update.payload.status)).toEqual(['processing', 'failed'])
+    expect(refundVideoCredits).toHaveBeenCalledOnce()
+  })
+
+  it('promotes a draft final with only the preview task id', async () => {
+    submitSeedance25DraftFinal.mockResolvedValue('final-task-1')
+    const row = {
+      ...seedanceRow('final-1'),
+      model: 'seedance-2-5',
+      prompt: 'do not send this prompt',
+      seedance_draft_role: 'final',
+      seedance_draft_task_id: 'cgt-preview-1',
+      options: { duration: 5, resolution: '1080p', ratio: '16:9', references: [{ url: 'https://example.test/frame.png', role: 'first_frame' }] },
+    }
+    const { client } = makeClient({ pending: [row] })
+
+    await drainPendingJobs(client)
+
+    expect(submitSeedance2Job).not.toHaveBeenCalled()
+    expect(submitSeedance25DraftFinal).toHaveBeenCalledWith(
+      'dreamina-seedance-2-5-260628',
+      'cgt-preview-1',
+      expect.objectContaining({ safetyIdentifier: '123e4567e89b12d3a456426614174000' }),
+      'bp-key',
+    )
   })
 
   it('does not submit a Kling row when Kling is at its cap, even with BytePlus idle', async () => {

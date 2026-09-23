@@ -27,6 +27,8 @@ import {
 } from "@/components/shared/PreviewDialogShell";
 import { ProviderMark } from "@/components/shared/ProviderMark";
 import { videoModelDisplay } from "@/lib/ai/ai-video-models";
+import { calculateSeedance25ReservationCredits } from "@/lib/ai/seedance-2-5-pricing";
+import { referenceVideoSeconds, seedanceChargedSeconds, seedanceDraftPromoteOpen } from "@/lib/ai/seedance-draft";
 import { categorizeVideoError } from "@/lib/ai/video-error-categories";
 import type { MediaLibraryItem } from "@/lib/media-library/types";
 import { cn } from "@/lib/utils";
@@ -48,6 +50,7 @@ export type VideoPreviewDialogProps = {
   onDelete: (item: VideoPreviewItem) => Promise<void>;
   onCancel: (item: VideoPreviewItem) => Promise<void>;
   onPrefill: (item: VideoPreviewItem) => void | Promise<void>;
+  onPromoted?: (videoId: string) => void | Promise<void>;
   onCloseAutoFocus?: PreviewDialogShellProps["onCloseAutoFocus"];
 };
 
@@ -243,6 +246,7 @@ export function VideoPreviewDialog({
   onDelete,
   onCancel,
   onPrefill,
+  onPromoted,
   onCloseAutoFocus,
 }: VideoPreviewDialogProps) {
   const [editing, setEditing] = useState(false);
@@ -253,6 +257,7 @@ export function VideoPreviewDialog({
   const [copied, setCopied] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [prefilling, setPrefilling] = useState(false);
+  const [promoting, setPromoting] = useState(false);
   const [elapsed, setElapsed] = useState("");
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savingTitleRef = useRef(false);
@@ -268,6 +273,7 @@ export function VideoPreviewDialog({
     setCopied(false);
     setCancelling(false);
     setPrefilling(false);
+    setPromoting(false);
     prefillingRef.current = false;
     if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
   }, [item.isFavorite, item.key, item.title]);
@@ -395,6 +401,38 @@ export function VideoPreviewDialog({
       setPrefilling(false);
     }
   };
+
+  const promoteCredits = (() => {
+    const options = item.videoOptions ?? {}
+    const duration = seedanceChargedSeconds(item.durationSeconds, options)
+    const tier = referenceVideoSeconds(options) > 0 ? 'with-reference-video' : 'without-reference-video'
+    return calculateSeedance25ReservationCredits(duration, tier, referenceVideoSeconds(options), '1080p')
+  })()
+  const canPromote = item.model === 'seedance-2-5'
+    && item.seedanceDraftRole === 'preview'
+    && item.status === 'completed'
+    && Boolean(item.mediaUrl)
+    && seedanceDraftPromoteOpen(item.createdAt)
+
+  const promote = async () => {
+    if (promoting) return
+    setPromoting(true)
+    setActionError(null)
+    try {
+      const res = await fetch(`/api/ai-videos/${item.id}/promote`, { method: 'POST' })
+      const body = await res.json().catch(() => ({})) as { error?: string; id?: string; already?: boolean }
+      if (!res.ok) {
+        setActionError(body.error || 'Could not start the 1080p video.')
+        return
+      }
+      if (body.already) setActionError('This take is already being made at 1080p.')
+      if (typeof body.id === 'string') await onPromoted?.(body.id)
+    } catch {
+      setActionError('Could not start the 1080p video.')
+    } finally {
+      setPromoting(false)
+    }
+  }
 
   const deleteVideo = async () => {
     setActionError(null);
@@ -535,8 +573,24 @@ export function VideoPreviewDialog({
           variant="default"
         />
       )}
-      {completed && (
+      {canPromote && (
         <div className={cn(item.mediaUrl && "mt-2")}>
+          <PreviewActionButton
+            action={{
+              label: promoting ? "Starting 1080p…" : `Make this 1080p · ${promoteCredits} credits`,
+              icon: WandSparkles,
+              onSelect: () => void promote(),
+              disabled: promoting,
+            }}
+            variant="default"
+          />
+          <p className="mt-1 text-center text-[10px] text-muted-foreground">
+            Same take, higher quality. The preview stays.
+          </p>
+        </div>
+      )}
+      {completed && (
+        <div className={cn((item.mediaUrl || canPromote) && "mt-2")}>
           <PreviewActionButton
             action={{
               label: "Refine video",

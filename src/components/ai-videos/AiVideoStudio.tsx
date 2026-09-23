@@ -26,6 +26,8 @@ export interface SubmitFormData {
   negativePrompt?: string
   model: string
   options: Record<string, unknown>
+  /** Seedance 2.5 only. The server forces one 480p draft. */
+  draftPreview?: boolean
 }
 
 interface SubmitMetadata {
@@ -507,6 +509,17 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
       onPrefill={handlePreviewPrefill}
       onUpdateMetadata={handleUpdateMetadata}
       onCreate={() => { setIsCreateOpen(true); setTimeout(() => formRef.current?.focusPrompt(), 0) }}
+      onPromoted={async (videoId) => {
+        const res = await fetch(`/api/ai-videos/${videoId}`)
+        if (!res.ok) return
+        const row = await res.json() as AiVideoGeneration
+        if (!row?.id) return
+        setVideos(prev => {
+          if (!prev.some(video => video.id === row.id)) setTotalVideoCount(count => count + 1)
+          return [row, ...prev.filter(video => video.id !== row.id)]
+        })
+        pollJob(row.id)
+      }}
       hasMore={hasMore}
       isLoadingMore={isLoadingMore}
       onLoadMore={handleLoadMore}

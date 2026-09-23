@@ -52,6 +52,8 @@ export interface NormalizedVideoSubmission {
   totalCost: number
   estimateKind: 'exact' | 'maximum_hold' | 'provider_reconciled'
   seedance25Tier?: Seedance25InputTier
+  /** Server-owned. Set only when this request is a Seedance 2.5 480p draft. */
+  seedanceDraftRole?: 'preview'
 }
 
 export type VideoNormalizationErrorCode =
@@ -70,6 +72,8 @@ export type VideoNormalizationResult =
 
 export interface VideoNormalizationContext {
   pricingMode: 'manual' | 'auto_conservative'
+  /** Seedance 2.5 only. Forces one 480p draft and the cheaper token hold. */
+  seedanceDraftPreview?: boolean
 }
 
 const seedance2Roles: readonly Seedance2ReferenceRole[] = [
@@ -188,7 +192,10 @@ export function normalizeVideoSubmission(
   const referencesResult = isSeedance2Model ? normalizeSeedanceReferences(options) : []
   if (!Array.isArray(referencesResult)) return referencesResult
   const references = referencesResult
-  const resolution = resolveModelResolution(model, options.resolution)
+  const seedanceDraftPreview = context.seedanceDraftPreview === true && model === 'seedance-2-5'
+  const resolution = seedanceDraftPreview
+    ? '480p'
+    : resolveModelResolution(model, options.resolution)
   if (!resolution) return invalid('invalid_resolution', `Resolution must be one of: ${getModelResolutionChoices(model).join(', ')}`)
 
   const isKlingMotion = 'motionControl' in modelConfig && modelConfig.motionControl === true
@@ -202,7 +209,9 @@ export function normalizeVideoSubmission(
       ? -1
       : Math.min(Math.max(Math.round(rawDuration), min), max)
   const maxQuantity = (modelConfig.options as Record<string, { max?: number }>).quantity?.max ?? 2
-  const quantity = Math.min(Math.max(Number(options.quantity ?? 1), 1), maxQuantity)
+  const quantity = seedanceDraftPreview
+    ? 1
+    : Math.min(Math.max(Number(options.quantity ?? 1), 1), maxQuantity)
   const generateAudio = typeof options.generateAudio === 'boolean' ? options.generateAudio
     : typeof options.generate_audio === 'boolean' ? options.generate_audio
       : (getModelAudioDefault(model) ?? true)
@@ -316,7 +325,12 @@ export function normalizeVideoSubmission(
   const holdSeconds = references.some(ref => ref.role === 'reference_video')
     ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : referenceVideoDuration
   const perVideoCost = seedance25Tier
-    ? calculateSeedance25ReservationCredits(billableDuration, seedance25Tier, context.pricingMode === 'auto_conservative' && seedance25Tier === 'with-reference-video' ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : referenceVideoDuration)
+    ? calculateSeedance25ReservationCredits(
+      billableDuration,
+      seedance25Tier,
+      context.pricingMode === 'auto_conservative' && seedance25Tier === 'with-reference-video' ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : referenceVideoDuration,
+      seedanceDraftPreview ? '480p' : '720p',
+    )
     : calculateVideoCreditCost(model, billableDuration, resolution, holdSeconds)
   const estimateKind: NormalizedVideoSubmission['estimateKind'] = model === 'seedance-2-5'
     ? 'provider_reconciled' : (duration === -1 || isKlingMotion ? 'maximum_hold' : 'exact')
@@ -324,5 +338,6 @@ export function normalizeVideoSubmission(
     prompt, ...(draft.negativePrompt !== undefined && { negativePrompt: draft.negativePrompt }), model, provider: modelConfig.provider,
     duration, resolution, quantity, providerOptions, referencedUploads, perVideoCost, totalCost: perVideoCost * quantity,
     estimateKind, ...(seedance25Tier && { seedance25Tier }),
+    ...(seedanceDraftPreview && { seedanceDraftRole: 'preview' as const }),
   } }
 }

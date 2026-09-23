@@ -15,7 +15,7 @@
  */
 
 import { SupabaseClient } from '@supabase/supabase-js'
-import { seedance2OptionsFromStored, submitSeedanceJob, submitSeedance2Job, withSeedanceRuntimeOptions, type SeedanceOptions } from '@/lib/ai/ai-video-providers'
+import { seedance2OptionsFromStored, submitSeedanceJob, submitSeedance2Job, submitSeedance25DraftFinal, withSeedanceRuntimeOptions, type SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { withConstraintTail } from '@/lib/ai/seedance-prompt-kit'
 import { isModelReadyForSubmission, isSeedance2, isValidModelId, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { submitWanJob, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
@@ -131,7 +131,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
   // slots is skipped below and stays pending for the next cycle.
   const { data: pendingRows, error } = await client
     .from('ai_video_generations')
-    .select('id, publisher_id, media_request_id, prompt, negative_prompt, model, provider, options, credit_cost, fallback_stage')
+    .select('id, publisher_id, media_request_id, prompt, negative_prompt, model, provider, options, credit_cost, fallback_stage, seedance_draft_role, seedance_draft_task_id')
     .eq('status', 'pending')
     .is('external_task_id', null)
     .order('created_at', { ascending: true })
@@ -211,6 +211,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         }
       }
 
+      const draftRole = (row as { seedance_draft_role?: string | null }).seedance_draft_role
       try {
         let taskId: string
         if (isSeedance2(row.model)) {
@@ -218,16 +219,32 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           if (!modelConfig) {
             throw new Error(`Unknown Seedance 2.0 model slug: ${row.model}`)
           }
-          taskId = await submitSeedance2Job(
-            modelConfig.modelId,
-            withConstraintTail(row.prompt),
-            withSeedanceRuntimeOptions(
-              seedance2OptionsFromStored(opts),
-              row.publisher_id,
-              typeof opts.callbackUrl === 'string' ? opts.callbackUrl : undefined,
-            ),
-            apiKey,
-          )
+          const callbackUrl = typeof opts.callbackUrl === 'string' ? opts.callbackUrl : undefined
+          if (draftRole === 'final') {
+            const draftTaskId = (row as { seedance_draft_task_id?: string | null }).seedance_draft_task_id
+            if (!draftTaskId) throw new Error('Seedance 2.5 draft final is missing its preview task id')
+            taskId = await submitSeedance25DraftFinal(
+              modelConfig.modelId,
+              draftTaskId,
+              {
+                callbackUrl,
+                safetyIdentifier: row.publisher_id.replace(/-/g, '').slice(0, 64),
+              },
+              apiKey,
+            )
+          } else {
+            const stored = seedance2OptionsFromStored(opts)
+            taskId = await submitSeedance2Job(
+              modelConfig.modelId,
+              withConstraintTail(row.prompt),
+              withSeedanceRuntimeOptions(
+                draftRole === 'preview' ? { ...stored, draft: true, resolution: '480p' } : stored,
+                row.publisher_id,
+                callbackUrl,
+              ),
+              apiKey,
+            )
+          }
         } else {
           const seedanceOpts = { ratio: '16:9', duration: 5, resolution: '720p', generate_audio: true, watermark: false, ...opts } as SeedanceOptions
           taskId = await submitSeedanceJob(row.prompt, seedanceOpts, row.negative_prompt, apiKey)
@@ -254,9 +271,14 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           result.skipped++
           console.warn(`[drain] 429 for job ${row.id} on account ${accountIndex}`)
           continue
-        } else if (await attemptModerationFallback(client, row as unknown as FallbackRow, message)) {
+        } else if (
+          draftRole !== 'preview'
+          && draftRole !== 'final'
+          && await attemptModerationFallback(client, row as unknown as FallbackRow, message)
+        ) {
           // Seedance real-person block → re-routed to the next model (HappyHorse), status back to
           // pending, charge kept. The next drain cycle resubmits it; do NOT fail/refund here.
+          // Draft previews and 1080p finals stay on Seedance: another model cannot keep the take.
           result.skipped++
           console.log(`[drain] moderation fallback re-routed job ${row.id} (was ${row.model})`)
           continue

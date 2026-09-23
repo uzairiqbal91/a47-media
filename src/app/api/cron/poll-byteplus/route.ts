@@ -54,7 +54,7 @@ export async function GET(request: NextRequest) {
   const { data: rows } = hasProcessing
     ? await client
       .from('ai_video_generations')
-      .select('id, publisher_id, model, provider, status, external_task_id, account_index, credit_cost, client_workspace_id, options, billing_input_tier')
+      .select('id, publisher_id, model, provider, status, external_task_id, account_index, credit_cost, client_workspace_id, options, billing_input_tier, billing_policy_version')
       .eq('provider', 'byteplus')
       .eq('status', 'processing')
       .not('external_task_id', 'is', null)
@@ -116,7 +116,7 @@ export async function GET(request: NextRequest) {
   const { data: settlementRows } = hasSettlement
     ? await client
       .from('ai_video_generations')
-      .select('id, publisher_id, model, external_task_id, account_index, credit_cost, billing_input_tier')
+      .select('id, publisher_id, model, external_task_id, account_index, credit_cost, billing_input_tier, billing_policy_version')
       .eq('model', 'seedance-2-5')
       .eq('status', 'completed')
       .in('usage_reconciliation_status', ['pending', 'missing-usage', 'retryable-error'])
