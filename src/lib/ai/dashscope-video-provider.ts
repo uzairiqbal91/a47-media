@@ -11,6 +11,7 @@
 import { AI_VIDEO_MODELS } from './ai-video-models'
 import { parseWan27Media, type WanI2vMedia, type WanR2vMedia } from './wan-video-inputs'
 import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
+import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 
 const DASHSCOPE_BASE = 'https://dashscope-intl.aliyuncs.com/api/v1'
 
@@ -194,6 +195,22 @@ export function buildWanOptions(opts: Record<string, unknown>): WanOptions {
   }
 }
 
+async function signWanInputForVendor(input: WanInput): Promise<WanInput> {
+  if ('media' in input) {
+    return {
+      ...input,
+      media: await Promise.all(input.media.map(async (item) => ({
+        ...item,
+        url: await studioUrlForVendorFetch(item.url),
+      }))),
+    }
+  }
+  if (input.audio_url) {
+    return { ...input, audio_url: await studioUrlForVendorFetch(input.audio_url) }
+  }
+  return input
+}
+
 // ============================================================
 // Submit
 // ============================================================
@@ -214,10 +231,11 @@ export async function submitWanJob(
   // key there is a 400. Seedance and Kling already pass `modelConfig.modelId` at their call
   // sites; deriving it here fixes both DashScope callers (submit route + drain queue) at once.
   const wireModel = AI_VIDEO_MODELS[model as keyof typeof AI_VIDEO_MODELS]?.modelId ?? model
+  const signedInput = await signWanInputForVendor(input)
 
   const requestBody: Record<string, unknown> = {
     model: wireModel,
-    input,
+    input: signedInput,
     parameters: {
       duration: options.duration,
       resolution: options.resolution,

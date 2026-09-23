@@ -26,6 +26,7 @@
 
 import { foldNegativeIntoPrompt } from '@/lib/ai/seedance-prompt-kit'
 import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
+import { studioUrlForVendorFetch, studioUrlForVendorFetchOptional } from '@/lib/storage/studio-signed-playback'
 
 // Both api.klingai.com and api-singapore.klingai.com accept the same key (verified live
 // 2026-07-30); singapore is the documented example host and the closer region.
@@ -86,6 +87,19 @@ export function klingSubmitOptionsFromStored(
     motionImageUrl: typeof stored.motionImageUrl === 'string' && stored.motionImageUrl ? stored.motionImageUrl : undefined,
     characterOrientation: stored.characterOrientation === 'image' || stored.characterOrientation === 'video'
       ? stored.characterOrientation : undefined,
+  }
+}
+
+export async function signKlingSubmitMedia(options: KlingSubmitOptions): Promise<KlingSubmitOptions> {
+  return {
+    ...options,
+    firstFrameUrl: await studioUrlForVendorFetchOptional(options.firstFrameUrl),
+    lastFrameUrl: await studioUrlForVendorFetchOptional(options.lastFrameUrl),
+    referenceImageUrls: options.referenceImageUrls
+      ? await Promise.all(options.referenceImageUrls.map((url) => studioUrlForVendorFetch(url)))
+      : undefined,
+    motionVideoUrl: await studioUrlForVendorFetchOptional(options.motionVideoUrl),
+    motionImageUrl: await studioUrlForVendorFetchOptional(options.motionImageUrl),
   }
 }
 
@@ -325,7 +339,7 @@ export async function submitKlingJob(
 ): Promise<string> {
   assertLiveVendorCallsAllowed('kling')
   const apiKey = getApiKey()
-  const { path, body } = buildKlingRequest(modelId, prompt, options, negativePrompt)
+  const { path, body } = buildKlingRequest(modelId, prompt, await signKlingSubmitMedia(options), negativePrompt)
   const requestBody = JSON.stringify(body)
 
   let lastError: KlingApiError | null = null

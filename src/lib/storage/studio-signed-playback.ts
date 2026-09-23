@@ -103,6 +103,54 @@ export function studioPublicObjectUrl(bucket: string, path: string): string {
   return `${base}/storage/v1/object/public/${bucket}/${path}`
 }
 
+function isStudioBucket(bucket: string | null): bucket is typeof AI_VIDEO_BUCKET | typeof AI_IMAGE_BUCKET {
+  return bucket === AI_VIDEO_BUCKET || bucket === AI_IMAGE_BUCKET
+}
+
+/** Persist this — never a `token=`. CDN / public / non-Studio URLs are unchanged. */
+export function studioDurablePointer(url: string): string {
+  const { bucket, path } = parseSupabaseVideoUrl(url)
+  if (!isStudioBucket(bucket) || !path || path === url) return url
+  try {
+    const parsed = new URL(url)
+    const isSigned = parsed.pathname.includes('/object/sign/') || parsed.searchParams.has('token')
+    if (!isSigned) return url
+  } catch {
+    return url
+  }
+  return studioPublicObjectUrl(bucket, path)
+}
+
+export function studioDurableValue<T>(value: T): T {
+  if (typeof value === 'string') return studioDurablePointer(value) as T
+  if (Array.isArray(value)) return value.map((item) => studioDurableValue(item)) as T
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = studioDurableValue(nested)
+    }
+    return out as T
+  }
+  return value
+}
+
+/**
+ * Mint a 1h signed URL for a Studio object at vendor submit. Pass through CDN / other buckets.
+ * Fail closed if the object is in a Studio bucket and signing fails.
+ */
+export async function studioUrlForVendorFetch(url: string): Promise<string> {
+  const { bucket, path } = parseSupabaseVideoUrl(url)
+  if (!isStudioBucket(bucket) || !path || path === url) return url
+  if (process.env.STUDIO_SIGNED_PLAYBACK === '0') return studioPublicObjectUrl(bucket, path)
+  const { createServiceClient } = await import('@/lib/supabase/service')
+  return studioSignedResponseUrl(await createServiceClient(), bucket, path, VIDEO_SIGNED_TTL_SECONDS)
+}
+
+export async function studioUrlForVendorFetchOptional(url: string | undefined): Promise<string | undefined> {
+  if (!url) return url
+  return studioUrlForVendorFetch(url)
+}
+
 /** Signed URL for a new Studio HTTP response. Fail closed unless playback is rolled back. */
 export async function studioSignedResponseUrl(
   service: SupabaseClient,

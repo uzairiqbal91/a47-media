@@ -8,7 +8,7 @@ import { submitWanJob, getDashScopeUserMessage, buildWanInput, buildWanOptions }
 import { generateGeminiVideo, reconcileGeminiCredit } from '@/lib/ai/gemini-video-provider'
 import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { deleteVideoFromStorage } from '@/lib/storage/upload-video'
-import { withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
+import { studioDurableValue, withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
 import { AI_VIDEO_MODELS, isValidModelId, isHiddenVideoModel, HIDDEN_VIDEO_MODEL_UNAVAILABLE, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, getModelResolutionChoices, isModelReadyForSubmission, klingMotionCapSeconds, resolveModelResolution, resolveModelImageUrl, validateVideoModelMediaShape, resolveStrictFrameRatio, WAN3_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
@@ -997,7 +997,7 @@ export async function POST(req: NextRequest) {
     negative_prompt: negativePromptStr?.trim() || null,
     model,
     provider: executionProvider,
-    options: providerOpts,
+    options: studioDurableValue(providerOpts),
     status: 'pending' as const,
     credit_cost: perVideoCost,
     media_request_id: mediaRequest.id,
@@ -1198,7 +1198,7 @@ export async function POST(req: NextRequest) {
                 status: 'processing',
                 processing_started_at: new Date().toISOString(),
                 error_message: 'FAL submission outcome is uncertain; automatic resubmission disabled',
-                options: { ...providerOpts, falSubmissionIndeterminate: true },
+                options: studioDurableValue({ ...providerOpts, falSubmissionIndeterminate: true }),
               })
               .eq('id', rowId)
             return

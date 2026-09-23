@@ -54,6 +54,7 @@ import { verifyContentOutputWorkspace } from '@/lib/social/verify-ownership'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { assertPublishAllowed, PublishBlockedError } from '@/lib/compliance/publish-guard'
 import { createPost } from '@/lib/social/postforme-client'
+import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
 import { recordPublishRefusal } from '@/lib/content/publish-refusals'
 import {
   preparePublish,
@@ -538,6 +539,18 @@ describe('the submission', () => {
     // Never scheduled provider-side — the routine sweeps its own slot times, which is what keeps
     // "pausing the routine stops publishing" true.
     expect(params.scheduled_at).toBeUndefined()
+  })
+
+  it('refuses with media_error when Studio signing fails, before createPost', async () => {
+    vi.mocked(prepareMediaForPostForMe).mockRejectedValueOnce(new Error('Failed to sign media URL for posting'))
+    const { client } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('media_error')
+    expect(createPost).not.toHaveBeenCalled()
   })
 
   it('sends placement reels for a video output, and honours an explicit override', async () => {

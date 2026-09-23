@@ -9,6 +9,7 @@
 import { AI_VIDEO_MODELS, isSeedance2, resolveStrictFrameRatio } from '@/lib/ai/ai-video-models'
 import { parseSeedance25TotalTokens, type Seedance25InputTier } from '@/lib/ai/seedance-2-5-pricing'
 import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
+import { studioUrlForVendorFetch, studioUrlForVendorFetchOptional } from '@/lib/storage/studio-signed-playback'
 
 // ============================================================
 // SSRF Protection — allowlist of trusted video CDN hostnames
@@ -223,7 +224,10 @@ export async function submitSeedance2Job(
   const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
 
-  const references = options.references ?? []
+  const references = await Promise.all((options.references ?? []).map(async (ref) => ({
+    ...ref,
+    url: await studioUrlForVendorFetch(ref.url),
+  })))
   const content = buildSeedance2Content(prompt, references)
 
   const requestBody = JSON.stringify({
@@ -375,15 +379,19 @@ export async function submitSeedanceJob(
   // Build content array — images before text (BytePlus convention)
   const content: { type: string; text?: string; image_url?: { url: string }; role?: string }[] = []
 
+  const referenceImageUrl = await studioUrlForVendorFetchOptional(options.referenceImageUrl)
+  const firstFrameUrl = await studioUrlForVendorFetchOptional(options.firstFrameUrl)
+  const lastFrameUrl = await studioUrlForVendorFetchOptional(options.lastFrameUrl)
+
   // Reference image — no role field (influences style/subject without constraining frames)
-  if (options.referenceImageUrl) {
-    content.push({ type: 'image_url', image_url: { url: options.referenceImageUrl } })
+  if (referenceImageUrl) {
+    content.push({ type: 'image_url', image_url: { url: referenceImageUrl } })
   }
-  if (options.firstFrameUrl) {
-    content.push({ type: 'image_url', image_url: { url: options.firstFrameUrl }, role: 'first_frame' })
+  if (firstFrameUrl) {
+    content.push({ type: 'image_url', image_url: { url: firstFrameUrl }, role: 'first_frame' })
   }
-  if (options.lastFrameUrl) {
-    content.push({ type: 'image_url', image_url: { url: options.lastFrameUrl }, role: 'last_frame' })
+  if (lastFrameUrl) {
+    content.push({ type: 'image_url', image_url: { url: lastFrameUrl }, role: 'last_frame' })
   }
   content.push({
     type: 'text',

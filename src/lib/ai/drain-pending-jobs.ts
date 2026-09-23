@@ -27,6 +27,7 @@ import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { countActiveByProvider, getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { hasGoogleNonterminalJobs, hasPendingUnsubmittedJobs } from '@/lib/ai/video-generation-idle'
+import { studioDurableValue } from '@/lib/storage/studio-signed-playback'
 
 export interface DrainResult {
   submitted: number
@@ -435,7 +436,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
             .update({
               status: 'processing',
               error_message: 'FAL submission outcome is uncertain; automatic resubmission disabled',
-              options: { ...opts, falSubmissionIndeterminate: true },
+              options: studioDurableValue({ ...opts, falSubmissionIndeterminate: true }),
             })
             .eq('id', row.id)
           remaining.set(rowProvider, 0)

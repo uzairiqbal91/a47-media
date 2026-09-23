@@ -62,6 +62,9 @@ vi.mock('@/lib/supabase/server', () => ({
   })),
   createServiceClient: mocks.createServiceClient,
 }))
+vi.mock('@/lib/supabase/service', () => ({
+  createServiceClient: mocks.createServiceClient,
+}))
 vi.mock('@/lib/ai/seedream', () => ({
   isSeedreamConfigured: mocks.isSeedreamConfigured,
   generateSingleImage: mocks.generateSingleImage,
@@ -436,7 +439,10 @@ describe('POST /api/ai-images paid reference loading', () => {
     }))
 
     expect(response.status).toBe(200)
-    expect(fetchMock).toHaveBeenCalledWith(ownReference, { redirect: 'error' })
+    expect(fetchMock).toHaveBeenCalledWith(
+      `https://signed.test/${USER_ID}/reference.png`,
+      { redirect: 'error' },
+    )
     expect(mocks.generateGptImage).not.toHaveBeenCalled()
     expect(await response.json()).toEqual({
       images: [{

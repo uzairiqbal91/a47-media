@@ -39,7 +39,7 @@ import { isSeedreamConfigured, generateSingleImage, downloadAndReupload } from '
 import { generateGptImage } from '@/lib/ai/gpt-image'
 import { callGeminiImageGen } from '@/lib/ai/gemini-image'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
-import { IMAGE_SIGNED_TTL_SECONDS, studioSignedResponseUrl, withStudioImagePlayback } from '@/lib/storage/studio-signed-playback'
+import { IMAGE_SIGNED_TTL_SECONDS, studioDurablePointer, studioSignedResponseUrl, studioUrlForVendorFetch, withStudioImagePlayback } from '@/lib/storage/studio-signed-playback'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { mergeAiImageMetadata, type AiImageMetadataRow } from '@/lib/ai/ai-image-metadata'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
@@ -371,7 +371,7 @@ export async function POST(request: NextRequest) {
       model: imageModel,
       quality: isGpt ? quality : null,
       status: 'pending' as const,
-      reference_image_url: refUrls.length > 0 ? JSON.stringify(refUrls) : null,
+      reference_image_url: refUrls.length > 0 ? JSON.stringify(refUrls.map(studioDurablePointer)) : null,
       media_request_id: mediaRequest.id,
     }))
 
@@ -421,7 +421,7 @@ export async function POST(request: NextRequest) {
       try {
         sharedRefBase64s = await Promise.all(
           refUrls.map(async (url) => {
-            const res = await fetch(url, { redirect: 'error' })
+            const res = await fetch(await studioUrlForVendorFetch(url), { redirect: 'error' })
             if (!res.ok) throw new Error(`Failed to download reference image: ${res.status}`)
             const buf = Buffer.from(await res.arrayBuffer())
             if (buf.byteLength > MAX_REFERENCE_IMAGE_SIZE) {
