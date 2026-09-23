@@ -42,13 +42,16 @@ ${model === 'wan2.7-r2v' ? '8. **Character Consistency**: The user has uploaded 
 Return ONLY the enhanced prompt text. No explanations, no markdown, no quotes.`
 }
 
-function buildGenericVideoEnhanceSystemPrompt(model: string, charLimit: number): string {
+function buildGenericVideoEnhanceSystemPrompt(model: string, charLimit: number, i2v = false): string {
   const target = isValidModelId(model)
     ? `${AI_VIDEO_MODELS[model].label} by ${AI_VIDEO_MODELS[model].provider}`
     : 'the video model that Auto will select after enhancement'
+  const i2vRule = i2v
+    ? ' A first frame is attached. Write MOTION only — what should move, one camera movement, and pacing. Do not re-describe the picture. This is a starter the person will edit.'
+    : ''
   return `You are an expert video prompt engineer for ${target}.
 
-Enhance the user's idea into a clear, production-quality video prompt. Preserve the original intent. Describe the subject, motion, setting, lighting, shot size, and at most one purposeful camera movement. Keep the action achievable within the requested duration, include sound only when the request enables it, and avoid contradictory styles or unnecessary complexity.
+Enhance the user's idea into a clear, production-quality video prompt. Preserve the original intent. Describe the subject, motion, setting, lighting, shot size, and at most one purposeful camera movement. Keep the action achievable within the requested duration, include sound only when the request enables it, and avoid contradictory styles or unnecessary complexity.${i2vRule}
 
 Return ONLY the enhanced prompt text, under ${charLimit} characters. No explanations, markdown, or quotes.`
 }
@@ -71,7 +74,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
   }
 
-  const { prompt, model, generateAudio, duration, firstFrameUrl, lastFrameUrl, referenceImageUrl, references, motionImageUrl, referenceImageUrls } = body as Record<string, unknown>
+  const { prompt, model, generateAudio, duration, firstFrameUrl, lastFrameUrl, referenceImageUrl, references, motionImageUrl, referenceImageUrls, animateFromImage } = body as Record<string, unknown>
   if (typeof model === 'string' && isValidModelId(model) && isHiddenVideoModel(model)) {
     return NextResponse.json({ error: HIDDEN_VIDEO_MODEL_UNAVAILABLE }, { status: 400 })
   }
@@ -98,19 +101,6 @@ export async function POST(request: NextRequest) {
       ? AI_VIDEO_MODELS[modelStr].maxPromptChars
       : 1500
 
-  if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
-    return NextResponse.json({ error: 'Prompt is required' }, { status: 400 })
-  }
-
-  // Accept up to the model's limit (+100 textarea buffer); condense if somehow over.
-  if (prompt.trim().length > charLimit + 100) {
-    return NextResponse.json({ error: 'Prompt too long' }, { status: 400 })
-  }
-  if (previewVendorsMustMock()) {
-    return NextResponse.json({ enhancedPrompt: prompt.trim().slice(0, charLimit) })
-  }
-  const inputPrompt = await condensePromptIfNeeded(prompt.trim(), charLimit)
-
   // SSRF validation: image URLs must point to user's own Supabase uploads
   const ffu = typeof firstFrameUrl === 'string' ? firstFrameUrl : undefined
   const lfu = typeof lastFrameUrl === 'string' ? lastFrameUrl : undefined
@@ -119,6 +109,24 @@ export async function POST(request: NextRequest) {
   const klingRefUrls = Array.isArray(referenceImageUrls)
     ? (referenceImageUrls as unknown[]).filter((u): u is string => typeof u === 'string').slice(0, 7)
     : []
+  const hasFirstFrameRef = Array.isArray(references)
+    && (references as Array<{ role?: unknown; type?: unknown; url?: unknown }>).some(
+      (ref) => ref?.role === 'first_frame' && ref.type === 'image' && typeof ref.url === 'string',
+    )
+  const i2v = animateFromImage === true || Boolean(ffu) || hasFirstFrameRef
+  const rawPrompt = typeof prompt === 'string' ? prompt.trim() : ''
+  if (!rawPrompt && !i2v) {
+    return NextResponse.json({ error: 'Prompt is required' }, { status: 400 })
+  }
+
+  // Accept up to the model's limit (+100 textarea buffer); condense if somehow over.
+  if (rawPrompt.length > charLimit + 100) {
+    return NextResponse.json({ error: 'Prompt too long' }, { status: 400 })
+  }
+  if (previewVendorsMustMock()) {
+    return NextResponse.json({ enhancedPrompt: rawPrompt.slice(0, charLimit) })
+  }
+  const inputPrompt = rawPrompt ? await condensePromptIfNeeded(rawPrompt, charLimit) : ''
   if (!isValidImageUrl(ffu, user.id) || !isValidImageUrl(lfu, user.id) || !isValidImageUrl(riu, user.id)
     || !isValidImageUrl(miu, user.id) || klingRefUrls.some(u => !isValidImageUrl(u, user.id))) {
     return NextResponse.json({ error: 'Image URLs must be uploaded through the upload endpoint' }, { status: 400 })
@@ -130,8 +138,8 @@ export async function POST(request: NextRequest) {
       : isWanModel
         ? buildWanEnhanceSystemPrompt(modelStr, charLimit)
         : isSeedanceModel
-          ? buildSeedanceEnhanceSystemPrompt(isSeedance25 ? '2.5' : isSeedance2 ? '2.0' : '1.5')
-          : buildGenericVideoEnhanceSystemPrompt(modelStr, charLimit)
+          ? buildSeedanceEnhanceSystemPrompt(isSeedance25 ? '2.5' : isSeedance2 ? '2.0' : '1.5', { i2v })
+          : buildGenericVideoEnhanceSystemPrompt(modelStr, charLimit, i2v)
 
     // Wan models: off-the-shelf — just pass the raw prompt, no pre-passes
     let userPrompt: string
@@ -229,9 +237,10 @@ export async function POST(request: NextRequest) {
         })(),
         // Web search pre-pass: get visual context for topic-specific prompts
         (async () => {
-          const shouldSearch = await needsWebSearch(prompt)
+          if (!inputPrompt) return ''
+          const shouldSearch = await needsWebSearch(inputPrompt)
           if (!shouldSearch) return ''
-          const context = await searchTopicContext(prompt)
+          const context = await searchTopicContext(inputPrompt)
           if (!context) return ''
           return `\n<research_context>\n${context}\n</research_context>\nUse the specific visual details from the research context above to make the prompt authentic — don't use generic descriptions when specific ones are available.`
         })(),
@@ -246,7 +255,10 @@ export async function POST(request: NextRequest) {
         mediaContext += `\nThe user has uploaded reference audio: ${audioRefs.map(a => a.token + a.note).join(', ')}. Use ${audioRefs.map(a => a.token).join(', ')} in the prompt as background music or sound reference.`
       }
 
-      userPrompt = `${audioContext}\n${durationContext}${imageContext ? '\n' + imageContext : ''}${mediaContext}${webSearchContext}\n\nUser's video idea:\n${inputPrompt}`
+      const idea = inputPrompt
+        ? `User's video idea:\n${inputPrompt}`
+        : 'Write a motion-only starter the person can edit. What should move, one camera move, pacing. Do not re-describe the first frame.'
+      userPrompt = `${audioContext}\n${durationContext}${imageContext ? '\n' + imageContext : ''}${mediaContext}${webSearchContext}\n\n${idea}`
     }
     let enhanced = await callOpenRouter(systemPrompt, userPrompt, {
       temperature: 0.7,

@@ -153,6 +153,66 @@ describe('AiVideoStudio creation prefill', () => {
       method: 'POST',
       body: JSON.stringify({ sourceImageId }),
     }))
+    expect(fetch).not.toHaveBeenCalledWith('/api/ai-videos/enhance-prompt', expect.anything())
+  })
+
+  it('fills a motion starter after Animate in Video, not the still image prompt', async () => {
+    const sourceImageId = '44444444-4444-4444-8444-444444444444'
+    saveCreationPrefill({ mode: 'video', prompt: '', sourceImageId })
+    const uploadedUrl = 'https://project.supabase.co/storage/v1/object/public/ai_videos/publisher-1/uploads/source.webp'
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ url: uploadedUrl }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ enhancedPrompt: 'Slow push in. Fabric lifts in the wind.' }), { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+
+    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
+
+    await waitFor(() => expect(JSON.parse(screen.getByTestId('video-prefill').textContent ?? '{}')).toEqual({
+      prompt: 'Slow push in. Fabric lifts in the wind.',
+      options: {
+        references: [{
+          type: 'image',
+          role: 'first_frame',
+          url: uploadedUrl,
+          fileName: 'source-image.webp',
+        }],
+      },
+    }))
+    expect(fetch).toHaveBeenCalledWith('/api/ai-videos/enhance-prompt', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({
+        prompt: '',
+        model: 'seedance-2-0',
+        animateFromImage: true,
+        firstFrameUrl: uploadedUrl,
+        references: [{ type: 'image', role: 'first_frame', url: uploadedUrl }],
+      }),
+    }))
+  })
+
+  it('keeps the first frame and an empty prompt when the motion starter fails', async () => {
+    const sourceImageId = '44444444-4444-4444-8444-444444444444'
+    saveCreationPrefill({ mode: 'video', prompt: '', sourceImageId })
+    const uploadedUrl = 'https://project.supabase.co/storage/v1/object/public/ai_videos/publisher-1/uploads/source.webp'
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ url: uploadedUrl }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Failed to enhance prompt. Please try again.' }), { status: 500 }))
+    vi.stubGlobal('fetch', fetch)
+
+    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
+
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(JSON.parse(screen.getByTestId('video-prefill').textContent ?? '{}')).toEqual({
+      prompt: '',
+      options: {
+        references: [{
+          type: 'image',
+          role: 'first_frame',
+          url: uploadedUrl,
+          fileName: 'source-image.webp',
+        }],
+      },
+    }))
   })
 
   it('uses the same two-container desktop hierarchy as AI Images', () => {

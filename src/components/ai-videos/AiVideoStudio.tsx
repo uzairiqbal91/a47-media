@@ -16,7 +16,7 @@ import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcess
 import { CreationSheet, type CreationSubmit } from '@/components/dashboard/CreationSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
-import { consumeCreationPrefill, importCreationReference, importInspirationReference, sanitizeVideoCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import { consumeCreationPrefill, importCreationReference, importInspirationReference, requestAnimateMotionPrompt, sanitizeVideoCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { categorizeVideoError } from '@/lib/ai/video-error-categories'
@@ -117,21 +117,26 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
       ? importCreationReference(draft.sourceImageId, '/api/ai-videos/upload-frame')
       : importInspirationReference(draft.referenceUrl!, '/api/ai-videos/upload-frame')
     void importReference
-      .then((url) => {
-        if (!cancelled) {
-          setCreationPrefill({
-            ...prefill,
-            options: {
-              ...prefill.options,
-              references: [{
-                type: 'image',
-                role: sourceIsCreation ? 'first_frame' : 'reference_image',
-                url,
-                fileName: sourceIsCreation ? 'source-image.webp' : 'inspiration-reference.webp',
-              }],
-            },
-          })
+      .then(async (url) => {
+        if (cancelled) return
+        const nextPrefill = {
+          ...prefill,
+          options: {
+            ...prefill.options,
+            references: [{
+              type: 'image',
+              role: sourceIsCreation ? 'first_frame' : 'reference_image',
+              url,
+              fileName: sourceIsCreation ? 'source-image.webp' : 'inspiration-reference.webp',
+            }],
+          },
         }
+        setCreationPrefill(nextPrefill)
+        if (!sourceIsCreation || draft.prompt.trim()) return
+        const motion = await requestAnimateMotionPrompt(url, draft.model ?? 'seedance-2-0')
+        if (cancelled) return
+        if (motion) setCreationPrefill({ ...nextPrefill, prompt: motion })
+        else toast.error('Could not suggest motion. Describe what should move, then generate.')
       })
       .catch(() => {
         if (!cancelled) toast.error(draft.sourceImageId

@@ -125,7 +125,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
       />,
     )
 
-    const prompt = await screen.findByRole('textbox', { name: 'Describe your video' })
+    const prompt = await screen.findByRole('textbox', { name: 'Describe the motion' })
     await user.click(screen.getByRole('button', { name: 'Move' }))
     await user.click(screen.getByRole('button', { name: 'Orbit clockwise' }))
     const mapped =

@@ -403,11 +403,13 @@ describe('AiImageStudio desktop generation', () => {
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
     await user.click(screen.getByRole('button', { name: 'Animate in Video' }))
 
-    expect(consumeCreationPrefill('video')).toEqual({
+    const handoff = consumeCreationPrefill('video')
+    expect(handoff).toEqual({
       mode: 'video',
-      prompt: image.prompt,
+      prompt: '',
       sourceImageId: image.id,
     })
+    expect(handoff?.prompt).not.toBe(image.prompt)
     expect(push).toHaveBeenCalledWith('/dashboard/ai-videos')
   })
 

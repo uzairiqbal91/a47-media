@@ -286,6 +286,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const isSeedance2Model = isSeedance2(selectedModelId)
   const lockedRatio = lockedRatioForRequest(selectedModelId, s2References)
   const isI2V = 'requiresImage' in modelConfig && modelConfig.requiresImage === true
+  const hasStartFrame = isI2V || s2References.some(reference => reference.role === 'first_frame') || Boolean(firstFrameUrl)
   const isR2V = 'requiresReferences' in modelConfig && modelConfig.requiresReferences === true
   const isHappyHorseR2V = selectedModelId === 'happyhorse-1.1-r2v'
   const r2vMaxReferences = isHappyHorseR2V ? HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES : 5
@@ -1163,7 +1164,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       <div className="px-6 py-4 lg:border-b lg:border-border">
         <div className="flex items-center justify-between mb-2">
           <label htmlFor="prompt" className="text-sm font-semibold text-foreground">
-            {isGoogleEdit ? 'Describe the edit' : isI2V ? 'Describe the motion' : isR2V ? 'Describe the scene' : klingMotion ? 'Describe outfit, scene & extras' : 'Describe your video'}
+            {isGoogleEdit ? 'Describe the edit' : hasStartFrame ? 'Describe the motion' : isR2V ? 'Describe the scene' : klingMotion ? 'Describe outfit, scene & extras' : 'Describe your video'}
           </label>
           <div className="flex items-center gap-2">
             {promptLength > 0 && (
@@ -1189,10 +1190,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           wrapperClassName="w-full"
           value={prompt}
           onChange={e => setPrompt(e.target.value)}
+          disabled={isImportingReference}
           placeholder={
-            isGoogleEdit ? 'Make the mirror ripple when she touches it. Keep everything else the same...'
+            isImportingReference ? 'Suggesting what should move… you can edit this'
+            : isGoogleEdit ? 'Make the mirror ripple when she touches it. Keep everything else the same...'
             : klingMotion ? 'A man in an emerald green suit, dancing in a sunlit plaza, palm trees behind... (motion comes from your video)'
-            : isI2V ? 'The subject slowly turns to face the camera, hair blowing in the wind...'
+            : hasStartFrame ? 'The subject slowly turns to face the camera, hair blowing in the wind...'
             : isR2V && hasWan27InputContract ? 'Image 1, the orange cat, walks through a rainy neon street. Slow tracking shot.'
             : isR2V ? 'The character walks through a neon-lit cyberpunk street at night...'
             : isGoogleModel ? 'A cinematic aerial push-in over a newsroom at night, warm light, ambient hum — single unbroken shot...'

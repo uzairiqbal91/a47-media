@@ -6,7 +6,7 @@ import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { LibraryGrid } from './LibraryGrid'
 import { LibraryToolbar, type LibraryFilters } from './LibraryToolbar'
 import { MediaDetailDialog } from './MediaDetailDialog'
-import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import { animateImageToVideoPrefill, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { CreatorEmptyState } from '@/components/shared/CreatorEmptyState'
 import { CreatorPageHeader } from '@/components/dashboard/CreatorPageHeader'
 
@@ -110,7 +110,9 @@ export function MediaLibrary() {
       router.push(`/dashboard/ai-audio?mode=${scene ? 'sound-scene' : 'voiceover'}`)
     }
     else if (mode === 'video') {
-      saveCreationPrefill({ mode, prompt: item.prompt ?? '', ...(item.type === 'image' && { sourceImageId: item.id }), ...(item.type === 'video' && { model: item.model ?? undefined, negativePrompt: item.negativePrompt ?? undefined, options: item.videoOptions ?? undefined }) })
+      saveCreationPrefill(item.type === 'image'
+        ? animateImageToVideoPrefill(item.id)
+        : { mode, prompt: item.prompt ?? '', model: item.model ?? undefined, negativePrompt: item.negativePrompt ?? undefined, options: item.videoOptions ?? undefined })
       router.push('/dashboard/ai-videos')
     } else { saveCreationPrefill({ mode, prompt: item.prompt ?? '', sourceImageId: item.id }); router.push('/dashboard/ai-images') }
   }

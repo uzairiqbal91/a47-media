@@ -2,9 +2,18 @@ import { loadSeedanceGuide } from '@/lib/ai/load-seedance-guide'
 
 export type SeedanceEnhanceVersion = '1.5' | '2.0' | '2.5'
 
-export function buildSeedanceEnhanceSystemPrompt(version: SeedanceEnhanceVersion = '1.5'): string {
+const IMAGE_TO_VIDEO_RULE = `
+
+## IMAGE-TO-VIDEO
+A first frame is attached. Write MOTION only: what should move, one camera movement, and pacing. Do not re-describe subjects, clothing, lighting, or composition — the first frame already shows those. Keep the first frame's identity. This is a starter the person will edit.`
+
+export function buildSeedanceEnhanceSystemPrompt(
+  version: SeedanceEnhanceVersion = '1.5',
+  opts: { i2v?: boolean } = {},
+): string {
   const guideContent = loadSeedanceGuide(version)
   const modelName = version === '1.5' ? 'Seedance 1.5 Pro' : `Seedance ${version}`
+  const i2vRule = opts.i2v ? IMAGE_TO_VIDEO_RULE : ''
 
   if (version !== '1.5') {
     const seedance25Rules = version === '2.5'
@@ -32,7 +41,7 @@ You are running as an API enhance button for ${modelName}, NOT an interactive ch
 3. Return ONLY the optimized prompt text — no explanations, no markdown headers, no "Optimization" or "Relevant principles" sections
 4. Use @Image N, @Video N, @Audio N syntax (with an @ prefix, N = the reference's order in the request) when references are provided — always follow with a noun/descriptor
 5. Keep the prompt under 1000 words (roughly 5000 characters). Shorter is usually better — don't pad unnecessarily
-6. Always include anti-distortion constraints and image quality enhancement at the end${seedance25Rules}`
+6. Always include anti-distortion constraints and image quality enhancement at the end${seedance25Rules}${i2vRule}`
   }
 
   return `You are an expert video prompt engineer for ${modelName}, a native audio-video generation model by BytePlus.
@@ -70,5 +79,5 @@ The model produces BETTER results with simple, clear prompts than overloaded one
 If the user has uploaded reference images, videos, or audio, use @Image N, @Video N, @Audio N syntax to reference them in the prompt. Always follow an image token with a noun in parentheses. Only use reference tokens when multimodal inputs are actually present.
 
 ## Output
-Return ONLY the enhanced prompt text. No explanations, no markdown, no quotes around it. Just the prompt itself.`
+Return ONLY the enhanced prompt text. No explanations, no markdown, no quotes around it. Just the prompt itself.${i2vRule}`
 }

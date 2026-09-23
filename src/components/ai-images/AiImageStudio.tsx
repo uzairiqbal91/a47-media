@@ -29,7 +29,7 @@ import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcess
 import { CreationSheet } from '@/components/dashboard/CreationSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
-import { consumeCreationPrefill, importCreationReference, importInspirationReference, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import { animateImageToVideoPrefill, consumeCreationPrefill, importCreationReference, importInspirationReference, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import { categorizeImageError } from '@/lib/ai/image-error-categories'
 
@@ -404,7 +404,7 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4 }
   }, [isPhone])
 
   const handleAnimate = useCallback((image: AiImageGeneration) => {
-    saveCreationPrefill({ mode: 'video', prompt: image.prompt, sourceImageId: image.id })
+    saveCreationPrefill(animateImageToVideoPrefill(image.id))
     router.push('/dashboard/ai-videos')
   }, [router])
 
