@@ -2,7 +2,9 @@ import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 import {
   buildSeedreamCanvaManifest,
+  buildSeedreamShadeLayer,
   fitLayerToBox,
+  fitSeedreamCanvaFonts,
   inkBands,
   measureSeedreamTextLayer,
   parseSeedreamLayerAssetSrc,
@@ -61,6 +63,24 @@ describe('measureSeedreamTextLayer', () => {
     expect(geometry.box.y * 1350).toBeCloseTo(250 - 64, 0)
     expect(geometry.box.x * 1080).toBeLessThan(100)
     expect(geometry.palette).toEqual(expect.arrayContaining(['#ffffff', '#c82828']))
+  })
+
+  it('measures a lowercase line from its top to its baseline, not to the tails below it', () => {
+    const width = 320
+    const height = 70
+    const rgba = layer(width, height, [
+      { x: 0, y: 10, w: 300, h: 40, rgb: [255, 255, 255] },
+      // A descender: a narrow tail under the baseline.
+      { x: 20, y: 50, w: 12, h: 14, rgb: [255, 255, 255] },
+    ])
+    const geometry = measureSeedreamTextLayer({
+      rgba, width, height,
+      box: [0, 0, 320, 70],
+      canvas: { width: 1080, height: 1350 },
+      lines: ['held a gym'],
+      align: 'left',
+    })!
+    expect(geometry.fontLines).toEqual([{ text: 'held a gym', inkWidthPx: 300, sizePx: expect.any(Number), ascentPx: 40 }])
   })
 
   it('returns null for an empty layer', () => {
@@ -188,6 +208,90 @@ describe('buildSeedreamCanvaManifest', () => {
     expect(box.fill).toBe('#c83c32')
     expect(box.borderRadiusPx).toBe(4)
     expect(box.box.x).toBeCloseTo(60 / 1080, 4)
+  })
+
+  it('lays a recovered shade over the pictures and keeps text above it', () => {
+    const manifest = buildSeedreamCanvaManifest({
+      position: 1,
+      sourceVariantId: 'variant-1',
+      canvas: { width: 1080, height: 1350, background: '#ffffff' },
+      baseUrl: 'https://assets.example/base.jpg',
+      layers: [
+        { zIndex: 1, url: 'https://assets.example/z01.png', name: 'Person', box: [100, 0, 1000, 1000] },
+        { zIndex: 2, url: 'https://assets.example/z02.png', name: 'Headline', box: [100, 1000, 1000, 1100] },
+        { zIndex: 3, url: 'https://assets.example/z03.png', name: 'Logo', box: [900, 0, 1000, 100] },
+      ],
+      text: new Map([[2, {
+        spec: {
+          zIndex: 2, fontFamily: 'Inter', fontWeight: 800, align: 'center' as const,
+          lines: [[{ text: 'HELLO', color: '#ffffff' }]],
+        },
+        geometry: { box: { x: 0.1, y: 0.74, width: 0.8, height: 0.08 }, fontSizePx: 80, lineSpacingPx: 96, palette: ['#ffffff'] },
+      }]]),
+      shade: { src: 'data:image/png;base64,AAAA', box: [0, 700, 1080, 1100] },
+    })
+    const z = Object.fromEntries(manifest.elements.map((element) => [element.id, element.zIndex]))
+    expect(z['slide-1-seedream-shade']).toBeGreaterThan(z['slide-1-seedream-z3-image'])
+    expect(z['slide-1-seedream-z2-text']).toBeGreaterThan(z['slide-1-seedream-shade'])
+  })
+})
+
+describe('fitSeedreamCanvaFonts', () => {
+  const entry = (zIndex: number, text: string, inkWidthPx: number) => ({
+    spec: {
+      zIndex, fontFamily: 'Montserrat', fontWeight: 900, align: 'center' as const,
+      lines: [[{ text, color: '#ffffff' }]],
+    },
+    geometry: {
+      box: { x: 0.1, y: 0.1, width: 0.8, height: 0.1 },
+      fontSizePx: 100,
+      lineSpacingPx: 120,
+      palette: ['#ffffff'],
+      fontLines: [{ text, inkWidthPx, sizePx: 100, ascentPx: 72 }],
+    },
+  })
+
+  it('gives every line of a headline split into layers one font, sized so no line wraps', () => {
+    const fitted = fitSeedreamCanvaFonts(new Map([
+      [5, entry(5, 'ZAHID HAMIDI', 671)],
+      [6, entry(6, 'BERI DUA PILIHAN', 816)],
+      [7, entry(7, 'KEPADA RAKAN KOALISI', 938)],
+    ]))
+    const fonts = [...fitted.values()].map(({ geometry }) => `${geometry.fontFamily}|${geometry.fontWeight}`)
+    expect(new Set(fonts).size).toBe(1)
+    expect(fonts[0]).not.toBe('Montserrat|900')
+    for (const { geometry } of fitted.values()) expect(geometry.fontSizePx).toBeLessThanOrEqual(100)
+  })
+})
+
+describe('buildSeedreamShadeLayer', () => {
+  const grey = (width: number, height: number, level: number) => sharp({
+    create: { width, height, channels: 3, background: { r: level, g: level, b: level } },
+  }).png().toBuffer()
+
+  it('recovers a fade the layer above covers in the stack', async () => {
+    const canvas = { width: 200, height: 200 }
+    const background = await grey(200, 200, 40)
+    const person = await grey(200, 120, 200)
+    // The original shows the lower part of that layer faded to half.
+    const original = await sharp(await grey(200, 200, 40))
+      .composite([{ input: person, left: 0, top: 0 }, { input: await grey(200, 40, 100), left: 0, top: 80 }])
+      .png()
+      .toBuffer()
+    const shade = await buildSeedreamShadeLayer({ original, background, layers: [{ bytes: person, box: [0, 0, 200, 120] }], canvas })
+    expect(shade).not.toBeNull()
+    expect(shade!.src.startsWith('data:image/png;base64,')).toBe(true)
+    const [, y1, , y2] = shade!.box
+    expect(y1).toBeGreaterThanOrEqual(60)
+    expect(y2).toBeLessThanOrEqual(140)
+  })
+
+  it('finds nothing when the layers already stack into the original', async () => {
+    const canvas = { width: 200, height: 200 }
+    const background = await grey(200, 200, 40)
+    const person = await grey(200, 120, 200)
+    const original = await sharp(background).composite([{ input: person, left: 0, top: 0 }]).png().toBuffer()
+    expect(await buildSeedreamShadeLayer({ original, background, layers: [{ bytes: person, box: [0, 0, 200, 120] }], canvas })).toBeNull()
   })
 })
 

@@ -37,6 +37,7 @@ import {
 } from './carousel-seedream-canva-vision'
 import {
   buildSeedreamCanvaManifest,
+  buildSeedreamShadeLayer,
   measureSeedreamTextLayer,
   rasterizeLayerIntoBox,
   seedreamLayerAssetSrc,
@@ -344,12 +345,24 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
     }]
   })
 
+  // The slide Seedream split, and every saved layer: text layers are measured, and all of them are
+  // stacked again to find a shade the layers above now cover.
+  const original = await download(slide.approvedFix?.imageUrl ?? slide.sourceImageUrl)
+  const layerBytes = new Map<number, Buffer>()
+  for (const asset of [base, ...layers.map((layer) => layer.asset)]) {
+    const { data: file, error: downloadError } = await client.storage
+      .from(asset.storage_bucket)
+      .download(asset.storage_path)
+    if (downloadError || !file) throw new Error(`Saved layer ${asset.z_index} could not be downloaded`)
+    layerBytes.set(asset.z_index, Buffer.from(await file.arrayBuffer()))
+  }
+
   // Gemini only says which layers are plain lettering and how they look; the words come from the stored copy.
   const copy = await loadStoredCopy(client, variant, position)
   let analysis: SeedreamTextAnalysis | null = { specs: new Map(), keptAsImage: [] }
   if (copy.length > 0 && layers.length > 0) {
     analysis = await analyseSeedreamTextLayers({
-      image: await download(slide.approvedFix?.imageUrl ?? slide.sourceImageUrl),
+      image: original,
       canvas,
       layers: layers.map(({ zIndex, name, description, box }) => ({ zIndex, name, description, box })),
     }).catch(() => null)
@@ -366,11 +379,7 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
   for (const layer of layers) {
     const spec = specs.get(layer.zIndex)
     if (!spec) continue
-    const { data: file, error: downloadError } = await client.storage
-      .from(layer.asset.storage_bucket)
-      .download(layer.asset.storage_path)
-    if (downloadError || !file) throw new Error(`Saved layer ${layer.zIndex} could not be downloaded`)
-    const raster = await rasterizeLayerIntoBox(Buffer.from(await file.arrayBuffer()), layer.box)
+    const raster = await rasterizeLayerIntoBox(layerBytes.get(layer.zIndex)!, layer.box)
     const shape = spec.onShape ? splitSeedreamShapeLayer({ ...raster, box: layer.box }) : null
     if (spec.onShape && !shape) {
       keptAsImage.push('text_on_shape')
@@ -388,6 +397,14 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
     else keptAsImage.push('not_measurable')
   }
 
+  // A missing shade only makes the Canva copy lighter than the slide; it never fails the slide.
+  const shade = await buildSeedreamShadeLayer({
+    original,
+    background: layerBytes.get(0)!,
+    layers: layers.map(({ zIndex, box }) => ({ bytes: layerBytes.get(zIndex)!, box, editable: text.has(zIndex) })),
+    canvas,
+  }).catch(() => null)
+
   const manifest = buildSeedreamCanvaManifest({
     position,
     sourceVariantId: variant.id,
@@ -400,6 +417,7 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
       url: seedreamLayerAssetSrc({ decompositionId, zIndex, fit: { width: box[2] - box[0], height: box[3] - box[1] } }),
     })),
     text,
+    shade,
   })
   await writeSlide(client, variant.id, runToken, position, (current) => ({
     ...current,
