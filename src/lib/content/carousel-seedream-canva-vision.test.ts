@@ -9,6 +9,7 @@ vi.mock('@/lib/ai/openrouter', () => ({
 
 import {
   applySeedreamLayerFonts,
+  absorbSeedreamColorDuplicates,
   bindSeedreamTextToStoredCopy,
   geminiBoxToNormalized,
   joinSeedreamLineRuns,
@@ -162,6 +163,91 @@ describe('bindSeedreamTextToStoredCopy', () => {
     ])
     const bound = bindSeedreamTextToStoredCopy(specs, [{ field: 'headline', value: 'Focus on Wrong Mechanisms' }])
     expect([text(bound, 7), text(bound, 8)]).toEqual(['Focus on', 'Wrong Mechanisms'])
+  })
+
+  it('puts a redrawn word back on the line it sits on, not where the hole left it', () => {
+    const analysed = new Map([
+      // The heading reads "you Dh253" then "over five years"; with Dh253 cut into its own layer the
+      // model reads a bare "you" on the first line, so the stored words re-lay one line late.
+      [3, { ...spec(3, [
+        [{ text: 'you', color: '#ffffff' }],
+        [{ text: 'Dh253 over five years', color: '#ffffff' }],
+      ]), inkBox: [0, 300, 1000, 460] as [number, number, number, number] }],
+      [5, { ...spec(5, [[{ text: 'Dh253', color: '#ef4444' }]]), inkBox: [330, 310, 620, 370] as [number, number, number, number] }],
+    ])
+    const bound = bindSeedreamTextToStoredCopy(analysed, [
+      { field: 'headline', value: 'you Dh253 over five years' },
+    ])
+    const { specs, absorbed } = absorbSeedreamColorDuplicates(bound, analysed)
+    expect([...absorbed]).toEqual([5])
+    expect(text(specs, 3)).toBe('you Dh253 / over five years')
+    expect(specs.get(3)?.lines[0]).toEqual([
+      { text: 'you ', color: '#ffffff' },
+      { text: 'Dh253', color: '#ef4444', exact: true },
+    ])
+  })
+
+  it('colours the heading, not the paragraph further down that says the same word', () => {
+    const analysed = new Map([
+      // The body copy repeats "Dh253"; only the heading has it drawn in red on top.
+      [2, { ...spec(2, [[{ text: 'every six months, totaling Dh253 over the full', color: '#ffffff' }]]),
+        inkBox: [120, 620, 760, 1080] as [number, number, number, number] }],
+      [3, { ...spec(3, [
+        [{ text: 'you', color: '#ffffff' }],
+        [{ text: 'Dh253 over five years', color: '#ffffff' }],
+      ]), inkBox: [0, 300, 1000, 460] as [number, number, number, number] }],
+      [5, { ...spec(5, [[{ text: 'Dh253', color: '#ef4444' }]]),
+        inkBox: [330, 310, 620, 370] as [number, number, number, number] }],
+    ])
+    const bound = bindSeedreamTextToStoredCopy(analysed, [
+      { field: 'headline', value: 'you Dh253 over five years' },
+      { field: 'body', value: 'every six months, totaling Dh253 over the full' },
+    ])
+    const { specs, absorbed } = absorbSeedreamColorDuplicates(bound, analysed)
+    expect([...absorbed]).toEqual([5])
+    expect(text(specs, 3)).toBe('you Dh253 / over five years')
+    expect(specs.get(3)?.lines[0].at(-1)).toEqual({ text: 'Dh253', color: '#ef4444', exact: true })
+    // The paragraph keeps every word in the colour it is drawn in.
+    expect(specs.get(2)?.lines[0]).toEqual([{ text: 'every six months, totaling Dh253 over the full', color: '#ffffff' }])
+  })
+
+  it('gives a headline back the colour of the layer that redraws one of its words', () => {
+    const analysed = new Map([
+      [3, spec(3, [
+        [{ text: 'you', color: '#ffffff' }],
+        [{ text: 'Dh253 over five years', color: '#ffffff' }],
+      ])],
+      [4, spec(4, [[{ text: 'Dh1,000 gets', color: '#ffffff' }]])],
+      [5, spec(5, [[{ text: 'Dh253', color: '#ef4444' }]])],
+    ])
+    const bound = bindSeedreamTextToStoredCopy(analysed, [
+      { field: 'headline', value: 'Dh1,000 gets you Dh253 over five years' },
+    ])
+    expect(bound.has(5)).toBe(false)
+    const { specs, absorbed } = absorbSeedreamColorDuplicates(bound, analysed)
+    // The duplicate is gone, and the headline keeps every one of its words.
+    expect([...absorbed]).toEqual([5])
+    expect(specs.has(5)).toBe(false)
+    expect(text(specs, 3)).toBe('you / Dh253 over five years')
+    expect(text(specs, 4)).toBe('Dh1,000 gets')
+    // Marked exact, because red is nowhere in this layer's own pixels to be matched against.
+    expect(specs.get(3)?.lines[1]).toEqual([
+      { text: 'Dh253 ', color: '#ef4444', exact: true },
+      { text: 'over five years', color: '#ffffff' },
+    ])
+  })
+
+  it('still keeps a layer as a picture when its words are nowhere in the copy', () => {
+    const analysed = new Map([
+      [3, spec(3, [[{ text: 'Dh1,000 gets you Dh253 over five years', color: '#ffffff' }]])],
+      [5, spec(5, [[{ text: 'Sponsored feature', color: '#ef4444' }]])],
+    ])
+    const bound = bindSeedreamTextToStoredCopy(analysed, [
+      { field: 'headline', value: 'Dh1,000 gets you Dh253 over five years' },
+    ])
+    const { specs, absorbed } = absorbSeedreamColorDuplicates(bound, analysed)
+    expect(absorbed.size).toBe(0)
+    expect(text(specs, 3)).toBe('Dh1,000 gets you Dh253 over five years')
   })
 
   it('puts a space between colour runs when Gemini omitted the gap', () => {

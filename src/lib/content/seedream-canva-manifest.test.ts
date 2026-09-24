@@ -15,6 +15,7 @@ import {
   type SeedreamTextGeometry,
 } from './seedream-canva-manifest'
 import { seedreamCanvaFontHeights, seedreamCanvaTextWidthPx } from './seedream-canva-fonts'
+import { editableCarouselManifestSchema } from './editable-carousel-manifest'
 import type { SeedreamTextLayerSpec } from './carousel-seedream-canva-vision'
 
 /** A transparent layer with solid rectangles standing in for lines of lettering. */
@@ -373,6 +374,8 @@ describe('buildSeedreamCanvaManifest', () => {
     expect(z['slide-1-seedream-shade']).toBeGreaterThan(z['slide-1-seedream-z3-image'])
     expect(z['slide-1-seedream-z2-text']).toBeGreaterThan(z['slide-1-seedream-shade'])
   })
+
+
 })
 
 describe('fitSeedreamCanvaFonts', () => {
@@ -412,6 +415,59 @@ describe('fitSeedreamCanvaFonts', () => {
     }
   })
 
+  it('opens the gaps between a layer\'s lines when its font is set larger than it was measured', () => {
+    // One headline cut into two layers: the top line alone, and the two lines under it drawn smaller
+    // in the picture. The block settles on one size, so the pair has to gain the leading to match.
+    const top = entry(6, 'Dh1,000 gets', 780)
+    const pair = {
+      spec: {
+        ...entry(5, 'you Dh253', 700).spec,
+        lines: [[{ text: 'you Dh253', color: '#ffffff' }], [{ text: 'over five years', color: '#ffffff' }]],
+      },
+      geometry: {
+        box: { x: 0.1, y: 0.26, width: 0.8, height: 0.16 },
+        fontSizePx: 86,
+        lineSpacingPx: 99,
+        palette: ['#ffffff'],
+        fontLines: [
+          { text: 'you Dh253', inkWidthPx: 560, sizePx: 86, ascentPx: 62 },
+          { text: 'over five years', inkWidthPx: 700, sizePx: 86, ascentPx: 62 },
+        ],
+      },
+    }
+    const fitted = fitSeedreamCanvaFonts(new Map([[6, top], [5, pair]]), canvas)
+    const fittedPair = fitted.get(5)!.geometry
+    // The two lines no longer print into each other, and the box is tall enough to hold them both.
+    expect(fittedPair.lineSpacingPx).toBeGreaterThanOrEqual(fittedPair.fontSizePx)
+    expect(fittedPair.box.height * canvas.height).toBeGreaterThanOrEqual(fittedPair.lineSpacingPx)
+    // The first of the two lines stays where the picture has it, so only the gap below it opens.
+    expect(fittedPair.box.y * canvas.height).toBeLessThanOrEqual(0.26 * canvas.height)
+  })
+
+  it('keeps a headline inside the margin it is drawn with instead of filling the slide', () => {
+    // A headline drawn from 13% across the slide, with lines almost as wide as the room it leaves.
+    const wide = (zIndex: number, text: string, inkWidthPx: number) => {
+      const built = entry(zIndex, text, inkWidthPx)
+      return {
+        spec: { ...built.spec, align: 'left' as const },
+        geometry: { ...built.geometry, box: { x: 0.13, y: 0.18, width: 0.84, height: 0.1 } },
+      }
+    }
+    const fitted = fitSeedreamCanvaFonts(new Map([
+      [4, wide(4, 'Dh50,000 gets', 880)],
+      [5, wide(5, 'you Dh12,650', 890)],
+      [6, wide(6, 'over five years', 900)],
+    ]), canvas)
+    for (const { geometry } of fitted.values()) {
+      expect(geometry.box.x).toBeGreaterThanOrEqual(0.12)
+      expect(geometry.box.x + geometry.box.width).toBeLessThanOrEqual(1)
+      const line = geometry.fontLines![0]
+      const rendered = seedreamCanvaTextWidthPx(geometry.fontFamily!, geometry.fontWeight!, line.text, geometry.fontSizePx)!
+      // The words still fit in the room the margin leaves them.
+      expect(rendered).toBeLessThanOrEqual((1 - 0.13) * canvas.width)
+    }
+  })
+
   it('gives every line of one headline the same font, weight and size', () => {
     const fitted = fitSeedreamCanvaFonts(new Map([
       [5, entry(5, 'ZAHID HAMIDI', 671)],
@@ -424,14 +480,111 @@ describe('fitSeedreamCanvaFonts', () => {
     expect(new Set(faces).size).toBe(1)
   })
 
+  it('sets a headline the model read two ways in one font, the one its letters bear out', () => {
+    // Production slide 3 of the sukuk carousel (ENG-823): Seedream drew one bold headline as four
+    // layers, and the layer pass named two of them Urbanist Bold and the other two Inter Regular,
+    // so half the headline came out in the wrong face at the wrong weight.
+    const drawn = { family: 'Urbanist', weight: 700, sizePx: 116 }
+    const heights = seedreamCanvaFontHeights(drawn.family, drawn.weight)!
+    // Only a line with a capital or a tall lowercase letter has a top to measure an ascent from, and
+    // that top is the ascender where the line has one. `gets you` and `over five years` have neither,
+    // so the pixels give them no ascent at all — exactly as on the slide.
+    const ascent = (text: string) => (/[bdhkl]/.test(text)
+      ? drawn.sizePx * heights.ascenderEm
+      : /[A-Z0-9]/.test(text) ? drawn.sizePx * heights.capHeightEm : null)
+    const misread = (zIndex: number, text: string, family: string, weight: number): {
+      spec: SeedreamTextLayerSpec
+      geometry: SeedreamTextGeometry
+    } => {
+      const inkWidthPx = seedreamCanvaTextWidthPx(drawn.family, drawn.weight, text, drawn.sizePx)!
+      const ascentPx = ascent(text)
+      return {
+        spec: {
+          zIndex, fontFamily: family, fontWeight: weight, align: 'left' as const,
+          lines: [[{ text, color: '#ffffff' }]],
+        },
+        geometry: {
+          box: { x: 0.08, y: 0.1 + zIndex * 0.09, width: 0.5, height: 0.08 },
+          fontSizePx: drawn.sizePx,
+          lineSpacingPx: drawn.sizePx * 1.2,
+          palette: ['#ffffff'],
+          // A line with nothing tall to measure keeps only the rough size its ink height suggests,
+          // which runs about a fifth short — the reading the block's measured lines must override.
+          fontLines: [{ text, inkWidthPx, sizePx: ascentPx ? drawn.sizePx : drawn.sizePx * 0.78, ...(ascentPx ? { ascentPx } : {}) }],
+        },
+      }
+    }
+    const fitted = fitSeedreamCanvaFonts(new Map([
+      [4, misread(4, 'Dh10,000', 'Urbanist', 700)],
+      [5, misread(5, 'gets you', 'Inter', 400)],
+      [6, misread(6, 'Dh2,530', 'Urbanist', 700)],
+      [7, misread(7, 'over five years', 'Inter', 400)],
+    ]), canvas)
+    const faces = [...fitted.values()].map(({ geometry }) => `${geometry.fontFamily}|${geometry.fontWeight}`)
+    expect(new Set(faces).size).toBe(1)
+    // The lettering is bold, so the regular reading must not be the one that wins.
+    expect([...fitted.values()][0].geometry.fontWeight).toBeGreaterThanOrEqual(600)
+    // Every line of the headline is set at one size, including the two the pixels could not measure:
+    // they take the size from the lines that could be, not from their own rough reading.
+    const sizes = [...fitted.values()].map(({ geometry }) => geometry.fontSizePx!)
+    expect(Math.max(...sizes) / Math.min(...sizes)).toBeLessThan(1.05)
+  })
+
+  it('sets a whole slide in one family when the lettering cannot tell two sans faces apart', () => {
+    // Production slide 4 of the sukuk carousel (ENG-823): the headline came back in Poppins and the
+    // standfirst under it in Urbanist, because those two set the same words to within a few percent
+    // and the measurement's noise decided between them.
+    const layer = (
+      zIndex: number,
+      lines: string[],
+      drawn: { family: string; weight: number },
+      sizePx: number,
+      read: { family: string; weight: number } = drawn,
+    ): { spec: SeedreamTextLayerSpec; geometry: SeedreamTextGeometry } => {
+      const capHeightEm = seedreamCanvaFontHeights(drawn.family, drawn.weight)!.capHeightEm
+      return {
+        spec: {
+          zIndex, fontFamily: read.family, fontWeight: read.weight, align: 'left' as const,
+          lines: lines.map((line) => [{ text: line, color: '#ffffff' }]),
+        },
+        geometry: {
+          box: { x: 0.07, y: 0.1 + zIndex * 0.08, width: 0.6, height: 0.1 * lines.length },
+          fontSizePx: sizePx,
+          lineSpacingPx: sizePx * 1.2,
+          palette: ['#ffffff'],
+          fontLines: lines.map((text) => ({
+            text,
+            inkWidthPx: seedreamCanvaTextWidthPx(drawn.family, drawn.weight, text, sizePx)!,
+            sizePx,
+            ascentPx: sizePx * capHeightEm,
+          })),
+        },
+      }
+    }
+    const fitted = fitSeedreamCanvaFonts(new Map([
+      [4, layer(4, ['Dh50,000 gets', 'you Dh12,650', 'over five years'], { family: 'Poppins', weight: 700 }, 128)],
+      // Drawn in the same font as the headline, but read as another sans of near-identical widths.
+      [2, layer(2, [
+        'A Dh50,000 investment',
+        'generates Dh2,530 per year,',
+        'or Dh1,265 every six months.',
+      ], { family: 'Poppins', weight: 400 }, 45, { family: 'Urbanist', weight: 400 })],
+    ]), canvas)
+    const families = [...fitted.values()].map(({ geometry }) => geometry.fontFamily)
+    expect(new Set(families).size).toBe(1)
+    // Still two sizes: one slide, one font, but a headline is not set at standfirst size.
+    expect(new Set([...fitted.values()].map(({ geometry }) => geometry.fontSizePx)).size).toBe(2)
+  })
+
   it('keeps the measured lettering height even when the model reads the slide short', () => {
     // Production, ENG-802: the pixels read 73px capitals on this headline and the model said 45px.
     const headline = entry(5, 'What a', 325)
     headline.geometry.fontLines = [{ text: 'What a', inkWidthPx: 325, sizePx: 101.4, ascentPx: 73 }]
     headline.spec.capHeightPx = 45
     const [fitted] = [...fitSeedreamCanvaFonts(new Map([[5, headline]]), canvas).values()]
-    const capHeightEm = seedreamCanvaFontHeights(fitted.geometry.fontFamily!, fitted.geometry.fontWeight!)!.capHeightEm
-    expect(fitted.geometry.fontSizePx * capHeightEm).toBeGreaterThan(73 * 0.85)
+    // `What a` carries an `h`, so the 73px the pixels read is the ascender, not the capital.
+    const ascenderEm = seedreamCanvaFontHeights(fitted.geometry.fontFamily!, fitted.geometry.fontWeight!)!.ascenderEm
+    expect(fitted.geometry.fontSizePx * ascenderEm).toBeGreaterThan(73 * 0.85)
   })
 
   it('stands the model reading in where no line of ink could be measured', () => {
@@ -461,6 +614,28 @@ describe('fitSeedreamCanvaFonts', () => {
       [5, entry(5, 'ZAHID HAMIDI', 671)],
     ]), canvas)
     expect(fitted.get(2)!.geometry.fontSizePx).toBeLessThan(fitted.get(5)!.geometry.fontSizePx / 2)
+  })
+
+  it('keeps a widened box inside the slide, so a line near the right edge does not lose its slide', () => {
+    // ENG-820: a wide line starting well to the right needs more width than the slide has left, and
+    // a box hanging off the edge is refused by the manifest, which loses the whole slide.
+    const edge = entry(5, 'KEPADA RAKAN KOALISI', 938)
+    edge.spec.align = 'left'
+    edge.geometry.box = { x: 0.72, y: 0.1, width: 0.26, height: 0.1 }
+    const [fitted] = [...fitSeedreamCanvaFonts(new Map([[5, edge]]), canvas).values()]
+    const box = fitted.geometry.box
+    expect(box.x).toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width).toBeLessThanOrEqual(1)
+
+    const manifest = buildSeedreamCanvaManifest({
+      position: 1,
+      sourceVariantId: 'variant-1',
+      canvas: { width: canvas.width, height: canvas.height, background: '#ffffff' },
+      baseUrl: 'https://assets.example/base.jpg',
+      layers: [{ zIndex: 5, url: 'https://assets.example/z05.png', name: 'Headline', box: [778, 135, 1058, 270] }],
+      text: new Map([[5, fitted]]),
+    })
+    expect(() => editableCarouselManifestSchema.parse(manifest)).not.toThrow()
   })
 
   it('shortens a box that reaches into the box below it', () => {
