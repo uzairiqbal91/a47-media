@@ -20,8 +20,11 @@ ALTER TABLE public.ai_video_generations
   DROP CONSTRAINT IF EXISTS ai_video_generations_seedance_draft_shape_check,
   ADD CONSTRAINT ai_video_generations_seedance_draft_shape_check
     CHECK (
+      -- parent_video_id is not required here. That column's foreign key clears it
+      -- when the preview row is deleted (ON DELETE SET NULL). Requiring it would
+      -- make that delete fail. The task id is what keeps the take locked.
       (seedance_draft_role IS DISTINCT FROM 'final'
-        OR (parent_video_id IS NOT NULL AND seedance_draft_task_id IS NOT NULL))
+        OR seedance_draft_task_id IS NOT NULL)
       AND (seedance_draft_role IS DISTINCT FROM 'preview'
         OR seedance_draft_task_id IS NULL)
     ) NOT VALID;
@@ -63,6 +66,18 @@ BEGIN
       OR NEW.usage_reconciled_at IS DISTINCT FROM OLD.usage_reconciled_at
       OR NEW.seedance_draft_role IS DISTINCT FROM OLD.seedance_draft_role
       OR NEW.seedance_draft_task_id IS DISTINCT FROM OLD.seedance_draft_task_id
+      OR (
+        (OLD.seedance_draft_role = 'final' OR NEW.seedance_draft_role = 'final')
+        AND NEW.parent_video_id IS DISTINCT FROM OLD.parent_video_id
+        AND NOT (
+          NEW.parent_video_id IS NULL
+          AND OLD.parent_video_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM public.ai_video_generations AS preview
+            WHERE preview.id = OLD.parent_video_id
+          )
+        )
+      )
     THEN
       RAISE EXCEPTION 'AI video billing columns are server-managed'
         USING ERRCODE = '42501';
