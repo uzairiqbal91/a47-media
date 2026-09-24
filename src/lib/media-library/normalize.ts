@@ -14,8 +14,20 @@ const base = (type: MediaType, row: Record<string, unknown>, metadata: MediaMeta
   prompt: typeof row.prompt === 'string' ? row.prompt : typeof row.input_text === 'string' ? row.input_text : null,
   model: typeof row.model === 'string' ? row.model : null,
 })
+function seedanceDraftRole(value: unknown): 'preview' | 'final' | null {
+  return value === 'preview' || value === 'final' ? value : null
+}
+
 export const normalizeImage = (row: Record<string, unknown>, metadata: MediaMetadata | null) => base('image', row, metadata, String(row.prompt ?? 'Untitled image'), typeof row.image_url === 'string' ? row.image_url : null)
-export const normalizeVideo = (row: Record<string, unknown>, metadata: MediaMetadata | null) => ({ ...base('video', row, metadata, String(row.prompt ?? 'Untitled video'), typeof row.video_url === 'string' ? row.video_url : null), provider: typeof row.provider === 'string' ? row.provider : null, queuePosition: typeof row.queue_position === 'number' ? row.queue_position : null, errorMessage: typeof row.error_message === 'string' ? row.error_message : null, negativePrompt: typeof row.negative_prompt === 'string' ? row.negative_prompt : null, videoOptions: row.options && typeof row.options === 'object' && !Array.isArray(row.options) ? row.options as Record<string, unknown> : null, seedanceDraftRole: row.seedance_draft_role === 'preview' || row.seedance_draft_role === 'final' ? row.seedance_draft_role : null })
+export const normalizeVideo = (row: Record<string, unknown>, metadata: MediaMetadata | null): MediaLibraryItem => ({
+  ...base('video', row, metadata, String(row.prompt ?? 'Untitled video'), typeof row.video_url === 'string' ? row.video_url : null),
+  provider: typeof row.provider === 'string' ? row.provider : null,
+  queuePosition: typeof row.queue_position === 'number' ? row.queue_position : null,
+  errorMessage: typeof row.error_message === 'string' ? row.error_message : null,
+  negativePrompt: typeof row.negative_prompt === 'string' ? row.negative_prompt : null,
+  videoOptions: row.options && typeof row.options === 'object' && !Array.isArray(row.options) ? row.options as Record<string, unknown> : null,
+  seedanceDraftRole: seedanceDraftRole(row.seedance_draft_role),
+})
 export const normalizeVoice = (row: Record<string, unknown>, metadata: MediaMetadata | null, signedUrl: string | null) => {
   const item = base('voice', row, metadata, String(row.input_text ?? 'Untitled voiceover'), signedUrl)
   const modelId = typeof row.model === 'string' ? row.model : ''

@@ -197,13 +197,13 @@ export function buildWanOptions(opts: Record<string, unknown>): WanOptions {
 
 async function signWanInputForVendor(input: WanInput): Promise<WanInput> {
   if ('media' in input) {
-    return {
-      ...input,
-      media: await Promise.all(input.media.map(async (item) => ({
-        ...item,
-        url: await studioUrlForVendorFetch(item.url),
-      }))),
-    }
+    // The map only replaces url. I2V media (last frame, clip, driving audio) and R2V
+    // media are different lists; the checker merges them and then rejects last_frame.
+    const media = await Promise.all(input.media.map(async (item) => ({
+      ...item,
+      url: await studioUrlForVendorFetch(item.url),
+    })))
+    return { ...input, media } as typeof input
   }
   if (input.audio_url) {
     return { ...input, audio_url: await studioUrlForVendorFetch(input.audio_url) }
