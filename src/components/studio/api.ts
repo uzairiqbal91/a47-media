@@ -11,22 +11,72 @@ export interface CatalogueEntry {
   operationTypes: string[]
 }
 
-async function call<T>(input: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(input, { ...init, headers: { ...(init?.body && !(init.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}), ...(init?.headers ?? {}) } })
-  const json = (await res.json().catch(() => ({}))) as T & { error?: string }
-  if (!res.ok) throw new Error(json.error || `Request failed (${res.status})`)
+/**
+ * The request may have reached the server, but no clear answer came back: the connection dropped
+ * or hung, a laptop woke, or a gateway error page arrived. Unlike a refusal, the work may have been
+ * done, so a Generate keeps its press id for the next press rather than being treated as failed.
+ */
+export class StudioAnswerLost extends Error {
+  constructor() {
+    super('Studio didn’t get a clear answer from the server. Try again.')
+    this.name = 'StudioAnswerLost'
+  }
+}
+
+/** A Generate press no job has confirmed yet: what it sent, and the id a re-press of it reuses. */
+export interface UnconfirmedPress {
+  key: string
+  id: string
+}
+
+/** The same job pressed again reuses its unconfirmed press's id, so the server returns that job. */
+export function pressIdFor(unconfirmed: UnconfirmedPress | null, key: string, mint: () => string = () => crypto.randomUUID()): string {
+  return unconfirmed?.key === key ? unconfirmed.id : mint()
+}
+
+const UNREADABLE = Symbol('unreadable')
+/** Long enough for the slowest route (a proxied link read, a paid submit); a hung socket still ends. */
+const DEFAULT_TIMEOUT_MS = 180_000
+/** The background refresh: its next turn is seconds away, so a stuck one should give way quickly. */
+const POLL_TIMEOUT_MS = 30_000
+
+async function call<T>(input: string, init?: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(input, {
+      ...init,
+      signal: init?.signal ?? AbortSignal.timeout(timeoutMs),
+      headers: { ...(init?.body && !(init.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}), ...(init?.headers ?? {}) },
+    })
+  } catch (err) {
+    // A caller's cancel stays a cancel; a timeout or a dropped connection is a lost answer.
+    if (err instanceof DOMException && err.name === 'AbortError') throw err
+    throw new StudioAnswerLost()
+  }
+  const json = (await res.json().catch((err: unknown) => {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err
+    return UNREADABLE
+  })) as (T & { error?: string }) | typeof UNREADABLE
+  if (json === UNREADABLE) {
+    // Our routes always answer in JSON, so an unreadable answer is a cut-off body or a platform
+    // error page (a 502/504 after the work may have started), not the route's own refusal.
+    // Read as an empty success, the job list once crashed with "t is not iterable".
+    if (res.ok || res.status >= 500) throw new StudioAnswerLost()
+    throw new Error(`Request failed (${res.status})`)
+  }
+  if (!res.ok) throw new Error(json?.error || `Request failed (${res.status})`)
   return json
 }
 
 export const studioApi = {
-  overview: () => call<StudioOverview>('/api/studio/overview'),
+  overview: () => call<StudioOverview>('/api/studio/overview', undefined, POLL_TIMEOUT_MS),
   models: () => call<{ featured: StudioModel[]; catalogue: CatalogueEntry[] }>('/api/studio/models'),
   jobs: (params: { scope?: 'all' | 'mine' | 'active'; kind?: 'image' | 'video' | null; limit?: number }) => {
     const q = new URLSearchParams()
     if (params.scope) q.set('scope', params.scope)
     if (params.kind) q.set('kind', params.kind)
     if (params.limit) q.set('limit', String(params.limit))
-    return call<{ jobs: StudioJobView[] }>(`/api/studio/jobs?${q.toString()}`)
+    return call<{ jobs: StudioJobView[] }>(`/api/studio/jobs?${q.toString()}`, undefined, POLL_TIMEOUT_MS)
   },
   job: (id: string) => call<{ job: StudioJobView }>(`/api/studio/jobs/${id}`),
   create: (body: {
@@ -36,7 +86,9 @@ export const studioApi = {
     promptOriginal?: string
     options: Record<string, string | number | boolean>
     inputs: StudioInput[]
-  }) => call<{ job: StudioJobView }>('/api/studio/jobs', { method: 'POST', body: JSON.stringify(body) }),
+    /** One Generate press: sent again, the server returns the job it already made (`replayed`). */
+    clientRequestId: string
+  }) => call<{ job: StudioJobView | null; replayed?: boolean }>('/api/studio/jobs', { method: 'POST', body: JSON.stringify(body) }),
   cancel: (id: string) => call<{ job: StudioJobView }>(`/api/studio/jobs/${id}`, { method: 'DELETE' }),
   markViewed: (id: string) => call<{ ok: true }>(`/api/studio/jobs/${id}`, { method: 'PATCH' }),
   enhance: (body: {

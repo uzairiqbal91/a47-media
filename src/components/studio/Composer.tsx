@@ -1,13 +1,13 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import { ChevronLeft, ImagePlus, Loader2, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { extractLinks, linkSite } from '@/lib/studio/links'
 import { catalogueModel, defaultOptions, enhanceRelevantOptions, previewUsd, type StudioModel, type StudioOptions } from '@/lib/studio/models'
 import type { StudioAssetView, StudioInputRole, StudioJobView, StudioOverview } from '@/lib/studio/types'
-import { formatUsd, studioApi, type CatalogueEntry } from './api'
+import { formatUsd, pressIdFor, StudioAnswerLost, studioApi, type CatalogueEntry, type UnconfirmedPress } from './api'
 import { MediaPreview } from './MediaPreview'
 import { ui } from './theme'
 
@@ -62,6 +62,17 @@ function modelKey(draft: ComposerDraft): string {
  * Everything a press of Enhance or Generate sends, except the link pictures that press attaches:
  * if this differs when a link read finishes, the person changed the request meanwhile.
  */
+/** Where a job handed back for a repeated press stands, in a few plain words. */
+const REPLAYED_STATUS: Record<StudioJobView['status'], string> = {
+  waiting: 'still in line',
+  rendering: 'still rendering',
+  saving: 'nearly done',
+  ready: 'it is ready',
+  failed: 'it failed',
+  canceled: 'it was canceled',
+  unconfirmed: 'Higgsfield never confirmed it',
+}
+
 function pressKey(draft: ComposerDraft): string {
   const options = Object.keys(draft.options)
     .sort()
@@ -116,6 +127,8 @@ export function Composer({
   onActivity,
   recentImages,
   onSubmitted,
+  unconfirmedPress,
+  onSendUncertain,
 }: {
   featured: StudioModel[]
   catalogue: CatalogueEntry[]
@@ -129,6 +142,10 @@ export function Composer({
   onActivity: Dispatch<SetStateAction<StudioActivity | null>>
   recentImages: StudioAssetView[]
   onSubmitted: (job: StudioJobView) => void
+  /** Owned by the shell, so pressing Generate again after reopening this panel still reuses the id. */
+  unconfirmedPress: RefObject<UnconfirmedPress | null>
+  /** Refresh the job list now: a Generate that did not come back with its job may already be in it. */
+  onSendUncertain: () => void
 }) {
   const [showCatalogue, setShowCatalogue] = useState(false)
   const [catalogueQuery, setCatalogueQuery] = useState('')
@@ -328,19 +345,34 @@ export function Composer({
       onActivity(null)
       return
     }
+    const body = {
+      modelId: ready.catalogue ? undefined : model.id,
+      catalogue: ready.catalogue ?? undefined,
+      prompt: ready.prompt,
+      promptOriginal: ready.promptOriginal ?? undefined,
+      options: ready.options,
+      inputs: ready.inputs.map((i) => ({ assetId: i.asset.id, role: i.role })),
+    }
+    // Until a job confirms it, a press keeps its id, whatever went wrong: a lost answer, a timeout
+    // or a server error may each follow a job that was made and paid for. Pressing the same job
+    // again then returns that job instead of starting a second.
+    const key = JSON.stringify([pressKey(ready), ready.inputs.map((i) => `${i.role}:${i.asset.id}`)])
     try {
-      const { job } = await studioApi.create({
-        modelId: ready.catalogue ? undefined : model.id,
-        catalogue: ready.catalogue ?? undefined,
-        prompt: ready.prompt,
-        promptOriginal: ready.promptOriginal ?? undefined,
-        options: ready.options,
-        inputs: ready.inputs.map((i) => ({ assetId: i.asset.id, role: i.role })),
-      })
+      const clientRequestId = pressIdFor(unconfirmedPress.current, key)
+      unconfirmedPress.current = { key, id: clientRequestId }
+      const { job, replayed } = await studioApi.create({ ...body, clientRequestId })
+      if (!job) throw new StudioAnswerLost()
+      unconfirmedPress.current = null
       onSubmitted(job)
-      toast(job.status === 'waiting' ? `In line: ${job.queuePosition ? `you're ${ordinal(job.queuePosition)}` : 'waiting for a slot'}` : 'Sent to Higgsfield')
+      if (replayed) toast(`That press already made this job (${REPLAYED_STATUS[job.status]}). Press Generate again for a new one.`)
+      else toast(job.status === 'waiting' ? `In line: ${job.queuePosition ? `you're ${ordinal(job.queuePosition)}` : 'waiting for a slot'}` : 'Sent to Higgsfield')
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Could not start the job.')
+      onSendUncertain()
+      if (err instanceof StudioAnswerLost) {
+        toast.warning('Studio lost the connection while sending, so the job may have started. Check Your recent. Pressing Generate again won’t start it twice.')
+      } else {
+        toast.error(err instanceof Error ? err.message : 'Could not start the job.')
+      }
     } finally {
       onActivity(null)
     }

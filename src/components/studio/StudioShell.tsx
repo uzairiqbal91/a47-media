@@ -5,7 +5,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { toast } from 'sonner'
 import { defaultOptions, findFeaturedModel } from '@/lib/studio/models'
 import type { StudioAssetView, StudioJobView } from '@/lib/studio/types'
-import { studioApi } from './api'
+import { studioApi, type UnconfirmedPress } from './api'
 import { Composer, emptyDraft, enhancementBasis, type ComposerDraft, type StudioActivity } from './Composer'
 import { Gallery } from './Gallery'
 import { SettingsDialog } from './SettingsDialog'
@@ -35,6 +35,7 @@ export function StudioShell({ viewerId, isAdmin }: { viewerId: string; isAdmin: 
   const currentDraft = useCallback(() => draftRef.current, [])
   /** Here, not in the composer, so leaving for the Gallery mid-read cannot start the same work twice. */
   const [activity, setActivity] = useState<StudioActivity | null>(null)
+  const unconfirmedPress = useRef<UnconfirmedPress | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
 
@@ -162,6 +163,8 @@ export function StudioShell({ viewerId, isAdmin }: { viewerId: string; isAdmin: 
               activity={activity}
               onActivity={setActivity}
               recentImages={recentImages}
+              unconfirmedPress={unconfirmedPress}
+              onSendUncertain={poke}
               onSubmitted={(job) => {
                 upsertJob(job)
                 setSelectedId(job.id)

@@ -5777,6 +5777,7 @@ export type Database = {
         Row: {
           adopted_at: string | null
           cancel_url: string | null
+          client_request_id: string | null
           completed_at: string | null
           completed_via: string | null
           cost_actual_usd: number | null
@@ -5803,6 +5804,7 @@ export type Database = {
         Insert: {
           adopted_at?: string | null
           cancel_url?: string | null
+          client_request_id?: string | null
           completed_at?: string | null
           completed_via?: string | null
           cost_actual_usd?: number | null
@@ -5829,6 +5831,7 @@ export type Database = {
         Update: {
           adopted_at?: string | null
           cancel_url?: string | null
+          client_request_id?: string | null
           completed_at?: string | null
           completed_via?: string | null
           cost_actual_usd?: number | null

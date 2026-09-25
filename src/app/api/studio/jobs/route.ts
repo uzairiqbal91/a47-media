@@ -7,6 +7,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { requireStudioStaff } from '@/lib/studio/auth'
 import { normalizeOptions, previewUsd } from '@/lib/studio/models'
 import { parseStudioInputs, pointLinksAtPictures, resolveRequestedModel, type RequestedModel } from '@/lib/studio/inputs'
@@ -14,7 +15,7 @@ import { drainQueue } from '@/lib/studio/queue'
 import { isHiggsfieldConfigured } from '@/lib/studio/higgsfield-client'
 import { getJob, listJobs } from '@/lib/studio/views'
 import type { StudioKind } from '@/lib/studio/types'
-import type { Json } from '@/types/database'
+import type { Database, Json } from '@/types/database'
 
 // Room for a started paid submit to finish and record its request id; new rows stop at 20 s.
 export const maxDuration = 300
@@ -43,6 +44,19 @@ interface CreateBody extends RequestedModel {
   promptOriginal?: unknown
   options?: unknown
   inputs?: unknown
+  /** The composer's id for this Generate press; a repeat of it returns the job it already made. */
+  clientRequestId?: unknown
+}
+
+type StudioService = SupabaseClient<Database>
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** The job one press already made, if its request arrived before (and its answer was lost). */
+async function jobForPress(service: StudioService, userId: string, clientRequestId: string) {
+  const { data, error } = await service.from('studio_generations').select('id').eq('created_by', userId).eq('client_request_id', clientRequestId).maybeSingle()
+  if (error) console.error('[studio] press look-up failed', error)
+  return data ? getJob(service, data.id) : null
 }
 
 
@@ -59,6 +73,10 @@ export async function POST(req: NextRequest) {
   } catch {
     return NextResponse.json({ error: 'Invalid request.' }, { status: 400 })
   }
+
+  // A press no job confirmed yet is sent again with the same id: the unique index turns the repeat
+  // into the job it already made, never a second paid one.
+  const clientRequestId = typeof body.clientRequestId === 'string' && UUID.test(body.clientRequestId) ? body.clientRequestId : null
 
   const model = resolveRequestedModel(body)
   if (!model) return NextResponse.json({ error: 'Pick a model first.' }, { status: 400 })
@@ -117,9 +135,15 @@ export async function POST(req: NextRequest) {
       options: normalized.options as Json,
       inputs: parsedInputs.inputs as unknown as Json,
       cost_estimate_usd: estimate,
+      client_request_id: clientRequestId,
     })
     .select('id')
     .single()
+  if (insertError && clientRequestId) {
+    // The same press again (23505), or an insert whose answer was lost after it committed.
+    const sent = await jobForPress(actor.service, actor.user.id, clientRequestId)
+    if (sent) return NextResponse.json({ job: sent, replayed: true })
+  }
   if (insertError || !inserted) {
     console.error('[studio] insert failed', insertError)
     return NextResponse.json({ error: 'Could not queue the job.' }, { status: 500 })
@@ -132,5 +156,9 @@ export async function POST(req: NextRequest) {
   }
 
   const job = await getJob(actor.service, inserted.id)
+  if (!job) {
+    // Made, and perhaps already sent: the composer keeps the press id, so pressing again returns it.
+    return NextResponse.json({ error: 'Studio started the job but couldn’t read it back. It will show in Your recent; pressing Generate again won’t start it twice.' }, { status: 500 })
+  }
   return NextResponse.json({ job }, { status: 201 })
 }
