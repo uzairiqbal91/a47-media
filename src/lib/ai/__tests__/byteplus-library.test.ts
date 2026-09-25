@@ -6,15 +6,18 @@ import {
   isBytePlusAssetUri,
   prepareStaffSeedanceReferences,
   registrationDecision,
+  releaseVirtualPortraits,
   settlePendingLibraryOptions,
   type LibraryAssetRow,
 } from '@/lib/ai/byteplus-library'
 
 vi.mock('@/lib/ai/byteplus-openapi', () => ({
   getArkAssetStatus: vi.fn(async () => 'active'),
+  deleteArkAsset: vi.fn(async () => undefined),
+  arkAssetAlreadyGone: vi.fn(() => false),
 }))
 
-import { getArkAssetStatus } from '@/lib/ai/byteplus-openapi'
+import { deleteArkAsset, getArkAssetStatus } from '@/lib/ai/byteplus-openapi'
 
 const USER = 'user-1'
 const OWN = (name: string) =>
@@ -74,16 +77,33 @@ describe('registrationDecision', () => {
 })
 
 describe('prepareStaffSeedanceReferences', () => {
-  it('does not read the library when the caller is not staff', async () => {
-    const from = vi.fn()
-    const client = {
-      rpc: async () => ({ data: false, error: null }),
-      from,
-    }
+  it('reads the library for a customer and leaves a photo with no portrait as a normal link', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    const from = vi.fn((table: string) => {
+      if (table === 'byteplus_library_people') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({ data: null, error: null }),
+              }),
+            }),
+          }),
+        }
+      }
+      return {
+        select: () => ({
+          eq: () => ({
+            in: async () => ({ data: [], error: null }),
+          }),
+        }),
+      }
+    })
     const references = [image('face.png')]
-    const result = await prepareStaffSeedanceReferences(client as never, USER, references)
-    expect(result.references).toBe(references)
-    expect(from).not.toHaveBeenCalled()
+    const result = await prepareStaffSeedanceReferences({ from } as never, USER, references)
+    expect(result).toEqual({ references, pending: false, rejected: null })
+    expect(from).toHaveBeenCalledWith('byteplus_library_people')
+    expect(from).toHaveBeenCalledWith('byteplus_library_assets')
   })
 })
 
@@ -128,5 +148,73 @@ describe('settlePendingLibraryOptions', () => {
       references: [image('face.png')],
     })
     expect(result.state).toBe('wait')
+  })
+})
+
+describe('releaseVirtualPortraits', () => {
+  it('deletes the portrait after the video is stored and marks the release done', async () => {
+    vi.mocked(deleteArkAsset).mockClear()
+    const updates: unknown[] = []
+    const client = {
+      from(table: string) {
+        if (table === 'byteplus_library_people') {
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: () => ({
+                  maybeSingle: async () => ({ data: { group_id: 'group-virtual' }, error: null }),
+                }),
+              }),
+            }),
+          }
+        }
+        if (table === 'byteplus_library_assets') {
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: () => ({
+                  maybeSingle: async () => ({ data: { id: 'row-1', group_id: 'group-virtual' }, error: null }),
+                }),
+              }),
+            }),
+            delete: () => ({
+              eq: () => ({
+                eq: async () => ({ error: null }),
+              }),
+            }),
+          }
+        }
+        return {
+          select: () => ({
+            eq: () => ({
+              in: () => ({
+                neq: () => ({
+                  limit: async () => ({ data: [], error: null }),
+                }),
+              }),
+            }),
+          }),
+          update: (payload: unknown) => ({
+            eq: () => ({
+              eq: async () => {
+                updates.push(payload)
+                return { error: null }
+              },
+            }),
+          }),
+        }
+      },
+    }
+    await releaseVirtualPortraits(client as never, USER, 'job-1', {
+      virtualPortraitRelease: 'pending',
+      references: [{ type: 'image', role: 'reference_image', url: 'asset://Asset-1' }],
+    })
+    expect(deleteArkAsset).toHaveBeenCalledWith('Asset-1')
+    expect(updates).toEqual([{
+      options: {
+        virtualPortraitRelease: 'done',
+        references: [{ type: 'image', role: 'reference_image', url: 'asset://Asset-1' }],
+      },
+    }])
   })
 })

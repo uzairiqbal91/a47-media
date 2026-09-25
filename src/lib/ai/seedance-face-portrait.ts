@@ -98,20 +98,17 @@ function scanList(value: unknown): ReferenceFaceScan[] {
 }
 
 /**
- * Staff Seedance 2.0 / 2.5 jobs register a virtual portrait for each image or video
- * that contains a real face, or that the scan could not clear. A clean stop with
- * zero faces stays a normal URL. Audio is never scanned.
+ * Seedance 2.0 / 2.5 jobs, staff or customer, register a virtual portrait for each
+ * image or video that contains a real face, or that the scan could not clear. A
+ * clean stop with zero faces stays a normal URL. Audio is never scanned.
  */
 export async function registerDetectedFacePortraits(
   client: SupabaseClient,
   publisherId: string,
   references: Seedance2Reference[],
   hasFace: (bytes: Buffer, kind: 'image' | 'video') => Promise<boolean> = referenceHasRealFace,
+  registerPortraits = true,
 ): Promise<{ rejected: string | null; scans: ReferenceFaceScan[] }> {
-  if (typeof client.rpc !== 'function') return { rejected: null, scans: [] }
-  const { data: isStaff, error } = await client.rpc('is_staff', { uid: publisherId })
-  if (error || isStaff !== true) return { rejected: null, scans: [] }
-
   const candidates = references.filter(reference =>
     seedanceReferenceCarriesLikeness(reference) && !isBytePlusAssetUri(reference.url))
   const scans = (await Promise.all(candidates.map(async (reference): Promise<ReferenceFaceScan | null> => {
@@ -121,6 +118,8 @@ export async function registerDetectedFacePortraits(
     const portrait = !bytes || await hasFace(bytes, kind)
     return { url: reference.url, verdict: portrait ? 'portrait' : 'clear' }
   }))).filter((scan): scan is ReferenceFaceScan => scan !== null)
+
+  if (!registerPortraits) return { rejected: null, scans }
 
   for (const scan of scans) {
     if (scan.verdict !== 'portrait') continue
@@ -148,8 +147,8 @@ function storedReferences(options: Record<string, unknown>): Seedance2Reference[
  * BytePlus already refused this Seedance job because of a real person.
  * Register only pictures the saved scan marked as a face or could not clear.
  * A picture the scan already cleared stays its normal link. The retry does not
- * look at the files again. One retry only. Audio stays out. A non-staff caller,
- * or a file we do not own, stays failed.
+ * look at the files again. One retry only. Audio stays out. A file we do not
+ * own stays failed.
  */
 export async function retrySeedanceReferencesAsPortraits(
   client: SupabaseClient,
@@ -157,9 +156,6 @@ export async function retrySeedanceReferencesAsPortraits(
   options: Record<string, unknown>,
 ): Promise<{ ok: true; options: Record<string, unknown> } | { ok: false; giveUp: boolean }> {
   if (options.portraitRetry === true) return { ok: false, giveUp: true }
-  if (typeof client.rpc !== 'function') return { ok: false, giveUp: false }
-  const { data: isStaff, error } = await client.rpc('is_staff', { uid: publisherId })
-  if (error || isStaff !== true) return { ok: false, giveUp: false }
 
   const references = storedReferences(options)
   const cleared = new Set(scanList(options.referenceFaceScans)
@@ -170,7 +166,7 @@ export async function retrySeedanceReferencesAsPortraits(
     && !isBytePlusAssetUri(reference.url)
     && ownAiVideoStoragePath(reference.url, publisherId)
     && !cleared.has(reference.url))
-  if (likeness.length === 0) return { ok: false, giveUp: true }
+  if (likeness.length === 0) return { ok: false, giveUp: cleared.size > 0 }
 
   for (const reference of likeness) {
     const saved = await registerOwnedVirtualPortrait(

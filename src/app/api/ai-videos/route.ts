@@ -32,6 +32,7 @@ import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { uploadVideoToStorage } from '@/lib/storage/upload-video'
 import { prepareStaffSeedanceReferences } from '@/lib/ai/byteplus-library'
 import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits } from '@/lib/ai/seedance-face-portrait'
+import { countByteplusSeedanceSlots, falSeedanceOverflowCredits, seedanceFaceVendor } from '@/lib/ai/seedance-face-route'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
 // (~34s measured) + up to a 60s file-poll. generateGeminiVideo self-bounds to OVERALL_BUDGET_MS
@@ -262,7 +263,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   const modelConfig = AI_VIDEO_MODELS[model]
   const provider = modelConfig.provider
   const klingUsesFal = provider === 'kling' && useFalForNewKlingJobs()
-  const executionProvider = klingUsesFal ? 'fal' : provider
+  let executionProvider = klingUsesFal ? 'fal' : provider
 
   if (isHiddenVideoModel(model)) {
     return NextResponse.json({ error: HIDDEN_VIDEO_MODEL_UNAVAILABLE }, { status: 400 })
@@ -796,11 +797,40 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       let prepared: Awaited<ReturnType<typeof prepareStaffSeedanceReferences>>
       let registered: Awaited<ReturnType<typeof registerDetectedFacePortraits>> = { rejected: null, scans: [] }
       try {
-        registered = await registerDetectedFacePortraits(serviceClient, publisherId, references)
-        if (registered.rejected) {
-          return NextResponse.json({ error: registered.rejected }, { status: 400 })
+        const scanned = await registerDetectedFacePortraits(serviceClient, publisherId, references, undefined, false)
+        const hasFace = scanned.scans.some(scan => scan.verdict === 'portrait')
+        const slots = hasFace ? await countByteplusSeedanceSlots(serviceClient) : null
+        const { data: isStaff } = hasFace
+          ? await serviceClient.rpc('is_staff', { uid: publisherId })
+          : { data: false }
+        const faceVendor = hasFace && slots
+          ? seedanceFaceVendor({
+              hasFace,
+              isStaff: isStaff === true,
+              activeSeedanceJobs: slots.activeSeedanceJobs,
+              activeStaffSeedanceJobs: slots.activeStaffSeedanceJobs,
+            })
+          : 'byteplus'
+        if (faceVendor === 'fal') {
+          executionProvider = 'fal'
+          perVideoCost = falSeedanceOverflowCredits(model, duration, resolution)
+          totalCost = perVideoCost * quantity
+          submission.providerOptions = {
+            ...submission.providerOptions,
+            references,
+            facePortraitChecked: true,
+            referenceFaceScans: scanned.scans,
+            seedanceFaceVendor: 'fal',
+          }
+          prepared = { references, pending: false, rejected: null }
+          registered = scanned
+        } else {
+          registered = await registerDetectedFacePortraits(serviceClient, publisherId, references)
+          if (registered.rejected) {
+            return NextResponse.json({ error: registered.rejected }, { status: 400 })
+          }
+          prepared = await prepareStaffSeedanceReferences(serviceClient, publisherId, references)
         }
-        prepared = await prepareStaffSeedanceReferences(serviceClient, publisherId, references)
       } catch (err) {
         console.error('[ai-videos] face library lookup failed:', err)
         return NextResponse.json({ error: 'Could not check the face library. Try again.' }, { status: 500 })
@@ -1120,6 +1150,10 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   }
 
   // Submit to provider
+  if (executionProvider === 'fal' && isSeedance2Model) {
+    return NextResponse.json({ ids: rowIds, status: 'pending' }, { status: 202 })
+  }
+
   if (provider === 'byteplus') {
     if (shouldQueue || providerOpts.byteplusLibraryPending === true) {
       console.log(providerOpts.byteplusLibraryPending === true
