@@ -66,9 +66,9 @@ describe('POST /api/studio/enhance', () => {
 
   it('refuses inputs the chosen model would never receive, as Generate does', async () => {
     const { POST } = await import('../route')
-    const res = await POST(post({ modelId: 'kling-3.0', prompt: 'she dances like the clip', inputs: [{ assetId: CLIP, role: 'reference' }] }))
+    const res = await POST(post({ modelId: 'grok-imagine-2.0', prompt: 'she dances like the clip', inputs: [{ assetId: CLIP, role: 'reference' }] }))
     expect(res.status).toBe(400)
-    expect((await res.json()).error).toBe('Kling 3.0 does not take video clips.')
+    expect((await res.json()).error).toBe('Grok Imagine 2.0 does not take video clips.')
     expect(mocks.enhancePrompt).not.toHaveBeenCalled()
   })
 

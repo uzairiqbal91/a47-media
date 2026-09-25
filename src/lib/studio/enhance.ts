@@ -16,7 +16,7 @@ import { callOpenRouterVisionWithFinishReason, GEMINI_FLASH_MODEL, OPENROUTER_PR
 import { sanitizeForPrompt } from '@/lib/ai/prompt-safety'
 import { buildKlingEnhanceSystemPrompt } from '@/lib/ai/kling-enhance-prompt'
 import { buildSeedanceEnhanceSystemPrompt } from '@/lib/ai/seedance-enhance-prompt'
-import { seedanceReferenceTokens, sourceTask, enhanceRelevantOptions, shapeFollowsStartFrame, type StudioModel, type StudioOptions } from './models'
+import { seedanceReferenceTokens, sourceTask, enhanceRelevantOptions, shapeFollowsStartFrame, videoReferenceRules, type StudioModel, type StudioOptions } from './models'
 import { isSourceRole, type StudioAssetKind, type StudioInputRole } from './types'
 
 let grokGuideCache: string | null = null
@@ -84,7 +84,7 @@ const SHAPE_WORDS: Record<string, string> = {
 }
 
 /** What each setting means for the WRITING. The values themselves never go into the prompt. */
-export function settingsGuidance(model: StudioModel, allOptions: StudioOptions, inputs: readonly { role: StudioInputRole }[] = []): string[] {
+export function settingsGuidance(model: StudioModel, allOptions: StudioOptions, inputs: readonly { role: StudioInputRole; kind?: StudioAssetKind }[] = []): string[] {
   const lines: string[] = []
   const options = enhanceRelevantOptions(model, allOptions, inputs)
   const shape = String(options.aspect_ratio ?? '')
@@ -108,7 +108,9 @@ export function settingsGuidance(model: StudioModel, allOptions: StudioOptions, 
     }
     const soundOn = options.generate_audio === true || options.sound === 'on'
     const soundOff = options.generate_audio === false || options.sound === 'off'
-    if (soundOff) lines.push('Sound: OFF. Write no dialogue, no voice-over, no music and no sound effects.')
+    if (soundOff && videoReferenceRules(model, inputs)) {
+      lines.push(`Sound: none. ${model.title} makes no sound beside a reference video. Write no dialogue, no voice-over, no music and no sound effects.`)
+    } else if (soundOff) lines.push('Sound: OFF. Write no dialogue, no voice-over, no music and no sound effects.')
     else if (soundOn) {
       lines.push(
         'Sound: ON. Describe the ambient sound and effects the scene would have. Add dialogue only if the idea involves speech, written as Name (tone): line.',
@@ -140,11 +142,13 @@ function seconds(input: EnhanceInput): string {
  */
 export function pictureLabels(model: StudioModel, inputs: readonly EnhanceInput[]): string[] {
   let refIndex = 0
+  // Pictures are numbered among pictures: a Kling reference video is named in words, not counted (ENG-833).
+  let pictureNo = 0
   const refs = inputs.filter((i) => i.role === 'reference')
   const tokens = model.guide === 'seedance' ? seedanceReferenceTokens(refs.map((i) => i.kind ?? 'image')) : []
-  return inputs.map((input, i) => {
-    if (input.role === 'start') return `Picture ${i + 1} — START FRAME (the video opens on exactly this)${linkNote(input)}:`
-    if (input.role === 'end') return `Picture ${i + 1} — END FRAME (the video ends on exactly this)${linkNote(input)}:`
+  return inputs.map((input) => {
+    if (input.role === 'start') return `Picture ${++pictureNo} — START FRAME (the video opens on exactly this)${linkNote(input)}:`
+    if (input.role === 'end') return `Picture ${++pictureNo} — END FRAME (the video ends on exactly this)${linkNote(input)}:`
     if (isSourceRole(input.role)) {
       const what = input.role === 'edit' ? 'THE VIDEO TO EDIT' : 'THE VIDEO TO EXTEND'
       return input.url ? `@Video 1 — ${what}, its first frame (a ${seconds(input)}clip):` : `@Video 1: ${what.toLowerCase()}, a ${seconds(input)}clip`
@@ -156,7 +160,9 @@ export function pictureLabels(model: StudioModel, inputs: readonly EnhanceInput[
       if (kind === 'video') return input.url ? `${token} — REFERENCE VIDEO, the first frame of a ${seconds(input)}clip:` : `${token}: a ${seconds(input)}video clip`
       return `${token} — REFERENCE PICTURE${linkNote(input)}:`
     }
-    const label = `Picture ${i + 1} — REFERENCE ${refIndex + 1}${pictureTag(model, refIndex)}${linkNote(input)}:`
+    // Shown by its frame, or named in the rules when it cannot be shown.
+    if (input.kind === 'video') return `THE REFERENCE VIDEO — the first frame of a ${seconds(input)}clip; call it "the reference video", not a picture:`
+    const label = `Picture ${++pictureNo} — REFERENCE ${refIndex + 1}${pictureTag(model, refIndex)}${linkNote(input)}:`
     refIndex += 1
     return label
   })
@@ -175,6 +181,8 @@ export function buildEnhanceSystemPrompt(model: StudioModel, options: StudioOpti
   const hasStart = inputs.some((i) => i.role === 'start')
   const hasEnd = inputs.some((i) => i.role === 'end')
   const refs = inputs.filter((i) => i.role === 'reference').length
+  const pictureRefs = inputs.filter((i) => i.role === 'reference' && (i.kind ?? 'image') === 'image').length
+  const referenceVideo = model.guide === 'seedance' ? undefined : inputs.find((i) => i.role === 'reference' && i.kind === 'video')
   const task = sourceTask(inputs)
   const medium = model.kind === 'video' ? 'a short video clip' : 'a single still image'
 
@@ -194,7 +202,14 @@ export function buildEnhanceSystemPrompt(model: StudioModel, options: StudioOpti
   if (hasStart && hasEnd) pictureRules.push('Start and end frames are attached: describe how the scene moves from the first to the last, not the frames themselves.')
   else if (hasStart) pictureRules.push('A start frame is attached: describe the MOTION and what changes from it, not what it already shows.')
   if (hasStart || hasEnd) pictureRules.push('Frames are sent to the model separately: do not name them in the prompt with tags like @Image 1.')
-  if (refs > 0) {
+  if (referenceVideo) {
+    // Kling O3 (ENG-833): the clip is continued, preceded, or its camera move or action reused.
+    const shownVideo = referenceVideo.url ? 'you see its first frame; the model sees all of it' : 'it is not shown to you: work from the idea'
+    pictureRules.push(
+      `A reference VIDEO is attached (${shownVideo}). From the idea, decide what it gives and say so in the first sentence: the shot to continue ("Based on the reference video, generate the next shot: …"), the shot that comes before it, or the camera movement or action to reuse in a new scene. Call it "the reference video", never a tag.`,
+    )
+  }
+  if (model.guide === 'seedance' ? refs > 0 : pictureRefs > 0) {
     pictureRules.push(
       model.kind === 'image'
         ? 'Reference pictures are attached: this is an EDIT. Say what to change, then name what must stay exactly as it is (shape, material, logo, stitching, label, pattern).'

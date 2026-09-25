@@ -4,16 +4,19 @@ import { useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, ty
 import { ChevronLeft, ImagePlus, Loader2, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
-import { sourceClip } from '@/lib/studio/inputs'
+import { checkInputAssets, sourceClip } from '@/lib/studio/inputs'
 import { extractLinks, linkSite } from '@/lib/studio/links'
 import {
   catalogueModel,
+  clipFitsModel,
   defaultOptions,
   enhanceRelevantOptions,
   previewUsd,
   referenceLimit,
   referenceVideoSecondsOf,
   seedanceReferenceTokens,
+  videoReferenceRules,
+  KLING_30,
   type StudioModel,
   type StudioOptions,
 } from '@/lib/studio/models'
@@ -59,7 +62,7 @@ export interface ComposerDraft {
  * settings that shape the writing. Quality and Pro do not, so changing them keeps the prompt valid.
  */
 export function draftSignature(draft: ComposerDraft, model: StudioModel | null): string {
-  const relevant = model ? enhanceRelevantOptions(model, draft.options, draft.inputs) : draft.options
+  const relevant = model ? enhanceRelevantOptions(model, draft.options, kinds(draft.inputs)) : draft.options
   const options = Object.keys(relevant)
     .sort()
     .map((k) => [k, relevant[k]])
@@ -142,6 +145,9 @@ export function inputTab(draft: ComposerDraft): InputTab {
 export function compatibleInputs(inputs: readonly DraftInput[], model: StudioModel, tab: InputTab | null): DraftInput[] {
   const used: Record<StudioAssetKind, number> = { image: 0, video: 0, audio: 0 }
   const sourceTab = tab === 'edit' || tab === 'extend'
+  // Beside a reference video Kling takes fewer pictures, and only a clip of the length it uses (ENG-833).
+  const clipFits = (i: DraftInput) => clipFitsModel(model, i.asset.durationSeconds)
+  const withVideo = !sourceTab && inputs.some((i) => i.role === 'reference' && i.asset.kind === 'video' && clipFits(i))
   return inputs.filter((i) => {
     if (i.role === 'start' || i.role === 'end') {
       const frameOk = i.asset.kind === 'image' && (i.role === 'start' ? model.supports.startFrame : model.supports.endFrame)
@@ -152,9 +158,26 @@ export function compatibleInputs(inputs: readonly DraftInput[], model: StudioMod
     if (tab !== null && tab !== 'references' && !sourceTab) return false
     // An edit or extension takes pictures as its references, not other clips.
     if (sourceTab && i.asset.kind !== 'image') return false
+    if (i.asset.kind === 'video' && !clipFits(i)) return false
     used[i.asset.kind] += 1
-    return used[i.asset.kind] <= referenceLimit(model, i.asset.kind)
+    return used[i.asset.kind] <= referenceLimit(model, i.asset.kind, withVideo)
   })
+}
+
+/** Why an attachment does not fit the model (and tab), in plain words: the server's own reason when it has one. */
+function misfitMessage(asset: StudioAssetView, role: StudioInputRole, next: readonly DraftInput[], model: StudioModel): string {
+  const noun = asset.kind === 'image' ? 'picture' : asset.kind === 'video' ? 'video clip' : 'sound clip'
+  if (role === 'reference') {
+    const refs = next.filter((i) => i.role === 'reference')
+    const reason = checkInputAssets(
+      refs.map((i) => ({ assetId: i.asset.id, role: i.role })),
+      model,
+      new Map(refs.map((i) => [i.asset.id, { kind: i.asset.kind, durationSeconds: i.asset.durationSeconds }])),
+    )
+    if (reason) return `The ${noun} is saved, but it can’t be used here. ${reason}`
+  }
+  const where = `${model.title}${hasInputTabs(model) ? ' on this tab' : ''}`
+  return `The ${noun} is saved, but ${where} can’t take it${role === 'reference' ? ` (up to ${referenceLimit(model, asset.kind)} of this kind)` : ''}.`
 }
 
 /** The chip label of each Seedance reference: the name the prompt uses for it (@Image 1, @Video 1, @Audio 1). */
@@ -166,6 +189,11 @@ function seedanceTokens(inputs: readonly DraftInput[]): Map<string, string> {
   const source = inputs.find((i) => isSourceRole(i.role))
   if (source) out.set(source.asset.id, '@Video 1')
   return out
+}
+
+/** Each input's role and kind, as the model rules read them. */
+function kinds(inputs: readonly DraftInput[]): { role: StudioInputRole; kind: StudioAssetKind }[] {
+  return inputs.map((i) => ({ role: i.role, kind: i.asset.kind }))
 }
 
 /**
@@ -263,9 +291,17 @@ export function Composer({
   const refs = inputs.filter((i) => i.role === 'reference').length
   const refsOf = (kind: StudioAssetKind) => inputs.filter((i) => i.role === 'reference' && i.asset.kind === kind).length
   const takesClips = !!model && (referenceLimit(model, 'video') > 0 || referenceLimit(model, 'audio') > 0)
-  // On Edit and Extend, pictures are the only references.
-  const referenceKinds = tab === 'edit' || tab === 'extend' ? (['image'] as const) : (['image', 'video', 'audio'] as const)
-  const referenceRoom = !!model && referenceKinds.some((k) => refsOf(k) < referenceLimit(model, k))
+  const takesSound = !!model && referenceLimit(model, 'audio') > 0
+  // Kling beside a reference video: fewer pictures, up to 10 s, no sound (ENG-833).
+  const clipRules = model?.supports.videoReferenceRules ?? null
+  const withVideo = model ? videoReferenceRules(model, kinds(inputs)) : null
+  // On Edit and Extend, pictures are the only references. A clip is offered only while one can be
+  // added: not beside more pictures than Kling takes with a clip, so no one waits on a clip it refuses.
+  const referenceKinds: readonly StudioAssetKind[] = tab === 'edit' || tab === 'extend' ? ['image'] : ['image', 'video', 'audio']
+  const roomFor = (k: StudioAssetKind) =>
+    !!model && referenceKinds.includes(k) && refsOf(k) < referenceLimit(model, k, !!withVideo) && (k !== 'video' || !clipRules || refsOf('image') <= clipRules.pictures)
+  const referenceRoom = referenceKinds.some(roomFor)
+  const clipRoom = roomFor('video') || roomFor('audio')
   const tokens = model?.guide === 'seedance' ? seedanceTokens(inputs) : new Map<string, string>()
   // Seedance bills reference video by its length, measured when the clip was saved.
   const videoSeconds = referenceVideoSecondsOf(inputs.map((i) => ({ role: i.role, kind: i.asset.kind, durationSeconds: i.asset.durationSeconds })))
@@ -274,7 +310,8 @@ export function Composer({
   const sourceTab = tab === 'edit' || tab === 'extend'
   const inputRefs = inputs.map((i) => ({ assetId: i.asset.id, role: i.role }))
   const sourceFacts = sourceClip(inputRefs, new Map(inputs.map((i) => [i.asset.id, { kind: i.asset.kind, durationSeconds: i.asset.durationSeconds, width: i.asset.width, height: i.asset.height }])))
-  const estimate = model ? previewUsd(model, draft.options, inputRefs, { referenceVideoSeconds: videoSeconds, source: sourceFacts }) : 0
+  const referenceVideos = inputs.filter((i) => i.role === 'reference' && i.asset.kind === 'video').length
+  const estimate = model ? previewUsd(model, draft.options, inputRefs, { referenceVideos, referenceVideoSeconds: videoSeconds, source: sourceFacts }) : 0
   const mineAtCap = overview ? overview.slots.mineActive >= overview.slots.perPersonMax : false
   /** A hint, never a block: the balance is a running estimate an admin confirms by hand. */
   const beyondBalance = overview?.balance ? estimate > overview.balance.estimatedUsd : false
@@ -294,6 +331,12 @@ export function Composer({
         trimmed[k] = spec.default
         changed = true
       }
+    }
+    // Beside a reference video, Kling makes up to 10 s (ENG-833).
+    const rules = videoReferenceRules(model, kinds(sendableInputs(draft, model)))
+    if (rules && Number(trimmed.duration) > rules.maxDuration) {
+      trimmed.duration = rules.maxDuration
+      changed = true
     }
     if (changed) onDraft({ ...draft, options: trimmed })
   }, [model, draft, onDraft])
@@ -354,8 +397,7 @@ export function Composer({
     const next = [...without, { asset, role }]
     const fits = compatibleInputs(next, nowModel, hasInputTabs(nowModel) ? inputTab(now) : null).length === next.length
     if (!fits) {
-      const noun = asset.kind === 'image' ? 'picture' : asset.kind === 'video' ? 'video clip' : 'sound clip'
-      toast.error(`The ${noun} is saved, but ${nowModel.title}${hasInputTabs(nowModel) ? ' on this tab' : ''} can’t take it${role === 'reference' ? ` (up to ${referenceLimit(nowModel, asset.kind)} of this kind)` : ''}.`)
+      toast.error(misfitMessage(asset, role, next, nowModel))
       return
     }
     onDraft({ ...now, inputs: next })
@@ -393,13 +435,14 @@ export function Composer({
     if (pending.length === 0 || !model) return start
     // Link pictures are pictures: they count against the picture limit only, not against the clips.
     const refs = start.inputs.filter((i) => i.role === 'reference' && i.asset.kind === 'image').length
+    const pictureCap = referenceLimit(model, 'image', !!videoReferenceRules(model, kinds(start.inputs)))
     const refusal =
       model.supports.references === 0
         ? `${model.title} can’t use a picture from a link yet. Switch to Grok or Kling, or take the link out.`
         : model.supports.framesOrReferences && start.inputs.some((i) => i.role === 'start' || i.role === 'end')
           ? `${model.title.split(' ')[0]} takes start and end pictures or references, not both. A link becomes a reference picture: remove the start picture, or take the link out.`
-          : refs + pending.length > model.supports.references
-            ? `${model.title} takes up to ${model.supports.references} reference pictures, and the links would add ${pending.length} more.`
+          : refs + pending.length > pictureCap
+            ? `${model.title} takes up to ${pictureCap} reference pictures${pictureCap < model.supports.references ? ' beside a video clip' : ''}, and the links would add ${pending.length} more.`
             : null
     if (refusal) {
       setLinkError({ url: pending[0], message: refusal })
@@ -554,7 +597,13 @@ export function Composer({
       <input
         ref={fileRef}
         type="file"
-        accept={picker === 'edit' || picker === 'extend' ? VIDEO_TYPES : picker === 'reference' && takesClips && !sourceTab ? `${PICTURE_TYPES},${CLIP_TYPES}` : PICTURE_TYPES}
+        accept={
+          picker === 'edit' || picker === 'extend'
+            ? VIDEO_TYPES
+            : picker === 'reference' && clipRoom && !sourceTab
+              ? `${PICTURE_TYPES},${roomFor('audio') ? CLIP_TYPES : VIDEO_TYPES}`
+              : PICTURE_TYPES
+        }
         className="hidden"
         onChange={(e) => void onFileChosen(e.target.files?.[0] ?? null)}
       />
@@ -725,7 +774,9 @@ export function Composer({
             <div className={ui.label}>{model.kind === 'video' ? 'Start frame & references' : 'Reference pictures'}</div>
           )}
           {tab === 'text' ? (
-            <div className={cn('text-[11px]', ui.faint)}>Made from your words alone. Use Start & end or References to give it pictures{takesClips ? ', clips or sound' : ''}.</div>
+            <div className={cn('text-[11px]', ui.faint)}>
+              Made from your words alone. Use Start & end or References to give it pictures{takesClips ? (takesSound ? ', clips or sound' : ' or a video clip') : ''}.
+            </div>
           ) : (
             <div className="flex flex-wrap gap-2.5">
               {inputs.map((i) => (
@@ -747,7 +798,19 @@ export function Composer({
               {sourceTab && !source ? <AddSlot label={tab === 'edit' ? 'Video to edit' : 'Video to extend'} onClick={() => setPicker(tab)} /> : null}
               {model.supports.references > 0 && referenceRoom && (tab === null ? !(model.supports.framesOrReferences && hasStart) : tab === 'references' || (sourceTab && !!source)) ? (
                 <AddSlot
-                  label={model.kind === 'image' ? 'Picture to edit' : sourceTab ? 'Reference picture' : takesClips ? 'Picture, clip or sound' : 'Reference'}
+                  label={
+                    model.kind === 'image'
+                      ? 'Picture to edit'
+                      : sourceTab
+                        ? 'Reference picture'
+                        : clipRoom
+                          ? roomFor('audio')
+                            ? 'Picture, clip or sound'
+                            : 'Picture or video clip'
+                          : takesClips
+                            ? 'Reference picture'
+                            : 'Reference'
+                  }
                   onClick={() => setPicker('reference')}
                 />
               ) : null}
@@ -761,12 +824,16 @@ export function Composer({
             </div>
           ) : null}
           {endWithoutStart ? <div className={cn('text-[11px]', ui.rust)}>Add a start picture too: the video runs from the start picture to the end picture.</div> : null}
-          {tab === 'references' && takesClips ? (
+          {tab === 'references' && clipRules ? (
+            <div className={cn('text-[11px]', ui.faint)}>
+              {model.id === KLING_30.id ? 'References use Kling O3: up' : 'Up'} to {model.supports.references} pictures, or one {clipRules.clipSeconds.min}–{clipRules.clipSeconds.max} s video clip with up to {clipRules.pictures} pictures.
+              {withVideo ? ` With a clip it makes up to ${clipRules.maxDuration} s, with no sound. Say what to take from it: the next shot, the shot before, or its camera move or action.` : ''}
+            </div>
+          ) : tab === 'references' && takesClips ? (
             <div className={cn('text-[11px]', ui.faint)}>
               Up to {model.supports.references} pictures, {model.supports.videoReferences} video clips and {model.supports.audioReferences} sound clips; up to 30 s of each kind of clip. Name them in your idea as they’re labelled.
             </div>
           ) : null}
-          {model.id === 'kling-3.0' && tab === 'references' ? <div className={cn('text-[11px]', ui.faint)}>References use Kling O3.</div> : null}
           {picker ? (
             <div className={cn('flex flex-col gap-2 rounded-xl p-3', ui.card)}>
               <div className="flex items-center justify-between">
@@ -789,8 +856,10 @@ export function Composer({
                   ? 'Uploading… a clip is checked and converted, which can take a minute'
                   : picker === 'edit' || picker === 'extend'
                     ? 'Upload a video (MP4, MOV or WebM, up to 30 s)'
-                    : picker === 'reference' && takesClips && !sourceTab
-                      ? 'Upload a picture, video clip or sound clip'
+                    : picker === 'reference' && clipRoom && !sourceTab
+                      ? roomFor('audio')
+                        ? 'Upload a picture, video clip or sound clip'
+                        : `Upload a picture or a video clip${clipRules ? ` (${clipRules.clipSeconds.min}–${clipRules.clipSeconds.max} s)` : ''}`
                       : 'Upload a picture (JPEG, PNG, WebP)'}
               </button>
               {(picker === 'edit' || picker === 'extend' ? recentVideos : recentImages).length > 0 ? (
@@ -815,7 +884,8 @@ export function Composer({
         <div className="grid grid-cols-2 gap-3">
           {Object.entries(model.options)
             // An edit or extension keeps the video's shape; an edit keeps its length too (ENG-832).
-            .filter(([key]) => !(sourceTab && key === 'aspect_ratio') && !(tab === 'edit' && key === 'duration'))
+            // Beside a reference video Kling makes no sound (ENG-833).
+            .filter(([key]) => !(sourceTab && key === 'aspect_ratio') && !(tab === 'edit' && key === 'duration') && !(withVideo && key === 'sound'))
             .map(([key, spec]) => (
             <div key={key} className={cn('flex flex-col gap-1.5', spec.type === 'choice' && spec.choices.length > 4 ? 'col-span-2' : '')}>
               <div className={ui.label}>{spec.label}</div>
@@ -832,7 +902,7 @@ export function Composer({
                   <input
                     type="range"
                     min={spec.min}
-                    max={spec.max}
+                    max={key === 'duration' && withVideo ? Math.min(spec.max, withVideo.maxDuration) : spec.max}
                     step={spec.step}
                     value={Number(draft.options[key] ?? spec.default)}
                     onChange={(e) => setOption(key, Number(e.target.value))}

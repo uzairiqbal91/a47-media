@@ -6,8 +6,8 @@ import {
   type StudioJobEstimate,
   type StudioJobStatus,
 } from '@/lib/api/v1/studio-read-schemas'
-import { inputAssetFromRow, referenceVideoSeconds, sourceClip } from '@/lib/studio/inputs'
-import { catalogueModel, findFeaturedModel, previewUsd, type SourceClip, type StudioOptions } from '@/lib/studio/models'
+import { inputAssetFromRow, jobMedia } from '@/lib/studio/inputs'
+import { catalogueModel, findFeaturedModel, previewUsd, type StudioMedia, type StudioOptions } from '@/lib/studio/models'
 import { parseInputRole, type StudioInput, type StudioKind } from '@/lib/studio/types'
 
 /**
@@ -56,8 +56,8 @@ function previewUsdForStoredJob(
     options: unknown
     inputs: unknown
   },
-  /** Measured video the job sends as input, which Seedance bills (ENG-831, ENG-832). */
-  media: { referenceVideoSeconds?: number; source?: SourceClip | null } = {},
+  /** The clips the job sends: Seedance bills their seconds, and a clip sets Kling's rate (ENG-831–833). */
+  media: StudioMedia = {},
 ): number {
   const featured = findFeaturedModel(row.model_id)
   const model =
@@ -141,7 +141,7 @@ export async function readStudioJobEstimate(
   if (!data) return { ok: false, reason: 'not_found' }
 
   const inputs = inputsOf(data.inputs)
-  let media: { referenceVideoSeconds?: number; source?: SourceClip | null } = {}
+  let media: StudioMedia = {}
   if (inputs.some((i) => i.role !== 'start' && i.role !== 'end')) {
     const { data: assets, error: assetError } = await supabase
       .from('studio_assets')
@@ -152,7 +152,7 @@ export async function readStudioJobEstimate(
       return { ok: false, reason: 'server_error' }
     }
     const byId = new Map((assets ?? []).map((a) => [a.id, inputAssetFromRow(a)]))
-    media = { referenceVideoSeconds: referenceVideoSeconds(inputs, byId), source: sourceClip(inputs, byId) }
+    media = jobMedia(inputs, byId)
   }
 
   const parsed = studioJobEstimateSchema.safeParse({

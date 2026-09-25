@@ -47,15 +47,28 @@ describe('compatibleInputs', () => {
   })
 
   it('drops clips when switching to a model that only takes pictures', () => {
-    expect(compatibleInputs(mixed, KLING_30, 'references').map((i) => i.asset.id)).toEqual(['i1'])
     expect(compatibleInputs(mixed, GROK_IMAGINE_20, null).map((i) => i.asset.id)).toEqual(['i1'])
+  })
+
+  it('keeps one Kling video clip of 3–10 s and up to four pictures beside it, and no sound (ENG-833)', () => {
+    expect(compatibleInputs(mixed, KLING_30, 'references').map((i) => i.asset.id)).toEqual(['i1', 'v1'])
+    const pictures = ['p1', 'p2', 'p3', 'p4', 'p5'].map((id) => input(id, 'image', 'reference'))
+    expect(compatibleInputs([...pictures, input('v1', 'video', 'reference')], KLING_30, 'references').map((i) => i.asset.id)).toEqual(['p1', 'p2', 'p3', 'p4', 'v1'])
+    expect(compatibleInputs(pictures, KLING_30, 'references')).toHaveLength(5)
+    // A 15 s clip is more than Kling takes: it goes, and the pictures keep the usual limit.
+    const long = { asset: { ...asset('long', 'video'), durationSeconds: 15 }, role: 'reference' as const }
+    expect(compatibleInputs([...pictures, long], KLING_30, 'references').map((i) => i.asset.id)).toEqual(['p1', 'p2', 'p3', 'p4', 'p5'])
+    expect(compatibleInputs([long], SEEDANCE_25, 'references')).toHaveLength(1)
+    const justOver = { asset: { ...asset('over', 'video'), durationSeconds: 10.4 }, role: 'reference' as const }
+    expect(compatibleInputs([justOver], KLING_30, 'references')).toEqual([])
   })
 
   it('keeps only the chosen tab’s inputs, and never a clip as a frame', () => {
     const frames = [input('s', 'image', 'start'), input('e', 'image', 'end'), input('r', 'image', 'reference')]
     expect(compatibleInputs(frames, SEEDANCE_25, 'frames').map((i) => i.asset.id)).toEqual(['s', 'e'])
     expect(compatibleInputs(frames, SEEDANCE_25, 'text')).toEqual([])
-    expect(compatibleInputs(frames, KLING_30, 'frames').map((i) => i.asset.id)).toEqual(['s'])
+    // Kling takes an end picture too (ENG-833).
+    expect(compatibleInputs(frames, KLING_30, 'frames').map((i) => i.asset.id)).toEqual(['s', 'e'])
     expect(compatibleInputs([input('v', 'video', 'start')], SEEDANCE_25, 'frames')).toEqual([])
   })
 
@@ -63,7 +76,8 @@ describe('compatibleInputs', () => {
     const mixed = [input('src', 'video', 'edit'), input('pic', 'image', 'reference'), input('clip', 'video', 'reference'), input('s', 'image', 'start')]
     expect(compatibleInputs(mixed, SEEDANCE_25, 'edit').map((i) => i.asset.id)).toEqual(['src', 'pic'])
     expect(compatibleInputs(mixed, SEEDANCE_25, 'extend').map((i) => i.asset.id)).toEqual(['pic'])
-    expect(compatibleInputs(mixed, KLING_30, 'references').map((i) => i.asset.id)).toEqual(['pic'])
+    expect(compatibleInputs(mixed, KLING_30, 'references').map((i) => i.asset.id)).toEqual(['pic', 'clip'])
+    expect(compatibleInputs(mixed, GROK_IMAGINE_20, null).map((i) => i.asset.id)).toEqual(['pic'])
   })
 
   it('sends only what the tab shows, whatever else the draft still holds', () => {

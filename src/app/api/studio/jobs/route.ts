@@ -9,13 +9,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { requireStudioStaff } from '@/lib/studio/auth'
-import { nearestSeedanceAspect, normalizeOptions, previewUsd, withTaskOpening } from '@/lib/studio/models'
+import { nearestSeedanceAspect, normalizeOptions, previewUsd, videoReferenceRules, withTaskOpening } from '@/lib/studio/models'
 import {
   checkInputAssets,
   inputAssetFromRow,
+  jobMedia,
   parseStudioInputs,
   pointLinksAtPictures,
-  referenceVideoSeconds,
   resolveRequestedModel,
   sourceClip,
   type InputAsset,
@@ -136,13 +136,16 @@ export async function POST(req: NextRequest) {
     normalized.options.aspect_ratio = nearestSeedanceAspect(source.width, source.height)
     if (source.task === 'edit') normalized.options.duration = Math.round(source.seconds)
   }
+  // Beside a reference video, Kling makes up to 10 s (ENG-833). Its sound setting is kept as chosen, for a
+  // Remix without the clip; the request sent without a clip carries no sound setting.
+  const withVideo = videoReferenceRules(model, parsedInputs.inputs.map((i) => ({ role: i.role, kind: assets.get(i.assetId)?.kind })))
+  if (withVideo && Number(normalized.options.duration) > withVideo.maxDuration) {
+    return NextResponse.json({ error: `With a video clip, ${model.title} makes up to ${withVideo.maxDuration} s. Set Length to ${withVideo.maxDuration} s or less.` }, { status: 400 })
+  }
 
   // Seedance bills reference video, and the video an edit or extension works on, as input seconds
-  // measured when the clip was saved.
-  const estimate = previewUsd(model, normalized.options, parsedInputs.inputs, {
-    referenceVideoSeconds: referenceVideoSeconds(parsedInputs.inputs, assets),
-    source,
-  })
+  // measured when the clip was saved; a clip puts Kling on its video-reference rate.
+  const estimate = previewUsd(model, normalized.options, parsedInputs.inputs, jobMedia(parsedInputs.inputs, assets))
   const { data: inserted, error: insertError } = await actor.service
     .from('studio_generations')
     .insert({

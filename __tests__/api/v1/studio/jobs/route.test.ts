@@ -184,7 +184,8 @@ describe('GET /api/v1/studio/jobs/:id/estimate', () => {
 
     const res = await getEstimate(makeRequest(staffHeaders()), PARAMS(JOB_ID))
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ id: JOB_ID, usd: 0.32 })
+    // Kling 3.0 std, 5 s, sound on: Higgsfield's $0.347 (ENG-833).
+    expect(await res.json()).toEqual({ id: JOB_ID, usd: 0.35 })
     expect(fetchSpy).not.toHaveBeenCalled()
     expect(higgsfield.estimateGeneration).not.toHaveBeenCalled()
     expect(higgsfield.submitGeneration).not.toHaveBeenCalled()

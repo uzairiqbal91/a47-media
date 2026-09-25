@@ -5,7 +5,7 @@
  */
 
 import { extractLinks, linkSite } from './links'
-import { catalogueModel, findFeaturedModel, referenceLimit, referenceVideoSecondsOf, sourceTask, type SourceClip, type StudioModel } from './models'
+import { catalogueModel, clipFitsModel, findFeaturedModel, referenceLimit, referenceVideoSecondsOf, sourceTask, type SourceClip, type StudioMedia, type StudioModel } from './models'
 import { CLIP_MAX_SECONDS } from './clips'
 import { isSourceRole, parseInputRole, type StudioAssetKind, type StudioInput, type StudioKind } from './types'
 
@@ -75,7 +75,7 @@ export function parseStudioInputs(raw: unknown, model: StudioModel): { inputs: S
 function referenceSummary(model: StudioModel): string {
   const parts = [
     `${model.supports.references} ${model.supports.references === 1 ? 'picture' : 'pictures'}`,
-    ...(model.supports.videoReferences ? [`${model.supports.videoReferences} video clips`] : []),
+    ...(model.supports.videoReferences ? [`${model.supports.videoReferences} video ${model.supports.videoReferences === 1 ? 'clip' : 'clips'}`] : []),
     ...(model.supports.audioReferences ? [`${model.supports.audioReferences} sound clips`] : []),
   ]
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : `${parts[0].replace('pictures', 'reference pictures')}`
@@ -103,7 +103,8 @@ export function inputAssetFromRow(row: { kind: string; duration_seconds?: number
 /**
  * The checks that need each asset's kind and measured length (ENG-831): frames are pictures, each
  * kind of reference within the model's limit, and at most 30 s of each kind of clip in total (what
- * Seedance uses). Null when the inputs fit.
+ * Seedance uses). Kling's one reference clip is 3–10 s, with up to 4 pictures beside it (ENG-833).
+ * Null when the inputs fit.
  */
 export function checkInputAssets(inputs: readonly StudioInput[], model: StudioModel, assets: ReadonlyMap<string, InputAsset>): string | null {
   const count = { image: 0, video: 0, audio: 0 }
@@ -130,10 +131,18 @@ export function checkInputAssets(inputs: readonly StudioInput[], model: StudioMo
       // A clip is priced and capped by its measured length: one without it is not sent on a guess.
       if (asset.durationSeconds === null) return 'One of the clips has no measured length. Remove it and add it again.'
       seconds[asset.kind] += asset.durationSeconds
+      const clip = model.supports.videoReferenceRules?.clipSeconds
+      if (asset.kind === 'video' && clip && !clipFitsModel(model, asset.durationSeconds)) {
+        return `That video clip is ${asset.durationSeconds.toFixed(1)} s. ${model.title} takes a clip of ${clip.min}–${clip.max} s.`
+      }
     }
   }
-  if (count.image > model.supports.references) {
-    return model.supports.references === 0 ? `${model.title} does not take reference pictures.` : `${model.title} takes up to ${model.supports.references} reference pictures.`
+  const pictures = referenceLimit(model, 'image', count.video > 0)
+  if (count.image > pictures) {
+    if (pictures === 0) return `${model.title} does not take reference pictures.`
+    return pictures < model.supports.references
+      ? `${model.title} takes up to ${pictures} pictures beside a video clip.`
+      : `${model.title} takes up to ${pictures} reference pictures.`
   }
   for (const [kind, noun] of [
     ['video', 'video clips'],
@@ -154,6 +163,15 @@ export function sourceClip(inputs: readonly StudioInput[], assets: ReadonlyMap<s
   const asset = input ? assets.get(input.assetId) : undefined
   if (!input || !isSourceRole(input.role) || !asset || asset.durationSeconds === null) return null
   return { task: input.role, seconds: asset.durationSeconds, width: asset.width ?? null, height: asset.height ?? null }
+}
+
+/** What a stored or requested job's price needs to know about its clips (ENG-831, ENG-832, ENG-833). */
+export function jobMedia(inputs: readonly StudioInput[], assets: ReadonlyMap<string, InputAsset>): StudioMedia {
+  return {
+    referenceVideos: inputs.filter((i) => i.role === 'reference' && assets.get(i.assetId)?.kind === 'video').length,
+    referenceVideoSeconds: referenceVideoSeconds(inputs, assets),
+    source: sourceClip(inputs, assets),
+  }
 }
 
 /** Measured seconds of reference video, which Seedance bills as input (ENG-831). */

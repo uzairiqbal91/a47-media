@@ -135,9 +135,25 @@ describe('POST /api/studio/jobs', () => {
     })
 
     it('refuses a video clip for a model that only takes pictures, before anything is queued', async () => {
-      const { res, body, inserts } = await pressWith('kling-3.0', {})
+      const { res, body, inserts } = await pressWith('grok-imagine-2.0', {})
       expect(res.status).toBe(400)
-      expect(body.error).toBe('Kling 3.0 does not take video clips.')
+      expect(body.error).toBe('Grok Imagine 2.0 does not take video clips.')
+      expect(inserts).toEqual([])
+    })
+
+    it('prices a Kling video reference at the O3 rate, keeping the person’s sound choice for a Remix (ENG-833)', async () => {
+      const { res, inserts } = await pressWith('kling-3.0', { duration: 5, sound: 'off' })
+      expect(res.status).toBe(201)
+      // O3 video reference, 5 s std: $0.347 whatever the sound setting ($0.23 would be 3.0 without sound).
+      expect(inserts[0]).toMatchObject({ options: expect.objectContaining({ sound: 'off', duration: 5 }), cost_estimate_usd: 0.35 })
+      const on = await pressWith('kling-3.0', { duration: 5, sound: 'on' })
+      expect(on.inserts[0]).toMatchObject({ options: expect.objectContaining({ sound: 'on' }) })
+    })
+
+    it('refuses a Kling video reference longer than 10 s, before anything is queued (ENG-833)', async () => {
+      const { res, body, inserts } = await pressWith('kling-3.0', { duration: 12 })
+      expect(res.status).toBe(400)
+      expect(body.error).toBe('With a video clip, Kling 3.0 makes up to 10 s. Set Length to 10 s or less.')
       expect(inserts).toEqual([])
     })
   })

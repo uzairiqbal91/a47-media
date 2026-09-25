@@ -44,6 +44,19 @@ describe('buildEnhanceSystemPrompt', () => {
     expect(buildEnhanceSystemPrompt(GROK_IMAGINE_20, { aspect_ratio: '1:1' }, [])).not.toContain('camera move')
   })
 
+  it('tells Kling’s writer what a reference video is for, and does not call it a picture (ENG-833)', () => {
+    const video = buildEnhanceSystemPrompt(KLING_30, { duration: 5, sound: 'on' }, [{ role: 'reference', kind: 'video', durationSeconds: 6, url: 'frame' }])
+    expect(video).toContain('A reference VIDEO is attached (you see its first frame; the model sees all of it)')
+    expect(video).toContain('Based on the reference video, generate the next shot')
+    expect(video).not.toContain('Reference pictures are attached')
+    const withPicture = buildEnhanceSystemPrompt(KLING_30, { duration: 5 }, [
+      { role: 'reference', kind: 'video', durationSeconds: 6, url: '' },
+      { role: 'reference', kind: 'image', url: 'p' },
+    ])
+    expect(withPicture).toContain('it is not shown to you: work from the idea')
+    expect(withPicture).toContain('Reference pictures are attached')
+  })
+
   it('tells the writer what each attached picture is for', () => {
     const withFrames = buildEnhanceSystemPrompt(SEEDANCE_25, {}, [
       { role: 'start', url: 'https://x/s.png' },
@@ -61,6 +74,12 @@ describe('settingsGuidance', () => {
   it('turns the shape into framing', () => {
     expect(settingsGuidance(GROK_IMAGINE_20, { aspect_ratio: '9:16' })[0]).toMatch(/tall .*compose vertically/)
     expect(settingsGuidance(GROK_IMAGINE_20, { aspect_ratio: 'auto' })[0]).toMatch(/follows the first picture/)
+  })
+
+  it('writes silently for Kling beside a reference video, whatever the sound setting (ENG-833)', () => {
+    const lines = settingsGuidance(KLING_30, { sound: 'on', duration: 5 }, [{ role: 'reference', kind: 'video' }]).join(' ')
+    expect(lines).toMatch(/Sound: none\. Kling 3\.0 makes no sound beside a reference video\. Write no dialogue/)
+    expect(lines).not.toMatch(/Sound: ON/)
   })
 
   it('forbids dialogue when sound is off, for both ways a model spells it', () => {
@@ -155,6 +174,17 @@ describe('pictureLabels', () => {
       'Picture 2 — END FRAME (the video ends on exactly this):',
     ])
     expect(pictureLabels(KLING_30, [{ role: 'reference', url: 'a' }])[0]).toContain('"the first reference picture"')
+  })
+
+  it('names a Kling reference video in words, and numbers pictures among pictures (ENG-833)', () => {
+    const labels = pictureLabels(KLING_30, [
+      { role: 'reference', kind: 'video', durationSeconds: 6, url: 'frame' },
+      { role: 'reference', kind: 'image', url: 'p' },
+    ])
+    expect(labels[0]).toBe('THE REFERENCE VIDEO — the first frame of a 6 s clip; call it "the reference video", not a picture:')
+    // The first picture is picture 1, with the clip before it or not.
+    expect(labels[1]).toMatch(/^Picture 1 — REFERENCE 1/)
+    expect(labels[1]).toContain('"the first reference picture"')
   })
 })
 

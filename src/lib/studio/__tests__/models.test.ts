@@ -81,10 +81,14 @@ describe('buildSubmission', () => {
   })
 
   it('refuses to send a clip to a model that cannot take one, rather than dropping it from a paid job', () => {
-    const r = buildSubmission(KLING_30, 'a dog', defaultOptions(KLING_30), { ...noInputs, referenceVideoUrls: ['https://x/1.mp4'] })
-    expect(r).toEqual({ submission: null, error: 'Kling 3.0 does not take video or sound clips.' })
+    const grok = buildSubmission(GROK_IMAGINE_20, 'a dog', defaultOptions(GROK_IMAGINE_20), { ...noInputs, referenceVideoUrls: ['https://x/1.mp4'] })
+    expect(grok).toEqual({ submission: null, error: 'Grok Imagine 2.0 does not take video clips.' })
+    const sound = buildSubmission(KLING_30, 'a dog', defaultOptions(KLING_30), { ...noInputs, referenceAudioUrls: ['https://x/1.wav'] })
+    expect(sound).toEqual({ submission: null, error: 'Kling 3.0 does not take sound clips.' })
+    const twoClips = buildSubmission(KLING_30, 'a dog', defaultOptions(KLING_30), { ...noInputs, referenceVideoUrls: ['https://x/1.mp4', 'https://x/2.mp4'] })
+    expect(twoClips).toEqual({ submission: null, error: 'Kling 3.0 takes up to 1 video clip.' })
     const edit = buildSubmission(KLING_30, 'a dog', defaultOptions(KLING_30), { ...noInputs, sourceUrl: 'https://x/src.mp4', sourceTask: 'edit' })
-    expect(edit.submission).toBeNull()
+    expect(edit).toEqual({ submission: null, error: 'Kling 3.0 does not edit or extend videos.' })
   })
 
   it('opens every edit and extension with its task, the same way every time (ENG-832)', () => {
@@ -103,7 +107,28 @@ describe('buildSubmission', () => {
 
     const refs = buildSubmission(KLING_30, 'a dog', defaultOptions(KLING_30), { ...noInputs, referenceUrls: ['https://x/1.jpg'] })
     expect(refs.submission?.endpoint).toBe('kling-video/o3/image-reference')
-    expect(refs.submission?.body).toMatchObject({ image_urls: ['https://x/1.jpg'] })
+    expect(refs.submission?.body).toMatchObject({ image_urls: ['https://x/1.jpg'], mode: 'std' })
+    // The Pro switch reaches O3 too (it once went to O3's default, std, whatever the switch said).
+    const proRefs = buildSubmission(KLING_30, 'a dog', { ...defaultOptions(KLING_30), pro: true }, { ...noInputs, referenceUrls: ['https://x/1.jpg'] })
+    expect(proRefs.submission?.body).toMatchObject({ mode: 'pro' })
+  })
+
+  it('sends Kling an end picture on 3.0’s own image-to-video (ENG-833)', () => {
+    const r = buildSubmission(KLING_30, 'the door opens', defaultOptions(KLING_30), { ...noInputs, startUrl: 'https://x/a.jpg', endUrl: 'https://x/b.jpg' })
+    expect(r.submission?.endpoint).toBe('kling-video/v3.0/std/image-to-video')
+    expect(r.submission?.body).toEqual({ prompt: 'the door opens', duration: 5, sound: 'on', image_url: 'https://x/a.jpg', last_image_url: 'https://x/b.jpg' })
+  })
+
+  it('sends a Kling video clip to O3 video reference: one clip, up to four pictures, up to 10 s, the tier always named (ENG-833)', () => {
+    const clip = { ...noInputs, referenceVideoUrls: ['https://x/1.mp4'], referenceUrls: ['https://x/p.jpg'] }
+    const r = buildSubmission(KLING_30, 'the next shot', { ...defaultOptions(KLING_30), duration: 8, aspect_ratio: '9:16' }, clip)
+    expect(r.submission?.endpoint).toBe('kling-video/o3/video-reference')
+    // No sound setting: Kling makes none beside a reference video. Higgsfield's default tier is pro.
+    expect(r.submission?.body).toEqual({ prompt: 'the next shot', video_urls: ['https://x/1.mp4'], image_urls: ['https://x/p.jpg'], duration: 8, aspect_ratio: '9:16', mode: 'std' })
+
+    const fivePictures = { ...clip, referenceUrls: Array.from({ length: 5 }, (_, i) => `https://x/${i}.jpg`) }
+    expect(buildSubmission(KLING_30, 'x', defaultOptions(KLING_30), fivePictures)).toEqual({ submission: null, error: 'Kling takes up to 4 pictures beside a video clip.' })
+    expect(buildSubmission(KLING_30, 'x', { ...defaultOptions(KLING_30), duration: 12 }, clip)).toEqual({ submission: null, error: 'With a video clip, Kling makes up to 10 s.' })
   })
 
   it('sends Grok references as image_urls and caps them at 10', () => {
@@ -140,8 +165,15 @@ describe('pricing', () => {
   })
 
   it('previews Kling and Grok at the measured per-unit rates', () => {
-    expect(previewUsd(KLING_30, defaultOptions(KLING_30), [])).toBe(0.32)
-    expect(previewUsd(KLING_30, { ...defaultOptions(KLING_30), pro: true }, [])).toBe(0.42)
+    // Higgsfield's estimate, 2026-09-26: $0.347 std, $0.462 pro, $0.231 std without sound, 5 s.
+    expect(previewUsd(KLING_30, defaultOptions(KLING_30), [])).toBe(0.35)
+    expect(previewUsd(KLING_30, { ...defaultOptions(KLING_30), pro: true }, [])).toBe(0.46)
+    expect(previewUsd(KLING_30, { ...defaultOptions(KLING_30), sound: 'off' }, [])).toBe(0.23)
+    // O3 image reference $0.308; O3 video reference $0.693 for 10 s, whatever the clip's own length.
+    expect(previewUsd(KLING_30, defaultOptions(KLING_30), [{ assetId: 'a', role: 'reference' }])).toBe(0.31)
+    expect(previewUsd(KLING_30, { ...defaultOptions(KLING_30), duration: 10 }, [{ assetId: 'a', role: 'reference' }], { referenceVideos: 1, referenceVideoSeconds: 4 })).toBe(0.69)
+    // The rate follows the clip being sent, not its measured seconds (an unmeasured clip still sets it).
+    expect(previewUsd(KLING_30, { ...defaultOptions(KLING_30), sound: 'off' }, [{ assetId: 'a', role: 'reference' }], { referenceVideos: 1 })).toBe(0.35)
     expect(previewUsd(GROK_IMAGINE_20, defaultOptions(GROK_IMAGINE_20), [])).toBe(0.06)
     expect(previewUsd(GROK_IMAGINE_20, { ...defaultOptions(GROK_IMAGINE_20), resolution: '2k' }, [{ assetId: 'a', role: 'reference' }])).toBe(0.1)
   })
@@ -150,6 +182,10 @@ describe('pricing', () => {
 describe('enhanceRelevantOptions (ENG-829)', () => {
   it('keeps only the settings an enhanced prompt is written for', () => {
     expect(enhanceRelevantOptions(KLING_30, { aspect_ratio: '16:9', duration: 5, sound: 'on', pro: true }, [])).toEqual({ aspect_ratio: '16:9', duration: 5, sound: 'on' })
+    // Beside a reference video Kling makes no sound, whatever the setting (ENG-833).
+    expect(enhanceRelevantOptions(KLING_30, { aspect_ratio: '16:9', duration: 5, sound: 'on' }, [{ role: 'reference', kind: 'video' }])).toEqual({ aspect_ratio: '16:9', duration: 5, sound: 'off' })
+    // …and Enhance writes for the 10 s it will make, even when asked for more.
+    expect(enhanceRelevantOptions(KLING_30, { duration: 15, sound: 'on' }, [{ role: 'reference', kind: 'video' }])).toEqual({ duration: 10, sound: 'off' })
     expect(enhanceRelevantOptions(SEEDANCE_25, { aspect_ratio: '9:16', duration: 8, resolution: '720p', generate_audio: false }, [])).toEqual({ aspect_ratio: '9:16', duration: 8, generate_audio: false })
   })
 

@@ -74,9 +74,28 @@ describe('checkInputAssets (ENG-831)', () => {
   })
 
   it('keeps clips away from models that only take pictures', () => {
-    const map = assets([[ids[1], { kind: 'video', durationSeconds: 6 }]])
-    expect(checkInputAssets([ref(1)], KLING_30, map)).toBe('Kling 3.0 does not take video clips.')
+    const map = assets([[ids[1], { kind: 'video', durationSeconds: 6 }], [ids[2], { kind: 'audio', durationSeconds: 6 }]])
     expect(checkInputAssets([ref(1)], GROK_IMAGINE_20, map)).toBe('Grok Imagine 2.0 does not take video clips.')
+    expect(checkInputAssets([ref(2)], KLING_30, map)).toBe('Kling 3.0 does not take sound clips.')
+  })
+
+  it('takes one Kling video clip of 3–10 s, with up to four pictures beside it (ENG-833)', () => {
+    const pictures = [3, 4, 5, 6, 7].map((i) => [ids[i], { kind: 'image', durationSeconds: null }] as [string, InputAsset])
+    const map = assets([[ids[1], { kind: 'video', durationSeconds: 6 }], [ids[2], { kind: 'video', durationSeconds: 15 }], [ids[8], { kind: 'video', durationSeconds: 2 }], ...pictures])
+    expect(checkInputAssets([ref(1), ref(3), ref(4), ref(5), ref(6)], KLING_30, map)).toBeNull()
+    expect(checkInputAssets([ref(1), ref(3), ref(4), ref(5), ref(6), ref(7)], KLING_30, map)).toBe('Kling 3.0 takes up to 4 pictures beside a video clip.')
+    // Without a clip, the usual nine.
+    expect(checkInputAssets([ref(3), ref(4), ref(5), ref(6), ref(7)], KLING_30, map)).toBeNull()
+    expect(checkInputAssets([ref(2)], KLING_30, map)).toBe('That video clip is 15.0 s. Kling 3.0 takes a clip of 3–10 s.')
+    expect(checkInputAssets([ref(8)], KLING_30, map)).toBe('That video clip is 2.0 s. Kling 3.0 takes a clip of 3–10 s.')
+    expect(checkInputAssets([ref(1), ref(8)], KLING_30, map)).toMatch(/2\.0 s/)
+    // Only a container's rounding is let through: Kling's own 10 s render measures 10.04 s; 10.4 s is refused before queueing.
+    const edge = assets([[ids[9], { kind: 'video', durationSeconds: 10.04 }], [ids[10], { kind: 'video', durationSeconds: 10.4 }], [ids[11], { kind: 'video', durationSeconds: 2.6 }]])
+    expect(checkInputAssets([ref(9)], KLING_30, edge)).toBeNull()
+    expect(checkInputAssets([ref(10)], KLING_30, edge)).toBe('That video clip is 10.4 s. Kling 3.0 takes a clip of 3–10 s.')
+    expect(checkInputAssets([ref(11)], KLING_30, edge)).toBe('That video clip is 2.6 s. Kling 3.0 takes a clip of 3–10 s.')
+    // Seedance takes a 15 s clip.
+    expect(checkInputAssets([ref(2)], SEEDANCE_25, map)).toBeNull()
   })
 
   it('refuses a clip with no measured length rather than pricing it at nothing', () => {

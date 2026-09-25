@@ -6,7 +6,7 @@
  * composer shows exactly what each model accepts — nothing greyed out, nothing invented.
  *
  * Pricing: Kling and Grok are priced by Higgsfield's estimate endpoint at submit time; the
- * numbers here are for the on-screen preview. Seedance 2.5 is token-metered and the estimate
+ * numbers here are for the on-screen preview (Kling's re-read from that endpoint on 2026-09-26). Seedance 2.5 is token-metered and the estimate
  * endpoint returns only a formula, so {@link seedanceUsd} computes it.
  */
 
@@ -41,11 +41,23 @@ export interface StudioModel {
     framesOrReferences?: boolean
     /** Edits or extends an existing video (ENG-832). */
     videoEdit?: boolean
+    /** What a reference video changes (Kling O3, ENG-833); absent means nothing does. */
+    videoReferenceRules?: VideoReferenceRules
     proTier: boolean
   }
   options: Record<string, StudioOptionSpec>
   /** One line for the model card. */
   priceNote: string
+}
+
+/**
+ * With a reference video, Kling O3 takes fewer pictures beside it, needs the clip to be 3–10 s,
+ * makes up to 10 s, and makes no sound (Higgsfield refuses an 11th second or a 5th picture).
+ */
+export interface VideoReferenceRules {
+  pictures: number
+  clipSeconds: { min: number; max: number }
+  maxDuration: number
 }
 
 export const SEEDANCE_25: StudioModel = {
@@ -76,14 +88,23 @@ export const KLING_30: StudioModel = {
   featured: true,
   guide: 'kling',
   promptMaxChars: 2500,
-  supports: { startFrame: true, endFrame: false, references: 9, framesOrReferences: true, proTier: true },
+  // An end picture rides on Kling 3.0's own image-to-video; a video clip goes to Kling O3 (ENG-833).
+  supports: {
+    startFrame: true,
+    endFrame: true,
+    references: 9,
+    videoReferences: 1,
+    videoReferenceRules: { pictures: 4, clipSeconds: { min: 3, max: 10 }, maxDuration: 10 },
+    framesOrReferences: true,
+    proTier: true,
+  },
   options: {
     aspect_ratio: { type: 'choice', label: 'Shape', choices: ['16:9', '9:16', '1:1'], default: '16:9' },
     duration: { type: 'range', label: 'Length', min: 3, max: 15, step: 1, default: 5, suffix: 's' },
     sound: { type: 'choice', label: 'Sound', choices: ['on', 'off'], labels: { on: 'On', off: 'Off' }, default: 'on' },
     pro: { type: 'boolean', label: 'Pro quality', default: false, help: 'Higher fidelity, about a third more per second' },
   },
-  priceNote: '$0.32 per 5 s standard, $0.42 pro',
+  priceNote: '$0.35 per 5 s standard, $0.46 pro (with sound)',
 }
 
 export const GROK_IMAGINE_20: StudioModel = {
@@ -144,7 +165,11 @@ export function shapeFollowsStartFrame(model: StudioModel, inputs: readonly { ro
 }
 
 /** The settings an enhanced prompt is written for (ENG-829); a change to any other leaves it valid. */
-export function enhanceRelevantOptions(model: StudioModel, options: StudioOptions, inputs: readonly { role: StudioInputRole }[]): StudioOptions {
+export function enhanceRelevantOptions(
+  model: StudioModel,
+  options: StudioOptions,
+  inputs: readonly { role: StudioInputRole; kind?: StudioAssetKind }[],
+): StudioOptions {
   const out: StudioOptions = {}
   const task = sourceTask(inputs)
   for (const key of ['aspect_ratio', 'duration', 'generate_audio', 'sound']) {
@@ -154,7 +179,17 @@ export function enhanceRelevantOptions(model: StudioModel, options: StudioOption
     if (key === 'duration' && task === 'edit') continue
     out[key] = options[key]
   }
+  // Beside a reference video Kling makes up to 10 s and no sound, whatever the settings say (ENG-833).
+  const rules = videoReferenceRules(model, inputs)
+  if (rules && out.sound !== undefined) out.sound = 'off'
+  if (rules && out.duration !== undefined && Number(out.duration) > rules.maxDuration) out.duration = rules.maxDuration
   return out
+}
+
+/** The rules a reference video brings, when the inputs send one to a model that has them (ENG-833). */
+export function videoReferenceRules(model: StudioModel, inputs: readonly { role: StudioInputRole; kind?: StudioAssetKind }[]): VideoReferenceRules | null {
+  const rules = model.supports.videoReferenceRules
+  return rules && inputs.some((i) => i.role === 'reference' && i.kind === 'video') ? rules : null
 }
 
 /** Whether the inputs edit or extend a video (ENG-832), from the source video's role. */
@@ -197,9 +232,20 @@ export function normalizeOptions(model: StudioModel, raw: unknown): { options: S
   return { options, error: null }
 }
 
-/** How many references of a kind a model takes (ENG-831). */
-export function referenceLimit(model: StudioModel, kind: StudioAssetKind): number {
-  return kind === 'video' ? model.supports.videoReferences ?? 0 : kind === 'audio' ? model.supports.audioReferences ?? 0 : model.supports.references
+/** A container's own rounding (a 10 s render measures 10.04 s) is the only slack on Kling's clip range. */
+const CLIP_ROUNDING_SECONDS = 0.1
+
+/** Whether a reference clip is a length the model takes (Kling: 3–10 s, ENG-833). An unmeasured clip is refused elsewhere. */
+export function clipFitsModel(model: StudioModel, seconds: number | null): boolean {
+  const clip = model.supports.videoReferenceRules?.clipSeconds
+  return !clip || seconds === null || (seconds >= clip.min - CLIP_ROUNDING_SECONDS && seconds <= clip.max + CLIP_ROUNDING_SECONDS)
+}
+
+/** How many references of a kind a model takes (ENG-831); `withVideo`: beside a reference video (ENG-833). */
+export function referenceLimit(model: StudioModel, kind: StudioAssetKind, withVideo = false): number {
+  if (kind === 'video') return model.supports.videoReferences ?? 0
+  if (kind === 'audio') return model.supports.audioReferences ?? 0
+  return withVideo && model.supports.videoReferenceRules ? model.supports.videoReferenceRules.pictures : model.supports.references
 }
 
 /**
@@ -224,7 +270,7 @@ export interface ResolvedInputs {
   endUrl: string | null
   /** Reference pictures, in order. */
   referenceUrls: string[]
-  /** Reference video and sound clips, in order (Seedance 2.5 only, ENG-831). */
+  /** Reference video and sound clips, in order (ENG-831; Kling takes one video, ENG-833). */
   referenceVideoUrls: string[]
   referenceAudioUrls: string[]
   /** The video a Seedance edit or extension works on, and which (ENG-832). */
@@ -260,6 +306,15 @@ export function seedanceUsd(options: StudioOptions, inputVideoSeconds = 0, outpu
   return Math.round((tokens / 1000) * (inputSeconds > 0 ? 0.01284 : 0.0214) * 100) / 100
 }
 
+/** What a job's price needs to know about its clips, beyond their roles. */
+export interface StudioMedia {
+  /** Reference video clips sent (ENG-833). */
+  referenceVideos?: number
+  /** Their measured seconds, which Seedance bills (ENG-831). */
+  referenceVideoSeconds?: number
+  source?: SourceClip | null
+}
+
 /** The measured facts of the video a Seedance edit or extension works on (ENG-832). */
 export interface SourceClip {
   task: 'edit' | 'extend'
@@ -284,14 +339,15 @@ export function nearestSeedanceAspect(width: number | null, height: number | nul
 
 /**
  * On-screen preview before Generate, and the price a Seedance job is counted at. Kling and Grok are
- * re-priced by Higgsfield at submit. `media`: the measured length of reference video, and the video
- * an edit or extension works on — billed as input, in its own shape; an edit's output is its length.
+ * re-priced by Higgsfield at submit. `media`: how many reference video clips are sent (which puts
+ * Kling on its video-reference rate) and their measured length, and the video an edit or extension
+ * works on — billed as input, in its own shape; an edit's output is its length.
  */
 export function previewUsd(
   model: StudioModel,
   options: StudioOptions,
   inputs: StudioInput[],
-  media: { referenceVideoSeconds?: number; source?: SourceClip | null } = {},
+  media: StudioMedia = {},
 ): number {
   if (model.id === SEEDANCE_25.id) {
     const source = media.source
@@ -304,7 +360,14 @@ export function previewUsd(
     return seedanceUsd(options, media.referenceVideoSeconds ?? 0)
   }
   if (model.id === KLING_30.id) {
-    const perSecond = options.pro ? 0.084 : 0.063
+    const tier = options.pro ? 'pro' : 'std'
+    const sound = options.sound === 'off' ? 'off' : 'on'
+    const perSecond =
+      (media.referenceVideos ?? 0) > 0
+        ? KLING_USD_PER_SECOND.videoReference[tier]
+        : inputs.some((i) => i.role === 'reference')
+          ? KLING_USD_PER_SECOND.imageReference[tier][sound]
+          : KLING_USD_PER_SECOND.v3[tier][sound]
     return Math.round(perSecond * Number(options.duration ?? 5) * 100) / 100
   }
   if (model.id === GROK_IMAGINE_20.id) {
@@ -314,6 +377,17 @@ export function previewUsd(
   }
   return 0
 }
+
+/**
+ * Kling list prices per second, read from Higgsfield's free estimate on 2026-09-26: 3.0 (text, start
+ * and end pictures alike), O3 image reference, and O3 video reference (no sound; the clip's own
+ * length is not billed).
+ */
+const KLING_USD_PER_SECOND = {
+  v3: { std: { on: 0.0693, off: 0.0462 }, pro: { on: 0.0924, off: 0.0616 } },
+  imageReference: { std: { on: 0.0616, off: 0.0462 }, pro: { on: 0.077, off: 0.0616 } },
+  videoReference: { std: 0.0693, pro: 0.0924 },
+} as const
 
 /** Rough wall-clock guess for the ETA before we have measured jobs of this model. */
 export function fallbackEtaSeconds(model: StudioModel, options: StudioOptions): number {
@@ -347,6 +421,41 @@ function seedanceVideoTask(task: 'edit' | 'extend', prompt: string, options: Stu
   return { endpoint: `bytedance/seedance-2.5/video-${task}`, body }
 }
 
+/** Why a model cannot take the clips it was given, or null: only Seedance edits, and each takes so many clips. */
+function clipRefusal(model: StudioModel, inputs: ResolvedInputs): string | null {
+  if (inputs.sourceUrl && !model.supports.videoEdit) return `${model.title} does not edit or extend videos.`
+  const videos = model.supports.videoReferences ?? 0
+  const sounds = model.supports.audioReferences ?? 0
+  if (inputs.referenceVideoUrls.length > videos) {
+    return videos === 0 ? `${model.title} does not take video clips.` : `${model.title} takes up to ${videos} video ${videos === 1 ? 'clip' : 'clips'}.`
+  }
+  if (inputs.referenceAudioUrls.length > sounds) {
+    return sounds === 0 ? `${model.title} does not take sound clips.` : `${model.title} takes up to ${sounds} sound clips.`
+  }
+  return null
+}
+
+/** Kling O3 video reference (ENG-833): one clip, up to four pictures, up to 10 s, and no sound setting. */
+function klingVideoReference(prompt: string, options: StudioOptions, inputs: ResolvedInputs): { submission: Submission; error: null } | { submission: null; error: string } {
+  const rules = KLING_30.supports.videoReferenceRules as VideoReferenceRules
+  if (inputs.referenceUrls.length > rules.pictures) {
+    return { submission: null, error: `Kling takes up to ${rules.pictures} pictures beside a video clip.` }
+  }
+  if (Number(options.duration) > rules.maxDuration) {
+    return { submission: null, error: `With a video clip, Kling makes up to ${rules.maxDuration} s.` }
+  }
+  const body: Record<string, unknown> = {
+    prompt,
+    video_urls: inputs.referenceVideoUrls,
+    duration: Number(options.duration),
+    aspect_ratio: String(options.aspect_ratio),
+    // Higgsfield's default here is pro: the tier is always sent.
+    mode: options.pro ? 'pro' : 'std',
+  }
+  if (inputs.referenceUrls.length > 0) body.image_urls = inputs.referenceUrls
+  return { submission: { endpoint: 'kling-video/o3/video-reference', body }, error: null }
+}
+
 /** Build the exact Higgsfield request. Returns an error instead of a body when inputs do not fit. */
 export function buildSubmission(
   model: StudioModel,
@@ -359,6 +468,10 @@ export function buildSubmission(
   if (trimmed.length > model.promptMaxChars) {
     return { submission: null, error: `Keep the prompt under ${model.promptMaxChars} characters for ${model.title}.` }
   }
+
+  // Sending the rest of a job without a clip it was given would be a paid job missing its inputs.
+  const clipError = clipRefusal(model, inputs)
+  if (clipError) return { submission: null, error: clipError }
 
   if (model.id === SEEDANCE_25.id && inputs.sourceUrl && inputs.sourceTask) {
     return { submission: seedanceVideoTask(inputs.sourceTask, trimmed, options, inputs), error: null }
@@ -388,14 +501,9 @@ export function buildSubmission(
     return { submission: { endpoint: 'bytedance/seedance-2.5/text-to-video', body }, error: null }
   }
 
-  if (inputs.referenceVideoUrls.length + inputs.referenceAudioUrls.length > 0 || inputs.sourceUrl) {
-    // Only Seedance takes clips or edits a video; sending the rest without them would be a paid job
-    // missing its inputs.
-    return { submission: null, error: `${model.title} does not take video or sound clips.` }
-  }
-
   if (model.id === KLING_30.id) {
     const tier = options.pro ? 'pro' : 'std'
+    if (inputs.referenceVideoUrls.length > 0) return klingVideoReference(trimmed, options, inputs)
     const body: Record<string, unknown> = {
       prompt: trimmed,
       duration: Number(options.duration),
@@ -404,10 +512,13 @@ export function buildSubmission(
     if (inputs.referenceUrls.length > 0) {
       body.image_urls = inputs.referenceUrls.slice(0, 9)
       body.aspect_ratio = String(options.aspect_ratio)
+      body.mode = tier
       return { submission: { endpoint: 'kling-video/o3/image-reference', body }, error: null }
     }
     if (inputs.startUrl) {
       body.image_url = inputs.startUrl
+      // Kling 3.0 takes the end picture itself, so the model and price stay the same (ENG-833).
+      if (inputs.endUrl) body.last_image_url = inputs.endUrl
       return { submission: { endpoint: `kling-video/v3.0/${tier}/image-to-video`, body }, error: null }
     }
     body.aspect_ratio = String(options.aspect_ratio)
