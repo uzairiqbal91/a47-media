@@ -49,10 +49,13 @@ function modelTitle(modelId: string, endpoint: string): string {
 }
 
 export function assetView(row: AssetRow, signed: Map<string, string | null>): StudioAssetView {
+  const link = row.source === 'link' && row.link_meta && typeof row.link_meta === 'object' ? (row.link_meta as { title?: unknown }) : null
   return {
     id: row.id,
     kind: row.kind as StudioKind,
-    source: row.source as 'generated' | 'upload',
+    source: row.source as StudioAssetView['source'],
+    sourceUrl: row.source === 'link' ? row.provider_url : null,
+    linkTitle: typeof link?.title === 'string' ? link.title : null,
     url: signed.get(row.storage_path) ?? '',
     thumbnailUrl: row.thumbnail_path ? signed.get(row.thumbnail_path) ?? null : null,
     width: row.width,

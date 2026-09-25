@@ -4,6 +4,7 @@
  * would not receive.
  */
 
+import { extractLinks, linkSite } from './links'
 import { catalogueModel, findFeaturedModel, type StudioModel } from './models'
 import type { StudioInput, StudioKind } from './types'
 
@@ -58,4 +59,57 @@ export function parseStudioInputs(raw: unknown, model: StudioModel): { inputs: S
     return { inputs: [], error: 'Kling takes either a start picture or reference pictures, not both.' }
   }
   return { inputs, error: null }
+}
+
+/**
+ * Generate's guard for pasted links (ENG-829): every link in the prompt must already be a reference
+ * picture (the composer reads links before sending), and the link's text becomes a pointer to that
+ * picture, because a model cannot open a web address. A link that was never read refuses the job:
+ * Studio never generates from the words alone.
+ */
+export function pointLinksAtPictures(
+  prompt: string,
+  model: StudioModel,
+  inputs: readonly StudioInput[],
+  linkByAsset: ReadonlyMap<string, { url: string; title: string | null }>,
+): { prompt: string; error: null } | { prompt: null; error: string } {
+  const links = extractLinks(prompt)
+  if (links.length === 0) return { prompt, error: null }
+  const refs = inputs.filter((i) => i.role === 'reference')
+  const pointers: { url: string; bare: string; named: string }[] = []
+  for (const url of links) {
+    const refIndex = refs.findIndex((i) => linkByAsset.get(i.assetId)?.url === url)
+    if (refIndex < 0) {
+      return { prompt: null, error: `Studio hasn't read the ${linkSite(url)} link yet. Press Enhance or Generate in Studio so it can fetch the item's picture first.` }
+    }
+    const title = plainTitle(linkByAsset.get(refs[refIndex].assetId)?.title ?? null)
+    const bare = model.guide === 'grok' ? `<IMAGE_${refIndex}>` : `the item in reference picture ${refIndex + 1}`
+    pointers.push({ url, bare, named: title ? `${bare} (${title})` : bare })
+  }
+  const withNames = swapLinks(prompt, pointers, 'named')
+  if (withNames.length <= model.promptMaxChars) return { prompt: withNames, error: null }
+  const bare = swapLinks(prompt, pointers, 'bare')
+  if (bare.length <= model.promptMaxChars) return { prompt: bare, error: null }
+  return { prompt: null, error: `Once its links point at their pictures, the prompt is ${bare.length - model.promptMaxChars} characters over ${model.title}'s limit. Shorten it a little.` }
+}
+
+/**
+ * A page title or post caption as plain words for the pointer: text anyone can write, so no tags or
+ * braces, no web addresses (a caption's link would reach the model, or be read as a new link on a
+ * Remix), and cut by characters rather than UTF-16 units so an emoji is never split in half.
+ */
+function plainTitle(title: string | null): string {
+  const words = (title ?? '').replace(/https?:\/\/\S+/gi, '').replace(/[<>{}[\]\\`]/g, '').replace(/\s+/g, ' ').trim()
+  return Array.from(words).slice(0, 80).join('').trim()
+}
+
+/**
+ * Replace each whole link with its pointer in one pass, longest link first, so a link that is the
+ * start of another (`/dress` and `/dress-belt`) never rewrites inside the longer one.
+ */
+function swapLinks(prompt: string, pointers: readonly { url: string; bare: string; named: string }[], use: 'bare' | 'named'): string {
+  const byUrl = new Map(pointers.map((p) => [p.url, p[use]]))
+  const alternatives = [...byUrl.keys()].sort((a, b) => b.length - a.length).map((u) => u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  const pattern = new RegExp(`(${alternatives.join('|')})(?![^\\s<>"'\`)\\].,;:!?])`, 'g')
+  return prompt.replace(pattern, (url) => byUrl.get(url) ?? url)
 }

@@ -83,6 +83,16 @@ describe('pictureLabels', () => {
     expect(labels[1]).toContain('<IMAGE_1>')
   })
 
+  it('says which site a link picture came from and what the page said about it', () => {
+    const labels = pictureLabels(GROK_IMAGINE_20, [
+      { role: 'reference', url: 'a' },
+      { role: 'reference', url: 'b', link: { site: 'amazon.com', title: 'Linen Midi Dress', details: ['Colour: Beige'] } },
+    ])
+    expect(labels[1]).toBe('Picture 2 — REFERENCE 2 — refer to it as <IMAGE_1> plus a plain description — the item from the amazon.com link ("Linen Midi Dress"; Colour: Beige):')
+    const system = buildEnhanceSystemPrompt(GROK_IMAGINE_20, {}, [{ role: 'reference', url: 'b', link: { site: 'amazon.com', title: null, details: [] } }])
+    expect(system).toContain('Never put a web address in the prompt')
+  })
+
   it('labels frames by their job and numbers Kling references in words', () => {
     expect(pictureLabels(SEEDANCE_25, [{ role: 'start', url: 'a' }, { role: 'end', url: 'b' }])).toEqual([
       'Picture 1 — START FRAME (the video opens on exactly this):',

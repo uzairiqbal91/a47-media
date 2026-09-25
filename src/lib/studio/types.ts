@@ -23,7 +23,11 @@ export interface StudioInput {
 export interface StudioAssetView {
   id: string
   kind: StudioKind
-  source: 'generated' | 'upload'
+  source: 'generated' | 'upload' | 'link'
+  /** The link a `link` picture was taken from (ENG-829); null otherwise. */
+  sourceUrl: string | null
+  /** What the linked page called the item, when it said. */
+  linkTitle: string | null
   url: string
   thumbnailUrl: string | null
   width: number | null

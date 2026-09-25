@@ -1,14 +1,21 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { ChevronLeft, ImagePlus, Loader2, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
+import { extractLinks, linkSite } from '@/lib/studio/links'
 import { catalogueModel, defaultOptions, enhanceRelevantOptions, previewUsd, type StudioModel, type StudioOptions } from '@/lib/studio/models'
 import type { StudioAssetView, StudioInputRole, StudioJobView, StudioOverview } from '@/lib/studio/types'
 import { formatUsd, studioApi, type CatalogueEntry } from './api'
 import { MediaPreview } from './MediaPreview'
 import { ui } from './theme'
+
+/** An Enhance or Generate in progress, and the link it is reading, if any. */
+export interface StudioActivity {
+  kind: 'enhance' | 'generate'
+  readingLink: string | null
+}
 
 export interface DraftInput {
   asset: StudioAssetView
@@ -22,7 +29,7 @@ export interface ComposerDraft {
   prompt: string
   promptOriginal: string | null
   /** What Enhance understood, and the model, settings and pictures it was written for. */
-  enhanced: { note: string; signature: string; pictures: string[] } | null
+  enhanced: { note: string; signature: string; pictures: string[]; model: string } | null
   options: StudioOptions
   inputs: DraftInput[]
 }
@@ -39,13 +46,37 @@ export function draftSignature(draft: ComposerDraft, model: StudioModel | null):
   return JSON.stringify([draft.catalogue?.slug ?? draft.modelId, options, pictureKeys(draft)])
 }
 
+/**
+ * Links in `text` with no reference picture yet. Only a REFERENCE counts as reading a link: Generate
+ * points a link at its reference picture, so a link picture reused as a start frame does not.
+ */
+function unreadLinksIn(text: string, draft: ComposerDraft): string[] {
+  return extractLinks(text).filter((url) => !draft.inputs.some((i) => i.role === 'reference' && i.asset.sourceUrl === url))
+}
+
+function modelKey(draft: ComposerDraft): string {
+  return draft.catalogue?.slug ?? draft.modelId
+}
+
+/**
+ * Everything a press of Enhance or Generate sends, except the link pictures that press attaches:
+ * if this differs when a link read finishes, the person changed the request meanwhile.
+ */
+function pressKey(draft: ComposerDraft): string {
+  const options = Object.keys(draft.options)
+    .sort()
+    .map((k) => [k, draft.options[k]])
+  const inputs = draft.inputs.filter((i) => i.asset.source !== 'link').map((i) => `${i.role}:${i.asset.id}`)
+  return JSON.stringify([modelKey(draft), draft.prompt, draft.promptOriginal, options, inputs])
+}
+
 function pictureKeys(draft: ComposerDraft): string[] {
   return draft.inputs.map((i) => `${i.role}:${i.asset.id}`)
 }
 
 /** What an enhanced prompt was written for, recorded when it is written (or restored by Remix). */
-export function enhancementBasis(draft: ComposerDraft, model: StudioModel | null): { signature: string; pictures: string[] } {
-  return { signature: draftSignature(draft, model), pictures: pictureKeys(draft) }
+export function enhancementBasis(draft: ComposerDraft, model: StudioModel | null): { signature: string; pictures: string[]; model: string } {
+  return { signature: draftSignature(draft, model), pictures: pictureKeys(draft), model: modelKey(draft) }
 }
 
 /**
@@ -81,6 +112,8 @@ export function Composer({
   draft,
   onDraft,
   currentDraft,
+  activity,
+  onActivity,
   recentImages,
   onSubmitted,
 }: {
@@ -91,15 +124,23 @@ export function Composer({
   onDraft: (next: ComposerDraft) => void
   /** The draft as it is now. Owned by the shell, so it survives this panel closing and reopening. */
   currentDraft: () => ComposerDraft | null
+  /** What Enhance or Generate is doing right now; owned by the shell for the same reason. */
+  activity: StudioActivity | null
+  onActivity: Dispatch<SetStateAction<StudioActivity | null>>
   recentImages: StudioAssetView[]
   onSubmitted: (job: StudioJobView) => void
 }) {
   const [showCatalogue, setShowCatalogue] = useState(false)
   const [catalogueQuery, setCatalogueQuery] = useState('')
   const [picker, setPicker] = useState<StudioInputRole | null>(null)
-  const [enhancing, setEnhancing] = useState(false)
-  const [submitting, setSubmitting] = useState(false)
+  const enhancing = activity?.kind === 'enhance'
+  const submitting = activity?.kind === 'generate'
+  const busy = activity !== null
   const [uploading, setUploading] = useState(false)
+  /** The link being read right now, and the last one that could not be (ENG-829). */
+  const readingLink = activity?.readingLink ?? null
+  const setReadingLink = (url: string | null) => onActivity((a) => (a ? { ...a, readingLink: url } : a))
+  const [linkError, setLinkError] = useState<{ url: string; message: string } | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const pendingRoleRef = useRef<StudioInputRole>('reference')
 
@@ -181,19 +222,86 @@ export function Composer({
     }
   }
 
+  /**
+   * Turn every link in the prompt that is not yet a picture into a reference picture, before Enhance
+   * or Generate. Returns the draft with them attached, or null after telling the person why a link
+   * could not be used — Studio never goes ahead on the words alone.
+   */
+  async function readUnreadLinks(sends: (d: ComposerDraft) => string, pressed: string): Promise<ComposerDraft | null> {
+    const start = currentDraft() ?? draft
+    const pending = unreadLinksIn(sends(start), start)
+    if (pending.length === 0 || !model) return start
+    const refs = start.inputs.filter((i) => i.role === 'reference').length
+    const refusal =
+      model.supports.references === 0
+        ? `${model.title} can’t use a picture from a link yet. Switch to Grok or Kling, or take the link out.`
+        : model.id === 'kling-3.0' && start.inputs.some((i) => i.role === 'start')
+          ? 'Kling takes a start picture or reference pictures, not both. Remove the start picture to use a link.'
+          : refs + pending.length > model.supports.references
+            ? `${model.title} takes up to ${model.supports.references} reference pictures, and the links would add ${pending.length} more.`
+            : null
+    if (refusal) {
+      setLinkError({ url: pending[0], message: refusal })
+      return null
+    }
+    const added: DraftInput[] = []
+    try {
+      for (const url of pending) {
+        setReadingLink(url)
+        const { asset } = await studioApi.readLink(url)
+        added.push({ asset, role: 'reference' })
+      }
+      setLinkError(null)
+      return keepAdded(added, pressed)
+    } catch (err) {
+      setLinkError({ url: pending[added.length], message: err instanceof Error ? err.message : 'Studio could not read that link.' })
+      keepAdded(added, pressed)
+      return null
+    } finally {
+      setReadingLink(null)
+    }
+  }
+
+  /**
+   * Attach link pictures to the draft as it is now, but only while it is still the request that was
+   * pressed. A model switch, a new idea or a Remix during a minute-long read means the pictures were
+   * read for a different request: they are left out (reading again costs cents), never slipped in.
+   */
+  function keepAdded(added: DraftInput[], pressed: string): ComposerDraft {
+    const now = currentDraft() ?? draft
+    if (added.length === 0 || pressKey(now) !== pressed) return now
+    const next = { ...now, inputs: [...now.inputs, ...added.filter((a) => !now.inputs.some((i) => i.asset.id === a.asset.id))] }
+    onDraft(next)
+    return next
+  }
+
+  /** The request goes out exactly as pressed (plus its link pictures), or not at all. */
+  function unchangedSincePress(ready: ComposerDraft, pressed: string): boolean {
+    if (pressKey(ready) === pressed) return true
+    toast('You changed your idea, settings or pictures while Studio was reading the link, so nothing was sent. Press again.')
+    return false
+  }
+
   async function enhance() {
-    if (!model || draft.prompt.trim().length < 3) return
-    setEnhancing(true)
+    if (!model || draft.prompt.trim().length < 3 || busy) return
+    onActivity({ kind: 'enhance', readingLink: null })
+    const pressed = pressKey(draft)
+    // Enhance sends the person's own words, so those are where a link must be looked for.
+    const ready = await readUnreadLinks((d) => d.promptOriginal ?? d.prompt, pressed)
+    if (!ready || !unchangedSincePress(ready, pressed)) {
+      onActivity(null)
+      return
+    }
     // Enhancing again starts from the person's own words, not from the last rewrite.
-    const idea = draft.promptOriginal ?? draft.prompt
-    const askedWith = { prompt: draft.prompt, basis: enhancementBasis(draft, model) }
+    const idea = ready.promptOriginal ?? ready.prompt
+    const askedWith = { prompt: ready.prompt, basis: enhancementBasis(ready, model) }
     try {
       const { prompt, note } = await studioApi.enhance({
-        modelId: draft.catalogue ? undefined : model.id,
-        catalogue: draft.catalogue ?? undefined,
+        modelId: ready.catalogue ? undefined : model.id,
+        catalogue: ready.catalogue ?? undefined,
         prompt: idea,
-        options: draft.options,
-        inputs: draft.inputs.map((i) => ({ assetId: i.asset.id, role: i.role })),
+        options: ready.options,
+        inputs: ready.inputs.map((i) => ({ assetId: i.asset.id, role: i.role })),
       })
       const now = currentDraft()
       if (!now || now.prompt !== askedWith.prompt) {
@@ -206,39 +314,51 @@ export function Composer({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Enhance did not work.')
     } finally {
-      setEnhancing(false)
+      onActivity(null)
     }
   }
 
   async function generate() {
-    if (!model) return
-    setSubmitting(true)
+    if (!model || busy) return
+    onActivity({ kind: 'generate', readingLink: null })
+    const pressed = pressKey(draft)
+    const ready = await readUnreadLinks((d) => d.prompt, pressed)
+    // A paid job goes out exactly as it was when Generate was pressed, plus the link pictures.
+    if (!ready || !unchangedSincePress(ready, pressed)) {
+      onActivity(null)
+      return
+    }
     try {
       const { job } = await studioApi.create({
-        modelId: draft.catalogue ? undefined : model.id,
-        catalogue: draft.catalogue ?? undefined,
-        prompt: draft.prompt,
-        promptOriginal: draft.promptOriginal ?? undefined,
-        options: draft.options,
-        inputs: draft.inputs.map((i) => ({ assetId: i.asset.id, role: i.role })),
+        modelId: ready.catalogue ? undefined : model.id,
+        catalogue: ready.catalogue ?? undefined,
+        prompt: ready.prompt,
+        promptOriginal: ready.promptOriginal ?? undefined,
+        options: ready.options,
+        inputs: ready.inputs.map((i) => ({ assetId: i.asset.id, role: i.role })),
       })
       onSubmitted(job)
       toast(job.status === 'waiting' ? `In line: ${job.queuePosition ? `you're ${ordinal(job.queuePosition)}` : 'waiting for a slot'}` : 'Sent to Higgsfield')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Could not start the job.')
     } finally {
-      setSubmitting(false)
+      onActivity(null)
     }
   }
 
   const promptLen = draft.prompt.length
+  const unreadLinks = unreadLinksIn(draft.prompt, draft)
   const enhancedStale = draft.enhanced !== null && draftSignature(draft, model) !== draft.enhanced.signature
-  const tagsPointAtOldPictures = picturesShifted(draft)
+  // A Grok `<IMAGE_n>` tag means nothing to another model: switching model pauses Generate too.
+  const tagsPointAtOldPictures =
+    picturesShifted(draft) || (draft.enhanced !== null && draft.enhanced.model !== modelKey(draft) && /<IMAGE_\d+>/.test(draft.prompt))
   const canGenerate =
     !!model &&
     draft.prompt.trim().length > 0 &&
     promptLen <= model.promptMaxChars &&
     !submitting &&
+    // Both read the prompt's links first; running them together would read (and pay for) each twice.
+    !enhancing &&
     !tagsPointAtOldPictures &&
     (overview?.configured ?? true)
 
@@ -319,7 +439,7 @@ export function Composer({
           <label htmlFor="studio-prompt" className={ui.label}>
             Your idea
           </label>
-          <button type="button" onClick={() => void enhance()} disabled={enhancing || draft.prompt.trim().length < 3} className={cn(ui.button, 'px-2.5 py-1.5 text-xs')}>
+          <button type="button" onClick={() => void enhance()} disabled={enhancing || submitting || draft.prompt.trim().length < 3} className={cn(ui.button, 'px-2.5 py-1.5 text-xs')}>
             {enhancing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
             Enhance for {model?.title.split(' ')[0] ?? 'model'}
           </button>
@@ -327,7 +447,10 @@ export function Composer({
         <textarea
           id="studio-prompt"
           value={draft.prompt}
-          onChange={(e) => onDraft({ ...draft, prompt: e.target.value, promptOriginal: null, enhanced: null })}
+          onChange={(e) => {
+            setLinkError(null)
+            onDraft({ ...draft, prompt: e.target.value, promptOriginal: null, enhanced: null })
+          }}
           rows={draft.mode === 'video' ? 6 : 5}
           placeholder={draft.mode === 'video' ? 'Night market after rain, slow dolly past steaming stalls, a vendor laughs and waves…' : 'Editorial portrait by a window, soft morning light, 85mm…'}
           className="w-full resize-none rounded-xl border border-[#E6DFD3] bg-[#FFFDF9] px-3.5 py-3 text-[14px] leading-relaxed outline-none focus:border-[#B8451E]"
@@ -349,6 +472,21 @@ export function Composer({
             {promptLen.toLocaleString()} / {(model?.promptMaxChars ?? 2000).toLocaleString()}
           </span>
         </div>
+        {readingLink ? (
+          <div className={cn('flex items-center gap-2 rounded-lg px-3 py-2 text-xs', ui.card)}>
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#B8451E]" />
+            Reading {linkSite(readingLink)} for the item’s picture… {/amazon|amzn|a\.co/i.test(readingLink) ? 'Amazon can take up to a minute.' : ''}
+          </div>
+        ) : linkError ? (
+          <div className="flex flex-col gap-1 rounded-lg border border-[#E7B8A6] bg-[#FBEFE9] px-3 py-2 text-xs text-[#8A3414]">
+            <span className="font-semibold">Couldn’t use the {linkSite(linkError.url)} link</span>
+            <span>{linkError.message}</span>
+          </div>
+        ) : unreadLinks.length > 0 ? (
+          <div className={cn('text-xs', ui.muted)}>
+            {unreadLinks.length === 1 ? `Studio will fetch the item’s picture from ${linkSite(unreadLinks[0])}` : `Studio will fetch the pictures from ${unreadLinks.length} links`} when you press Enhance or Generate.
+          </div>
+        ) : null}
         {draft.enhanced && (draft.enhanced.note || enhancedStale) ? (
           <div className={cn('flex flex-col gap-1 rounded-lg px-3 py-2 text-xs leading-relaxed', ui.card)}>
             {draft.enhanced.note ? (
@@ -360,9 +498,9 @@ export function Composer({
             {enhancedStale ? (
               <div className="text-[#A8721B]">
                 {tagsPointAtOldPictures
-                  ? 'The prompt refers to your pictures by position, and a picture was removed or moved since then, so Generate is paused. '
+                  ? 'The prompt points at your pictures by position (or in another model’s form), and a picture or the model changed since then, so Generate is paused. '
                   : 'You changed the model, settings or pictures since then. '}
-                <button type="button" className="underline" disabled={enhancing} onClick={() => void enhance()}>
+                <button type="button" className="underline" disabled={busy} onClick={() => void enhance()}>
                   Enhance again
                 </button>{' '}
                 so the prompt matches.
@@ -380,7 +518,9 @@ export function Composer({
             {inputs.map((i) => (
               <div key={`${i.role}-${i.asset.id}`} className="relative h-[70px] w-[118px]">
                 <MediaPreview asset={i.asset} className="h-full w-full rounded-[10px]" />
-                <span className="absolute bottom-1.5 left-1.5 rounded-md bg-[#F6F1E9] px-1.5 py-0.5 text-[10px]">{roleLabel(i.role)}</span>
+                <span className="absolute bottom-1.5 left-1.5 max-w-[104px] truncate rounded-md bg-[#F6F1E9] px-1.5 py-0.5 text-[10px]" title={i.asset.linkTitle ?? undefined}>
+                  {i.role === 'reference' && i.asset.sourceUrl ? `From ${linkSite(i.asset.sourceUrl)}` : roleLabel(i.role)}
+                </span>
                 <button type="button" aria-label="Remove" onClick={() => removeInput(i.asset.id, i.role)} className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#1A1714] text-[#F6F1E9]">
                   <X className="h-3 w-3" />
                 </button>

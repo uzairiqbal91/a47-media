@@ -57,6 +57,8 @@ export interface XPost {
   outboundLinks: string[]
   /** The canonical status URL. */
   statusUrl: string
+  /** Attached photos, in order (ENG-829: Studio uses the first as a reference picture). */
+  photos: string[]
 }
 
 export type XPostResult =
@@ -161,7 +163,11 @@ async function readCappedJson(res: Response): Promise<unknown | null> {
  * undocumented, so a shape change must degrade to `fetch_failed` and not to a survivor with an empty
  * body (which would be an "excerpt" of nothing, cited as though we had read the post).
  */
-export async function fetchXPost(url: string, opts: { signal?: AbortSignal } = {}): Promise<XPostResult> {
+export async function fetchXPost(
+  url: string,
+  /** `allowMediaOnly`: accept a post with photos and no text (Studio wants the picture, not a source). */
+  opts: { signal?: AbortSignal; allowMediaOnly?: boolean } = {},
+): Promise<XPostResult> {
   const id = xStatusId(url)
   if (!id) return { ok: false, reason: 'unsupported_target' }
 
@@ -195,7 +201,8 @@ export async function fetchXPost(url: string, opts: { signal?: AbortSignal } = {
   const d = data as Record<string, unknown>
 
   const text = typeof d.text === 'string' ? d.text.trim() : ''
-  if (!text) return { ok: false, reason: 'fetch_failed' }
+  const photos = xPhotoUrls(d)
+  if (!text && !(opts.allowMediaOnly && photos.length > 0)) return { ok: false, reason: 'fetch_failed' }
 
   const user = (d.user && typeof d.user === 'object' ? d.user : {}) as Record<string, unknown>
   // Author fields are ATTACKER-CONTROLLED (anyone can set an X display name) and they ride out to the
@@ -233,8 +240,25 @@ export async function fetchXPost(url: string, opts: { signal?: AbortSignal } = {
       createdAt: typeof d.created_at === 'string' ? d.created_at : null,
       outboundLinks: Array.from(new Set(outboundLinks)),
       statusUrl: handle ? `https://x.com/${handle}/status/${id}` : `https://x.com/i/status/${id}`,
+      photos,
     },
   }
+}
+
+/** Photo URLs from the syndication payload: `photos[].url`, else `mediaDetails[]` of type photo. */
+function xPhotoUrls(d: Record<string, unknown>): string[] {
+  const urls: string[] = []
+  for (const photo of Array.isArray(d.photos) ? d.photos : []) {
+    const url = photo && typeof photo === 'object' ? (photo as Record<string, unknown>).url : null
+    if (typeof url === 'string' && url.startsWith('https://')) urls.push(url)
+  }
+  if (urls.length === 0) {
+    for (const media of Array.isArray(d.mediaDetails) ? d.mediaDetails : []) {
+      const m = media && typeof media === 'object' ? (media as Record<string, unknown>) : {}
+      if (m.type === 'photo' && typeof m.media_url_https === 'string') urls.push(m.media_url_https)
+    }
+  }
+  return urls
 }
 
 /* ────────────────────────── ENG-776: the author's own follow-ups ────────────────────────── */

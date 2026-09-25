@@ -46,6 +46,8 @@ export const studioApi = {
     options: Record<string, string | number | boolean>
     inputs: { assetId: string; role: StudioInputRole }[]
   }) => call<{ prompt: string; note: string }>('/api/studio/enhance', { method: 'POST', body: JSON.stringify(body) }),
+  /** Read one pasted link into a reference picture (ENG-829); rejects with the plain reason it could not. */
+  readLink: (url: string) => call<{ asset: StudioAssetView }>('/api/studio/links', { method: 'POST', body: JSON.stringify({ url }) }),
   upload: (file: File) => {
     const form = new FormData()
     form.append('file', file)

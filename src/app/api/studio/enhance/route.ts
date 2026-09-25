@@ -10,6 +10,19 @@ export const maxDuration = 60
 /** The vision model fetches each picture once, within seconds; a long-lived link would only leak. */
 const VISION_LINK_SECONDS = 300
 
+/** What a picture taken from a pasted link carries into Enhance: its site and the page's facts. */
+function linkOf(row: { source: string; link_meta: unknown }): Pick<EnhanceInput, 'link'> {
+  if (row.source !== 'link' || !row.link_meta || typeof row.link_meta !== 'object') return {}
+  const meta = row.link_meta as { site?: unknown; title?: unknown; details?: unknown }
+  return {
+    link: {
+      site: typeof meta.site === 'string' ? meta.site : 'the web',
+      title: typeof meta.title === 'string' ? meta.title : null,
+      details: Array.isArray(meta.details) ? meta.details.filter((d): d is string => typeof d === 'string').slice(0, 6) : [],
+    },
+  }
+}
+
 export async function POST(req: NextRequest) {
   const { actor, error } = await requireStudioStaff()
   if (!actor) return error
@@ -41,7 +54,7 @@ export async function POST(req: NextRequest) {
   if (parsed.inputs.length > 0) {
     const { data: rows, error: readError } = await actor.service
       .from('studio_assets')
-      .select('id, kind, storage_path')
+      .select('id, kind, storage_path, source, link_meta')
       .in('id', parsed.inputs.map((i) => i.assetId))
     if (readError) return NextResponse.json({ error: 'Could not open your pictures just now. Try again in a moment.' }, { status: 502 })
     const byId = new Map((rows ?? []).map((r) => [r.id, r]))
@@ -49,7 +62,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'One of the attached pictures could not be found. Remove it and try again.' }, { status: 400 })
     }
     const signed = await signPaths(actor.service, [...byId.values()].map((r) => r.storage_path), VISION_LINK_SECONDS)
-    inputs = parsed.inputs.map((i) => ({ role: i.role, url: signed.get(byId.get(i.assetId)?.storage_path ?? '') ?? '' }))
+    inputs = parsed.inputs.map((i) => {
+      const row = byId.get(i.assetId)
+      return { role: i.role, url: signed.get(row?.storage_path ?? '') ?? '', ...(row ? linkOf(row) : {}) }
+    })
     const unsigned = inputs.filter((i) => !i.url).length
     // Nothing signed is storage having a moment; one missing file is a picture that is gone.
     if (unsigned === inputs.length && unsigned > 0) {

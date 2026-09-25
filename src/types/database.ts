@@ -5716,6 +5716,7 @@ export type Database = {
           height: number | null
           id: string
           kind: string
+          link_meta: Json | null
           mime_type: string
           provider_url: string | null
           source: string
@@ -5732,6 +5733,7 @@ export type Database = {
           height?: number | null
           id?: string
           kind: string
+          link_meta?: Json | null
           mime_type: string
           provider_url?: string | null
           source: string
@@ -5748,6 +5750,7 @@ export type Database = {
           height?: number | null
           id?: string
           kind?: string
+          link_meta?: Json | null
           mime_type?: string
           provider_url?: string | null
           source?: string

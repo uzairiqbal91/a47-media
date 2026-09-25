@@ -9,7 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireStudioStaff } from '@/lib/studio/auth'
 import { normalizeOptions, previewUsd } from '@/lib/studio/models'
-import { parseStudioInputs, resolveRequestedModel, type RequestedModel } from '@/lib/studio/inputs'
+import { parseStudioInputs, pointLinksAtPictures, resolveRequestedModel, type RequestedModel } from '@/lib/studio/inputs'
 import { drainQueue } from '@/lib/studio/queue'
 import { isHiggsfieldConfigured } from '@/lib/studio/higgsfield-client'
 import { getJob, listJobs } from '@/lib/studio/views'
@@ -63,9 +63,9 @@ export async function POST(req: NextRequest) {
   const model = resolveRequestedModel(body)
   if (!model) return NextResponse.json({ error: 'Pick a model first.' }, { status: 400 })
 
-  const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
-  if (!prompt) return NextResponse.json({ error: 'Write what you want to see first.' }, { status: 400 })
-  if (prompt.length > model.promptMaxChars) {
+  const typed = typeof body.prompt === 'string' ? body.prompt.trim() : ''
+  if (!typed) return NextResponse.json({ error: 'Write what you want to see first.' }, { status: 400 })
+  if (typed.length > model.promptMaxChars) {
     return NextResponse.json({ error: `Keep the prompt under ${model.promptMaxChars} characters for ${model.title}.` }, { status: 400 })
   }
 
@@ -75,16 +75,27 @@ export async function POST(req: NextRequest) {
   const parsedInputs = parseStudioInputs(body.inputs, model)
   if (parsedInputs.error) return NextResponse.json({ error: parsedInputs.error }, { status: 400 })
 
+  const linkByAsset = new Map<string, { url: string; title: string | null }>()
   if (parsedInputs.inputs.length > 0) {
     const { data: found } = await actor.service
       .from('studio_assets')
-      .select('id, kind')
+      .select('id, kind, source, provider_url, link_meta')
       .in('id', parsedInputs.inputs.map((i) => i.assetId))
     const ok = new Set((found ?? []).filter((a) => a.kind === 'image').map((a) => a.id))
     if (parsedInputs.inputs.some((i) => !ok.has(i.assetId))) {
       return NextResponse.json({ error: 'One of the attached pictures could not be found.' }, { status: 400 })
     }
+    for (const asset of found ?? []) {
+      if (asset.source !== 'link' || !asset.provider_url) continue
+      const title = asset.link_meta && typeof asset.link_meta === 'object' ? (asset.link_meta as { title?: unknown }).title : null
+      linkByAsset.set(asset.id, { url: asset.provider_url, title: typeof title === 'string' ? title : null })
+    }
   }
+
+  // A model cannot open a web address: every pasted link must already be a reference picture.
+  const pointed = pointLinksAtPictures(typed, model, parsedInputs.inputs, linkByAsset)
+  if (pointed.error !== null) return NextResponse.json({ error: pointed.error }, { status: 400 })
+  const prompt = pointed.prompt
 
   const estimate = previewUsd(model, normalized.options, parsedInputs.inputs)
   const { data: inserted, error: insertError } = await actor.service
@@ -95,7 +106,14 @@ export async function POST(req: NextRequest) {
       model_id: model.id,
       endpoint: model.id.startsWith('catalogue:') ? model.id.slice('catalogue:'.length) : model.id,
       prompt,
-      prompt_original: typeof body.promptOriginal === 'string' && body.promptOriginal.trim() && body.promptOriginal.trim() !== prompt ? body.promptOriginal.trim() : null,
+      // The person's own words: what Enhance rewrote, or the links Generate turned into pointers (so
+      // a Remix knows the stored prompt refers to its pictures by position).
+      prompt_original:
+        typeof body.promptOriginal === 'string' && body.promptOriginal.trim() && body.promptOriginal.trim() !== prompt
+          ? body.promptOriginal.trim()
+          : typed !== prompt
+            ? typed
+            : null,
       options: normalized.options as Json,
       inputs: parsedInputs.inputs as unknown as Json,
       cost_estimate_usd: estimate,
