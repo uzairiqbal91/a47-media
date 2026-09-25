@@ -114,12 +114,17 @@ function logAutoGenerationRejection(outcome: 'validation_rejected' | 'stale_plan
 }
 
 export async function POST(request: NextRequest) {
+  const supabase = await createClient()
+  const { data: { user }, error: authError } = await supabase.auth.getUser()
+  if (authError || !user) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+  return runPublisherImagePost(request, user.id)
+}
+
+/** Shared by the cookie route and Bearer `/api/v1`. `publisherId` is the human who is charged. */
+export async function runPublisherImagePost(request: NextRequest, publisherId: string) {
   try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
-    const supabase = await createClient()
-    const { data: { user }, error: authError } = await supabase.auth.getUser()
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
 
     const body = await request.json()
     const parsedRequest = aiImageRequestSchema.safeParse(body)
@@ -294,19 +299,20 @@ export async function POST(request: NextRequest) {
 
     // Validate reference image URLs (SSRF guard + cross-user scoping) — applies to both providers
     for (const refUrl of refUrls) {
-      if (typeof refUrl !== 'string' || !isOwnAiImageReferenceUrl(refUrl, user.id)) {
+      if (typeof refUrl !== 'string' || !isOwnAiImageReferenceUrl(refUrl, publisherId)) {
         if (autoPlan) logAutoGenerationRejection('validation_rejected')
         return NextResponse.json({ error: 'All reference images must be from your own storage' }, { status: 400 })
       }
     }
 
-    // Check per-user concurrency (max 4 concurrent)
+    // Service role, filtered by the charged publisher. Bearer calls have no cookie session.
+    const serviceClient = await createServiceClient()
     const MAX_USER_CONCURRENT = parseInt(process.env.MAX_USER_CONCURRENT_IMAGES || '4')
 
-    const concurrencyResult = await supabase
+    const concurrencyResult = await serviceClient
       .from('ai_image_generations')
       .select('*', { count: 'exact', head: true })
-      .eq('publisher_id', user.id)
+      .eq('publisher_id', publisherId)
       .in('status', ['pending', 'processing'])
 
     const activeCount = concurrencyResult.count ?? 0
@@ -317,7 +323,6 @@ export async function POST(request: NextRequest) {
     }
 
     // Deduct credits before generation (1 credit per image, atomic)
-    const serviceClient = await createServiceClient()
     const creditCost = batchCount * IMAGE_CREDITS_PER_IMAGE
     const imageModel = isGpt
       ? persistImageModel(model)
@@ -327,7 +332,7 @@ export async function POST(request: NextRequest) {
     const { data: mediaRequest, error: mediaRequestError } = await serviceClient
       .from('media_generation_requests')
       .insert({
-        publisher_id: user.id,
+        publisher_id: publisherId,
         kind: 'image',
         prompt: prompt.trim(),
         negative_prompt: negative_prompt?.trim() || null,
@@ -347,7 +352,7 @@ export async function POST(request: NextRequest) {
     }
 
     const { error: deductError } = await serviceClient.rpc('deduct_credits', {
-      p_publisher_id: user.id,
+      p_publisher_id: publisherId,
       p_amount: creditCost,
       p_description: `AI Image generation: ${batchCount} image(s)`,
       p_related_id: null,
@@ -364,7 +369,7 @@ export async function POST(request: NextRequest) {
 
     // Insert pending rows
     const pendingRows = Array.from({ length: batchCount }, () => ({
-      publisher_id: user.id,
+      publisher_id: publisherId,
       prompt: prompt.trim(),
       negative_prompt: negative_prompt?.trim() || null,
       size: effectiveSize,
@@ -385,7 +390,7 @@ export async function POST(request: NextRequest) {
       // Refund credits since we couldn't create the records
       try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
         const { error: refundError } = await serviceClient.rpc('refund_credits', {
-          p_publisher_id: user.id,
+          p_publisher_id: publisherId,
           p_amount: creditCost,
           p_description: `AI Image refund: failed to create records`,
           p_related_id: null,
@@ -397,7 +402,7 @@ export async function POST(request: NextRequest) {
           await reportRefundFailure(serviceClient, {
             dedupeKey: crypto.randomUUID(), // no rows exist — each incident is its own alert
             message: `AI Images refund of ${creditCost} credits after insert failure FAILED`,
-            context: { rpc: 'refund_credits', publisherId: user.id, amount: creditCost, error: refundError.message },
+            context: { rpc: 'refund_credits', publisherId: publisherId, amount: creditCost, error: refundError.message },
           })
         }
       } catch (err) {
@@ -405,7 +410,7 @@ export async function POST(request: NextRequest) {
         await reportRefundFailure(serviceClient, {
           dedupeKey: crypto.randomUUID(),
           message: `AI Images refund of ${creditCost} credits after insert failure THREW`,
-          context: { rpc: 'refund_credits', publisherId: user.id, amount: creditCost, error: err instanceof Error ? err.message : String(err) },
+          context: { rpc: 'refund_credits', publisherId: publisherId, amount: creditCost, error: err instanceof Error ? err.message : String(err) },
         })
       }
       return NextResponse.json({ error: 'Failed to create image records' }, { status: 500 })
@@ -453,7 +458,7 @@ export async function POST(request: NextRequest) {
           let storagePath: string
 
           if (previewMock) {
-            storagePath = `${user.id}/${row.id}.png`
+            storagePath = `${publisherId}/${row.id}.png`
             permanentUrl = await uploadImageToStorage(
               previewPngBuffer(), 'image/png', storagePath, serviceClient, STORAGE_BUCKET,
             )
@@ -485,7 +490,7 @@ export async function POST(request: NextRequest) {
             }
 
             const ext = contentType.includes('png') ? 'png' : 'jpg'
-            storagePath = `${user.id}/${row.id}.${ext}`
+            storagePath = `${publisherId}/${row.id}.${ext}`
             permanentUrl = await uploadImageToStorage(
               buffer, contentType, storagePath, serviceClient, STORAGE_BUCKET,
             )
@@ -499,7 +504,7 @@ export async function POST(request: NextRequest) {
               refUrls.length > 0 ? refUrls : undefined,
               isPro ? SEEDREAM_PRO_MODEL : undefined,
             )
-            storagePath = `${user.id}/${row.id}.png`
+            storagePath = `${publisherId}/${row.id}.png`
             permanentUrl = await downloadAndReupload(tempUrl, storagePath, serviceClient, STORAGE_BUCKET)
           }
 
@@ -546,7 +551,7 @@ export async function POST(request: NextRequest) {
     if (failedCount > 0) {
       try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
         const { error: refundError } = await serviceClient.rpc('refund_credits', {
-          p_publisher_id: user.id,
+          p_publisher_id: publisherId,
           p_amount: failedCount,
           p_description: `AI Image refund: ${failedCount} image(s) failed`,
           p_related_id: null,
@@ -558,7 +563,7 @@ export async function POST(request: NextRequest) {
           await reportRefundFailure(serviceClient, {
             dedupeKey: insertedRows[0].id, // the batch's first row id — stable per request
             message: `AI Images refund of ${failedCount} credit(s) for failed images FAILED`,
-            context: { rpc: 'refund_credits', publisherId: user.id, amount: failedCount, error: refundError.message },
+            context: { rpc: 'refund_credits', publisherId: publisherId, amount: failedCount, error: refundError.message },
           })
         }
       } catch (err) {
@@ -566,7 +571,7 @@ export async function POST(request: NextRequest) {
         await reportRefundFailure(serviceClient, {
           dedupeKey: insertedRows[0].id,
           message: `AI Images refund of ${failedCount} credit(s) for failed images THREW`,
-          context: { rpc: 'refund_credits', publisherId: user.id, amount: failedCount, error: err instanceof Error ? err.message : String(err) },
+          context: { rpc: 'refund_credits', publisherId: publisherId, amount: failedCount, error: err instanceof Error ? err.message : String(err) },
         })
       }
     }

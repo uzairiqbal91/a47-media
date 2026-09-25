@@ -205,10 +205,15 @@ export async function GET(request: NextRequest) {
 
 // POST /api/ai-videos — submit a new generation job
 export async function POST(req: NextRequest) {
-  try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  return runPublisherVideoPost(req, user.id)
+}
+
+/** Shared by the cookie route and Bearer `/api/v1`. `publisherId` is the human who is charged. */
+export async function runPublisherVideoPost(req: NextRequest, publisherId: string) {
+  try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
 
   let body: unknown
   try {
@@ -239,7 +244,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid Auto video request' }, { status: 400 })
     }
     autoEnvelope = parsed.data
-    if (autoEnvelope.autoInputs.references.some(ref => !isOwnSupabaseUpload(ref.url, user.id))) return autoPlanStale()
+    if (autoEnvelope.autoInputs.references.some(ref => !isOwnSupabaseUpload(ref.url, publisherId))) return autoPlanStale()
     try {
       draft = { ...submissionDraftFromAutoPlan(autoEnvelope.autoPlan, autoEnvelope.autoInputs, getAutoVideoModelAvailability()) }
     } catch { return autoPlanStale() }
@@ -312,7 +317,7 @@ export async function POST(req: NextRequest) {
 
   // The pure normalizer only describes request shape. Every provider input must still be
   // re-authorized against the submitting user before a credit-capable client is created.
-  if (submission.referencedUploads.some(upload => !isOwnSupabaseUpload(upload.url, user.id))) {
+  if (submission.referencedUploads.some(upload => !isOwnSupabaseUpload(upload.url, publisherId))) {
     return NextResponse.json({ error: 'Input files must be uploaded through the upload endpoint' }, { status: 400 })
   }
 
@@ -330,7 +335,7 @@ export async function POST(req: NextRequest) {
     if (modelConfig.requiresImage) {
       // One alias precedence, shared with the persist step below — see resolveModelImageUrl.
       const imgUrl = resolveModelImageUrl(safeOptions) ?? ''
-      if (!isOwnSupabaseUpload(imgUrl, user.id)) {
+      if (!isOwnSupabaseUpload(imgUrl, publisherId)) {
         return NextResponse.json({ error: 'Image URLs must be uploaded through the upload endpoint' }, { status: 400 })
       }
     }
@@ -341,7 +346,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: 'Each reference must be an object with a URL' }, { status: 400 })
         }
         const m = entry as Record<string, unknown>
-        if (typeof m.url !== 'string' || !isOwnSupabaseUpload(m.url, user.id)) {
+        if (typeof m.url !== 'string' || !isOwnSupabaseUpload(m.url, publisherId)) {
           return NextResponse.json({ error: 'Reference URLs must be uploaded through the upload endpoint' }, { status: 400 })
         }
         if (model === 'wan3.0-r2v') {
@@ -368,7 +373,7 @@ export async function POST(req: NextRequest) {
     }
     const supportsAudio = 'supportsAudio' in modelConfig && modelConfig.supportsAudio === true
     if (safeOptions.audioUrl && supportsAudio) {
-      if (typeof safeOptions.audioUrl !== 'string' || !isOwnSupabaseUpload(safeOptions.audioUrl, user.id)) {
+      if (typeof safeOptions.audioUrl !== 'string' || !isOwnSupabaseUpload(safeOptions.audioUrl, publisherId)) {
         return NextResponse.json({ error: 'Invalid audio URL' }, { status: 400 })
       }
     }
@@ -380,7 +385,7 @@ export async function POST(req: NextRequest) {
     const lastFrameUrl = (typeof safeOptions.lastFrameUrl === 'string' && safeOptions.lastFrameUrl) || undefined
     const referenceImageUrl = (typeof safeOptions.referenceImageUrl === 'string' && safeOptions.referenceImageUrl) || undefined
 
-    if (!isValidFrameUrl(firstFrameUrl, user.id) || !isValidFrameUrl(lastFrameUrl, user.id) || !isValidFrameUrl(referenceImageUrl, user.id)) {
+    if (!isValidFrameUrl(firstFrameUrl, publisherId) || !isValidFrameUrl(lastFrameUrl, publisherId) || !isValidFrameUrl(referenceImageUrl, publisherId)) {
       return NextResponse.json({ error: 'Image URLs must be uploaded through the upload endpoint' }, { status: 400 })
     }
 
@@ -425,7 +430,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: `Invalid reference role: ${ref.role}` }, { status: 400 })
       }
       // SSRF: validate URL is user's own upload or BytePlus CDN
-      if (!isValidFrameUrl(ref.url as string, user.id)) {
+      if (!isValidFrameUrl(ref.url as string, publisherId)) {
         return NextResponse.json({ error: 'Reference URLs must be uploaded through the upload endpoint' }, { status: 400 })
       }
 
@@ -508,7 +513,7 @@ export async function POST(req: NextRequest) {
       ...geminiRefs,
     ]
     for (const u of attachUrls) {
-      if (!isOwnSupabaseUpload(u, user.id)) {
+      if (!isOwnSupabaseUpload(u, publisherId)) {
         return NextResponse.json({ error: 'Input images must be uploaded through the upload endpoint' }, { status: 400 })
       }
     }
@@ -531,10 +536,10 @@ export async function POST(req: NextRequest) {
     // `..` / `//` traversal, userinfo (`@`) tricks and non-https, where a prefix match accepts
     // `.../<me>/uploads/../<someone-else>/uploads/x.png` — the URL client normalises the dots
     // away before the fetch. Same guard the motion VIDEO check one line below already uses.
-    if (!motionImage || !isOwnSupabaseUpload(motionImage, user.id)) {
+    if (!motionImage || !isOwnSupabaseUpload(motionImage, publisherId)) {
       return NextResponse.json({ error: 'Motion Control needs an appearance image uploaded through the upload endpoint' }, { status: 400 })
     }
-    if (!motionVideo || !isOwnSupabaseUpload(motionVideo, user.id)) {
+    if (!motionVideo || !isOwnSupabaseUpload(motionVideo, publisherId)) {
       return NextResponse.json({ error: 'Motion Control needs a motion video uploaded through the upload endpoint' }, { status: 400 })
     }
     const orientation = safeOptions.characterOrientation
@@ -564,7 +569,7 @@ export async function POST(req: NextRequest) {
     for (const u of [klingFirst, klingLast, ...klingRefs]) {
       // Strict parse-based ownership (see the Motion Control note above) — a prefix match
       // lets `..` traversal walk out of the caller's own upload folder.
-      if (u && !isOwnSupabaseUpload(u, user.id)) {
+      if (u && !isOwnSupabaseUpload(u, publisherId)) {
         return NextResponse.json({ error: 'Image URLs must be uploaded through the upload endpoint' }, { status: 400 })
       }
     }
@@ -613,11 +618,12 @@ export async function POST(req: NextRequest) {
   // Validate optional parentVideoId — must be owned by this user
   let validatedParentVideoId: string | null = null
   if (parentVideoId && typeof parentVideoId === 'string') {
-    const { data: parentRow } = await supabase
+    const parentLookup = await createServiceClient()
+    const { data: parentRow } = await parentLookup
       .from('ai_video_generations')
       .select('id')
       .eq('id', parentVideoId)
-      .eq('publisher_id', user.id)
+      .eq('publisher_id', publisherId)
       .single()
 
     if (parentRow) {
@@ -626,7 +632,7 @@ export async function POST(req: NextRequest) {
   }
 
   if (model === 'happyhorse-1.1-r2v') {
-    const verificationLimit = checkRateLimit(`ai-videos:happyhorse-verify:${user.id}`, 5, 60_000)
+    const verificationLimit = checkRateLimit(`ai-videos:happyhorse-verify:${publisherId}`, 5, 60_000)
     if (!verificationLimit.allowed) {
       return NextResponse.json(
         { error: 'Too many HappyHorse reference checks. Please wait and try again.' },
@@ -638,7 +644,7 @@ export async function POST(req: NextRequest) {
   const serviceClient = await createServiceClient()
   if (model === 'happyhorse-1.1-r2v') {
     try {
-      const verified = await verifyHappyHorseR2VImages(serviceClient, user.id, safeOptions.media)
+      const verified = await verifyHappyHorseR2VImages(serviceClient, publisherId, safeOptions.media)
       if (!verified.ok) {
         return NextResponse.json({ error: 'A HappyHorse reference image failed storage validation' }, { status: 400 })
       }
@@ -648,13 +654,13 @@ export async function POST(req: NextRequest) {
   }
   if (autoEnvelope) {
     try {
-      const verified = await verifyAutoVideoUploads(serviceClient, user.id, autoEnvelope.autoInputs.references)
+      const verified = await verifyAutoVideoUploads(serviceClient, publisherId, autoEnvelope.autoInputs.references)
       if (!verified.ok) return autoPlanStale()
     } catch { return autoPlanStale() }
   }
 
   // Clean up stale jobs
-  await cleanupStaleJobs(user.id, serviceClient)
+  await cleanupStaleJobs(publisherId, serviceClient)
 
   // Extract and clamp quantity (model-aware max)
   const maxQuantityForModel = (modelConfig.options as Record<string, { max?: number }>).quantity?.max ?? 2
@@ -669,12 +675,12 @@ export async function POST(req: NextRequest) {
     serviceClient
       .from('ai_video_generations')
       .select('*', { count: 'exact', head: true })
-      .eq('publisher_id', user.id)
+      .eq('publisher_id', publisherId)
       .in('status', ['pending', 'processing', 'downloading']),
     serviceClient
       .from('ai_video_generations')
       .select('*', { count: 'exact', head: true })
-      .eq('publisher_id', user.id)
+      .eq('publisher_id', publisherId)
       .gte('created_at', oneHourAgo),
     // Provider-scoped active count (ENG-205 KTD1): the queue-admission ceiling is per
     // provider, so the count is too. The old cross-provider count let DashScope/Google
@@ -790,11 +796,11 @@ export async function POST(req: NextRequest) {
       let prepared: Awaited<ReturnType<typeof prepareStaffSeedanceReferences>>
       let registered: Awaited<ReturnType<typeof registerDetectedFacePortraits>> = { rejected: null, scans: [] }
       try {
-        registered = await registerDetectedFacePortraits(serviceClient, user.id, references)
+        registered = await registerDetectedFacePortraits(serviceClient, publisherId, references)
         if (registered.rejected) {
           return NextResponse.json({ error: registered.rejected }, { status: 400 })
         }
-        prepared = await prepareStaffSeedanceReferences(serviceClient, user.id, references)
+        prepared = await prepareStaffSeedanceReferences(serviceClient, publisherId, references)
       } catch (err) {
         console.error('[ai-videos] face library lookup failed:', err)
         return NextResponse.json({ error: 'Could not check the face library. Try again.' }, { status: 500 })
@@ -820,7 +826,7 @@ export async function POST(req: NextRequest) {
   const { data: mediaRequest, error: mediaRequestError } = await serviceClient
     .from('media_generation_requests')
     .insert({
-      publisher_id: user.id,
+      publisher_id: publisherId,
       kind: 'video',
       prompt: prompt.trim(),
       negative_prompt: negativePromptStr?.trim() || null,
@@ -850,7 +856,7 @@ export async function POST(req: NextRequest) {
   // throw — so a try/catch here would be dead code and let an insufficient-credits deduct
   // fall through to a free render. Inspect { error } explicitly.
   const { error: deductErr } = await serviceClient.rpc('deduct_credits', {
-    p_publisher_id: user.id,
+    p_publisher_id: publisherId,
     p_amount: totalCost,
     p_description: description,
     p_media_request_id: mediaRequest.id,
@@ -909,7 +915,7 @@ export async function POST(req: NextRequest) {
       generate_audio: generateAudio,
       watermark: false,
       references: validatedReferences,
-      safetyIdentifier: user.id.replace(/-/g, '').slice(0, 64),
+      safetyIdentifier: publisherId.replace(/-/g, '').slice(0, 64),
     }
     providerOpts = seedance2Opts as unknown as Record<string, unknown>
   } else if (provider === 'byteplus') {
@@ -1027,7 +1033,7 @@ export async function POST(req: NextRequest) {
 
   // Insert rows
   const rows = Array.from({ length: quantity }, () => ({
-    publisher_id: user.id,
+    publisher_id: publisherId,
     prompt: prompt.trim(),
     negative_prompt: negativePromptStr?.trim() || null,
     model,
@@ -1055,7 +1061,7 @@ export async function POST(req: NextRequest) {
   if (insertError || !insertedRows) {
     try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
       const { error: refundErrResult } = await serviceClient.rpc('refund_credits', {
-        p_publisher_id: user.id,
+        p_publisher_id: publisherId,
         p_amount: totalCost,
         p_description: `AI Video refund — batch insert failed — ${totalCost} credits`,
         p_media_request_id: mediaRequest.id,
@@ -1065,7 +1071,7 @@ export async function POST(req: NextRequest) {
         await reportRefundFailure(serviceClient, {
           dedupeKey: crypto.randomUUID(), // batch insert failed — no row ids exist
           message: `AI Video batch refund of ${totalCost} credits after insert failure FAILED`,
-          context: { rpc: 'refund_credits', publisherId: user.id, amount: totalCost, error: refundErrResult.message },
+          context: { rpc: 'refund_credits', publisherId: publisherId, amount: totalCost, error: refundErrResult.message },
         })
       }
     } catch (refundErr) {
@@ -1073,7 +1079,7 @@ export async function POST(req: NextRequest) {
       await reportRefundFailure(serviceClient, {
         dedupeKey: crypto.randomUUID(),
         message: `AI Video batch refund of ${totalCost} credits after insert failure THREW`,
-        context: { rpc: 'refund_credits', publisherId: user.id, amount: totalCost, error: refundErr instanceof Error ? refundErr.message : String(refundErr) },
+        context: { rpc: 'refund_credits', publisherId: publisherId, amount: totalCost, error: refundErr instanceof Error ? refundErr.message : String(refundErr) },
       })
     }
     return NextResponse.json({ error: 'Failed to create job' }, { status: 500 })
@@ -1091,7 +1097,7 @@ export async function POST(req: NextRequest) {
 
   if (previewVendorsMustMock()) {
     await Promise.all(rowIds.map(async (rowId) => {
-      const uploaded = await uploadVideoToStorage(previewMp4Buffer(), user.id, rowId, serviceClient)
+      const uploaded = await uploadVideoToStorage(previewMp4Buffer(), publisherId, rowId, serviceClient)
       const { error: completeErr } = await serviceClient
         .from('ai_video_generations')
         .update({
@@ -1151,7 +1157,7 @@ export async function POST(req: NextRequest) {
             taskId = await submitSeedance2Job(
               modelConfig.modelId,
               withConstraintTail(prompt.trim()),
-              withSeedanceRuntimeOptions(seedanceSubmitOptions, user.id, callbackUrl),
+              withSeedanceRuntimeOptions(seedanceSubmitOptions, publisherId, callbackUrl),
               apiKey,
             )
           } else {
@@ -1172,7 +1178,7 @@ export async function POST(req: NextRequest) {
           const errDetail = err instanceof Error ? err.message : 'Unknown error'
           if (isSeedance2Model && (errDetail.includes('PrivacyInformation') || errDetail.includes('InputImageSensitiveContentDetected'))) {
             try {
-              const recovered = await retrySeedanceReferencesAsPortraits(serviceClient, user.id, providerOpts)
+              const recovered = await retrySeedanceReferencesAsPortraits(serviceClient, publisherId, providerOpts)
               if (recovered.ok) {
                 await serviceClient
                   .from('ai_video_generations')
@@ -1198,7 +1204,7 @@ export async function POST(req: NextRequest) {
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: errMsg })
             .eq('id', rowId)
-          await refundVideoCredits(serviceClient, rowId, user.id, perVideoCost, errMsg)
+          await refundVideoCredits(serviceClient, rowId, publisherId, perVideoCost, errMsg)
         }
       })
     )
@@ -1275,7 +1281,7 @@ export async function POST(req: NextRequest) {
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: errMsg })
             .eq('id', rowId)
-          await refundVideoCredits(serviceClient, rowId, user.id, perVideoCost, errMsg)
+          await refundVideoCredits(serviceClient, rowId, publisherId, perVideoCost, errMsg)
         }
       })
     )
@@ -1298,7 +1304,7 @@ export async function POST(req: NextRequest) {
         try {
           const result = await generateGeminiVideo(geminiPrompt, {
             ratio: (providerOpts as { ratio: string }).ratio,
-            publisherId: user.id,
+            publisherId: publisherId,
             rowId,
             serviceClient,
             firstFrameUrl: geminiFirstFrame,
@@ -1351,7 +1357,7 @@ export async function POST(req: NextRequest) {
           // the recorded credit_cost only when the refund actually applied — a failed refund must
           // leave credit_cost at the cap the wallet still holds (never a silent over-charge).
           if (refund > 0) {
-            const applied = await refundVideoCredits(serviceClient, rowId, user.id, refund, `reconciled to ${reconciledCost}-credit output`)
+            const applied = await refundVideoCredits(serviceClient, rowId, publisherId, refund, `reconciled to ${reconciledCost}-credit output`)
             if (applied) {
               const { error: costErr } = await serviceClient
                 .from('ai_video_generations')
@@ -1371,7 +1377,7 @@ export async function POST(req: NextRequest) {
             .eq('status', 'pending')
           if (failErr) console.error('[ai-videos] Gemini failure write failed for row', rowId, ':', failErr)
           // Idempotent per row (refund_credits one-shot), so a no-op if a concurrent cancel already refunded.
-          await refundVideoCredits(serviceClient, rowId, user.id, perVideoCost, errMsg)
+          await refundVideoCredits(serviceClient, rowId, publisherId, perVideoCost, errMsg)
         }
       })
     )
@@ -1405,7 +1411,7 @@ export async function POST(req: NextRequest) {
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: userMsg })
             .eq('id', rowId)
-          await refundVideoCredits(serviceClient, rowId, user.id, perVideoCost, userMsg)
+          await refundVideoCredits(serviceClient, rowId, publisherId, perVideoCost, userMsg)
         }
       })
     )

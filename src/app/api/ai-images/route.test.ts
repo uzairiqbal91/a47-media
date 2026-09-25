@@ -13,15 +13,17 @@ const mocks = vi.hoisted(() => {
   mediaRequestQuery.select = vi.fn(() => mediaRequestQuery)
   mediaRequestQuery.single = vi.fn(async () => ({ data: { id: 'media-request-1' }, error: null }))
 
-  const generationQuery = {
-    insert: vi.fn(() => ({
-      select: vi.fn(async () => ({
-        data: [{ id: 'generation-1' }],
-        error: null,
-      })),
+  const generationQuery: Record<string, ReturnType<typeof vi.fn>> = {}
+  generationQuery.select = vi.fn(() => generationQuery)
+  generationQuery.eq = vi.fn(() => generationQuery)
+  generationQuery.in = vi.fn(async () => ({ count: 0, error: null }))
+  generationQuery.insert = vi.fn(() => ({
+    select: vi.fn(async () => ({
+      data: [{ id: 'generation-1' }],
+      error: null,
     })),
-    update: vi.fn(() => ({ eq: vi.fn(async () => ({ error: null })) })),
-  }
+  }))
+  generationQuery.update = vi.fn(() => ({ eq: vi.fn(async () => ({ error: null })) }))
 
   const serviceClient = {
     from: vi.fn((table: string) => table === 'media_generation_requests'
