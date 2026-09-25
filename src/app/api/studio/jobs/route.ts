@@ -9,7 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { requireStudioStaff } from '@/lib/studio/auth'
-import { normalizeOptions, previewUsd } from '@/lib/studio/models'
+import { nearestSeedanceAspect, normalizeOptions, previewUsd, withTaskOpening } from '@/lib/studio/models'
 import {
   checkInputAssets,
   inputAssetFromRow,
@@ -17,6 +17,7 @@ import {
   pointLinksAtPictures,
   referenceVideoSeconds,
   resolveRequestedModel,
+  sourceClip,
   type InputAsset,
   type RequestedModel,
 } from '@/lib/studio/inputs'
@@ -108,7 +109,7 @@ export async function POST(req: NextRequest) {
   if (parsedInputs.inputs.length > 0) {
     const { data: found, error: readError } = await actor.service
       .from('studio_assets')
-      .select('id, kind, source, provider_url, link_meta, duration_seconds')
+      .select('id, kind, source, provider_url, link_meta, duration_seconds, width, height')
       .in('id', parsedInputs.inputs.map((i) => i.assetId))
     if (readError) return NextResponse.json({ error: 'Studio couldn’t open your pictures and clips just now. Try again in a moment.' }, { status: 502 })
     for (const asset of found ?? []) {
@@ -124,10 +125,24 @@ export async function POST(req: NextRequest) {
   // A model cannot open a web address: every pasted link must already be a reference picture.
   const pointed = pointLinksAtPictures(typed, model, parsedInputs.inputs, linkByAsset, (id) => assets.get(id)?.kind ?? 'image')
   if (pointed.error !== null) return NextResponse.json({ error: pointed.error }, { status: 400 })
-  const prompt = pointed.prompt
+  // An edit or extension opens with its task, and is stored with the video's own shape (and, for an
+  // edit, length), so the length check, the gallery and the price all see what is sent (ENG-832).
+  const source = sourceClip(parsedInputs.inputs, assets)
+  const prompt = source ? withTaskOpening(pointed.prompt, source.task) : pointed.prompt
+  if (prompt.length > model.promptMaxChars) {
+    return NextResponse.json({ error: `With "${source?.task === 'edit' ? 'Edit' : 'Extend'} @Video 1:" at its start, the prompt is ${prompt.length - model.promptMaxChars} characters over ${model.title}'s limit. Shorten it a little.` }, { status: 400 })
+  }
+  if (source) {
+    normalized.options.aspect_ratio = nearestSeedanceAspect(source.width, source.height)
+    if (source.task === 'edit') normalized.options.duration = Math.round(source.seconds)
+  }
 
-  // Seedance bills reference video as input seconds, measured when the clip was saved.
-  const estimate = previewUsd(model, normalized.options, parsedInputs.inputs, referenceVideoSeconds(parsedInputs.inputs, assets))
+  // Seedance bills reference video, and the video an edit or extension works on, as input seconds
+  // measured when the clip was saved.
+  const estimate = previewUsd(model, normalized.options, parsedInputs.inputs, {
+    referenceVideoSeconds: referenceVideoSeconds(parsedInputs.inputs, assets),
+    source,
+  })
   const { data: inserted, error: insertError } = await actor.service
     .from('studio_generations')
     .insert({

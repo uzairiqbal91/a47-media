@@ -11,9 +11,11 @@ import {
   previewUsd,
   seedanceUsd,
   shapeFollowsStartFrame,
+  nearestSeedanceAspect,
+  withTaskOpening,
 } from '../models'
 
-const noInputs = { startUrl: null, endUrl: null, referenceUrls: [], referenceVideoUrls: [], referenceAudioUrls: [] }
+const noInputs = { startUrl: null, endUrl: null, referenceUrls: [], referenceVideoUrls: [], referenceAudioUrls: [], sourceUrl: null, sourceTask: null }
 
 describe('normalizeOptions', () => {
   it('fills defaults and drops unknown keys', () => {
@@ -57,9 +59,38 @@ describe('buildSubmission', () => {
     expect(soundOnly.submission?.body).not.toHaveProperty('image_urls')
   })
 
+  it('edits a video on video-edit, keeping its length and shape, with pictures as references (ENG-832)', () => {
+    const r = buildSubmission(SEEDANCE_25, 'Replace the red car in @Video 1 with @Image 1', defaultOptions(SEEDANCE_25), {
+      ...noInputs,
+      sourceUrl: 'https://x/src.mp4',
+      sourceTask: 'edit',
+      referenceUrls: ['https://x/car.jpg'],
+    })
+    expect(r.submission?.endpoint).toBe('bytedance/seedance-2.5/video-edit')
+    expect(r.submission?.body).toMatchObject({ prompt: 'Edit @Video 1: Replace the red car in @Video 1 with @Image 1', video_url: 'https://x/src.mp4', image_urls: ['https://x/car.jpg'] })
+    expect(r.submission?.body).not.toHaveProperty('duration')
+    expect(r.submission?.body).not.toHaveProperty('aspect_ratio')
+  })
+
+  it('extends a video on video-extend by the chosen length, and says "Extend" when the prompt does not', () => {
+    const r = buildSubmission(SEEDANCE_25, 'the dancer spins and bows', { ...defaultOptions(SEEDANCE_25), duration: 8 }, { ...noInputs, sourceUrl: 'https://x/src.mp4', sourceTask: 'extend' })
+    expect(r.submission?.endpoint).toBe('bytedance/seedance-2.5/video-extend')
+    expect(r.submission?.body).toMatchObject({ prompt: 'Extend @Video 1: the dancer spins and bows', duration: 8, video_url: 'https://x/src.mp4' })
+    const edit = buildSubmission(SEEDANCE_25, 'make it night', defaultOptions(SEEDANCE_25), { ...noInputs, sourceUrl: 'https://x/src.mp4', sourceTask: 'edit' })
+    expect(edit.submission?.body).toMatchObject({ prompt: 'Edit @Video 1: make it night' })
+  })
+
   it('refuses to send a clip to a model that cannot take one, rather than dropping it from a paid job', () => {
     const r = buildSubmission(KLING_30, 'a dog', defaultOptions(KLING_30), { ...noInputs, referenceVideoUrls: ['https://x/1.mp4'] })
     expect(r).toEqual({ submission: null, error: 'Kling 3.0 does not take video or sound clips.' })
+    const edit = buildSubmission(KLING_30, 'a dog', defaultOptions(KLING_30), { ...noInputs, sourceUrl: 'https://x/src.mp4', sourceTask: 'edit' })
+    expect(edit.submission).toBeNull()
+  })
+
+  it('opens every edit and extension with its task, the same way every time (ENG-832)', () => {
+    expect(withTaskOpening('The car continues down the road; change the sky to night', 'edit')).toBe('Edit @Video 1: The car continues down the road; change the sky to night')
+    expect(withTaskOpening('Extend @Video 1: she bows', 'extend')).toBe('Extend @Video 1: she bows')
+    expect(withTaskOpening('  edit the sky to dusk', 'edit')).toBe('  edit the sky to dusk')
   })
 
   it('routes Kling through std by default, pro on the switch, and O3 for references', () => {
@@ -101,7 +132,11 @@ describe('pricing', () => {
     // ENG-831: reference video is billed as input seconds at 0.6x, and Higgsfield uses at most 30 s of it.
     expect(seedanceUsd({ resolution: '720p', aspect_ratio: '16:9', duration: 5 }, 5)).toBe(2.77)
     expect(seedanceUsd({ resolution: '720p', aspect_ratio: '16:9', duration: 5 }, 40)).toBe(9.71)
-    expect(previewUsd(SEEDANCE_25, { resolution: '720p', aspect_ratio: '16:9', duration: 5 }, [], 5)).toBe(2.77)
+    expect(previewUsd(SEEDANCE_25, { resolution: '720p', aspect_ratio: '16:9', duration: 5 }, [], { referenceVideoSeconds: 5 })).toBe(2.77)
+    // ENG-832: an edit bills the video twice over (in and out) in its own shape; an extension, in + added.
+    const options = { resolution: '720p', aspect_ratio: '9:16', duration: 5 }
+    expect(previewUsd(SEEDANCE_25, options, [], { source: { task: 'edit', seconds: 6, width: 1280, height: 720 } })).toBe(3.33)
+    expect(previewUsd(SEEDANCE_25, options, [], { source: { task: 'extend', seconds: 6, width: 1280, height: 720 } })).toBe(3.05)
   })
 
   it('previews Kling and Grok at the measured per-unit rates', () => {
@@ -121,5 +156,14 @@ describe('enhanceRelevantOptions (ENG-829)', () => {
   it('drops the shape when a start picture sets it', () => {
     expect(enhanceRelevantOptions(SEEDANCE_25, { aspect_ratio: '9:16', duration: 8 }, [{ role: 'start' }])).toEqual({ duration: 8 })
     expect(shapeFollowsStartFrame(GROK_IMAGINE_20, [{ role: 'start' }])).toBe(false)
+  })
+})
+
+describe('nearestSeedanceAspect (ENG-832)', () => {
+  it('finds the Seedance shape a video already has', () => {
+    expect(nearestSeedanceAspect(1080, 1920)).toBe('9:16')
+    expect(nearestSeedanceAspect(1280, 720)).toBe('16:9')
+    expect(nearestSeedanceAspect(1000, 1000)).toBe('1:1')
+    expect(nearestSeedanceAspect(null, null)).toBe('16:9')
   })
 })

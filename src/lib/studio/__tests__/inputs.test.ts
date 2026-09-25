@@ -3,7 +3,7 @@
  * writes for pictures Generate would refuse, and never refuses pictures Generate would take.
  */
 import { describe, expect, it } from 'vitest'
-import { checkInputAssets, parseStudioInputs, pointLinksAtPictures, referenceVideoSeconds, resolveRequestedModel, type InputAsset } from '../inputs'
+import { checkInputAssets, parseStudioInputs, pointLinksAtPictures, referenceVideoSeconds, resolveRequestedModel, sourceClip, type InputAsset } from '../inputs'
 import { GROK_IMAGINE_20, KLING_30, SEEDANCE_25 } from '../models'
 
 const START = { assetId: '11111111-1111-1111-1111-111111111111', role: 'start' }
@@ -37,6 +37,28 @@ describe('parseStudioInputs', () => {
     const REF = { assetId: '22222222-2222-2222-2222-222222222222', role: 'reference' }
     expect(parseStudioInputs([START, REF], SEEDANCE_25).error).toMatch(/Seedance takes either a start picture or references/)
     expect(parseStudioInputs([START, REF], KLING_30).error).toMatch(/Kling takes either a start picture or references/)
+  })
+})
+
+describe('edit and extend inputs (ENG-832)', () => {
+  const SRC = { assetId: '55555555-5555-5555-5555-555555555555', role: 'edit' as const }
+  const PIC = { assetId: '66666666-6666-6666-6666-666666666666', role: 'reference' as const }
+  const CLIP2 = { assetId: '77777777-7777-7777-7777-777777777777', role: 'reference' as const }
+
+  it('takes one video to edit, with pictures, on Seedance only', () => {
+    expect(parseStudioInputs([SRC, PIC], SEEDANCE_25).error).toBeNull()
+    expect(parseStudioInputs([SRC], KLING_30).error).toBe('Kling 3.0 does not edit or extend videos.')
+    expect(parseStudioInputs([SRC, { ...SRC, assetId: '88888888-8888-8888-8888-888888888888', role: 'extend' as const }], SEEDANCE_25).error).toBe('Edit or extend one video at a time.')
+    expect(parseStudioInputs([SRC, START], SEEDANCE_25).error).toMatch(/not start or end frames/)
+  })
+
+  it('needs the source to be a measured video of up to 30 s, and only pictures beside it', () => {
+    const video = (seconds: number | null): InputAsset => ({ kind: 'video', durationSeconds: seconds, width: 1280, height: 720 })
+    expect(checkInputAssets([SRC, PIC], SEEDANCE_25, new Map([[SRC.assetId, video(6)], [PIC.assetId, { kind: 'image', durationSeconds: null }]]))).toBeNull()
+    expect(checkInputAssets([SRC], SEEDANCE_25, new Map([[SRC.assetId, { kind: 'image', durationSeconds: null }]]))).toBe('The video to edit has to be a video.')
+    expect(checkInputAssets([SRC], SEEDANCE_25, new Map([[SRC.assetId, video(42)]]))).toMatch(/42 s long.*up to 30 s/)
+    expect(checkInputAssets([SRC, CLIP2], SEEDANCE_25, new Map([[SRC.assetId, video(6)], [CLIP2.assetId, video(4)]]))).toMatch(/takes pictures as references, not other clips/)
+    expect(sourceClip([SRC, PIC], new Map([[SRC.assetId, video(6)]]))).toEqual({ task: 'edit', seconds: 6, width: 1280, height: 720 })
   })
 })
 

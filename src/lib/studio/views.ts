@@ -9,7 +9,7 @@ import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name
 import { fallbackEtaSeconds, findFeaturedModel, type StudioOptions } from './models'
 import { higgsfieldBalance, loadSettings, slotSnapshot } from './queue'
 import { signPaths } from './storage'
-import type { StudioAssetKind, StudioAssetView, StudioInput, StudioJobView, StudioKind, StudioOverview, StudioStatus } from './types'
+import { parseInputRole, type StudioAssetKind, type StudioAssetView, type StudioInput, type StudioJobView, type StudioKind, type StudioOverview, type StudioStatus } from './types'
 
 type Service = SupabaseClient<Database>
 type GenerationRow = Database['public']['Tables']['studio_generations']['Row']
@@ -30,7 +30,7 @@ function inputsOf(raw: Json): StudioInput[] {
     if (!item || typeof item !== 'object') return []
     const o = item as { assetId?: unknown; role?: unknown }
     if (typeof o.assetId !== 'string') return []
-    const role = o.role === 'start' || o.role === 'end' || o.role === 'reference' ? o.role : 'reference'
+    const role = parseInputRole(o.role) ?? 'reference'
     return [{ assetId: o.assetId, role }]
   })
 }

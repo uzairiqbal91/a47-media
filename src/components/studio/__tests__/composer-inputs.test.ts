@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import { GROK_IMAGINE_20, KLING_30, SEEDANCE_25 } from '@/lib/studio/models'
 import type { StudioAssetKind, StudioAssetView } from '@/lib/studio/types'
-import { compatibleInputs, hasInputTabs, inputTab, type ComposerDraft, type DraftInput } from '../Composer'
+import { compatibleInputs, hasInputTabs, inputTab, sendableInputs, type ComposerDraft, type DraftInput } from '../Composer'
 
 function asset(id: string, kind: StudioAssetKind): StudioAssetView {
   return { id, kind, source: 'upload', sourceUrl: null, linkTitle: null, url: '', thumbnailUrl: null, width: null, height: null, durationSeconds: kind === 'image' ? null : 5, bytes: null, mimeType: kind === 'audio' ? 'audio/wav' : kind === 'video' ? 'video/mp4' : 'image/png' }
@@ -35,6 +35,7 @@ describe('input tabs', () => {
     expect(inputTab(draft([input('s', 'image', 'start')]))).toBe('frames')
     expect(inputTab(draft([input('r', 'video', 'reference')]))).toBe('references')
     expect(inputTab(draft([], 'frames'))).toBe('frames')
+    expect(inputTab(draft([input('v', 'video', 'extend')]))).toBe('extend')
   })
 })
 
@@ -56,6 +57,20 @@ describe('compatibleInputs', () => {
     expect(compatibleInputs(frames, SEEDANCE_25, 'text')).toEqual([])
     expect(compatibleInputs(frames, KLING_30, 'frames').map((i) => i.asset.id)).toEqual(['s'])
     expect(compatibleInputs([input('v', 'video', 'start')], SEEDANCE_25, 'frames')).toEqual([])
+  })
+
+  it('keeps the video to edit and its reference pictures on the Edit tab, and nothing else (ENG-832)', () => {
+    const mixed = [input('src', 'video', 'edit'), input('pic', 'image', 'reference'), input('clip', 'video', 'reference'), input('s', 'image', 'start')]
+    expect(compatibleInputs(mixed, SEEDANCE_25, 'edit').map((i) => i.asset.id)).toEqual(['src', 'pic'])
+    expect(compatibleInputs(mixed, SEEDANCE_25, 'extend').map((i) => i.asset.id)).toEqual(['pic'])
+    expect(compatibleInputs(mixed, KLING_30, 'references').map((i) => i.asset.id)).toEqual(['pic'])
+  })
+
+  it('sends only what the tab shows, whatever else the draft still holds', () => {
+    // "Use as start frame" while an edit video was loaded once left the video in the draft.
+    const held = draft([input('src', 'video', 'edit'), input('s', 'image', 'start')], 'frames')
+    expect(sendableInputs(held, SEEDANCE_25).map((i) => i.asset.id)).toEqual(['s'])
+    expect(sendableInputs(held, GROK_IMAGINE_20).map((i) => i.asset.id)).toEqual(['src', 's'])
   })
 
   it('keeps each kind within the model’s limit, in order', () => {

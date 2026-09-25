@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, ty
 import { ChevronLeft, ImagePlus, Loader2, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
+import { sourceClip } from '@/lib/studio/inputs'
 import { extractLinks, linkSite } from '@/lib/studio/links'
 import {
   catalogueModel,
@@ -16,7 +17,7 @@ import {
   type StudioModel,
   type StudioOptions,
 } from '@/lib/studio/models'
-import type { StudioAssetKind, StudioAssetView, StudioInputRole, StudioJobView, StudioOverview } from '@/lib/studio/types'
+import { isSourceRole, type StudioAssetKind, type StudioAssetView, type StudioInputRole, type StudioJobView, type StudioOverview } from '@/lib/studio/types'
 import { formatUsd, pressIdFor, StudioAnswerLost, studioApi, type CatalogueEntry, type UnconfirmedPress } from './api'
 import { MediaPreview } from './MediaPreview'
 import { ui } from './theme'
@@ -34,9 +35,10 @@ export interface DraftInput {
 
 /**
  * The input tabs of a model whose start/end pictures and references are separate modes (ENG-831):
- * Text sends none, Start & end sends frames, References sends pictures and clips.
+ * Text sends none, Start & end sends frames, References sends pictures and clips. Edit and Extend
+ * (ENG-832) send one video to change or continue, with pictures as its references.
  */
-export type InputTab = 'text' | 'frames' | 'references'
+export type InputTab = 'text' | 'frames' | 'references' | 'edit' | 'extend'
 
 export interface ComposerDraft {
   mode: 'image' | 'video'
@@ -127,6 +129,8 @@ export function hasInputTabs(model: StudioModel | null): boolean {
 /** The tab a draft is on: the chosen one, or the one its inputs belong to. */
 export function inputTab(draft: ComposerDraft): InputTab {
   if (draft.tab) return draft.tab
+  const source = draft.inputs.find((i) => isSourceRole(i.role))
+  if (source && isSourceRole(source.role)) return source.role
   if (draft.inputs.some((i) => i.role === 'start' || i.role === 'end')) return 'frames'
   return draft.inputs.some((i) => i.role === 'reference') ? 'references' : 'text'
 }
@@ -137,12 +141,17 @@ export function inputTab(draft: ComposerDraft): InputTab {
  */
 export function compatibleInputs(inputs: readonly DraftInput[], model: StudioModel, tab: InputTab | null): DraftInput[] {
   const used: Record<StudioAssetKind, number> = { image: 0, video: 0, audio: 0 }
+  const sourceTab = tab === 'edit' || tab === 'extend'
   return inputs.filter((i) => {
     if (i.role === 'start' || i.role === 'end') {
       const frameOk = i.asset.kind === 'image' && (i.role === 'start' ? model.supports.startFrame : model.supports.endFrame)
       return frameOk && (tab === null || tab === 'frames')
     }
-    if (tab !== null && tab !== 'references') return false
+    // The video to edit or extend belongs to its own tab (or to a model with no tabs that edits).
+    if (isSourceRole(i.role)) return !!model.supports.videoEdit && i.asset.kind === 'video' && (tab === null || tab === i.role)
+    if (tab !== null && tab !== 'references' && !sourceTab) return false
+    // An edit or extension takes pictures as its references, not other clips.
+    if (sourceTab && i.asset.kind !== 'image') return false
     used[i.asset.kind] += 1
     return used[i.asset.kind] <= referenceLimit(model, i.asset.kind)
   })
@@ -152,7 +161,19 @@ export function compatibleInputs(inputs: readonly DraftInput[], model: StudioMod
 function seedanceTokens(inputs: readonly DraftInput[]): Map<string, string> {
   const refs = inputs.filter((i) => i.role === 'reference')
   const tokens = seedanceReferenceTokens(refs.map((i) => i.asset.kind))
-  return new Map(refs.map((i, n) => [i.asset.id, tokens[n]]))
+  const out = new Map(refs.map((i, n) => [i.asset.id, tokens[n]]))
+  // The video an edit or extension works on is @Video 1 in its prompt.
+  const source = inputs.find((i) => isSourceRole(i.role))
+  if (source) out.set(source.asset.id, '@Video 1')
+  return out
+}
+
+/**
+ * The inputs a draft sends: on a model with tabs, only the ones its tab owns. Generate, Enhance, the
+ * estimate and the chips all use this list, so what goes out is what the person sees.
+ */
+export function sendableInputs(draft: ComposerDraft, model: StudioModel | null): DraftInput[] {
+  return model && hasInputTabs(model) ? compatibleInputs(draft.inputs, model, inputTab(draft)) : draft.inputs
 }
 
 /** The model a draft is set to, as the composer resolves it. */
@@ -162,6 +183,7 @@ function draftModel(draft: ComposerDraft, featured: readonly StudioModel[]): Stu
 }
 
 const PICTURE_TYPES = 'image/jpeg,image/png,image/webp'
+const VIDEO_TYPES = 'video/mp4,video/quicktime,video/webm,video/x-m4v,.mov,.m4v'
 const CLIP_TYPES = 'video/mp4,video/quicktime,video/webm,video/x-m4v,audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/x-m4a,.mov,.m4v,.mp3,.wav,.m4a'
 
 export function emptyDraft(featured: StudioModel[]): ComposerDraft {
@@ -189,6 +211,7 @@ export function Composer({
   activity,
   onActivity,
   recentImages,
+  recentVideos,
   onSubmitted,
   unconfirmedPress,
   onSendUncertain,
@@ -204,6 +227,8 @@ export function Composer({
   activity: StudioActivity | null
   onActivity: Dispatch<SetStateAction<StudioActivity | null>>
   recentImages: StudioAssetView[]
+  /** Finished Studio videos and uploaded clips, for Edit and Extend (ENG-832). */
+  recentVideos: StudioAssetView[]
   onSubmitted: (job: StudioJobView) => void
   /** Owned by the shell, so pressing Generate again after reopening this panel still reuses the id. */
   unconfirmedPress: RefObject<UnconfirmedPress | null>
@@ -229,19 +254,27 @@ export function Composer({
   const model: StudioModel | null = useMemo(() => draftModel(draft, featured), [draft.catalogue, draft.modelId, featured])
 
   const modeModels = featured.filter((m) => m.kind === draft.mode)
-  const inputs = draft.inputs
+  const tabs = hasInputTabs(model)
+  const tab = tabs ? inputTab(draft) : null
+  // What is shown, priced and sent is one list: the inputs the model and tab own.
+  const inputs = sendableInputs(draft, model)
   const hasStart = inputs.some((i) => i.role === 'start')
   const hasEnd = inputs.some((i) => i.role === 'end')
   const refs = inputs.filter((i) => i.role === 'reference').length
-  const tabs = hasInputTabs(model)
-  const tab = tabs ? inputTab(draft) : null
   const refsOf = (kind: StudioAssetKind) => inputs.filter((i) => i.role === 'reference' && i.asset.kind === kind).length
   const takesClips = !!model && (referenceLimit(model, 'video') > 0 || referenceLimit(model, 'audio') > 0)
-  const referenceRoom = !!model && (['image', 'video', 'audio'] as const).some((k) => refsOf(k) < referenceLimit(model, k))
+  // On Edit and Extend, pictures are the only references.
+  const referenceKinds = tab === 'edit' || tab === 'extend' ? (['image'] as const) : (['image', 'video', 'audio'] as const)
+  const referenceRoom = !!model && referenceKinds.some((k) => refsOf(k) < referenceLimit(model, k))
   const tokens = model?.guide === 'seedance' ? seedanceTokens(inputs) : new Map<string, string>()
   // Seedance bills reference video by its length, measured when the clip was saved.
   const videoSeconds = referenceVideoSecondsOf(inputs.map((i) => ({ role: i.role, kind: i.asset.kind, durationSeconds: i.asset.durationSeconds })))
-  const estimate = model ? previewUsd(model, draft.options, inputs.map((i) => ({ assetId: i.asset.id, role: i.role })), videoSeconds) : 0
+  // The video an edit or extension works on (ENG-832): billed as input, in its own shape.
+  const source = inputs.find((i) => isSourceRole(i.role))
+  const sourceTab = tab === 'edit' || tab === 'extend'
+  const inputRefs = inputs.map((i) => ({ assetId: i.asset.id, role: i.role }))
+  const sourceFacts = sourceClip(inputRefs, new Map(inputs.map((i) => [i.asset.id, { kind: i.asset.kind, durationSeconds: i.asset.durationSeconds, width: i.asset.width, height: i.asset.height }])))
+  const estimate = model ? previewUsd(model, draft.options, inputRefs, { referenceVideoSeconds: videoSeconds, source: sourceFacts }) : 0
   const mineAtCap = overview ? overview.slots.mineActive >= overview.slots.perPersonMax : false
   /** A hint, never a block: the balance is a running estimate an admin confirms by hand. */
   const beyondBalance = overview?.balance ? estimate > overview.balance.estimatedUsd : false
@@ -294,7 +327,9 @@ export function Composer({
 
   function pickTab(next: InputTab) {
     if (!model || next === tab) return
-    onDraft(keepFitting({ ...draft, tab: next }, model))
+    // Between Edit and Extend the loaded video moves with the person, as the other task's video.
+    const moved = (next === 'edit' || next === 'extend') ? draft.inputs.map((i) => (isSourceRole(i.role) ? { ...i, role: next } : i)) : draft.inputs
+    onDraft(keepFitting({ ...draft, tab: next, inputs: moved }, model))
     setPicker(null)
   }
 
@@ -314,7 +349,8 @@ export function Composer({
     const now = currentDraft() ?? draft
     const nowModel = draftModel(now, featured)
     if (!nowModel) return
-    const without = role === 'reference' ? now.inputs : now.inputs.filter((i) => i.role !== role)
+    const replaces = (r: StudioInputRole) => r === role || (isSourceRole(role) && isSourceRole(r))
+    const without = role === 'reference' ? now.inputs : now.inputs.filter((i) => !replaces(i.role))
     const next = [...without, { asset, role }]
     const fits = compatibleInputs(next, nowModel, hasInputTabs(nowModel) ? inputTab(now) : null).length === next.length
     if (!fits) {
@@ -398,7 +434,8 @@ export function Composer({
     const next = {
       ...now,
       // A link picture is a reference: a model with tabs shows it on References.
-      ...(hasInputTabs(model) ? { tab: 'references' as const } : {}),
+      // (On Edit and Extend it is one of the edit's reference pictures, and the tab stays.)
+      ...(hasInputTabs(model) && inputTab(now) !== 'edit' && inputTab(now) !== 'extend' ? { tab: 'references' as const } : {}),
       inputs: [...now.inputs, ...added.filter((a) => !now.inputs.some((i) => i.asset.id === a.asset.id))],
     }
     onDraft(next)
@@ -431,7 +468,7 @@ export function Composer({
         catalogue: ready.catalogue ?? undefined,
         prompt: idea,
         options: ready.options,
-        inputs: ready.inputs.map((i) => ({ assetId: i.asset.id, role: i.role })),
+        inputs: sendableInputs(ready, draftModel(ready, featured)).map((i) => ({ assetId: i.asset.id, role: i.role })),
       })
       const now = currentDraft()
       if (!now || now.prompt !== askedWith.prompt) {
@@ -464,12 +501,12 @@ export function Composer({
       prompt: ready.prompt,
       promptOriginal: ready.promptOriginal ?? undefined,
       options: ready.options,
-      inputs: ready.inputs.map((i) => ({ assetId: i.asset.id, role: i.role })),
+      inputs: sendableInputs(ready, draftModel(ready, featured)).map((i) => ({ assetId: i.asset.id, role: i.role })),
     }
     // Until a job confirms it, a press keeps its id, whatever went wrong: a lost answer, a timeout
     // or a server error may each follow a job that was made and paid for. Pressing the same job
     // again then returns that job instead of starting a second.
-    const key = JSON.stringify([pressKey(ready), ready.inputs.map((i) => `${i.role}:${i.asset.id}`)])
+    const key = JSON.stringify([pressKey(ready), body.inputs.map((i) => `${i.role}:${i.assetId}`)])
     try {
       const clientRequestId = pressIdFor(unconfirmedPress.current, key)
       unconfirmedPress.current = { key, id: clientRequestId }
@@ -498,6 +535,7 @@ export function Composer({
   const tagsPointAtOldPictures =
     picturesShifted(draft) || (draft.enhanced !== null && draft.enhanced.model !== modelKey(draft) && /<IMAGE_\d+>|@(?:Image|Video|Audio) ?\d/.test(draft.prompt))
   const endWithoutStart = hasEnd && !hasStart
+  const missingSource = sourceTab && !source
   const canGenerate =
     !!model &&
     draft.prompt.trim().length > 0 &&
@@ -507,6 +545,7 @@ export function Composer({
     !enhancing &&
     !tagsPointAtOldPictures &&
     !endWithoutStart &&
+    !missingSource &&
     !uploading &&
     (overview?.configured ?? true)
 
@@ -515,7 +554,7 @@ export function Composer({
       <input
         ref={fileRef}
         type="file"
-        accept={picker === 'reference' && takesClips ? `${PICTURE_TYPES},${CLIP_TYPES}` : PICTURE_TYPES}
+        accept={picker === 'edit' || picker === 'extend' ? VIDEO_TYPES : picker === 'reference' && takesClips && !sourceTab ? `${PICTURE_TYPES},${CLIP_TYPES}` : PICTURE_TYPES}
         className="hidden"
         onChange={(e) => void onFileChosen(e.target.files?.[0] ?? null)}
       />
@@ -674,9 +713,10 @@ export function Composer({
                   ['text', 'Text'],
                   ['frames', model.supports.endFrame ? 'Start & end' : 'Start picture'],
                   ['references', 'References'],
+                  ...(model.supports.videoEdit ? ([['edit', 'Edit'], ['extend', 'Extend']] as const) : []),
                 ] as const
               ).map(([value, label]) => (
-                <button key={value} type="button" role="tab" aria-selected={tab === value} onClick={() => pickTab(value)} className={cn('flex-1 py-1.5 text-center text-xs', tab === value ? ui.segmentOn : ui.segmentOff)}>
+                <button key={value} type="button" role="tab" aria-selected={tab === value} onClick={() => pickTab(value)} className={cn('flex-1 whitespace-nowrap px-1 py-1.5 text-center text-xs', tab === value ? ui.segmentOn : ui.segmentOff)}>
                   {label}
                 </button>
               ))}
@@ -704,11 +744,22 @@ export function Composer({
               ) : null}
               {/* On tabs the end box shows from the start; Generate waits for a start picture too. */}
               {model.supports.endFrame && !hasEnd && (tab === null ? hasStart : tab === 'frames') ? <AddSlot label="End picture" onClick={() => setPicker('end')} /> : null}
-              {model.supports.references > 0 && referenceRoom && (tab === null ? !(model.supports.framesOrReferences && hasStart) : tab === 'references') ? (
-                <AddSlot label={model.kind === 'image' ? 'Picture to edit' : takesClips ? 'Picture, clip or sound' : 'Reference'} onClick={() => setPicker('reference')} />
+              {sourceTab && !source ? <AddSlot label={tab === 'edit' ? 'Video to edit' : 'Video to extend'} onClick={() => setPicker(tab)} /> : null}
+              {model.supports.references > 0 && referenceRoom && (tab === null ? !(model.supports.framesOrReferences && hasStart) : tab === 'references' || (sourceTab && !!source)) ? (
+                <AddSlot
+                  label={model.kind === 'image' ? 'Picture to edit' : sourceTab ? 'Reference picture' : takesClips ? 'Picture, clip or sound' : 'Reference'}
+                  onClick={() => setPicker('reference')}
+                />
               ) : null}
             </div>
           )}
+          {sourceTab ? (
+            <div className={cn('text-[11px]', ui.faint)}>
+              {tab === 'edit'
+                ? 'Say what to change in the video (replace, add, remove…). It keeps its own length and shape. Up to 30 s.'
+                : 'Say what happens next. The new part keeps the video’s shape; Length sets how much is added. Up to a 30 s video.'}
+            </div>
+          ) : null}
           {endWithoutStart ? <div className={cn('text-[11px]', ui.rust)}>Add a start picture too: the video runs from the start picture to the end picture.</div> : null}
           {tab === 'references' && takesClips ? (
             <div className={cn('text-[11px]', ui.faint)}>
@@ -736,15 +787,17 @@ export function Composer({
                 {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4" />}
                 {uploading
                   ? 'Uploading… a clip is checked and converted, which can take a minute'
-                  : picker === 'reference' && takesClips
-                    ? 'Upload a picture, video clip or sound clip'
-                    : 'Upload a picture (JPEG, PNG, WebP)'}
+                  : picker === 'edit' || picker === 'extend'
+                    ? 'Upload a video (MP4, MOV or WebM, up to 30 s)'
+                    : picker === 'reference' && takesClips && !sourceTab
+                      ? 'Upload a picture, video clip or sound clip'
+                      : 'Upload a picture (JPEG, PNG, WebP)'}
               </button>
-              {recentImages.length > 0 ? (
+              {(picker === 'edit' || picker === 'extend' ? recentVideos : recentImages).length > 0 ? (
                 <>
-                  <div className={cn(ui.label, 'mt-1')}>Or pick a recent Studio picture</div>
+                  <div className={cn(ui.label, 'mt-1')}>{picker === 'edit' || picker === 'extend' ? 'Or pick a recent Studio video' : 'Or pick a recent Studio picture'}</div>
                   <div className="grid max-h-40 grid-cols-4 gap-2 overflow-y-auto">
-                    {recentImages.slice(0, 24).map((a) => (
+                    {(picker === 'edit' || picker === 'extend' ? recentVideos : recentImages).slice(0, 24).map((a) => (
                       <button key={a.id} type="button" onClick={() => addInput(a, picker)} className="aspect-[4/3] overflow-hidden rounded-lg border border-transparent hover:border-[#B8451E]">
                         <MediaPreview asset={a} className="h-full w-full rounded-lg" />
                       </button>
@@ -760,7 +813,10 @@ export function Composer({
       {/* Options */}
       {model ? (
         <div className="grid grid-cols-2 gap-3">
-          {Object.entries(model.options).map(([key, spec]) => (
+          {Object.entries(model.options)
+            // An edit or extension keeps the video's shape; an edit keeps its length too (ENG-832).
+            .filter(([key]) => !(sourceTab && key === 'aspect_ratio') && !(tab === 'edit' && key === 'duration'))
+            .map(([key, spec]) => (
             <div key={key} className={cn('flex flex-col gap-1.5', spec.type === 'choice' && spec.choices.length > 4 ? 'col-span-2' : '')}>
               <div className={ui.label}>{spec.label}</div>
               {spec.type === 'choice' ? (
@@ -813,7 +869,8 @@ export function Composer({
       <div className="flex flex-col gap-2.5">
         <div className={cn('flex items-center justify-between text-xs', ui.muted)}>
           <span>
-            Estimated <strong className={cn('font-semibold', ui.ink)}>{model?.id.startsWith('catalogue:') ? 'at submit' : formatUsd(estimate)}</strong>
+            Estimated{' '}
+            <strong className={cn('font-semibold', ui.ink)}>{model?.id.startsWith('catalogue:') ? 'at submit' : missingSource ? 'once a video is added' : formatUsd(estimate)}</strong>
             {model?.id === 'seedance-2.5' ? ' list price' : ''}
           </span>
           <span className={beyondBalance || lineFull || mineAtCap ? 'text-[#A8721B]' : undefined}>
@@ -840,7 +897,7 @@ function AddSlot({ label, onClick }: { label: string; onClick: () => void }) {
 }
 
 function roleLabel(role: StudioInputRole): string {
-  return role === 'start' ? 'Start frame' : role === 'end' ? 'End frame' : 'Reference'
+  return role === 'start' ? 'Start frame' : role === 'end' ? 'End frame' : role === 'edit' ? 'Video to edit' : role === 'extend' ? 'Video to extend' : 'Reference'
 }
 
 function ordinal(n: number): string {

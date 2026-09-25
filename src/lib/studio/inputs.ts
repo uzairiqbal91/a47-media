@@ -5,9 +5,9 @@
  */
 
 import { extractLinks, linkSite } from './links'
-import { catalogueModel, findFeaturedModel, referenceLimit, referenceVideoSecondsOf, type StudioModel } from './models'
+import { catalogueModel, findFeaturedModel, referenceLimit, referenceVideoSecondsOf, sourceTask, type SourceClip, type StudioModel } from './models'
 import { CLIP_MAX_SECONDS } from './clips'
-import type { StudioAssetKind, StudioInput, StudioKind } from './types'
+import { isSourceRole, parseInputRole, type StudioAssetKind, type StudioInput, type StudioKind } from './types'
 
 /** How a request names its model: a featured id, or a catalogue entry as the composer holds it. */
 export interface RequestedModel {
@@ -42,14 +42,21 @@ export function parseStudioInputs(raw: unknown, model: StudioModel): { inputs: S
     if (!o || typeof o.assetId !== 'string' || !/^[0-9a-f-]{36}$/i.test(o.assetId)) {
       return { inputs: [], error: 'Attached pictures are malformed.' }
     }
-    const role = o.role === 'start' || o.role === 'end' || o.role === 'reference' ? o.role : null
+    const role = parseInputRole(o.role)
     if (!role) return { inputs: [], error: 'Attached pictures are malformed.' }
     inputs.push({ assetId: o.assetId, role })
   }
   const starts = inputs.filter((i) => i.role === 'start').length
   const ends = inputs.filter((i) => i.role === 'end').length
   const refs = inputs.filter((i) => i.role === 'reference').length
+  const sources = inputs.filter((i) => isSourceRole(i.role)).length
   if (starts > 1 || ends > 1) return { inputs: [], error: 'Only one start and one end picture.' }
+  if (sources > 0) {
+    // An edit or extension works on one video, with pictures as its only other references (ENG-832).
+    if (!model.supports.videoEdit) return { inputs: [], error: `${model.title} does not edit or extend videos.` }
+    if (sources > 1) return { inputs: [], error: 'Edit or extend one video at a time.' }
+    if (starts + ends > 0) return { inputs: [], error: 'An edit or extension takes the video and pictures, not start or end frames.' }
+  }
   if (starts > 0 && !model.supports.startFrame) return { inputs: [], error: `${model.title} does not take a start picture.` }
   if (ends > 0 && !model.supports.endFrame) return { inputs: [], error: `${model.title} does not take an end picture.` }
   if (ends > 0 && starts === 0) return { inputs: [], error: 'An end picture needs a start picture.' }
@@ -78,14 +85,18 @@ function referenceSummary(model: StudioModel): string {
 export interface InputAsset {
   kind: StudioAssetKind
   durationSeconds: number | null
+  width?: number | null
+  height?: number | null
 }
 
 /** An asset row's kind and measured length, as both routes read them. */
-export function inputAssetFromRow(row: { kind: string; duration_seconds?: number | string | null }): InputAsset {
+export function inputAssetFromRow(row: { kind: string; duration_seconds?: number | string | null; width?: number | null; height?: number | null }): InputAsset {
   const seconds = row.duration_seconds == null ? null : Number(row.duration_seconds)
   return {
     kind: row.kind === 'video' || row.kind === 'audio' ? row.kind : 'image',
     durationSeconds: seconds !== null && Number.isFinite(seconds) ? seconds : null,
+    width: row.width ?? null,
+    height: row.height ?? null,
   }
 }
 
@@ -97,13 +108,23 @@ export function inputAssetFromRow(row: { kind: string; duration_seconds?: number
 export function checkInputAssets(inputs: readonly StudioInput[], model: StudioModel, assets: ReadonlyMap<string, InputAsset>): string | null {
   const count = { image: 0, video: 0, audio: 0 }
   const seconds = { video: 0, audio: 0 }
+  const task = sourceTask(inputs)
   for (const input of inputs) {
     const asset = assets.get(input.assetId)
     if (!asset) return 'One of the attached pictures could not be found.'
+    if (isSourceRole(input.role)) {
+      if (asset.kind !== 'video') return `The video to ${input.role} has to be a video.`
+      if (asset.durationSeconds === null) return 'The video has no measured length. Pick another, or upload it again.'
+      if (asset.durationSeconds > CLIP_MAX_SECONDS + 0.5) {
+        return `That video is ${Math.round(asset.durationSeconds)} s long. Seedance can ${input.role} a video of up to ${CLIP_MAX_SECONDS} s.`
+      }
+      continue
+    }
     if (input.role !== 'reference') {
       if (asset.kind !== 'image') return 'Start and end frames have to be pictures.'
       continue
     }
+    if (task && asset.kind !== 'image') return `An ${task === 'edit' ? 'edit' : 'extension'} takes pictures as references, not other clips.`
     count[asset.kind] += 1
     if (asset.kind !== 'image') {
       // A clip is priced and capped by its measured length: one without it is not sent on a guess.
@@ -125,6 +146,14 @@ export function checkInputAssets(inputs: readonly StudioInput[], model: StudioMo
     }
   }
   return null
+}
+
+/** The video an edit or extension works on, with its measured facts, which price the job (ENG-832). */
+export function sourceClip(inputs: readonly StudioInput[], assets: ReadonlyMap<string, InputAsset>): SourceClip | null {
+  const input = inputs.find((i) => isSourceRole(i.role))
+  const asset = input ? assets.get(input.assetId) : undefined
+  if (!input || !isSourceRole(input.role) || !asset || asset.durationSeconds === null) return null
+  return { task: input.role, seconds: asset.durationSeconds, width: asset.width ?? null, height: asset.height ?? null }
 }
 
 /** Measured seconds of reference video, which Seedance bills as input (ENG-831). */

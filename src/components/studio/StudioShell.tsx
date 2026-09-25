@@ -8,6 +8,7 @@ import type { StudioAssetView, StudioJobView } from '@/lib/studio/types'
 import { studioApi, type UnconfirmedPress } from './api'
 import { Composer, emptyDraft, enhancementBasis, type ComposerDraft, type StudioActivity } from './Composer'
 import { Gallery } from './Gallery'
+import { canEditVideo } from './JobActions'
 import { SettingsDialog } from './SettingsDialog'
 import { Stage } from './Stage'
 import { StudioTopBar } from './StudioTopBar'
@@ -67,7 +68,34 @@ export function StudioShell({ viewerId, isAdmin }: { viewerId: string; isAdmin: 
   )
 
   const useAsInput = useCallback(
-    (asset: StudioAssetView) => {
+    (asset: StudioAssetView, role: 'start' | 'edit' | 'extend' = 'start') => {
+      if (role !== 'start') {
+        // A finished video opens on Seedance's Edit or Extend tab with it loaded (ENG-832). What the
+        // person had in the composer can come back with Undo.
+        const editor = featured.find((m) => m.supports.videoEdit)
+        if (!editor) return
+        const before = draftRef.current
+        setDraft((d) => {
+          const base = d ?? emptyDraft(featured)
+          return {
+            ...base,
+            mode: 'video',
+            tab: role,
+            modelId: editor.id,
+            catalogue: null,
+            prompt: '',
+            promptOriginal: null,
+            enhanced: null,
+            options: { ...defaultOptions(editor), ...(base.modelId === editor.id ? base.options : {}) },
+            inputs: [{ asset, role }],
+          }
+        })
+        setView('create')
+        toast(role === 'edit' ? 'Video loaded. Say what to change, then Generate.' : 'Video loaded. Say what happens next, then Generate.', {
+          action: before && (before.prompt || before.inputs.length > 0) ? { label: 'Undo', onClick: () => setDraft(before) } : undefined,
+        })
+        return
+      }
       setDraft((d) => {
         const base = d ?? emptyDraft(featured)
         const videoModel = featured.find((m) => m.kind === 'video' && m.supports.startFrame) ?? featured.find((m) => m.kind === 'video')
@@ -81,7 +109,8 @@ export function StudioShell({ viewerId, isAdmin }: { viewerId: string; isAdmin: 
           modelId: model.id,
           catalogue: null,
           options: { ...defaultOptions(model), ...base.options },
-          inputs: [...base.inputs.filter((i) => i.role !== 'start' && i.role !== 'reference'), { asset, role: 'start' }],
+          // A start frame keeps an end frame, and nothing else (not a video loaded to edit).
+          inputs: [...base.inputs.filter((i) => i.role === 'end'), { asset, role: 'start' }],
         }
       })
       setView('create')
@@ -131,6 +160,18 @@ export function StudioShell({ viewerId, isAdmin }: { viewerId: string; isAdmin: 
     [poke, upsertJob],
   )
 
+  /** Videos Seedance can edit or extend (measured, up to 30 s), job by job, newest first (ENG-832). */
+  const recentVideos = useMemo(() => {
+    const seen = new Set<string>()
+    return (jobs ?? [])
+      .flatMap((j) => [...(j.status === 'ready' && j.kind === 'video' ? j.assets : []), ...j.inputAssets])
+      .filter((a) => {
+        if (a.kind !== 'video' || !canEditVideo(a) || seen.has(a.id)) return false
+        seen.add(a.id)
+        return true
+      })
+  }, [jobs])
+
   const recentImages = useMemo(
     () =>
       (jobs ?? [])
@@ -167,6 +208,7 @@ export function StudioShell({ viewerId, isAdmin }: { viewerId: string; isAdmin: 
               activity={activity}
               onActivity={setActivity}
               recentImages={recentImages}
+              recentVideos={recentVideos}
               unconfirmedPress={unconfirmedPress}
               onSendUncertain={poke}
               onSubmitted={(job) => {

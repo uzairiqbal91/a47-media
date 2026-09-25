@@ -109,6 +109,21 @@ describe('pictureLabels', () => {
     expect(system).toContain('Name references as they are labelled (@Image 1, @Video 1, @Audio 1)')
   })
 
+  it('writes an edit or extension of @Video 1 in the words Seedance needs (ENG-832)', () => {
+    const edit = [{ role: 'edit' as const, kind: 'video' as const, durationSeconds: 6, url: 'frame' }]
+    expect(pictureLabels(SEEDANCE_25, edit)).toEqual(['@Video 1 — THE VIDEO TO EDIT, its first frame (a 6 s clip):'])
+    const editSystem = buildEnhanceSystemPrompt(SEEDANCE_25, { aspect_ratio: '16:9', duration: 5 }, edit)
+    expect(editSystem).toContain('This EDITS @Video 1')
+    expect(editSystem).toContain('replace, add, remove')
+    // The video keeps its shape and length: those settings are not handed to the writer.
+    expect(editSystem).not.toMatch(/Shape: wide/)
+    const extend = buildEnhanceSystemPrompt(SEEDANCE_25, { duration: 8 }, [{ role: 'extend', kind: 'video', durationSeconds: 6, url: 'frame' }])
+    expect(extend).toContain('Begin with "Extend @Video 1"')
+    // A video without its frame is not claimed as shown.
+    const frameless = buildEnhanceSystemPrompt(SEEDANCE_25, { duration: 8 }, [{ role: 'extend', kind: 'video', durationSeconds: 6, url: '' }])
+    expect(frameless).toContain('This EXTENDS @Video 1 (it is not shown to you: work from the idea)')
+  })
+
   it('names a video clip without a frame in words, so the rewrite still addresses it', () => {
     const inputs = [{ role: 'reference' as const, kind: 'video' as const, durationSeconds: 4, url: '' }]
     expect(pictureLabels(SEEDANCE_25, inputs)).toEqual(['@Video 1: a 4 s video clip'])

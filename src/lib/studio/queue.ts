@@ -26,7 +26,7 @@ import {
 } from './higgsfield-client'
 import { buildSubmission, findFeaturedModel, catalogueModel, type ResolvedInputs, type StudioModel, type StudioOptions } from './models'
 import { readStoredBytes, saveRemoteOutput } from './storage'
-import type { StudioInput, StudioKind, StudioStatus } from './types'
+import { isSourceRole, parseInputRole, type StudioInput, type StudioKind, type StudioStatus } from './types'
 
 type Service = SupabaseClient<Database>
 type GenerationRow = Database['public']['Tables']['studio_generations']['Row']
@@ -166,7 +166,7 @@ function parseInputs(raw: Json): StudioInput[] {
       if (!item || typeof item !== 'object') return null
       const o = item as { assetId?: unknown; role?: unknown }
       if (typeof o.assetId !== 'string') return null
-      const role = o.role === 'start' || o.role === 'end' || o.role === 'reference' ? o.role : 'reference'
+      const role = parseInputRole(o.role) ?? 'reference'
       return { assetId: o.assetId, role }
     })
     .filter((x): x is StudioInput => x !== null)
@@ -200,7 +200,7 @@ const INPUT_UPLOAD_CONCURRENCY = 4
 
 /** Hand every input to Higgsfield's storage and return the public URLs by role and, for references, kind. */
 async function resolveInputUrls(client: Service, inputs: StudioInput[]): Promise<ResolvedInputs> {
-  const out: ResolvedInputs = { startUrl: null, endUrl: null, referenceUrls: [], referenceVideoUrls: [], referenceAudioUrls: [] }
+  const out: ResolvedInputs = { startUrl: null, endUrl: null, referenceUrls: [], referenceVideoUrls: [], referenceAudioUrls: [], sourceUrl: null, sourceTask: null }
   if (inputs.length === 0) return out
   const ids = inputs.map((i) => i.assetId)
   const { data: assets } = await client.from('studio_assets').select('id, kind, storage_path, mime_type').in('id', ids)
@@ -220,6 +220,10 @@ async function resolveInputUrls(client: Service, inputs: StudioInput[]): Promise
     const url = urls[index]
     if (input.role === 'start') out.startUrl = url
     else if (input.role === 'end') out.endUrl = url
+    else if (isSourceRole(input.role)) {
+      out.sourceUrl = url
+      out.sourceTask = input.role
+    }
     else if (asset.kind === 'video') out.referenceVideoUrls.push(url)
     else if (asset.kind === 'audio') out.referenceAudioUrls.push(url)
     else out.referenceUrls.push(url)

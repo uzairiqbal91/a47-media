@@ -11,7 +11,7 @@
  */
 
 import { CLIP_MAX_SECONDS } from './clips'
-import type { StudioAssetKind, StudioInput, StudioInputRole, StudioKind } from './types'
+import { isSourceRole, type StudioAssetKind, type StudioInput, type StudioInputRole, type StudioKind } from './types'
 
 export type StudioOptionSpec =
   | { type: 'choice'; label: string; choices: readonly string[]; labels?: Record<string, string>; default: string; help?: string }
@@ -39,6 +39,8 @@ export interface StudioModel {
     audioReferences?: number
     /** Start/end pictures and references are separate modes, never sent together. */
     framesOrReferences?: boolean
+    /** Edits or extends an existing video (ENG-832). */
+    videoEdit?: boolean
     proTier: boolean
   }
   options: Record<string, StudioOptionSpec>
@@ -56,7 +58,7 @@ export const SEEDANCE_25: StudioModel = {
   promptMaxChars: 2000,
   // Higgsfield takes 30 pictures, 10 videos and 10 sounds; Studio keeps the composer to what a
   // person can follow and Enhance can name (ENG-831).
-  supports: { startFrame: true, endFrame: true, references: 9, videoReferences: 3, audioReferences: 3, framesOrReferences: true, proTier: false },
+  supports: { startFrame: true, endFrame: true, references: 9, videoReferences: 3, audioReferences: 3, framesOrReferences: true, videoEdit: true, proTier: false },
   options: {
     aspect_ratio: { type: 'choice', label: 'Shape', choices: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'], default: '16:9' },
     duration: { type: 'range', label: 'Length', min: 4, max: 30, step: 1, default: 5, suffix: 's' },
@@ -144,12 +146,21 @@ export function shapeFollowsStartFrame(model: StudioModel, inputs: readonly { ro
 /** The settings an enhanced prompt is written for (ENG-829); a change to any other leaves it valid. */
 export function enhanceRelevantOptions(model: StudioModel, options: StudioOptions, inputs: readonly { role: StudioInputRole }[]): StudioOptions {
   const out: StudioOptions = {}
+  const task = sourceTask(inputs)
   for (const key of ['aspect_ratio', 'duration', 'generate_audio', 'sound']) {
     if (options[key] === undefined) continue
-    if (key === 'aspect_ratio' && shapeFollowsStartFrame(model, inputs)) continue
+    if (key === 'aspect_ratio' && (shapeFollowsStartFrame(model, inputs) || task)) continue
+    // An edit keeps the video's length; an extension's length is what it adds.
+    if (key === 'duration' && task === 'edit') continue
     out[key] = options[key]
   }
   return out
+}
+
+/** Whether the inputs edit or extend a video (ENG-832), from the source video's role. */
+export function sourceTask(inputs: readonly { role: StudioInputRole }[]): 'edit' | 'extend' | null {
+  const role = inputs.find((i) => isSourceRole(i.role))?.role
+  return role && isSourceRole(role) ? role : null
 }
 
 export function defaultOptions(model: StudioModel): StudioOptions {
@@ -216,6 +227,9 @@ export interface ResolvedInputs {
   /** Reference video and sound clips, in order (Seedance 2.5 only, ENG-831). */
   referenceVideoUrls: string[]
   referenceAudioUrls: string[]
+  /** The video a Seedance edit or extension works on, and which (ENG-832). */
+  sourceUrl: string | null
+  sourceTask: 'edit' | 'extend' | null
 }
 
 export interface Submission {
@@ -235,10 +249,10 @@ const SEEDANCE_DIMENSIONS: Record<string, Record<string, [number, number]>> = {
  * 1,000 tokens, or $0.01284 when reference video is sent. Picture and sound references cost
  * nothing. Any account discount Higgsfield applies makes the real charge lower, never higher.
  */
-export function seedanceUsd(options: StudioOptions, inputVideoSeconds = 0): number {
+export function seedanceUsd(options: StudioOptions, inputVideoSeconds = 0, output: { seconds?: number; aspect?: string } = {}): number {
   const resolution = String(options.resolution ?? '720p')
-  const aspect = String(options.aspect_ratio ?? '16:9')
-  const seconds = Number(options.duration ?? 5)
+  const aspect = output.aspect ?? String(options.aspect_ratio ?? '16:9')
+  const seconds = output.seconds ?? Number(options.duration ?? 5)
   // Higgsfield uses up to 30 s of reference video, however long the clips are together.
   const inputSeconds = Math.min(Math.max(0, inputVideoSeconds), CLIP_MAX_SECONDS)
   const [w, h] = SEEDANCE_DIMENSIONS[resolution]?.[aspect] ?? SEEDANCE_DIMENSIONS['720p']['16:9']
@@ -246,12 +260,49 @@ export function seedanceUsd(options: StudioOptions, inputVideoSeconds = 0): numb
   return Math.round((tokens / 1000) * (inputSeconds > 0 ? 0.01284 : 0.0214) * 100) / 100
 }
 
+/** The measured facts of the video a Seedance edit or extension works on (ENG-832). */
+export interface SourceClip {
+  task: 'edit' | 'extend'
+  seconds: number
+  width: number | null
+  height: number | null
+}
+
+/** Seedance's own shape nearest a video's, which an edit or extension keeps. */
+export function nearestSeedanceAspect(width: number | null, height: number | null): string {
+  if (!width || !height) return '16:9'
+  const ratio = Math.log(width / height)
+  const shapes = SEEDANCE_25.options.aspect_ratio.type === 'choice' ? SEEDANCE_25.options.aspect_ratio.choices : ['16:9']
+  let best = shapes[0]
+  for (const shape of shapes) {
+    const [w, h] = shape.split(':').map(Number)
+    const [bw, bh] = best.split(':').map(Number)
+    if (Math.abs(Math.log(w / h) - ratio) < Math.abs(Math.log(bw / bh) - ratio)) best = shape
+  }
+  return best
+}
+
 /**
  * On-screen preview before Generate, and the price a Seedance job is counted at. Kling and Grok are
- * re-priced by Higgsfield at submit. `inputVideoSeconds`: the measured length of reference video.
+ * re-priced by Higgsfield at submit. `media`: the measured length of reference video, and the video
+ * an edit or extension works on — billed as input, in its own shape; an edit's output is its length.
  */
-export function previewUsd(model: StudioModel, options: StudioOptions, inputs: StudioInput[], inputVideoSeconds = 0): number {
-  if (model.id === SEEDANCE_25.id) return seedanceUsd(options, inputVideoSeconds)
+export function previewUsd(
+  model: StudioModel,
+  options: StudioOptions,
+  inputs: StudioInput[],
+  media: { referenceVideoSeconds?: number; source?: SourceClip | null } = {},
+): number {
+  if (model.id === SEEDANCE_25.id) {
+    const source = media.source
+    if (source) {
+      return seedanceUsd(options, source.seconds, {
+        aspect: nearestSeedanceAspect(source.width, source.height),
+        seconds: source.task === 'edit' ? source.seconds : undefined,
+      })
+    }
+    return seedanceUsd(options, media.referenceVideoSeconds ?? 0)
+  }
   if (model.id === KLING_30.id) {
     const perSecond = options.pro ? 0.084 : 0.063
     return Math.round(perSecond * Number(options.duration ?? 5) * 100) / 100
@@ -271,6 +322,31 @@ export function fallbackEtaSeconds(model: StudioModel, options: StudioOptions): 
   return 60 + seconds * 12
 }
 
+/**
+ * Seedance picks edit or extension from the prompt's wording, and fails a job whose words point the
+ * other way (TaskTypeMismatch). So every edit or extension opens with its task, the same way every
+ * time: "Edit @Video 1: …" / "Extend @Video 1: …", unless the prompt already opens with that word.
+ * Applied when the job is stored, so the length check and the gallery see what is sent.
+ */
+export function withTaskOpening(prompt: string, task: 'edit' | 'extend'): string {
+  const verb = task === 'edit' ? 'Edit' : 'Extend'
+  return new RegExp(`^\\s*${verb}\\b`, 'i').test(prompt) ? prompt : `${verb} @Video 1: ${prompt}`
+}
+
+/** A Seedance 2.5 edit or extension of `sourceUrl` (ENG-832): its shape and, for an edit, its length are the video's own. */
+function seedanceVideoTask(task: 'edit' | 'extend', prompt: string, options: StudioOptions, inputs: ResolvedInputs): Submission {
+  const body: Record<string, unknown> = {
+    // Stored with its opening already; applied again for a row stored before that.
+    prompt: withTaskOpening(prompt, task),
+    video_url: inputs.sourceUrl,
+    resolution: String(options.resolution),
+    generate_audio: options.generate_audio === true,
+  }
+  if (task === 'extend') body.duration = Number(options.duration)
+  if (inputs.referenceUrls.length > 0) body.image_urls = inputs.referenceUrls
+  return { endpoint: `bytedance/seedance-2.5/video-${task}`, body }
+}
+
 /** Build the exact Higgsfield request. Returns an error instead of a body when inputs do not fit. */
 export function buildSubmission(
   model: StudioModel,
@@ -282,6 +358,10 @@ export function buildSubmission(
   if (!trimmed) return { submission: null, error: 'Write what you want to see first.' }
   if (trimmed.length > model.promptMaxChars) {
     return { submission: null, error: `Keep the prompt under ${model.promptMaxChars} characters for ${model.title}.` }
+  }
+
+  if (model.id === SEEDANCE_25.id && inputs.sourceUrl && inputs.sourceTask) {
+    return { submission: seedanceVideoTask(inputs.sourceTask, trimmed, options, inputs), error: null }
   }
 
   if (model.id === SEEDANCE_25.id) {
@@ -308,8 +388,9 @@ export function buildSubmission(
     return { submission: { endpoint: 'bytedance/seedance-2.5/text-to-video', body }, error: null }
   }
 
-  if (inputs.referenceVideoUrls.length + inputs.referenceAudioUrls.length > 0) {
-    // Only Seedance takes clips; sending the rest without them would be a paid job missing its references.
+  if (inputs.referenceVideoUrls.length + inputs.referenceAudioUrls.length > 0 || inputs.sourceUrl) {
+    // Only Seedance takes clips or edits a video; sending the rest without them would be a paid job
+    // missing its inputs.
     return { submission: null, error: `${model.title} does not take video or sound clips.` }
   }
 

@@ -16,7 +16,23 @@ export type StudioStatus = 'waiting' | 'rendering' | 'saving' | 'ready' | 'faile
 export const ACTIVE_STATUSES: readonly StudioStatus[] = ['waiting', 'rendering', 'saving']
 export const RENDERING_STATUSES: readonly StudioStatus[] = ['rendering', 'saving']
 
-export type StudioInputRole = 'start' | 'end' | 'reference'
+/**
+ * What an attached input is for. `edit` and `extend` name the video a Seedance 2.5 edit or
+ * extension works on (ENG-832): the role carries the task, so the endpoint follows from the inputs.
+ */
+export type StudioInputRole = 'start' | 'end' | 'reference' | 'edit' | 'extend'
+
+export const STUDIO_INPUT_ROLES: readonly StudioInputRole[] = ['start', 'end', 'reference', 'edit', 'extend']
+
+/** The role of the video a Seedance edit or extension works on (ENG-832). */
+export function isSourceRole(role: StudioInputRole): role is 'edit' | 'extend' {
+  return role === 'edit' || role === 'extend'
+}
+
+/** A stored or requested role, or null for anything else. Every reader of `inputs` goes through this. */
+export function parseInputRole(raw: unknown): StudioInputRole | null {
+  return typeof raw === 'string' && (STUDIO_INPUT_ROLES as readonly string[]).includes(raw) ? (raw as StudioInputRole) : null
+}
 
 export interface StudioInput {
   assetId: string

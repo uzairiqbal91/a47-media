@@ -16,8 +16,8 @@ import { callOpenRouterVisionWithFinishReason, GEMINI_FLASH_MODEL, OPENROUTER_PR
 import { sanitizeForPrompt } from '@/lib/ai/prompt-safety'
 import { buildKlingEnhanceSystemPrompt } from '@/lib/ai/kling-enhance-prompt'
 import { buildSeedanceEnhanceSystemPrompt } from '@/lib/ai/seedance-enhance-prompt'
-import { seedanceReferenceTokens, enhanceRelevantOptions, shapeFollowsStartFrame, type StudioModel, type StudioOptions } from './models'
-import type { StudioAssetKind, StudioInputRole } from './types'
+import { seedanceReferenceTokens, sourceTask, enhanceRelevantOptions, shapeFollowsStartFrame, type StudioModel, type StudioOptions } from './models'
+import { isSourceRole, type StudioAssetKind, type StudioInputRole } from './types'
 
 let grokGuideCache: string | null = null
 function loadGrokGuide(): string {
@@ -145,6 +145,10 @@ export function pictureLabels(model: StudioModel, inputs: readonly EnhanceInput[
   return inputs.map((input, i) => {
     if (input.role === 'start') return `Picture ${i + 1} — START FRAME (the video opens on exactly this)${linkNote(input)}:`
     if (input.role === 'end') return `Picture ${i + 1} — END FRAME (the video ends on exactly this)${linkNote(input)}:`
+    if (isSourceRole(input.role)) {
+      const what = input.role === 'edit' ? 'THE VIDEO TO EDIT' : 'THE VIDEO TO EXTEND'
+      return input.url ? `@Video 1 — ${what}, its first frame (a ${seconds(input)}clip):` : `@Video 1: ${what.toLowerCase()}, a ${seconds(input)}clip`
+    }
     if (model.guide === 'seedance') {
       const token = tokens[refs.indexOf(input)]
       const kind = input.kind ?? 'image'
@@ -171,9 +175,22 @@ export function buildEnhanceSystemPrompt(model: StudioModel, options: StudioOpti
   const hasStart = inputs.some((i) => i.role === 'start')
   const hasEnd = inputs.some((i) => i.role === 'end')
   const refs = inputs.filter((i) => i.role === 'reference').length
+  const task = sourceTask(inputs)
   const medium = model.kind === 'video' ? 'a short video clip' : 'a single still image'
 
   const pictureRules: string[] = []
+  // ENG-832: Seedance picks edit or extension from the prompt's words, and the video keeps its shape.
+  const sourceShown = inputs.some((i) => isSourceRole(i.role) && !!i.url)
+  const shown = sourceShown ? ' (its first frame is shown)' : ' (it is not shown to you: work from the idea)'
+  if (task === 'edit') {
+    pictureRules.push(
+      `This EDITS @Video 1${shown}. Open with the change in edit words (replace, add, remove, change … to …), name the video as @Video 1, and say what stays exactly as it is. The result keeps the video’s own length and shape: never describe a new scene, a new camera setup, or a length.`,
+    )
+  } else if (task === 'extend') {
+    pictureRules.push(
+      `This EXTENDS @Video 1${shown}. Begin with "Extend @Video 1" and describe what happens next, continuing its look, people and motion with no jump. The shape is the video’s own: never state one.`,
+    )
+  }
   if (hasStart && hasEnd) pictureRules.push('Start and end frames are attached: describe how the scene moves from the first to the last, not the frames themselves.')
   else if (hasStart) pictureRules.push('A start frame is attached: describe the MOTION and what changes from it, not what it already shows.')
   if (hasStart || hasEnd) pictureRules.push('Frames are sent to the model separately: do not name them in the prompt with tags like @Image 1.')

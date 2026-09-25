@@ -141,4 +141,31 @@ describe('POST /api/studio/jobs', () => {
       expect(inserts).toEqual([])
     })
   })
+
+  describe('edit and extend (ENG-832)', () => {
+    const SOURCE = '99999999-9999-9999-9999-999999999999'
+    const sourceRow = { id: SOURCE, kind: 'video', source: 'generated', provider_url: null, link_meta: null, duration_seconds: 6, width: 720, height: 1280 }
+
+    it('stores an edit with its task opening and the video’s own shape and length, priced from the video', async () => {
+      const fake = fakeService([], { assets: [sourceRow] })
+      mocks.requireStudioStaff.mockResolvedValue({ actor: { user: { id: 'u1' }, service: fake.service }, error: null })
+      const { POST } = await import('../route')
+      const res = await POST(
+        post({ modelId: 'seedance-2.5', options: { resolution: '720p', aspect_ratio: '16:9', duration: 5 }, prompt: 'make it night', inputs: [{ assetId: SOURCE, role: 'edit' }], clientRequestId: PRESS }),
+      )
+      expect(res.status).toBe(201)
+      // (6 s in + 6 s out) × 720×1280 at the with-video rate.
+      expect(fake.inserts[0]).toMatchObject({ prompt: 'Edit @Video 1: make it night', options: expect.objectContaining({ aspect_ratio: '9:16', duration: 6 }), cost_estimate_usd: 3.33 })
+    })
+
+    it('refuses an edit whose opening would push the prompt over the limit, before anything is queued', async () => {
+      const fake = fakeService([], { assets: [sourceRow] })
+      mocks.requireStudioStaff.mockResolvedValue({ actor: { user: { id: 'u1' }, service: fake.service }, error: null })
+      const { POST } = await import('../route')
+      const res = await POST(post({ modelId: 'seedance-2.5', options: {}, prompt: 'a'.repeat(1995), inputs: [{ assetId: SOURCE, role: 'edit' }], clientRequestId: PRESS }))
+      expect(res.status).toBe(400)
+      expect((await res.json()).error).toMatch(/characters over/)
+      expect(fake.inserts).toEqual([])
+    })
+  })
 })

@@ -30,7 +30,7 @@ export function Stage({
   selectedId: string | null
   onSelect: (id: string) => void
   onOpenGallery: () => void
-  onUseAsInput: (asset: StudioAssetView) => void
+  onUseAsInput: (asset: StudioAssetView, role?: 'start' | 'edit' | 'extend') => void
   onRemix: (job: StudioJobView) => void
   onCancel: (job: StudioJobView) => void
 }) {
