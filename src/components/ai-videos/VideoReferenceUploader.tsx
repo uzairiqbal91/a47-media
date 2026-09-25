@@ -34,7 +34,7 @@ interface VideoReferenceUploaderProps {
 }
 
 export const REFERENCE_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
-export const MAX_REFERENCE_IMAGE_BYTES = 4 * 1024 * 1024
+export const MAX_REFERENCE_IMAGE_BYTES = 10 * 1024 * 1024
 const VIDEO_TYPES = ['video/mp4', 'video/quicktime']
 const AUDIO_TYPES = ['audio/mpeg', 'audio/wav', 'audio/x-wav']
 const ACCEPTED_TYPES = [...REFERENCE_IMAGE_TYPES, ...VIDEO_TYPES, ...AUDIO_TYPES].join(',')
@@ -51,8 +51,35 @@ function fileCategory(file: File): ClientVideoReference['type'] | null {
   return null
 }
 
+export interface UploadedReferenceFile {
+  url: string
+  width?: number
+  height?: number
+}
+
 /** Shared with Manual's first/last frame slots; endpoints remain the authority on file content. */
-export async function uploadVideoReferenceFile(file: File, type: ClientVideoReference['type']): Promise<string> {
+export async function uploadVideoReferenceFile(
+  file: File,
+  type: ClientVideoReference['type'],
+  isActive: () => boolean = () => true,
+): Promise<UploadedReferenceFile> {
+  if (type === 'image') {
+    const signRes = await fetch('/api/ai-videos/upload-frame', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'seedance', fileSize: file.size, contentType: file.type }),
+    })
+    if (!signRes.ok) {
+      const data = await signRes.json().catch(() => ({}))
+      throw new Error(data.error || 'Failed to get upload URL')
+    }
+    const { signedUrl, publicUrl } = await signRes.json()
+    if (!isActive()) throw new Error('Upload cancelled')
+    const uploadRes = await fetch(signedUrl, { method: 'PUT', headers: { 'Content-Type': file.type }, body: file })
+    if (!uploadRes.ok) throw new Error('Direct image upload failed')
+    return { url: publicUrl }
+  }
+
   if (type === 'video') {
     const signRes = await fetch('/api/ai-videos/upload-video', {
       method: 'POST',
@@ -68,19 +95,33 @@ export async function uploadVideoReferenceFile(file: File, type: ClientVideoRefe
     if (!uploadRes.ok) {
       throw new Error(uploadRes.status === 413 ? 'Video exceeds 50MB limit' : 'Direct upload to storage failed')
     }
-    return publicUrl
+    const normRes = await fetch('/api/ai-videos/normalize-reference', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: publicUrl }),
+    })
+    if (!normRes.ok) {
+      const data = await normRes.json().catch(() => ({}))
+      throw new Error(data.error || 'Could not prepare this video')
+    }
+    const normalized = await normRes.json() as { url?: string; width?: number; height?: number }
+    return {
+      url: normalized.url || publicUrl,
+      ...(typeof normalized.width === 'number' && { width: normalized.width }),
+      ...(typeof normalized.height === 'number' && { height: normalized.height }),
+    }
   }
 
   const body = new FormData()
   body.append('file', file)
-  const res = await fetch(`/api/ai-videos/upload-${type === 'image' ? 'frame' : 'audio'}`, { method: 'POST', body })
+  const res = await fetch('/api/ai-videos/upload-audio', { method: 'POST', body })
   if (!res.ok) {
     if (res.status === 413) throw new Error(`${file.name} exceeds ${MAX_BYTES[type] / (1024 * 1024)}MB limit`)
     const data = await res.json().catch(() => ({}))
     throw new Error(data.error || 'Upload failed')
   }
   const data = await res.json()
-  return data.url
+  return { url: data.url }
 }
 
 function inspectVideo(file: File): Promise<VideoReferenceMetadata & { routerThumbnail: string }> {
@@ -141,13 +182,14 @@ function inspectVideo(file: File): Promise<VideoReferenceMetadata & { routerThum
 
 export function VideoReferenceUploader({
   references, onChange, requireVisualCompanionForAudio, disabled, validateVideoMetadata, onUploadingChange,
-  formatHint = 'IMG: jpg/png/webp (≤4MB) · VID: mp4/mov (≤50MB) · AUD: wav/mp3 (≤15MB)',
+  formatHint = 'IMG: jpg/png/webp (≤10MB) · VID: mp4/mov (≤50MB) · AUD: wav/mp3 (≤15MB)',
 }: VideoReferenceUploaderProps) {
   const inputRef = useRef<HTMLInputElement>(null)
   const busy = useRef(false)
   const mounted = useRef(true)
   const [isDragging, setIsDragging] = useState(false)
   const [uploadingCount, setUploadingCount] = useState(0)
+  const [statusLabel, setStatusLabel] = useState('Uploading')
   const isUploading = uploadingCount > 0
   const locked = disabled || isUploading
 
@@ -182,11 +224,18 @@ export function VideoReferenceUploader({
           const validationError = metadata && validateVideoMetadata?.(metadata)
           if (validationError) throw new Error(validationError)
           if (!mounted.current) break
+          const oversized = metadata != null && (metadata.width * metadata.height > 927_408 || Math.max(metadata.width, metadata.height) > 1280)
+          if (mounted.current) setStatusLabel(oversized ? 'Resizing' : 'Uploading')
           const id = crypto.randomUUID()
-          const url = await uploadVideoReferenceFile(file, type)
+          const uploaded = await uploadVideoReferenceFile(file, type, () => mounted.current)
           newReferences.push({
-            id, type, url, fileName: file.name,
-            ...(metadata && { durationSec: metadata.duration, width: metadata.width, height: metadata.height, routerThumbnail: metadata.routerThumbnail }),
+            id, type, url: uploaded.url, fileName: file.name,
+            ...(metadata && {
+              durationSec: metadata.duration,
+              width: uploaded.width ?? metadata.width,
+              height: uploaded.height ?? metadata.height,
+              routerThumbnail: metadata.routerThumbnail,
+            }),
           })
         } catch (error) {
           if (mounted.current) toast.error(error instanceof Error ? error.message : 'Upload failed')
@@ -272,7 +321,7 @@ export function VideoReferenceUploader({
           {isUploading ? (
             <div role="status" className="flex items-center justify-center gap-2 text-xs text-muted-foreground">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              Uploading {uploadingCount} file{uploadingCount !== 1 ? 's' : ''}...
+              {statusLabel} {uploadingCount} file{uploadingCount !== 1 ? 's' : ''}...
             </div>
           ) : (
             <div className="flex flex-col items-center gap-1">

@@ -10,10 +10,12 @@ import { cn } from '@/lib/utils'
 import { AI_VIDEO_MODELS, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getModelDurationBounds, getVideoModelSelection, isHiddenVideoModel, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
+import { uploadVideoReferenceFile } from './VideoReferenceUploader'
 import type { SubmitFormData } from './AiVideoStudio'
 import type { SubmitResult } from '@/lib/dashboard/submit-result'
 import {
   MAX_FILE_SIZE_MB_BYTEPLUS,
+  MAX_FILE_SIZE_MB_SEEDANCE,
   MAX_FILE_SIZE_MB_DASHSCOPE,
   MAX_FILE_SIZE_MB_WAN,
   validateImageDimensions,
@@ -478,7 +480,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const maxFileSizeMB = isHappyHorseR2V
     ? HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB
     : hasWan27InputContract ? MAX_FILE_SIZE_MB_WAN
-      : isDashScopeModel ? MAX_FILE_SIZE_MB_DASHSCOPE : MAX_FILE_SIZE_MB_BYTEPLUS
+      : isDashScopeModel ? MAX_FILE_SIZE_MB_DASHSCOPE
+      : (isSeedance || isSeedance2Model) ? MAX_FILE_SIZE_MB_SEEDANCE
+      : MAX_FILE_SIZE_MB_BYTEPLUS
 
   const wanR2vDurationBounds = hasWan27InputContract && isR2V
     ? getWanR2vDurationBounds(wanR2vMedia)
@@ -523,6 +527,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       if (slot === 'r2v' && isHappyHorseR2V) {
         try {
           url = await uploadHappyHorseReferenceImage(file)
+        } catch (error) {
+          toast.error(error instanceof Error ? error.message : 'Failed to upload image')
+          return
+        }
+      } else if (isSeedance || isSeedance2Model) {
+        try {
+          url = (await uploadVideoReferenceFile(file, 'image')).url
         } catch (error) {
           toast.error(error instanceof Error ? error.message : 'Failed to upload image')
           return

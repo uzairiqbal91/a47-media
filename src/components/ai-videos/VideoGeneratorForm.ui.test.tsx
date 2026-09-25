@@ -247,7 +247,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     await user.click(screen.getByRole('button', { name: 'First & last frame' }))
     await user.click(screen.getByRole('button', { name: /Reference generation/ }))
     expect(screen.getByLabelText('Upload references')).toBeInTheDocument()
-    expect(screen.getByText(/480p–720p/)).toBeInTheDocument()
+    expect(screen.getByText(/resized to 720p/)).toBeInTheDocument()
     expect(screen.queryByLabelText('Upload first frame')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Auto$/ })).not.toBeInTheDocument()
   })

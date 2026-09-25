@@ -187,6 +187,8 @@ export interface ProbedMedia {
   hasAudio: boolean
   /** The rotation the container asked for, in degrees, when it carries any. */
   rotationDegrees: number | null
+  /** Codec token from `Video: h264` / `Video: hevc`. Null when the banner has no video stream. */
+  videoCodec: string | null
 }
 
 /**
@@ -226,6 +228,7 @@ export function parseProbeOutput(stderr: string): ProbedMedia {
     : null
 
   // The video stream line carries `, <w>x<h>` before any DAR/fps fields.
+  const codec = /Stream #\d+:\d+[^\n]*: Video:\s*([A-Za-z0-9]+)/.exec(stderr)
   const size = /Stream #\d+:\d+[^\n]*: Video:[^\n]*?,\s*(\d{2,5})x(\d{2,5})/.exec(stderr)
   let width = size ? Number(size[1]) : null
   let height = size ? Number(size[2]) : null
@@ -248,6 +251,7 @@ export function parseProbeOutput(stderr: string): ProbedMedia {
     height,
     hasAudio: /Stream #\d+:\d+[^\n]*: Audio:/.test(stderr),
     rotationDegrees,
+    videoCodec: codec ? codec[1].toLowerCase() : null,
   }
 }
 

@@ -52,6 +52,8 @@ beforeEach(() => {
   vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:video'), revokeObjectURL: vi.fn() }))
   fetchMock.mockImplementation(async (url: string, options?: RequestInit) => {
     if (url === '/api/ai-videos/upload-video') return response({ signedUrl: 'https://storage.test/signed', publicUrl: 'https://storage.test/video.mp4' })
+    if (url === '/api/ai-videos/upload-frame') return response({ signedUrl: 'https://storage.test/signed-image', publicUrl: 'https://storage.test/image.png' })
+    if (url === '/api/ai-videos/normalize-reference') return response({ url: 'https://storage.test/video.mp4', width: videoMetadata.width, height: videoMetadata.height })
     if (options?.method === 'PUT') return response({})
     const file = (options?.body as FormData).get('file') as File
     return response({ url: `https://storage.test/${file.name}` })
@@ -111,7 +113,7 @@ describe('VideoReferenceUploader', () => {
       onUploadingChange={busy => events.push(`uploading:${busy}`)} />)
     selectFiles([image(), audio()])
     expect(events).toEqual(['uploading:true'])
-    await act(async () => resolveUpload(response({ url: 'https://storage.test/image.png' })))
+    await act(async () => resolveUpload(response({ signedUrl: 'https://storage.test/signed', publicUrl: 'https://storage.test/image.png' })))
     await waitFor(() => expect(events).toEqual(['uploading:true', 'references:2', 'uploading:false']))
   })
 
@@ -131,7 +133,9 @@ describe('VideoReferenceUploader', () => {
     selectFiles([image(), video(), audio()])
     await waitFor(() => expect(references()).toHaveLength(3))
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      '/api/ai-videos/upload-frame', '/api/ai-videos/upload-video', 'https://storage.test/signed', '/api/ai-videos/upload-audio',
+      '/api/ai-videos/upload-frame', 'https://storage.test/signed-image',
+      '/api/ai-videos/upload-video', 'https://storage.test/signed', '/api/ai-videos/normalize-reference',
+      '/api/ai-videos/upload-audio',
     ])
     const result = references()
     expect(result.map(ref => ref.type)).toEqual(['image', 'video', 'audio'])
@@ -141,8 +145,8 @@ describe('VideoReferenceUploader', () => {
     expect(screen.getByTitle('Browser-reported dimensions')).toHaveTextContent('1280×720')
     expect(drawImage).toHaveBeenCalledWith(expect.any(HTMLVideoElement), 0, 0, 512, 288)
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:video')
-    expect(fetchMock.mock.calls[1][1]).toMatchObject({ body: JSON.stringify({ fileName: 'clip.mp4', fileSize: 5, contentType: 'video/mp4' }) })
-    expect(fetchMock.mock.calls[2][1]).toMatchObject({ method: 'PUT', body: expect.any(File) })
+    expect(fetchMock.mock.calls[2][1]).toMatchObject({ body: JSON.stringify({ fileName: 'clip.mp4', fileSize: 5, contentType: 'video/mp4' }) })
+    expect(fetchMock.mock.calls[3][1]).toMatchObject({ method: 'PUT', body: expect.any(File) })
   })
 
   it('accepts audio without any visual reference', async () => {
@@ -194,17 +198,17 @@ describe('VideoReferenceUploader', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it.each(['image/jpeg', 'image/png', 'image/webp'])('accepts %s up to 4 MB', async mime => {
+  it.each(['image/jpeg', 'image/png', 'image/webp'])('accepts %s up to 10 MB', async mime => {
     const file = new File(['image'], 'reference', { type: mime })
-    Object.defineProperty(file, 'size', { value: 4 * 1024 * 1024 })
+    Object.defineProperty(file, 'size', { value: 10 * 1024 * 1024 })
     render(<Harness />)
     selectFiles([file])
     await waitFor(() => expect(references()).toHaveLength(1))
   })
 
-  it('rejects BMP, unsupported files, and images over 4 MB before upload', async () => {
+  it('rejects BMP, unsupported files, and images over 10 MB before upload', async () => {
     const big = image()
-    Object.defineProperty(big, 'size', { value: 4 * 1024 * 1024 + 1 })
+    Object.defineProperty(big, 'size', { value: 10 * 1024 * 1024 + 1 })
     render(<Harness />)
     selectFiles([new File(['bmp'], 'image.bmp', { type: 'image/bmp' }), new File(['text'], 'file.txt', { type: 'text/plain' }), big])
     await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(3))
@@ -232,7 +236,7 @@ describe('VideoReferenceUploader', () => {
     render(<Harness />)
     selectFiles(Array.from({ length: 10 }, (_, index) => image(`${index}.png`)))
     await waitFor(() => expect(references()).toHaveLength(9))
-    expect(fetchMock).toHaveBeenCalledTimes(9)
+    expect(fetchMock).toHaveBeenCalledTimes(18)
     expect(toast.error).toHaveBeenCalledWith('Maximum 9 image files allowed')
   })
 
@@ -244,7 +248,7 @@ describe('VideoReferenceUploader', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Uploading 2 files')
     expect(screen.getByLabelText('Upload references')).toBeDisabled()
     selectFiles([image('ignored.png')])
-    await act(async () => resolveUpload(response({ url: 'https://storage.test/first.png' })))
+    await act(async () => resolveUpload(response({ signedUrl: 'https://storage.test/signed', publicUrl: 'https://storage.test/first.png' })))
     await waitFor(() => expect(references()).toHaveLength(2))
     expect(references().map(ref => ref.fileName)).toEqual(['first.png', 'second.png'])
     const secondId = references()[1].id
@@ -276,7 +280,7 @@ describe('VideoReferenceUploader', () => {
     const { unmount } = render(<VideoReferenceUploader references={[]} onChange={onChange} requireVisualCompanionForAudio={false} onUploadingChange={onUploadingChange} />)
     selectFiles([image(), audio()])
     unmount()
-    await act(async () => resolveUpload(response({ url: 'https://storage.test/image.png' })))
+    await act(async () => resolveUpload(response({ signedUrl: 'https://storage.test/signed', publicUrl: 'https://storage.test/image.png' })))
     expect(onChange).not.toHaveBeenCalled()
     expect(onUploadingChange.mock.calls).toEqual([[true]])
     expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -308,9 +312,9 @@ describe('Manual ReferenceUploadZone adapter', () => {
     render(<ReferenceUploadZone references={[]} onChange={onChange} mode="first_last_frame" onModeChange={vi.fn()} />)
     const first = screen.getByLabelText('Upload first frame')
     const oversized = image()
-    Object.defineProperty(oversized, 'size', { value: 4 * 1024 * 1024 + 1 })
+    Object.defineProperty(oversized, 'size', { value: 10 * 1024 * 1024 + 1 })
     fireEvent.change(first, { target: { files: [oversized] } })
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Image exceeds 4MB limit'))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Image exceeds 10MB limit'))
     expect(fetchMock).not.toHaveBeenCalled()
     fireEvent.change(first, { target: { files: [image()] } })
     await waitFor(() => expect(onChange).toHaveBeenCalledWith([expect.objectContaining({ type: 'image', role: 'first_frame', fileName: 'image.png' })]))
@@ -348,12 +352,20 @@ describe('Manual ReferenceUploadZone adapter', () => {
     expect(references()).toEqual([])
   })
 
+  it('uploads a 1080p clip and asks the server to resize it', async () => {
+    videoMetadata = { width: 1920, height: 1080, duration: 5 }
+    render(<ManualHarness />)
+    selectFiles([video()])
+    await waitFor(() => expect(references()).toHaveLength(1))
+    expect(fetchMock.mock.calls.map(call => call[0])).toContain('/api/ai-videos/normalize-reference')
+  })
+
   it('maps uploads to Manual roles and retains reference hints', async () => {
     render(<ManualHarness />)
     selectFiles([image(), video(), audio()])
     await waitFor(() => expect(references()).toHaveLength(3))
     expect((references() as unknown as UploadedReference[]).map(ref => ref.role)).toEqual(['reference_image', 'reference_video', 'reference_audio'])
     expect(screen.getByText(/Use @Image 1, @Video 1, @Audio 1/)).toBeInTheDocument()
-    expect(screen.getByText(/480p–720p/)).toBeInTheDocument()
+    expect(screen.getByText(/resized to 720p/)).toBeInTheDocument()
   })
 })
