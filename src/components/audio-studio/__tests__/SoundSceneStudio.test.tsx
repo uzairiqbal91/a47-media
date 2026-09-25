@@ -1,10 +1,11 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SoundSceneStudio } from '../SoundSceneStudio'
 import type { PublicAudioScene } from '@/lib/ai/audio-scene-model'
 import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { StrictMode } from 'react'
+import { inspirationCatalog } from '@/lib/dashboard/inspiration-catalog'
 
 const credits = vi.hoisted(() => ({ balance: 100 as number | null, refresh: vi.fn() }))
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({ useCreditBalance: () => credits }))
@@ -20,6 +21,85 @@ async function enterScene(text: string) {
 beforeEach(() => { credits.balance = 100; credits.refresh.mockClear() })
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 describe('SoundSceneStudio', () => {
+  it('lets users collapse and reopen the prompt tips', async () => {
+    render(<SoundSceneStudio {...props} />)
+    await screen.findByRole('textbox', { name: 'Describe your sound scene' })
+    const tips = screen.getByText('Tips').closest('details')
+    expect(tips).toHaveAttribute('open')
+    await userEvent.click(screen.getByText('Tips'))
+    expect(tips).not.toHaveAttribute('open')
+    await userEvent.click(screen.getByText('Tips'))
+    expect(tips).toHaveAttribute('open')
+  })
+
+  it('opens an audio inspiration in the existing preview from the right panel', async () => {
+    const item = inspirationCatalog.find(entry => entry.type === 'audio')
+    if (!item || item.type !== 'audio') throw new Error('Missing audio inspiration fixture')
+    render(<SoundSceneStudio {...props} feature={{ ...props.feature, timing: true }} />)
+
+    await screen.findByRole('textbox', { name: 'Describe your sound scene' })
+    const library = screen.getByRole('region', { name: 'Sound scene media panel' })
+    expect(within(library).getByRole('tab', { name: 'Inspirations' })).toHaveAttribute('aria-selected', 'true')
+    await userEvent.click(within(library).getByRole('button', { name: `Explore ${item.title}` }))
+
+    const preview = screen.getByRole('dialog', { name: item.title })
+    expect(within(preview).getByLabelText(`Play ${item.title}`)).toHaveAttribute('src', item.audioSrc)
+    expect(within(preview).getByLabelText('Prompt used')).toHaveValue(item.prompt)
+    expect(within(preview).getByRole('button', { name: 'Create audio' })).toBeVisible()
+  })
+
+  it('switches between examples and creations and links to examples from the editor', async () => {
+    render(<SoundSceneStudio {...props} initialGenerations={[scene]} />)
+    await screen.findByRole('textbox', { name: 'Describe your sound scene' })
+    const library = screen.getByRole('region', { name: 'Sound scene media panel' })
+    expect(within(library).getByRole('tab', { name: 'Creations' })).toHaveAttribute('aria-selected', 'true')
+    await userEvent.click(screen.getByRole('button', { name: 'Browse examples' }))
+    expect(within(library).getByRole('tab', { name: 'Inspirations' })).toHaveAttribute('aria-selected', 'true')
+    await userEvent.click(within(library).getByRole('tab', { name: 'Creations' }))
+    expect(within(library).getByText('Rain')).toBeVisible()
+  })
+
+  it('places the structured inspiration in the editor without generating audio', async () => {
+    const item = inspirationCatalog.find(entry => entry.type === 'audio')
+    if (!item || item.type !== 'audio') throw new Error('Missing audio inspiration fixture')
+    const fetcher = vi.fn()
+    vi.stubGlobal('fetch', fetcher)
+    render(<SoundSceneStudio {...props} feature={{ ...props.feature, timing: true }} />)
+    await screen.findByRole('textbox', { name: 'Describe your sound scene' })
+    await userEvent.click(screen.getByRole('button', { name: `Explore ${item.title}` }))
+    await userEvent.click(screen.getByRole('button', { name: 'Create audio' }))
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Describe your sound scene' })).toHaveTextContent(item.promptParts[0].type === 'text' ? item.promptParts[0].text : '')
+    expect(screen.getByLabelText('Duration (seconds)')).toHaveValue(item.durationSeconds)
+    expect(screen.getAllByRole('textbox', { name: 'Start time in seconds' })[0]).toHaveValue('2')
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('keeps an existing draft when replacing it is cancelled', async () => {
+    render(<SoundSceneStudio {...props} feature={{ ...props.feature, timing: true }} />)
+    await enterScene('My own rain scene')
+    vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await userEvent.click(screen.getByRole('button', { name: 'Browse examples' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Explore Midnight casefile' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Create audio' }))
+
+    expect(window.confirm).toHaveBeenCalled()
+    expect(screen.getByRole('dialog', { name: 'Midnight casefile' })).toBeVisible()
+    await userEvent.keyboard('{Escape}')
+    expect(screen.getByRole('textbox', { name: 'Describe your sound scene' })).toHaveTextContent('My own rain scene')
+  })
+
+  it('removes unavailable timing cues from a copied inspiration', async () => {
+    render(<SoundSceneStudio {...props} />)
+    await screen.findByRole('textbox', { name: 'Describe your sound scene' })
+    await userEvent.click(screen.getByRole('button', { name: 'Explore Midnight casefile' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Create audio' }))
+
+    expect(screen.getByText('Timing cues were removed because timing is not available here.')).toBeVisible()
+    expect(screen.queryByRole('textbox', { name: 'Start time in seconds' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Generate sound scene · 2 credits' })).toBeEnabled()
+  })
   it('uses the voiceover-matched desktop creation and library panels', async () => {
     render(<SoundSceneStudio {...props} initialGenerations={[scene]} />)
 
@@ -28,9 +108,9 @@ describe('SoundSceneStudio', () => {
     expect(creationControls).toHaveClass('lg:w-[320px]', 'xl:w-[360px]')
     expect(creationControls.parentElement?.parentElement).toHaveClass('lg:overflow-hidden', 'lg:px-3', 'xl:px-5')
 
-    const library = screen.getByRole('region', { name: 'Sound scene creations library' })
+    const library = screen.getByRole('region', { name: 'Sound scene media panel' })
     expect(library).toHaveClass('rounded-2xl', 'shadow-[0_8px_30px_rgba(20,20,20,0.05)]')
-    expect(screen.getByRole('heading', { name: 'Creations' })).toBeVisible()
+    expect(within(library).getByRole('tab', { name: 'Creations' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByText('1 sound scene')).toBeVisible()
   })
 
@@ -325,5 +405,16 @@ describe('SoundSceneStudio', () => {
     expect(screen.getByLabelText('Speech rate (%)')).toHaveAttribute('max', '100')
     expect(screen.getByLabelText('Loudness (%)')).toHaveAttribute('min', '-50')
     expect(screen.getByLabelText('Pitch (semitones)')).toHaveAttribute('min', '-12')
+  })
+  it.each([
+    ['Speech rate (%)', '−50 to 100%'],
+    ['Loudness (%)', '−50 to 100%'],
+    ['Pitch (semitones)', '−12 to 12 semitones'],
+  ])('explains %s and its valid range on hover', async (label, range) => {
+    render(<SoundSceneStudio {...props} />)
+    await screen.findByRole('textbox', { name: 'Describe your sound scene' })
+    await userEvent.click(screen.getByText('Advanced settings'))
+    await userEvent.hover(screen.getByRole('button', { name: `About ${label}` }))
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(range)
   })
 })
