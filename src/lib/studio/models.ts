@@ -61,7 +61,7 @@ export const SEEDANCE_25: StudioModel = {
 export const KLING_30: StudioModel = {
   id: 'kling-3.0',
   title: 'Kling 3.0',
-  tagline: 'Motion, people, multi-shot',
+  tagline: 'Motion, people, long takes',
   kind: 'video',
   featured: true,
   guide: 'kling',

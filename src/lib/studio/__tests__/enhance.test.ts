@@ -29,6 +29,21 @@ describe('buildEnhanceSystemPrompt', () => {
     expect(system).toMatch(/no resolutions or quality words like "4K"/)
   })
 
+  it('keeps every camera move the person asked for, in order, and says when asked-for cuts became moves', () => {
+    // Measured on Andre's Cima prompt ("shift between fast zoom ins and slow close up pans"):
+    // the fast zoom survived 3 of 5 Kling rewrites without these rules.
+    for (const model of [KLING_30, SEEDANCE_25]) {
+      const system = buildEnhanceSystemPrompt(model, { duration: 5 }, [])
+      expect(system).toContain('each camera move at the speed they asked for')
+      expect(system).toContain('make each shot they asked for a move inside the take, and say so in the note')
+      // Inside the rules, after the settings rule it defers to, before the answer format.
+      expect(system.indexOf('each camera move')).toBeGreaterThan(system.indexOf('Settings are chosen in the interface'))
+      expect(system.indexOf('each camera move')).toBeLessThan(system.indexOf('## OUTPUT FORMAT'))
+    }
+    // A still picture has no camera moves to keep.
+    expect(buildEnhanceSystemPrompt(GROK_IMAGINE_20, { aspect_ratio: '1:1' }, [])).not.toContain('camera move')
+  })
+
   it('tells the writer what each attached picture is for', () => {
     const withFrames = buildEnhanceSystemPrompt(SEEDANCE_25, {}, [
       { role: 'start', url: 'https://x/s.png' },

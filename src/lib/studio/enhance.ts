@@ -136,6 +136,15 @@ export function pictureLabels(model: StudioModel, inputs: readonly EnhanceInput[
   })
 }
 
+/**
+ * A rewrite once turned "shift between fast zoom ins and slow close up pans" into one slow push-in:
+ * the clip was one continuous take, so the asked-for cuts were dropped instead of kept as moves.
+ */
+const CAMERA_RULES = [
+  'Every other direction the person gave survives, in their words where possible: each camera move at the speed they asked for, the lighting, the mood, the pacing. Never drop one or soften it.',
+  'Several camera moves run one after another, in the person’s order, never at once. If this clip is one continuous take (the guide or the length says no cuts), make each shot they asked for a move inside the take, and say so in the note.',
+]
+
 export function buildEnhanceSystemPrompt(model: StudioModel, options: StudioOptions, inputs: readonly EnhanceInput[]): string {
   const hasStart = inputs.some((i) => i.role === 'start')
   const hasEnd = inputs.some((i) => i.role === 'end')
@@ -170,6 +179,7 @@ export function buildEnhanceSystemPrompt(model: StudioModel, options: StudioOpti
     '- Keep the person’s subject, setting and intent. Add detail; never swap the idea.',
     '- Do not add named real people, brands, logos or on-screen text the person did not ask for.',
     '- Settings are chosen in the interface. Never write them as text: no aspect ratios, no durations in seconds as a spec, no resolutions or quality words like "4K", "HD", "8k".',
+    ...(model.kind === 'video' ? CAMERA_RULES.map((line) => `- ${line}`) : []),
     ...settingsGuidance(model, options, inputs).map((line) => `- ${line}`),
     ...pictureRules.map((line) => `- ${line}`),
     '- When it is unclear which picture is which, make the most sensible guess and say so in the note. Never stop to ask.',
