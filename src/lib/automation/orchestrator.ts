@@ -328,7 +328,7 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
         angleIds: angleIdsFromAngles(anglesResult.data),
       }
     },
-    async selectAngle({ runId, client, lensMarkdown, anglesData }) {
+    async selectAngle({ runId, client, anglesData }) {
       let angles = anglesData
       if (!angles) {
         const { data: artifact, error } = await client
@@ -342,7 +342,7 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
         if (error || !artifact) throw new Error('Angles not found. Generate angles first.')
         angles = artifact.content as Record<string, unknown>
       }
-      const selectedIndex = await selectBestAngle(angles, lensMarkdown)
+      const selectedIndex = selectBestAngle(angles)
       await client.from('runs').update({ selected_angle_index: selectedIndex }).eq('id', runId)
       return {
         runId,

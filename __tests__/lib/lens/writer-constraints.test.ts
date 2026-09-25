@@ -900,7 +900,8 @@ describe('every CREATOR LENS site makes a deliberate choice (structural)', () =>
       interpolationsPerRoot.get('src/lib/automation'),
       'found no lensMarkdown interpolations under src/lib/automation at all',
       // ENG-549: was >8. Two moved to the spine under src/lib/content, asserted separately below.
-    ).toBeGreaterThanOrEqual(8)
+      // ENG-795: the angle selector no longer calls a model, so it no longer interpolates the lens.
+    ).toBeGreaterThanOrEqual(7)
     expect(
       interpolationsPerRoot.get('src/app/api/podcasts'),
       'the podcast root contributed no lensMarkdown interpolations — the guard no longer covers the route',
