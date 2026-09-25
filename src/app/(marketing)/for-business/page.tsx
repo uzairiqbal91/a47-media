@@ -27,10 +27,11 @@ import { LiveNewsroom } from '@/components/marketing/LiveNewsroom'
 import { YouTubeEmbed } from '@/components/marketing/YouTubeEmbed'
 
 export const metadata: Metadata = {
-  title: 'A47 Media: The agentic newsroom for digital publishers',
+  // absolute: this page now sits under the (marketing) title template, which would add a second "| A47 Media".
+  title: { absolute: 'A47 Media: The agentic newsroom for digital publishers' },
   description:
     'A47 runs your newsroom on a team of six AI agents. Source to verified, on-brand, multi-format story at $0.20 each, with no editors in the loop. See how it works.',
-  alternates: { canonical: '/' },
+  alternates: { canonical: '/for-business' },
 }
 
 const orgSchema = {
