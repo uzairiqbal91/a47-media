@@ -191,11 +191,35 @@ export function buildEnhanceSystemPrompt(model: StudioModel, options: StudioOpti
   ].join('\n')
 }
 
-const enhanceAnswer = z.object({
-  prompt: z.string().trim().min(3),
-  // A model with nothing to add may send null; that must not throw away a good prompt.
-  note: z.string().nullish().transform((v) => v?.trim() ?? ''),
-})
+/** A picture tag with any code marks stuck to either side of it, paired or not. */
+const MARKED_TAG = /`*(<IMAGE_\d+>|@Image\s?\d+|<<<image_\d+>>>)`*/gi
+
+/**
+ * Markdown the writer copies into an answer, which a picture model would read as text. Seen on
+ * staging: tags in code marks (`<IMAGE_0>`), which stop being tags. Tags lose their marks first,
+ * paired or not; any other code span (words meant to appear on screen) becomes a quotation; stray
+ * marks and bold go.
+ */
+export function plainAnswerText(text: string): string {
+  return text
+    .replace(MARKED_TAG, '$1')
+    .replace(/`([^`\n]*)`/g, (_, inner: string) => (inner.trim() ? `"${inner.trim()}"` : ''))
+    .replace(/`|\*\*/g, '')
+    .trim()
+}
+
+const enhanceAnswer = z.preprocess(
+  // The model sometimes wraps its one object in a list (1 run in 4 with three pictures on staging).
+  (value) => (Array.isArray(value) && value.length === 1 ? value[0] : value),
+  z.object({
+    prompt: z.string().transform(plainAnswerText).pipe(z.string().min(3)),
+    // A model with nothing to add may send null; that must not throw away a good prompt.
+    note: z
+      .string()
+      .nullish()
+      .transform((v) => plainAnswerText(v ?? '')),
+  }),
+)
 
 /** A picture reference cut in half by the word fallback: `@Image`, `<IMAGE_`, `<<<image_`. */
 const DANGLING_TAG = /\s*(?:@Image\s?\d*|<IMAGE_\d*|<<<image_\d*)\s*$/i
@@ -243,7 +267,11 @@ export async function enhancePrompt(args: {
     tag: 'studio.enhance-prompt',
   })
   if (finishReason === 'length') throw new Error('The rewrite ran out of room before it finished.')
-  const parsed = enhanceAnswer.safeParse(parseAIResponse(content))
-  if (!parsed.success) throw new Error('The rewrite came back in a shape Studio could not read.')
+  const parsed = enhanceAnswer.safeParse(parseAIResponse<unknown>(content))
+  if (!parsed.success) {
+    // The next unexpected shape should be readable from the log, not found by replaying requests.
+    console.error('[studio] enhance answer refused', { content: typeof content === 'string' ? content.slice(0, 500) : content })
+    throw new Error('The rewrite came back in a shape Studio could not read.')
+  }
   return { prompt: fitToLimit(parsed.data.prompt, args.model.promptMaxChars), note: parsed.data.note }
 }

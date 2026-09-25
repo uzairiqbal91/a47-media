@@ -19,15 +19,15 @@ spends prompt budget on every enhance.
 
 ## Editing with reference pictures
 
-- Name each attached picture as `<IMAGE_0>`, `<IMAGE_1>`, … in the order it is attached (0-based),
-  and always add a plain description so the tag cannot be misread: "the dress in `<IMAGE_1>`
-  (a beige linen midi dress)".
+- Name each attached picture as <IMAGE_0>, <IMAGE_1>, … in the order it is attached (0-based),
+  written as plain text (never in code marks or quotes), and always add a plain description so
+  the tag cannot be misread: "the dress in <IMAGE_1> (a beige linen midi dress)".
 - Say the change, then say what must stay. For a variant of a real product, name every property
-  that must not move: "Keep the dress from `<IMAGE_0>` exactly as it is — same cut, fabric,
+  that must not move: "Keep the dress from <IMAGE_0> exactly as it is — same cut, fabric,
   stitching, buttons and label — and change only its colour from beige to deep purple."
-- To combine pictures, give each its job: "The woman from `<IMAGE_0>` wearing the dress from
-  `<IMAGE_1>`, standing in a sunlit courtyard." To borrow a look: "…in the colour palette of
-  `<IMAGE_2>`."
+- To combine pictures, give each its job: "The woman from <IMAGE_0> wearing the dress from
+  <IMAGE_1>, standing in a sunlit courtyard." To borrow a look: "…in the colour palette of
+  <IMAGE_2>."
 - The output follows the FIRST picture's framing unless a shape is set. Studio always sends the
   chosen shape, so compose for that shape and put the picture whose subject leads first.
 - One hard change per pass. Five changes in one prompt edit worse than five passes.

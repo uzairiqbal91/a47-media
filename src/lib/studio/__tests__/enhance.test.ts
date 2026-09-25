@@ -9,7 +9,7 @@ vi.mock('@/lib/ai/openrouter', async (importOriginal) => ({
   callOpenRouterVisionWithFinishReason: openrouter.callOpenRouterVisionWithFinishReason,
 }))
 
-import { buildEnhanceSystemPrompt, enhancePrompt, fitToLimit, pictureLabels, settingsGuidance } from '../enhance'
+import { buildEnhanceSystemPrompt, enhancePrompt, fitToLimit, pictureLabels, plainAnswerText, settingsGuidance } from '../enhance'
 import { GROK_IMAGINE_20, KLING_30, SEEDANCE_25 } from '../models'
 
 describe('buildEnhanceSystemPrompt', () => {
@@ -117,6 +117,16 @@ describe('pictureLabels', () => {
   })
 })
 
+describe('plainAnswerText', () => {
+  it('takes marks off picture tags, paired or not, quotes other code spans, and drops stray marks and bold', () => {
+    expect(plainAnswerText('the woman in `<IMAGE_0>` and `@Image 2`')).toBe('the woman in <IMAGE_0> and @Image 2')
+    expect(plainAnswerText('The woman in `<IMAGE_0> wears the jacket from `<IMAGE_2>` in purple.')).toBe('The woman in <IMAGE_0> wears the jacket from <IMAGE_2> in purple.')
+    expect(plainAnswerText('`the dress in <IMAGE_1>` on a chair')).toBe('the dress in <IMAGE_1> on a chair')
+    expect(plainAnswerText('a neon sign reading `OPEN 24/7` above the door')).toBe('a neon sign reading "OPEN 24/7" above the door')
+    expect(plainAnswerText('**Subject:** the bottle from <IMAGE_1>')).toBe('Subject: the bottle from <IMAGE_1>')
+  })
+})
+
 describe('fitToLimit', () => {
   it('cuts an over-long prompt at a sentence end, never mid-word', () => {
     const text = 'A red kite rises over the dunes. The camera follows it slowly upward. Wind hisses across the sand.'
@@ -169,6 +179,28 @@ describe('enhancePrompt', () => {
   it('keeps a good prompt when the note comes back null', async () => {
     openrouter.callOpenRouterVisionWithFinishReason.mockResolvedValue({ content: '{"prompt": "A red kite rises over the dunes.", "note": null}', finishReason: 'stop', model: null, usage: null })
     expect(await enhancePrompt({ model: KLING_30, prompt: 'a kite', options: {}, inputs: [] })).toEqual({ prompt: 'A red kite rises over the dunes.', note: '' })
+  })
+
+  it('reads an answer the model wrapped in a one-item list, and cleans the note too', async () => {
+    // Seen on staging with two uploads and an Amazon link picture (the list: 1 run in 4).
+    openrouter.callOpenRouterVisionWithFinishReason.mockResolvedValue({
+      content: '[{"prompt": "The woman in `<IMAGE_0>` wears the jacket from `<IMAGE_2>` in purple.", "note": "Jacket = `picture 3`."}]',
+      finishReason: 'stop',
+      model: null,
+      usage: null,
+    })
+    expect(await enhancePrompt({ model: GROK_IMAGINE_20, prompt: 'a jacket', options: {}, inputs: [] })).toEqual({
+      prompt: 'The woman in <IMAGE_0> wears the jacket from <IMAGE_2> in purple.',
+      note: 'Jacket = "picture 3".',
+    })
+  })
+
+  it.each([
+    ['a list of two answers', '[{"prompt": "A red kite."}, {"prompt": "A blue kite."}]'],
+    ['a prompt that is only code marks', '{"prompt": "`   `"}'],
+  ])('still refuses %s', async (_label, content) => {
+    openrouter.callOpenRouterVisionWithFinishReason.mockResolvedValue({ content, finishReason: 'stop', model: null, usage: null })
+    await expect(enhancePrompt({ model: KLING_30, prompt: 'a kite', options: {}, inputs: [] })).rejects.toThrow(/shape Studio could not read/)
   })
 
   it('refuses an answer with no prompt in it', async () => {
