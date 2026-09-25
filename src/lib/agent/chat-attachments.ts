@@ -72,6 +72,23 @@ export function sniffVideo(buffer: Buffer): SniffedVideo | null {
   return null
 }
 
+/**
+ * Identify a WAV or MP3 by its magic bytes (moved from the dashboard's audio upload route for
+ * ENG-831, its second caller). An M4A is an MP4 box, so it sniffs as a video: only probing its
+ * streams can tell the two apart.
+ */
+export function sniffAudio(buf: Uint8Array): 'audio/wav' | 'audio/mpeg' | null {
+  if (buf.length < 12) return null
+  // WAV: RIFF....WAVE
+  if (buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 &&
+      buf[8] === 0x57 && buf[9] === 0x41 && buf[10] === 0x56 && buf[11] === 0x45) return 'audio/wav'
+  // MP3: ID3 tag
+  if (buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) return 'audio/mpeg'
+  // MP3: sync word (0xFF followed by 0xE0+ mask)
+  if (buf[0] === 0xFF && (buf[1] & 0xE0) === 0xE0) return 'audio/mpeg'
+  return null
+}
+
 export interface SniffedRaster {
   ext: 'png' | 'jpg' | 'gif' | 'webp'
   mime: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'

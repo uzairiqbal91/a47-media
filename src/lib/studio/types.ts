@@ -2,6 +2,9 @@
 
 export type StudioKind = 'image' | 'video'
 
+/** What a stored file is. Only an uploaded reference can be a sound clip (ENG-831); a job never is. */
+export type StudioAssetKind = StudioKind | 'audio'
+
 /**
  * The status ladder. `waiting` → `rendering` → `saving` → `ready`; `failed`, `canceled` and
  * `unconfirmed` are terminal. `unconfirmed` means a paid submit Higgsfield never acknowledged: it
@@ -22,7 +25,7 @@ export interface StudioInput {
 
 export interface StudioAssetView {
   id: string
-  kind: StudioKind
+  kind: StudioAssetKind
   source: 'generated' | 'upload' | 'link'
   /** The link a `link` picture was taken from (ENG-829); null otherwise. */
   sourceUrl: string | null

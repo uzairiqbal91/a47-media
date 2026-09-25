@@ -1,5 +1,6 @@
 'use client'
 
+import { createClient as createBrowserClient } from '@/lib/supabase/client'
 import type { StudioModel } from '@/lib/studio/models'
 import type { StudioAssetView, StudioInput, StudioInputRole, StudioJobView, StudioOverview, StudioSettingsView } from '@/lib/studio/types'
 
@@ -39,6 +40,15 @@ const UNREADABLE = Symbol('unreadable')
 const DEFAULT_TIMEOUT_MS = 180_000
 /** The background refresh: its next turn is seconds away, so a stuck one should give way quickly. */
 const POLL_TIMEOUT_MS = 30_000
+/** Converting a clip can take most of the route's five minutes; the wait outlasts the route. */
+const CLIP_FINALIZE_TIMEOUT_MS = 320_000
+
+/** Storage's own refusals say what is wrong; only a failed connection is the person's to retry. */
+function storageUploadMessage(name: string, raw: string): string {
+  if (/mime|content.?type|not supported/i.test(raw)) return `Studio’s storage doesn’t accept “${name}” as it is. Try an MP4 or MOV video, or an MP3, WAV or M4A sound file.`
+  if (/size|too large|exceeded/i.test(raw)) return `“${name}” is too large for Studio’s storage. Trim it or export it smaller.`
+  return `Couldn’t upload “${name}”. Check your connection and add it again.`
+}
 
 async function call<T>(input: string, init?: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
   let res: Response
@@ -100,6 +110,27 @@ export const studioApi = {
   }) => call<{ prompt: string; note: string }>('/api/studio/enhance', { method: 'POST', body: JSON.stringify(body) }),
   /** Read one pasted link into a reference picture (ENG-829); rejects with the plain reason it could not. */
   readLink: (url: string) => call<{ asset: StudioAssetView }>('/api/studio/links', { method: 'POST', body: JSON.stringify({ url }) }),
+  /**
+   * A video or sound clip (ENG-831): sent straight to storage, since a function's request body caps
+   * at 4.5 MB, then checked, converted and measured by Studio. Finalizing twice is safe.
+   */
+  uploadClip: async (file: File) => {
+    const slot = await call<{ bucket: string; path: string; token: string }>('/api/studio/clips', {
+      method: 'POST',
+      body: JSON.stringify({ contentType: file.type, bytes: file.size }),
+    })
+    const { error } = await createBrowserClient().storage.from(slot.bucket).uploadToSignedUrl(slot.path, slot.token, file, { contentType: file.type })
+    if (error) throw new Error(storageUploadMessage(file.name, error.message))
+    const finalize = () =>
+      call<{ asset: StudioAssetView }>('/api/studio/clips/finalize', { method: 'POST', body: JSON.stringify({ path: slot.path }) }, CLIP_FINALIZE_TIMEOUT_MS)
+    try {
+      return await finalize()
+    } catch (err) {
+      // Finalizing twice ends in one clip, and the upload is kept until it does: ask once more.
+      if (err instanceof StudioAnswerLost) return finalize()
+      throw err
+    }
+  },
   upload: (file: File) => {
     const form = new FormData()
     form.append('file', file)

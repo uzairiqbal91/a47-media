@@ -9,7 +9,7 @@ import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name
 import { fallbackEtaSeconds, findFeaturedModel, type StudioOptions } from './models'
 import { higgsfieldBalance, loadSettings, slotSnapshot } from './queue'
 import { signPaths } from './storage'
-import type { StudioAssetView, StudioInput, StudioJobView, StudioKind, StudioOverview, StudioStatus } from './types'
+import type { StudioAssetKind, StudioAssetView, StudioInput, StudioJobView, StudioKind, StudioOverview, StudioStatus } from './types'
 
 type Service = SupabaseClient<Database>
 type GenerationRow = Database['public']['Tables']['studio_generations']['Row']
@@ -48,11 +48,16 @@ function modelTitle(modelId: string, endpoint: string): string {
   return findFeaturedModel(modelId)?.title ?? endpoint.split('/').slice(0, 2).join(' / ')
 }
 
+/** The database's CHECK allows exactly these; anything else is shown as a picture, never passed on unnamed. */
+function assetKind(kind: string): StudioAssetKind {
+  return kind === 'video' || kind === 'audio' ? kind : 'image'
+}
+
 export function assetView(row: AssetRow, signed: Map<string, string | null>): StudioAssetView {
   const link = row.source === 'link' && row.link_meta && typeof row.link_meta === 'object' ? (row.link_meta as { title?: unknown }) : null
   return {
     id: row.id,
-    kind: row.kind as StudioKind,
+    kind: assetKind(row.kind),
     source: row.source as StudioAssetView['source'],
     sourceUrl: row.source === 'link' ? row.provider_url : null,
     linkTitle: typeof link?.title === 'string' ? link.title : null,
