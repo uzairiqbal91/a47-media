@@ -1,0 +1,196 @@
+'use client'
+
+import { useMemo, useRef, useState } from 'react'
+import { useRouter } from 'next/navigation'
+import { Button } from '@/components/ui/button'
+import { HeroPrompt, HomeHero, type HeroType } from '@/components/home/hero-prompt'
+import { SectionHeader } from '@/components/home/section-header'
+import { UseCaseCard } from '@/components/home/use-case-card'
+import { a47Button } from '@/components/creation/button-types'
+import {
+  InspirationVariationSheet,
+  type InspirationVariation,
+} from '@/components/dashboard/InspirationVariationSheet'
+import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import {
+  HOME_VIDEO_MODEL,
+  HomeGenerateError,
+  generateHomeMedia,
+  type HomeGenerateMode,
+  type HomeGenerateSuccess,
+} from '@/lib/dashboard/home-generate'
+import { getDefaultOptions } from '@/lib/ai/ai-video-models'
+import {
+  inspirationCatalog,
+  type InspirationItem,
+} from '@/lib/dashboard/inspiration-catalog'
+
+const STUDIO_ROUTES = {
+  image: '/dashboard/ai-images',
+  video: '/dashboard/ai-videos',
+  voice: '/dashboard/ai-audio',
+} as const
+
+const HERO_TITLE_ID = 'creator-home-hero-title'
+
+function coverFor(item: InspirationItem): string {
+  if (item.type === 'image') return item.previewSrc
+  return item.posterSrc
+}
+
+const MODE_NOUN: Record<HomeGenerateMode, string> = {
+  image: 'image',
+  video: 'video',
+  voice: 'audio',
+}
+
+function homeMode(type: HeroType): HomeGenerateMode {
+  if (type === 'audio') return 'voice'
+  return type
+}
+
+export function CreatorNewDirectionHome({
+  publishedCards = [],
+}: {
+  soundSceneEnabled?: boolean
+  soundSceneTimingEnabled?: boolean
+  publishedCards?: InspirationItem[]
+}) {
+  const router = useRouter()
+  const [selectedItem, setSelectedItem] = useState<InspirationItem | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [activeMode, setActiveMode] = useState<HomeGenerateMode>('image')
+  const [error, setError] = useState('')
+  const [result, setResult] = useState<HomeGenerateSuccess | null>(null)
+  const submittingRef = useRef(false)
+  const images = useMemo(
+    () => inspirationCatalog.filter((item) => item.type === 'image'),
+    [],
+  )
+  const starters = [...publishedCards, ...images].slice(0, 4)
+  const ugc = images.slice(4, 8)
+
+  const createFromHero = ({ type, prompt }: { type: HeroType; prompt: string }) => {
+    if (submittingRef.current) return
+    const mode = homeMode(type)
+    setActiveMode(mode)
+    submittingRef.current = true
+    setSubmitting(true)
+    setError('')
+    setResult(null)
+    void generateHomeMedia(mode, prompt)
+      .then((job) => setResult(job))
+      .catch((cause: unknown) => {
+        setError(cause instanceof HomeGenerateError ? cause.message : 'Could not generate that. Try again.')
+      })
+      .finally(() => {
+        submittingRef.current = false
+        setSubmitting(false)
+      })
+  }
+
+  const openStudio = (job: HomeGenerateSuccess) => {
+    if (job.mode === 'voice') {
+      saveCreationPrefill({ mode: 'sound-scene', prompt: job.prompt })
+    } else if (job.mode === 'video') {
+      saveCreationPrefill({
+        mode: 'video',
+        prompt: job.prompt,
+        model: HOME_VIDEO_MODEL,
+        options: getDefaultOptions(HOME_VIDEO_MODEL),
+      })
+    } else {
+      saveCreationPrefill({ mode: 'image', prompt: job.prompt, sourceImageId: job.id })
+    }
+    router.push(job.studioHref)
+  }
+
+  const createVariation = (variation: InspirationVariation) => {
+    if (variation.mode === 'sound-scene') {
+      saveCreationPrefill(variation)
+      router.push('/dashboard/ai-audio?mode=sound-scene')
+      return
+    }
+    saveCreationPrefill({ mode: variation.mode, prompt: variation.prompt, referenceUrl: variation.referenceUrl })
+    router.push(STUDIO_ROUTES[variation.mode])
+  }
+
+  return (
+    <div className="theme-creator theme-a47 min-h-full bg-stage text-stage-foreground">
+      <HomeHero titleId={HERO_TITLE_ID}>
+        <HeroPrompt
+          labelledBy={HERO_TITLE_ID}
+          onCreate={createFromHero}
+          busy={submitting}
+          helperText="Create saves it to Library. You stay on Home."
+        />
+      </HomeHero>
+
+      {(submitting || error || result) && (
+        <div role="status" aria-live="polite" className="mx-auto mt-6 w-full max-w-[856px] rounded-card border border-stage-border bg-stage-card px-6 py-4">
+          {submitting && <p className="type-body-md text-stage-foreground">Making your {MODE_NOUN[activeMode]}… It will land in Library.</p>}
+          {error && <p className="type-body-md text-destructive">{error}</p>}
+          {result && !submitting && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="type-body-md text-stage-foreground">Saved to Library.</p>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" className={a47Button({ type: 'outline' })} onClick={() => router.push(result.libraryHref)}>
+                  Open Library
+                </Button>
+                <Button type="button" className={a47Button({ type: 'primary' })} onClick={() => openStudio(result)}>
+                  {result.studioLabel}
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-10 px-4 py-8 sm:px-6">
+        {starters.length > 0 && (
+          <section aria-labelledby="home-start-heading">
+            <SectionHeader id="home-start-heading" title="A good place to start" />
+            <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+              {starters.map((item) => (
+                <UseCaseCard
+                  key={item.id}
+                  title={item.title}
+                  line={item.prompt}
+                  coverSrc={coverFor(item)}
+                  onOpen={() => setSelectedItem(item)}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+
+        {ugc.length > 0 && (
+          <section aria-labelledby="home-ugc-heading">
+            <SectionHeader id="home-ugc-heading" title="UGC" />
+            <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+              {ugc.map((item) => (
+                <UseCaseCard
+                  key={item.id}
+                  title={item.title}
+                  line={item.prompt}
+                  coverSrc={coverFor(item)}
+                  onOpen={() => setSelectedItem(item)}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
+
+      <InspirationVariationSheet
+        item={selectedItem}
+        open={selectedItem !== null}
+        onOpenChange={(open) => { if (!open) setSelectedItem(null) }}
+        onCreate={createVariation}
+        onStartFromScratch={(nextMode) => router.push(
+          nextMode === 'sound-scene' ? '/dashboard/ai-audio?mode=sound-scene' : STUDIO_ROUTES[nextMode],
+        )}
+      />
+    </div>
+  )
+}

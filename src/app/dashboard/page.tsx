@@ -1,8 +1,10 @@
 import { DashboardCreatorHome } from '@/components/dashboard/DashboardCreatorHome'
+import { CreatorNewDirectionHome } from '@/components/dashboard/CreatorNewDirectionHome'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { getAudioSceneFeature } from '@/lib/ai/audio-scene-feature'
 import { loadPublishedShowcaseCards } from '@/lib/dashboard/showcase-intake-store'
+import { isCreatorNewDirectionEnabled } from '@/lib/dashboard/creator-new-direction'
 
 export const metadata = { title: 'Home | A47 Media Workbench' }
 
@@ -12,6 +14,15 @@ export default async function DashboardPage() {
   if (!user) redirect('/auth/login')
   const audioFeature = getAudioSceneFeature()
   const publishedCards = await loadPublishedShowcaseCards().catch(() => [])
+  if (isCreatorNewDirectionEnabled()) {
+    return (
+      <CreatorNewDirectionHome
+        soundSceneEnabled={audioFeature.soundScene}
+        soundSceneTimingEnabled={audioFeature.timing}
+        publishedCards={publishedCards}
+      />
+    )
+  }
   return (
     <DashboardCreatorHome
       soundSceneEnabled={audioFeature.soundScene}

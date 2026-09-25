@@ -1,0 +1,38 @@
+/**
+ * A47 New Direction · Studio intro (Figma 26:372), the empty-Creations state (screen 05).
+ * Goes to: src/components/creation/studio-intro.tsx
+ * Replaces: <CreatorEmptyState kind="empty" …> inside src/components/ai-images/ImageGrid.tsx (desktop).
+ *
+ * Illustration 166 × 120 (object-contain) · studio name in display/lg (font/heading: Fraunces in A47)
+ * · one line in body/lg, both text/on-stage. Gap 12, centred.
+ * Screen 05 follows it with three Starter template cards and "Browse all templates" (Button › Outline pill);
+ * that composition is in CODE.md › Image studio.
+ *
+ * Assets: one illustration per studio. Image: public/studio/image-studio-illustration.png, cut from the
+ * screenshots (stand-in; final art is README open question 6). Video / Audio: TBC (next batch).
+ */
+
+import { cn } from '@/lib/utils'
+
+export interface StudioIntroProps {
+  /** "Image Studio" */
+  title: string
+  /** "Start with an idea, or make one your own." */
+  subtitle: string
+  /** Decorative (alt=""). */
+  illustrationSrc: string
+  /** The studio page's heading level. Default h2 (the page's h1 is TBC: none is drawn). */
+  as?: 'h1' | 'h2'
+  className?: string
+}
+
+export function StudioIntro({ title, subtitle, illustrationSrc, as: Heading = 'h2', className }: StudioIntroProps) {
+  return (
+    <div className={cn('flex flex-col items-center gap-3 text-center', className)}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={illustrationSrc} alt="" width={166} height={120} className="h-[120px] w-[166px] object-contain" />
+      <Heading className="type-display-lg text-stage-foreground">{title}</Heading>
+      <p className="type-body-lg text-stage-foreground">{subtitle}</p>
+    </div>
+  )
+}

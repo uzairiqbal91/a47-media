@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Layers3, Loader2, Pencil } from 'lucide-react'
+import { Download, Layers3, Loader2, Pencil, RefreshCw, SquarePlay } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   SeedreamTargetedEditDialog,
@@ -14,6 +14,7 @@ import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { normalizeImage } from '@/lib/media-library/normalize'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { LayerDecompositionPanel } from './LayerDecompositionPanel'
+import { PreviewDialog } from '@/components/creation/preview-dialog'
 
 interface Props {
   images: AiImageGeneration[]
@@ -25,6 +26,8 @@ interface Props {
   onAnimate: (image: AiImageGeneration) => void
   onUpdate: (image: AiImageGeneration, update: { title?: string; isFavorite?: boolean }) => Promise<void>
   onEditReady: (sourceImageId: string) => Promise<void>
+  /** New Direction preview. Default keeps LibraryImagePreview. */
+  appearance?: 'live' | 'new-direction'
 }
 
 type SavedImageEdit = {
@@ -94,6 +97,7 @@ export function ImageLightbox({
   onAnimate,
   onUpdate,
   onEditReady,
+  appearance = 'live',
 }: Props) {
   const [index, setIndex] = useState(currentIndex)
   const [showLayers, setShowLayers] = useState(false)
@@ -194,6 +198,80 @@ export function ImageLightbox({
       : savedEdit && BLOCKING_EDIT_STATUSES.has(savedEdit.status)
         ? 'Editing image'
         : 'Edit image'
+
+  if (appearance === 'new-direction') {
+    const title = image.display_name?.trim() || image.prompt?.trim() || 'Untitled image'
+    return (
+      <>
+        <PreviewDialog
+          open
+          onOpenChange={(open) => { if (!open) onClose() }}
+          itemKey={`image:${image.id}`}
+          noun="image"
+          title={title}
+          status={`Image · ${image.status === 'completed' ? 'Completed' : image.status}`}
+          src={image.image_url}
+          alt={title}
+          index={index}
+          total={images.length}
+          onPrevious={index > 0 ? () => setIndex(index - 1) : undefined}
+          onNext={index < images.length - 1 ? () => setIndex(index + 1) : undefined}
+          prompt={image.prompt}
+          settings={[
+            { label: 'Model', value: image.model || '—' },
+            { label: 'Size', value: image.size || '—' },
+          ]}
+          primaryAction={{ label: 'Create variation', icon: Pencil, onSelect: () => onCreateVariation(image) }}
+          secondaryActions={[
+            { label: 'Regenerate', icon: RefreshCw, onSelect: () => onRegenerate(image) },
+            { label: 'Download', icon: Download, onSelect: () => { if (image.image_url) window.open(image.image_url, '_blank', 'noopener') } },
+            { label: 'Animate in Video', icon: SquarePlay, onSelect: () => onAnimate(image) },
+          ]}
+          toolActions={[
+            { label: editActionLabel, icon: Pencil, onSelect: () => { setShowExistingEdit(Boolean(savedEdit)); setShowEditor(true) } },
+            { label: showLayers ? 'Hide layers' : 'Split into layers', icon: Layers3, onSelect: () => setShowLayers((value) => !value) },
+          ]}
+          favourite={image.is_favorite === true}
+          onFavouriteChange={(next) => { void onUpdate(image, { isFavorite: next }) }}
+          details={showLayers ? (
+            <LayerDecompositionPanel
+              key={image.id}
+              startEndpoint={`/api/ai-images/${image.id}/decompositions`}
+            />
+          ) : null}
+          onDelete={() => onDelete(image.id)}
+        />
+        <SeedreamTargetedEditDialog
+          open={showEditor}
+          title="Edit image with Seedream 5.0 Pro"
+          sourceUrl={image.image_url}
+          sourceAlt={title}
+          job={showExistingEdit && savedEdit ? {
+            id: savedEdit.id,
+            status: savedEdit.status,
+            instruction: savedEdit.instruction,
+            selection: savedEdit.selection,
+            protectedAreas: savedEdit.protected_areas,
+            resultUrl: resultImageUrl,
+            errorMessage: savedEdit.error_message,
+          } : null}
+          onOpenChange={setShowEditor}
+          onSubmit={queueEdit}
+          onStartNew={() => setShowExistingEdit(false)}
+          onUseResult={(() => {
+            if (!showExistingEdit || savedEdit?.status !== 'ready' || !savedEdit.result_image_generation_id) return undefined
+            const resultIndex = images.findIndex((candidate) => candidate.id === savedEdit.result_image_generation_id)
+            if (resultIndex < 0) return undefined
+            return () => {
+              setIndex(resultIndex)
+              setShowEditor(false)
+            }
+          })()}
+          resultActionLabel="Open edited image"
+        />
+      </>
+    )
+  }
 
   return (
     <>

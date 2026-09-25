@@ -1,5 +1,6 @@
 'use client'
 
+import type * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { LogOut } from 'lucide-react'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
@@ -24,6 +25,8 @@ interface DashboardAccountMenuProps {
   publisherName?: string | null
   side?: 'top' | 'right' | 'bottom' | 'left'
   showLabel?: boolean
+  /** Optional custom trigger (A47 New Direction sidebar avatar). Defaults to today's avatar button. */
+  trigger?: React.ReactElement
 }
 
 export function DashboardAccountMenu({
@@ -32,6 +35,7 @@ export function DashboardAccountMenu({
   publisherName,
   side = 'bottom',
   showLabel = false,
+  trigger,
 }: DashboardAccountMenuProps) {
   const router = useRouter()
   const displayName = accountDisplayName(publisherName, user)
@@ -47,7 +51,7 @@ export function DashboardAccountMenu({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button
+        {trigger ?? <Button
           variant="ghost"
           className={cn(
             'h-auto min-h-11 text-muted-foreground hover:bg-muted hover:text-foreground',
@@ -69,7 +73,7 @@ export function DashboardAccountMenu({
             </AvatarFallback>
           </Avatar>
           {showLabel && <span className="min-w-0 truncate text-sm font-medium">{displayName}</span>}
-        </Button>
+        </Button>}
       </DropdownMenuTrigger>
       <DropdownMenuContent
         className="w-48 rounded-xl p-1.5"

@@ -1,0 +1,194 @@
+'use client'
+
+/**
+ * A47 New Direction · Sidebar (Figma 24:396: Active = Home / Create / Library) + shared shell parts
+ * (Figma 24:87: Workspace switcher, Credits, Avatar).
+ * Goes to: src/components/shell/sidebar.tsx
+ * Replaces: src/components/dashboard/DashboardNav.tsx + NavSheetContent.tsx on desktop (≥ 1024).
+ *           Keeps using: useCreditBalance (via AppShell), DashboardAccountMenu (via the `account` slot).
+ *
+ * 216 wide, full height, 1 px right border (sidebar/border), padding 16 / 12, gap 12.
+ * Order: logo + « collapse · workspace switcher · Home, Create, (Explore), Library · divider · TOOLS
+ * (Video, Image, Audio) · spacer · divider · credits · account (avatar + name) + settings.
+ * Props from Figma: Explore (bool, off), Credits, Name. Active comes from the route.
+ * Mission Control never appears here (see shell-nav.ts).
+ */
+
+import { forwardRef, useId, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import Link from 'next/link'
+import { usePathname } from 'next/navigation'
+import { ChevronDown, ChevronsLeft, CircleUserRound, Settings } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { a47IconButton } from '@/components/creation/button-types'
+import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
+import { cn } from '@/lib/utils'
+import { NavItem, ToolItem } from './nav-item'
+import {
+  BILLING_HREF,
+  SETTINGS_HREF,
+  SHELL_TOOLS,
+  formatCredits,
+  isNavActive,
+  isToolActive,
+  shellNavItems,
+} from './shell-nav'
+
+/** Official two-tone lockup (A47 brand coral + Media charcoal), white backgrounds only. CODE.md › Assets. */
+export const LOGO_SRC = '/brand/a47-media-horizontal-two-tone.svg'
+
+export const shellFocusRing =
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar'
+
+export interface SidebarProps {
+  /** From useCreditBalance(). null = loading ("—"). TBC: unit, $ vs credits (Ken, 693/697). */
+  credits: number | null
+  /** Figma "Explore" boolean. Off until the thin-Explore call (README open question 1). */
+  explore?: boolean
+  /** The account menu, e.g. <DashboardAccountMenu trigger={<AccountTrigger name=… />} />. CODE.md › Shell. */
+  account?: ReactNode
+  /** Defaults to the static "Personal workspace" row. */
+  workspace?: ReactNode
+  /** « button. Omit to hide it. */
+  onCollapse?: () => void
+  /** Called on any nav click (close a sheet, etc.). */
+  onNavigate?: () => void
+  className?: string
+}
+
+export function Sidebar({ credits, explore = false, account, workspace, onCollapse, onNavigate, className }: SidebarProps) {
+  const pathname = usePathname()
+  const toolsLabelId = useId()
+
+  return (
+    <nav
+      aria-label="Main navigation"
+      className={cn(
+        'flex h-full w-[216px] shrink-0 flex-col gap-3 overflow-y-auto border-r border-sidebar-border bg-sidebar px-3 py-4',
+        className,
+      )}
+    >
+      <div className="flex items-center justify-between py-1 pl-2">
+        <Link href={DEFAULT_DASHBOARD_ROUTE} aria-label="A47 Media, Home" onClick={onNavigate} className={cn('rounded-control', shellFocusRing)}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={LOGO_SRC} alt="" width={120} height={19} className="block h-[18.89px] w-[120px]" />
+        </Link>
+        {onCollapse && (
+          <Button type="button" size="icon" aria-label="Collapse sidebar" onClick={onCollapse} className={a47IconButton({ style: 'ghost' })}>
+            <ChevronsLeft strokeWidth={1.75} aria-hidden="true" />
+          </Button>
+        )}
+      </div>
+
+      {workspace ?? <WorkspaceSwitcher />}
+
+      <ul role="list" className="flex flex-col gap-2 pt-2">
+        {shellNavItems(explore).map((item) => (
+          <li key={item.href}>
+            <NavItem {...item} layout="row" active={isNavActive(pathname, item.href)} onNavigate={onNavigate} />
+          </li>
+        ))}
+      </ul>
+
+      <ShellDivider />
+
+      <p id={toolsLabelId} className="type-eyebrow text-muted-foreground">
+        Tools
+      </p>
+      <ul role="list" aria-labelledby={toolsLabelId} className="flex flex-col gap-1">
+        {SHELL_TOOLS.map((tool) => (
+          <li key={tool.href}>
+            <ToolItem {...tool} current={isToolActive(pathname, tool.href)} onNavigate={onNavigate} />
+          </li>
+        ))}
+      </ul>
+
+      <div aria-hidden="true" className="min-h-0 flex-1" />
+      <ShellDivider />
+
+      <CreditsBalance balance={credits} align="left" />
+
+      <div className="flex items-center gap-3">
+        <div className="flex min-w-0 flex-1">{account}</div>
+        <Button asChild size="icon" className={a47IconButton({ style: 'ghost' })}>
+          <Link href={SETTINGS_HREF} aria-label="Settings" onClick={onNavigate}>
+            <Settings strokeWidth={1.75} aria-hidden="true" />
+          </Link>
+        </Button>
+      </div>
+    </nav>
+  )
+}
+
+export function ShellDivider() {
+  return <div aria-hidden="true" className="h-px w-full shrink-0 bg-sidebar-border" />
+}
+
+/**
+ * Workspace switcher (Figma 24:96). "Only 'Personal workspace' exists for the soft launch (Build note)",
+ * so it renders as a static row, not a control.
+ * TBC (Fish): the chevron promises a menu that doesn't exist yet. Kept because it's drawn.
+ */
+export function WorkspaceSwitcher({ label = 'Personal workspace' }: { label?: string }) {
+  return (
+    <div className="flex h-14 w-full shrink-0 items-center gap-3 rounded-control bg-sidebar-accent px-3">
+      <CircleUserRound aria-hidden="true" className="size-5 shrink-0 text-foreground" strokeWidth={1.75} />
+      <span className="type-label-md min-w-0 flex-1 text-foreground">{label}</span>
+      <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-foreground" strokeWidth={1.75} />
+    </div>
+  )
+}
+
+/**
+ * Credits (Figma 24:110, Align = Left / Center): the balance in title/lg, "credits" in caption.
+ * Links to billing, as today's DashboardNav does. TBC: hover (none drawn); unit (open question 2).
+ */
+export function CreditsBalance({ balance, align = 'left' }: { balance: number | null; align?: 'left' | 'center' }) {
+  const value = formatCredits(balance)
+  return (
+    <Link
+      href={BILLING_HREF}
+      aria-label={balance === null ? 'Credits loading' : `${value} credits`}
+      className={cn('flex shrink-0 flex-col rounded-control', align === 'center' ? 'items-center' : 'items-start', shellFocusRing)}
+    >
+      <span className="type-title-lg tabular-nums text-foreground">{value}</span>
+      <span className="type-caption text-muted-foreground">credits</span>
+    </Link>
+  )
+}
+
+export interface AccountTriggerProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  name: string
+  avatarUrl?: string | null
+  /** Sidebar shows the name; the Rail shows the avatar only. */
+  showName?: boolean
+}
+
+/**
+ * Avatar (Figma 24:112) as the account-menu trigger: 40 round, sidebar/accent, first initial in title/md.
+ * forwardRef + prop spread so Radix <DropdownMenuTrigger asChild> can drive it.
+ */
+export const AccountTrigger = forwardRef<HTMLButtonElement, AccountTriggerProps>(function AccountTrigger(
+  { name, avatarUrl, showName = true, className, ...props },
+  ref,
+) {
+  const initial = name.trim().charAt(0).toUpperCase() || '?'
+  return (
+    <button
+      ref={ref}
+      type="button"
+      aria-label={`Open account menu for ${name}`}
+      className={cn('a47-press flex min-w-0 items-center gap-3 rounded-pill text-left', showName && 'flex-1', shellFocusRing, className)}
+      {...props}
+    >
+      <span className="type-title-md flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-pill bg-sidebar-accent text-foreground">
+        {avatarUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={avatarUrl} alt="" className="size-full object-cover" />
+        ) : (
+          initial
+        )}
+      </span>
+      {showName && <span className="type-label-md min-w-0 truncate text-foreground">{name}</span>}
+    </button>
+  )
+})
