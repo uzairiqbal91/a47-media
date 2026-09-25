@@ -90,7 +90,7 @@ export function DashboardCreatorHome({ soundSceneEnabled = false, soundSceneTimi
 
       <section
         aria-label="Quick creator"
-        className="fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-20 rounded-full border border-border/80 bg-card/95 p-1.5 shadow-[0_12px_40px_rgba(20,20,20,0.14)] backdrop-blur-md lg:bottom-5 lg:left-40 lg:right-5 lg:mx-auto lg:max-w-4xl"
+        className="fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-20 rounded-full border border-border/80 bg-card/95 p-1.5 shadow-[0_12px_40px_rgba(20,20,20,0.14)] backdrop-blur-md lg:bottom-5 lg:left-[calc(var(--dashboard-sidebar-width,12rem)+1.25rem)] lg:right-5 lg:mx-auto lg:max-w-4xl"
       >
         <div className="flex items-center gap-1.5">
           <div className="hidden shrink-0 rounded-full bg-muted p-1 sm:flex">
