@@ -378,6 +378,29 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     }))
   })
 
+  it('sends Follow video when Motion Control was opened without a stored orientation', async () => {
+    const user = userEvent.setup()
+    const onSubmit = vi.fn().mockResolvedValue(submitAccepted())
+    render(<VideoGeneratorForm onSubmit={onSubmit} isSubmitting={false} availableSlots={2}
+      prefillData={{
+        model: 'kling-3-0-motion',
+        prompt: 'Drive this character',
+        options: {
+          quantity: 1,
+          motionImageUrl: 'https://storage.test/appearance.png',
+          motionVideoUrl: 'https://storage.test/motion.mp4',
+        },
+      }}
+    />)
+
+    await user.click(await screen.findByRole('button', { name: /Generate 1 video/ }))
+
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      model: 'kling-3-0-motion',
+      options: expect.objectContaining({ characterOrientation: 'video' }),
+    }))
+  })
+
   it('shows HappyHorse 1.1 R2V’s current nine-image and 20 MB limits', async () => {
     const media = Array.from({ length: 9 }, (_, index) => ({
       type: 'image',

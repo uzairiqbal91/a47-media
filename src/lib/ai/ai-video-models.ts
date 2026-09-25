@@ -1207,9 +1207,19 @@ export function validateVideoModelMediaShape(
  */
 export const KLING_MOTION_ORIENTATION_CAP_SECONDS = { image: 10, video: 30 } as const
 
+/**
+ * Motion Control orientation. Blank means the registry default, video (Follow video, 30s cap).
+ * Any other value is rejected — the form must not send a label in place of video or image.
+ */
+export function klingCharacterOrientation(value: unknown): 'video' | 'image' | null {
+  if (value === 'video' || value === 'image') return value
+  if (value === undefined || value === null || value === '') return 'video'
+  return null
+}
+
 /** Seconds charged upfront for a Motion Control submit at the given character orientation. */
 export function klingMotionCapSeconds(orientation: unknown): number {
-  return orientation === 'image'
+  return klingCharacterOrientation(orientation) === 'image'
     ? KLING_MOTION_ORIENTATION_CAP_SECONDS.image
     : KLING_MOTION_ORIENTATION_CAP_SECONDS.video
 }

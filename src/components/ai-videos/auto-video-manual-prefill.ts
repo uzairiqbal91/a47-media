@@ -73,6 +73,9 @@ export function manualVideoPrefillFromAutoPlan(plan: AutoVideoPlan, inputs: Auto
       const motion = refsFor('motion_video')[0]
       if (appearance) options.motionImageUrl = appearance.url
       if (motion) options.motionVideoUrl = motion.url
+      // The manual form highlights Follow video when this is missing, then the server
+      // used to reject the blank value. Video is the registry default (30s cap).
+      options.characterOrientation = 'video'
     } else {
       options.referenceImageUrls = assignments.flatMap(({ referenceIndex }) => inputs.references[referenceIndex]?.url ?? [])
     }

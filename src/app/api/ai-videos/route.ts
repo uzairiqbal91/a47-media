@@ -10,7 +10,7 @@ import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { deleteVideoFromStorage } from '@/lib/storage/upload-video'
 import { studioDurableValue, withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
-import { AI_VIDEO_MODELS, isValidModelId, isHiddenVideoModel, HIDDEN_VIDEO_MODEL_UNAVAILABLE, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, getModelResolutionChoices, isModelReadyForSubmission, klingMotionCapSeconds, resolveModelResolution, resolveModelImageUrl, validateVideoModelMediaShape, resolveStrictFrameRatio, WAN3_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, isValidModelId, isHiddenVideoModel, HIDDEN_VIDEO_MODEL_UNAVAILABLE, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, getModelResolutionChoices, isModelReadyForSubmission, klingCharacterOrientation, klingMotionCapSeconds, resolveModelResolution, resolveModelImageUrl, validateVideoModelMediaShape, resolveStrictFrameRatio, WAN3_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
@@ -542,8 +542,8 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     if (!motionVideo || !isOwnSupabaseUpload(motionVideo, publisherId)) {
       return NextResponse.json({ error: 'Motion Control needs a motion video uploaded through the upload endpoint' }, { status: 400 })
     }
-    const orientation = safeOptions.characterOrientation
-    if (orientation !== 'video' && orientation !== 'image') {
+    const orientation = klingCharacterOrientation(safeOptions.characterOrientation)
+    if (!orientation) {
       return NextResponse.json({ error: 'Character orientation must be "video" or "image"' }, { status: 400 })
     }
     if (klingUsesFal) {

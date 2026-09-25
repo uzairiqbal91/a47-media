@@ -914,8 +914,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       submitOptions.referenceImageUrls = klingRefUrls
     }
 
-    // Kling Motion Control inputs (characterOrientation already rides in options state)
+    // Kling Motion Control inputs. The pills highlight "Follow video" when the value was
+    // never stored (Auto → Manual prefill, Try again with a partial options object). Send
+    // that highlighted choice; do not leave the field blank for the server to reject.
     if (klingMotion) {
+      submitOptions.characterOrientation = options.characterOrientation === 'image' ? 'image' : 'video'
       submitOptions.motionVideoUrl = motionVideoUrl
       submitOptions.motionImageUrl = motionImageUrl
       // Display metadata only — billing never trusts this (the cap is orientation-pinned

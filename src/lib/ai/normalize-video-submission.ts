@@ -9,6 +9,7 @@ import {
   HIDDEN_VIDEO_MODEL_UNAVAILABLE,
   isModelReadyForSubmission,
   isSeedance2,
+  klingCharacterOrientation,
   klingMotionCapSeconds,
   resolveModelImageUrl,
   resolveModelResolution,
@@ -246,10 +247,11 @@ export function normalizeVideoSubmission(
       const motionVideoUrl = stringOption(options, 'motionVideoUrl')
       if (!motionImageUrl) return invalid('invalid_media', 'Motion Control needs an appearance image uploaded through the upload endpoint')
       if (!motionVideoUrl) return invalid('invalid_media', 'Motion Control needs a motion video uploaded through the upload endpoint')
-      if (options.characterOrientation !== 'video' && options.characterOrientation !== 'image') return invalid('invalid_media', 'Character orientation must be "video" or "image"')
+      const characterOrientation = klingCharacterOrientation(options.characterOrientation)
+      if (!characterOrientation) return invalid('invalid_media', 'Character orientation must be "video" or "image"')
       providerOptions = {
         duration, resolution, ratio: '16:9', generateAudio, motionControl: true, motionImageUrl, motionVideoUrl,
-        characterOrientation: options.characterOrientation,
+        characterOrientation,
         ...(typeof options.motionVideoDurationSec === 'number' && options.motionVideoDurationSec > 0 && { motionVideoDurationSec: options.motionVideoDurationSec }),
       }
       referencedUploads.push({ url: motionImageUrl, type: 'image' }, { url: motionVideoUrl, type: 'video' })
