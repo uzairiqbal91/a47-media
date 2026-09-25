@@ -76,9 +76,9 @@ describe('settingsGuidance', () => {
     expect(settingsGuidance(GROK_IMAGINE_20, { aspect_ratio: 'auto' })[0]).toMatch(/follows the first picture/)
   })
 
-  it('writes silently for Kling beside a reference video, whatever the sound setting (ENG-833)', () => {
+  it('writes no new sound for Kling beside a reference video, whatever the sound setting (ENG-833)', () => {
     const lines = settingsGuidance(KLING_30, { sound: 'on', duration: 5 }, [{ role: 'reference', kind: 'video' }]).join(' ')
-    expect(lines).toMatch(/Sound: none\. Kling 3\.0 makes no sound beside a reference video\. Write no dialogue/)
+    expect(lines).toMatch(/Sound: no new sound\. Beside a reference video the model makes none \(the clip’s own sound can carry over\)\. Write no dialogue/)
     expect(lines).not.toMatch(/Sound: ON/)
   })
 

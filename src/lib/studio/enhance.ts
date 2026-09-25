@@ -109,7 +109,9 @@ export function settingsGuidance(model: StudioModel, allOptions: StudioOptions, 
     const soundOn = options.generate_audio === true || options.sound === 'on'
     const soundOff = options.generate_audio === false || options.sound === 'off'
     if (soundOff && videoReferenceRules(model, inputs)) {
-      lines.push(`Sound: none. ${model.title} makes no sound beside a reference video. Write no dialogue, no voice-over, no music and no sound effects.`)
+      lines.push(
+        'Sound: no new sound. Beside a reference video the model makes none (the clip’s own sound can carry over). Write no dialogue, no voice-over, no music and no sound effects.',
+      )
     } else if (soundOff) lines.push('Sound: OFF. Write no dialogue, no voice-over, no music and no sound effects.')
     else if (soundOn) {
       lines.push(

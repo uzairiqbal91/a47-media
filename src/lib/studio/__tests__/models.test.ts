@@ -123,7 +123,8 @@ describe('buildSubmission', () => {
     const clip = { ...noInputs, referenceVideoUrls: ['https://x/1.mp4'], referenceUrls: ['https://x/p.jpg'] }
     const r = buildSubmission(KLING_30, 'the next shot', { ...defaultOptions(KLING_30), duration: 8, aspect_ratio: '9:16' }, clip)
     expect(r.submission?.endpoint).toBe('kling-video/o3/video-reference')
-    // No sound setting: Kling makes none beside a reference video. Higgsfield's default tier is pro.
+    // No sound setting: Kling makes no new sound beside a reference video (the clip's own can carry
+    // over). Higgsfield's default tier is pro.
     expect(r.submission?.body).toEqual({ prompt: 'the next shot', video_urls: ['https://x/1.mp4'], image_urls: ['https://x/p.jpg'], duration: 8, aspect_ratio: '9:16', mode: 'std' })
 
     const fivePictures = { ...clip, referenceUrls: Array.from({ length: 5 }, (_, i) => `https://x/${i}.jpg`) }
@@ -182,7 +183,7 @@ describe('pricing', () => {
 describe('enhanceRelevantOptions (ENG-829)', () => {
   it('keeps only the settings an enhanced prompt is written for', () => {
     expect(enhanceRelevantOptions(KLING_30, { aspect_ratio: '16:9', duration: 5, sound: 'on', pro: true }, [])).toEqual({ aspect_ratio: '16:9', duration: 5, sound: 'on' })
-    // Beside a reference video Kling makes no sound, whatever the setting (ENG-833).
+    // Beside a reference video Kling makes no new sound, whatever the setting (ENG-833).
     expect(enhanceRelevantOptions(KLING_30, { aspect_ratio: '16:9', duration: 5, sound: 'on' }, [{ role: 'reference', kind: 'video' }])).toEqual({ aspect_ratio: '16:9', duration: 5, sound: 'off' })
     // …and Enhance writes for the 10 s it will make, even when asked for more.
     expect(enhanceRelevantOptions(KLING_30, { duration: 15, sound: 'on' }, [{ role: 'reference', kind: 'video' }])).toEqual({ duration: 10, sound: 'off' })

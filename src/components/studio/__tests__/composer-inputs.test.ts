@@ -50,7 +50,7 @@ describe('compatibleInputs', () => {
     expect(compatibleInputs(mixed, GROK_IMAGINE_20, null).map((i) => i.asset.id)).toEqual(['i1'])
   })
 
-  it('keeps one Kling video clip of 3–10 s and up to four pictures beside it, and no sound (ENG-833)', () => {
+  it('keeps one Kling video clip of 3–10 s and up to four pictures beside it (ENG-833)', () => {
     expect(compatibleInputs(mixed, KLING_30, 'references').map((i) => i.asset.id)).toEqual(['i1', 'v1'])
     const pictures = ['p1', 'p2', 'p3', 'p4', 'p5'].map((id) => input(id, 'image', 'reference'))
     expect(compatibleInputs([...pictures, input('v1', 'video', 'reference')], KLING_30, 'references').map((i) => i.asset.id)).toEqual(['p1', 'p2', 'p3', 'p4', 'v1'])

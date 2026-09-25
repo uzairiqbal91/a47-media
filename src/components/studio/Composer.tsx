@@ -292,7 +292,7 @@ export function Composer({
   const refsOf = (kind: StudioAssetKind) => inputs.filter((i) => i.role === 'reference' && i.asset.kind === kind).length
   const takesClips = !!model && (referenceLimit(model, 'video') > 0 || referenceLimit(model, 'audio') > 0)
   const takesSound = !!model && referenceLimit(model, 'audio') > 0
-  // Kling beside a reference video: fewer pictures, up to 10 s, no sound (ENG-833).
+  // Kling beside a reference video: fewer pictures, up to 10 s, no new sound (ENG-833).
   const clipRules = model?.supports.videoReferenceRules ?? null
   const withVideo = model ? videoReferenceRules(model, kinds(inputs)) : null
   // On Edit and Extend, pictures are the only references. A clip is offered only while one can be
@@ -827,7 +827,9 @@ export function Composer({
           {tab === 'references' && clipRules ? (
             <div className={cn('text-[11px]', ui.faint)}>
               {model.id === KLING_30.id ? 'References use Kling O3: up' : 'Up'} to {model.supports.references} pictures, or one {clipRules.clipSeconds.min}–{clipRules.clipSeconds.max} s video clip with up to {clipRules.pictures} pictures.
-              {withVideo ? ` With a clip it makes up to ${clipRules.maxDuration} s, with no sound. Say what to take from it: the next shot, the shot before, or its camera move or action.` : ''}
+              {withVideo
+                ? ` With a clip it makes up to ${clipRules.maxDuration} s and no new sound; the clip’s own sound can carry over. Say what to take from it: the next shot, the shot before, or its camera move or action.`
+                : ''}
             </div>
           ) : tab === 'references' && takesClips ? (
             <div className={cn('text-[11px]', ui.faint)}>
@@ -884,7 +886,7 @@ export function Composer({
         <div className="grid grid-cols-2 gap-3">
           {Object.entries(model.options)
             // An edit or extension keeps the video's shape; an edit keeps its length too (ENG-832).
-            // Beside a reference video Kling makes no sound (ENG-833).
+            // Beside a reference video Kling makes no new sound; the clip's own can carry over (ENG-833).
             .filter(([key]) => !(sourceTab && key === 'aspect_ratio') && !(tab === 'edit' && key === 'duration') && !(withVideo && key === 'sound'))
             .map(([key, spec]) => (
             <div key={key} className={cn('flex flex-col gap-1.5', spec.type === 'choice' && spec.choices.length > 4 ? 'col-span-2' : '')}>

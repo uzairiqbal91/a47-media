@@ -137,7 +137,8 @@ export async function POST(req: NextRequest) {
     if (source.task === 'edit') normalized.options.duration = Math.round(source.seconds)
   }
   // Beside a reference video, Kling makes up to 10 s (ENG-833). Its sound setting is kept as chosen, for a
-  // Remix without the clip; the request sent without a clip carries no sound setting.
+  // Remix without the clip: the request sent WITH a clip carries no sound setting (Kling makes no new
+  // sound there, and the clip's own can carry over).
   const withVideo = videoReferenceRules(model, parsedInputs.inputs.map((i) => ({ role: i.role, kind: assets.get(i.assetId)?.kind })))
   if (withVideo && Number(normalized.options.duration) > withVideo.maxDuration) {
     return NextResponse.json({ error: `With a video clip, ${model.title} makes up to ${withVideo.maxDuration} s. Set Length to ${withVideo.maxDuration} s or less.` }, { status: 400 })

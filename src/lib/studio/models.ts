@@ -52,7 +52,9 @@ export interface StudioModel {
 
 /**
  * With a reference video, Kling O3 takes fewer pictures beside it, needs the clip to be 3–10 s,
- * makes up to 10 s, and makes no sound (Higgsfield refuses an 11th second or a 5th picture).
+ * makes up to 10 s, and makes no new sound; the clip's own sound can carry over (on staging on
+ * 2026-09-26 a 5 s clip's sound track came back on its 5 s result). Higgsfield refuses an 11th second
+ * or a 5th picture.
  */
 export interface VideoReferenceRules {
   pictures: number
@@ -179,7 +181,7 @@ export function enhanceRelevantOptions(
     if (key === 'duration' && task === 'edit') continue
     out[key] = options[key]
   }
-  // Beside a reference video Kling makes up to 10 s and no sound, whatever the settings say (ENG-833).
+  // Beside a reference video Kling makes up to 10 s and no new sound, whatever the settings say (ENG-833).
   const rules = videoReferenceRules(model, inputs)
   if (rules && out.sound !== undefined) out.sound = 'off'
   if (rules && out.duration !== undefined && Number(out.duration) > rules.maxDuration) out.duration = rules.maxDuration
@@ -380,7 +382,7 @@ export function previewUsd(
 
 /**
  * Kling list prices per second, read from Higgsfield's free estimate on 2026-09-26: 3.0 (text, start
- * and end pictures alike), O3 image reference, and O3 video reference (no sound; the clip's own
+ * and end pictures alike), O3 image reference, and O3 video reference (no new sound; the clip's own
  * length is not billed).
  */
 const KLING_USD_PER_SECOND = {

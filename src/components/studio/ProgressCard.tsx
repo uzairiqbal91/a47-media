@@ -2,6 +2,7 @@
 
 import { Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { findFeaturedModel, videoReferenceRules } from '@/lib/studio/models'
 import type { StudioJobView } from '@/lib/studio/types'
 import { formatEta, formatUsd } from './api'
 import { MediaPreview } from './MediaPreview'
@@ -93,7 +94,11 @@ export function optionSummary(job: StudioJobView): string {
   if (typeof o.aspect_ratio === 'string') parts.push(o.aspect_ratio)
   if (typeof o.duration === 'number') parts.push(`${o.duration} s`)
   if (typeof o.resolution === 'string') parts.push(o.resolution.toUpperCase())
-  if (o.generate_audio === true || o.sound === 'on') parts.push('sound')
+  // Beside a reference video Kling makes no new sound; the clip's own can carry over (ENG-833).
+  const model = findFeaturedModel(job.modelId)
+  const kindOf = new Map(job.inputAssets.map((a) => [a.id, a.kind]))
+  if (model && videoReferenceRules(model, job.inputs.map((i) => ({ role: i.role, kind: kindOf.get(i.assetId) })))) parts.push('clip’s sound')
+  else if (o.generate_audio === true || o.sound === 'on') parts.push('sound')
   if (o.pro === true) parts.push('pro')
   return parts.join(' · ') || job.modelTitle
 }
