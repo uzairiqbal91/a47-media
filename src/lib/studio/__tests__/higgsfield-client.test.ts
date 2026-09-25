@@ -37,6 +37,73 @@ describe('higgsfield client', () => {
     expect(HiggsfieldError).toBeDefined()
   })
 
+  it('calls a timed-out submit ambiguous: the body may have landed, so it must never be re-sent', async () => {
+    fetchMock.mockRejectedValueOnce(Object.assign(new Error('This operation was aborted'), { name: 'AbortError' }))
+    const { submitGeneration, isAmbiguousSubmitFailure } = await import('../higgsfield-client')
+    const err = await submitGeneration('x/y', { prompt: 'hi' }).catch((e: unknown) => e)
+    expect(err).toMatchObject({ kind: 'network' })
+    expect(isAmbiguousSubmitFailure(err)).toBe(true)
+  })
+
+  it('calls a 5xx on submit ambiguous too', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('Bad gateway', { status: 502 }))
+    const { submitGeneration, isAmbiguousSubmitFailure } = await import('../higgsfield-client')
+    const err = await submitGeneration('x/y', { prompt: 'hi' }).catch((e: unknown) => e)
+    expect(err).toMatchObject({ kind: 'server', status: 502 })
+    expect(isAmbiguousSubmitFailure(err)).toBe(true)
+  })
+
+  it('calls a failure before any byte was sent safe to retry', async () => {
+    fetchMock.mockRejectedValueOnce(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } }))
+    const { submitGeneration, isAmbiguousSubmitFailure } = await import('../higgsfield-client')
+    const err = await submitGeneration('x/y', { prompt: 'hi' }).catch((e: unknown) => e)
+    expect(err).toMatchObject({ kind: 'unreachable' })
+    expect(isAmbiguousSubmitFailure(err)).toBe(false)
+  })
+
+  it('tells an empty account (403 Insufficient credits) apart from a refused key', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'Insufficient credits' }), { status: 403 }))
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'Forbidden' }), { status: 403 }))
+    const { submitGeneration } = await import('../higgsfield-client')
+    await expect(submitGeneration('x/y', { prompt: 'hi' })).rejects.toMatchObject({ kind: 'credits', status: 403 })
+    await expect(submitGeneration('x/y', { prompt: 'hi' })).rejects.toMatchObject({ kind: 'auth', status: 403 })
+  })
+
+  it('treats an unlisted 4xx as a refusal, not a job that may have been accepted', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'Conflict' }), { status: 409 }))
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'Slow down' }), { status: 429 }))
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'Payment required' }), { status: 402 }))
+    const { submitGeneration, isAmbiguousSubmitFailure } = await import('../higgsfield-client')
+    const conflict = await submitGeneration('x/y', { prompt: 'hi' }).catch((e: unknown) => e)
+    expect(conflict).toMatchObject({ kind: 'server', status: 409 })
+    expect(isAmbiguousSubmitFailure(conflict)).toBe(false)
+    await expect(submitGeneration('x/y', { prompt: 'hi' })).rejects.toMatchObject({ kind: 'concurrency', status: 429 })
+    await expect(submitGeneration('x/y', { prompt: 'hi' })).rejects.toMatchObject({ kind: 'credits', status: 402 })
+  })
+
+  it('calls a 408 ambiguous: a gateway timed out after passing the job on', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('Request Timeout', { status: 408 }))
+    const { submitGeneration, isAmbiguousSubmitFailure } = await import('../higgsfield-client')
+    expect(isAmbiguousSubmitFailure(await submitGeneration('x/y', { prompt: 'hi' }).catch((e: unknown) => e))).toBe(true)
+  })
+
+  it('calls a success reply it cannot read ambiguous: Higgsfield may be running the job', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('<html>ok</html>', { status: 200 }))
+    const { submitGeneration, isAmbiguousSubmitFailure } = await import('../higgsfield-client')
+    const err = await submitGeneration('x/y', { prompt: 'hi' }).catch((e: unknown) => e)
+    expect(err).toMatchObject({ kind: 'unreadable' })
+    expect(isAmbiguousSubmitFailure(err)).toBe(true)
+  })
+
+  it('reports a missing key as configuration, never as a request that may have been sent', async () => {
+    process.env.HIGGSFIELD_API_KEY = ''
+    const { submitGeneration, isAmbiguousSubmitFailure } = await import('../higgsfield-client')
+    const err = await submitGeneration('x/y', { prompt: 'hi' }).catch((e: unknown) => e)
+    expect(err).toMatchObject({ kind: 'auth' })
+    expect(isAmbiguousSubmitFailure(err)).toBe(false)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('fails closed when the key is not an ID:SECRET pair', async () => {
     process.env.HIGGSFIELD_API_KEY = 'single-string-key'
     const { getGenerationStatus, isHiggsfieldConfigured } = await import('../higgsfield-client')

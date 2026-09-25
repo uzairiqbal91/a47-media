@@ -41,6 +41,7 @@ export function useStudio(viewerId: string) {
         if (before && before !== job.status && job.createdBy === viewerId) {
           if (job.status === 'ready') toast.success(`Your ${job.modelTitle} ${job.kind} is ready`, { description: job.prompt.slice(0, 80) })
           else if (job.status === 'failed') toast.error(`${job.modelTitle} could not finish`, { description: job.errorMessage ?? undefined })
+          else if (job.status === 'unconfirmed') toast.warning(`Higgsfield never confirmed your ${job.modelTitle} ${job.kind}`, { description: job.errorMessage ?? undefined })
         }
         knownStatusRef.current.set(job.id, job.status)
       }

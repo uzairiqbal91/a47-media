@@ -98,6 +98,8 @@ export function Composer({
   const refs = inputs.filter((i) => i.role === 'reference').length
   const estimate = model ? previewUsd(model, draft.options, inputs.map((i) => ({ assetId: i.asset.id, role: i.role }))) : 0
   const mineAtCap = overview ? overview.slots.mineActive >= overview.slots.perPersonMax : false
+  /** A hint, never a block: the balance is a running estimate an admin confirms by hand. */
+  const beyondBalance = overview?.balance ? estimate > overview.balance.estimatedUsd : false
   const lineFull = overview ? overview.slots.busy >= overview.slots.max : false
 
   useEffect(() => {
@@ -435,8 +437,8 @@ export function Composer({
             Estimated <strong className={cn('font-semibold', ui.ink)}>{model?.id.startsWith('catalogue:') ? 'at submit' : formatUsd(estimate)}</strong>
             {model?.id === 'seedance-2.5' ? ' list price' : ''}
           </span>
-          <span className={lineFull || mineAtCap ? 'text-[#A8721B]' : undefined}>
-            {mineAtCap ? `You have ${overview?.slots.mineActive} rendering · this one waits` : lineFull ? 'Line is full · this one waits' : 'Next in line: now'}
+          <span className={beyondBalance || lineFull || mineAtCap ? 'text-[#A8721B]' : undefined}>
+            {beyondBalance ? 'Higgsfield balance may not cover this' : mineAtCap ? `You have ${overview?.slots.mineActive} rendering · this one waits` : lineFull ? 'Line is full · this one waits' : 'Next in line: now'}
           </span>
         </div>
         {overview && !overview.configured ? <div className={cn('text-xs', ui.rust)}>Studio is not connected to Higgsfield yet. Ask Andre to add the API key pair.</div> : null}

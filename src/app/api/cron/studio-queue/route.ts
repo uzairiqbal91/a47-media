@@ -34,6 +34,6 @@ export async function GET(request: NextRequest) {
 
   const reconciled = await reconcileRendering(client)
   const drained = await drainQueue(client)
-  console.log('[studio-queue] pass', { ...reconciled, ...drained })
-  return NextResponse.json({ success: true, ...reconciled, ...drained })
+  console.log('[studio-queue] pass', { reconciled, drained })
+  return NextResponse.json({ success: true, reconciled, drained })
 }

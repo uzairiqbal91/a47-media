@@ -27,6 +27,7 @@ export function statusLine(job: StudioJobView): string {
   if (job.status === 'saving') return 'Saving to the team gallery'
   if (job.status === 'ready') return 'Ready'
   if (job.status === 'canceled') return 'Canceled'
+  if (job.status === 'unconfirmed') return 'Not confirmed by Higgsfield'
   return 'Could not finish'
 }
 

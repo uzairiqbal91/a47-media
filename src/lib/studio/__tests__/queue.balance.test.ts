@@ -1,30 +1,15 @@
 /**
  * ENG-728 — the running Higgsfield balance is the confirmed console figure minus every job that
- * was, or still may be, charged since that confirmation. The status set and the clock are the
- * whole contract: a job that failed drops out (Higgsfield refunds it), and a job created before
- * the confirmation is already inside the figure the admin typed.
+ * was, or still may be, charged since that confirmation. ENG-835 moved the sum into SQL
+ * (`studio_spent_since`: no 1000-row page limit, jobs counted from when they were sent); the SQL
+ * itself is checked against the staging database, this file pins how the app uses it.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { higgsfieldBalance, type StudioSettings } from '../queue'
 
-interface Query {
-  gte: [string, string] | null
-  in: [string, string[]] | null
-}
-
-function service(rows: { cost_estimate_usd: number | null }[], seen: Query) {
-  const chain = {
-    select: () => chain,
-    gte: (column: string, value: string) => {
-      seen.gte = [column, value]
-      return chain
-    },
-    in: async (column: string, values: string[]) => {
-      seen.in = [column, values]
-      return { data: rows }
-    },
-  }
-  return { from: () => chain } as never
+function service(result: { data: unknown; error: { message: string } | null }) {
+  const rpc = vi.fn(async () => result)
+  return { client: { rpc } as never, rpc }
 }
 
 const BASE: StudioSettings = {
@@ -32,28 +17,34 @@ const BASE: StudioSettings = {
   maxConcurrent: 20,
   higgsfieldBalanceUsd: 194.85,
   higgsfieldBalanceConfirmedAt: '2026-09-18T08:40:00.000Z',
+  submitPausedUntil: null,
   updatedAt: '',
 }
 
 describe('higgsfieldBalance', () => {
   it('is null until an admin has confirmed a figure, so the chip stays hidden', async () => {
-    const seen: Query = { gte: null, in: null }
-    expect(await higgsfieldBalance(service([], seen), { ...BASE, higgsfieldBalanceUsd: null })).toBeNull()
-    expect(await higgsfieldBalance(service([], seen), { ...BASE, higgsfieldBalanceConfirmedAt: null })).toBeNull()
-    expect(seen.gte).toBeNull()
+    const { client, rpc } = service({ data: 0, error: null })
+    expect(await higgsfieldBalance(client, { ...BASE, higgsfieldBalanceUsd: null })).toBeNull()
+    expect(await higgsfieldBalance(client, { ...BASE, higgsfieldBalanceConfirmedAt: null })).toBeNull()
+    expect(rpc).not.toHaveBeenCalled()
   })
 
-  it('subtracts only jobs created after the confirmation, in the statuses Higgsfield charges', async () => {
-    const seen: Query = { gte: null, in: null }
-    const balance = await higgsfieldBalance(service([{ cost_estimate_usd: 4.62 }, { cost_estimate_usd: 0.189 }, { cost_estimate_usd: null }], seen), BASE)
-    expect(seen.gte).toEqual(['created_at', '2026-09-18T08:40:00.000Z'])
-    expect(seen.in).toEqual(['status', ['waiting', 'rendering', 'saving', 'ready']])
+  it('subtracts the SQL total of charged jobs since the confirmation', async () => {
+    const { client, rpc } = service({ data: 4.809, error: null })
+    const balance = await higgsfieldBalance(client, BASE)
+    expect(rpc).toHaveBeenCalledWith('studio_spent_since', { p_since: '2026-09-18T08:40:00.000Z' })
     expect(balance).toEqual({ confirmedUsd: 194.85, confirmedAt: '2026-09-18T08:40:00.000Z', spentSinceUsd: 4.81, estimatedUsd: 190.04 })
   })
 
   it('goes negative rather than clamping — a negative figure is the signal to top up and re-confirm', async () => {
-    const seen: Query = { gte: null, in: null }
-    const balance = await higgsfieldBalance(service([{ cost_estimate_usd: 9.24 }], seen), { ...BASE, higgsfieldBalanceUsd: 1.36 })
+    const { client } = service({ data: 9.24, error: null })
+    const balance = await higgsfieldBalance(client, { ...BASE, higgsfieldBalanceUsd: 1.36 })
     expect(balance?.estimatedUsd).toBe(-7.88)
+  })
+
+  it('hides the chip rather than show the unspent figure when the total cannot be read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { client } = service({ data: null, error: { message: 'function studio_spent_since does not exist' } })
+    expect(await higgsfieldBalance(client, BASE)).toBeNull()
   })
 })

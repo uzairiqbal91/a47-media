@@ -137,9 +137,9 @@ export function Gallery({
             </div>
           ) : (
             <div className={cn('flex h-[160px] flex-col items-center justify-center gap-2 rounded-2xl text-center', ui.card)}>
-              {selected.status === 'failed' ? (
+              {selected.status === 'failed' || selected.status === 'unconfirmed' ? (
                 <>
-                  <div className="text-[14px] font-semibold">Could not finish</div>
+                  <div className="text-[14px] font-semibold">{selected.status === 'unconfirmed' ? 'Not confirmed by Higgsfield' : 'Could not finish'}</div>
                   <div className={cn('px-4 text-xs', ui.muted)}>{selected.errorMessage}</div>
                 </>
               ) : (
@@ -202,7 +202,7 @@ function GalleryCard({ job, selected, isMine, onClick }: { job: StudioJobView; s
         <div className={cn('flex h-full w-full flex-col items-center justify-center gap-1.5 rounded-[10px] border border-dashed', ui.line, 'bg-[#FFFDF9]')}>
           {active ? <Loader2 className="h-5 w-5 animate-spin text-[#B8451E]" /> : null}
           <span className={cn('px-3 text-center text-xs', ui.muted)}>
-            {active ? `${job.creatorName} · ${statusLine(job)}` : job.status === 'failed' ? 'Could not finish' : 'Canceled'}
+            {active ? `${job.creatorName} · ${statusLine(job)}` : statusLine(job)}
           </span>
         </div>
       )}

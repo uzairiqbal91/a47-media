@@ -99,8 +99,9 @@ function guessMime(url: string, headerType: string, kind: StudioKind): string {
   return IMAGE_MIME_BY_EXT[ext] ?? 'image/png'
 }
 
+/** Paths are fixed per job and output index, so a retried copy must overwrite what a failed one left. */
 async function uploadBytes(client: Service, path: string, bytes: Buffer, contentType: string): Promise<void> {
-  const { error } = await client.storage.from(STUDIO_BUCKET).upload(path, bytes, { contentType, upsert: false })
+  const { error } = await client.storage.from(STUDIO_BUCKET).upload(path, bytes, { contentType, upsert: true })
   if (error) throw new Error(`Could not store ${path}: ${error.message}`)
 }
 

@@ -3,11 +3,12 @@
 export type StudioKind = 'image' | 'video'
 
 /**
- * The status ladder. `waiting` → `rendering` → `saving` → `ready`; `failed` and `canceled` are
- * terminal. `saving` is the window between Higgsfield finishing and our copy landing in the
+ * The status ladder. `waiting` → `rendering` → `saving` → `ready`; `failed`, `canceled` and
+ * `unconfirmed` are terminal. `unconfirmed` means a paid submit Higgsfield never acknowledged: it
+ * may have run and been charged, so it is never re-sent, and a late webhook can still adopt it. `saving` is the window between Higgsfield finishing and our copy landing in the
  * bucket — a job is never `ready` on a Higgsfield URL alone, because that URL dies in ~7 days.
  */
-export type StudioStatus = 'waiting' | 'rendering' | 'saving' | 'ready' | 'failed' | 'canceled'
+export type StudioStatus = 'waiting' | 'rendering' | 'saving' | 'ready' | 'failed' | 'canceled' | 'unconfirmed'
 
 export const ACTIVE_STATUSES: readonly StudioStatus[] = ['waiting', 'rendering', 'saving']
 export const RENDERING_STATUSES: readonly StudioStatus[] = ['rendering', 'saving']

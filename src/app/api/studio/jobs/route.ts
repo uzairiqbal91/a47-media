@@ -15,7 +15,8 @@ import { getJob, listJobs } from '@/lib/studio/views'
 import type { StudioInput, StudioKind } from '@/lib/studio/types'
 import type { Json } from '@/types/database'
 
-export const maxDuration = 60
+// Room for a started paid submit to finish and record its request id; new rows stop at 20 s.
+export const maxDuration = 300
 
 export async function GET(req: NextRequest) {
   const { actor, error } = await requireStudioStaff()
@@ -150,7 +151,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    await drainQueue(actor.service)
+    await drainQueue(actor.service, { claimBudgetMs: 20_000 })
   } catch (err) {
     console.error('[studio] drain after insert failed', err)
   }

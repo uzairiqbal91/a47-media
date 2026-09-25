@@ -8,13 +8,16 @@
  * Higgsfield wants a 2xx within ten seconds and retries for two hours otherwise. Copying a video
  * into our bucket can take longer than that, so the response goes out first and the completion
  * runs in `after()`. The one-minute poll covers a callback that never arrives or a copy that fails.
+ *
+ * A callback is also the only proof that a job Studio could not confirm really ran (a submit that
+ * timed out or 5xx'd, or one escalated to `unconfirmed`), so it adopts that row before finishing it.
  */
 
 import { timingSafeEqual } from 'crypto'
 import { NextRequest, NextResponse, after } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { parseStatusPayload } from '@/lib/studio/higgsfield-client'
-import { drainQueue, finishJob } from '@/lib/studio/queue'
+import { adoptCallback, drainQueue, finishJob } from '@/lib/studio/queue'
 
 function safeCompare(a: string, b: string): boolean {
   if (a.length !== b.length) return false
@@ -54,10 +57,8 @@ export async function POST(req: NextRequest) {
   }
 
   const envelope = body as { request_id?: unknown; status: string; error?: unknown; payload?: unknown }
-  if (row.higgsfield_request_id && typeof envelope.request_id === 'string' && envelope.request_id !== row.higgsfield_request_id) {
-    return NextResponse.json({ received: true, ignored: true })
-  }
-  if (row.status !== 'rendering') {
+  const requestId = typeof envelope.request_id === 'string' ? envelope.request_id : null
+  if (!(await adoptCallback(service, row, requestId))) {
     return NextResponse.json({ received: true, ignored: true })
   }
 
@@ -69,7 +70,7 @@ export async function POST(req: NextRequest) {
 
   after(async () => {
     try {
-      const outcome = await finishJob(service, row, status, 'webhook')
+      const outcome = await finishJob(service, { ...row, status: 'rendering' }, status, 'webhook')
       console.log('[higgsfield-webhook] finished', { jobId, status: status.status, outcome })
       await drainQueue(service)
     } catch (err) {
