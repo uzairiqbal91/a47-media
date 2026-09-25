@@ -31,7 +31,31 @@ vi.mock('@/lib/ingest/apify', () => ({
 }))
 
 import { extractLinks } from '../links'
-import { parseProductJsonLd, readLink } from '../link-reader'
+import { parseProductJsonLd, proxyCountryFor, readLink } from '../link-reader'
+
+describe('proxyCountryFor', () => {
+  it('takes the shopper’s country from the link', () => {
+    expect(proxyCountryFor('https://www.spinneys.com/en-ae/catalogue/x/')).toBe('AE')
+    expect(proxyCountryFor('https://shop.example.ae/p/1')).toBe('AE')
+    expect(proxyCountryFor('https://www.next.co.uk/style/1')).toBe('GB')
+    expect(proxyCountryFor('https://www.allbirds.com/products/x')).toBeNull()
+    expect(proxyCountryFor('https://brand.io/p')).toBeNull()
+  })
+
+  it('finds the country in a country-first path, and never sends a code that is not a country', () => {
+    expect(proxyCountryFor('https://www.apple.com/ae-ar/shop/buy-iphone')).toBe('AE')
+    expect(proxyCountryFor('https://shop.example.com/ca-fr/p/1')).toBe('CA')
+    expect(proxyCountryFor('https://shop.example.com/fr-ca/p/1')).toBe('CA')
+    expect(proxyCountryFor('https://shop.example.com/en-uk/p/1')).toBe('GB')
+    expect(proxyCountryFor('https://shop.example.com/en-eu/p/1')).toBeNull()
+    expect(proxyCountryFor('https://shop.example.eu/p/1')).toBeNull()
+  })
+
+  it('does not read a vanity domain as a country', () => {
+    expect(proxyCountryFor('https://bit.ly/xyz')).toBeNull()
+    expect(proxyCountryFor('https://shop.gg/p')).toBeNull()
+  })
+})
 
 function html(body: string, status = 200, type = 'text/html; charset=utf-8') {
   return new Response(body, { status, headers: { 'content-type': type } })
@@ -71,6 +95,8 @@ describe('readLink', () => {
     for (const fn of Object.values(deps)) fn.mockReset()
     deps.fetchYouTubeVideoInfo.mockResolvedValue({ title: 'Unboxing', durationSeconds: 60 })
     deps.hasApifyToken.mockReturnValue(true)
+    // Unless a test says otherwise, the residential fallback does not get through either.
+    deps.runActorBounded.mockResolvedValue({ status: 'FAILED', datasetId: null, costUsd: null, runId: 'none' })
   })
 
   it('takes a shop page’s product photo and facts', async () => {
@@ -146,9 +172,114 @@ describe('readLink', () => {
     expect(read).toMatchObject({ ok: true, imageUrls: ['https://brand.example/hero.jpg'], facts: { title: 'Spring lookbook' } })
   })
 
+  it('reads a page that refuses servers through a shopper’s connection in its own country (Spinneys)', async () => {
+    deps.safeFetch.mockResolvedValue(html('<h1>403 Forbidden</h1>', 403))
+    deps.runActorBounded.mockResolvedValue({ status: 'SUCCEEDED', datasetId: 'ds2', costUsd: 0.003, runId: 'r2' })
+    deps.listItems.mockResolvedValue({
+      items: [
+        {
+          crawl: { httpStatusCode: 200 },
+          metadata: { redirectedUrl: 'https://www.spinneys.com/en-ae/catalogue/spinneysfood-barbecue-sauce-480g_46269/' },
+          html: `<title>Spinneysfood Barbecue Sauce 480g - Spinneys United Arab Emirates</title>
+<div itemscope itemtype="https://schema.org/Product" class="microdata">
+<meta itemprop="name" content="Spinneysfood Barbecue Sauce 480g">
+<meta itemprop="image" content="https://cdn.example/cache/small.jpg">
+<div itemprop="offers" itemscope itemtype="https://schema.org/Offer"><meta itemprop="name" content="AED 12.50"></div>
+</div>
+<img class="lazy" alt="Spinneysfood Barbecue Sauce 480g" src="https://cdn.example/lazy-load-placeholder.svg" data-src="https://cdn.example/products/29573233.jpg">`,
+        },
+      ],
+    })
+    const read = await readLink('https://www.spinneys.com/en-ae/catalogue/spinneysfood-barbecue-sauce-480g_46269/?srsltid=abc')
+    expect(deps.runActorBounded).toHaveBeenCalledWith(
+      'apify/rag-web-browser',
+      expect.objectContaining({ proxyConfiguration: expect.objectContaining({ apifyProxyGroups: ['RESIDENTIAL'], apifyProxyCountry: 'AE' }) }),
+      expect.objectContaining({ maxChargeUsd: 0.05 }),
+    )
+    expect(read).toMatchObject({
+      ok: true,
+      imageUrls: ['https://cdn.example/products/29573233.jpg', 'https://cdn.example/cache/small.jpg'],
+      facts: { title: 'Spinneysfood Barbecue Sauce 480g' },
+    })
+  })
+
+  it('reads the page a short link landed on, in that page’s country', async () => {
+    deps.safeFetch.mockImplementation(async (_url: string, _init: unknown, opts: { onFinalUrl?: (u: string) => void }) => {
+      opts.onFinalUrl?.('https://www.spinneys.com/en-ae/catalogue/sauce_1/')
+      return html('<h1>403 Forbidden</h1>', 403)
+    })
+    await readLink('https://bit.ly/sauce')
+    expect(deps.runActorBounded).toHaveBeenCalledWith(
+      'apify/rag-web-browser',
+      expect.objectContaining({ query: 'https://www.spinneys.com/en-ae/catalogue/sauce_1/', proxyConfiguration: expect.objectContaining({ apifyProxyCountry: 'AE' }) }),
+      expect.anything(),
+    )
+  })
+
+  it('says a page the shopper’s connection finds gone is gone, not blocked', async () => {
+    deps.safeFetch.mockResolvedValue(html('no', 403))
+    deps.runActorBounded.mockResolvedValue({ status: 'SUCCEEDED', datasetId: 'ds2', costUsd: 0.004, runId: 'r2' })
+    deps.listItems.mockResolvedValue({ items: [{ crawl: { httpStatusCode: 404 }, html: '<h1>Not found</h1>' }] })
+    expect(await readLink('https://shop.example/removed')).toMatchObject({ ok: false, reason: 'not_found' })
+  })
+
+  it.each([
+    ['a proxied read that may still settle', () => deps.runActorBounded.mockResolvedValue({ status: 'TIMED-OUT', datasetId: null, costUsd: null, runId: 'r3', indeterminate: true })],
+    ['a proxied read whose result cannot be fetched', () => {
+      deps.runActorBounded.mockResolvedValue({ status: 'SUCCEEDED', datasetId: 'ds3', costUsd: 0.004, runId: 'r3' })
+      deps.listItems.mockRejectedValue(new Error('socket hang up'))
+    }],
+  ])('stops on %s, without inviting a second paid read', async (_label, arrange) => {
+    deps.safeFetch.mockResolvedValue(html('no', 403))
+    arrange()
+    const read = await readLink('https://shop.example/thing')
+    expect(read).toMatchObject({ ok: false, reason: 'unfinished' })
+    expect(read.ok ? '' : read.message).not.toMatch(/try again/i)
+  })
+
+  it('does not pay for a shopper’s connection to get past a login wall', async () => {
+    deps.safeFetch.mockResolvedValue(html('sign in', 401))
+    expect(await readLink('https://shop.example/account/orders')).toMatchObject({ ok: false, reason: 'blocked' })
+    expect(deps.runActorBounded).not.toHaveBeenCalled()
+  })
+
+  it('does not take a contact form’s reCAPTCHA for a robot check', async () => {
+    deps.safeFetch.mockResolvedValue(html('<html><title>Contact us</title><script src="https://www.google.com/recaptcha/api.js"></script></html>'))
+    expect(await readLink('https://shop.example/contact')).toMatchObject({ ok: false, reason: 'no_image' })
+    expect(deps.runActorBounded).not.toHaveBeenCalled()
+  })
+
+  it('reads the product’s own microdata name and photo, not a breadcrumb’s or a lazy-load spinner', async () => {
+    deps.safeFetch.mockResolvedValue(
+      html(`<meta property="og:title" content="Linen Shirt | Shop"><meta property="og:image" content="https://shop.example/og.jpg">
+<ol itemscope itemtype="https://schema.org/BreadcrumbList"><li itemprop="itemListElement" itemscope itemtype="https://schema.org/ListItem"><span itemprop="name">Home</span></li></ol>
+<div itemscope itemtype="https://schema.org/Product">
+<div itemprop="brand" itemscope itemtype="https://schema.org/Brand"><span itemprop="name">Maison</span></div>
+<h1 itemprop="name">Linen Shirt</h1>
+<img itemprop="image" src="/static/loader.gif" data-src="/media/linen-shirt.jpg">
+</div>`),
+    )
+    expect(await readLink('https://shop.example/linen-shirt')).toMatchObject({
+      ok: true,
+      imageUrls: ['https://shop.example/media/linen-shirt.jpg', 'https://shop.example/og.jpg'],
+      facts: { title: 'Linen Shirt' },
+    })
+  })
+
+  it('takes no product photo from a list of products (a retired product’s category page)', async () => {
+    const tile = (n: number) => `<div itemscope itemtype="https://schema.org/Product"><span itemprop="name">Tee ${n}</span><meta itemprop="image" content="https://shop.example/tee-${n}.jpg"></div>`
+    deps.safeFetch.mockResolvedValue(html(`<title>Tees</title>${tile(1)}${tile(2)}`))
+    expect(await readLink('https://shop.example/products/old-tee')).toMatchObject({ ok: false, reason: 'no_image' })
+  })
+
+  it('does not count an inline data: picture as the item', async () => {
+    deps.safeFetch.mockResolvedValue(html('<title>Linen Shirt - Shop</title><img alt="Linen Shirt" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">'))
+    expect(await readLink('https://shop.example/linen-shirt')).toMatchObject({ ok: false, reason: 'no_image' })
+  })
+
   it.each([
     ['a missing page', html('gone', 404), 'not_found'],
-    ['a refusal', html('no', 403), 'blocked'],
+    ['a refusal the fallback cannot get past either', html('no', 403), 'blocked'],
     ['a robot check with no picture', html('<html><title>Robot Check</title>Enter the characters you see below</html>'), 'blocked'],
     ['a page with no picture at all', html('<html><title>Terms</title></html>'), 'no_image'],
   ])('refuses with a reason for %s', async (_label, response, reason) => {
@@ -193,7 +324,7 @@ describe('readLink', () => {
   it('says an unfinished Amazon read stopped, without inviting a retry on top of a run that may still settle', async () => {
     deps.runActorBounded.mockResolvedValue({ status: 'TIMED-OUT', datasetId: null, costUsd: null, runId: 'r1', indeterminate: true })
     const read = await readLink('https://www.amazon.co.uk/dp/B0TEST1234')
-    expect(read).toMatchObject({ ok: false, reason: 'unfinished', message: expect.stringContaining('Amazon didn’t finish') })
+    expect(read).toMatchObject({ ok: false, reason: 'unfinished', message: expect.stringContaining('didn’t finish reading that Amazon page') })
     expect(read.ok ? '' : read.message).not.toMatch(/try again/i)
   })
 

@@ -50,6 +50,16 @@ const MAX_PAGE_BYTES = 2_000_000
 const AMAZON_ACTOR = 'junglee/amazon-crawler'
 /** About $0.005 a product; the cap covers the actor's start fee and one result with room. */
 const AMAZON_MAX_CHARGE_USD = 0.05
+/** Fetches one page through Apify Proxy; limited permissions, priced per page (about $0.004 measured). */
+const BLOCKED_PAGE_ACTOR = 'apify/rag-web-browser'
+const BLOCKED_PAGE_MAX_CHARGE_USD = 0.05
+/**
+ * Answers that mean "not for you", not "not here": worth one read from a shopper's connection.
+ * Not 401: a login wall refuses a shopper too.
+ */
+const BLOCKING_STATUSES = new Set([403, 429, 451, 503])
+/** A robot check, not a page. Not a reCAPTCHA script, which any contact form loads. */
+const ROBOT_CHECK = /(?<!re)captcha|robot check|automated access|are you a (human|robot)|verify you are (a )?human/i
 
 /** Formats the byte check accepts. An `.avif` link is read as a page and refused with its reason. */
 const IMAGE_PATH = /\.(jpe?g|png|webp|gif)(\?|#|$)/i
@@ -66,7 +76,7 @@ function failure(reason: LinkFailure, site: string, platform?: string): LinkRead
     not_found: `That ${site} page doesn’t open (it may have been removed). Check the link, or take it out and upload a screenshot instead.`,
     no_image: `Studio opened the ${site} page but found no picture of the item on it. ${instead}`,
     unreadable: `Studio couldn’t read that ${platform ?? site} link — it may be private, removed, or slow to answer. Try again, or take the link out and upload a screenshot instead.`,
-    unfinished: `${platform ?? site} didn’t finish reading that page in time, so Studio stopped rather than guess. ${instead}`,
+    unfinished: `Studio didn’t finish reading that ${platform ?? site} page in time, so it stopped rather than guess. ${instead}`,
   }
   return { ok: false, reason, message: messages[reason] }
 }
@@ -151,17 +161,129 @@ export function parseProductJsonLd(html: string): ProductData | null {
  * backtracked for minutes on a one-line page and read across tags into a neighbour's content.
  * An empty value counts as absent, so the next source is tried.
  */
-function pageMeta(html: string): { title: string | null; description: string | null } {
+function pageMeta(html: string): { title: string | null; description: string | null; itemImages: string[]; namedImages: string[] } {
   const $ = cheerio.load(html)
   const content = (selector: string): string | null => $(selector).first().attr('content')?.trim() || null
+  const title = content('meta[property="og:title"]') ?? content('meta[name="twitter:title"]') ?? ($('title').first().text().trim() || null)
+  const item = productMicrodata($)
+  // Shops without JSON-LD often mark the product up as microdata, and lazy-load its photo in an
+  // <img> whose alt is the product's name (Spinneys does both).
+  const name = (item.name ?? title?.split(/ [-|–] /)[0] ?? '').trim()
+  const named = name ? $('img').toArray().filter((el) => ($(el).attr('alt') ?? '').trim().toLowerCase() === name.toLowerCase()) : []
+  const namedImages = named.map((el) => imageSource((n) => $(el).attr(n))).filter((src): src is string => src !== null)
   return {
-    title: content('meta[property="og:title"]') ?? content('meta[name="twitter:title"]') ?? ($('title').first().text().trim() || null),
+    // A photo named after the item confirms the name without the shop's " - Site Name" suffix.
+    title: item.name ?? (namedImages.length > 0 ? name : title),
     description: content('meta[property="og:description"]') ?? content('meta[name="description"]'),
+    itemImages: item.images,
+    namedImages,
   }
 }
 
-/** A product photo that is really "no photo": a shop's grey placeholder or default picture. */
-const PLACEHOLDER_IMAGE = /(placeholder|no[-_]?image|noimage|default[-_]?(product|image)|image[-_]?coming)/i
+/**
+ * The name and photos of a page's one schema.org Product in microdata, read from its own
+ * properties only: not a breadcrumb's, brand's or review's name nested inside it. A page with
+ * several Products is a list (a category page a retired product redirected to), so it has none.
+ */
+function productMicrodata($: cheerio.CheerioAPI): { name: string | null; images: string[] } {
+  const products = $('[itemscope][itemtype]').filter((_, el) => /schema\.org\/Product(Group)?(\s|$)/i.test($(el).attr('itemtype') ?? ''))
+  if (products.length !== 1) return { name: null, images: [] }
+  const product = products.first()
+  const own = (prop: string) => product.find(`[itemprop~="${prop}"]`).filter((_, el) => $(el).parent().closest('[itemscope]').is(product))
+  const nameEl = own('name').first()
+  const name = (nameEl.attr('content') ?? nameEl.text()).trim() || null
+  const images = own('image')
+    .toArray()
+    .map((el) => (el.tagName === 'img' ? imageSource((n) => $(el).attr(n)) : ($(el).attr('content') ?? $(el).attr('href') ?? '').trim() || null))
+    .filter((src): src is string => src !== null)
+  return { name, images }
+}
+
+/** A lazy-loaded <img>'s real photo: its data-src, not the spinner in its src. Never a vector icon. */
+function imageSource(attr: (name: string) => string | undefined): string | null {
+  const src = ['data-src', 'data-original', 'src'].map((name) => attr(name)?.trim()).find((s) => !!s)
+  return src && !/\.svg(\?|$)/i.test(src) ? src : null
+}
+
+/** Languages a `/xx-yy/` locale path names, so the other half is the country. */
+const LOCALE_LANGUAGES = new Set(['en', 'ar', 'fr', 'de', 'es', 'it', 'pt', 'nl', 'ru', 'zh', 'ja', 'ko', 'tr', 'pl', 'sv', 'da', 'fi', 'nb', 'cs', 'el', 'he', 'hi', 'ur', 'fa', 'ro', 'hu', 'th', 'vi'])
+/** Country domains sold as vanity names (bit.ly, notion.so): they say nothing about the shop's country. */
+const VANITY_TLDS = new Set(['io', 'co', 'ai', 'me', 'tv', 'gg', 'to', 'fm', 'gl', 'sh', 'cc', 'ly', 'so', 'ws', 'la', 'im', 'ac', 'gd', 'nu', 'tk'])
+/** Regions that are not countries: the proxy has no IPs "in" them. */
+const NOT_COUNTRIES = new Set(['EU', 'EZ', 'UN', 'ZZ', 'QO'])
+const REGION_NAMES = new Intl.DisplayNames(['en'], { type: 'region', fallback: 'none' })
+
+function countryCode(code: string): string | null {
+  const upper = code.toLowerCase() === 'uk' ? 'GB' : code.toUpperCase()
+  return /^[A-Z]{2}$/.test(upper) && !NOT_COUNTRIES.has(upper) && REGION_NAMES.of(upper) ? upper : null
+}
+
+/**
+ * Country for a proxied read, from the page's address: a locale path (`/en-ae/`, or Apple's
+ * country-first `/ae-ar/`) or a country domain like `.ae`. Null lets the proxy pick any country.
+ */
+export function proxyCountryFor(url: string): string | null {
+  try {
+    const u = new URL(url)
+    const locale = u.pathname.match(/^\/([a-z]{2})[-_]([a-z]{2})(?:\/|$)/i)
+    if (locale) {
+      const [first, second] = [locale[1].toLowerCase(), locale[2].toLowerCase()]
+      const country = countryCode(LOCALE_LANGUAGES.has(first) || !LOCALE_LANGUAGES.has(second) ? second : first)
+      if (country) return country
+    }
+    const tld = u.hostname.split('.').pop()?.toLowerCase() ?? ''
+    return VANITY_TLDS.has(tld) ? null : countryCode(tld)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * A page that refuses a server (a firewall, a country block, a robot check) read once more through
+ * Apify's RAG Web Browser on a residential connection in the page's own country. `pageUrl` is where
+ * the refusal came from, after any short-link redirect. `refused` is the answer when that read
+ * gets no further.
+ */
+async function readThroughProxy(pageUrl: string, url: string, site: string, refused: LinkRead): Promise<LinkRead> {
+  if (!hasApifyToken()) return refused
+  const country = proxyCountryFor(pageUrl)
+  let item: { html?: unknown; crawl?: { httpStatusCode?: unknown }; metadata?: { redirectedUrl?: unknown } }
+  try {
+    const run = await runActorBounded(
+      BLOCKED_PAGE_ACTOR,
+      {
+        query: pageUrl,
+        outputFormats: ['html'],
+        // Keep scripts and meta: the product data lives there.
+        removeElementsCssSelector: '',
+        htmlTransformer: 'none',
+        requestTimeoutSecs: 40,
+        maxRequestRetries: 1,
+        proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], ...(country ? { apifyProxyCountry: country } : {}) },
+      },
+      { timeoutSecs: 90, waitMs: 85_000, maxChargeUsd: BLOCKED_PAGE_MAX_CHARGE_USD },
+    )
+    if (run.status !== 'SUCCEEDED' || !run.datasetId) {
+      console.error('[studio] proxied page read did not finish', { runId: run.runId, status: run.status, indeterminate: run.indeterminate ?? false })
+      // A run that may still settle is not a refusal; saying so would invite a second paid read.
+      return run.indeterminate ? failure('unfinished', site) : refused
+    }
+    const { items } = await apifyClient().dataset(run.datasetId).listItems({ limit: 1 })
+    item = (items[0] ?? {}) as typeof item
+  } catch (err) {
+    // The run may have started (and been charged) before this: stop, never "try again".
+    console.error('[studio] proxied page read failed', { url: pageUrl, error: err instanceof Error ? err.message : String(err) })
+    return failure('unfinished', site)
+  }
+  const status = item.crawl?.httpStatusCode
+  if (status === 404 || status === 410) return failure('not_found', site)
+  if (typeof item.html !== 'string' || !item.html || status !== 200) return refused
+  const finalUrl = typeof item.metadata?.redirectedUrl === 'string' ? item.metadata.redirectedUrl : pageUrl
+  return parsePage(item.html.slice(0, MAX_PAGE_BYTES), finalUrl, url, site)
+}
+
+/** A product photo that is really "no photo": a shop's grey placeholder, default picture or lazy-load spinner. */
+const PLACEHOLDER_IMAGE = /(placeholder|no[-_]?image|noimage|default[-_]?(product|image)|image[-_]?coming|lazy[-_]?load|^(blank|spacer|loader|loading|transparent|pixel)\.(gif|png)$)/i
 
 function isPlaceholderImage(url: string): boolean {
   try {
@@ -203,7 +325,9 @@ export function fullSizeImage(url: URL): string {
 
 function absoluteImage(raw: string, base: string): string | null {
   try {
-    return fullSizeImage(new URL(raw.trim(), base))
+    const url = new URL(raw.trim(), base)
+    // An inline `data:` picture is a page's filler, not a photo the item can be saved from.
+    return url.protocol === 'https:' || url.protocol === 'http:' ? fullSizeImage(url) : null
   } catch {
     return null
   }
@@ -223,7 +347,12 @@ async function readWebPage(url: string, site: string): Promise<LinkRead> {
     return failure('unreadable', site)
   }
   if (res.status === 404 || res.status === 410) return failure('not_found', site)
-  if (!res.ok) return failure('blocked', site)
+  if (!res.ok) {
+    void res.body?.cancel().catch(() => {})
+    // Refused, not missing: many shops block servers or other countries but not a shopper there.
+    const refused = failure('blocked', site)
+    return BLOCKING_STATUSES.has(res.status) ? readThroughProxy(finalUrl, url, site, refused) : refused
+  }
 
   const type = (res.headers.get('content-type') ?? '').toLowerCase()
   if (type.startsWith('image/')) {
@@ -242,19 +371,28 @@ async function readWebPage(url: string, site: string): Promise<LinkRead> {
     // The page timer ran out while the body was still arriving.
     return failure('unreadable', site)
   }
+  const read = parsePage(html, finalUrl, url, site)
+  if (read.ok || read.reason !== 'blocked') return read
+  // A robot check served as a 200: the same residential fallback as a refusal.
+  return readThroughProxy(finalUrl, url, site, read)
+}
+
+/** The item's picture and facts from a page's HTML, however it was fetched. */
+function parsePage(html: string, finalUrl: string, url: string, site: string): LinkRead {
   const product = parseProductJsonLd(html)
+  const meta = pageMeta(html)
   const ogImage = parseOgImage(html, finalUrl)
   // A shop's share image is often its logo (a retired product redirects to a category page whose
   // only picture is the logo), so the logo filter applies to the share image only: a product's own
   // photos may well be of a "Logo Tee". A product's placeholder picture is still not the item.
-  const images = [
-    ...(product?.images ?? []).map((u) => absoluteImage(u, finalUrl)).filter((u) => u !== null && !isPlaceholderImage(u)),
-    ...(ogImage && !looksLikeLogoUrl(ogImage) ? [absoluteImage(ogImage, finalUrl)] : []),
-  ].filter((u): u is string => u !== null)
+  const productImages = [...(product?.images ?? []), ...meta.namedImages, ...meta.itemImages]
+    .map((u) => absoluteImage(u, finalUrl))
+    .filter((u): u is string => u !== null && !isPlaceholderImage(u))
+  const shareImage = ogImage && !looksLikeLogoUrl(ogImage) ? absoluteImage(ogImage, finalUrl) : null
+  const images = [...productImages, ...(shareImage ? [shareImage] : [])]
   if (images.length === 0) {
-    return /captcha|robot check|automated access|are you a human|verify you are human/i.test(html.slice(0, 50_000)) ? failure('blocked', site) : failure('no_image', site)
+    return ROBOT_CHECK.test(html.slice(0, 50_000)) ? failure('blocked', site) : failure('no_image', site)
   }
-  const meta = pageMeta(html)
   const title = product?.name ?? clip(meta.title, 160)
   const details = product?.details.length ? product.details : [clip(meta.description, 240)].filter((d): d is string => !!d).map((d) => `Description: ${d}`)
   return { ok: true, imageUrls: [...new Set(images)], facts: { url, site, title, details } }
