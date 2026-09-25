@@ -37,6 +37,12 @@ export const CLIP_MAX_BYTES: Record<ClipKind, number> = { video: 50 * MB, audio:
 export const CLIP_MAX_SECONDS = 30
 export const CLIP_MIN_SECONDS = 1
 
+/** The file picker's `accept` list for one kind of clip, from the same table the server checks. */
+export function clipAcceptTypes(kind: ClipKind): string {
+  const entries = Object.entries(CLIP_TYPES).filter(([, t]) => t.kind === kind)
+  return [...entries.map(([mime]) => mime), ...new Set(entries.map(([, t]) => `.${t.ext}`))].join(',')
+}
+
 export function clipUploadType(contentType: unknown): { kind: ClipKind; ext: string } | null {
   if (typeof contentType !== 'string') return null
   return CLIP_TYPES[contentType.split(';')[0].trim().toLowerCase()] ?? null

@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { ffmpegBinaryPath } from '@/lib/clip-reel/compose-seventy-thirty'
-import { clipContentType, clipUploadType, incomingClipPath, parseIncomingClipPath } from '../clips'
+import { clipContentType, clipUploadType, incomingClipPath, parseIncomingClipPath, clipAcceptTypes } from '../clips'
 import { convertClip, sniffClip, sweepIncomingClips } from '../storage'
 
 const USER = '11111111-2222-3333-4444-555555555555'
@@ -158,5 +158,14 @@ describe('sweepIncomingClips', () => {
     const client = { storage: { from: () => bucket } } as unknown as Parameters<typeof sweepIncomingClips>[0]
     expect(await sweepIncomingClips(client, now)).toBe(1)
     expect(removed).toEqual([[`incoming/${USER}/${ID}.mov`]])
+  })
+})
+
+describe('clipAcceptTypes (ENG-834)', () => {
+  it('lists every type the server takes for a kind, and its extensions, for the file picker', () => {
+    const audio = clipAcceptTypes('audio').split(',')
+    expect(audio).toEqual(expect.arrayContaining(['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/wave', 'audio/x-m4a', '.mp3', '.wav', '.m4a']))
+    expect(audio.some((t) => t.startsWith('video/'))).toBe(false)
+    expect(clipAcceptTypes('video').split(',')).toEqual(expect.arrayContaining(['video/mp4', 'video/quicktime', 'video/webm', '.mov', '.mp4']))
   })
 })

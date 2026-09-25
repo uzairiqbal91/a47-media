@@ -256,7 +256,7 @@ export async function convertClip(
   if (opts.bytes > CLIP_MAX_BYTES[kind]) {
     throw new ClipRefused(`That ${noun} is ${Math.round(opts.bytes / MB)} MB. ${kind === 'video' ? 'Clips' : 'Sound clips'} can be up to ${CLIP_MAX_BYTES[kind] / MB} MB.`, 413)
   }
-  const tooLong = (seconds: number) => new ClipRefused(`That ${noun} is ${Math.round(seconds)} s long. Seedance uses up to ${CLIP_MAX_SECONDS} s, so trim it and add it again.`)
+  const tooLong = (seconds: number) => new ClipRefused(`That ${noun} is ${Math.round(seconds)} s long. Studio takes clips of up to ${CLIP_MAX_SECONDS} s, so trim it and add it again.`)
   if (probed.durationSeconds !== null && probed.durationSeconds > CLIP_MAX_SECONDS + 0.5) throw tooLong(probed.durationSeconds)
 
   const binary = ffmpegBinaryPath()
@@ -282,7 +282,7 @@ export async function convertClip(
   if (converted.durationSeconds === null || (kind === 'video' && !converted.videoCodec)) {
     throw new Error('the converted clip could not be read back')
   }
-  if (converted.durationSeconds < CLIP_MIN_SECONDS) throw new ClipRefused(`That ${noun} is too short. Seedance needs at least ${CLIP_MIN_SECONDS} s.`)
+  if (converted.durationSeconds < CLIP_MIN_SECONDS) throw new ClipRefused(`That ${noun} is too short. Studio needs at least ${CLIP_MIN_SECONDS} s.`)
   if (converted.durationSeconds > CLIP_MAX_SECONDS + 0.5) throw tooLong(converted.durationSeconds)
   return {
     kind,

@@ -3,8 +3,22 @@
  * writes for pictures Generate would refuse, and never refuses pictures Generate would take.
  */
 import { describe, expect, it } from 'vitest'
-import { checkInputAssets, parseStudioInputs, pointLinksAtPictures, referenceVideoSeconds, resolveRequestedModel, sourceClip, type InputAsset } from '../inputs'
-import { GROK_IMAGINE_20, KLING_30, SEEDANCE_25 } from '../models'
+import {
+  checkInputAssets,
+  parseStudioInputs,
+  pointLinksAtPictures,
+  referenceVideoSeconds,
+  resolveRequestedModel,
+  sourceClip,
+  type InputAsset,
+  jobMedia,
+} from '../inputs'
+import {
+  GROK_IMAGINE_20,
+  KLING_30,
+  SEEDANCE_25,
+  GROK_VIDEO_15,
+} from '../models'
 
 const START = { assetId: '11111111-1111-1111-1111-111111111111', role: 'start' }
 
@@ -180,5 +194,39 @@ describe('pointLinksAtPictures (ENG-829)', () => {
 
   it('leaves a prompt with no links alone', () => {
     expect(pointLinksAtPictures('a purple apple', GROK_IMAGINE_20, [], links)).toEqual({ prompt: 'a purple apple', error: null })
+  })
+})
+
+describe('Grok Imagine Video inputs (ENG-834)', () => {
+  const ids = Array.from({ length: 10 }, (_, i) => `${String(i).padStart(8, '0')}-1111-0000-0000-000000000000`)
+  const ref = (i: number) => ({ assetId: ids[i], role: 'reference' as const })
+  const picture: InputAsset = { kind: 'image', durationSeconds: null }
+  const map = new Map<string, InputAsset>([
+    ...ids.slice(0, 8).map((id) => [id, picture] as [string, InputAsset]),
+    [ids[8], { kind: 'audio', durationSeconds: 6 }],
+    [ids[9], { kind: 'video', durationSeconds: 5 }],
+  ])
+
+  it('takes up to 7 pictures and one sound clip, and no video clips', () => {
+    const seven = [0, 1, 2, 3, 4, 5, 6].map(ref)
+    expect(checkInputAssets([...seven, ref(8)], GROK_VIDEO_15, map)).toBeNull()
+    expect(checkInputAssets([...seven, ref(7)], GROK_VIDEO_15, map)).toBe('Grok Imagine Video takes up to 7 reference pictures.')
+    expect(checkInputAssets([ref(9)], GROK_VIDEO_15, map)).toBe('Grok Imagine Video does not take video clips.')
+  })
+
+  it('says "1 sound clip", never "1 sound clips"', () => {
+    const second = new Map(map)
+    second.set(ids[7], { kind: 'audio', durationSeconds: 4 })
+    expect(checkInputAssets([ref(8), ref(7)], GROK_VIDEO_15, second)).toBe('Grok Imagine Video takes up to 1 sound clip.')
+    const nine = Array.from({ length: 9 }, (_, i) => ({ assetId: `${String(i).padStart(8, '0')}-2222-0000-0000-000000000000`, role: 'reference' }))
+    expect(parseStudioInputs(nine, GROK_VIDEO_15).error).toBe('Grok Imagine Video takes up to 7 pictures and 1 sound clip.')
+  })
+
+  it('keeps a start picture and references apart, a sound clip included', () => {
+    expect(parseStudioInputs([START, ref(8)], GROK_VIDEO_15).error).toMatch(/Grok takes either a start picture or references/)
+  })
+
+  it('counts pictures apart from the sound for the price', () => {
+    expect(jobMedia([ref(0), ref(1), ref(8)], map)).toMatchObject({ referencePictures: 2, referenceVideos: 0 })
   })
 })

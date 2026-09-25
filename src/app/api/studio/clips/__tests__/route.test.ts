@@ -147,7 +147,7 @@ describe('POST /api/studio/clips/finalize', () => {
 
   it('passes a refusal on in the person’s words', async () => {
     mocks.requireStudioStaff.mockResolvedValue({ actor: { user: { id: USER }, service: service(null) }, error: null })
-    mocks.saveUploadedClip.mockRejectedValue(new ClipRefused('That clip is 42 s long. Seedance uses up to 30 s, so trim it and add it again.'))
+    mocks.saveUploadedClip.mockRejectedValue(new ClipRefused('That clip is 42 s long. Studio takes clips of up to 30 s, so trim it and add it again.'))
     const { POST } = await import('../finalize/route')
     const res = await POST(post('/api/studio/clips/finalize', { path: INCOMING }))
     expect(res.status).toBe(400)

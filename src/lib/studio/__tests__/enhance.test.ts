@@ -10,7 +10,13 @@ vi.mock('@/lib/ai/openrouter', async (importOriginal) => ({
 }))
 
 import { buildEnhanceSystemPrompt, enhancePrompt, fitToLimit, pictureLabels, plainAnswerText, settingsGuidance } from '../enhance'
-import { GROK_IMAGINE_20, KLING_30, SEEDANCE_25 } from '../models'
+import {
+  GROK_IMAGINE_20,
+  KLING_30,
+  SEEDANCE_25,
+  GROK_VIDEO_15,
+  defaultOptions,
+} from '../models'
 
 describe('buildEnhanceSystemPrompt', () => {
   it('turns the Seedance chat guide into a one-shot rewrite and asks for JSON last', () => {
@@ -277,5 +283,26 @@ describe('enhancePrompt', () => {
   it('refuses an answer with no prompt in it', async () => {
     openrouter.callOpenRouterVisionWithFinishReason.mockResolvedValue({ content: '{"note": "hi"}', finishReason: 'stop', model: null, usage: null })
     await expect(enhancePrompt({ model: KLING_30, prompt: 'a kite', options: {}, inputs: [] })).rejects.toThrow(/could not read/)
+  })
+})
+
+describe('Grok Imagine Video Enhance (ENG-834)', () => {
+  it('names the sound in words and tells the writer how to use it, with pictures in words too', () => {
+    const inputs = [
+      { role: 'reference' as const, kind: 'image' as const, url: 'p' },
+      { role: 'reference' as const, kind: 'audio' as const, durationSeconds: 6, url: '' },
+    ]
+    const labels = pictureLabels(GROK_VIDEO_15, inputs)
+    expect(labels[0]).toContain('"the first reference picture"')
+    expect(labels[1]).toBe('THE SOUND — a 6 s sound clip; call it "the sound"')
+    const system = buildEnhanceSystemPrompt(GROK_VIDEO_15, defaultOptions(GROK_VIDEO_15), inputs)
+    expect(system).toContain('A sound clip is attached (a 6 s clip, not shown to you)')
+    expect(system).toContain('Reference pictures are attached')
+    // Words, not tags: no tag form is confirmed for Grok video.
+    expect(labels.join(' ')).not.toMatch(/<IMAGE_\d>|@Image/)
+  })
+
+  it('writes for the start picture’s own shape', () => {
+    expect(settingsGuidance(GROK_VIDEO_15, { aspect_ratio: '9:16', duration: 5 }, [{ role: 'start' }])[0]).toMatch(/takes the start picture’s own shape/)
   })
 })

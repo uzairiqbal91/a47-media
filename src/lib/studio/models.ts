@@ -41,6 +41,8 @@ export interface StudioModel {
     framesOrReferences?: boolean
     /** Edits or extends an existing video (ENG-832). */
     videoEdit?: boolean
+    /** A start picture sets the video's shape: the shape setting is not sent with one (ENG-834). */
+    startFrameSetsShape?: boolean
     /** What a reference video changes (Kling O3, ENG-833); absent means nothing does. */
     videoReferenceRules?: VideoReferenceRules
     proTier: boolean
@@ -72,7 +74,17 @@ export const SEEDANCE_25: StudioModel = {
   promptMaxChars: 2000,
   // Higgsfield takes 30 pictures, 10 videos and 10 sounds; Studio keeps the composer to what a
   // person can follow and Enhance can name (ENG-831).
-  supports: { startFrame: true, endFrame: true, references: 9, videoReferences: 3, audioReferences: 3, framesOrReferences: true, videoEdit: true, proTier: false },
+  supports: {
+    startFrame: true,
+    endFrame: true,
+    references: 9,
+    videoReferences: 3,
+    audioReferences: 3,
+    framesOrReferences: true,
+    videoEdit: true,
+    startFrameSetsShape: true,
+    proTier: false,
+  },
   options: {
     aspect_ratio: { type: 'choice', label: 'Shape', choices: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'], default: '16:9' },
     duration: { type: 'range', label: 'Length', min: 4, max: 30, step: 1, default: 5, suffix: 's' },
@@ -98,6 +110,7 @@ export const KLING_30: StudioModel = {
     videoReferences: 1,
     videoReferenceRules: { pictures: 4, clipSeconds: { min: 3, max: 10 }, maxDuration: 10 },
     framesOrReferences: true,
+    startFrameSetsShape: true,
     proTier: true,
   },
   options: {
@@ -125,7 +138,31 @@ export const GROK_IMAGINE_20: StudioModel = {
   priceNote: '$0.06 per picture at 1K, $0.08 at 2K',
 }
 
-export const FEATURED_MODELS: readonly StudioModel[] = [SEEDANCE_25, KLING_30, GROK_IMAGINE_20]
+/**
+ * Grok Imagine Video 1.5 (ENG-834): text, one start picture, or up to 7 reference pictures and one
+ * sound clip, never a start picture with references (Higgsfield refuses the mix). 1080p is left out:
+ * Higgsfield refuses it with references, and 720p keeps one rule for every tab.
+ */
+export const GROK_VIDEO_15: StudioModel = {
+  id: 'grok-imagine-video-1.5',
+  title: 'Grok Imagine Video',
+  tagline: 'Quick clips from pictures and sound',
+  kind: 'video',
+  featured: true,
+  // Plain words for its pictures: no tag form is confirmed for Grok video on Higgsfield.
+  guide: 'generic',
+  promptMaxChars: 2000,
+  supports: { startFrame: true, endFrame: false, references: 7, audioReferences: 1, framesOrReferences: true, startFrameSetsShape: true, proTier: false },
+  options: {
+    aspect_ratio: { type: 'choice', label: 'Shape', choices: ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3'], default: '16:9' },
+    duration: { type: 'range', label: 'Length', min: 1, max: 15, step: 1, default: 5, suffix: 's' },
+    resolution: { type: 'choice', label: 'Quality', choices: ['480p', '720p'], default: '720p' },
+  },
+  priceNote: '$0.40 per 5 s at 480p, $0.70 at 720p',
+}
+
+// New models go after the first video model: the composer opens on the first one of each kind.
+export const FEATURED_MODELS: readonly StudioModel[] = [SEEDANCE_25, KLING_30, GROK_IMAGINE_20, GROK_VIDEO_15]
 
 /** A catalogue model we know nothing about beyond its slug: prompt, optional picture, generic settings. */
 export function catalogueModel(slug: string, title: string, kind: StudioKind, operationTypes: string[]): StudioModel {
@@ -157,12 +194,12 @@ export function findFeaturedModel(id: string): StudioModel | null {
 }
 
 /**
- * True when the chosen shape is not sent: Seedance and Kling image-to-video follow the start
- * picture's own shape (`buildSubmission` drops `aspect_ratio` there). Kling's reference mode
- * sends the shape, and Kling never takes a start picture and references together.
+ * True when the chosen shape is not sent: on a model whose start picture sets the shape
+ * (`buildSubmission` drops `aspect_ratio` there). Reference modes send the shape, and these models
+ * never take a start picture and references together.
  */
 export function shapeFollowsStartFrame(model: StudioModel, inputs: readonly { role: StudioInputRole }[]): boolean {
-  if (model.id !== SEEDANCE_25.id && model.id !== KLING_30.id) return false
+  if (!model.supports.startFrameSetsShape) return false
   return inputs.some((i) => i.role === 'start') && !inputs.some((i) => i.role === 'reference')
 }
 
@@ -310,6 +347,8 @@ export function seedanceUsd(options: StudioOptions, inputVideoSeconds = 0, outpu
 
 /** What a job's price needs to know about its clips, beyond their roles. */
 export interface StudioMedia {
+  /** Reference pictures sent: Grok video charges a little for each (ENG-834). */
+  referencePictures?: number
   /** Reference video clips sent (ENG-833). */
   referenceVideos?: number
   /** Their measured seconds, which Seedance bills (ENG-831). */
@@ -377,6 +416,13 @@ export function previewUsd(
     const refs = inputs.filter((i) => i.role === 'reference').length
     return Math.round((base + refs * 0.02) * 100) / 100
   }
+  if (model.id === GROK_VIDEO_15.id) {
+    // Higgsfield's estimate, 2026-09-26: $0.08 a second at 480p, $0.14 at 720p, about a cent a
+    // picture (a start picture or a reference); a sound clip is free.
+    const perSecond = options.resolution === '480p' ? 0.08 : 0.14
+    const pictures = (media.referencePictures ?? 0) + (inputs.some((i) => i.role === 'start') ? 1 : 0)
+    return Math.round((perSecond * Number(options.duration ?? 5) + 0.01 * pictures) * 100) / 100
+  }
   return 0
 }
 
@@ -432,7 +478,7 @@ function clipRefusal(model: StudioModel, inputs: ResolvedInputs): string | null 
     return videos === 0 ? `${model.title} does not take video clips.` : `${model.title} takes up to ${videos} video ${videos === 1 ? 'clip' : 'clips'}.`
   }
   if (inputs.referenceAudioUrls.length > sounds) {
-    return sounds === 0 ? `${model.title} does not take sound clips.` : `${model.title} takes up to ${sounds} sound clips.`
+    return sounds === 0 ? `${model.title} does not take sound clips.` : `${model.title} takes up to ${sounds} sound ${sounds === 1 ? 'clip' : 'clips'}.`
   }
   return null
 }
@@ -456,6 +502,26 @@ function klingVideoReference(prompt: string, options: StudioOptions, inputs: Res
   }
   if (inputs.referenceUrls.length > 0) body.image_urls = inputs.referenceUrls
   return { submission: { endpoint: 'kling-video/o3/video-reference', body }, error: null }
+}
+
+/**
+ * Grok Imagine Video 1.5 (ENG-834): text; a start picture (its shape is the picture's); or reference
+ * pictures and a sound clip, in the chosen shape. Anything that does not fit is refused, never trimmed.
+ */
+function grokVideo(model: StudioModel, prompt: string, options: StudioOptions, inputs: ResolvedInputs): { submission: Submission; error: null } | { submission: null; error: string } {
+  const { referenceUrls, referenceAudioUrls, startUrl } = inputs
+  if (inputs.endUrl) return { submission: null, error: `${model.title} takes no end picture.` }
+  if (referenceUrls.length > model.supports.references) {
+    return { submission: null, error: `${model.title} takes up to ${model.supports.references} reference pictures.` }
+  }
+  const references = referenceUrls.length + referenceAudioUrls.length > 0
+  if (references && startUrl) return { submission: null, error: `${model.title} takes a start picture or references, not both.` }
+  const body: Record<string, unknown> = { prompt, duration: Number(options.duration), resolution: String(options.resolution) }
+  if (startUrl) body.image_url = startUrl
+  else body.aspect_ratio = String(options.aspect_ratio)
+  if (referenceUrls.length > 0) body.image_urls = referenceUrls
+  if (referenceAudioUrls.length > 0) body.audio_url = referenceAudioUrls[0]
+  return { submission: { endpoint: 'xai/grok-imagine-video/v1.5/reference-to-video', body }, error: null }
 }
 
 /** Build the exact Higgsfield request. Returns an error instead of a body when inputs do not fit. */
@@ -526,6 +592,8 @@ export function buildSubmission(
     body.aspect_ratio = String(options.aspect_ratio)
     return { submission: { endpoint: `kling-video/v3.0/${tier}/text-to-video`, body }, error: null }
   }
+
+  if (model.id === GROK_VIDEO_15.id) return grokVideo(model, trimmed, options, inputs)
 
   if (model.id === GROK_IMAGINE_20.id) {
     const body: Record<string, unknown> = {

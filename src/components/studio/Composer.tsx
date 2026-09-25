@@ -4,7 +4,8 @@ import { useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, ty
 import { ChevronLeft, ImagePlus, Loader2, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
-import { checkInputAssets, sourceClip } from '@/lib/studio/inputs'
+import { clipAcceptTypes } from '@/lib/studio/clips'
+import { checkInputAssets, jobMedia } from '@/lib/studio/inputs'
 import { extractLinks, linkSite } from '@/lib/studio/links'
 import {
   catalogueModel,
@@ -13,8 +14,8 @@ import {
   enhanceRelevantOptions,
   previewUsd,
   referenceLimit,
-  referenceVideoSecondsOf,
   seedanceReferenceTokens,
+  shapeFollowsStartFrame,
   videoReferenceRules,
   KLING_30,
   type StudioModel,
@@ -211,8 +212,23 @@ function draftModel(draft: ComposerDraft, featured: readonly StudioModel[]): Stu
 }
 
 const PICTURE_TYPES = 'image/jpeg,image/png,image/webp'
-const VIDEO_TYPES = 'video/mp4,video/quicktime,video/webm,video/x-m4v,.mov,.m4v'
-const CLIP_TYPES = 'video/mp4,video/quicktime,video/webm,video/x-m4v,audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/x-m4a,.mov,.m4v,.mp3,.wav,.m4a'
+const VIDEO_TYPES = clipAcceptTypes('video')
+const KIND_TYPES: Record<StudioAssetKind, string> = { image: PICTURE_TYPES, video: VIDEO_TYPES, audio: clipAcceptTypes('audio') }
+
+/**
+ * The References add box in words, from the kinds that still have room (ENG-834): each model takes
+ * its own mix (Seedance all three, Kling pictures or one video clip, Grok video pictures and sound).
+ */
+export function referenceWords(kinds: readonly StudioAssetKind[]): { label: string; upload: string } {
+  const has = (k: StudioAssetKind) => kinds.includes(k)
+  if (has('image') && has('video') && has('audio')) return { label: 'Picture, clip or sound', upload: 'a picture, video clip or sound clip' }
+  if (has('image') && has('video')) return { label: 'Picture or video clip', upload: 'a picture or a video clip' }
+  if (has('image') && has('audio')) return { label: 'Picture or sound', upload: 'a picture or a sound clip' }
+  if (has('video') && has('audio')) return { label: 'Clip or sound', upload: 'a video clip or a sound clip' }
+  if (has('video')) return { label: 'Video clip', upload: 'a video clip' }
+  if (has('audio')) return { label: 'Sound clip', upload: 'a sound clip' }
+  return { label: 'Reference picture', upload: 'a picture (JPEG, PNG, WebP)' }
+}
 
 export function emptyDraft(featured: StudioModel[]): ComposerDraft {
   const model = featured.find((m) => m.kind === 'video') ?? featured[0]
@@ -290,8 +306,9 @@ export function Composer({
   const hasEnd = inputs.some((i) => i.role === 'end')
   const refs = inputs.filter((i) => i.role === 'reference').length
   const refsOf = (kind: StudioAssetKind) => inputs.filter((i) => i.role === 'reference' && i.asset.kind === kind).length
-  const takesClips = !!model && (referenceLimit(model, 'video') > 0 || referenceLimit(model, 'audio') > 0)
+  const takesVideo = !!model && referenceLimit(model, 'video') > 0
   const takesSound = !!model && referenceLimit(model, 'audio') > 0
+  const takesClips = takesVideo || takesSound
   // Kling beside a reference video: fewer pictures, up to 10 s, no new sound (ENG-833).
   const clipRules = model?.supports.videoReferenceRules ?? null
   const withVideo = model ? videoReferenceRules(model, kinds(inputs)) : null
@@ -300,18 +317,20 @@ export function Composer({
   const referenceKinds: readonly StudioAssetKind[] = tab === 'edit' || tab === 'extend' ? ['image'] : ['image', 'video', 'audio']
   const roomFor = (k: StudioAssetKind) =>
     !!model && referenceKinds.includes(k) && refsOf(k) < referenceLimit(model, k, !!withVideo) && (k !== 'video' || !clipRules || refsOf('image') <= clipRules.pictures)
-  const referenceRoom = referenceKinds.some(roomFor)
+  const roomKinds = referenceKinds.filter(roomFor)
+  const referenceRoom = roomKinds.length > 0
   const clipRoom = roomFor('video') || roomFor('audio')
+  const words = referenceWords(roomKinds)
+  // Recent Studio assets the open picker can add: videos to edit or extend, pictures while one fits.
+  const pickerAssets = picker === 'edit' || picker === 'extend' ? recentVideos : picker === 'reference' && !roomFor('image') ? [] : recentImages
   const tokens = model?.guide === 'seedance' ? seedanceTokens(inputs) : new Map<string, string>()
-  // Seedance bills reference video by its length, measured when the clip was saved.
-  const videoSeconds = referenceVideoSecondsOf(inputs.map((i) => ({ role: i.role, kind: i.asset.kind, durationSeconds: i.asset.durationSeconds })))
   // The video an edit or extension works on (ENG-832): billed as input, in its own shape.
   const source = inputs.find((i) => isSourceRole(i.role))
   const sourceTab = tab === 'edit' || tab === 'extend'
   const inputRefs = inputs.map((i) => ({ assetId: i.asset.id, role: i.role }))
-  const sourceFacts = sourceClip(inputRefs, new Map(inputs.map((i) => [i.asset.id, { kind: i.asset.kind, durationSeconds: i.asset.durationSeconds, width: i.asset.width, height: i.asset.height }])))
-  const referenceVideos = inputs.filter((i) => i.role === 'reference' && i.asset.kind === 'video').length
-  const estimate = model ? previewUsd(model, draft.options, inputRefs, { referenceVideos, referenceVideoSeconds: videoSeconds, source: sourceFacts }) : 0
+  // The same media rule the server prices with (jobMedia): clip lengths as measured when saved.
+  const media = jobMedia(inputRefs, new Map(inputs.map((i) => [i.asset.id, { kind: i.asset.kind, durationSeconds: i.asset.durationSeconds, width: i.asset.width, height: i.asset.height }])))
+  const estimate = model ? previewUsd(model, draft.options, inputRefs, media) : 0
   const mineAtCap = overview ? overview.slots.mineActive >= overview.slots.perPersonMax : false
   /** A hint, never a block: the balance is a running estimate an admin confirms by hand. */
   const beyondBalance = overview?.balance ? estimate > overview.balance.estimatedUsd : false
@@ -440,7 +459,7 @@ export function Composer({
       model.supports.references === 0
         ? `${model.title} can’t use a picture from a link yet. Switch to Grok or Kling, or take the link out.`
         : model.supports.framesOrReferences && start.inputs.some((i) => i.role === 'start' || i.role === 'end')
-          ? `${model.title.split(' ')[0]} takes start and end pictures or references, not both. A link becomes a reference picture: remove the start picture, or take the link out.`
+          ? `${model.title} takes ${model.supports.endFrame ? 'start and end pictures' : 'a start picture'} or references, not both. A link becomes a reference picture: remove the ${model.supports.endFrame ? 'start and end pictures' : 'start picture'}, or take the link out.`
           : refs + pending.length > pictureCap
             ? `${model.title} takes up to ${pictureCap} reference pictures${pictureCap < model.supports.references ? ' beside a video clip' : ''}, and the links would add ${pending.length} more.`
             : null
@@ -601,7 +620,7 @@ export function Composer({
           picker === 'edit' || picker === 'extend'
             ? VIDEO_TYPES
             : picker === 'reference' && clipRoom && !sourceTab
-              ? `${PICTURE_TYPES},${roomFor('audio') ? CLIP_TYPES : VIDEO_TYPES}`
+              ? roomKinds.map((k) => KIND_TYPES[k]).join(',')
               : PICTURE_TYPES
         }
         className="hidden"
@@ -775,7 +794,8 @@ export function Composer({
           )}
           {tab === 'text' ? (
             <div className={cn('text-[11px]', ui.faint)}>
-              Made from your words alone. Use Start & end or References to give it pictures{takesClips ? (takesSound ? ', clips or sound' : ' or a video clip') : ''}.
+              Made from your words alone. Use {model.supports.endFrame ? 'Start & end' : 'Start picture'} or References to give it pictures
+              {takesVideo && takesSound ? ', clips or sound' : takesVideo ? ' or a video clip' : takesSound ? ' or a sound clip' : ''}.
             </div>
           ) : (
             <div className="flex flex-wrap gap-2.5">
@@ -796,21 +816,9 @@ export function Composer({
               {/* On tabs the end box shows from the start; Generate waits for a start picture too. */}
               {model.supports.endFrame && !hasEnd && (tab === null ? hasStart : tab === 'frames') ? <AddSlot label="End picture" onClick={() => setPicker('end')} /> : null}
               {sourceTab && !source ? <AddSlot label={tab === 'edit' ? 'Video to edit' : 'Video to extend'} onClick={() => setPicker(tab)} /> : null}
-              {model.supports.references > 0 && referenceRoom && (tab === null ? !(model.supports.framesOrReferences && hasStart) : tab === 'references' || (sourceTab && !!source)) ? (
+              {referenceRoom && (tab === null ? !(model.supports.framesOrReferences && hasStart) : tab === 'references' || (sourceTab && !!source)) ? (
                 <AddSlot
-                  label={
-                    model.kind === 'image'
-                      ? 'Picture to edit'
-                      : sourceTab
-                        ? 'Reference picture'
-                        : clipRoom
-                          ? roomFor('audio')
-                            ? 'Picture, clip or sound'
-                            : 'Picture or video clip'
-                          : takesClips
-                            ? 'Reference picture'
-                            : 'Reference'
-                  }
+                  label={model.kind === 'image' ? 'Picture to edit' : sourceTab ? 'Reference picture' : takesClips ? words.label : 'Reference'}
                   onClick={() => setPicker('reference')}
                 />
               ) : null}
@@ -831,9 +839,13 @@ export function Composer({
                 ? ` With a clip it makes up to ${clipRules.maxDuration} s and no new sound; the clip’s own sound can carry over. Say what to take from it: the next shot, the shot before, or its camera move or action.`
                 : ''}
             </div>
-          ) : tab === 'references' && takesClips ? (
+          ) : tab === 'references' && model.guide === 'seedance' ? (
             <div className={cn('text-[11px]', ui.faint)}>
               Up to {model.supports.references} pictures, {model.supports.videoReferences} video clips and {model.supports.audioReferences} sound clips; up to 30 s of each kind of clip. Name them in your idea as they’re labelled.
+            </div>
+          ) : tab === 'references' && takesSound ? (
+            <div className={cn('text-[11px]', ui.faint)}>
+              Up to {model.supports.references} pictures and {model.supports.audioReferences === 1 ? 'a sound clip' : `${model.supports.audioReferences} sound clips`}. Refer to them in words: “the first picture”, “the sound”.
             </div>
           ) : null}
           {picker ? (
@@ -859,16 +871,14 @@ export function Composer({
                   : picker === 'edit' || picker === 'extend'
                     ? 'Upload a video (MP4, MOV or WebM, up to 30 s)'
                     : picker === 'reference' && clipRoom && !sourceTab
-                      ? roomFor('audio')
-                        ? 'Upload a picture, video clip or sound clip'
-                        : `Upload a picture or a video clip${clipRules ? ` (${clipRules.clipSeconds.min}–${clipRules.clipSeconds.max} s)` : ''}`
+                      ? `Upload ${words.upload}${roomFor('video') && clipRules ? ` (${clipRules.clipSeconds.min}–${clipRules.clipSeconds.max} s)` : ''}`
                       : 'Upload a picture (JPEG, PNG, WebP)'}
               </button>
-              {(picker === 'edit' || picker === 'extend' ? recentVideos : recentImages).length > 0 ? (
+              {pickerAssets.length > 0 ? (
                 <>
                   <div className={cn(ui.label, 'mt-1')}>{picker === 'edit' || picker === 'extend' ? 'Or pick a recent Studio video' : 'Or pick a recent Studio picture'}</div>
                   <div className="grid max-h-40 grid-cols-4 gap-2 overflow-y-auto">
-                    {(picker === 'edit' || picker === 'extend' ? recentVideos : recentImages).slice(0, 24).map((a) => (
+                    {pickerAssets.slice(0, 24).map((a) => (
                       <button key={a.id} type="button" onClick={() => addInput(a, picker)} className="aspect-[4/3] overflow-hidden rounded-lg border border-transparent hover:border-[#B8451E]">
                         <MediaPreview asset={a} className="h-full w-full rounded-lg" />
                       </button>
@@ -887,7 +897,11 @@ export function Composer({
           {Object.entries(model.options)
             // An edit or extension keeps the video's shape; an edit keeps its length too (ENG-832).
             // Beside a reference video Kling makes no new sound; the clip's own can carry over (ENG-833).
-            .filter(([key]) => !(sourceTab && key === 'aspect_ratio') && !(tab === 'edit' && key === 'duration') && !(withVideo && key === 'sound'))
+            // A start picture sets the shape on the models that follow it (ENG-834).
+            .filter(
+              ([key]) =>
+                !((sourceTab || shapeFollowsStartFrame(model, inputs)) && key === 'aspect_ratio') && !(tab === 'edit' && key === 'duration') && !(withVideo && key === 'sound'),
+            )
             .map(([key, spec]) => (
             <div key={key} className={cn('flex flex-col gap-1.5', spec.type === 'choice' && spec.choices.length > 4 ? 'col-span-2' : '')}>
               <div className={ui.label}>{spec.label}</div>

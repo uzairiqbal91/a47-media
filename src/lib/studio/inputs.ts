@@ -76,7 +76,7 @@ function referenceSummary(model: StudioModel): string {
   const parts = [
     `${model.supports.references} ${model.supports.references === 1 ? 'picture' : 'pictures'}`,
     ...(model.supports.videoReferences ? [`${model.supports.videoReferences} video ${model.supports.videoReferences === 1 ? 'clip' : 'clips'}`] : []),
-    ...(model.supports.audioReferences ? [`${model.supports.audioReferences} sound clips`] : []),
+    ...(model.supports.audioReferences ? [`${model.supports.audioReferences} sound ${model.supports.audioReferences === 1 ? 'clip' : 'clips'}`] : []),
   ]
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : `${parts[0].replace('pictures', 'reference pictures')}`
 }
@@ -149,7 +149,7 @@ export function checkInputAssets(inputs: readonly StudioInput[], model: StudioMo
     ['audio', 'sound clips'],
   ] as const) {
     const max = referenceLimit(model, kind)
-    if (count[kind] > max) return max === 0 ? `${model.title} does not take ${noun}.` : `${model.title} takes up to ${max} ${noun}.`
+    if (count[kind] > max) return max === 0 ? `${model.title} does not take ${noun}.` : `${model.title} takes up to ${max} ${max === 1 ? noun.slice(0, -1) : noun}.`
     if (seconds[kind] > CLIP_MAX_SECONDS + 0.5) {
       return `The ${noun} add up to ${Math.round(seconds[kind])} s. ${model.title} uses up to ${CLIP_MAX_SECONDS} s of them, so remove one.`
     }
@@ -167,8 +167,10 @@ export function sourceClip(inputs: readonly StudioInput[], assets: ReadonlyMap<s
 
 /** What a stored or requested job's price needs to know about its clips (ENG-831, ENG-832, ENG-833). */
 export function jobMedia(inputs: readonly StudioInput[], assets: ReadonlyMap<string, InputAsset>): StudioMedia {
+  const referencesOf = (kind: string) => inputs.filter((i) => i.role === 'reference' && assets.get(i.assetId)?.kind === kind).length
   return {
-    referenceVideos: inputs.filter((i) => i.role === 'reference' && assets.get(i.assetId)?.kind === 'video').length,
+    referencePictures: referencesOf('image'),
+    referenceVideos: referencesOf('video'),
     referenceVideoSeconds: referenceVideoSeconds(inputs, assets),
     source: sourceClip(inputs, assets),
   }

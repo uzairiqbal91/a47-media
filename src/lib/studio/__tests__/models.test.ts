@@ -13,6 +13,8 @@ import {
   shapeFollowsStartFrame,
   nearestSeedanceAspect,
   withTaskOpening,
+  GROK_VIDEO_15,
+  FEATURED_MODELS,
 } from '../models'
 
 const noInputs = { startUrl: null, endUrl: null, referenceUrls: [], referenceVideoUrls: [], referenceAudioUrls: [], sourceUrl: null, sourceTask: null }
@@ -202,5 +204,54 @@ describe('nearestSeedanceAspect (ENG-832)', () => {
     expect(nearestSeedanceAspect(1280, 720)).toBe('16:9')
     expect(nearestSeedanceAspect(1000, 1000)).toBe('1:1')
     expect(nearestSeedanceAspect(null, null)).toBe('16:9')
+  })
+})
+
+describe('Grok Imagine Video (ENG-834)', () => {
+  const none = { startUrl: null, endUrl: null, referenceUrls: [], referenceVideoUrls: [], referenceAudioUrls: [], sourceUrl: null, sourceTask: null }
+  const opts = defaultOptions(GROK_VIDEO_15)
+
+  it('stays behind the first video model, which the composer opens on', () => {
+    expect(FEATURED_MODELS[0]).toBe(SEEDANCE_25)
+    expect(FEATURED_MODELS.find((m) => m.kind === 'video')).toBe(SEEDANCE_25)
+    expect(FEATURED_MODELS).toContain(GROK_VIDEO_15)
+  })
+
+  it('sends text in the chosen shape, a start picture in its own shape, and references with the sound', () => {
+    const text = buildSubmission(GROK_VIDEO_15, 'waves', opts, none)
+    expect(text.submission).toEqual({ endpoint: 'xai/grok-imagine-video/v1.5/reference-to-video', body: { prompt: 'waves', duration: 5, resolution: '720p', aspect_ratio: '16:9' } })
+    const start = buildSubmission(GROK_VIDEO_15, 'waves', opts, { ...none, startUrl: 'https://x/s.jpg' })
+    expect(start.submission?.body).toEqual({ prompt: 'waves', duration: 5, resolution: '720p', image_url: 'https://x/s.jpg' })
+    const refs = buildSubmission(GROK_VIDEO_15, 'waves', { ...opts, aspect_ratio: '9:16', resolution: '480p' }, { ...none, referenceUrls: ['https://x/1.jpg'], referenceAudioUrls: ['https://x/a.wav'] })
+    expect(refs.submission?.body).toEqual({ prompt: 'waves', duration: 5, resolution: '480p', aspect_ratio: '9:16', image_urls: ['https://x/1.jpg'], audio_url: 'https://x/a.wav' })
+  })
+
+  it('refuses what Higgsfield would refuse, rather than trimming a paid job', () => {
+    const eight = { ...none, referenceUrls: Array.from({ length: 8 }, (_, i) => `https://x/${i}.jpg`) }
+    expect(buildSubmission(GROK_VIDEO_15, 'x', opts, eight)).toEqual({ submission: null, error: 'Grok Imagine Video takes up to 7 reference pictures.' })
+    expect(buildSubmission(GROK_VIDEO_15, 'x', opts, { ...none, startUrl: 'https://x/s.jpg', referenceAudioUrls: ['https://x/a.wav'] })).toEqual({ submission: null, error: 'Grok Imagine Video takes a start picture or references, not both.' })
+    expect(buildSubmission(GROK_VIDEO_15, 'x', opts, { ...none, referenceVideoUrls: ['https://x/v.mp4'] })).toEqual({ submission: null, error: 'Grok Imagine Video does not take video clips.' })
+    expect(buildSubmission(GROK_VIDEO_15, 'x', opts, { ...none, referenceAudioUrls: ['https://x/a.wav', 'https://x/b.wav'] }).error).toBe('Grok Imagine Video takes up to 1 sound clip.')
+    // It takes no end picture: one is refused, never dropped.
+    expect(buildSubmission(GROK_VIDEO_15, 'x', opts, { ...none, startUrl: 'https://x/s.jpg', endUrl: 'https://x/e.jpg' })).toEqual({ submission: null, error: 'Grok Imagine Video takes no end picture.' })
+    expect(normalizeOptions(GROK_VIDEO_15, { resolution: '1080p' }).error).toMatch(/Quality must be one of 480p, 720p/)
+  })
+
+  it('prices by the second and resolution, a cent a reference picture, the sound free', () => {
+    // Higgsfield's estimate, 2026-09-26: $0.40 (480p) and $0.70 (720p) for 5 s; $0.71 with one picture.
+    expect(previewUsd(GROK_VIDEO_15, { ...opts, resolution: '480p' }, [])).toBe(0.4)
+    expect(previewUsd(GROK_VIDEO_15, opts, [])).toBe(0.7)
+    expect(previewUsd(GROK_VIDEO_15, { ...opts, duration: 10 }, [])).toBe(1.4)
+    expect(previewUsd(GROK_VIDEO_15, opts, [{ assetId: 'a', role: 'reference' }, { assetId: 'b', role: 'reference' }], { referencePictures: 1 })).toBe(0.71)
+    // A start picture costs the same cent ($0.71 with image_url in the estimate).
+    expect(previewUsd(GROK_VIDEO_15, opts, [{ assetId: 's', role: 'start' }])).toBe(0.71)
+  })
+
+  it('takes the start picture’s shape, which the shape setting then does not change', () => {
+    // A capability each model declares, not a list of ids.
+    for (const model of FEATURED_MODELS) expect(shapeFollowsStartFrame(model, [{ role: 'start' }])).toBe(!!model.supports.startFrameSetsShape)
+    expect([SEEDANCE_25, KLING_30, GROK_VIDEO_15].every((m) => m.supports.startFrameSetsShape)).toBe(true)
+    expect(shapeFollowsStartFrame(GROK_VIDEO_15, [{ role: 'start' }])).toBe(true)
+    expect(shapeFollowsStartFrame(GROK_VIDEO_15, [{ role: 'reference' }])).toBe(false)
   })
 })

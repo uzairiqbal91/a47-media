@@ -3,9 +3,9 @@
  * of tab or model: only what the new choice can take, never a clip on a picture-only model.
  */
 import { describe, expect, it } from 'vitest'
-import { GROK_IMAGINE_20, KLING_30, SEEDANCE_25 } from '@/lib/studio/models'
+import { GROK_IMAGINE_20, GROK_VIDEO_15, KLING_30, SEEDANCE_25 } from '@/lib/studio/models'
 import type { StudioAssetKind, StudioAssetView } from '@/lib/studio/types'
-import { compatibleInputs, hasInputTabs, inputTab, sendableInputs, type ComposerDraft, type DraftInput } from '../Composer'
+import { compatibleInputs, hasInputTabs, inputTab, referenceWords, sendableInputs, type ComposerDraft, type DraftInput } from '../Composer'
 
 function asset(id: string, kind: StudioAssetKind): StudioAssetView {
   return { id, kind, source: 'upload', sourceUrl: null, linkTitle: null, url: '', thumbnailUrl: null, width: null, height: null, durationSeconds: kind === 'image' ? null : 5, bytes: null, mimeType: kind === 'audio' ? 'audio/wav' : kind === 'video' ? 'video/mp4' : 'image/png' }
@@ -90,5 +90,21 @@ describe('compatibleInputs', () => {
   it('keeps each kind within the model’s limit, in order', () => {
     const videos = ['a', 'b', 'c', 'd'].map((id) => input(id, 'video', 'reference'))
     expect(compatibleInputs(videos, SEEDANCE_25, 'references').map((i) => i.asset.id)).toEqual(['a', 'b', 'c'])
+  })
+})
+
+describe('Grok Imagine Video in the composer (ENG-834)', () => {
+  it('has tabs, and keeps pictures and one sound clip on References, never a video clip', () => {
+    expect(hasInputTabs(GROK_VIDEO_15)).toBe(true)
+    const mixed = [input('i1', 'image', 'reference'), input('v1', 'video', 'reference'), input('a1', 'audio', 'reference'), input('a2', 'audio', 'reference')]
+    expect(compatibleInputs(mixed, GROK_VIDEO_15, 'references').map((i) => i.asset.id)).toEqual(['i1', 'a1'])
+  })
+
+  it('words the add box from the kinds with room, for every model’s mix', () => {
+    expect(referenceWords(['image', 'video', 'audio']).label).toBe('Picture, clip or sound')
+    expect(referenceWords(['image', 'video']).label).toBe('Picture or video clip')
+    expect(referenceWords(['image', 'audio'])).toEqual({ label: 'Picture or sound', upload: 'a picture or a sound clip' })
+    expect(referenceWords(['audio']).label).toBe('Sound clip')
+    expect(referenceWords(['image']).label).toBe('Reference picture')
   })
 })
