@@ -13,15 +13,12 @@ import type { StudioInput, StudioKind } from '@/lib/studio/types'
  * ENG-738 Studio reads. No writes.
  *
  * Tables: `studio_generations` (status + stored options), `studio_assets`
- * (output path only), `studio_settings` (team USD cap). Paths point at the
+ * (output path only). Paths point at the
  * private `studio` bucket; this module does not upload, sign, or download.
  * Price is `previewUsd` (composer list price). No provider HTTP.
  */
 
 type ServiceClient = Awaited<ReturnType<typeof createServiceClient>>
-
-/** Same fallback as `loadSettings` when the settings row is absent. Not publisher credits. */
-const DEFAULT_DAILY_CAP_USD = 50
 
 function optionsOf(raw: unknown): StudioOptions {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
@@ -138,21 +135,9 @@ export async function readStudioJobEstimate(
   }
   if (!data) return { ok: false, reason: 'not_found' }
 
-  const { data: settings, error: settingsError } = await supabase
-    .from('studio_settings')
-    .select('daily_cap_usd')
-    .eq('id', 1)
-    .maybeSingle()
-
-  if (settingsError) {
-    console.error('[api/v1] studio settings lookup failed', settingsError)
-    return { ok: false, reason: 'server_error' }
-  }
-
   const parsed = studioJobEstimateSchema.safeParse({
     id: data.id,
     usd: previewUsdForStoredJob(data),
-    daily_cap_usd: settings ? Number(settings.daily_cap_usd) : DEFAULT_DAILY_CAP_USD,
   })
   if (!parsed.success) {
     console.error('[api/v1] studio estimate failed output schema', parsed.error)

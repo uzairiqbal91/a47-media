@@ -9,7 +9,6 @@ import { ui } from './theme'
 
 /** Admin-only knobs. Saves apply on the next drain pass, within a minute. */
 export function SettingsDialog({ open, onOpenChange, onSaved }: { open: boolean; onOpenChange: (v: boolean) => void; onSaved: () => void }) {
-  const [cap, setCap] = useState('50')
   const [perPerson, setPerPerson] = useState('4')
   const [concurrent, setConcurrent] = useState('20')
   /** Typed only when re-confirming; an empty field leaves the last confirmation alone (ENG-728). */
@@ -23,7 +22,6 @@ export function SettingsDialog({ open, onOpenChange, onSaved }: { open: boolean;
     studioApi
       .settings()
       .then((s) => {
-        setCap(String(s.dailyCapUsd))
         setPerPerson(String(s.perPersonMaxActive))
         setConcurrent(String(s.maxConcurrent))
         setLastConfirmed(s.higgsfieldBalanceUsd !== null && s.higgsfieldBalanceConfirmedAt ? { usd: s.higgsfieldBalanceUsd, at: s.higgsfieldBalanceConfirmedAt } : null)
@@ -35,7 +33,6 @@ export function SettingsDialog({ open, onOpenChange, onSaved }: { open: boolean;
     setSaving(true)
     try {
       await studioApi.saveSettings({
-        dailyCapUsd: Number(cap),
         perPersonMaxActive: Number(perPerson),
         maxConcurrent: Number(concurrent),
         ...(balance.trim() !== '' && { higgsfieldBalanceUsd: Number(balance) }),
@@ -60,11 +57,6 @@ export function SettingsDialog({ open, onOpenChange, onSaved }: { open: boolean;
         </DialogHeader>
         <div className="flex flex-col gap-4">
           <label className="flex flex-col gap-1.5">
-            <span className={ui.label}>Daily team cap (USD)</span>
-            <input className={field} type="number" min={0} step={1} value={cap} onChange={(e) => setCap(e.target.value)} />
-            <span className={cn('text-xs', ui.muted)}>Counted from midnight UTC (8:00 Kuala Lumpur). Failed and refused jobs are not counted.</span>
-          </label>
-          <label className="flex flex-col gap-1.5">
             <span className={ui.label}>Max rendering per person</span>
             <input className={field} type="number" min={1} max={50} step={1} value={perPerson} onChange={(e) => setPerPerson(e.target.value)} />
           </label>
@@ -85,7 +77,7 @@ export function SettingsDialog({ open, onOpenChange, onSaved }: { open: boolean;
               onChange={(e) => setBalance(e.target.value)}
             />
             <span className={cn('text-xs', ui.muted)}>
-              Copy the Balance from console.higgsfield.ai. Studio then subtracts each job as it finishes and shows the running figure to everyone. Leave blank to keep the last confirmation
+              Copy the Balance from console.higgsfield.ai. Studio then subtracts each job's estimate as soon as it is queued (and adds it back if the job fails or is canceled), and shows the running figure to everyone. Leave blank to keep the last confirmation
               {lastConfirmed ? ` (${formatUsd(lastConfirmed.usd)}, ${timeAgo(lastConfirmed.at)})` : ''}.
             </span>
           </label>

@@ -1,10 +1,9 @@
 /**
  * The Studio queue (ENG-721): our own line in front of Higgsfield.
  *
- * Why a queue at all when the key allows 20 in flight: the limit is shared by everyone, Higgsfield
- * answers "maximum concurrent requests reached" with a plain 400 and no Retry-After, and the daily
- * budget has to be checked somewhere that sees every job. So a press of Generate only inserts a
- * `waiting` row; {@link drainQueue} feeds Higgsfield, and {@link reconcileRendering} plus the
+ * Why a queue at all when the key allows 20 in flight: the limit is shared by everyone, and
+ * Higgsfield answers "maximum concurrent requests reached" with a plain 400 and no Retry-After. So a
+ * press of Generate only inserts a `waiting` row; {@link drainQueue} feeds Higgsfield, and {@link reconcileRendering} plus the
  * webhook bring results home. Both legs claim a row with a single-statement CAS, so a webhook and
  * a poll racing on the same job is harmless.
  *
@@ -31,7 +30,6 @@ type Service = SupabaseClient<Database>
 type GenerationRow = Database['public']['Tables']['studio_generations']['Row']
 
 export interface StudioSettings {
-  dailyCapUsd: number
   perPersonMaxActive: number
   maxConcurrent: number
   /** The Higgsfield console balance the admin last typed in; null until confirmed once (ENG-728). */
@@ -41,7 +39,6 @@ export interface StudioSettings {
 }
 
 const DEFAULT_SETTINGS: StudioSettings = {
-  dailyCapUsd: 50,
   perPersonMaxActive: 4,
   maxConcurrent: 20,
   higgsfieldBalanceUsd: null,
@@ -62,22 +59,12 @@ export async function loadSettings(client: Service): Promise<StudioSettings> {
   const { data } = await client.from('studio_settings').select('*').eq('id', 1).maybeSingle()
   if (!data) return DEFAULT_SETTINGS
   return {
-    dailyCapUsd: Number(data.daily_cap_usd),
     perPersonMaxActive: data.per_person_max_active,
     maxConcurrent: data.max_concurrent,
     higgsfieldBalanceUsd: data.higgsfield_balance_usd === null ? null : Number(data.higgsfield_balance_usd),
     higgsfieldBalanceConfirmedAt: data.higgsfield_balance_confirmed_at,
     updatedAt: data.updated_at,
   }
-}
-
-export function utcDayStart(now = new Date()): Date {
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
-}
-
-export function nextUtcDayStart(now = new Date()): Date {
-  const start = utcDayStart(now)
-  return new Date(start.getTime() + 24 * 60 * 60 * 1000)
 }
 
 /** Sum of estimates since `since` for every job that was, or still may be, charged. */
@@ -90,11 +77,6 @@ export async function spentSinceUsd(client: Service, since: Date): Promise<numbe
   return (data ?? []).reduce((sum, row) => sum + Number(row.cost_estimate_usd ?? 0), 0)
 }
 
-/** The Daily team cap's spend: since midnight UTC. */
-export function spentTodayUsd(client: Service, now = new Date()): Promise<number> {
-  return spentSinceUsd(client, utcDayStart(now))
-}
-
 export interface HiggsfieldBalance {
   confirmedUsd: number
   confirmedAt: string
@@ -104,8 +86,8 @@ export interface HiggsfieldBalance {
 }
 
 /**
- * The running balance (ENG-728). Null until the admin has confirmed a figure once. Estimates are
- * the same numbers the Daily team cap counts, so a job that fails or is refused drops out of both.
+ * The running balance (ENG-728). Null until the admin has confirmed a figure once. A job that fails
+ * or is refused drops out, because Higgsfield does not charge for it.
  */
 export async function higgsfieldBalance(client: Service, settings: StudioSettings): Promise<HiggsfieldBalance | null> {
   if (settings.higgsfieldBalanceUsd === null || !settings.higgsfieldBalanceConfirmedAt) return null
@@ -215,17 +197,16 @@ function plainFailure(err: unknown): string {
 export interface DrainResult {
   submitted: number
   failed: number
-  heldForBudget: number
   heldForSlots: number
 }
 
 /**
- * Submit waiting rows while slots and budget allow. First come, first served, except nobody may
+ * Submit waiting rows while slots allow. First come, first served, except nobody may
  * hold more than the per-person maximum. A concurrency refusal from Higgsfield stops the pass and
  * lowers the assumed limit by one for an hour.
  */
 export async function drainQueue(client: Service): Promise<DrainResult> {
-  const result: DrainResult = { submitted: 0, failed: 0, heldForBudget: 0, heldForSlots: 0 }
+  const result: DrainResult = { submitted: 0, failed: 0, heldForSlots: 0 }
   const settings = await loadSettings(client)
   const snapshot = await slotSnapshot(client)
   if (snapshot.waiting === 0) return result
@@ -244,8 +225,6 @@ export async function drainQueue(client: Service): Promise<DrainResult> {
     .order('created_at', { ascending: true })
     .limit(50)
 
-  let spent = await spentTodayUsd(client)
-
   for (const row of waitingRows ?? []) {
     if (free <= 0) {
       result.heldForSlots += 1
@@ -254,10 +233,6 @@ export async function drainQueue(client: Service): Promise<DrainResult> {
     const mine = snapshot.perPerson.get(row.created_by) ?? 0
     if (mine >= settings.perPersonMaxActive) {
       result.heldForSlots += 1
-      continue
-    }
-    if (spent + Number(row.cost_estimate_usd) > settings.dailyCapUsd) {
-      result.heldForBudget += 1
       continue
     }
 
@@ -277,11 +252,6 @@ export async function drainQueue(client: Service): Promise<DrainResult> {
       } catch (err) {
         if (err instanceof HiggsfieldError && err.kind === 'validation') throw err
       }
-      if (spent + estimate > settings.dailyCapUsd) {
-        await transition(client, row.id, 'rendering', { status: 'waiting', submitted_at: null, cost_estimate_usd: estimate })
-        result.heldForBudget += 1
-        continue
-      }
 
       const webhook = callbackUrl(`/api/webhook/higgsfield?job=${row.id}&token=${row.webhook_secret}`)
       const submitted = await submitGeneration(built.submission.endpoint, built.submission.body, webhook)
@@ -296,7 +266,6 @@ export async function drainQueue(client: Service): Promise<DrainResult> {
           updated_at: new Date().toISOString(),
         })
         .eq('id', row.id)
-      spent += estimate
       free -= 1
       snapshot.perPerson.set(row.created_by, mine + 1)
       result.submitted += 1

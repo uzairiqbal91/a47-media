@@ -9,7 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireStudioStaff } from '@/lib/studio/auth'
 import { catalogueModel, findFeaturedModel, normalizeOptions, previewUsd, type StudioModel } from '@/lib/studio/models'
-import { drainQueue, loadSettings, spentTodayUsd } from '@/lib/studio/queue'
+import { drainQueue } from '@/lib/studio/queue'
 import { isHiggsfieldConfigured } from '@/lib/studio/higgsfield-client'
 import { getJob, listJobs } from '@/lib/studio/views'
 import type { StudioInput, StudioKind } from '@/lib/studio/types'
@@ -129,14 +129,6 @@ export async function POST(req: NextRequest) {
   }
 
   const estimate = previewUsd(model, normalized.options, parsedInputs.inputs)
-  const [settings, spent] = await Promise.all([loadSettings(actor.service), spentTodayUsd(actor.service)])
-  if (spent + estimate > settings.dailyCapUsd) {
-    return NextResponse.json(
-      { error: `Today's team budget of $${settings.dailyCapUsd.toFixed(0)} is used up. It resets at 08:00 Kuala Lumpur time.` },
-      { status: 409 },
-    )
-  }
-
   const { data: inserted, error: insertError } = await actor.service
     .from('studio_generations')
     .insert({

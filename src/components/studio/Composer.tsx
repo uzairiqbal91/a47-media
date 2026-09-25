@@ -97,8 +97,6 @@ export function Composer({
   const hasEnd = inputs.some((i) => i.role === 'end')
   const refs = inputs.filter((i) => i.role === 'reference').length
   const estimate = model ? previewUsd(model, draft.options, inputs.map((i) => ({ assetId: i.asset.id, role: i.role }))) : 0
-  const budgetLeft = overview?.budget.leftUsd ?? null
-  const overBudget = budgetLeft !== null && estimate > budgetLeft
   const mineAtCap = overview ? overview.slots.mineActive >= overview.slots.perPersonMax : false
   const lineFull = overview ? overview.slots.busy >= overview.slots.max : false
 
@@ -207,7 +205,7 @@ export function Composer({
   }
 
   const promptLen = draft.prompt.length
-  const canGenerate = !!model && draft.prompt.trim().length > 0 && !submitting && !overBudget && (overview?.configured ?? true)
+  const canGenerate = !!model && draft.prompt.trim().length > 0 && !submitting && (overview?.configured ?? true)
 
   return (
     <div className={cn('flex h-full w-full flex-col gap-4 overflow-y-auto border-r p-5 lg:w-[440px] lg:shrink-0', ui.line)}>
@@ -437,8 +435,8 @@ export function Composer({
             Estimated <strong className={cn('font-semibold', ui.ink)}>{model?.id.startsWith('catalogue:') ? 'at submit' : formatUsd(estimate)}</strong>
             {model?.id === 'seedance-2.5' ? ' list price' : ''}
           </span>
-          <span className={overBudget || lineFull || mineAtCap ? 'text-[#A8721B]' : undefined}>
-            {overBudget ? "Over today's budget" : mineAtCap ? `You have ${overview?.slots.mineActive} rendering · this one waits` : lineFull ? 'Line is full · this one waits' : 'Next in line: now'}
+          <span className={lineFull || mineAtCap ? 'text-[#A8721B]' : undefined}>
+            {mineAtCap ? `You have ${overview?.slots.mineActive} rendering · this one waits` : lineFull ? 'Line is full · this one waits' : 'Next in line: now'}
           </span>
         </div>
         {overview && !overview.configured ? <div className={cn('text-xs', ui.rust)}>Studio is not connected to Higgsfield yet. Ask Andre to add the API key pair.</div> : null}

@@ -28,7 +28,6 @@ function service(rows: { cost_estimate_usd: number | null }[], seen: Query) {
 }
 
 const BASE: StudioSettings = {
-  dailyCapUsd: 50,
   perPersonMaxActive: 4,
   maxConcurrent: 20,
   higgsfieldBalanceUsd: 194.85,
