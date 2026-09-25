@@ -1,0 +1,153 @@
+/**
+ * ENG-829 — "Enhance my prompt" sees the pictures, knows every setting, and says what it understood.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const openrouter = vi.hoisted(() => ({ callOpenRouterVisionWithFinishReason: vi.fn() }))
+vi.mock('@/lib/ai/openrouter', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ai/openrouter')>()),
+  callOpenRouterVisionWithFinishReason: openrouter.callOpenRouterVisionWithFinishReason,
+}))
+
+import { buildEnhanceSystemPrompt, enhancePrompt, fitToLimit, pictureLabels, settingsGuidance } from '../enhance'
+import { GROK_IMAGINE_20, KLING_30, SEEDANCE_25 } from '../models'
+
+describe('buildEnhanceSystemPrompt', () => {
+  it('turns the Seedance chat guide into a one-shot rewrite and asks for JSON last', () => {
+    const system = buildEnhanceSystemPrompt(SEEDANCE_25, { aspect_ratio: '9:16', duration: 8, generate_audio: true }, [])
+    expect(system).toContain('NOT an interactive chat')
+    expect(system).toContain('SEEDANCE 2.5 OVERRIDE')
+    expect(system).toContain('never ask questions')
+    // The last word on output is Studio's JSON, over the wrapper's "return ONLY the prompt text".
+    const tail = system.slice(system.lastIndexOf('## OUTPUT FORMAT'))
+    expect(tail).toContain('{"prompt": string, "note": string}')
+    expect(system.indexOf('## OUTPUT FORMAT')).toBeGreaterThan(system.indexOf('CRITICAL OVERRIDE'))
+  })
+
+  it('forbids writing settings or resolution words into the prompt', () => {
+    const system = buildEnhanceSystemPrompt(SEEDANCE_25, { aspect_ratio: '16:9', duration: 5 }, [])
+    expect(system).toMatch(/no resolutions or quality words like "4K"/)
+  })
+
+  it('tells the writer what each attached picture is for', () => {
+    const withFrames = buildEnhanceSystemPrompt(SEEDANCE_25, {}, [
+      { role: 'start', url: 'https://x/s.png' },
+      { role: 'end', url: 'https://x/e.png' },
+    ])
+    expect(withFrames).toContain('describe how the scene moves from the first to the last')
+
+    const edit = buildEnhanceSystemPrompt(GROK_IMAGINE_20, { aspect_ratio: '1:1' }, [{ role: 'reference', url: 'https://x/r.png' }])
+    expect(edit).toContain('this is an EDIT')
+    expect(edit).toContain('name what must stay exactly as it is')
+  })
+})
+
+describe('settingsGuidance', () => {
+  it('turns the shape into framing', () => {
+    expect(settingsGuidance(GROK_IMAGINE_20, { aspect_ratio: '9:16' })[0]).toMatch(/tall .*compose vertically/)
+    expect(settingsGuidance(GROK_IMAGINE_20, { aspect_ratio: 'auto' })[0]).toMatch(/follows the first picture/)
+  })
+
+  it('forbids dialogue when sound is off, for both ways a model spells it', () => {
+    expect(settingsGuidance(KLING_30, { sound: 'off', duration: 5 }).join(' ')).toMatch(/Sound: OFF\. Write no dialogue/)
+    expect(settingsGuidance(SEEDANCE_25, { generate_audio: false, duration: 5 }).join(' ')).toMatch(/Sound: OFF/)
+    expect(settingsGuidance(SEEDANCE_25, { generate_audio: true, duration: 5 }).join(' ')).toMatch(/Sound: ON/)
+  })
+
+  it('paces the writing to the length, per model', () => {
+    expect(settingsGuidance(SEEDANCE_25, { duration: 4 }).join(' ')).toMatch(/one continuous action, no cuts/)
+    expect(settingsGuidance(SEEDANCE_25, { duration: 20 }).join(' ')).toMatch(/whole-second slots/)
+    expect(settingsGuidance(KLING_30, { duration: 12 }).join(' ')).toMatch(/one continuous take; place beats with time cues/)
+  })
+
+  it('never writes for a shape the model will not get: a start picture sets the shape', () => {
+    const start = [{ role: 'start' as const }]
+    expect(settingsGuidance(SEEDANCE_25, { aspect_ratio: '9:16', duration: 5 }, start)[0]).toMatch(/takes the start picture’s own shape/)
+    expect(settingsGuidance(KLING_30, { aspect_ratio: '9:16', duration: 5 }, start).join(' ')).not.toMatch(/tall/)
+    // Kling's reference mode does send the chosen shape.
+    expect(settingsGuidance(KLING_30, { aspect_ratio: '9:16', duration: 5 }, [{ role: 'reference' }])[0]).toMatch(/tall/)
+  })
+
+  it('says nothing about length or sound for a picture', () => {
+    expect(settingsGuidance(GROK_IMAGINE_20, { aspect_ratio: '1:1', resolution: '2k' })).toHaveLength(1)
+  })
+})
+
+describe('pictureLabels', () => {
+  it('names Grok references <IMAGE_n> from 0, in the order they are sent', () => {
+    const labels = pictureLabels(GROK_IMAGINE_20, [
+      { role: 'reference', url: 'a' },
+      { role: 'reference', url: 'b' },
+    ])
+    expect(labels[0]).toContain('<IMAGE_0>')
+    expect(labels[1]).toContain('<IMAGE_1>')
+  })
+
+  it('labels frames by their job and numbers Kling references in words', () => {
+    expect(pictureLabels(SEEDANCE_25, [{ role: 'start', url: 'a' }, { role: 'end', url: 'b' }])).toEqual([
+      'Picture 1 — START FRAME (the video opens on exactly this):',
+      'Picture 2 — END FRAME (the video ends on exactly this):',
+    ])
+    expect(pictureLabels(KLING_30, [{ role: 'reference', url: 'a' }])[0]).toContain('"the first reference picture"')
+  })
+})
+
+describe('fitToLimit', () => {
+  it('cuts an over-long prompt at a sentence end, never mid-word', () => {
+    const text = 'A red kite rises over the dunes. The camera follows it slowly upward. Wind hisses across the sand.'
+    expect(fitToLimit(text, 80)).toBe('A red kite rises over the dunes. The camera follows it slowly upward.')
+    expect(fitToLimit('short', 80)).toBe('short')
+    expect(fitToLimit('onelongword anotherlongword', 15)).toBe('onelongword')
+  })
+
+  it('keeps a sentence that ends exactly at the limit', () => {
+    expect(fitToLimit('One two three. Four five six.', 14)).toBe('One two three.')
+  })
+
+  it('never leaves half a picture tag behind when it has to cut at a word', () => {
+    expect(fitToLimit('the woman from <IMAGE_0> wearing the dress from <IMAGE_1> in a courtyard', 52)).toBe('the woman from <IMAGE_0> wearing the dress from')
+    expect(fitToLimit('the apple spins on the counter next to @Image 2 slowly', 45)).toBe('the apple spins on the counter next to')
+    expect(fitToLimit('the apple spins beside @Image 2 (the red apple on the left)', 36)).toBe('the apple spins beside')
+  })
+})
+
+describe('enhancePrompt', () => {
+  beforeEach(() => openrouter.callOpenRouterVisionWithFinishReason.mockReset())
+
+  it('shows the model each picture with its label and returns the prompt and note', async () => {
+    openrouter.callOpenRouterVisionWithFinishReason.mockResolvedValue({
+      content: JSON.stringify({ prompt: 'Keep the dress in <IMAGE_0> exactly; change only its colour to deep purple.', note: 'Dress = picture 1, now purple.' }),
+      finishReason: 'stop',
+      model: null,
+      usage: null,
+    })
+
+    const out = await enhancePrompt({
+      model: GROK_IMAGINE_20,
+      prompt: 'this dress but purple',
+      options: { aspect_ratio: '3:4', resolution: '1k' },
+      inputs: [{ role: 'reference', url: 'https://signed/dress.png' }],
+    })
+
+    expect(out).toEqual({ prompt: 'Keep the dress in <IMAGE_0> exactly; change only its colour to deep purple.', note: 'Dress = picture 1, now purple.' })
+    const [, images, userText, options] = openrouter.callOpenRouterVisionWithFinishReason.mock.calls[0]
+    expect(images).toEqual([{ url: 'https://signed/dress.png', label: expect.stringContaining('<IMAGE_0>') }])
+    expect(userText).toContain('this dress but purple')
+    expect(options).toMatchObject({ responseFormat: { type: 'json_object' }, tag: 'studio.enhance-prompt' })
+  })
+
+  it('refuses a rewrite that was cut off, rather than hand back half a prompt', async () => {
+    openrouter.callOpenRouterVisionWithFinishReason.mockResolvedValue({ content: '{"prompt": "A red kite', finishReason: 'length', model: null, usage: null })
+    await expect(enhancePrompt({ model: KLING_30, prompt: 'a kite', options: {}, inputs: [] })).rejects.toThrow(/ran out of room/)
+  })
+
+  it('keeps a good prompt when the note comes back null', async () => {
+    openrouter.callOpenRouterVisionWithFinishReason.mockResolvedValue({ content: '{"prompt": "A red kite rises over the dunes.", "note": null}', finishReason: 'stop', model: null, usage: null })
+    expect(await enhancePrompt({ model: KLING_30, prompt: 'a kite', options: {}, inputs: [] })).toEqual({ prompt: 'A red kite rises over the dunes.', note: '' })
+  })
+
+  it('refuses an answer with no prompt in it', async () => {
+    openrouter.callOpenRouterVisionWithFinishReason.mockResolvedValue({ content: '{"note": "hi"}', finishReason: 'stop', model: null, usage: null })
+    await expect(enhancePrompt({ model: KLING_30, prompt: 'a kite', options: {}, inputs: [] })).rejects.toThrow(/could not read/)
+  })
+})

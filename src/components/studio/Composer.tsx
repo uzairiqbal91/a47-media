@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ImagePlus, Loader2, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
-import { defaultOptions, previewUsd, type StudioModel, type StudioOptions } from '@/lib/studio/models'
+import { catalogueModel, defaultOptions, enhanceRelevantOptions, previewUsd, type StudioModel, type StudioOptions } from '@/lib/studio/models'
 import type { StudioAssetView, StudioInputRole, StudioJobView, StudioOverview } from '@/lib/studio/types'
 import { formatUsd, studioApi, type CatalogueEntry } from './api'
 import { MediaPreview } from './MediaPreview'
@@ -21,8 +21,42 @@ export interface ComposerDraft {
   catalogue: CatalogueEntry | null
   prompt: string
   promptOriginal: string | null
+  /** What Enhance understood, and the model, settings and pictures it was written for. */
+  enhanced: { note: string; signature: string; pictures: string[] } | null
   options: StudioOptions
   inputs: DraftInput[]
+}
+
+/**
+ * Changes whenever something Enhance wrote the prompt for changes: the model, the pictures, and the
+ * settings that shape the writing. Quality and Pro do not, so changing them keeps the prompt valid.
+ */
+export function draftSignature(draft: ComposerDraft, model: StudioModel | null): string {
+  const relevant = model ? enhanceRelevantOptions(model, draft.options, draft.inputs) : draft.options
+  const options = Object.keys(relevant)
+    .sort()
+    .map((k) => [k, relevant[k]])
+  return JSON.stringify([draft.catalogue?.slug ?? draft.modelId, options, pictureKeys(draft)])
+}
+
+function pictureKeys(draft: ComposerDraft): string[] {
+  return draft.inputs.map((i) => `${i.role}:${i.asset.id}`)
+}
+
+/** What an enhanced prompt was written for, recorded when it is written (or restored by Remix). */
+export function enhancementBasis(draft: ComposerDraft, model: StudioModel | null): { signature: string; pictures: string[] } {
+  return { signature: draftSignature(draft, model), pictures: pictureKeys(draft) }
+}
+
+/**
+ * An enhanced prompt refers to its pictures by position, by tag or in words ("the second reference
+ * picture"). Removing or reordering one shifts every reference after it; adding one at the end
+ * does not. So a shifted list makes the prompt wrong, not just stale.
+ */
+function picturesShifted(draft: ComposerDraft): boolean {
+  const before = draft.enhanced?.pictures ?? []
+  const now = pictureKeys(draft)
+  return before.some((key, i) => now[i] !== key)
 }
 
 export function emptyDraft(featured: StudioModel[]): ComposerDraft {
@@ -33,32 +67,12 @@ export function emptyDraft(featured: StudioModel[]): ComposerDraft {
     catalogue: null,
     prompt: '',
     promptOriginal: null,
+    enhanced: null,
     options: model ? defaultOptions(model) : {},
     inputs: [],
   }
 }
 
-function catalogueAsModel(entry: CatalogueEntry): StudioModel {
-  const takesImage = entry.operationTypes.some((op) => op === 'image2video' || op === 'image_edit')
-  return {
-    id: `catalogue:${entry.slug}`,
-    title: entry.title,
-    tagline: entry.slug,
-    kind: entry.outputType,
-    featured: false,
-    guide: 'generic',
-    promptMaxChars: 2000,
-    supports: { startFrame: takesImage, endFrame: false, references: 0, proTier: false },
-    options:
-      entry.outputType === 'video'
-        ? {
-            aspect_ratio: { type: 'choice', label: 'Shape', choices: ['16:9', '9:16', '1:1'], default: '16:9' },
-            duration: { type: 'range', label: 'Length', min: 3, max: 15, step: 1, default: 5, suffix: 's' },
-          }
-        : { aspect_ratio: { type: 'choice', label: 'Shape', choices: ['16:9', '9:16', '1:1', '4:3', '3:4'], default: '16:9' } },
-    priceNote: 'Priced by Higgsfield when you press Generate',
-  }
-}
 
 export function Composer({
   featured,
@@ -66,6 +80,7 @@ export function Composer({
   overview,
   draft,
   onDraft,
+  currentDraft,
   recentImages,
   onSubmitted,
 }: {
@@ -74,6 +89,8 @@ export function Composer({
   overview: StudioOverview | null
   draft: ComposerDraft
   onDraft: (next: ComposerDraft) => void
+  /** The draft as it is now. Owned by the shell, so it survives this panel closing and reopening. */
+  currentDraft: () => ComposerDraft | null
   recentImages: StudioAssetView[]
   onSubmitted: (job: StudioJobView) => void
 }) {
@@ -87,7 +104,7 @@ export function Composer({
   const pendingRoleRef = useRef<StudioInputRole>('reference')
 
   const model: StudioModel | null = useMemo(() => {
-    if (draft.catalogue) return catalogueAsModel(draft.catalogue)
+    if (draft.catalogue) return catalogueModel(draft.catalogue.slug, draft.catalogue.title, draft.catalogue.outputType, draft.catalogue.operationTypes)
     return featured.find((m) => m.id === draft.modelId) ?? null
   }, [draft.catalogue, draft.modelId, featured])
 
@@ -131,7 +148,7 @@ export function Composer({
   }
 
   function pickCatalogue(entry: CatalogueEntry) {
-    const m = catalogueAsModel(entry)
+    const m = catalogueModel(entry.slug, entry.title, entry.outputType, entry.operationTypes)
     onDraft({ ...draft, mode: entry.outputType, modelId: m.id, catalogue: entry, options: defaultOptions(m), inputs: [] })
     setShowCatalogue(false)
   }
@@ -167,17 +184,25 @@ export function Composer({
   async function enhance() {
     if (!model || draft.prompt.trim().length < 3) return
     setEnhancing(true)
+    // Enhancing again starts from the person's own words, not from the last rewrite.
+    const idea = draft.promptOriginal ?? draft.prompt
+    const askedWith = { prompt: draft.prompt, basis: enhancementBasis(draft, model) }
     try {
-      const { prompt } = await studioApi.enhance({
+      const { prompt, note } = await studioApi.enhance({
         modelId: draft.catalogue ? undefined : model.id,
-        catalogueSlug: draft.catalogue?.slug,
-        kind: model.kind,
-        prompt: draft.prompt,
+        catalogue: draft.catalogue ?? undefined,
+        prompt: idea,
         options: draft.options,
-        hasReference: refs > 0,
-        hasStartFrame: hasStart,
+        inputs: draft.inputs.map((i) => ({ assetId: i.asset.id, role: i.role })),
       })
-      onDraft({ ...draft, promptOriginal: draft.promptOriginal ?? draft.prompt, prompt })
+      const now = currentDraft()
+      if (!now || now.prompt !== askedWith.prompt) {
+        toast('Your idea changed while Enhance was working, so this rewrite was not applied.')
+        return
+      }
+      // Merge onto what the person has now; the basis stays the one the rewrite was made for, so
+      // anything they changed meanwhile shows as "Enhance again".
+      onDraft({ ...now, promptOriginal: idea, prompt, enhanced: { note, ...askedWith.basis } })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Enhance did not work.')
     } finally {
@@ -207,7 +232,15 @@ export function Composer({
   }
 
   const promptLen = draft.prompt.length
-  const canGenerate = !!model && draft.prompt.trim().length > 0 && !submitting && (overview?.configured ?? true)
+  const enhancedStale = draft.enhanced !== null && draftSignature(draft, model) !== draft.enhanced.signature
+  const tagsPointAtOldPictures = picturesShifted(draft)
+  const canGenerate =
+    !!model &&
+    draft.prompt.trim().length > 0 &&
+    promptLen <= model.promptMaxChars &&
+    !submitting &&
+    !tagsPointAtOldPictures &&
+    (overview?.configured ?? true)
 
   return (
     <div className={cn('flex h-full w-full flex-col gap-4 overflow-y-auto border-r p-5 lg:w-[440px] lg:shrink-0', ui.line)}>
@@ -294,7 +327,7 @@ export function Composer({
         <textarea
           id="studio-prompt"
           value={draft.prompt}
-          onChange={(e) => onDraft({ ...draft, prompt: e.target.value, promptOriginal: null })}
+          onChange={(e) => onDraft({ ...draft, prompt: e.target.value, promptOriginal: null, enhanced: null })}
           rows={draft.mode === 'video' ? 6 : 5}
           placeholder={draft.mode === 'video' ? 'Night market after rain, slow dolly past steaming stalls, a vendor laughs and waves…' : 'Editorial portrait by a window, soft morning light, 85mm…'}
           className="w-full resize-none rounded-xl border border-[#E6DFD3] bg-[#FFFDF9] px-3.5 py-3 text-[14px] leading-relaxed outline-none focus:border-[#B8451E]"
@@ -304,7 +337,7 @@ export function Composer({
             {draft.promptOriginal ? (
               <>
                 Enhanced for {model?.title} ·{' '}
-                <button type="button" className="underline" onClick={() => onDraft({ ...draft, prompt: draft.promptOriginal ?? '', promptOriginal: null })}>
+                <button type="button" className="underline" onClick={() => onDraft({ ...draft, prompt: draft.promptOriginal ?? '', promptOriginal: null, enhanced: null })}>
                   undo
                 </button>
               </>
@@ -316,6 +349,27 @@ export function Composer({
             {promptLen.toLocaleString()} / {(model?.promptMaxChars ?? 2000).toLocaleString()}
           </span>
         </div>
+        {draft.enhanced && (draft.enhanced.note || enhancedStale) ? (
+          <div className={cn('flex flex-col gap-1 rounded-lg px-3 py-2 text-xs leading-relaxed', ui.card)}>
+            {draft.enhanced.note ? (
+              <div>
+                <span className="font-semibold">What I understood: </span>
+                {draft.enhanced.note}
+              </div>
+            ) : null}
+            {enhancedStale ? (
+              <div className="text-[#A8721B]">
+                {tagsPointAtOldPictures
+                  ? 'The prompt refers to your pictures by position, and a picture was removed or moved since then, so Generate is paused. '
+                  : 'You changed the model, settings or pictures since then. '}
+                <button type="button" className="underline" disabled={enhancing} onClick={() => void enhance()}>
+                  Enhance again
+                </button>{' '}
+                so the prompt matches.
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       {/* Inputs */}

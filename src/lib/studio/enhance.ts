@@ -1,18 +1,22 @@
 /**
- * "Enhance my prompt" (ENG-721): one rewrite per model, grounded in that model's prompt guide.
+ * "Enhance my prompt" (ENG-721, rebuilt in ENG-829): one vision rewrite per model that SEES the
+ * attached pictures and knows every setting, and says back what it understood.
  *
- * Seedance and Kling reuse the guides the dashboard generators already ship; Grok Imagine gets
- * its own. The rewrite keeps the person's subject and adds the camera, light, pacing and sound
- * detail the chosen model responds to. Settings (shape, length, quality) stay settings — the
- * model is told what they are so it never writes them into the prompt.
+ * Seedance and Kling reuse the dashboard's wrappers around their shared guides (the raw Seedance
+ * guide is an interactive chat skill that asks questions and adds "4K HD"); Grok Imagine has its
+ * own Studio-only guide. On top, Studio adds what the guides cannot know: which picture does which
+ * job, what the shape, length and sound settings mean for the writing, and a JSON answer carrying a
+ * short note for the person, so a wrong reading shows before anyone pays for it.
  */
 
 import fs from 'fs'
 import path from 'path'
-import { callOpenRouter, HAIKU_MODEL } from '@/lib/ai/openrouter'
-import { loadKlingGuide } from '@/lib/ai/load-kling-guide'
-import { loadSeedanceGuide } from '@/lib/ai/load-seedance-guide'
-import type { StudioModel, StudioOptions } from './models'
+import { z } from 'zod'
+import { callOpenRouterVisionWithFinishReason, GEMINI_FLASH_MODEL, OPENROUTER_PROVIDER_GOOGLE_VERTEX, parseAIResponse } from '@/lib/ai/openrouter'
+import { buildKlingEnhanceSystemPrompt } from '@/lib/ai/kling-enhance-prompt'
+import { buildSeedanceEnhanceSystemPrompt } from '@/lib/ai/seedance-enhance-prompt'
+import { enhanceRelevantOptions, shapeFollowsStartFrame, type StudioModel, type StudioOptions } from './models'
+import type { StudioInputRole } from './types'
 
 let grokGuideCache: string | null = null
 function loadGrokGuide(): string {
@@ -23,66 +27,195 @@ function loadGrokGuide(): string {
   return grokGuideCache
 }
 
-function guideFor(model: StudioModel): string {
+/** One attached picture, in the order the model endpoint will receive it within its role. */
+export interface EnhanceInput {
+  role: StudioInputRole
+  /** A URL the vision model can fetch (a short-lived signed URL). */
+  url: string
+}
+
+export interface EnhanceResult {
+  prompt: string
+  /** One or two plain sentences: how each picture and setting was used, and any guess made. */
+  note: string
+}
+
+function modelGuide(model: StudioModel, hasStart: boolean): string {
   switch (model.guide) {
     case 'seedance':
-      return loadSeedanceGuide('2.5')
+      return buildSeedanceEnhanceSystemPrompt('2.5', { i2v: hasStart })
     case 'kling':
-      return loadKlingGuide()
+      return buildKlingEnhanceSystemPrompt('kling-3-0', model.promptMaxChars)
     case 'grok':
-      return loadGrokGuide()
+      return `You write prompts for ${model.title}.\n\n<grok_guide>\n${loadGrokGuide()}\n</grok_guide>`
     default:
-      return 'No model-specific guide. Write one concrete, visual, plainly worded description.'
+      return `You write prompts for ${model.title}. Write one concrete, visual, plainly worded description.`
   }
 }
 
-export function buildEnhanceSystemPrompt(model: StudioModel, options: StudioOptions, hasReference: boolean, hasStartFrame: boolean): string {
-  const settings = Object.entries(options)
-    .map(([k, v]) => `${k}=${String(v)}`)
-    .join(', ')
+const SHAPE_WORDS: Record<string, string> = {
+  '16:9': 'wide (16:9): compose horizontally, room either side of the subject',
+  '21:9': 'extra wide (21:9): a panoramic, cinematic frame',
+  '9:16': 'tall (9:16, a phone screen): compose vertically, subject centred, room above and below',
+  '1:1': 'square (1:1): centre the subject, keep the edges calm',
+  '4:3': 'nearly square landscape (4:3)',
+  '3:4': 'nearly square portrait (3:4)',
+  '3:2': 'landscape (3:2)',
+  '2:3': 'portrait (2:3)',
+  '2:1': 'wide banner (2:1)',
+  '1:2': 'tall banner (1:2)',
+}
+
+/** What each setting means for the WRITING. The values themselves never go into the prompt. */
+export function settingsGuidance(model: StudioModel, allOptions: StudioOptions, inputs: readonly { role: StudioInputRole }[] = []): string[] {
+  const lines: string[] = []
+  const options = enhanceRelevantOptions(model, allOptions, inputs)
+  const shape = String(options.aspect_ratio ?? '')
+  if (shapeFollowsStartFrame(model, inputs)) {
+    lines.push('Shape: the video takes the start picture’s own shape (the shape setting is not used with a start picture). Compose for that frame and say so in the note.')
+  } else if (shape === 'auto') lines.push('Shape: automatic. With a reference picture the output follows the first picture’s framing.')
+  else if (shape) lines.push(`Shape: ${SHAPE_WORDS[shape] ?? shape}. Compose every description for this frame.`)
+
+  if (model.kind === 'video') {
+    const seconds = Number(options.duration ?? 0)
+    if (seconds > 0) {
+      const pacing =
+        seconds <= 5
+          ? 'one continuous action, no cuts'
+          : seconds <= 10
+            ? 'two or three beats in one continuous flow'
+            : model.guide === 'seedance'
+              ? 'a short sequence; when timing helps, use continuous whole-second slots that cover the full length'
+              : 'one continuous take; place beats with time cues such as "At the 6th second…"'
+      lines.push(`Length: ${seconds} seconds. Plan ${pacing}.`)
+    }
+    const soundOn = options.generate_audio === true || options.sound === 'on'
+    const soundOff = options.generate_audio === false || options.sound === 'off'
+    if (soundOff) lines.push('Sound: OFF. Write no dialogue, no voice-over, no music and no sound effects.')
+    else if (soundOn) {
+      lines.push(
+        'Sound: ON. Describe the ambient sound and effects the scene would have. Add dialogue only if the idea involves speech, written as Name (tone): line.',
+      )
+    }
+  }
+  return lines
+}
+
+/** How each picture is referred to in the prompt, per model. Seedance frames are not referenced. */
+function pictureTag(model: StudioModel, refIndex: number): string {
+  if (model.guide === 'grok') return ` — refer to it as <IMAGE_${refIndex}> plus a plain description`
+  return ` — refer to it in words, e.g. "the ${ordinal(refIndex + 1)} reference picture"`
+}
+
+function ordinal(n: number): string {
+  return ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth'][n - 1] ?? `${n}th`
+}
+
+/** Labels shown to the vision model just before each picture, in the order they are sent. */
+export function pictureLabels(model: StudioModel, inputs: readonly EnhanceInput[]): string[] {
+  let refIndex = 0
+  return inputs.map((input, i) => {
+    if (input.role === 'start') return `Picture ${i + 1} — START FRAME (the video opens on exactly this):`
+    if (input.role === 'end') return `Picture ${i + 1} — END FRAME (the video ends on exactly this):`
+    const label = `Picture ${i + 1} — REFERENCE ${refIndex + 1}${pictureTag(model, refIndex)}:`
+    refIndex += 1
+    return label
+  })
+}
+
+export function buildEnhanceSystemPrompt(model: StudioModel, options: StudioOptions, inputs: readonly EnhanceInput[]): string {
+  const hasStart = inputs.some((i) => i.role === 'start')
+  const hasEnd = inputs.some((i) => i.role === 'end')
+  const refs = inputs.filter((i) => i.role === 'reference').length
   const medium = model.kind === 'video' ? 'a short video clip' : 'a single still image'
+
+  const pictureRules: string[] = []
+  if (hasStart && hasEnd) pictureRules.push('Start and end frames are attached: describe how the scene moves from the first to the last, not the frames themselves.')
+  else if (hasStart) pictureRules.push('A start frame is attached: describe the MOTION and what changes from it, not what it already shows.')
+  if (hasStart || hasEnd) pictureRules.push('Frames are sent to the model separately: do not name them in the prompt with tags like @Image 1.')
+  if (refs > 0) {
+    pictureRules.push(
+      model.kind === 'image'
+        ? 'Reference pictures are attached: this is an EDIT. Say what to change, then name what must stay exactly as it is (shape, material, logo, stitching, label, pattern).'
+        : 'Reference pictures are attached: say what each one supplies (a person, a product, a place, a style) and keep those things exactly as they look.',
+    )
+    pictureRules.push('Look at every picture before writing. Never re-describe a referenced person or product from memory; point to the picture.')
+  }
+
   return [
-    `You rewrite rough ideas into strong generation prompts for ${model.title}, which makes ${medium}.`,
-    `Return ONLY the rewritten prompt as plain text. No preamble, no quotes, no bullet points, no explanation.`,
-    ``,
-    `Rules that never bend:`,
-    `- Keep the person's subject, setting and intent exactly. Add detail; never swap the idea.`,
-    `- Do not add named real people, brands, logos or text overlays the person did not ask for.`,
-    `- Stay under ${model.promptMaxChars} characters. Prefer ${model.kind === 'video' ? '60 to 140' : '40 to 90'} words.`,
-    `- The settings below are already chosen in the interface. Never write them into the prompt: ${settings || 'none'}.`,
-    hasStartFrame
-      ? `- A start picture is attached. Describe the MOTION and what changes from that picture, not the picture itself.`
-      : '',
-    hasReference
-      ? `- Reference pictures are attached. Refer to their subject as "the person/product in the reference" rather than re-describing them.`
-      : '',
-    ``,
-    `Model guide for ${model.title}:`,
-    `<guide>`,
-    guideFor(model),
-    `</guide>`,
-  ]
-    .filter((line) => line !== '')
-    .join('\n')
+    modelGuide(model, hasStart),
+    '',
+    `## STUDIO CONTEXT (overrides anything above that conflicts)`,
+    `You are the "Enhance my prompt" button in A47 Studio, rewriting a person's rough idea for ${model.title}, which makes ${medium}. Answer once; never ask questions.`,
+    '',
+    'Rules that never bend:',
+    '- Keep the person’s subject, setting and intent. Add detail; never swap the idea.',
+    '- Do not add named real people, brands, logos or on-screen text the person did not ask for.',
+    '- Settings are chosen in the interface. Never write them as text: no aspect ratios, no durations in seconds as a spec, no resolutions or quality words like "4K", "HD", "8k".',
+    ...settingsGuidance(model, options, inputs).map((line) => `- ${line}`),
+    ...pictureRules.map((line) => `- ${line}`),
+    '- When it is unclear which picture is which, make the most sensible guess and say so in the note. Never stop to ask.',
+    '',
+    '## OUTPUT FORMAT (this replaces every earlier instruction about what to return)',
+    'Return ONE JSON object and nothing else: {"prompt": string, "note": string}',
+    `- prompt: the rewritten prompt as plain text, under ${model.promptMaxChars} characters.`,
+    '- note: one or two short, plain-English sentences for the person: how you used each picture and setting, and any guess you made. Call pictures "picture 1", "picture 2" — never tags like <IMAGE_0> or @Image 1. Example: "Person = picture 1; dress = picture 2, changed to purple. Tall framing, 8 s, sound on."',
+  ].join('\n')
+}
+
+const enhanceAnswer = z.object({
+  prompt: z.string().trim().min(3),
+  // A model with nothing to add may send null; that must not throw away a good prompt.
+  note: z.string().nullish().transform((v) => v?.trim() ?? ''),
+})
+
+/** A picture reference cut in half by the word fallback: `@Image`, `<IMAGE_`, `<<<image_`. */
+const DANGLING_TAG = /\s*(?:@Image\s?\d*|<IMAGE_\d*|<<<image_\d*)\s*$/i
+
+/** Cut at a sentence end, never mid-word or mid-tag, when the model runs over the limit. */
+export function fitToLimit(text: string, max: number): string {
+  if (text.length <= max) return text
+  // One character past the limit shows whether a sentence ends exactly at it.
+  const lookahead = text.slice(0, max + 1)
+  let sentenceEnd = -1
+  for (const match of lookahead.matchAll(/[.!?](?=\s|$)/g)) {
+    if (match.index !== undefined && match.index < max) sentenceEnd = match.index
+  }
+  if (sentenceEnd > max * 0.5) return text.slice(0, sentenceEnd + 1).trim()
+  const head = text.slice(0, max)
+  const space = head.lastIndexOf(' ')
+  let cut = space > 0 ? head.slice(0, space) : head
+  // A descriptor cut open, as in "@Image 2 (the", goes with the tag it described.
+  if (cut.lastIndexOf('(') > cut.lastIndexOf(')')) cut = cut.slice(0, cut.lastIndexOf('('))
+  return cut.replace(DANGLING_TAG, '').trim()
 }
 
 export async function enhancePrompt(args: {
   model: StudioModel
   prompt: string
   options: StudioOptions
-  hasReference: boolean
-  hasStartFrame: boolean
-}): Promise<string> {
-  const system = buildEnhanceSystemPrompt(args.model, args.options, args.hasReference, args.hasStartFrame)
-  const user = `Rough idea:\n${args.prompt.trim()}`
-  const rewritten = await callOpenRouter(system, user, {
-    model: HAIKU_MODEL,
+  inputs: readonly EnhanceInput[]
+}): Promise<EnhanceResult> {
+  const system = buildEnhanceSystemPrompt(args.model, args.options, args.inputs)
+  const labels = pictureLabels(args.model, args.inputs)
+  const images = args.inputs.map((input, i) => ({ url: input.url, label: labels[i] }))
+  const { content, finishReason } = await callOpenRouterVisionWithFinishReason(system, images, `Rough idea:\n${args.prompt.trim()}`, {
+    model: GEMINI_FLASH_MODEL,
     temperature: 0.6,
-    maxTokens: 700,
+    // Room for the answer after the model's own reasoning, which is kept low for a rewrite.
+    maxTokens: 6_000,
+    reasoning: { effort: 'low', exclude: true },
+    // One unhurried attempt inside the route's 60 s: a many-picture read needs the time more than
+    // a retry, and a retry that outlives the route ends in a bare 504.
     timeout: 45_000,
+    maxRetries: 1,
+    responseFormat: { type: 'json_object' },
+    // An unpinned multi-image request can route to a provider with a small body cap (ENG-567).
+    provider: { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
     tag: 'studio.enhance-prompt',
   })
-  const cleaned = rewritten.trim().replace(/^["'`]+|["'`]+$/g, '').trim()
-  if (!cleaned) throw new Error('The rewrite came back empty.')
-  return cleaned.length > args.model.promptMaxChars ? cleaned.slice(0, args.model.promptMaxChars) : cleaned
+  if (finishReason === 'length') throw new Error('The rewrite ran out of room before it finished.')
+  const parsed = enhanceAnswer.safeParse(parseAIResponse(content))
+  if (!parsed.success) throw new Error('The rewrite came back in a shape Studio could not read.')
+  return { prompt: fitToLimit(parsed.data.prompt, args.model.promptMaxChars), note: parsed.data.note }
 }

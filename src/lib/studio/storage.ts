@@ -216,11 +216,11 @@ export async function readStoredBytes(client: Service, storagePath: string): Pro
 }
 
 /** Sign many paths in one round trip; a path that fails to sign maps to null. */
-export async function signPaths(client: Service, paths: string[]): Promise<Map<string, string | null>> {
+export async function signPaths(client: Service, paths: string[], ttlSeconds = SIGNED_URL_SECONDS): Promise<Map<string, string | null>> {
   const out = new Map<string, string | null>()
   const unique = [...new Set(paths.filter(Boolean))]
   if (unique.length === 0) return out
-  const { data, error } = await client.storage.from(STUDIO_BUCKET).createSignedUrls(unique, SIGNED_URL_SECONDS)
+  const { data, error } = await client.storage.from(STUDIO_BUCKET).createSignedUrls(unique, ttlSeconds)
   if (error || !data) {
     for (const p of unique) out.set(p, null)
     return out

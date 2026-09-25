@@ -10,7 +10,7 @@
  * endpoint returns only a formula, so {@link seedanceUsd} computes it.
  */
 
-import type { StudioInput, StudioKind } from './types'
+import type { StudioInput, StudioInputRole, StudioKind } from './types'
 
 export type StudioOptionSpec =
   | { type: 'choice'; label: string; choices: readonly string[]; labels?: Record<string, string>; default: string; help?: string }
@@ -121,6 +121,27 @@ export function catalogueModel(slug: string, title: string, kind: StudioKind, op
 
 export function findFeaturedModel(id: string): StudioModel | null {
   return FEATURED_MODELS.find((m) => m.id === id) ?? null
+}
+
+/**
+ * True when the chosen shape is not sent: Seedance and Kling image-to-video follow the start
+ * picture's own shape (`buildSubmission` drops `aspect_ratio` there). Kling's reference mode
+ * sends the shape, and Kling never takes a start picture and references together.
+ */
+export function shapeFollowsStartFrame(model: StudioModel, inputs: readonly { role: StudioInputRole }[]): boolean {
+  if (model.id !== SEEDANCE_25.id && model.id !== KLING_30.id) return false
+  return inputs.some((i) => i.role === 'start') && !inputs.some((i) => i.role === 'reference')
+}
+
+/** The settings an enhanced prompt is written for (ENG-829); a change to any other leaves it valid. */
+export function enhanceRelevantOptions(model: StudioModel, options: StudioOptions, inputs: readonly { role: StudioInputRole }[]): StudioOptions {
+  const out: StudioOptions = {}
+  for (const key of ['aspect_ratio', 'duration', 'generate_audio', 'sound']) {
+    if (options[key] === undefined) continue
+    if (key === 'aspect_ratio' && shapeFollowsStartFrame(model, inputs)) continue
+    out[key] = options[key]
+  }
+  return out
 }
 
 export function defaultOptions(model: StudioModel): StudioOptions {

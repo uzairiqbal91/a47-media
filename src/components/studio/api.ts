@@ -1,7 +1,7 @@
 'use client'
 
 import type { StudioModel } from '@/lib/studio/models'
-import type { StudioAssetView, StudioInput, StudioJobView, StudioOverview, StudioSettingsView } from '@/lib/studio/types'
+import type { StudioAssetView, StudioInput, StudioInputRole, StudioJobView, StudioOverview, StudioSettingsView } from '@/lib/studio/types'
 
 export interface CatalogueEntry {
   slug: string
@@ -39,8 +39,13 @@ export const studioApi = {
   }) => call<{ job: StudioJobView }>('/api/studio/jobs', { method: 'POST', body: JSON.stringify(body) }),
   cancel: (id: string) => call<{ job: StudioJobView }>(`/api/studio/jobs/${id}`, { method: 'DELETE' }),
   markViewed: (id: string) => call<{ ok: true }>(`/api/studio/jobs/${id}`, { method: 'PATCH' }),
-  enhance: (body: { modelId?: string; catalogueSlug?: string; kind?: 'image' | 'video'; prompt: string; options: Record<string, string | number | boolean>; hasReference: boolean; hasStartFrame: boolean }) =>
-    call<{ prompt: string }>('/api/studio/enhance', { method: 'POST', body: JSON.stringify(body) }),
+  enhance: (body: {
+    modelId?: string
+    catalogue?: CatalogueEntry
+    prompt: string
+    options: Record<string, string | number | boolean>
+    inputs: { assetId: string; role: StudioInputRole }[]
+  }) => call<{ prompt: string; note: string }>('/api/studio/enhance', { method: 'POST', body: JSON.stringify(body) }),
   upload: (file: File) => {
     const form = new FormData()
     form.append('file', file)

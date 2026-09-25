@@ -6,9 +6,11 @@ import {
   buildSubmission,
   catalogueModel,
   defaultOptions,
+  enhanceRelevantOptions,
   normalizeOptions,
   previewUsd,
   seedanceUsd,
+  shapeFollowsStartFrame,
 } from '../models'
 
 const noInputs = { startUrl: null, endUrl: null, referenceUrls: [] }
@@ -82,5 +84,17 @@ describe('pricing', () => {
     expect(previewUsd(KLING_30, { ...defaultOptions(KLING_30), pro: true }, [])).toBe(0.42)
     expect(previewUsd(GROK_IMAGINE_20, defaultOptions(GROK_IMAGINE_20), [])).toBe(0.06)
     expect(previewUsd(GROK_IMAGINE_20, { ...defaultOptions(GROK_IMAGINE_20), resolution: '2k' }, [{ assetId: 'a', role: 'reference' }])).toBe(0.1)
+  })
+})
+
+describe('enhanceRelevantOptions (ENG-829)', () => {
+  it('keeps only the settings an enhanced prompt is written for', () => {
+    expect(enhanceRelevantOptions(KLING_30, { aspect_ratio: '16:9', duration: 5, sound: 'on', pro: true }, [])).toEqual({ aspect_ratio: '16:9', duration: 5, sound: 'on' })
+    expect(enhanceRelevantOptions(SEEDANCE_25, { aspect_ratio: '9:16', duration: 8, resolution: '720p', generate_audio: false }, [])).toEqual({ aspect_ratio: '9:16', duration: 8, generate_audio: false })
+  })
+
+  it('drops the shape when a start picture sets it', () => {
+    expect(enhanceRelevantOptions(SEEDANCE_25, { aspect_ratio: '9:16', duration: 8 }, [{ role: 'start' }])).toEqual({ duration: 8 })
+    expect(shapeFollowsStartFrame(GROK_IMAGINE_20, [{ role: 'start' }])).toBe(false)
   })
 })

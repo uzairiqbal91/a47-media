@@ -1,12 +1,12 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { toast } from 'sonner'
 import { defaultOptions, findFeaturedModel } from '@/lib/studio/models'
 import type { StudioAssetView, StudioJobView } from '@/lib/studio/types'
 import { studioApi } from './api'
-import { Composer, emptyDraft, type ComposerDraft } from './Composer'
+import { Composer, emptyDraft, enhancementBasis, type ComposerDraft } from './Composer'
 import { Gallery } from './Gallery'
 import { SettingsDialog } from './SettingsDialog'
 import { Stage } from './Stage'
@@ -27,6 +27,12 @@ export function StudioShell({ viewerId, isAdmin }: { viewerId: string; isAdmin: 
 
   const { featured, catalogue, jobs, overview, error, poke, upsertJob, refresh } = useStudio(viewerId)
   const [draft, setDraft] = useState<ComposerDraft | null>(null)
+  /** The committed draft, for an Enhance answer that lands after the composer closed and reopened. */
+  const draftRef = useRef<ComposerDraft | null>(null)
+  useEffect(() => {
+    draftRef.current = draft
+  }, [draft])
+  const currentDraft = useCallback(() => draftRef.current, [])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
 
@@ -84,16 +90,20 @@ export function StudioShell({ viewerId, isAdmin }: { viewerId: string; isAdmin: 
       const model = findFeaturedModel(job.modelId)
       setDraft((d) => {
         const base = d ?? emptyDraft(featured)
-        return {
+        const next: ComposerDraft = {
           ...base,
           mode: job.kind,
           modelId: model ? model.id : base.modelId,
           catalogue: model ? null : base.catalogue,
           prompt: job.prompt,
-          promptOriginal: null,
+          // Enhancing a remix starts from the person's own words, not from the stored rewrite.
+          promptOriginal: job.promptOriginal,
+          enhanced: null,
           options: model ? { ...defaultOptions(model), ...job.options } : base.options,
           inputs: job.inputAssets.map((asset) => ({ asset, role: job.inputs.find((i) => i.assetId === asset.id)?.role ?? 'reference' })),
         }
+        // A remixed rewrite refers to these pictures by position, so removing one must pause Generate.
+        return job.promptOriginal ? { ...next, enhanced: { note: '', ...enhancementBasis(next, model) } } : next
       })
       setView('create')
     },
@@ -146,6 +156,7 @@ export function StudioShell({ viewerId, isAdmin }: { viewerId: string; isAdmin: 
               overview={overview}
               draft={draft}
               onDraft={setDraft}
+              currentDraft={currentDraft}
               recentImages={recentImages}
               onSubmitted={(job) => {
                 upsertJob(job)

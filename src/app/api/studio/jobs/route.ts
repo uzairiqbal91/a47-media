@@ -8,11 +8,12 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { requireStudioStaff } from '@/lib/studio/auth'
-import { catalogueModel, findFeaturedModel, normalizeOptions, previewUsd, type StudioModel } from '@/lib/studio/models'
+import { normalizeOptions, previewUsd } from '@/lib/studio/models'
+import { parseStudioInputs, resolveRequestedModel, type RequestedModel } from '@/lib/studio/inputs'
 import { drainQueue } from '@/lib/studio/queue'
 import { isHiggsfieldConfigured } from '@/lib/studio/higgsfield-client'
 import { getJob, listJobs } from '@/lib/studio/views'
-import type { StudioInput, StudioKind } from '@/lib/studio/types'
+import type { StudioKind } from '@/lib/studio/types'
 import type { Json } from '@/types/database'
 
 // Room for a started paid submit to finish and record its request id; new rows stop at 20 s.
@@ -37,57 +38,13 @@ export async function GET(req: NextRequest) {
   }
 }
 
-interface CreateBody {
-  modelId?: unknown
-  catalogue?: { slug?: unknown; title?: unknown; kind?: unknown; operationTypes?: unknown }
+interface CreateBody extends RequestedModel {
   prompt?: unknown
   promptOriginal?: unknown
   options?: unknown
   inputs?: unknown
 }
 
-function resolveRequestedModel(body: CreateBody): StudioModel | null {
-  if (typeof body.modelId === 'string') {
-    const featured = findFeaturedModel(body.modelId)
-    if (featured) return featured
-  }
-  const c = body.catalogue
-  if (c && typeof c.slug === 'string' && /^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)+$/i.test(c.slug)) {
-    const kind: StudioKind = c.kind === 'image' ? 'image' : 'video'
-    const ops = Array.isArray(c.operationTypes) ? c.operationTypes.map(String) : []
-    return catalogueModel(c.slug, typeof c.title === 'string' ? c.title : c.slug, kind, ops)
-  }
-  return null
-}
-
-function parseInputs(raw: unknown, model: StudioModel): { inputs: StudioInput[]; error: string | null } {
-  if (raw === undefined || raw === null) return { inputs: [], error: null }
-  if (!Array.isArray(raw)) return { inputs: [], error: 'Attached pictures are malformed.' }
-  const inputs: StudioInput[] = []
-  for (const item of raw) {
-    const o = item as { assetId?: unknown; role?: unknown }
-    if (!o || typeof o.assetId !== 'string' || !/^[0-9a-f-]{36}$/i.test(o.assetId)) {
-      return { inputs: [], error: 'Attached pictures are malformed.' }
-    }
-    const role = o.role === 'start' || o.role === 'end' || o.role === 'reference' ? o.role : null
-    if (!role) return { inputs: [], error: 'Attached pictures are malformed.' }
-    inputs.push({ assetId: o.assetId, role })
-  }
-  const starts = inputs.filter((i) => i.role === 'start').length
-  const ends = inputs.filter((i) => i.role === 'end').length
-  const refs = inputs.filter((i) => i.role === 'reference').length
-  if (starts > 1 || ends > 1) return { inputs: [], error: 'Only one start and one end picture.' }
-  if (starts > 0 && !model.supports.startFrame) return { inputs: [], error: `${model.title} does not take a start picture.` }
-  if (ends > 0 && !model.supports.endFrame) return { inputs: [], error: `${model.title} does not take an end picture.` }
-  if (ends > 0 && starts === 0) return { inputs: [], error: 'An end picture needs a start picture.' }
-  if (refs > model.supports.references) {
-    return { inputs: [], error: model.supports.references === 0 ? `${model.title} does not take reference pictures.` : `${model.title} takes up to ${model.supports.references} reference pictures.` }
-  }
-  if (model.id === 'kling-3.0' && refs > 0 && starts > 0) {
-    return { inputs: [], error: 'Kling takes either a start picture or reference pictures, not both.' }
-  }
-  return { inputs, error: null }
-}
 
 export async function POST(req: NextRequest) {
   const { actor, error } = await requireStudioStaff()
@@ -115,7 +72,7 @@ export async function POST(req: NextRequest) {
   const normalized = normalizeOptions(model, body.options)
   if (normalized.error) return NextResponse.json({ error: normalized.error }, { status: 400 })
 
-  const parsedInputs = parseInputs(body.inputs, model)
+  const parsedInputs = parseStudioInputs(body.inputs, model)
   if (parsedInputs.error) return NextResponse.json({ error: parsedInputs.error }, { status: 400 })
 
   if (parsedInputs.inputs.length > 0) {

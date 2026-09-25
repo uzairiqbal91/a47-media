@@ -1,40 +1,68 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireStudioStaff } from '@/lib/studio/auth'
-import { enhancePrompt } from '@/lib/studio/enhance'
-import { catalogueModel, findFeaturedModel, normalizeOptions } from '@/lib/studio/models'
+import { enhancePrompt, type EnhanceInput } from '@/lib/studio/enhance'
+import { parseStudioInputs, resolveRequestedModel, type RequestedModel } from '@/lib/studio/inputs'
+import { normalizeOptions } from '@/lib/studio/models'
+import { signPaths } from '@/lib/studio/storage'
 
 export const maxDuration = 60
+
+/** The vision model fetches each picture once, within seconds; a long-lived link would only leak. */
+const VISION_LINK_SECONDS = 300
 
 export async function POST(req: NextRequest) {
   const { actor, error } = await requireStudioStaff()
   if (!actor) return error
 
-  let body: { modelId?: unknown; catalogueSlug?: unknown; kind?: unknown; prompt?: unknown; options?: unknown; hasReference?: unknown; hasStartFrame?: unknown }
+  let body: RequestedModel & { prompt?: unknown; options?: unknown; inputs?: unknown }
   try {
     body = await req.json()
   } catch {
     return NextResponse.json({ error: 'Invalid request.' }, { status: 400 })
   }
 
-  const model =
-    (typeof body.modelId === 'string' ? findFeaturedModel(body.modelId) : null) ??
-    (typeof body.catalogueSlug === 'string' ? catalogueModel(body.catalogueSlug, body.catalogueSlug, body.kind === 'image' ? 'image' : 'video', []) : null)
+  // The same model Generate would use, so a catalogue model keeps its real start-picture support.
+  const model = resolveRequestedModel(body)
   if (!model) return NextResponse.json({ error: 'Pick a model first.' }, { status: 400 })
 
   const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
   if (prompt.length < 3) return NextResponse.json({ error: 'Write a few words first, then Enhance.' }, { status: 400 })
   if (prompt.length > 4000) return NextResponse.json({ error: 'That is too long to enhance. Trim it first.' }, { status: 400 })
 
-  const { options } = normalizeOptions(model, body.options)
+  // The same checks Generate applies, so Enhance never writes for pictures or settings it would refuse.
+  const parsed = parseStudioInputs(body.inputs, model)
+  if (parsed.error) return NextResponse.json({ error: parsed.error }, { status: 400 })
+  const normalized = normalizeOptions(model, body.options)
+  if (normalized.error) return NextResponse.json({ error: normalized.error }, { status: 400 })
+
+  // Order within each role is the order the model endpoint receives them, which is what the
+  // prompt's picture references count against.
+  let inputs: EnhanceInput[] = []
+  if (parsed.inputs.length > 0) {
+    const { data: rows, error: readError } = await actor.service
+      .from('studio_assets')
+      .select('id, kind, storage_path')
+      .in('id', parsed.inputs.map((i) => i.assetId))
+    if (readError) return NextResponse.json({ error: 'Could not open your pictures just now. Try again in a moment.' }, { status: 502 })
+    const byId = new Map((rows ?? []).map((r) => [r.id, r]))
+    if (parsed.inputs.some((i) => byId.get(i.assetId)?.kind !== 'image')) {
+      return NextResponse.json({ error: 'One of the attached pictures could not be found. Remove it and try again.' }, { status: 400 })
+    }
+    const signed = await signPaths(actor.service, [...byId.values()].map((r) => r.storage_path), VISION_LINK_SECONDS)
+    inputs = parsed.inputs.map((i) => ({ role: i.role, url: signed.get(byId.get(i.assetId)?.storage_path ?? '') ?? '' }))
+    const unsigned = inputs.filter((i) => !i.url).length
+    // Nothing signed is storage having a moment; one missing file is a picture that is gone.
+    if (unsigned === inputs.length && unsigned > 0) {
+      return NextResponse.json({ error: 'Could not open your pictures just now. Try again in a moment.' }, { status: 502 })
+    }
+    if (unsigned > 0) {
+      return NextResponse.json({ error: 'One of the attached pictures could not be found. Remove it and try again.' }, { status: 400 })
+    }
+  }
+
   try {
-    const enhanced = await enhancePrompt({
-      model,
-      prompt,
-      options,
-      hasReference: body.hasReference === true,
-      hasStartFrame: body.hasStartFrame === true,
-    })
-    return NextResponse.json({ prompt: enhanced })
+    const enhanced = await enhancePrompt({ model, prompt, options: normalized.options, inputs })
+    return NextResponse.json(enhanced)
   } catch (err) {
     console.error('[studio] enhance failed', err)
     return NextResponse.json({ error: 'Enhance did not work this time. Try again in a moment.' }, { status: 502 })
