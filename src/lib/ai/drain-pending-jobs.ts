@@ -223,6 +223,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
               ...storedOptions,
               references: prepared.references,
               facePortraitChecked: true,
+              referenceFaceScans: registered.scans,
               ...(prepared.pending ? { byteplusLibraryPending: true } : {}),
               ...(holdsPortrait ? { virtualPortraitRelease: 'pending' } : {}),
             }

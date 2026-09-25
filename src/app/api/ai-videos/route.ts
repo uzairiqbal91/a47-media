@@ -788,8 +788,9 @@ export async function POST(req: NextRequest) {
     const references = submission.providerOptions.references as Seedance2Reference[]
     if (references.length > 0) {
       let prepared: Awaited<ReturnType<typeof prepareStaffSeedanceReferences>>
+      let registered: Awaited<ReturnType<typeof registerDetectedFacePortraits>> = { rejected: null, scans: [] }
       try {
-        const registered = await registerDetectedFacePortraits(serviceClient, user.id, references)
+        registered = await registerDetectedFacePortraits(serviceClient, user.id, references)
         if (registered.rejected) {
           return NextResponse.json({ error: registered.rejected }, { status: 400 })
         }
@@ -806,6 +807,7 @@ export async function POST(req: NextRequest) {
         ...submission.providerOptions,
         references: prepared.references,
         facePortraitChecked: true,
+        referenceFaceScans: registered.scans,
         ...(prepared.pending ? { byteplusLibraryPending: true } : {}),
         ...(holdsPortrait ? { virtualPortraitRelease: 'pending' } : {}),
       }
