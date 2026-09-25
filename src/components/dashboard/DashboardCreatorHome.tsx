@@ -49,7 +49,7 @@ function scatterAudioInspirations(items: readonly InspirationItem[]): Inspiratio
 
 const scatteredInspirationCatalog = scatterAudioInspirations(inspirationCatalog)
 
-export function DashboardCreatorHome({ soundSceneEnabled = false, soundSceneTimingEnabled = false }: { soundSceneEnabled?: boolean; soundSceneTimingEnabled?: boolean }) {
+export function DashboardCreatorHome({ soundSceneEnabled = false, soundSceneTimingEnabled = false, publishedCards = [] }: { soundSceneEnabled?: boolean; soundSceneTimingEnabled?: boolean; publishedCards?: InspirationItem[] }) {
   const router = useRouter()
   const [mode, setMode] = useState<CreatorMode>('image')
   const [modeMenuOpen, setModeMenuOpen] = useState(false)
@@ -57,9 +57,10 @@ export function DashboardCreatorHome({ soundSceneEnabled = false, soundSceneTimi
   const [selectedItem, setSelectedItem] = useState<InspirationItem | null>(null)
   const selectedMode = MODE_OPTIONS.find((option) => option.mode === mode) ?? MODE_OPTIONS[0]
   const SelectedModeIcon = selectedMode.icon
-  const inspirationItems = soundSceneEnabled && soundSceneTimingEnabled
+  const starterItems = soundSceneEnabled && soundSceneTimingEnabled
     ? scatteredInspirationCatalog
     : inspirationCatalog.filter((item) => item.type !== 'audio')
+  const inspirationItems = [...publishedCards, ...starterItems]
 
   const createVariation = (variation: InspirationVariation) => {
     if (variation.mode === 'sound-scene') {
@@ -67,7 +68,12 @@ export function DashboardCreatorHome({ soundSceneEnabled = false, soundSceneTimi
       router.push('/dashboard/ai-audio?mode=sound-scene')
       return
     }
-    saveCreationPrefill({ mode: variation.mode, prompt: variation.prompt, referenceUrl: variation.referenceUrl })
+    saveCreationPrefill({
+      mode: variation.mode,
+      prompt: variation.prompt,
+      referenceUrl: variation.referenceUrl,
+      ...(variation.mode === 'video' && variation.model ? { model: variation.model, options: variation.options } : {}),
+    })
     router.push(STUDIO_ROUTES[variation.mode])
   }
 
