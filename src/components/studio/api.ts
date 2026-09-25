@@ -1,5 +1,6 @@
 'use client'
 
+import { clipContentType } from '@/lib/studio/clips'
 import { createClient as createBrowserClient } from '@/lib/supabase/client'
 import type { StudioModel } from '@/lib/studio/models'
 import type { StudioAssetView, StudioInput, StudioInputRole, StudioJobView, StudioOverview, StudioSettingsView } from '@/lib/studio/types'
@@ -115,11 +116,12 @@ export const studioApi = {
    * at 4.5 MB, then checked, converted and measured by Studio. Finalizing twice is safe.
    */
   uploadClip: async (file: File) => {
+    const contentType = clipContentType(file.name, file.type) ?? file.type
     const slot = await call<{ bucket: string; path: string; token: string }>('/api/studio/clips', {
       method: 'POST',
-      body: JSON.stringify({ contentType: file.type, bytes: file.size }),
+      body: JSON.stringify({ contentType, bytes: file.size }),
     })
-    const { error } = await createBrowserClient().storage.from(slot.bucket).uploadToSignedUrl(slot.path, slot.token, file, { contentType: file.type })
+    const { error } = await createBrowserClient().storage.from(slot.bucket).uploadToSignedUrl(slot.path, slot.token, file, { contentType })
     if (error) throw new Error(storageUploadMessage(file.name, error.message))
     const finalize = () =>
       call<{ asset: StudioAssetView }>('/api/studio/clips/finalize', { method: 'POST', body: JSON.stringify({ path: slot.path }) }, CLIP_FINALIZE_TIMEOUT_MS)

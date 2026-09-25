@@ -5,8 +5,18 @@ import { ChevronLeft, ImagePlus, Loader2, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { extractLinks, linkSite } from '@/lib/studio/links'
-import { catalogueModel, defaultOptions, enhanceRelevantOptions, previewUsd, type StudioModel, type StudioOptions } from '@/lib/studio/models'
-import type { StudioAssetView, StudioInputRole, StudioJobView, StudioOverview } from '@/lib/studio/types'
+import {
+  catalogueModel,
+  defaultOptions,
+  enhanceRelevantOptions,
+  previewUsd,
+  referenceLimit,
+  referenceVideoSecondsOf,
+  seedanceReferenceTokens,
+  type StudioModel,
+  type StudioOptions,
+} from '@/lib/studio/models'
+import type { StudioAssetKind, StudioAssetView, StudioInputRole, StudioJobView, StudioOverview } from '@/lib/studio/types'
 import { formatUsd, pressIdFor, StudioAnswerLost, studioApi, type CatalogueEntry, type UnconfirmedPress } from './api'
 import { MediaPreview } from './MediaPreview'
 import { ui } from './theme'
@@ -22,8 +32,16 @@ export interface DraftInput {
   role: StudioInputRole
 }
 
+/**
+ * The input tabs of a model whose start/end pictures and references are separate modes (ENG-831):
+ * Text sends none, Start & end sends frames, References sends pictures and clips.
+ */
+export type InputTab = 'text' | 'frames' | 'references'
+
 export interface ComposerDraft {
   mode: 'image' | 'video'
+  /** The chosen input tab; absent means it follows the inputs (a Remix, a start frame from the gallery). */
+  tab?: InputTab
   modelId: string
   catalogue: CatalogueEntry | null
   prompt: string
@@ -58,10 +76,6 @@ function modelKey(draft: ComposerDraft): string {
   return draft.catalogue?.slug ?? draft.modelId
 }
 
-/**
- * Everything a press of Enhance or Generate sends, except the link pictures that press attaches:
- * if this differs when a link read finishes, the person changed the request meanwhile.
- */
 /** Where a job handed back for a repeated press stands, in a few plain words. */
 const REPLAYED_STATUS: Record<StudioJobView['status'], string> = {
   waiting: 'still in line',
@@ -73,6 +87,10 @@ const REPLAYED_STATUS: Record<StudioJobView['status'], string> = {
   unconfirmed: 'Higgsfield never confirmed it',
 }
 
+/**
+ * Everything a press of Enhance or Generate sends, except the link pictures that press attaches:
+ * if this differs when a link read finishes, the person changed the request meanwhile.
+ */
 function pressKey(draft: ComposerDraft): string {
   const options = Object.keys(draft.options)
     .sort()
@@ -100,6 +118,51 @@ function picturesShifted(draft: ComposerDraft): boolean {
   const now = pictureKeys(draft)
   return before.some((key, i) => now[i] !== key)
 }
+
+/** Models with separate frame and reference modes show them as tabs. */
+export function hasInputTabs(model: StudioModel | null): boolean {
+  return !!model && !!model.supports.framesOrReferences && model.supports.startFrame && model.supports.references > 0
+}
+
+/** The tab a draft is on: the chosen one, or the one its inputs belong to. */
+export function inputTab(draft: ComposerDraft): InputTab {
+  if (draft.tab) return draft.tab
+  if (draft.inputs.some((i) => i.role === 'start' || i.role === 'end')) return 'frames'
+  return draft.inputs.some((i) => i.role === 'reference') ? 'references' : 'text'
+}
+
+/**
+ * The inputs a model (and tab) can take, in order: frames only as pictures and only where the model
+ * takes them, references up to each kind's limit. Switching keeps what still fits, never more.
+ */
+export function compatibleInputs(inputs: readonly DraftInput[], model: StudioModel, tab: InputTab | null): DraftInput[] {
+  const used: Record<StudioAssetKind, number> = { image: 0, video: 0, audio: 0 }
+  return inputs.filter((i) => {
+    if (i.role === 'start' || i.role === 'end') {
+      const frameOk = i.asset.kind === 'image' && (i.role === 'start' ? model.supports.startFrame : model.supports.endFrame)
+      return frameOk && (tab === null || tab === 'frames')
+    }
+    if (tab !== null && tab !== 'references') return false
+    used[i.asset.kind] += 1
+    return used[i.asset.kind] <= referenceLimit(model, i.asset.kind)
+  })
+}
+
+/** The chip label of each Seedance reference: the name the prompt uses for it (@Image 1, @Video 1, @Audio 1). */
+function seedanceTokens(inputs: readonly DraftInput[]): Map<string, string> {
+  const refs = inputs.filter((i) => i.role === 'reference')
+  const tokens = seedanceReferenceTokens(refs.map((i) => i.asset.kind))
+  return new Map(refs.map((i, n) => [i.asset.id, tokens[n]]))
+}
+
+/** The model a draft is set to, as the composer resolves it. */
+function draftModel(draft: ComposerDraft, featured: readonly StudioModel[]): StudioModel | null {
+  if (draft.catalogue) return catalogueModel(draft.catalogue.slug, draft.catalogue.title, draft.catalogue.outputType, draft.catalogue.operationTypes)
+  return featured.find((m) => m.id === draft.modelId) ?? null
+}
+
+const PICTURE_TYPES = 'image/jpeg,image/png,image/webp'
+const CLIP_TYPES = 'video/mp4,video/quicktime,video/webm,video/x-m4v,audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/x-m4a,.mov,.m4v,.mp3,.wav,.m4a'
 
 export function emptyDraft(featured: StudioModel[]): ComposerDraft {
   const model = featured.find((m) => m.kind === 'video') ?? featured[0]
@@ -161,17 +224,24 @@ export function Composer({
   const fileRef = useRef<HTMLInputElement>(null)
   const pendingRoleRef = useRef<StudioInputRole>('reference')
 
-  const model: StudioModel | null = useMemo(() => {
-    if (draft.catalogue) return catalogueModel(draft.catalogue.slug, draft.catalogue.title, draft.catalogue.outputType, draft.catalogue.operationTypes)
-    return featured.find((m) => m.id === draft.modelId) ?? null
-  }, [draft.catalogue, draft.modelId, featured])
+  // Only the model id and catalogue entry decide it, so the model object is stable while the draft is edited.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const model: StudioModel | null = useMemo(() => draftModel(draft, featured), [draft.catalogue, draft.modelId, featured])
 
   const modeModels = featured.filter((m) => m.kind === draft.mode)
   const inputs = draft.inputs
   const hasStart = inputs.some((i) => i.role === 'start')
   const hasEnd = inputs.some((i) => i.role === 'end')
   const refs = inputs.filter((i) => i.role === 'reference').length
-  const estimate = model ? previewUsd(model, draft.options, inputs.map((i) => ({ assetId: i.asset.id, role: i.role }))) : 0
+  const tabs = hasInputTabs(model)
+  const tab = tabs ? inputTab(draft) : null
+  const refsOf = (kind: StudioAssetKind) => inputs.filter((i) => i.role === 'reference' && i.asset.kind === kind).length
+  const takesClips = !!model && (referenceLimit(model, 'video') > 0 || referenceLimit(model, 'audio') > 0)
+  const referenceRoom = !!model && (['image', 'video', 'audio'] as const).some((k) => refsOf(k) < referenceLimit(model, k))
+  const tokens = model?.guide === 'seedance' ? seedanceTokens(inputs) : new Map<string, string>()
+  // Seedance bills reference video by its length, measured when the clip was saved.
+  const videoSeconds = referenceVideoSecondsOf(inputs.map((i) => ({ role: i.role, kind: i.asset.kind, durationSeconds: i.asset.durationSeconds })))
+  const estimate = model ? previewUsd(model, draft.options, inputs.map((i) => ({ assetId: i.asset.id, role: i.role })), videoSeconds) : 0
   const mineAtCap = overview ? overview.slots.mineActive >= overview.slots.perPersonMax : false
   /** A hint, never a block: the balance is a running estimate an admin confirms by hand. */
   const beyondBalance = overview?.balance ? estimate > overview.balance.estimatedUsd : false
@@ -195,14 +265,37 @@ export function Composer({
     if (changed) onDraft({ ...draft, options: trimmed })
   }, [model, draft, onDraft])
 
+  /**
+   * Switch to a model (or tab), keeping only the inputs it can take. What was left out is named, with
+   * an Undo: a clip takes a minute to upload again, and the recent-pictures list does not hold clips.
+   */
+  function keepFitting(next: ComposerDraft, m: StudioModel): ComposerDraft {
+    const before = draft
+    const kept = compatibleInputs(next.inputs, m, hasInputTabs(m) ? inputTab(next) : null)
+    const dropped = next.inputs.length - kept.length
+    if (dropped > 0) {
+      toast(`${dropped === 1 ? 'One attachment was' : `${dropped} attachments were`} left out: ${m.title}${hasInputTabs(m) ? ' on this tab' : ''} can’t use ${dropped === 1 ? 'it' : 'them'}.`, {
+        action: { label: 'Undo', onClick: () => onDraft(before) },
+      })
+    }
+    return { ...next, inputs: kept }
+  }
+
   function pickMode(mode: 'image' | 'video') {
     const next = featured.find((m) => m.kind === mode)
     if (!next) return
-    onDraft({ ...draft, mode, modelId: next.id, catalogue: null, options: defaultOptions(next), inputs: draft.inputs.filter((i) => i.role === 'reference' || mode === 'video') })
+    // A new model starts from the tab its inputs belong to, not one chosen for another model.
+    onDraft(keepFitting({ ...draft, mode, tab: undefined, modelId: next.id, catalogue: null, options: defaultOptions(next), inputs: draft.inputs.filter((i) => i.role === 'reference' || mode === 'video') }, next))
   }
 
   function pickModel(m: StudioModel) {
-    onDraft({ ...draft, modelId: m.id, catalogue: null, options: { ...defaultOptions(m), ...pickCompatible(draft.options, m) } })
+    onDraft(keepFitting({ ...draft, tab: undefined, modelId: m.id, catalogue: null, options: { ...defaultOptions(m), ...pickCompatible(draft.options, m) } }, m))
+  }
+
+  function pickTab(next: InputTab) {
+    if (!model || next === tab) return
+    onDraft(keepFitting({ ...draft, tab: next }, model))
+    setPicker(null)
   }
 
   function pickCatalogue(entry: CatalogueEntry) {
@@ -216,8 +309,20 @@ export function Composer({
   }
 
   function addInput(asset: StudioAssetView, role: StudioInputRole) {
-    const without = role === 'reference' ? draft.inputs : draft.inputs.filter((i) => i.role !== role)
-    onDraft({ ...draft, inputs: [...without, { asset, role }] })
+    // The draft, model and tab as they are now: a clip upload can take a minute, and the person may
+    // have switched model or tab meanwhile. It is added only where it can be seen and sent.
+    const now = currentDraft() ?? draft
+    const nowModel = draftModel(now, featured)
+    if (!nowModel) return
+    const without = role === 'reference' ? now.inputs : now.inputs.filter((i) => i.role !== role)
+    const next = [...without, { asset, role }]
+    const fits = compatibleInputs(next, nowModel, hasInputTabs(nowModel) ? inputTab(now) : null).length === next.length
+    if (!fits) {
+      const noun = asset.kind === 'image' ? 'picture' : asset.kind === 'video' ? 'video clip' : 'sound clip'
+      toast.error(`The ${noun} is saved, but ${nowModel.title}${hasInputTabs(nowModel) ? ' on this tab' : ''} can’t take it${role === 'reference' ? ` (up to ${referenceLimit(nowModel, asset.kind)} of this kind)` : ''}.`)
+      return
+    }
+    onDraft({ ...now, inputs: next })
     setPicker(null)
   }
 
@@ -229,7 +334,9 @@ export function Composer({
     if (!file) return
     setUploading(true)
     try {
-      const { asset } = await studioApi.upload(file)
+      // A video or sound clip goes straight to storage and is converted there (ENG-831).
+      const isClip = /^(video|audio)\//.test(file.type) || /\.(mov|m4v|mp4|webm|mp3|wav|m4a)$/i.test(file.name)
+      const { asset } = await (isClip ? studioApi.uploadClip(file) : studioApi.upload(file))
       addInput(asset, pendingRoleRef.current)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Upload failed.')
@@ -248,12 +355,13 @@ export function Composer({
     const start = currentDraft() ?? draft
     const pending = unreadLinksIn(sends(start), start)
     if (pending.length === 0 || !model) return start
-    const refs = start.inputs.filter((i) => i.role === 'reference').length
+    // Link pictures are pictures: they count against the picture limit only, not against the clips.
+    const refs = start.inputs.filter((i) => i.role === 'reference' && i.asset.kind === 'image').length
     const refusal =
       model.supports.references === 0
         ? `${model.title} can’t use a picture from a link yet. Switch to Grok or Kling, or take the link out.`
-        : model.id === 'kling-3.0' && start.inputs.some((i) => i.role === 'start')
-          ? 'Kling takes a start picture or reference pictures, not both. Remove the start picture to use a link.'
+        : model.supports.framesOrReferences && start.inputs.some((i) => i.role === 'start' || i.role === 'end')
+          ? `${model.title.split(' ')[0]} takes start and end pictures or references, not both. A link becomes a reference picture: remove the start picture, or take the link out.`
           : refs + pending.length > model.supports.references
             ? `${model.title} takes up to ${model.supports.references} reference pictures, and the links would add ${pending.length} more.`
             : null
@@ -287,7 +395,12 @@ export function Composer({
   function keepAdded(added: DraftInput[], pressed: string): ComposerDraft {
     const now = currentDraft() ?? draft
     if (added.length === 0 || pressKey(now) !== pressed) return now
-    const next = { ...now, inputs: [...now.inputs, ...added.filter((a) => !now.inputs.some((i) => i.asset.id === a.asset.id))] }
+    const next = {
+      ...now,
+      // A link picture is a reference: a model with tabs shows it on References.
+      ...(hasInputTabs(model) ? { tab: 'references' as const } : {}),
+      inputs: [...now.inputs, ...added.filter((a) => !now.inputs.some((i) => i.asset.id === a.asset.id))],
+    }
     onDraft(next)
     return next
   }
@@ -383,7 +496,8 @@ export function Composer({
   const enhancedStale = draft.enhanced !== null && draftSignature(draft, model) !== draft.enhanced.signature
   // A Grok `<IMAGE_n>` tag means nothing to another model: switching model pauses Generate too.
   const tagsPointAtOldPictures =
-    picturesShifted(draft) || (draft.enhanced !== null && draft.enhanced.model !== modelKey(draft) && /<IMAGE_\d+>/.test(draft.prompt))
+    picturesShifted(draft) || (draft.enhanced !== null && draft.enhanced.model !== modelKey(draft) && /<IMAGE_\d+>|@(?:Image|Video|Audio) ?\d/.test(draft.prompt))
+  const endWithoutStart = hasEnd && !hasStart
   const canGenerate =
     !!model &&
     draft.prompt.trim().length > 0 &&
@@ -392,11 +506,19 @@ export function Composer({
     // Both read the prompt's links first; running them together would read (and pay for) each twice.
     !enhancing &&
     !tagsPointAtOldPictures &&
+    !endWithoutStart &&
+    !uploading &&
     (overview?.configured ?? true)
 
   return (
     <div className={cn('flex h-full w-full flex-col gap-4 overflow-y-auto border-r p-5 lg:w-[440px] lg:shrink-0', ui.line)}>
-      <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => void onFileChosen(e.target.files?.[0] ?? null)} />
+      <input
+        ref={fileRef}
+        type="file"
+        accept={picker === 'reference' && takesClips ? `${PICTURE_TYPES},${CLIP_TYPES}` : PICTURE_TYPES}
+        className="hidden"
+        onChange={(e) => void onFileChosen(e.target.files?.[0] ?? null)}
+      />
 
       <div className={ui.segment}>
         <button type="button" onClick={() => pickMode('image')} className={cn('flex-1 py-2 text-center', draft.mode === 'image' ? ui.segmentOn : ui.segmentOff)}>
@@ -545,28 +667,55 @@ export function Composer({
       {/* Inputs */}
       {model && (model.supports.startFrame || model.supports.references > 0) ? (
         <div className="flex flex-col gap-2">
-          <div className={ui.label}>{model.kind === 'video' ? 'Start frame & references' : 'Reference pictures'}</div>
-          <div className="flex flex-wrap gap-2.5">
-            {inputs.map((i) => (
-              <div key={`${i.role}-${i.asset.id}`} className="relative h-[70px] w-[118px]">
-                <MediaPreview asset={i.asset} className="h-full w-full rounded-[10px]" />
-                <span className="absolute bottom-1.5 left-1.5 max-w-[104px] truncate rounded-md bg-[#F6F1E9] px-1.5 py-0.5 text-[10px]" title={i.asset.linkTitle ?? undefined}>
-                  {i.role === 'reference' && i.asset.sourceUrl ? `From ${linkSite(i.asset.sourceUrl)}` : roleLabel(i.role)}
-                </span>
-                <button type="button" aria-label="Remove" onClick={() => removeInput(i.asset.id, i.role)} className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#1A1714] text-[#F6F1E9]">
-                  <X className="h-3 w-3" />
+          {tabs ? (
+            <div className={ui.segment} role="tablist" aria-label="What to start from">
+              {(
+                [
+                  ['text', 'Text'],
+                  ['frames', model.supports.endFrame ? 'Start & end' : 'Start picture'],
+                  ['references', 'References'],
+                ] as const
+              ).map(([value, label]) => (
+                <button key={value} type="button" role="tab" aria-selected={tab === value} onClick={() => pickTab(value)} className={cn('flex-1 py-1.5 text-center text-xs', tab === value ? ui.segmentOn : ui.segmentOff)}>
+                  {label}
                 </button>
-              </div>
-            ))}
-            {model.supports.startFrame && !hasStart && !(model.id === 'kling-3.0' && refs > 0) ? (
-              <AddSlot label="Start picture" onClick={() => setPicker('start')} />
-            ) : null}
-            {model.supports.endFrame && hasStart && !hasEnd ? <AddSlot label="End picture" onClick={() => setPicker('end')} /> : null}
-            {model.supports.references > 0 && refs < model.supports.references && !(model.id === 'kling-3.0' && hasStart) ? (
-              <AddSlot label={model.kind === 'image' ? 'Picture to edit' : 'Reference'} onClick={() => setPicker('reference')} />
-            ) : null}
-          </div>
-          {model.id === 'kling-3.0' ? <div className={cn('text-[11px]', ui.faint)}>Kling takes a start picture or reference pictures, not both. References use Kling O3.</div> : null}
+              ))}
+            </div>
+          ) : (
+            <div className={ui.label}>{model.kind === 'video' ? 'Start frame & references' : 'Reference pictures'}</div>
+          )}
+          {tab === 'text' ? (
+            <div className={cn('text-[11px]', ui.faint)}>Made from your words alone. Use Start & end or References to give it pictures{takesClips ? ', clips or sound' : ''}.</div>
+          ) : (
+            <div className="flex flex-wrap gap-2.5">
+              {inputs.map((i) => (
+                <div key={`${i.role}-${i.asset.id}`} className="relative h-[70px] w-[118px]">
+                  <MediaPreview asset={i.asset} className="h-full w-full rounded-[10px]" />
+                  <span className="absolute bottom-1.5 left-1.5 max-w-[104px] truncate rounded-md bg-[#F6F1E9] px-1.5 py-0.5 text-[10px]" title={i.asset.linkTitle ?? undefined}>
+                    {tokens.get(i.asset.id) ?? (i.role === 'reference' && i.asset.sourceUrl ? `From ${linkSite(i.asset.sourceUrl)}` : roleLabel(i.role))}
+                  </span>
+                  <button type="button" aria-label="Remove" onClick={() => removeInput(i.asset.id, i.role)} className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#1A1714] text-[#F6F1E9]">
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+              {model.supports.startFrame && !hasStart && (tab === null ? !(model.supports.framesOrReferences && refs > 0) : tab === 'frames') ? (
+                <AddSlot label="Start picture" onClick={() => setPicker('start')} />
+              ) : null}
+              {/* On tabs the end box shows from the start; Generate waits for a start picture too. */}
+              {model.supports.endFrame && !hasEnd && (tab === null ? hasStart : tab === 'frames') ? <AddSlot label="End picture" onClick={() => setPicker('end')} /> : null}
+              {model.supports.references > 0 && referenceRoom && (tab === null ? !(model.supports.framesOrReferences && hasStart) : tab === 'references') ? (
+                <AddSlot label={model.kind === 'image' ? 'Picture to edit' : takesClips ? 'Picture, clip or sound' : 'Reference'} onClick={() => setPicker('reference')} />
+              ) : null}
+            </div>
+          )}
+          {endWithoutStart ? <div className={cn('text-[11px]', ui.rust)}>Add a start picture too: the video runs from the start picture to the end picture.</div> : null}
+          {tab === 'references' && takesClips ? (
+            <div className={cn('text-[11px]', ui.faint)}>
+              Up to {model.supports.references} pictures, {model.supports.videoReferences} video clips and {model.supports.audioReferences} sound clips; up to 30 s of each kind of clip. Name them in your idea as they’re labelled.
+            </div>
+          ) : null}
+          {model.id === 'kling-3.0' && tab === 'references' ? <div className={cn('text-[11px]', ui.faint)}>References use Kling O3.</div> : null}
           {picker ? (
             <div className={cn('flex flex-col gap-2 rounded-xl p-3', ui.card)}>
               <div className="flex items-center justify-between">
@@ -585,7 +734,11 @@ export function Composer({
                 className={cn(ui.button, 'justify-start')}
               >
                 {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4" />}
-                Upload a picture (JPEG, PNG, WebP)
+                {uploading
+                  ? 'Uploading… a clip is checked and converted, which can take a minute'
+                  : picker === 'reference' && takesClips
+                    ? 'Upload a picture, video clip or sound clip'
+                    : 'Upload a picture (JPEG, PNG, WebP)'}
               </button>
               {recentImages.length > 0 ? (
                 <>

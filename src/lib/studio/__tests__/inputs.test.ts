@@ -3,8 +3,8 @@
  * writes for pictures Generate would refuse, and never refuses pictures Generate would take.
  */
 import { describe, expect, it } from 'vitest'
-import { parseStudioInputs, pointLinksAtPictures, resolveRequestedModel } from '../inputs'
-import { GROK_IMAGINE_20, KLING_30 } from '../models'
+import { checkInputAssets, parseStudioInputs, pointLinksAtPictures, referenceVideoSeconds, resolveRequestedModel, type InputAsset } from '../inputs'
+import { GROK_IMAGINE_20, KLING_30, SEEDANCE_25 } from '../models'
 
 const START = { assetId: '11111111-1111-1111-1111-111111111111', role: 'start' }
 
@@ -29,8 +29,54 @@ describe('parseStudioInputs', () => {
   })
 
   it('refuses a picture role the model cannot take', () => {
-    const model = resolveRequestedModel({ modelId: 'seedance-2.5' })!
+    const model = resolveRequestedModel({ catalogue: { slug: 'vendor/i2v-model', outputType: 'video', operationTypes: ['image2video'] } })!
     expect(parseStudioInputs([{ ...START, role: 'reference' }], model).error).toMatch(/does not take reference pictures/)
+  })
+
+  it('keeps a start picture and references apart on Seedance and Kling (ENG-831)', () => {
+    const REF = { assetId: '22222222-2222-2222-2222-222222222222', role: 'reference' }
+    expect(parseStudioInputs([START, REF], SEEDANCE_25).error).toMatch(/Seedance takes either a start picture or references/)
+    expect(parseStudioInputs([START, REF], KLING_30).error).toMatch(/Kling takes either a start picture or references/)
+  })
+})
+
+describe('checkInputAssets (ENG-831)', () => {
+  const ids = Array.from({ length: 12 }, (_, i) => `${String(i).padStart(8, '0')}-0000-0000-0000-000000000000`)
+  const ref = (i: number) => ({ assetId: ids[i], role: 'reference' as const })
+  const assets = (kinds: [string, InputAsset][]) => new Map(kinds)
+
+  it('lets Seedance take pictures, video clips and sound clips together', () => {
+    const map = assets([[ids[0], { kind: 'image', durationSeconds: null }], [ids[1], { kind: 'video', durationSeconds: 6 }], [ids[2], { kind: 'audio', durationSeconds: 12 }]])
+    expect(checkInputAssets([ref(0), ref(1), ref(2)], SEEDANCE_25, map)).toBeNull()
+    expect(referenceVideoSeconds([ref(0), ref(1), ref(2)], map)).toBe(6)
+  })
+
+  it('keeps clips away from models that only take pictures', () => {
+    const map = assets([[ids[1], { kind: 'video', durationSeconds: 6 }]])
+    expect(checkInputAssets([ref(1)], KLING_30, map)).toBe('Kling 3.0 does not take video clips.')
+    expect(checkInputAssets([ref(1)], GROK_IMAGINE_20, map)).toBe('Grok Imagine 2.0 does not take video clips.')
+  })
+
+  it('refuses a clip with no measured length rather than pricing it at nothing', () => {
+    const map = assets([[ids[0], { kind: 'video', durationSeconds: null }]])
+    expect(checkInputAssets([ref(0)], SEEDANCE_25, map)).toBe('One of the clips has no measured length. Remove it and add it again.')
+  })
+
+  it('names every kind of reference when there are too many in all', () => {
+    const tooMany = ids.slice(0, 12).concat(['aaaaaaaa-0000-0000-0000-000000000000', 'bbbbbbbb-0000-0000-0000-000000000000', 'cccccccc-0000-0000-0000-000000000000', 'dddddddd-0000-0000-0000-000000000000']).map((id) => ({ assetId: id, role: 'reference' }))
+    expect(parseStudioInputs(tooMany, SEEDANCE_25).error).toBe('Seedance 2.5 takes up to 9 pictures, 3 video clips and 3 sound clips.')
+  })
+
+  it('refuses a clip as a start frame, too many of a kind, and more than 30 s of one kind', () => {
+    const map = assets([
+      [ids[0], { kind: 'video', durationSeconds: 5 }],
+      [ids[1], { kind: 'video', durationSeconds: 20 }],
+      [ids[2], { kind: 'video', durationSeconds: 15 }],
+      [ids[3], { kind: 'video', durationSeconds: 2 }],
+    ])
+    expect(checkInputAssets([{ assetId: ids[0], role: 'start' }], SEEDANCE_25, map)).toBe('Start and end frames have to be pictures.')
+    expect(checkInputAssets([ref(0), ref(1), ref(2), ref(3)], SEEDANCE_25, map)).toBe('Seedance 2.5 takes up to 3 video clips.')
+    expect(checkInputAssets([ref(1), ref(2)], SEEDANCE_25, map)).toMatch(/video clips add up to 35 s.*up to 30 s/)
   })
 })
 
@@ -44,6 +90,14 @@ describe('pointLinksAtPictures (ENG-829)', () => {
       prompt: 'the woman wearing <IMAGE_1> (Linen Midi Dress) in purple',
       error: null,
     })
+  })
+
+  it('points Seedance at the picture as @Image n, counting pictures only (ENG-831)', () => {
+    const CLIP = { assetId: 'cccccccc-cccc-cccc-cccc-cccccccccccc', role: 'reference' as const }
+    const kindOf = (id: string) => (id === CLIP.assetId ? 'video' : 'image') as 'video' | 'image'
+    expect(pointLinksAtPictures('wear https://www.amazon.com/dp/B0TEST', SEEDANCE_25, [CLIP, PERSON, DRESS], links, kindOf).prompt).toBe(
+      'wear @Image 2 (Linen Midi Dress)',
+    )
   })
 
   it('points other models at the picture in words', () => {

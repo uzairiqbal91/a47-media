@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireStudioStaff } from '@/lib/studio/auth'
 import { enhancePrompt, type EnhanceInput } from '@/lib/studio/enhance'
-import { parseStudioInputs, resolveRequestedModel, type RequestedModel } from '@/lib/studio/inputs'
+import { checkInputAssets, inputAssetFromRow, parseStudioInputs, resolveRequestedModel, type RequestedModel } from '@/lib/studio/inputs'
 import { normalizeOptions } from '@/lib/studio/models'
 import { signPaths } from '@/lib/studio/storage'
 
@@ -54,21 +54,31 @@ export async function POST(req: NextRequest) {
   if (parsed.inputs.length > 0) {
     const { data: rows, error: readError } = await actor.service
       .from('studio_assets')
-      .select('id, kind, storage_path, source, link_meta')
+      .select('id, kind, storage_path, thumbnail_path, source, link_meta, duration_seconds')
       .in('id', parsed.inputs.map((i) => i.assetId))
     if (readError) return NextResponse.json({ error: 'Could not open your pictures just now. Try again in a moment.' }, { status: 502 })
     const byId = new Map((rows ?? []).map((r) => [r.id, r]))
-    if (parsed.inputs.some((i) => byId.get(i.assetId)?.kind !== 'image')) {
+    if (parsed.inputs.some((i) => !byId.has(i.assetId))) {
       return NextResponse.json({ error: 'One of the attached pictures could not be found. Remove it and try again.' }, { status: 400 })
     }
-    const signed = await signPaths(actor.service, [...byId.values()].map((r) => r.storage_path), VISION_LINK_SECONDS)
+    const assetError = checkInputAssets(parsed.inputs, model, new Map([...byId].map(([id, row]) => [id, inputAssetFromRow(row)])))
+    if (assetError) return NextResponse.json({ error: assetError }, { status: 400 })
+    // The vision model sees pictures: a video clip by its first-second frame, a sound clip not at all.
+    const seen = (row: NonNullable<ReturnType<typeof byId.get>>) => (row.kind === 'video' ? row.thumbnail_path : row.kind === 'audio' ? null : row.storage_path)
+    const signed = await signPaths(actor.service, [...byId.values()].map(seen).filter((p): p is string => !!p), VISION_LINK_SECONDS)
     inputs = parsed.inputs.map((i) => {
-      const row = byId.get(i.assetId)
-      return { role: i.role, url: signed.get(row?.storage_path ?? '') ?? '', ...(row ? linkOf(row) : {}) }
+      const row = byId.get(i.assetId)!
+      const asset = inputAssetFromRow(row)
+      const path = seen(row)
+      return { role: i.role, kind: asset.kind, durationSeconds: asset.durationSeconds, url: path ? signed.get(path) ?? '' : '', ...linkOf(row) }
     })
-    const unsigned = inputs.filter((i) => !i.url).length
-    // Nothing signed is storage having a moment; one missing file is a picture that is gone.
-    if (unsigned === inputs.length && unsigned > 0) {
+    // What should be shown: every picture, and every video clip that has a frame. A sound clip, or a
+    // clip without a frame, is named in words instead.
+    const meantToShow = parsed.inputs.filter((i) => !!seen(byId.get(i.assetId)!)).length
+    const shown = inputs.filter((i) => i.url).length
+    const unsigned = inputs.filter((i) => i.kind === 'image' && !i.url).length
+    // Nothing signed is storage having a moment; one missing picture is a picture that is gone.
+    if (meantToShow > 0 && shown === 0) {
       return NextResponse.json({ error: 'Could not open your pictures just now. Try again in a moment.' }, { status: 502 })
     }
     if (unsigned > 0) {

@@ -9,8 +9,8 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { ffmpegBinaryPath } from '@/lib/clip-reel/compose-seventy-thirty'
-import { clipUploadType, incomingClipPath, parseIncomingClipPath, sniffClip } from '../clips'
-import { convertClip, sweepIncomingClips } from '../storage'
+import { clipContentType, clipUploadType, incomingClipPath, parseIncomingClipPath } from '../clips'
+import { convertClip, sniffClip, sweepIncomingClips } from '../storage'
 
 const USER = '11111111-2222-3333-4444-555555555555'
 const OTHER = '99999999-8888-7777-6666-555555555555'
@@ -24,6 +24,15 @@ describe('clipUploadType', () => {
     expect(clipUploadType('image/png')).toBeNull()
     expect(clipUploadType('text/html')).toBeNull()
     expect(clipUploadType(undefined)).toBeNull()
+  })
+})
+
+describe('clipContentType', () => {
+  it('names a clip by its extension when the browser left its type blank', () => {
+    expect(clipContentType('holiday.m4v', '')).toBe('video/x-m4v')
+    expect(clipContentType('voice.M4A', '')).toBe('audio/x-m4a')
+    expect(clipContentType('take.mov', 'video/quicktime')).toBe('video/quicktime')
+    expect(clipContentType('notes.txt', '')).toBeNull()
   })
 })
 

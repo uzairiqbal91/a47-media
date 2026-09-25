@@ -24,7 +24,7 @@ import {
   uploadInputFile,
   type HiggsfieldStatusResult,
 } from './higgsfield-client'
-import { buildSubmission, findFeaturedModel, catalogueModel, type StudioModel, type StudioOptions } from './models'
+import { buildSubmission, findFeaturedModel, catalogueModel, type ResolvedInputs, type StudioModel, type StudioOptions } from './models'
 import { readStoredBytes, saveRemoteOutput } from './storage'
 import type { StudioInput, StudioKind, StudioStatus } from './types'
 
@@ -196,20 +196,32 @@ async function transition(
   return !!data
 }
 
-/** Hand every input picture to Higgsfield's storage and return the public URLs by role. */
-async function resolveInputUrls(client: Service, inputs: StudioInput[]) {
-  const out = { startUrl: null as string | null, endUrl: null as string | null, referenceUrls: [] as string[] }
+const INPUT_UPLOAD_CONCURRENCY = 4
+
+/** Hand every input to Higgsfield's storage and return the public URLs by role and, for references, kind. */
+async function resolveInputUrls(client: Service, inputs: StudioInput[]): Promise<ResolvedInputs> {
+  const out: ResolvedInputs = { startUrl: null, endUrl: null, referenceUrls: [], referenceVideoUrls: [], referenceAudioUrls: [] }
   if (inputs.length === 0) return out
   const ids = inputs.map((i) => i.assetId)
-  const { data: assets } = await client.from('studio_assets').select('id, storage_path, mime_type').in('id', ids)
+  const { data: assets } = await client.from('studio_assets').select('id, kind, storage_path, mime_type').in('id', ids)
   const byId = new Map((assets ?? []).map((a) => [a.id, a]))
-  for (const input of inputs) {
+  const rows = inputs.map((input) => {
     const asset = byId.get(input.assetId)
-    if (!asset) throw new Error('One of the attached pictures no longer exists.')
-    const bytes = await readStoredBytes(client, asset.storage_path)
-    const url = await uploadInputFile(bytes, asset.mime_type)
+    if (!asset) throw new Error('One of the attached pictures or clips no longer exists.')
+    return { input, asset }
+  })
+  // A few at a time: up to 15 files (clips among them) one after another could outlast the claim.
+  const urls: string[] = []
+  for (let i = 0; i < rows.length; i += INPUT_UPLOAD_CONCURRENCY) {
+    const batch = rows.slice(i, i + INPUT_UPLOAD_CONCURRENCY)
+    urls.push(...(await Promise.all(batch.map(async ({ asset }) => uploadInputFile(await readStoredBytes(client, asset.storage_path), asset.mime_type)))))
+  }
+  for (const [index, { input, asset }] of rows.entries()) {
+    const url = urls[index]
     if (input.role === 'start') out.startUrl = url
     else if (input.role === 'end') out.endUrl = url
+    else if (asset.kind === 'video') out.referenceVideoUrls.push(url)
+    else if (asset.kind === 'audio') out.referenceAudioUrls.push(url)
     else out.referenceUrls.push(url)
   }
   return out

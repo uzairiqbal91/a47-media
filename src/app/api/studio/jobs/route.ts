@@ -10,7 +10,16 @@ import { NextRequest, NextResponse } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { requireStudioStaff } from '@/lib/studio/auth'
 import { normalizeOptions, previewUsd } from '@/lib/studio/models'
-import { parseStudioInputs, pointLinksAtPictures, resolveRequestedModel, type RequestedModel } from '@/lib/studio/inputs'
+import {
+  checkInputAssets,
+  inputAssetFromRow,
+  parseStudioInputs,
+  pointLinksAtPictures,
+  referenceVideoSeconds,
+  resolveRequestedModel,
+  type InputAsset,
+  type RequestedModel,
+} from '@/lib/studio/inputs'
 import { drainQueue } from '@/lib/studio/queue'
 import { isHiggsfieldConfigured } from '@/lib/studio/higgsfield-client'
 import { getJob, listJobs } from '@/lib/studio/views'
@@ -94,28 +103,31 @@ export async function POST(req: NextRequest) {
   if (parsedInputs.error) return NextResponse.json({ error: parsedInputs.error }, { status: 400 })
 
   const linkByAsset = new Map<string, { url: string; title: string | null }>()
+  // Kinds and lengths come from the rows, never the request: they decide what is sent and priced.
+  const assets = new Map<string, InputAsset>()
   if (parsedInputs.inputs.length > 0) {
-    const { data: found } = await actor.service
+    const { data: found, error: readError } = await actor.service
       .from('studio_assets')
-      .select('id, kind, source, provider_url, link_meta')
+      .select('id, kind, source, provider_url, link_meta, duration_seconds')
       .in('id', parsedInputs.inputs.map((i) => i.assetId))
-    const ok = new Set((found ?? []).filter((a) => a.kind === 'image').map((a) => a.id))
-    if (parsedInputs.inputs.some((i) => !ok.has(i.assetId))) {
-      return NextResponse.json({ error: 'One of the attached pictures could not be found.' }, { status: 400 })
-    }
+    if (readError) return NextResponse.json({ error: 'Studio couldn’t open your pictures and clips just now. Try again in a moment.' }, { status: 502 })
     for (const asset of found ?? []) {
+      assets.set(asset.id, inputAssetFromRow(asset))
       if (asset.source !== 'link' || !asset.provider_url) continue
       const title = asset.link_meta && typeof asset.link_meta === 'object' ? (asset.link_meta as { title?: unknown }).title : null
       linkByAsset.set(asset.id, { url: asset.provider_url, title: typeof title === 'string' ? title : null })
     }
+    const assetError = checkInputAssets(parsedInputs.inputs, model, assets)
+    if (assetError) return NextResponse.json({ error: assetError }, { status: 400 })
   }
 
   // A model cannot open a web address: every pasted link must already be a reference picture.
-  const pointed = pointLinksAtPictures(typed, model, parsedInputs.inputs, linkByAsset)
+  const pointed = pointLinksAtPictures(typed, model, parsedInputs.inputs, linkByAsset, (id) => assets.get(id)?.kind ?? 'image')
   if (pointed.error !== null) return NextResponse.json({ error: pointed.error }, { status: 400 })
   const prompt = pointed.prompt
 
-  const estimate = previewUsd(model, normalized.options, parsedInputs.inputs)
+  // Seedance bills reference video as input seconds, measured when the clip was saved.
+  const estimate = previewUsd(model, normalized.options, parsedInputs.inputs, referenceVideoSeconds(parsedInputs.inputs, assets))
   const { data: inserted, error: insertError } = await actor.service
     .from('studio_generations')
     .insert({

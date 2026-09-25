@@ -23,7 +23,7 @@ type Row = { id: string; created_by: string; client_request_id: string | null }
  * A studio_generations table with the unique (created_by, client_request_id) index, answering the
  * two queries the route makes. `lostAfterCommit` commits the insert but loses its answer.
  */
-function fakeService(rows: Row[], opts: { lostAfterCommit?: boolean } = {}) {
+function fakeService(rows: Row[], opts: { lostAfterCommit?: boolean; assets?: Record<string, unknown>[] } = {}) {
   const inserts: Record<string, unknown>[] = []
   const service = {
     from: () => ({
@@ -34,6 +34,8 @@ function fakeService(rows: Row[], opts: { lostAfterCommit?: boolean } = {}) {
             filters[column] = value
             return chain
           },
+          // The attached assets' rows (studio_assets), looked up by id.
+          in: async (_column: string, ids: string[]) => ({ data: (opts.assets ?? []).filter((a) => ids.includes(String(a.id))), error: null }),
           maybeSingle: async () => ({ data: rows.find((r) => Object.entries(filters).every(([k, v]) => r[k as keyof Row] === v)) ?? null, error: null }),
         }
         return chain
@@ -111,5 +113,32 @@ describe('POST /api/studio/jobs', () => {
     const { res, body } = await press([])
     expect(res.status).toBe(500)
     expect(body.error).toMatch(/won’t start it twice/)
+  })
+
+  describe('reference clips (ENG-831)', () => {
+    const CLIP = '44444444-4444-4444-4444-444444444444'
+    const clipRow = { id: CLIP, kind: 'video', source: 'upload', provider_url: null, link_meta: null, duration_seconds: 5 }
+
+    async function pressWith(modelId: string, options: Record<string, unknown>) {
+      const fake = fakeService([], { assets: [clipRow] })
+      mocks.requireStudioStaff.mockResolvedValue({ actor: { user: { id: 'u1' }, service: fake.service }, error: null })
+      const { POST } = await import('../route')
+      const res = await POST(post({ modelId, options, prompt: 'she moves like @Video 1', inputs: [{ assetId: CLIP, role: 'reference' }], clientRequestId: PRESS }))
+      return { res, body: await res.json(), inserts: fake.inserts }
+    }
+
+    it('prices a Seedance job with its reference video counted at its measured length', async () => {
+      const { res, inserts } = await pressWith('seedance-2.5', { resolution: '720p', aspect_ratio: '16:9', duration: 5 })
+      expect(res.status).toBe(201)
+      // (5 s out + 5 s in) at 720p 16:9, at the with-video rate: $2.77, not the $2.31 of 5 s alone.
+      expect(inserts[0]).toMatchObject({ cost_estimate_usd: 2.77 })
+    })
+
+    it('refuses a video clip for a model that only takes pictures, before anything is queued', async () => {
+      const { res, body, inserts } = await pressWith('kling-3.0', {})
+      expect(res.status).toBe(400)
+      expect(body.error).toBe('Kling 3.0 does not take video clips.')
+      expect(inserts).toEqual([])
+    })
   })
 })

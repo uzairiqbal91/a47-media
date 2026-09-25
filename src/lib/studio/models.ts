@@ -10,7 +10,8 @@
  * endpoint returns only a formula, so {@link seedanceUsd} computes it.
  */
 
-import type { StudioInput, StudioInputRole, StudioKind } from './types'
+import { CLIP_MAX_SECONDS } from './clips'
+import type { StudioAssetKind, StudioInput, StudioInputRole, StudioKind } from './types'
 
 export type StudioOptionSpec =
   | { type: 'choice'; label: string; choices: readonly string[]; labels?: Record<string, string>; default: string; help?: string }
@@ -33,6 +34,11 @@ export interface StudioModel {
     endFrame: boolean
     /** Max reference pictures, 0 when none. */
     references: number
+    /** Max reference video clips and sound clips (ENG-831); absent means none. */
+    videoReferences?: number
+    audioReferences?: number
+    /** Start/end pictures and references are separate modes, never sent together. */
+    framesOrReferences?: boolean
     proTier: boolean
   }
   options: Record<string, StudioOptionSpec>
@@ -48,7 +54,9 @@ export const SEEDANCE_25: StudioModel = {
   featured: true,
   guide: 'seedance',
   promptMaxChars: 2000,
-  supports: { startFrame: true, endFrame: true, references: 0, proTier: false },
+  // Higgsfield takes 30 pictures, 10 videos and 10 sounds; Studio keeps the composer to what a
+  // person can follow and Enhance can name (ENG-831).
+  supports: { startFrame: true, endFrame: true, references: 9, videoReferences: 3, audioReferences: 3, framesOrReferences: true, proTier: false },
   options: {
     aspect_ratio: { type: 'choice', label: 'Shape', choices: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'], default: '16:9' },
     duration: { type: 'range', label: 'Length', min: 4, max: 30, step: 1, default: 5, suffix: 's' },
@@ -66,7 +74,7 @@ export const KLING_30: StudioModel = {
   featured: true,
   guide: 'kling',
   promptMaxChars: 2500,
-  supports: { startFrame: true, endFrame: false, references: 9, proTier: true },
+  supports: { startFrame: true, endFrame: false, references: 9, framesOrReferences: true, proTier: true },
   options: {
     aspect_ratio: { type: 'choice', label: 'Shape', choices: ['16:9', '9:16', '1:1'], default: '16:9' },
     duration: { type: 'range', label: 'Length', min: 3, max: 15, step: 1, default: 5, suffix: 's' },
@@ -178,10 +186,36 @@ export function normalizeOptions(model: StudioModel, raw: unknown): { options: S
   return { options, error: null }
 }
 
+/** How many references of a kind a model takes (ENG-831). */
+export function referenceLimit(model: StudioModel, kind: StudioAssetKind): number {
+  return kind === 'video' ? model.supports.videoReferences ?? 0 : kind === 'audio' ? model.supports.audioReferences ?? 0 : model.supports.references
+}
+
+/**
+ * Seedance names references by kind and upload order within that kind: @Image 1, @Video 1,
+ * @Audio 1. One numbering for the composer's chips, Enhance's labels and Generate's link pointers.
+ */
+export function seedanceReferenceTokens(kinds: readonly StudioAssetKind[]): string[] {
+  const n: Record<StudioAssetKind, number> = { image: 0, video: 0, audio: 0 }
+  return kinds.map((kind) => {
+    n[kind] += 1
+    return `@${kind === 'video' ? 'Video' : kind === 'audio' ? 'Audio' : 'Image'} ${n[kind]}`
+  })
+}
+
+/** Measured seconds of reference video, which Seedance bills as input (ENG-831). */
+export function referenceVideoSecondsOf(items: readonly { role: StudioInputRole; kind: StudioAssetKind; durationSeconds: number | null }[]): number {
+  return items.reduce((sum, i) => (i.role === 'reference' && i.kind === 'video' ? sum + (i.durationSeconds ?? 0) : sum), 0)
+}
+
 export interface ResolvedInputs {
   startUrl: string | null
   endUrl: string | null
+  /** Reference pictures, in order. */
   referenceUrls: string[]
+  /** Reference video and sound clips, in order (Seedance 2.5 only, ENG-831). */
+  referenceVideoUrls: string[]
+  referenceAudioUrls: string[]
 }
 
 export interface Submission {
@@ -194,23 +228,30 @@ const SEEDANCE_DIMENSIONS: Record<string, Record<string, [number, number]>> = {
   '720p': { '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [720, 720], '4:3': [960, 720], '3:4': [720, 960], '21:9': [1680, 720] },
 }
 
+
 /**
  * Seedance 2.5 list price from Higgsfield's published formula: billable tokens =
- * ceil(seconds × width × height × 24 / 1024), $0.0214 per 1,000 tokens. Any account discount
- * Higgsfield applies makes the real charge lower, never higher.
+ * ceil((input video seconds + generated seconds) × width × height × 24 / 1024), at $0.0214 per
+ * 1,000 tokens, or $0.01284 when reference video is sent. Picture and sound references cost
+ * nothing. Any account discount Higgsfield applies makes the real charge lower, never higher.
  */
-export function seedanceUsd(options: StudioOptions): number {
+export function seedanceUsd(options: StudioOptions, inputVideoSeconds = 0): number {
   const resolution = String(options.resolution ?? '720p')
   const aspect = String(options.aspect_ratio ?? '16:9')
   const seconds = Number(options.duration ?? 5)
+  // Higgsfield uses up to 30 s of reference video, however long the clips are together.
+  const inputSeconds = Math.min(Math.max(0, inputVideoSeconds), CLIP_MAX_SECONDS)
   const [w, h] = SEEDANCE_DIMENSIONS[resolution]?.[aspect] ?? SEEDANCE_DIMENSIONS['720p']['16:9']
-  const tokens = Math.ceil((seconds * w * h * 24) / 1024)
-  return Math.round((tokens / 1000) * 0.0214 * 100) / 100
+  const tokens = Math.ceil(((seconds + inputSeconds) * w * h * 24) / 1024)
+  return Math.round((tokens / 1000) * (inputSeconds > 0 ? 0.01284 : 0.0214) * 100) / 100
 }
 
-/** On-screen preview before Generate. Kling and Grok are re-priced by Higgsfield at submit. */
-export function previewUsd(model: StudioModel, options: StudioOptions, inputs: StudioInput[]): number {
-  if (model.id === SEEDANCE_25.id) return seedanceUsd(options)
+/**
+ * On-screen preview before Generate, and the price a Seedance job is counted at. Kling and Grok are
+ * re-priced by Higgsfield at submit. `inputVideoSeconds`: the measured length of reference video.
+ */
+export function previewUsd(model: StudioModel, options: StudioOptions, inputs: StudioInput[], inputVideoSeconds = 0): number {
+  if (model.id === SEEDANCE_25.id) return seedanceUsd(options, inputVideoSeconds)
   if (model.id === KLING_30.id) {
     const perSecond = options.pro ? 0.084 : 0.063
     return Math.round(perSecond * Number(options.duration ?? 5) * 100) / 100
@@ -250,6 +291,14 @@ export function buildSubmission(
       resolution: String(options.resolution),
       generate_audio: options.generate_audio === true,
     }
+    const { referenceUrls, referenceVideoUrls, referenceAudioUrls } = inputs
+    if (referenceUrls.length + referenceVideoUrls.length + referenceAudioUrls.length > 0) {
+      body.aspect_ratio = String(options.aspect_ratio)
+      if (referenceUrls.length > 0) body.image_urls = referenceUrls
+      if (referenceVideoUrls.length > 0) body.video_urls = referenceVideoUrls
+      if (referenceAudioUrls.length > 0) body.audio_urls = referenceAudioUrls
+      return { submission: { endpoint: 'bytedance/seedance-2.5/reference-to-video', body }, error: null }
+    }
     if (inputs.startUrl) {
       body.image_url = inputs.startUrl
       if (inputs.endUrl) body.end_image_url = inputs.endUrl
@@ -257,6 +306,11 @@ export function buildSubmission(
     }
     body.aspect_ratio = String(options.aspect_ratio)
     return { submission: { endpoint: 'bytedance/seedance-2.5/text-to-video', body }, error: null }
+  }
+
+  if (inputs.referenceVideoUrls.length + inputs.referenceAudioUrls.length > 0) {
+    // Only Seedance takes clips; sending the rest without them would be a paid job missing its references.
+    return { submission: null, error: `${model.title} does not take video or sound clips.` }
   }
 
   if (model.id === KLING_30.id) {

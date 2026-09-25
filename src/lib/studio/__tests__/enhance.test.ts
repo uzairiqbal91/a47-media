@@ -89,6 +89,32 @@ describe('settingsGuidance', () => {
 })
 
 describe('pictureLabels', () => {
+  it('names Seedance references @Image, @Video and @Audio, numbered within each kind (ENG-831)', () => {
+    const inputs = [
+      { role: 'reference' as const, kind: 'image' as const, url: 'a' },
+      { role: 'reference' as const, kind: 'video' as const, durationSeconds: 6.2, url: 'frame' },
+      { role: 'reference' as const, kind: 'audio' as const, durationSeconds: 12, url: '' },
+      { role: 'reference' as const, kind: 'image' as const, url: 'b' },
+    ]
+    const labels = pictureLabels(SEEDANCE_25, inputs)
+    expect(labels[0]).toBe('@Image 1 — REFERENCE PICTURE:')
+    expect(labels[1]).toBe('@Video 1 — REFERENCE VIDEO, the first frame of a 6 s clip:')
+    expect(labels[2]).toBe('@Audio 1: a 12 s sound clip')
+    expect(labels[3]).toBe('@Image 2 — REFERENCE PICTURE:')
+
+    const system = buildEnhanceSystemPrompt(SEEDANCE_25, { duration: 5 }, inputs)
+    expect(system).toContain('@Image 1, @Video 1, @Audio 1')
+    expect(system).toContain('Also attached, but not shown to you: @Audio 1: a 12 s sound clip')
+    // The note names references as the composer's chips do.
+    expect(system).toContain('Name references as they are labelled (@Image 1, @Video 1, @Audio 1)')
+  })
+
+  it('names a video clip without a frame in words, so the rewrite still addresses it', () => {
+    const inputs = [{ role: 'reference' as const, kind: 'video' as const, durationSeconds: 4, url: '' }]
+    expect(pictureLabels(SEEDANCE_25, inputs)).toEqual(['@Video 1: a 4 s video clip'])
+    expect(buildEnhanceSystemPrompt(SEEDANCE_25, { duration: 5 }, inputs)).toContain('Also attached, but not shown to you: @Video 1: a 4 s video clip')
+  })
+
   it('names Grok references <IMAGE_n> from 0, in the order they are sent', () => {
     const labels = pictureLabels(GROK_IMAGINE_20, [
       { role: 'reference', url: 'a' },

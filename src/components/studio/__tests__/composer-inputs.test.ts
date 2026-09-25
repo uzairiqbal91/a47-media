@@ -1,0 +1,65 @@
+/**
+ * ENG-831 — the composer's input tabs (Text / Start & end / References) and what survives a switch
+ * of tab or model: only what the new choice can take, never a clip on a picture-only model.
+ */
+import { describe, expect, it } from 'vitest'
+import { GROK_IMAGINE_20, KLING_30, SEEDANCE_25 } from '@/lib/studio/models'
+import type { StudioAssetKind, StudioAssetView } from '@/lib/studio/types'
+import { compatibleInputs, hasInputTabs, inputTab, type ComposerDraft, type DraftInput } from '../Composer'
+
+function asset(id: string, kind: StudioAssetKind): StudioAssetView {
+  return { id, kind, source: 'upload', sourceUrl: null, linkTitle: null, url: '', thumbnailUrl: null, width: null, height: null, durationSeconds: kind === 'image' ? null : 5, bytes: null, mimeType: kind === 'audio' ? 'audio/wav' : kind === 'video' ? 'video/mp4' : 'image/png' }
+}
+const input = (id: string, kind: StudioAssetKind, role: DraftInput['role']): DraftInput => ({ asset: asset(id, kind), role })
+const draft = (inputs: DraftInput[], tab?: ComposerDraft['tab']): ComposerDraft => ({
+  mode: 'video',
+  tab,
+  modelId: 'seedance-2.5',
+  catalogue: null,
+  prompt: '',
+  promptOriginal: null,
+  enhanced: null,
+  options: {},
+  inputs,
+})
+
+describe('input tabs', () => {
+  it('shows tabs on the models whose frames and references are separate modes', () => {
+    expect(hasInputTabs(SEEDANCE_25)).toBe(true)
+    expect(hasInputTabs(KLING_30)).toBe(true)
+    expect(hasInputTabs(GROK_IMAGINE_20)).toBe(false)
+  })
+
+  it('follows the inputs until a tab is chosen', () => {
+    expect(inputTab(draft([]))).toBe('text')
+    expect(inputTab(draft([input('s', 'image', 'start')]))).toBe('frames')
+    expect(inputTab(draft([input('r', 'video', 'reference')]))).toBe('references')
+    expect(inputTab(draft([], 'frames'))).toBe('frames')
+  })
+})
+
+describe('compatibleInputs', () => {
+  const mixed = [input('i1', 'image', 'reference'), input('v1', 'video', 'reference'), input('a1', 'audio', 'reference')]
+
+  it('keeps pictures, video and sound references on Seedance’s References tab', () => {
+    expect(compatibleInputs(mixed, SEEDANCE_25, 'references').map((i) => i.asset.id)).toEqual(['i1', 'v1', 'a1'])
+  })
+
+  it('drops clips when switching to a model that only takes pictures', () => {
+    expect(compatibleInputs(mixed, KLING_30, 'references').map((i) => i.asset.id)).toEqual(['i1'])
+    expect(compatibleInputs(mixed, GROK_IMAGINE_20, null).map((i) => i.asset.id)).toEqual(['i1'])
+  })
+
+  it('keeps only the chosen tab’s inputs, and never a clip as a frame', () => {
+    const frames = [input('s', 'image', 'start'), input('e', 'image', 'end'), input('r', 'image', 'reference')]
+    expect(compatibleInputs(frames, SEEDANCE_25, 'frames').map((i) => i.asset.id)).toEqual(['s', 'e'])
+    expect(compatibleInputs(frames, SEEDANCE_25, 'text')).toEqual([])
+    expect(compatibleInputs(frames, KLING_30, 'frames').map((i) => i.asset.id)).toEqual(['s'])
+    expect(compatibleInputs([input('v', 'video', 'start')], SEEDANCE_25, 'frames')).toEqual([])
+  })
+
+  it('keeps each kind within the model’s limit, in order', () => {
+    const videos = ['a', 'b', 'c', 'd'].map((id) => input(id, 'video', 'reference'))
+    expect(compatibleInputs(videos, SEEDANCE_25, 'references').map((i) => i.asset.id)).toEqual(['a', 'b', 'c'])
+  })
+})

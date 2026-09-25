@@ -6,10 +6,10 @@
  * read, convert or delete a file this person has just uploaded. There it is converted once:
  * Higgsfield's file store takes MP4 video and WAV sound only.
  *
- * Pure rules here, so they can be tested without storage or ffmpeg; the work is in `storage.ts`.
+ * Pure rules here, with no server imports (the browser uses them too), so they can be tested
+ * without storage or ffmpeg; the work, including the byte sniff, is in `storage.ts`.
  */
 
-import { sniffAudio, sniffVideo } from '@/lib/agent/chat-attachments'
 import type { StudioAssetKind } from './types'
 
 export type ClipKind = Extract<StudioAssetKind, 'video' | 'audio'>
@@ -42,6 +42,26 @@ export function clipUploadType(contentType: unknown): { kind: ClipKind; ext: str
   return CLIP_TYPES[contentType.split(';')[0].trim().toLowerCase()] ?? null
 }
 
+const TYPE_BY_EXT: Record<string, string> = {
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  m4v: 'video/x-m4v',
+  webm: 'video/webm',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  m4a: 'audio/x-m4a',
+}
+
+/**
+ * The type to declare for a clip: the browser's, or, when it left it blank (common on Windows for
+ * M4V and M4A), the one its extension names. Null when neither is a clip type.
+ */
+export function clipContentType(name: string, type: string): string | null {
+  if (clipUploadType(type)) return type
+  const ext = name.split('.').pop()?.toLowerCase() ?? ''
+  return TYPE_BY_EXT[ext] ?? null
+}
+
 export function incomingClipPath(userId: string, ext: string, id: string = crypto.randomUUID()): string {
   return `incoming/${userId}/${id}.${ext}`
 }
@@ -58,17 +78,6 @@ export function parseIncomingClipPath(raw: unknown, userId: string): { path: str
   const match = INCOMING_PATH.exec(raw.trim().toLowerCase())
   if (!match || match[1] !== userId.toLowerCase()) return null
   return { path: match[0], id: match[2] }
-}
-
-/**
- * The container, from the first bytes. It says whether this is a media file at all; only probing
- * its streams says video or sound, because an M4A is an MP4 box too.
- */
-export function sniffClip(head: Buffer): 'mp4' | 'webm' | 'wav' | 'mp3' | null {
-  const video = sniffVideo(head)
-  if (video) return video.ext
-  const audio = sniffAudio(head)
-  return audio === 'audio/wav' ? 'wav' : audio === 'audio/mpeg' ? 'mp3' : null
 }
 
 /** Why a clip was refused, in the words the person sees. Anything else is our failure, not theirs. */

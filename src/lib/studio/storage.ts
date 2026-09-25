@@ -54,7 +54,8 @@ async function fetchBounded(url: string, maxBytes: number, timeoutMs: number): P
 }
 import { HEAD_BYTES, totalBytesFromContentRange } from '@/lib/agent/chat-video-upload'
 import { extractClipFrame, ffmpegBinaryPath, probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
-import { CLIP_MAX_BYTES, CLIP_MAX_SECONDS, CLIP_MIN_SECONDS, ClipRefused, sniffClip, type ClipKind } from './clips'
+import { sniffAudio, sniffVideo } from '@/lib/agent/chat-attachments'
+import { CLIP_MAX_BYTES, CLIP_MAX_SECONDS, CLIP_MIN_SECONDS, ClipRefused, type ClipKind } from './clips'
 import type { StudioKind } from './types'
 
 export const STUDIO_BUCKET = 'studio'
@@ -225,6 +226,17 @@ const CLIP_DOWNLOAD_TIMEOUT_MS = 60_000
 const CLIP_CONVERT_TIMEOUT_MS = 100_000
 /** The demuxer ffmpeg must use, from the sniffed container, so the sniff decides which parser runs. */
 const DEMUXER: Record<string, string> = { mp4: 'mov', webm: 'matroska', wav: 'wav', mp3: 'mp3' }
+
+/**
+ * The container, from the first bytes. It says whether this is a media file at all; only probing
+ * its streams says video or sound, because an M4A is an MP4 box too.
+ */
+export function sniffClip(head: Buffer): 'mp4' | 'webm' | 'wav' | 'mp3' | null {
+  const video = sniffVideo(head)
+  if (video) return video.ext
+  const audio = sniffAudio(head)
+  return audio === 'audio/wav' ? 'wav' : audio === 'audio/mpeg' ? 'mp3' : null
+}
 
 /**
  * Turn a clip into what Higgsfield's file store takes: H.264/AAC MP4 no larger than 1280 px on a

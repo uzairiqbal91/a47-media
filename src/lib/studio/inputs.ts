@@ -5,8 +5,9 @@
  */
 
 import { extractLinks, linkSite } from './links'
-import { catalogueModel, findFeaturedModel, type StudioModel } from './models'
-import type { StudioInput, StudioKind } from './types'
+import { catalogueModel, findFeaturedModel, referenceLimit, referenceVideoSecondsOf, type StudioModel } from './models'
+import { CLIP_MAX_SECONDS } from './clips'
+import type { StudioAssetKind, StudioInput, StudioKind } from './types'
 
 /** How a request names its model: a featured id, or a catalogue entry as the composer holds it. */
 export interface RequestedModel {
@@ -52,13 +53,88 @@ export function parseStudioInputs(raw: unknown, model: StudioModel): { inputs: S
   if (starts > 0 && !model.supports.startFrame) return { inputs: [], error: `${model.title} does not take a start picture.` }
   if (ends > 0 && !model.supports.endFrame) return { inputs: [], error: `${model.title} does not take an end picture.` }
   if (ends > 0 && starts === 0) return { inputs: [], error: 'An end picture needs a start picture.' }
-  if (refs > model.supports.references) {
-    return { inputs: [], error: model.supports.references === 0 ? `${model.title} does not take reference pictures.` : `${model.title} takes up to ${model.supports.references} reference pictures.` }
+  // Each kind's own limit is checked once the assets are known (checkInputAssets); this is the whole.
+  const maxRefs = model.supports.references + (model.supports.videoReferences ?? 0) + (model.supports.audioReferences ?? 0)
+  if (refs > maxRefs) {
+    return { inputs: [], error: maxRefs === 0 ? `${model.title} does not take reference pictures.` : `${model.title} takes up to ${referenceSummary(model)}.` }
   }
-  if (model.id === 'kling-3.0' && refs > 0 && starts > 0) {
-    return { inputs: [], error: 'Kling takes either a start picture or reference pictures, not both.' }
+  if (model.supports.framesOrReferences && refs > 0 && starts > 0) {
+    return { inputs: [], error: `${model.title.split(' ')[0]} takes either a start picture or references, not both.` }
   }
   return { inputs, error: null }
+}
+
+/** A model's reference limits in words: "9 pictures, 3 video clips and 3 sound clips". */
+function referenceSummary(model: StudioModel): string {
+  const parts = [
+    `${model.supports.references} ${model.supports.references === 1 ? 'picture' : 'pictures'}`,
+    ...(model.supports.videoReferences ? [`${model.supports.videoReferences} video clips`] : []),
+    ...(model.supports.audioReferences ? [`${model.supports.audioReferences} sound clips`] : []),
+  ]
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : `${parts[0].replace('pictures', 'reference pictures')}`
+}
+
+/** What the routes know about each attached asset, from its row. */
+export interface InputAsset {
+  kind: StudioAssetKind
+  durationSeconds: number | null
+}
+
+/** An asset row's kind and measured length, as both routes read them. */
+export function inputAssetFromRow(row: { kind: string; duration_seconds?: number | string | null }): InputAsset {
+  const seconds = row.duration_seconds == null ? null : Number(row.duration_seconds)
+  return {
+    kind: row.kind === 'video' || row.kind === 'audio' ? row.kind : 'image',
+    durationSeconds: seconds !== null && Number.isFinite(seconds) ? seconds : null,
+  }
+}
+
+/**
+ * The checks that need each asset's kind and measured length (ENG-831): frames are pictures, each
+ * kind of reference within the model's limit, and at most 30 s of each kind of clip in total (what
+ * Seedance uses). Null when the inputs fit.
+ */
+export function checkInputAssets(inputs: readonly StudioInput[], model: StudioModel, assets: ReadonlyMap<string, InputAsset>): string | null {
+  const count = { image: 0, video: 0, audio: 0 }
+  const seconds = { video: 0, audio: 0 }
+  for (const input of inputs) {
+    const asset = assets.get(input.assetId)
+    if (!asset) return 'One of the attached pictures could not be found.'
+    if (input.role !== 'reference') {
+      if (asset.kind !== 'image') return 'Start and end frames have to be pictures.'
+      continue
+    }
+    count[asset.kind] += 1
+    if (asset.kind !== 'image') {
+      // A clip is priced and capped by its measured length: one without it is not sent on a guess.
+      if (asset.durationSeconds === null) return 'One of the clips has no measured length. Remove it and add it again.'
+      seconds[asset.kind] += asset.durationSeconds
+    }
+  }
+  if (count.image > model.supports.references) {
+    return model.supports.references === 0 ? `${model.title} does not take reference pictures.` : `${model.title} takes up to ${model.supports.references} reference pictures.`
+  }
+  for (const [kind, noun] of [
+    ['video', 'video clips'],
+    ['audio', 'sound clips'],
+  ] as const) {
+    const max = referenceLimit(model, kind)
+    if (count[kind] > max) return max === 0 ? `${model.title} does not take ${noun}.` : `${model.title} takes up to ${max} ${noun}.`
+    if (seconds[kind] > CLIP_MAX_SECONDS + 0.5) {
+      return `The ${noun} add up to ${Math.round(seconds[kind])} s. ${model.title} uses up to ${CLIP_MAX_SECONDS} s of them, so remove one.`
+    }
+  }
+  return null
+}
+
+/** Measured seconds of reference video, which Seedance bills as input (ENG-831). */
+export function referenceVideoSeconds(inputs: readonly StudioInput[], assets: ReadonlyMap<string, InputAsset>): number {
+  return referenceVideoSecondsOf(
+    inputs.flatMap((i) => {
+      const asset = assets.get(i.assetId)
+      return asset ? [{ role: i.role, ...asset }] : []
+    }),
+  )
 }
 
 /**
@@ -72,10 +148,12 @@ export function pointLinksAtPictures(
   model: StudioModel,
   inputs: readonly StudioInput[],
   linkByAsset: ReadonlyMap<string, { url: string; title: string | null }>,
+  /** Each attached asset's kind: a link is always a picture, numbered among the pictures only. */
+  kindOf: (assetId: string) => StudioAssetKind = () => 'image',
 ): { prompt: string; error: null } | { prompt: null; error: string } {
   const links = extractLinks(prompt)
   if (links.length === 0) return { prompt, error: null }
-  const refs = inputs.filter((i) => i.role === 'reference')
+  const refs = inputs.filter((i) => i.role === 'reference' && kindOf(i.assetId) === 'image')
   const pointers: { url: string; bare: string; named: string }[] = []
   for (const url of links) {
     const refIndex = refs.findIndex((i) => linkByAsset.get(i.assetId)?.url === url)
@@ -83,7 +161,8 @@ export function pointLinksAtPictures(
       return { prompt: null, error: `Studio hasn't read the ${linkSite(url)} link yet. Press Enhance or Generate in Studio so it can fetch the item's picture first.` }
     }
     const title = plainTitle(linkByAsset.get(refs[refIndex].assetId)?.title ?? null)
-    const bare = model.guide === 'grok' ? `<IMAGE_${refIndex}>` : `the item in reference picture ${refIndex + 1}`
+    const bare =
+      model.guide === 'grok' ? `<IMAGE_${refIndex}>` : model.guide === 'seedance' ? `@Image ${refIndex + 1}` : `the item in reference picture ${refIndex + 1}`
     pointers.push({ url, bare, named: title ? `${bare} (${title})` : bare })
   }
   const withNames = swapLinks(prompt, pointers, 'named')

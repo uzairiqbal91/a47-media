@@ -16,9 +16,11 @@ vi.mock('@/lib/studio/storage', () => ({ signPaths: mocks.signPaths }))
 
 const DRESS = '11111111-1111-1111-1111-111111111111'
 const PERSON = '22222222-2222-2222-2222-222222222222'
-const ASSETS = [
+const CLIP = '33333333-3333-3333-3333-333333333333'
+const ASSETS: { id: string; kind: string; storage_path: string; thumbnail_path?: string | null; duration_seconds?: number | null }[] = [
   { id: DRESS, kind: 'image', storage_path: 'uploads/dress.png' },
   { id: PERSON, kind: 'image', storage_path: 'uploads/person.png' },
+  { id: CLIP, kind: 'video', storage_path: 'uploads/clip.mp4', thumbnail_path: 'uploads/clip.thumb.webp', duration_seconds: 6 },
 ]
 
 function actor(rows: typeof ASSETS | null = ASSETS, readError: { message: string } | null = null) {
@@ -45,7 +47,12 @@ describe('POST /api/studio/enhance', () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ prompt: 'rewritten', note: 'noted' })
     expect(mocks.enhancePrompt).toHaveBeenCalledWith(
-      expect.objectContaining({ inputs: [{ role: 'reference', url: 'https://signed/person' }, { role: 'reference', url: 'https://signed/dress' }] }),
+      expect.objectContaining({
+        inputs: [
+          { role: 'reference', kind: 'image', durationSeconds: null, url: 'https://signed/person' },
+          { role: 'reference', kind: 'image', durationSeconds: null, url: 'https://signed/dress' },
+        ],
+      }),
     )
   })
 
@@ -57,12 +64,25 @@ describe('POST /api/studio/enhance', () => {
     expect(mocks.enhancePrompt).not.toHaveBeenCalled()
   })
 
-  it('refuses pictures the chosen model would never receive, as Generate does', async () => {
+  it('refuses inputs the chosen model would never receive, as Generate does', async () => {
     const { POST } = await import('../route')
-    const res = await POST(post({ modelId: 'seedance-2.5', prompt: 'the person wearing the dress', inputs: [{ assetId: DRESS, role: 'reference' }] }))
+    const res = await POST(post({ modelId: 'kling-3.0', prompt: 'she dances like the clip', inputs: [{ assetId: CLIP, role: 'reference' }] }))
     expect(res.status).toBe(400)
-    expect((await res.json()).error).toMatch(/does not take reference pictures/)
+    expect((await res.json()).error).toBe('Kling 3.0 does not take video clips.')
     expect(mocks.enhancePrompt).not.toHaveBeenCalled()
+  })
+
+  it('shows Seedance a video clip by its frame, with its kind and length (ENG-831)', async () => {
+    mocks.signPaths.mockResolvedValue(new Map([['uploads/dress.png', 'https://signed/dress'], ['uploads/clip.thumb.webp', 'https://signed/clip-frame']]))
+    const { POST } = await import('../route')
+    const res = await POST(post({ modelId: 'seedance-2.5', prompt: 'she wears the dress and moves like the clip', inputs: [{ assetId: DRESS, role: 'reference' }, { assetId: CLIP, role: 'reference' }] }))
+    expect(res.status).toBe(200)
+    expect(mocks.enhancePrompt).toHaveBeenCalledWith(expect.objectContaining({
+      inputs: [
+        expect.objectContaining({ role: 'reference', kind: 'image', url: 'https://signed/dress' }),
+        expect.objectContaining({ role: 'reference', kind: 'video', durationSeconds: 6, url: 'https://signed/clip-frame' }),
+      ],
+    }))
   })
 
   it('says "try again" for a database hiccup, not "remove your picture"', async () => {

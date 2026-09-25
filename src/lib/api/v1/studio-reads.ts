@@ -6,6 +6,7 @@ import {
   type StudioJobEstimate,
   type StudioJobStatus,
 } from '@/lib/api/v1/studio-read-schemas'
+import { inputAssetFromRow, referenceVideoSeconds } from '@/lib/studio/inputs'
 import { catalogueModel, findFeaturedModel, previewUsd, type StudioOptions } from '@/lib/studio/models'
 import type { StudioInput, StudioKind } from '@/lib/studio/types'
 
@@ -47,13 +48,17 @@ function kindOf(raw: string): StudioKind {
 }
 
 /** Local list price for a stored job. Calls `previewUsd` only. */
-function previewUsdForStoredJob(row: {
-  model_id: string
-  endpoint: string
-  kind: string
-  options: unknown
-  inputs: unknown
-}): number {
+function previewUsdForStoredJob(
+  row: {
+    model_id: string
+    endpoint: string
+    kind: string
+    options: unknown
+    inputs: unknown
+  },
+  /** Measured seconds of reference video, which Seedance bills as input (ENG-831). */
+  inputVideoSeconds = 0,
+): number {
   const featured = findFeaturedModel(row.model_id)
   const model =
     featured ??
@@ -63,7 +68,7 @@ function previewUsdForStoredJob(row: {
       kindOf(row.kind),
       [],
     )
-  return previewUsd(model, optionsOf(row.options), inputsOf(row.inputs))
+  return previewUsd(model, optionsOf(row.options), inputsOf(row.inputs), inputVideoSeconds)
 }
 
 export async function readStudioJobStatus(
@@ -135,9 +140,23 @@ export async function readStudioJobEstimate(
   }
   if (!data) return { ok: false, reason: 'not_found' }
 
+  const inputs = inputsOf(data.inputs)
+  let inputVideoSeconds = 0
+  if (inputs.some((i) => i.role === 'reference')) {
+    const { data: assets, error: assetError } = await supabase
+      .from('studio_assets')
+      .select('id, kind, duration_seconds')
+      .in('id', inputs.map((i) => i.assetId))
+    if (assetError) {
+      console.error('[api/v1] studio estimate asset lookup failed', assetError)
+      return { ok: false, reason: 'server_error' }
+    }
+    inputVideoSeconds = referenceVideoSeconds(inputs, new Map((assets ?? []).map((a) => [a.id, inputAssetFromRow(a)])))
+  }
+
   const parsed = studioJobEstimateSchema.safeParse({
     id: data.id,
-    usd: previewUsdForStoredJob(data),
+    usd: previewUsdForStoredJob(data, inputVideoSeconds),
   })
   if (!parsed.success) {
     console.error('[api/v1] studio estimate failed output schema', parsed.error)

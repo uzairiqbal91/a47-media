@@ -76,6 +76,8 @@ export function StudioShell({ viewerId, isAdmin }: { viewerId: string; isAdmin: 
         return {
           ...base,
           mode: 'video',
+          // A start frame lives on the Start & end tab (ENG-831).
+          tab: 'frames',
           modelId: model.id,
           catalogue: null,
           options: { ...defaultOptions(model), ...base.options },
@@ -96,6 +98,8 @@ export function StudioShell({ viewerId, isAdmin }: { viewerId: string; isAdmin: 
         const next: ComposerDraft = {
           ...base,
           mode: job.kind,
+          // The tab follows the job's own inputs.
+          tab: undefined,
           modelId: model ? model.id : base.modelId,
           catalogue: model ? null : base.catalogue,
           prompt: job.prompt,

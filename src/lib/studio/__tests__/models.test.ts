@@ -13,7 +13,7 @@ import {
   shapeFollowsStartFrame,
 } from '../models'
 
-const noInputs = { startUrl: null, endUrl: null, referenceUrls: [] }
+const noInputs = { startUrl: null, endUrl: null, referenceUrls: [], referenceVideoUrls: [], referenceAudioUrls: [] }
 
 describe('normalizeOptions', () => {
   it('fills defaults and drops unknown keys', () => {
@@ -39,6 +39,27 @@ describe('buildSubmission', () => {
     expect(r.submission?.endpoint).toBe('bytedance/seedance-2.5/image-to-video')
     expect(r.submission?.body).toMatchObject({ image_url: 'https://x/a.jpg', end_image_url: 'https://x/b.jpg', generate_audio: true })
     expect(r.submission?.body).not.toHaveProperty('aspect_ratio')
+  })
+
+  it('sends Seedance references (pictures, video and sound clips) to reference-to-video, with the chosen shape (ENG-831)', () => {
+    const r = buildSubmission(SEEDANCE_25, 'the dancer from @Image 1 moves like @Video 1', defaultOptions(SEEDANCE_25), {
+      ...noInputs,
+      referenceUrls: ['https://x/1.jpg'],
+      referenceVideoUrls: ['https://x/1.mp4'],
+      referenceAudioUrls: ['https://x/1.wav'],
+    })
+    expect(r.submission?.endpoint).toBe('bytedance/seedance-2.5/reference-to-video')
+    expect(r.submission?.body).toMatchObject({ image_urls: ['https://x/1.jpg'], video_urls: ['https://x/1.mp4'], audio_urls: ['https://x/1.wav'], aspect_ratio: '16:9' })
+    expect(r.submission?.body).not.toHaveProperty('image_url')
+
+    const soundOnly = buildSubmission(SEEDANCE_25, 'a drummer keeps time to @Audio 1', defaultOptions(SEEDANCE_25), { ...noInputs, referenceAudioUrls: ['https://x/1.wav'] })
+    expect(soundOnly.submission?.body).toMatchObject({ audio_urls: ['https://x/1.wav'] })
+    expect(soundOnly.submission?.body).not.toHaveProperty('image_urls')
+  })
+
+  it('refuses to send a clip to a model that cannot take one, rather than dropping it from a paid job', () => {
+    const r = buildSubmission(KLING_30, 'a dog', defaultOptions(KLING_30), { ...noInputs, referenceVideoUrls: ['https://x/1.mp4'] })
+    expect(r).toEqual({ submission: null, error: 'Kling 3.0 does not take video or sound clips.' })
   })
 
   it('routes Kling through std by default, pro on the switch, and O3 for references', () => {
@@ -77,6 +98,10 @@ describe('pricing', () => {
     expect(seedanceUsd({ resolution: '480p', aspect_ratio: '16:9', duration: 5 })).toBe(1.03)
     // 5 s at 1280x720: 108000 tokens → $2.31
     expect(seedanceUsd({ resolution: '720p', aspect_ratio: '16:9', duration: 5 })).toBe(2.31)
+    // ENG-831: reference video is billed as input seconds at 0.6x, and Higgsfield uses at most 30 s of it.
+    expect(seedanceUsd({ resolution: '720p', aspect_ratio: '16:9', duration: 5 }, 5)).toBe(2.77)
+    expect(seedanceUsd({ resolution: '720p', aspect_ratio: '16:9', duration: 5 }, 40)).toBe(9.71)
+    expect(previewUsd(SEEDANCE_25, { resolution: '720p', aspect_ratio: '16:9', duration: 5 }, [], 5)).toBe(2.77)
   })
 
   it('previews Kling and Grok at the measured per-unit rates', () => {
