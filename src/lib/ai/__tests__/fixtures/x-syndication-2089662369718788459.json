@@ -1,0 +1,101 @@
+{
+  "__typename": "Tweet",
+  "id_str": "2089662369718788459",
+  "created_at": "2026-08-18T10:35:07.000Z",
+  "text": "EXCLUSIVE: Saudi Arabia tightens anti-crime oversight on UAE-bound bank transfers https://t.co/l66oHikAoU https://t.co/l66oHikAoU",
+  "user": {
+    "name": "Reuters",
+    "screen_name": "Reuters"
+  },
+  "entities": {
+    "urls": [
+      {
+        "url": "https://t.co/l66oHikAoU",
+        "expanded_url": "https://reut.rs/4zt3ct6",
+        "display_url": "reut.rs/4zt3ct6"
+      },
+      {
+        "url": "https://t.co/l66oHikAoU",
+        "expanded_url": "https://reut.rs/4zt3ct6",
+        "display_url": "reut.rs/4zt3ct6"
+      }
+    ]
+  },
+  "card": {
+    "name": "summary_large_image",
+    "url": "https://t.co/l66oHikAoU",
+    "binding_values": {
+      "photo_image_full_size_original": {
+        "image_value": {
+          "alt": "General view of the Burj Khalifa skyline in Dubai, United Arab Emirates, December 8, 2021. REUTERS/Abdel Hadi Ramahi/File Photo",
+          "height": 1005,
+          "url": "https://pbs.twimg.com/card_img/2102349339758612480/M2YxCLrT?format=jpg&name=orig",
+          "width": 1920
+        },
+        "type": "IMAGE"
+      },
+      "photo_image_full_size_large": {
+        "image_value": {
+          "alt": "General view of the Burj Khalifa skyline in Dubai, United Arab Emirates, December 8, 2021. REUTERS/Abdel Hadi Ramahi/File Photo",
+          "height": 419,
+          "url": "https://pbs.twimg.com/card_img/2102349339758612480/M2YxCLrT?format=jpg&name=800x419",
+          "width": 800
+        },
+        "type": "IMAGE"
+      },
+      "summary_photo_image_original": {
+        "image_value": {
+          "alt": "General view of the Burj Khalifa skyline in Dubai, United Arab Emirates, December 8, 2021. REUTERS/Abdel Hadi Ramahi/File Photo",
+          "height": 1005,
+          "url": "https://pbs.twimg.com/card_img/2102349339758612480/M2YxCLrT?format=jpg&name=orig",
+          "width": 1920
+        },
+        "type": "IMAGE"
+      },
+      "summary_photo_image_large": {
+        "image_value": {
+          "alt": "General view of the Burj Khalifa skyline in Dubai, United Arab Emirates, December 8, 2021. REUTERS/Abdel Hadi Ramahi/File Photo",
+          "height": 419,
+          "url": "https://pbs.twimg.com/card_img/2102349339758612480/M2YxCLrT?format=jpg&name=800x419",
+          "width": 800
+        },
+        "type": "IMAGE"
+      },
+      "thumbnail_image_original": {
+        "image_value": {
+          "alt": "General view of the Burj Khalifa skyline in Dubai, United Arab Emirates, December 8, 2021. REUTERS/Abdel Hadi Ramahi/File Photo",
+          "height": 1005,
+          "url": "https://pbs.twimg.com/card_img/2102349339758612480/M2YxCLrT?format=jpg&name=orig",
+          "width": 1920
+        },
+        "type": "IMAGE"
+      },
+      "thumbnail_image_large": {
+        "image_value": {
+          "alt": "General view of the Burj Khalifa skyline in Dubai, United Arab Emirates, December 8, 2021. REUTERS/Abdel Hadi Ramahi/File Photo",
+          "height": 314,
+          "url": "https://pbs.twimg.com/card_img/2102349339758612480/M2YxCLrT?format=jpg&name=600x600",
+          "width": 600
+        },
+        "type": "IMAGE"
+      },
+      "thumbnail_image": {
+        "image_value": {
+          "alt": "General view of the Burj Khalifa skyline in Dubai, United Arab Emirates, December 8, 2021. REUTERS/Abdel Hadi Ramahi/File Photo",
+          "height": 147,
+          "url": "https://pbs.twimg.com/card_img/2102349339758612480/M2YxCLrT?format=jpg&name=280x150",
+          "width": 280
+        },
+        "type": "IMAGE"
+      },
+      "title": {
+        "string_value": "EXCLUSIVE: Saudi Arabia tightens anti-crime oversight on UAE-bound bank transfers",
+        "type": "STRING"
+      },
+      "domain": {
+        "string_value": "www.reuters.com",
+        "type": "STRING"
+      }
+    }
+  }
+}

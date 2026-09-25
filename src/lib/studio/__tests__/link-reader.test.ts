@@ -342,9 +342,40 @@ describe('readLink', () => {
   })
 
   it('takes the photo from an X post, even one with no text', async () => {
-    deps.fetchXPost.mockResolvedValue({ ok: true, post: { text: '', authorName: 'Shop', photos: ['https://pbs.twimg.com/media/a.jpg'] } })
+    deps.fetchXPost.mockResolvedValue({ ok: true, post: { text: '', authorName: 'Shop', photos: ['https://pbs.twimg.com/media/a.jpg'], otherPictures: [], outboundLinks: [] } })
     expect(await readLink('https://x.com/shop/status/1234567890')).toMatchObject({ ok: true, imageUrls: ['https://pbs.twimg.com/media/a.jpg'] })
     expect(deps.fetchXPost).toHaveBeenCalledWith('https://x.com/shop/status/1234567890', { allowMediaOnly: true })
+  })
+
+  it('reads an X post without a photo through the page it links to, the way a pasted link is read', async () => {
+    deps.fetchXPost.mockResolvedValue({
+      ok: true,
+      post: { text: 'New drop is live https://t.co/abc123', authorName: 'Shop', photos: [], otherPictures: ['https://pbs.twimg.com/card_img/1'], outboundLinks: ['https://shop.example/dress'] },
+    })
+    deps.safeFetch.mockResolvedValue(html(DRESS_PAGE))
+    expect(await readLink('https://x.com/shop/status/1234567890')).toMatchObject({
+      ok: true,
+      imageUrls: ['https://shop.example/dress-front.jpg', 'https://shop.example/dress-back.jpg', 'https://shop.example/og.jpg'],
+      facts: { url: 'https://x.com/shop/status/1234567890', site: 'x.com', title: 'Linen Midi Dress', details: expect.arrayContaining(['Colour: Beige', 'By: Shop', 'Links to: shop.example']) },
+    })
+  })
+
+  it('falls back to the post’s video frame or large card when its link cannot be read, with a clean title', async () => {
+    deps.fetchXPost.mockResolvedValue({
+      ok: true,
+      post: { text: 'Shop the drop (https://t.co/abc123).', authorName: 'Shop', photos: [], otherPictures: ['https://pbs.twimg.com/card_img/1'], outboundLinks: ['https://shop.example/gone'] },
+    })
+    deps.safeFetch.mockResolvedValue(html('gone', 404))
+    expect(await readLink('https://x.com/shop/status/1234567890')).toMatchObject({
+      ok: true,
+      imageUrls: ['https://pbs.twimg.com/card_img/1'],
+      facts: { title: 'Shop the drop.' },
+    })
+  })
+
+  it('refuses an X post with no picture of any kind', async () => {
+    deps.fetchXPost.mockResolvedValue({ ok: true, post: { text: 'Just words', authorName: 'Shop', photos: [], otherPictures: [], outboundLinks: [] } })
+    expect(await readLink('https://x.com/shop/status/1234567890')).toMatchObject({ ok: false, reason: 'no_image' })
   })
 
   it('names the platform when a private Instagram post cannot be read', async () => {

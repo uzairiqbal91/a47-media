@@ -497,6 +497,36 @@ async function readTikTok(url: string, site: string): Promise<LinkRead> {
   }
 }
 
+/**
+ * An X post's picture. Its own photo first. A post without one that links a page (a brand's "new
+ * drop") is read through that page, the way a pasted link is: the product's own photos and facts,
+ * logo filter included. Only then its video's first frame, a quoted post's photo or its large card.
+ */
+async function readXPost(url: string, site: string, followLinks: boolean): Promise<LinkRead> {
+  const result = await fetchXPost(url, { allowMediaOnly: true })
+  if (!result.ok) return failure('unreadable', site, 'X')
+  const { post } = result
+  // X's own short links name nothing; the brackets and space they leave behind go with them.
+  const title = clip(
+    post.text
+      .replace(/https?:\/\/t\.co\/[A-Za-z0-9]+/g, '')
+      .replace(/\(\s*\)|\[\s*\]/g, '')
+      .replace(/\s+([.,!?;:])/g, '$1'),
+    160,
+  )
+  const by = `By: ${post.authorName}`
+  if (post.photos.length > 0) return { ok: true, imageUrls: post.photos, facts: { url, site, title, details: [by] } }
+  const linked = followLinks ? post.outboundLinks[0] : undefined
+  if (linked) {
+    const page = await routeLink(linked, false)
+    if (page.ok) {
+      return { ok: true, imageUrls: page.imageUrls, facts: { url, site, title: page.facts.title ?? title, details: [...page.facts.details, by, `Links to: ${page.facts.site}`] } }
+    }
+  }
+  if (post.otherPictures.length > 0) return { ok: true, imageUrls: post.otherPictures, facts: { url, site, title, details: [by] } }
+  return failure('no_image', site)
+}
+
 const YOUTUBE_HOST = /(^|\.)youtube\.com$|^youtu\.be$|(^|\.)youtube-nocookie\.com$/
 
 /** Work out what a link shows, without storing anything. Never throws. */
@@ -509,7 +539,11 @@ export async function readLink(url: string): Promise<LinkRead> {
   }
 }
 
-async function routeLink(url: string): Promise<LinkRead> {
+/**
+ * `followLinks`: an X post without a photo is read through the page it links to. Off for that page
+ * itself, so a post linking a post linking a post stops after one hop.
+ */
+async function routeLink(url: string, followLinks = true): Promise<LinkRead> {
   let parsed: URL
   try {
     parsed = new URL(url)
@@ -534,12 +568,7 @@ async function routeLink(url: string): Promise<LinkRead> {
     }
   }
 
-  if (/(^|\.)(x|twitter)\.com$/.test(host) && /\/status\/\d+/.test(parsed.pathname)) {
-    const post = await fetchXPost(url, { allowMediaOnly: true })
-    if (!post.ok) return failure('unreadable', site, 'X')
-    if (post.post.photos.length === 0) return failure('no_image', site)
-    return { ok: true, imageUrls: post.post.photos, facts: { url, site, title: clip(post.post.text, 160), details: [`By: ${post.post.authorName}`] } }
-  }
+  if (/(^|\.)(x|twitter)\.com$/.test(host) && /\/status\/\d+/.test(parsed.pathname)) return readXPost(url, site, followLinks)
 
   if (isResolvableSocialPost(url)) {
     const media = await resolveSocialPostMedia(url).catch(() => null)
