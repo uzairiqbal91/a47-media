@@ -100,16 +100,18 @@ describe('prepareCarouselDeckCopy', () => {
 
     const prepared = await prepareCarouselDeckCopy({ ...base, sources: deck(LONG_HEADLINES) })
 
-    // Budget unchanged: two attempts per slide, and each slide still ends where it did before.
-    expect(openRouterMock).toHaveBeenCalledTimes(10)
+    // Two attempts per slide, and each slide still ends where it did before — except the COVER,
+    // which gets one more, stricter fresh-headline attempt (ENG-848) and then a fallback headline.
+    expect(openRouterMock).toHaveBeenCalledTimes(11)
     expect(prepared.map((slide) => slide.rewriteAttempts)).toEqual([2, 2, 2, 2, 2])
+    expect(prepared.map((slide) => slide.headlineFallback ?? null)).toEqual(['shortened', null, null, null, null])
     const calls = openRouterMock.mock.calls.map(([system, prompt]) => `${system}\n${prompt}`)
     expect(new Set(calls).size).toBe(calls.length)
     for (const headline of LONG_HEADLINES) {
       const forSlide = openRouterMock.mock.calls
         .map(([, prompt]) => prompt as string)
         .filter((prompt) => currentHeadline(prompt) === headline)
-      expect(forSlide).toHaveLength(2)
+      expect(forSlide).toHaveLength(headline === LONG_HEADLINES[0] ? 3 : 2)
       expect(forSlide[0]).not.toContain('previous rewrite of this slide was rejected')
       expect(forSlide[1]).toContain('Your previous rewrite of this slide was rejected because: invalid JSON.')
     }

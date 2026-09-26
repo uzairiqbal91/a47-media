@@ -180,6 +180,7 @@ import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-reference
 import {
   CAROUSEL_EYEBROW_MAX_WORDS,
   carouselEyebrowForPosition,
+  carouselCoverHeadlineRule,
   compileCarouselGenerationCopyContracts,
   formatCarouselGenerationCopyContracts,
   prepareCarouselDeckCopy,
@@ -1312,6 +1313,8 @@ export async function generateContentForRun(
     const generationCopyContractPrompt = formatCarouselGenerationCopyContracts(
       generationCopyContracts,
     )
+    // ENG-848 — the cover's own word range, stated as a rule and not only as a contract line.
+    const coverHeadlineRule = carouselCoverHeadlineRule(generationCopyContracts[0])
     // #369: the operator's free-form request, folded in as extra guidance on top
     // of the fixed carousel schema (the schema is non-negotiable — the native
     // renderer needs headline+body per slide).
@@ -1394,7 +1397,7 @@ ${selectedStyleRule}
 - Headlines are short and punchy; bodies are plain, factual, on-brand. No markdown, no emojis in headlines.
 - eyebrow is OPTIONAL and usually empty. Write one only when a short signpost genuinely helps the reader place the slide in the story — an explainer's "Myth two", a long deck's "The evidence" — and never as a routine. A short news deck may have none. 1-${CAROUSEL_EYEBROW_MAX_WORDS} words, ${eyebrowLanguageRule}. NEVER a fact: no numbers or digits (write "Myth two", not "Myth 2"), no names, dates or claims. Always an empty string on slide 1${endCard ? ` and on the brand end card (slide ${slideCount})` : ''}. Never the same eyebrow on two slides.
 - Every highlight_phrase must occur verbatim inside its headline and identify the new story's key entity, outcome, statistic, or action. Never choose filler and never reuse highlighted words from the style reference.
-- Follow every position's required, optional, and forbidden slots and word limits exactly.${layeredHardCapsRule}
+- Follow every position's required, optional, and forbidden slots and word limits exactly.${layeredHardCapsRule}${coverHeadlineRule ? `\n${coverHeadlineRule}` : ''}
 - Every body whose text mode is complete_prose must end as complete prose. Never truncate a claim or end on a dangling word such as "of", "to", "and", "with", or "for".
 - Match the creator lens voice. Ground every claim in the article.
 `.trim()
@@ -1543,6 +1546,8 @@ ${selectedStyleRule}
           archetype_role: prepared.contract.archetypeRole,
           reason_codes: prepared.reasons,
           rewrite_attempts: prepared.rewriteAttempts,
+          // ENG-848 — the cover's headline came from a fallback after two refused rewrites.
+          ...(prepared.headlineFallback ? { headline_fallback: prepared.headlineFallback } : {}),
           headline: {
             presence: prepared.contract.headline.presence,
             text_mode: prepared.contract.headline.textMode,
