@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { ffmpegBinaryPath, probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
+import { ffmpegBinaryPath, hdrSource, probeMedia, toneMapSteps, withToneMapFallback } from '@/lib/clip-reel/compose-seventy-thirty'
 import { createServiceClient } from '@/lib/supabase/server'
 import { studioPublicObjectUrl } from '@/lib/storage/studio-signed-playback'
 import {
@@ -36,7 +36,7 @@ async function downloadTo(service: StorageClient, storagePath: string, dest: str
 async function probeFile(path: string) {
   const probed = await probeMedia(path)
   if (!probed.width || !probed.height) return null
-  return { width: probed.width, height: probed.height, videoCodec: probed.videoCodec }
+  return { width: probed.width, height: probed.height, videoCodec: probed.videoCodec, hdr: hdrSource(probed) }
 }
 
 export async function normalizeOwnedReferenceVideo(storagePath: string): Promise<{
@@ -72,7 +72,7 @@ export async function normalizeOwnedReferenceVideo(storagePath: string): Promise
     await downloadTo(service, storagePath, sourcePath)
     const probed = await probeFile(sourcePath)
     if (!probed) throw new Error('Could not read this video')
-    if (!referenceVideoNeedsNormalize(probed)) {
+    if (!referenceVideoNeedsNormalize({ ...probed, hdr: probed.hdr !== null })) {
       return {
         url: studioPublicObjectUrl(BUCKET, storagePath),
         width: probed.width,
@@ -88,10 +88,16 @@ export async function normalizeOwnedReferenceVideo(storagePath: string): Promise
 
     const binary = ffmpegBinaryPath()
     if (!binary) throw new Error('Video tools are unavailable')
-    await execFileAsync(binary, buildReferenceNormalizeArgs(sourcePath, outPath, target.width, target.height), {
-      timeout: 90_000,
-      maxBuffer: 8 * 1024 * 1024,
-    })
+    // An iPhone HDR clip is tone-mapped, so Seedance copies its colours, not a washed-out copy (ENG-839).
+    await withToneMapFallback(
+      probed.hdr,
+      (hdr) =>
+        execFileAsync(binary, buildReferenceNormalizeArgs(sourcePath, outPath, target.width, target.height, toneMapSteps(hdr)), {
+          timeout: 90_000,
+          maxBuffer: 8 * 1024 * 1024,
+        }),
+      'seedance-reference',
+    )
     const bytes = await readFile(outPath)
     const uploaded = await service.storage.from(BUCKET).upload(sibling, bytes, { contentType: 'video/mp4', upsert: false })
     if (uploaded.error) throw new Error('Could not store the resized video')

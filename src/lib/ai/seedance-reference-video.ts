@@ -22,12 +22,14 @@ export function referenceVideoNeedsNormalize(input: {
   width: number
   height: number
   videoCodec: string | null
+  /** An HDR clip (iPhone HLG, PQ) is converted even when it is H.264 at 720p: sent as it is, Seedance copies washed-out colours (ENG-839). */
+  hdr?: boolean
 }): boolean {
   const h264 = input.videoCodec === 'h264'
   const even = input.width % 2 === 0 && input.height % 2 === 0
   const pixels = input.width * input.height
   const long = Math.max(input.width, input.height)
-  return !h264 || !even || long > SEEDANCE_720P_LONG_EDGE || pixels > SEEDANCE_720P_MAX_PIXELS
+  return !h264 || !even || long > SEEDANCE_720P_LONG_EDGE || pixels > SEEDANCE_720P_MAX_PIXELS || input.hdr === true
 }
 
 /** Sibling under the same `{uid}/uploads/` folder. Already-normalized names stay put. */
@@ -40,12 +42,15 @@ export function normalizedSiblingPath(sourcePath: string): string {
   return `${dir}/${stem}-720p.mp4`
 }
 
-/** Clip-reel family: libx264 CRF 21, veryfast, 8M, yuv420p, AAC, faststart. No fps override. */
-export function buildReferenceNormalizeArgs(inputPath: string, outPath: string, width: number, height: number): string[] {
+/**
+ * Clip-reel family: libx264 CRF 21, veryfast, 8M, yuv420p, AAC, faststart. No fps override.
+ * `toneMap` is the caller's HDR steps (ENG-839), passed in so this file stays free of ffmpeg imports.
+ */
+export function buildReferenceNormalizeArgs(inputPath: string, outPath: string, width: number, height: number, toneMap: readonly string[] = []): string[] {
   return [
     '-hide_banner', '-nostdin', '-y',
     '-i', inputPath,
-    '-vf', `scale=${width}:${height}`,
+    '-vf', [`scale=${width}:${height}`, ...toneMap].join(','),
     '-c:v', 'libx264',
     '-preset', 'veryfast',
     '-crf', '21',
