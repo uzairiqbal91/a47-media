@@ -143,10 +143,15 @@ export async function GET(
   if (questionsError) return Response.json({ error: 'Question lookup failed' }, { status: 500 })
   const pendingSet = questionSet as QuestionSetRow | null
 
-  // ENG-848 (C3) — "Writing the words", "Painting the slides (3 of 5 done)": read from the effect
-  // ledger and the render record while the task runs. Null (no line) on any miss; never an error.
+  // ENG-848 (C3) — "Writing the words", "Painting the slides (3 of 5 done)": read from the records
+  // the pipeline run leaves while the task runs. Null (no line) on any miss; never an error.
   const progress = activeTask.status === 'running'
-    ? await loadPipelineProgress(service, { taskId: activeTask.id, workspaceId })
+    ? await loadPipelineProgress(service, {
+        taskId: activeTask.id,
+        workspaceId,
+        conversationId,
+        since: activeTask.created_at,
+      })
     : null
 
   return Response.json({

@@ -150,7 +150,12 @@ describe('active production task recovery route', () => {
     const body = await response.json()
 
     expect(body.task.progress).toBe('Painting the slides (3 of 5 done)')
-    expect(mocks.loadPipelineProgress).toHaveBeenCalledWith(expect.anything(), { taskId, workspaceId })
+    expect(mocks.loadPipelineProgress).toHaveBeenCalledWith(expect.anything(), {
+      taskId,
+      workspaceId,
+      conversationId,
+      since: '2026-07-23T00:00:00.000Z',
+    })
   })
 
   it('does not look for progress on a task that is waiting', async () => {
