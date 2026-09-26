@@ -709,7 +709,7 @@ export function evaluateCarouselCopyContract(
       !isCompleteCarouselProse(slide.body)
     ) reasons.push('body_incomplete')
   }
-  if (siblingHeadlines.some((headline) => headlineSimilarity(slide.headline, headline) >= 0.72)) {
+  if (duplicatesAnEarlierHeadline(slide.headline, siblingHeadlines)) {
     reasons.push('duplicate_headline')
   }
 
@@ -733,6 +733,11 @@ export function headlineSimilarity(left: string, right: string): number {
   const intersection = [...leftTokens].filter((token) => rightTokens.has(token)).length
   const union = new Set([...leftTokens, ...rightTokens]).size
   return union > 0 ? intersection / union : 0
+}
+
+/** The `duplicate_headline` rule: a headline too close (≥ 0.72 word overlap) to any sibling's. */
+export function duplicatesAnEarlierHeadline(headline: string, siblingHeadlines: string[]): boolean {
+  return siblingHeadlines.some((sibling) => headlineSimilarity(headline, sibling) >= 0.72)
 }
 
 export function evaluateCarouselCopyFit(
@@ -813,6 +818,15 @@ export async function rewriteCarouselCopyToFit(params: {
    * to twice per slide, and again at generation — a document here is a cost multiplier.
    */
   brandVoiceBrief?: string | null
+  /**
+   * ENG-848 (A5) — why the previous rewrite of THIS slide was refused. Without it a refused first
+   * attempt was followed by a byte-identical second prompt (152 of 379 production copy-fit calls in
+   * the 7 days to 26 Sept 2026 had the previous call's exact prompt size), a re-roll at temperature
+   * 0.2 that usually met the same refusal. Stated, the second attempt is a correction.
+   */
+  previousRefusal?: string | null
+  /** ENG-848 (A5) — told the named reason whenever this rewrite is refused, so a retry can state it. */
+  onRefusal?: (reason: string) => void
 }): Promise<(Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase'> & { droppedFigures?: string[] }) | null> {
   if (!process.env.OPENROUTER_API_KEY) return null
   const voiceBrief = params.brandVoiceBrief?.trim() || null
@@ -867,7 +881,9 @@ ${isQuotationHeadline(params.slide.headline)
 ${headlineSlot.colorSemantics?.emphasisColor
   ? `- detected colour pattern: base ${headlineSlot.colorSemantics.baseColor}, emphasis ${headlineSlot.colorSemantics.emphasisColor}, mode ${headlineSlot.colorSemantics.emphasisMode}`
   : '- no detected semantic emphasis colour; keep highlightPhrase meaningful for the brand accent fallback'}
-
+${params.previousRefusal
+  ? `\nYour previous rewrite of this slide was rejected because: ${params.previousRefusal}. Fix exactly that while keeping every rule above.\n`
+  : ''}
 Return:
 {"headline":"...","body":"...","highlightPhrase":"..."}`
 
@@ -887,6 +903,7 @@ Return:
     // broken" and "the rule cannot be met" were indistinguishable.
     const refuse = (reason: string): null => {
       console.warn(`[html-carousel] copy-fit rewrite refused for slide ${params.slide.position}: ${reason}`)
+      params.onRefusal?.(reason)
       return null
     }
     if (!parsed.success) return refuse('invalid JSON')
@@ -1145,9 +1162,13 @@ export async function prepareCarouselCopyForSlots(params: {
   )
   let rewriteAttempts = 0
   const maxRewriteAttempts = params.maxRewriteAttempts ?? 2
+  // ENG-848 (A5) — the reason the last attempt was refused, stated to the next one so the second
+  // attempt is never the first prompt sent again.
+  let previousRefusal: string | null = null
 
   while (verdict.status === 'rewrite' && rewriteAttempts < maxRewriteAttempts) {
     rewriteAttempts++
+    let refusal: string | null = null
     const rewritten = await rewriteCarouselCopyToFit({
       slide,
       metric: {
@@ -1161,8 +1182,18 @@ export async function prepareCarouselCopyForSlots(params: {
       reasons: verdict.reasons,
       siblingSlides: params.siblingSlides,
       brandVoiceBrief: params.brandVoiceBrief ?? null,
+      previousRefusal,
+      onRefusal: (reason) => { refusal = reason },
     })
+    previousRefusal = refusal
     if (!rewritten) continue
+    if (
+      rewritten.headline === slide.headline &&
+      rewritten.body === slide.body &&
+      (rewritten.highlightPhrase ?? undefined) === (slide.highlightPhrase ?? undefined)
+    ) {
+      previousRefusal = `it returned the copy unchanged, which still fails: ${verdict.reasons.join(', ')}`
+    }
     slide = { ...slide, ...rewritten }
     verdict = evaluateCarouselCopyContract(
       slide,
@@ -1184,4 +1215,74 @@ export async function prepareCarouselCopyForSlots(params: {
     rewriteAttempts,
     contract,
   }
+}
+
+/**
+ * ENG-848 (A5) — fit a whole deck's copy with every slide AT ONCE.
+ *
+ * The pipeline used to fit slide N only after slides 1..N-1 had finished, solely so slide N could be
+ * compared with their FITTED headlines — up to two Haiku calls per slide, one after another (about
+ * 10 s on a 5-slide deck). One deck is at most 20 slides, so the deck is the concurrency bound.
+ *
+ * Each slide is now compared with the EARLIER slides' PRE-FIT copy — the same one-directional rule as
+ * before (slide 1 is never checked against slide 3). Pre-fit and fitted headlines differ only where an
+ * earlier slide was rewritten, so the one case the old order caught and this one cannot — a rewrite
+ * that lands on a later slide's headline — is checked afterwards against the fitted deck, and only
+ * that slide is refitted, exactly as the old sequential loop would have fitted it. Every rule, budget
+ * and outcome of {@link prepareCarouselCopyForSlots} is unchanged.
+ */
+export async function prepareCarouselDeckCopy(params: {
+  sources: Array<Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase' | 'secondaryBody'>>
+  profile: CarouselStyleProfile
+  articleTitle: string
+  articleSummary: string
+  brandVoiceBrief?: string | null
+  endCard?: boolean
+  /** For the log line only. */
+  runId?: string
+}): Promise<PreparedCarouselCopy[]> {
+  const totalSlides = params.sources.length
+  const contracts = compileCarouselGenerationCopyContracts(params.profile, totalSlides, {
+    endCard: params.endCard,
+  })
+  const fit = (
+    index: number,
+    siblingSlides: Array<Pick<CarouselRenderSlide, 'position' | 'kind' | 'headline' | 'body'>>,
+  ) =>
+    prepareCarouselCopyForSlots({
+      source: params.sources[index],
+      position: index + 1,
+      totalSlides,
+      endCard: params.endCard,
+      profile: params.profile,
+      articleTitle: params.articleTitle,
+      articleSummary: params.articleSummary,
+      siblingSlides,
+      brandVoiceBrief: params.brandVoiceBrief ?? null,
+    })
+
+  const preFit = params.sources.map((source, index) => ({
+    position: index + 1,
+    kind: contracts[index].kind,
+    headline: source.headline.trim(),
+    body: source.body?.trim() ?? '',
+  }))
+  const prepared = await Promise.all(params.sources.map((_, index) => fit(index, preFit.slice(0, index))))
+
+  for (let index = 1; index < totalSlides; index++) {
+    const earlierFitted = prepared.slice(0, index).map((earlier, earlierIndex) => ({
+      position: earlierIndex + 1,
+      kind: earlier.contract.kind,
+      headline: earlier.fitted.headline,
+      body: earlier.fitted.body,
+    }))
+    if (!duplicatesAnEarlierHeadline(prepared[index].fitted.headline, earlierFitted.map((slide) => slide.headline))) {
+      continue
+    }
+    console.warn(
+      `[carousel-copy-fit] run=${params.runId ?? 'unknown'} slide ${index + 1} collides with an earlier slide's fitted headline — refitting it against the fitted deck`,
+    )
+    prepared[index] = await fit(index, earlierFitted)
+  }
+  return prepared
 }

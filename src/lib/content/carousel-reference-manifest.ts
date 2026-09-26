@@ -181,13 +181,21 @@ export async function buildCarouselReferenceManifests(params: {
    * assets, and 8 of 9 came out on-brand.
    */
   adHocStyleReferenceUrls?: string[]
+  /**
+   * ENG-808 — `styleReferenceAssetIds` already signed, in the same order, by the context loader's
+   * warm-up. Used instead of signing again so every slide names the URL its reference was prepared
+   * under; absent or empty, they are signed here as before. Ignored when an attachment replaces them.
+   */
+  signedStyleReferenceUrls?: string[]
   mode?: CarouselAiReferenceMode
 }): Promise<CarouselReferenceManifest[]> {
   const adHocStyleUrls = (params.adHocStyleReferenceUrls ?? []).filter(Boolean)
   const usingAdHocStyle = adHocStyleUrls.length > 0
   const styleUrls = usingAdHocStyle
     ? adHocStyleUrls
-    : await loadSelectedStyleReferenceUrls(params.styleReferenceAssetIds, params.client)
+    : params.signedStyleReferenceUrls?.length
+      ? params.signedStyleReferenceUrls
+      : await loadSelectedStyleReferenceUrls(params.styleReferenceAssetIds, params.client)
   // Provenance must not borrow the brand's ids for an operator's upload: a chat attachment has no
   // `brand_kit_assets` row, and labelling it with one would misattribute every downstream record.
   const styleAssetIdAt = (index: number): string | undefined =>
