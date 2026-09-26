@@ -6,7 +6,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database, Json } from '@/types/database'
 import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
-import { fallbackEtaSeconds, findFeaturedModel, type StudioOptions } from './models'
+import { inputAssetFromRow, jobMedia } from './inputs'
+import { findFeaturedModel, jobEtaSeconds, type StudioOptions } from './models'
 import { higgsfieldBalance, loadSettings, slotSnapshot } from './queue'
 import { signPaths } from './storage'
 import { parseInputRole, type StudioAssetKind, type StudioAssetView, type StudioInput, type StudioJobView, type StudioKind, type StudioOverview, type StudioStatus } from './types'
@@ -134,6 +135,7 @@ async function hydrate(client: Service, rows: JobRow[]): Promise<StudioJobView[]
     outputsByJob.set(a.generation_id, [...(outputsByJob.get(a.generation_id) ?? []), a])
   }
   const inputById = new Map((inputAssets ?? []).map((a) => [a.id, a]))
+  const inputFacts = new Map((inputAssets ?? []).map((a) => [a.id, inputAssetFromRow(a)]))
   const position = new Map((waiting?.data ?? []).map((w, i) => [w.id, i + 1]))
 
   return rows.map((row) => {
@@ -162,7 +164,7 @@ async function hydrate(client: Service, rows: JobRow[]): Promise<StudioJobView[]
       completedAt: row.completed_at,
       viewedAt: row.viewed_at,
       queuePosition: status === 'waiting' ? position.get(row.id) ?? null : null,
-      etaSeconds: active ? etas.get(row.model_id) ?? (model ? fallbackEtaSeconds(model, options) : 90) : null,
+      etaSeconds: active ? jobEtaSeconds(model, options, jobMedia(inputs, inputFacts), etas.get(row.model_id)) : null,
       assets: (outputsByJob.get(row.id) ?? []).map((a) => assetView(a, signed)),
       inputAssets: inputs
         .map((i) => inputById.get(i.assetId))

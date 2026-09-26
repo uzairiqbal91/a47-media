@@ -288,7 +288,8 @@ export function Composer({
   const enhancing = activity?.kind === 'enhance'
   const submitting = activity?.kind === 'generate'
   const busy = activity !== null
-  const [uploading, setUploading] = useState(false)
+  // What is uploading: a picture is quick, a clip is checked and converted (ENG-838).
+  const [uploading, setUploading] = useState<false | 'picture' | 'clip'>(false)
   /** The link being read right now, and the last one that could not be (ENG-829). */
   const readingLink = activity?.readingLink ?? null
   const setReadingLink = (url: string | null) => onActivity((a) => (a ? { ...a, readingLink: url } : a))
@@ -443,10 +444,10 @@ export function Composer({
 
   async function onFileChosen(file: File | null) {
     if (!file) return
-    setUploading(true)
+    // A video or sound clip goes straight to storage and is converted there (ENG-831).
+    const isClip = /^(video|audio)\//.test(file.type) || /\.(mov|m4v|mp4|webm|mp3|wav|m4a)$/i.test(file.name)
+    setUploading(isClip ? 'clip' : 'picture')
     try {
-      // A video or sound clip goes straight to storage and is converted there (ENG-831).
-      const isClip = /^(video|audio)\//.test(file.type) || /\.(mov|m4v|mp4|webm|mp3|wav|m4a)$/i.test(file.name)
       const { asset } = await (isClip ? studioApi.uploadClip(file) : studioApi.upload(file))
       addInput(asset, pendingRoleRef.current)
     } catch (err) {
@@ -722,9 +723,16 @@ export function Composer({
           <label htmlFor="studio-prompt" className={ui.label}>
             Your idea
           </label>
-          <button type="button" onClick={() => void enhance()} disabled={enhancing || submitting || draft.prompt.trim().length < 3} className={cn(ui.button, 'px-2.5 py-1.5 text-xs')}>
-            {enhancing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-            Enhance for {model?.title.split(' ')[0] ?? 'model'}
+          <button
+            type="button"
+            onClick={() => void enhance()}
+            disabled={enhancing || submitting || draft.prompt.trim().length < 3}
+            className={cn(ui.button, 'min-w-0 max-w-[260px] px-2.5 py-1.5 text-xs')}
+            title={model ? `Enhance for ${model.title}` : undefined}
+          >
+            {enhancing ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 shrink-0" />}
+            {/* The whole name: "Grok" alone is both a picture and a video card (ENG-838). */}
+            <span className="truncate">Enhance for {model?.title ?? 'model'}</span>
           </button>
         </div>
         <textarea
@@ -735,7 +743,13 @@ export function Composer({
             onDraft({ ...draft, prompt: e.target.value, promptOriginal: null, enhanced: null })
           }}
           rows={draft.mode === 'video' ? 6 : 5}
-          placeholder={draft.mode === 'video' ? 'Night market after rain, slow dolly past steaming stalls, a vendor laughs and waves…' : 'Editorial portrait by a window, soft morning light, 85mm…'}
+          placeholder={
+            draft.mode === 'video'
+              ? model?.supports.motionControl
+                ? 'Where it happens and what they wear: a red tracksuit in a sunny loft…'
+                : 'Night market after rain, slow dolly past steaming stalls, a vendor laughs and waves…'
+              : 'Editorial portrait by a window, soft morning light, 85mm…'
+          }
           className="w-full resize-none rounded-xl border border-[#E6DFD3] bg-[#FFFDF9] px-3.5 py-3 text-[14px] leading-relaxed outline-none focus:border-[#B8451E]"
         />
         <div className={cn('flex items-center justify-between text-xs', ui.muted)}>
@@ -781,7 +795,7 @@ export function Composer({
             {enhancedStale ? (
               <div className="text-[#A8721B]">
                 {tagsPointAtOldPictures
-                  ? 'The prompt points at your pictures by position (or in another model’s form), and a picture or the model changed since then, so Generate is paused. '
+                  ? 'This prompt was written for other pictures or another model, so Generate is paused. '
                   : 'You changed the model, settings or pictures since then. '}
                 <button type="button" className="underline" disabled={busy} onClick={() => void enhance()}>
                   Enhance again
@@ -812,7 +826,7 @@ export function Composer({
               ))}
             </div>
           ) : (
-            <div className={ui.label}>{model.kind === 'video' ? (motion ? 'Person & motion video' : 'Start frame & references') : 'Reference pictures'}</div>
+            <div className={ui.label}>{model.kind === 'video' ? (motion ? 'Person & motion video' : 'Start picture & references') : 'Reference pictures'}</div>
           )}
           {tab === 'text' ? (
             <div className={cn('text-[11px]', ui.faint)}>
@@ -823,9 +837,9 @@ export function Composer({
             <div className="flex flex-wrap gap-2.5">
               {inputs.map((i) => (
                 <div key={`${i.role}-${i.asset.id}`} className="relative h-[70px] w-[118px]">
-                  <MediaPreview asset={i.asset} className="h-full w-full rounded-[10px]" />
+                  <MediaPreview asset={i.asset} showLength className="h-full w-full rounded-[10px]" />
                   <span className="absolute bottom-1.5 left-1.5 max-w-[104px] truncate rounded-md bg-[#F6F1E9] px-1.5 py-0.5 text-[10px]" title={i.asset.linkTitle ?? undefined}>
-                    {tokens.get(i.asset.id) ?? (i.role === 'reference' && i.asset.sourceUrl ? `From ${linkSite(i.asset.sourceUrl)}` : roleLabel(i.role, model))}
+                    {chipLabel(i, model, tokens)}
                   </span>
                   <button type="button" aria-label="Remove" onClick={() => removeInput(i.asset.id, i.role)} className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#1A1714] text-[#F6F1E9]">
                     <X className="h-3 w-3" />
@@ -885,7 +899,7 @@ export function Composer({
               </div>
               <button
                 type="button"
-                disabled={uploading}
+                disabled={!!uploading}
                 onClick={() => {
                   pendingRoleRef.current = picker
                   fileRef.current?.click()
@@ -894,7 +908,9 @@ export function Composer({
               >
                 {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4" />}
                 {uploading
-                  ? 'Uploading… a clip is checked and converted, which can take a minute'
+                  ? uploading === 'clip'
+                    ? 'Uploading… a clip is checked and converted, which can take a minute'
+                    : 'Uploading the picture…'
                   : picker === 'edit' || picker === 'extend'
                     ? 'Upload a video (MP4, MOV or WebM, up to 30 s)'
                     : picker === 'reference' && clipRoom && !sourceTab
@@ -1018,10 +1034,20 @@ function AddSlot({ label, onClick }: { label: string; onClick: () => void }) {
   )
 }
 
-function roleLabel(role: StudioInputRole, model?: StudioModel | null): string {
+/** What an attachment's chip says: Seedance's tag, the site a link came from, or what it is (ENG-838). */
+export function chipLabel(input: DraftInput, model: StudioModel | null, tokens: ReadonlyMap<string, string>): string {
+  const token = tokens.get(input.asset.id)
+  if (token) return token
+  if (input.role === 'reference' && input.asset.sourceUrl) return `From ${linkSite(input.asset.sourceUrl)}`
+  return roleLabel(input.role, model, input.asset.kind)
+}
+
+function roleLabel(role: StudioInputRole, model?: StudioModel | null, kind?: StudioAssetKind): string {
   // Motion Control's two inputs are the person and the motion video (ENG-834).
   if (model?.supports.motionControl && (role === 'start' || role === 'reference')) return role === 'start' ? 'Person' : 'Motion video'
-  return role === 'start' ? 'Start frame' : role === 'end' ? 'End frame' : role === 'edit' ? 'Video to edit' : role === 'extend' ? 'Video to extend' : 'Reference'
+  if (role === 'reference' && kind === 'video') return 'Video clip'
+  if (role === 'reference' && kind === 'audio') return 'Sound clip'
+  return role === 'start' ? 'Start picture' : role === 'end' ? 'End picture' : role === 'edit' ? 'Video to edit' : role === 'extend' ? 'Video to extend' : 'Reference'
 }
 
 function ordinal(n: number): string {

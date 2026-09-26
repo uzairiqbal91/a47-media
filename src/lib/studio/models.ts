@@ -526,7 +526,28 @@ export function klingPerSecond(discounted: number, at = Date.now()): number {
 export function fallbackEtaSeconds(model: StudioModel, options: StudioOptions): number {
   if (model.kind === 'image') return 20
   const seconds = Number(options.duration ?? 5)
-  return 60 + seconds * 12
+  return Math.round(60 + seconds * 12)
+}
+
+/**
+ * How long the result runs when a clip sets it instead of the Length setting (ENG-838): Motion
+ * Control copies the motion video's length, and a Seedance edit keeps the video's own. Null otherwise.
+ */
+export function resultSecondsFromClip(model: StudioModel, media: StudioMedia): number | null {
+  if (model.supports.motionControl) return media.referenceVideoSeconds || null
+  if (media.source?.task === 'edit') return media.source.seconds || null
+  return null
+}
+
+/**
+ * A job's expected render time: the model's measured average, unless a clip sets the result's
+ * length. That average mixes 3 s and 30 s results, so the job's own length guesses better (ENG-838).
+ */
+export function jobEtaSeconds(model: StudioModel | null, options: StudioOptions, media: StudioMedia, measured: number | undefined): number {
+  if (!model) return measured ?? 90
+  const seconds = resultSecondsFromClip(model, media)
+  if (seconds) return fallbackEtaSeconds(model, { ...options, duration: seconds })
+  return measured ?? fallbackEtaSeconds(model, options)
 }
 
 /**

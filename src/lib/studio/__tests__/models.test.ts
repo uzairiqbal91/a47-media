@@ -21,6 +21,7 @@ import {
   klingPerSecond,
   outputMustBeSilent,
   KLING_VIDEO_REFERENCE_ENDPOINT,
+  jobEtaSeconds,
 } from '../models'
 
 const noInputs = { startUrl: null, endUrl: null, referenceUrls: [], referenceVideoUrls: [], referenceAudioUrls: [], sourceUrl: null, sourceTask: null }
@@ -363,5 +364,27 @@ describe('a Kling video reference with Sound off (ENG-838)', () => {
     const r = buildSubmission(KLING_30, 'the next shot', { ...defaultOptions(KLING_30), sound: 'off' }, clip)
     expect(r.submission?.endpoint).toBe(KLING_VIDEO_REFERENCE_ENDPOINT)
     expect(r.submission?.body).not.toHaveProperty('sound')
+  })
+})
+
+describe('jobEtaSeconds (ENG-838)', () => {
+  it('guesses from the clip when a clip sets the result’s length, measured history or not', () => {
+    const mc = defaultOptions(KLING_30_MOTION)
+    // Motion Control copies the motion video's length: a 20 s video is a 20 s result.
+    expect(jobEtaSeconds(KLING_30_MOTION, mc, { referenceVideoSeconds: 20 }, undefined)).toBe(300)
+    expect(jobEtaSeconds(KLING_30_MOTION, mc, { referenceVideoSeconds: 20 }, 413)).toBe(300)
+    // A Seedance edit keeps the video's own length.
+    const edit = { source: { task: 'edit' as const, seconds: 12, width: null, height: null } }
+    expect(jobEtaSeconds(SEEDANCE_25, defaultOptions(SEEDANCE_25), edit, 250)).toBe(204)
+  })
+
+  it('otherwise uses the measured average, then the Length setting', () => {
+    expect(jobEtaSeconds(KLING_30_MOTION, defaultOptions(KLING_30_MOTION), {}, undefined)).toBe(120)
+    expect(jobEtaSeconds(KLING_30, { ...defaultOptions(KLING_30), duration: 10 }, { referenceVideoSeconds: 8 }, undefined)).toBe(180)
+    expect(jobEtaSeconds(KLING_30, defaultOptions(KLING_30), {}, 95)).toBe(95)
+    const extend = { source: { task: 'extend' as const, seconds: 12, width: null, height: null } }
+    expect(jobEtaSeconds(SEEDANCE_25, { ...defaultOptions(SEEDANCE_25), duration: 5 }, extend, undefined)).toBe(120)
+    expect(jobEtaSeconds(GROK_IMAGINE_20, defaultOptions(GROK_IMAGINE_20), {}, undefined)).toBe(20)
+    expect(jobEtaSeconds(null, {}, {}, undefined)).toBe(90)
   })
 })
