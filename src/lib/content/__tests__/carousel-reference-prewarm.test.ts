@@ -191,6 +191,38 @@ describe('loadHtmlCarouselContext — references are prepared while the photo se
     expect(timings.references_prewarm_end_vs_photo_search_end_ms).toEqual(expect.any(Number))
   })
 
+  it('ENG-848 (A1) — the source photos start before the brand loads, with the same inputs, and the search uses them', async () => {
+    const brand = deferred<unknown>()
+    const brandValue = await mocks.loadBrandIdentity()
+    mocks.loadBrandIdentity.mockReturnValueOnce(brand.promise)
+    const rows = [{ imageUrl: 'https://news.example/photo.jpg', sourceUrl: 'https://news.example/story', sourceName: 'News' }]
+    mocks.resolveSourceImageUrls.mockResolvedValueOnce(rows)
+
+    const loading = loadHtmlCarouselContext('run-1', fakeClient(), undefined, { contentAssetModel: 'seedream' })
+    // The brand has not loaded, and the source photos are already resolving — for the article's
+    // sources and the deck's slide count, exactly what the photo search asked for before.
+    await vi.waitFor(() => expect(mocks.resolveSourceImageUrls).toHaveBeenCalledTimes(1))
+    expect(mocks.resolveSourceImageUrls).toHaveBeenCalledWith([], 4)
+    expect(mocks.matchCarouselImages).not.toHaveBeenCalled()
+    brand.resolve(brandValue)
+    const context = await loading
+
+    // The matcher saw the early rows as verified candidates, as it would have seen them before.
+    expect(mocks.matchCarouselImages.mock.calls[0][1]).toEqual([
+      expect.objectContaining({ id: 'verified-source-image-1', imageUrl: 'https://news.example/photo.jpg' }),
+    ])
+    expect(mocks.resolveSourceImageUrls).toHaveBeenCalledTimes(1)
+    const timings = referencePrewarmTimings(context!)
+    expect(timings.source_photos_ms).toEqual(expect.any(Number))
+    expect(timings.source_photos_end_vs_photo_search_start_ms).toBeLessThanOrEqual(0)
+  })
+
+  it('ENG-848 (A1) — a source-photo failure surfaces where it always did', async () => {
+    mocks.resolveSourceImageUrls.mockRejectedValueOnce(new Error('source photos exploded'))
+    await expect(loadHtmlCarouselContext('run-1', fakeClient(), undefined, { contentAssetModel: 'seedream' }))
+      .rejects.toThrow('source photos exploded')
+  })
+
   it('the template renderer (no painter) warms only the story pictures\' brand references', async () => {
     const context = await loadHtmlCarouselContext('run-1', fakeClient(), undefined, { contentAssetModel: 'gpt-image-2' })
     await vi.waitFor(() => expect(context!.referencePrewarm!.snapshot().finishedAt).not.toBeNull())
@@ -255,10 +287,19 @@ describe('painterStyleReferenceUrls — which painter references are warmed (ENG
 })
 
 describe('referencePrewarmTimings — the overlap on the record (ENG-808)', () => {
+  it('ENG-848 (A1) — the source photos: their own time, and whether they were ready before the photo search needed them', () => {
+    expect(referencePrewarmTimings({
+      sourcePhotos: { startedAt: 1_000, endedAt: 4_000 },
+      photoSearch: { startedAt: 6_000, endedAt: 30_000 },
+    })).toMatchObject({ source_photos_ms: 3_000, source_photos_end_vs_photo_search_start_ms: -2_000 })
+  })
+
   it('is each moment minus the other, and null for what never ran or has not finished', () => {
     const snapshot = { references: 3, startedAt: 1_000, finishedAt: 9_000 }
     const prewarm = { warm: vi.fn(), take: vi.fn(), snapshot: () => snapshot }
     expect(referencePrewarmTimings({ referencePrewarm: prewarm, photoSearch: { startedAt: 2_000, endedAt: 31_000 } })).toEqual({
+      source_photos_ms: null,
+      source_photos_end_vs_photo_search_start_ms: null,
       references_prewarm_count: 3,
       references_prewarm_ms: 8_000,
       photo_search_ms: 29_000,
@@ -270,6 +311,7 @@ describe('referencePrewarmTimings — the overlap on the record (ENG-808)', () =
       references_prewarm_ms: null, photo_search_ms: null, references_prewarm_end_vs_photo_search_end_ms: null,
     })
     expect(referencePrewarmTimings({})).toEqual({
+      source_photos_ms: null, source_photos_end_vs_photo_search_start_ms: null,
       references_prewarm_count: 0, references_prewarm_ms: null, photo_search_ms: null,
       references_prewarm_start_vs_photo_search_start_ms: null, references_prewarm_end_vs_photo_search_end_ms: null,
     })

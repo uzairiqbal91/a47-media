@@ -12,7 +12,13 @@ vi.mock('@/lib/ai/openrouter', () => ({
   parseAIResponse: (value: string) => JSON.parse(value),
 }))
 
-import { prepareCarouselDeckCopy } from '@/lib/content/carousel-copy-fit'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import {
+  prepareCarouselDeckCopy,
+  rewriteCarouselCopyRemembering,
+  type CopyFitRefusalMemory,
+} from '@/lib/content/carousel-copy-fit'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 
 // The default 5-slide contract: every headline 4–14 words, every body 12–42 words of complete prose.
@@ -139,5 +145,70 @@ describe('prepareCarouselDeckCopy', () => {
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('[carousel-copy-fit] run=run-848 slide 2 collides'))
     // Nothing else was touched.
     expect(prepared.slice(2).map((slide) => slide.rewriteAttempts)).toEqual([0, 0, 0])
+  })
+})
+
+/**
+ * ENG-848 (A5) — the render-time copy-fit loop in `renderHtmlCarouselForRun` used to call the
+ * rewriter bare, so its second attempt was the first prompt sent again. Both loops now go through
+ * `rewriteCarouselCopyRemembering`.
+ */
+describe('rewriteCarouselCopyRemembering — the render-time loop tells its second attempt why the first was refused', () => {
+  const slide = {
+    position: 2,
+    kind: 'body',
+    headline: LONG_HEADLINES[1],
+    body: BODY,
+    asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' },
+  } as unknown as Parameters<typeof rewriteCarouselCopyRemembering>[1]['slide']
+  const params = {
+    slide,
+    metric: { headlineLines: 4, bodyLines: 3, fitScale: 1 },
+    profile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+    articleTitle: base.articleTitle,
+    articleSummary: base.articleSummary,
+    reasons: ['headline_overfilled'] as Parameters<typeof rewriteCarouselCopyRemembering>[1]['reasons'],
+    siblingSlides: [],
+  }
+
+  it('a refused first attempt makes the second prompt differ, carrying the refusal reason', async () => {
+    openRouterMock.mockResolvedValue('{}')
+    const memory: CopyFitRefusalMemory = { previousRefusal: null }
+
+    expect(await rewriteCarouselCopyRemembering(memory, params)).toBeNull()
+    expect(memory.previousRefusal).toBe('invalid JSON')
+    await rewriteCarouselCopyRemembering(memory, params)
+
+    const [first, second] = openRouterMock.mock.calls.map(([, prompt]) => prompt as string)
+    expect(second).not.toBe(first)
+    expect(first).not.toContain('previous rewrite of this slide was rejected')
+    expect(second).toContain('Your previous rewrite of this slide was rejected because: invalid JSON.')
+  })
+
+  it('an accepted answer that changed nothing is remembered as a refusal too', async () => {
+    const memory: CopyFitRefusalMemory = { previousRefusal: null }
+    const unchanged = { ...params, slide: { ...slide, headline: 'Committee splits over inflation outlook', highlightPhrase: undefined } }
+    openRouterMock.mockResolvedValue(JSON.stringify({ headline: unchanged.slide.headline, body: BODY, highlightPhrase: '' }))
+    const rewritten = await rewriteCarouselCopyRemembering(memory, unchanged)
+    expect(rewritten?.headline).toBe(unchanged.slide.headline)
+    expect(memory.previousRefusal).toBe('it returned the copy unchanged, which still fails: headline_overfilled')
+  })
+
+  it('a clean rewrite clears the memory', async () => {
+    const memory: CopyFitRefusalMemory = { previousRefusal: 'invalid JSON' }
+    openRouterMock.mockResolvedValue(JSON.stringify({ headline: 'Committee splits over inflation outlook', body: BODY, highlightPhrase: '' }))
+    const rewritten = await rewriteCarouselCopyRemembering(memory, params)
+    expect(rewritten?.headline).toBe('Committee splits over inflation outlook')
+    expect(memory.previousRefusal).toBeNull()
+    expect(openRouterMock.mock.calls[0][1]).toContain('rejected because: invalid JSON.')
+  })
+
+  it('the render-time loop in renderHtmlCarouselForRun rewrites through it, never the bare rewriter', () => {
+    const source = readFileSync(resolve(__dirname, '../render-html-carousel.ts'), 'utf8')
+    const loop = source.slice(source.indexOf('export async function renderHtmlCarouselForRun('))
+    expect(loop).toContain('rewriteCarouselCopyRemembering(refusalMemory, {')
+    expect(loop).not.toMatch(/await rewriteCarouselCopyToFit\(/)
+    // One memory per slide, declared beside that slide's attempt counter.
+    expect(loop).toMatch(/let rewriteAttempts = 0[\s\S]{0,400}const refusalMemory: CopyFitRefusalMemory = \{ previousRefusal: null \}/)
   })
 })

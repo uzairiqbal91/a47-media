@@ -20,6 +20,7 @@ import {
   painterStyleReferenceUrls,
   referencePrewarmTimings,
   type CarouselPhotoSearchWindow,
+  type CarouselSourcePhotosWindow,
 } from '@/lib/content/carousel-reference-prewarm'
 import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure } from '@/lib/content/generated-figure-check'
 import { CAROUSEL_AI_MAX_CONCURRENCY, carouselContentStagePlan, type CarouselAiReferenceMode, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
@@ -52,7 +53,8 @@ import {
   normalizeCarouselCopyForSlots,
   resolveCarouselCopySlots,
   resolveCarouselTextMode,
-  rewriteCarouselCopyToFit,
+  rewriteCarouselCopyRemembering,
+  type CopyFitRefusalMemory,
   type CarouselCopyFitReason,
 } from '@/lib/content/carousel-copy-fit'
 import {
@@ -193,6 +195,12 @@ export interface HtmlCarouselContext {
   referencePrewarm?: ReferencePrewarm
   /** ENG-808 — when the photo search (source photos, matcher, web search, fetches) began and ended. */
   photoSearch?: CarouselPhotoSearchWindow
+  /**
+   * ENG-848 (A1) — when the cited sources' photos began and finished resolving. They start before
+   * the brand loads, so the part of them that finished before `photoSearch` began was off the
+   * critical path.
+   */
+  sourcePhotos?: CarouselSourcePhotosWindow
   /**
    * ENG-808 — the brand's style references, signed early for the painter's warm-up. The manifests
    * are built from these SAME URLs so the painter finds its warmed references. Absent when the
@@ -1277,6 +1285,17 @@ export async function loadHtmlCarouselContext(
 
   const newsValue = (run as { news?: RunNews | RunNews[] | null } | null)?.news
   const news = (Array.isArray(newsValue) ? newsValue[0] : newsValue) ?? {}
+  // ENG-848 (A1) — the source photos need only the article (its cited sources) and the slide count,
+  // both known now. Resolving them (a page fetch and a photo download per source, concurrent,
+  // ~12 s + 12 s worst case) used to wait for the brand, the style profile, the fonts and the
+  // brand mark; it now runs beside them. Same call, same inputs, awaited at the point it always
+  // was — a rejection surfaces there, as before; the `.catch` only keeps an early return from
+  // leaving it unobserved.
+  const sourcePhotosStartedAt = Date.now()
+  let sourcePhotosEndedAt: number | undefined
+  const earlySourceImages = resolveSourceImageUrls(normalizeSources(news.sources), storedSlides.length)
+    .finally(() => { sourcePhotosEndedAt = Date.now() })
+  earlySourceImages.catch(() => {})
   // The operator's chat attachment has to reach the SAME two levers here that it reaches on the
   // graphic paths — `paletteDirective` and `referenceImageUrls`, both consumed below when the AI
   // slide prompt is built. Omitting it made the reference-led rule silently inert for carousels:
@@ -1517,7 +1536,11 @@ export async function loadHtmlCarouselContext(
   const primaryImageUrl = text(news.image_scrape_url)
   // ENG-808 — the photo search starts here: source photos, the matcher, the web search, the fetches.
   const photoSearchStartedAt = Date.now()
-  const resolvedSourceImages = await resolveSourceImageUrls(verifiedSources, storedSlides.length)
+  const resolvedSourceImages = await earlySourceImages
+  const sourcePhotos: CarouselSourcePhotosWindow = {
+    startedAt: sourcePhotosStartedAt,
+    endedAt: sourcePhotosEndedAt ?? Date.now(),
+  }
   const verifiedRealImageRows: ResolvedSourceImage[] = [
     ...(primaryImageUrl
       ? [{
@@ -1625,6 +1648,7 @@ export async function loadHtmlCarouselContext(
       styleReferenceAssetIds,
       subjectRequirements,
       ...(photoPolicy ? { photoPolicy } : {}),
+      sourcePhotos,
       semanticAssignments: persistedManifest.status === 'present' ? persistedManifest.assignments : [],
       input: {
         runId,
@@ -1968,6 +1992,7 @@ export async function loadHtmlCarouselContext(
     ...(contentStage ? { contentStage } : {}),
     ...(referencePrewarm ? { referencePrewarm } : {}),
     photoSearch,
+    sourcePhotos,
     ...(signedStyleReferenceUrls?.length ? { signedStyleReferenceUrls } : {}),
     input: {
       runId,
@@ -2176,7 +2201,7 @@ export interface HtmlFallbackSlideResult {
  * and composes. A refused slide observed overflowing is a follow-up, not this rescue path.
  *
  * ── Touches no rows, mutates no shared state ──
- * The AI renderer runs {@link CAROUSEL_AI_MAX_CONCURRENCY} workers over ONE shared
+ * The AI renderer runs `CAROUSEL_AI_PAINT_CONCURRENCY` workers over ONE shared
  * `context.input.slides`; `normalizeCarouselCopyForSlots` mutates the slide it is given, so this
  * works on a shallow CLONE. Persistence (uploads, `content_outputs`, the variant row) stays with
  * the caller, position-aligned.
@@ -2323,6 +2348,9 @@ export async function renderHtmlCarouselForRun(
         }
       }
       let rewriteAttempts = 0
+      // ENG-848 (A5, #1180) — why the last rewrite of this slide was refused, told to the next one so
+      // the second attempt is a correction, never the first prompt sent again. Same attempt cap.
+      const refusalMemory: CopyFitRefusalMemory = { previousRefusal: null }
       let lastReasons: CarouselCopyFitReason[] = []
       let copyFitStatus: CarouselLayoutMetric['copyFitStatus'] = 'pass'
       const copyShortening: CarouselCopyShortening[] = []
@@ -2421,7 +2449,7 @@ export async function renderHtmlCarouselForRun(
           break
         }
         rewriteAttempts++
-        const rewritten = await rewriteCarouselCopyToFit({
+        const rewritten = await rewriteCarouselCopyRemembering(refusalMemory, {
           slide,
           metric,
           profile: context.input.styleProfile,

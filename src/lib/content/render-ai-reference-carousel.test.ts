@@ -62,7 +62,7 @@ import {
   materializeResolvedContentReferences,
   renderAiReferenceCarouselForRun,
 } from '@/lib/content/render-ai-reference-carousel'
-import { CAROUSEL_AI_MAX_CONCURRENCY, carouselAiPerSlideBudgetMs } from '@/lib/content/carousel-ai-models'
+import { CAROUSEL_AI_PAINT_CONCURRENCY, carouselAiPerSlideBudgetMs } from '@/lib/content/carousel-ai-models'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 
 const ONE_PIXEL_PNG =
@@ -120,6 +120,69 @@ describe('AI carousel content reference materialization', () => {
 
     expect(upload).toHaveBeenCalledOnce()
     expect(urls).toEqual(['https://storage.example/large-signed-content.png'])
+  })
+})
+
+describe('ENG-848 (A7) — the painter paints eight at once, never more', () => {
+  it('a 12-slide deck has exactly eight paints in flight at its peak, and records the fan-out', async () => {
+    const slides: CarouselRenderSlide[] = Array.from({ length: 12 }, (_, index) => ({
+      position: index + 1,
+      kind: index === 0 ? 'cover' : 'body',
+      headline: `Headline ${index + 1}`,
+      body: `Body copy for slide ${index + 1}.`,
+      asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' },
+    } as CarouselRenderSlide))
+    loadContextMock.mockResolvedValue({
+      input: {
+        runId: 'run-12', contentOutputId: 'output-12', width: 1080, height: 1350,
+        theme: {
+          background: '#000000', surface: '#111111', foreground: '#ffffff', muted: '#888888',
+          accent: '#00aa88', headingFont: 'Inter', bodyFont: 'Inter', brandName: 'Example',
+        },
+        styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+        slides,
+      } as unknown as CarouselRenderInput,
+      styleReferenceAssetIds: [],
+      subjectRequirements: [],
+      semanticAssignments: [],
+      imageMatch: { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] },
+    })
+    createVariantMock.mockResolvedValue({ id: 'variant-12', status: 'rendering' })
+    completeVariantMock.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({
+      id: 'variant-12', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls,
+    }))
+    let inFlight = 0
+    let maxInFlight = 0
+    const onePixelPng = Buffer.from(ONE_PIXEL_PNG.split(',')[1], 'base64')
+    generateImageMock.mockImplementation(async () => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      inFlight -= 1
+      return { bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+    })
+    const storageApi = {
+      upload: vi.fn().mockResolvedValue({ error: null }),
+      getPublicUrl: vi.fn().mockImplementation((path: string) => ({ data: { publicUrl: `https://storage.example/${path}` } })),
+      createSignedUrl: vi.fn(),
+    }
+    const serviceClient = { storage: { from: () => storageApi } } as unknown as SupabaseClient
+
+    const result = await renderAiReferenceCarouselForRun({
+      runId: 'run-12', serviceClient, expectedWorkspaceId: 'workspace-12', referenceMode: 'raw',
+    })
+
+    expect(result.ok).toBe(true)
+    expect(result.rendered).toBe(12)
+    expect(CAROUSEL_AI_PAINT_CONCURRENCY).toBe(8)
+    expect(maxInFlight).toBe(8)
+    const completed = completeVariantMock.mock.calls.at(-1)![0] as { renderMetadata: Record<string, unknown> }
+    expect(completed.renderMetadata.concurrency).toBe(8)
+    // This file has no beforeEach: leave the call history as the next block expects to find it.
+    generateImageMock.mockClear()
+    completeVariantMock.mockClear()
+    createVariantMock.mockClear()
+    loadContextMock.mockClear()
   })
 })
 
@@ -234,7 +297,7 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
       expect(fallbackPrompt).toContain('1080 x 1350 pixels (4:5 portrait)')
       expect(fallbackPrompt).not.toContain('1080 x 1440')
     }
-    expect(maxInFlight).toBeLessThanOrEqual(CAROUSEL_AI_MAX_CONCURRENCY)
+    expect(maxInFlight).toBeLessThanOrEqual(CAROUSEL_AI_PAINT_CONCURRENCY)
     expect(maxInFlight).toBeGreaterThan(1)
 
     // Content-asset fallbacks in the context loader must use single-rung Seedream Lite — never the

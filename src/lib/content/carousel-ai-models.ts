@@ -67,9 +67,39 @@ export function isCarouselAiReferenceMode(value: unknown): value is CarouselAiRe
 /**
  * The render route has a 300s ceiling. Keep the provider portion within 240s so reference loading,
  * storage uploads, variant selection, and the final response retain roughly one minute of headroom.
- * Five slides render concurrently, so larger carousels divide this window across processing waves.
+ * Slides render concurrently, so larger carousels divide this window across processing waves.
+ *
+ * TWO fan-outs, deliberately separate:
+ *  - `CAROUSEL_AI_MAX_CONCURRENCY` (5) — the STORY-PICTURE stage in front of the painter
+ *    (`loadHtmlCarouselContext`: Seedream through BytePlus, and the layered path's GPT
+ *    backgrounds). Unchanged.
+ *  - `CAROUSEL_AI_PAINT_CONCURRENCY` (8) — the whole-slide PAINTER (`renderAiReferenceCarouselForRun`)
+ *    and the slide plan it is sized on.
  */
 export const CAROUSEL_AI_MAX_CONCURRENCY = 5
+/**
+ * ENG-848 (A7) — whole-slide paints at once: 8, up from 5.
+ *
+ * Prod, 26 Sep (ENG-808, 12 decks): on 6–8-slide decks the slides past the fifth waited ~48 s for a
+ * free painter, 9% of all render time. At 8 an 8-slide deck — the largest routine deck — paints in
+ * ONE wave.
+ *
+ * Why this does not stretch the lease (`RENDER_CAROUSEL_LEASE_SECONDS`, 600 s — ENG-722/729): the
+ * painter's WALL time is bounded by its provider window (≤ 240 s, `carouselAiProviderWindowMs`),
+ * not by the fan-out. Waves divide that same window: an 8-slide deck was two waves of 120 s a
+ * slide and is now one wave of up to the model's cap plus its fallback (225 s) — the same 240 s
+ * ceiling, reached sooner. The story-picture stage's half of the lease is computed from its own
+ * concurrency and is untouched, so the ENG-722 split between the two stages does not move.
+ *
+ * Why 8 and not more: GPT Image 2 goes through OpenRouter (and its availability fallback, Nano
+ * Banana Pro, straight to Google). Both retry a 429 (`callOpenRouterImageGen`, `callGeminiImageGen`),
+ * and a render's paints are its only image calls while it paints — 8 in flight is far inside
+ * either provider's image rate limits, and one render per workspace runs at a time (the morning
+ * brief renders its picks one after another; ENG-848 A9 is where that would change). The shared
+ * describe/face-scan caches make every slide's style reference ONE vision call, whatever the
+ * fan-out. Memory: 8 slides × (4 inlined references + one 2K PNG) stays well under the function's.
+ */
+export const CAROUSEL_AI_PAINT_CONCURRENCY = 8
 const CAROUSEL_AI_PROVIDER_WINDOW_MS = 240_000
 /** The minute the 240 s window leaves a 300 s route — what a caller's deadline is held back by. */
 const CAROUSEL_AI_ROUTE_HEADROOM_MS = 60_000
@@ -162,13 +192,13 @@ export function carouselContentStagePlan(opts: {
 }
 
 /** How many waves a deck takes at a concurrency — the one place that arithmetic is spelled. */
-function carouselAiWaves(count: number, concurrency: number = CAROUSEL_AI_MAX_CONCURRENCY): number {
+function carouselAiWaves(count: number, concurrency: number = CAROUSEL_AI_PAINT_CONCURRENCY): number {
   const normalizedCount = Math.max(1, Math.ceil(count))
   return Math.ceil(normalizedCount / Math.max(1, concurrency))
 }
 
-/** One wave's share of the window: five slides render at once, larger decks divide it across waves. */
-function carouselAiWaveBudgetMs(slideCount: number, windowMs: number, concurrency: number = CAROUSEL_AI_MAX_CONCURRENCY): number {
+/** One wave's share of the window: the painter's fan-out renders at once, larger decks divide it across waves. */
+function carouselAiWaveBudgetMs(slideCount: number, windowMs: number, concurrency: number = CAROUSEL_AI_PAINT_CONCURRENCY): number {
   return Math.floor(Math.max(0, windowMs) / carouselAiWaves(slideCount, concurrency))
 }
 export function carouselAiPerSlideBudgetMs(
@@ -226,7 +256,7 @@ export type CarouselAiSlidePlan = Readonly<{
  * it shortened the primary (on `gpt-image-2` 180 s → 160 s) and left the fallback a floor it
  * could not draw in. This sizes the budget as `primary cap + 45 s` when the wave window has room
  * for both — the primary keeps its full cap and the fallback has a real window — and names the
- * fallback only then. When the window is tight (two or more waves of five for GPT; Seedream Pro
+ * fallback only then. When the window is tight (two or more waves of eight for GPT; Seedream Pro
  * always) the plan is what it was: the primary alone, on the wave's share, with the HTML
  * template as the only fallback.
  *
@@ -266,7 +296,7 @@ export function isCarouselAiImageModel(value: unknown): value is CarouselAiImage
 
 /**
  * ENG-616 — what the operator is told about a fallback for an explicit model: it is taken only
- * when the render has time for a second attempt (a manual render of five slides or fewer), it is
+ * when the render has time for a second attempt (a render of eight slides or fewer), it is
  * never silent (`fell_back_from` names it), and a refusal never reaches it.
  */
 export function carouselAiAvailabilityFallbackNote(value: CarouselAiImageModel): string {
@@ -276,8 +306,8 @@ export function carouselAiAvailabilityFallbackNote(value: CarouselAiImageModel):
   // The largest deck whose single wave of the nominal window still holds the primary's cap and
   // one real attempt — the most any render can carry; one that reaches its slides late has less.
   const maxSlides = Math.min(
-    CAROUSEL_AI_MAX_CONCURRENCY,
-    Math.floor(CAROUSEL_AI_PROVIDER_WINDOW_MS / (GRAPHIC_MODEL_SELECTED_CEILING_MS[value] + FALLBACK_RUNG_RESERVE_MS)) * CAROUSEL_AI_MAX_CONCURRENCY,
+    CAROUSEL_AI_PAINT_CONCURRENCY,
+    Math.floor(CAROUSEL_AI_PROVIDER_WINDOW_MS / (GRAPHIC_MODEL_SELECTED_CEILING_MS[value] + FALLBACK_RUNG_RESERVE_MS)) * CAROUSEL_AI_PAINT_CONCURRENCY,
   )
   return `${carouselAiImageModelLabel(value)} first. If it is unavailable and the render still has time for a second attempt (up to ${maxSlides} slides), ${carouselAiImageModelLabel(fallback)} paints the slide and the record says so.`
 }

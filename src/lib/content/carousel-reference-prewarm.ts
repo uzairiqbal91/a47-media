@@ -47,6 +47,9 @@ export interface CarouselPhotoSearchWindow {
   endedAt: number
 }
 
+/** ENG-848 (A1) — when the cited sources' photos began and finished resolving, epoch ms. */
+export type CarouselSourcePhotosWindow = CarouselPhotoSearchWindow
+
 /**
  * The overlap, in the record's own casing, for `render_metadata.timings`. Timing only.
  *
@@ -59,12 +62,19 @@ export interface CarouselPhotoSearchWindow {
 export function referencePrewarmTimings(context: {
   referencePrewarm?: ReferencePrewarm
   photoSearch?: CarouselPhotoSearchWindow
+  sourcePhotos?: CarouselSourcePhotosWindow
 }): Record<string, number | null> {
   const prewarm = context.referencePrewarm?.snapshot()
   const photo = context.photoSearch
+  const sources = context.sourcePhotos
   const startedAt = prewarm?.startedAt ?? null
   const finishedAt = prewarm?.finishedAt ?? null
   return {
+    // ENG-848 (A1) — the cited sources' photos, started before the brand loads. `…_end_vs_photo
+    // _search_start_ms` at or below zero: they were ready before the photo search needed them, so
+    // none of their time was on the critical path; above zero, that many ms still were.
+    source_photos_ms: sources ? sources.endedAt - sources.startedAt : null,
+    source_photos_end_vs_photo_search_start_ms: sources && photo ? sources.endedAt - photo.startedAt : null,
     references_prewarm_count: prewarm?.references ?? 0,
     references_prewarm_ms: startedAt !== null && finishedAt !== null ? finishedAt - startedAt : null,
     photo_search_ms: photo ? photo.endedAt - photo.startedAt : null,

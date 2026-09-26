@@ -56,7 +56,7 @@ import { brandLogoOverlay } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { serializeCarouselSemanticAssignments } from '@/lib/content/carousel-semantic-assignment'
 import {
-  CAROUSEL_AI_MAX_CONCURRENCY,
+  CAROUSEL_AI_PAINT_CONCURRENCY,
   DEFAULT_CAROUSEL_AI_IMAGE_MODEL,
   DEFAULT_CAROUSEL_AI_REFERENCE_MODE,
   DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL,
@@ -943,7 +943,7 @@ export async function renderAiReferenceCarouselForRun(params: {
     paintingStartedAt = Date.now()
     await Promise.all(
       Array.from({
-        length: Math.min(CAROUSEL_AI_MAX_CONCURRENCY, context.input.slides.length),
+        length: Math.min(CAROUSEL_AI_PAINT_CONCURRENCY, context.input.slides.length),
       }, () => renderNext()),
     )
     paintingMs = Date.now() - paintingStartedAt
@@ -1114,7 +1114,7 @@ export async function renderAiReferenceCarouselForRun(params: {
       provider_ladder: requestedModel !== 'auto'
         ? [requestedModel, ...plannedSlides.fallbackModels]
         : ['gpt-image-2', 'nano-banana-pro', 'seedream'],
-      concurrency: CAROUSEL_AI_MAX_CONCURRENCY,
+      concurrency: CAROUSEL_AI_PAINT_CONCURRENCY,
       per_slide_budget_ms: plannedSlides.budgetMs,
       // ENG-616 — `provider_ladder` above is the ladder each slide was given, in order: the
       // requested model and, when the window had room for one, its availability fallback;

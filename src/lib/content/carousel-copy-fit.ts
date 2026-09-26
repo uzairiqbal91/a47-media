@@ -961,6 +961,40 @@ Return:
   }
 }
 
+/** ENG-848 (A5) — what one slide's rewrite loop remembers between attempts. */
+export interface CopyFitRefusalMemory {
+  previousRefusal: string | null
+}
+
+/**
+ * ENG-848 (A5) — one rewrite attempt that states why the previous one was refused, and remembers
+ * why this one was. Shared by both copy-fit loops (the deck pass, `fitCarouselSlideCopy`, and the
+ * render-time loop in `renderHtmlCarouselForRun`) so neither ever re-sends a refused prompt as-is.
+ * An accepted answer that changed nothing would re-measure the same failure, so it is remembered as
+ * a refusal too. Nothing else about the attempt changes: same prompt otherwise, same model, same cap.
+ */
+export async function rewriteCarouselCopyRemembering(
+  memory: CopyFitRefusalMemory,
+  params: Omit<Parameters<typeof rewriteCarouselCopyToFit>[0], 'previousRefusal' | 'onRefusal'>,
+): ReturnType<typeof rewriteCarouselCopyToFit> {
+  let refusal: string | null = null
+  const rewritten = await rewriteCarouselCopyToFit({
+    ...params,
+    previousRefusal: memory.previousRefusal,
+    onRefusal: (reason) => { refusal = reason },
+  })
+  memory.previousRefusal = refusal
+  if (
+    rewritten &&
+    rewritten.headline === params.slide.headline &&
+    rewritten.body === params.slide.body &&
+    (rewritten.highlightPhrase ?? undefined) === (params.slide.highlightPhrase ?? undefined)
+  ) {
+    memory.previousRefusal = `it returned the copy unchanged, which still fails: ${params.reasons.join(', ')}`
+  }
+  return rewritten
+}
+
 /**
  * ENG-760 — shorten to fit, never drop (Andre, 20 Sept).
  *
@@ -1164,12 +1198,11 @@ export async function prepareCarouselCopyForSlots(params: {
   const maxRewriteAttempts = params.maxRewriteAttempts ?? 2
   // ENG-848 (A5) — the reason the last attempt was refused, stated to the next one so the second
   // attempt is never the first prompt sent again.
-  let previousRefusal: string | null = null
+  const refusalMemory: CopyFitRefusalMemory = { previousRefusal: null }
 
   while (verdict.status === 'rewrite' && rewriteAttempts < maxRewriteAttempts) {
     rewriteAttempts++
-    let refusal: string | null = null
-    const rewritten = await rewriteCarouselCopyToFit({
+    const rewritten = await rewriteCarouselCopyRemembering(refusalMemory, {
       slide,
       metric: {
         headlineLines: contract.headline.targetLines,
@@ -1182,18 +1215,8 @@ export async function prepareCarouselCopyForSlots(params: {
       reasons: verdict.reasons,
       siblingSlides: params.siblingSlides,
       brandVoiceBrief: params.brandVoiceBrief ?? null,
-      previousRefusal,
-      onRefusal: (reason) => { refusal = reason },
     })
-    previousRefusal = refusal
     if (!rewritten) continue
-    if (
-      rewritten.headline === slide.headline &&
-      rewritten.body === slide.body &&
-      (rewritten.highlightPhrase ?? undefined) === (slide.highlightPhrase ?? undefined)
-    ) {
-      previousRefusal = `it returned the copy unchanged, which still fails: ${verdict.reasons.join(', ')}`
-    }
     slide = { ...slide, ...rewritten }
     verdict = evaluateCarouselCopyContract(
       slide,
