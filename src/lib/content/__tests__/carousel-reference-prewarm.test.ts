@@ -80,7 +80,8 @@ vi.mock('@/lib/ai/seedream', async (original) => ({
   isSeedreamConfigured: mocks.isSeedreamConfigured,
 }))
 
-import { loadHtmlCarouselContext } from '@/lib/content/render-html-carousel'
+import { loadHtmlCarouselContext, renderHtmlCarouselForRun } from '@/lib/content/render-html-carousel'
+import { CAROUSEL_STORY_PICTURE_SETTINGS } from '@/lib/content/carousel-ai-models'
 import { painterStyleReferenceUrls, referencePrewarmTimings } from '@/lib/content/carousel-reference-prewarm'
 
 const BRAND_REFS = ['https://brand.example/b1.png', 'https://brand.example/b2.png']
@@ -273,7 +274,7 @@ describe('loadHtmlCarouselContext — the story-picture model reaches every pict
     }
   })
 
-  it('the layered path names no resolution, so its GPT Image 2 backgrounds keep the ladder\'s 2K', async () => {
+  it('a caller that names no resolution keeps the ladder\'s 2K, and its fallback list reaches the ladder', async () => {
     await loadHtmlCarouselContext('run-1', fakeClient(), undefined, {
       contentAssetModel: 'gpt-image-2',
       contentAssetFallbackModels: ['seedream'],
@@ -283,6 +284,28 @@ describe('loadHtmlCarouselContext — the story-picture model reaches every pict
       expect(call[0]).toMatchObject({ model: 'gpt-image-2', fallbackModels: ['seedream'] })
       expect(call[0]).not.toHaveProperty('resolution')
     }
+  })
+})
+
+describe('renderHtmlCarouselForRun — the "use real photos" path draws on the same setting (ENG-848)', () => {
+  it('each story picture goes to GPT Image 2.5 Flare at 1K, alone, with the content-picture meter tag', async () => {
+    // Only the context load matters here; the render after it may stop on this fake client.
+    await renderHtmlCarouselForRun('run-1', fakeClient()).catch(() => null)
+    expect(mocks.generateGraphicImage).toHaveBeenCalled()
+    for (const call of mocks.generateGraphicImage.mock.calls) {
+      expect(call[0]).toMatchObject({
+        model: CAROUSEL_STORY_PICTURE_SETTINGS.model,
+        resolution: CAROUSEL_STORY_PICTURE_SETTINGS.resolution,
+        aspectRatio: '4:5',
+        usageTag: 'carousel.content-picture',
+      })
+      // No Seedream (or any other model) behind it: one attempt, as on the painted path.
+      expect(call[0]).not.toHaveProperty('fallbackModels')
+    }
+  })
+
+  it('the shared setting is Flare, 1K', () => {
+    expect(CAROUSEL_STORY_PICTURE_SETTINGS).toEqual({ model: 'gpt-image-2.5-flare', resolution: '1K' })
   })
 })
 

@@ -23,7 +23,7 @@ import {
   type CarouselSourcePhotosWindow,
 } from '@/lib/content/carousel-reference-prewarm'
 import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure } from '@/lib/content/generated-figure-check'
-import { CAROUSEL_AI_MAX_CONCURRENCY, carouselContentStagePlan, type CarouselAiReferenceMode, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
+import { CAROUSEL_AI_MAX_CONCURRENCY, CAROUSEL_STORY_PICTURE_SETTINGS, carouselContentStagePlan, type CarouselAiReferenceMode, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
 import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { describeGraphicFailure, pictureFailureReasonCode, pictureFailureRecord } from '@/lib/ai/image-failure-class'
@@ -1808,7 +1808,7 @@ export async function loadHtmlCarouselContext(
 
   const photoSearch: CarouselPhotoSearchWindow = { startedAt: photoSearchStartedAt, endedAt: Date.now() }
   const unresolvedSlides = pictureSlideDrafts.filter((slide) => !realAssetsByPosition.has(slide.position))
-  // Explicit models (gpt-image-2 on the layered path, seedream on ai_reference) use the shared
+  // Explicit models (the story-picture setting on both render paths, ENG-848) use the shared
   // carousel fan-out so a 7-slide GPT background run fits the 300s HTTP budget. The omitted auto
   // ladder stays serial — its GPT first rung congests OpenRouter when several slides race.
   const assetConcurrency = options.contentAssetModel ? CAROUSEL_AI_MAX_CONCURRENCY : 1
@@ -2275,12 +2275,16 @@ export async function renderHtmlCarouselForRun(
   serviceClient: SupabaseClient,
   expectedWorkspaceId?: string | null,
 ): Promise<RenderHtmlCarouselResult> {
-  // Layered-path backgrounds are TEXT-FREE fields that later carry satori-drawn typography, so
-  // GPT Image 2 gets its measured foreground budget; Seedream is an availability fallback for the
-  // same TEXT-FREE layer. Satori still owns typography, so provider fallback cannot bake in copy.
+  // Layered-path story pictures are TEXT-FREE fields that later carry satori-drawn typography.
+  // ENG-848 — drawn on the SAME setting as the painted path (`CAROUSEL_STORY_PICTURE_SETTINGS`: GPT
+  // Image 2.5 Flare, medium, 1K, 4:5 asked), one attempt, no fallback model. Was GPT Image 2 at 2K
+  // with Seedream 5.0 Lite behind it; that fallback is dropped, not moved: it answered an outage
+  // with a model that refuses images under 3,686,400 px and references over 36 MP (ENG-852/853),
+  // and the painted path has run with no fallback since #1186. A moderation refusal still never
+  // asks another model (ENG-616). A failed picture leaves the slide text-only, as before.
   const context = await loadHtmlCarouselContext(runId, serviceClient, expectedWorkspaceId, {
-    contentAssetModel: 'gpt-image-2',
-    contentAssetFallbackModels: ['seedream'],
+    contentAssetModel: CAROUSEL_STORY_PICTURE_SETTINGS.model,
+    ...(CAROUSEL_STORY_PICTURE_SETTINGS.resolution ? { contentAssetResolution: CAROUSEL_STORY_PICTURE_SETTINGS.resolution } : {}),
   })
   if (!context) {
     return { ok: false, skipped: true, rendered: 0, total: 0, imageUrls: [], error: 'Not a carousel' }

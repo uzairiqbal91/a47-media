@@ -57,10 +57,12 @@ export const DEFAULT_CAROUSEL_AI_IMAGE_MODEL: CarouselAiImageModel = 'seedream-p
 export const DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL: CarouselAiImageModel = 'gpt-image-2'
 
 /**
- * ENG-848 — the model for the painted carousel's STORY PICTURES (`ai_call_usage.tag`
+ * ENG-848 — the model for the carousel's STORY PICTURES (`ai_call_usage.tag`
  * `carousel.content-picture`): the text-free pictures `loadHtmlCarouselContext` draws for slides no
- * researched photo covered, which the whole-slide painter is then handed as content references.
- * Read by `renderAiReferenceCarouselForRun` only. The painter itself is NOT this setting.
+ * researched photo covered. Read by BOTH render paths: `renderAiReferenceCarouselForRun` (the
+ * whole-slide painter is handed them as content references) and `renderHtmlCarouselForRun` (the
+ * "use real photos" layered template places them on the slide, resized to 1080×1350). The painter
+ * itself is NOT this setting.
  *
  * Was Seedream 5.0 Lite at 2K. Measured 26 Sept 2026 on the exact Seedream requests (prompt and
  * masked references) of three real production carousels, two pictures each, twice:
@@ -75,6 +77,12 @@ export const DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL: CarouselAiImageModel = 'gpt-im
  * Medium quality (the ladder's default), 1K, 4:5 asked (GPT Image serves 3:4; the picture is
  * cropped to the slide), single rung — exactly how the bake-off called it. A moderation refusal
  * still stops the picture (the slide goes text-only); it never tries another model (ENG-616).
+ *
+ * The layered path joined this setting later (was GPT Image 2 at 2K, Seedream 5.0 Lite behind it;
+ * the fallback was dropped with the move). There the picture is shown on the slide itself, so a 1K
+ * picture (expected about 1,024 px on its long side — Flare at 2K measured 864×1536 on staging) is
+ * ENLARGED to fill 1080×1350, about 1.4×, where the 2K one was reduced. If those slides look soft,
+ * give that path `resolution: '2K'` on its own.
  *
  * To revert, set this to `{ model: 'seedream' }` — one line. (`resolution` is read by the GPT rungs
  * only; Seedream keeps its own 2K size.)
