@@ -15,7 +15,7 @@ vi.mock('@/lib/agent/durable/task-event-store', async (importOriginal) => ({
 }))
 
 import { agentTaskEventMetadataSchema } from '@/lib/agent/durable/task-event-store'
-import { asksForOlderCoverage, guardWidenSearch } from '@/lib/ai/recency-window'
+import { asksForOlderCoverage, clampWindowDays, guardWidenSearch, WINDOWED_THIN_WIDEN_CAP } from '@/lib/ai/recency-window'
 import { createTurnRecencyState } from '../agent-tools'
 import { guardTurnWidenSearch, recordIgnoredWiden, recordResearchThinness } from '../widen-guard'
 
@@ -23,26 +23,45 @@ beforeEach(() => appendTaskEventMock.mockClear())
 
 describe('guardWidenSearch — the decision table', () => {
   const base = { widen: 'all' as const, olderCoverageAsked: false, operatorSetWindow: false, earlierSearchThin: false }
+  const kept = { ignored: null, clampedTo: null, discloseLift: false }
 
   it('a first call with an unrequested widen is ignored', () => {
-    expect(guardWidenSearch(base)).toEqual({ widen: undefined, ignored: 'all' })
+    expect(guardWidenSearch(base)).toEqual({ widen: undefined, ignored: 'all', clampedTo: null, discloseLift: false })
   })
 
-  it('the operator asking for older or background coverage keeps it', () => {
-    expect(guardWidenSearch({ ...base, olderCoverageAsked: true })).toEqual({ widen: 'all', ignored: null })
-    expect(guardWidenSearch({ ...base, olderCoverageAsked: true, operatorSetWindow: true })).toEqual({ widen: 'all', ignored: null })
+  it('first call + operator window + "all" → ignored (nothing has come back thin yet)', () => {
+    expect(guardWidenSearch({ ...base, operatorSetWindow: true })).toEqual({ widen: undefined, ignored: 'all', clampedTo: null, discloseLift: false })
   })
 
-  it('a follow-up after a thin search keeps it — today\'s behaviour for a legitimate widen', () => {
-    expect(guardWidenSearch({ ...base, widen: 'month', earlierSearchThin: true })).toEqual({ widen: 'month', ignored: null })
+  it('the operator asking for older or background coverage keeps it, in full', () => {
+    expect(guardWidenSearch({ ...base, olderCoverageAsked: true })).toEqual({ widen: 'all', ...kept })
+    expect(guardWidenSearch({ ...base, olderCoverageAsked: true, operatorSetWindow: true, earlierSearchThin: true })).toEqual({ widen: 'all', ...kept })
   })
 
-  it('a window the operator\'s own words set is never lifted by the model, even after a thin search', () => {
-    expect(guardWidenSearch({ ...base, operatorSetWindow: true, earlierSearchThin: true })).toEqual({ widen: undefined, ignored: 'all' })
+  it('no operator window + a thin search keeps it — unchanged, no cap', () => {
+    expect(guardWidenSearch({ ...base, widen: 'month', earlierSearchThin: true })).toEqual({ widen: 'month', ...kept })
+    expect(guardWidenSearch({ ...base, earlierSearchThin: true })).toEqual({ widen: 'all', ...kept })
+  })
+
+  it.each(['all', 'year', 'month'] as const)('thin + operator window + %j → clamped to a week, and disclosed', (widen) => {
+    expect(guardWidenSearch({ ...base, widen, operatorSetWindow: true, earlierSearchThin: true }))
+      .toEqual({ widen: 'week', ignored: widen, clampedTo: 'week', discloseLift: true })
+  })
+
+  it('thin + operator window + "week" → allowed as sent, and disclosed', () => {
+    expect(guardWidenSearch({ ...base, widen: 'week', operatorSetWindow: true, earlierSearchThin: true }))
+      .toEqual({ widen: 'week', ignored: null, clampedTo: null, discloseLift: true })
+  })
+
+  it('the cap is a week, and never more — the day count every clamp resolves to', () => {
+    expect(WINDOWED_THIN_WIDEN_CAP).toBe('week')
+    const clamped = guardWidenSearch({ ...base, operatorSetWindow: true, earlierSearchThin: true })
+    // "latest" is a 2-day window; clamped, the search runs 7 days — never 30, 365 or unbounded.
+    expect(clampWindowDays(2, clamped.widen)).toBe(7)
   })
 
   it('no widen asked → nothing to ignore', () => {
-    expect(guardWidenSearch({ ...base, widen: undefined })).toEqual({ widen: undefined, ignored: null })
+    expect(guardWidenSearch({ ...base, widen: undefined })).toEqual({ widen: undefined, ...kept })
   })
 })
 
@@ -79,7 +98,7 @@ describe('asksForOlderCoverage — read from the operator\'s own words', () => {
 
 describe('guardTurnWidenSearch — reads only server-held turn state', () => {
   it('fails closed with no turn state: a widen nobody can vouch for is ignored', () => {
-    expect(guardTurnWidenSearch('all', undefined)).toEqual({ widen: undefined, ignored: 'all' })
+    expect(guardTurnWidenSearch('all', undefined)).toEqual({ widen: undefined, ignored: 'all', clampedTo: null, discloseLift: false })
   })
 })
 
@@ -119,7 +138,7 @@ describe('recordIgnoredWiden — one countable event per ignored widen', () => {
   }
 
   it('writes research_widen_ignored with metadata the strict event schema accepts', async () => {
-    await recordIgnoredWiden('all', audit)
+    await recordIgnoredWiden({ ignored: 'all', clampedTo: null }, audit)
     expect(appendTaskEventMock).toHaveBeenCalledOnce()
     const event = (appendTaskEventMock.mock.calls[0] as unknown[])[0] as { eventType: string; eventKey: string; metadata: unknown }
     expect(event.eventType).toBe('research_widen_ignored')
@@ -130,8 +149,17 @@ describe('recordIgnoredWiden — one countable event per ignored widen', () => {
     })
   })
 
+  it('a CLAMP is the same countable row, with clampedTo set', async () => {
+    await recordIgnoredWiden({ ignored: 'all', clampedTo: 'week' }, audit)
+    const event = (appendTaskEventMock.mock.calls[0] as unknown[])[0] as { eventType: string; metadata: unknown }
+    expect(event.eventType).toBe('research_widen_ignored')
+    expect(agentTaskEventMetadataSchema.parse(event.metadata)).toMatchObject({
+      widenSearchIgnored: { requested: 'all', operatorSetWindow: true, clampedTo: 'week' },
+    })
+  })
+
   it('writes nothing when nothing was ignored', async () => {
-    await recordIgnoredWiden(null, audit)
+    await recordIgnoredWiden({ ignored: null, clampedTo: null }, audit)
     expect(appendTaskEventMock).not.toHaveBeenCalled()
   })
 })

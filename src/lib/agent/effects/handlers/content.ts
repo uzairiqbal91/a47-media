@@ -1586,7 +1586,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       // record (did the operator ask for older coverage, did an earlier search come back thin). The
       // same guard runs in the inline producer. Every ignored widen is recorded, so it can be counted.
       const widenGuard = guardTurnWidenSearch(input.widenSearch, turnState.recency)
-      await recordIgnoredWiden(widenGuard.ignored, {
+      await recordIgnoredWiden(widenGuard, {
         taskId: input.context.task.id,
         workspaceId: input.context.workspaceId,
         toolCallId: input.context.command.toolCallId,
@@ -1612,6 +1612,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           effectiveDays: effectiveWindowDays,
           timezone: turnState.recency.timezone,
           forcedNews: detection.timeWordsPresent,
+          // ENG-848 — a model widen allowed past the operator's own window must be SAID.
+          discloseLift: widenGuard.discloseLift,
           now,
         },
         // ENG-568 — the DURABLE twin of the inline producer's reader. Both must supply one, or a

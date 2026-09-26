@@ -1296,7 +1296,7 @@ async function executeResearchTopic(
     : undefined
   // ENG-848 — the same server-side guard the durable producer runs: the model only proposes a widen.
   const widenGuard = guardTurnWidenSearch(widenToken, recencyState)
-  await recordIgnoredWiden(widenGuard.ignored, {
+  await recordIgnoredWiden(widenGuard, {
     taskId: context?.agentTaskId,
     workspaceId,
     toolCallId: context?.toolCallId,
@@ -1321,6 +1321,8 @@ async function executeResearchTopic(
       effectiveDays: effectiveWindowDays,
       timezone: recencyState?.timezone ?? 'UTC',
       forcedNews: detection?.timeWordsPresent === true,
+      // ENG-848 — a model widen allowed past the operator's own window must be SAID.
+      discloseLift: widenGuard.discloseLift,
       now,
     },
     // ENG-568 — a pasted TikTok / reel / YouTube link becomes a source through the watch path.

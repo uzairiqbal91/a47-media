@@ -10,7 +10,7 @@
  * model may lift the window. That is the ENG-335 R12 parity rule applied to the new knob.
  */
 import { appendTaskEvent } from '@/lib/agent/durable/task-event-store'
-import { guardWidenSearch, type WidenToken } from '@/lib/ai/recency-window'
+import { guardWidenSearch, type WidenGuardVerdict, type WidenToken } from '@/lib/ai/recency-window'
 import type { ResearchFailureReason } from '@/lib/ai/research-topic'
 import type { RecencyWindowReport } from './recency-window-fields'
 import type { SourceQualityReport } from './source-quality-fields'
@@ -28,7 +28,7 @@ export interface WidenGuardTurnState {
 export function guardTurnWidenSearch(
   widen: WidenToken | null | undefined,
   state: WidenGuardTurnState | undefined,
-): { widen: WidenToken | undefined; ignored: WidenToken | null } {
+): WidenGuardVerdict {
   return guardWidenSearch({
     widen,
     olderCoverageAsked: state?.olderCoverageAsked === true,
@@ -63,13 +63,17 @@ export function recordResearchThinness(
 }
 
 /**
- * One countable row per ignored widen: `agent_task_events.event_type = 'research_widen_ignored'`.
+ * One countable row per overridden widen: `agent_task_events.event_type = 'research_widen_ignored'`.
+ * A CLAMP (the model's token reduced to a week, not dropped) is the same row with
+ * `widenSearchIgnored.clampedTo` set, so both are counted from one place:
+ *   `metadata->'widenSearchIgnored'->>'clampedTo' = 'week'` counts clamps, its absence counts drops.
  * Best-effort and idempotent (keyed on the tool call), like the recency and source-quality records.
  */
 export async function recordIgnoredWiden(
-  ignored: WidenToken | null,
+  verdict: Pick<WidenGuardVerdict, 'ignored' | 'clampedTo'>,
   audit: { taskId?: string | null; workspaceId?: string | null; toolCallId?: string | null; timeWordsPresent: boolean },
 ): Promise<void> {
+  const ignored = verdict.ignored
   if (!ignored) return
   if (!audit.taskId || !audit.workspaceId) {
     console.warn(`[widen-guard] widen_search "${ignored}" ignored outside an agent task; no record written.`)
@@ -84,7 +88,11 @@ export async function recordIgnoredWiden(
     metadata: {
       taskId: audit.taskId,
       ...(audit.toolCallId ? { toolCallId: audit.toolCallId } : {}),
-      widenSearchIgnored: { requested: ignored, operatorSetWindow: audit.timeWordsPresent },
+      widenSearchIgnored: {
+        requested: ignored,
+        operatorSetWindow: audit.timeWordsPresent,
+        ...(verdict.clampedTo ? { clampedTo: verdict.clampedTo } : {}),
+      },
     },
   }).catch((error) => {
     console.error('[widen-guard] ignored-widen record persistence failed:', error)

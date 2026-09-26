@@ -370,8 +370,9 @@ export function createAgentToolRegistry(
             // ENG-848 — stated because it is enforced: a bound the model is not told is one it
             // discovers by being silently overruled.
             + 'The server also ignores it unless the operator\'s own message asks for older or background '
-            + 'coverage, or an earlier search this turn came back thin — and it never lifts a date window '
-            + 'the operator\'s own words set ("latest", "this week").'),
+            + 'coverage, or an earlier search this turn came back thin. When the operator\'s own words set a '
+            + 'date window ("latest", "this week"), a widen after a thin search is capped at week — ask for '
+            + 'week, and say how far back you looked.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       // ENG-568 — the research itself is 1 credit, but a pasted video in `source_urls` is watched

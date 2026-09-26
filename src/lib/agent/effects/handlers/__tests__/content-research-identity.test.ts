@@ -321,6 +321,36 @@ describe('ENG-335 U7 — the recency window in the durable producer', () => {
     expect(researchTopicMock.mock.calls[1][0]).toMatchObject({ recency: { requestedDays: 7, effectiveDays: 30 } })
   })
 
+  it('ENG-848 — "latest" + a thin first search: the follow-up "all" is CLAMPED to a week, disclosed and recorded', async () => {
+    seedTurnState('latest news on malaysia data-centre electricity tariffs')
+    researchTopicMock.mockResolvedValueOnce({ ok: false, reason: 'no_survivors', error: 'nothing verified', status: 422 })
+    await expect(research([], { widenSearch: 'all' })).rejects.toThrow('nothing verified')
+    // First call: nothing had come back thin yet — ignored outright, the operator's 2 days hold.
+    expect(researchTopicMock.mock.calls[0][0]).toMatchObject({ recency: { requestedDays: 2, effectiveDays: 2, discloseLift: false } })
+    appendTaskEventMock.mockClear()
+
+    researchTopicMock.mockResolvedValueOnce(okResult())
+    await research([], { widenSearch: 'all' })
+    // Never past a week, and the research engine is told to report the lift.
+    expect(researchTopicMock.mock.calls[1][0]).toMatchObject({ recency: { requestedDays: 2, effectiveDays: 7, discloseLift: true } })
+    expect(appendTaskEventMock).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: 'research_widen_ignored',
+      metadata: expect.objectContaining({ widenSearchIgnored: { requested: 'all', operatorSetWindow: true, clampedTo: 'week' } }),
+    }))
+  })
+
+  it('ENG-848 — "latest" + a thin first search: a follow-up "week" is allowed as sent, with no record', async () => {
+    seedTurnState('latest news on malaysia data-centre electricity tariffs')
+    researchTopicMock.mockResolvedValueOnce({ ok: false, reason: 'no_survivors', error: 'nothing verified', status: 422 })
+    await expect(research([])).rejects.toThrow('nothing verified')
+    appendTaskEventMock.mockClear()
+
+    researchTopicMock.mockResolvedValueOnce(okResult())
+    await research([], { widenSearch: 'week' })
+    expect(researchTopicMock.mock.calls[1][0]).toMatchObject({ recency: { requestedDays: 2, effectiveDays: 7, discloseLift: true } })
+    expect(appendTaskEventMock).not.toHaveBeenCalledWith(expect.objectContaining({ eventType: 'research_widen_ignored' }))
+  })
+
   it('ENG-848 — a turn state saved before the guard existed re-derives olderCoverageAsked from the message', async () => {
     researchTopicMock.mockResolvedValue(okResult())
     seedTurnState('give me the background on the malaysia DAP convention')

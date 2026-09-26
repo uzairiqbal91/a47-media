@@ -108,6 +108,8 @@ export const agentTaskEventMetadataSchema = z.strictObject({
   widenSearchIgnored: z.strictObject({
     requested: z.enum(WIDEN_TOKENS),
     operatorSetWindow: z.boolean(),
+    // Present when the token was CLAMPED (reduced, not dropped) — Andre's one-week rule.
+    clampedTo: z.enum(WIDEN_TOKENS).optional(),
   }).optional(),
   /** 1-based, per tool, within the turn — how many blind retries the model actually burned. */
   attempt: z.number().int().min(1).max(100).optional(),

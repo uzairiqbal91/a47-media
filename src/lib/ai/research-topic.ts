@@ -26,6 +26,7 @@ import {
 import {
   NEWS_DEFAULT_WINDOW_DAYS,
   formatDateInTimezone,
+  isWiderWindow,
   nextLadderStep,
   resolveTimezone,
   windowStartDate,
@@ -1829,6 +1830,12 @@ export async function researchTopicToArticle(params: {
     timezone: string
     /** R13 — the operator's own time words forced news mode for this call. Recorded, not decided here. */
     forcedNews?: boolean
+    /**
+     * ENG-848 — the caller let the model's `widen_search` start this search past the window the
+     * operator's words set (`effectiveDays` wider than `requestedDays`). Reported as `widened`, so the
+     * agent is told to say how far back it looked — the ladder's own wording, the same obligation.
+     */
+    discloseLift?: boolean
     /** Injected clock. */
     now?: Date
   }
@@ -2158,6 +2165,16 @@ export async function researchTopicToArticle(params: {
       searchSlots,
     )
     windowOutcome = searchResult.window
+    // ENG-848 — the ladder only reports ITS OWN climb; a start the caller already lifted past the
+    // operator's window (a guard-allowed widen) would otherwise read as "found coverage inside it".
+    if (
+      params.recency?.discloseLift === true
+      && !windowOutcome.widened
+      && requestedWindowDays !== null
+      && isWiderWindow(windowOutcome.effectiveDays, requestedWindowDays)
+    ) {
+      windowOutcome = { ...windowOutcome, widened: true }
+    }
     // ENG-335 R7/R9/R11 — the ONE re-ordering, on the searched array only, BEFORE the cut below.
     // Nothing after `selectCitedSurvivors` may reorder, re-filter or re-cap: array position is how
     // the writer's `[n]` and the reader's `n.` line up (#601), so a later reorder desynchronises them.
@@ -2209,7 +2226,8 @@ export async function researchTopicToArticle(params: {
         // R5's terminal case: a refusal that names the ladder outcome and the newest thing that
         // exists is actionable ("nothing this week; the newest is from March 2025"); a bare "no
         // sources" is the answer that let a 17-month-old story pass as recent.
-        error: describeEmptyWindow(searchResult.window, topic),
+        // `windowOutcome`, not `searchResult.window`: it carries a disclosed guard lift (ENG-848).
+        error: describeEmptyWindow(windowOutcome, topic),
         status: 422,
       }
     }

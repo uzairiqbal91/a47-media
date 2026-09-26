@@ -505,6 +505,17 @@ describe('ENG-335 U7 — the recency window in the inline producer', () => {
     }))
   })
 
+  it('ENG-848 — "latest" + a thin first search: the follow-up "all" is clamped to a week (inline twin)', async () => {
+    const recency = recencyFor('the latest on the malaysia DAP convention')
+    researchTopicMock.mockResolvedValueOnce({ ok: false, reason: 'no_survivors', error: 'nothing', status: 422 })
+    await runResearch(createTurnResearchState(), { topic: 'malaysia DAP convention', widen_search: 'all' }, recency)
+    expect(researchTopicMock.mock.calls[0][0]).toMatchObject({ recency: { requestedDays: 2, effectiveDays: 2 } })
+
+    researchTopicMock.mockResolvedValueOnce(okResult())
+    await runResearch(createTurnResearchState(), { topic: 'malaysia DAP convention', widen_search: 'all' }, recency)
+    expect(researchTopicMock.mock.calls[1][0]).toMatchObject({ recency: { requestedDays: 2, effectiveDays: 7, discloseLift: true } })
+  })
+
   it('ENG-848 — after a THIN first search (no operator window), a follow-up widen is honoured', async () => {
     const recency = recencyFor('write a piece on the malaysia DAP convention')
     researchTopicMock.mockResolvedValueOnce({ ok: false, reason: 'no_survivors', error: 'nothing', status: 422 })

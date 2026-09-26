@@ -90,6 +90,7 @@ import { MAX_BATCH_BYTES } from '@/lib/ai/verify-sources'
 import { callOpenRouter } from '@/lib/ai'
 import { freshnessLabel } from '@/components/workspace/ChatMessage'
 import { assessTopicAdherence } from '@/lib/content/topic-adherence'
+import { recencyWindowFields } from '@/lib/agent/recency-window-fields'
 
 const OIL_UAE = 'The importance of oil for the United Arab Emirates'
 const OIL_UAE_SYNTH = `# ${OIL_UAE}
@@ -2916,6 +2917,46 @@ describe('ENG-335 — the recency window reaches the search and the row', () => 
       max_results: 8,
       topic: 'general',
     })
+    vi.unstubAllGlobals()
+  })
+
+  it('ENG-848 — a guard-allowed lift past the operator\'s window is REPORTED as widened, so the agent says how far it looked', async () => {
+    const fetchMock = tavilyFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+
+    const result = await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'the latest on malaysia data-centre electricity tariffs',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+      // "latest" = 2 days; the model's follow-up widen, clamped to a week by the guard.
+      recency: { requestedDays: 2, effectiveDays: 7, timezone: 'UTC', forcedNews: true, discloseLift: true, now: NOW },
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.article.recency).toMatchObject({ requested_days: 2, effective_days: 7, widened: true })
+    // The existing wording is what fires: the agent is TOLD to say how far back it looked.
+    const { recency } = recencyWindowFields(result.article.recency)
+    expect(recency.note).toContain('the search widened to')
+    expect(recency.note).toContain('TELL THE OPERATOR THIS')
+    vi.unstubAllGlobals()
+  })
+
+  it('ENG-848 — without discloseLift the same lifted start reports as before (not widened)', async () => {
+    vi.stubGlobal('fetch', tavilyFetch())
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+
+    const result = await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'the latest on malaysia data-centre electricity tariffs, with the background',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+      recency: { requestedDays: 2, effectiveDays: 7, timezone: 'UTC', forcedNews: true, now: NOW },
+    })
+
+    expect(result.ok && result.article.recency.widened).toBe(false)
     vi.unstubAllGlobals()
   })
 

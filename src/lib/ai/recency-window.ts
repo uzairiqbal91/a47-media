@@ -148,21 +148,44 @@ export function asksForOlderCoverage(message: string): boolean {
  *   - the operator's own message asked for older/background coverage → honour it;
  *   - the operator set NO window, and an earlier search THIS turn came back thin → honour it (the
  *     documented ENG-335 follow-up: "a result found nothing, look further back");
- *   - otherwise → ignore it. In particular a window the operator's words set is never lifted by the
- *     model: when that window is empty the research ladder already widens by itself and says so in
- *     the recency report, which is the only widening the operator did not ask for.
+ *   - the operator's words SET a window ("latest", "this week") and an earlier search this turn came
+ *     back thin → honour it up to {@link WINDOWED_THIN_WIDEN_CAP} (a week) and no further; a larger
+ *     token is clamped down to it. Andre's rule after a staging run (task a696ec9b): the guard held a
+ *     "latest" carousel to ONE source where Sonnet had widened to a week and found four. The lift is
+ *     disclosed — `discloseLift` makes the recency report say how far back the search looked;
+ *   - otherwise → ignore it. On a FIRST call (nothing has come back thin yet) a window the operator's
+ *     words set is never lifted by the model.
  */
+export const WINDOWED_THIN_WIDEN_CAP: WidenToken = 'week'
+
+export interface WidenGuardVerdict {
+  /** The token the search actually runs with, if any. */
+  widen: WidenToken | undefined
+  /** The model's token when the server overrode it (dropped, or clamped — see `clampedTo`). */
+  ignored: WidenToken | null
+  /** Set when the model's token was reduced rather than dropped: the token it was reduced to. */
+  clampedTo: WidenToken | null
+  /** The search may run past the window the operator's words set: the report must say how far. */
+  discloseLift: boolean
+}
+
 export function guardWidenSearch(input: {
   widen: WidenToken | null | undefined
   olderCoverageAsked: boolean
   operatorSetWindow: boolean
   earlierSearchThin: boolean
-}): { widen: WidenToken | undefined; ignored: WidenToken | null } {
+}): WidenGuardVerdict {
+  const none = { ignored: null, clampedTo: null, discloseLift: false }
   const widen = input.widen && input.widen in WIDEN_TOKEN_DAYS ? input.widen : undefined
-  if (!widen) return { widen: undefined, ignored: null }
-  if (input.olderCoverageAsked) return { widen, ignored: null }
-  if (!input.operatorSetWindow && input.earlierSearchThin) return { widen, ignored: null }
-  return { widen: undefined, ignored: widen }
+  if (!widen) return { widen: undefined, ...none }
+  if (input.olderCoverageAsked) return { widen, ...none }
+  if (!input.earlierSearchThin) return { widen: undefined, ignored: widen, clampedTo: null, discloseLift: false }
+  if (!input.operatorSetWindow) return { widen, ...none }
+  const cap = WINDOWED_THIN_WIDEN_CAP
+  if (isWiderWindow(WIDEN_TOKEN_DAYS[widen], WIDEN_TOKEN_DAYS[cap])) {
+    return { widen: cap, ignored: widen, clampedTo: cap, discloseLift: true }
+  }
+  return { widen, ignored: null, clampedTo: null, discloseLift: true }
 }
 
 /**
