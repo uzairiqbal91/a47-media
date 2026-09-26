@@ -9,7 +9,7 @@ vi.mock('@/lib/ai/openrouter', async (importOriginal) => ({
   callOpenRouterVisionWithFinishReason: openrouter.callOpenRouterVisionWithFinishReason,
 }))
 
-import { buildEnhanceSystemPrompt, enhancePrompt, fitToLimit, pictureLabels, plainAnswerText, settingsGuidance } from '../enhance'
+import { buildEnhanceSystemPrompt, enhancePrompt, fitToLimit, pictureLabels, plainAnswerText, settingsGuidance, withoutSettingWords } from '../enhance'
 import {
   GROK_IMAGINE_20,
   KLING_30,
@@ -254,6 +254,39 @@ describe('enhancePrompt', () => {
     await expect(enhancePrompt({ model: KLING_30, prompt: 'a kite', options: {}, inputs: [] })).rejects.toThrow(/ran out of room/)
   })
 
+  it('takes the shape and length out of the prompt the writer returns, before the length cut (ENG-838)', async () => {
+    openrouter.callOpenRouterVisionWithFinishReason.mockResolvedValue({
+      content: JSON.stringify({ prompt: 'A continuous 5-second take in a wide 16:9 frame: a red kite rises over the dunes.', note: 'Wide, 5 s.' }),
+      finishReason: 'stop',
+      model: null,
+      usage: null,
+    })
+    const out = await enhancePrompt({ model: KLING_30, prompt: 'a kite', options: { duration: 5, aspect_ratio: '16:9' }, inputs: [] })
+    // The note may name the settings: it is for the person, not the model.
+    expect(out).toEqual({ prompt: 'A continuous take in a wide frame: a red kite rises over the dunes.', note: 'Wide, 5 s.' })
+  })
+
+  it('cuts the length the writer was told: beside a Kling clip that is 10 s, whatever the slider says', async () => {
+    openrouter.callOpenRouterVisionWithFinishReason.mockResolvedValue({
+      content: JSON.stringify({ prompt: 'Based on the reference video, a 10-second continuous take: the kite climbs.', note: '' }),
+      finishReason: 'stop',
+      model: null,
+      usage: null,
+    })
+    const out = await enhancePrompt({
+      model: KLING_30,
+      prompt: 'the next shot',
+      options: { duration: 15, aspect_ratio: '16:9', sound: 'on' },
+      inputs: [{ role: 'reference', kind: 'video', durationSeconds: 5, url: '' }],
+    })
+    expect(out.prompt).toBe('Based on the reference video, a continuous take: the kite climbs.')
+  })
+
+  it('refuses a rewrite that was nothing but settings', async () => {
+    openrouter.callOpenRouterVisionWithFinishReason.mockResolvedValue({ content: '{"prompt": "Framed in 16:9 format.", "note": ""}', finishReason: 'stop', model: null, usage: null })
+    await expect(enhancePrompt({ model: KLING_30, prompt: 'a kite', options: { duration: 5, aspect_ratio: '16:9' }, inputs: [] })).rejects.toThrow(/could not read/)
+  })
+
   it('keeps a good prompt when the note comes back null', async () => {
     openrouter.callOpenRouterVisionWithFinishReason.mockResolvedValue({ content: '{"prompt": "A red kite rises over the dunes.", "note": null}', finishReason: 'stop', model: null, usage: null })
     expect(await enhancePrompt({ model: KLING_30, prompt: 'a kite', options: {}, inputs: [] })).toEqual({ prompt: 'A red kite rises over the dunes.', note: '' })
@@ -332,5 +365,107 @@ describe('Motion Control Enhance (ENG-834)', () => {
     const facing = buildEnhanceSystemPrompt(KLING_30_MOTION, { ...defaultOptions(KLING_30_MOTION), character_orientation: 'image', keep_original_sound: 'no' }, inputs)
     expect(facing).toContain('simple camera words (zoom in or out, camera up or down, still) are allowed')
     expect(facing).toContain('The video is silent')
+  })
+})
+
+describe('withoutSettingWords (ENG-838)', () => {
+  const told = { shape: '16:9', seconds: 5 }
+  type Told = { shape?: string | null; seconds?: number | null }
+  const clean = (text: string, settings: Told = told) => withoutSettingWords(text, settings)
+
+  it('cuts the forms staging’s rewrites carried, and mends only the words beside them', () => {
+    const cases: [string, string][] = [
+      ['A wide 16:9 shot in the minimalist studio.', 'A wide shot in the minimalist studio.'],
+      ['Continuous 5-second single take in a bright studio.', 'Continuous single take in a bright studio.'],
+      [
+        'A continuous 5-second, high-action culinary shot framed in wide 16:9 aspect ratio. On a hot grill, a hand smashes a patty.',
+        'A continuous, high-action culinary shot. On a hot grill, a hand smashes a patty.',
+      ],
+      ['In a wide 16:9 horizontal frame, three women stand.', 'In a wide horizontal frame, three women stand.'],
+      ['A wide, horizontal 16:9 shot in a dim studio.', 'A wide, horizontal shot in a dim studio.'],
+      ['A smash burger assembled in a 16:9 wide frame.', 'A smash burger assembled in a wide frame.'],
+      ['The pan tracks her motion across the 16:9 frame.', 'The pan tracks her motion across the frame.'],
+      ['Over a 5-second continuous take, the camera pushes in.', 'Over a continuous take, the camera pushes in.'],
+      ['The camera sweeps across the class in one continuous 5-second flow.', 'The camera sweeps across the class in one continuous flow.'],
+      ['A continuous 5-second dynamic promotional clip for a pilates studio.', 'A continuous dynamic promotional clip for a pilates studio.'],
+      ['A slow-burn energy throughout the uninterrupted 5-second movement.', 'A slow-burn energy throughout the uninterrupted movement.'],
+      ['She pushes in slowly on her face, framed in a wide 16:9 composition.', 'She pushes in slowly on her face, framed in a wide composition.'],
+      ['She turns to the camera over 5 seconds.', 'She turns to the camera.'],
+      ['A five-second aerial shot of the bay.', 'An aerial shot of the bay.'],
+      ['A 5-second, 16:9 shot.', 'A shot.'],
+      ['16:9 wide shot. 5-second take: a burger sizzles.', 'Wide shot. Take: a burger sizzles.'],
+      ['Shot in a cinematic 16:9 aspect ratio, a dancer spins.', 'A dancer spins.'],
+      ['A 16:9-framed shot of a kite.', 'A shot of a kite.'],
+      ['A wide, 16:9 shot of the bay.', 'A wide shot of the bay.'],
+      ['A wide shot in 16:9 format of the bay.', 'A wide shot of the bay.'],
+      ['Here is a shot in 16:9 format of the harbour.', 'Here is a shot of the harbour.'],
+      ['The shot, in 16:9 format, sweeps the bay.', 'The shot sweeps the bay.'],
+    ]
+    for (const [leaked, mended] of cases) expect(clean(leaked)).toBe(mended)
+  })
+
+  it('picks the article by the sound of the word that now follows', () => {
+    const cases: [string, string][] = [
+      ['A 5-second uninterrupted take of the harbour.', 'An uninterrupted take of the harbour.'],
+      ['A 5-second unidentified light shot.', 'An unidentified light shot.'],
+      ['A 5-second one-shot take.', 'A one-shot take.'],
+      ['A 5-second European montage.', 'A European montage.'],
+      ['A 5-second MRI scan video.', 'An MRI scan video.'],
+      ['A 5-second 8-bit arcade loop.', 'An 8-bit arcade loop.'],
+      ['A 5-second 180-degree orbit shot.', 'A 180-degree orbit shot.'],
+      ['A 5-second 800-metre sprint shot.', 'An 800-metre sprint shot.'],
+      ['A 5-second NASA launch video.', 'A NASA launch video.'],
+      ['A 5-second X-ray style shot.', 'An X-ray style shot.'],
+      ['A 5-second ukulele montage.', 'A ukulele montage.'],
+      ['A 5-second honest close-up.', 'An honest close-up.'],
+    ]
+    for (const [leaked, mended] of cases) expect(clean(leaked)).toBe(mended)
+  })
+
+  it('keeps what is not the setting: moments, other lengths, scores, one-on-ones, quotes, dialogue', () => {
+    const kept: [string, Told?][] = [
+      ['At the 3rd second, she laughs. 0–2 s: the pan; 2-5 seconds: the zoom.'],
+      ['She holds the pose for 3 seconds, then turns. Shot 2 (3 s): a whip pan.'],
+      ['A 10-second take of the pier, then a 2.5-second take of the gulls.'],
+      ['At the 5-second mark, the logo appears. A 5-second slow hold on the logo, then a 5-second silent pause.'],
+      ['A 5-second-long pause, then a whip pan. At the 5-second-mark, the logo appears. A thirty-five-second sprint.'],
+      ['The camera cuts at 5-second intervals. At the 5-second marker, the logo appears.'],
+      ['She keeps going for over 5 seconds, then stops.'],
+      ['She says: "Try our 5-second video, shot in 16:9 format!" and smiles.'],
+      ['Chef (proud): This 5-second video is all it takes.'],
+      ['A neon sign reads “16:9 FRAME” above the door.'],
+      ['Maya (excited): In 5 seconds we launch!'],
+      ['A gritty 90s camcorder look, 2 seconds of silence, then the drop hits.'],
+      ['Slow motion, 16:9, a dog runs.'],
+      ['Fans gather in the tens of thousands.', { shape: null, seconds: 10 }],
+      ['Dancers move in threes across the stage.', { shape: null, seconds: 3 }],
+      ['She pauses for one second, then runs.', { shape: null, seconds: 1 }],
+      ['@Image 1, @Image 2: 3 friends laugh.', { shape: '2:3', seconds: 5 }],
+      ['Two colleagues in a 1:1 meeting. A 1:1 scale replica. A 1:1 video call. A mentoring session (1:1). A Genesis 1:1 verse image.', { shape: '1:1', seconds: 5 }],
+      ['A scoreboard reads Arsenal 2:1 Chelsea. The final score (2:1) flashes. A poster of the 2:1 victory image.', { shape: '2:1', seconds: 5 }],
+      ['They replay the 3:2 winning shot.', { shape: '3:2', seconds: 5 }],
+      ['At 9:16 the video freezes.', { shape: '9:16', seconds: 5 }],
+    ]
+    for (const [text, settings] of kept) expect(clean(text, settings)).toBe(text)
+    expect(clean('Line one.  Double  spaced , kept?  A wide 16:9 shot.')).toBe('Line one.  Double  spaced , kept?  A wide shot.')
+  })
+
+  it('cuts only what the writer was told', () => {
+    // With the length it cuts "5-second clip"; a picture has no length, so it stays.
+    expect(clean('A wide 16:9 poster of a 5-second clip.', { shape: '16:9', seconds: 5 })).toBe('A wide poster of a clip.')
+    expect(clean('A wide 16:9 poster of a 5-second clip.', { shape: '16:9', seconds: null })).toBe('A wide poster of a 5-second clip.')
+    expect(clean('A wide 16:9 shot, then a 5-second take.', { shape: '9:16', seconds: 10 })).toBe('A wide 16:9 shot, then a 5-second take.')
+    expect(clean('A tall 9:16 shot.', { shape: null, seconds: null })).toBe('A tall 9:16 shot.')
+    const untouched = 'A red kite  rises; nothing to cut here .'
+    expect(clean(untouched)).toBe(untouched)
+  })
+
+  it('never hands the writer a ratio to copy, and keeps a mixed pace in the person’s order', () => {
+    for (const shape of ['16:9', '9:16', '1:1', '21:9', '4:3', '2:1']) {
+      expect(settingsGuidance(KLING_30, { ...defaultOptions(KLING_30), aspect_ratio: shape }).join(' ')).not.toMatch(/\d+:\d+/)
+    }
+    const system = buildEnhanceSystemPrompt(SEEDANCE_25, defaultOptions(SEEDANCE_25), [])
+    expect(system).toMatch(/Pace: keep the speed the person asked for, move by move; where they ask for fast and slow moments, keep each one where they put it\./)
+    expect(system).toMatch(/names no slow moment, every camera move and action is quick .*never a slow pan/)
   })
 })
