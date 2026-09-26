@@ -22,6 +22,7 @@ import {
   formatSavedPipelineFailureNotice,
   unwrapPipelineFailureReason,
 } from '@/lib/agent/pipeline-failure-notice'
+import { omitRefusedBlankOptionalArgs } from '@/lib/agent/model-tool-args'
 
 export interface WorkflowToolTaskContext {
   executionProfile?: AgentExecutionProfile
@@ -249,8 +250,20 @@ export function createWorkflowToolAdapters(
     adapters[registration.name] = {
       description: registration.description,
       inputSchema: registration.inputSchema,
-      execute: async (args, options) => {
+      execute: async (rawArgs, options) => {
         await assertProductionWorkflowTaskFromStep(dependencies.task.id)
+        // ENG-848 — a blank optional field ("from_library_article_id": " ") passes the SDK's AJV
+        // gate, which cannot see `.trim()`, and is refused by the zod parse behind it. Read it as
+        // omitted, for every tool, before the args reach the ledger, its hash or an approval.
+        // Only ever turns a refused call into a valid one; see `omitRefusedBlankOptionalArgs`.
+        const { args, omitted } = omitRefusedBlankOptionalArgs(registration.inputSchema, rawArgs)
+        if (omitted.length > 0) {
+          console.info('[agent-tool-adapters] blank optional arguments read as omitted', {
+            toolName: registration.name,
+            toolCallId: options.toolCallId,
+            omitted,
+          })
+        }
         // WorkflowAgent serializes Zod schemas to JSON Schema before its durable step, so Zod
         // preprocessors do not run at the AJV boundary. Re-parse here to apply canonicalization
         // before args enter the effect ledger or its idempotency hash.
