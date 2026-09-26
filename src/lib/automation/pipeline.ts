@@ -177,15 +177,21 @@ import {
   resolveCarouselStyleProfile,
 } from '@/lib/content/carousel-style-profile'
 import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
-import type { CarouselSlideKind } from '@/lib/content/carousel-render-contract'
 import {
   CAROUSEL_EYEBROW_MAX_WORDS,
   carouselEyebrowForPosition,
   compileCarouselGenerationCopyContracts,
   formatCarouselGenerationCopyContracts,
-  prepareCarouselCopyForSlots,
+  prepareCarouselDeckCopy,
 } from '@/lib/content/carousel-copy-fit'
 import { CONTENT_LANGUAGE_NAMES } from '@/lib/i18n/content-languages'
+import {
+  withOneWriterRetry,
+  withWriterRetryFeedback,
+  writerRetryTag,
+  type WriterAttemptResult,
+  type WriterRetryReason,
+} from '@/lib/automation/writer-retry'
 
 // How many slides each carousel spec produces (native path — no templates to count).
 const CAROUSEL_SLIDE_COUNTS: Record<string, number> = {
@@ -377,17 +383,27 @@ Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
 Generate 3-5 distinct story angles for this article based on the creator lens and output format.
 `.trim()
 
-  const aiResponse = await callOpenRouter(GENERATE_ANGLES, userPrompt, {
-    temperature: 0.8,
-    maxTokens: 4096,
-    responseFormat: { type: 'json_object' },
-    tag: 'writer.angles',
+  // ENG-848 (A3) — an unparseable reply is asked once more in-step, never a whole-pipeline re-run.
+  const parsed = await withOneWriterRetry({
+    step: 'angles',
+    runId,
+    attempt: async (retry) => {
+      const aiResponse = await callOpenRouter(
+        GENERATE_ANGLES,
+        retry ? withWriterRetryFeedback(userPrompt, retry) : userPrompt,
+        {
+          temperature: 0.8,
+          maxTokens: 4096,
+          responseFormat: { type: 'json_object' },
+          tag: retry ? writerRetryTag('writer.angles', retry) : 'writer.angles',
+        },
+      )
+      const value = parseAIResponse(aiResponse)
+      return value
+        ? { ok: true as const, value }
+        : { ok: false as const, reason: 'invalid_json' as const, error: new Error('Failed to parse angles: AI returned invalid JSON') }
+    },
   })
-
-  const parsed = parseAIResponse(aiResponse)
-  if (!parsed) {
-    throw new Error('Failed to parse angles: AI returned invalid JSON')
-  }
 
   // Version management: always version 1 for automation (first-time generation)
   const { error: insertError } = await client
@@ -614,70 +630,103 @@ Make it actionable for content creators to execute from.
 ${NO_MODEL_SOURCES_BLOCK_RULE}
 `.trim()
 
-  const aiResponse = await callOpenRouter(GENERATE_STORYBOARD, userPrompt, {
-    temperature: isGraphicStoryboard ? 0.4 : 0.7,
-    maxTokens: 6144,
-    timeout: 240_000,
-    responseFormat: { type: 'json_object' },
-    ...(isGraphicStoryboard
-      ? { model: WRITER_TEXT_MODEL, reasoning: NO_REASONING, tag: 'writer.picture-brief' }
-      : { tag: 'writer.storyboard' }),
-  })
-
-  const parsed = parseAIResponse(aiResponse)
-  if (!parsed) {
-    throw new Error('Failed to parse storyboard: AI returned invalid JSON')
-  }
-
-  // ENG-126 U7 — filter the reader-facing storyboard copy BEFORE the artifacts row is written, so
-  // the PERSISTED `graphic_structure` is the filtered one.
-  //
-  // Before the write, not after, because the graphics queue re-reads this row out of band to letter
-  // the image: filtering an in-memory storyboard later would reach the derived caption and never the
-  // on-image copy. R23 — an ALLOWLIST of reader-facing paths. Editorial and production direction in
-  // the same artifact (pacing notes, narrative framework, quality checks) is never read and never
-  // written, and a storyboard that gains a new direction field is untouched by construction rather
-  // than by a check that has to remember it.
-  let storyboardContent = parsed
-  /** Held until AFTER the artifacts insert — the marker must never outlive the artifact it certifies. */
-  let storyboardSlopMetadata: Record<string, unknown> | null = null
-  const graphicFields = readStoryboardField(parsed?.graphic_structure)
-  if (graphicFields.length > 0) {
-    const filtered = await filterFieldsAtSeam(
-      graphicFields.map((f) => ({ value: f.value, charCap: f.charCap })),
+  const storyboardTag = isGraphicStoryboard ? 'writer.picture-brief' : 'writer.storyboard'
+  // ENG-848 (A3) — ONE attempt: call, parse, filter, and the Sources-marker gate, with nothing
+  // persisted. A refused answer (unparseable, or carrying its own Sources block) is asked once more
+  // in-step with the refusal stated, instead of failing the step and making the chat model re-run
+  // angles + storyboard from scratch. The gate itself is untouched: it runs on the retried answer
+  // exactly as on the first, and a second Sources block fails the step with the same error as before.
+  const storyboardAttempt = async (
+    retry: WriterRetryReason | null,
+  ): Promise<WriterAttemptResult<{
+    storyboardContent: any
+    storyboardSlopMetadata: Record<string, unknown> | null
+  }>> => {
+    const aiResponse = await callOpenRouter(
+      GENERATE_STORYBOARD,
+      retry ? withWriterRetryFeedback(userPrompt, retry) : userPrompt,
       {
-        seam: 'graphic-storyboard',
-        surface: 'written',
-        workspaceId: run.client_workspace_id ?? null,
-        // ENG-447 (R14, KTD8) — resolved from the run row, the same source the content funnel uses.
-        // `null` means record, do not edit: English rules on non-English prose mis-measure, and the
-        // live config then edits on the mis-measurement.
-        language: recordedLanguage,
-        client,
-        metadata: run.metadata,
-        disclaimerTexts: [],
-        outletNames: [],
-        // Prompt-only: the confirmed block sits in the storyboard user prompt.
-        // Enforcement stays off this seam.
+        temperature: isGraphicStoryboard ? 0.4 : 0.7,
+        maxTokens: 6144,
+        timeout: 240_000,
+        responseFormat: { type: 'json_object' },
+        ...(isGraphicStoryboard
+          ? { model: WRITER_TEXT_MODEL, reasoning: NO_REASONING }
+          : {}),
+        tag: retry ? writerRetryTag(storyboardTag, retry) : storyboardTag,
       },
     )
-    let structure: unknown = parsed.graphic_structure
-    graphicFields.forEach((field, index) => {
-      const next = filtered.values[index]
-      if (typeof next === 'string' && next !== field.value) {
-        structure = writeStoryboardField(structure, field.path, next)
+
+    const parsed = parseAIResponse(aiResponse)
+    if (!parsed) {
+      return {
+        ok: false,
+        reason: 'invalid_json',
+        error: new Error('Failed to parse storyboard: AI returned invalid JSON'),
       }
-    })
-    storyboardContent = { ...parsed, graphic_structure: structure }
-    storyboardSlopMetadata = filtered.metadata as Record<string, unknown>
+    }
+
+    // ENG-126 U7 — filter the reader-facing storyboard copy BEFORE the artifacts row is written, so
+    // the PERSISTED `graphic_structure` is the filtered one.
+    //
+    // Before the write, not after, because the graphics queue re-reads this row out of band to letter
+    // the image: filtering an in-memory storyboard later would reach the derived caption and never the
+    // on-image copy. R23 — an ALLOWLIST of reader-facing paths. Editorial and production direction in
+    // the same artifact (pacing notes, narrative framework, quality checks) is never read and never
+    // written, and a storyboard that gains a new direction field is untouched by construction rather
+    // than by a check that has to remember it.
+    let storyboardContent = parsed
+    /** Held until AFTER the artifacts insert — the marker must never outlive the artifact it certifies. */
+    let storyboardSlopMetadata: Record<string, unknown> | null = null
+    const graphicFields = readStoryboardField(parsed?.graphic_structure)
+    if (graphicFields.length > 0) {
+      const filtered = await filterFieldsAtSeam(
+        graphicFields.map((f) => ({ value: f.value, charCap: f.charCap })),
+        {
+          seam: 'graphic-storyboard',
+          surface: 'written',
+          workspaceId: run.client_workspace_id ?? null,
+          // ENG-447 (R14, KTD8) — resolved from the run row, the same source the content funnel uses.
+          // `null` means record, do not edit: English rules on non-English prose mis-measure, and the
+          // live config then edits on the mis-measurement.
+          language: recordedLanguage,
+          client,
+          metadata: run.metadata,
+          disclaimerTexts: [],
+          outletNames: [],
+          // Prompt-only: the confirmed block sits in the storyboard user prompt.
+          // Enforcement stays off this seam.
+        },
+      )
+      let structure: unknown = parsed.graphic_structure
+      graphicFields.forEach((field, index) => {
+        const next = filtered.values[index]
+        if (typeof next === 'string' && next !== field.value) {
+          structure = writeStoryboardField(structure, field.path, next)
+        }
+      })
+      storyboardContent = { ...parsed, graphic_structure: structure }
+      storyboardSlopMetadata = filtered.metadata as Record<string, unknown>
+    }
+
+    // This artifact is still entirely model-authored: no canonical verified footnote is ever added
+    // to a storyboard. Reject every nested marker after the model-backed filter and before the first
+    // persistence boundary, so the graphics queue cannot later render a fabricated Sources label.
+    if (hasUntrustedSourcesMarker(storyboardContent)) {
+      return {
+        ok: false,
+        reason: 'unverified_sources_block',
+        error: new Error('Storyboard contained an unverified Sources block; no artifact was saved.'),
+      }
+    }
+    return { ok: true, value: { storyboardContent, storyboardSlopMetadata } }
   }
 
-  // This artifact is still entirely model-authored: no canonical verified footnote is ever added
-  // to a storyboard. Reject every nested marker after the model-backed filter and before the first
-  // persistence boundary, so the graphics queue cannot later render a fabricated Sources label.
-  if (hasUntrustedSourcesMarker(storyboardContent)) {
-    throw new Error('Storyboard contained an unverified Sources block; no artifact was saved.')
-  }
+  const { storyboardContent, storyboardSlopMetadata } = await withOneWriterRetry({
+    step: isGraphicStoryboard ? 'picture-brief' : 'storyboard',
+    runId,
+    attempt: storyboardAttempt,
+  })
 
   // Version 1 for automation (first-time generation)
   const { error: artifactError } = await client
@@ -1324,21 +1373,33 @@ ${selectedStyleRule}
 - Match the creator lens voice. Ground every claim in the article.
 `.trim()
 
-    const copyCompletion = await callOpenRouterWithFinishReason(GENERATE_NATIVE_CAROUSEL_SYSTEM, copyPrompt, {
-      temperature: 0.7,
-      // 8192+ per the documented carousel floor (CLAUDE.md): below it, JSON
-      // truncation is silently masked by jsonrepair. Free-form runs can now
-      // request up to 20 slides, widening the output this must cover.
-      maxTokens: 8192,
-      responseFormat: { type: 'json_object' },
-      tag: 'writer.carousel',
+    // ENG-848 (A3) — an unparseable reply is asked once more in-step. A truncated completion still
+    // throws from `acceptFinalWriterCompletion` exactly as before; only the parse refusal retries.
+    const parsed = await withOneWriterRetry({
+      step: 'carousel-copy',
+      runId,
+      attempt: async (retry) => {
+        const attemptPrompt = retry ? withWriterRetryFeedback(copyPrompt, retry) : copyPrompt
+        const copyCompletion = await callOpenRouterWithFinishReason(GENERATE_NATIVE_CAROUSEL_SYSTEM, attemptPrompt, {
+          temperature: 0.7,
+          // 8192+ per the documented carousel floor (CLAUDE.md): below it, JSON
+          // truncation is silently masked by jsonrepair. Free-form runs can now
+          // request up to 20 slides, widening the output this must cover.
+          maxTokens: 8192,
+          responseFormat: { type: 'json_object' },
+          tag: retry ? writerRetryTag('writer.carousel', retry) : 'writer.carousel',
+        })
+        const copyResponse = await acceptFinalWriterCompletion(copyCompletion, attemptPrompt)
+        const value = parseAIResponse(copyResponse)
+        return value && Array.isArray(value.slides)
+          ? { ok: true as const, value }
+          : {
+              ok: false as const,
+              reason: 'invalid_json' as const,
+              error: new Error('Failed to parse carousel copy: AI returned invalid JSON'),
+            }
+      },
     })
-    const copyResponse = await acceptFinalWriterCompletion(copyCompletion, copyPrompt)
-
-    const parsed = parseAIResponse(copyResponse)
-    if (!parsed || !Array.isArray(parsed.slides)) {
-      throw new Error('Failed to parse carousel copy: AI returned invalid JSON')
-    }
     // ENG-609 — the one predictable miscount. Told the last slide carries no story, a writer may
     // hand back only the story slides. That is not a wrong deck, it is a missing closer, and the
     // closer needs nothing from the article — so it is supplied here rather than thrown at. The
@@ -1384,15 +1445,8 @@ ${selectedStyleRule}
     })
     slopFilterMetadata = carouselFiltered.metadata
 
-    const slides: Array<Record<string, unknown>> = []
-    const preparedSiblings: Array<{
-      position: number
-      kind: CarouselSlideKind
-      headline: string
-      body?: string
-    }> = []
     const carouselVoiceBrief = lensMarkdown ? clampAssembledLensHead(lensMarkdown) : null
-    for (let index = 0; index < slideCount; index++) {
+    const slideInputs = Array.from({ length: slideCount }, (_, index) => {
       const generated = parsed.slides[index] as Record<string, unknown>
       const source = {
         headline: String(carouselFiltered.values[index * 2] ?? '').trim(),
@@ -1418,20 +1472,26 @@ ${selectedStyleRule}
       // be told from one the writer never wrote. The first post-deploy deck (2026-09-16 14:33 UTC,
       // a three-myths explainer) stored '' on every slide and nothing recorded why.
       const writerEyebrow = typeof generated.eyebrow === 'string' ? generated.eyebrow.trim().slice(0, 120) : ''
-      const prepared = await prepareCarouselCopyForSlots({
-        source,
-        position: index + 1,
-        totalSlides: slideCount,
-        endCard,
-        profile: styleProfile,
-        articleTitle: news?.title || 'Untitled Article',
-        articleSummary: news?.deep_research_article || news?.summary || '',
-        siblingSlides: preparedSiblings,
-        // ENG-481 round 2 — the fit rewrites keep the voice the copy pass wrote in. The BRIEF
-        // (bounded head of the lens), because this runs per slide.
-        brandVoiceBrief: carouselVoiceBrief,
-      })
-      slides.push({
+      return { source, eyebrow, writerEyebrow }
+    })
+    // ENG-848 (A5) — every slide fits at once; see `prepareCarouselDeckCopy` for why the earlier
+    // slides' PRE-fit copy is the sibling context, and the one refit that keeps the old order's
+    // duplicate-headline guarantee.
+    const preparedSlides = await prepareCarouselDeckCopy({
+      sources: slideInputs.map(({ source }) => source),
+      endCard,
+      profile: styleProfile,
+      articleTitle: news?.title || 'Untitled Article',
+      articleSummary: news?.deep_research_article || news?.summary || '',
+      // ENG-481 round 2 — the fit rewrites keep the voice the copy pass wrote in. The BRIEF
+      // (bounded head of the lens), because this runs per slide.
+      brandVoiceBrief: carouselVoiceBrief,
+      runId,
+    })
+
+    const slides: Array<Record<string, unknown>> = preparedSlides.map((prepared, index) => {
+      const { writerEyebrow, eyebrow } = slideInputs[index]
+      return {
         position: index + 1,
         source_content: {
           eyebrow: writerEyebrow,
@@ -1472,14 +1532,8 @@ ${selectedStyleRule}
             max_lines: prepared.contract.body.maxLines,
           },
         },
-      })
-      preparedSiblings.push({
-        position: index + 1,
-        kind: prepared.contract.kind,
-        headline: prepared.fitted.headline,
-        body: prepared.fitted.body,
-      })
-    }
+      }
+    })
 
     // `figma_template_mode: false` marks this as a native carousel — display/editor components must
     // NOT assume template composition. The imagery lands in generated_image_urls at Step 5.

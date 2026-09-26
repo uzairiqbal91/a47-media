@@ -297,8 +297,10 @@ describe('U6 — the carousel seam filters before slot-aware copy fitting, under
     // Same defect as above and the more dangerous of the two: `firstIndex('filterFieldsAtSeam')`
     // resolved to the import statement, so truncating the carousel fields BEFORE the filter — the
     // exact ordering this test names — was green.
+    // ENG-848 (A5) — the per-slide fitter now runs inside `prepareCarouselDeckCopy` (all slides at
+    // once); the deck call is the pipeline's one entry into the fitter.
     expect(firstIndex('await filterFieldsAtSeam(carouselFields')).toBeLessThan(
-      firstIndex('await prepareCarouselCopyForSlots({'),
+      firstIndex('await prepareCarouselDeckCopy({'),
     )
   })
 
@@ -327,7 +329,8 @@ describe('U6 — the carousel seam filters before slot-aware copy fitting, under
   })
 
   it('passes filtered copy through the slot-aware fitter and still caps the caption', () => {
-    expect(PIPELINE).toContain('const prepared = await prepareCarouselCopyForSlots({')
+    expect(PIPELINE).toContain('const preparedSlides = await prepareCarouselDeckCopy({')
+    expect(PIPELINE).toContain('sources: slideInputs.map(({ source }) => source)')
     expect(PIPELINE).toContain("headline: String(carouselFiltered.values[index * 2] ?? '').trim()")
     expect(PIPELINE).toContain("body: String(carouselFiltered.values[index * 2 + 1] ?? '').trim()")
     expect(PIPELINE).toContain('CAROUSEL_CAPTION_CAP,\n      )')
