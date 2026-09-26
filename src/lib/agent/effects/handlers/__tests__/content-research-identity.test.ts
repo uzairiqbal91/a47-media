@@ -79,7 +79,7 @@ import { createTurnRecencyState } from '@/lib/agent/agent-tools'
 import { createDefaultContentEffectCapabilities } from '../content'
 import type { AgentEffectHandlerContext } from '../../executor'
 
-function context(): AgentEffectHandlerContext {
+function context(triggerType?: 'chat' | 'automation'): AgentEffectHandlerContext {
   return {
     command: {
       version: 1,
@@ -98,6 +98,7 @@ function context(): AgentEffectHandlerContext {
       runtime: 'workflow-agent-v1',
       status: 'running',
       cancelRequestedAt: null,
+      ...(triggerType ? { triggerType } : {}),
     },
     workspaceId: WORKSPACE_ID,
     actorUserId: ACTOR_ID,
@@ -117,6 +118,7 @@ function research(
   overrides: {
     explicitPosture?: 'current_news' | 'evergreen'
     widenSearch?: 'week' | 'month' | 'year' | 'all'
+    triggerType?: 'chat' | 'automation'
   } = {},
 ) {
   return createDefaultContentEffectCapabilities().research({
@@ -125,7 +127,7 @@ function research(
     explicitPosture: overrides.explicitPosture ?? 'current_news',
     ...(overrides.widenSearch ? { widenSearch: overrides.widenSearch } : {}),
     client: fakeClient(),
-    context: context(),
+    context: context(overrides.triggerType),
   })
 }
 
@@ -349,6 +351,29 @@ describe('ENG-335 U7 — the recency window in the durable producer', () => {
     await research([], { widenSearch: 'week' })
     expect(researchTopicMock.mock.calls[1][0]).toMatchObject({ recency: { requestedDays: 2, effectiveDays: 7, discloseLift: true } })
     expect(appendTaskEventMock).not.toHaveBeenCalledWith(expect.objectContaining({ eventType: 'research_widen_ignored' }))
+  })
+
+  it.each([
+    ['"latest" → the engine\'s own ladder stops at 30 days', 'latest news on malaysia data-centre electricity tariffs', 30],
+    ['"in the past 90 days" → its own window is the ceiling (never below what was asked)', 'malaysia data-centre tariffs in the past 90 days', 90],
+    ['an explicit background ask → uncapped', 'the latest on the tariffs, with the background', null],
+    ['no time words → unchanged, uncapped', 'write a piece on malaysia data-centre tariffs', null],
+  ])('ENG-848 — %s', async (_label, message, ceiling) => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState(message)
+
+    await research()
+
+    expect(researchTopicMock.mock.calls[0][0]).toMatchObject({ recency: { ladderCeilingDays: ceiling } })
+  })
+
+  it('ENG-848 — an AUTOMATION turn runs this same handler, so its time words cap the ladder too', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState('[Automated run — no human is watching.] Cover today\'s top story on data-centre tariffs.')
+
+    await research([], { triggerType: 'automation' })
+
+    expect(researchTopicMock.mock.calls[0][0]).toMatchObject({ recency: { ladderCeilingDays: 30 } })
   })
 
   it('ENG-848 — a turn state saved before the guard existed re-derives olderCoverageAsked from the message', async () => {

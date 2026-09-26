@@ -35,6 +35,7 @@ import {
   WIDEN_TOKEN_DAYS,
   clampWindowDays,
   effectiveResearchPosture,
+  operatorWindowLadderCeiling,
   resolveWindowDays,
   type WidenToken,
 } from '@/lib/ai/recency-window'
@@ -1614,6 +1615,13 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           forcedNews: detection.timeWordsPresent,
           // ENG-848 — a model widen allowed past the operator's own window must be SAID.
           discloseLift: widenGuard.discloseLift,
+          // ENG-848 — the engine's own ladder stops at a month when the operator's words set the
+          // window (and did not ask for older coverage). Automation turns run this same handler.
+          ladderCeilingDays: operatorWindowLadderCeiling({
+            timeWordsPresent: detection.timeWordsPresent,
+            requestedDays: requestedWindowDays,
+            olderCoverageAsked: turnState.recency.olderCoverageAsked === true,
+          }),
           now,
         },
         // ENG-568 — the DURABLE twin of the inline producer's reader. Both must supply one, or a

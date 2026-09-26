@@ -200,6 +200,46 @@ export function nextLadderStep(current: WindowDays): WindowDays | undefined {
   return undefined
 }
 
+/**
+ * ENG-848 — how far the research ENGINE may widen by itself when the window came from the operator's
+ * own time words: one month.
+ *
+ * Andre's rule after staging task 460dade2: "latest news on Malaysia's data-centre electricity
+ * tariffs" asked for 2 days, the ladder climbed to 365 on its own, and the "latest" carousel shipped
+ * sources from July and August. It disclosed that — but a "latest" piece built on a year-old window
+ * is the wrong piece. Past a month the run returns the no-results path, which tells the agent to say
+ * so and offer to look further back, instead of quietly using older sources.
+ */
+export const OPERATOR_WINDOW_LADDER_CEILING_DAYS = RECENT_WINDOW_DAYS
+
+/**
+ * The ceiling for one research call, or `null` for none (today's uncapped ladder).
+ *
+ * Capped only when the operator's own words set the window and did NOT ask for older/background
+ * coverage. A window the operator asked for that is already wider than a month ("this year") is its
+ * own ceiling: the engine never widens past what they asked for, and never below it.
+ */
+export function operatorWindowLadderCeiling(input: {
+  timeWordsPresent: boolean
+  requestedDays: WindowDays
+  olderCoverageAsked: boolean
+}): number | null {
+  if (!input.timeWordsPresent || input.olderCoverageAsked || input.requestedDays === null) return null
+  return Math.max(OPERATOR_WINDOW_LADDER_CEILING_DAYS, input.requestedDays)
+}
+
+/**
+ * {@link nextLadderStep}, stopped at `ceiling`. A rung past the ceiling becomes the ceiling itself
+ * (so a 2-day window still gets its full month), and once the ceiling is reached there is no next
+ * rung. A `null`/`undefined` ceiling is the uncapped ladder, unchanged.
+ */
+export function nextLadderStepWithin(current: WindowDays, ceiling: number | null | undefined): WindowDays | undefined {
+  const next = nextLadderStep(current)
+  if (ceiling === null || ceiling === undefined || next === undefined) return next
+  if (!isWiderWindow(next, ceiling)) return next
+  return isWiderWindow(ceiling, current) ? ceiling : undefined
+}
+
 // ─── Timezone-aware day boundaries (R14 / KD7) ───────────────────────────────────────────────────
 
 /** The fallback when a workspace has no timezone or an unusable one. */

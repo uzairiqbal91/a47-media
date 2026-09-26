@@ -66,6 +66,7 @@ import {
   WIDEN_TOKEN_DAYS,
   asksForOlderCoverage,
   clampWindowDays,
+  operatorWindowLadderCeiling,
   detectRecency,
   effectiveResearchPosture,
   isWiderWindow,
@@ -1323,6 +1324,12 @@ async function executeResearchTopic(
       forcedNews: detection?.timeWordsPresent === true,
       // ENG-848 — a model widen allowed past the operator's own window must be SAID.
       discloseLift: widenGuard.discloseLift,
+      // ENG-848 — the engine's own ladder stops at a month under an operator window (durable twin).
+      ladderCeilingDays: operatorWindowLadderCeiling({
+        timeWordsPresent: detection?.timeWordsPresent === true,
+        requestedDays: requestedWindowDays,
+        olderCoverageAsked: recencyState?.olderCoverageAsked === true,
+      }),
       now,
     },
     // ENG-568 — a pasted TikTok / reel / YouTube link becomes a source through the watch path.

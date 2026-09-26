@@ -3137,6 +3137,46 @@ describe('ENG-335 — the recency window reaches the search and the row', () => 
     vi.unstubAllGlobals()
   })
 
+  it('ENG-848 — "latest" + nothing within 30 days → the absence path, and the agent is told to OFFER a wider look', async () => {
+    const starts: Array<string | undefined> = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body) as { start_date?: string }
+      starts.push(body.start_date)
+      return {
+        ok: true,
+        json: async () => ({
+          // Only an UNBOUNDED search finds anything (a July story): the capped ladder must not use it.
+          results: body.start_date
+            ? []
+            : [{ title: 'Tariff review', url: 'https://thestar.com.my/tariff', content: 'old', published_date: '2026-07-07T00:00:00.000Z', score: 0.9 }],
+        }),
+      }
+    }))
+    vi.mocked(callOpenRouter).mockResolvedValue('[]')
+    vi.mocked(verifySources).mockResolvedValue({ verified: [], rejected: [], outage: false })
+
+    const result = await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'latest news on malaysia data-centre electricity tariffs',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+      recency: { requestedDays: 2, effectiveDays: 2, timezone: 'UTC', forcedNews: true, ladderCeilingDays: 30, now: NOW },
+    })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('no_survivors')
+    // The disclosure reports the CAPPED value, never a year.
+    expect(result.error).toContain('going back 30 days (widened from the 2-day window you asked for)')
+    expect(result.error).toContain('I stopped there on purpose')
+    expect(result.error).toContain('whether they want you to look further back')
+    // Not the same-turn widen_search the server would clamp to a week.
+    expect(result.error).not.toContain('widen_search')
+    expect(result.error).toContain('2026-07-07') // still names the newest thing that exists
+    expect(starts.filter((s) => s !== undefined)).not.toContain('2025-08-18')
+    vi.unstubAllGlobals()
+  })
+
   it("R5's terminal case — the refusal names how far back it looked and the newest thing found", async () => {
     // The window search is empty at every rung; the final unbounded probe finds one stale story.
     let call = 0

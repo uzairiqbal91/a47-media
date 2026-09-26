@@ -28,6 +28,7 @@ import {
   formatDateInTimezone,
   isWiderWindow,
   nextLadderStep,
+  nextLadderStepWithin,
   resolveTimezone,
   windowStartDate,
   windowStartInstant,
@@ -674,6 +675,12 @@ export interface ResearchWindowRequest {
   timezone: string
   /** Injected clock — the whole window is testable at a fixed instant. */
   now: Date
+  /**
+   * ENG-848 — the widest the ladder (and the thin-set refill) may climb to by itself, in days. Set by
+   * the caller from the operator's own time words (`operatorWindowLadderCeiling`); absent or null is
+   * today's uncapped ladder.
+   */
+  ladderCeilingDays?: number | null
 }
 
 /** What the search reports back about the window it actually ran under (R12). */
@@ -686,6 +693,11 @@ export interface ResearchWindowOutcome {
   newestSourceDate: string | null
   /** The ladder ran all the way to its unbounded rung and still found nothing. */
   ladderExhausted: boolean
+  /**
+   * ENG-848 — the ladder stopped at the operator-window ceiling rather than its last rung. The run
+   * owes the operator an offer to look further back, not older sources.
+   */
+  ladderCapped?: boolean
   /**
    * The deadline or the byte budget stopped the run before it could look further.
    *
@@ -1043,7 +1055,8 @@ export async function findVerifiedResearchSources(
     if (providerUnavailable) return { added: [], ran: false, skippedNoBudget: true }
     if (!canVerifyMore()) return { added: [], ran: false, skippedNoBudget: true }
 
-    const nextRung = nextLadderStep(atDays)
+    // ENG-848 — the refill's broader rung obeys the same ceiling as the ladder.
+    const nextRung = nextLadderStepWithin(atDays, window.ladderCeilingDays)
     const broaderDays = nextRung === undefined ? atDays : nextRung
     const outcome = nextRung === undefined
       ? await searchAt(atDays, { maxResults: REFILL_MAX_RESULTS })
@@ -1079,6 +1092,7 @@ export async function findVerifiedResearchSources(
   let stoppedEarly = false
   let stopReason: ResearchStopReason | null = null
   let ladderExhausted = false
+  let ladderCapped = false
   let providerUnavailable = false
   let verified: SearchedSource[] = []
 
@@ -1164,9 +1178,11 @@ export async function findVerifiedResearchSources(
       }
     }
 
-    const next = nextLadderStep(effectiveDays)
+    const next = nextLadderStepWithin(effectiveDays, window.ladderCeilingDays)
     if (next === undefined) {
       ladderExhausted = true
+      // ENG-848 — stopped at the operator-window ceiling, not at the ladder's last rung.
+      if (nextLadderStep(effectiveDays) !== undefined) ladderCapped = true
       break
     }
     if (!canVerifyMore()) {
@@ -1304,6 +1320,7 @@ export async function findVerifiedResearchSources(
       widened,
       newestSourceDate,
       ladderExhausted: grokVerified.length === 0 && ladderExhausted,
+      ladderCapped: grokVerified.length === 0 && ladderCapped,
       // ENG-344 — reported as it is, not masked behind `grokVerified.length === 0`. Every stop now
       // takes the early return above, so this is structurally false here; reading the flag rather
       // than writing `false` keeps that true by construction if a later stop site forgets to return.
@@ -1774,6 +1791,11 @@ function describeEmptyWindow(outcome: ResearchWindowOutcome, topic: string): str
   const widened = outcome.widened && outcome.requestedDays !== null
     ? ` (widened from the ${outcome.requestedDays}-day window you asked for)`
     : ''
+  // ENG-848 — the ceiling, not the world, ended the search: say so, and hand the choice back.
+  const capped = outcome.ladderCapped === true
+    ? ' I stopped there on purpose: you asked for recent coverage, so I did not reach further back'
+      + ' than that on my own.'
+    : ''
   const newest = outcome.newestSourceDate
     ? ` The newest coverage I could find anywhere is dated ${outcome.newestSourceDate}.`
     : ' Nothing dated came back at all, so I cannot say how old the available coverage is.'
@@ -1791,6 +1813,19 @@ function describeEmptyWindow(outcome: ResearchWindowOutcome, topic: string): str
     ? ' I did not finish that search — it ran out of its search budget before it could look any'
       + ' further back, so this is what I got through, not everything that exists.'
     : ''
+  if (capped) {
+    // ENG-848 — a `widen_search` in THIS turn cannot lift an operator window past a week (see
+    // `guardWidenSearch`), so offering it here would promise what the server then refuses. The
+    // operator's next message can: "look further back" lifts the ceiling, and a reply with no time
+    // words carries no window at all.
+    return (
+      `I searched ${looked}${widened} and could not verify a single reliable source on "${topic}".`
+      + `${capped}${cutShort}`
+      + `${newest} Tell the operator that plainly — do NOT present older coverage as recent — and ask`
+      + ' them IN YOUR REPLY (not with ask_operator) whether they want you to look further back; their'
+      + ' next message saying so lifts this limit. Or offer a more specific description of the subject.'
+    )
+  }
   return (
     `I searched ${looked}${widened} and could not verify a single reliable source on "${topic}".`
     + `${cutShort}`
@@ -1830,6 +1865,11 @@ export async function researchTopicToArticle(params: {
     timezone: string
     /** R13 — the operator's own time words forced news mode for this call. Recorded, not decided here. */
     forcedNews?: boolean
+    /**
+     * ENG-848 — the widest the engine's own ladder may climb, from the operator's time words
+     * (`operatorWindowLadderCeiling`). Absent/null = uncapped, today's behaviour.
+     */
+    ladderCeilingDays?: number | null
     /**
      * ENG-848 — the caller let the model's `widen_search` start this search past the window the
      * operator's words set (`effectiveDays` wider than `requestedDays`). Reported as `widened`, so the
@@ -2157,6 +2197,7 @@ export async function researchTopicToArticle(params: {
         effectiveDays: startingWindowDays,
         timezone: recencyTimezone,
         now,
+        ladderCeilingDays: params.recency?.ladderCeilingDays ?? null,
       },
       params.deadlineAt,
       // ENG-276 R8 — the searched slots the cited set has to fill. `searchSlots`, not
@@ -2208,7 +2249,12 @@ export async function researchTopicToArticle(params: {
     }
     searchedSurvivors = rankedSearched
     if (searchedSurvivors.length === 0 && !hasPinned) {
-      if (!searchResult.hadDefinitiveVerdict) return outageResult()
+      // ENG-848 — a CAPPED ladder that the provider answered at every rung with nothing is a real
+      // finding ("nothing within a month"), not an outage: it takes the no-results path, which tells
+      // the agent to offer a look further back. A capped ladder only exists when every rung answered
+      // (an unavailable provider leaves the loop before it can reach the ceiling).
+      const cappedEmpty = windowOutcome.ladderCapped === true && !searchResult.window.stoppedEarly
+      if (!searchResult.hadDefinitiveVerdict && !cappedEmpty) return outageResult()
       // ENG-344 R3 — OUR starvation is not an editorial finding about the operator's topic.
       //
       // A run the budget stopped before ANY candidate got a completed judgment has learned nothing

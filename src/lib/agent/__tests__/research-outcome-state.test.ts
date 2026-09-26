@@ -516,6 +516,14 @@ describe('ENG-335 U7 — the recency window in the inline producer', () => {
     expect(researchTopicMock.mock.calls[1][0]).toMatchObject({ recency: { requestedDays: 2, effectiveDays: 7, discloseLift: true } })
   })
 
+  it('ENG-848 — "latest" caps the engine ladder at 30 days; no time words and a background ask do not (inline twin)', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    await runResearch(createTurnResearchState(), { topic: 'malaysia DAP convention' }, recencyFor('the latest on the malaysia DAP convention'))
+    await runResearch(createTurnResearchState(), { topic: 'malaysia DAP convention' }, recencyFor('write a piece on the malaysia DAP convention'))
+    await runResearch(createTurnResearchState(), { topic: 'malaysia DAP convention' }, recencyFor('the latest on DAP, and the history behind it'))
+    expect(researchTopicMock.mock.calls.map((call) => call[0].recency.ladderCeilingDays)).toEqual([30, null, null])
+  })
+
   it('ENG-848 — after a THIN first search (no operator window), a follow-up widen is honoured', async () => {
     const recency = recencyFor('write a piece on the malaysia DAP convention')
     researchTopicMock.mockResolvedValueOnce({ ok: false, reason: 'no_survivors', error: 'nothing', status: 422 })
