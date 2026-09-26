@@ -28,8 +28,13 @@ vi.mock('@/lib/api/rate-limit', () => ({
 
 import { POST } from '@/app/api/search/topic/route'
 
-function request(topic: string) {
-  return { json: async () => ({ topic }) } as never
+function request(topic: string, extra: Record<string, unknown> = {}) {
+  return { json: async () => ({ topic, ...extra }) } as never
+}
+
+/** The `recency` argument the route handed the research engine on its first call. */
+function recencyPassed() {
+  return (researchTopicMock.mock.calls[0][0] as { recency: Record<string, unknown> }).recency
 }
 
 const successResult = {
@@ -83,5 +88,83 @@ describe('the Studio topic search box (R16 / AE9)', () => {
     // never the agent tool's much larger budget.
     expect(deadlineAt).toBeGreaterThan(before)
     expect(deadlineAt - before).toBeLessThanOrEqual(120_000)
+  })
+})
+
+/**
+ * ENG-861 — the chat rule from ENG-848 (#1202) reaches this box too: a window set by the typed time
+ * words stops the engine's own widening at 30 days, instead of climbing to a year of coverage.
+ */
+describe('ENG-861 — the Studio topic search caps a "latest" search at 30 days', () => {
+  it('"latest …" → the engine may widen by itself only as far as 30 days', async () => {
+    await POST(request('latest Malaysia data-centre electricity tariffs'))
+
+    expect(recencyPassed()).toMatchObject({ requestedDays: 2, effectiveDays: 2, ladderCeilingDays: 30 })
+  })
+
+  it.each([
+    ['this week', 'Malaysia palm oil exports this week'],
+    ['today', "today's Malaysia palm oil news"],
+    ['recent', 'recent Malaysia palm oil news'],
+  ])('"%s" is capped at 30 days too', async (_word, topic) => {
+    await POST(request(topic))
+
+    expect(recencyPassed()).toMatchObject({ ladderCeilingDays: 30 })
+  })
+
+  it('no time words → unchanged: no window and no ceiling', async () => {
+    await POST(request('Malaysia palm oil industry'))
+
+    expect(recencyPassed()).toMatchObject({ requestedDays: null, effectiveDays: null, forcedNews: false, ladderCeilingDays: null })
+  })
+
+  it('an explicit "history of …" search → unchanged: no window and no ceiling', async () => {
+    await POST(request('the history of the Malaysian palm oil industry'))
+
+    expect(recencyPassed()).toMatchObject({ requestedDays: null, effectiveDays: null, ladderCeilingDays: null })
+  })
+
+  it('"latest" plus an explicit background ask → the window stays, the ceiling does not apply', async () => {
+    await POST(request('the latest on palm oil tariffs, and the history behind them'))
+
+    expect(recencyPassed()).toMatchObject({ requestedDays: 2, effectiveDays: 2, ladderCeilingDays: null })
+  })
+
+  it('accepting the offer (`search_further_back: true`) lifts the ceiling for the same topic', async () => {
+    await POST(request('latest Malaysia data-centre electricity tariffs', { search_further_back: true }))
+
+    expect(recencyPassed()).toMatchObject({ requestedDays: 2, ladderCeilingDays: null })
+  })
+
+  it('nothing within 30 days → a plain "nothing in the last 30 days" message and an offer to search further back', async () => {
+    researchTopicMock.mockResolvedValue({
+      ok: false,
+      reason: 'no_survivors',
+      // The engine's text is written for the agent — the route must not show it to a person.
+      error: 'I searched going back 30 days … ask them IN YOUR REPLY (not with ask_operator) whether they want you to look further back',
+      status: 422,
+      cappedWindow: { days: 30, newestSourceDate: '2026-07-07T09:30:00.000Z' },
+    })
+
+    const res = await POST(request('latest Malaysia data-centre electricity tariffs'))
+    const body = await res.json()
+
+    expect(res.status).toBe(422)
+    expect(body.error).toContain('Nothing reliable found on this topic in the last 30 days')
+    expect(body.error).toContain('The newest coverage anywhere is dated 2026-07-07.') // a date, not a raw timestamp
+    expect(body.error).toContain('Search further back')
+    expect(body.error).not.toContain('ask_operator')
+    expect(body.error).not.toContain('IN YOUR REPLY')
+    expect(body).toMatchObject({ reason: 'no_survivors', nothing_within_days: 30, can_search_further_back: true })
+  })
+
+  it('an uncapped "no sources" result is passed through exactly as before (no offer fields)', async () => {
+    const failure = { ok: false, reason: 'no_survivors', error: 'engine text', status: 422 }
+    researchTopicMock.mockResolvedValue(failure)
+
+    const res = await POST(request('Malaysia palm oil industry'))
+
+    expect(res.status).toBe(422)
+    expect(await res.json()).toEqual({ error: 'engine text', reason: 'no_survivors' })
   })
 })

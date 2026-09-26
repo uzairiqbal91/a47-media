@@ -3174,6 +3174,8 @@ describe('ENG-335 — the recency window reaches the search and the row', () => 
     expect(result.error).not.toContain('widen_search')
     expect(result.error).toContain('2026-07-07') // still names the newest thing that exists
     expect(starts.filter((s) => s !== undefined)).not.toContain('2025-08-18')
+    // ENG-861 — the same finding, structured, for the Studio route to tell a PERSON.
+    expect(result.cappedWindow).toEqual({ days: 30, newestSourceDate: '2026-07-07T00:00:00.000Z' })
     vi.unstubAllGlobals()
   })
 
@@ -3218,6 +3220,8 @@ describe('ENG-335 — the recency window reaches the search and the row', () => 
     expect(result.error).toMatch(/no date limit at all|going back/)
     expect(result.error).toContain('2025-03-16')
     expect(call).toBeGreaterThan(1)
+    // ENG-861 — no ceiling was set, so the ladder was never capped: no "nothing in N days" finding.
+    expect(result.cappedWindow).toBeUndefined()
     vi.unstubAllGlobals()
   })
 })

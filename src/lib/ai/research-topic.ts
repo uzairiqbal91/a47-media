@@ -305,6 +305,12 @@ export type ResearchTopicResult =
      * this is the message's companion, nothing more.
      */
     stoppedEarly?: boolean
+    /**
+     * ENG-861 — set only on a `no_survivors` that the operator-window ceiling (ENG-848) ended: how
+     * many days back the search looked, and the newest coverage that exists anywhere. `error` is
+     * written for the agent; the Studio search route rewrites it for a person from these.
+     */
+    cappedWindow?: { days: number; newestSourceDate: string | null }
   }
 
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search'
@@ -2275,6 +2281,9 @@ export async function researchTopicToArticle(params: {
         // `windowOutcome`, not `searchResult.window`: it carries a disclosed guard lift (ENG-848).
         error: describeEmptyWindow(windowOutcome, topic),
         status: 422,
+        ...(cappedEmpty && windowOutcome.effectiveDays !== null
+          ? { cappedWindow: { days: windowOutcome.effectiveDays, newestSourceDate: windowOutcome.newestSourceDate } }
+          : {}),
       }
     }
   }
