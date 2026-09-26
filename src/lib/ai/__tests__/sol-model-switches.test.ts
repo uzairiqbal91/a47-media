@@ -1,5 +1,5 @@
 /**
- * ENG-848 round 2 — four jobs moved to GPT-6 Sol with thinking off, and the neighbours that did NOT.
+ * ENG-848 round 2 — three jobs moved to GPT-6 Sol with thinking off, and the neighbours that did NOT.
  *
  * Where a job can be reached cheaply it is read on the WIRE (real `callOpenRouter`, stubbed `fetch`),
  * for the reason `text-models-wiring.test.ts` gives: a dropped `model` or `reasoning` key only shows
@@ -54,16 +54,18 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('the four ENG-848 round-2 settings', () => {
+describe('the three ENG-848 round-2 settings', () => {
   it.each([
     ['research synthesis', RESEARCH_SYNTHESIS_SETTINGS],
     ['audio writer', AUDIO_WRITER_SETTINGS],
     ['video storyboard', VIDEO_STORYBOARD_SETTINGS],
-    ['chat assistant', CHAT_AGENT_SETTINGS],
   ])('%s is GPT-6 Sol with reasoning off — the arm Andre approved', (_label, settings) => {
     expect(settings).toEqual(SOL_NO_REASONING)
   })
 
+  it('the chat assistant is still Sonnet 4.5, no reasoning field, until the widen_search guard lands', () => {
+    expect(CHAT_AGENT_SETTINGS).toEqual({ model: 'anthropic/claude-sonnet-4.5' })
+  })
 
   it('the article writer is still GPT-5.6 Terra, and the shared default is still Sonnet 4.5', () => {
     expect(WRITER_TEXT_MODEL).toBe('openai/gpt-5.6-terra')

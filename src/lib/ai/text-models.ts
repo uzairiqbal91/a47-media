@@ -113,7 +113,7 @@ export interface TextModelSettings {
 }
 
 /*
- * ── ENG-848 round 2 — four more jobs moved to GPT-6 Sol, thinking off ──
+ * ── ENG-848 round 2 — three more jobs moved to GPT-6 Sol, thinking off ──
  *
  * Measured 26–27 Sept 2026 by replaying real production inputs through production's own functions
  * (staging code), with only the model changed, then read blind by Andre. Each setting is its own
@@ -184,40 +184,25 @@ export const VIDEO_STORYBOARD_SETTINGS: TextModelSettings = {
 /**
  * The chat assistant — `agent.chat` turns only, chosen in `src/lib/agent/execution-profile.ts`.
  * The morning routine (`agent.automation`) and scheduled runs (`agent.cron`) run through the SAME
- * loop and never read this: they keep the policy's model (Sonnet 4.5), because on the routine Sol
- * widened a search its brief forbade on 12 of 12 steps.
+ * loop and never read this: they keep the policy's model (Sonnet 4.5).
  *
- * Replayed on the first step of 8 real chat turns, two runs each, through production's own model
- * object and system prompt:
+ * ⏸ STILL SONNET 4.5 ON PURPOSE. Andre approved GPT-6 Sol here (ENG-848: first word 2.8 s → 1.4 s,
+ * tool arguments schema-valid 16 of 16, cold step $0.155 → $0.054, his blind review 1–1), but ruled
+ * "add a guard, then switch". Replayed on 8 real chat turns × 2, Sol with the understand-first ask
+ * rule asked 0 times — and then, on EVERY `research_topic` call (8 of 8), filled both optional fields
+ * it had no value for: a placeholder `from_library_article_id` ("none", ".", "unused") and a
+ * `widen_search` of "all"/"month" on a first search, which lifts the operator's date window. A
+ * prompt rule changed nothing (10 of 10), nor did `effort: 'low'` (11 of 11). The placeholder id is
+ * now neutralised in `research-topic.ts`; the switch waits for a server-side `widen_search` guard.
  *
- * | | Sonnet 4.5 | this |
- * |---|---|---|
- * | first word or tool call | 2.8 s | **1.4 s** |
- * | tool arguments that pass the tool's schema | 16 of 16 | 16 of 16 |
- * | cold step (prompt not yet cached) | $0.155 | $0.054 |
- * | Andre's blind review | | 1 win, 1 loss |
+ * Caching when it does switch: OpenAI caches the repeated prompt automatically through OpenRouter
+ * (21k of 21.6k tokens cached on warm steps), and `prompt-cache.ts` adds its Anthropic-only breakpoint
+ * for `anthropic/*` models only — nothing to configure.
  *
- * Switched only after two server-side fixes, because Sol fills optional research fields it has no
- * value for on EVERY call (a prompt rule and `effort: 'low'` changed nothing):
- *   - a placeholder `from_library_article_id` ("none", ".", "unused") — ignored unless uuid-shaped
- *     (`research-topic.ts`);
- *   - an unrequested `widen_search` on a first search — ignored unless the operator asked for older
- *     coverage or an earlier search this turn came back thin (`widen-guard.ts`), and recorded as a
- *     `research_widen_ignored` task event, so how often it fires can be counted.
- * The ask rule was rewritten for it too (Sol obeyed "always ask first" on 16 of 16 turns).
- *
- * Replayed again with both fixes in (same 8 turns × 2): questions asked 0 of 16; 10 research calls,
- * every one with a placeholder library id — 0 reached research; every one with an unrequested
- * `widen_search` — the guard ignored 10 of 10.
- *
- * Caching: OpenAI caches the repeated prompt automatically through OpenRouter (21k of 21.6k tokens
- * cached on warm steps); `prompt-cache.ts` adds its Anthropic-only breakpoint for `anthropic/*` only.
- *
- * To revert: `{ model: 'anthropic/claude-sonnet-4.5' }` — one line.
+ * To switch: `{ model: 'openai/gpt-6-sol', reasoning: NO_REASONING }`.
  */
 export const CHAT_AGENT_SETTINGS: TextModelSettings = {
-  model: 'openai/gpt-6-sol',
-  reasoning: NO_REASONING,
+  model: 'anthropic/claude-sonnet-4.5',
 }
 
 /**
@@ -290,7 +275,8 @@ export const PROMPT_ENHANCER_MODEL = SMALL_JOB_MODEL
  *
  * - **The morning routine and scheduled agent runs** (`agent.automation`, `agent.cron`) keep
  *   `anthropic/claude-sonnet-4.5`: on the routine GPT-6 Sol widened a search its brief forbade on 12
- *   of 12 steps (ENG-848). Only the chat assistant moved ({@link CHAT_AGENT_SETTINGS}).
+ *   of 12 steps (ENG-848). The chat assistant has its own constant, {@link CHAT_AGENT_SETTINGS},
+ *   and is also still on Sonnet until the widening guard lands.
  *   (ENG-571 kept chat on Sonnet too, as the fastest first word then measured; GPT-6 Sol, not
  *   available then, halved it.)
  * - **The red-line judge** keeps Sonnet 4.5. Every stronger reader refuses far more clean client
