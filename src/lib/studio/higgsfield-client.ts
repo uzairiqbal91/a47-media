@@ -205,8 +205,8 @@ export function parseStatusPayload(raw: Record<string, unknown>): HiggsfieldStat
   return { status, outputUrls, error, raw }
 }
 
-export async function getGenerationStatus(requestId: string): Promise<HiggsfieldStatusResult> {
-  const raw = await request<Record<string, unknown>>('GET', `/requests/${encodeURIComponent(requestId)}/status`)
+export async function getGenerationStatus(requestId: string, timeoutMs?: number): Promise<HiggsfieldStatusResult> {
+  const raw = await request<Record<string, unknown>>('GET', `/requests/${encodeURIComponent(requestId)}/status`, undefined, timeoutMs)
   return parseStatusPayload(raw)
 }
 

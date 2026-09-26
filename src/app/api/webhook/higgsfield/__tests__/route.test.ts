@@ -5,10 +5,21 @@ const mocks = vi.hoisted(() => ({
   createServiceClient: vi.fn(),
   finishJob: vi.fn(),
   drainQueue: vi.fn(),
-  after: vi.fn((fn: () => Promise<void>) => void fn()),
+  getGenerationStatus: vi.fn(),
+  // The completion after the response, collected so a test can wait for it (and see it throw).
+  afterWork: [] as Promise<void>[],
+  after: vi.fn(),
 }))
+mocks.after.mockImplementation((fn: () => Promise<void>) => {
+  mocks.afterWork.push(fn())
+})
+const settled = () => Promise.all(mocks.afterWork.splice(0))
 
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: mocks.createServiceClient }))
+vi.mock('@/lib/studio/higgsfield-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/studio/higgsfield-client')>()),
+  getGenerationStatus: mocks.getGenerationStatus,
+}))
 vi.mock('@/lib/studio/queue', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/studio/queue')>()),
   finishJob: mocks.finishJob,
@@ -22,10 +33,10 @@ vi.mock('next/server', async (importOriginal) => {
 const ROW = { id: '11111111-1111-1111-1111-111111111111', created_by: 'u1', kind: 'video', status: 'rendering', webhook_secret: 'sekrit', higgsfield_request_id: 'r1' as string | null }
 
 /** Reads return the row; an adoption (conditional update) applies to it when its status matches. */
-function service(row: typeof ROW | null, updates: Record<string, unknown>[] = []) {
+function service(row: typeof ROW | null, updates: Record<string, unknown>[] = [], readError: { message: string } | null = null) {
   return {
     from: () => ({
-      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: row }) }) }),
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: readError ? null : row, error: readError }) }) }),
       update: (patch: Record<string, unknown>) => {
         const where: Record<string, unknown> = {}
         const chain = {
@@ -61,7 +72,9 @@ describe('POST /api/webhook/higgsfield', () => {
     mocks.createServiceClient.mockReset()
     mocks.finishJob.mockReset().mockResolvedValue('saved')
     mocks.drainQueue.mockReset().mockResolvedValue({})
+    mocks.getGenerationStatus.mockReset().mockResolvedValue({ status: 'completed', outputUrls: ['https://cdn/v.mp4'], error: null })
     mocks.after.mockClear()
+    mocks.afterWork.length = 0
   })
 
   it('rejects a wrong per-job token with 401 and does no work', async () => {
@@ -72,17 +85,130 @@ describe('POST /api/webhook/higgsfield', () => {
     expect(mocks.finishJob).not.toHaveBeenCalled()
   })
 
-  it('answers 400 to a body it does not recognise, never a silent ack', async () => {
-    mocks.createServiceClient.mockResolvedValue(service(ROW))
+  it('asks Higgsfield to call again when an unread callback has no request id to ask about, never a final refusal', async () => {
+    mocks.createServiceClient.mockResolvedValue(service({ ...ROW, higgsfield_request_id: null }))
     const { POST } = await import('../route')
     const res = await POST(post(`?job=${ROW.id}&token=sekrit`, { hello: 'world' }))
-    expect(res.status).toBe(400)
+    expect(res.status).toBe(503)
+    expect(mocks.getGenerationStatus).not.toHaveBeenCalled()
+    expect(mocks.finishJob).not.toHaveBeenCalled()
+  })
+
+  it('asks Higgsfield to call again when the job cannot be read, rather than calling it a stranger', async () => {
+    mocks.createServiceClient.mockResolvedValue(service(ROW, [], { message: 'pooler timeout' }))
+    const { POST } = await import('../route')
+    const res = await POST(post(`?job=${ROW.id}&token=sekrit`, { status: 'completed', request_id: 'r1', payload: { video: { url: 'v' } } }))
+    expect(res.status).toBe(503)
+    expect(mocks.finishJob).not.toHaveBeenCalled()
+  })
+
+  it('never fails a paid render on a success that brought no file: it asks the status endpoint', async () => {
+    mocks.createServiceClient.mockResolvedValue(service(ROW))
+    const { POST } = await import('../route')
+    const res = await POST(post(`?job=${ROW.id}&token=sekrit`, { status: 'completed', request_id: 'r1', payload: null }))
+    await settled()
+    expect(res.status).toBe(200)
+    expect(mocks.getGenerationStatus).toHaveBeenCalledWith('r1', expect.any(Number))
+    expect(mocks.finishJob).toHaveBeenCalledWith(expect.anything(), ROW, expect.objectContaining({ status: 'completed', outputUrls: ['https://cdn/v.mp4'] }), 'webhook')
+    // …and if the status endpoint has no file either, Higgsfield is asked to call again.
+    mocks.finishJob.mockClear()
+    mocks.getGenerationStatus.mockResolvedValueOnce({ status: 'completed', outputUrls: [], error: null })
+    expect((await POST(post(`?job=${ROW.id}&token=sekrit`, { status: 'completed', request_id: 'r1', payload: null }))).status).toBe(503)
+    expect(mocks.finishJob).not.toHaveBeenCalled()
+  })
+
+  it('reads a body that is not JSON as news the job moved, and asks the status endpoint', async () => {
+    mocks.createServiceClient.mockResolvedValue(service(ROW))
+    const { POST } = await import('../route')
+    const garbled = new NextRequest(`https://a47media.com/api/webhook/higgsfield?job=${ROW.id}&token=sekrit`, { method: 'POST', body: 'not json' })
+    const res = await POST(garbled)
+    await settled()
+    expect(res.status).toBe(200)
+    expect(mocks.getGenerationStatus).toHaveBeenCalledWith('r1', expect.any(Number))
+  })
+
+  it('asks Higgsfield to call again on a status it does not know', async () => {
+    mocks.createServiceClient.mockResolvedValue(service(ROW))
+    mocks.getGenerationStatus.mockResolvedValueOnce({ status: 'processing', outputUrls: [], error: null })
+    const { POST } = await import('../route')
+    expect((await POST(post(`?job=${ROW.id}&token=sekrit`, { id: 'set-1', jobs: [] }))).status).toBe(503)
+    expect(mocks.finishJob).not.toHaveBeenCalled()
+  })
+
+  // The shape Kling Motion Control sent on staging (ENG-834).
+  const JOB_SET = { id: 'set-1', type: 'kling3_0_motion_control', created_at: '2026-09-26T00:15:05Z', jobs: [{ id: 'j1', status: 'completed' }] }
+
+  it('asks the status endpoint when a known job calls back in another shape, and finishes it (Motion Control)', async () => {
+    mocks.createServiceClient.mockResolvedValue(service(ROW))
+    const { POST } = await import('../route')
+    const res = await POST(post(`?job=${ROW.id}&token=sekrit`, JOB_SET))
+    await settled()
+    expect(res.status).toBe(200)
+    expect(mocks.getGenerationStatus).toHaveBeenCalledWith('r1', expect.any(Number))
+    expect(mocks.finishJob).toHaveBeenCalledWith(expect.anything(), ROW, expect.objectContaining({ status: 'completed', outputUrls: ['https://cdn/v.mp4'] }), 'webhook')
+    expect(mocks.drainQueue).toHaveBeenCalledTimes(1)
+  })
+
+  it('adopts an unconfirmed job that calls back in another shape, when its request id is known', async () => {
+    const updates: Record<string, unknown>[] = []
+    mocks.createServiceClient.mockResolvedValue(service({ ...ROW, status: 'unconfirmed' }, updates))
+    const { POST } = await import('../route')
+    const res = await POST(post(`?job=${ROW.id}&token=sekrit`, JOB_SET))
+    await settled()
+    expect(res.status).toBe(200)
+    expect(updates).toEqual([expect.objectContaining({ status: 'rendering' })])
+    expect(mocks.finishJob).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ status: 'rendering' }), expect.objectContaining({ status: 'completed' }), 'webhook')
+  })
+
+  it('ignores another-shape callbacks for a job already finished, without a false error', async () => {
+    mocks.createServiceClient.mockResolvedValue(service({ ...ROW, status: 'ready' }))
+    const { POST } = await import('../route')
+    const res = await POST(post(`?job=${ROW.id}&token=sekrit`, JOB_SET))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ ignored: true })
+    expect(mocks.getGenerationStatus).not.toHaveBeenCalled()
+    // Also when the finished row never learnt its request id: never an "adopt by hand" error.
+    mocks.createServiceClient.mockResolvedValue(service({ ...ROW, status: 'failed', higgsfield_request_id: null }))
+    expect((await POST(post(`?job=${ROW.id}&token=sekrit`, JOB_SET))).status).toBe(200)
+  })
+
+  it('asks Higgsfield to call again (503) when the status lookup fails or is not finished yet', async () => {
+    mocks.createServiceClient.mockResolvedValue(service(ROW))
+    const { POST } = await import('../route')
+    mocks.getGenerationStatus.mockRejectedValueOnce(new Error('timeout'))
+    expect((await POST(post(`?job=${ROW.id}&token=sekrit`, JOB_SET))).status).toBe(503)
+    mocks.getGenerationStatus.mockResolvedValueOnce({ status: 'in_progress', outputUrls: [], error: null })
+    expect((await POST(post(`?job=${ROW.id}&token=sekrit`, JOB_SET))).status).toBe(503)
+    await settled()
+    expect(mocks.finishJob).not.toHaveBeenCalled()
+  })
+
+  it('drains the queue only when a job finished', async () => {
+    mocks.createServiceClient.mockResolvedValue(service(ROW))
+    mocks.finishJob.mockResolvedValue('skipped')
+    const { POST } = await import('../route')
+    await POST(post(`?job=${ROW.id}&token=sekrit`, JOB_SET))
+    await settled()
+    expect(mocks.finishJob).toHaveBeenCalled()
+    expect(mocks.drainQueue).not.toHaveBeenCalled()
+  })
+
+  it('checks the token before reading the body at all', async () => {
+    mocks.createServiceClient.mockResolvedValue(service(ROW))
+    const { POST } = await import('../route')
+    expect((await POST(post(`?job=${ROW.id}&token=wrong`, JOB_SET))).status).toBe(401)
+    const garbled = new NextRequest(`https://a47media.com/api/webhook/higgsfield?job=${ROW.id}&token=wrong`, { method: 'POST', body: 'not json' })
+    expect((await POST(garbled)).status).toBe(401)
+    // A token of the right length in characters but not in bytes is refused, not a crash.
+    expect((await POST(post(`?job=${ROW.id}&token=sekri${encodeURIComponent('é')}`, JOB_SET))).status).toBe(401)
+    expect(mocks.getGenerationStatus).not.toHaveBeenCalled()
   })
 
   it('acks a terminal callback at once and finishes the job after the response', async () => {
     mocks.createServiceClient.mockResolvedValue(service(ROW))
     const { POST } = await import('../route')
     const res = await POST(post(`?job=${ROW.id}&token=sekrit`, { status: 'completed', request_id: 'r1', error: null, payload: { video: { url: 'https://cdn/v.mp4' } } }))
+    await settled()
     expect(res.status).toBe(200)
     expect(mocks.after).toHaveBeenCalledTimes(1)
     expect(mocks.finishJob).toHaveBeenCalledWith(expect.anything(), ROW, expect.objectContaining({ status: 'completed', outputUrls: ['https://cdn/v.mp4'] }), 'webhook')
@@ -94,6 +220,7 @@ describe('POST /api/webhook/higgsfield', () => {
     mocks.createServiceClient.mockResolvedValue(service(unconfirmed, updates))
     const { POST } = await import('../route')
     const res = await POST(post(`?job=${ROW.id}&token=sekrit`, { status: 'completed', request_id: 'r9', payload: { video: { url: 'https://cdn/v.mp4' } } }))
+    await settled()
     expect(res.status).toBe(200)
     expect(updates).toEqual([expect.objectContaining({ status: 'rendering', higgsfield_request_id: 'r9', error_message: null })])
     expect(mocks.finishJob).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: ROW.id, status: 'rendering' }), expect.objectContaining({ status: 'completed' }), 'webhook')
@@ -107,12 +234,13 @@ describe('POST /api/webhook/higgsfield', () => {
     expect(mocks.finishJob).not.toHaveBeenCalled()
   })
 
-  it('ignores a callback for a request id the row does not carry', async () => {
+  it('never finishes a job from another request’s result: it asks about the row’s own request', async () => {
     mocks.createServiceClient.mockResolvedValue(service(ROW))
     const { POST } = await import('../route')
-    const res = await POST(post(`?job=${ROW.id}&token=sekrit`, { status: 'completed', request_id: 'other', payload: {} }))
+    const res = await POST(post(`?job=${ROW.id}&token=sekrit`, { status: 'completed', request_id: 'other', payload: { video: { url: 'https://cdn/other.mp4' } } }))
+    await settled()
     expect(res.status).toBe(200)
-    expect(await res.json()).toMatchObject({ ignored: true })
-    expect(mocks.finishJob).not.toHaveBeenCalled()
+    expect(mocks.getGenerationStatus).toHaveBeenCalledWith('r1', expect.any(Number))
+    expect(mocks.finishJob).toHaveBeenCalledWith(expect.anything(), ROW, expect.objectContaining({ outputUrls: ['https://cdn/v.mp4'] }), 'webhook')
   })
 })
