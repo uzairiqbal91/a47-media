@@ -219,9 +219,12 @@ export function renderVideoCapabilities(): string {
 export function renderVideoCosts(): string {
   const rate720 = calculateVideoCreditCost('', 1, '720p')
   const rate1080 = calculateVideoCreditCost('', 1, '1080p')
+  const rate4kSeedance = calculateVideoCreditCost('seedance-2-0', 1, '4k')
+  const rate4kKling = calculateVideoCreditCost('kling-3-0', 1, '4k')
   const example = calculateVideoCreditCost('', 5, '720p')
   return [
     `- AI Video: ${rate720} credit per second at 720p, ${rate1080} credits per second at 1080p`,
+    `  4K: ${rate4kSeedance} credits per second on Seedance 2.0, ${rate4kKling} on Kling 3.0/Omni`,
     `  (a 5-second 720p clip costs ${example} credits)`,
   ].join('\n')
 }

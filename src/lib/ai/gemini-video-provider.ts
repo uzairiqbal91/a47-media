@@ -13,8 +13,10 @@
  * the proven probe in scripts/test-gemini-omni.mjs.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
 import { downloadAndUploadVideo, type StorageProvider } from '@/lib/storage/upload-video'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
+import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 
 const BASE = 'https://generativelanguage.googleapis.com/v1beta'
 const HOST = 'https://generativelanguage.googleapis.com' // Files API lives at the ROOT, not under /v1beta
@@ -49,7 +51,7 @@ type InputPart =
 
 /** Fetch a user's Supabase image and inline it as a base64 part (server-side; never exposes the URL to Google's client). */
 async function imagePartFromUrl(url: string, deadline: number): Promise<Extract<InputPart, { type: 'image' }>> {
-  const res = await fetch(url, { signal: budgetedSignal(deadline, 30_000) })
+  const res = await fetch(await studioUrlForVendorFetch(url), { signal: budgetedSignal(deadline, 30_000) })
   if (!res.ok) throw new Error(`Failed to fetch input image (HTTP ${res.status})`)
   const mime = res.headers.get('content-type') || 'image/jpeg'
   const buf = Buffer.from(await res.arrayBuffer())
@@ -107,7 +109,7 @@ export function outputVideoSeconds(data: Record<string, unknown>): number | unde
  * Server-side only — the user's video never reaches Google from the browser.
  */
 async function uploadVideoToGeminiFiles(url: string, key: string, deadline: number): Promise<string> {
-  const src = await fetch(url, { signal: budgetedSignal(deadline, 60_000) })
+  const src = await fetch(await studioUrlForVendorFetch(url), { signal: budgetedSignal(deadline, 60_000) })
   if (!src.ok) throw new Error(`Failed to fetch edit video (HTTP ${src.status})`)
   const mime = src.headers.get('content-type') || 'video/mp4'
   const bytes = Buffer.from(await src.arrayBuffer())
@@ -170,6 +172,7 @@ export async function generateGeminiVideo(
     editVideoUrl?: string    // edit — the user's uploaded clip to transform (Files API)
   },
 ): Promise<{ videoUrl: string; storagePath: string; storageProvider: StorageProvider; outputSeconds?: number }> {
+  assertLiveVendorCallsAllowed('gemini')
   const key = process.env.GEMINI_API_KEY
   if (!key) throw new Error('GEMINI_API_KEY is not configured')
 

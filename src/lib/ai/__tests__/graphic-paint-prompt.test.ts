@@ -86,3 +86,20 @@ describe('buildGraphicPaintPrompt', () => {
     expect(prompt).toContain('NO CONTENT REFERENCE IS AVAILABLE')
   })
 })
+
+describe('ENG-803 — a stamped logo on a Graphic', () => {
+  const brief = { headline: 'A title', elements: [], visual_direction: 'A calm poster', wordless: false } as never
+  it('tells the painter to leave the chosen corner clear when the logo is stamped', () => {
+    const prompt = buildGraphicPaintPrompt({
+      ...base,
+      brief,
+      manifest: { ...manifest, logoStamped: true, entries: manifest.entries.filter((entry) => entry.role !== 'logo') },
+      logoPlacement: { position: 'top-center', size: 'medium' },
+    })
+    expect(prompt).toContain('LOGO AREA — HARD CONSTRAINT')
+    expect(prompt).toContain('top centre')
+  })
+  it('says nothing about it otherwise', () => {
+    expect(buildGraphicPaintPrompt({ ...base, brief })).not.toContain('LOGO AREA')
+  })
+})

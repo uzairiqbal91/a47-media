@@ -50,6 +50,14 @@ vi.mock('@/lib/content/eval/carousel-ocr-worker', () => ({
   }),
 }))
 
+// ENG-803 — the workspace logo is downloaded to be stamped. Unstubbed it would reach the network;
+// the default answers "no logo", which is what every older case (no brand mark) expects anyway.
+const downloadLogoMock = vi.fn(async (_url: string): Promise<{ base64: string; mimeType: string } | null> => null)
+vi.mock('@/lib/net/safe-fetch', async (original) => ({
+  ...(await original<typeof import('@/lib/net/safe-fetch')>()),
+  downloadImageAsBase64: (url: string) => downloadLogoMock(url),
+}))
+
 import {
   materializeResolvedContentReferences,
   renderAiReferenceCarouselForRun,
@@ -570,6 +578,53 @@ describe('ENG-454 — a failed slide keeps its position', () => {
     expect(urls.some((url) => url === '')).toBe(false)
     urls.forEach((url, index) => expect(url).toContain(`slide-${index + 1}.png`))
   })
+
+  // ENG-806 — the render's own clock, per slide and for the whole variant: `updated_at` keeps
+  // moving after the render (selection, edits), so it cannot say how long a render took.
+  it('ENG-806 — records where each slide\'s time went, the ladder\'s rungs, and the render\'s start, finish and phases', async () => {
+    const { serviceClient } = harness([3])
+    const onePixelPng = Buffer.from(ONE_PIXEL_PNG.split(',')[1], 'base64')
+    generateImageMock.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      return {
+        bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [],
+        timings: { referencesMs: 12, rungs: [{ model: 'gpt-image-2', ms: 40, outcome: 'painted' }] },
+      }
+    })
+
+    await renderAiReferenceCarouselForRun({
+      runId: 'run-454', serviceClient, expectedWorkspaceId: 'ws-454', referenceMode: 'raw',
+    })
+
+    const metadata = completeVariantMock.mock.calls.at(-1)![0].renderMetadata as {
+      timings: { total_ms: number; painting_ms: number }
+      slides: Array<Record<string, unknown>>
+    }
+    expect(metadata.timings).toMatchObject({
+      started_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+      finished_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+      total_ms: expect.any(Number),
+      context_load_ms: expect.any(Number),
+      setup_ms: expect.any(Number),
+      painting_ms: expect.any(Number),
+    })
+    expect(metadata.timings.painting_ms).toBeGreaterThanOrEqual(5)
+    expect(metadata.timings.total_ms).toBeGreaterThanOrEqual(metadata.timings.painting_ms)
+
+    // A slide that shipped: every step it ran has a time, and the ladder's rungs ride along.
+    const shipped = metadata.slides[0]
+    expect(shipped.timing_ms).toEqual({
+      wait: expect.any(Number), paint: expect.any(Number), normalize: expect.any(Number),
+      upload: expect.any(Number), rescue: null, total: expect.any(Number),
+    })
+    const shippedTiming = shipped.timing_ms as { paint: number; total: number }
+    expect(shippedTiming.paint).toBeGreaterThanOrEqual(5)
+    expect(shippedTiming.total).toBeGreaterThanOrEqual(shippedTiming.paint)
+    expect(shipped.ladder_timing).toEqual({ references_ms: 12, rungs: [{ model: 'gpt-image-2', ms: 40, outcome: 'painted' }] })
+
+    // A slide whose upload failed after painting went to the template: its rescue is timed too.
+    expect(metadata.slides[2].timing_ms).toMatchObject({ paint: expect.any(Number), upload: expect.any(Number), rescue: expect.any(Number) })
+  })
 })
 
 /**
@@ -1040,5 +1095,72 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
     const [slide] = slideMeta()
     expect(slide.model).toBe('gpt-image-2')
     expect(slide.text_geometry).toMatchObject({ status: 'inside_safe_area', words: 1, brand_words: 1 })
+  })
+})
+
+describe('ENG-803 — the logo the brand placed is stamped on the painted slide', () => {
+  async function run(logoPlacement: unknown, logoAvailable = true) {
+    const red = await sharp({ create: { width: 200, height: 200, channels: 4, background: '#ff0000' } }).png().toBuffer()
+    downloadLogoMock.mockImplementation(async () => (logoAvailable ? { base64: red.toString('base64'), mimeType: 'image/png' } : null))
+    const white = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#ffffff' } }).png().toBuffer()
+    loadContextMock.mockResolvedValue({
+      input: {
+        runId: 'run-803', contentOutputId: 'output-803', width: 1080, height: 1350,
+        theme: {
+          background: '#000', surface: '#111', foreground: '#fff', muted: '#888', accent: '#0a8',
+          headingFont: 'Inter', bodyFont: 'Inter', brandName: 'Example',
+          brandMarkUrl: 'https://storage.example/logo.png', logoPlacement,
+        },
+        styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+        slides: [{ position: 1, kind: 'cover', headline: 'Headline', body: 'Body.', asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' } }],
+      } as unknown as CarouselRenderInput,
+      styleReferenceAssetIds: [], subjectRequirements: [], semanticAssignments: [],
+      imageMatch: { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] },
+    })
+    createVariantMock.mockResolvedValue({ id: 'variant-803', status: 'rendering' })
+    completeVariantMock.mockImplementation(async (p: { status: string; imageUrls: string[] }) => ({ id: 'variant-803', status: p.status, imageUrls: p.imageUrls }))
+    generateImageMock.mockResolvedValue({ bytes: white, model: 'seedream', fellBackFrom: [], referenceTrace: [] })
+    const uploads = new Map<string, Buffer>()
+    const storageApi = {
+      upload: vi.fn(async (path: string, body: Buffer) => { uploads.set(path, body); return { error: null } }),
+      getPublicUrl: vi.fn((path: string) => ({ data: { publicUrl: `https://storage.example/${path}` } })),
+      createSignedUrl: vi.fn(),
+    }
+    await renderAiReferenceCarouselForRun({
+      runId: 'run-803', serviceClient: { storage: { from: () => storageApi } } as unknown as SupabaseClient,
+      expectedWorkspaceId: 'ws-803', referenceMode: 'raw', imageModel: 'seedream',
+    })
+    const slidePng = [...uploads.entries()].find(([path]) => path.endsWith('slide-1.png'))![1]
+    const raw = await sharp(slidePng).raw().toBuffer({ resolveWithObject: true })
+    const isRed = (x: number, y: number) => {
+      const i = (y * raw.info.width + x) * raw.info.channels
+      return raw.data[i] > 200 && raw.data[i + 1] < 80
+    }
+    const slide = (completeVariantMock.mock.calls.at(-1)![0].renderMetadata as { slides: Array<Record<string, unknown>> }).slides[0]
+    const refs = (generateImageMock.mock.calls.at(-1)![0] as { referenceLabels: string[] }).referenceLabels
+    return { isRed, slide, refs }
+  }
+
+  it('stamps the real logo in the chosen corner and never sends it to the painter', async () => {
+    const { isRed, slide, refs } = await run({ position: 'bottom-left', size: 'small' })
+    // Small bottom-left box on 1080x1350: x 43–151, y 1188–1296; the square logo hugs the left.
+    expect(isRed(60, 1270)).toBe(true)
+    // Nothing in the old top-right default spot.
+    expect(isRed(1000, 100)).toBe(false)
+    expect(refs).not.toContain('logo')
+    expect(slide.reason_codes).toContain('workspace_logo_stamped')
+    expect(slide.reason_codes).not.toContain('workspace_logo_missing')
+  })
+
+  it('without a setting nothing is stamped and the LOGO reference goes to the painter, as before', async () => {
+    const { isRed, refs } = await run(null)
+    expect(isRed(60, 1270)).toBe(false)
+    expect(refs).toContain('logo')
+  })
+
+  it('a logo that cannot be fetched ships the slide unstamped and says so', async () => {
+    const { isRed, slide } = await run({ position: 'bottom-left', size: 'small' }, false)
+    expect(isRed(60, 1270)).toBe(false)
+    expect(slide.reason_codes).toContain('workspace_logo_stamp_failed')
   })
 })

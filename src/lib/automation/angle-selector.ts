@@ -1,65 +1,51 @@
 /**
- * AI-driven angle selection for automation runs.
- * Uses a lightweight AI call to pick the best angle aligned with the House Lens.
+ * Angle selection for automation runs.
+ *
+ * The angle generator (`GENERATE_ANGLES`) already reads the full House Lens and brand context,
+ * scores each angle's `lens_alignment` and marks one `is_recommended`. A second model call that
+ * re-read the lens to pick again agreed with that recommendation on 97% of 1,614 production runs
+ * (30 days to 2026-09-25) at ~5,200 prompt tokens a call, and 3 in 4 of its answers hit the token
+ * cap (ENG-795). So the pick is read from the generator's own judgement, with no model call.
  */
 
-import { callOpenRouter, parseAIResponse } from '@/lib/ai'
-import { lensPromptWithoutConstraints } from '@/lib/lens/writer-constraints'
+const ALIGNMENT_RANK: Record<string, number> = { strong: 3, moderate: 2, weak: 1 }
+const ENGAGEMENT_RANK: Record<string, number> = { high: 3, medium: 2, low: 1 }
+
+type AngleLike = {
+  is_recommended?: unknown
+  lens_alignment?: { score?: unknown }
+  engagement_potential?: { level?: unknown }
+}
+
+function rank(table: Record<string, number>, value: unknown): number {
+  return typeof value === 'string' ? table[value.toLowerCase()] ?? 0 : 0
+}
 
 /**
- * Ask AI to select the best angle from a generated angle menu
- * based on alignment with the user's House Lens.
- * Returns the zero-based index of the selected angle.
+ * Returns the zero-based index of the angle to write: the generator's recommended angle, else the
+ * one it scored best for lens alignment (engagement breaks ties, then menu order).
  */
-export async function selectBestAngle(
-  anglesContent: any,
-  lensMarkdown: string
-): Promise<number> {
-  const angleMenu = anglesContent.angle_menu || anglesContent
-  const angleCount = Array.isArray(angleMenu) ? angleMenu.length : 0
+export function selectBestAngle(anglesContent: any): number {
+  const angleMenu = anglesContent?.angle_menu || anglesContent
+  const angles: AngleLike[] = Array.isArray(angleMenu) ? angleMenu : []
 
-  if (angleCount === 0) {
+  if (angles.length === 0) {
     throw new Error('No angles available to select from')
   }
 
-  // If only one angle, select it
-  if (angleCount === 1) {
-    return 0
-  }
+  const recommended = angles.findIndex((angle) => angle?.is_recommended === true)
+  if (recommended >= 0) return recommended
 
-  const systemPrompt = `You are an editorial AI that selects story angles based on brand voice alignment. You will be given a set of angles and a creator lens (brand voice document). Select the angle that BEST aligns with the lens's voice, audience, and editorial perspective.
-
-Respond with ONLY a JSON object in this format: {"selected_index": <number>}
-The index is zero-based.`
-
-  const userPrompt = `
-Creator Lens:
-${lensPromptWithoutConstraints(lensMarkdown)}
-
-Available Angles:
-${JSON.stringify(angleMenu, null, 2)}
-
-Select the angle (by zero-based index) that best aligns with the creator lens above.
-`.trim()
-
-  const response = await callOpenRouter(systemPrompt, userPrompt, {
-    temperature: 0.3,
-    maxTokens: 128,
-    responseFormat: { type: 'json_object' },
-    tag: 'automation.angle-select',
+  let best = 0
+  let bestScore = -1
+  angles.forEach((angle, index) => {
+    const score =
+      rank(ALIGNMENT_RANK, angle?.lens_alignment?.score) * 10 +
+      rank(ENGAGEMENT_RANK, angle?.engagement_potential?.level)
+    if (score > bestScore) {
+      best = index
+      bestScore = score
+    }
   })
-
-  const parsed = parseAIResponse(response)
-  if (!parsed) {
-    console.warn('[AngleSelector] Failed to parse AI response — defaulting to 0')
-    return 0
-  }
-
-  const index = parsed.selected_index
-  if (typeof index !== 'number' || index < 0 || index >= angleCount) {
-    console.warn('[AngleSelector] Invalid index from AI:', index, '— defaulting to 0')
-    return 0
-  }
-
-  return index
+  return best
 }

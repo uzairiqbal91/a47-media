@@ -1,0 +1,219 @@
+import { after, NextRequest, NextResponse } from 'next/server'
+import {
+  reviewDecisionInputSchema,
+  reviewDecisionResponseSchema,
+  reviewReadResponseSchema,
+} from '@/lib/api/v1/review-publish-schemas'
+import {
+  forbiddenResponse,
+  notFoundResponse,
+  serverErrorResponse,
+} from '@/lib/api/v1/machine-auth'
+import {
+  actorFailure,
+  invalidRequest,
+  jsonOut,
+  openV1Actor,
+  readJsonBody,
+  type ServiceClient,
+} from '@/lib/api/v1/v1-actor'
+import {
+  carouselQaHasHardBlocker,
+  carouselRequiresQaEvidence,
+  readCarouselQaFromCarouselCopy,
+} from '@/lib/content/carousel-qa-snapshot'
+import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
+import { recordRejectionLearning } from '@/lib/learning/record-rejection'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+
+const COMPLIANCE_REQUIRED = { error: 'compliance_gate_required' as const }
+
+type OutputRow = {
+  id: string
+  review_status: string | null
+  client_workspace_id: string | null
+  content: unknown
+  carousel_copy: unknown
+}
+
+/**
+ * Bearer twin of `POST /api/content-feed/:id/review`.
+ * Unregulated pieces write server-owned `review_status`. Regulated pieces are
+ * refused here; their decision is the compliance gate.
+ */
+export async function handleV1ReviewRead(req: NextRequest, contentOutputId: string): Promise<NextResponse> {
+  const opened = await openV1Actor(req, {
+    route: '/api/v1/content/[id]/review',
+    resourceId: contentOutputId,
+    resourceField: 'content_output_id',
+  })
+  if (!opened.ok) return opened.response
+
+  try {
+    const row = await loadOutput(opened.supabase, contentOutputId)
+    if (!row) {
+      opened.log(404)
+      return notFoundResponse()
+    }
+    if (!row.client_workspace_id) {
+      opened.log(403)
+      return forbiddenResponse()
+    }
+    const actor = await resolveWorkspaceActor(row.client_workspace_id, opened.actorId, opened.supabase)
+    if (!actor.ok) {
+      const response = actorFailure(actor)
+      opened.log(response.status)
+      return response
+    }
+    const regulated = await isRegulatedWorkspace(opened.supabase, row.client_workspace_id)
+    const piece = await loadPiece(opened.supabase, contentOutputId)
+    opened.log(200)
+    return jsonOut(reviewReadResponseSchema, {
+      role: 'read',
+      content_output_id: row.id,
+      review_status: row.review_status,
+      regulated,
+      decision_path: regulated ? 'compliance' : 'content_feed',
+      compliance_piece: piece,
+    })
+  } catch (err) {
+    console.error('[api/v1] review read failed', err)
+    opened.log(500)
+    return serverErrorResponse()
+  }
+}
+
+export async function handleV1ReviewDecision(req: NextRequest, contentOutputId: string): Promise<NextResponse> {
+  const opened = await openV1Actor(req, {
+    route: '/api/v1/content/[id]/review',
+    resourceId: contentOutputId,
+    resourceField: 'content_output_id',
+  })
+  if (!opened.ok) return opened.response
+
+  const parsed = reviewDecisionInputSchema.safeParse(await readJsonBody(req))
+  if (!parsed.success) {
+    opened.log(400)
+    return invalidRequest()
+  }
+  if (parsed.data.action === 'reject' && !parsed.data.rejection_reason) {
+    opened.log(400)
+    return invalidRequest()
+  }
+
+  try {
+    const row = await loadOutput(opened.supabase, contentOutputId)
+    if (!row) {
+      opened.log(404)
+      return notFoundResponse()
+    }
+    if (!row.client_workspace_id) {
+      opened.log(403)
+      return forbiddenResponse()
+    }
+    const actor = await resolveWorkspaceActor(row.client_workspace_id, opened.actorId, opened.supabase)
+    if (!actor.ok) {
+      const response = actorFailure(actor)
+      opened.log(response.status)
+      return response
+    }
+    if (await isRegulatedWorkspace(opened.supabase, row.client_workspace_id)) {
+      opened.log(403)
+      return NextResponse.json(COMPLIANCE_REQUIRED, { status: 403 })
+    }
+
+    if (parsed.data.action === 'approve' && carouselRequiresQaEvidence(row.carousel_copy)) {
+      const qa = readCarouselQaFromCarouselCopy(row.carousel_copy)
+      if (!qa) {
+        opened.log(422)
+        return NextResponse.json({ error: 'carousel_qa_required' }, { status: 422 })
+      }
+      if (carouselQaHasHardBlocker(qa)) {
+        opened.log(422)
+        return NextResponse.json({ error: 'carousel_qa_blocked' }, { status: 422 })
+      }
+    }
+
+    const updates: Record<string, unknown> = {
+      review_status: parsed.data.action === 'approve' ? 'approved' : 'rejected',
+      reviewed_by: opened.actorId,
+      reviewed_at: new Date().toISOString(),
+    }
+    if (parsed.data.action === 'reject') updates.rejection_reason = parsed.data.rejection_reason
+
+    const { data: updated, error } = await opened.supabase
+      .from('content_outputs')
+      .update(updates)
+      .eq('id', contentOutputId)
+      .select('id, review_status')
+      .single()
+
+    if (error || !updated) {
+      console.error('[api/v1] review update failed', error)
+      opened.log(500)
+      return serverErrorResponse()
+    }
+
+    if (parsed.data.action === 'reject' && parsed.data.rejection_reason) {
+      const workspaceId = row.client_workspace_id
+      const reason = parsed.data.rejection_reason
+      const content = row.content
+      const actorId = opened.actorId
+      const client = opened.supabase
+      after(() =>
+        recordRejectionLearning({
+          client,
+          workspaceId,
+          contentOutputId,
+          createdBy: actorId,
+          rejectionReason: reason,
+          content,
+        }),
+      )
+    }
+
+    const reviewStatus = typeof updated.review_status === 'string' ? updated.review_status : null
+    opened.log(200)
+    return jsonOut(reviewDecisionResponseSchema, {
+      role: 'propose',
+      content_output_id: contentOutputId,
+      action: parsed.data.action,
+      review_status: reviewStatus,
+    })
+  } catch (err) {
+    console.error('[api/v1] review decision failed', err)
+    opened.log(500)
+    return serverErrorResponse()
+  }
+}
+
+async function loadOutput(supabase: ServiceClient, id: string): Promise<OutputRow | null> {
+  const { data, error } = await supabase
+    .from('content_outputs')
+    .select('id, review_status, client_workspace_id, content, carousel_copy')
+    .eq('id', id)
+    .maybeSingle()
+  if (error) throw error
+  if (!data?.id) return null
+  return {
+    id: String(data.id),
+    review_status: typeof data.review_status === 'string' ? data.review_status : null,
+    client_workspace_id: typeof data.client_workspace_id === 'string' ? data.client_workspace_id : null,
+    content: data.content,
+    carousel_copy: data.carousel_copy,
+  }
+}
+
+async function loadPiece(
+  supabase: ServiceClient,
+  contentOutputId: string,
+): Promise<{ id: string; status: string } | null> {
+  const { data, error } = await supabase
+    .from('compliance_pieces')
+    .select('id, status')
+    .eq('content_output_id', contentOutputId)
+    .maybeSingle()
+  if (error) throw error
+  if (!data?.id || typeof data.status !== 'string') return null
+  return { id: String(data.id), status: data.status }
+}

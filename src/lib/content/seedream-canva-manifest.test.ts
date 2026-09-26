@@ -2,13 +2,20 @@ import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 import {
   buildSeedreamCanvaManifest,
+  buildSeedreamShadeLayer,
   fitLayerToBox,
+  findSeedreamAccentShapes,
+  fitSeedreamCanvaFonts,
   inkBands,
   measureSeedreamTextLayer,
   parseSeedreamLayerAssetSrc,
   seedreamLayerAssetSrc,
   snapColor,
+  splitSeedreamShapeLayer,
+  type SeedreamTextGeometry,
 } from './seedream-canva-manifest'
+import { seedreamCanvaFontHeights, seedreamCanvaTextWidthPx } from './seedream-canva-fonts'
+import type { SeedreamTextLayerSpec } from './carousel-seedream-canva-vision'
 
 /** A transparent layer with solid rectangles standing in for lines of lettering. */
 function layer(width: number, height: number, rects: Array<{ x: number; y: number; w: number; h: number; rgb: [number, number, number] }>) {
@@ -62,11 +69,181 @@ describe('measureSeedreamTextLayer', () => {
     expect(geometry.palette).toEqual(expect.arrayContaining(['#ffffff', '#c82828']))
   })
 
+  it('leaves out ink the model did not point at, so a graphic in the layer stops the reading', () => {
+    const width = 400
+    const height = 200
+    const rgba = layer(width, height, [
+      { x: 0, y: 10, w: 300, h: 40, rgb: [255, 255, 255] },
+      // A tall bar beside the words, in the same cut-out: it runs through the line of ink, so the
+      // lettering measures as tall as the bar.
+      { x: 380, y: 10, w: 20, h: 120, rgb: [255, 255, 255] },
+    ])
+    const measured = { rgba, width, height, box: [100, 200, 500, 400] as [number, number, number, number], canvas: { width: 1080, height: 1350 }, lines: ['HELLO'], align: 'left' as const }
+    const withGraphic = measureSeedreamTextLayer(measured)!
+    // The bar is read as part of the line: the lettering measures wider than it is.
+    expect(withGraphic.fontLines![0].inkWidthPx).toBeGreaterThan(380)
+    const pointed = measureSeedreamTextLayer({ ...measured, inkBox: [100, 208, 402, 252] })!
+    expect(pointed.fontLines![0].inkWidthPx).toBeCloseTo(300, 0)
+    expect(pointed.fontSizePx).toBeCloseTo(55.6, 1)
+  })
+
+  it('reads the whole layer when the model points somewhere the ink is not', () => {
+    const width = 400
+    const height = 80
+    const rgba = layer(width, height, [{ x: 20, y: 12, w: 320, h: 44, rgb: [255, 255, 255] }])
+    const geometry = measureSeedreamTextLayer({
+      rgba, width, height,
+      box: [100, 200, 500, 280],
+      // Nowhere near the words: keeping it would leave nothing to measure.
+      inkBox: [900, 1200, 1000, 1300],
+      canvas: { width: 1080, height: 1350 },
+      lines: ['What'],
+      align: 'left',
+    })!
+    expect(geometry.box.y * 1350).toBeCloseTo(200 + 12 - geometry.fontSizePx * 0.04, 0)
+  })
+
+  it('uses a tight single-line box that follows the ink band, not a multi-line text frame', () => {
+    const width = 400
+    const height = 80
+    const rgba = layer(width, height, [{ x: 20, y: 12, w: 320, h: 44, rgb: [255, 255, 255] }])
+    const geometry = measureSeedreamTextLayer({
+      rgba, width, height,
+      box: [100, 200, 500, 280],
+      canvas: { width: 1080, height: 1350 },
+      lines: ['What'],
+      align: 'left',
+    })!
+    expect(geometry.box.height * 1350).toBeLessThan(120)
+    expect(geometry.box.y * 1350).toBeCloseTo(200 + 12 - geometry.fontSizePx * 0.04, 0)
+  })
+
+  it('measures a lowercase line from its top to its baseline, not to the tails below it', () => {
+    const width = 320
+    const height = 70
+    const rgba = layer(width, height, [
+      { x: 0, y: 10, w: 300, h: 40, rgb: [255, 255, 255] },
+      // A descender: a narrow tail under the baseline.
+      { x: 20, y: 50, w: 12, h: 14, rgb: [255, 255, 255] },
+    ])
+    const geometry = measureSeedreamTextLayer({
+      rgba, width, height,
+      box: [0, 0, 320, 70],
+      canvas: { width: 1080, height: 1350 },
+      lines: ['held a gym'],
+      align: 'left',
+    })!
+    expect(geometry.fontLines).toEqual([{ text: 'held a gym', inkWidthPx: 300, sizePx: expect.any(Number), ascentPx: 40 }])
+  })
+
   it('returns null for an empty layer', () => {
     expect(measureSeedreamTextLayer({
       rgba: new Uint8Array(40 * 40 * 4), width: 40, height: 40,
       box: [0, 0, 40, 40], canvas: { width: 1080, height: 1350 }, lines: ['x'], align: 'left',
     })).toBeNull()
+  })
+})
+
+describe('splitSeedreamShapeLayer', () => {
+  const red: [number, number, number] = [200, 60, 50]
+  const white: [number, number, number] = [255, 255, 255]
+
+  it('separates a flat date badge into its box and the letters on it', () => {
+    // A 300x60 red badge with two white "words", placed at (40, 700) on the canvas.
+    const rgba = layer(300, 60, [
+      { x: 0, y: 0, w: 300, h: 60, rgb: red },
+      { x: 30, y: 18, w: 100, h: 24, rgb: white },
+      { x: 150, y: 18, w: 120, h: 24, rgb: white },
+    ])
+    const split = splitSeedreamShapeLayer({ rgba, width: 300, height: 60, box: [40, 700, 340, 760] })
+    expect(split).not.toBeNull()
+    expect(split!.box).toEqual({ x: 40, y: 700, width: 300, height: 60 })
+    expect(split!.fill).toBe('#c83c32')
+    expect(split!.borderRadiusPx).toBe(0)
+    // Only the letters stay opaque, so the text measures like plain lettering.
+    const geometry = measureSeedreamTextLayer({
+      rgba: split!.textRgba, width: 300, height: 60, box: [40, 700, 340, 760],
+      canvas: { width: 1080, height: 1350 }, lines: ['22 SEPTEMBER'], align: 'center',
+    })
+    expect(geometry?.palette).toEqual(['#ffffff'])
+    expect(geometry!.fontSizePx).toBeCloseTo(24 / 0.72, 0)
+  })
+
+  it('reads the corner radius of a pill', () => {
+    const rgba = layer(200, 40, [
+      { x: 10, y: 0, w: 180, h: 40, rgb: red },
+      { x: 0, y: 10, w: 200, h: 20, rgb: red },
+      { x: 40, y: 12, w: 120, h: 16, rgb: white },
+    ])
+    expect(splitSeedreamShapeLayer({ rgba, width: 200, height: 40, box: [0, 0, 200, 40] })?.borderRadiusPx).toBe(10)
+  })
+
+  it('keeps a layer as a picture when it is not one flat box', () => {
+    // Loose letters with no box behind them.
+    const loose = layer(300, 60, [{ x: 0, y: 0, w: 80, h: 60, rgb: white }, { x: 200, y: 0, w: 80, h: 60, rgb: white }])
+    expect(splitSeedreamShapeLayer({ rgba: loose, width: 300, height: 60, box: [0, 0, 300, 60] })).toBeNull()
+    // A stepped gradient: no single colour covers most of it.
+    const stripes = layer(300, 60, Array.from({ length: 6 }, (_, index) => ({
+      x: index * 50, y: 0, w: 50, h: 60, rgb: [40 * index, 100, 200 - 30 * index] as [number, number, number],
+    })))
+    expect(splitSeedreamShapeLayer({ rgba: stripes, width: 300, height: 60, box: [0, 0, 300, 60] })).toBeNull()
+  })
+})
+
+describe('findSeedreamAccentShapes', () => {
+  const black: [number, number, number] = [10, 10, 10]
+  const red: [number, number, number] = [220, 30, 40]
+
+  /** Four lines of lettering: short bars for letters, with gaps between them. */
+  function paragraph(x: number) {
+    const lines: Array<{ x: number; y: number; w: number; h: number; rgb: [number, number, number] }> = []
+    for (let line = 0; line < 4; line += 1) {
+      for (let letter = 0; letter < 8; letter += 1) {
+        lines.push({ x: x + letter * 34, y: 10 + line * 60, w: 26, h: 36, rgb: black })
+      }
+    }
+    return lines
+  }
+
+  it('rebuilds a rule drawn down the side of a paragraph and wipes it from the pixels', () => {
+    const rgba = layer(360, 250, [{ x: 0, y: 8, w: 6, h: 230, rgb: red }, ...paragraph(30)])
+    const found = findSeedreamAccentShapes({ rgba, width: 360, height: 250, box: [76, 668, 436, 918] })
+    expect(found).not.toBeNull()
+    expect(found!.shapes).toEqual([
+      { box: { x: 76, y: 676, width: 6, height: 230 }, fill: '#dc1e28', borderRadiusPx: 0 },
+    ])
+    // The rule is gone from the pixels handed to the measuring, and the lettering is untouched.
+    expect(found!.textRgba[(8 * 360 + 2) * 4 + 3]).toBe(0)
+    expect(found!.textRgba[(12 * 360 + 40) * 4 + 3]).toBe(255)
+  })
+
+  it('takes an underline under a heading', () => {
+    const rgba = layer(360, 120, [
+      ...Array.from({ length: 8 }, (_, letter) => ({ x: 10 + letter * 34, y: 10, w: 26, h: 40, rgb: black })),
+      { x: 10, y: 70, w: 280, h: 8, rgb: red },
+    ])
+    const found = findSeedreamAccentShapes({ rgba, width: 360, height: 120, box: [0, 0, 360, 120] })
+    expect(found?.shapes).toEqual([{ box: { x: 10, y: 70, width: 280, height: 8 }, fill: '#dc1e28', borderRadiusPx: 0 }])
+  })
+
+  it('leaves plain lettering alone, tall thin letters included', () => {
+    // Letter stems are flat blocks too; what makes them letters is the letters beside them.
+    const rgba = layer(360, 250, paragraph(30))
+    expect(findSeedreamAccentShapes({ rgba, width: 360, height: 250, box: [0, 0, 360, 250] })).toBeNull()
+    const stems = layer(300, 90, [
+      { x: 20, y: 10, w: 8, h: 70, rgb: black },
+      { x: 44, y: 10, w: 8, h: 70, rgb: black },
+      { x: 68, y: 10, w: 60, h: 70, rgb: black },
+    ])
+    expect(findSeedreamAccentShapes({ rgba: stems, width: 300, height: 90, box: [0, 0, 300, 90] })).toBeNull()
+  })
+
+  it('leaves a picture layer alone', () => {
+    const noisy = new Uint8Array(200 * 200 * 4)
+    for (let index = 0; index < 200 * 200; index += 1) {
+      noisy.set([index % 256, (index * 7) % 256, (index * 13) % 256, 255], index * 4)
+    }
+    expect(findSeedreamAccentShapes({ rgba: noisy, width: 200, height: 200, box: [0, 0, 200, 200] })).toBeNull()
   })
 })
 
@@ -112,6 +289,219 @@ describe('buildSeedreamCanvaManifest', () => {
     expect(text.spans).toEqual([{ text: 'HELLO\n', color: '#ffffff' }, { text: 'WORLD', color: '#c82828' }])
     expect(text.lineSpacingPx).toBe(80)
     expect(text.maxLines).toBe(2)
+  })
+
+  it('puts an editable box under text that sat on a shape', () => {
+    const manifest = buildSeedreamCanvaManifest({
+      position: 1,
+      sourceVariantId: 'variant-1',
+      canvas: { width: 1080, height: 1350, background: '#ffffff' },
+      baseUrl: 'https://assets.example/base.jpg',
+      layers: [{ zIndex: 4, url: 'https://assets.example/z04.png', name: 'Date badge', box: [60, 1000, 400, 1060] }],
+      text: new Map([[4, {
+        spec: {
+          zIndex: 4, fontFamily: 'Montserrat', fontWeight: 700, align: 'center' as const, onShape: true,
+          lines: [[{ text: '22 September 2026', color: '#ffffff' }]],
+        },
+        geometry: { box: { x: 0.07, y: 0.745, width: 0.3, height: 0.035 }, fontSizePx: 30, lineSpacingPx: 36, palette: ['#ffffff'] },
+        shape: { box: { x: 60, y: 1000, width: 340, height: 60 }, fill: '#c83c32', borderRadiusPx: 4, textRgba: new Uint8Array(0) },
+      }]]),
+    })
+    expect(manifest.elements.map((element) => element.id)).toEqual([
+      'slide-1-seedream-background',
+      'slide-1-seedream-z4-shape',
+      'slide-1-seedream-z4-text',
+    ])
+    const box = manifest.elements[1]
+    expect(box.type).toBe('rectangle')
+    if (box.type !== 'rectangle') return
+    expect(box.fill).toBe('#c83c32')
+    expect(box.borderRadiusPx).toBe(4)
+    expect(box.box.x).toBeCloseTo(60 / 1080, 4)
+  })
+
+  it('keeps a rule that was drawn into a text layer', () => {
+    const manifest = buildSeedreamCanvaManifest({
+      position: 1,
+      sourceVariantId: 'variant-1',
+      canvas: { width: 1080, height: 1350, background: '#ffffff' },
+      baseUrl: 'https://assets.example/base.jpg',
+      layers: [{ zIndex: 4, url: 'https://assets.example/z04.png', name: 'Body copy', box: [76, 668, 494, 1046] }],
+      text: new Map([[4, {
+        spec: {
+          zIndex: 4, fontFamily: 'Inter', fontWeight: 400, align: 'left' as const,
+          lines: [[{ text: 'Your pay dropped.', color: '#111111' }]],
+        },
+        geometry: { box: { x: 0.09, y: 0.5, width: 0.35, height: 0.28 }, fontSizePx: 37, lineSpacingPx: 48, palette: ['#111111'] },
+        accents: [{ box: { x: 77, y: 669, width: 4, height: 374 }, fill: '#fe0a1c', borderRadiusPx: 0 }],
+      }]]),
+    })
+    expect(manifest.elements.map((element) => element.id)).toEqual([
+      'slide-1-seedream-background',
+      'slide-1-seedream-z4-accent-1',
+      'slide-1-seedream-z4-text',
+    ])
+    const rule = manifest.elements[1]
+    expect(rule.type).toBe('rectangle')
+    if (rule.type !== 'rectangle') return
+    expect(rule.fill).toBe('#fe0a1c')
+    expect(rule.box.x).toBeCloseTo(77 / 1080, 4)
+    expect(rule.box.height).toBeCloseTo(374 / 1350, 4)
+  })
+
+  it('lays a recovered shade over the pictures and keeps text above it', () => {
+    const manifest = buildSeedreamCanvaManifest({
+      position: 1,
+      sourceVariantId: 'variant-1',
+      canvas: { width: 1080, height: 1350, background: '#ffffff' },
+      baseUrl: 'https://assets.example/base.jpg',
+      layers: [
+        { zIndex: 1, url: 'https://assets.example/z01.png', name: 'Person', box: [100, 0, 1000, 1000] },
+        { zIndex: 2, url: 'https://assets.example/z02.png', name: 'Headline', box: [100, 1000, 1000, 1100] },
+        { zIndex: 3, url: 'https://assets.example/z03.png', name: 'Logo', box: [900, 0, 1000, 100] },
+      ],
+      text: new Map([[2, {
+        spec: {
+          zIndex: 2, fontFamily: 'Inter', fontWeight: 800, align: 'center' as const,
+          lines: [[{ text: 'HELLO', color: '#ffffff' }]],
+        },
+        geometry: { box: { x: 0.1, y: 0.74, width: 0.8, height: 0.08 }, fontSizePx: 80, lineSpacingPx: 96, palette: ['#ffffff'] },
+      }]]),
+      shade: { src: 'data:image/png;base64,AAAA', box: [0, 700, 1080, 1100] },
+    })
+    const z = Object.fromEntries(manifest.elements.map((element) => [element.id, element.zIndex]))
+    expect(z['slide-1-seedream-shade']).toBeGreaterThan(z['slide-1-seedream-z3-image'])
+    expect(z['slide-1-seedream-z2-text']).toBeGreaterThan(z['slide-1-seedream-shade'])
+  })
+})
+
+describe('fitSeedreamCanvaFonts', () => {
+  const entry = (zIndex: number, text: string, inkWidthPx: number): {
+    spec: SeedreamTextLayerSpec
+    geometry: SeedreamTextGeometry
+  } => ({
+    spec: {
+      zIndex, fontFamily: 'Montserrat', fontWeight: 900, align: 'center' as const,
+      lines: [[{ text, color: '#ffffff' }]],
+    },
+    geometry: {
+      box: { x: 0.1, y: 0.1, width: 0.8, height: 0.1 },
+      fontSizePx: 100,
+      lineSpacingPx: 120,
+      palette: ['#ffffff'],
+      fontLines: [{ text, inkWidthPx, sizePx: 100, ascentPx: 72 }],
+    },
+  })
+
+  const canvas = { width: 1080, height: 1350 }
+
+  it('sizes a headline from its lettering height and gives every line a box wide enough not to wrap', () => {
+    const fitted = fitSeedreamCanvaFonts(new Map([
+      [5, entry(5, 'ZAHID HAMIDI', 671)],
+      [6, entry(6, 'BERI DUA PILIHAN', 816)],
+      [7, entry(7, 'KEPADA RAKAN KOALISI', 938)],
+    ]), canvas)
+    for (const { geometry } of fitted.values()) {
+      const line = geometry.fontLines![0]
+      const rendered = seedreamCanvaTextWidthPx(geometry.fontFamily!, geometry.fontWeight!, line.text, geometry.fontSizePx)!
+      expect(geometry.box.width * canvas.width).toBeGreaterThanOrEqual(rendered)
+      // The lettering is 72px from baseline to cap; the Canva font is set close to that, only
+      // shrinking where a line that wide would run off the slide.
+      const capHeightEm = seedreamCanvaFontHeights(geometry.fontFamily!, geometry.fontWeight!)!.capHeightEm
+      expect(geometry.fontSizePx * capHeightEm).toBeGreaterThan(72 * 0.8)
+    }
+  })
+
+  it('gives every line of one headline the same font, weight and size', () => {
+    const fitted = fitSeedreamCanvaFonts(new Map([
+      [5, entry(5, 'ZAHID HAMIDI', 671)],
+      [6, entry(6, 'BERI DUA PILIHAN', 816)],
+      [7, entry(7, 'KEPADA RAKAN KOALISI', 938)],
+    ]), canvas)
+    const faces = [...fitted.values()].map(({ geometry }) => (
+      `${geometry.fontFamily}|${geometry.fontWeight}|${geometry.fontSizePx}`
+    ))
+    expect(new Set(faces).size).toBe(1)
+  })
+
+  it('keeps the measured lettering height even when the model reads the slide short', () => {
+    // Production, ENG-802: the pixels read 73px capitals on this headline and the model said 45px.
+    const headline = entry(5, 'What a', 325)
+    headline.geometry.fontLines = [{ text: 'What a', inkWidthPx: 325, sizePx: 101.4, ascentPx: 73 }]
+    headline.spec.capHeightPx = 45
+    const [fitted] = [...fitSeedreamCanvaFonts(new Map([[5, headline]]), canvas).values()]
+    const capHeightEm = seedreamCanvaFontHeights(fitted.geometry.fontFamily!, fitted.geometry.fontWeight!)!.capHeightEm
+    expect(fitted.geometry.fontSizePx * capHeightEm).toBeGreaterThan(73 * 0.85)
+  })
+
+  it('stands the model reading in where no line of ink could be measured', () => {
+    const merged = entry(4, 'Discounts available for kids,', 691)
+    // Seven lines of body copy ran together into one band, so no line has a lettering height.
+    merged.geometry.fontLines = [{ text: 'Discounts available for kids,', inkWidthPx: 691, sizePx: 30 }]
+    merged.spec.capHeightPx = 26
+    const [fitted] = [...fitSeedreamCanvaFonts(new Map([[4, merged]]), canvas).values()]
+    const capHeightEm = seedreamCanvaFontHeights(fitted.geometry.fontFamily!, fitted.geometry.fontWeight!)!.capHeightEm
+    expect(fitted.geometry.fontSizePx * capHeightEm).toBeGreaterThan(26 * 0.8)
+    expect(fitted.geometry.fontSizePx * capHeightEm).toBeLessThan(26 * 1.2)
+  })
+
+  it('ignores a model reading that is nowhere near the pixels', () => {
+    const merged = entry(4, 'Discounts available for kids,', 691)
+    merged.geometry.fontLines = [{ text: 'Discounts available for kids,', inkWidthPx: 691, sizePx: 30 }]
+    merged.spec.capHeightPx = 4
+    const [fitted] = [...fitSeedreamCanvaFonts(new Map([[4, merged]]), canvas).values()]
+    expect(fitted.geometry.fontSizePx).toBeGreaterThan(20)
+  })
+
+  it('leaves a caption its own size instead of forcing the headline size on it', () => {
+    const caption = entry(2, '22 September 2026', 284)
+    caption.geometry.fontLines = [{ text: '22 September 2026', inkWidthPx: 284, sizePx: 30, ascentPx: 22 }]
+    const fitted = fitSeedreamCanvaFonts(new Map([
+      [2, caption],
+      [5, entry(5, 'ZAHID HAMIDI', 671)],
+    ]), canvas)
+    expect(fitted.get(2)!.geometry.fontSizePx).toBeLessThan(fitted.get(5)!.geometry.fontSizePx / 2)
+  })
+
+  it('shortens a box that reaches into the box below it', () => {
+    const top = entry(5, 'ZAHID HAMIDI', 671)
+    const bottom = entry(6, 'BERI DUA PILIHAN', 816)
+    top.geometry.box = { x: 0.1, y: 0.1, width: 0.8, height: 0.2 }
+    bottom.geometry.box = { x: 0.1, y: 0.22, width: 0.8, height: 0.1 }
+    const fitted = fitSeedreamCanvaFonts(new Map([[5, top], [6, bottom]]), canvas)
+    const fittedTop = fitted.get(5)!.geometry.box
+    expect(fittedTop.y + fittedTop.height).toBeLessThanOrEqual(0.22)
+  })
+})
+
+describe('buildSeedreamShadeLayer', () => {
+  const grey = (width: number, height: number, level: number) => sharp({
+    create: { width, height, channels: 3, background: { r: level, g: level, b: level } },
+  }).png().toBuffer()
+
+  it('recovers a fade the layer above covers in the stack', async () => {
+    const canvas = { width: 200, height: 200 }
+    const background = await grey(200, 200, 40)
+    const person = await grey(200, 120, 200)
+    // The original shows the lower part of that layer faded to half.
+    const original = await sharp(await grey(200, 200, 40))
+      .composite([{ input: person, left: 0, top: 0 }, { input: await grey(200, 40, 100), left: 0, top: 80 }])
+      .png()
+      .toBuffer()
+    const shade = await buildSeedreamShadeLayer({ original, background, layers: [{ bytes: person, box: [0, 0, 200, 120] }], canvas })
+    expect(shade).not.toBeNull()
+    expect(shade!.src.startsWith('data:image/png;base64,')).toBe(true)
+    const [, y1, , y2] = shade!.box
+    expect(y1).toBeGreaterThanOrEqual(60)
+    expect(y2).toBeLessThanOrEqual(140)
+  })
+
+  it('finds nothing when the layers already stack into the original', async () => {
+    const canvas = { width: 200, height: 200 }
+    const background = await grey(200, 200, 40)
+    const person = await grey(200, 120, 200)
+    const original = await sharp(background).composite([{ input: person, left: 0, top: 0 }]).png().toBuffer()
+    expect(await buildSeedreamShadeLayer({ original, background, layers: [{ bytes: person, box: [0, 0, 200, 120] }], canvas })).toBeNull()
   })
 })
 

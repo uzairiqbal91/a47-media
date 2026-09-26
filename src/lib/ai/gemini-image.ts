@@ -12,6 +12,8 @@
  * endpoint (a `-preview`/`-002` suffix) only this line moves — no migration, and existing rows keep
  * a provenance id that still means what it meant when they were written.
  */
+import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
+
 export const GEMINI_NANO_BANANA_PRO_API_MODEL = 'gemini-3-pro-image'
 export const GEMINI_NANO_BANANA_FLASH_API_MODEL = 'gemini-3.1-flash-image'
 
@@ -111,6 +113,7 @@ export async function callGeminiImageGen(
   prompt: string,
   options: GeminiImageOptions = {},
 ): Promise<GeminiImageResult> {
+  assertLiveVendorCallsAllowed('gemini')
   const apiKey = process.env.GEMINI_API_KEY
   if (!apiKey) throw new Error('GEMINI_API_KEY is not configured')
 

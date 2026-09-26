@@ -35,9 +35,19 @@ const completion = (content: string, model = 'google/gemini-3.1-flash-lite') => 
 afterEach(() => {
   visionDetailedMock.mockReset()
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
 })
 
 describe('routeAutoImagePlan', () => {
+  it('uses the deterministic plan without calling OpenRouter when vendors are mocked (ENG-725)', async () => {
+    vi.stubEnv('PREVIEW_FORCE_VENDOR_MOCK', 'true')
+
+    const plan = await routeAutoImagePlan(inputs, availability, thumbnails)
+
+    expect(visionDetailedMock).not.toHaveBeenCalled()
+    expect(plan.source).not.toBe('ai')
+  })
+
   it('sends only eligible candidates and returns a normalized AI plan', async () => {
     visionDetailedMock.mockResolvedValue(completion(JSON.stringify({
       intent: 'text_layout',

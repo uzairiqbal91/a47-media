@@ -10,6 +10,8 @@ import {
   isAllowedImageHost,
 } from '@/lib/ai/ai-image-models'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { assertLiveVendorCallsAllowed, previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
+import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 
 const ARK_API_KEY = process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
 
@@ -31,6 +33,7 @@ function sleepWithJitter(ms: number): Promise<void> {
 
 /** Check if Seedream API is configured (API key present) */
 export function isSeedreamConfigured(): boolean {
+  if (previewVendorsMustMock()) return true
   return !!ARK_API_KEY
 }
 
@@ -44,6 +47,7 @@ export async function generateSingleImage(
   referenceImageUrls?: string[],
   model?: string,
 ): Promise<{ tempUrl: string }> {
+  assertLiveVendorCallsAllowed('byteplus')
   const effectiveModel = model || SEEDREAM_MODEL
   // output_format ('png') is supported by any Seedream 5.0 model (Lite + Pro); 4.5/4.0 default to jpeg
   const is50 = effectiveModel.includes('5-0')
@@ -59,6 +63,9 @@ export async function generateSingleImage(
   const refs = isPro
     ? referenceImageUrls?.slice(0, SEEDREAM_PRO_MAX_REFERENCE_IMAGES)
     : referenceImageUrls
+  const vendorRefs = refs?.length
+    ? await Promise.all(refs.map((url) => studioUrlForVendorFetch(url)))
+    : undefined
 
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     const res = await fetch(SEEDREAM_ENDPOINT, {
@@ -77,7 +84,7 @@ export async function generateSingleImage(
         ...(isPro ? {} : { sequential_image_generation: 'disabled', stream: false }),
         watermark,
         ...(!isPro && negativePrompt ? { negative_prompt: negativePrompt.trim() } : {}),
-        ...(refs?.length ? { image: refs } : {}),
+        ...(vendorRefs?.length ? { image: vendorRefs } : {}),
       }),
     })
 

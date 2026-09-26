@@ -46,10 +46,15 @@ vi.mock('@/lib/compliance/regulated', () => ({
 // keep everything, match nothing — which is also what the real ones do here with no model key.
 const filterStoriesToBeat = vi.fn()
 const matchStoriesToPack = vi.fn()
-vi.mock('../watched-story-beat', () => ({
+// Partial: the judges are replaced, their caps stay real — the Jev shadow (`watched-story-jev.ts`)
+// reads the same caps so the two answers are about the same slice, and a wholesale mock left them
+// undefined (ENG-796).
+vi.mock('../watched-story-beat', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../watched-story-beat')>()),
   filterStoriesToBeat: (...args: unknown[]) => filterStoriesToBeat(...args),
 }))
-vi.mock('../watched-story-match', () => ({
+vi.mock('../watched-story-match', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../watched-story-match')>()),
   matchStoriesToPack: (...args: unknown[]) => matchStoriesToPack(...args),
 }))
 // The web search behind the watch-list corroboration. Mocked at the module so the 2,700-line
@@ -1377,6 +1382,43 @@ describe('a watch-list story the pack already carries, matched by meaning (ENG-6
     expect(pack.unreportedSocial).toHaveLength(1)
     expect(pack.storiesMatchedByMeaning).toBe(0)
     expect(pack.candidates[0]).not.toHaveProperty('agreement')
+  })
+
+  /**
+   * ENG-796 — the Jev shadow rides beside both judges. It sees the same story and the same pack the
+   * judges saw, the pack carries its report, and the judges' verdicts are untouched by whatever it
+   * said. Without a key it is a `no_key` report, not an absent one, so a week of rows can say "the
+   * shadow never ran" apart from "the shadow ran and agreed".
+   */
+  it('the Jev shadow answers beside the judges, decides nothing, and its report rides on the pack', async () => {
+    matchStoriesToPack.mockResolvedValue({ matched: new Map([[0, 'c1']]), failedOpen: false })
+    // Jev disagrees on both: off beat, and no headline is the same event.
+    const ask = vi.fn(async (args: { tag: string; questions: Record<string, { type: string }> }) => ({
+      model: 'jev-1.13.0',
+      inputTokens: 500,
+      durationMs: 300,
+      noul: () => 0.2,
+      choice: () => ({ type: 'choice', choice: 'none', probabilities: { none: 0.8 }, confidence: 0.7 }),
+      score: () => { throw new Error('unused') },
+    }))
+    const pack = await assembleMorningPack(stubClient(), { routine: watching(), planDate: '2026-09-14', planId: 'p1', attempt: 1, now: NOW, deps: { jev: { ask: ask as never } } })
+
+    // The card is what the judges said, not what Jev said.
+    expect(pack.storiesMatchedByMeaning).toBe(1)
+    expect(pack.unreportedSocial).toEqual([])
+    // Both twins asked, one question per story, and the disagreement is on the record.
+    expect(ask).toHaveBeenCalledTimes(2)
+    expect(ask.mock.calls.map(([a]) => a.tag).sort()).toEqual(['editorial.beat-filter.jev', 'editorial.story-match.jev'])
+    expect(pack.jevShadow?.beat).toMatchObject({ status: 'answered', stories: 1, agree: 0, disagree: [{ i: 0, openrouter: 'kept', jev: 0.2 }] })
+    expect(pack.jevShadow?.match).toMatchObject({ status: 'answered', stories: 1, candidates: 1, agree: 0, disagree: [{ i: 0, openrouter: 'c1', jev: 'none', p: 0.8 }] })
+  })
+
+  it('without a key the shadow reports no_key on the pack and calls nothing', async () => {
+    delete process.env.TYPESAFE_API_KEY
+    matchStoriesToPack.mockResolvedValue({ matched: new Map(), failedOpen: false })
+    const pack = await assembleMorningPack(stubClient(), { routine: watching(), planDate: '2026-09-14', planId: 'p1', attempt: 1, now: NOW })
+    expect(pack.jevShadow?.beat.status).toBe('no_key')
+    expect(pack.jevShadow?.match.status).toBe('no_key')
   })
 })
 

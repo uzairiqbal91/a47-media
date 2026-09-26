@@ -125,7 +125,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
       />,
     )
 
-    const prompt = await screen.findByRole('textbox', { name: 'Describe your video' })
+    const prompt = await screen.findByRole('textbox', { name: 'Describe the motion' })
     await user.click(screen.getByRole('button', { name: 'Move' }))
     await user.click(screen.getByRole('button', { name: 'Orbit clockwise' }))
     const mapped =
@@ -217,6 +217,21 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     expect(screen.getByRole('slider', { name: 'Duration' })).toBeInTheDocument()
   })
 
+  it('lets Seedance 2.5 pick up to 30 seconds', async () => {
+    render(
+      <VideoGeneratorForm
+        onSubmit={vi.fn().mockResolvedValue(submitAccepted())}
+        isSubmitting={false}
+        availableSlots={2}
+        prefillData={{ model: 'seedance-2-5', prompt: 'A long tracking shot' }}
+      />,
+    )
+
+    const duration = await screen.findByRole('slider', { name: 'Duration' })
+    await waitFor(() => expect(duration).toHaveAttribute('max', '30'))
+    expect(duration).toHaveAttribute('min', '4')
+  })
+
   it('keeps Manual text, first/last frame, and reference modes in the form', async () => {
     const user = userEvent.setup()
     render(<VideoGeneratorForm onSubmit={vi.fn()} isSubmitting={false} availableSlots={2} />)
@@ -232,7 +247,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     await user.click(screen.getByRole('button', { name: 'First & last frame' }))
     await user.click(screen.getByRole('button', { name: /Reference generation/ }))
     expect(screen.getByLabelText('Upload references')).toBeInTheDocument()
-    expect(screen.getByText(/480p–720p/)).toBeInTheDocument()
+    expect(screen.getByText(/resized to 720p/)).toBeInTheDocument()
     expect(screen.queryByLabelText('Upload first frame')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Auto$/ })).not.toBeInTheDocument()
   })
@@ -360,6 +375,29 @@ describe('VideoGeneratorForm settings hierarchy', () => {
       options: expect.objectContaining({
         media: [{ type: 'image', url: 'https://storage.test/legacy.png', name: 'ref_1.jpg' }],
       }),
+    }))
+  })
+
+  it('sends Follow video when Motion Control was opened without a stored orientation', async () => {
+    const user = userEvent.setup()
+    const onSubmit = vi.fn().mockResolvedValue(submitAccepted())
+    render(<VideoGeneratorForm onSubmit={onSubmit} isSubmitting={false} availableSlots={2}
+      prefillData={{
+        model: 'kling-3-0-motion',
+        prompt: 'Drive this character',
+        options: {
+          quantity: 1,
+          motionImageUrl: 'https://storage.test/appearance.png',
+          motionVideoUrl: 'https://storage.test/motion.mp4',
+        },
+      }}
+    />)
+
+    await user.click(await screen.findByRole('button', { name: /Generate 1 video/ }))
+
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      model: 'kling-3-0-motion',
+      options: expect.objectContaining({ characterOrientation: 'video' }),
     }))
   })
 

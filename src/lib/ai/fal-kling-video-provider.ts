@@ -2,7 +2,9 @@ import { createHash, createPublicKey, verify } from 'crypto'
 import type { JsonWebKey as CryptoJsonWebKey } from 'crypto'
 import sharp from 'sharp'
 import { foldNegativeIntoPrompt } from '@/lib/ai/seedance-prompt-kit'
-import { klingSubmitOptionsFromStored, type KlingFailureClass, type KlingSubmitOptions, type KlingTaskState } from '@/lib/ai/kling-video-provider'
+import { klingSubmitOptionsFromStored, signKlingSubmitMedia, type KlingFailureClass, type KlingSubmitOptions, type KlingTaskState } from '@/lib/ai/kling-video-provider'
+import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
+import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 
 const FAL_QUEUE_BASE = 'https://queue.fal.run'
 // FAL returns queue lifecycle URLs at the model-family level, not the inference endpoint
@@ -17,24 +19,30 @@ export type KlingTransport = 'fal' | 'direct'
 export type FalKlingEndpointId =
   | 'fal-ai/kling-video/v3/standard/text-to-video'
   | 'fal-ai/kling-video/v3/pro/text-to-video'
+  | 'fal-ai/kling-video/v3/4k/text-to-video'
   | 'fal-ai/kling-video/v3/standard/image-to-video'
   | 'fal-ai/kling-video/v3/pro/image-to-video'
+  | 'fal-ai/kling-video/v3/4k/image-to-video'
   | 'fal-ai/kling-video/v3/turbo/standard/text-to-video'
   | 'fal-ai/kling-video/v3/turbo/pro/text-to-video'
   | 'fal-ai/kling-video/o3/standard/reference-to-video'
   | 'fal-ai/kling-video/o3/pro/reference-to-video'
+  | 'fal-ai/kling-video/o3/4k/reference-to-video'
   | 'fal-ai/kling-video/v3/standard/motion-control'
   | 'fal-ai/kling-video/v3/pro/motion-control'
 
 const FAL_KLING_ENDPOINTS = new Set<FalKlingEndpointId>([
   'fal-ai/kling-video/v3/standard/text-to-video',
   'fal-ai/kling-video/v3/pro/text-to-video',
+  'fal-ai/kling-video/v3/4k/text-to-video',
   'fal-ai/kling-video/v3/standard/image-to-video',
   'fal-ai/kling-video/v3/pro/image-to-video',
+  'fal-ai/kling-video/v3/4k/image-to-video',
   'fal-ai/kling-video/v3/turbo/standard/text-to-video',
   'fal-ai/kling-video/v3/turbo/pro/text-to-video',
   'fal-ai/kling-video/o3/standard/reference-to-video',
   'fal-ai/kling-video/o3/pro/reference-to-video',
+  'fal-ai/kling-video/o3/4k/reference-to-video',
   'fal-ai/kling-video/v3/standard/motion-control',
   'fal-ai/kling-video/v3/pro/motion-control',
 ])
@@ -77,9 +85,10 @@ export function attachKlingExecutionMetadata(
 
 export async function validateFalKlingImageAspectRatios(urls: string[]): Promise<string | null> {
   for (const url of urls) {
+    const fetchUrl = await studioUrlForVendorFetch(url)
     let response: Response
     try {
-      response = await fetch(url, { signal: AbortSignal.timeout(15_000) })
+      response = await fetch(fetchUrl, { signal: AbortSignal.timeout(15_000) })
     } catch {
       return 'Unable to inspect a Kling reference image. Please re-upload it and try again.'
     }
@@ -95,7 +104,7 @@ export async function validateFalKlingImageAspectRatios(urls: string[]): Promise
 }
 
 export async function inspectFalMotionVideoDuration(url: string): Promise<number> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(30_000) })
+  const response = await fetch(await studioUrlForVendorFetch(url), { signal: AbortSignal.timeout(30_000) })
   if (!response.ok) throw new FalKlingApiError('Unable to inspect the Motion Control video', 'config')
   const bytes = new Uint8Array(await response.arrayBuffer())
   if (bytes.byteLength > 50 * 1024 * 1024) throw new FalKlingApiError('Motion Control video exceeds 50 MB', 'config')
@@ -129,7 +138,11 @@ export function resolveFalKlingEndpoint(
   modelSlug: string,
   options: Pick<KlingSubmitOptions, 'resolution' | 'firstFrameUrl' | 'lastFrameUrl' | 'referenceImageUrls' | 'motionControl'>,
 ): FalKlingEndpointId {
-  const quality = options.resolution === '1080p' ? 'pro' : 'standard'
+  const is4k = options.resolution.toLowerCase() === '4k'
+  if (is4k && (modelSlug === 'kling-3-0-turbo' || modelSlug === 'kling-3-0-motion' || options.motionControl)) {
+    throw new FalKlingApiError('Kling Turbo and Motion Control do not support 4K on FAL', 'config')
+  }
+  const quality = is4k ? '4k' : options.resolution === '1080p' ? 'pro' : 'standard'
   if (modelSlug === 'kling-3-0-motion' || options.motionControl) {
     return `fal-ai/kling-video/v3/${quality}/motion-control` as FalKlingEndpointId
   }
@@ -231,7 +244,8 @@ export async function submitFalKlingJob(args: {
   negativePrompt?: string | null
   webhookUrl?: string
 }): Promise<string> {
-  const input = buildFalKlingInput(args.endpointId, args.prompt, args.options, args.negativePrompt)
+  assertLiveVendorCallsAllowed('fal')
+  const input = buildFalKlingInput(args.endpointId, args.prompt, await signKlingSubmitMedia(args.options), args.negativePrompt)
   const url = new URL(`${FAL_QUEUE_BASE}/${args.endpointId}`)
   if (args.webhookUrl) url.searchParams.set('fal_webhook', args.webhookUrl)
 

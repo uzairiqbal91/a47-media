@@ -1,6 +1,6 @@
 'use client'
 
-import { Play } from 'lucide-react'
+import { AudioLines, Play } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { StudioAssetView } from '@/lib/studio/types'
 import { tintFor } from './theme'
@@ -19,6 +19,16 @@ export function MediaPreview({
 }) {
   if (!asset) {
     return <div className={cn('flex items-center justify-center rounded-xl', tintFor('empty'), className)} />
+  }
+  if (asset.kind === 'audio') {
+    // A sound clip (ENG-831) has no picture: a player when shown in full, a labelled tile otherwise.
+    if (full) return <audio key={asset.id} src={asset.url} controls preload="metadata" className={cn('w-full', className)} />
+    return (
+      <div className={cn('flex flex-col items-center justify-center gap-1 rounded-xl text-[#1A1714]/70', tintFor(asset.id), className)}>
+        <AudioLines className="h-5 w-5" />
+        {asset.durationSeconds ? <span className="text-[10px] font-medium">{Math.round(asset.durationSeconds)} s</span> : null}
+      </div>
+    )
   }
   if (asset.kind === 'video') {
     if (full) {

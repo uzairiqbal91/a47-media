@@ -17,10 +17,11 @@ interface VideoHistoryListProps {
   isLoadingMore?: boolean
   onLoadMore?: () => void
   onCreate: () => void
+  onPromoted?: (videoId: string) => void | Promise<void>
   view?: 'grid' | 'list'
 }
 
-export function VideoHistoryList({ videos, onDelete, onPrefill, onUpdateMetadata, hasMore, isLoadingMore, onLoadMore, onCreate, view = 'grid' }: VideoHistoryListProps) {
+export function VideoHistoryList({ videos, onDelete, onPrefill, onUpdateMetadata, hasMore, isLoadingMore, onLoadMore, onCreate, onPromoted, view = 'grid' }: VideoHistoryListProps) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
   const visibleVideos = videos.filter(video => video.status !== 'failed')
 
@@ -82,6 +83,7 @@ export function VideoHistoryList({ videos, onDelete, onPrefill, onUpdateMetadata
             await onPrefill(visibleVideos[lightboxIndex])
             setLightboxIndex(null)
           }}
+          onPromoted={onPromoted}
         />
       )}
     </>

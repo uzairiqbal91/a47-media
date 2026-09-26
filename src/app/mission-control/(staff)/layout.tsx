@@ -32,7 +32,7 @@ export default async function MissionControlLayout({
   // Layouts and pages can render concurrently; each gates its own privileged loaders.
   const { data: isStaff, error: staffError } = await supabase.rpc('is_staff', { uid: user.id })
   if (staffError) throw new Error('Unable to verify Mission Control access')
-  if (!isStaff) redirect('/mission-control/preview')
+  if (!isStaff) redirect('/dashboard')
 
   // Sidebar client list = the cross-staff Definitive set (same rows the
   // Mission Control main panel renders), NOT a single-owner RLS query. The old

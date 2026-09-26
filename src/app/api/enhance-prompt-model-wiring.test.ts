@@ -61,6 +61,41 @@ describe('prompt enhancer model wiring', () => {
     )
   })
 
+  it('writes a Seedance motion starter when a first frame is attached and the prompt is empty', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://project.supabase.co')
+    const firstFrameUrl = 'https://project.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/source.webp'
+    mocks.callOpenRouterVision.mockResolvedValue('A stone arch at dusk')
+    mocks.callOpenRouter.mockResolvedValue('Slow push in. Dust drifts across the arch.')
+
+    const response = await enhanceVideoPrompt(new NextRequest('http://localhost/api/ai-videos/enhance-prompt', {
+      method: 'POST',
+      body: JSON.stringify({
+        prompt: '',
+        model: 'seedance-2-0',
+        animateFromImage: true,
+        firstFrameUrl,
+      }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ enhancedPrompt: 'Slow push in. Dust drifts across the arch.' })
+    expect(mocks.callOpenRouter).toHaveBeenCalledWith(
+      expect.stringContaining('IMAGE-TO-VIDEO'),
+      expect.stringContaining('motion-only starter'),
+      expect.objectContaining({ model: SMALL_JOB_MODEL }),
+    )
+  })
+
+  it('still requires a prompt when no first frame is attached', async () => {
+    const response = await enhanceVideoPrompt(new NextRequest('http://localhost/api/ai-videos/enhance-prompt', {
+      method: 'POST',
+      body: JSON.stringify({ prompt: '', model: 'seedance-2-0' }),
+    }))
+
+    expect(response.status).toBe(400)
+    expect(mocks.callOpenRouter).not.toHaveBeenCalled()
+  })
+
   it('keeps long-prompt condensation on the cheap model too', async () => {
     const response = await enhanceVideoPrompt(new NextRequest('http://localhost/api/ai-videos/enhance-prompt', {
       method: 'POST',

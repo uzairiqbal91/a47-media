@@ -39,7 +39,7 @@ import { isSeedreamConfigured, generateSingleImage, downloadAndReupload } from '
 import { generateGptImage } from '@/lib/ai/gpt-image'
 import { callGeminiImageGen } from '@/lib/ai/gemini-image'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
-import { IMAGE_SIGNED_TTL_SECONDS, studioSignedResponseUrl, withStudioImagePlayback } from '@/lib/storage/studio-signed-playback'
+import { IMAGE_SIGNED_TTL_SECONDS, studioDurablePointer, studioSignedResponseUrl, studioUrlForVendorFetch, withStudioImagePlayback } from '@/lib/storage/studio-signed-playback'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { mergeAiImageMetadata, type AiImageMetadataRow } from '@/lib/ai/ai-image-metadata'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
@@ -51,6 +51,8 @@ import {
   type ImageModelAvailability,
 } from '@/lib/ai/ai-image-auto-plan'
 import { isOwnAiImageReferenceUrl } from '@/lib/ai/upload-url-guard'
+import { previewPngBuffer } from '@/lib/ops/preview-media-fixtures'
+import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 
 const AutoImagePlanSchema = z.object({
   version: z.literal(1),
@@ -89,6 +91,9 @@ const aiImageRequestSchema = z.object({
 }).passthrough()
 
 function configuredAutoImageModels(): ImageModelAvailability {
+  if (previewVendorsMustMock()) {
+    return Object.fromEntries(VALID_MODELS.map((model) => [model, true])) as ImageModelAvailability
+  }
   const seedream = isSeedreamConfigured()
   const gemini = Boolean(process.env.GEMINI_API_KEY)
   return {
@@ -109,12 +114,17 @@ function logAutoGenerationRejection(outcome: 'validation_rejected' | 'stale_plan
 }
 
 export async function POST(request: NextRequest) {
+  const supabase = await createClient()
+  const { data: { user }, error: authError } = await supabase.auth.getUser()
+  if (authError || !user) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+  return runPublisherImagePost(request, user.id)
+}
+
+/** Shared by the cookie route and Bearer `/api/v1`. `publisherId` is the human who is charged. */
+export async function runPublisherImagePost(request: NextRequest, publisherId: string) {
   try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
-    const supabase = await createClient()
-    const { data: { user }, error: authError } = await supabase.auth.getUser()
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
 
     const body = await request.json()
     const parsedRequest = aiImageRequestSchema.safeParse(body)
@@ -248,10 +258,11 @@ export async function POST(request: NextRequest) {
     }
 
     // Check provider is configured
-    if (isGemini && !process.env.GEMINI_API_KEY) {
+    const previewMock = previewVendorsMustMock()
+    if (!previewMock && isGemini && !process.env.GEMINI_API_KEY) {
       return NextResponse.json({ error: 'Gemini image generation not configured' }, { status: 503 })
     }
-    if (!usesAspectRatio && !isSeedreamConfigured()) {
+    if (!previewMock && !usesAspectRatio && !isSeedreamConfigured()) {
       return NextResponse.json({ error: 'Image generation not configured' }, { status: 503 })
     }
 
@@ -288,19 +299,20 @@ export async function POST(request: NextRequest) {
 
     // Validate reference image URLs (SSRF guard + cross-user scoping) — applies to both providers
     for (const refUrl of refUrls) {
-      if (typeof refUrl !== 'string' || !isOwnAiImageReferenceUrl(refUrl, user.id)) {
+      if (typeof refUrl !== 'string' || !isOwnAiImageReferenceUrl(refUrl, publisherId)) {
         if (autoPlan) logAutoGenerationRejection('validation_rejected')
         return NextResponse.json({ error: 'All reference images must be from your own storage' }, { status: 400 })
       }
     }
 
-    // Check per-user concurrency (max 4 concurrent)
+    // Service role, filtered by the charged publisher. Bearer calls have no cookie session.
+    const serviceClient = await createServiceClient()
     const MAX_USER_CONCURRENT = parseInt(process.env.MAX_USER_CONCURRENT_IMAGES || '4')
 
-    const concurrencyResult = await supabase
+    const concurrencyResult = await serviceClient
       .from('ai_image_generations')
       .select('*', { count: 'exact', head: true })
-      .eq('publisher_id', user.id)
+      .eq('publisher_id', publisherId)
       .in('status', ['pending', 'processing'])
 
     const activeCount = concurrencyResult.count ?? 0
@@ -311,7 +323,6 @@ export async function POST(request: NextRequest) {
     }
 
     // Deduct credits before generation (1 credit per image, atomic)
-    const serviceClient = await createServiceClient()
     const creditCost = batchCount * IMAGE_CREDITS_PER_IMAGE
     const imageModel = isGpt
       ? persistImageModel(model)
@@ -321,7 +332,7 @@ export async function POST(request: NextRequest) {
     const { data: mediaRequest, error: mediaRequestError } = await serviceClient
       .from('media_generation_requests')
       .insert({
-        publisher_id: user.id,
+        publisher_id: publisherId,
         kind: 'image',
         prompt: prompt.trim(),
         negative_prompt: negative_prompt?.trim() || null,
@@ -341,7 +352,7 @@ export async function POST(request: NextRequest) {
     }
 
     const { error: deductError } = await serviceClient.rpc('deduct_credits', {
-      p_publisher_id: user.id,
+      p_publisher_id: publisherId,
       p_amount: creditCost,
       p_description: `AI Image generation: ${batchCount} image(s)`,
       p_related_id: null,
@@ -358,14 +369,14 @@ export async function POST(request: NextRequest) {
 
     // Insert pending rows
     const pendingRows = Array.from({ length: batchCount }, () => ({
-      publisher_id: user.id,
+      publisher_id: publisherId,
       prompt: prompt.trim(),
       negative_prompt: negative_prompt?.trim() || null,
       size: effectiveSize,
       model: imageModel,
       quality: isGpt ? quality : null,
       status: 'pending' as const,
-      reference_image_url: refUrls.length > 0 ? JSON.stringify(refUrls) : null,
+      reference_image_url: refUrls.length > 0 ? JSON.stringify(refUrls.map(studioDurablePointer)) : null,
       media_request_id: mediaRequest.id,
     }))
 
@@ -379,7 +390,7 @@ export async function POST(request: NextRequest) {
       // Refund credits since we couldn't create the records
       try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
         const { error: refundError } = await serviceClient.rpc('refund_credits', {
-          p_publisher_id: user.id,
+          p_publisher_id: publisherId,
           p_amount: creditCost,
           p_description: `AI Image refund: failed to create records`,
           p_related_id: null,
@@ -391,7 +402,7 @@ export async function POST(request: NextRequest) {
           await reportRefundFailure(serviceClient, {
             dedupeKey: crypto.randomUUID(), // no rows exist — each incident is its own alert
             message: `AI Images refund of ${creditCost} credits after insert failure FAILED`,
-            context: { rpc: 'refund_credits', publisherId: user.id, amount: creditCost, error: refundError.message },
+            context: { rpc: 'refund_credits', publisherId: publisherId, amount: creditCost, error: refundError.message },
           })
         }
       } catch (err) {
@@ -399,7 +410,7 @@ export async function POST(request: NextRequest) {
         await reportRefundFailure(serviceClient, {
           dedupeKey: crypto.randomUUID(),
           message: `AI Images refund of ${creditCost} credits after insert failure THREW`,
-          context: { rpc: 'refund_credits', publisherId: user.id, amount: creditCost, error: err instanceof Error ? err.message : String(err) },
+          context: { rpc: 'refund_credits', publisherId: publisherId, amount: creditCost, error: err instanceof Error ? err.message : String(err) },
         })
       }
       return NextResponse.json({ error: 'Failed to create image records' }, { status: 500 })
@@ -415,7 +426,7 @@ export async function POST(request: NextRequest) {
       try {
         sharedRefBase64s = await Promise.all(
           refUrls.map(async (url) => {
-            const res = await fetch(url, { redirect: 'error' })
+            const res = await fetch(await studioUrlForVendorFetch(url), { redirect: 'error' })
             if (!res.ok) throw new Error(`Failed to download reference image: ${res.status}`)
             const buf = Buffer.from(await res.arrayBuffer())
             if (buf.byteLength > MAX_REFERENCE_IMAGE_SIZE) {
@@ -446,7 +457,12 @@ export async function POST(request: NextRequest) {
           let permanentUrl: string
           let storagePath: string
 
-          if (usesAspectRatio) {
+          if (previewMock) {
+            storagePath = `${publisherId}/${row.id}.png`
+            permanentUrl = await uploadImageToStorage(
+              previewPngBuffer(), 'image/png', storagePath, serviceClient, STORAGE_BUCKET,
+            )
+          } else if (usesAspectRatio) {
             // GPT/Gemini path: shared base64 references → generate → upload.
             if (referenceLoadError) throw new Error(referenceLoadError)
 
@@ -474,7 +490,7 @@ export async function POST(request: NextRequest) {
             }
 
             const ext = contentType.includes('png') ? 'png' : 'jpg'
-            storagePath = `${user.id}/${row.id}.${ext}`
+            storagePath = `${publisherId}/${row.id}.${ext}`
             permanentUrl = await uploadImageToStorage(
               buffer, contentType, storagePath, serviceClient, STORAGE_BUCKET,
             )
@@ -488,7 +504,7 @@ export async function POST(request: NextRequest) {
               refUrls.length > 0 ? refUrls : undefined,
               isPro ? SEEDREAM_PRO_MODEL : undefined,
             )
-            storagePath = `${user.id}/${row.id}.png`
+            storagePath = `${publisherId}/${row.id}.png`
             permanentUrl = await downloadAndReupload(tempUrl, storagePath, serviceClient, STORAGE_BUCKET)
           }
 
@@ -535,7 +551,7 @@ export async function POST(request: NextRequest) {
     if (failedCount > 0) {
       try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
         const { error: refundError } = await serviceClient.rpc('refund_credits', {
-          p_publisher_id: user.id,
+          p_publisher_id: publisherId,
           p_amount: failedCount,
           p_description: `AI Image refund: ${failedCount} image(s) failed`,
           p_related_id: null,
@@ -547,7 +563,7 @@ export async function POST(request: NextRequest) {
           await reportRefundFailure(serviceClient, {
             dedupeKey: insertedRows[0].id, // the batch's first row id — stable per request
             message: `AI Images refund of ${failedCount} credit(s) for failed images FAILED`,
-            context: { rpc: 'refund_credits', publisherId: user.id, amount: failedCount, error: refundError.message },
+            context: { rpc: 'refund_credits', publisherId: publisherId, amount: failedCount, error: refundError.message },
           })
         }
       } catch (err) {
@@ -555,7 +571,7 @@ export async function POST(request: NextRequest) {
         await reportRefundFailure(serviceClient, {
           dedupeKey: insertedRows[0].id,
           message: `AI Images refund of ${failedCount} credit(s) for failed images THREW`,
-          context: { rpc: 'refund_credits', publisherId: user.id, amount: failedCount, error: err instanceof Error ? err.message : String(err) },
+          context: { rpc: 'refund_credits', publisherId: publisherId, amount: failedCount, error: err instanceof Error ? err.message : String(err) },
         })
       }
     }

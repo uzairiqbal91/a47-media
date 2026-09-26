@@ -18,6 +18,16 @@ describe('Seedance 2.5 pricing', () => {
     expect(calculateSeedance25FinalCredits(100_000, 'with-reference-video')).toBe(6)
   })
 
+  it('holds less for a 480p preview and more for a 1080p final', () => {
+    const preview = calculateSeedance25ReservationCredits(5, 'without-reference-video', 0, '480p')
+    const delivery = calculateSeedance25ReservationCredits(5, 'without-reference-video')
+    const finalCut = calculateSeedance25ReservationCredits(5, 'without-reference-video', 0, '1080p')
+    expect(preview).toBeLessThan(delivery)
+    expect(finalCut).toBeGreaterThan(delivery)
+    expect(calculateSeedance25FinalCredits(100_000, 'without-reference-video', '1080p')).toBe(10)
+    expect(calculateSeedance25FinalCredits(100_000, 'without-reference-video', '480p')).toBe(9)
+  })
+
   it('uses the measured upper envelope for conservative reservation', () => {
     expect(calculateSeedance25ReservationCredits(4, 'without-reference-video')).toBe(8)
     expect(calculateSeedance25ReservationCredits(4, 'with-reference-video', 10)).toBe(16)

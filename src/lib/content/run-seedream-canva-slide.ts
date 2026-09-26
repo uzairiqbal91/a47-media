@@ -24,20 +24,30 @@ import {
   type CarouselCopyrightFlag,
   type SeedreamCanvaFixReason,
   type SeedreamCanvaSlide,
+  type SeedreamTextKeptAsImageReason,
 } from './carousel-seedream-canva'
 import type { SeedreamBoundingBoxSelection } from './carousel-seedream-edit'
 import {
+  analyseSeedreamLayerFonts,
   analyseSeedreamTextLayers,
+  applySeedreamLayerFonts,
   bindSeedreamTextToStoredCopy,
   checkCarouselSlideCopyright,
+  joinSeedreamLineRuns,
   type SeedreamStoredCopyField,
+  type SeedreamTextAnalysis,
   type SeedreamTextLayerSpec,
 } from './carousel-seedream-canva-vision'
 import {
   buildSeedreamCanvaManifest,
+  buildSeedreamShadeLayer,
+  findSeedreamAccentShapes,
   measureSeedreamTextLayer,
   rasterizeLayerIntoBox,
   seedreamLayerAssetSrc,
+  splitSeedreamShapeLayer,
+  type SeedreamAccentShape,
+  type SeedreamShapeSplit,
   type SeedreamTextGeometry,
 } from './seedream-canva-manifest'
 import { createLazyCarouselOcrSession } from './eval/carousel-ocr-worker'
@@ -340,37 +350,100 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
     }]
   })
 
+  // The slide Seedream split, and every saved layer: text layers are measured, and all of them are
+  // stacked again to find a shade the layers above now cover.
+  const original = await download(slide.approvedFix?.imageUrl ?? slide.sourceImageUrl)
+  const layerBytes = new Map<number, Buffer>()
+  for (const asset of [base, ...layers.map((layer) => layer.asset)]) {
+    const { data: file, error: downloadError } = await client.storage
+      .from(asset.storage_bucket)
+      .download(asset.storage_path)
+    if (downloadError || !file) throw new Error(`Saved layer ${asset.z_index} could not be downloaded`)
+    layerBytes.set(asset.z_index, Buffer.from(await file.arrayBuffer()))
+  }
+
   // Gemini only says which layers are plain lettering and how they look; the words come from the stored copy.
   const copy = await loadStoredCopy(client, variant, position)
-  const specs = copy.length === 0 || layers.length === 0
-    ? new Map<number, SeedreamTextLayerSpec>()
-    : bindSeedreamTextToStoredCopy(
-      await analyseSeedreamTextLayers({
-        image: await download(slide.approvedFix?.imageUrl ?? slide.sourceImageUrl),
-        canvas,
-        layers: layers.map(({ zIndex, name, description, box }) => ({ zIndex, name, description, box })),
-      }).catch(() => new Map<number, SeedreamTextLayerSpec>()),
-      copy,
-    )
+  let analysis: SeedreamTextAnalysis | null = { specs: new Map(), keptAsImage: [] }
+  if (copy.length > 0 && layers.length > 0) {
+    analysis = await analyseSeedreamTextLayers({
+      image: original,
+      canvas,
+      layers: layers.map(({ zIndex, name, description, box }) => ({ zIndex, name, description, box })),
+    }).catch(() => null)
+  }
+  let specs = bindSeedreamTextToStoredCopy(analysis?.specs ?? new Map(), copy)
+  // A second look at the lettering alone, because naming a typeface is the one thing the layer pass
+  // above gets wrong often enough to shrink the text. Its silence leaves that pass's guess standing.
+  if (specs.size > 0) {
+    const fonts = await analyseSeedreamLayerFonts({
+      image: original,
+      canvas,
+      layers: layers.flatMap((layer) => {
+        const spec = specs.get(layer.zIndex)
+        return spec
+          ? [{ zIndex: layer.zIndex, box: layer.box, text: spec.lines.map((line) => joinSeedreamLineRuns(line)).join(' ') }]
+          : []
+      }),
+    }).catch(() => new Map())
+    specs = applySeedreamLayerFonts(specs, fonts)
+  }
+  const keptAsImage: SeedreamTextKeptAsImageReason[] = analysis
+    ? [
+      ...analysis.keptAsImage,
+      ...[...analysis.specs.keys()].filter((zIndex) => !specs.has(zIndex)).map(() => 'no_matching_copy' as const),
+    ]
+    : ['not_checked']
 
-  const text = new Map<number, { spec: SeedreamTextLayerSpec; geometry: SeedreamTextGeometry }>()
+  const text = new Map<number, {
+    spec: SeedreamTextLayerSpec
+    geometry: SeedreamTextGeometry
+    shape?: SeedreamShapeSplit
+    accents?: SeedreamAccentShape[]
+  }>()
   for (const layer of layers) {
     const spec = specs.get(layer.zIndex)
     if (!spec) continue
-    const { data: file, error: downloadError } = await client.storage
-      .from(layer.asset.storage_bucket)
-      .download(layer.asset.storage_path)
-    if (downloadError || !file) throw new Error(`Saved layer ${layer.zIndex} could not be downloaded`)
-    const raster = await rasterizeLayerIntoBox(Buffer.from(await file.arrayBuffer()), layer.box)
+    const raster = await rasterizeLayerIntoBox(layerBytes.get(layer.zIndex)!, layer.box)
+    const shape = spec.onShape ? splitSeedreamShapeLayer({ ...raster, box: layer.box }) : null
+    if (spec.onShape && !shape) {
+      keptAsImage.push('text_on_shape')
+      continue
+    }
+    // Rules, underlines and other blocks drawn into the same layer as the words. They are rebuilt
+    // as Canva rectangles and wiped from the pixels, so they neither vanish nor skew the measuring.
+    const accents = findSeedreamAccentShapes({
+      ...raster,
+      rgba: shape?.textRgba ?? raster.rgba,
+      box: layer.box,
+    })
     const geometry = measureSeedreamTextLayer({
       ...raster,
+      rgba: accents?.textRgba ?? shape?.textRgba ?? raster.rgba,
       box: layer.box,
+      ...(spec.inkBox ? { inkBox: spec.inkBox } : {}),
       canvas,
-      lines: spec.lines.map((line) => line.map((run) => run.text).join('')),
+      lines: spec.lines.map((line) => joinSeedreamLineRuns(line)),
       align: spec.align,
     })
-    if (geometry) text.set(layer.zIndex, { spec, geometry })
+    if (geometry) {
+      text.set(layer.zIndex, {
+        spec,
+        geometry,
+        ...(shape ? { shape } : {}),
+        ...(accents ? { accents: accents.shapes } : {}),
+      })
+    }
+    else keptAsImage.push('not_measurable')
   }
+
+  // A missing shade only makes the Canva copy lighter than the slide; it never fails the slide.
+  const shade = await buildSeedreamShadeLayer({
+    original,
+    background: layerBytes.get(0)!,
+    layers: layers.map(({ zIndex, box }) => ({ bytes: layerBytes.get(zIndex)!, box, editable: text.has(zIndex) })),
+    canvas,
+  }).catch(() => null)
 
   const manifest = buildSeedreamCanvaManifest({
     position,
@@ -384,6 +457,7 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
       url: seedreamLayerAssetSrc({ decompositionId, zIndex, fit: { width: box[2] - box[0], height: box[3] - box[1] } }),
     })),
     text,
+    shade,
   })
   await writeSlide(client, variant.id, runToken, position, (current) => ({
     ...current,
@@ -392,6 +466,7 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
     manifest,
     layerCount: layers.length + 1,
     textLayerCount: text.size,
+    textKeptAsImage: keptAsImage.length > 0 ? keptAsImage.slice(0, 64) : undefined,
     error: undefined,
     errorKind: undefined,
     errorDetail: undefined,
@@ -588,6 +663,7 @@ async function runScan(client: SupabaseClient, variant: CarouselRenderVariant, s
       manifest: result.manifest,
       layerCount: result.manifest!.elements.length,
       textLayerCount: result.manifest!.elements.filter((element) => element.type === 'text').length,
+      textKeptAsImage: undefined,
       error: undefined,
     }))
   } finally {

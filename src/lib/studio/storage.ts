@@ -7,9 +7,11 @@
  * against private ranges and then allowlisted to its own host for that one download.
  */
 
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import sharp from 'sharp'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database } from '@/types/database'
@@ -50,7 +52,10 @@ async function fetchBounded(url: string, maxBytes: number, timeoutMs: number): P
     clearTimeout(timer)
   }
 }
-import { extractClipFrame, probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
+import { HEAD_BYTES, totalBytesFromContentRange } from '@/lib/agent/chat-video-upload'
+import { extractClipFrame, ffmpegBinaryPath, probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
+import { sniffAudio, sniffVideo } from '@/lib/agent/chat-attachments'
+import { CLIP_MAX_BYTES, CLIP_MAX_SECONDS, CLIP_MIN_SECONDS, ClipRefused, type ClipKind } from './clips'
 import type { StudioKind } from './types'
 
 export const STUDIO_BUCKET = 'studio'
@@ -99,8 +104,9 @@ function guessMime(url: string, headerType: string, kind: StudioKind): string {
   return IMAGE_MIME_BY_EXT[ext] ?? 'image/png'
 }
 
+/** Paths are fixed per job and output index, so a retried copy must overwrite what a failed one left. */
 async function uploadBytes(client: Service, path: string, bytes: Buffer, contentType: string): Promise<void> {
-  const { error } = await client.storage.from(STUDIO_BUCKET).upload(path, bytes, { contentType, upsert: false })
+  const { error } = await client.storage.from(STUDIO_BUCKET).upload(path, bytes, { contentType, upsert: true })
   if (error) throw new Error(`Could not store ${path}: ${error.message}`)
 }
 
@@ -208,6 +214,216 @@ export async function saveUploadedReference(
   }
 }
 
+const execFileAsync = promisify(execFile)
+const MB = 1024 * 1024
+const CLIP_FORMATS = 'MP4, MOV, WebM, MP3, WAV or M4A'
+/**
+ * Each step's limit, kept well inside the finalize route's 300 s: a run the platform kills never
+ * reaches its clean-up, and its answer is lost to the person.
+ */
+const CLIP_HEAD_TIMEOUT_MS = 20_000
+const CLIP_DOWNLOAD_TIMEOUT_MS = 60_000
+const CLIP_CONVERT_TIMEOUT_MS = 100_000
+/** The demuxer ffmpeg must use, from the sniffed container, so the sniff decides which parser runs. */
+const DEMUXER: Record<string, string> = { mp4: 'mov', webm: 'matroska', wav: 'wav', mp3: 'mp3' }
+
+/**
+ * The container, from the first bytes. It says whether this is a media file at all; only probing
+ * its streams says video or sound, because an M4A is an MP4 box too.
+ */
+export function sniffClip(head: Buffer): 'mp4' | 'webm' | 'wav' | 'mp3' | null {
+  const video = sniffVideo(head)
+  if (video) return video.ext
+  const audio = sniffAudio(head)
+  return audio === 'audio/wav' ? 'wav' : audio === 'audio/mpeg' ? 'mp3' : null
+}
+
+/**
+ * Turn a clip into what Higgsfield's file store takes: H.264/AAC MP4 no larger than 1280 px on a
+ * side, or 16-bit WAV. Whether it is video or sound comes from its streams (an M4A is an MP4 box,
+ * and a song's cover art is not video). Facts are measured from the converted file, which also
+ * measures a clip whose header carries no length (a browser's WebM recording).
+ */
+export async function convertClip(
+  source: string,
+  workDir: string,
+  opts: { container: string; bytes: number },
+): Promise<{ kind: ClipKind; path: string; mimeType: string; width: number | null; height: number | null; durationSeconds: number }> {
+  const probed = await probeMedia(source)
+  const kind: ClipKind | null = probed.videoCodec ? 'video' : probed.hasAudio ? 'audio' : null
+  if (!kind) throw new ClipRefused(`That file has no video or sound Studio can read. Use ${CLIP_FORMATS}.`)
+  const noun = kind === 'video' ? 'clip' : 'sound clip'
+  if (opts.bytes > CLIP_MAX_BYTES[kind]) {
+    throw new ClipRefused(`That ${noun} is ${Math.round(opts.bytes / MB)} MB. ${kind === 'video' ? 'Clips' : 'Sound clips'} can be up to ${CLIP_MAX_BYTES[kind] / MB} MB.`, 413)
+  }
+  const tooLong = (seconds: number) => new ClipRefused(`That ${noun} is ${Math.round(seconds)} s long. Studio takes clips of up to ${CLIP_MAX_SECONDS} s, so trim it and add it again.`)
+  if (probed.durationSeconds !== null && probed.durationSeconds > CLIP_MAX_SECONDS + 0.5) throw tooLong(probed.durationSeconds)
+
+  const binary = ffmpegBinaryPath()
+  if (!binary) throw new Error('ffmpeg binary is unavailable')
+  const out = join(workDir, kind === 'video' ? 'clip.mp4' : 'clip.wav')
+  const encode =
+    kind === 'video'
+      ? [
+          '-map', '0:v:0', '-map', '0:a:0?',
+          // Upright (ffmpeg applies a phone's rotation), at most 1280 px a side, even dimensions.
+          '-vf', "scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+          '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
+          '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart',
+        ]
+      : ['-map', '0:a:0', '-vn', '-ac', '2', '-ar', '44100', '-c:a', 'pcm_s16le']
+  // A second past the limit, so a clip with no stated length that runs long is caught, not cut.
+  const input = ['-protocol_whitelist', 'file', ...(DEMUXER[opts.container] ? ['-f', DEMUXER[opts.container]] : []), '-i', source]
+  await execFileAsync(binary, ['-hide_banner', '-nostdin', '-y', ...input, '-t', String(CLIP_MAX_SECONDS + 1), ...encode, out], {
+    timeout: CLIP_CONVERT_TIMEOUT_MS,
+    maxBuffer: 8 * 1024 * 1024,
+  })
+  const converted = await probeMedia(out)
+  if (converted.durationSeconds === null || (kind === 'video' && !converted.videoCodec)) {
+    throw new Error('the converted clip could not be read back')
+  }
+  if (converted.durationSeconds < CLIP_MIN_SECONDS) throw new ClipRefused(`That ${noun} is too short. Studio needs at least ${CLIP_MIN_SECONDS} s.`)
+  if (converted.durationSeconds > CLIP_MAX_SECONDS + 0.5) throw tooLong(converted.durationSeconds)
+  return {
+    kind,
+    path: out,
+    mimeType: kind === 'video' ? 'video/mp4' : 'audio/wav',
+    width: kind === 'video' ? converted.width : null,
+    height: kind === 'video' ? converted.height : null,
+    durationSeconds: converted.durationSeconds,
+  }
+}
+
+/**
+ * The first bytes of an upload and its real size, never more than the head: a storage answer that
+ * ignores the range (a 200) is sized from its headers and not read, and a partial answer must say
+ * how big the whole file is.
+ */
+async function readClipHead(url: string): Promise<{ head: Buffer; total: number }> {
+  const res = await fetch(url, { headers: { range: `bytes=0-${HEAD_BYTES - 1}` }, signal: AbortSignal.timeout(CLIP_HEAD_TIMEOUT_MS) })
+  if (!res.ok) throw new Error(`the clip could not be read back (${res.status})`)
+  const total = res.status === 206 ? totalBytesFromContentRange(res.headers.get('content-range')) : Number(res.headers.get('content-length') ?? NaN)
+  if (!total || !Number.isFinite(total)) {
+    void res.body?.cancel().catch(() => undefined)
+    throw new Error('the clip’s size could not be read back')
+  }
+  const reader = res.body?.getReader()
+  if (!reader) throw new Error('the clip could not be read back (no body)')
+  const chunks: Uint8Array[] = []
+  let received = 0
+  while (received < HEAD_BYTES) {
+    const { done, value } = await reader.read()
+    if (done || !value) break
+    chunks.push(value)
+    received += value.byteLength
+  }
+  await reader.cancel().catch(() => undefined)
+  return { head: Buffer.concat(chunks).subarray(0, HEAD_BYTES), total }
+}
+
+/**
+ * A clip someone uploaded straight to `incoming/`, checked and converted, saved as
+ * `uploads/{userId}/{id}.mp4|wav` (the same id, so a finalize whose answer was lost finds it again).
+ *
+ * The incoming file is removed here only when the clip is refused. A kept clip's incoming file is
+ * removed by the caller once the asset row exists, and a failure of ours (a timeout, a storage
+ * hiccup) leaves it in place, so finalizing again works without uploading again.
+ */
+export async function saveUploadedClip(
+  client: Service,
+  args: { userId: string; incomingPath: string; id: string },
+): Promise<SavedFile & { kind: ClipKind }> {
+  const bucket = client.storage.from(STUDIO_BUCKET)
+  const { data: signed, error: signError } = await bucket.createSignedUrl(args.incomingPath, 300)
+  if (!signed?.signedUrl) {
+    // Missing: the browser's upload never finished. Anything else is storage, and worth a retry.
+    if (!signError || /not.?found/i.test(signError.message)) throw new ClipRefused('That upload didn’t finish. Add the clip again.')
+    throw new Error(`could not open the incoming clip: ${signError.message}`)
+  }
+
+  const workDir = await mkdtemp(join(tmpdir(), `studio-clip-${args.id.slice(0, 8)}-`))
+  try {
+    const { head, total } = await readClipHead(signed.signedUrl)
+    const container = sniffClip(head)
+    if (!container) throw new ClipRefused(`That isn’t a video or sound file Studio can read. Use ${CLIP_FORMATS}.`)
+    if (total > CLIP_MAX_BYTES.video) {
+      throw new ClipRefused(`That file is ${Math.round(total / MB)} MB. Clips can be up to ${CLIP_MAX_BYTES.video / MB} MB, so trim it or export it smaller.`, 413)
+    }
+
+    const source = join(workDir, 'source.bin')
+    const bytesIn = total > head.length ? (await fetchBounded(signed.signedUrl, CLIP_MAX_BYTES.video, CLIP_DOWNLOAD_TIMEOUT_MS)).bytes : head
+    await writeFile(source, bytesIn)
+    const clip = await convertClip(source, workDir, { container, bytes: total })
+
+    const bytes = await readFile(clip.path)
+    const base = `uploads/${args.userId}/${args.id}`
+    const storagePath = `${base}.${clip.kind === 'video' ? 'mp4' : 'wav'}`
+    await uploadBytes(client, storagePath, bytes, clip.mimeType)
+    let thumbnailPath: string | null = null
+    if (clip.kind === 'video') {
+      try {
+        // Early, so a clip shorter than two seconds still has a picture.
+        const frame = await extractClipFrame(clip.path, join(workDir, 'frame.png'), Math.min(1, clip.durationSeconds / 2))
+        if (frame) {
+          thumbnailPath = `${base}.thumb.webp`
+          await uploadBytes(client, thumbnailPath, await imageThumbnail(frame), 'image/webp')
+        }
+      } catch (err) {
+        console.warn('[studio] clip thumbnail skipped:', err instanceof Error ? err.message : err)
+        thumbnailPath = null
+      }
+    }
+    return {
+      kind: clip.kind,
+      storagePath,
+      thumbnailPath,
+      mimeType: clip.mimeType,
+      width: clip.width,
+      height: clip.height,
+      durationSeconds: clip.durationSeconds,
+      bytes: bytes.byteLength,
+    }
+  } catch (err) {
+    // A refused clip must not linger; a failure of ours keeps the upload for a retry.
+    if (err instanceof ClipRefused) await removeIncomingClip(client, args.incomingPath)
+    throw err
+  } finally {
+    await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+export async function removeIncomingClip(client: Service, path: string): Promise<void> {
+  const { error } = await client.storage.from(STUDIO_BUCKET).remove([path])
+  if (error) console.error('[studio] could not remove an incoming clip', { path, error: error.message })
+}
+
+/** A day is long enough for any upload to be finalized, or given up on. */
+const INCOMING_CLIP_TTL_MS = 24 * 60 * 60 * 1000
+
+/**
+ * Remove clip uploads that were never finalized: a closed tab, a lost answer, a failure of ours
+ * nobody retried. Run from the Studio cron, about once an hour. Returns how many were removed.
+ */
+export async function sweepIncomingClips(client: Service, now = Date.now()): Promise<number> {
+  const bucket = client.storage.from(STUDIO_BUCKET)
+  const { data: folders, error } = await bucket.list('incoming', { limit: 1000 })
+  if (error) throw new Error(`could not list incoming clips: ${error.message}`)
+  let removed = 0
+  for (const folder of folders ?? []) {
+    // A folder has no id; a stray file directly under incoming/ is not a person's upload folder.
+    if (folder.id) continue
+    const { data: files } = await bucket.list(`incoming/${folder.name}`, { limit: 1000 })
+    const stale = (files ?? [])
+      .filter((f) => f.id && f.created_at && now - new Date(f.created_at).getTime() > INCOMING_CLIP_TTL_MS)
+      .map((f) => `incoming/${folder.name}/${f.name}`)
+    if (stale.length === 0) continue
+    const { error: removeError } = await bucket.remove(stale)
+    if (removeError) console.error('[studio] could not sweep incoming clips', { folder: folder.name, error: removeError.message })
+    else removed += stale.length
+  }
+  return removed
+}
+
 export async function readStoredBytes(client: Service, storagePath: string): Promise<Buffer> {
   const { data, error } = await client.storage.from(STUDIO_BUCKET).download(storagePath)
   if (error || !data) throw new Error(`Could not read ${storagePath}: ${error?.message ?? 'no data'}`)
@@ -215,11 +431,11 @@ export async function readStoredBytes(client: Service, storagePath: string): Pro
 }
 
 /** Sign many paths in one round trip; a path that fails to sign maps to null. */
-export async function signPaths(client: Service, paths: string[]): Promise<Map<string, string | null>> {
+export async function signPaths(client: Service, paths: string[], ttlSeconds = SIGNED_URL_SECONDS): Promise<Map<string, string | null>> {
   const out = new Map<string, string | null>()
   const unique = [...new Set(paths.filter(Boolean))]
   if (unique.length === 0) return out
-  const { data, error } = await client.storage.from(STUDIO_BUCKET).createSignedUrls(unique, SIGNED_URL_SECONDS)
+  const { data, error } = await client.storage.from(STUDIO_BUCKET).createSignedUrls(unique, ttlSeconds)
   if (error || !data) {
     for (const p of unique) out.set(p, null)
     return out

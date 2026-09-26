@@ -11,7 +11,9 @@ import {
   classifySeedance25InputTier,
   isAllowedVideoUrl,
   seedance2OptionsFromStored,
+  seedance25DraftFinalRequest,
   submitSeedance2Job,
+  submitSeedance25DraftFinal,
   withSeedanceRuntimeOptions,
   type Seedance2Options,
   type Seedance2Reference,
@@ -200,6 +202,38 @@ describe('withSeedanceRuntimeOptions', () => {
       })
     expect(stored).not.toHaveProperty('safetyIdentifier')
     expect(stored).not.toHaveProperty('callbackUrl')
+  })
+})
+
+describe('Seedance 2.5 draft final', () => {
+  it('sends the preview task id and 1080p, and leaves the take locked', async () => {
+    const fetchMock = mockSuccessfulSeedanceSubmission()
+    await submitSeedance25DraftFinal(
+      SEEDANCE_2_5_MODEL_ID,
+      'cgt-preview-1',
+      { callbackUrl: 'https://app.test/hook', safetyIdentifier: 'user-1' },
+      'test-api-key',
+    )
+    const body = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body))
+    expect(body).toEqual(seedance25DraftFinalRequest({
+      modelId: SEEDANCE_2_5_MODEL_ID,
+      draftTaskId: 'cgt-preview-1',
+      callbackUrl: 'https://app.test/hook',
+      safetyIdentifier: 'user-1',
+    }))
+    expect(body).toMatchObject({
+      resolution: '1080p',
+      watermark: false,
+      output_format: 'mp4',
+      content: [{ type: 'draft_task', draft_task: { id: 'cgt-preview-1' } }],
+    })
+    for (const forbidden of ['draft', 'duration', 'ratio', 'generate_audio', 'seed', 'text']) {
+      expect(JSON.stringify(body)).not.toContain(`"${forbidden}"`)
+    }
+  })
+
+  it('does not treat an owner-written draft flag as a preview', () => {
+    expect(seedance2OptionsFromStored({ draft: true, resolution: '720p' })).not.toHaveProperty('draft')
   })
 })
 

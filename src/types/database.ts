@@ -5716,6 +5716,7 @@ export type Database = {
           height: number | null
           id: string
           kind: string
+          link_meta: Json | null
           mime_type: string
           provider_url: string | null
           source: string
@@ -5732,6 +5733,7 @@ export type Database = {
           height?: number | null
           id?: string
           kind: string
+          link_meta?: Json | null
           mime_type: string
           provider_url?: string | null
           source: string
@@ -5748,6 +5750,7 @@ export type Database = {
           height?: number | null
           id?: string
           kind?: string
+          link_meta?: Json | null
           mime_type?: string
           provider_url?: string | null
           source?: string
@@ -5772,7 +5775,9 @@ export type Database = {
       }
       studio_generations: {
         Row: {
+          adopted_at: string | null
           cancel_url: string | null
+          client_request_id: string | null
           completed_at: string | null
           completed_via: string | null
           cost_actual_usd: number | null
@@ -5797,7 +5802,9 @@ export type Database = {
           webhook_secret: string
         }
         Insert: {
+          adopted_at?: string | null
           cancel_url?: string | null
+          client_request_id?: string | null
           completed_at?: string | null
           completed_via?: string | null
           cost_actual_usd?: number | null
@@ -5822,7 +5829,9 @@ export type Database = {
           webhook_secret?: string
         }
         Update: {
+          adopted_at?: string | null
           cancel_url?: string | null
+          client_request_id?: string | null
           completed_at?: string | null
           completed_via?: string | null
           cost_actual_usd?: number | null
@@ -5858,31 +5867,40 @@ export type Database = {
       studio_settings: {
         Row: {
           daily_cap_usd: number
+          drain_lease_token: string | null
+          drain_lease_until: string | null
           higgsfield_balance_confirmed_at: string | null
           higgsfield_balance_usd: number | null
           id: number
           max_concurrent: number
           per_person_max_active: number
+          submit_paused_until: string | null
           updated_at: string
           updated_by: string | null
         }
         Insert: {
           daily_cap_usd?: number
+          drain_lease_token?: string | null
+          drain_lease_until?: string | null
           higgsfield_balance_confirmed_at?: string | null
           higgsfield_balance_usd?: number | null
           id?: number
           max_concurrent?: number
           per_person_max_active?: number
+          submit_paused_until?: string | null
           updated_at?: string
           updated_by?: string | null
         }
         Update: {
           daily_cap_usd?: number
+          drain_lease_token?: string | null
+          drain_lease_until?: string | null
           higgsfield_balance_confirmed_at?: string | null
           higgsfield_balance_usd?: number | null
           id?: number
           max_concurrent?: number
           per_person_max_active?: number
+          submit_paused_until?: string | null
           updated_at?: string
           updated_by?: string | null
         }
@@ -7617,6 +7635,12 @@ export type Database = {
           topic_tags: string[]
           trending_velocity: string
         }[]
+      }
+      studio_release_drain_lease: { Args: { p_token: string }; Returns: undefined }
+      studio_spent_since: { Args: { p_since: string }; Returns: number }
+      studio_try_drain_lease: {
+        Args: { p_seconds: number; p_token: string }
+        Returns: boolean
       }
       touch_api_key_last_used: {
         Args: { p_key_hash: string }

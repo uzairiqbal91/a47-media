@@ -1,5 +1,7 @@
 // Brand Kit (Template) Type Definitions
 
+import type { LogoPlacement } from '@/lib/brand/logo-placement'
+
 // Template categories for Figma designs
 export type TemplateCategory = 'carousel' | 'story' | 'post' | 'infographic' | 'other'
 
@@ -42,6 +44,8 @@ export interface BrandKit {
   client_workspace_id: string | null
   colors: BrandColors
   color_overrides?: BrandColorOverrides | null
+  /** ENG-803 — where the logo goes on carousel slides and Graphics; null = follow the reference. */
+  logo_placement?: LogoPlacement | null
   templates: BrandKitTemplate[]
   guidelines?: string          // Optional brand guidelines text
   avatar_url?: string          // AI avatar image URL
@@ -67,6 +71,8 @@ export interface BrandKitUpdateRequest {
   colors?: BrandColors
   /** `null` clears every manual role and returns resolution to detected evidence. */
   color_overrides?: BrandColorOverrides | null
+  /** ENG-803 — `{position, size}` to set, `null` to go back to following the style reference. */
+  logo_placement?: LogoPlacement | null
   templates?: BrandKitTemplate[]
   guidelines?: string
   avatar_url?: string

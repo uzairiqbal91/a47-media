@@ -28,6 +28,7 @@ import {
 } from './create-carousel-clean-plate'
 import type { CarouselFontMatch } from './match-carousel-font'
 import type { CarouselTextReconstruction } from './evaluate-carousel-text-reconstruction'
+import { logoObjectPosition, logoPlacementBox } from '@/lib/brand/logo-placement'
 
 type Component = ReferenceSlideAnalysis['components'][number]
 type EditableTextElement = Extract<EditableCarouselElement, { type: 'text' }>
@@ -506,6 +507,7 @@ export function compilePostRenderEditableManifest(params: {
     slide: params.slide,
     canvas: { width: params.input.width, height: params.input.height },
     hasBrandMark: Boolean(params.input.theme.brandMarkUrl?.trim()),
+    logoPlacement: params.input.theme.logoPlacement,
     copySample: `${params.slide.headline} ${params.slide.body ?? ''}`,
   })
   const headlineReconstruction = params.headlineReconstruction?.mode === 'editable_reconstruction'
@@ -695,6 +697,9 @@ export function compilePostRenderEditableManifest(params: {
     .map((binding) => params.analysis.components[binding.componentIndex])
     .find(Boolean)
   if (params.input.theme.brandMarkUrl?.trim()) {
+    // ENG-803 — the brand set where its logo goes and the renderer stamped it exactly there, so the
+    // editable layer sits on the stamped mark (same box, same edge) instead of on a scan's guess.
+    const placed = params.input.theme.logoPlacement ? logoPlacementBox(params.input.theme.logoPlacement) : null
     elements.push({
       id: `slide-${params.slide.position}-logo`,
       name: 'Workspace primary logo',
@@ -702,14 +707,16 @@ export function compilePostRenderEditableManifest(params: {
       src: params.input.theme.brandMarkStoragePath
         ? `a47-brand-asset:${encodeURIComponent(params.input.theme.brandMarkStoragePath)}`
         : params.input.theme.brandMarkUrl,
-      box: safeLogoBox(logoComponent),
+      box: placed ? { ...placed.box } : safeLogoBox(logoComponent),
       zIndex: 40,
       locked: false,
-      origin: logoComponent ? 'detected' : 'inferred',
-      confidence: logoComponent?.evidence.confidence,
-      warnings: logoComponent ? [] : ['Logo position inferred because the final-output scan missed it.'],
+      origin: placed ? 'inferred' : logoComponent ? 'detected' : 'inferred',
+      confidence: placed ? undefined : logoComponent?.evidence.confidence,
+      warnings: placed || logoComponent ? [] : ['Logo position inferred because the final-output scan missed it.'],
       fit: 'contain',
-      objectPosition: '50% 50%',
+      objectPosition: placed
+        ? logoObjectPosition(placed)
+        : '50% 50%',
       alt: `${params.input.theme.brandName} logo`,
     })
   } else {

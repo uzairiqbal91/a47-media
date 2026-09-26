@@ -131,4 +131,41 @@ describe('buildEnvHealth', () => {
 
     expect(report.publicBaseUrl).toBe('https://a47media.com')
   })
+
+  it('reports preview vendor mock as wallet-safe even when live key names are present', async () => {
+    const report = await buildEnvHealth({
+      env: {
+        VERCEL_ENV: 'preview',
+        NEXT_PUBLIC_SUPABASE_URL: `https://${STAGING}.supabase.co`,
+        SUPABASE_SERVICE_ROLE_KEY: serviceKeyFor(STAGING),
+        GEMINI_API_KEY: 'live-gemini-secret',
+        STRIPE_SECRET_KEY: 'sk_live_should-not-appear',
+      },
+      probeDatabase: reachable,
+    })
+
+    expect(report.vendorMode).toBe('mock')
+    expect(report.liveVendorKeysPresent).toEqual(['GEMINI_API_KEY'])
+    expect(report.stripeMode).toBe('live')
+    expect(report.previewWalletSafe).toBe(true)
+    const serialised = JSON.stringify(report)
+    expect(serialised).not.toContain('live-gemini-secret')
+    expect(serialised).not.toContain('sk_live_should-not-appear')
+  })
+
+  it('reports the staging branch domain as live, not mocked', async () => {
+    const report = await buildEnvHealth({
+      env: {
+        VERCEL_ENV: 'preview',
+        VERCEL_GIT_COMMIT_REF: 'staging',
+        NEXT_PUBLIC_SUPABASE_URL: `https://${STAGING}.supabase.co`,
+        GEMINI_API_KEY: 'live-gemini-secret',
+      },
+      probeDatabase: reachable,
+    })
+
+    expect(report.vercelGitCommitRef).toBe('staging')
+    expect(report.vendorMode).toBe('live')
+    expect(report.previewWalletSafe).toBe(false)
+  })
 })

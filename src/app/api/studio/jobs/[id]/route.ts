@@ -3,7 +3,8 @@ import { requireStudioStaff } from '@/lib/studio/auth'
 import { cancelJob, drainQueue } from '@/lib/studio/queue'
 import { getJob } from '@/lib/studio/views'
 
-export const maxDuration = 60
+// Room for a started paid submit to finish and record its request id; new rows stop at 20 s.
+export const maxDuration = 300
 
 type Params = { params: Promise<{ id: string }> }
 
@@ -49,7 +50,7 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
     return NextResponse.json({ error: 'Too late to cancel: Higgsfield is already rendering it.' }, { status: 409 })
   }
   try {
-    await drainQueue(actor.service)
+    await drainQueue(actor.service, { claimBudgetMs: 20_000 })
   } catch (err) {
     console.error('[studio] drain after cancel failed', err)
   }

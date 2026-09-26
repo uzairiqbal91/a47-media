@@ -11,6 +11,13 @@ interface InspirationBase {
   rank: number
   featured?: boolean
   placeholder?: false
+  /** Set on a staff-approved showcase card so Create opens the video model, not an image. */
+  videoPrefill?: {
+    model: 'seedance-2-5'
+    duration: number
+    ratio: string | null
+    generateAudio: boolean | null
+  }
 }
 
 export interface ImageInspirationItem extends InspirationBase {

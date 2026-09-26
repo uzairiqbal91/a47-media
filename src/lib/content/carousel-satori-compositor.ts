@@ -29,6 +29,7 @@ import {
   type CarouselTextPlacement,
 } from '@/lib/content/carousel-safe-area-audit'
 import type { CarouselRenderSlide, CarouselRenderTheme } from '@/lib/content/carousel-render-contract'
+import { logoPlacementBox, type LogoPlacement, type PlacedLogoBox } from '@/lib/brand/logo-placement'
 import type {
   CarouselReferenceLayout,
   CarouselSlideArchetype,
@@ -517,7 +518,7 @@ export interface ComposeSatoriSlideParams {
    */
   secondaryBodySlot?: CarouselTextSlotContract
   theme: Pick<CarouselRenderTheme, 'background' | 'foreground' | 'accent'>
-    & Partial<Pick<CarouselRenderTheme, 'headingFontDataUrl' | 'headingFontResolvedName' | 'headingFontVariable' | 'fontProvenance'>>
+    & Partial<Pick<CarouselRenderTheme, 'headingFontDataUrl' | 'headingFontResolvedName' | 'headingFontVariable' | 'fontProvenance' | 'logoPlacement'>>
   width: number
   height: number
   /** Text-free AI field; absent → solid theme background. */
@@ -860,6 +861,58 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
   return { items, metrics, panels }
 }
 
+/**
+ * The workspace logo as one composite layer — the ONE place a stamped logo is sized and placed, so
+ * the template slides and (ENG-803) the AI-painted slides put the same mark in the same spot.
+ *
+ * Where it goes, in order: the brand's own `logoPlacement` (ENG-803 — it wins, on every slide,
+ * end card included, hugging the corner it names); else the reference's measured slot; else, on
+ * the brand end card, the ENG-759 centred mark at 2.5x; else the corner default. The logo is
+ * fitted inside the box at its own aspect ratio and never cropped.
+ */
+export async function brandLogoOverlay(params: {
+  logo: Buffer
+  width: number
+  height: number
+  logoPlacement?: LogoPlacement | null
+  detectedBox?: { x: number; y: number; width: number; height: number }
+  endCard?: boolean
+}): Promise<sharp.OverlayOptions | null> {
+  const meta = await sharp(params.logo).metadata()
+  if (!meta.width || !meta.height) return null
+  const { width, height } = params
+  const placed: PlacedLogoBox | null = params.logoPlacement ? logoPlacementBox(params.logoPlacement) : null
+  // ENG-759 — on the brand end card with no measured logo slot the mark is the slide: centred,
+  // two and a half times the corner default, above the CTA line.
+  const endCardLogo = params.endCard && !params.detectedBox
+    ? {
+        x: 0.5 - (DEFAULT_CAROUSEL_LOGO_BOX.width * 2.5) / 2,
+        y: 0.3,
+        width: DEFAULT_CAROUSEL_LOGO_BOX.width * 2.5,
+        height: DEFAULT_CAROUSEL_LOGO_BOX.height * 2.5,
+      }
+    : null
+  const slot = normalizedBoxPx(
+    placed?.box ?? params.detectedBox ?? endCardLogo ?? DEFAULT_CAROUSEL_LOGO_BOX,
+    width,
+    height,
+  )
+  const resized = await sharp(params.logo)
+    .resize(slot.width, slot.height, { fit: 'inside', withoutEnlargement: false })
+    .png()
+    .toBuffer()
+  const resizedMeta = await sharp(resized).metadata()
+  const logoW = resizedMeta.width ?? slot.width
+  const logoH = resizedMeta.height ?? slot.height
+  const spareX = Math.max(0, slot.width - logoW)
+  const spareY = Math.max(0, slot.height - logoH)
+  // A setting hugs the edge it names (a wide logo "bottom left" starts at the left inset); every
+  // other source keeps the logo centred in its slot, as before.
+  const offsetX = placed?.alignX === 'left' ? 0 : placed?.alignX === 'right' ? spareX : Math.round(spareX / 2)
+  const offsetY = placed?.alignY === 'top' ? 0 : placed?.alignY === 'bottom' ? spareY : Math.round(spareY / 2)
+  return { input: resized, left: slot.left + offsetX, top: slot.top + offsetY }
+}
+
 export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParams): Promise<ComposeSatoriSlideResult> {
   const { width, height } = params
   const { items, metrics, panels } = await layoutSatoriSlideText(params)
@@ -874,35 +927,15 @@ export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParam
   if (textLayer) layers.push({ input: textLayer })
 
   if (params.logo) {
-    const meta = await sharp(params.logo).metadata()
-    if (meta.width && meta.height) {
-      const detected = params.referenceLayout?.logoSlot?.box
-      // ENG-759 — on the brand end card with no measured logo slot the mark is the slide: centred,
-      // two and a half times the corner default, above the CTA line.
-      const endCardLogo = params.slide.styleArchetypeRole === 'close_cta' && !detected
-        ? {
-            x: 0.5 - (DEFAULT_CAROUSEL_LOGO_BOX.width * 2.5) / 2,
-            y: 0.3,
-            width: DEFAULT_CAROUSEL_LOGO_BOX.width * 2.5,
-            height: DEFAULT_CAROUSEL_LOGO_BOX.height * 2.5,
-          }
-        : null
-      const slot = detected
-        ? normalizedBoxPx(detected, width, height)
-        : normalizedBoxPx(endCardLogo ?? DEFAULT_CAROUSEL_LOGO_BOX, width, height)
-      const resized = await sharp(params.logo)
-        .resize(slot.width, slot.height, { fit: 'inside', withoutEnlargement: false })
-        .png()
-        .toBuffer()
-      const resizedMeta = await sharp(resized).metadata()
-      const logoW = resizedMeta.width ?? slot.width
-      const logoH = resizedMeta.height ?? slot.height
-      layers.push({
-        input: resized,
-        left: slot.left + Math.max(0, Math.round((slot.width - logoW) / 2)),
-        top: slot.top + Math.max(0, Math.round((slot.height - logoH) / 2)),
-      })
-    }
+    const logoLayer = await brandLogoOverlay({
+      logo: params.logo,
+      width,
+      height,
+      logoPlacement: params.theme.logoPlacement,
+      detectedBox: params.referenceLayout?.logoSlot?.box,
+      endCard: params.slide.styleArchetypeRole === 'close_cta',
+    })
+    if (logoLayer) layers.push(logoLayer)
   }
 
   const composite = await sharp(background).composite(layers).png().toBuffer()

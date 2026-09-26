@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { calculateSeedance25ReservationCredits } from "@/lib/ai/seedance-2-5-pricing";
 import {
   VideoPreviewDialog,
   type VideoPreviewItem,
@@ -432,5 +433,30 @@ describe("VideoPreviewDialog interactions", () => {
         screen.getByRole("complementary", { name: "Video details" }),
       ).findByRole("alert"),
     ).toHaveTextContent(message);
+  });
+
+  it("offers 1080p on a fresh Seedance 2.5 preview and hides it otherwise", () => {
+    const credits = calculateSeedance25ReservationCredits(5, "without-reference-video", 0, "1080p");
+    const preview: VideoPreviewItem = {
+      ...completedVideo,
+      model: "seedance-2-5",
+      seedanceDraftRole: "preview",
+      createdAt: new Date().toISOString(),
+      durationSeconds: 5,
+      videoOptions: { resolution: "480p", duration: 5, ratio: "9:16" },
+    };
+
+    const { unmount } = renderDialog({ item: preview });
+    expect(screen.getByRole("button", { name: `Make this 1080p · ${credits} credits` })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument();
+    unmount();
+
+    renderDialog({
+      item: {
+        ...preview,
+        createdAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
+      },
+    });
+    expect(screen.queryByRole("button", { name: /Make this 1080p/ })).not.toBeInTheDocument();
   });
 });

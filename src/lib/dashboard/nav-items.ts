@@ -47,16 +47,8 @@ const staffMissionControlNavItem: NavItem = {
 
 /** The single role-aware primary-navigation model consumed by desktop and mobile chrome. */
 export function navItemsForRole(isStaff: boolean): readonly NavItem[] {
-  const missionControl = isStaff
-    ? staffMissionControlNavItem
-    : {
-        label: 'Mission Control',
-        href: '/mission-control/preview',
-        icon: LayoutDashboard,
-        badge: 'Coming Soon' as const,
-      }
-
-  return [...navItems, missionControl]
+  if (!isStaff) return navItems
+  return [...navItems, staffMissionControlNavItem]
 }
 
 /** Staff-only contextual navigation retained for help content. */
@@ -74,7 +66,7 @@ export function partitionNavItems(isStaff: boolean): {
   overflow: NavItem[]
 } {
   // Account destinations remain in the account menu. More holds Mission Control
-  // for both roles, rather than duplicating Settings and Help.
+  // for staff only (ENG-725). Non-staff overflow is empty.
   const all = navItemsForRole(isStaff)
 
   return {

@@ -1,7 +1,8 @@
 import type { Metadata, Viewport } from 'next'
 import { Analytics } from '@vercel/analytics/next'
 import { GoogleAnalytics } from '@/components/analytics/GoogleAnalytics'
-import { inter, newsreader } from './fonts'
+import { fraunces, inter, newsreader } from './fonts'
+import { isCreatorNewDirectionEnabled } from '@/lib/dashboard/creator-new-direction'
 import { THEME_COLOR } from '@/lib/constants/theme-color'
 import './globals.css'
 
@@ -56,7 +57,7 @@ export default function RootLayout({
   children: React.ReactNode
 }) {
   return (
-    <html lang="en" className={`${newsreader.variable} ${inter.variable}`}>
+    <html lang="en" className={`${newsreader.variable} ${inter.variable}${isCreatorNewDirectionEnabled() ? ` ${fraunces.variable}` : ''}`}>
       <body className={`${inter.className} antialiased`}>
         {children}
         <Analytics />

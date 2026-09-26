@@ -2,15 +2,20 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/ai/openrouter', () => ({
   callOpenRouterVision: vi.fn(),
+  FONT_VISION_MODEL: 'test-font-model',
   GEMINI_FLASH_LATEST_MODEL: 'test-model',
   parseAIResponse: vi.fn(),
 }))
 
 import {
+  applySeedreamLayerFonts,
   bindSeedreamTextToStoredCopy,
   geminiBoxToNormalized,
+  joinSeedreamLineRuns,
   parseCopyrightFlags,
+  parseSeedreamLayerFonts,
   parseSeedreamTextAnalysis,
+  parseSeedreamTextKeptAsImage,
   type SeedreamTextLayerSpec,
 } from './carousel-seedream-canva-vision'
 
@@ -55,6 +60,44 @@ describe('parseSeedreamTextAnalysis', () => {
     expect(specs.get(2)).toMatchObject({ fontFamily: 'Bebas Neue', fontWeight: 700, align: 'center' })
     expect(specs.get(3)).toMatchObject({ fontFamily: 'Inter', fontWeight: 400, align: 'left' })
   })
+
+  it('keeps the lettering height and slant the model read off the slide', () => {
+    const specs = parseSeedreamTextAnalysis({
+      layers: [
+        { z: 2, kind: 'text', font: 'Lora', weight: 600, cap_px: 68, italic: true, lines: [[{ text: 'Hi', color: '#000000' }]] },
+        { z: 3, kind: 'text', font: 'Lora', weight: 600, cap_px: 0.4, lines: [[{ text: 'Hi', color: '#000000' }]] },
+      ],
+    }, new Set([2, 3]))
+    expect(specs.get(2)).toMatchObject({ capHeightPx: 68, italic: true })
+    expect(specs.get(3)!.capHeightPx).toBeUndefined()
+    expect(specs.get(3)!.italic).toBeUndefined()
+  })
+})
+
+describe('parseSeedreamTextKeptAsImage', () => {
+  it('reports only worded layers that stayed pictures, not logos or graphics', () => {
+    expect(parseSeedreamTextKeptAsImage({
+      layers: [
+        { z: 1, kind: 'image', reason: 'graphic' },
+        { z: 2, kind: 'image', reason: 'logo' },
+        { z: 3, kind: 'image', reason: 'text_on_shape' },
+        { z: 4, kind: 'image', reason: 'stylised_text' },
+        { z: 5, kind: 'text', lines: [[{ text: 'HI', color: '#ffffff' }]] },
+        { z: 9, kind: 'image', reason: 'text_on_shape' },
+      ],
+    }, new Set([1, 2, 3, 4, 5]))).toEqual(['text_on_shape', 'stylised_text'])
+  })
+
+  it('keeps text on a flat badge as text marked for a rebuilt box', () => {
+    const specs = parseSeedreamTextAnalysis({
+      layers: [
+        { z: 3, kind: 'text', on_shape: true, lines: [[{ text: '22 September 2026', color: '#ffffff' }]] },
+        { z: 4, kind: 'text', lines: [[{ text: 'ZAHID HAMIDI', color: '#ffffff' }]] },
+      ],
+    }, new Set([3, 4]))
+    expect(specs.get(3)?.onShape).toBe(true)
+    expect(specs.get(4)?.onShape).toBeUndefined()
+  })
 })
 
 describe('bindSeedreamTextToStoredCopy', () => {
@@ -91,5 +134,130 @@ describe('bindSeedreamTextToStoredCopy', () => {
       [2, spec(2, [[{ text: 'Mayor signs budget', color: '#000000' }]])],
     ])
     expect(bindSeedreamTextToStoredCopy(specs, [{ field: 'headline', value: 'Mayor signs budget' }]).size).toBe(1)
+  })
+
+  const text = (bound: Map<number, SeedreamTextLayerSpec>, zIndex: number) => (
+    bound.get(zIndex)?.lines.map((line) => line.map((run) => run.text).join('')).join(' / ')
+  )
+
+  it('makes every line of a headline Seedream split into separate layers editable', () => {
+    const specs = new Map([
+      [4, spec(4, [[{ text: 'ZAHID HAMIDI', color: '#ffffff' }]])],
+      [5, spec(5, [[{ text: 'BERI ', color: '#ffffff' }, { text: 'DUA PILIHAN', color: '#f59e0b' }]])],
+      [6, spec(6, [[{ text: 'KEPADA RAKAN KOALISI', color: '#ffffff' }]])],
+    ])
+    const bound = bindSeedreamTextToStoredCopy(specs, [
+      { field: 'headline', value: 'Zahid Hamidi beri dua pilihan kepada rakan koalisi' },
+    ])
+    expect(text(bound, 4)).toBe('ZAHID HAMIDI')
+    expect(text(bound, 5)).toBe('BERI DUA PILIHAN')
+    expect(text(bound, 6)).toBe('KEPADA RAKAN KOALISI')
+    expect(bound.get(5)?.lines[0].at(-1)).toEqual({ text: 'DUA PILIHAN', color: '#f59e0b' })
+  })
+
+  it('binds a two-line heading that scored below the old whole-field threshold', () => {
+    const specs = new Map([
+      [7, spec(7, [[{ text: 'Focus on', color: '#0b1f4d' }]])],
+      [8, spec(8, [[{ text: 'Wrong Mechanisms', color: '#1d6bf3' }]])],
+    ])
+    const bound = bindSeedreamTextToStoredCopy(specs, [{ field: 'headline', value: 'Focus on Wrong Mechanisms' }])
+    expect([text(bound, 7), text(bound, 8)]).toEqual(['Focus on', 'Wrong Mechanisms'])
+  })
+
+  it('puts a space between colour runs when Gemini omitted the gap', () => {
+    expect(joinSeedreamLineRuns([
+      { text: 'BUBAR' },
+      { text: 'PARLIMEN' },
+    ])).toBe('BUBAR PARLIMEN')
+    expect(joinSeedreamLineRuns([
+      { text: 'Hello ' },
+      { text: 'world' },
+    ])).toBe('Hello world')
+  })
+
+  it('binds a spaceless Gemini read back to the stored words and keeps the gaps', () => {
+    const body = 'Dalam ucapan penutup Perhimpunan Agung UMNO pada 12 September, Zahid mencabar parti.'
+    const bound = bindSeedreamTextToStoredCopy(
+      new Map([[9, spec(9, [[{ text: body.replace(/\s+/g, ''), color: '#ffffff' }]])]]),
+      [{ field: 'body', value: body }],
+    )
+    expect(text(bound, 9)).toBe(body)
+  })
+
+  it('lets the body claim its words before a one-word headline line can take one', () => {
+    const body = 'Presiden UMNO menawarkan dua pilihan: PRU baharu atau undi tidak percaya.'
+    const specs = new Map([
+      [2, spec(2, [[{ text: 'PRU', color: '#ffffff' }]])],
+      [3, spec(3, [[{ text: 'BAHARU ATAU', color: '#ffffff' }]])],
+      [9, spec(9, [[{ text: body, color: '#ffffff' }]])],
+    ])
+    const bound = bindSeedreamTextToStoredCopy(specs, [
+      { field: 'headline', value: 'PRU baharu atau undi tidak percaya' },
+      { field: 'body', value: body },
+    ])
+    expect(text(bound, 9)).toBe(body)
+    expect(text(bound, 2)).toBe('PRU')
+    expect(text(bound, 3)).toBe('BAHARU ATAU')
+  })
+})
+
+describe('the layer pass box', () => {
+  it('keeps where the model says the letters start and end', () => {
+    const specs = parseSeedreamTextAnalysis({
+      layers: [
+        { z: 5, kind: 'text', font: 'Inter', weight: 700, box: [74, 282, 452, 363], lines: [[{ text: 'What a', color: '#111111' }]] },
+        { z: 6, kind: 'text', font: 'Inter', weight: 700, box: [10, 10, 12, 400], lines: [[{ text: 'salary cut', color: '#ffffff' }]] },
+        { z: 7, kind: 'text', font: 'Inter', weight: 700, lines: [[{ text: 'really does to', color: '#111111' }]] },
+      ],
+    }, new Set([5, 6, 7]))
+    expect(specs.get(5)!.inkBox).toEqual([74, 282, 452, 363])
+    // Two pixels wide holds no words, so that one is dropped and the pixels are read as before.
+    expect(specs.get(6)!.inkBox).toBeUndefined()
+    expect(specs.get(7)!.inkBox).toBeUndefined()
+  })
+})
+
+describe('the lettering pass', () => {
+  const layers = new Set([5, 6, 7])
+
+  it('reads the font, weight, lettering height and slant it names', () => {
+    const fonts = parseSeedreamLayerFonts({
+      layers: [
+        { z: 5, font: 'archivo', weight: 780, cap_px: 72 },
+        { z: 6, font: 'Lora', weight: 400, cap_px: 24, italic: true },
+      ],
+    }, layers)
+    expect(fonts.get(5)).toEqual({ fontFamily: 'Archivo', fontWeight: 800, capHeightPx: 72 })
+    expect(fonts.get(6)).toEqual({ fontFamily: 'Lora', fontWeight: 400, capHeightPx: 24, italic: true })
+  })
+
+  it('drops a layer it cannot name, so the layer pass keeps that one', () => {
+    const fonts = parseSeedreamLayerFonts({
+      layers: [
+        { z: 5, font: 'Helvetica Neue', weight: 700 },
+        { z: 6, weight: 700 },
+        { z: 7, font: 'Inter' },
+        { z: 99, font: 'Inter', weight: 400 },
+      ],
+    }, layers)
+    expect([...fonts.keys()]).toEqual([])
+  })
+
+  it('replaces the layer pass font but leaves its words, colours and shape alone', () => {
+    const spec: SeedreamTextLayerSpec = {
+      zIndex: 5,
+      fontFamily: 'Montserrat',
+      fontWeight: 800,
+      capHeightPx: 40,
+      align: 'left',
+      lines: [[{ text: 'salary cut', color: '#ffffff' }]],
+      onShape: true,
+    }
+    const merged = applySeedreamLayerFonts(
+      new Map([[5, spec], [6, { ...spec, zIndex: 6 }]]),
+      new Map([[5, { fontFamily: 'Archivo', fontWeight: 700, capHeightPx: 72 }]]),
+    )
+    expect(merged.get(5)).toEqual({ ...spec, fontFamily: 'Archivo', fontWeight: 700, capHeightPx: 72 })
+    expect(merged.get(6)).toEqual({ ...spec, zIndex: 6 })
   })
 })

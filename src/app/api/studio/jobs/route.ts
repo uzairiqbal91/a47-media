@@ -7,15 +7,29 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { requireStudioStaff } from '@/lib/studio/auth'
-import { catalogueModel, findFeaturedModel, normalizeOptions, previewUsd, type StudioModel } from '@/lib/studio/models'
-import { drainQueue, loadSettings, spentTodayUsd } from '@/lib/studio/queue'
+import { motionClipRefusal, nearestSeedanceAspect, normalizeOptions, previewUsd, videoReferenceRules, withTaskOpening } from '@/lib/studio/models'
+import {
+  checkInputAssets,
+  inputAssetFromRow,
+  jobMedia,
+  missingInputs,
+  parseStudioInputs,
+  pointLinksAtPictures,
+  resolveRequestedModel,
+  sourceClip,
+  type InputAsset,
+  type RequestedModel,
+} from '@/lib/studio/inputs'
+import { drainQueue } from '@/lib/studio/queue'
 import { isHiggsfieldConfigured } from '@/lib/studio/higgsfield-client'
 import { getJob, listJobs } from '@/lib/studio/views'
-import type { StudioInput, StudioKind } from '@/lib/studio/types'
-import type { Json } from '@/types/database'
+import type { StudioKind } from '@/lib/studio/types'
+import type { Database, Json } from '@/types/database'
 
-export const maxDuration = 60
+// Room for a started paid submit to finish and record its request id; new rows stop at 20 s.
+export const maxDuration = 300
 
 export async function GET(req: NextRequest) {
   const { actor, error } = await requireStudioStaff()
@@ -36,57 +50,26 @@ export async function GET(req: NextRequest) {
   }
 }
 
-interface CreateBody {
-  modelId?: unknown
-  catalogue?: { slug?: unknown; title?: unknown; kind?: unknown; operationTypes?: unknown }
+interface CreateBody extends RequestedModel {
   prompt?: unknown
   promptOriginal?: unknown
   options?: unknown
   inputs?: unknown
+  /** The composer's id for this Generate press; a repeat of it returns the job it already made. */
+  clientRequestId?: unknown
 }
 
-function resolveRequestedModel(body: CreateBody): StudioModel | null {
-  if (typeof body.modelId === 'string') {
-    const featured = findFeaturedModel(body.modelId)
-    if (featured) return featured
-  }
-  const c = body.catalogue
-  if (c && typeof c.slug === 'string' && /^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)+$/i.test(c.slug)) {
-    const kind: StudioKind = c.kind === 'image' ? 'image' : 'video'
-    const ops = Array.isArray(c.operationTypes) ? c.operationTypes.map(String) : []
-    return catalogueModel(c.slug, typeof c.title === 'string' ? c.title : c.slug, kind, ops)
-  }
-  return null
+type StudioService = SupabaseClient<Database>
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** The job one press already made, if its request arrived before (and its answer was lost). */
+async function jobForPress(service: StudioService, userId: string, clientRequestId: string) {
+  const { data, error } = await service.from('studio_generations').select('id').eq('created_by', userId).eq('client_request_id', clientRequestId).maybeSingle()
+  if (error) console.error('[studio] press look-up failed', error)
+  return data ? getJob(service, data.id) : null
 }
 
-function parseInputs(raw: unknown, model: StudioModel): { inputs: StudioInput[]; error: string | null } {
-  if (raw === undefined || raw === null) return { inputs: [], error: null }
-  if (!Array.isArray(raw)) return { inputs: [], error: 'Attached pictures are malformed.' }
-  const inputs: StudioInput[] = []
-  for (const item of raw) {
-    const o = item as { assetId?: unknown; role?: unknown }
-    if (!o || typeof o.assetId !== 'string' || !/^[0-9a-f-]{36}$/i.test(o.assetId)) {
-      return { inputs: [], error: 'Attached pictures are malformed.' }
-    }
-    const role = o.role === 'start' || o.role === 'end' || o.role === 'reference' ? o.role : null
-    if (!role) return { inputs: [], error: 'Attached pictures are malformed.' }
-    inputs.push({ assetId: o.assetId, role })
-  }
-  const starts = inputs.filter((i) => i.role === 'start').length
-  const ends = inputs.filter((i) => i.role === 'end').length
-  const refs = inputs.filter((i) => i.role === 'reference').length
-  if (starts > 1 || ends > 1) return { inputs: [], error: 'Only one start and one end picture.' }
-  if (starts > 0 && !model.supports.startFrame) return { inputs: [], error: `${model.title} does not take a start picture.` }
-  if (ends > 0 && !model.supports.endFrame) return { inputs: [], error: `${model.title} does not take an end picture.` }
-  if (ends > 0 && starts === 0) return { inputs: [], error: 'An end picture needs a start picture.' }
-  if (refs > model.supports.references) {
-    return { inputs: [], error: model.supports.references === 0 ? `${model.title} does not take reference pictures.` : `${model.title} takes up to ${model.supports.references} reference pictures.` }
-  }
-  if (model.id === 'kling-3.0' && refs > 0 && starts > 0) {
-    return { inputs: [], error: 'Kling takes either a start picture or reference pictures, not both.' }
-  }
-  return { inputs, error: null }
-}
 
 export async function POST(req: NextRequest) {
   const { actor, error } = await requireStudioStaff()
@@ -102,41 +85,76 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid request.' }, { status: 400 })
   }
 
+  // A press no job confirmed yet is sent again with the same id: the unique index turns the repeat
+  // into the job it already made, never a second paid one.
+  const clientRequestId = typeof body.clientRequestId === 'string' && UUID.test(body.clientRequestId) ? body.clientRequestId : null
+
   const model = resolveRequestedModel(body)
   if (!model) return NextResponse.json({ error: 'Pick a model first.' }, { status: 400 })
 
-  const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
-  if (!prompt) return NextResponse.json({ error: 'Write what you want to see first.' }, { status: 400 })
-  if (prompt.length > model.promptMaxChars) {
+  const typed = typeof body.prompt === 'string' ? body.prompt.trim() : ''
+  if (!typed) return NextResponse.json({ error: 'Write what you want to see first.' }, { status: 400 })
+  if (typed.length > model.promptMaxChars) {
     return NextResponse.json({ error: `Keep the prompt under ${model.promptMaxChars} characters for ${model.title}.` }, { status: 400 })
   }
 
   const normalized = normalizeOptions(model, body.options)
   if (normalized.error) return NextResponse.json({ error: normalized.error }, { status: 400 })
 
-  const parsedInputs = parseInputs(body.inputs, model)
+  const parsedInputs = parseStudioInputs(body.inputs, model)
   if (parsedInputs.error) return NextResponse.json({ error: parsedInputs.error }, { status: 400 })
+  // Checked on every request, attachments or none (ENG-834).
+  const missing = missingInputs(model, parsedInputs.inputs)
+  if (missing) return NextResponse.json({ error: missing }, { status: 400 })
 
+  const linkByAsset = new Map<string, { url: string; title: string | null }>()
+  // Kinds and lengths come from the rows, never the request: they decide what is sent and priced.
+  const assets = new Map<string, InputAsset>()
   if (parsedInputs.inputs.length > 0) {
-    const { data: found } = await actor.service
+    const { data: found, error: readError } = await actor.service
       .from('studio_assets')
-      .select('id, kind')
+      .select('id, kind, source, provider_url, link_meta, duration_seconds, width, height')
       .in('id', parsedInputs.inputs.map((i) => i.assetId))
-    const ok = new Set((found ?? []).filter((a) => a.kind === 'image').map((a) => a.id))
-    if (parsedInputs.inputs.some((i) => !ok.has(i.assetId))) {
-      return NextResponse.json({ error: 'One of the attached pictures could not be found.' }, { status: 400 })
+    if (readError) return NextResponse.json({ error: 'Studio couldn’t open your pictures and clips just now. Try again in a moment.' }, { status: 502 })
+    for (const asset of found ?? []) {
+      assets.set(asset.id, inputAssetFromRow(asset))
+      if (asset.source !== 'link' || !asset.provider_url) continue
+      const title = asset.link_meta && typeof asset.link_meta === 'object' ? (asset.link_meta as { title?: unknown }).title : null
+      linkByAsset.set(asset.id, { url: asset.provider_url, title: typeof title === 'string' ? title : null })
     }
+    const assetError = checkInputAssets(parsedInputs.inputs, model, assets)
+    if (assetError) return NextResponse.json({ error: assetError }, { status: 400 })
   }
 
-  const estimate = previewUsd(model, normalized.options, parsedInputs.inputs)
-  const [settings, spent] = await Promise.all([loadSettings(actor.service), spentTodayUsd(actor.service)])
-  if (spent + estimate > settings.dailyCapUsd) {
-    return NextResponse.json(
-      { error: `Today's team budget of $${settings.dailyCapUsd.toFixed(0)} is used up. It resets at 08:00 Kuala Lumpur time.` },
-      { status: 409 },
-    )
+  // A model cannot open a web address: every pasted link must already be a reference picture.
+  const pointed = pointLinksAtPictures(typed, model, parsedInputs.inputs, linkByAsset, (id) => assets.get(id)?.kind ?? 'image')
+  if (pointed.error !== null) return NextResponse.json({ error: pointed.error }, { status: 400 })
+  // An edit or extension opens with its task, and is stored with the video's own shape (and, for an
+  // edit, length), so the length check, the gallery and the price all see what is sent (ENG-832).
+  const source = sourceClip(parsedInputs.inputs, assets)
+  const prompt = source ? withTaskOpening(pointed.prompt, source.task) : pointed.prompt
+  if (prompt.length > model.promptMaxChars) {
+    return NextResponse.json({ error: `With "${source?.task === 'edit' ? 'Edit' : 'Extend'} @Video 1:" at its start, the prompt is ${prompt.length - model.promptMaxChars} characters over ${model.title}'s limit. Shorten it a little.` }, { status: 400 })
   }
+  if (source) {
+    normalized.options.aspect_ratio = nearestSeedanceAspect(source.width, source.height)
+    if (source.task === 'edit') normalized.options.duration = Math.round(source.seconds)
+  }
+  // Beside a reference video, Kling makes up to 10 s (ENG-833). Its sound setting is kept as chosen, for a
+  // Remix without the clip: the request sent WITH a clip carries no sound setting (Kling makes no new
+  // sound there, and the clip's own can carry over).
+  const withVideo = videoReferenceRules(model, parsedInputs.inputs.map((i) => ({ role: i.role, kind: assets.get(i.assetId)?.kind })))
+  if (withVideo && Number(normalized.options.duration) > withVideo.maxDuration) {
+    return NextResponse.json({ error: `With a video clip, ${model.title} makes up to ${withVideo.maxDuration} s. Set Length to ${withVideo.maxDuration} s or less.` }, { status: 400 })
+  }
+  // Facing like the picture, Motion Control takes up to 10 s of the video (ENG-834).
+  const media = jobMedia(parsedInputs.inputs, assets)
+  const tooLong = motionClipRefusal(model, normalized.options, media.referenceVideoSeconds ?? 0)
+  if (tooLong) return NextResponse.json({ error: tooLong }, { status: 400 })
 
+  // Seedance bills reference video, and the video an edit or extension works on, as input seconds
+  // measured when the clip was saved; a clip puts Kling on its video-reference rate.
+  const estimate = previewUsd(model, normalized.options, parsedInputs.inputs, media)
   const { data: inserted, error: insertError } = await actor.service
     .from('studio_generations')
     .insert({
@@ -145,24 +163,41 @@ export async function POST(req: NextRequest) {
       model_id: model.id,
       endpoint: model.id.startsWith('catalogue:') ? model.id.slice('catalogue:'.length) : model.id,
       prompt,
-      prompt_original: typeof body.promptOriginal === 'string' && body.promptOriginal.trim() && body.promptOriginal.trim() !== prompt ? body.promptOriginal.trim() : null,
+      // The person's own words: what Enhance rewrote, or the links Generate turned into pointers (so
+      // a Remix knows the stored prompt refers to its pictures by position).
+      prompt_original:
+        typeof body.promptOriginal === 'string' && body.promptOriginal.trim() && body.promptOriginal.trim() !== prompt
+          ? body.promptOriginal.trim()
+          : typed !== prompt
+            ? typed
+            : null,
       options: normalized.options as Json,
       inputs: parsedInputs.inputs as unknown as Json,
       cost_estimate_usd: estimate,
+      client_request_id: clientRequestId,
     })
     .select('id')
     .single()
+  if (insertError && clientRequestId) {
+    // The same press again (23505), or an insert whose answer was lost after it committed.
+    const sent = await jobForPress(actor.service, actor.user.id, clientRequestId)
+    if (sent) return NextResponse.json({ job: sent, replayed: true })
+  }
   if (insertError || !inserted) {
     console.error('[studio] insert failed', insertError)
     return NextResponse.json({ error: 'Could not queue the job.' }, { status: 500 })
   }
 
   try {
-    await drainQueue(actor.service)
+    await drainQueue(actor.service, { claimBudgetMs: 20_000 })
   } catch (err) {
     console.error('[studio] drain after insert failed', err)
   }
 
   const job = await getJob(actor.service, inserted.id)
+  if (!job) {
+    // Made, and perhaps already sent: the composer keeps the press id, so pressing again returns it.
+    return NextResponse.json({ error: 'Studio started the job but couldn’t read it back. It will show in Your recent; pressing Generate again won’t start it twice.' }, { status: 500 })
+  }
   return NextResponse.json({ job }, { status: 201 })
 }

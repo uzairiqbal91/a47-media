@@ -70,7 +70,7 @@ export async function POST(req: NextRequest) {
   // 4. Look up DB row by external_task_id — only match rows still processing
   const { data: row } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, status, credit_cost, client_workspace_id, model, options, account_index, billing_input_tier')
+    .select('id, publisher_id, status, credit_cost, client_workspace_id, model, options, account_index, billing_input_tier, billing_policy_version')
     .eq('external_task_id', taskId)
     .eq('status', 'processing')
     .maybeSingle()

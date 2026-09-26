@@ -109,6 +109,28 @@ export async function importInspirationReference(referenceUrl: string, uploadEnd
   return uploaded.url
 }
 
+export function animateImageToVideoPrefill(sourceImageId: string): Extract<OnboardingDraft, { mode: 'video' }> {
+  return { mode: 'video', prompt: '', sourceImageId }
+}
+
+export async function requestAnimateMotionPrompt(firstFrameUrl: string, model = 'seedance-2-0'): Promise<string | null> {
+  const response = await fetch('/api/ai-videos/enhance-prompt', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      prompt: '',
+      model,
+      animateFromImage: true,
+      firstFrameUrl,
+      references: [{ type: 'image', role: 'first_frame', url: firstFrameUrl }],
+    }),
+  })
+  const body = await response.json().catch(() => null) as { enhancedPrompt?: unknown } | null
+  if (!response.ok || !body || typeof body.enhancedPrompt !== 'string') return null
+  const enhanced = body.enhancedPrompt.trim()
+  return enhanced || null
+}
+
 export async function importCreationReference(sourceImageId: string, uploadEndpoint: string): Promise<string> {
   if (!isSourceImageId(sourceImageId)) throw new Error('Invalid source image')
   const response = await fetch(uploadEndpoint, {

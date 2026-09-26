@@ -13,15 +13,17 @@ const mocks = vi.hoisted(() => {
   mediaRequestQuery.select = vi.fn(() => mediaRequestQuery)
   mediaRequestQuery.single = vi.fn(async () => ({ data: { id: 'media-request-1' }, error: null }))
 
-  const generationQuery = {
-    insert: vi.fn(() => ({
-      select: vi.fn(async () => ({
-        data: [{ id: 'generation-1' }],
-        error: null,
-      })),
+  const generationQuery: Record<string, ReturnType<typeof vi.fn>> = {}
+  generationQuery.select = vi.fn(() => generationQuery)
+  generationQuery.eq = vi.fn(() => generationQuery)
+  generationQuery.in = vi.fn(async () => ({ count: 0, error: null }))
+  generationQuery.insert = vi.fn(() => ({
+    select: vi.fn(async () => ({
+      data: [{ id: 'generation-1' }],
+      error: null,
     })),
-    update: vi.fn(() => ({ eq: vi.fn(async () => ({ error: null })) })),
-  }
+  }))
+  generationQuery.update = vi.fn(() => ({ eq: vi.fn(async () => ({ error: null })) }))
 
   const serviceClient = {
     from: vi.fn((table: string) => table === 'media_generation_requests'
@@ -60,6 +62,9 @@ vi.mock('@/lib/supabase/server', () => ({
     auth: { getUser: mocks.getUser },
     from: vi.fn(() => mocks.concurrencyQuery),
   })),
+  createServiceClient: mocks.createServiceClient,
+}))
+vi.mock('@/lib/supabase/service', () => ({
   createServiceClient: mocks.createServiceClient,
 }))
 vi.mock('@/lib/ai/seedream', () => ({
@@ -436,7 +441,10 @@ describe('POST /api/ai-images paid reference loading', () => {
     }))
 
     expect(response.status).toBe(200)
-    expect(fetchMock).toHaveBeenCalledWith(ownReference, { redirect: 'error' })
+    expect(fetchMock).toHaveBeenCalledWith(
+      `https://signed.test/${USER_ID}/reference.png`,
+      { redirect: 'error' },
+    )
     expect(mocks.generateGptImage).not.toHaveBeenCalled()
     expect(await response.json()).toEqual({
       images: [{

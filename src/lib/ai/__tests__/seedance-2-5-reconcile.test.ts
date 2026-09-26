@@ -38,6 +38,13 @@ describe('Seedance 2.5 reconciliation decisions', () => {
     })
   })
 
+  it('settles a 1080p final at the higher token rate', () => {
+    expect(decideSeedance25Reconciliation(10, 100_000, 'without-reference-video', '1080p')).toEqual({
+      status: 'no-adjustment',
+      finalCredits: 10,
+    })
+  })
+
   it('absorbs an overage without increasing the user charge', () => {
     expect(decideSeedance25Reconciliation(5, 100_000, 'without-reference-video')).toEqual({
       status: 'absorbed-overage',

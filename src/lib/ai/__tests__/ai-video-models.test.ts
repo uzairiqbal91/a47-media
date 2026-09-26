@@ -217,12 +217,13 @@ describe('model family presentation', () => {
     for (const id of ['seedance-2-0', 'seedance-2-0-fast', 'seedance-2-0-mini']) {
       expect(isSeedance2(id)).toBe(true)
       expect(getModelResolutionChoices(id as ModelId)).toEqual(
-        id === 'seedance-2-0' ? ['720p', '1080p'] : ['720p'],
+        id === 'seedance-2-0' ? ['720p', '1080p', '4k'] : ['720p'],
       )
     }
   })
 
   it('registers Seedance 2.5 as a ready 720p-only Seedance variant', () => {
+    expect(AI_VIDEO_MODELS['seedance-2-5'].options.duration.max).toBe(30)
     expect(AI_VIDEO_MODELS['seedance-2-5'].modelId).toBe('dreamina-seedance-2-5-260628')
     expect(getVideoModelSelection('seedance-2-5')).toMatchObject({
       family: 'seedance',
@@ -277,13 +278,18 @@ describe('Kling registry entries (ENG-205)', () => {
     }
   })
 
-  it('offers 720p and 1080p on Kling while Seedance 2.0 variants expose only verified HD output (AE3)', () => {
-    for (const id of KLING_IDS) {
-      expect(AI_VIDEO_MODELS[id].options.resolution.choices).toEqual(['720p', '1080p'])
-    }
-    expect(AI_VIDEO_MODELS['seedance-2-0'].options.resolution.choices).toEqual(['720p', '1080p'])
+  it('offers 4K only on Seedance 2.0 Standard and Kling 3.0/Omni', () => {
+    expect(AI_VIDEO_MODELS['kling-3-0'].options.resolution.choices).toEqual(['720p', '1080p', '4k'])
+    expect(AI_VIDEO_MODELS['kling-3-0-omni'].options.resolution.choices).toEqual(['720p', '1080p', '4k'])
+    expect(AI_VIDEO_MODELS['kling-3-0-turbo'].options.resolution.choices).toEqual(['720p', '1080p'])
+    expect(AI_VIDEO_MODELS['kling-3-0-motion'].options.resolution.choices).toEqual(['720p', '1080p'])
+    expect(AI_VIDEO_MODELS['seedance-2-0'].options.resolution.choices).toEqual(['720p', '1080p', '4k'])
     expect(AI_VIDEO_MODELS['seedance-2-0-fast'].options.resolution.choices).toEqual(['720p'])
     expect(AI_VIDEO_MODELS['seedance-2-0-mini'].options.resolution.choices).toEqual(['720p'])
+    expect(AI_VIDEO_MODELS['seedance-2-5'].options.resolution.choices).toEqual(['720p'])
+    expect(resolveModelResolution('seedance-2-0', '4K')).toBe('4k')
+    expect(resolveModelResolution('seedance-2-0-mini', '4k')).toBeNull()
+    expect(resolveModelResolution('kling-3-0-turbo', '4k')).toBeNull()
   })
 
   it('charges Seedance 2.0 Standard 1080p at two credits per output second', () => {
@@ -341,12 +347,18 @@ describe('Kling registry entries (ENG-205)', () => {
     ])
   })
 
-  it('bills Kling identically to Seedance at the same duration and resolution (R6)', () => {
+  it('bills Kling identically to Seedance at 720p and 1080p (R6)', () => {
     for (const id of KLING_IDS) {
       expect(calculateVideoCreditCost(id, 5, '720p')).toBe(calculateVideoCreditCost('seedance-2-0', 5, '720p'))
       expect(calculateVideoCreditCost(id, 5, '720p')).toBe(5)
       expect(calculateVideoCreditCost(id, 5, '1080p')).toBe(10)
     }
+  })
+
+  it('charges 4K at 9 credits/s on Seedance 2.0 and 3 credits/s on Kling 3.0/Omni (ENG-693)', () => {
+    expect(calculateVideoCreditCost('seedance-2-0', 5, '4k')).toBe(45)
+    expect(calculateVideoCreditCost('kling-3-0', 5, '4k')).toBe(15)
+    expect(calculateVideoCreditCost('kling-3-0-omni', 5, '4k')).toBe(15)
   })
 
   it('defaults kling-3-0 to 5s, 720p, silent (AE1 registry half)', () => {
@@ -421,7 +433,7 @@ describe('registry-derived bounds match the pre-refactor route behaviour (ENG-20
     ['seedance-2-0',       { min: 4, max: 15, resDefault: '720p', audio: true }],
     ['seedance-2-0-fast',  { min: 4, max: 15, resDefault: '720p', audio: true }],
     ['seedance-2-0-mini',  { min: 4, max: 15, resDefault: '720p', audio: true }],
-    ['seedance-2-5',       { min: 4, max: 15, resDefault: '720p', audio: true }],
+    ['seedance-2-5',       { min: 4, max: 30, resDefault: '720p', audio: true }],
     ['gemini-omni-flash',  { min: 10, max: 10, resDefault: '720p', audio: undefined }],
     ['happyhorse-1.0-t2v', { min: 2, max: 15, resDefault: '720P', audio: undefined }],
     ['happyhorse-1.0-i2v', { min: 2, max: 15, resDefault: '720P', audio: undefined }],

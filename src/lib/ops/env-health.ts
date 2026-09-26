@@ -1,3 +1,12 @@
+import {
+  presentLiveVendorKeys,
+  previewWalletSafe,
+  resolvePreviewVendorMode,
+  stripeSecretMode,
+  type PreviewVendorMode,
+  type StripeSecretMode,
+} from './preview-vendor-safety'
+
 /**
  * Which database is this deployment ACTUALLY talking to?
  *
@@ -52,12 +61,21 @@ export function projectRefFromServiceKey(key: string | undefined): string | null
 
 export interface EnvHealthReport {
   vercelEnv: string | null
+  /** `staging` / `main` stay on live vendors even though stg runs as a Vercel preview. */
+  vercelGitCommitRef: string | null
   supabaseRefFromUrl: string | null
   supabaseRefFromKey: string | null
   /** False only when both refs are known AND differ — 'opaque' is unknown, not a mismatch. */
   refsAgree: boolean
   databaseReachable: boolean
   publicBaseUrl: string | null
+  /** How Studio generate will treat vendor wallets on this deployment. */
+  vendorMode: PreviewVendorMode
+  /** Env var names only — never values. */
+  liveVendorKeysPresent: string[]
+  stripeMode: StripeSecretMode
+  /** True when a Studio generate here cannot reach a live vendor wallet. */
+  previewWalletSafe: boolean
 }
 
 export interface EnvHealthDeps {
@@ -76,6 +94,7 @@ export async function buildEnvHealth(deps: EnvHealthDeps): Promise<EnvHealthRepo
 
   return {
     vercelEnv: env.VERCEL_ENV ?? null,
+    vercelGitCommitRef: env.VERCEL_GIT_COMMIT_REF ?? null,
     supabaseRefFromUrl,
     supabaseRefFromKey,
     refsAgree: bothKnown ? supabaseRefFromUrl === supabaseRefFromKey : true,
@@ -83,5 +102,9 @@ export async function buildEnvHealth(deps: EnvHealthDeps): Promise<EnvHealthRepo
     // Reported because a preview whose PUBLIC_BASE_URL still points at the production domain hands
     // production's host to every provider callback it makes.
     publicBaseUrl: env.PUBLIC_BASE_URL ?? null,
+    vendorMode: resolvePreviewVendorMode(env),
+    liveVendorKeysPresent: presentLiveVendorKeys(env),
+    stripeMode: stripeSecretMode(env.STRIPE_SECRET_KEY),
+    previewWalletSafe: previewWalletSafe(env),
   }
 }

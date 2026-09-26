@@ -21,6 +21,16 @@ export interface CarouselReferenceManifest {
   version: 1
   slidePosition: number
   entries: CarouselReferenceManifestEntry[]
+  /**
+   * ENG-803 — the brand set where its logo goes, so the renderer stamps the real file there after
+   * painting and the LOGO reference is NOT sent (a painted logo can be re-lettered or moved).
+   */
+  logoStamped?: boolean
+}
+
+/** ENG-803 — the logo is stamped after painting when the brand has a mark AND a placement setting. */
+export function carouselLogoIsStamped(theme: { brandMarkUrl?: string; logoPlacement?: unknown }): boolean {
+  return Boolean(theme.brandMarkUrl?.trim()) && Boolean(theme.logoPlacement)
 }
 
 export interface RawCarouselStyleReference {
@@ -105,12 +115,13 @@ export function buildRawCarouselReferenceManifests(params: {
       entries.push({ role: 'content', url: contentUrl, sourceUrl: slide.asset.sourceUrl })
     }
 
-    const logoUrl = safeReferenceUrl(params.input.theme.brandMarkUrl)
+    const logoStamped = carouselLogoIsStamped(params.input.theme)
+    const logoUrl = logoStamped ? undefined : safeReferenceUrl(params.input.theme.brandMarkUrl)
     if (logoUrl && !entries.some((entry) => entry.url === logoUrl)) {
       entries.push({ role: 'logo', url: logoUrl })
     }
 
-    return { version: 1, slidePosition: slide.position, entries }
+    return { version: 1, slidePosition: slide.position, entries, ...(logoStamped ? { logoStamped } : {}) }
   })
 }
 
@@ -133,9 +144,12 @@ export function carouselBrandIsolationReasonCodes(
   const hasWorkspaceLogo = manifest.entries.some((entry) => entry.role === 'logo')
   return [
     ...(hasTemplateReference ? ['template_branding_review_required'] : []),
-    ...(hasWorkspaceLogo
-      ? ['workspace_logo_fidelity_review_required']
-      : ['workspace_logo_missing']),
+    // ENG-803 — a stamped logo is the exact file in the exact box: nothing to review for fidelity.
+    ...(manifest.logoStamped
+      ? ['workspace_logo_stamped']
+      : hasWorkspaceLogo
+        ? ['workspace_logo_fidelity_review_required']
+        : ['workspace_logo_missing']),
   ]
 }
 
@@ -305,12 +319,18 @@ export async function buildCarouselReferenceManifests(params: {
       entries.push({ role: 'content', url: contentUrl, sourceUrl: slide.asset.sourceUrl })
     }
 
-    const logoUrl = safeReferenceUrl(params.input.theme.brandMarkUrl)
+    const logoStamped = carouselLogoIsStamped(params.input.theme)
+    const logoUrl = logoStamped ? undefined : safeReferenceUrl(params.input.theme.brandMarkUrl)
     if (logoUrl && !entries.some((entry) => entry.url === logoUrl)) {
       entries.push({ role: 'logo', url: logoUrl })
     }
 
-    return { version: 1, slidePosition: slide.position, entries: entries.slice(0, 4) }
+    return {
+      version: 1,
+      slidePosition: slide.position,
+      entries: entries.slice(0, 4),
+      ...(logoStamped ? { logoStamped } : {}),
+    }
   })
 }
 
@@ -318,6 +338,7 @@ export function sanitizeCarouselReferenceManifest(manifest: CarouselReferenceMan
   return {
     version: manifest.version,
     slide_position: manifest.slidePosition,
+    ...(manifest.logoStamped ? { logo_stamped: true } : {}),
     entries: manifest.entries.map((entry, index) => ({
       index,
       role: entry.role,

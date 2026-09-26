@@ -94,16 +94,11 @@ describe('Mission Control preview layout', () => {
   it.each([
     ['missing rows', null],
     ['unreadable rows', { code: 'PGRST116', message: 'No rows returned' }],
-  ])('uses null credits and metadata for %s without provisioning records', async (_name, error) => {
+  ])('sends non-staff away from Mission Control preview for %s', async (_name, error) => {
     credits.maybeSingle.mockResolvedValue({ data: null, error })
     publishers.maybeSingle.mockResolvedValue({ data: null, error })
 
-    const layout = await renderLayout()
-
-    expect(findProps(layout, CreditBalanceSnapshotProvider)).toMatchObject({ balance: null })
-    expect(findProps(layout, DashboardHeader)).toMatchObject({
-      publisherName: 'Metadata Name', avatarUrl: '/metadata-avatar.png', isStaff: false,
-    })
+    await expect(renderLayout()).rejects.toThrow('__REDIRECT__:/dashboard')
     expect(createServiceClient).not.toHaveBeenCalled()
   })
 })

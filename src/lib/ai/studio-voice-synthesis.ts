@@ -11,6 +11,8 @@ import type { QwenTTSVoice } from './dashscope-tts'
 import { ilmuSynthesize } from './ilmu-tts'
 import { isVoiceCloneProviderBinding } from './voice-clones'
 import type { VoiceCloneConfig } from './tts-provider'
+import { previewVoiceFixture } from '@/lib/ops/preview-media-fixtures'
+import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 
 export type ResolvedStudioVoice =
   | { type: 'stock'; voiceId: string }
@@ -133,6 +135,10 @@ export async function synthesizeStudioVoice(
   voice: ResolvedStudioVoice,
   deadlineMs: number,
 ): Promise<StudioSynthesisResult> {
+  if (previewVendorsMustMock()) {
+    return previewVoiceFixture()
+  }
+
   if (voice.type === 'stock') {
     const audio = await ilmuSynthesize(text, voice.voiceId, 'mp3', { deadlineMs })
     return {

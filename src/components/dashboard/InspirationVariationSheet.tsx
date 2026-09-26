@@ -33,6 +33,8 @@ export type InspirationVariation = {
   shape: string;
   count: number;
   referenceUrl?: string;
+  model?: string;
+  options?: Record<string, unknown>;
 } | {
   mode: "sound-scene";
   prompt: string;
@@ -52,6 +54,14 @@ const IMAGE_SHAPES = VALID_GPT_SIZES;
 const VIDEO_SHAPES = AI_VIDEO_MODELS[
   "seedance-2-0"
 ].options.ratio.choices.filter((shape) => shape !== "adaptive");
+
+function initialShape(item: InspirationItem): string {
+  const ratio = item.videoPrefill?.ratio;
+  if (item.videoPrefill) {
+    return ratio && (VIDEO_SHAPES as readonly string[]).includes(ratio) ? ratio : "16:9";
+  }
+  return item.type === "image" ? "1:1" : "16:9";
+}
 const shapeLabel = (shape: string) =>
   shape === "1:1"
     ? "Square (1:1)"
@@ -80,9 +90,10 @@ export function InspirationVariationSheet({
   const [count, setCount] = useState(1);
   useEffect(() => {
     if (item) {
-      if (item.type !== 'audio') setMode(item.type);
+      if (item.videoPrefill) setMode('video');
+      else if (item.type !== 'audio') setMode(item.type);
       setPrompt(item.prompt);
-      setShape(item.type === "image" ? "1:1" : "16:9");
+      setShape(initialShape(item));
       setCount(1);
     }
   }, [item]);
@@ -256,6 +267,17 @@ export function InspirationVariationSheet({
                 promptParts: [...item.promptParts],
                 references: item.references.map(({ label: _label, ...reference }) => reference),
                 referenceLabels: Object.fromEntries(item.references.map((reference) => [reference.referenceKey, reference.label])),
+              } : item.videoPrefill && mode === 'video' ? {
+                mode: 'video' as const,
+                prompt,
+                shape,
+                count: 1,
+                model: item.videoPrefill.model,
+                options: {
+                  duration: item.videoPrefill.duration,
+                  ratio: shape,
+                  ...(item.videoPrefill.generateAudio !== null ? { generateAudio: item.videoPrefill.generateAudio } : {}),
+                },
               } : {
                 mode,
                 prompt,

@@ -55,77 +55,40 @@
 //   block; new lenses do not. Consumers must tolerate both shapes.
 // ============================================================================
 import { NextRequest, NextResponse } from 'next/server'
-import { timingSafeEqual } from 'node:crypto'
+import {
+  V1_NOT_FOUND_BODY,
+  V1_SERVER_ERROR_BODY,
+  logV1Request,
+  requestSourceIp,
+  unauthorizedResponse,
+  verifyMachineBearerToken,
+} from '@/lib/api/v1/machine-auth'
 import { createServiceClient } from '@/lib/supabase/server'
 
 export const dynamic = 'force-dynamic'
 
 type Params = { params: Promise<{ workspaceId: string }> }
 
-function safeCompare(a: string, b: string): boolean {
-  const ab = Buffer.from(a)
-  const bb = Buffer.from(b)
-  if (ab.length !== bb.length) return false
-  return timingSafeEqual(ab, bb)
-}
-
-function verifyBearerToken(req: NextRequest): boolean {
-  const expectedToken = process.env.MASTER_LENS_EXPORT_TOKEN
-  if (!expectedToken) {
-    // Env misconfiguration — log and reject every request until fixed.
-    console.error(
-      '[master-lens.md] MASTER_LENS_EXPORT_TOKEN is not set; rejecting all requests'
-    )
-    return false
-  }
-
-  const header = req.headers.get('authorization')
-  if (!header) return false
-
-  // Strict normalization: ONLY the literal "Bearer <token>" form is accepted.
-  // We do not accept lowercase "bearer", multiple spaces, or extra padding.
-  const PREFIX = 'Bearer '
-  if (!header.startsWith(PREFIX)) return false
-
-  const candidate = header.slice(PREFIX.length)
-  if (candidate.length !== expectedToken.length) return false
-  return safeCompare(candidate, expectedToken)
-}
-
-function sourceIp(req: NextRequest): string {
-  return (
-    req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ??
-    req.headers.get('x-real-ip') ??
-    'unknown'
-  )
-}
-
 function logRequest(args: {
   workspaceId: string
   status: number
   ip: string
 }): void {
-  console.log(
-    JSON.stringify({
-      route: '/api/v1/clients/[workspaceId]/master-lens.md',
-      workspace_id: args.workspaceId,
-      status: args.status,
-      source_ip: args.ip,
-    })
-  )
+  logV1Request({
+    route: '/api/v1/clients/[workspaceId]/master-lens.md',
+    workspace_id: args.workspaceId,
+    status: args.status,
+    ip: args.ip,
+  })
 }
-
-const NOT_FOUND_BODY = { error: 'not_found' as const }
-const UNAUTHORIZED_BODY = { error: 'Unauthorized' as const }
-const SERVER_ERROR_BODY = { error: 'server_error' as const }
 
 export async function GET(req: NextRequest, { params }: Params) {
   const { workspaceId } = await params
-  const ip = sourceIp(req)
+  const ip = requestSourceIp(req)
 
-  if (!verifyBearerToken(req)) {
+  if (!verifyMachineBearerToken(req)) {
     logRequest({ workspaceId, status: 401, ip })
-    return NextResponse.json(UNAUTHORIZED_BODY, { status: 401 })
+    return unauthorizedResponse()
   }
 
   try {
@@ -143,11 +106,11 @@ export async function GET(req: NextRequest, { params }: Params) {
     if (workspaceError) {
       console.error('[master-lens.md] workspace lookup failed', workspaceError)
       logRequest({ workspaceId, status: 500, ip })
-      return NextResponse.json(SERVER_ERROR_BODY, { status: 500 })
+      return NextResponse.json(V1_SERVER_ERROR_BODY, { status: 500 })
     }
     if (!workspace) {
       logRequest({ workspaceId, status: 404, ip })
-      return NextResponse.json(NOT_FOUND_BODY, { status: 404 })
+      return NextResponse.json(V1_NOT_FOUND_BODY, { status: 404 })
     }
 
     // Fetch the definitive Master Lens. NOTE: we filter on is_definitive=true,
@@ -171,11 +134,11 @@ export async function GET(req: NextRequest, { params }: Params) {
     if (lensError) {
       console.error('[master-lens.md] lens lookup failed', lensError)
       logRequest({ workspaceId, status: 500, ip })
-      return NextResponse.json(SERVER_ERROR_BODY, { status: 500 })
+      return NextResponse.json(V1_SERVER_ERROR_BODY, { status: 500 })
     }
     if (!lensRow) {
       logRequest({ workspaceId, status: 404, ip })
-      return NextResponse.json(NOT_FOUND_BODY, { status: 404 })
+      return NextResponse.json(V1_NOT_FOUND_BODY, { status: 404 })
     }
 
     const jsonPayload = lensRow.json_payload as
@@ -192,7 +155,7 @@ export async function GET(req: NextRequest, { params }: Params) {
         { workspaceId, version: lensRow.version_number }
       )
       logRequest({ workspaceId, status: 500, ip })
-      return NextResponse.json(SERVER_ERROR_BODY, { status: 500 })
+      return NextResponse.json(V1_SERVER_ERROR_BODY, { status: 500 })
     }
 
     const updatedAt = new Date(lensRow.created_at as string)
@@ -210,6 +173,6 @@ export async function GET(req: NextRequest, { params }: Params) {
   } catch (err) {
     console.error('[master-lens.md] unhandled error', err)
     logRequest({ workspaceId, status: 500, ip })
-    return NextResponse.json(SERVER_ERROR_BODY, { status: 500 })
+    return NextResponse.json(V1_SERVER_ERROR_BODY, { status: 500 })
   }
 }

@@ -4,6 +4,7 @@ import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
 import { mergeMediaItems, normalizeImage, normalizeVideo, normalizeVoice, normalizeSoundScene } from '@/lib/media-library/normalize'
 import { AUDIO_SCENE_BUCKET } from '@/lib/ai/audio-scene-references'
 import { getAudioSceneFeature } from '@/lib/ai/audio-scene-feature'
+import { withPortraitReferencePreviews } from '@/lib/ai/byteplus-library'
 import { withStudioImagePlayback, withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 import { canonicalizeLibraryTimestamp, decodeCursor, encodeCursor, hasLibraryContinuation, parseMediaLibraryFilters } from '@/lib/media-library/query'
 import type { MediaLibraryItem, MediaMetadata, MediaType } from '@/lib/media-library/types'
@@ -97,7 +98,10 @@ export async function GET(request: NextRequest) {
       entry.result.data = await withStudioImagePlayback(service, user, entry.result.data)
     }
     if (entry.source.kind === 'video' && entry.result.data?.length) {
-      entry.result.data = await withStudioVideoPlayback(service, user, entry.result.data)
+      entry.result.data = await withPortraitReferencePreviews(
+        service,
+        await withStudioVideoPlayback(service, user, entry.result.data),
+      )
     }
   }
 

@@ -326,3 +326,30 @@ describe('the preservation rule under failure and clearing', () => {
     expect(lastUpdate).toBeNull()
   })
 })
+
+describe('ENG-803 — the logo placement setting', () => {
+  const save = (body: unknown) => POST({ json: async () => body } as never, context)
+
+  it('stores a valid placement on its own column', async () => {
+    const res = await save({ logo_placement: { position: 'bottom-left', size: 'small' } })
+    expect(res.status).toBe(200)
+    expect(lastUpdate).toMatchObject({ logo_placement: { position: 'bottom-left', size: 'small' } })
+  })
+
+  it('null clears it (back to following the style reference)', async () => {
+    const res = await save({ logo_placement: null })
+    expect(res.status).toBe(200)
+    expect(lastUpdate).toHaveProperty('logo_placement', null)
+  })
+
+  it('refuses a malformed placement and writes nothing', async () => {
+    const res = await save({ logo_placement: { position: 'middle', size: 'small' } })
+    expect(res.status).toBe(400)
+    expect(lastUpdate).toBeNull()
+  })
+
+  it('a save that does not mention it leaves it alone', async () => {
+    await save({ guidelines: 'x' })
+    expect(lastUpdate).not.toHaveProperty('logo_placement')
+  })
+})

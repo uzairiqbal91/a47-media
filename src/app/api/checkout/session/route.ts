@@ -4,6 +4,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { PRICING_TIERS } from '@/lib/credits/constants'
 import { getStripe, getStripePriceId } from '@/lib/stripe'
 import { getRequestHost } from '@/lib/net/request-host'
+import { previewCheckoutAllowed, stripeSecretMode } from '@/lib/ops/preview-vendor-safety'
 
 function getSiteUrl(req: Request): string {
   // Return to the host the user is actually browsing. Supabase auth cookies are
@@ -45,6 +46,14 @@ export async function POST(req: Request) {
     const tier = PRICING_TIERS.find(t => t.name === tierName)
     if (!tier) {
       return NextResponse.json({ error: 'Invalid tier' }, { status: 400 })
+    }
+
+    if (!previewCheckoutAllowed()) {
+      const mode = stripeSecretMode()
+      const message = mode === 'live'
+        ? 'Preview checkout is blocked because STRIPE_SECRET_KEY is a live key. Set a Preview-only sk_test_ key, or set PREVIEW_ALLOW_LIVE_STRIPE=true if you intend to charge.'
+        : 'Preview checkout needs a Preview-scoped Stripe test key (STRIPE_SECRET_KEY=sk_test_…). Pay with a Stripe test card (docs.stripe.com/testing), then fire the test webhook to /api/webhook/stripe.'
+      return NextResponse.json({ error: message, stripeMode: mode }, { status: 503 })
     }
 
     // Look up Stripe Price ID (server-only)

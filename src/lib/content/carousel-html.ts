@@ -276,6 +276,7 @@ export function buildCarouselSlideHtml(input: CarouselRenderInput, slide: Carous
     slide,
     canvas: { width, height },
     hasBrandMark: Boolean(baseTheme.brandMarkUrl?.trim()),
+    logoPlacement: baseTheme.logoPlacement,
     copySample: `${slide.headline} ${slide.body ?? ''}`,
   })
   const footerBox = safeAreaContract.slots.footer.box

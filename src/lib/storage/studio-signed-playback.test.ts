@@ -2,13 +2,22 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   AI_VIDEO_BUCKET,
   imageObjectPathForSign,
+  studioDurablePointer,
+  studioDurableValue,
   studioObjectPathFromPublicUrl,
   studioSignedPlaybackEnabled,
   studioSignedResponseUrl,
+  studioUrlForVendorFetch,
   signStudioObjectUrls,
   videoObjectPathForSign,
   withStudioVideoPlayback,
 } from './studio-signed-playback'
+
+vi.mock('@/lib/supabase/service', () => ({
+  createServiceClient: vi.fn(),
+}))
+
+import { createServiceClient } from '@/lib/supabase/service'
 
 describe('studioSignedPlaybackEnabled', () => {
   const prev = process.env.STUDIO_SIGNED_PLAYBACK
@@ -130,6 +139,88 @@ describe('studioSignedResponseUrl', () => {
       'user-1/a.mp4',
       3600,
     )).resolves.toBe('https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/a.mp4')
+  })
+})
+
+describe('studioDurablePointer', () => {
+  const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+
+  afterEach(() => {
+    if (prevUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
+    else process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl
+  })
+
+  it('strips token from a signed Studio URL', () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+    expect(studioDurablePointer(
+      'https://proj.supabase.co/storage/v1/object/sign/ai_videos/user-1/uploads/a.png?token=secret',
+    )).toBe('https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/a.png')
+  })
+
+  it('leaves CDN URLs unchanged', () => {
+    expect(studioDurablePointer('https://ark.example/clip.mp4')).toBe('https://ark.example/clip.mp4')
+  })
+
+  it('leaves public-shaped Studio URLs unchanged without rewriting', () => {
+    const publicUrl = 'https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/a.mp4'
+    expect(studioDurablePointer(publicUrl)).toBe(publicUrl)
+  })
+
+  it('rewrites nested option URLs and leaves numbers alone', () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+    expect(studioDurableValue({
+      duration: 5,
+      firstFrameUrl: 'https://proj.supabase.co/storage/v1/object/sign/ai-generated-images/user-1/a.png?token=x',
+      references: [{ url: 'https://cdn.example/keep.png', role: 'image' }],
+    })).toEqual({
+      duration: 5,
+      firstFrameUrl: 'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/user-1/a.png',
+      references: [{ url: 'https://cdn.example/keep.png', role: 'image' }],
+    })
+  })
+})
+
+describe('studioUrlForVendorFetch', () => {
+  const prev = process.env.STUDIO_SIGNED_PLAYBACK
+  const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+
+  afterEach(() => {
+    if (prev === undefined) delete process.env.STUDIO_SIGNED_PLAYBACK
+    else process.env.STUDIO_SIGNED_PLAYBACK = prev
+    if (prevUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
+    else process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl
+    vi.mocked(createServiceClient).mockReset()
+  })
+
+  it('passes CDN URLs through', async () => {
+    await expect(studioUrlForVendorFetch('https://ark.example/clip.mp4')).resolves.toBe('https://ark.example/clip.mp4')
+    expect(createServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('re-mints a signed Studio URL at submit', async () => {
+    delete process.env.STUDIO_SIGNED_PLAYBACK
+    vi.mocked(createServiceClient).mockResolvedValue({
+      storage: {
+        from: () => ({
+          createSignedUrls: async () => ({
+            data: [{ path: 'user-1/a.png', signedUrl: 'https://signed/fresh', error: null }],
+            error: null,
+          }),
+        }),
+      },
+    } as never)
+    await expect(studioUrlForVendorFetch(
+      'https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/a.png',
+    )).resolves.toBe('https://signed/fresh')
+  })
+
+  it('returns public-shaped URLs when playback is rolled back', async () => {
+    process.env.STUDIO_SIGNED_PLAYBACK = '0'
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+    await expect(studioUrlForVendorFetch(
+      'https://proj.supabase.co/storage/v1/object/sign/ai_videos/user-1/a.png?token=old',
+    )).resolves.toBe('https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/a.png')
+    expect(createServiceClient).not.toHaveBeenCalled()
   })
 })
 

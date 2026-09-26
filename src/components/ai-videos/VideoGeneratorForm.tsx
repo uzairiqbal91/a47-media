@@ -7,13 +7,15 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getVideoModelSelection, isHiddenVideoModel, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getModelDurationBounds, getVideoModelSelection, isHiddenVideoModel, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
+import { uploadVideoReferenceFile } from './VideoReferenceUploader'
 import type { SubmitFormData } from './AiVideoStudio'
 import type { SubmitResult } from '@/lib/dashboard/submit-result'
 import {
   MAX_FILE_SIZE_MB_BYTEPLUS,
+  MAX_FILE_SIZE_MB_SEEDANCE,
   MAX_FILE_SIZE_MB_DASHSCOPE,
   MAX_FILE_SIZE_MB_WAN,
   validateImageDimensions,
@@ -246,7 +248,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   // Seedance 2.0 multimodal references
   const [s2Mode, setS2Mode] = useState<Seedance2Mode>('none')
   const [s2References, setS2References] = useState<UploadedReference[]>([])
-
   // Kling Omni scene/style reference images (optional, cap from registry maxReferenceImages).
   // Kling frames reuse firstFrameUrl/lastFrameUrl above (same upload endpoint, same slots).
   const [klingRefUrls, setKlingRefUrls] = useState<string[]>([])
@@ -287,6 +288,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const isSeedance2Model = isSeedance2(selectedModelId)
   const lockedRatio = lockedRatioForRequest(selectedModelId, s2References)
   const isI2V = 'requiresImage' in modelConfig && modelConfig.requiresImage === true
+  const hasStartFrame = isI2V || s2References.some(reference => reference.role === 'first_frame') || Boolean(firstFrameUrl)
   const isR2V = 'requiresReferences' in modelConfig && modelConfig.requiresReferences === true
   const isHappyHorseR2V = selectedModelId === 'happyhorse-1.1-r2v'
   const r2vMaxReferences = isHappyHorseR2V ? HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES : 5
@@ -478,7 +480,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const maxFileSizeMB = isHappyHorseR2V
     ? HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB
     : hasWan27InputContract ? MAX_FILE_SIZE_MB_WAN
-      : isDashScopeModel ? MAX_FILE_SIZE_MB_DASHSCOPE : MAX_FILE_SIZE_MB_BYTEPLUS
+      : isDashScopeModel ? MAX_FILE_SIZE_MB_DASHSCOPE
+      : (isSeedance || isSeedance2Model) ? MAX_FILE_SIZE_MB_SEEDANCE
+      : MAX_FILE_SIZE_MB_BYTEPLUS
 
   const wanR2vDurationBounds = hasWan27InputContract && isR2V
     ? getWanR2vDurationBounds(wanR2vMedia)
@@ -523,6 +527,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       if (slot === 'r2v' && isHappyHorseR2V) {
         try {
           url = await uploadHappyHorseReferenceImage(file)
+        } catch (error) {
+          toast.error(error instanceof Error ? error.message : 'Failed to upload image')
+          return
+        }
+      } else if (isSeedance || isSeedance2Model) {
+        try {
+          url = (await uploadVideoReferenceFile(file, 'image')).url
         } catch (error) {
           toast.error(error instanceof Error ? error.message : 'Failed to upload image')
           return
@@ -814,8 +825,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     if (phrase) setPrompt(current => rewriteCameraPrompt(current, phrase))
   }
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault()
+  async function handleSubmit(e?: React.FormEvent, draftPreview = false) {
+    e?.preventDefault()
     if (hiddenSelectedModel) {
       toast.error(HIDDEN_VIDEO_MODEL_UNAVAILABLE)
       return
@@ -903,8 +914,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       submitOptions.referenceImageUrls = klingRefUrls
     }
 
-    // Kling Motion Control inputs (characterOrientation already rides in options state)
+    // Kling Motion Control inputs. The pills highlight "Follow video" when the value was
+    // never stored (Auto → Manual prefill, Try again with a partial options object). Send
+    // that highlighted choice; do not leave the field blank for the server to reject.
     if (klingMotion) {
+      submitOptions.characterOrientation = options.characterOrientation === 'image' ? 'image' : 'video'
       submitOptions.motionVideoUrl = motionVideoUrl
       submitOptions.motionImageUrl = motionImageUrl
       // Display metadata only — billing never trusts this (the cap is orientation-pinned
@@ -962,6 +976,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       negativePrompt: isSeedance2Model ? undefined : (negativePrompt.trim() || undefined),
       model: selectedModelId,
       options: submitOptions,
+      ...(draftPreview ? { draftPreview: true } : {}),
     })
 
     // Only clear on an accepted submit. A rejection (402 insufficient credits, 429 rate limit,
@@ -1030,7 +1045,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const hasSeedanceVideoInput = isSeedance2Model
     && s2References.some(ref => ref.role === 'reference_video' || ref.type === 'video')
   const hasWan3VideoInput = selectedModelId === 'wan3.0-r2v' && Boolean(r2vVideoUrl)
-  const estimateDurationSec = isSeedance2Model && durationSec === -1 ? 15 : durationSec
+  const estimateDurationSec = isSeedance2Model && durationSec === -1
+    ? getModelDurationBounds(selectedModelId).max
+    : durationSec
   const seedance25References = s2References.map(reference => ({
     type: reference.type,
     role: reference.role,
@@ -1057,6 +1074,31 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             : 0,
       )
   const totalCreditCost = perVideoCost * quantity
+  const previewCreditCost = seedance25Tier
+    ? calculateSeedance25ReservationCredits(estimateDurationSec, seedance25Tier, seedance25ReferenceSeconds, '480p')
+    : 0
+  const generateDisabled =
+    hiddenSelectedModel ||
+    isSubmitting ||
+    isImportingReference ||
+    promptLength === 0 ||
+    promptLength > maxPromptChars ||
+    negativePrompt.length > maxNegativeChars ||
+    isUploadingFirst ||
+    isUploadingLast ||
+    isUploadingI2v ||
+    isUploadingR2v ||
+    isUploadingR2vVideo ||
+    isUploadingWanMedia ||
+    isUploadingAudio ||
+    isUploadingGemini ||
+    isUploadingEditVideo ||
+    (isGoogleEdit && !geminiEditVideoUrl) ||
+    (isI2V && hasWan27InputContract && !hasWanI2vVisualAnchor(wanI2vMedia)) ||
+    (isI2V && !hasWan27InputContract && !i2vImageUrl) ||
+    (isR2V && hasWan27InputContract && !wanR2vMedia.some(item => item.type === 'reference_image' || item.type === 'reference_video')) ||
+    (isR2V && !hasWan27InputContract && r2vImageUrls.length === 0 && !r2vVideoUrl) ||
+    availableSlots === 0
   // Check which options this model has (isSeedance/isSeedance2Model/isI2V/isR2V/supportsAudio declared above)
   const hasRatio = 'ratio' in modelOptions
   const hasDuration = 'duration' in modelOptions
@@ -1136,7 +1178,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       <div className="px-6 py-4 lg:border-b lg:border-border">
         <div className="flex items-center justify-between mb-2">
           <label htmlFor="prompt" className="text-sm font-semibold text-foreground">
-            {isGoogleEdit ? 'Describe the edit' : isI2V ? 'Describe the motion' : isR2V ? 'Describe the scene' : klingMotion ? 'Describe outfit, scene & extras' : 'Describe your video'}
+            {isGoogleEdit ? 'Describe the edit' : hasStartFrame ? 'Describe the motion' : isR2V ? 'Describe the scene' : klingMotion ? 'Describe outfit, scene & extras' : 'Describe your video'}
           </label>
           <div className="flex items-center gap-2">
             {promptLength > 0 && (
@@ -1162,10 +1204,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           wrapperClassName="w-full"
           value={prompt}
           onChange={e => setPrompt(e.target.value)}
+          disabled={isImportingReference}
           placeholder={
-            isGoogleEdit ? 'Make the mirror ripple when she touches it. Keep everything else the same...'
+            isImportingReference ? 'Suggesting what should move… you can edit this'
+            : isGoogleEdit ? 'Make the mirror ripple when she touches it. Keep everything else the same...'
             : klingMotion ? 'A man in an emerald green suit, dancing in a sunlit plaza, palm trees behind... (motion comes from your video)'
-            : isI2V ? 'The subject slowly turns to face the camera, hair blowing in the wind...'
+            : hasStartFrame ? 'The subject slowly turns to face the camera, hair blowing in the wind...'
             : isR2V && hasWan27InputContract ? 'Image 1, the orange cat, walks through a rainy neon street. Slow tracking shot.'
             : isR2V ? 'The character walks through a neon-lit cyberpunk street at night...'
             : isGoogleModel ? 'A cinematic aerial push-in over a newsroom at night, warm light, ambient hum — single unbroken shot...'
@@ -1778,31 +1822,32 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         {availableSlots === 0 && !isSubmitting && (
           <p className="text-xs text-amber-500 mb-2 text-center">All slots in use — wait for a video to finish.</p>
         )}
+        {selectedModelId === 'seedance-2-5' && (
+          <div className="mb-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={generateDisabled}
+              onClick={() => void handleSubmit(undefined, true)}
+              className="w-full gap-1.5 rounded-xl lg:rounded-sm"
+            >
+              {isSubmitting ? (
+                <>
+                  <Spinner className="h-4 w-4" />
+                  Generating...
+                </>
+              ) : (
+                <>Preview 480p · {previewCreditCost} {previewCreditCost === 1 ? 'credit' : 'credits'}</>
+              )}
+            </Button>
+            <p className="mt-1 text-center text-[10px] text-muted-foreground/70">
+              A low-resolution look at this exact take. 1080p is a second charge if you keep it.
+            </p>
+          </div>
+        )}
         <Button
           type="submit"
-          disabled={
-            hiddenSelectedModel ||
-            isSubmitting ||
-            isImportingReference ||
-            promptLength === 0 ||
-            promptLength > maxPromptChars ||
-            negativePrompt.length > maxNegativeChars ||
-            isUploadingFirst ||
-            isUploadingLast ||
-            isUploadingI2v ||
-            isUploadingR2v ||
-            isUploadingR2vVideo ||
-            isUploadingWanMedia ||
-            isUploadingAudio ||
-            isUploadingGemini ||
-            isUploadingEditVideo ||
-            (isGoogleEdit && !geminiEditVideoUrl) ||
-            (isI2V && hasWan27InputContract && !hasWanI2vVisualAnchor(wanI2vMedia)) ||
-            (isI2V && !hasWan27InputContract && !i2vImageUrl) ||
-            (isR2V && hasWan27InputContract && !wanR2vMedia.some(item => item.type === 'reference_image' || item.type === 'reference_video')) ||
-            (isR2V && !hasWan27InputContract && r2vImageUrls.length === 0 && !r2vVideoUrl) ||
-            availableSlots === 0
-          }
+          disabled={generateDisabled}
           className="w-full gap-1.5 rounded-xl lg:rounded-sm"
         >
           {isSubmitting ? (

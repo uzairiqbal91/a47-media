@@ -7,6 +7,7 @@ import {
   type ModelId, type Provider,
 } from '@/lib/ai/ai-video-models'
 import { getAccountCount } from '@/lib/ai/byteplus-accounts'
+import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { normalizeVideoSubmission, type VideoSubmissionDraft } from '@/lib/ai/normalize-video-submission'
 import {
   AUTO_VIDEO_POLICY_VERSION, autoVideoInputsSchema, autoVideoPlanSchema, autoVideoRouterCandidateSchema,
@@ -65,6 +66,9 @@ export const AUTO_VIDEO_CAPABILITIES = {
 } satisfies Partial<Record<ModelId, AutoVideoCapabilityPolicy>>
 
 export function getAutoVideoModelAvailability(): AutoVideoModelAvailability {
+  if (previewVendorsMustMock()) {
+    return { byteplus: true, dashscope: true, google: true, kling: true }
+  }
   return {
     byteplus: getAccountCount() > 0,
     dashscope: Boolean(process.env.DASHSCOPE_API_KEY?.trim()),

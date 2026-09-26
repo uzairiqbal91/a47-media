@@ -8,6 +8,8 @@
 
 import { AI_VIDEO_MODELS, isSeedance2, resolveStrictFrameRatio } from '@/lib/ai/ai-video-models'
 import { parseSeedance25TotalTokens, type Seedance25InputTier } from '@/lib/ai/seedance-2-5-pricing'
+import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
+import { studioUrlForVendorFetch, studioUrlForVendorFetchOptional } from '@/lib/storage/studio-signed-playback'
 
 // ============================================================
 // SSRF Protection — allowlist of trusted video CDN hostnames
@@ -60,7 +62,7 @@ const ARK_BASE = 'https://ark.ap-southeast.bytepluses.com/api/v3'
 export interface SeedanceOptions {
   ratio: string           // '16:9', '9:16', '1:1', '4:3', '3:4', 'adaptive'
   duration: number        // 4–12 integer seconds
-  resolution: string      // '720p' | '1080p'
+  resolution: string      // '720p' | '1080p' | '4k'
   generate_audio: boolean
   watermark: boolean
   firstFrameUrl?: string      // optional — triggers I2V mode
@@ -83,6 +85,11 @@ export interface Seedance2Reference {
   role: Seedance2ReferenceRole
   /** Estimate metadata only; omitted from the provider request content. */
   durationSec?: number
+  /**
+   * Our storage path for the original file. The provider only receives `url`
+   * (`asset://` once a portrait is active). The detail view signs this path.
+   */
+  previewPath?: string
 }
 
 /** Classify only canonical references accepted by server validation; duration metadata is inert. */
@@ -97,12 +104,14 @@ export function classifySeedance25InputTier(
 export interface Seedance2Options {
   ratio: string
   duration: number        // 4–15, or -1 for smart
-  resolution: string      // registry-validated (Standard: 720p/1080p; Fast/Mini: 720p)
+  resolution: string      // registry-validated (Standard: 720p/1080p/4k; Fast/Mini: 720p)
   generate_audio: boolean
   watermark: boolean
   callbackUrl?: string
   references?: Seedance2Reference[]
   safetyIdentifier?: string  // hashed user ID
+  /** Seedance 2.5 only. Forces a 480p draft task. Never read this from stored options. */
+  draft?: boolean
 }
 
 const SEEDANCE2_REFERENCE_ROLES: readonly Seedance2ReferenceRole[] = [
@@ -216,10 +225,14 @@ export async function submitSeedance2Job(
   options: Seedance2Options,
   apiKeyOverride?: string
 ): Promise<string> {
+  assertLiveVendorCallsAllowed('byteplus')
   const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
 
-  const references = options.references ?? []
+  const references = await Promise.all((options.references ?? []).map(async (ref) => ({
+    ...ref,
+    url: await studioUrlForVendorFetch(ref.url),
+  })))
   const content = buildSeedance2Content(prompt, references)
 
   const requestBody = JSON.stringify({
@@ -232,9 +245,10 @@ export async function submitSeedance2Job(
     // this call is the backstop, not the only application. Idempotent: adaptive → adaptive.
     ratio: resolveStrictFrameRatio(modelId, options.ratio, references),
     duration: options.duration,
-    resolution: options.resolution,
+    resolution: options.draft ? '480p' : options.resolution,
     generate_audio: options.generate_audio,
     watermark: options.watermark,
+    ...(options.draft ? { draft: true } : {}),
     ...(options.callbackUrl && { callback_url: options.callbackUrl }),
     ...(options.safetyIdentifier && { safety_identifier: options.safetyIdentifier }),
   })
@@ -275,6 +289,74 @@ export async function submitSeedance2Job(
   throw lastError ?? new Error('Seedance 2.0 submit failed after retries')
 }
 
+/**
+ * Promote a succeeded Seedance 2.5 draft to 1080p.
+ * BytePlus reuses the prompt, pictures, sound, length, and shape. Sending them again is an error.
+ * Resolution, watermark, callback, and the user id must be sent: omitted fields use the model
+ * default, not the draft's value. mp4 is the webpage-compatible output format.
+ */
+export function seedance25DraftFinalRequest(input: {
+  modelId: string
+  draftTaskId: string
+  callbackUrl?: string
+  safetyIdentifier?: string
+}): Record<string, unknown> {
+  return {
+    model: input.modelId,
+    content: [{ type: 'draft_task', draft_task: { id: input.draftTaskId } }],
+    resolution: '1080p',
+    watermark: false,
+    output_format: 'mp4',
+    ...(input.callbackUrl ? { callback_url: input.callbackUrl } : {}),
+    ...(input.safetyIdentifier ? { safety_identifier: input.safetyIdentifier } : {}),
+  }
+}
+
+export async function submitSeedance25DraftFinal(
+  modelId: string,
+  draftTaskId: string,
+  runtime: { callbackUrl?: string; safetyIdentifier?: string },
+  apiKeyOverride?: string,
+): Promise<string> {
+  const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+  if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
+  if (!draftTaskId) throw new Error('Seedance 2.5 draft promotion requires the preview task id')
+
+  const requestBody = JSON.stringify(seedance25DraftFinalRequest({
+    modelId,
+    draftTaskId,
+    callbackUrl: runtime.callbackUrl,
+    safetyIdentifier: runtime.safetyIdentifier,
+  }))
+
+  let lastError: Error | null = null
+  for (let attempt = 0; attempt <= SUBMIT_MAX_RETRIES; attempt++) {
+    if (attempt > 0) {
+      const delay = SUBMIT_BASE_DELAY_MS * Math.pow(2, attempt - 1)
+      console.warn(`[seedance2] draft final retry ${attempt}/${SUBMIT_MAX_RETRIES} after ${delay}ms base delay`)
+      await sleepWithJitter(delay)
+    }
+    const res = await fetch(`${ARK_BASE}/contents/generations/tasks`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: requestBody,
+      signal: AbortSignal.timeout(30_000),
+    })
+    if (res.ok) {
+      const data = await res.json()
+      if (!data.id) throw new Error('Seedance 2.5 draft final: no task id in response')
+      return data.id
+    }
+    const body = await res.text().catch(() => '')
+    lastError = new Error(`Seedance 2.5 draft final failed: ${res.status} ${body.slice(0, 200)}`)
+    if (!isRetryableStatus(res.status)) throw lastError
+  }
+  throw lastError ?? new Error('Seedance 2.5 draft final failed after retries')
+}
+
 // Retry config for transient failures (429 rate-limit, 5xx server errors)
 const SUBMIT_MAX_RETRIES = 3
 const SUBMIT_BASE_DELAY_MS = 1_000 // 1s, 2s, 4s with jitter
@@ -295,21 +377,26 @@ export async function submitSeedanceJob(
   negativePrompt?: string | null,
   apiKeyOverride?: string
 ): Promise<string> {
+  assertLiveVendorCallsAllowed('byteplus')
   const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
 
   // Build content array — images before text (BytePlus convention)
   const content: { type: string; text?: string; image_url?: { url: string }; role?: string }[] = []
 
+  const referenceImageUrl = await studioUrlForVendorFetchOptional(options.referenceImageUrl)
+  const firstFrameUrl = await studioUrlForVendorFetchOptional(options.firstFrameUrl)
+  const lastFrameUrl = await studioUrlForVendorFetchOptional(options.lastFrameUrl)
+
   // Reference image — no role field (influences style/subject without constraining frames)
-  if (options.referenceImageUrl) {
-    content.push({ type: 'image_url', image_url: { url: options.referenceImageUrl } })
+  if (referenceImageUrl) {
+    content.push({ type: 'image_url', image_url: { url: referenceImageUrl } })
   }
-  if (options.firstFrameUrl) {
-    content.push({ type: 'image_url', image_url: { url: options.firstFrameUrl }, role: 'first_frame' })
+  if (firstFrameUrl) {
+    content.push({ type: 'image_url', image_url: { url: firstFrameUrl }, role: 'first_frame' })
   }
-  if (options.lastFrameUrl) {
-    content.push({ type: 'image_url', image_url: { url: options.lastFrameUrl }, role: 'last_frame' })
+  if (lastFrameUrl) {
+    content.push({ type: 'image_url', image_url: { url: lastFrameUrl }, role: 'last_frame' })
   }
   content.push({
     type: 'text',

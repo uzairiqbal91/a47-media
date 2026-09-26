@@ -7,8 +7,10 @@ import {
 } from './carousel-style-profile'
 import {
   clampBoxToCarouselSafeArea,
+  DEFAULT_CAROUSEL_LOGO_BOX,
   resolveCarouselSafeAreaContract,
 } from './carousel-safe-areas'
+import { logoObjectPosition, logoPlacementBox } from '@/lib/brand/logo-placement'
 import {
   parseEditableCarouselDocument,
   parseEditableCarouselManifest,
@@ -127,6 +129,7 @@ export function buildEditableCarouselDocument(params: {
           slide,
           canvas: { width: input.width, height: input.height },
           hasBrandMark: Boolean(input.theme.brandMarkUrl?.trim()),
+          logoPlacement: input.theme.logoPlacement,
           copySample: `${slide.headline} ${slide.body ?? ''}`,
         })
         const repaired = repairEditableManifestTextGeometry({ manifest, contract })
@@ -153,6 +156,7 @@ export function buildEditableCarouselDocument(params: {
       slide,
       canvas: { width: input.width, height: input.height },
       hasBrandMark: Boolean(input.theme.brandMarkUrl?.trim()),
+      logoPlacement: input.theme.logoPlacement,
       copySample: `${slide.headline} ${slide.body ?? ''}`,
     })
     const headlineBox = safeArea.slots.headline.box
@@ -369,13 +373,19 @@ export function buildEditableCarouselDocument(params: {
     }
 
     if (input.theme.brandMarkUrl?.trim() && !useFlattenedFallback) {
-      const logoBox = layout?.logoSlot?.box ?? { x: 0.82, y: 0.04, width: 0.14, height: 0.12 }
+      // ENG-803 — the brand's own setting wins, hugging the corner it names, exactly as the
+      // compositor stamped it; else the reference's slot; else the corner default.
+      const placed = input.theme.logoPlacement ? logoPlacementBox(input.theme.logoPlacement) : null
+      const logoBox = placed?.box ?? layout?.logoSlot?.box ?? DEFAULT_CAROUSEL_LOGO_BOX
+      const objectPosition = placed
+        ? logoObjectPosition(placed)
+        : '50% 50%'
       elements.push({
         id: `slide-${slide.position}-logo`, name: 'Workspace primary logo', type: 'image',
-        src: input.theme.brandMarkUrl, box: logoBox,
-        zIndex: 40, locked: false, origin: layout?.logoSlot ? 'detected' : 'inferred',
-        confidence: layout?.logoSlot?.confidence, warnings: [], fit: 'contain',
-        objectPosition: '50% 50%', alt: `${input.theme.brandName} logo`,
+        src: input.theme.brandMarkUrl, box: { ...logoBox },
+        zIndex: 40, locked: false, origin: placed ? 'inferred' : layout?.logoSlot ? 'detected' : 'inferred',
+        confidence: placed ? undefined : layout?.logoSlot?.confidence, warnings: [], fit: 'contain',
+        objectPosition, alt: `${input.theme.brandName} logo`,
       })
     }
 

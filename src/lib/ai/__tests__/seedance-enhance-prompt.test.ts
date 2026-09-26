@@ -20,4 +20,10 @@ describe('Seedance enhance prompt dispatch', () => {
   it('does not apply the 2.5 override to Seedance 2.0', () => {
     expect(buildSeedanceEnhanceSystemPrompt('2.0')).not.toContain('SEEDANCE 2.5 OVERRIDE')
   })
+
+  it('adds an image-to-video motion rule only when a first frame is attached', () => {
+    expect(buildSeedanceEnhanceSystemPrompt('2.0', { i2v: true })).toContain('IMAGE-TO-VIDEO')
+    expect(buildSeedanceEnhanceSystemPrompt('2.0', { i2v: true })).toContain('Write MOTION only')
+    expect(buildSeedanceEnhanceSystemPrompt('2.0')).not.toContain('IMAGE-TO-VIDEO')
+  })
 })

@@ -16,6 +16,7 @@
 
 import type { TTSProvider, TTSOptions } from './tts-provider'
 import { ILMU_TTS_MODEL, SYNTHESIS_BUDGET_MS } from './ai-voice-models'
+import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
 
 const API_BASE = 'https://api.ilmu.ai/v1'
 const MAX_RETRIES = 3
@@ -108,6 +109,7 @@ export async function ilmuSynthesize(
   format: IlmuAudioFormat = 'mp3',
   options: IlmuSynthesizeOptions = {}
 ): Promise<ArrayBuffer> {
+  assertLiveVendorCallsAllowed('ilmu')
   const apiKey = process.env.ILMU_API_KEY
   if (!apiKey) throw new Error('ILMU_API_KEY is not configured. Add it to your environment variables.')
 

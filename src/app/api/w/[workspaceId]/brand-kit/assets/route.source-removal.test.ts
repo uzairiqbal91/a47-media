@@ -49,12 +49,16 @@ function makeDb(seed: {
   /** Make one write fail, to exercise the half-done paths. */
   failOn?: { op: 'delete' | 'update'; table: string }
   failStorage?: boolean
+  /** ENG-807 — reference-set slides (`brand_kit_reference_set_items`). */
+  setItems?: Row[]
+  failSetRead?: boolean
 }) {
   const tables: Record<string, Row[]> = {
     brand_kit_ingest_runs: [...seed.runs],
     brand_kit_assets: [...seed.assets],
     brand_kit_asset_sources: [...seed.occurrences],
     brand_kits: [seed.kit],
+    brand_kit_reference_set_items: [...(seed.setItems ?? [])],
   }
   const writes: Array<{ op: 'delete' | 'update'; table: string; payload?: Row; matched: string[] }> = []
   const removedPaths: string[][] = []
@@ -62,7 +66,13 @@ function makeDb(seed: {
   function query(table: string, mode: 'select' | 'delete' | 'update', payload?: Row) {
     const filters: Array<(row: Row) => boolean> = []
     const q: Record<string, unknown> = {}
-    const rows = () => tables[table].filter((row) => filters.every((f) => f(row)))
+    let range: [number, number] | null = null
+    const rows = () => {
+      const matched = tables[table].filter((row) => filters.every((f) => f(row)))
+      return range ? matched.slice(range[0], range[1] + 1) : matched
+    }
+    q.order = () => q
+    q.range = (from: number, to: number) => { range = [from, to]; return q }
     q.select = () => q
     q.eq = (col: string, val: unknown) => { filters.push((r) => r[col] === val); return q }
     q.neq = (col: string, val: unknown) => { filters.push((r) => r[col] !== val); return q }
@@ -71,6 +81,9 @@ function makeDb(seed: {
     q.maybeSingle = async () => ({ data: rows()[0] ?? null, error: null })
     const run = () => {
       const matched = rows()
+      if (mode === 'select' && table === 'brand_kit_reference_set_items' && seed.failSetRead) {
+        return { data: null, error: { message: 'injected set read failure' } }
+      }
       if (mode !== 'select' && seed.failOn?.op === mode && seed.failOn.table === table) {
         writes.push({ op: mode, table, payload, matched: [] })
         return { data: null, error: { message: `injected ${mode} failure on ${table}` } }
@@ -412,5 +425,133 @@ describe('half-done removals are reported, not papered over', () => {
     await runDeferred()
     expect(db.removedPaths.flat()).toEqual(['p/only.jpg'])
     expect(db.tables.brand_kit_assets.find((r) => r.id === 'a-only')).toBeUndefined()
+  })
+})
+
+describe('ENG-807 — a bulk removal never takes a slide that sits in a set', () => {
+  // `brand_kit_reference_set_items.asset_id` is ON DELETE CASCADE: deleting the picture silently
+  // takes the slide out of the set. Since ENG-786 several files uploaded at once ARE a set, so
+  // "Remove all" emptied every upload set (reproduced on staging 23 Sep: 12 of 12 uploads in
+  // Torchlight 10 were set slides, and the dry run offered to remove all 12).
+  function seedWithSets(extra: { failSetRead?: boolean } = {}) {
+    const parts = seedParts()
+    return makeDb({
+      ...parts,
+      assets: [
+        ...parts.assets,
+        { id: 'a-upload-in-set', client_workspace_id: WS, storage_path: 'p/upset.jpg', ingest_run_id: null },
+        { id: 'a-post-in-set', client_workspace_id: WS, storage_path: 'p/postset.jpg', ingest_run_id: 'run-post' },
+      ],
+      runs: [...parts.runs, { id: 'run-post', client_workspace_id: WS, source_type: 'instagram_post', source_ref: 'https://www.instagram.com/p/X/' }],
+      occurrences: [...parts.occurrences, { asset_id: 'a-post-in-set', ingest_run_id: 'run-post' }],
+      setItems: [
+        { set_id: 'set-upload', asset_id: 'a-upload-in-set', position: 0 },
+        { set_id: 'set-post', asset_id: 'a-post-in-set', position: 0 },
+      ],
+      ...extra,
+    })
+  }
+
+  it('"Remove all" keeps an upload that is a set slide and says how many stayed', async () => {
+    const db = seedWithSets()
+    arrange(db)
+    const res = await call({ uploads: true })
+    await expect(res.json()).resolves.toMatchObject({ removed: 1, kept: 2, inSets: 1 })
+    expect(db.tables.brand_kit_assets.some((r) => r.id === 'a-upload-in-set')).toBe(true)
+    expect(db.tables.brand_kit_assets.some((r) => r.id === 'a-upload-pure')).toBe(false)
+    await runDeferred()
+    expect(db.removedPaths.flat()).toEqual(['p/pure.jpg'])
+  })
+
+  it('"Remove source" keeps the set slides it brought in, AND the run they hang from', async () => {
+    // The run stays: `ingest_run_id` is ON DELETE SET NULL, and a NULL run reads as "uploaded".
+    const db = seedWithSets()
+    arrange(db)
+    const res = await call({ source: { sourceType: 'instagram_post', sourceRef: 'https://www.instagram.com/p/X/' } })
+    await expect(res.json()).resolves.toMatchObject({ removed: 0, inSets: 1 })
+    const post = db.tables.brand_kit_assets.find((r) => r.id === 'a-post-in-set')
+    expect(post?.ingest_run_id).toBe('run-post')
+    expect(db.tables.brand_kit_ingest_runs.some((r) => r.id === 'run-post')).toBe(true)
+    expect(db.writes.filter((w) => w.op === 'delete')).toEqual([])
+  })
+
+  it('"Remove source" still removes the rest of a source whose other pictures are in a set', async () => {
+    const parts = seedParts()
+    const db = makeDb({ ...parts, setItems: [{ set_id: 'set-ig', asset_id: 'a-only', position: 0 }] })
+    arrange(db)
+    const res = await call({ source: { sourceType: 'instagram', sourceRef: '@takaful' } })
+    await expect(res.json()).resolves.toMatchObject({ removed: 0, kept: 2, inSets: 1 })
+    expect(db.tables.brand_kit_assets.some((r) => r.id === 'a-only')).toBe(true)
+    // a-only hangs from RUN_IG_1, which stays; RUN_IG_2 (nothing in a set hangs from it) goes.
+    expect(db.tables.brand_kit_ingest_runs.map((r) => r.id).sort()).toEqual([RUN_IG_1, RUN_WEB].sort())
+    // The kept slide is still selected: nothing pruned it from the style.
+    const identity = db.tables.brand_kits[0].visual_identity as Record<string, unknown>
+    expect(identity.style_reference_asset_ids).toEqual(['a-only', 'a-shared'])
+  })
+
+  it('the dry run counts the set slides as staying and matches the real removal', async () => {
+    const dry = seedWithSets()
+    arrange(dry)
+    const dryBody = await (await call({ uploads: true, dryRun: true })).json()
+    expect(dryBody).toMatchObject({ removed: 1, inSets: 1, dryRun: true })
+    expect(dry.writes).toEqual([])
+    const wet = seedWithSets()
+    arrange(wet)
+    const wetBody = await (await call({ uploads: true })).json()
+    expect(wetBody).toMatchObject({ removed: dryBody.removed, inSets: dryBody.inSets })
+  })
+
+  it('removes nothing when set membership cannot be read', async () => {
+    const db = seedWithSets({ failSetRead: true })
+    arrange(db)
+    expect((await call({ uploads: true })).status).toBe(500)
+    expect((await call({ source: { sourceType: 'instagram', sourceRef: '@takaful' } })).status).toBe(500)
+    expect(db.writes).toEqual([])
+  })
+})
+
+describe('ENG-804 — "Clear old loose pictures"', () => {
+  // Loose = not a logo, not a set slide, not from an Instagram account or post link. In the seed:
+  // a-web (website only), a-upload-shared (an upload the WEBSITE reused), a-upload-pure. Kept:
+  // a-only / a-shared (Instagram runs), a-upload (an upload an Instagram scrape reused), a-logo.
+  it('deletes only the loose pictures, and says how many', async () => {
+    const db = seed()
+    arrange(db)
+    const res = await call({ loose: true })
+    await expect(res.json()).resolves.toMatchObject({ removed: 3, inSets: 0, inStyle: 0 })
+    expect(db.tables.brand_kit_assets.map((r) => r.id).sort()).toEqual(['a-logo', 'a-only', 'a-shared', 'a-upload'])
+    await runDeferred()
+    expect(db.removedPaths.flat().sort()).toEqual(['p/pure.jpg', 'p/upshared.jpg', 'p/web.jpg'])
+  })
+
+  it('never takes a set slide, and the dry run writes nothing and matches', async () => {
+    const parts = seedParts()
+    const dry = makeDb({ ...parts, setItems: [{ set_id: 'set-1', asset_id: 'a-upload-pure', position: 0 }] })
+    arrange(dry)
+    await expect((await call({ loose: true, dryRun: true })).json()).resolves.toMatchObject({ removed: 2, inSets: 1, dryRun: true })
+    expect(dry.writes).toEqual([])
+    const wet = makeDb({ ...seedParts(), setItems: [{ set_id: 'set-1', asset_id: 'a-upload-pure', position: 0 }] })
+    arrange(wet)
+    await expect((await call({ loose: true })).json()).resolves.toMatchObject({ removed: 2, inSets: 1 })
+    expect(wet.tables.brand_kit_assets.some((r) => r.id === 'a-upload-pure')).toBe(true)
+  })
+
+  it('warns when the chosen style uses a loose picture, then prunes it from the style', async () => {
+    const parts = seedParts()
+    const kit = { ...parts.kit, visual_identity: { style_reference_asset_ids: ['a-web'], style_reference_kind: 'single_image_seed', carousel_style_profile: { layoutAnalysisVersion: 6 } } }
+    const dry = makeDb({ ...parts, kit })
+    arrange(dry)
+    await expect((await call({ loose: true, dryRun: true })).json()).resolves.toMatchObject({ inStyle: 1 })
+    const wet = makeDb({ ...seedParts(), kit: { ...kit, visual_identity: { ...kit.visual_identity } } })
+    arrange(wet)
+    await call({ loose: true })
+    expect(wet.tables.brand_kits[0].visual_identity).not.toHaveProperty('style_reference_asset_ids')
+  })
+
+  it('removes nothing when set membership cannot be read', async () => {
+    const db = makeDb({ ...seedParts(), failSetRead: true })
+    arrange(db)
+    expect((await call({ loose: true })).status).toBe(500)
+    expect(db.writes).toEqual([])
   })
 })

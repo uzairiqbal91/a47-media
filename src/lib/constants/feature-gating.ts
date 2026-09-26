@@ -10,4 +10,5 @@ export const ALLOWED_ROUTES_FOR_GATED_USERS = [
   '/dashboard/library',
   '/dashboard/settings',
   '/dashboard/help',
+  '/dashboard/showcase-review',
 ]

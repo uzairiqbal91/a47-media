@@ -294,9 +294,6 @@ export function SoundScenePromptEditor({ active = true, timingEnabled = false, i
 
   return <div className="space-y-3">
     <div className="rounded-xl border border-border bg-background"><EditorContent editor={editor} /></div>
-    <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-      <span>Describe the voices, ambience, music, and sound effects. Use @ to add up to three audio references, or / to add timing.</span>
-    </div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {active && suggestion?.type === 'reference' && <div ref={referenceMenuRef} data-suggestion-menu="reference" className="fixed z-50 w-[min(24rem,calc(100vw-2rem))] overflow-y-auto overscroll-contain" style={menuPosition ?? undefined}><AudioReferencePicker query={suggestion.query} onClose={closeSuggestions} onSelect={(option, selection) => {
       if (!editor) return

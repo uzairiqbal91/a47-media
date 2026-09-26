@@ -267,9 +267,10 @@ describe('MediaLibrary', () => {
     expect(push).toHaveBeenCalledWith('/dashboard/ai-videos')
     expect(consumeCreationPrefill('video')).toEqual({
       mode: 'video',
-      prompt: IMAGE.prompt,
+      prompt: '',
       sourceImageId: IMAGE.id,
     })
+    expect(IMAGE.prompt).not.toBe('')
   })
 
   it('optimistically toggles a favourite and restores it when metadata persistence fails', async () => {

@@ -43,8 +43,11 @@ describe('FAL Kling endpoint routing', () => {
   it.each([
     ['kling-3-0', baseOptions, 'fal-ai/kling-video/v3/standard/text-to-video'],
     ['kling-3-0', { ...baseOptions, resolution: '1080p', firstFrameUrl: 'https://example.com/start.png' }, 'fal-ai/kling-video/v3/pro/image-to-video'],
+    ['kling-3-0', { ...baseOptions, resolution: '4k' }, 'fal-ai/kling-video/v3/4k/text-to-video'],
+    ['kling-3-0', { ...baseOptions, resolution: '4k', firstFrameUrl: 'https://example.com/start.png' }, 'fal-ai/kling-video/v3/4k/image-to-video'],
     ['kling-3-0-turbo', { ...baseOptions, resolution: '1080p' }, 'fal-ai/kling-video/v3/turbo/pro/text-to-video'],
     ['kling-3-0-omni', baseOptions, 'fal-ai/kling-video/o3/standard/reference-to-video'],
+    ['kling-3-0-omni', { ...baseOptions, resolution: '4k' }, 'fal-ai/kling-video/o3/4k/reference-to-video'],
     ['kling-3-0-motion', { ...baseOptions, motionControl: true }, 'fal-ai/kling-video/v3/standard/motion-control'],
   ])('maps %s to %s', (slug, options, expected) => {
     expect(resolveFalKlingEndpoint(slug, options)).toBe(expected)
@@ -52,6 +55,13 @@ describe('FAL Kling endpoint routing', () => {
 
   it('rejects unsupported Turbo image inputs instead of silently dropping them', () => {
     expect(() => resolveFalKlingEndpoint('kling-3-0-turbo', { ...baseOptions, firstFrameUrl: 'https://example.com/start.png' }))
+      .toThrow(FalKlingApiError)
+  })
+
+  it('rejects 4K on Turbo and Motion instead of mapping onto a 720p FAL path', () => {
+    expect(() => resolveFalKlingEndpoint('kling-3-0-turbo', { ...baseOptions, resolution: '4k' }))
+      .toThrow(FalKlingApiError)
+    expect(() => resolveFalKlingEndpoint('kling-3-0-motion', { ...baseOptions, resolution: '4k', motionControl: true }))
       .toThrow(FalKlingApiError)
   })
 

@@ -147,3 +147,29 @@ describe('POST /api/checkout/session — getSiteUrl host derivation (ENG-28)', (
     expect(await createdSuccessUrl()).toContain('http://localhost:3000/')
   })
 })
+
+describe('POST /api/checkout/session — sandboxed deploys (ENG-725)', () => {
+  it('returns 503 before the price lookup when a sandbox has no Stripe test key', async () => {
+    vi.stubEnv('PREVIEW_FORCE_VENDOR_MOCK', 'true')
+    vi.stubEnv('VERCEL_ENV', 'preview')
+    vi.stubEnv('VERCEL_GIT_COMMIT_REF', 'cursor/eng-725-x')
+    vi.stubEnv('STRIPE_SECRET_KEY', '')
+    vi.mocked(getStripePriceId).mockReturnValue(undefined as never)
+
+    const res = await POST(checkoutRequest({ host: 'localhost:3000' }))
+
+    expect(res.status).toBe(503)
+    expect(await res.json()).toMatchObject({ stripeMode: 'unset' })
+    expect(createCheckoutSession).not.toHaveBeenCalled()
+  })
+
+  it('leaves the staging branch demo on its normal checkout path', async () => {
+    vi.stubEnv('PREVIEW_FORCE_VENDOR_MOCK', 'true')
+    vi.stubEnv('VERCEL_ENV', 'preview')
+    vi.stubEnv('VERCEL_GIT_COMMIT_REF', 'staging')
+
+    const res = await POST(checkoutRequest({ host: 'stg.a47media.com' }))
+
+    expect(res.status).toBe(200)
+  })
+})

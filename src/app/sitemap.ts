@@ -4,6 +4,7 @@ const SITE = 'https://a47media.com'
 
 const ROUTES = [
   '',
+  '/for-business',
   '/how-it-works',
   '/how-it-works/verify',
   '/how-it-works/editorial',

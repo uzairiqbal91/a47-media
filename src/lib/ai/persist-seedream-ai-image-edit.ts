@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { SEEDREAM_PRO_MODEL, STORAGE_BUCKET, type AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { safeFetch } from '@/lib/net/safe-fetch'
+import { studioDurablePointer } from '@/lib/storage/studio-signed-playback'
 
 const MAX_EDITED_IMAGE_BYTES = 30 * 1024 * 1024
 
@@ -34,6 +35,8 @@ export async function persistSeedreamAiImageEditResult(params: {
   }
 
   if (!existing) {
+    const sourceImageUrl = params.source.image_url
+    if (!sourceImageUrl) throw new Error('Source AI image has no image URL.')
     const { error: insertError } = await params.client.from('ai_image_generations').insert({
       id: params.editId,
       publisher_id: params.publisherId,
@@ -42,7 +45,7 @@ export async function persistSeedreamAiImageEditResult(params: {
       size: '2K',
       model: SEEDREAM_PRO_MODEL,
       status: 'processing',
-      reference_image_url: JSON.stringify([params.source.image_url]),
+      reference_image_url: JSON.stringify([studioDurablePointer(sourceImageUrl)]),
       media_request_id: null,
     })
     if (insertError) throw new Error(`Edited image record creation failed: ${insertError.message}`)

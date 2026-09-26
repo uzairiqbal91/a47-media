@@ -341,7 +341,7 @@ describe('/mission-control — access', () => {
     expect(workspacesChain.eq).toHaveBeenCalledWith('workspace_kind', 'standard')
   })
   it.each([
-    [false, null, '__REDIRECT__:/mission-control/preview'],
+    [false, null, '__REDIRECT__:/dashboard'],
     [null, { message: 'connection reset' }, 'Unable to verify Mission Control access'],
   ])('guards both concurrently rendered route boundaries before staff reads (%s)', async (data, error, expected) => {
     getUser.mockResolvedValue({ data: { user: { id: NON_STAFF } } })
@@ -373,7 +373,7 @@ describe('/mission-control — access', () => {
 
   it('places the layout redirect before starting parallel staff loaders', () => {
     const source = readFileSync('src/app/mission-control/(staff)/layout.tsx', 'utf8')
-    const gate = source.indexOf("if (!isStaff) redirect('/mission-control/preview')")
+    const gate = source.indexOf("if (!isStaff) redirect('/dashboard')")
     expect(gate).toBeGreaterThan(-1)
     expect(gate).toBeLessThan(source.indexOf('await Promise.all'))
   })
@@ -382,7 +382,7 @@ describe('/mission-control — access', () => {
     getUser.mockResolvedValue({ data: { user: { id: NON_STAFF } } })
     userRpc.mockResolvedValue({ data: false, error: null })
 
-    await expect(MissionControlPage()).rejects.toThrow('__REDIRECT__:/mission-control/preview')
+    await expect(MissionControlPage()).rejects.toThrow('__REDIRECT__:/dashboard')
 
     expect(createServiceClient).not.toHaveBeenCalled()
     expect(serviceClient.from).not.toHaveBeenCalled()

@@ -111,6 +111,33 @@ describe('POST /api/ai-videos/upload-frame with a source creation', () => {
     expect(mocks.createSignedUploadUrl).not.toHaveBeenCalled()
   })
 
+  it('creates a direct upload for a Seedance reference image up to 10 MB', async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: { id: 'publisher-seedance' } }, error: null })
+    mocks.createSignedUploadUrl.mockResolvedValue({ data: { signedUrl: 'https://storage.test/signed', token: 'token' }, error: null })
+    mocks.getPublicUrl.mockReturnValue({ data: { publicUrl: 'https://project.supabase.co/storage/v1/object/public/ai_videos/publisher-seedance/uploads/reference.png' } })
+
+    const response = await POST(new NextRequest('http://localhost/api/ai-videos/upload-frame', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'seedance', fileSize: 10 * 1024 * 1024, contentType: 'image/jpeg' }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(mocks.createSignedUploadUrl).toHaveBeenCalledWith(expect.stringMatching(/^publisher-seedance\/uploads\/reference-\d+\.jpg$/))
+  })
+
+  it('rejects a Seedance reference image above 10 MB before creating a storage client', async () => {
+    const response = await POST(new NextRequest('http://localhost/api/ai-videos/upload-frame', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'seedance', fileSize: 10 * 1024 * 1024 + 1, contentType: 'image/jpeg' }),
+    }))
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'File must be 10 MB or smaller' })
+    expect(mocks.createSignedUploadUrl).not.toHaveBeenCalled()
+  })
+
   it('rate-limits repeated HappyHorse signed-upload requests', async () => {
     mocks.createSignedUploadUrl.mockResolvedValue({ data: { signedUrl: 'https://storage.test/signed' }, error: null })
     mocks.getPublicUrl.mockReturnValue({ data: { publicUrl: 'https://storage.test/reference.png' } })

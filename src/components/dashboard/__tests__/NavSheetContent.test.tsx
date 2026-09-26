@@ -1,9 +1,9 @@
 /**
- * The load-bearing regression: both roles see Mission Control at their role-correct destination,
- * while the retired ops entries (Dashboard / Create / Templates / Automations / Clients) remain gone.
+ * The load-bearing regression: staff see Mission Control; strangers do not (ENG-725).
+ * Retired ops entries (Dashboard / Create / Templates / Automations / Clients) remain gone.
  */
 import { beforeEach, describe, it, expect, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { NavSheetContent } from '../NavSheetContent'
 
 let pathname = '/dashboard'
@@ -30,9 +30,7 @@ describe('NavSheetContent — simplified navigation', () => {
     expect(screen.getByRole('link', { name: 'Home' })).toHaveAttribute('href', '/dashboard')
     expect(screen.getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page')
     expect(screen.queryByRole('link', { name: 'Help Center' })).not.toBeInTheDocument()
-    const missionControl = screen.getByRole('link', { name: /Mission Control/ })
-    expect(missionControl).toHaveAttribute('href', '/mission-control/preview')
-    expect(within(missionControl).getByText('Coming Soon')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Mission Control/ })).not.toBeInTheDocument()
 
     for (const label of REMOVED_FROM_SIDEBAR) {
       expect(screen.queryByRole('link', { name: label })).not.toBeInTheDocument()
@@ -56,12 +54,11 @@ describe('NavSheetContent — simplified navigation', () => {
     expect(screen.queryByText('Coming Soon')).not.toBeInTheDocument()
   })
 
-  it('shows the coming-soon destination to non-staff', () => {
+  it('hides Mission Control from non-staff', () => {
     render(<NavSheetContent isStaff={false} />)
 
-    const link = screen.getByRole('link', { name: /Mission Control/ })
-    expect(link).toHaveAttribute('href', '/mission-control/preview')
-    expect(within(link).getByText('Coming Soon')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Mission Control/ })).not.toBeInTheDocument()
+    expect(screen.queryByText('Coming Soon')).not.toBeInTheDocument()
   })
 
   it('keeps the live destination for staff', () => {
@@ -72,17 +69,6 @@ describe('NavSheetContent — simplified navigation', () => {
       '/mission-control'
     )
     expect(screen.queryByText('Coming Soon')).not.toBeInTheDocument()
-  })
-
-  it('stacks the badge below a shrinkable label within the 192px sidebar', () => {
-    render(<NavSheetContent isStaff={false} />)
-    const link = screen.getByRole('link', { name: /Mission Control/ })
-    const label = within(link).getByText('Mission Control')
-    const badge = within(link).getByText('Coming Soon')
-    expect(label.parentElement).toBe(badge.parentElement)
-    expect(label.parentElement).toHaveClass('min-w-0', 'flex', 'flex-col', 'items-start')
-    expect(label).toHaveClass('truncate', 'max-w-full')
-    expect(badge).not.toHaveClass('ml-auto')
   })
 
   it('adds role-correct Mission Control as the fourth primary row', () => {
@@ -118,19 +104,19 @@ describe('NavSheetContent — simplified navigation', () => {
     expect(screen.getByRole('link', { name: 'Home' })).not.toHaveAttribute('aria-current')
   })
 
-  it('marks nested preview routes active without matching the mission-controlx prefix trap', () => {
+  it('marks nested staff Mission Control routes without matching the mission-controlx prefix trap', () => {
     pathname = '/mission-control/preview/clients/acme'
-    const { rerender } = render(<NavSheetContent isStaff={false} />)
+    const { rerender } = render(<NavSheetContent isStaff />)
 
-    expect(screen.getByRole('link', { name: /Mission Control/ })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
       'aria-current',
       'page'
     )
 
     pathname = '/mission-controlx'
-    rerender(<NavSheetContent isStaff={false} />)
+    rerender(<NavSheetContent isStaff />)
 
-    expect(screen.getByRole('link', { name: /Mission Control/ })).not.toHaveAttribute(
+    expect(screen.getByRole('link', { name: 'Mission Control' })).not.toHaveAttribute(
       'aria-current'
     )
   })

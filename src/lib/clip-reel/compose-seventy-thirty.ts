@@ -187,6 +187,8 @@ export interface ProbedMedia {
   hasAudio: boolean
   /** The rotation the container asked for, in degrees, when it carries any. */
   rotationDegrees: number | null
+  /** Codec token from `Video: h264` / `Video: hevc`. Null when the banner has no video stream. */
+  videoCodec: string | null
 }
 
 /**
@@ -225,8 +227,11 @@ export function parseProbeOutput(stderr: string): ProbedMedia {
     ? Number(duration[1]) * 3600 + Number(duration[2]) * 60 + Number(duration[3])
     : null
 
-  // The video stream line carries `, <w>x<h>` before any DAR/fps fields.
-  const size = /Stream #\d+:\d+[^\n]*: Video:[^\n]*?,\s*(\d{2,5})x(\d{2,5})/.exec(stderr)
+  // The video stream line carries `, <w>x<h>` before any DAR/fps fields. A song's cover art is a
+  // "Video" stream too, marked `(attached pic)`: it is a picture, never the file's video (ENG-831).
+  const videoLine = stderr.split('\n').find((line) => /Stream #\d+:\d+.*: Video:/.test(line) && !/\(attached pic\)/.test(line)) ?? ''
+  const codec = /: Video:\s*([A-Za-z0-9]+)/.exec(videoLine)
+  const size = /: Video:.*?,\s*(\d{2,5})x(\d{2,5})/.exec(videoLine)
   let width = size ? Number(size[1]) : null
   let height = size ? Number(size[2]) : null
 
@@ -248,6 +253,7 @@ export function parseProbeOutput(stderr: string): ProbedMedia {
     height,
     hasAudio: /Stream #\d+:\d+[^\n]*: Audio:/.test(stderr),
     rotationDegrees,
+    videoCodec: codec ? codec[1].toLowerCase() : null,
   }
 }
 
@@ -298,13 +304,13 @@ export class ComposeError extends Error {
  * frame and the caller falls back to the ground colour; that is a legitimate outcome, not a failure,
  * so this returns null rather than throwing.
  */
-export async function extractClipFrame(clipPath: string, outPath: string): Promise<Buffer | null> {
+export async function extractClipFrame(clipPath: string, outPath: string, atSeconds = 2): Promise<Buffer | null> {
   const binary = ffmpegBinaryPath()
   if (!binary) return null
   try {
     await execFileAsync(
       binary,
-      ['-hide_banner', '-nostdin', '-y', '-ss', '2', '-i', clipPath, '-frames:v', '1', '-q:v', '2', outPath],
+      ['-hide_banner', '-nostdin', '-y', '-ss', String(atSeconds), '-i', clipPath, '-frames:v', '1', '-q:v', '2', outPath],
       { timeout: 30_000, maxBuffer: 8 * 1024 * 1024 },
     )
     const bytes = await readFile(outPath)

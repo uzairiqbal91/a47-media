@@ -59,6 +59,7 @@ const HEAD: XPost = {
   createdAt: 'Wed Sep 16 19:31:30 +0000 2026',
   outboundLinks: ['https://science.nasa.gov/webb-brown-dwarfs'],
   statusUrl: `https://x.com/NASA/status/${HEAD_ID}`,
+  photos: [], otherPictures: [],
 }
 
 beforeEach(() => {

@@ -25,11 +25,13 @@ import { AutoImagePlanPreview } from './AutoImagePlanPreview'
 import { ImageGrid } from './ImageGrid'
 import { ImageResultsToolbar, type ImageResultSort, type ImageResultView } from './ImageResultsToolbar'
 import { ImageLightbox } from './ImageLightbox'
+import { NewDirectionImageStage } from './NewDirectionImageStage'
+import { StudioShell } from '@/components/shell/studio-shell'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
 import { CreationSheet } from '@/components/dashboard/CreationSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
-import { consumeCreationPrefill, importCreationReference, importInspirationReference, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import { animateImageToVideoPrefill, consumeCreationPrefill, importCreationReference, importInspirationReference, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import { categorizeImageError } from '@/lib/ai/image-error-categories'
 
@@ -37,6 +39,8 @@ interface Props {
   initialImages: AiImageGeneration[]
   initialDraft?: Extract<OnboardingDraft, { mode: 'image' }>
   maxConcurrent?: number
+  /** Fish Creator New Direction chrome. Generate still posts to /api/ai-images. */
+  newDirection?: boolean
 }
 
 interface ImageGenerationResult {
@@ -79,7 +83,7 @@ function countActiveImages(images: AiImageGeneration[]) {
   return images.filter(image => image.status === 'pending' || image.status === 'processing').length
 }
 
-export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4 }: Props) {
+export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4, newDirection = false }: Props) {
   const router = useRouter()
   const isPhone = useIsPhoneViewport()
   const [isCreateOpen, setIsCreateOpen] = useState(false)
@@ -370,7 +374,7 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4 }
     if (image.size === '1:1' || image.size === '9:16' || image.size === '16:9') setGptSize(image.size)
     setLightboxIndex(null)
 
-    if (isPhone) {
+    if (isPhone && !newDirection) {
       // The prompt bar only exists while the creation sheet is open on a phone, so the
       // sheet has to open first — setting the prompt on an unmounted ref is a silent
       // no-op, and the user gets an empty form where they asked for a retry.
@@ -384,7 +388,7 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4 }
 
     promptBarRef.current?.setPrompt(image.prompt)
     promptBarRef.current?.setNegativePrompt(image.negative_prompt ?? '')
-  }, [isPhone])
+  }, [isPhone, newDirection])
 
   const handleCreateVariation = useCallback((image: AiImageGeneration) => {
     setReferenceImages(image.image_url ? [{ url: image.image_url }] : [])
@@ -395,16 +399,16 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4 }
     if (image.quality) setGptQuality(image.quality)
     if (image.size === '1:1' || image.size === '9:16' || image.size === '16:9') setGptSize(image.size)
     setLightboxIndex(null)
-    if (isPhone) {
+    if (isPhone && !newDirection) {
       setIsCreateOpen(true)
       setTimeout(() => promptBarRef.current?.setPrompt(image.prompt), 50)
       return
     }
     promptBarRef.current?.setPrompt(image.prompt)
-  }, [isPhone])
+  }, [isPhone, newDirection])
 
   const handleAnimate = useCallback((image: AiImageGeneration) => {
-    saveCreationPrefill({ mode: 'video', prompt: image.prompt, sourceImageId: image.id })
+    saveCreationPrefill(animateImageToVideoPrefill(image.id))
     router.push('/dashboard/ai-videos')
   }, [router])
 
@@ -512,6 +516,7 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4 }
         prev.filter((_, i) => i !== index)
       )}
       onClearAllReferences={() => setReferenceImages([])}
+      newDirection={newDirection}
     />
   )
 
@@ -552,8 +557,49 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4 }
       onAnimate={handleAnimate}
       onUpdate={handleUpdateMetadata}
       onEditReady={refreshImagesAfterEdit}
+      appearance={newDirection ? 'new-direction' : 'live'}
     />
   )
+
+  if (newDirection) {
+    const selectedId = resolvedLightboxIndex !== null ? lightboxImages[resolvedLightboxIndex]?.id ?? null : null
+    const stageImages = [...images].sort((a, b) => {
+      const direction = resultSort === 'newest' ? -1 : 1
+      return direction * (new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+    })
+    return (
+      <>
+        <StudioShell
+          responsive
+          panelLabel="Image creation controls"
+          stageLabel="Image creations library"
+          panel={(
+            <div className="flex h-full min-h-0 flex-col">
+              {modelSelector}
+              {promptBar(submitAndToast)}
+            </div>
+          )}
+          stage={(
+            <NewDirectionImageStage
+              images={stageImages}
+              sort={resultSort}
+              view={resultView}
+              onSortChange={setResultSort}
+              onViewChange={setResultView}
+              selectedId={selectedId}
+              onOpen={(image) => {
+                if (image.status !== 'completed') return
+                setLightboxIndex(images.findIndex((candidate) => candidate.id === image.id))
+              }}
+              onRetry={handleRetry}
+              onUseTemplate={(prompt) => promptBarRef.current?.setPrompt(prompt)}
+            />
+          )}
+        />
+        {lightbox}
+      </>
+    )
+  }
 
   // ── PHONE: results first, creation in a sheet over them (R7, R8, KD1) ──
   // Same conversion as AI Videos. A branch, not a `lg:` class, so the 340px control

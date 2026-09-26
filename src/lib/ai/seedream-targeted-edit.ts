@@ -1,4 +1,5 @@
 import { SEEDREAM_ENDPOINT, SEEDREAM_PRO_MODEL, isAllowedImageHost } from './ai-image-models'
+import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 
 export class SeedreamTargetedEditError extends Error {
   constructor(message: string, readonly outcome: 'rejected' | 'unknown') {
@@ -31,7 +32,7 @@ export async function submitSeedreamTargetedEdit(input: {
       body: JSON.stringify({
         model: SEEDREAM_PRO_MODEL,
         prompt: input.prompt,
-        image: input.sourceUrl,
+        image: await studioUrlForVendorFetch(input.sourceUrl),
         size: input.size,
         response_format: 'url',
         output_format: 'png',

@@ -211,16 +211,21 @@ function userFacingError(error: unknown, errorCode: 'quota' | 'timeout' | 'provi
 }
 
 export async function POST(request: NextRequest) {
+  const supabase = await createClient()
+  const { data: { user }, error: authError } = await supabase.auth.getUser()
+  if (authError || !user) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+  return runPublisherVoicePost(request, user.id)
+}
+
+/** Shared by the cookie route and Bearer `/api/v1`. `publisherId` is the human who is charged. */
+export async function runPublisherVoicePost(request: NextRequest, publisherId: string) {
   // Anchored once, at the top of the invocation, because every downstream budget
   // is measured against the platform ceiling — not against when the provider call
   // happened to start.
   const deadlineMs = Date.now() + SYNTHESIS_BUDGET_MS
   try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
-    const supabase = await createClient()
-    const { data: { user }, error: authError } = await supabase.auth.getUser()
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
 
     const body = await request.json().catch(() => null)
     const text = typeof body?.text === 'string' ? body.text.trim() : ''
@@ -265,7 +270,7 @@ export async function POST(request: NextRequest) {
 
     const respondToExistingGeneration = async (existingValue: unknown): Promise<NextResponse | null> => {
       if (!isRecord(existingValue)) return null
-      if (existingValue.publisher_id !== user.id) {
+      if (existingValue.publisher_id !== publisherId) {
         return NextResponse.json({ error: 'That generation ID is already in use.' }, { status: 409 })
       }
       if (existingValue.request_fingerprint !== requestFingerprint) {
@@ -293,7 +298,7 @@ export async function POST(request: NextRequest) {
       if (existingValue.status === 'completed') {
         let audioUrl: string | null = null
         const storagePath = typeof existingValue.storage_path === 'string'
-          && existingValue.storage_path.startsWith(`${user.id}/`)
+          && existingValue.storage_path.startsWith(`${publisherId}/`)
           ? existingValue.storage_path
           : null
         if (storagePath) {
@@ -368,7 +373,7 @@ export async function POST(request: NextRequest) {
         .not('dashscope_voice_id', 'is', null)
         .maybeSingle()
       const cloneVoice = voiceCloneConfigFromStoredRow(clone)
-      if (cloneError || !clone || !cloneVoice || !(await mayUseClone(clone, user.id))) {
+      if (cloneError || !clone || !cloneVoice || !(await mayUseClone(clone, publisherId))) {
         if (cloneError) console.error('[ai-voice] clone lookup failed')
         // Same 404 whether it is missing or not theirs: distinguishing them confirms an id exists.
         return NextResponse.json({ error: CLONE_UNAVAILABLE_ERROR }, { status: 404 })
@@ -394,7 +399,7 @@ export async function POST(request: NextRequest) {
       .from('ai_voice_generations')
       .insert({
         id: generationId,
-        publisher_id: user.id,
+        publisher_id: publisherId,
         model,
         voice_id: voiceId,
         voice_label: voiceLabel,
@@ -421,7 +426,7 @@ export async function POST(request: NextRequest) {
 
     // ---- Deduct upfront (atomic; dedupe on the row id) --------------------
     const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credits', {
-      p_publisher_id: user.id,
+      p_publisher_id: publisherId,
       p_amount: creditCost,
       p_description: `AI Voice — ${charCount} characters (${model}/${voiceId}) — ${creditCost} credits`,
       p_dedupe_id: row.id,
@@ -481,7 +486,7 @@ export async function POST(request: NextRequest) {
       await reportRefundFailure(serviceClient, {
         dedupeKey: row.id,
         message: `AI Voice deduct returned an error that may still have committed — reconcile credit_transactions.dedupe_id = ${row.id}`,
-        context: { table: 'ai_voice_generations', publisherId: user.id, amount: creditCost, error: deductError.message },
+        context: { table: 'ai_voice_generations', publisherId: publisherId, amount: creditCost, error: deductError.message },
       })
       return NextResponse.json(
         { error: 'Could not start the generation. If any credits were taken, our team has been notified to return them.' },
@@ -504,7 +509,7 @@ export async function POST(request: NextRequest) {
       await reportRefundFailure(serviceClient, {
         dedupeKey: row.id,
         message: `AI Voice new generation received an unrelated debit replay sentinel for ${row.id}`,
-        context: { table: 'ai_voice_generations', publisherId: user.id, amount: creditCost },
+        context: { table: 'ai_voice_generations', publisherId: publisherId, amount: creditCost },
       })
       return NextResponse.json(
         { error: 'That generation ID could not be used safely. Start a new attempt.' },
@@ -531,7 +536,7 @@ export async function POST(request: NextRequest) {
         throw new StudioVoiceSynthesisError('OUTPUT_LIMIT')
       }
 
-      const storagePath = `${user.id}/${row.id}.${synthesis.extension}`
+      const storagePath = `${publisherId}/${row.id}.${synthesis.extension}`
       const { error: uploadError } = await serviceClient.storage
         .from(AI_VOICE_BUCKET)
         .upload(storagePath, synthesis.audio, { contentType: synthesis.contentType, upsert: true })
@@ -627,7 +632,7 @@ export async function POST(request: NextRequest) {
       // The amount is read back from the ROW, never recomputed: `refund-voice-credits`
       // states that invariant because the per-model rate is config-driven and can
       // drift between the charge and the refund.
-      const refunded = await refundVoiceCredits(serviceClient, row.id, user.id, row.credits_charged ?? creditCost, errorCode)
+      const refunded = await refundVoiceCredits(serviceClient, row.id, publisherId, row.credits_charged ?? creditCost, errorCode)
 
       const refundNote = refunded
         ? 'Your credits have been refunded.'

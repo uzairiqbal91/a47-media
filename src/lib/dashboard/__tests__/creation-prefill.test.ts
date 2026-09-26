@@ -4,8 +4,10 @@ import { MAX_PROMPT_LENGTH } from '@/lib/ai/ai-image-models'
 import { ILMU_TTS_MODEL, maxCharsFor } from '@/lib/ai/ai-voice-models'
 import type { SoundSceneOnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import {
+  animateImageToVideoPrefill,
   consumeCreationPrefill,
   importInspirationReference,
+  requestAnimateMotionPrompt,
   saveCreationPrefill,
 } from '../creation-prefill'
 
@@ -116,6 +118,42 @@ describe('creation prefill', () => {
     )
     expect(fetch).toHaveBeenNthCalledWith(1, '/inspiration/images/monumental-gateway.webp')
     expect(fetch).toHaveBeenNthCalledWith(2, '/api/ai-images/upload-reference', expect.objectContaining({ method: 'POST' }))
+  })
+
+  it('hands Animate in Video an empty prompt plus the source image', () => {
+    const sourceImageId = '44444444-4444-4444-8444-444444444444'
+    saveCreationPrefill(animateImageToVideoPrefill(sourceImageId))
+
+    expect(consumeCreationPrefill('video')).toEqual({
+      mode: 'video',
+      prompt: '',
+      sourceImageId,
+    })
+  })
+
+  it('asks enhance-prompt for a motion starter and returns only the rewritten text', async () => {
+    const firstFrameUrl = 'https://project.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/source.webp'
+    const fetch = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({
+      enhancedPrompt: 'Slow push in. Fabric lifts in the wind.',
+    }), { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+
+    await expect(requestAnimateMotionPrompt(firstFrameUrl)).resolves.toBe('Slow push in. Fabric lifts in the wind.')
+    expect(fetch).toHaveBeenCalledWith('/api/ai-videos/enhance-prompt', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({
+        prompt: '',
+        model: 'seedance-2-0',
+        animateFromImage: true,
+        firstFrameUrl,
+        references: [{ type: 'image', role: 'first_frame', url: firstFrameUrl }],
+      }),
+    }))
+  })
+
+  it('returns null when the motion starter cannot be written', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Failed' }), { status: 500 })))
+    await expect(requestAnimateMotionPrompt('https://project.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/source.webp')).resolves.toBeNull()
   })
 
   it('keeps an original video model, supported settings, and negative prompt while stripping media URLs', () => {
