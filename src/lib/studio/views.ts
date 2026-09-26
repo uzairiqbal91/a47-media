@@ -7,6 +7,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database, Json } from '@/types/database'
 import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
 import { inputAssetFromRow, jobMedia, promptForPeople } from './inputs'
+import { isJoinedVideoPath } from './extend-join'
 import { findFeaturedModel, jobEtaSeconds, type StudioOptions } from './models'
 import { higgsfieldBalance, loadSettings, slotSnapshot } from './queue'
 import { signPaths } from './storage'
@@ -70,6 +71,17 @@ export function assetView(row: AssetRow, signed: Map<string, string | null>): St
     bytes: row.bytes === null ? null : Number(row.bytes),
     mimeType: row.mime_type,
   }
+}
+
+/**
+ * A job's results, and an extension's new-part-only file (ENG-844). When a Seedance extension was
+ * joined onto its original, the joined video is the one result and the new part is kept aside as a
+ * secondary download; otherwise every output is a result, in the order it was saved.
+ */
+export function splitOutputs(rows: AssetRow[]): { results: AssetRow[]; extensionPart: AssetRow | null } {
+  const joined = rows.find((a) => isJoinedVideoPath(a.storage_path))
+  if (!joined) return { results: rows, extensionPart: null }
+  return { results: [joined], extensionPart: rows.find((a) => a !== joined) ?? null }
 }
 
 async function creatorNames(client: Service, ids: string[]): Promise<Map<string, string>> {
@@ -144,6 +156,7 @@ async function hydrate(client: Service, rows: JobRow[]): Promise<StudioJobView[]
     const model = findFeaturedModel(row.model_id)
     const status = row.status as StudioStatus
     const active = status === 'waiting' || status === 'rendering' || status === 'saving'
+    const { results, extensionPart } = splitOutputs(outputsByJob.get(row.id) ?? [])
     return {
       id: row.id,
       createdBy: row.created_by,
@@ -166,7 +179,8 @@ async function hydrate(client: Service, rows: JobRow[]): Promise<StudioJobView[]
       viewedAt: row.viewed_at,
       queuePosition: status === 'waiting' ? position.get(row.id) ?? null : null,
       etaSeconds: active ? jobEtaSeconds(model, options, jobMedia(inputs, inputFacts), etas.get(row.model_id)) : null,
-      assets: (outputsByJob.get(row.id) ?? []).map((a) => assetView(a, signed)),
+      assets: results.map((a) => assetView(a, signed)),
+      extensionPart: extensionPart ? assetView(extensionPart, signed) : null,
       inputAssets: inputs
         .map((i) => inputById.get(i.assetId))
         .filter((a): a is AssetRow => !!a)

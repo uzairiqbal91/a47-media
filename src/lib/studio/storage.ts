@@ -59,6 +59,7 @@ import { HEAD_BYTES, totalBytesFromContentRange } from '@/lib/agent/chat-video-u
 import { extractClipFrame, ffmpegBinaryPath, hdrSource, probeMedia, toneMapSteps, withToneMapFallback, type HdrSource } from '@/lib/clip-reel/compose-seventy-thirty'
 import { sniffAudio, sniffVideo } from '@/lib/agent/chat-attachments'
 import { CLIP_MAX_BYTES, CLIP_MAX_SECONDS, CLIP_MIN_SECONDS, ClipRefused, PICTURE_MAX_BYTES, type ClipKind } from './clips'
+import { buildJoinArgs, ExtendJoinSkipped, joinedVideoBase, planExtendJoin } from './extend-join'
 import type { StudioKind } from './types'
 
 export const STUDIO_BUCKET = 'studio'
@@ -260,6 +261,88 @@ export async function stripAudioTrack(input: string, output: string): Promise<vo
     timeout: STRIP_AUDIO_TIMEOUT_MS,
     maxBuffer: 4 * 1024 * 1024,
   })
+}
+
+/**
+ * Re-encoding up to 30 s of original plus the new part at 1080p takes well under a minute; the cap
+ * keeps a slow one inside the finalize route's 300 s, so it falls back to the new part rather than
+ * being killed with the job stuck in `saving`.
+ */
+const JOIN_TIMEOUT_MS = 120_000
+/** The joined file's measured length may differ from the two sides' sum by a frame or two of rounding. */
+const JOIN_LENGTH_SLACK_SECONDS = 1
+
+/**
+ * ENG-844 — join a Seedance extension's original and its new part into one video, saved as
+ * `generated/{userId}/{jobId}/joined.mp4` with a thumbnail. Both sides are read from the bucket (the
+ * new part was just saved there). Throws `ExtendJoinSkipped` when the plan declines to join, and any
+ * other error when the join fails; the caller keeps the new part as the result either way. The
+ * facts returned are measured from the joined file, which must run as long as both sides together.
+ */
+export async function saveJoinedExtension(
+  client: Service,
+  args: { jobId: string; userId: string; sourceStoragePath: string; partStoragePath: string; requestedSeconds: number | null },
+): Promise<SavedFile> {
+  const binary = ffmpegBinaryPath()
+  if (!binary) throw new Error('ffmpeg binary is unavailable')
+  const workDir = await mkdtemp(join(tmpdir(), `studio-join-${args.jobId.slice(0, 8)}-`))
+  try {
+    const sourcePath = join(workDir, 'source.mp4')
+    const partPath = join(workDir, 'part.mp4')
+    const outPath = join(workDir, 'joined.mp4')
+    const [sourceBytes, partBytes] = await Promise.all([
+      readStoredBytes(client, args.sourceStoragePath),
+      readStoredBytes(client, args.partStoragePath),
+    ])
+    await Promise.all([writeFile(sourcePath, sourceBytes), writeFile(partPath, partBytes)])
+    const [source, part] = await Promise.all([probeMedia(sourcePath), probeMedia(partPath)])
+    const plan = planExtendJoin(source, part, args.requestedSeconds)
+    if (!plan.join) throw new ExtendJoinSkipped(plan.reason)
+
+    await withToneMapFallback(
+      hdrSource(source),
+      (toneMap) =>
+        execFileAsync(binary, buildJoinArgs(plan, { sourcePath, partPath, outPath }, toneMap), {
+          timeout: JOIN_TIMEOUT_MS,
+          maxBuffer: 8 * 1024 * 1024,
+        }),
+      'studio-join',
+    )
+
+    const joined = await probeMedia(outPath)
+    const expected = plan.sourceSeconds + plan.partSeconds
+    if (!joined.videoCodec || joined.durationSeconds === null || Math.abs(joined.durationSeconds - expected) > JOIN_LENGTH_SLACK_SECONDS) {
+      throw new Error(`the joined video runs ${joined.durationSeconds ?? '?'} s, not ${expected.toFixed(1)} s`)
+    }
+    const bytes = await readFile(outPath)
+    if (bytes.byteLength > MAX_OUTPUT_BYTES) throw new Error(`the joined video is ${Math.round(bytes.byteLength / MB)} MB`)
+
+    const base = joinedVideoBase(args.userId, args.jobId)
+    const storagePath = `${base}.mp4`
+    await uploadBytes(client, storagePath, bytes, 'video/mp4')
+    let thumbnailPath: string | null = null
+    try {
+      const frame = await extractClipFrame(outPath, join(workDir, 'frame.png'), Math.min(1, plan.sourceSeconds / 2))
+      if (frame) {
+        thumbnailPath = `${base}.thumb.webp`
+        await uploadBytes(client, thumbnailPath, await imageThumbnail(frame), 'image/webp')
+      }
+    } catch (err) {
+      console.warn('[studio] joined video thumbnail skipped:', err instanceof Error ? err.message : err)
+      thumbnailPath = null
+    }
+    return {
+      storagePath,
+      thumbnailPath,
+      mimeType: 'video/mp4',
+      width: joined.width,
+      height: joined.height,
+      durationSeconds: joined.durationSeconds,
+      bytes: bytes.byteLength,
+    }
+  } finally {
+    await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
+  }
 }
 
 /** The demuxer ffmpeg must use, from the sniffed container, so the sniff decides which parser runs. */

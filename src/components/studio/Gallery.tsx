@@ -150,6 +150,7 @@ export function Gallery({
               )}
             </div>
           )}
+          {selected.status === 'ready' && selected.errorMessage ? <div className={cn('text-xs', ui.muted)}>{selected.errorMessage}</div> : null}
           <div className="text-[14px] leading-relaxed">{selected.prompt}</div>
           {selected.promptOriginal ? <div className={cn('text-xs', ui.faint)}>Enhanced from: “{selected.promptOriginal}”</div> : null}
           <div className="flex flex-wrap gap-1.5">

@@ -25,7 +25,8 @@ import {
   type HiggsfieldStatusResult,
 } from './higgsfield-client'
 import { buildSubmission, findFeaturedModel, catalogueModel, outputMustBeSilent, type ResolvedInputs, type StudioModel, type StudioOptions } from './models'
-import { readStoredBytes, saveRemoteOutput } from './storage'
+import { readStoredBytes, saveJoinedExtension, saveRemoteOutput, type SavedFile } from './storage'
+import { ExtendJoinSkipped, joinFailureNote } from './extend-join'
 import { isSourceRole, parseInputRole, type StudioInput, type StudioKind, type StudioStatus } from './types'
 
 type Service = SupabaseClient<Database>
@@ -527,11 +528,15 @@ export async function finishJob(
   if (!claimed) return 'skipped'
 
   try {
+    const job = row.kind === 'video' ? await readJobSettings(client, row.id) : null
     // Kling's video reference keeps the clip's own sound; with Sound off it is saved silent (ENG-838).
-    const silent = row.kind === 'video' && (await savesSilent(client, row.id))
+    const silent = !!job && (await savesSilent(client, job))
+    // A Seedance extension comes back as its new seconds only; the original is joined on (ENG-844).
+    const extension = job ? await extensionSource(client, job) : null
     // A retry after a partial copy starts clean: the files are overwritten, the rows re-inserted.
     const cleared = await client.from('studio_assets').delete().eq('generation_id', row.id)
     if (cleared.error) throw new Error(`Could not clear earlier copies: ${cleared.error.message}`)
+    const outputs: { saved: SavedFile; url: string | null }[] = []
     for (const [index, url] of status.outputUrls.entries()) {
       const saved = await saveRemoteOutput(client, {
         url,
@@ -541,6 +546,31 @@ export async function finishJob(
         index,
         silent,
       })
+      outputs.push({ saved, url })
+    }
+
+    // The join is our own work on a render already paid for and saved: whatever goes wrong, the new
+    // part stays the result and the job says why, never a retry that could leave it unsaved.
+    let joinNote: string | null = null
+    if (extension && outputs.length === 1) {
+      try {
+        if (!extension.storagePath) throw new ExtendJoinSkipped('the original video is no longer in Studio')
+        const joined = await saveJoinedExtension(client, {
+          jobId: row.id,
+          userId: row.created_by,
+          sourceStoragePath: extension.storagePath,
+          partStoragePath: outputs[0].saved.storagePath,
+          requestedSeconds: extension.requestedSeconds,
+        })
+        outputs.unshift({ saved: joined, url: null })
+      } catch (err) {
+        joinNote = joinFailureNote(err)
+        console.error('[studio] extension join failed; keeping the new part', { id: row.id, error: err instanceof Error ? err.message : err })
+      }
+    }
+
+    // The joined video first: the gallery shows a job's first output as its result.
+    for (const { saved, url } of outputs) {
       const recorded = await client.from('studio_assets').insert({
         generation_id: row.id,
         created_by: row.created_by,
@@ -559,6 +589,8 @@ export async function finishJob(
     }
     await transition(client, row.id, 'saving', {
       status: 'ready',
+      // A note on a ready job is only ever the join's; an earlier escalation message is cleared.
+      error_message: joinNote,
       completed_at: new Date().toISOString(),
       completed_via: via,
     })
@@ -571,11 +603,33 @@ export async function finishJob(
   }
 }
 
-/** Whether a finished video job must be saved without sound: Kling with a clip and Sound off (ENG-838). */
-async function savesSilent(client: Service, id: string): Promise<boolean> {
+type JobSettings = Pick<GenerationRow, 'model_id' | 'options' | 'inputs'>
+
+/** A finished video job's settings, read once for everything its save decides. */
+async function readJobSettings(client: Service, id: string): Promise<JobSettings | null> {
   const { data: job, error } = await client.from('studio_generations').select('model_id, options, inputs').eq('id', id).maybeSingle()
   if (error) throw new Error(`Could not read the job's settings: ${error.message}`)
-  if (!job) return false
+  return job ?? null
+}
+
+/**
+ * The original video a Seedance extension continues, and the seconds it asked for (ENG-844); null
+ * for any other job. A source whose file row is gone has a null path: the new part is kept alone.
+ */
+async function extensionSource(client: Service, job: JobSettings): Promise<{ storagePath: string | null; requestedSeconds: number | null } | null> {
+  const source = parseInputs(job.inputs).find((i) => i.role === 'extend')
+  if (!source) return null
+  const { data: asset, error } = await client.from('studio_assets').select('storage_path, kind').eq('id', source.assetId).maybeSingle()
+  if (error) throw new Error(`Could not read the video being extended: ${error.message}`)
+  const requested = Number(parseOptions(job.options).duration)
+  return {
+    storagePath: asset && asset.kind === 'video' ? asset.storage_path : null,
+    requestedSeconds: Number.isFinite(requested) && requested > 0 ? requested : null,
+  }
+}
+
+/** Whether a finished video job must be saved without sound: Kling with a clip and Sound off (ENG-838). */
+async function savesSilent(client: Service, job: JobSettings): Promise<boolean> {
   const model = findFeaturedModel(job.model_id)
   const options = parseOptions(job.options)
   if (!model?.supports.videoReferenceRules || options.sound !== 'off') return false

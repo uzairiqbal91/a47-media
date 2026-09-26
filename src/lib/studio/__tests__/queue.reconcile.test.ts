@@ -18,20 +18,25 @@ vi.mock('../higgsfield-client', async (importOriginal) => ({
   cancelGeneration: higgsfield.cancelGeneration,
 }))
 
-const storage = vi.hoisted(() => ({ saveRemoteOutput: vi.fn() }))
+const storage = vi.hoisted(() => ({ saveRemoteOutput: vi.fn(), saveJoinedExtension: vi.fn() }))
 vi.mock('../storage', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../storage')>()),
   saveRemoteOutput: storage.saveRemoteOutput,
+  saveJoinedExtension: storage.saveJoinedExtension,
 }))
 
-import { adoptCallback, hasActiveWork, reconcileRendering } from '../queue'
+import { adoptCallback, finishJob, hasActiveWork, reconcileRendering } from '../queue'
+import { ExtendJoinSkipped } from '../extend-join'
 
 type Row = Record<string, unknown> & { id: string; status: string }
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString()
 
 /** An in-memory table that honours the filters `reconcileRendering` and `transition` use. */
-function service(rows: Row[], opts: { assetInsertError?: string; assetKinds?: Record<string, string> } = {}) {
+function service(
+  rows: Row[],
+  opts: { assetInsertError?: string; assetKinds?: Record<string, string>; assetPaths?: Record<string, string>; failInsertOnce?: boolean } = {},
+) {
   const assets: Record<string, unknown>[] = []
   function builder(table: string) {
     if (table === 'studio_assets') {
@@ -42,10 +47,26 @@ function service(rows: Row[], opts: { assetInsertError?: string; assetKinds?: Re
             data: ids.filter((id) => opts.assetKinds?.[id]).map((id) => ({ id, kind: opts.assetKinds?.[id] })),
             error: null,
           }),
+          // The video an extension continues (ENG-844).
+          eq: (_column: string, id: string) => ({
+            maybeSingle: async () => ({
+              data: opts.assetPaths?.[id] ? { storage_path: opts.assetPaths[id], kind: opts.assetKinds?.[id] ?? 'video' } : null,
+              error: null,
+            }),
+          }),
         }),
-        delete: () => ({ eq: async () => ({ error: null }) }),
+        delete: () => ({
+          eq: async () => {
+            assets.length = 0
+            return { error: null }
+          },
+        }),
         insert: async (row: Record<string, unknown>) => {
           if (opts.assetInsertError) return { error: { message: opts.assetInsertError } }
+          if (opts.failInsertOnce) {
+            opts.failInsertOnce = false
+            return { error: { message: 'connection reset' } }
+          }
           assets.push(row)
           return { error: null }
         },
@@ -361,5 +382,154 @@ describe('saving a Kling video reference (ENG-838)', () => {
     expect(result.saved).toBe(0)
     expect(row.status).toBe('rendering')
     expect(table.assets).toEqual([])
+  })
+})
+
+describe('saving a Seedance extension (ENG-844)', () => {
+  const SOURCE = '11111111-0000-0000-0000-0000000e7e7d'
+  const PART = {
+    storagePath: 'generated/andre/ext/0.mp4',
+    thumbnailPath: 'generated/andre/ext/0.thumb.webp',
+    mimeType: 'video/mp4',
+    width: 864,
+    height: 480,
+    durationSeconds: 4,
+    bytes: 1000,
+  }
+  const JOINED = {
+    storagePath: 'generated/andre/ext/joined.mp4',
+    thumbnailPath: 'generated/andre/ext/joined.thumb.webp',
+    mimeType: 'video/mp4',
+    width: 864,
+    height: 480,
+    durationSeconds: 8,
+    bytes: 2000,
+  }
+  const completed = { status: 'completed', outputUrls: ['https://cdn/part.mp4'], error: null, raw: {} }
+  const extendJob = (extra: Partial<Row> = {}) =>
+    rendering('ext', {
+      higgsfield_request_id: 'r-ext',
+      updated_at: minutesAgo(5),
+      model_id: 'seedance-2.5',
+      endpoint: 'bytedance/seedance-2.5/video-extend',
+      options: { duration: 4, resolution: '480p' },
+      inputs: [{ assetId: SOURCE, role: 'extend' }],
+      ...extra,
+    })
+  const table = (rows: Row[], opts: Parameters<typeof service>[1] = {}) =>
+    service(rows, { assetPaths: { [SOURCE]: 'uploads/andre/source.mp4' }, assetKinds: { [SOURCE]: 'video' }, ...opts }) as unknown as {
+      assets: Record<string, unknown>[]
+    }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    storage.saveRemoteOutput.mockReset().mockResolvedValue(PART)
+    storage.saveJoinedExtension.mockReset().mockResolvedValue(JOINED)
+    higgsfield.getGenerationStatus.mockReset().mockResolvedValue(completed)
+  })
+
+  it('saves the joined video as the result and keeps the new part beside it, at the Extend price', async () => {
+    const row = extendJob()
+    const db = table([row])
+
+    const outcome = await finishJob(db as never, row as never, completed as never, 'webhook')
+
+    expect(outcome).toBe('saved')
+    expect(storage.saveJoinedExtension).toHaveBeenCalledWith(db, {
+      jobId: 'ext',
+      userId: 'andre',
+      sourceStoragePath: 'uploads/andre/source.mp4',
+      partStoragePath: PART.storagePath,
+      requestedSeconds: 4,
+    })
+    expect(db.assets.map((a) => a.storage_path)).toEqual([JOINED.storagePath, PART.storagePath])
+    expect(db.assets[0]).toMatchObject({ duration_seconds: 8, provider_url: null, source: 'generated' })
+    expect(db.assets[1]).toMatchObject({ duration_seconds: 4, provider_url: 'https://cdn/part.mp4' })
+    expect(row).toMatchObject({ status: 'ready', error_message: null, completed_via: 'webhook', cost_estimate_usd: 2.31 })
+  })
+
+  it('keeps the new part as the result and says why when the join fails, never losing the paid render', async () => {
+    storage.saveJoinedExtension.mockRejectedValue(Object.assign(new Error('Command failed: ffmpeg'), { killed: true, signal: 'SIGTERM' }))
+    const row = extendJob()
+    const db = table([row])
+
+    const result = await reconcileRendering(db as never)
+
+    expect(result.saved).toBe(1)
+    expect(db.assets.map((a) => a.storage_path)).toEqual([PART.storagePath])
+    expect(row).toMatchObject({ status: 'ready', cost_estimate_usd: 2.31 })
+    expect(row.error_message).toMatch(/could not join .*joining took too long.*new part only/)
+  })
+
+  it('keeps the new part alone when the original video is gone', async () => {
+    const row = extendJob()
+    const db = table([row], { assetPaths: {} })
+
+    await finishJob(db as never, row as never, completed as never, 'poll')
+
+    expect(storage.saveJoinedExtension).not.toHaveBeenCalled()
+    expect(db.assets.map((a) => a.storage_path)).toEqual([PART.storagePath])
+    expect(row.status).toBe('ready')
+    expect(row.error_message).toMatch(/the original video is no longer in Studio/)
+  })
+
+  it('records the plan’s own reason when it declines to join', async () => {
+    storage.saveJoinedExtension.mockRejectedValue(new ExtendJoinSkipped('Seedance already sent back the original with the new part'))
+    const row = extendJob()
+    const db = table([row])
+
+    await finishJob(db as never, row as never, completed as never, 'webhook')
+
+    expect(row.status).toBe('ready')
+    expect(row.error_message).toMatch(/already sent back the original/)
+  })
+
+  it('joins once when the webhook and the poll both finish the job', async () => {
+    const row = extendJob()
+    const db = table([row])
+    const asRead = { ...row }
+
+    const [first, second] = await Promise.all([
+      finishJob(db as never, asRead as never, completed as never, 'webhook'),
+      finishJob(db as never, asRead as never, completed as never, 'poll'),
+    ])
+
+    expect([first, second].sort()).toEqual(['saved', 'skipped'])
+    expect(storage.saveRemoteOutput).toHaveBeenCalledTimes(1)
+    expect(storage.saveJoinedExtension).toHaveBeenCalledTimes(1)
+    expect(db.assets).toHaveLength(2)
+    // A late callback for a ready job changes nothing.
+    expect(await finishJob(db as never, asRead as never, completed as never, 'webhook')).toBe('skipped')
+    expect(storage.saveJoinedExtension).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries a copy whose record failed from a clean slate, joining again onto the same file', async () => {
+    const row = extendJob()
+    const db = table([row], { failInsertOnce: true })
+
+    expect(await finishJob(db as never, row as never, completed as never, 'poll')).toBe('skipped')
+    expect(row.status).toBe('rendering')
+
+    expect(await finishJob(db as never, row as never, completed as never, 'poll')).toBe('saved')
+    expect(db.assets.map((a) => a.storage_path)).toEqual([JOINED.storagePath, PART.storagePath])
+  })
+
+  it('never joins a job that is not an extension', async () => {
+    const row = rendering('plain', { higgsfield_request_id: 'r1', model_id: 'seedance-2.5', options: { duration: 5 }, inputs: [] })
+    const db = table([row])
+
+    await finishJob(db as never, row as never, completed as never, 'webhook')
+
+    expect(storage.saveJoinedExtension).not.toHaveBeenCalled()
+    expect(db.assets).toHaveLength(1)
+  })
+
+  it('clears an escalation message when a late file finally arrives', async () => {
+    const row = extendJob({ status: 'unconfirmed', error_message: 'Higgsfield says this job finished…' })
+    const db = table([row])
+
+    await finishJob(db as never, row as never, completed as never, 'poll')
+
+    expect(row).toMatchObject({ status: 'ready', error_message: null })
   })
 })

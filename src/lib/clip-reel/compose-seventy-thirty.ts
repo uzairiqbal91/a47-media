@@ -307,6 +307,8 @@ export interface ProbedMedia {
   /** The primaries and matrix the banner names (`bt2020`, `bt709`, `unknown`…), when it names them. */
   colorPrimaries: string | null
   colorMatrix: string | null
+  /** Frames per second from `, 24 fps,` (or `24 tbr` when no fps is printed); null when neither (ENG-844). */
+  frameRate: number | null
 }
 
 /**
@@ -357,6 +359,8 @@ export function parseProbeOutput(stderr: string): ProbedMedia {
   const size = /: Video:.*?,\s*(\d{2,5})x(\d{2,5})/.exec(videoLine)
   let width = size ? Number(size[1]) : null
   let height = size ? Number(size[2]) : null
+  const rate = /,\s*(\d+(?:\.\d+)?)\s*fps\b/.exec(videoLine) ?? /,\s*(\d+(?:\.\d+)?)\s*tbr\b/.exec(videoLine)
+  const frameRate = rate && Number(rate[1]) > 0 && Number(rate[1]) <= 240 ? Number(rate[1]) : null
 
   // `Side data: … Display Matrix: rotation of -90.00 degrees` — the phone-portrait case.
   const rotation = /rotation of\s*(-?\d+(?:\.\d+)?)\s*degrees/i.exec(stderr)
@@ -381,6 +385,7 @@ export function parseProbeOutput(stderr: string): ProbedMedia {
     colorRange: range ? (range[1] as 'tv' | 'pc') : null,
     colorPrimaries: color ? (color[2] ?? color[1]).toLowerCase() : null,
     colorMatrix: color ? color[1].toLowerCase() : null,
+    frameRate,
   }
 }
 

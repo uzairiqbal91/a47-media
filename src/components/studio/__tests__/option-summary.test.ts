@@ -33,6 +33,7 @@ function job(options: StudioJobView['options'], refs: StudioAssetView[] = []): S
     queuePosition: null,
     etaSeconds: null,
     assets: [],
+    extensionPart: null,
     inputAssets: refs,
   }
 }

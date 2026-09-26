@@ -80,6 +80,11 @@ export function Stage({
             </div>
           )}
 
+          {selected.status === 'ready' && selected.errorMessage ? (
+            // A ready job's note is why an extension is its new part only (ENG-844).
+            <div className={cn('text-[13px]', ui.muted)}>{selected.errorMessage}</div>
+          ) : null}
+
           {selected.assets.length > 1 ? (
             <div className="flex gap-2">
               {selected.assets.map((a) => (
