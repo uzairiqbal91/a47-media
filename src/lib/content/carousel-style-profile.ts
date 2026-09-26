@@ -433,6 +433,13 @@ export const MAX_LAYOUT_WARNING_COUNT = 12
 
 export const carouselReferenceLayoutSchema = z.object({
   mediaBox: carouselNormalizedBoxSchema.optional(),
+  /**
+   * ENG-846 — where `mediaBox` came from. Absent = measured on the reference. `photo_ask` = placed
+   * for this render only, in the layout's free space, because the operator asked for real photos
+   * and the chosen set has no picture anywhere (`withPhotoAskPictureBoxes`). Never persisted, and
+   * never measured for the reference's photo tint: there is no photo there to measure.
+   */
+  mediaBoxOrigin: z.literal('photo_ask').optional(),
   headlineSlot: textSlotContractSchema.optional(),
   /** Element-local evidence only. A badge or logo accent must not imply coloured headline text. */
   headlineHighlightMode: z.enum(['accent_text', 'accent_block', 'none']).optional(),
@@ -601,6 +608,41 @@ export function resolveCarouselReferenceEntry(
   return isSingleImageReferenceAnchor(referenceClass, slide) ? reference : undefined
 }
 
+/** Written by the layout compiler when a cover's headline component was dropped as invalid. */
+export const RECOVERED_COVER_HEADLINE_WARNING = 'headline_geometry_recovered_from_archetype_after_invalid_component'
+
+function boxOverlapOfSmaller(
+  left: { x: number; y: number; width: number; height: number },
+  right: { x: number; y: number; width: number; height: number },
+): number {
+  const width = Math.min(left.x + left.width, right.x + right.width) - Math.max(left.x, right.x)
+  const height = Math.min(left.y + left.height, right.y + right.height) - Math.max(left.y, right.y)
+  if (width <= 0 || height <= 0) return 0
+  const smaller = Math.min(left.width * left.height, right.width * right.height)
+  return smaller > 0 ? (width * height) / smaller : 0
+}
+
+/**
+ * ENG-846 — the cover's headline read twice. When the analysis drops the cover's headline
+ * component as invalid and classifies the headline TEXT as body, the compiler restores a headline
+ * slot from the archetype (`RECOVERED_COVER_HEADLINE_WARNING`) and keeps the "body" — so the cover
+ * demands a headline AND a body in the same place. Torchlight 10's Rest of World cover (staging
+ * `c9e89ff3`, `0e2b418f`): the body sat inside the headline box with a 0–0 word range, no writer
+ * could fill it, and the cover was withheld (`body_required`) on every try. A body lying mostly
+ * inside the recovered headline IS that headline: the cover has no separate body.
+ */
+export function referenceBodyIsMisreadHeadline(layout: CarouselReferenceLayout): boolean {
+  const { headlineSlot, bodySlot } = layout
+  if (!headlineSlot || !bodySlot) return false
+  if (headlineSlot.presence === 'forbidden' || bodySlot.presence === 'forbidden') return false
+  if (!layout.warnings.includes(RECOVERED_COVER_HEADLINE_WARNING)) return false
+  return boxOverlapOfSmaller(headlineSlot.box, bodySlot.box) >= 0.5
+}
+
+function forbiddenSlot(slot: CarouselTextSlotContract): CarouselTextSlotContract {
+  return { ...slot, presence: 'forbidden', minWords: 0, maxWords: 0, minLines: 0, targetLines: 0, maxLines: 0 }
+}
+
 export function resolveCarouselSlideTextSlots(
   profile: CarouselStyleProfile,
   slide: {
@@ -648,7 +690,9 @@ export function resolveCarouselSlideTextSlots(
       ? widenObservedWordWindow(referenceLayout.headlineSlot, archetype.slots.headline)
       : applySemanticStyleToSlot(archetype.slots.headline, headlineSemanticStyle),
     body: referenceLayout?.bodySlot
-      ? widenObservedWordWindow(referenceLayout.bodySlot, archetype.slots.body)
+      ? referenceBodyIsMisreadHeadline(referenceLayout)
+        ? forbiddenSlot(referenceLayout.bodySlot)
+        : widenObservedWordWindow(referenceLayout.bodySlot, archetype.slots.body)
       : applySemanticStyleToSlot(archetype.slots.body, bodySemanticStyle),
     ...(referenceLayout?.secondaryBodySlot
       ? { secondaryBody: widenObservedWordWindow(referenceLayout.secondaryBodySlot, archetype.slots.body) }

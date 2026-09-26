@@ -8,6 +8,7 @@ import {
   carouselSlideClassForArchetypeRole,
   MAX_LAYOUT_WARNING_CHARS,
   MAX_LAYOUT_WARNING_COUNT,
+  RECOVERED_COVER_HEADLINE_WARNING,
   type CarouselReferenceLayout,
   type CarouselSlideArchetype,
   type CarouselStyleProfile,
@@ -484,7 +485,7 @@ function compileLayout(
   ].filter((value): value is number => value != null)
   const warnings = [...slide.warnings]
   if (recoverMissingCoverHeadline) {
-    warnings.push('headline_geometry_recovered_from_archetype_after_invalid_component')
+    warnings.push(RECOVERED_COVER_HEADLINE_WARNING)
   }
   if (slide.components.some((component) =>
     ['media', 'screenshot', 'figure', 'document'].includes(component.role) &&
