@@ -24,6 +24,18 @@ describe('deriveFeedRenderState', () => {
     expect(deriveFeedRenderState([unselected('rendering', 0)]).state).toBe('rendering')
   })
 
+  // ENG-848 — `image_urls` lands only at the end, so the painted count is what moves "Drawing n/m".
+  it('counts slides painted so far on a variant still rendering', () => {
+    const result = deriveFeedRenderState([{ status: 'rendering', imageCount: 0, isSelected: false, paintedCount: 3 }], 5)
+    expect(result.state).toBe('rendering')
+    expect(result.renderedSlides).toBe(3)
+  })
+
+  it('ignores a leftover painted count on a settled variant', () => {
+    const result = deriveFeedRenderState([{ status: 'failed', imageCount: 0, isSelected: false, paintedCount: 4 }], 5)
+    expect(result.renderedSlides).toBe(0)
+  })
+
   it('reports ready once the SELECTED variant carries images', () => {
     const result = deriveFeedRenderState([selected('needs_review', 5)], 5)
     expect(result.state).toBe('ready')

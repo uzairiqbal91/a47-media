@@ -10,6 +10,7 @@ import {
   deriveFeedRenderState,
   IMAGE_STATUS_MAX_IDS,
   isUuid,
+  paintProgressFrom,
   resolveFeedThumbnailUrl,
   type FeedImageStatus,
   type FeedRenderStatus,
@@ -71,6 +72,8 @@ interface RenderVariantRow {
   status: unknown
   image_urls: unknown
   is_selected: unknown
+  /** ENG-848 — `render_metadata.paint_progress`, the slides finished while still rendering. */
+  paint_progress?: unknown
 }
 
 function declaredSlideCount(carouselStructure: unknown): number | null {
@@ -211,7 +214,7 @@ export async function GET(req: NextRequest) {
     const [variantResult, runResult] = await Promise.all([
       actor.client
         .from('content_render_variants')
-        .select('content_output_id, status, image_urls, is_selected')
+        .select('content_output_id, status, image_urls, is_selected, paint_progress:render_metadata->paint_progress')
         .in('content_output_id', visibleIds),
       runIds.length > 0
         ? actor.client.from('runs').select('id, status').in('id', runIds)
@@ -265,6 +268,7 @@ export async function GET(req: NextRequest) {
         status: typeof variant.status === 'string' ? variant.status : '',
         imageCount: Array.isArray(variant.image_urls) ? variant.image_urls.length : 0,
         isSelected: variant.is_selected === true,
+        paintedCount: paintProgressFrom(variant.paint_progress)?.done ?? 0,
       })),
       declaredSlideCount(row.carousel_structure),
       {

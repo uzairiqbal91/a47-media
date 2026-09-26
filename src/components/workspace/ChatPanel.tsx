@@ -262,6 +262,7 @@ function sameTaskSnapshot(
     && a.waitSequence === b.waitSequence
     && a.streamTailIndex === b.streamTailIndex
     && a.inputWaitSequence === b.inputWaitSequence
+    && (a.progress ?? null) === (b.progress ?? null)
     && JSON.stringify(a.pendingQuestions) === JSON.stringify(b.pendingQuestions)
     && JSON.stringify(a.approvals) === JSON.stringify(b.approvals)
 }
@@ -321,7 +322,34 @@ const MAX_STREAM_REATTACHES = 5
 const TERMINAL_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled'])
 
 export const ACTIVE_TASK_POLL_MS = 15_000
+/**
+ * ENG-848 — while the task is actually working, ask every 3 s instead of every 15 s. Two reasons:
+ * the progress line ("Painting the slides (3 of 5 done)") is only as fresh as this poll, and when the
+ * stream has closed during a long tool call this poll is what notices the turn finished — at 15 s
+ * with two misses required, the final reply could land up to 30 s late. A task waiting on a person
+ * or on nothing goes back to 15 s, and so does a hidden tab.
+ */
+export const ACTIVE_TASK_FAST_POLL_MS = 3_000
 export const ACTIVE_TASK_GONE_POLLS = 2
+
+const WORKING_TASK_STATUSES = new Set(['queued', 'dispatching', 'running'])
+
+export function activeTaskPollDelayMs(
+  task: Pick<ActiveAgentTaskSnapshot, 'status'> | null,
+  tabHidden: boolean,
+): number {
+  if (tabHidden || !task) return ACTIVE_TASK_POLL_MS
+  return WORKING_TASK_STATUSES.has(task.status) ? ACTIVE_TASK_FAST_POLL_MS : ACTIVE_TASK_POLL_MS
+}
+
+/** The running step's trailing line: what the pipeline is doing, then how long it has taken. */
+export function runningStepProgressLabel(
+  progress: string | null | undefined,
+  elapsedLabel: string | null,
+): string | null {
+  const parts = [progress?.trim() || null, elapsedLabel].filter((part): part is string => Boolean(part))
+  return parts.length > 0 ? parts.join(' · ') : null
+}
 /**
  * ENG-780 — gaps between the post-finish park re-checks: 2.5 s, then 7.5 s, then 15 s after the
  * stream closed. An object rather than a bare array so a test can shorten the gaps in place.
@@ -569,6 +597,7 @@ function snapshotFromActiveTask(value: unknown): ActiveAgentTaskSnapshot | null 
     streamTailIndex: Number.isInteger(task.streamTailIndex) ? Number(task.streamTailIndex) : null,
     inputWaitSequence: Number.isInteger(task.inputWaitSequence) ? Number(task.inputWaitSequence) : null,
     pendingQuestions: parsePendingQuestions(task.pendingQuestions),
+    progress: typeof task.progress === 'string' && task.progress.trim() ? task.progress.trim() : null,
     approvals: Array.isArray(task.pendingApprovals)
       ? task.pendingApprovals.map((approval) => {
           const row = approval as Record<string, unknown>
@@ -1633,7 +1662,21 @@ export function ChatPanel() {
         // Next tick retries.
       }
     }
-    const timer = setInterval(() => { void poll() }, ACTIVE_TASK_POLL_MS)
+    // ENG-848 — the interval ticks at the FAST cadence and a tick polls only once the cadence the
+    // task needs right now has elapsed: every tick while it works, every fifth while it waits on a
+    // person or the tab is hidden. Counted in ticks, not clock reads, so the gap follows the task's
+    // state without restarting this effect.
+    let sinceLastPollMs = 0
+    const timer = setInterval(() => {
+      sinceLastPollMs += ACTIVE_TASK_FAST_POLL_MS
+      const due = activeTaskPollDelayMs(
+        activeTaskRef.current,
+        typeof document !== 'undefined' && document.visibilityState === 'hidden',
+      )
+      if (sinceLastPollMs < due) return
+      sinceLastPollMs = 0
+      void poll()
+    }, ACTIVE_TASK_FAST_POLL_MS)
     return () => {
       cancelled = true
       clearInterval(timer)
@@ -2439,7 +2482,9 @@ export function ChatPanel() {
                 key={msg.id}
                 message={msg}
                 onPromoteAttachment={handlePromoteAttachment}
-                progressLabel={msg.id === activity.runningToolGroupId ? elapsedLabel : null}
+                progressLabel={msg.id === activity.runningToolGroupId
+                  ? runningStepProgressLabel(activeTask?.progress, elapsedLabel)
+                  : null}
                 soloOperatorThread={soloOperatorThread}
               />
             ))
@@ -2456,7 +2501,7 @@ export function ChatPanel() {
 
           <AgentTaskStatus
             task={suppressTaskStatus ? null : activeTask}
-            label={activityLabel}
+            label={activityLabel ?? activeTask?.progress ?? null}
             elapsedLabel={elapsedLabel}
           />
 

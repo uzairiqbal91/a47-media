@@ -109,7 +109,25 @@ export interface WorkflowToolAdapterDependencies {
   askOperator?: AskWorkflowOperator
 }
 
-const MAX_SUBMITTED_OBSERVATIONS = 60
+/**
+ * ENG-848 (A6c) — seconds to wait before re-observing a SUBMITTED effect, by 1-based attempt.
+ *
+ * The first checks come 2 s apart instead of 5 s: a job that lands in 3 s no longer costs a full
+ * 5 s nap. After that the original 5 s cadence. Only the wait changes — every check still goes
+ * through the same idempotent effect command, which observes the ledger and never resubmits.
+ * (Measured 2026-09-26: no production effect operation reached `submitted` in 30 days, so today
+ * this path is idle; it is kept fast for the submit/observe tools that do use it.)
+ */
+export const SUBMITTED_EFFECT_FAST_CHECKS = 5
+export function submittedEffectWaitSeconds(attempt: number): number {
+  return attempt <= SUBMITTED_EFFECT_FAST_CHECKS ? 2 : 5
+}
+
+/**
+ * Sized so the total wait budget stays at least the 300 s it was when every wait was 5 s
+ * (60 × 5 s): 5 × 2 s + 58 × 5 s = 300 s.
+ */
+export const MAX_SUBMITTED_OBSERVATIONS = 63
 
 function isToolFailureResult(result: unknown): result is { success: false; error: string } {
   return typeof result === 'object'

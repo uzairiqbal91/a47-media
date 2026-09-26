@@ -48,6 +48,7 @@ import {
   createCarouselRenderVariant,
   type CarouselRenderVariant,
 } from '@/lib/content/carousel-render-variants'
+import { createPaintProgressReporter } from '@/lib/content/render-paint-progress'
 import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 import { composeHtmlFallbackSlide, loadHtmlCarouselContext, type CarouselContentStageRecord } from '@/lib/content/render-html-carousel'
 import { referencePrewarmTimings } from '@/lib/content/carousel-reference-prewarm'
@@ -432,6 +433,12 @@ export async function renderAiReferenceCarouselForRun(params: {
     method: 'ai_reference',
     promptVersion,
   })
+  // ENG-848 — "Painting 3 of 5" for the chat and the feed chip, one small merge-write per slide.
+  const paintProgress = createPaintProgressReporter({
+    client: params.serviceClient,
+    variantId: variant.id,
+    total: context.input.slides.length,
+  })
   // ENG-806 — the render's own clock: `content_render_variants.updated_at` keeps moving after the
   // render (selection, edits), so it cannot say how long the render took.
   const setupStartedAt = Date.now()
@@ -663,6 +670,8 @@ export async function renderAiReferenceCarouselForRun(params: {
         let painted: GraphicImageResult | null = null
         // ENG-806 — written onto whatever record this slide ended with, on every path out.
         const recordTiming = () => {
+          // Called once per slide, on every path out of it — the one place a slide is "finished".
+          paintProgress.slideFinished()
           if (!slideMetadata[index]) return
           slideMetadata[index] = {
             ...slideMetadata[index],
@@ -947,7 +956,9 @@ export async function renderAiReferenceCarouselForRun(params: {
       }, () => renderNext()),
     )
     paintingMs = Date.now() - paintingStartedAt
+    await paintProgress.close()
   } catch (error) {
+    await paintProgress.close()
     const message = error instanceof Error ? error.message : String(error)
     console.error('[ai-reference-carousel] setup failed', {
       runId: params.runId,

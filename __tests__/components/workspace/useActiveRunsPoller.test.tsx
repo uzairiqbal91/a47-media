@@ -1,10 +1,15 @@
 /**
  * ENG-625 — the one `/active-runs` client. Idle tabs poll once; in-flight tabs
- * stay on a 15s chain; a wake resumes after idle-skip.
+ * stay on a chain (5 s while a piece is `generating` — ENG-848 — else 15 s); a wake resumes after
+ * idle-skip.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { renderHook, waitFor } from '@testing-library/react'
-import { ACTIVE_RUNS_POLL_MS, useActiveRunsPoller } from '@/components/workspace/useActiveRunsPoller'
+import {
+  ACTIVE_RUNS_FAST_POLL_MS,
+  ACTIVE_RUNS_POLL_MS,
+  useActiveRunsPoller,
+} from '@/components/workspace/useActiveRunsPoller'
 
 function mockPolls(...payloads: Array<Array<{ id: string; status: string }>>) {
   const fetchSpy = vi.fn()
@@ -57,13 +62,23 @@ describe('useActiveRunsPoller', () => {
     renderHook(() => useActiveRunsPoller({ workspaceId: 'ws-1' }))
 
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1))
-    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
+    // ENG-848 — a piece being made is asked about every 5 s, not every 15 s.
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_FAST_POLL_MS)
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2))
-    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_FAST_POLL_MS)
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(3))
 
     await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS * 2)
     expect(fetchSpy).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps the 15 s cadence for a queued graphic — the render queue drains on a minute clock', async () => {
+    const fetchSpy = mockPolls([{ id: 'run-q', status: 'awaiting_image' }])
+    renderHook(() => useActiveRunsPoller({ workspaceId: 'ws-1' }))
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1))
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_FAST_POLL_MS * 2)
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
   })
 
   it('keeps polling a queued graphic (awaiting_image) — the feed still needs the landing', async () => {

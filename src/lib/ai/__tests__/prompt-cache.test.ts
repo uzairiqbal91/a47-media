@@ -32,7 +32,7 @@ describe('withCacheBreakpoint', () => {
 
     expect(out.messages[0]).toEqual({
       role: 'system',
-      content: [{ type: 'text', text: LONG_SYSTEM, cache_control: { type: 'ephemeral' } }],
+      content: [{ type: 'text', text: LONG_SYSTEM, cache_control: { type: 'ephemeral', ttl: '1h' } }],
     })
     // Everything else survives untouched — the user turn, the tools, the stream flag.
     expect(out.messages[1]).toEqual({ role: 'user', content: 'what should we publish?' })
@@ -90,7 +90,7 @@ describe('withPromptCache', () => {
     expect(init.method).toBe('POST')
     expect((init.headers as Record<string, string>)['X-Title']).toBe('A47 WorkflowAgent Runtime')
     const sent = JSON.parse(init.body as string)
-    expect(sent.messages[0].content[0].cache_control).toEqual({ type: 'ephemeral' })
+    expect(sent.messages[0].content[0].cache_control).toEqual({ type: 'ephemeral', ttl: '1h' })
   })
 
   it('forwards an unparseable body untouched rather than failing the turn', async () => {

@@ -90,10 +90,15 @@ import {
   type RequestWorkflowApproval,
   type SendWorkflowEffectCommand,
   type WaitForSubmittedWorkflowEffect,
+  submittedEffectWaitSeconds,
 } from './agent-tool-adapters'
 import { type AgentToolName } from '@/lib/agent/tool-registry'
 import { loadEnabledTools } from '@/lib/agent/tool-policy'
 import { preferenceNapWorkflow } from './preference-nap'
+import {
+  automationDraftSummary,
+  createAutomationFinishLine,
+} from '@/lib/agent/automation-finish-line'
 import {
   collectToolInputRejections,
   TOOL_INPUT_REJECTED,
@@ -104,7 +109,6 @@ import {
 const MAX_CONVERSATION_MESSAGES = 20
 const ACTIVE_LEASE_SECONDS = 120
 const MAX_ACTIVE_EXECUTION_MS = 30 * 60 * 1_000
-const EXTERNAL_EFFECT_SLEEP_SECONDS = 5
 const APPROVAL_EXPIRY_HOURS = 24
 
 const agentTurnWorkflowInputSchema = z.strictObject({
@@ -164,6 +168,15 @@ export type WorkflowAgentStep = Pick<
   & Partial<Pick<StepResult<any, any>, 'toolCalls' | 'content'>>
 
 export type WorkflowAgentStepEnd = (step: WorkflowAgentStep) => Promise<void>
+
+/**
+ * ENG-848 (A6a) — an optional stop condition fed by tool results. `observe` sees every tool's
+ * result as the adapters return it; `reached` is checked by the agent loop after each step.
+ */
+export interface AgentStreamFinishLine {
+  observe: (toolName: string, result: unknown) => void
+  reached: () => boolean
+}
 
 export type ApprovalRequestRow = Record<string, unknown> & {
   id: string
@@ -236,6 +249,7 @@ export interface ProductionAgentRuntime {
       waitForSubmittedEffect?: WaitForSubmittedWorkflowEffect
       requestApproval?: RequestWorkflowApproval
       askOperator?: AskWorkflowOperator
+      finishLine?: AgentStreamFinishLine
     },
   ) => Promise<{ messages: ModelMessage[]; inputMessageCount: number }>
   now: () => Date
@@ -671,6 +685,7 @@ async function runWorkflowAgentStream(
     waitForSubmittedEffect?: WaitForSubmittedWorkflowEffect
     requestApproval?: RequestWorkflowApproval
     askOperator?: AskWorkflowOperator
+    finishLine?: AgentStreamFinishLine
   },
 ): Promise<{ messages: ModelMessage[]; inputMessageCount: number }> {
   const policy = executionPolicyFor(loaded.task.executionProfile ?? 'workspace')
@@ -693,7 +708,7 @@ async function runWorkflowAgentStream(
       cachePrompt: policy.cachePrompt,
     }),
     instructions: loaded.systemPrompt,
-    tools: (preview ? createPreviewWorkflowToolAdapters(loaded.task) : createWorkflowToolAdapters({
+    tools: (preview ? createPreviewWorkflowToolAdapters(loaded.task) : observeToolResults(createWorkflowToolAdapters({
       task: {
         id: loaded.task.id,
         workspaceId: loaded.task.workspaceId,
@@ -709,8 +724,12 @@ async function runWorkflowAgentStream(
       waitForSubmittedEffect: loaded.waitForSubmittedEffect,
       requestApproval: loaded.requestApproval,
       askOperator: loaded.askOperator,
-    })) as any,
-    stopWhen: preview ? ({ steps }) => previewStepBudget(steps).stop : isStepCount(policy.stepLimit),
+    }), loaded.finishLine)) as any,
+    stopWhen: preview
+      ? ({ steps }) => previewStepBudget(steps).stop
+      : loaded.finishLine
+        ? [isStepCount(policy.stepLimit), () => loaded.finishLine?.reached() === true]
+        : isStepCount(policy.stepLimit),
     ...(preview ? {
       prepareStep: ({ steps }: { steps: WorkflowAgentStep[] }) => {
         const budget = previewStepBudget(steps)
@@ -730,6 +749,26 @@ async function runWorkflowAgentStream(
     messages: result.messages,
     inputMessageCount: loaded.inputMessageCount,
   }
+}
+
+/**
+ * Hand every tool result to the finish line on its way back to the model. Runs in the workflow
+ * context, so on replay the same results arrive in the same order and the stop decision is
+ * reproduced exactly.
+ */
+export function observeToolResults<T extends Record<string, { execute: (...args: any[]) => Promise<unknown> }>>(
+  tools: T,
+  finishLine: AgentStreamFinishLine | undefined,
+): T {
+  if (!finishLine) return tools
+  return Object.fromEntries(Object.entries(tools).map(([name, tool]) => [name, {
+    ...tool,
+    execute: async (...args: any[]) => {
+      const result = await tool.execute(...args)
+      finishLine.observe(name, result)
+      return result
+    },
+  }])) as T
 }
 
 async function loadApprovalRequestFromDatabase(approvalId: string): Promise<ApprovalRequestRow | null> {
@@ -1746,6 +1785,13 @@ export async function runProductionAgent(input: {
     activeWindowStartedAt = runtime.now().getTime()
 
     let persistedAssistantCount = 0
+    let lastStepNumber = -1
+    // ENG-848 (A6a) — nobody reads an unattended turn's closing reply, so it ends when its draft
+    // exists (see automation-finish-line.ts). Chat turns keep the model's own reply.
+    const finishLine = loaded.task.triggerType !== 'chat'
+      && (loaded.task.executionProfile ?? 'workspace') === 'workspace'
+      ? createAutomationFinishLine()
+      : null
     // The rejection fingerprint, counted where it is visible. A step that asked for a tool and ran
     // none is the ONLY signal the runtime gives that a call was thrown out — the invalid call itself
     // is filtered out before this callback sees it. Counted here purely so the post-stream scan can
@@ -1756,6 +1802,7 @@ export async function runProductionAgent(input: {
       ...loaded,
       writable: input.writable,
       onStepEnd: async (step) => {
+        lastStepNumber = Math.max(lastStepNumber, step.stepNumber)
         if (step.finishReason === 'tool-calls' && toolActivityForStep(step).length === 0) {
           rejectionFingerprintSteps += 1
         }
@@ -1776,7 +1823,7 @@ export async function runProductionAgent(input: {
           currentStage: `${effect.toolName}:${effect.operationKey}`,
         })
         computeSlotHeld = false
-        await sleep(`${EXTERNAL_EFFECT_SLEEP_SECONDS}s`)
+        await sleep(`${submittedEffectWaitSeconds(effect.attempt)}s`)
         await reacquireAfterWait()
       },
       requestApproval: async (approval) => {
@@ -1787,6 +1834,7 @@ export async function runProductionAgent(input: {
         if (loaded.task.executionProfile === 'mission_control_preview') throw new Error('PREVIEW_APPROVAL_FORBIDDEN')
         return requestOperatorAnswers(loaded, ask)
       },
+      ...(finishLine ? { finishLine } : {}),
     })
     accountActiveExecution()
     // BEFORE any message is persisted: whatever the model said after a failed ask is a guess the
@@ -1796,6 +1844,18 @@ export async function runProductionAgent(input: {
       result.messages,
       result.inputMessageCount,
     )
+    const finishedDraft = finishLine?.draft() ?? null
+    if (finishedDraft) {
+      // The closing message the skipped model call would have written, from the result itself.
+      await persistAssistantText({
+        runtime,
+        task: loaded.task,
+        content: automationDraftSummary(finishedDraft),
+        outputIndex: lastStepNumber + 1,
+        done: true,
+      })
+      persistedAssistantCount += 1
+    }
     const shouldFallbackPersistMessages = persistedAssistantCount === 0
     for (let index = 0; shouldFallbackPersistMessages && index < assistantTexts.length; index += 1) {
       const content = assistantTexts[index]

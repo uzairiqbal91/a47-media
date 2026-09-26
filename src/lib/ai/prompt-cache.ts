@@ -13,8 +13,16 @@
  * is a loss on a prefix used once. Measured over 30 days: 3,399 of 3,755 non-first chat steps
  * (**90.5%**) happen within 5 minutes of the previous step, while only 23% of article generations
  * land within 5 minutes of another in the same workspace — and the writer's prompt is dominated by
- * per-article content that could never be shared anyway. So the chat path is the one that pays, and
- * the default 5-minute TTL is enough; the 1-hour extended cache (2× write) is not needed.
+ * per-article content that could never be shared anyway. So the chat path is the one that pays.
+ *
+ * ── Why the ONE-HOUR cache (ENG-848) ──
+ * The 5-minute default covered 90.5% of steps, and the 9.5% it missed are the ones that matter for
+ * speed: the step AFTER a long tool call. A carousel pipeline runs ~4–6 minutes (p90 ~13), so the
+ * final reply that follows it found the prefix expired and re-read all ~19k tokens cold, on the
+ * slowest turn of the day. Anthropic's 1-hour TTL (`ttl: '1h'`, supported through OpenRouter's
+ * chat-completions `cache_control`) keeps that prefix warm across the pipeline. It costs 2× input on
+ * a cache WRITE instead of 1.25×; Andre ruled cost out of scope for ENG-848, and a write happens once
+ * per brief change, not per step.
  *
  * ── Why this is a fetch wrapper ──
  * The agent runs through the AI SDK's openai-compatible provider, which owns request building. The
@@ -34,6 +42,9 @@
 
 /** Anthropic is the only provider here that needs to be ASKED to cache. */
 const NEEDS_EXPLICIT_BREAKPOINT = /^anthropic\//
+
+/** ENG-848 — one hour, so the reply after a multi-minute pipeline still reads the prefix warm. */
+export const CHAT_PREFIX_CACHE_CONTROL = Object.freeze({ type: 'ephemeral', ttl: '1h' } as const)
 
 /**
  * Anthropic will not cache a prefix below its minimum (1,024 tokens for Sonnet/Opus, 2,048 for
@@ -79,7 +90,7 @@ export function withCacheBreakpoint(body: JsonRecord): JsonRecord {
     messages: [
       {
         ...first,
-        content: [{ type: 'text', text: first.content, cache_control: { type: 'ephemeral' } }],
+        content: [{ type: 'text', text: first.content, cache_control: { ...CHAT_PREFIX_CACHE_CONTROL } }],
       },
       ...messages.slice(1),
     ],

@@ -35,6 +35,7 @@ vi.mock('@/lib/supabase/service', () => ({
 import {
   bindAndLoadTask,
   createProductionAgentRuntime,
+  observeToolResults,
   runProductionAgent,
   type WorkflowAgentStep,
   type ProductionAgentRuntime,
@@ -1929,5 +1930,147 @@ describe('tool_input_rejected — payload survivability (ENG-343)', () => {
     expect(events[0].metadata.offendingKeys).toEqual(['angle'])
     // And the row it produced is one the real schema accepts, not just one the mock swallowed.
     expect(() => agentTaskEventMetadataSchema.parse(events[0].metadata)).not.toThrow()
+  })
+})
+
+/**
+ * ENG-848 (A6a) — an unattended turn ends when its one draft exists; the closing model reply is
+ * replaced by a fixed summary. A chat turn is untouched.
+ */
+describe('ENG-848 unattended finish line', () => {
+  const automationTask = () => ({
+    id: taskId,
+    triggerType: 'automation',
+    workspaceId,
+    actorUserId,
+    conversationId,
+    input: { message: `Write the story\n\n${HEADLESS_DIRECTIVE}` },
+    status: 'dispatching',
+  })
+  const pipelineResult = {
+    success: true,
+    data: {
+      runId: 'run-9',
+      contentOutputId: 'co-9',
+      format: 'Carousel 10',
+      reviewStatus: 'pending_review',
+      article: 'Fed holds rates',
+      gatedForApproval: false,
+    },
+  }
+
+  it('hands an automation turn a finish line and writes the summary once the draft exists', async () => {
+    let offered: { observe: (name: string, result: unknown) => void; reached: () => boolean } | undefined
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async (input) => {
+        offered = input.finishLine
+        expect(offered?.reached()).toBe(false)
+        input.finishLine?.observe('generate_full_pipeline', pipelineResult)
+        expect(offered?.reached()).toBe(true)
+        await input.onStepEnd?.(step({ stepNumber: 2, finishReason: 'tool-calls' }))
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({ status: 'completed' })
+
+    expect(offered).toBeDefined()
+    const agentRows = (deps.upsertMessage as ReturnType<typeof vi.fn>).mock.calls
+      .map(([row]) => row as { role: string; content: string; eventKey: string; metadata: Record<string, unknown> })
+      .filter((row) => row.role === 'agent')
+    expect(agentRows).toHaveLength(1)
+    expect(agentRows[0].content).toBe(
+      'Done. I made one Carousel 10 draft about “Fed holds rates” and saved it for review. Nothing was published.',
+    )
+    expect(agentRows[0].metadata).toMatchObject({ done: true, iteration: 3 })
+    // The message store's strict schema must accept what the summary writes.
+    expect(agentMessageMetadataSchema.safeParse(agentRows[0].metadata).success).toBe(true)
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed' }))
+  })
+
+  it('writes no summary when the pipeline did not produce a draft', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async (input) => {
+        input.finishLine?.observe('generate_full_pipeline', { success: false, error: 'Research first.' })
+        await input.onStepEnd?.(step({ stepNumber: 3, text: 'I could not make the draft.', finishReason: 'stop' }))
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const contents = (deps.upsertMessage as ReturnType<typeof vi.fn>).mock.calls
+      .map(([row]) => row as { role: string; content: string })
+      .filter((row) => row.role === 'agent')
+      .map((row) => row.content)
+    expect(contents).toEqual(['I could not make the draft.'])
+  })
+
+  it('never gives a chat turn a finish line — a person reads the closing reply', async () => {
+    const deps = runtime()
+    await runProductionAgent({ taskId, runtime: deps })
+    const input = (deps.runAgentStream as ReturnType<typeof vi.fn>).mock.calls[0][0] as { finishLine?: unknown }
+    expect(input.finishLine).toBeUndefined()
+  })
+})
+
+describe('ENG-848 submitted-effect wait schedule', () => {
+  it('checks sooner at first and keeps the full 300 s budget', async () => {
+    const { submittedEffectWaitSeconds, MAX_SUBMITTED_OBSERVATIONS } = await import('../agent-tool-adapters')
+    expect(submittedEffectWaitSeconds(1)).toBe(2)
+    expect(submittedEffectWaitSeconds(6)).toBe(5)
+    let total = 0
+    for (let attempt = 1; attempt <= MAX_SUBMITTED_OBSERVATIONS; attempt += 1) total += submittedEffectWaitSeconds(attempt)
+    expect(total).toBeGreaterThanOrEqual(300)
+  })
+
+  it('sleeps the scheduled time for the attempt it is on', async () => {
+    const { sleep } = await import('workflow')
+    const deps = runtime({
+      runAgentStream: vi.fn(async (input) => {
+        await input.waitForSubmittedEffect?.({
+          effectId: 'effect-1',
+          taskId,
+          toolCallId: 'model-call-123',
+          toolName: 'render_video',
+          operationKey: 'submit_render',
+          attempt: 1,
+        })
+        return { messages: [{ role: 'user' as const, content: 'Write the story' }], inputMessageCount: 1 }
+      }),
+    })
+    await runProductionAgent({ taskId, runtime: deps })
+    expect(sleep).toHaveBeenCalledWith('2s')
+  })
+})
+
+describe('ENG-848 observeToolResults', () => {
+  it('hands each tool result to the finish line and returns it unchanged', async () => {
+    const seen: Array<[string, unknown]> = []
+    const tools = observeToolResults({
+      generate_full_pipeline: {
+        description: 'x',
+        execute: vi.fn(async (..._args: unknown[]) => ({ success: true, data: { contentOutputId: 'co-1' } })),
+      },
+      research_topic: { description: 'y', execute: vi.fn(async (...args: unknown[]) => ({ echoed: args[0] })) },
+    }, { observe: (name, result) => { seen.push([name, result]) }, reached: () => false })
+
+    await expect(tools.research_topic.execute({ q: 1 }, { toolCallId: 't1' })).resolves.toEqual({ echoed: { q: 1 } })
+    await tools.generate_full_pipeline.execute({}, { toolCallId: 't2' })
+    expect(seen.map(([name]) => name)).toEqual(['research_topic', 'generate_full_pipeline'])
+    expect(tools.research_topic.description).toBe('y')
+  })
+
+  it('is the identity when there is no finish line', () => {
+    const tools = { a: { execute: async () => 1 } }
+    expect(observeToolResults(tools, undefined)).toBe(tools)
   })
 })
