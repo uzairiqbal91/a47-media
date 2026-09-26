@@ -214,6 +214,21 @@ export interface ChatAttachmentRef {
 }
 
 /**
+ * ENG-841 — the words an attachment-only message is sent and stored with. The composer's bubble and
+ * the chat route's instruction must match (the end-of-turn refetch pairs rows by text), so both read
+ * them here. A picture-only message keeps its original wording, so older history still pairs.
+ */
+export function attachmentOnlyMessage(attachments: ReadonlyArray<{ path?: string }>): string {
+  const videos = attachments.filter((a) => isVideoAttachmentPath(a.path ?? '')).length
+  const images = attachments.length - videos
+  const parts = [
+    ...(videos ? [`${videos} video${videos === 1 ? '' : 's'}`] : []),
+    ...(images || !videos ? [`${images} reference image${images === 1 ? '' : 's'}`] : []),
+  ]
+  return `Attached ${parts.join(' and ')}.`
+}
+
+/**
  * How long a chat attachment stays usable: the `chat-attachments-cleanup` cron deletes the object
  * about 24h after upload, so an older reference is a path to nothing. Carrying one forward would
  * hand the model a dead path and turn a stale attachment into a failed generation.

@@ -55,6 +55,7 @@ import {
   CHAT_VIDEO_ACCEPT,
   chatVideoContentType,
   directUploadFailureMessage,
+  attachmentOnlyMessage,
   type ChatAttachmentRef,
 } from '@/lib/agent/chat-attachments'
 import { withUploadType } from '@/lib/storage/typed-file'
@@ -355,7 +356,7 @@ interface PendingAttachment {
 async function uploadChatVideo(
   workspaceId: string,
   file: File,
-): Promise<{ ok: true; path: string; name: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; path: string; name: string; signedUrl: string } | { ok: false; error: string }> {
   const failed = async (res: Response, fallback: string) => {
     const data = (await res.json().catch(() => null)) as { error?: string } | null
     return { ok: false as const, error: data?.error || fallback }
@@ -386,8 +387,8 @@ async function uploadChatVideo(
     body: JSON.stringify({ objectPath: signed.objectPath, name: file.name }),
   })
   if (!finalizeRes.ok) return failed(finalizeRes, 'That upload could not be checked.')
-  const done = (await finalizeRes.json()) as { path: string; name: string }
-  return { ok: true, path: done.path, name: done.name }
+  const done = (await finalizeRes.json()) as { path: string; name: string; signedUrl?: string }
+  return { ok: true, path: done.path, name: done.name, signedUrl: done.signedUrl ?? '' }
 }
 
 /** MB, one decimal under 10 — enough for "why is this slow", not a precision claim. */
@@ -1964,7 +1965,10 @@ export function ChatPanel() {
           const result = await uploadChatVideo(workspace.id, file)
           if (result.ok) {
             setAttachments((current) => current.map((attachment) => (
-              attachment.id === id ? { ...attachment, uploading: false, path: result.path } : attachment
+              // The composer chip draws a film icon; the link is for the sent message's tile (ENG-841).
+              attachment.id === id
+                ? { ...attachment, uploading: false, path: result.path, previewUrl: result.signedUrl }
+                : attachment
             )))
           } else {
             toast.error(result.error)
@@ -2106,9 +2110,7 @@ export function ChatPanel() {
     stoppedTaskIdRef.current = null
     setStopRequested(false)
 
-    const displayText = text || `Attached ${readyAttachments.length} reference image${
-      readyAttachments.length === 1 ? '' : 's'
-    }.`
+    const displayText = text || attachmentOnlyMessage(readyAttachments)
 
     // Pinned for the turn rather than read off `attachments`: the list is cleared above, and the
     // transport prepares its body asynchronously — by then the live list is empty.

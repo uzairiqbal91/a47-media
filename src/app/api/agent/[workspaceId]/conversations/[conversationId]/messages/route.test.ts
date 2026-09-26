@@ -20,13 +20,13 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
 import { GET } from './route'
 import { HEADLESS_DIRECTIVE } from '@/lib/automation/agent-runner'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
-import { TRANSIENT_ATTACHMENT_BUCKET } from '@/lib/workspace/workspace-references'
+import { TRANSIENT_ATTACHMENT_BUCKET, TRANSIENT_VIDEO_BUCKET } from '@/lib/workspace/workspace-references'
 
 const WS = '11111111-1111-1111-1111-111111111111'
 const OTHER_WS = '22222222-2222-2222-2222-222222222222'
 const USER = 'user-1'
 
-function makeClient(messages: Array<Record<string, unknown>>) {
+function makeClient(messages: Array<Record<string, unknown>>, tasks: Array<Record<string, unknown>> = []) {
   const signedCalls: Array<{ bucket: string; paths: string[] }> = []
   const b: Record<string, unknown> = {}
   let table = ''
@@ -38,7 +38,7 @@ function makeClient(messages: Array<Record<string, unknown>>) {
     table === 'agent_conversations' ? { data: { id: 'conv-1' }, error: null } : { data: null, error: null }
   b.limit = async () =>
     table === 'agent_messages' ? { data: messages, error: null } : { data: [], error: null }
-  b.in = async () => ({ data: [], error: null })
+  b.in = async () => ({ data: table === 'agent_tasks' ? tasks : [], error: null })
   const client = {
     ...b,
     storage: {
@@ -94,6 +94,57 @@ describe('messages route — attachment signing re-validates against the workspa
     const allSignedPaths = signedCalls.flatMap((c) => c.paths)
     expect(allSignedPaths).toContain(`${WS}/mine.png`)
     expect(allSignedPaths).not.toContain(`${OTHER_WS}/stolen.png`)
+  })
+})
+
+describe('messages route — ENG-841 a turn’s attachments come back from its task', () => {
+  const REQUEST = '44444444-4444-4444-8444-444444444444'
+  const TASK = 'task-1'
+  const turnRow = (id: string, metadata: Record<string, unknown> | null) => ({
+    id, role: 'user', message_type: 'text', content: 'Watch this', created_at: '2026-09-26T00:00:00Z',
+    sender_id: USER, task_id: TASK, metadata,
+  })
+
+  it('puts the task’s attachments on the row that turn wrote, re-validated before signing', async () => {
+    const { client, signedCalls } = makeClient(
+      [turnRow('m-turn', { clientRequestId: REQUEST })],
+      [{
+        id: TASK, trigger_type: 'chat', client_request_id: REQUEST,
+        attachments: [
+          { path: `${TRANSIENT_VIDEO_BUCKET}/${WS}/clip.mov`, name: 'IMG_0101.MOV' },
+          { path: `${TRANSIENT_ATTACHMENT_BUCKET}/${OTHER_WS}/stolen.png` },
+          { name: 'no path' },
+        ],
+      }],
+    )
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client } as never)
+
+    const body = await (await GET({} as unknown as NextRequest, { params })).json()
+    const atts = body.messages[0].metadata.attachments as Array<{ path: string; name?: string; url?: string }>
+
+    expect(body.messages[0].metadata.clientRequestId).toBe(REQUEST)
+    expect(atts).toHaveLength(2)
+    expect(atts[0]).toEqual({
+      path: `${TRANSIENT_VIDEO_BUCKET}/${WS}/clip.mov`,
+      name: 'IMG_0101.MOV',
+      url: `signed:${TRANSIENT_VIDEO_BUCKET}/${WS}/clip.mov`,
+    })
+    expect(atts[1].url).toBeUndefined()
+    expect(signedCalls.flatMap((c) => c.paths)).not.toContain(`${OTHER_WS}/stolen.png`)
+  })
+
+  it('leaves a row the turn did not write (a legacy duplicate, or another request) without tiles', async () => {
+    const { client } = makeClient(
+      [turnRow('m-legacy', { taskId: TASK }), turnRow('m-other', { clientRequestId: '55555555-5555-4555-8555-555555555555' })],
+      [{
+        id: TASK, trigger_type: 'chat', client_request_id: REQUEST,
+        attachments: [{ path: `${TRANSIENT_VIDEO_BUCKET}/${WS}/clip.mov` }],
+      }],
+    )
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client } as never)
+
+    const body = await (await GET({} as unknown as NextRequest, { params })).json()
+    for (const m of body.messages) expect(m.metadata.attachments).toBeUndefined()
   })
 })
 

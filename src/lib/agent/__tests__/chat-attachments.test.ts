@@ -16,6 +16,7 @@ import {
   chatVideoContentType,
   chatVideoExtension,
   directUploadFailureMessage,
+  attachmentOnlyMessage,
 } from '../chat-attachments'
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 1])
@@ -282,5 +283,18 @@ describe('chat video types (ENG-840)', () => {
 
   it('offers the picker the same list, types and extensions', () => {
     expect(CHAT_VIDEO_ACCEPT.split(',').sort()).toEqual(['.mov', '.mp4', '.webm', 'video/mp4', 'video/quicktime', 'video/webm'])
+  })
+})
+
+describe('attachmentOnlyMessage (ENG-841)', () => {
+  const img = { path: 'agent-chat-attachments/ws/a.png' }
+  const vid = { path: 'agent-chat-video/ws/b.mov' }
+  it('keeps the original wording for pictures, so older history still pairs', () => {
+    expect(attachmentOnlyMessage([img])).toBe('Attached 1 reference image.')
+    expect(attachmentOnlyMessage([img, img])).toBe('Attached 2 reference images.')
+  })
+  it('calls a video a video, alone or beside pictures', () => {
+    expect(attachmentOnlyMessage([vid])).toBe('Attached 1 video.')
+    expect(attachmentOnlyMessage([vid, vid, img])).toBe('Attached 2 videos and 1 reference image.')
   })
 })
