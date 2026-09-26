@@ -104,6 +104,106 @@ export function ffmpegBinaryPath(): string | null {
   return existsSync(candidate) ? candidate : null
 }
 
+/** An HDR clip's transfer and range: HLG (an iPhone's HDR video) or PQ, limited or full range (ENG-838). */
+export interface HdrSource {
+  transfer: 'arib-std-b67' | 'smpte2084'
+  range: 'tv' | 'pc'
+  /** The clip's own tags (a camera's "HLG BT.709" mode, Display P3…); untagged means BT.2020. */
+  primaries: string
+  matrix: string
+}
+
+/** The names ffmpeg prints and zscale accepts, so a tag is passed on only when it is one of these. */
+const ZSCALE_PRIMARIES = new Set(['bt709', 'bt470m', 'bt470bg', 'smpte170m', 'smpte240m', 'film', 'bt2020', 'smpte428', 'smpte431', 'smpte432', 'jedec-p22'])
+const ZSCALE_MATRICES = new Set(['bt709', 'fcc', 'bt470bg', 'smpte170m', 'smpte240m', 'ycgco', 'bt2020nc', 'bt2020c'])
+/** The other half of one colour system, for a clip that tags only its primaries or only its matrix. */
+const MATRIX_FOR_PRIMARIES: Record<string, string> = { bt709: 'bt709', bt2020: 'bt2020nc', smpte170m: 'smpte170m', bt470bg: 'bt470bg', smpte240m: 'smpte240m' }
+const PRIMARIES_FOR_MATRIX: Record<string, string> = { bt709: 'bt709', bt2020nc: 'bt2020', bt2020c: 'bt2020', smpte170m: 'smpte170m', bt470bg: 'bt470bg', smpte240m: 'smpte240m' }
+
+/** A straight conversion of HLG or PQ video to 8-bit looks washed out; this is the clip to tone-map. */
+export function hdrSource(probed: {
+  colorTransfer: string | null
+  colorRange: 'tv' | 'pc' | null
+  colorPrimaries?: string | null
+  colorMatrix?: string | null
+}): HdrSource | null {
+  const transfer = probed.colorTransfer
+  if (transfer !== 'arib-std-b67' && transfer !== 'smpte2084') return null
+  // The clip's own tags where zscale knows them. A clip that tags only one half follows it, so its
+  // pixels are never decoded with another system's coefficients; with neither, BT.2020.
+  const taggedPrimaries = probed.colorPrimaries && ZSCALE_PRIMARIES.has(probed.colorPrimaries) ? probed.colorPrimaries : null
+  const taggedMatrix = probed.colorMatrix && ZSCALE_MATRICES.has(probed.colorMatrix) ? probed.colorMatrix : null
+  return {
+    transfer,
+    range: probed.colorRange ?? 'tv',
+    primaries: taggedPrimaries ?? (taggedMatrix ? PRIMARIES_FOR_MATRIX[taggedMatrix] : undefined) ?? 'bt2020',
+    matrix: taggedMatrix ?? (taggedPrimaries ? MATRIX_FOR_PRIMARIES[taggedPrimaries] : undefined) ?? 'bt2020nc',
+  }
+}
+
+/**
+ * The filter steps that turn HDR into ordinary (BT.709, 8-bit) video, to follow any scaling so the
+ * float work runs on the smaller picture. Empty for an ordinary clip. Mobius keeps ordinary
+ * brightness as it is and only rolls off highlights: measured on a synthetic HLG clip, colour
+ * saturation came back from 0.63 to 0.95 (the source pattern: 0.96), where Hable darkened the whole
+ * picture. The source's primaries and matrix are stated (BT.2020 when untagged), and BT.2020 is the
+ * linear step's own, so a clip that tags only its transfer still maps. PQ with no brightness metadata
+ * is taken as mastered to 1000 nits (the tonemap default). The picture must have even dimensions.
+ * Shared by every transcoder of user video (ENG-839).
+ */
+export function toneMapSteps(hdr: HdrSource | null): string[] {
+  if (!hdr) return []
+  return [
+    `zscale=tin=${hdr.transfer}:pin=${hdr.primaries}:min=${hdr.matrix}:rin=${hdr.range}:t=linear:p=bt2020:npl=100`,
+    'format=gbrpf32le',
+    'zscale=p=bt709',
+    'tonemap=tonemap=mobius:desat=0',
+    // Dithered: float light down to 8 bits would otherwise band across skies and soft gradients.
+    'zscale=t=bt709:m=bt709:r=tv:d=error_diffusion',
+    'format=yuv420p',
+  ]
+}
+
+/**
+ * Strip any URL out of a line of ffmpeg stderr before it is logged or shown: ffmpeg echoes its `-i`
+ * argument, and that can be a SIGNED storage URL whose token must not reach a log or a transcript.
+ */
+export function redactUrls(line: string): string {
+  return line.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]')
+}
+
+/**
+ * A tone-map filter's own refusal — `[Parsed_zscale_1 @ 0x…] code 1027: …`, or a build without it,
+ * `No such filter: 'zscale'` — never the banner or a file name.
+ */
+const TONE_MAP_FILTER_ERROR = /\[Parsed_(?:zscale|tonemap)_\d+ @ [^\]]+\]|No such filter: '(?:zscale|tonemap)'/
+/** Filters fail at their first frame; later than this (an https input's slow start included) is the clip's doing. */
+const TONE_MAP_FAILS_WITHIN_MS = 60_000
+
+/**
+ * Run a conversion with tone mapping, and once more without it only when a tone-map filter refused
+ * to start: the clip then converts the old way, washed out, rather than being refused. That shows as
+ * the filter's own error line within the first seconds. A timeout, a crash, a bad file, a failed read
+ * or a late failure is thrown as it is: converting again would only double the wait, past the time a
+ * route has to refund or clean up. The log names no web address (inputs can be signed).
+ */
+export async function withToneMapFallback<T>(hdr: HdrSource | null, run: (toneMap: HdrSource | null) => Promise<T>, label: string): Promise<T> {
+  const started = Date.now()
+  try {
+    return await run(hdr)
+  } catch (err) {
+    const failed = err as { killed?: boolean; signal?: string | null; stderr?: string }
+    const stderr = failed.stderr ?? ''
+    const filterRefused = TONE_MAP_FILTER_ERROR.test(stderr) && Date.now() - started < TONE_MAP_FAILS_WITHIN_MS
+    if (!hdr || failed.killed || failed.signal || !filterRefused) throw err
+    console.warn(`[${label}] HDR tone mapping failed; converting without it`, {
+      ...hdr,
+      ffmpeg: redactUrls(stderr.trim().split('\n').slice(-3).join(' | ')),
+    })
+    return run(null)
+  }
+}
+
 export interface FfmpegArgsParams {
   clipPath: string
   stillPath: string
@@ -116,6 +216,8 @@ export interface FfmpegArgsParams {
   clipAspect?: number | null
   /** Ground for the pillarbox and the frame behind the clip. Defaults to house charcoal. */
   groundColor?: string
+  /** An HDR clip is tone-mapped after it is scaled and before the ground is painted (ENG-839). */
+  hdr?: HdrSource | null
 }
 
 /**
@@ -137,11 +239,17 @@ export function buildFfmpegArgs(params: FfmpegArgsParams): { args: string[]; geo
     ? `0x${params.groundColor.replace('#', '')}`
     : PILLARBOX_COLOR
 
-  const fit = portrait
+  const toneMap = toneMapSteps(params.hdr ?? null)
+  // An HDR clip is tone-mapped on the band's own frames only: after the frame rate is capped and the
+  // picture scaled (and, for cover, cropped: its even size is what the tone map needs), and before
+  // the pillarbox ground is painted, so the ground stays ordinary charcoal.
+  const capped = toneMap.length ? [`fps=${OUTPUT_FPS}`] : []
+  const fit = (portrait
     // Fit by height, then pillarbox to the band width on the ground colour.
-    ? `scale=-2:${clipBandHeight},pad=${REEL_WIDTH}:${clipBandHeight}:(ow-iw)/2:0:color=${ground}`
+    ? [...capped, `scale=-2:${clipBandHeight}`, ...toneMap, `pad=${REEL_WIDTH}:${clipBandHeight}:(ow-iw)/2:0:color=${ground}`]
     // Cover: upscale until both axes are covered, then centre-crop to the band exactly.
-    : `scale=${REEL_WIDTH}:${clipBandHeight}:force_original_aspect_ratio=increase,crop=${REEL_WIDTH}:${clipBandHeight}`
+    : [...capped, `scale=${REEL_WIDTH}:${clipBandHeight}:force_original_aspect_ratio=increase`, `crop=${REEL_WIDTH}:${clipBandHeight}`, ...toneMap]
+  ).join(',')
 
   const filter = [
     `[0:v]${fit},setsar=1,fps=${OUTPUT_FPS},`
@@ -196,6 +304,9 @@ export interface ProbedMedia {
   colorTransfer: string | null
   /** `tv` (limited) or `pc` (full) when the banner says; most phone video is `tv`. */
   colorRange: 'tv' | 'pc' | null
+  /** The primaries and matrix the banner names (`bt2020`, `bt709`, `unknown`…), when it names them. */
+  colorPrimaries: string | null
+  colorMatrix: string | null
 }
 
 /**
@@ -268,6 +379,8 @@ export function parseProbeOutput(stderr: string): ProbedMedia {
     videoCodec: codec ? codec[1].toLowerCase() : null,
     colorTransfer: color ? (color[3] ?? color[1]).toLowerCase() : null,
     colorRange: range ? (range[1] as 'tv' | 'pc') : null,
+    colorPrimaries: color ? (color[2] ?? color[1]).toLowerCase() : null,
+    colorMatrix: color ? color[1].toLowerCase() : null,
   }
 }
 
@@ -322,10 +435,23 @@ export async function extractClipFrame(clipPath: string, outPath: string, atSeco
   const binary = ffmpegBinaryPath()
   if (!binary) return null
   try {
-    await execFileAsync(
-      binary,
-      ['-hide_banner', '-nostdin', '-y', '-ss', String(atSeconds), '-i', clipPath, '-frames:v', '1', '-q:v', '2', outPath],
-      { timeout: 30_000, maxBuffer: 8 * 1024 * 1024 },
+    // An HDR clip's frame is tone-mapped like its video, or a reel's top band is washed out above
+    // a band in true colour (ENG-839).
+    const hdr = hdrSource(await probeMedia(clipPath))
+    await withToneMapFallback(
+      hdr,
+      (toneMap) =>
+        execFileAsync(
+          binary,
+          [
+            '-hide_banner', '-nostdin', '-y', '-ss', String(atSeconds), '-i', clipPath, '-frames:v', '1',
+            // Even (and at most 1920 wide) first: the tone map needs even sides, and a still needs no more.
+            ...(toneMap ? ['-vf', ["scale='trunc(min(1920,iw)/2)*2':-2", ...toneMapSteps(toneMap)].join(',')] : []),
+            '-q:v', '2', outPath,
+          ],
+          { timeout: 30_000, maxBuffer: 8 * 1024 * 1024 },
+        ),
+      'clip-frame',
     )
     const bytes = await readFile(outPath)
     return bytes.byteLength > 0 ? bytes : null
@@ -374,18 +500,25 @@ export async function composeSeventyThirty(params: ComposeParams): Promise<Compo
   const durationSeconds = Math.min(source.durationSeconds, durationCap)
   const clipAspect = source.width / source.height
 
-  const { args, geometry } = buildFfmpegArgs({
-    clipPath: params.clipPath,
-    stillPath,
-    outPath: params.outPath,
-    durationSeconds,
-    bandHeight: params.bandHeight,
-    clipAspect,
-    groundColor: params.groundColor,
-  })
+  const argsFor = (hdr: HdrSource | null) =>
+    buildFfmpegArgs({
+      clipPath: params.clipPath,
+      stillPath,
+      outPath: params.outPath,
+      durationSeconds,
+      bandHeight: params.bandHeight,
+      clipAspect,
+      groundColor: params.groundColor,
+      hdr,
+    })
+  const { geometry } = argsFor(null)
 
   try {
-    await execFileAsync(binary, args, { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 })
+    await withToneMapFallback(
+      hdrSource(source),
+      (hdr) => execFileAsync(binary, argsFor(hdr).args, { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 }),
+      'clip-reel',
+    )
   } catch (error) {
     const killed = (error as { killed?: boolean }).killed
     if (killed) throw new ComposeError('Video composition timed out.')

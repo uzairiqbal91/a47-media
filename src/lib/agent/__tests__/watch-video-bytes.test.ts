@@ -164,6 +164,12 @@ describe('the dead-pin fallback', () => {
 })
 
 describe('decideVideoTransport — the free decision before any spend', () => {
+  it('shrinks an HDR clip whatever its size, and still refuses what it refused (ENG-839)', () => {
+    expect(decideVideoTransport(5 * 1024 * 1024, 30, true)).toEqual({ kind: 'shrink' })
+    expect(decideVideoTransport(5 * 1024 * 1024, 30, false)).toEqual({ kind: 'inline' })
+    expect(decideVideoTransport(5 * 1024 * 1024, 16 * 60, true).kind).toBe('refuse')
+  })
+
   it('small files go inline', () => {
     expect(decideVideoTransport(5 * 1024 * 1024, 30)).toEqual({ kind: 'inline' })
     expect(decideVideoTransport(SHRINK_ABOVE_BYTES, 30)).toEqual({ kind: 'inline' })

@@ -218,9 +218,10 @@ export type VideoTransport =
 /**
  * Decide how a video of `bytes` and (when known) `durationSeconds` reaches Gemini. Pure, so the
  * executor's spend decision is testable without a binary: refusals here cost nothing, `shrink`
- * means run ffmpeg first, `inline` means base64 as-is.
+ * means run ffmpeg first, `inline` means base64 as-is. An HDR clip is shrunk whatever its size: sent
+ * as it is, an iPhone clip's colours reach the model washed out (ENG-839).
  */
-export function decideVideoTransport(bytes: number, durationSeconds?: number | null): VideoTransport {
+export function decideVideoTransport(bytes: number, durationSeconds?: number | null, hdr = false): VideoTransport {
   if (typeof durationSeconds === 'number' && Number.isFinite(durationSeconds) && durationSeconds > MAX_VIDEO_SECONDS) {
     return {
       kind: 'refuse',
@@ -235,7 +236,7 @@ export function decideVideoTransport(bytes: number, durationSeconds?: number | n
       message: `That video is ${Math.round(bytes / 1024 / 1024)} MB; the agent can take up to ${MAX_SOURCE_VIDEO_BYTES / 1024 / 1024} MB.`,
     }
   }
-  if (bytes > SHRINK_ABOVE_BYTES) return { kind: 'shrink' }
+  if (bytes > SHRINK_ABOVE_BYTES || hdr) return { kind: 'shrink' }
   return { kind: 'inline' }
 }
 

@@ -4152,22 +4152,24 @@ export async function executeWatchVideo(
 
     if (uploaded) {
       // The operator's own file. Already guarded and sized; nothing is fetched from the open web.
-      const transport = decideVideoTransport(uploaded.bytes, null)
+      let transport = decideVideoTransport(uploaded.bytes, null)
       if (transport.kind === 'refuse') throw new WatchVideoError(transport.code, transport.message)
       let bytes: Buffer
+      // The length limit must not depend on the file being big enough to shrink. An upload carries
+      // no duration — `decideVideoTransport` was handed `null` above and therefore CANNOT refuse
+      // `too_long` — so an hour of low-bitrate screen recording sits under the shrink threshold and
+      // would otherwise go to the vendor whole on a flat 3-credit price. The same probe says whether
+      // it is HDR, which decides its route too (ENG-839).
+      const { prepareVideoForAnalysis, probeForWatch } = await import('./prepare-video')
+      const probe = transport.kind === 'inline' ? await probeForWatch(uploaded.signedUrl) : null
+      if (probe) transport = decideVideoTransport(uploaded.bytes, probe.durationSeconds, probe.hdr !== null)
+      if (transport.kind === 'refuse') throw new WatchVideoError(transport.code, transport.message)
       if (transport.kind === 'shrink') {
-        const { prepareVideoForAnalysis } = await import('./prepare-video')
-        const prepared = await prepareVideoForAnalysis(uploaded.signedUrl)
+        const prepared = await prepareVideoForAnalysis(uploaded.signedUrl, probe ? { hdr: probe.hdr } : undefined)
         bytes = prepared.bytes
         if (prepared.durationSeconds) platformMeta = { duration_seconds: Math.round(prepared.durationSeconds) }
       } else {
-        // The length limit must not depend on the file being big enough to shrink. An upload
-        // carries no duration — `decideVideoTransport` was handed `null` above and therefore CANNOT
-        // refuse `too_long` — so an hour of low-bitrate screen recording sits under the shrink
-        // threshold and would otherwise go to the vendor whole on a flat 3-credit price.
-        const { assertVideoWithinDuration } = await import('./prepare-video')
-        const seconds = await assertVideoWithinDuration(uploaded.signedUrl)
-        if (seconds) platformMeta = { duration_seconds: Math.round(seconds) }
+        if (probe?.durationSeconds) platformMeta = { duration_seconds: Math.round(probe.durationSeconds) }
         bytes = await downloadUploadedVideo(serviceClient, uploaded.path)
       }
       analysis = await analyzeVideoBytes({ bytes }, focus)

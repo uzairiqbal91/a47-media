@@ -26,7 +26,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
-import { FFMPEG_TIMEOUT_MS, ffmpegBinaryPath, probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
+import { FFMPEG_TIMEOUT_MS, ffmpegBinaryPath, hdrSource, probeMedia, redactUrls, toneMapSteps, withToneMapFallback, type HdrSource, type ProbedMedia } from '@/lib/clip-reel/compose-seventy-thirty'
 import { MAX_VIDEO_SECONDS, WatchVideoError } from './watch-video'
 
 const execFileAsync = promisify(execFile)
@@ -45,6 +45,8 @@ export interface PrepareArgsParams {
   outPath: string
   /** Hard trim, so a lying probe can never produce an hour-long output. */
   maxSeconds?: number
+  /** An iPhone HDR clip is tone-mapped, so Gemini sees its colours as they are, not washed out (ENG-839). */
+  hdr?: HdrSource | null
 }
 
 /**
@@ -52,7 +54,7 @@ export interface PrepareArgsParams {
  * dimension libx264 refuses, stereo audio doubling the bytes — are pinned by a test that needs no
  * binary. Always an argv array, never a shell string.
  */
-export function buildPrepareArgs({ input, outPath, maxSeconds = MAX_VIDEO_SECONDS }: PrepareArgsParams): string[] {
+export function buildPrepareArgs({ input, outPath, maxSeconds = MAX_VIDEO_SECONDS, hdr = null }: PrepareArgsParams): string[] {
   const edge = PREPARED_MAX_EDGE
   return [
     '-hide_banner',
@@ -62,7 +64,10 @@ export function buildPrepareArgs({ input, outPath, maxSeconds = MAX_VIDEO_SECOND
     '-t', String(maxSeconds),
     // Cap fps, fit inside a square of `edge` keeping the aspect, then force even dimensions —
     // libx264 with yuv420p rejects odd widths/heights and the error is opaque.
-    '-vf', `fps=${PREPARED_FPS},scale='min(iw,${edge})':'min(ih,${edge})':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2`,
+    '-vf', [
+      `fps=${PREPARED_FPS},scale='min(iw,${edge})':'min(ih,${edge})':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2`,
+      ...toneMapSteps(hdr),
+    ].join(','),
     '-c:v', 'libx264',
     '-preset', 'veryfast',
     '-crf', PREPARED_CRF,
@@ -82,19 +87,7 @@ export interface PreparedVideo {
   durationSeconds: number | null
 }
 
-/**
- * Strip any URL out of a line of ffmpeg stderr before it becomes an operator-visible message.
- *
- * ffmpeg echoes its `-i` argument back on the failing line, and that argument can be a Supabase
- * SIGNED url — `...?token=<jwt>`. This error string does not stay in the log: it becomes a
- * `WatchVideoError` message, which the tool returns as its result, which reaches the model, the
- * chat transcript AND the durable effect ledger. A short-lived credential must not be written to
- * any of those. The rest of the line is the useful half ("Invalid data found...", "moov atom not
- * found") and is kept.
- */
-export function redactUrls(line: string): string {
-  return line.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]')
-}
+export { redactUrls }
 
 /**
  * Refuse anything over the agreed length, reading the duration from the container.
@@ -108,8 +101,30 @@ export function redactUrls(line: string): string {
  *
  * A container with no readable duration is allowed through: an unreadable header is the vendor's
  * problem to report, and refusing on absence would reject valid files.
+ *
+ * It also says whether the clip is HDR: a clip small enough to go to Gemini as it is still goes
+ * through {@link prepareVideoForAnalysis} when it is, or its colours reach the model washed out.
  */
-export async function assertVideoWithinDuration(input: string): Promise<number | null> {
+export async function probeForWatch(input: string): Promise<{ durationSeconds: number | null; hdr: HdrSource | null }> {
+  const probed = await probeWithinDuration(input)
+  return { durationSeconds: probed.durationSeconds, hdr: hdrSource(probed) }
+}
+
+/**
+ * Whether a clip is HDR, for a path that never probed before (a small social clip). It fails open:
+ * a probe that cannot run answers "no", so the clip keeps its old route and nothing new can refuse
+ * it (ENG-839).
+ */
+export async function isHdrVideo(input: string): Promise<boolean> {
+  try {
+    return hdrSource(await probeMedia(input)) !== null
+  } catch {
+    return false
+  }
+}
+
+/** The probe behind {@link probeForWatch}, kept whole for the transcode that follows it. */
+async function probeWithinDuration(input: string): Promise<ProbedMedia> {
   const probed = await probeMedia(input)
   if (probed.durationSeconds != null && probed.durationSeconds > MAX_VIDEO_SECONDS) {
     throw new WatchVideoError(
@@ -117,7 +132,7 @@ export async function assertVideoWithinDuration(input: string): Promise<number |
       `That video is ${Math.round(probed.durationSeconds / 60)} minutes long; the agent can watch up to ${MAX_VIDEO_SECONDS / 60} minutes.`,
     )
   }
-  return probed.durationSeconds
+  return probed
 }
 
 /**
@@ -125,20 +140,23 @@ export async function assertVideoWithinDuration(input: string): Promise<number |
  * analysis shape. Throws {@link WatchVideoError} so the executor maps every failure to a refund
  * and a sentence the operator can act on.
  */
-export async function prepareVideoForAnalysis(input: string): Promise<PreparedVideo> {
+export async function prepareVideoForAnalysis(input: string, known?: { hdr: HdrSource | null }): Promise<PreparedVideo> {
   const binary = ffmpegBinaryPath()
   if (!binary) throw new WatchVideoError('vendor_error', 'The video converter is not available on this server.')
 
-  const durationSeconds = await assertVideoWithinDuration(input)
-  const probed = { durationSeconds }
+  const probed = await probeWithinDuration(input)
+  // A clip routed here because it is HDR keeps that answer: a second read that came back empty
+  // must not shrink it without its tone map.
+  const hdr = known ? known.hdr : hdrSource(probed)
 
   const dir = await mkdtemp(join(tmpdir(), 'a47-watch-'))
   const outPath = join(dir, 'prepared.mp4')
   try {
-    await execFileAsync(binary, buildPrepareArgs({ input, outPath }), {
-      timeout: FFMPEG_TIMEOUT_MS,
-      maxBuffer: 8 * 1024 * 1024,
-    })
+    await withToneMapFallback(
+      hdr,
+      (toneMap) => execFileAsync(binary, buildPrepareArgs({ input, outPath, hdr: toneMap }), { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }),
+      'watch-video',
+    )
     const bytes = await readFile(outPath)
     if (bytes.length === 0) throw new WatchVideoError('vendor_error', 'The video converter produced an empty file.')
     return { bytes, durationSeconds: probed.durationSeconds }

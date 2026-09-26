@@ -31,7 +31,11 @@ vi.mock('@/lib/agent/watch-video', async (orig) => {
   }
 })
 const prepareMock = vi.fn()
-vi.mock('@/lib/agent/prepare-video', () => ({ prepareVideoForAnalysis: (...a: unknown[]) => prepareMock(...a) }))
+const hdrMock = vi.fn(async () => false)
+vi.mock('@/lib/agent/prepare-video', () => ({
+  prepareVideoForAnalysis: (...a: unknown[]) => prepareMock(...a),
+  isHdrVideo: (...a: unknown[]) => hdrMock(...(a as [])),
+}))
 // ENG-778 — never touch youtube.com from a unit test; "length unknown" keeps the old path.
 vi.mock('@/lib/ingest/youtube-metadata', () => ({ fetchYouTubeVideoInfo: async () => null }))
 vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
@@ -138,6 +142,16 @@ describe('TikTok: acquire, then watch as bytes', () => {
     expect(ctx.urls?.urls.find((u) => u.url === TIKTOK)?.state).toBe('reference_routed')
     // Temp dir gone.
     expect(await readdir(scratch)).toHaveLength(1) // only our own fixture file remains
+  })
+
+  it('a small HDR source goes through the shrink too, so its colours reach the model intact (ENG-839)', async () => {
+    acquireMock.mockResolvedValueOnce(await acquiredFile(2048))
+    hdrMock.mockResolvedValueOnce(true)
+    const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, client)
+    expect(res.success).toBe(true)
+    expect(prepareMock).toHaveBeenCalledTimes(1)
+    const [input] = bytesMock.mock.calls[0] as [{ bytes: Buffer }]
+    expect(input.bytes.length).toBe(512)
   })
 
   it('a large source goes through the ffmpeg shrink (dynamic import) before the model', async () => {
