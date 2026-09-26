@@ -120,6 +120,22 @@ describe('parseProbeOutput', () => {
     expect(probed.height).toBe(1920)
     expect(probed.hasAudio).toBe(true)
     expect(probed.rotationDegrees).toBeNull()
+    // "(tv, progressive)" is the scan order, not a colour.
+    expect(probed.colorTransfer).toBeNull()
+  })
+
+  it('reads the colour transfer that marks an iPhone HDR clip (ENG-838)', () => {
+    const line = (color: string) => `  Duration: 00:00:03.00, start: 0.000000, bitrate: 1201 kb/s
+  Stream #0:0[0x1]: Video: hevc (Main 10) (hvc1 / 0x31637668), ${color}, 1920x1080 [SAR 1:1 DAR 16:9], 1201 kb/s, 30 fps`
+    expect(parseProbeOutput(line('yuv420p10le(tv, bt2020nc/bt2020/arib-std-b67, progressive)')).colorTransfer).toBe('arib-std-b67')
+    expect(parseProbeOutput(line('yuv420p10le(tv, bt2020nc/bt2020/smpte2084)')).colorTransfer).toBe('smpte2084')
+    expect(parseProbeOutput(line('yuv420p(tv, bt709)')).colorTransfer).toBe('bt709')
+    expect(parseProbeOutput(line('yuv420p(tv, bt709, progressive)')).colorTransfer).toBe('bt709')
+    expect(parseProbeOutput(line('yuv420p')).colorTransfer).toBeNull()
+    // ffmpeg leaves the range out when the file does not state it.
+    expect(parseProbeOutput(line('yuv420p10le(bt2020nc/bt2020/arib-std-b67)'))).toMatchObject({ colorTransfer: 'arib-std-b67', colorRange: null })
+    expect(parseProbeOutput(line('yuv420p10le(pc, bt2020nc/bt2020/arib-std-b67)')).colorRange).toBe('pc')
+    expect(parseProbeOutput(line('yuv420p(tv, progressive)'))).toMatchObject({ colorTransfer: null, colorRange: 'tv' })
   })
 
   it('SWAPS the axes for a phone-portrait clip\'s rotation side-data', () => {

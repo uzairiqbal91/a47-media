@@ -189,6 +189,13 @@ export interface ProbedMedia {
   rotationDegrees: number | null
   /** Codec token from `Video: h264` / `Video: hevc`. Null when the banner has no video stream. */
   videoCodec: string | null
+  /**
+   * The video's transfer from `yuv420p10le(tv, bt2020nc/bt2020/arib-std-b67)`: `arib-std-b67` (HLG,
+   * an iPhone's HDR) or `smpte2084` (PQ) mean HDR. Null when the banner names none.
+   */
+  colorTransfer: string | null
+  /** `tv` (limited) or `pc` (full) when the banner says; most phone video is `tv`. */
+  colorRange: 'tv' | 'pc' | null
 }
 
 /**
@@ -231,6 +238,11 @@ export function parseProbeOutput(stderr: string): ProbedMedia {
   // "Video" stream too, marked `(attached pic)`: it is a picture, never the file's video (ENG-831).
   const videoLine = stderr.split('\n').find((line) => /Stream #\d+:\d+.*: Video:/.test(line) && !/\(attached pic\)/.test(line)) ?? ''
   const codec = /: Video:\s*([A-Za-z0-9]+)/.exec(videoLine)
+  // The pixel format's brackets: `yuv420p10le(tv, bt2020nc/bt2020/arib-std-b67, progressive)` names
+  // range and matrix/primaries/transfer; the range is left out when unspecified; `(tv, bt709)` names
+  // one for all; `(tv, progressive)` names only the range and scan order, never a colour.
+  const color = /,\s*[a-z0-9_]+\((?:(?:tv|pc),\s*)?(?!(?:tv|pc|progressive|top|bottom|tt|bb|tb|bt)\b)([\w-]+)(?:\/([\w-]+)\/([\w-]+))?/.exec(videoLine)
+  const range = /,\s*[a-z0-9_]+\((tv|pc)\b/.exec(videoLine)
   const size = /: Video:.*?,\s*(\d{2,5})x(\d{2,5})/.exec(videoLine)
   let width = size ? Number(size[1]) : null
   let height = size ? Number(size[2]) : null
@@ -254,6 +266,8 @@ export function parseProbeOutput(stderr: string): ProbedMedia {
     hasAudio: /Stream #\d+:\d+[^\n]*: Audio:/.test(stderr),
     rotationDegrees,
     videoCodec: codec ? codec[1].toLowerCase() : null,
+    colorTransfer: color ? (color[3] ?? color[1]).toLowerCase() : null,
+    colorRange: range ? (range[1] as 'tv' | 'pc') : null,
   }
 }
 

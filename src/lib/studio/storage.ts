@@ -276,6 +276,42 @@ export function sniffClip(head: Buffer): 'mp4' | 'webm' | 'wav' | 'mp3' | null {
   return audio === 'audio/wav' ? 'wav' : audio === 'audio/mpeg' ? 'mp3' : null
 }
 
+/** An HDR clip's transfer and range: HLG (an iPhone's HDR video) or PQ, limited or full range (ENG-838). */
+export interface HdrSource {
+  transfer: 'arib-std-b67' | 'smpte2084'
+  range: 'tv' | 'pc'
+}
+
+/** A straight conversion of HLG or PQ video to 8-bit looks washed out; this is the clip to tone-map. */
+export function hdrSource(probed: { colorTransfer: string | null; colorRange: 'tv' | 'pc' | null }): HdrSource | null {
+  const transfer = probed.colorTransfer
+  if (transfer !== 'arib-std-b67' && transfer !== 'smpte2084') return null
+  return { transfer, range: probed.colorRange ?? 'tv' }
+}
+
+/**
+ * Upright (ffmpeg applies a phone's rotation), at most 1280 px a side, even dimensions; an HDR clip is
+ * then tone-mapped to ordinary (BT.709) video. Mobius keeps ordinary brightness as it is and only
+ * rolls off highlights: measured on a synthetic HLG clip, colour saturation came back from 0.63 to
+ * 0.95 (the source pattern: 0.96), where Hable darkened the whole picture. BT.2020 is stated as the
+ * source's primaries and as the linear step's own, so a clip that tags only its transfer still maps.
+ * PQ with no brightness metadata is taken as mastered to 1000 nits (the tonemap default).
+ */
+export function clipVideoFilter(hdr: HdrSource | null): string {
+  const scale = "scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2"
+  if (!hdr) return scale
+  return [
+    scale,
+    `zscale=tin=${hdr.transfer}:pin=bt2020:min=bt2020nc:rin=${hdr.range}:t=linear:p=bt2020:npl=100`,
+    'format=gbrpf32le',
+    'zscale=p=bt709',
+    'tonemap=tonemap=mobius:desat=0',
+    // Dithered: float light down to 8 bits would otherwise band across skies and soft gradients.
+    'zscale=t=bt709:m=bt709:r=tv:d=error_diffusion',
+    'format=yuv420p',
+  ].join(',')
+}
+
 /**
  * Turn a clip into what Higgsfield's file store takes: H.264/AAC MP4 no larger than 1280 px on a
  * side, or 16-bit WAV. Whether it is video or sound comes from its streams (an M4A is an MP4 box,
@@ -300,22 +336,37 @@ export async function convertClip(
   const binary = ffmpegBinaryPath()
   if (!binary) throw new Error('ffmpeg binary is unavailable')
   const out = join(workDir, kind === 'video' ? 'clip.mp4' : 'clip.wav')
-  const encode =
+  const hdr = kind === 'video' ? hdrSource(probed) : null
+  const encode = (toneMap: HdrSource | null) =>
     kind === 'video'
       ? [
-          '-map', '0:v:0', '-map', '0:a:0?',
-          // Upright (ffmpeg applies a phone's rotation), at most 1280 px a side, even dimensions.
-          '-vf', "scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+          // `V`, not `v`: a cover picture is never the video the probe read.
+          '-map', '0:V:0', '-map', '0:a:0?',
+          '-vf', clipVideoFilter(toneMap),
           '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
           '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart',
         ]
       : ['-map', '0:a:0', '-vn', '-ac', '2', '-ar', '44100', '-c:a', 'pcm_s16le']
   // A second past the limit, so a clip with no stated length that runs long is caught, not cut.
   const input = ['-protocol_whitelist', 'file', ...(DEMUXER[opts.container] ? ['-f', DEMUXER[opts.container]] : []), '-i', source]
-  await execFileAsync(binary, ['-hide_banner', '-nostdin', '-y', ...input, '-t', String(CLIP_MAX_SECONDS + 1), ...encode, out], {
-    timeout: CLIP_CONVERT_TIMEOUT_MS,
-    maxBuffer: 8 * 1024 * 1024,
-  })
+  const run = (toneMap: HdrSource | null) =>
+    execFileAsync(binary, ['-hide_banner', '-nostdin', '-y', ...input, '-t', String(CLIP_MAX_SECONDS + 1), ...encode(toneMap), out], {
+      timeout: CLIP_CONVERT_TIMEOUT_MS,
+      maxBuffer: 8 * 1024 * 1024,
+    })
+  try {
+    await run(hdr)
+  } catch (err) {
+    // A timeout is not a filter failure: converting again would only double the wait past the route.
+    const failed = err as { killed?: boolean; signal?: string | null; stderr?: string }
+    if (!hdr || failed.killed || failed.signal) throw err
+    // The filters failed: the clip still converts the old way, washed out, rather than being refused.
+    console.warn('[studio] HDR tone mapping failed; converting without it', {
+      ...hdr,
+      ffmpeg: failed.stderr?.trim().split('\n').slice(-3).join(' | ') ?? String(err),
+    })
+    await run(null)
+  }
   const converted = await probeMedia(out)
   if (converted.durationSeconds === null || (kind === 'video' && !converted.videoCodec)) {
     throw new Error('the converted clip could not be read back')

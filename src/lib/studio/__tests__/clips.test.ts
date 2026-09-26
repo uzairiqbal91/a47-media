@@ -12,7 +12,7 @@ import { ffmpegBinaryPath, probeMedia } from '@/lib/clip-reel/compose-seventy-th
 import { randomBytes } from 'node:crypto'
 import sharp from 'sharp'
 import { ClipRefused, clipContentType, clipUploadType, incomingClipPath, isIncomingPicture, parseIncomingClipPath, clipAcceptTypes, pictureContentType, pictureUploadType } from '../clips'
-import { convertClip, REFERENCE_MAX_BYTES, saveIncomingReference, sniffClip, stripAudioTrack, sweepIncomingClips } from '../storage'
+import { clipVideoFilter, convertClip, REFERENCE_MAX_BYTES, saveIncomingReference, sniffClip, stripAudioTrack, sweepIncomingClips } from '../storage'
 
 const USER = '11111111-2222-3333-4444-555555555555'
 const OTHER = '99999999-8888-7777-6666-555555555555'
@@ -95,6 +95,58 @@ describe('convertClip (real ffmpeg)', () => {
     const bytes = await readFile(silent)
     expect(bytes.indexOf('moov')).toBeGreaterThan(-1)
     expect(bytes.indexOf('moov')).toBeLessThan(bytes.indexOf('mdat'))
+  }, 60_000)
+
+  /** Mean colour saturation and brightness of the frame at 0.5 s: washed out, or darkened, measured. */
+  async function look(video: string): Promise<{ saturation: number; luma: number }> {
+    const png = `${video}.png`
+    await run(ffmpeg!, ['-hide_banner', '-nostdin', '-y', '-ss', '0.5', '-i', video, '-frames:v', '1', '-vf', 'scale=320:180', png], { timeout: 30_000 })
+    const { data } = await sharp(png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    let saturation = 0
+    let luma = 0
+    for (let i = 0; i < data.length; i += 3) {
+      const max = Math.max(data[i], data[i + 1], data[i + 2])
+      saturation += max === 0 ? 0 : (max - Math.min(data[i], data[i + 1], data[i + 2])) / max
+      luma += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]
+    }
+    return { saturation: saturation / (data.length / 3), luma: luma / (data.length / 3) }
+  }
+  /** The pattern as an iPhone records it: HEVC 10-bit HLG, BT.2020; `primaries` as its file tags them. */
+  const iphoneHdr = (name: string, primaries = 'bt2020') =>
+    make(name, [
+      '-i', join(dir, 'pattern.mp4'),
+      '-vf', 'zscale=tin=bt709:pin=bt709:min=bt709:rin=tv:t=arib-std-b67:p=bt2020:m=bt2020nc:r=tv,format=yuv420p10le',
+      '-c:v', 'libx265', '-tag:v', 'hvc1', '-x265-params', `log-level=error:transfer=arib-std-b67:colormatrix=bt2020nc${primaries === 'bt2020' ? ':colorprim=bt2020' : ''}`,
+      ...(primaries === 'bt2020' ? ['-color_primaries', 'bt2020'] : []), '-color_trc', 'arib-std-b67', '-colorspace', 'bt2020nc',
+    ])
+
+  it.skipIf(!ffmpeg)('tone-maps an iPhone-style HDR clip (HEVC 10-bit HLG) instead of washing it out (ENG-838)', async () => {
+    await make('pattern.mp4', ['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30', '-t', '1.5', '-c:v', 'libx264', '-pix_fmt', 'yuv420p'])
+    const pattern = await look(join(dir, 'pattern.mp4'))
+    const hlg = await iphoneHdr('iphone-hdr.mov')
+    expect(await probeMedia(hlg)).toMatchObject({ colorTransfer: 'arib-std-b67', colorRange: 'tv' })
+    // What Studio did before: the same clip, straight to 8-bit.
+    const straight = await make('iphone-straight.mp4', ['-i', hlg, '-vf', clipVideoFilter(null), '-c:v', 'libx264', '-pix_fmt', 'yuv420p'])
+    expect((await look(straight)).saturation).toBeLessThan(0.75)
+    const clip = await convertClip(hlg, await mkdtemp(join(dir, 'h-')), opts('mp4'))
+    // Tone-mapped, not the fallback: only the tone-mapping chain labels the result BT.709.
+    expect((await probeMedia(clip.path)).colorTransfer).toBe('bt709')
+    const mapped = await look(clip.path)
+    expect(mapped.saturation).toBeGreaterThan(0.85)
+    // Neither darkened (as Hable did) nor blown out: within 15% of the pattern's brightness.
+    expect(Math.abs(mapped.luma - pattern.luma) / pattern.luma).toBeLessThan(0.15)
+
+    // A clip that tags only its transfer still maps, rather than failing into the washed-out fallback.
+    const bare = await iphoneHdr('iphone-bare.mov', 'unknown')
+    const bareClip = await convertClip(bare, await mkdtemp(join(dir, 'i-')), opts('mp4'))
+    expect((await probeMedia(bareClip.path)).colorTransfer).toBe('bt709')
+    expect((await look(bareClip.path)).saturation).toBeGreaterThan(0.85)
+  }, 90_000)
+
+  it.skipIf(!ffmpeg)('leaves an ordinary clip’s own colour label alone', async () => {
+    const sd = await make('webcam.mp4', ['-f', 'lavfi', '-i', 'testsrc=size=640x480:rate=30', '-t', '1.5', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-color_primaries', 'smpte170m', '-color_trc', 'smpte170m', '-colorspace', 'smpte170m'])
+    const clip = await convertClip(sd, await mkdtemp(join(dir, 'j-')), opts('mp4'))
+    expect((await probeMedia(clip.path)).colorTransfer).toBe('smpte170m')
   }, 60_000)
 
   it.skipIf(!ffmpeg)('turns a portrait MOV with sound into an upright H.264 MP4, measured', async () => {
