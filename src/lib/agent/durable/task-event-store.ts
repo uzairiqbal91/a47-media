@@ -1,5 +1,6 @@
 import { createServiceClient } from '@/lib/supabase/service'
 import { z } from 'zod'
+import { WIDEN_TOKENS } from '@/lib/ai/recency-window'
 
 import { agentMessageMetadataSchema } from './message-store'
 
@@ -100,6 +101,14 @@ export const agentTaskEventMetadataSchema = z.strictObject({
    * itself model-authored text arriving in a row the workspace can read.
    */
   offendingKeys: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
+  /**
+   * ENG-848 — `research_widen_ignored`: the server ignored a model's `widen_search`. Token and one
+   * flag only (whether the operator's words set the window) — no topic, no operator text.
+   */
+  widenSearchIgnored: z.strictObject({
+    requested: z.enum(WIDEN_TOKENS),
+    operatorSetWindow: z.boolean(),
+  }).optional(),
   /** 1-based, per tool, within the turn — how many blind retries the model actually burned. */
   attempt: z.number().int().min(1).max(100).optional(),
   /** The arguments were not valid JSON, so no field list exists to record. */

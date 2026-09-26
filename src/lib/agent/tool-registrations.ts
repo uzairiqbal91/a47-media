@@ -366,7 +366,12 @@ export function createAgentToolRegistry(
          */
         widen_search: z.enum(WIDEN_TOKENS)
           .optional()
-          .describe('Widen the date window for this search: week, month, year, or all (no limit). Use it only when the operator asks to look further back, or when a previous result said it found nothing in the window. It can only WIDEN — a value narrower than the operator\'s own request is ignored.'),
+          .describe('Widen the date window for this search: week, month, year, or all (no limit). Use it only when the operator asks to look further back, or when a previous result said it found nothing in the window. It can only WIDEN — a value narrower than the operator\'s own request is ignored. '
+            // ENG-848 — stated because it is enforced: a bound the model is not told is one it
+            // discovers by being silently overruled.
+            + 'The server also ignores it unless the operator\'s own message asks for older or background '
+            + 'coverage, or an earlier search this turn came back thin — and it never lifts a date window '
+            + 'the operator\'s own words set ("latest", "this week").'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       // ENG-568 — the research itself is 1 credit, but a pasted video in `source_urls` is watched

@@ -44,6 +44,7 @@ import {
   recordRecencyWidening,
   type RecencyWindowReport,
 } from '@/lib/agent/recency-window-fields'
+import { guardTurnWidenSearch, recordIgnoredWiden, recordResearchThinness } from '@/lib/agent/widen-guard'
 import {
   markTurnUrl,
   recordEffectiveWindow,
@@ -1581,8 +1582,18 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       const detection = turnRecencyDetection(turnState.recency)
       const researchPosture = effectiveResearchPosture(detection, resolvedPosture)
       const requestedWindowDays = resolveWindowDays(detection, researchPosture)
+      // ENG-848 — the model only PROPOSES `widen_search`; the server decides from the turn's own
+      // record (did the operator ask for older coverage, did an earlier search come back thin). The
+      // same guard runs in the inline producer. Every ignored widen is recorded, so it can be counted.
+      const widenGuard = guardTurnWidenSearch(input.widenSearch, turnState.recency)
+      await recordIgnoredWiden(widenGuard.ignored, {
+        taskId: input.context.task.id,
+        workspaceId: input.context.workspaceId,
+        toolCallId: input.context.command.toolCallId,
+        timeWordsPresent: turnState.recency.timeWordsPresent,
+      })
       // R4 — the SAME clamp the inline producer uses: `max(server, widenToken)`.
-      const effectiveWindowDays = clampWindowDays(requestedWindowDays, input.widenSearch)
+      const effectiveWindowDays = clampWindowDays(requestedWindowDays, widenGuard.widen)
       const now = new Date()
       const result = await researchTopicToArticle({
         topic: input.topic,
@@ -1625,6 +1636,11 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           actorUserId: input.context.actorUserId,
         },
       })
+      // ENG-848 — a thin result is what lets a LATER call this turn widen. Saved with the turn state
+      // on both branches below.
+      recordResearchThinness(turnState.recency, result.ok
+        ? { ok: true, recency: result.article.recency, sourceQuality: result.article.source_quality }
+        : { ok: false, reason: result.reason })
       if (!result.ok) {
         // ENG-714 — only a failure ABOUT the link marks it refused (the inline rule). An outage or a
         // no-survivors verdict is not a fact about the operator's link and used to be recorded as

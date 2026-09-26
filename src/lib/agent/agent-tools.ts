@@ -64,6 +64,7 @@ import { researchTopicToArticle, extractUrls, canonicalizePastedUrl } from '@/li
 import {
   NEWS_DEFAULT_WINDOW_DAYS,
   WIDEN_TOKEN_DAYS,
+  asksForOlderCoverage,
   clampWindowDays,
   detectRecency,
   effectiveResearchPosture,
@@ -81,6 +82,7 @@ import { deriveMediaContentClass, type ContentClass } from '@/lib/content/conten
 import { lengthOverrideFields } from './length-override-notice'
 import { recencyWindowFields, recordRecencyWidening } from './recency-window-fields'
 import { recordSourceQualityDrops, sourceQualityFields } from './source-quality-fields'
+import { guardTurnWidenSearch, recordIgnoredWiden, recordResearchThinness } from './widen-guard'
 import {
   articleIdRescueFields,
   unsourcedArticleGuidance,
@@ -522,6 +524,17 @@ export interface TurnRecencyState {
    * means unbounded. Only ever widened — see {@link recordEffectiveWindow}.
    */
   effectiveDays?: number | null
+  /**
+   * ENG-848 — did the operator's own message ask for older/background coverage? FIXED at turn start,
+   * like the time words. Optional because turn states persisted before it existed must still load
+   * (the store re-derives it from the stamped message). Read by the `widen_search` guard.
+   */
+  olderCoverageAsked?: boolean
+  /**
+   * ENG-848 — has a research call THIS turn come back thin (nothing found, or a thin set)? Only ever
+   * set. It is what lets a follow-up call's `widen_search` through — see `widen-guard.ts`.
+   */
+  thinSearchSeen?: boolean
 }
 
 /**
@@ -543,6 +556,7 @@ export function createTurnRecencyState(
     requestedDays: detection.requestedDays,
     matchedPhrase: detection.matchedPhrase,
     timezone: resolveTimezone(timezone),
+    olderCoverageAsked: asksForOlderCoverage(userMessage ?? ''),
   }
 }
 
@@ -1280,7 +1294,15 @@ async function executeResearchTopic(
   const widenToken = typeof args.widen_search === 'string' && args.widen_search in WIDEN_TOKEN_DAYS
     ? args.widen_search as WidenToken
     : undefined
-  const effectiveWindowDays = clampWindowDays(requestedWindowDays, widenToken)
+  // ENG-848 — the same server-side guard the durable producer runs: the model only proposes a widen.
+  const widenGuard = guardTurnWidenSearch(widenToken, recencyState)
+  await recordIgnoredWiden(widenGuard.ignored, {
+    taskId: context?.agentTaskId,
+    workspaceId,
+    toolCallId: context?.toolCallId,
+    timeWordsPresent: recencyState?.timeWordsPresent === true,
+  })
+  const effectiveWindowDays = clampWindowDays(requestedWindowDays, widenGuard.widen)
   const now = new Date()
   const result = await researchTopicToArticle({
     topic,
@@ -1323,6 +1345,10 @@ async function executeResearchTopic(
     // ENG-843 — a pinned X thread's Apify run, recorded on the workspace ledger.
     costSink: { service: serviceClient, workspaceId, actorUserId: userId },
   })
+  // ENG-848 — a thin result is what lets a LATER call this turn widen (durable twin: `content.ts`).
+  recordResearchThinness(recencyState, result.ok
+    ? { ok: true, recency: result.article.recency, sourceQuality: result.article.source_quality }
+    : { ok: false, reason: result.reason })
   if (!result.ok) {
     // ENG-176 U6 — a pinned read that failed leaves its URL REFUSED for the whole turn, so no
     // drafting tool can run afterwards. Recorded from THIS call's server-side result; the model

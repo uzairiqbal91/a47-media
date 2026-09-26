@@ -29,10 +29,21 @@ vi.mock('@/lib/agent/durable/research-call-ledger', () => ({
   claimResearchCall: vi.fn(async () => ({ allowed: true, retryAfterSec: 0 })),
 }))
 
-const dbState: { turnState: Record<string, unknown> | undefined; saved: Record<string, unknown> | null } = {
+const dbState: {
+  turnState: Record<string, unknown> | undefined
+  saved: Record<string, unknown> | null
+  turnInputMessage?: string
+} = {
   turnState: undefined,
   saved: null,
 }
+
+// ENG-848 — the ignored-widen record goes through the event store; observed, never written.
+const appendTaskEventMock = vi.hoisted(() => vi.fn(async () => undefined))
+vi.mock('@/lib/agent/durable/task-event-store', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/agent/durable/task-event-store')>()),
+  appendTaskEvent: appendTaskEventMock,
+}))
 
 function fakeClient(): SupabaseClient {
   return {
@@ -42,7 +53,10 @@ function fakeClient(): SupabaseClient {
         select: () => ({
           eq: () => ({
             eq: () => ({
-              single: async () => ({ data: { input: { turnState: dbState.turnState } }, error: null }),
+              single: async () => ({
+                data: { input: { turnState: dbState.turnState, ...(dbState.turnInputMessage ? { message: dbState.turnInputMessage } : {}) } },
+                error: null,
+              }),
             }),
           }),
         }),
@@ -130,6 +144,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   dbState.turnState = undefined
   dbState.saved = null
+  dbState.turnInputMessage = undefined
 })
 
 /** ENG-335 — every successful research result now carries the window it searched under. */
@@ -265,15 +280,56 @@ describe('ENG-335 U7 — the recency window in the durable producer', () => {
     }))
   })
 
-  it('AE6 — the SAME clamp: widen_search month over a 48-hour window gives 30 days', async () => {
+  it('ENG-848 — a FIRST-call widen_search the operator never asked for is ignored, and recorded', async () => {
     researchTopicMock.mockResolvedValue(okResult())
     seedTurnState('the latest on the malaysia DAP convention')
+
+    await research([], { widenSearch: 'all' })
+
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
+      recency: expect.objectContaining({ requestedDays: 2, effectiveDays: 2 }),
+    }))
+    expect(appendTaskEventMock).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: 'research_widen_ignored',
+      toolCallId: 'toolu_01',
+      metadata: expect.objectContaining({ widenSearchIgnored: { requested: 'all', operatorSetWindow: true } }),
+    }))
+  })
+
+  it('AE6 — the SAME clamp: widen_search month over a 48-hour window gives 30 days when the operator asked for history', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState('the latest on the malaysia DAP convention and its history')
 
     await research([], { widenSearch: 'month' })
 
     expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
       recency: expect.objectContaining({ requestedDays: 2, effectiveDays: 30 }),
     }))
+    expect(appendTaskEventMock).not.toHaveBeenCalledWith(expect.objectContaining({ eventType: 'research_widen_ignored' }))
+  })
+
+  it('ENG-848 — a thin first search is saved on the turn, and lets the follow-up widen (no operator window)', async () => {
+    seedTurnState('write a piece on the malaysia DAP convention')
+    researchTopicMock.mockResolvedValueOnce({ ok: false, reason: 'no_survivors', error: 'nothing verified', status: 422 })
+    await expect(research([], { widenSearch: 'month' })).rejects.toThrow('nothing verified')
+    expect(researchTopicMock.mock.calls[0][0]).toMatchObject({ recency: { effectiveDays: 7 } })
+    // Persisted through the STRICT turn-state schema — an undeclared key would have failed the save.
+    expect(dbState.saved).toMatchObject({ recency: { thinSearchSeen: true, olderCoverageAsked: false } })
+
+    researchTopicMock.mockResolvedValueOnce(okResult())
+    await research([], { widenSearch: 'month' })
+    expect(researchTopicMock.mock.calls[1][0]).toMatchObject({ recency: { requestedDays: 7, effectiveDays: 30 } })
+  })
+
+  it('ENG-848 — a turn state saved before the guard existed re-derives olderCoverageAsked from the message', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState('give me the background on the malaysia DAP convention')
+    delete (dbState.turnState!.recency as Record<string, unknown>).olderCoverageAsked
+    dbState.turnInputMessage = 'give me the background on the malaysia DAP convention'
+
+    await research([], { widenSearch: 'year' })
+
+    expect(researchTopicMock.mock.calls[0][0]).toMatchObject({ recency: { effectiveDays: 365 } })
   })
 
   it('AE7 — time words force news mode over the WORKSPACE-approved evergreen posture', async () => {

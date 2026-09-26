@@ -107,6 +107,65 @@ export function clampWindowDays(serverDays: WindowDays, widen?: WidenToken | nul
 }
 
 /**
+ * ENG-848 — does the operator's OWN message ask for older or background coverage?
+ *
+ * Read from the raw message at turn start, like the time words, because by the time a tool argument
+ * exists the model has rewritten the ask. Deliberately generous: a false positive only restores the
+ * pre-guard behaviour (the model's `widen_search` is honoured), while a false negative costs a
+ * legitimate "give me the history of X" its older sources.
+ *
+ * Two things it deliberately does NOT read, both found in the ENG-848 chat replay:
+ *   - QUOTED text. "I want this opening hook: 'If I could go back…'" is the operator's copy, not an
+ *     instruction about the search, and it let an unrequested widen through.
+ *   - a bare "go back" / "look back" — ordinary words in a brief. "further back" is the ask.
+ */
+const OLDER_COVERAGE_PATTERN = new RegExp(
+  [
+    'background', 'back-?story', 'history', 'historical', 'timeline', 'origins?',
+    'how (?:it|this|they) (?:all )?(?:started|began)', 'older', 'earlier (?:coverage|reporting|stories|articles)',
+    'archives?', '(?:further|farther) back', 'all[- ]time',
+    'over the (?:past|last) (?:few |several |\\d+ )?(?:years|decades?)', 'past (?:few |several )?years',
+    'decades?', 'widen', 'wider (?:search|window)', 'any date', 'no date limit', 'not just (?:the )?latest',
+  ].map((phrase) => `\\b${phrase}\\b`).join('|'),
+  'i',
+)
+
+/** Straight and curly double quotes, and single quotes that open after a space or colon. */
+const QUOTED_SPAN = /"[^"]*"|“[^”]*”|‘[^’]*’|(?<=^|[\s:(])'[^']*'(?=$|[\s.,;:!?)])/g
+
+export function asksForOlderCoverage(message: string): boolean {
+  return OLDER_COVERAGE_PATTERN.test((message ?? '').replace(QUOTED_SPAN, ' '))
+}
+
+/**
+ * ENG-848 — the SERVER decides whether a model's `widen_search` is honoured; the model only proposes.
+ *
+ * GPT-6 Sol sent `widen_search: "all"` (or "month") on EVERY first research call in the chat replay,
+ * unasked — and the prompt rule against it changed nothing. Honoured as-is, that lifts the window the
+ * operator's words set ("latest", "this week") or the default news window, and pulls old stories.
+ *
+ * The rule, one copy for both producers:
+ *   - the operator's own message asked for older/background coverage → honour it;
+ *   - the operator set NO window, and an earlier search THIS turn came back thin → honour it (the
+ *     documented ENG-335 follow-up: "a result found nothing, look further back");
+ *   - otherwise → ignore it. In particular a window the operator's words set is never lifted by the
+ *     model: when that window is empty the research ladder already widens by itself and says so in
+ *     the recency report, which is the only widening the operator did not ask for.
+ */
+export function guardWidenSearch(input: {
+  widen: WidenToken | null | undefined
+  olderCoverageAsked: boolean
+  operatorSetWindow: boolean
+  earlierSearchThin: boolean
+}): { widen: WidenToken | undefined; ignored: WidenToken | null } {
+  const widen = input.widen && input.widen in WIDEN_TOKEN_DAYS ? input.widen : undefined
+  if (!widen) return { widen: undefined, ignored: null }
+  if (input.olderCoverageAsked) return { widen, ignored: null }
+  if (!input.operatorSetWindow && input.earlierSearchThin) return { widen, ignored: null }
+  return { widen: undefined, ignored: widen }
+}
+
+/**
  * R5 — the next rung strictly wider than `current`, or `undefined` when the ladder is exhausted
  * (i.e. `current` is already unbounded). Returning `undefined` rather than `null` matters: `null` IS
  * a rung here, so "no further step" needs a value the ladder itself never holds.
