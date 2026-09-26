@@ -5,6 +5,7 @@ import {
   GEMINI_FLASH_LATEST_MODEL,
   parseAIResponse,
 } from '@/lib/ai/openrouter'
+import { readRenderPrep, writeRenderPrep } from '@/lib/ai/render-prep-cache'
 
 /**
  * Say what a STYLE reference looks like, so the model stops having to guess what to take from it.
@@ -94,6 +95,17 @@ Every object you name goes in excluded_subjects INSTEAD. That list is where obje
 - Describe what is there. Do not evaluate, praise, or suggest.`
 
 /**
+ * ENG-848 (A4) — the version a STORED description is filed under: the model and a hash of exactly
+ * what it was asked (prompt and token budget). Changing either is a clean miss, never a stale hit.
+ */
+const DESCRIPTION_CACHE_VERSION = `${GEMINI_FLASH_LATEST_MODEL}#${createHash('sha256')
+  .update(`${DESCRIPTION_PROMPT}\n${DESCRIPTION_MAX_TOKENS}`)
+  .digest('hex')
+  .slice(0, 16)}`
+/** A stored description older than this is described again (the `latest` model alias moves). */
+const DESCRIPTION_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60_000
+
+/**
  * Descriptions are memoized by content hash, and in-flight lookups are shared.
  *
  * A carousel renders its slides concurrently and every slide carries the SAME style reference, so
@@ -146,6 +158,36 @@ export function formatStyleReferenceDescription(d: StyleReferenceDescription): s
 }
 
 /**
+ * The describer's reply (or a stored one, in the same field names) as a description — or a THROW
+ * when it is not one this code accepts. One function for both, so a stored answer can never pass a
+ * check a fresh one would fail.
+ */
+function acceptDescription(parsed: Record<string, unknown>): StyleReferenceDescription {
+  const description: StyleReferenceDescription = {
+    summary: '',
+    palette: listOf(parsed.palette, 6, 32),
+    typography: textOf(parsed.typography),
+    composition: textOf(parsed.composition),
+    treatment: textOf(parsed.treatment),
+    excludedSubjects: listOf(parsed.excluded_subjects, 12, 80),
+  }
+  // A read that named none of the four style axes is not a reference with no style — it is a read
+  // that did not work. Treat it as a failure so it is retried and reported, not silently accepted
+  // as "this image has nothing to say", which would look identical downstream.
+  const hasStyleProse = Boolean(
+    description.typography || description.composition || description.treatment,
+  )
+  const described = description.palette.length > 0 || hasStyleProse
+  if (!described) throw new Error('style description returned no usable axis')
+  // Palette-only with nothing to exclude is the truncated-JSON shape from the live ENG-527
+  // review, not a reference with no subjects. An abstract field still has composition/treatment.
+  if (!hasStyleProse && description.excludedSubjects.length === 0) {
+    throw new Error('style description returned palette only with no excluded subjects')
+  }
+  return { ...description, summary: formatStyleReferenceDescription(description) }
+}
+
+/**
  * Fails OPEN and says so.
  *
  * A vision outage must not stop a render: the image still travels, still masked, and the prompt
@@ -165,6 +207,18 @@ export async function describeStyleReference(
   // Returning `{descriptionFailed}` from in here would resolve the promise, leave it in the cache,
   // and let one transient vision outage disable description for the rest of the process.
   const pending = (async (): Promise<StyleReferenceDescription> => {
+    // ENG-848 (A4) — the same bytes were described on an earlier render: take that answer. It passes
+    // the same acceptance checks a fresh answer does; anything else is described afresh.
+    const stored = await readRenderPrep('style_description', key, DESCRIPTION_CACHE_VERSION, {
+      maxAgeMs: DESCRIPTION_CACHE_MAX_AGE_MS,
+    })
+    if (stored && typeof stored === 'object') {
+      try {
+        return acceptDescription(stored as Record<string, unknown>)
+      } catch {
+        // A stored row this code would not accept is ignored, not trusted.
+      }
+    }
     const completion = await callOpenRouterVisionWithFinishReason(
       DESCRIPTION_PROMPT,
       [{ base64: bytes.toString('base64'), mimeType }],
@@ -182,28 +236,17 @@ export async function describeStyleReference(
       throw new Error('style description truncated (finish_reason=length)')
     }
     const parsed = parseAIResponse(completion.content) as Record<string, unknown> | null
-    const description: StyleReferenceDescription = {
-      summary: '',
-      palette: listOf(parsed?.palette, 6, 32),
-      typography: textOf(parsed?.typography),
-      composition: textOf(parsed?.composition),
-      treatment: textOf(parsed?.treatment),
-      excludedSubjects: listOf(parsed?.excluded_subjects, 12, 80),
-    }
-    // A read that named none of the four style axes is not a reference with no style — it is a read
-    // that did not work. Treat it as a failure so it is retried and reported, not silently accepted
-    // as "this image has nothing to say", which would look identical downstream.
-    const hasStyleProse = Boolean(
-      description.typography || description.composition || description.treatment,
-    )
-    const described = description.palette.length > 0 || hasStyleProse
-    if (!described) throw new Error('style description returned no usable axis')
-    // Palette-only with nothing to exclude is the truncated-JSON shape from the live ENG-527
-    // review, not a reference with no subjects. An abstract field still has composition/treatment.
-    if (!hasStyleProse && description.excludedSubjects.length === 0) {
-      throw new Error('style description returned palette only with no excluded subjects')
-    }
-    return { ...description, summary: formatStyleReferenceDescription(description) }
+    const accepted = acceptDescription(parsed ?? {})
+    // ENG-848 (A4) — only an ACCEPTED answer is stored, in the reply's own field names, so the
+    // next render reads it back through the same checks.
+    writeRenderPrep('style_description', key, DESCRIPTION_CACHE_VERSION, {
+      palette: accepted.palette,
+      typography: accepted.typography,
+      composition: accepted.composition,
+      treatment: accepted.treatment,
+      excluded_subjects: accepted.excludedSubjects,
+    })
+    return accepted
   })()
 
   // Cache the PROMISE so concurrent slides share one call, but do not cache a failure — a transient

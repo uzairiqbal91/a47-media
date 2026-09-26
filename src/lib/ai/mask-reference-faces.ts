@@ -6,6 +6,7 @@ import {
   GEMINI_FLASH_LATEST_MODEL,
   parseAIResponse,
 } from '@/lib/ai/openrouter'
+import { readRenderPrep, writeRenderPrep } from '@/lib/ai/render-prep-cache'
 
 /**
  * Destroy every human likeness in a STYLE/LAYOUT reference before it reaches an image model.
@@ -74,6 +75,18 @@ Rules:
 - If there are no human faces, return {"faces":[]}.`
 
 /**
+ * ENG-848 (A4) — the version STORED face boxes are filed under: the model and a hash of the prompt
+ * and token budget it was asked with. Changing either is a clean miss.
+ */
+const DETECTION_MAX_TOKENS = 1024
+const DETECTION_CACHE_VERSION = `${GEMINI_FLASH_LATEST_MODEL}#${createHash('sha256')
+  .update(`${DETECTION_PROMPT}\n${DETECTION_MAX_TOKENS}`)
+  .digest('hex')
+  .slice(0, 16)}`
+/** Stored boxes older than this are detected again (the `latest` model alias moves). */
+const DETECTION_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60_000
+
+/**
  * Detections are memoized by content hash, and in-flight lookups are shared.
  *
  * A carousel renders its slides concurrently and every slide carries the SAME style reference, so
@@ -105,6 +118,14 @@ export async function detectReferenceFaces(
   if (cached) return cached
 
   const pending = (async () => {
+    // ENG-848 (A4) — the same bytes were scanned on an earlier render: take those boxes. Only a
+    // FINISHED, readable detection is ever stored (below), so a stored "no faces" is a real answer,
+    // never a failed scan; the mosaic is still drawn from these bytes by `maskReferenceFaces`.
+    const stored = await readRenderPrep('face_boxes', key, DETECTION_CACHE_VERSION, {
+      maxAgeMs: DETECTION_CACHE_MAX_AGE_MS,
+    })
+    const storedFaces = (stored as { faces?: unknown } | undefined)?.faces
+    if (Array.isArray(storedFaces)) return storedFaces.filter(isUsableBox)
     const completion = await callOpenRouterVisionWithFinishReason(
       DETECTION_PROMPT,
       [{ base64: bytes.toString('base64'), mimeType }],
@@ -112,7 +133,7 @@ export async function detectReferenceFaces(
       {
         model: GEMINI_FLASH_LATEST_MODEL,
         temperature: 0,
-        maxTokens: 1024,
+        maxTokens: DETECTION_MAX_TOKENS,
         timeout: DETECTION_TIMEOUT_MS,
       },
     )
@@ -126,7 +147,9 @@ export async function detectReferenceFaces(
     if (!parsed || !Array.isArray(parsed.faces)) {
       throw new Error('face detection reply was unreadable')
     }
-    return parsed.faces.filter(isUsableBox)
+    const boxes = parsed.faces.filter(isUsableBox)
+    writeRenderPrep('face_boxes', key, DETECTION_CACHE_VERSION, { faces: boxes })
+    return boxes
   })()
 
   // Cache the PROMISE so concurrent slides share one call, but do not cache a failure — a transient

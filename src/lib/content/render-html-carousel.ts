@@ -1293,7 +1293,10 @@ export async function loadHtmlCarouselContext(
   // leaving it unobserved.
   const sourcePhotosStartedAt = Date.now()
   let sourcePhotosEndedAt: number | undefined
-  const earlySourceImages = resolveSourceImageUrls(normalizeSources(news.sources), storedSlides.length)
+  // ENG-848 (A1) — and a page the pipeline already resolved while it wrote the angles is read back.
+  const earlySourceImages = resolveSourceImageUrls(normalizeSources(news.sources), storedSlides.length, {
+    reusePrefetched: options.assetResolution !== 'stored_only',
+  })
     .finally(() => { sourcePhotosEndedAt = Date.now() })
   earlySourceImages.catch(() => {})
   // The operator's chat attachment has to reach the SAME two levers here that it reaches on the

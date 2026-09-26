@@ -202,7 +202,8 @@ describe('loadHtmlCarouselContext — references are prepared while the photo se
     // The brand has not loaded, and the source photos are already resolving — for the article's
     // sources and the deck's slide count, exactly what the photo search asked for before.
     await vi.waitFor(() => expect(mocks.resolveSourceImageUrls).toHaveBeenCalledTimes(1))
-    expect(mocks.resolveSourceImageUrls).toHaveBeenCalledWith([], 4)
+    // …and it reads back what the pipeline prefetched while it wrote the angles (ENG-848 A1).
+    expect(mocks.resolveSourceImageUrls).toHaveBeenCalledWith([], 4, { reusePrefetched: true })
     expect(mocks.matchCarouselImages).not.toHaveBeenCalled()
     brand.resolve(brandValue)
     const context = await loading
