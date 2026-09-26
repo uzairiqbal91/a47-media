@@ -19,6 +19,8 @@ import {
   motionSecondsLimit,
   motionClipRefusal,
   klingPerSecond,
+  outputMustBeSilent,
+  KLING_VIDEO_REFERENCE_ENDPOINT,
 } from '../models'
 
 const noInputs = { startUrl: null, endUrl: null, referenceUrls: [], referenceVideoUrls: [], referenceAudioUrls: [], sourceUrl: null, sourceTask: null }
@@ -340,5 +342,26 @@ describe('Kling prices after the discount (1 October 2026)', () => {
     expect(previewUsd(KLING_30_MOTION, defaultOptions(KLING_30_MOTION), inputs, { referenceVideos: 1, referenceVideoSeconds: 5 })).toBe(0.63)
     expect(previewUsd(KLING_30, defaultOptions(KLING_30), [])).toBe(0.63)
     vi.setSystemTime(new Date('2026-09-26T12:00:00Z'))
+  })
+})
+
+describe('a Kling video reference with Sound off (ENG-838)', () => {
+  it('is saved silent; with Sound on it keeps the clip’s own sound; nothing else is touched', () => {
+    const clip = [{ role: 'reference' as const, kind: 'video' as const }]
+    expect(outputMustBeSilent(KLING_30, { sound: 'off' }, clip)).toBe(true)
+    expect(outputMustBeSilent(KLING_30, { sound: 'on' }, clip)).toBe(false)
+    // Kling 3.0 without a clip already makes no sound with Sound off; nothing to strip.
+    expect(outputMustBeSilent(KLING_30, { sound: 'off' }, [{ role: 'reference', kind: 'image' }])).toBe(false)
+    expect(outputMustBeSilent(KLING_30, { sound: 'off' }, [{ role: 'start', kind: 'image' }])).toBe(false)
+    // Only models whose clip keeps its own sound.
+    expect(outputMustBeSilent(SEEDANCE_25, { generate_audio: false, sound: 'off' }, clip)).toBe(false)
+    expect(outputMustBeSilent(null, { sound: 'off' }, clip)).toBe(false)
+  })
+
+  it('still sends Kling no sound setting with a clip: the choice is applied when the video is saved', () => {
+    const clip = { startUrl: null, endUrl: null, referenceUrls: [], referenceVideoUrls: ['https://x/1.mp4'], referenceAudioUrls: [], sourceUrl: null, sourceTask: null }
+    const r = buildSubmission(KLING_30, 'the next shot', { ...defaultOptions(KLING_30), sound: 'off' }, clip)
+    expect(r.submission?.endpoint).toBe(KLING_VIDEO_REFERENCE_ENDPOINT)
+    expect(r.submission?.body).not.toHaveProperty('sound')
   })
 })

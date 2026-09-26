@@ -121,17 +121,33 @@ async function imageThumbnail(bytes: Buffer): Promise<Buffer> {
 /** Copy one Higgsfield output into the bucket, with a thumbnail and measured facts. */
 export async function saveRemoteOutput(
   client: Service,
-  args: { url: string; jobId: string; userId: string; kind: StudioKind; index: number },
+  args: {
+    url: string
+    jobId: string
+    userId: string
+    kind: StudioKind
+    index: number
+    /** Save the video without its sound track (Kling video reference with Sound off, ENG-838). */
+    silent?: boolean
+  },
 ): Promise<SavedFile> {
   await assertUrlSafeToFetch(args.url)
   const workDir = await mkdtemp(join(tmpdir(), `studio-${args.jobId.slice(0, 8)}-`))
   try {
-    const dest = join(workDir, 'output.bin')
+    let dest = join(workDir, 'output.bin')
     const downloaded = await fetchBounded(args.url, MAX_OUTPUT_BYTES, 180_000)
     await writeFile(dest, downloaded.bytes)
 
-    const bytes = downloaded.bytes
-    const mimeType = guessMime(args.url, downloaded.contentType, args.kind)
+    let bytes = downloaded.bytes
+    let mimeType = guessMime(args.url, downloaded.contentType, args.kind)
+    if (args.silent && args.kind === 'video' && (await probeMedia(dest)).hasAudio) {
+      // A failure throws: the copy is retried rather than saved with the sound the person turned off.
+      const silentPath = join(workDir, 'silent.mp4')
+      await stripAudioTrack(dest, silentPath)
+      bytes = await readFile(silentPath)
+      dest = silentPath
+      mimeType = 'video/mp4'
+    }
     const ext = EXT_BY_MIME[mimeType] ?? (args.kind === 'video' ? 'mp4' : 'png')
     const base = `generated/${args.userId}/${args.jobId}/${args.index}`
     const storagePath = `${base}.${ext}`
@@ -224,6 +240,23 @@ const CLIP_FORMATS = 'MP4, MOV, WebM, MP3, WAV or M4A'
 const CLIP_HEAD_TIMEOUT_MS = 20_000
 const CLIP_DOWNLOAD_TIMEOUT_MS = 60_000
 const CLIP_CONVERT_TIMEOUT_MS = 100_000
+/** A stream copy of a result of 15 s or less takes a second or two; kept well inside the route's 300 s. */
+const STRIP_AUDIO_TIMEOUT_MS = 45_000
+
+/**
+ * Copy a video without its sound track: the picture is copied as it is, not re-encoded (ENG-838).
+ * Kling's video reference keeps the reference clip's own sound; this is how Sound off is honoured.
+ */
+export async function stripAudioTrack(input: string, output: string): Promise<void> {
+  const binary = ffmpegBinaryPath()
+  if (!binary) throw new Error('ffmpeg binary is unavailable')
+  // Fast start, like every other MP4 Studio writes: players need the index before the first frame.
+  await execFileAsync(binary, ['-hide_banner', '-nostdin', '-y', '-i', input, '-map', '0:v', '-c', 'copy', '-an', '-movflags', '+faststart', '-f', 'mp4', output], {
+    timeout: STRIP_AUDIO_TIMEOUT_MS,
+    maxBuffer: 4 * 1024 * 1024,
+  })
+}
+
 /** The demuxer ffmpeg must use, from the sniffed container, so the sniff decides which parser runs. */
 const DEMUXER: Record<string, string> = { mp4: 'mov', webm: 'matroska', wav: 'wav', mp3: 'mp3' }
 

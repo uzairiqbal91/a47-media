@@ -3,14 +3,14 @@
  * conversion (ffmpeg) into what Higgsfield's file store takes: MP4 video, WAV sound.
  */
 import { execFile } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { ffmpegBinaryPath } from '@/lib/clip-reel/compose-seventy-thirty'
+import { ffmpegBinaryPath, probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
 import { clipContentType, clipUploadType, incomingClipPath, parseIncomingClipPath, clipAcceptTypes } from '../clips'
-import { convertClip, sniffClip, sweepIncomingClips } from '../storage'
+import { convertClip, sniffClip, stripAudioTrack, sweepIncomingClips } from '../storage'
 
 const USER = '11111111-2222-3333-4444-555555555555'
 const OTHER = '99999999-8888-7777-6666-555555555555'
@@ -80,6 +80,20 @@ describe('convertClip (real ffmpeg)', () => {
     return out
   }
   const opts = (container: string) => ({ container, bytes: 1_000_000 })
+
+  it.skipIf(!ffmpeg)('saves a video without its sound track, the picture copied as it is (Sound off, ENG-838)', async () => {
+    const withSound = await make('kling.mp4', ['-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=24', '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac'])
+    expect((await probeMedia(withSound)).hasAudio).toBe(true)
+    const silent = join(dir, 'kling-silent.mp4')
+    await stripAudioTrack(withSound, silent)
+    const probed = await probeMedia(silent)
+    expect(probed).toMatchObject({ hasAudio: false, width: 640, height: 360 })
+    expect(probed.durationSeconds).toBeGreaterThan(1.8)
+    // Fast start: the index comes before the picture data, so a player can begin at once.
+    const bytes = await readFile(silent)
+    expect(bytes.indexOf('moov')).toBeGreaterThan(-1)
+    expect(bytes.indexOf('moov')).toBeLessThan(bytes.indexOf('mdat'))
+  }, 60_000)
 
   it.skipIf(!ffmpeg)('turns a portrait MOV with sound into an upright H.264 MP4, measured', async () => {
     const mov = await make('phone.mov', ['-f', 'lavfi', '-i', 'testsrc=size=1080x1920:rate=30', '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '2', '-c:v', 'mpeg4', '-c:a', 'aac'])

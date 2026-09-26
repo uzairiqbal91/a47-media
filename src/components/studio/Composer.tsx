@@ -864,7 +864,7 @@ export function Composer({
             <div className={cn('text-[11px]', ui.faint)}>
               {model.id === KLING_30.id ? 'References use Kling O3: up' : 'Up'} to {model.supports.references} pictures, or one {clipRules.clipSeconds.min}–{clipRules.clipSeconds.max} s video clip with up to {clipRules.pictures} pictures.
               {withVideo
-                ? ` With a clip it makes up to ${clipRules.maxDuration} s and no new sound; the clip’s own sound can carry over. Say what to take from it: the next shot, the shot before, or its camera move or action.`
+                ? ` With a clip it makes up to ${clipRules.maxDuration} s and no new sound: Sound on keeps the clip’s own sound, off makes the video silent. Say what to take from it: the next shot, the shot before, or its camera move or action.`
                 : ''}
             </div>
           ) : tab === 'references' && model.guide === 'seedance' ? (
@@ -923,11 +923,10 @@ export function Composer({
         <div className="grid grid-cols-2 gap-3">
           {Object.entries(model.options)
             // An edit or extension keeps the video's shape; an edit keeps its length too (ENG-832).
-            // Beside a reference video Kling makes no new sound; the clip's own can carry over (ENG-833).
             // A start picture sets the shape on the models that follow it (ENG-834).
             .filter(
               ([key]) =>
-                !((sourceTab || shapeFollowsStartFrame(model, inputs)) && key === 'aspect_ratio') && !(tab === 'edit' && key === 'duration') && !(withVideo && key === 'sound'),
+                !((sourceTab || shapeFollowsStartFrame(model, inputs)) && key === 'aspect_ratio') && !(tab === 'edit' && key === 'duration'),
             )
             .map(([key, spec]) => (
             <div key={key} className={cn('flex flex-col gap-1.5', spec.type === 'choice' && spec.choices.length > 4 ? 'col-span-2' : '')}>

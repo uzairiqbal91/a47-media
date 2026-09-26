@@ -31,11 +31,18 @@ type Row = Record<string, unknown> & { id: string; status: string }
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString()
 
 /** An in-memory table that honours the filters `reconcileRendering` and `transition` use. */
-function service(rows: Row[], opts: { assetInsertError?: string } = {}) {
+function service(rows: Row[], opts: { assetInsertError?: string; assetKinds?: Record<string, string> } = {}) {
   const assets: Record<string, unknown>[] = []
   function builder(table: string) {
     if (table === 'studio_assets') {
       return {
+        // The kinds of a job's inputs (ENG-838).
+        select: () => ({
+          in: async (_column: string, ids: string[]) => ({
+            data: ids.filter((id) => opts.assetKinds?.[id]).map((id) => ({ id, kind: opts.assetKinds?.[id] })),
+            error: null,
+          }),
+        }),
         delete: () => ({ eq: async () => ({ error: null }) }),
         insert: async (row: Record<string, unknown>) => {
           if (opts.assetInsertError) return { error: { message: opts.assetInsertError } }
@@ -275,5 +282,54 @@ describe('adoptCallback', () => {
       expect(await adoptCallback(service([row]), row as never, 'r1')).toBe(false)
       expect(row.status).toBe(status)
     }
+  })
+})
+
+describe('saving a Kling video reference (ENG-838)', () => {
+  beforeEach(() => {
+    storage.saveRemoteOutput.mockReset().mockResolvedValue({
+      storagePath: 'generated/andre/x/0.mp4',
+      thumbnailPath: null,
+      mimeType: 'video/mp4',
+      width: 1280,
+      height: 720,
+      durationSeconds: 5,
+      bytes: 1000,
+    })
+    higgsfield.getGenerationStatus.mockReset().mockResolvedValue({ status: 'completed', outputUrls: ['https://cdn/v.mp4'], error: null, raw: {} })
+  })
+
+  const CLIP = '11111111-0000-0000-0000-00000000c11b'
+  const PICTURE = '11111111-0000-0000-0000-0000000000f0'
+  const kling = (id: string, sound: string, inputs: unknown[]) =>
+    rendering(id, { higgsfield_request_id: `r-${id}`, updated_at: minutesAgo(5), model_id: 'kling-3.0', options: { sound, duration: 5 }, inputs })
+
+  it('saves it silent when Sound was off, and with the clip’s own sound when it was on', async () => {
+    const rows = [
+      kling('off', 'off', [{ assetId: CLIP, role: 'reference' }]),
+      kling('on', 'on', [{ assetId: CLIP, role: 'reference' }]),
+      // Kling without a clip honours Sound off itself: nothing to strip.
+      kling('pictures', 'off', [{ assetId: PICTURE, role: 'reference' }]),
+    ]
+
+    const result = await reconcileRendering(service(rows, { assetKinds: { [CLIP]: 'video', [PICTURE]: 'image' } }))
+
+    expect(result.saved).toBe(3)
+    const silentFor = (jobId: string) => storage.saveRemoteOutput.mock.calls.find((c) => (c[1] as { jobId: string }).jobId === jobId)?.[1] as { silent?: boolean }
+    expect(silentFor('off').silent).toBe(true)
+    expect(silentFor('on').silent).toBe(false)
+    expect(silentFor('pictures').silent).toBe(false)
+  })
+
+  it('never saves it with the sound turned off when stripping fails: it stays rendering for the next pass', async () => {
+    storage.saveRemoteOutput.mockRejectedValueOnce(new Error('ffmpeg failed'))
+    const row = kling('fails', 'off', [{ assetId: CLIP, role: 'reference' }])
+    const table = service([row], { assetKinds: { [CLIP]: 'video' } }) as unknown as { assets: unknown[] }
+
+    const result = await reconcileRendering(table as never)
+
+    expect(result.saved).toBe(0)
+    expect(row.status).toBe('rendering')
+    expect(table.assets).toEqual([])
   })
 })

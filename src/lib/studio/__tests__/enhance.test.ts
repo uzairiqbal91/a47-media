@@ -85,7 +85,7 @@ describe('settingsGuidance', () => {
 
   it('writes no new sound for Kling beside a reference video, whatever the sound setting (ENG-833)', () => {
     const lines = settingsGuidance(KLING_30, { sound: 'on', duration: 5 }, [{ role: 'reference', kind: 'video' }]).join(' ')
-    expect(lines).toMatch(/Sound: no new sound\. Beside a reference video the model makes none \(the clip’s own sound can carry over\)\. Write no dialogue/)
+    expect(lines).toMatch(/Sound: no new sound\. Beside a reference video the model makes none \(the clip’s own sound is kept or removed by the Sound setting\)\. Write no dialogue/)
     expect(lines).not.toMatch(/Sound: ON/)
   })
 

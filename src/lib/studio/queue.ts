@@ -24,7 +24,7 @@ import {
   uploadInputFile,
   type HiggsfieldStatusResult,
 } from './higgsfield-client'
-import { buildSubmission, findFeaturedModel, catalogueModel, type ResolvedInputs, type StudioModel, type StudioOptions } from './models'
+import { buildSubmission, findFeaturedModel, catalogueModel, outputMustBeSilent, type ResolvedInputs, type StudioModel, type StudioOptions } from './models'
 import { readStoredBytes, saveRemoteOutput } from './storage'
 import { isSourceRole, parseInputRole, type StudioInput, type StudioKind, type StudioStatus } from './types'
 
@@ -498,6 +498,8 @@ export async function finishJob(
   if (!claimed) return 'skipped'
 
   try {
+    // Kling's video reference keeps the clip's own sound; with Sound off it is saved silent (ENG-838).
+    const silent = row.kind === 'video' && (await savesSilent(client, row.id))
     // A retry after a partial copy starts clean: the files are overwritten, the rows re-inserted.
     const cleared = await client.from('studio_assets').delete().eq('generation_id', row.id)
     if (cleared.error) throw new Error(`Could not clear earlier copies: ${cleared.error.message}`)
@@ -508,6 +510,7 @@ export async function finishJob(
         userId: row.created_by,
         kind: row.kind as StudioKind,
         index,
+        silent,
       })
       const recorded = await client.from('studio_assets').insert({
         generation_id: row.id,
@@ -537,6 +540,22 @@ export async function finishJob(
     await transition(client, row.id, 'saving', { status: 'rendering' })
     return 'skipped'
   }
+}
+
+/** Whether a finished video job must be saved without sound: Kling with a clip and Sound off (ENG-838). */
+async function savesSilent(client: Service, id: string): Promise<boolean> {
+  const { data: job, error } = await client.from('studio_generations').select('model_id, options, inputs').eq('id', id).maybeSingle()
+  if (error) throw new Error(`Could not read the job's settings: ${error.message}`)
+  if (!job) return false
+  const model = findFeaturedModel(job.model_id)
+  const options = parseOptions(job.options)
+  if (!model?.supports.videoReferenceRules || options.sound !== 'off') return false
+  const references = parseInputs(job.inputs).filter((i) => i.role === 'reference')
+  if (references.length === 0) return false
+  const { data: assets, error: assetError } = await client.from('studio_assets').select('id, kind').in('id', references.map((i) => i.assetId))
+  if (assetError) throw new Error(`Could not read the job's clips: ${assetError.message}`)
+  const kindOf = new Map((assets ?? []).map((a) => [a.id, a.kind === 'video' || a.kind === 'audio' ? a.kind : 'image'] as const))
+  return outputMustBeSilent(model, options, references.map((i) => ({ role: i.role, kind: kindOf.get(i.assetId) })))
 }
 
 export interface ReconcileResult {
