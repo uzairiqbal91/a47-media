@@ -860,3 +860,123 @@ describe('ENG-825 — what the ladder throws keeps the raw error, and every rung
     expect(seedreamMock.mock.calls[0][6]).toEqual({ tag: 'carousel.content-picture' })
   })
 })
+
+/**
+ * ENG-808 — the references are prepared at the same time, not one after another.
+ *
+ * Measured on prod (26 Sep, 12 painted decks): a content picture's brand references were
+ * face-scanned back to back (3–22 s), and a painted slide described its style reference and THEN
+ * face-scanned it (7–13 s + 3–9 s). Nothing in either needed the other's answer. What must NOT
+ * change: the same calls with the same bytes, the describer still sees the UNMASKED reference, the
+ * model still gets the MASKED one, and everything keeps the references' own order.
+ */
+describe('ENG-808 — references are prepared at the same time, and keep their order', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (error: unknown) => void
+    const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+    return { promise, resolve, reject }
+  }
+  const bytesResponse = (text: string) => new Response(new Uint8Array(Buffer.from(text)) as unknown as BodyInit, {
+    headers: { 'content-type': 'image/png' },
+  })
+  const refs = ['https://refs.example/a.png', 'https://refs.example/b.png', 'https://refs.example/c.png']
+  const nameOf = (url: string) => url.slice('https://refs.example/'.length, -'.png'.length)
+
+  beforeEach(() => {
+    describeMock.mockImplementation(async (bytes: Buffer) => ({
+      summary: `STYLE of ${bytes.toString()}`, palette: ['#000000'], typography: 'bold', composition: '', treatment: '',
+      excludedSubjects: [],
+    }))
+  })
+
+  it('starts every reference before any has been answered, and keeps their order whatever order they finish in', async () => {
+    const fetches = new Map<string, ReturnType<typeof deferred<Response>>>()
+    safeFetchMock.mockImplementation((url: unknown) => {
+      const gate = deferred<Response>()
+      fetches.set(String(url), gate)
+      return gate.promise
+    })
+    const pending = generateGraphicImage({
+      prompt: 'draw a slide', model: 'gpt-image-2',
+      referenceImageUrls: refs, referenceLabels: ['style', 'content', 'style'], describeStyleReferences: true,
+    })
+    // One after another, the second fetch would wait for the first reference to finish.
+    await vi.waitFor(() => expect(fetches.size).toBe(3))
+    // Finish in REVERSE order.
+    for (const url of [...refs].reverse()) {
+      fetches.get(url)!.resolve(bytesResponse(`ref-${nameOf(url)}`))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    const result = await pending
+
+    const sent = imageGenMock.mock.calls[0][1] as { referenceImageBase64s: Array<{ base64: string }> }
+    expect(sent.referenceImageBase64s.map((image) => Buffer.from(image.base64, 'base64').toString()))
+      .toEqual(['ref-a', 'ref-b', 'ref-c'])
+    expect(result.referenceTrace.map((entry) => [entry.index, entry.label, entry.status])).toEqual([
+      [0, 'style', 'loaded'], [1, 'content', 'loaded'], [2, 'style', 'loaded'],
+    ])
+    const prompt = imageGenMock.mock.calls[0][0] as string
+    expect(prompt.indexOf('STYLE of ref-a')).toBeGreaterThan(-1)
+    expect(prompt.indexOf('STYLE of ref-a')).toBeLessThan(prompt.indexOf('STYLE of ref-c'))
+    // Content is still neither described nor masked.
+    expect(describeMock).toHaveBeenCalledTimes(2)
+    expect(maskMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('face-scans a style reference while it is still being described — the describer sees it unmasked, the model masked', async () => {
+    safeFetchMock.mockImplementation(async () => bytesResponse('original'))
+    const describing = deferred<unknown>()
+    describeMock.mockImplementation(() => describing.promise)
+    maskMock.mockImplementation(async (_bytes: Buffer, mimeType: string) =>
+      ({ bytes: Buffer.from('masked'), mimeType, facesDetected: 1, facesMasked: 1 }))
+    const pending = generateGraphicImage({
+      prompt: 'draw a slide', model: 'gpt-image-2',
+      referenceImageUrls: ['https://refs.example/a.png'], referenceLabels: ['style'], describeStyleReferences: true,
+    })
+    // One after another, the scan would wait for the description.
+    await vi.waitFor(() => expect(maskMock).toHaveBeenCalledTimes(1))
+    expect(describeMock).toHaveBeenCalledTimes(1)
+    describing.resolve({
+      summary: 'STYLE, DESCRIBED — flat', palette: ['#000000'], typography: '', composition: 'centred', treatment: '',
+      excludedSubjects: ['a man'],
+    })
+    const result = await pending
+
+    expect((describeMock.mock.calls[0][0] as Buffer).toString()).toBe('original')
+    expect((maskMock.mock.calls[0][0] as Buffer).toString()).toBe('original')
+    const sent = imageGenMock.mock.calls[0][1] as { referenceImageBase64s: Array<{ base64: string }> }
+    expect(Buffer.from(sent.referenceImageBase64s[0].base64, 'base64').toString()).toBe('masked')
+    expect(imageGenMock.mock.calls[0][0]).toContain('STYLE, DESCRIBED — flat')
+    expect(result.referenceTrace[0]).toMatchObject({ status: 'loaded', styleDescribed: true, facesDetected: 1, facesMasked: 1 })
+  })
+
+  it('a reference that fails is dropped on its own; the others load, in order', async () => {
+    safeFetchMock.mockImplementation(async (url: unknown) => {
+      if (String(url).endsWith('/b.png')) throw new Error('socket hang up')
+      return bytesResponse(`ref-${nameOf(String(url))}`)
+    })
+    const result = await generateGraphicImage({
+      prompt: 'draw a slide', model: 'gpt-image-2',
+      referenceImageUrls: refs, referenceLabels: ['style', 'style', 'content'],
+    })
+    const sent = imageGenMock.mock.calls[0][1] as { referenceImageBase64s: Array<{ base64: string }> }
+    expect(sent.referenceImageBase64s.map((image) => Buffer.from(image.base64, 'base64').toString())).toEqual(['ref-a', 'ref-c'])
+    expect(result.referenceTrace).toEqual([
+      expect.objectContaining({ index: 0, status: 'loaded' }),
+      expect.objectContaining({ index: 1, status: 'dropped', reason: 'fetch_failed' }),
+      expect.objectContaining({ index: 2, status: 'loaded' }),
+    ])
+  })
+
+  it('never prepares more than four at once — a fifth is dropped at the limit, as before', async () => {
+    // Seedream Pro accepts ten, so five reach the inliner — which still prepares four.
+    const urls = ['a', 'b', 'c', 'd', 'e'].map((name) => `https://refs.example/${name}.png`)
+    const result = await generateGraphicImage({
+      prompt: 'draw a slide', model: 'seedream-pro',
+      referenceImageUrls: urls, referenceLabels: urls.map(() => 'content'),
+    })
+    expect(safeFetchMock.mock.calls.filter((call) => String(call[0]).startsWith('https://refs.example/'))).toHaveLength(4)
+    expect(result.referenceTrace.at(-1)).toMatchObject({ index: 4, status: 'dropped', reason: 'reference_limit' })
+  })
+})

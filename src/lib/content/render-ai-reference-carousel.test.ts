@@ -431,7 +431,12 @@ describe('ENG-454 — a failed slide keeps its position', () => {
     generateImageMock.mockClear()
     const now = 1_760_000_000_000
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
-    const stage = { windowMs: 120_000, perPictureBudgetMs: 60_000, stageDeadlineAt: now + 120_000, waves: 1, pictures: 5, skippedOutOfTime: 1, elapsedMs: 98_000 }
+    const stage = {
+      windowMs: 120_000, perPictureBudgetMs: 60_000, stageDeadlineAt: now + 120_000, waves: 1, pictures: 5, skippedOutOfTime: 1, elapsedMs: 98_000,
+      pictureMs: [61_000, 58_000, 60_500, 59_000, 0],
+      // ENG-808 — each picture's reference time, null for the one never started.
+      pictureReferencesMs: [6_100, 5_900, 6_000, 5_800, null],
+    }
     const context = await loadContextMock()
     loadContextMock.mockResolvedValueOnce({
       ...context,
@@ -454,7 +459,11 @@ describe('ENG-454 — a failed slide keeps its position', () => {
     const completed = completeVariantMock.mock.calls.at(-1)![0]
     // The record's own casing, and the stage's cost apart from the whole load's.
     expect(completed.renderMetadata).toMatchObject({
-      content_stage: { window_ms: 120_000, per_picture_budget_ms: 60_000, waves: 1, pictures: 5, skipped_out_of_time: 1, elapsed_ms: 98_000 },
+      content_stage: {
+        window_ms: 120_000, per_picture_budget_ms: 60_000, waves: 1, pictures: 5, skipped_out_of_time: 1, elapsed_ms: 98_000,
+        picture_ms: [61_000, 58_000, 60_500, 59_000, 0],
+        picture_references_ms: [6_100, 5_900, 6_000, 5_800, null],
+      },
     })
     const skipped = (completed.renderMetadata as { slides: Array<Record<string, unknown>> }).slides[4]
     expect(skipped.reason_codes).toContain('content_picture_out_of_time')

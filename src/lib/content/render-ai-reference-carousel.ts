@@ -293,6 +293,8 @@ function contentStageRecord(stage: CarouselContentStageRecord | undefined, conte
           elapsed_ms: stage.elapsedMs,
           // ENG-806 — each picture's wall time, so a slow stage names its slow picture.
           picture_ms: stage.pictureMs ?? null,
+          // ENG-808 — of that, the picture's references (fetch, size, face scan).
+          picture_references_ms: stage.pictureReferencesMs ?? null,
         }
       : null,
   }

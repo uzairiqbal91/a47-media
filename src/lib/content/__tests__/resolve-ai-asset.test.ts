@@ -302,3 +302,25 @@ describe('resolveAiAsset — a failed picture records why (ENG-825)', () => {
     expect(result.asset.pictureFailure).toBeUndefined()
   })
 })
+
+describe('resolveAiAsset — the picture reports how long its references took (ENG-808)', () => {
+  const GENERIC = { ...BASE, protectedPersonNames: [], subjectKind: 'generic' as const }
+
+  it('hands the ladder\'s referencesMs to the caller when it painted, and changes nothing about the picture', async () => {
+    mocks.generateGraphicImage.mockResolvedValue({
+      bytes: await painted(), contentType: 'image/png', model: 'seedream', referenceTrace: [], fellBackFrom: [],
+      timings: { referencesMs: 4_321, rungs: [{ model: 'seedream', ms: 50_000, outcome: 'painted' }] },
+    })
+    const seen: Array<number | null> = []
+    const result = await resolveAiAsset({ ...GENERIC, onReferencesMs: (ms) => seen.push(ms) })
+    expect(seen).toEqual([4_321])
+    expect(result.asset.assetType).toBe('ai_fallback')
+  })
+
+  it('reports nothing when the ladder threw', async () => {
+    mocks.generateGraphicImage.mockRejectedValue(new Error('Selected image model seedream failed: overloaded'))
+    const seen: Array<number | null> = []
+    await resolveAiAsset({ ...GENERIC, onReferencesMs: (ms) => seen.push(ms) })
+    expect(seen).toEqual([])
+  })
+})

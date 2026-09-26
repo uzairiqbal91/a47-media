@@ -206,11 +206,117 @@ async function capReferenceBytes(
     : { buf: Buffer.from(await resized.jpeg({ quality: 85, mozjpeg: true }).toBuffer()), mimeType: 'image/jpeg' }
 }
 
+type ReferenceTraceEntry = GraphicImageResult['referenceTrace'][number]
+
+/**
+ * Fetch, size, describe and face-mask ONE reference. Never throws: a reference that cannot be
+ * prepared comes back as a dropped trace entry, and the ladder carries on without it.
+ */
+async function prepareReference(
+  url: string,
+  index: number,
+  label: string | undefined,
+  host: string | undefined,
+  describeStyle: boolean,
+): Promise<{
+  image?: { base64: string; mimeType: string }
+  trace: ReferenceTraceEntry
+  styleSummary?: string
+}> {
+  try {
+    const res = await safeFetch(url, { signal: AbortSignal.timeout(REFERENCE_FETCH_TIMEOUT_MS) })
+    if (!res.ok) {
+      return { trace: { index, label, host, status: 'dropped', reason: 'fetch_failed' } }
+    }
+    // Annotated: sharp hands back `Buffer<ArrayBufferLike>` and the inferred type here would be
+    // the narrower `Buffer<ArrayBuffer>`. Identical at runtime; only the declared store differs.
+    let buf: Buffer = Buffer.from(await res.arrayBuffer())
+    let mimeType = (res.headers.get('content-type') || 'image/png').split(';')[0].trim()
+    if (!mimeType.startsWith('image/')) {
+      return { trace: { index, label, host, status: 'dropped', reason: 'unsupported_type' } }
+    }
+    // Re-encode rather than refuse. A reference is a style cue, not evidence — losing resolution
+    // costs nothing that matters, and dropping it silently costs the operator their look.
+    ;({ buf, mimeType } = await capReferenceBytes(buf, mimeType))
+
+    // ENG-422: destroy every human likeness in a STYLE/LAYOUT reference before the model sees it.
+    //
+    // `content` and `logo` are deliberately NOT masked. Content is the story's own subject and the
+    // whole-slide prompt exists to preserve it; masking there would break the thing the caller is
+    // asking for. An UNLABELLED reference is also left alone — AI Image Studio passes images an
+    // operator chose by hand, and silently mosaicing those would be a defect, not a safeguard.
+    //
+    // Runs after the size normalization above so vision and the mosaic both work on the smaller
+    // image. Masking is per-reference; a failure here degrades one reference, never the ladder.
+    let faces: { facesDetected: number; facesMasked: number; faceScanFailed?: true } | undefined
+    let styleDescription: { styleDescribed: boolean; styleDescriptionFailed?: true } | undefined
+    let styleSummary: string | undefined
+    if (label === 'style' || label === 'layout') {
+      // ENG-527: describe the reference BEFORE masking, and only when the caller asked.
+      //
+      // Before, because the describer must see the reference as it is: the face is a SUBJECT to
+      // exclude, and a describer shown the mosaic instead would report the mosaic as an image
+      // treatment — teaching the model to draw the very artefact the operator complained about.
+      //
+      // The description and the mask solve two halves of one problem. The mask stops a likeness
+      // reaching the model; the description stops the model treating the rest of the reference's
+      // subject matter — landmarks, objects, scenery — as material for the slide.
+      //
+      // ENG-808 — the description and the face scan both read these same unmasked bytes and
+      // neither needs the other's answer, so they run side by side rather than one after the
+      // other (7–13 s and 3–9 s back to back at the head of a painted slide on prod). Same two
+      // calls, same inputs, same outputs; only the waiting overlaps.
+      const [described, masked] = await Promise.all([
+        describeStyle ? describeStyleReference(buf, mimeType) : Promise.resolve(undefined),
+        maskReferenceFaces(buf, mimeType),
+      ])
+      if (described) {
+        if (described.summary) styleSummary = described.summary
+        styleDescription = {
+          styleDescribed: Boolean(described.summary),
+          ...(described.descriptionFailed ? { styleDescriptionFailed: true as const } : {}),
+        }
+      }
+      // Re-wrap for the same reason the resize above does: sharp returns `Buffer<ArrayBufferLike>`
+      // and `buf` is declared `Buffer<ArrayBuffer>`. Identical at runtime, different declared store.
+      buf = Buffer.from(masked.bytes)
+      mimeType = masked.mimeType
+      faces = {
+        facesDetected: masked.facesDetected,
+        facesMasked: masked.facesMasked,
+        ...(masked.detectionFailed ? { faceScanFailed: true as const } : {}),
+      }
+    }
+
+    // Cap AGAIN after masking, not only before. Masking re-encodes, and a mosaiced 549 KB JPEG
+    // measured 4.3 MB as PNG — past the provider ceiling that the pre-mask check just cleared.
+    // One check either side is the only ordering where neither an oversized source nor an
+    // inflated mask can reach a provider.
+    if (faces && faces.facesMasked > 0) {
+      ;({ buf, mimeType } = await capReferenceBytes(buf, mimeType))
+    }
+
+    return {
+      image: { base64: buf.toString('base64'), mimeType },
+      trace: { index, label, host, status: 'loaded', ...faces, ...styleDescription },
+      ...(styleSummary ? { styleSummary } : {}),
+    }
+  } catch {
+    return { trace: { index, label, host, status: 'dropped', reason: 'fetch_failed' } }
+  }
+}
+
 /**
  * Fetch reference images and inline them as base64, downscaling anything over the per-reference cap.
  *
  * Never throws: a reference that cannot be fetched is DROPPED with a warning rather than failing the
  * render. A missing style reference produces a less on-brand image; a thrown error produces none.
+ *
+ * ENG-808 — the references are prepared at the same time, not one after another: a content
+ * picture's brand references were face-scanned back to back (3–22 s on prod, 26 Sep), on the
+ * render's critical path. At most `MAX_REFERENCES` (4) are ever prepared, which bounds this
+ * fan-out. The images, the trace and the style descriptions keep the references' own order — the
+ * prompt names them by position — whatever order the preparations finish in.
  */
 async function inlineReferences(
   urls: string[],
@@ -222,90 +328,23 @@ async function inlineReferences(
   /** ENG-527 — assembled style prose, one entry per described reference. Empty unless asked for. */
   styleDescriptions: string[]
 }> {
-  const styleDescriptions: string[] = []
-  const out: Array<{ base64: string; mimeType: string }> = []
-  const trace: GraphicImageResult['referenceTrace'] = []
   const host = (url: string) => {
     try { return new URL(url).hostname } catch { return undefined }
   }
-  urls.slice(MAX_REFERENCES).forEach((url, offset) => {
+  const trace: GraphicImageResult['referenceTrace'] = urls.slice(MAX_REFERENCES).map((url, offset) => {
     const index = MAX_REFERENCES + offset
-    trace.push({ index, label: labels[index], host: host(url), status: 'dropped', reason: 'reference_limit' })
+    return { index, label: labels[index], host: host(url), status: 'dropped' as const, reason: 'reference_limit' as const }
   })
-  for (const [index, url] of urls.slice(0, MAX_REFERENCES).entries()) {
-    try {
-      const res = await safeFetch(url, { signal: AbortSignal.timeout(REFERENCE_FETCH_TIMEOUT_MS) })
-      if (!res.ok) {
-        trace.push({ index, label: labels[index], host: host(url), status: 'dropped', reason: 'fetch_failed' })
-        continue
-      }
-      // Annotated: sharp hands back `Buffer<ArrayBufferLike>` and the inferred type here would be
-      // the narrower `Buffer<ArrayBuffer>`. Identical at runtime; only the declared store differs.
-      let buf: Buffer = Buffer.from(await res.arrayBuffer())
-      let mimeType = (res.headers.get('content-type') || 'image/png').split(';')[0].trim()
-      if (!mimeType.startsWith('image/')) {
-        trace.push({ index, label: labels[index], host: host(url), status: 'dropped', reason: 'unsupported_type' })
-        continue
-      }
-      // Re-encode rather than refuse. A reference is a style cue, not evidence — losing resolution
-      // costs nothing that matters, and dropping it silently costs the operator their look.
-      ;({ buf, mimeType } = await capReferenceBytes(buf, mimeType))
-
-      // ENG-422: destroy every human likeness in a STYLE/LAYOUT reference before the model sees it.
-      //
-      // `content` and `logo` are deliberately NOT masked. Content is the story's own subject and the
-      // whole-slide prompt exists to preserve it; masking there would break the thing the caller is
-      // asking for. An UNLABELLED reference is also left alone — AI Image Studio passes images an
-      // operator chose by hand, and silently mosaicing those would be a defect, not a safeguard.
-      //
-      // Runs after the size normalization above so vision and the mosaic both work on the smaller
-      // image. Masking is per-reference; a failure here degrades one reference, never the ladder.
-      const label = labels[index]
-      let faces: { facesDetected: number; facesMasked: number; faceScanFailed?: true } | undefined
-      let styleDescription: { styleDescribed: boolean; styleDescriptionFailed?: true } | undefined
-      if (label === 'style' || label === 'layout') {
-        // ENG-527: describe the reference BEFORE masking, and only when the caller asked.
-        //
-        // Before, because the describer must see the reference as it is: the face is a SUBJECT to
-        // exclude, and a describer shown the mosaic instead would report the mosaic as an image
-        // treatment — teaching the model to draw the very artefact the operator complained about.
-        //
-        // The description and the mask solve two halves of one problem. The mask stops a likeness
-        // reaching the model; the description stops the model treating the rest of the reference's
-        // subject matter — landmarks, objects, scenery — as material for the slide.
-        if (describeStyle) {
-          const described = await describeStyleReference(buf, mimeType)
-          if (described.summary) styleDescriptions.push(described.summary)
-          styleDescription = {
-            styleDescribed: Boolean(described.summary),
-            ...(described.descriptionFailed ? { styleDescriptionFailed: true as const } : {}),
-          }
-        }
-        const masked = await maskReferenceFaces(buf, mimeType)
-        // Re-wrap for the same reason the resize above does: sharp returns `Buffer<ArrayBufferLike>`
-        // and `buf` is declared `Buffer<ArrayBuffer>`. Identical at runtime, different declared store.
-        buf = Buffer.from(masked.bytes)
-        mimeType = masked.mimeType
-        faces = {
-          facesDetected: masked.facesDetected,
-          facesMasked: masked.facesMasked,
-          ...(masked.detectionFailed ? { faceScanFailed: true as const } : {}),
-        }
-      }
-
-      // Cap AGAIN after masking, not only before. Masking re-encodes, and a mosaiced 549 KB JPEG
-      // measured 4.3 MB as PNG — past the provider ceiling that the pre-mask check just cleared.
-      // One check either side is the only ordering where neither an oversized source nor an
-      // inflated mask can reach a provider.
-      if (faces && faces.facesMasked > 0) {
-        ;({ buf, mimeType } = await capReferenceBytes(buf, mimeType))
-      }
-
-      out.push({ base64: buf.toString('base64'), mimeType })
-      trace.push({ index, label, host: host(url), status: 'loaded', ...faces, ...styleDescription })
-    } catch {
-      trace.push({ index, label: labels[index], host: host(url), status: 'dropped', reason: 'fetch_failed' })
-    }
+  const prepared = await Promise.all(
+    urls.slice(0, MAX_REFERENCES).map((url, index) =>
+      prepareReference(url, index, labels[index], host(url), describeStyle)),
+  )
+  const out: Array<{ base64: string; mimeType: string }> = []
+  const styleDescriptions: string[] = []
+  for (const reference of prepared) {
+    if (reference.image) out.push(reference.image)
+    if (reference.styleSummary) styleDescriptions.push(reference.styleSummary)
+    trace.push(reference.trace)
   }
   return { images: out, trace: trace.sort((a, b) => a.index - b.index), styleDescriptions }
 }
