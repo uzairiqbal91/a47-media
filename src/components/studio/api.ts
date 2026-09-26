@@ -1,6 +1,6 @@
 'use client'
 
-import { clipContentType } from '@/lib/studio/clips'
+import { clipContentType, DIRECT_PICTURE_ABOVE_BYTES, pictureContentType } from '@/lib/studio/clips'
 import { createClient as createBrowserClient } from '@/lib/supabase/client'
 import type { StudioModel } from '@/lib/studio/models'
 import type { StudioAssetView, StudioInput, StudioInputRole, StudioJobView, StudioOverview, StudioSettingsView } from '@/lib/studio/types'
@@ -45,9 +45,11 @@ const POLL_TIMEOUT_MS = 30_000
 const CLIP_FINALIZE_TIMEOUT_MS = 320_000
 
 /** Storage's own refusals say what is wrong; only a failed connection is the person's to retry. */
-function storageUploadMessage(name: string, raw: string): string {
-  if (/mime|content.?type|not supported/i.test(raw)) return `Studio’s storage doesn’t accept “${name}” as it is. Try an MP4 or MOV video, or an MP3, WAV or M4A sound file.`
-  if (/size|too large|exceeded/i.test(raw)) return `“${name}” is too large for Studio’s storage. Trim it or export it smaller.`
+function storageUploadMessage(name: string, raw: string, picture: boolean): string {
+  if (/mime|content.?type|not supported/i.test(raw)) {
+    return `Studio’s storage doesn’t accept “${name}” as it is. ${picture ? 'Try a JPEG, PNG or WebP picture.' : 'Try an MP4 or MOV video, or an MP3, WAV or M4A sound file.'}`
+  }
+  if (/size|too large|exceeded/i.test(raw)) return `“${name}” is too large for Studio’s storage. ${picture ? 'Export it smaller.' : 'Trim it or export it smaller.'}`
   return `Couldn’t upload “${name}”. Check your connection and add it again.`
 }
 
@@ -77,6 +79,25 @@ async function call<T>(input: string, init?: RequestInit, timeoutMs = DEFAULT_TI
   }
   if (!res.ok) throw new Error(json?.error || `Request failed (${res.status})`)
   return json
+}
+
+/** A file too big for a function's 4.5 MB body: a slot in storage, the upload, then Studio's finalize. */
+async function uploadDirect(file: File, contentType: string): Promise<{ asset: StudioAssetView }> {
+  const slot = await call<{ bucket: string; path: string; token: string }>('/api/studio/clips', {
+    method: 'POST',
+    body: JSON.stringify({ contentType, bytes: file.size }),
+  })
+  const { error } = await createBrowserClient().storage.from(slot.bucket).uploadToSignedUrl(slot.path, slot.token, file, { contentType })
+  if (error) throw new Error(storageUploadMessage(file.name, error.message, contentType.startsWith('image/')))
+  const finalize = () =>
+    call<{ asset: StudioAssetView }>('/api/studio/clips/finalize', { method: 'POST', body: JSON.stringify({ path: slot.path }) }, CLIP_FINALIZE_TIMEOUT_MS)
+  try {
+    return await finalize()
+  } catch (err) {
+    // Finalizing twice ends in one asset, and the upload is kept until it does: ask once more.
+    if (err instanceof StudioAnswerLost) return finalize()
+    throw err
+  }
 }
 
 export const studioApi = {
@@ -115,25 +136,10 @@ export const studioApi = {
    * A video or sound clip (ENG-831): sent straight to storage, since a function's request body caps
    * at 4.5 MB, then checked, converted and measured by Studio. Finalizing twice is safe.
    */
-  uploadClip: async (file: File) => {
-    const contentType = clipContentType(file.name, file.type) ?? file.type
-    const slot = await call<{ bucket: string; path: string; token: string }>('/api/studio/clips', {
-      method: 'POST',
-      body: JSON.stringify({ contentType, bytes: file.size }),
-    })
-    const { error } = await createBrowserClient().storage.from(slot.bucket).uploadToSignedUrl(slot.path, slot.token, file, { contentType })
-    if (error) throw new Error(storageUploadMessage(file.name, error.message))
-    const finalize = () =>
-      call<{ asset: StudioAssetView }>('/api/studio/clips/finalize', { method: 'POST', body: JSON.stringify({ path: slot.path }) }, CLIP_FINALIZE_TIMEOUT_MS)
-    try {
-      return await finalize()
-    } catch (err) {
-      // Finalizing twice ends in one clip, and the upload is kept until it does: ask once more.
-      if (err instanceof StudioAnswerLost) return finalize()
-      throw err
-    }
-  },
+  uploadClip: (file: File) => uploadDirect(file, clipContentType(file.name, file.type) ?? file.type),
+  /** A picture: over 4 MB it goes straight to storage the same way (ENG-838), otherwise as a form. */
   upload: (file: File) => {
+    if (file.size > DIRECT_PICTURE_ABOVE_BYTES) return uploadDirect(file, pictureContentType(file.name, file.type))
     const form = new FormData()
     form.append('file', file)
     return call<{ asset: StudioAssetView }>('/api/studio/uploads', { method: 'POST', body: form })

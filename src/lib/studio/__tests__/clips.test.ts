@@ -9,8 +9,10 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { ffmpegBinaryPath, probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
-import { clipContentType, clipUploadType, incomingClipPath, parseIncomingClipPath, clipAcceptTypes } from '../clips'
-import { convertClip, sniffClip, stripAudioTrack, sweepIncomingClips } from '../storage'
+import { randomBytes } from 'node:crypto'
+import sharp from 'sharp'
+import { ClipRefused, clipContentType, clipUploadType, incomingClipPath, isIncomingPicture, parseIncomingClipPath, clipAcceptTypes, pictureContentType, pictureUploadType } from '../clips'
+import { convertClip, REFERENCE_MAX_BYTES, saveIncomingReference, sniffClip, stripAudioTrack, sweepIncomingClips } from '../storage'
 
 const USER = '11111111-2222-3333-4444-555555555555'
 const OTHER = '99999999-8888-7777-6666-555555555555'
@@ -181,5 +183,108 @@ describe('clipAcceptTypes (ENG-834)', () => {
     expect(audio).toEqual(expect.arrayContaining(['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/wave', 'audio/x-m4a', '.mp3', '.wav', '.m4a']))
     expect(audio.some((t) => t.startsWith('video/'))).toBe(false)
     expect(clipAcceptTypes('video').split(',')).toEqual(expect.arrayContaining(['video/mp4', 'video/quicktime', 'video/webm', '.mov', '.mp4']))
+  })
+})
+
+describe('a picture over 4 MB sent straight to storage (ENG-838)', () => {
+  const USER = '11111111-2222-3333-4444-555555555555'
+  const ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+
+  it('knows the picture types Studio keeps, by type or by name', () => {
+    expect(pictureUploadType('image/jpeg')).toEqual({ ext: 'jpg' })
+    expect(pictureUploadType('image/webp; charset=binary')).toEqual({ ext: 'webp' })
+    expect(pictureUploadType('image/gif')).toBeNull()
+    expect(pictureUploadType('image/pjpeg')).toEqual({ ext: 'jpg' })
+    // The bucket takes image/jpeg only: an older label is declared as the plain type.
+    expect(pictureContentType('IMG.jpg', 'image/jpg')).toBe('image/jpeg')
+    expect(pictureContentType('IMG.jpg', 'image/pjpeg')).toBe('image/jpeg')
+    // A kind Studio never keeps is named even with no browser type, so the slot refuses it before the upload.
+    expect(pictureContentType('IMG_1234.HEIC', '')).toBe('image/heic')
+    expect(pictureContentType('IMG_0001.JPEG', '')).toBe('image/jpeg')
+    expect(pictureContentType('shot.png', 'image/png')).toBe('image/png')
+    // No type and no known name: declared as JPEG, and the bytes decide at finalize.
+    expect(pictureContentType('shared-photo', '')).toBe('image/jpeg')
+    // A type Studio never keeps is declared as it is, to be refused in picture words.
+    expect(pictureContentType('photo.heic', 'image/heic')).toBe('image/heic')
+  })
+
+  it('finalizes only this person’s picture upload, and tells it from a clip', () => {
+    const path = incomingClipPath(USER, 'jpg', ID)
+    expect(parseIncomingClipPath(path, USER)).toEqual({ path, id: ID })
+    expect(isIncomingPicture(path)).toBe(true)
+    expect(isIncomingPicture(incomingClipPath(USER, 'mov', ID))).toBe(false)
+    expect(parseIncomingClipPath(`incoming/${USER}/${ID}.gif`, USER)).toBeNull()
+  })
+
+  function storageWith(bytes: Buffer | null) {
+    const uploads: { path: string; contentType: string }[] = []
+    const removed: string[] = []
+    const bucket = {
+      remove: async (paths: string[]) => {
+        removed.push(...paths)
+        return { error: null }
+      },
+      createSignedUrl: async () =>
+        bytes ? { data: { signedUrl: `data:application/octet-stream;base64,${bytes.toString('base64')}` }, error: null } : { data: null, error: { message: 'Object not found' } },
+      upload: async (path: string, _bytes: Buffer, opts: { contentType: string }) => {
+        uploads.push({ path, contentType: opts.contentType })
+        return { error: null }
+      },
+    }
+    return { uploads, removed, client: { storage: { from: () => bucket } } as never }
+  }
+
+  it('keeps it as a picture under the upload’s own id, with a thumbnail', async () => {
+    const jpeg = await sharp({ create: { width: 64, height: 48, channels: 3, background: '#B8451E' } }).jpeg().toBuffer()
+    const { client, uploads } = storageWith(jpeg)
+    const saved = await saveIncomingReference(client, { userId: USER, incomingPath: `incoming/${USER}/${ID}.jpg`, id: ID })
+    expect(saved).toMatchObject({ kind: 'image', storagePath: `uploads/${USER}/${ID}.jpg`, mimeType: 'image/jpeg', width: 64, height: 48, durationSeconds: null })
+    expect(uploads.map((u) => u.path)).toEqual([`uploads/${USER}/${ID}.jpg`, `uploads/${USER}/${ID}.thumb.webp`])
+  })
+
+  it('shrinks a big picture for the models: upright, 4096 px at most, 4 MB at most', async () => {
+    // Noise is the worst case for size: 2600 × 2000 random pixels is a 15 MB PNG.
+    const noise = await sharp(randomBytes(2600 * 2000 * 3), { raw: { width: 2600, height: 2000, channels: 3 } })
+      .png()
+      .toBuffer()
+    expect(noise.byteLength).toBeGreaterThan(4 * 1024 * 1024)
+    const { client } = storageWith(noise)
+    const saved = await saveIncomingReference(client, { userId: USER, incomingPath: `incoming/${USER}/${ID}.png`, id: ID })
+    expect(saved.mimeType).toBe('image/jpeg')
+    expect(saved.bytes).toBeLessThanOrEqual(REFERENCE_MAX_BYTES)
+    expect(Math.max(saved.width ?? 0, saved.height ?? 0)).toBeLessThanOrEqual(4096)
+  }, 30_000)
+
+  it('keeps what a truncated camera file holds, as the form route always did', async () => {
+    const full = await sharp(randomBytes(2400 * 1800 * 3), { raw: { width: 2400, height: 1800, channels: 3 } }).jpeg({ quality: 97 }).toBuffer()
+    expect(full.byteLength).toBeGreaterThan(4 * 1024 * 1024)
+    const { client } = storageWith(full.subarray(0, Math.floor(full.byteLength * 0.7)))
+    const saved = await saveIncomingReference(client, { userId: USER, incomingPath: `incoming/${USER}/${ID}.jpg`, id: ID })
+    expect(saved).toMatchObject({ mimeType: 'image/jpeg', width: 2400, height: 1800 })
+    expect(saved.bytes).toBeLessThanOrEqual(REFERENCE_MAX_BYTES)
+  }, 30_000)
+
+  it('leaves a small picture’s own file alone', async () => {
+    const png = await sharp({ create: { width: 320, height: 200, channels: 3, background: '#1A1714' } }).png().toBuffer()
+    const { client } = storageWith(png)
+    const saved = await saveIncomingReference(client, { userId: USER, incomingPath: `incoming/${USER}/${ID}.png`, id: ID })
+    expect(saved).toMatchObject({ mimeType: 'image/png', storagePath: `uploads/${USER}/${ID}.png`, bytes: png.byteLength })
+  })
+
+  it('keeps a transparent picture transparent when it has to shrink', async () => {
+    // Wider than 4096 px, so it must shrink; its transparency survives as WebP.
+    const png = await sharp({ create: { width: 5000, height: 300, channels: 4, background: { r: 184, g: 69, b: 30, alpha: 0.5 } } }).png().toBuffer()
+    const { client } = storageWith(png)
+    const saved = await saveIncomingReference(client, { userId: USER, incomingPath: `incoming/${USER}/${ID}.png`, id: ID })
+    expect(saved).toMatchObject({ mimeType: 'image/webp', storagePath: `uploads/${USER}/${ID}.webp` })
+  })
+
+  it('refuses in the person’s words what is not a picture, removing it, or never finished uploading', async () => {
+    const notPicture = storageWith(Buffer.from('this is not a picture at all, just words'))
+    await expect(saveIncomingReference(notPicture.client, { userId: USER, incomingPath: `incoming/${USER}/${ID}.png`, id: ID })).rejects.toThrow(ClipRefused)
+    expect(notPicture.uploads).toEqual([])
+    expect(notPicture.removed).toEqual([`incoming/${USER}/${ID}.png`])
+    const missing = storageWith(null)
+    await expect(saveIncomingReference(missing.client, { userId: USER, incomingPath: `incoming/${USER}/${ID}.png`, id: ID })).rejects.toThrow(/didn’t finish. Add the picture again/)
   })
 })
