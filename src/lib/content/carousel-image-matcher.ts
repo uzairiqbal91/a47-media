@@ -82,6 +82,11 @@ export interface CarouselImageMatchResult {
   gateResults: CarouselSubjectGateResult[]
   assignments: CarouselImageAssignment[]
   error?: string
+  /**
+   * ENG-848 — the web photos' own matcher call, when the source photos were scored first and reused
+   * (`extendCarouselImageMatch`). Absent when there were no web photos, or everything was scored at once.
+   */
+  webPhotoMatch?: { status: 'matched' | 'vision_unavailable'; candidateCount: number; error?: string }
 }
 
 const responseSchema = z.object({
@@ -256,21 +261,40 @@ export function assignCarouselImages(
     .sort((a, b) => a.slidePosition - b.slidePosition)
 }
 
-export async function matchCarouselImages(
+/** The model's reading of one batch of candidates, before any gate: what `scoreCandidates` returns. */
+interface ScoredCandidates {
+  /** The candidates whose bytes were fetched and sent — the only ones that can carry a score. */
+  attachedCandidates: CarouselImageCandidate[]
+  analyses: CarouselImageAnalysis[]
+  /** Pre-gate: `reasonCodes` hold only the score's own codes. */
+  scores: CarouselSlideImageScore[]
+}
+
+type ScoreOutcome = ({ ok: true } & ScoredCandidates) | { ok: false; error: string }
+
+const EMPTY_SCORED: ScoreOutcome = { ok: true, attachedCandidates: [], analyses: [], scores: [] }
+
+/** The score's own reason codes, from the score and its candidate's analysis — no gate codes. */
+function scoreReasonCodes(
+  score: Pick<CarouselSlideImageScore, 'semanticRelevance' | 'entityMatch' | 'sameEvent'>,
+  analysis: Pick<CarouselImageAnalysis, 'editorialPhoto' | 'cropSuitability' | 'textDensity'>,
+): string[] {
+  return reasonCodes({
+    semanticRelevance: score.semanticRelevance,
+    entityMatch: score.entityMatch,
+    sameEvent: score.sameEvent,
+    editorialPhoto: analysis.editorialPhoto,
+    cropSuitability: analysis.cropSuitability,
+    textDensity: analysis.textDensity,
+  })
+}
+
+/** One `carousel.image-matcher` call: fetch the candidates, ask the model, read its scores. */
+async function scoreCandidates(
   slides: CarouselImageMatchSlide[],
   candidates: CarouselImageCandidate[],
-  requirements: CarouselSubjectRequirement[],
-): Promise<CarouselImageMatchResult> {
-  if (slides.length === 0 || candidates.length === 0) {
-    return {
-      model: CAROUSEL_IMAGE_MATCHER_MODEL,
-      status: 'matched',
-      analyses: [],
-      scores: [],
-      gateResults: [],
-      assignments: [],
-    }
-  }
+): Promise<ScoreOutcome> {
+  if (slides.length === 0 || candidates.length === 0) return EMPTY_SCORED
 
   // Do not ask OpenRouter to hotlink publisher URLs. One protected URL can return 403 and make the
   // provider reject the entire multimodal request. Fetch through our SSRF-safe validator, normalize
@@ -291,16 +315,7 @@ export async function matchCarouselImages(
       return null
     }
   }))).filter((row): row is NonNullable<typeof row> => Boolean(row))
-  if (attached.length === 0) {
-    return {
-      model: CAROUSEL_IMAGE_MATCHER_MODEL,
-      status: 'matched',
-      analyses: [],
-      scores: [],
-      gateResults: [],
-      assignments: [],
-    }
-  }
+  if (attached.length === 0) return EMPTY_SCORED
   const attachedCandidates = attached.map((row) => row.candidate)
 
   const userText = `Slides:
@@ -353,7 +368,7 @@ Return:
     for (const row of parsed.data.candidates) {
       const candidate = attachedCandidates[row.candidate_index]
       if (!candidate) continue
-      analyses.push({
+      const analysis: CarouselImageAnalysis = {
         candidateId: candidate.id,
         visualSummary: row.visual_summary,
         subjects: row.subjects,
@@ -364,7 +379,8 @@ Return:
         cropSuitability: row.crop_suitability,
         watermarked: isWatermarked(row, candidate),
         ...(row.embedded_text.trim() ? { embeddedText: row.embedded_text.trim() } : {}),
-      })
+      }
+      analyses.push(analysis)
       for (const score of row.slide_scores) {
         if (!validSlides.has(score.slide_position)) continue
         const totalScore = calculateImageMatchScore({
@@ -376,7 +392,7 @@ Return:
           textDensity: row.text_density,
           isCover: score.slide_position === 1,
         })
-        scores.push({
+        const scored = {
           slidePosition: score.slide_position,
           candidateId: candidate.id,
           semanticRelevance: score.semantic_relevance,
@@ -384,95 +400,175 @@ Return:
           sameEvent: score.same_event,
           totalScore,
           rationale: score.rationale,
-          reasonCodes: reasonCodes({
-            semanticRelevance: score.semantic_relevance,
-            entityMatch: score.entity_match,
-            sameEvent: score.same_event,
-            editorialPhoto: row.editorial_photo,
-            cropSuitability: row.crop_suitability,
-            textDensity: row.text_density,
-          }),
-        })
+        }
+        scores.push({ ...scored, reasonCodes: scoreReasonCodes(scored, analysis) })
       }
     }
-
-    const requirementByPosition = new Map(
-      requirements.map((requirement) => [requirement.position, requirement]),
-    )
-    const analysisByCandidate = new Map(analyses.map((analysis) => [analysis.candidateId, analysis]))
-    const gateResults: CarouselSubjectGateResult[] = []
-    // A gate-failed pair never reaches the assignment search. Filtering here rather than penalizing
-    // the score keeps the refusal absolute: no amount of semantic relevance can outbid identity.
-    const eligibleScores: CarouselSlideImageScore[] = []
-    for (const score of scores) {
-      const requirement = requirementByPosition.get(score.slidePosition)
-      if (!requirement) {
-        // Empty requirements is the explicit score-only path used by matcher unit tests.
-        // Once ANY requirements were supplied, a missing slide must fail closed — not skip the gate.
-        if (requirements.length === 0) {
-          eligibleScores.push(score)
-          continue
-        }
-        const gate = {
-          slidePosition: score.slidePosition,
-          candidateId: score.candidateId,
-          kind: 'generic' as const,
-          passed: false,
-          reasonCodes: ['identity_evidence_unavailable'],
-        }
-        gateResults.push(gate)
-        score.reasonCodes.push(...gate.reasonCodes)
-        continue
-      }
-      const analysis = analysisByCandidate.get(score.candidateId)
-      // ENG-763 — a watermarked photo fails for every slide, before the subject gate and outside
-      // every relaxation: no policy admits a publisher's mark onto a client's slide.
-      if (analysis?.watermarked) {
-        const gate = {
-          slidePosition: score.slidePosition,
-          candidateId: score.candidateId,
-          kind: requirement.kind,
-          passed: false,
-          reasonCodes: [SOURCE_PHOTO_WATERMARKED],
-        }
-        gateResults.push(gate)
-        score.reasonCodes.push(...gate.reasonCodes)
-        continue
-      }
-      const gate = evaluateCarouselSubjectGate({
-        requirement,
-        candidateId: score.candidateId,
-        analysis: analysis
-          ? {
-              entities: analysis.entities,
-              subjects: analysis.subjects,
-              depictsIdentifiablePeople: analysis.depictsIdentifiablePeople,
-            }
-          : undefined,
-        score: { entityMatch: score.entityMatch, sameEvent: score.sameEvent },
-      })
-      gateResults.push(gate)
-      if (gate.passed) eligibleScores.push(score)
-      else score.reasonCodes.push(...gate.reasonCodes)
-    }
-
-    return {
-      model: CAROUSEL_IMAGE_MATCHER_MODEL,
-      status: 'matched',
-      analyses,
-      scores,
-      gateResults,
-      assignments: assignCarouselImages(slides, attachedCandidates, eligibleScores),
-    }
+    return { ok: true, attachedCandidates, analyses, scores }
   } catch (error) {
-    return {
-      model: CAROUSEL_IMAGE_MATCHER_MODEL,
-      status: 'vision_unavailable',
-      analyses: [],
-      scores: [],
-      gateResults: [],
-      assignments: [],
-      error: error instanceof Error ? error.message : String(error),
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/**
+ * The gates and the assignment, over scores already read. Pure: the same scores and analyses give
+ * the same verdict whether they came from one model call or two.
+ */
+function gateAndAssign(
+  slides: CarouselImageMatchSlide[],
+  candidates: CarouselImageCandidate[],
+  analyses: CarouselImageAnalysis[],
+  preGateScores: CarouselSlideImageScore[],
+  requirements: CarouselSubjectRequirement[],
+): Pick<CarouselImageMatchResult, 'scores' | 'gateResults' | 'assignments'> {
+  // Copies: the gate appends its codes to the RECORDED score, never to the caller's.
+  const scores = preGateScores.map((score) => ({ ...score, reasonCodes: [...score.reasonCodes] }))
+  const requirementByPosition = new Map(
+    requirements.map((requirement) => [requirement.position, requirement]),
+  )
+  const analysisByCandidate = new Map(analyses.map((analysis) => [analysis.candidateId, analysis]))
+  const gateResults: CarouselSubjectGateResult[] = []
+  // A gate-failed pair never reaches the assignment search. Filtering here rather than penalizing
+  // the score keeps the refusal absolute: no amount of semantic relevance can outbid identity.
+  const eligibleScores: CarouselSlideImageScore[] = []
+  for (const score of scores) {
+    const requirement = requirementByPosition.get(score.slidePosition)
+    if (!requirement) {
+      // Empty requirements is the explicit score-only path used by matcher unit tests.
+      // Once ANY requirements were supplied, a missing slide must fail closed — not skip the gate.
+      if (requirements.length === 0) {
+        eligibleScores.push(score)
+        continue
+      }
+      const gate = {
+        slidePosition: score.slidePosition,
+        candidateId: score.candidateId,
+        kind: 'generic' as const,
+        passed: false,
+        reasonCodes: ['identity_evidence_unavailable'],
+      }
+      gateResults.push(gate)
+      score.reasonCodes.push(...gate.reasonCodes)
+      continue
     }
+    const analysis = analysisByCandidate.get(score.candidateId)
+    // ENG-763 — a watermarked photo fails for every slide, before the subject gate and outside
+    // every relaxation: no policy admits a publisher's mark onto a client's slide.
+    if (analysis?.watermarked) {
+      const gate = {
+        slidePosition: score.slidePosition,
+        candidateId: score.candidateId,
+        kind: requirement.kind,
+        passed: false,
+        reasonCodes: [SOURCE_PHOTO_WATERMARKED],
+      }
+      gateResults.push(gate)
+      score.reasonCodes.push(...gate.reasonCodes)
+      continue
+    }
+    const gate = evaluateCarouselSubjectGate({
+      requirement,
+      candidateId: score.candidateId,
+      analysis: analysis
+        ? {
+            entities: analysis.entities,
+            subjects: analysis.subjects,
+            depictsIdentifiablePeople: analysis.depictsIdentifiablePeople,
+          }
+        : undefined,
+      score: { entityMatch: score.entityMatch, sameEvent: score.sameEvent },
+    })
+    gateResults.push(gate)
+    if (gate.passed) eligibleScores.push(score)
+    else score.reasonCodes.push(...gate.reasonCodes)
+  }
+  return { scores, gateResults, assignments: assignCarouselImages(slides, candidates, eligibleScores) }
+}
+
+function emptyMatch(): CarouselImageMatchResult {
+  return { model: CAROUSEL_IMAGE_MATCHER_MODEL, status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] }
+}
+
+export async function matchCarouselImages(
+  slides: CarouselImageMatchSlide[],
+  candidates: CarouselImageCandidate[],
+  requirements: CarouselSubjectRequirement[],
+): Promise<CarouselImageMatchResult> {
+  const scored = await scoreCandidates(slides, candidates)
+  if (!scored.ok) {
+    return { ...emptyMatch(), status: 'vision_unavailable', error: scored.error }
+  }
+  if (scored.attachedCandidates.length === 0) return emptyMatch()
+  return {
+    model: CAROUSEL_IMAGE_MATCHER_MODEL,
+    status: 'matched',
+    analyses: scored.analyses,
+    ...gateAndAssign(slides, scored.attachedCandidates, scored.analyses, scored.scores, requirements),
+  }
+}
+
+/**
+ * ENG-848 — add the web search's photos to a match that already scored the story's own photos.
+ *
+ * The photo search used to make a SECOND matcher call over every photo — the source photos call 1
+ * had just scored, plus the web photos — and let it replace call 1 (staging: 10 photos, 6 new,
+ * 26 s). Now only the NEW photos go to the model; call 1's reading of the source photos (analyses
+ * and per-slide scores) is reused, the two are merged, and the SAME gates and the SAME one-to-one
+ * assignment run over the merged set exactly as they run over one call's answer.
+ *
+ * Why merging is sound: nothing downstream reads a rank the model gave. Each pair's `totalScore` is
+ * our own formula over absolute 0–1 fields the prompt defines without reference to the other photos
+ * (`calculateImageMatchScore`), the threshold is absolute, and every gate reads one photo's own
+ * analysis. What a joint call can do that two cannot is let the model grade on a curve — mark a
+ * source photo down because a sharper web photo of the same event sits next to it. That comparison
+ * is lost; two near-equal photos from different calls may rank the other way round. The prompt is
+ * unchanged (it never asks for a comparison), so each call is asked for the same absolute scale.
+ *
+ * Failure: call 2 failing leaves call 1's match whole — assignments included — and the failure is
+ * recorded on `webPhotoMatch`. (The joint call's failure used to discard call 1's matches too.)
+ * When call 1 itself failed there is nothing to reuse, and every photo is scored jointly as before.
+ */
+export async function extendCarouselImageMatch(params: {
+  slides: CarouselImageMatchSlide[]
+  /** Call 1's result, over `previousCandidates`. */
+  previous: CarouselImageMatchResult
+  previousCandidates: CarouselImageCandidate[]
+  /** The web search's photos — never one of `previousCandidates`. */
+  newCandidates: CarouselImageCandidate[]
+  requirements: CarouselSubjectRequirement[]
+}): Promise<CarouselImageMatchResult> {
+  const previousIds = new Set(params.previousCandidates.map((candidate) => candidate.id))
+  const newCandidates = params.newCandidates.filter((candidate) => !previousIds.has(candidate.id))
+  if (params.previous.status !== 'matched') {
+    return matchCarouselImages(params.slides, [...params.previousCandidates, ...newCandidates], params.requirements)
+  }
+  if (newCandidates.length === 0) return params.previous
+
+  const scored = await scoreCandidates(params.slides, newCandidates)
+  if (!scored.ok) {
+    return {
+      ...params.previous,
+      webPhotoMatch: { status: 'vision_unavailable', candidateCount: newCandidates.length, error: scored.error },
+    }
+  }
+  const analyses = [...params.previous.analyses, ...scored.analyses]
+  const analysisByCandidate = new Map(analyses.map((analysis) => [analysis.candidateId, analysis]))
+  // Call 1's scores as call 1 read them, before its gate appended its codes: the gate runs again below.
+  const previousScores = params.previous.scores.flatMap((score) => {
+    const analysis = analysisByCandidate.get(score.candidateId)
+    return analysis ? [{ ...score, reasonCodes: scoreReasonCodes(score, analysis) }] : []
+  })
+  return {
+    model: CAROUSEL_IMAGE_MATCHER_MODEL,
+    status: 'matched',
+    analyses,
+    ...gateAndAssign(
+      params.slides,
+      [...params.previousCandidates, ...scored.attachedCandidates],
+      analyses,
+      [...previousScores, ...scored.scores],
+      params.requirements,
+    ),
+    webPhotoMatch: { status: 'matched', candidateCount: scored.attachedCandidates.length },
   }
 }

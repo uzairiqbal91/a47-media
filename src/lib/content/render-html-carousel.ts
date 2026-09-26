@@ -70,6 +70,7 @@ import {
 } from '@/lib/content/carousel-qa-snapshot'
 import {
   assignCarouselImages,
+  extendCarouselImageMatch,
   matchCarouselImages,
   MIN_IMAGE_MATCH_SCORE,
   type CarouselSlideImageScore,
@@ -1748,8 +1749,18 @@ export async function loadHtmlCarouselContext(
       id: `visual-search-image-${index + 1}`,
     })),
   ].slice(0, Math.max(MAX_CITED_SET_SIZE, verifiedCandidates.length))
+  // ENG-848 — only the web photos go to the matcher again; the source photos keep the scores call 1
+  // gave them, and the gates and the assignment run over the merged set (`extendCarouselImageMatch`).
+  // A failed second call leaves call 1's matches as they were.
+  const verifiedCandidateIds = new Set(verifiedCandidates.map((candidate) => candidate.id))
   const imageMatch = discoveryRows.length > 0
-    ? await matchCarouselImages(matchSlides, realImageCandidates, subjectRequirements)
+    ? await extendCarouselImageMatch({
+        slides: matchSlides,
+        previous: initialMatch,
+        previousCandidates: verifiedCandidates,
+        newCandidates: realImageCandidates.filter((candidate) => !verifiedCandidateIds.has(candidate.id)),
+        requirements: subjectRequirements,
+      })
     : initialMatch
   // Fail closed: an unavailable matcher must never approve candidates in source order. That path
   // admitted a Wikipedia circuit schematic after an unrelated publisher URL returned 403.
@@ -2091,6 +2102,8 @@ async function saveSlideUrls(
       analyses: context.imageMatch.analyses,
       scores: context.imageMatch.scores,
       gate_results: context.imageMatch.gateResults,
+      // ENG-848 — the web photos' own call, when the source photos' scores were reused.
+      ...(context.imageMatch.webPhotoMatch ? { web_photo_match: context.imageMatch.webPhotoMatch } : {}),
     },
     // ENG-761 — the operator's ask about the pictures, on the durable record.
     photo_policy: context.photoPolicy ?? null,

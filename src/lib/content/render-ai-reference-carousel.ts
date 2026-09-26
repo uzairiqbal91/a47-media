@@ -1126,6 +1126,8 @@ export async function renderAiReferenceCarouselForRun(params: {
         status: context.imageMatch.status,
         error: context.imageMatch.error,
         gate_results: context.imageMatch.gateResults,
+        // ENG-848 — the web photos' own call, when the source photos' scores were reused.
+        ...(context.imageMatch.webPhotoMatch ? { web_photo_match: context.imageMatch.webPhotoMatch } : {}),
       },
       generation_tool: 'generateGraphicImage',
       requested_model: requestedModel,

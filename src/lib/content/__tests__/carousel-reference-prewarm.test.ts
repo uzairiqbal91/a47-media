@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   loadSelectedStyleReferenceUrls: vi.fn(),
   resolveSourceImageUrls: vi.fn(),
   matchCarouselImages: vi.fn(),
+  extendCarouselImageMatch: vi.fn(),
   discoverPerplexityVisualSources: vi.fn(),
   isSeedreamConfigured: vi.fn(() => false),
 }))
@@ -70,6 +71,7 @@ vi.mock('@/lib/content/source-image', async (original) => ({
 vi.mock('@/lib/content/carousel-image-matcher', async (original) => ({
   ...(await original<typeof import('@/lib/content/carousel-image-matcher')>()),
   matchCarouselImages: mocks.matchCarouselImages,
+  extendCarouselImageMatch: mocks.extendCarouselImageMatch,
 }))
 vi.mock('@/lib/content/perplexity-visual-search', async (original) => ({
   ...(await original<typeof import('@/lib/content/perplexity-visual-search')>()),
@@ -140,6 +142,7 @@ beforeEach(async () => {
   mocks.describe.mockResolvedValue({ summary: 'STYLE', palette: ['#000000'], typography: 'bold', composition: '', treatment: '', excludedSubjects: [] })
   mocks.resolveSourceImageUrls.mockResolvedValue([])
   mocks.matchCarouselImages.mockResolvedValue({ model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] })
+  mocks.extendCarouselImageMatch.mockImplementation(async ({ previous }: { previous: unknown }) => previous)
   mocks.discoverPerplexityVisualSources.mockResolvedValue({ provider: 'openrouter', model: 'test', status: 'skipped', requestedImages: 0, candidatePages: [] })
   const png = await sharp({ create: { width: 40, height: 50, channels: 3, background: '#e88220' } }).png().toBuffer()
   mocks.generateGraphicImage.mockResolvedValue({ bytes: png, contentType: 'image/png', model: 'seedream', referenceTrace: [], fellBackFrom: [] })
@@ -284,6 +287,37 @@ describe('loadHtmlCarouselContext — the story-picture model reaches every pict
       expect(call[0]).toMatchObject({ model: 'gpt-image-2', fallbackModels: ['seedream'] })
       expect(call[0]).not.toHaveProperty('resolution')
     }
+  })
+})
+
+describe('loadHtmlCarouselContext — the web photos are scored on their own (ENG-848)', () => {
+  it('call 1 scores the source photos; the second call is handed call 1’s answer and ONLY the web photos', async () => {
+    mocks.resolveSourceImageUrls.mockResolvedValueOnce([
+      { imageUrl: 'https://news.example/photo.jpg', sourceUrl: 'https://news.example/story', sourceName: 'News' },
+    ])
+    mocks.discoverPerplexityVisualSources.mockResolvedValueOnce({
+      provider: 'openrouter', model: 'test', status: 'completed', requestedImages: 3,
+      candidatePages: [{ status: 'usable', imageUrl: 'https://web.example/found.jpg', pageUrl: 'https://web.example/page', pageTitle: 'Web page', outlet: 'Web' }],
+    })
+    const first = { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] }
+    mocks.matchCarouselImages.mockResolvedValueOnce(first)
+
+    await loadHtmlCarouselContext('run-1', fakeClient(), undefined, { contentAssetModel: 'seedream' })
+
+    expect(mocks.matchCarouselImages).toHaveBeenCalledTimes(1)
+    expect(mocks.matchCarouselImages.mock.calls[0][1].map((row: { id: string }) => row.id)).toEqual(['verified-source-image-1'])
+    expect(mocks.extendCarouselImageMatch).toHaveBeenCalledTimes(1)
+    const [params] = mocks.extendCarouselImageMatch.mock.calls[0]
+    expect(params.previous).toBe(first)
+    expect(params.previousCandidates.map((row: { id: string }) => row.id)).toEqual(['verified-source-image-1'])
+    expect(params.newCandidates.map((row: { id: string; imageUrl: string }) => [row.id, row.imageUrl])).toEqual([
+      ['visual-search-image-1', 'https://web.example/found.jpg'],
+    ])
+  })
+
+  it('no web photos → no second call', async () => {
+    await loadHtmlCarouselContext('run-1', fakeClient(), undefined, { contentAssetModel: 'seedream' })
+    expect(mocks.extendCarouselImageMatch).not.toHaveBeenCalled()
   })
 })
 
