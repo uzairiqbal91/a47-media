@@ -971,8 +971,8 @@ export function ChatPanel() {
    * stream to join, so that ends immediately and calls back into the same handler — a loop.
    *
    * And only `waiting` is adopted. `src/workflows/agent-turn.ts` emits the UI `finish` chunk when
-   * the model stream ends, then persists, then generates a conversation title with an LLM call,
-   * and only THEN calls `markTaskTerminal`. So for seconds after a perfectly ordinary turn ends,
+   * the model stream ends, then persists the turn's rows (each a durable step), and only THEN calls
+   * `markTaskTerminal` (the title comes after it since ENG-848). So for seconds after a perfectly ordinary turn ends,
    * this endpoint still answers `running`. Adopting that would re-install a progress spinner on a
    * finished turn, which the 8-second poll would then take two missed ticks to clear — trading the
    * bug this ticket is about for a new one on every single turn.

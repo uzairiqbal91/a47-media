@@ -2074,3 +2074,122 @@ describe('ENG-848 observeToolResults', () => {
     expect(observeToolResults(tools, undefined)).toBe(tools)
   })
 })
+
+/**
+ * ENG-848 — "Finishing up" after a carousel. Each runtime write is a durable step, so the order
+ * they are awaited in is time the operator waits. These pin what may overlap and what may not.
+ */
+describe('ENG-848 turn-end persistence timing', () => {
+  const toolStepWithText = step({
+    stepNumber: 0,
+    text: 'Now I will make the carousel.',
+    finishReason: 'tool-calls',
+    toolResults: [{
+      type: 'tool-result',
+      toolCallId: 'gen-call-1',
+      toolName: 'generate_full_pipeline',
+      output: { success: true, data: {} },
+    }] as never,
+  })
+  const turn = () => vi.fn(async (input: any) => {
+    await input.onStepEnd?.(toolStepWithText)
+    await input.onStepEnd?.(step({ stepNumber: 1, text: 'Here is the carousel.', finishReason: 'stop' }))
+    return {
+      messages: [
+        { role: 'user' as const, content: 'Write the story' },
+        { role: 'assistant' as const, content: 'Here is the carousel.' },
+      ],
+      inputMessageCount: 1,
+    }
+  })
+
+  it('writes the step telemetry without waiting for the chat rows', async () => {
+    // Telemetry cannot finish until the chip row has been written. Written one after the other
+    // (telemetry first, as before), this turn never ends.
+    let openGate: () => void = () => {}
+    const chipWritten = new Promise<void>((resolve) => { openGate = resolve })
+    const deps = runtime({
+      runAgentStream: turn(),
+      appendEvent: vi.fn(async () => {
+        await chipWritten
+        return {}
+      }),
+      upsertMessage: vi.fn(async (input: { messageType?: string }) => {
+        if (input.messageType === 'tool_call') openGate()
+        return {}
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+    const eventKeys = vi.mocked(deps.appendEvent).mock.calls.map(([event]) => event.eventKey)
+    expect(eventKeys).toEqual(expect.arrayContaining([
+      `${taskId}:step:0:end`,
+      `${taskId}:step:0:end:tool:gen-call-1`,
+      `${taskId}:step:1:end`,
+    ]))
+  })
+
+  it('keeps the chat rows in order: the chip, then the text, then the next step', async () => {
+    const deps = runtime({ runAgentStream: turn() })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const written = vi.mocked(deps.upsertMessage).mock.calls
+      .map(([row]) => row.eventKey)
+      .filter((key) => key.startsWith(taskId))
+    expect(written).toEqual([
+      `${taskId}:tool-call:gen-call-1`,
+      `${taskId}:assistant:0`,
+      `${taskId}:assistant:1`,
+    ])
+  })
+
+  it('still fails the turn when the reply cannot be saved, after the telemetry settles', async () => {
+    const deps = runtime({
+      runAgentStream: turn(),
+      upsertMessage: vi.fn(async (input: { eventKey: string }) => {
+        if (input.eventKey.includes(':assistant:')) throw new Error('message store down')
+        return {}
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).rejects.toThrow('message store down')
+    expect(deps.appendEvent).toHaveBeenCalledWith(expect.objectContaining({
+      eventKey: `${taskId}:step:0:end:tool:gen-call-1`,
+    }))
+    expect(deps.markTaskTerminal).toHaveBeenCalledTimes(1)
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }))
+  })
+
+  it('marks the task completed before the title, the rejection record and the preference nap', async () => {
+    const deps = runtime({ runAgentStream: turn() })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+
+    const terminalAt = vi.mocked(deps.markTaskTerminal).mock.invocationCallOrder[0]
+    const replySavedAt = Math.max(...vi.mocked(deps.upsertMessage).mock.invocationCallOrder)
+    expect(replySavedAt).toBeLessThan(terminalAt)
+    expect(vi.mocked(deps.generateConversationTitle).mock.invocationCallOrder[0]).toBeGreaterThan(terminalAt)
+    expect(vi.mocked(deps.enqueuePreferenceNap).mock.invocationCallOrder[0]).toBeGreaterThan(terminalAt)
+    expect(deps.markTaskTerminal).toHaveBeenCalledTimes(1)
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed' }))
+  })
+
+  it('stays completed when the title and the nap fail after the terminal write', async () => {
+    const deps = runtime({
+      runAgentStream: turn(),
+      generateConversationTitle: vi.fn(async () => { throw new Error('title model down') }),
+      enqueuePreferenceNap: vi.fn(async () => { throw new Error('nap start failed') }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+    expect(deps.markTaskTerminal).toHaveBeenCalledTimes(1)
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed' }))
+  })
+})

@@ -1221,16 +1221,20 @@ async function persistWorkflowStep(input: {
     }
   }
 
-  await appendTelemetry({
-    taskId: input.task.id,
-    workspaceId: input.task.workspaceId,
-    eventKey: workflowStepEventKey(input.task.id, input.step.stepNumber),
-    eventType: 'agent_step_completed',
-    metadata,
-  })
-
-  for (const identity of activity) {
-    await appendTelemetry({
+  // ENG-848 — every runtime write below is its own durable step, and each step boundary cost 1–4 s
+  // on staging (task 7067c731: four one-after-another writes took 7.9 s between the pipeline
+  // finishing and the next model call). The telemetry rows depend on nothing and nothing reads
+  // them in order, so they run IN PARALLEL with the chat rows. The chat rows keep their order —
+  // chips, then the text — because history is sorted by `created_at`.
+  const telemetry = Promise.all([
+    appendTelemetry({
+      taskId: input.task.id,
+      workspaceId: input.task.workspaceId,
+      eventKey: workflowStepEventKey(input.task.id, input.step.stepNumber),
+      eventType: 'agent_step_completed',
+      metadata,
+    }),
+    ...activity.map((identity) => appendTelemetry({
       taskId: input.task.id,
       workspaceId: input.task.workspaceId,
       eventKey: workflowToolResultEventKey(
@@ -1246,39 +1250,47 @@ async function persistWorkflowStep(input: {
         toolCallId: identity.toolCallId,
         success: identity.success,
       },
+    })),
+  ])
+
+  const transcript = (async (): Promise<number> => {
+    // ENG-491 — the live panel paints tool chips from the SDK stream. History is `agent_messages`,
+    // and until this write the only durable rows were assistant TEXT, so a reload dropped every
+    // chip. Fail-soft: a chip is not worth hanging the turn (the same blast radius as telemetry).
+    await persistToolCallChips({
+      runtime: input.runtime,
+      task: input.task,
+      activity,
     })
-  }
 
-  // ENG-491 — the live panel paints tool chips from the SDK stream. History is `agent_messages`,
-  // and until this write the only durable rows were assistant TEXT, so a reload dropped every
-  // chip. Fail-soft: a chip is not worth hanging the turn (the same blast radius as telemetry).
-  await persistToolCallChips({
-    runtime: input.runtime,
-    task: input.task,
-    activity,
-  })
+    if (!input.step.text.trim()) return 0
+    await persistAssistantText({
+      runtime: input.runtime,
+      task: input.task,
+      content: input.step.text,
+      outputIndex: input.step.stepNumber,
+      done: input.step.finishReason !== 'tool-calls',
+      metadata: {
+        ...messageMetadata,
+        // Spreads to NOTHING when the reply is not article-shaped, so an ordinary reply's stored
+        // metadata is byte-identical to what it was before this detector existed.
+        ...articleShapeMetadata({
+          text: input.step.text,
+          activity: input.generationActivity.snapshot(),
+          taskId: input.task.id,
+          stepNumber: input.step.stepNumber,
+          now: input.runtime.now,
+        }),
+      },
+    })
+    return 1
+  })()
 
-  if (!input.step.text.trim()) return 0
-  await persistAssistantText({
-    runtime: input.runtime,
-    task: input.task,
-    content: input.step.text,
-    outputIndex: input.step.stepNumber,
-    done: input.step.finishReason !== 'tool-calls',
-    metadata: {
-      ...messageMetadata,
-      // Spreads to NOTHING when the reply is not article-shaped, so an ordinary reply's stored
-      // metadata is byte-identical to what it was before this detector existed.
-      ...articleShapeMetadata({
-        text: input.step.text,
-        activity: input.generationActivity.snapshot(),
-        taskId: input.task.id,
-        stepNumber: input.step.stepNumber,
-        now: input.runtime.now,
-      }),
-    },
-  })
-  return 1
+  // Settled together so a failed reply write (which must still end the step, as before) never
+  // leaves the telemetry writes floating. `telemetry` cannot reject: `appendTelemetry` swallows.
+  const [, persisted] = await Promise.allSettled([telemetry, transcript])
+  if (persisted.status === 'rejected') throw persisted.reason
+  return persisted.value
 }
 
 /**
@@ -1877,6 +1889,23 @@ export async function runProductionAgent(input: {
       })
       persistedAssistantCount += 1
     }
+    // ENG-848 — the turn is marked done as soon as its reply is saved. The title, the rejection
+    // record and the preference nap used to run first, and kept the chat on "Finishing up" for
+    // ~7 s after the reply (staging task 7067c731: reply saved 15:41:10, task completed 15:41:17).
+    // None of them can change the reply, and all three are best-effort; a late failure in them
+    // reaches the catch below, whose terminal write is a no-op on a task already completed.
+    await runtime.markTaskTerminal({
+      taskId: input.taskId,
+      status: 'completed',
+      output: {
+        runtime: AGENT_RUNTIME,
+        assistantMessageCount: Math.max(persistedAssistantCount, assistantTexts.length),
+      },
+    })
+    if (computeSlotHeld) {
+      await runtime.releaseComputeSlot(input.taskId, claimOwner)
+      computeSlotHeld = false
+    }
     if (executionPolicyFor(loaded.task.executionProfile ?? 'workspace').generateTitle && loaded.task.conversationId) {
       await runtime.generateConversationTitle(
         loaded.task.conversationId,
@@ -1896,18 +1925,6 @@ export async function runProductionAgent(input: {
         userMessage: loaded.userInstruction,
         conversationId: loaded.task.conversationId,
       }).catch(() => null)
-    }
-    await runtime.markTaskTerminal({
-      taskId: input.taskId,
-      status: 'completed',
-      output: {
-        runtime: AGENT_RUNTIME,
-        assistantMessageCount: Math.max(persistedAssistantCount, assistantTexts.length),
-      },
-    })
-    if (computeSlotHeld) {
-      await runtime.releaseComputeSlot(input.taskId, claimOwner)
-      computeSlotHeld = false
     }
     return { status: 'completed', taskId: input.taskId }
   } catch (error) {
