@@ -182,6 +182,30 @@ export const VIDEO_STORYBOARD_SETTINGS: TextModelSettings = {
 }
 
 /**
+ * The chat assistant — `agent.chat` turns only, chosen in `src/lib/agent/execution-profile.ts`.
+ * The morning routine (`agent.automation`) and scheduled runs (`agent.cron`) run through the SAME
+ * loop and never read this: they keep the policy's model (Sonnet 4.5).
+ *
+ * ⏸ STILL SONNET 4.5 ON PURPOSE. Andre approved GPT-6 Sol here (ENG-848: first word 2.8 s → 1.4 s,
+ * tool arguments schema-valid 16 of 16, cold step $0.155 → $0.054, his blind review 1–1), but ruled
+ * "add a guard, then switch". Replayed on 8 real chat turns × 2, Sol with the understand-first ask
+ * rule asked 0 times — and then, on EVERY `research_topic` call (8 of 8), filled both optional fields
+ * it had no value for: a placeholder `from_library_article_id` ("none", ".", "unused") and a
+ * `widen_search` of "all"/"month" on a first search, which lifts the operator's date window. A
+ * prompt rule changed nothing (10 of 10), nor did `effort: 'low'` (11 of 11). The placeholder id is
+ * now neutralised in `research-topic.ts`; the switch waits for a server-side `widen_search` guard.
+ *
+ * Caching when it does switch: OpenAI caches the repeated prompt automatically through OpenRouter
+ * (21k of 21.6k tokens cached on warm steps), and `prompt-cache.ts` adds its Anthropic-only breakpoint
+ * for `anthropic/*` models only — nothing to configure.
+ *
+ * To switch: `{ model: 'openai/gpt-6-sol', reasoning: NO_REASONING }`.
+ */
+export const CHAT_AGENT_SETTINGS: TextModelSettings = {
+  model: 'anthropic/claude-sonnet-4.5',
+}
+
+/**
  * Shortening a caption to a hard character limit. `src/lib/social/rewrite-caption.ts`.
  *
  * Measured on 12 real captions, where "usable" means under the limit AND the model stopped on its
@@ -249,14 +273,12 @@ export const PROMPT_ENHANCER_MODEL = SMALL_JOB_MODEL
  *
  * Recorded here so the next reader does not re-derive them.
  *
- * - **The chat assistant and the morning routine** (`agent.chat`, `agent.automation`, `agent.cron`
- *   — one loop, `src/lib/agent/execution-profile.ts`) keep `anthropic/claude-sonnet-4.5`. ENG-848
- *   measured GPT-6 Sol on both: first word 2.8 s → 1.4 s, but on the routine it widened a search its
- *   brief forbade on 12 of 12 steps and wrote junk into an optional field, and in chat it asked the
- *   operator a question on 16 of 16 turns. With the question rule fixed it stopped asking and did
- *   the same thing as the routine — a placeholder `from_library_article_id` and an unrequested
- *   `widen_search` on every research call. The chat switch is held for Andre's decision.
- *   (ENG-571's reason still stands too: the model is 6–11% of a chat turn.)
+ * - **The morning routine and scheduled agent runs** (`agent.automation`, `agent.cron`) keep
+ *   `anthropic/claude-sonnet-4.5`: on the routine GPT-6 Sol widened a search its brief forbade on 12
+ *   of 12 steps (ENG-848). The chat assistant has its own constant, {@link CHAT_AGENT_SETTINGS},
+ *   and is also still on Sonnet until the widening guard lands.
+ *   (ENG-571 kept chat on Sonnet too, as the fastest first word then measured; GPT-6 Sol, not
+ *   available then, halved it.)
  * - **The red-line judge** keeps Sonnet 4.5. Every stronger reader refuses far more clean client
  *   work: on 40 articles `gpt-5.6-sol` raised false alarms on 95% against Sonnet's 40%. ENG-438
  *   found the same thing at n=130. A better judge refuses more work, not less. ENG-848 re-ran it

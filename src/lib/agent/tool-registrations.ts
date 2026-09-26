@@ -1006,9 +1006,12 @@ export function createAgentToolRegistry(
         + 'you are asking. Put the context in your message before the call, never inside the '
         + 'question text. A question over the limit is REJECTED outright and the operator sees the '
         + 'error, so count before you send. '
-        + 'ALWAYS call this once before you start a new piece of work, before any research or '
-        + 'generation, and use their answers to shape it. After that, call it again only when '
-        + 'something is genuinely ambiguous and guessing wrong would waste the work. '
+        // ENG-848 — this read "ALWAYS call this once before you start … before any research", and
+        // GPT-6 Sol obeyed it on every replayed chat turn, asking about a link it had not read.
+        + 'Never call this as your first move on material you have not looked at: read any link or '
+        + 'attachment the operator gave first, then ask only if something is still unclear AND the '
+        + 'answer would materially change the piece. When the request is clear enough to act on, act '
+        + 'instead of asking. At most one ask per piece of work. '
         + 'Ask about choices only the operator can make — angle, length, audience, destination, '
         + 'which of two readings they meant. Never ask what you can look up, and never ask them '
         + 'to confirm something you already know. One question is better than three; ask for what '

@@ -3,7 +3,7 @@ import { isStepCount, type ModelMessage, type StepResult } from 'ai'
 import { FatalError, getWorkflowMetadata, getWritable, RetryableError, sleep } from 'workflow'
 import { start } from 'workflow/api'
 import { z } from 'zod'
-import { executionPolicyFor, meterTagFor, previewStepBudget, assertWorkspaceExecutionTask, type AgentExecutionProfile } from '@/lib/agent/execution-profile'
+import { agentModelFor, executionPolicyFor, meterTagFor, previewStepBudget, assertWorkspaceExecutionTask, type AgentExecutionProfile } from '@/lib/agent/execution-profile'
 import { shouldReplaceConversationTitle, usableGeneratedTitle } from '@/lib/agent/conversation-title'
 
 import {
@@ -690,7 +690,9 @@ async function runWorkflowAgentStream(
 ): Promise<{ messages: ModelMessage[]; inputMessageCount: number }> {
   const policy = executionPolicyFor(loaded.task.executionProfile ?? 'workspace')
   const preview = loaded.task.executionProfile === 'mission_control_preview'
-  if (!policy.modelId) throw new Error('PREVIEW_MODEL_NOT_CONFIGURED')
+  // ENG-848 — a chat turn takes CHAT_AGENT_SETTINGS; unattended turns keep the policy's model.
+  const turnModel = agentModelFor(loaded.task)
+  if (!turnModel.modelId) throw new Error('PREVIEW_MODEL_NOT_CONFIGURED')
   const forbiddenTools = Array.isArray(loaded.task.input?.forbiddenTools)
     ? loaded.task.input.forbiddenTools.filter(
         (value): value is string => typeof value === 'string',
@@ -698,14 +700,16 @@ async function runWorkflowAgentStream(
     : []
   const agent = new WorkflowAgent({
     id: 'a47-agent-turn',
-    model: createOpenRouterWorkflowModel(policy.modelId, {
+    model: createOpenRouterWorkflowModel(turnModel.modelId, {
       // 'agent.chat' | 'agent.automation' | 'agent.cron' — automations run through this same loop
       // (788 of 1,145 turns in the 30 days to 2026-09-07), so the trigger is the cut that matters.
       meter: { tag: meterTagFor(loaded.task), workspaceId: loaded.task.workspaceId, taskId: loaded.task.id },
       // ENG-571 — the brief and the 21 tool schemas are ~19k tokens re-sent on every step, and
       // 90.5% of non-first steps land inside the 5-minute cache window. Measured: $0.0607 → $0.0105
-      // per repeated step.
+      // per repeated step. Anthropic-only: for any other model the breakpoint is not added, and
+      // OpenAI caches the same prefix by itself (see `prompt-cache.ts`).
       cachePrompt: policy.cachePrompt,
+      ...(turnModel.reasoning ? { reasoning: turnModel.reasoning } : {}),
     }),
     instructions: loaded.systemPrompt,
     tools: (preview ? createPreviewWorkflowToolAdapters(loaded.task) : observeToolResults(createWorkflowToolAdapters({

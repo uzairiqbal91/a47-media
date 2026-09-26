@@ -1798,6 +1798,9 @@ function describeEmptyWindow(outcome: ResearchWindowOutcome, topic: string): str
   )
 }
 
+/** `news.news_id` is a uuid; anything else in `fromLibraryArticleId` is not a library claim. */
+const LIBRARY_ARTICLE_ID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 export async function researchTopicToArticle(params: {
   topic: string
   posture?: ResearchPosture
@@ -1924,6 +1927,14 @@ export async function researchTopicToArticle(params: {
   // (KTD2), and if one cannot be read the turn produces no content at all (KTD3) — so spending a
   // search call before knowing that would be waste.
   const sourceUrls = Array.from(new Set((params.sourceUrls ?? []).map((u) => u.trim()).filter(Boolean)))
+  // ENG-848 — a library claim counts only when it is shaped like a library id (`news.news_id` is a
+  // uuid). GPT-6 Sol filled this optional field on every replayed research call — "none", "omit?",
+  // ".", "unused", an id it made up — and ANY non-empty claim switches off ENG-781's
+  // subject-from-the-link below, so the piece would be written about the model's placeholder topic.
+  const fromLibraryArticleId = typeof params.fromLibraryArticleId === 'string'
+    && LIBRARY_ARTICLE_ID_SHAPE.test(params.fromLibraryArticleId.trim())
+    ? params.fromLibraryArticleId.trim()
+    : null
 
   if (sourceUrls.length > MAX_PINNED_SOURCES) {
     // R17 — NAME the excess. An operator who pasted eleven links and got a piece citing ten would
@@ -2060,7 +2071,7 @@ export async function researchTopicToArticle(params: {
   // library article's `source_urls` plus the operator's real subject, and source #1's headline is
   // one story among several, not the ask.
   const derivedSubject =
-    sourceUrls.length > 0 && !params.fromLibraryArticleId
+    sourceUrls.length > 0 && !fromLibraryArticleId
       ? pinnedSubject(pinned)
       : null
   const subject = derivedSubject && derivedSubject.length >= 3 ? sanitizeForPrompt(derivedSubject, 200) : topic
@@ -2379,11 +2390,11 @@ export async function researchTopicToArticle(params: {
    * `search_articles`, and false when it guessed.
    */
   let pinnedProvenance: 'user_url' | 'library_url' = 'user_url'
-  if (sourceUrls.length > 0 && params.fromLibraryArticleId) {
+  if (sourceUrls.length > 0 && fromLibraryArticleId) {
     const { data: libraryRow, error: libraryError } = await params.serviceClient
       .from('news')
       .select('sources')
-      .eq('news_id', params.fromLibraryArticleId)
+      .eq('news_id', fromLibraryArticleId)
       .maybeSingle()
     if (libraryError) {
       // Provenance is a metric; a failed read must never cost the operator their article.

@@ -2442,6 +2442,17 @@ Firefly, Voyager, Blue Origin, Intuitive Machines and Northrop Grumman each carr
       expect(insert?.search_keyword).toBe('lunar lander contracts')
     })
 
+    it.each(['none', 'omit?', '.', 'unused', 'NASA-thread-2100306604344132055'])(
+      'ENG-848 — a placeholder library claim (%j) is no claim: the pasted link still names the subject',
+      async (junk) => {
+        // Every one of these was sent by GPT-6 Sol in the chat replay, on a link the operator pasted.
+        vi.mocked(readOperatorUrls).mockResolvedValue([videoRead()])
+        const { input } = await runDerived('a short LinkedIn text post based on this link', { fromLibraryArticleId: junk })
+        expect(input).toMatch(/^Topic: Moon Base: Lunar Landers \(August 2026 Update\)/m)
+        expect(input).toContain('Operator request: a short LinkedIn text post based on this link')
+      },
+    )
+
     it('a thin read (label title, no usable text) falls back to the operator\'s topic — the pre-ENG-781 behaviour', async () => {
       vi.mocked(readOperatorUrls).mockResolvedValue([videoRead({
         source: { ...videoRead().source, excerpt: 'hi', headSlice: 'hi' },

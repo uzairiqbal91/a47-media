@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_TEXT_MODEL } from '../openrouter'
 import {
   AUDIO_WRITER_SETTINGS,
+  CHAT_AGENT_SETTINGS,
   RESEARCH_SYNTHESIS_SETTINGS,
   VIDEO_STORYBOARD_SETTINGS,
   WRITER_TEXT_MODEL,
@@ -60,6 +61,10 @@ describe('the three ENG-848 round-2 settings', () => {
     ['video storyboard', VIDEO_STORYBOARD_SETTINGS],
   ])('%s is GPT-6 Sol with reasoning off — the arm Andre approved', (_label, settings) => {
     expect(settings).toEqual(SOL_NO_REASONING)
+  })
+
+  it('the chat assistant is still Sonnet 4.5, no reasoning field, until the widen_search guard lands', () => {
+    expect(CHAT_AGENT_SETTINGS).toEqual({ model: 'anthropic/claude-sonnet-4.5' })
   })
 
   it('the article writer is still GPT-5.6 Terra, and the shared default is still Sonnet 4.5', () => {
