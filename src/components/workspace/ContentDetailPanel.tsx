@@ -2317,6 +2317,60 @@ function CarouselVariantComparison({
                   : 'image generation failed',
             ]),
         )
+        // ENG-820: the card's action belongs beside the status, at the top. Below a full grid of
+        // slide images it sat a screen or more down, so the button that selects an attempt was out
+        // of sight exactly when the operator had finished looking at the attempt.
+        const variantAction = seedreamCanva ? null : variant.isSelected && exportEnabled ? (
+          <div className="flex flex-col items-end gap-1.5">
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-9 bg-background px-3 text-[12px]"
+              disabled={exportingVariant !== null || preparingVariant !== null || exportChecking || (exportUnavailable && !preparationRequired)}
+              aria-label={preparationRequired
+                ? 'Prepare Canva export'
+                : exportUnavailable
+                ? 'Canva export unavailable'
+                : partialExport
+                  ? 'Download partially editable Canva export'
+                  : 'Download Canva export'}
+              onClick={() => preparationRequired
+                ? onPrepareExport(variant)
+                : onExport(variant, partialExportVariants.has(variant.id))}
+            >
+              {exportingVariant === variant.id || preparationActive
+                ? <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                : <Download className="mr-1 h-3 w-3" />}
+              {exportChecking
+                ? 'Checking editability…'
+                : preparationRequired
+                  ? preparationActive
+                    ? `Preparing Canva export ${preparation?.completedSlides ?? 0}/${preparation?.expectedSlides ?? variant.imageUrls.length}…`
+                    : 'Prepare Canva export'
+                : exportUnavailable
+                  ? 'Canva export unavailable'
+                  : partialExport
+                    ? 'Download partial Canva export'
+                    : 'Download Canva export'}
+            </Button>
+            {(!exportUnavailable || preparationRequired) && (
+              <span className="text-right text-[10px] leading-tight text-muted-foreground">
+                PowerPoint file (.pptx) · import into Canva
+              </span>
+            )}
+          </div>
+        ) : (
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-9 bg-background px-3 text-[12px]"
+            disabled={!selectable || selectingVariant !== null}
+            onClick={() => onSelect(variant)}
+          >
+            {selectingVariant === variant.id && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+            Use this output
+          </Button>
+        )
         return (
           <section
             key={variant.id}
@@ -2343,16 +2397,19 @@ function CarouselVariantComparison({
                   </p>
                 </div>
               </div>
-              <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium capitalize ${
-                variant.status === 'failed'
-                  ? 'border-red-200 bg-red-50 text-red-700'
-                  : variant.status === 'pass'
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                    : 'border-amber-200 bg-amber-50 text-amber-700'
-              }`}>
-                <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-current" />
-                {variant.status.replace('_', ' ')}
-              </span>
+              <div className="flex shrink-0 flex-col items-end gap-2">
+                <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium capitalize ${
+                  variant.status === 'failed'
+                    ? 'border-red-200 bg-red-50 text-red-700'
+                    : variant.status === 'pass'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                      : 'border-amber-200 bg-amber-50 text-amber-700'
+                }`}>
+                  <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-current" />
+                  {variant.status.replace('_', ' ')}
+                </span>
+                {variantAction}
+              </div>
             </div>
             {variant.method === 'ai_reference' && typographyResolution && (
               <div className={`rounded-md border px-2.5 py-2 text-[10px] leading-relaxed ${
@@ -2442,72 +2499,19 @@ function CarouselVariantComparison({
             )}
             </div>
             <div className="space-y-3 border-t border-black/5 bg-muted/30 px-4 py-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                <span>Attempt {variant.attemptNumber}</span>
-                {variant.model && (
-                  <>
-                    <span aria-hidden>·</span>
-                    <span>{isCarouselAiImageModel(variant.model) ? carouselAiImageModelLabel(variant.model) : variant.model}</span>
-                  </>
-                )}
-                {variant.isSelected && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700">
-                    <CheckCircle2 aria-hidden className="h-3 w-3" />
-                    Selected output
-                  </span>
-                )}
-              </div>
-              {seedreamCanva ? null : variant.isSelected && exportEnabled ? (
-                <div className="flex flex-col items-end gap-1.5">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-9 bg-background px-3 text-[12px]"
-                    disabled={exportingVariant !== null || preparingVariant !== null || exportChecking || (exportUnavailable && !preparationRequired)}
-                    aria-label={preparationRequired
-                      ? 'Prepare Canva export'
-                      : exportUnavailable
-                      ? 'Canva export unavailable'
-                      : partialExport
-                        ? 'Download partially editable Canva export'
-                        : 'Download Canva export'}
-                    onClick={() => preparationRequired
-                      ? onPrepareExport(variant)
-                      : onExport(variant, partialExportVariants.has(variant.id))}
-                  >
-                    {exportingVariant === variant.id || preparationActive
-                      ? <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-                      : <Download className="mr-1 h-3 w-3" />}
-                    {exportChecking
-                      ? 'Checking editability…'
-                      : preparationRequired
-                        ? preparationActive
-                          ? `Preparing Canva export ${preparation?.completedSlides ?? 0}/${preparation?.expectedSlides ?? variant.imageUrls.length}…`
-                          : 'Prepare Canva export'
-                      : exportUnavailable
-                        ? 'Canva export unavailable'
-                        : partialExport
-                          ? 'Download partial Canva export'
-                          : 'Download Canva export'}
-                  </Button>
-                  {(!exportUnavailable || preparationRequired) && (
-                    <span className="text-right text-[10px] leading-tight text-muted-foreground">
-                      PowerPoint file (.pptx) · import into Canva
-                    </span>
-                  )}
-                </div>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="h-9 bg-background px-3 text-[12px]"
-                  disabled={!selectable || selectingVariant !== null}
-                  onClick={() => onSelect(variant)}
-                >
-                  {selectingVariant === variant.id && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
-                  Use this output
-                </Button>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+              <span>Attempt {variant.attemptNumber}</span>
+              {variant.model && (
+                <>
+                  <span aria-hidden>·</span>
+                  <span>{isCarouselAiImageModel(variant.model) ? carouselAiImageModelLabel(variant.model) : variant.model}</span>
+                </>
+              )}
+              {variant.isSelected && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700">
+                  <CheckCircle2 aria-hidden className="h-3 w-3" />
+                  Selected output
+                </span>
               )}
             </div>
             {seedreamCanva && (

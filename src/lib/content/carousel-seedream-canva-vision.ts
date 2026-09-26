@@ -137,7 +137,13 @@ export type SeedreamTextLayerSpec = {
   /** Where the letters start and end on the canvas, [x1, y1, x2, y2], as the model read them. */
   inkBox?: [number, number, number, number]
   align: 'left' | 'center' | 'right'
-  lines: Array<Array<{ text: string; color: string }>>
+  /**
+   * The words, in runs of one colour.
+   *
+   * `exact` marks a colour that came from another layer rather than from this one's pixels, so it
+   * must be used as it stands instead of being snapped to the colours found in this layer.
+   */
+  lines: Array<Array<{ text: string; color: string; exact?: boolean }>>
   /** The letters sit on a plain box in the same layer; the box is rebuilt as a Canva shape. */
   onShape?: boolean
 }
@@ -489,6 +495,145 @@ function copyWindows(read: string[], copy: SeedreamStoredCopyField[], minimumOve
     }
     return windows
   }).sort((left, right) => right.score - left.score || (right.end - right.start) - (left.end - left.start))
+}
+
+/** Every word a layer sets, with the colour it is drawn in and the line it sits on. */
+function specWords(spec: SeedreamTextLayerSpec): Array<{ text: string; color: string; line: number; exact?: boolean }> {
+  return spec.lines.flatMap((line, index) => {
+    const words: Array<{ text: string; color: string; line: number; exact?: boolean }> = []
+    let pending = ''
+    let color = line[0]?.color ?? '#000000'
+    for (const run of line) {
+      for (const char of run.text) {
+        if (/\s/.test(char)) {
+          if (pending) words.push({ text: pending, color, line: index })
+          pending = ''
+        } else {
+          if (!pending) color = run.color
+          pending += char
+        }
+      }
+    }
+    if (pending) words.push({ text: pending, color, line: index })
+    return words
+  })
+}
+
+/**
+ * How far one set of letters sits from another, in canvas pixels; nothing at all when either box
+ * is missing, so the words alone decide.
+ */
+function inkBoxDistance(
+  host: [number, number, number, number] | undefined,
+  ink: [number, number, number, number] | undefined,
+): number {
+  if (!host || !ink) return 0
+  const middleX = (ink[0] + ink[2]) / 2
+  const middleY = (ink[1] + ink[3]) / 2
+  const awayX = Math.max(host[0] - middleX, middleX - host[2], 0)
+  const awayY = Math.max(host[1] - middleY, middleY - host[3], 0)
+  return Math.round(Math.hypot(awayX, awayY))
+}
+
+/**
+ * Which line of `host` a set of letters sits on, from how far down the host's own letters it falls.
+ *
+ * The model reads each layer's lines off that layer's pixels alone. A word cut into a layer of its
+ * own leaves a hole in the layer it came from, so the line it belongs to comes back a word short
+ * and the word is re-laid on the wrong line: `you` / `Dh253 over five years` where the slide reads
+ * `you Dh253` / `over five years`. The boxes the model gives for both layers say which line it was
+ * on, and that is what puts it back.
+ */
+function lineOfInk(host: SeedreamTextLayerSpec, ink: [number, number, number, number] | undefined): number | null {
+  if (!host.inkBox || !ink || host.lines.length < 2) return null
+  const [, top, , bottom] = host.inkBox
+  const height = bottom - top
+  if (!(height > 0)) return null
+  const middle = (ink[1] + ink[3]) / 2
+  const line = Math.floor(((middle - top) / height) * host.lines.length)
+  return Math.min(host.lines.length - 1, Math.max(0, line))
+}
+
+/**
+ * The same layer, with the words from `from` up to `to` drawn in `color` and moved onto `line`.
+ *
+ * The words keep their order, so moving them only shifts where one line ends and the next begins.
+ */
+function recolorWords(
+  spec: SeedreamTextLayerSpec,
+  from: number,
+  to: number,
+  color: string,
+  line: number | null,
+): SeedreamTextLayerSpec {
+  const words = specWords(spec).map((word, index) => (
+    index >= from && index < to ? { ...word, color, exact: true, line: line ?? word.line } : word
+  ))
+  // Lines run in reading order, so a word pulled up to an earlier line takes the line break with it.
+  for (const [index, word] of words.entries()) {
+    if (index > 0) word.line = Math.max(word.line, words[index - 1].line)
+  }
+  const lines = spec.lines.map((_, index) => {
+    const line = words.filter((word) => word.line === index)
+    const runs: Array<{ text: string; color: string; exact?: boolean }> = []
+    for (const word of line) {
+      const last = runs.at(-1)
+      if (last && last.color === word.color) last.text += ` ${word.text}`
+      else runs.push({ text: word.text, color: word.color, ...(word.exact ? { exact: true } : {}) })
+    }
+    return runs.map((run, index) => (index < runs.length - 1 ? { ...run, text: `${run.text} ` } : run))
+  }).filter((line) => line.length > 0)
+  return { ...spec, lines }
+}
+
+/**
+ * Fold a layer that only redraws a coloured word of another layer back into that layer.
+ *
+ * Seedream cuts a highlighted word twice: once inside the layer holding the whole headline, and
+ * again in a layer of its own drawn on top. The headline layer claims the words first, so the
+ * second layer is left matching nothing and is kept as a picture, printed over text that already
+ * says the same thing (ENG-822). Rather than move the word to its own text box — which lands it
+ * wherever its cut-out sat, not on the line — the headline keeps every word and the duplicate hands
+ * over only its colour. One text box, the highlight inside it, and nothing left to place.
+ *
+ * Only a layer whose words are plainly a stretch of a bigger layer's words is folded in; a layer
+ * that matches nothing is still kept as a picture, exactly as before.
+ */
+export function absorbSeedreamColorDuplicates(
+  bound: Map<number, SeedreamTextLayerSpec>,
+  analysed: Map<number, SeedreamTextLayerSpec>,
+  minimumOverlap = 0.6,
+): { specs: Map<number, SeedreamTextLayerSpec>; absorbed: Set<number> } {
+  const specs = new Map(bound)
+  const absorbed = new Set<number>()
+  for (const [zIndex, duplicate] of analysed) {
+    if (specs.has(zIndex)) continue
+    const read = specWords(duplicate)
+    if (read.length === 0) continue
+    const tokens = read.map((word) => copyTokens(word.text).join(' ')).filter(Boolean)
+    if (tokens.length === 0) continue
+    let best: { owner: number; spec: SeedreamTextLayerSpec; score: number; away: number } | null = null
+    for (const [owner, spec] of specs) {
+      const words = specWords(spec)
+      if (words.length <= read.length) continue
+      // The word is redrawn on top of the layer it came from, so how far the two sit apart settles
+      // which layer it belongs to. The same word often appears again further down the slide — the
+      // slide's own body copy repeated "Dh253" — and the copy alone cannot tell the two apart.
+      const away = inkBoxDistance(spec.inkBox, duplicate.inkBox)
+      const ownWords = words.map((word) => copyTokens(word.text).join(' '))
+      for (let start = 0; start + read.length <= words.length; start += 1) {
+        const score = commonWordCount(tokens, ownWords.slice(start, start + read.length)) / tokens.length
+        if (score < minimumOverlap) continue
+        if (best && (away > best.away || (away === best.away && score <= best.score))) continue
+        const line = lineOfInk(spec, duplicate.inkBox)
+        best = { owner, spec: recolorWords(spec, start, start + read.length, read[0].color, line), score, away }
+      }
+    }
+    if (!best) continue
+    specs.set(best.owner, best.spec)
+    absorbed.add(zIndex)
+  }
+  return { specs, absorbed }
 }
 
 /**

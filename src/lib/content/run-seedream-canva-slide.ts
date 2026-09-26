@@ -31,6 +31,7 @@ import {
   analyseSeedreamLayerFonts,
   analyseSeedreamTextLayers,
   applySeedreamLayerFonts,
+  absorbSeedreamColorDuplicates,
   bindSeedreamTextToStoredCopy,
   checkCarouselSlideCopyright,
   joinSeedreamLineRuns,
@@ -372,7 +373,12 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
       layers: layers.map(({ zIndex, name, description, box }) => ({ zIndex, name, description, box })),
     }).catch(() => null)
   }
-  let specs = bindSeedreamTextToStoredCopy(analysis?.specs ?? new Map(), copy)
+  const bound = bindSeedreamTextToStoredCopy(analysis?.specs ?? new Map(), copy)
+  // A layer that only redraws a coloured word of a bigger layer hands that layer its colour and is
+  // dropped, so the highlight is part of the headline's own text instead of a picture printed on top.
+  const folded = absorbSeedreamColorDuplicates(bound, analysis?.specs ?? new Map())
+  const absorbed = folded.absorbed
+  let specs = folded.specs
   // A second look at the lettering alone, because naming a typeface is the one thing the layer pass
   // above gets wrong often enough to shrink the text. Its silence leaves that pass's guess standing.
   if (specs.size > 0) {
@@ -391,7 +397,9 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
   const keptAsImage: SeedreamTextKeptAsImageReason[] = analysis
     ? [
       ...analysis.keptAsImage,
-      ...[...analysis.specs.keys()].filter((zIndex) => !specs.has(zIndex)).map(() => 'no_matching_copy' as const),
+      ...[...analysis.specs.keys()]
+        .filter((zIndex) => !specs.has(zIndex) && !absorbed.has(zIndex))
+        .map(() => 'no_matching_copy' as const),
     ]
     : ['not_checked']
 
@@ -441,7 +449,12 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
   const shade = await buildSeedreamShadeLayer({
     original,
     background: layerBytes.get(0)!,
-    layers: layers.map(({ zIndex, box }) => ({ bytes: layerBytes.get(zIndex)!, box, editable: text.has(zIndex) })),
+    layers: layers.map(({ zIndex, box }) => ({
+      bytes: layerBytes.get(zIndex)!,
+      box,
+      // An absorbed layer is never drawn again, so its lettering leaves the shade with the rest.
+      editable: text.has(zIndex) || absorbed.has(zIndex),
+    })),
     canvas,
   }).catch(() => null)
 
@@ -450,7 +463,7 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
     sourceVariantId: variant.id,
     canvas: { ...canvas, background: '#ffffff' },
     baseUrl: seedreamLayerAssetSrc({ decompositionId, zIndex: 0, fit: null }),
-    layers: layers.map(({ zIndex, name, box }) => ({
+    layers: layers.filter((layer) => !absorbed.has(layer.zIndex)).map(({ zIndex, name, box }) => ({
       zIndex,
       name,
       box,
@@ -464,7 +477,7 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
     status: 'ready',
     method: 'seedream',
     manifest,
-    layerCount: layers.length + 1,
+    layerCount: layers.length - absorbed.size + 1,
     textLayerCount: text.size,
     textKeptAsImage: keptAsImage.length > 0 ? keptAsImage.slice(0, 64) : undefined,
     error: undefined,
