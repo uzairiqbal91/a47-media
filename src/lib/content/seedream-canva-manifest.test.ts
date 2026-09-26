@@ -617,15 +617,19 @@ describe('fitSeedreamCanvaFonts', () => {
   })
 
   it('keeps a widened box inside the slide, so a line near the right edge does not lose its slide', () => {
-    // ENG-820: a wide line starting well to the right needs more width than the slide has left, and
-    // a box hanging off the edge is refused by the manifest, which loses the whole slide.
+    // ENG-820: a wide left-aligned line starting well to the right needs more width than the slide
+    // has left. Slide the box left so the letters keep the height the picture measured — do not
+    // shrink them into the sliver on the right.
     const edge = entry(5, 'KEPADA RAKAN KOALISI', 938)
     edge.spec.align = 'left'
     edge.geometry.box = { x: 0.72, y: 0.1, width: 0.26, height: 0.1 }
     const [fitted] = [...fitSeedreamCanvaFonts(new Map([[5, edge]]), canvas).values()]
     const box = fitted.geometry.box
     expect(box.x).toBeGreaterThanOrEqual(0)
+    expect(box.x).toBeLessThan(0.72)
     expect(box.x + box.width).toBeLessThanOrEqual(1)
+    const capHeightEm = seedreamCanvaFontHeights(fitted.geometry.fontFamily!, fitted.geometry.fontWeight!)!.capHeightEm
+    expect(fitted.geometry.fontSizePx * capHeightEm).toBeGreaterThan(72 * 0.8)
 
     const manifest = buildSeedreamCanvaManifest({
       position: 1,

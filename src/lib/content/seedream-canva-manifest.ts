@@ -414,15 +414,16 @@ function seedreamCanvaLineSizeLimitPx(family: string, weight: number, text: stri
  * only gives up width or height when the slide is genuinely too small to hold it.
  */
 function boxInsideCanvas(box: { x: number; y: number; width: number; height: number }) {
-  // Where the text starts is what the eye reads, so a box too wide for the slide gives up width at
-  // its far edge rather than sliding back and taking the copy's margin with it.
-  const x = round(Math.max(0, Math.min(box.x, 1)))
-  const y = round(Math.max(0, Math.min(box.y, 1)))
+  // Keep the width the line needs. If that runs past the right (or bottom) edge, slide the box
+  // back onto the slide first; only then clamp. Clamping width in place left a far-right
+  // left-aligned line a sliver wide and a third of the size the picture measured (ENG-820).
+  const width = round(Math.min(Math.max(box.width, 0), 1))
+  const height = round(Math.min(Math.max(box.height, 0), 1))
   return {
-    x,
-    y,
-    width: round(Math.min(box.width, 1 - x)),
-    height: round(Math.min(box.height, 1 - y)),
+    x: round(Math.max(0, Math.min(box.x, 1 - width))),
+    y: round(Math.max(0, Math.min(box.y, 1 - height))),
+    width,
+    height,
   }
 }
 
@@ -449,7 +450,14 @@ function applySeedreamCanvaFontFit(params: {
     * SEEDREAM_CANVA_WRAP_MARGIN + margin
   const currentLeftPx = geometry.box.x * canvas.width
   const currentWidthPx = geometry.box.width * canvas.width
-  const boxWidthPx = Math.max(currentWidthPx, contentWidthPx)
+  const remainingPx = canvas.width - currentLeftPx
+  // Wrap padding can make a box a little wider than the leftover sliver even when the letters
+  // themselves already fit. Keep the drawn left edge in that case (ENG-822). Only slide left when
+  // the measured letters are wider than the sliver (ENG-820).
+  const keepLeftEdge = params.align === 'left' && inkWidthPx <= remainingPx
+  const boxWidthPx = keepLeftEdge
+    ? Math.min(Math.max(currentWidthPx, contentWidthPx), remainingPx)
+    : Math.max(currentWidthPx, contentWidthPx)
   const leftPx = params.align === 'center'
     ? currentLeftPx + (currentWidthPx - boxWidthPx) / 2
     : params.align === 'right'
@@ -618,11 +626,12 @@ function chooseSeedreamCanvaBlockFont(
 }
 
 /**
- * How much of the slide's width a layer's text may fill without losing the margin it is drawn with.
+ * How much of the slide's width a layer's text may fill.
  *
- * Left-aligned copy keeps the room from its own left edge to the far side of the slide, right-
- * aligned copy the mirror of that, and centred copy the width that still leaves the same gap either
- * side of where it is centred.
+ * Right-aligned copy keeps its right edge and grows left. Centred copy keeps the same gap either
+ * side of where it is centred. Left-aligned copy keeps the leftover sliver to its right when that
+ * sliver already holds the measured letters (ENG-822). Only when those letters are wider than the
+ * sliver does it open the whole slide, so the box can slide left and keep its size (ENG-820).
  */
 function seedreamCanvaRoomPx<T extends SeedreamTextEntry>(entry: T, canvasWidth: number): number {
   const left = entry.geometry.box.x * canvasWidth
@@ -632,7 +641,9 @@ function seedreamCanvaRoomPx<T extends SeedreamTextEntry>(entry: T, canvasWidth:
     const middle = (left + right) / 2
     return Math.max(1, Math.min(middle, canvasWidth - middle) * 2)
   }
-  return Math.max(1, canvasWidth - left)
+  const remaining = Math.max(1, canvasWidth - left)
+  const ink = Math.max(0, ...(entry.geometry.fontLines?.map((line) => line.inkWidthPx) ?? [0]))
+  return ink > remaining ? canvasWidth : remaining
 }
 
 /** The height of a block's lettering: the taller it is, the more exactly its widths were measured. */
@@ -672,9 +683,8 @@ export function fitSeedreamCanvaFonts<T extends SeedreamTextEntry>(
       // cover comes off the size, which is what used to leave text sitting small in its panel.
       const tracking = choice.trackingEm(groupLines, choice.measuredSize(groupLines))
       // A box cannot grow past the slide, so a line that would then be wider has to be set smaller.
-      // The room a line has is what is left of the slide from where its own letters start, not the
-      // whole slide: sizing against the whole slide let a headline grow until it touched both edges
-      // and lost the margin the slide was designed with (ENG-822).
+      // Left-aligned copy may slide left to keep its measured size (ENG-820). Right and centre still
+      // keep the edge they are drawn against.
       const room = Math.min(...group.map(([, entry]) => seedreamCanvaRoomPx(entry, canvas.width)))
       const size = Math.min(choice.fitSize(groupLines, tracking), ...texts.map((text) => (
         seedreamCanvaLineSizeLimitPx(choice.fontFamily, choice.fontWeight, text, room)
