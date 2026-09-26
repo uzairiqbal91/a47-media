@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createServiceClient } from '@/lib/supabase/server'
 import { GET as getStatus } from '@/app/api/v1/studio/jobs/[id]/route'
 import { GET as getEstimate } from '@/app/api/v1/studio/jobs/[id]/estimate/route'
@@ -65,6 +65,11 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
+
+
+// The Kling prices asserted here are Higgsfield's until 1 October 2026 (klingPerSecond).
+beforeAll(() => vi.setSystemTime(new Date('2026-09-26T12:00:00Z')))
+afterAll(() => vi.useRealTimers())
 
 describe('GET /api/v1/studio/jobs/:id', () => {
   it('returns 401 when Bearer is missing, wrong, or only a cookie is sent', async () => {
@@ -179,13 +184,13 @@ describe('GET /api/v1/studio/jobs/:id/estimate', () => {
           },
           error: null,
         },
-        studio_settings: { data: { daily_cap_usd: 50 }, error: null },
       },
     })
 
     const res = await getEstimate(makeRequest(staffHeaders()), PARAMS(JOB_ID))
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ id: JOB_ID, usd: 0.32, daily_cap_usd: 50 })
+    // Kling 3.0 std, 5 s, sound on: Higgsfield's $0.347 (ENG-833).
+    expect(await res.json()).toEqual({ id: JOB_ID, usd: 0.35 })
     expect(fetchSpy).not.toHaveBeenCalled()
     expect(higgsfield.estimateGeneration).not.toHaveBeenCalled()
     expect(higgsfield.submitGeneration).not.toHaveBeenCalled()

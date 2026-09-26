@@ -252,14 +252,12 @@ async function virtualPortraitGroupId(client: LibraryClient, publisherId: string
   return groupId || null
 }
 
-/** Staff Seedance jobs swap a saved virtual portrait for asset://. Real-person groups are ignored. */
+/** Seedance jobs, staff or customer, swap a saved virtual portrait for asset://. Real-person groups are ignored. */
 export async function prepareStaffSeedanceReferences(
   client: LibraryClient,
   publisherId: string,
   references: Seedance2Reference[],
 ): Promise<{ references: Seedance2Reference[]; pending: boolean; rejected: string | null }> {
-  const { data: isStaff, error } = await client.rpc('is_staff', { uid: publisherId })
-  if (error || isStaff !== true) return { references, pending: false, rejected: null }
   const paths = references.flatMap(reference => {
     const path = ownAiVideoStoragePath(reference.url, publisherId)
     return path ? [path] : []

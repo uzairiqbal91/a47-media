@@ -1,5 +1,6 @@
 import type { Config } from 'tailwindcss'
 import tailwindcssAnimate from 'tailwindcss-animate'
+import plugin from 'tailwindcss/plugin'
 
 const config: Config = {
     darkMode: ['class'],
@@ -23,7 +24,9 @@ const config: Config = {
   			},
   			primary: {
   				DEFAULT: 'hsl(var(--primary))',
-  				foreground: 'hsl(var(--primary-foreground))'
+  				foreground: 'hsl(var(--primary-foreground))',
+  				// A47 New Direction: action/primary (Generate, Create, Create variation)
+  				dark: 'hsl(var(--primary-dark))'
   			},
   			secondary: {
   				DEFAULT: 'hsl(var(--secondary))',
@@ -34,7 +37,10 @@ const config: Config = {
   				foreground: 'hsl(var(--muted-foreground))'
   			},
   			accent: {
-  				DEFAULT: 'hsl(var(--accent))',
+  				// Companion alpha (A47 wash is 8% rust). The fallback `,1` has no space on purpose:
+  				// with a space Tailwind 3.4 can't parse the colour and drops `/NN` modifiers.
+  				// Every existing and Live use renders exactly as before.
+  				DEFAULT: 'hsl(var(--accent) / var(--accent-alpha,1))',
   				foreground: 'hsl(var(--accent-foreground))'
   			},
   			destructive: {
@@ -52,6 +58,20 @@ const config: Config = {
   				border: 'hsl(var(--sidebar-border))',
   				ring: 'hsl(var(--sidebar-ring))'
   			},
+  			// A47 New Direction: the dark stage (docs: 04_Design/handoff/studio-new-direction in Fish's folder)
+  			stage: {
+  				DEFAULT: 'hsl(var(--stage))',
+  				deep: 'hsl(var(--stage-deep))',
+  				card: 'hsl(var(--stage-card))',
+  				control: 'hsl(var(--stage-control) / var(--stage-control-alpha,1))',
+  				input: 'hsl(var(--stage-input) / var(--stage-input-alpha,1))',
+  				border: 'hsl(var(--stage-border) / var(--stage-border-alpha,1))',
+  				accent: 'hsl(var(--stage-accent))',
+  				foreground: 'hsl(var(--stage-foreground))',
+  				muted: 'hsl(var(--stage-muted) / var(--stage-muted-alpha,1))'
+  			},
+  			overlay: 'hsl(var(--overlay) / var(--overlay-alpha,0.6))',
+  			placeholder: 'hsl(var(--placeholder))',
   			marketing: {
   				red: 'var(--marketing-red)',
   				navy: 'var(--marketing-navy)',
@@ -89,6 +109,8 @@ const config: Config = {
   			},
   		},
   		fontFamily: {
+  			// A47 New Direction: font/heading (Inter in Live, Fraunces in A47)
+  			heading: ['var(--font-heading)'],
   			sans: [
   				'var(--font-inter)',
   				'system-ui',
@@ -115,7 +137,15 @@ const config: Config = {
   		borderRadius: {
   			lg: 'var(--radius)',
   			md: 'calc(var(--radius) - 2px)',
-  			sm: 'calc(var(--radius) - 4px)'
+  			sm: 'calc(var(--radius) - 4px)',
+  			// A47 New Direction: radius/card, radius/control, radius/pill
+  			card: 'var(--radius)',
+  			control: 'var(--radius-control)',
+  			pill: 'var(--radius-pill)'
+  		},
+  		boxShadow: {
+  			// A47 New Direction: shadow/overlay (preview dialog)
+  			overlay: '0 24px 64px 0 rgb(0 0 0 / 0.45)'
   		},
   		animation: {
   			float: 'float 6s ease-in-out infinite',
@@ -227,7 +257,13 @@ const config: Config = {
   		}
   	}
   },
-  plugins: [tailwindcssAnimate],
+  plugins: [
+    tailwindcssAnimate,
+    // A47 New Direction: hover on fine pointers only (touch taps never leave a stuck hover)
+    plugin(({ addVariant }) => {
+      addVariant('hover-fine', '@media (hover: hover) and (pointer: fine) { &:hover }')
+    }),
+  ],
 }
 
 export default config

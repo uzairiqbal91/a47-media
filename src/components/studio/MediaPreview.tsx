@@ -1,24 +1,50 @@
 'use client'
 
-import { Play } from 'lucide-react'
+import { AudioLines, Play } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { StudioAssetView } from '@/lib/studio/types'
 import { tintFor } from './theme'
 
-/** A picture or a clip from the bucket. Thumbnails in grids, the full file when `full`. */
+/** A clip's measured length, top left: chips put their label along the bottom (ENG-838). */
+function ClipLength({ seconds }: { seconds: number | null }) {
+  if (!seconds) return null
+  return (
+    <span className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-[#1A1714]/75 px-1 py-px text-[10px] font-medium leading-tight text-[#F6F1E9]">
+      {Math.round(seconds)} s
+    </span>
+  )
+}
+
+/**
+ * A picture or a clip from the bucket. Thumbnails in grids, the full file when `full`. A sound tile
+ * always shows its length (it has nothing else to show); a video tile only with `showLength`, since
+ * elsewhere the tile's length would be read as the result's.
+ */
 export function MediaPreview({
   asset,
   full = false,
   className,
   hoverPlay = false,
+  showLength = false,
 }: {
   asset: StudioAssetView | null
   full?: boolean
   className?: string
   hoverPlay?: boolean
+  showLength?: boolean
 }) {
   if (!asset) {
     return <div className={cn('flex items-center justify-center rounded-xl', tintFor('empty'), className)} />
+  }
+  if (asset.kind === 'audio') {
+    // A sound clip (ENG-831) has no picture: a player when shown in full, a labelled tile otherwise.
+    if (full) return <audio key={asset.id} src={asset.url} controls preload="metadata" className={cn('w-full', className)} />
+    return (
+      <div className={cn('relative flex items-center justify-center rounded-xl text-[#1A1714]/70', tintFor(asset.id), className)}>
+        <AudioLines className="h-5 w-5" />
+        <ClipLength seconds={asset.durationSeconds} />
+      </div>
+    )
   }
   if (asset.kind === 'video') {
     if (full) {
@@ -58,6 +84,7 @@ export function MediaPreview({
         <span className="pointer-events-none absolute left-1/2 top-1/2 flex h-10 w-10 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[#F6F1E9] bg-[#1A1714]/80 text-[#F6F1E9]">
           <Play className="h-4 w-4 fill-current" />
         </span>
+        {showLength ? <ClipLength seconds={asset.durationSeconds} /> : null}
       </div>
     )
   }

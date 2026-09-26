@@ -25,7 +25,8 @@ export interface CarouselSlideAssetDecision {
   reasonCode:
     | 'operator_source_primary_image'
     | 'verified_source_relevant_image'
-    // ENG-757 C — the photo came from the web photo search, not a cited source; credited on the slide.
+    // ENG-757 C — the photo came from the web photo search, not a cited source. ENG-845: credited
+    // in the post caption (`credit`), never on the slide.
     | 'web_search_relevant_image'
     | 'operator_upload_selected'
     | 'no_eligible_real_image'
@@ -75,6 +76,12 @@ export interface CarouselSlideAssetDecision {
    * days had an AI picture with no rule at all.
    */
   figureBan?: 'slide' | 'piece'
+  /**
+   * ENG-825 — why a generated content picture failed (`reasonCode: 'ai_generation_failed'`): the
+   * error class, a short sanitized detail, and the provider/model whose failure decided it. The
+   * class is also in `reasonCodes` as `picture_failed_<class>`. Recording only.
+   */
+  pictureFailure?: import('@/lib/ai/image-failure-class').PictureFailure
 }
 
 /**

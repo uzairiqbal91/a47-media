@@ -3,9 +3,15 @@
  * fail SILENTLY are pinned without a binary: a missing `+faststart`, an odd frame dimension libx264
  * refuses, stereo audio doubling the bytes, a shell-string invocation.
  */
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it, expect } from 'vitest'
+import { ffmpegBinaryPath, probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
+import { frameSaturation, makeHlgClip } from '@/lib/clip-reel/__tests__/hdr-fixture'
 import {
   buildPrepareArgs,
+  prepareVideoForAnalysis,
   redactUrls,
   PREPARED_AUDIO_BITRATE,
   PREPARED_FPS,
@@ -86,4 +92,30 @@ describe('redactUrls — the ffmpeg failure line reaches the model, the chat and
     expect(safe).not.toContain('zzz')
     expect(safe.match(/\[url\]/g)?.length).toBe(2)
   })
+})
+
+describe('an iPhone HDR clip reaches Gemini with its colours intact (ENG-839)', () => {
+  it('tone-maps after the shrink, and leaves an ordinary clip’s filters as they were', () => {
+    const plain = buildPrepareArgs({ input: INPUT, outPath: '/tmp/out.mp4' })
+    const hdr = buildPrepareArgs({ input: INPUT, outPath: '/tmp/out.mp4', hdr: { transfer: 'arib-std-b67', range: 'tv', primaries: 'bt2020', matrix: 'bt2020nc' } })
+    const vf = (args: string[]) => args[args.indexOf('-vf') + 1]
+    expect(vf(plain)).not.toContain('zscale')
+    expect(vf(hdr)).toBe(`${vf(plain)},${vf(hdr).slice(vf(plain).length + 1)}`)
+    expect(vf(hdr)).toMatch(/trunc\(ih\/2\)\*2,zscale=tin=arib-std-b67.*tonemap=mobius/)
+  })
+
+  const ffmpeg = ffmpegBinaryPath()
+  it.skipIf(!ffmpeg)('prepares a real HLG clip as ordinary BT.709 video, not washed out', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'watch-hdr-'))
+    try {
+      const clip = await makeHlgClip(ffmpeg!, dir)
+      const prepared = await prepareVideoForAnalysis(clip)
+      const out = join(dir, 'prepared.mp4')
+      await writeFile(out, prepared.bytes)
+      expect((await probeMedia(out)).colorTransfer).toBe('bt709')
+      expect(await frameSaturation(ffmpeg!, out)).toBeGreaterThan(0.85)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
 })

@@ -29,6 +29,12 @@ interface UnifiedPostModalProps {
   onPosted?: () => void
   /** Workspace-scoped connector binding used by the Mission Control publish flow. */
   workspaceId?: string
+  /**
+   * ENG-845 — the "Photo: outlet" lines the server appends for the web-found photos on the slides
+   * (from the detail route, computed by the publish gate's own helper). Shown, and counted against
+   * the limit, so the approver sees the whole caption before it posts.
+   */
+  photoCredits?: string[]
 }
 
 type ModalState = 'idle' | 'posting' | 'success' | 'error'
@@ -65,6 +71,7 @@ export function UnifiedPostModal({
   articleTitle,
   onPosted,
   workspaceId,
+  photoCredits = [],
 }: UnifiedPostModalProps) {
   const [caption, setCaption] = useState('')
   const [title, setTitle] = useState('')
@@ -89,7 +96,12 @@ export function UnifiedPostModal({
   // Match the compact domain line appended by the publish route.
   const sourcesLine = sourceDomainLineFromText(seedSourcesTail)
   const sourcesCost = includeSources && sourcesLine ? captionLength(sourcesLine, platform) : 0
-  const effectiveLimit = Math.max(0, captionLimit - sourcesCost)
+  // ENG-845 — the photo credit always rides the caption; under a sources line it shares its paragraph.
+  const photoBlock = photoCredits.join('\n')
+  const photoCost = photoBlock
+    ? captionLength(`${sourcesCost > 0 ? '\n' : '\n\n'}${photoBlock}`, platform)
+    : 0
+  const effectiveLimit = Math.max(0, captionLimit - sourcesCost - photoCost)
   const overBy = usedLength - effectiveLimit
 
   const rewriteToFit = async () => {
@@ -356,6 +368,7 @@ export function UnifiedPostModal({
               <p className={`text-xs ${overBy > 0 ? 'text-destructive font-medium' : 'text-muted-foreground'}`}>
                 {usedLength}/{effectiveLimit}
                 {sourcesCost > 0 && ` (${sourcesCost} reserved for sources)`}
+                {photoCost > 0 && ` (${photoCost} reserved for the photo credit)`}
                 {overBy > 0 && ` — ${overBy} over ${platformName}'s limit`}
               </p>
               <div className="flex items-center gap-3 shrink-0">
@@ -439,6 +452,18 @@ export function UnifiedPostModal({
                   a regulated plan still publishes with the sources held on their record.
                 </p>
               )}
+            </div>
+          )}
+
+          {photoBlock && (
+            <div className="rounded-lg border border-black/10 bg-muted/40 p-3" data-testid="photo-credit-preview">
+              <p className="text-xs font-medium text-muted-foreground">
+                Photo credit — added at the end of your caption when you post, because a slide uses a
+                photo found on the web ({photoCost} of {platformName}&apos;s {captionLimit} characters)
+              </p>
+              <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground">
+                {photoBlock}
+              </p>
             </div>
           )}
 

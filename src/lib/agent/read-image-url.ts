@@ -63,19 +63,21 @@ export interface RehostedImage {
   bytes: number
 }
 
-async function fetchWithHeaderSets(url: string): Promise<Response> {
+async function fetchWithHeaderSets(url: string, connectTimeIpCheck: boolean): Promise<Response> {
   const origin = new URL(url).origin
   const attempts: HeadersInit[] = [
     {
       'user-agent': BROWSER_UA,
       referer: `${origin}/`,
-      accept: 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8',
+      // No `image/avif`: the byte check below cannot read AVIF, and a CDN that picks the format from
+      // this header (Cloudinary f_auto, imgix auto=format) would otherwise send nothing usable.
+      accept: 'image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5',
     },
-    { 'user-agent': GOOGLEBOT_UA, accept: 'image/*' },
+    { 'user-agent': GOOGLEBOT_UA, accept: 'image/webp,image/png,image/jpeg,image/*;q=0.8' },
   ]
   let lastResponse: Response | null = null
   for (const headers of attempts) {
-    const res = await safeFetch(url, { headers, signal: AbortSignal.timeout(15_000) })
+    const res = await safeFetch(url, { headers, signal: AbortSignal.timeout(15_000) }, { connectTimeIpCheck })
     if (res.ok) return res
     lastResponse = res
     // Only a 403/401 earns the second header set; a 404 is a 404 however you ask.
@@ -88,15 +90,15 @@ async function fetchWithHeaderSets(url: string): Promise<Response> {
 }
 
 /**
- * Fetch an external image (defeating hotlink 403s) and store it workspace-scoped in the
- * transient bucket. Throws {@link RehostError} with a typed code — the tool maps those to
- * operator-readable refusals (a `blocked` URL is a refusal, never a crash).
+ * Fetch an external image, defeating hotlink 403s, with a hard size cap, and prove by its bytes that
+ * it is a raster image. Throws {@link RehostError} with a typed code. Shared by the chat's
+ * `read_image_url` and Studio's link reader (ENG-829), which store the bytes in different buckets.
  */
-export async function rehostExternalImage(
-  client: SupabaseClient,
+export async function fetchExternalImageBytes(
   url: string,
-  workspaceId: string,
-): Promise<RehostedImage> {
+  /** `connectTimeIpCheck`: for an address a web page supplied (see `SafeFetchOptions`). */
+  opts: { connectTimeIpCheck?: boolean } = {},
+): Promise<{ buffer: Buffer; mime: string; ext: string }> {
   let parsed: URL
   try {
     parsed = new URL(url)
@@ -107,7 +109,7 @@ export async function rehostExternalImage(
 
   let res: Response
   try {
-    res = await fetchWithHeaderSets(url)
+    res = await fetchWithHeaderSets(url, opts.connectTimeIpCheck ?? false)
   } catch (e) {
     if (e instanceof RehostError) throw e
     // safeFetch throws on an SSRF rejection — that is a REFUSAL, not a crash.
@@ -143,11 +145,24 @@ export async function rehostExternalImage(
   if (!sniffed) {
     throw new RehostError('not_an_image', 'That URL did not return a supported image (PNG, JPEG, WebP, or GIF)')
   }
+  return { buffer, mime: sniffed.mime, ext: sniffed.ext }
+}
 
-  const objectPath = transientAttachmentPath(workspaceId, sniffed.ext)
+/**
+ * Fetch an external image (defeating hotlink 403s) and store it workspace-scoped in the
+ * transient bucket. Throws {@link RehostError} with a typed code — the tool maps those to
+ * operator-readable refusals (a `blocked` URL is a refusal, never a crash).
+ */
+export async function rehostExternalImage(
+  client: SupabaseClient,
+  url: string,
+  workspaceId: string,
+): Promise<RehostedImage> {
+  const { buffer, mime, ext } = await fetchExternalImageBytes(url)
+  const objectPath = transientAttachmentPath(workspaceId, ext)
   const { error: uploadError } = await client.storage
     .from(TRANSIENT_ATTACHMENT_BUCKET)
-    .upload(objectPath, buffer, { contentType: sniffed.mime, upsert: false })
+    .upload(objectPath, buffer, { contentType: mime, upsert: false })
   if (uploadError) {
     throw new RehostError('store_failed', uploadError.message)
   }
@@ -155,7 +170,7 @@ export async function rehostExternalImage(
   return {
     path: `${TRANSIENT_ATTACHMENT_BUCKET}/${objectPath}`,
     objectPath,
-    mime: sniffed.mime,
+    mime,
     bytes: buffer.byteLength,
   }
 }

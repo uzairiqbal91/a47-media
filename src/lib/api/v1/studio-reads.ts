@@ -6,22 +6,20 @@ import {
   type StudioJobEstimate,
   type StudioJobStatus,
 } from '@/lib/api/v1/studio-read-schemas'
-import { catalogueModel, findFeaturedModel, previewUsd, type StudioOptions } from '@/lib/studio/models'
-import type { StudioInput, StudioKind } from '@/lib/studio/types'
+import { inputAssetFromRow, jobMedia } from '@/lib/studio/inputs'
+import { catalogueModel, findFeaturedModel, previewUsd, type StudioMedia, type StudioOptions } from '@/lib/studio/models'
+import { parseInputRole, type StudioInput, type StudioKind } from '@/lib/studio/types'
 
 /**
  * ENG-738 Studio reads. No writes.
  *
  * Tables: `studio_generations` (status + stored options), `studio_assets`
- * (output path only), `studio_settings` (team USD cap). Paths point at the
+ * (output path only). Paths point at the
  * private `studio` bucket; this module does not upload, sign, or download.
  * Price is `previewUsd` (composer list price). No provider HTTP.
  */
 
 type ServiceClient = Awaited<ReturnType<typeof createServiceClient>>
-
-/** Same fallback as `loadSettings` when the settings row is absent. Not publisher credits. */
-const DEFAULT_DAILY_CAP_USD = 50
 
 function optionsOf(raw: unknown): StudioOptions {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
@@ -40,7 +38,7 @@ function inputsOf(raw: unknown): StudioInput[] {
     if (!item || typeof item !== 'object') return []
     const row = item as { assetId?: unknown; role?: unknown }
     if (typeof row.assetId !== 'string') return []
-    const role = row.role === 'start' || row.role === 'end' || row.role === 'reference' ? row.role : 'reference'
+    const role = parseInputRole(row.role) ?? 'reference'
     return [{ assetId: row.assetId, role }]
   })
 }
@@ -50,13 +48,17 @@ function kindOf(raw: string): StudioKind {
 }
 
 /** Local list price for a stored job. Calls `previewUsd` only. */
-function previewUsdForStoredJob(row: {
-  model_id: string
-  endpoint: string
-  kind: string
-  options: unknown
-  inputs: unknown
-}): number {
+function previewUsdForStoredJob(
+  row: {
+    model_id: string
+    endpoint: string
+    kind: string
+    options: unknown
+    inputs: unknown
+  },
+  /** The clips the job sends: Seedance bills their seconds, and a clip sets Kling's rate (ENG-831–833). */
+  media: StudioMedia = {},
+): number {
   const featured = findFeaturedModel(row.model_id)
   const model =
     featured ??
@@ -66,7 +68,7 @@ function previewUsdForStoredJob(row: {
       kindOf(row.kind),
       [],
     )
-  return previewUsd(model, optionsOf(row.options), inputsOf(row.inputs))
+  return previewUsd(model, optionsOf(row.options), inputsOf(row.inputs), media)
 }
 
 export async function readStudioJobStatus(
@@ -138,21 +140,24 @@ export async function readStudioJobEstimate(
   }
   if (!data) return { ok: false, reason: 'not_found' }
 
-  const { data: settings, error: settingsError } = await supabase
-    .from('studio_settings')
-    .select('daily_cap_usd')
-    .eq('id', 1)
-    .maybeSingle()
-
-  if (settingsError) {
-    console.error('[api/v1] studio settings lookup failed', settingsError)
-    return { ok: false, reason: 'server_error' }
+  const inputs = inputsOf(data.inputs)
+  let media: StudioMedia = {}
+  if (inputs.some((i) => i.role !== 'start' && i.role !== 'end')) {
+    const { data: assets, error: assetError } = await supabase
+      .from('studio_assets')
+      .select('id, kind, duration_seconds, width, height')
+      .in('id', inputs.map((i) => i.assetId))
+    if (assetError) {
+      console.error('[api/v1] studio estimate asset lookup failed', assetError)
+      return { ok: false, reason: 'server_error' }
+    }
+    const byId = new Map((assets ?? []).map((a) => [a.id, inputAssetFromRow(a)]))
+    media = jobMedia(inputs, byId)
   }
 
   const parsed = studioJobEstimateSchema.safeParse({
     id: data.id,
-    usd: previewUsdForStoredJob(data),
-    daily_cap_usd: settings ? Number(settings.daily_cap_usd) : DEFAULT_DAILY_CAP_USD,
+    usd: previewUsdForStoredJob(data, media),
   })
   if (!parsed.success) {
     console.error('[api/v1] studio estimate failed output schema', parsed.error)

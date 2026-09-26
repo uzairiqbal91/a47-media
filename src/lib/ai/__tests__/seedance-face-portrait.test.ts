@@ -1,14 +1,26 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Seedance2Reference } from '@/lib/ai/ai-video-providers'
-import { seedanceReferenceCarriesLikeness, registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits } from '@/lib/ai/seedance-face-portrait'
+import { seedanceReferenceCarriesLikeness, referenceHasRealFace, registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits } from '@/lib/ai/seedance-face-portrait'
+import { detectReferenceFaces } from '@/lib/ai/mask-reference-faces'
+
+vi.mock('@/lib/ai/mask-reference-faces', () => ({
+  detectReferenceFaces: vi.fn(),
+}))
+
+const registeredUrls = vi.hoisted(() => new Set<string>())
 
 vi.mock('@/lib/ai/byteplus-library', async () => {
   const actual = await vi.importActual<typeof import('@/lib/ai/byteplus-library')>('@/lib/ai/byteplus-library')
   return {
     ...actual,
-    registerOwnedVirtualPortrait: vi.fn(async () => ({ id: 'row-1', status: 'processing', reused: false, rejected: false })),
+    registerOwnedVirtualPortrait: vi.fn(async (_client: unknown, _publisherId: string, url: string) => {
+      registeredUrls.add(url)
+      return { id: 'row-1', status: 'processing', reused: false, rejected: false }
+    }),
     prepareStaffSeedanceReferences: vi.fn(async (_client: unknown, _publisherId: string, references: { url: string }[]) => ({
-      references: references.map(reference => ({ ...reference, url: 'asset://Asset-1' })),
+      references: references.map(reference => registeredUrls.has(reference.url)
+        ? { ...reference, url: 'asset://Asset-1' }
+        : reference),
       pending: false,
       rejected: null,
     })),
@@ -49,21 +61,73 @@ describe('seedanceReferenceCarriesLikeness', () => {
   })
 })
 
+describe('referenceHasRealFace', () => {
+  it('treats a scan that cannot tell as a face', async () => {
+    vi.mocked(detectReferenceFaces).mockRejectedValueOnce(new Error('vision down'))
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0x00])
+    await expect(referenceHasRealFace(jpeg, 'image')).resolves.toBe(true)
+  })
+
+  it('treats a clean stop with no face as clear', async () => {
+    vi.mocked(detectReferenceFaces).mockResolvedValueOnce([])
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0x00])
+    await expect(referenceHasRealFace(jpeg, 'image')).resolves.toBe(false)
+  })
+})
+
 describe('registerDetectedFacePortraits', () => {
-  it('does not register a file when the caller is not staff', async () => {
+  it('does not register a text-only job', async () => {
+    registeredUrls.clear()
+    vi.mocked(registerOwnedVirtualPortrait).mockClear()
+    const result = await registerDetectedFacePortraits(staffClient() as never, USER, [], async () => true)
+    expect(result).toEqual({ rejected: null, scans: [] })
+    expect(registerOwnedVirtualPortrait).not.toHaveBeenCalled()
+  })
+
+  it('fails the job when BytePlus rejects the portrait', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    registeredUrls.clear()
+    vi.mocked(registerOwnedVirtualPortrait).mockClear()
+    vi.mocked(registerOwnedVirtualPortrait).mockResolvedValueOnce({
+      id: 'row-1',
+      status: 'failed',
+      reused: false,
+      rejected: true,
+    })
+    const result = await registerDetectedFacePortraits(
+      staffClient() as never,
+      USER,
+      [ref('reference_image', 'image', 'face.jpg')],
+      async () => true,
+    )
+    expect(result.rejected).toMatch(/did not accept/)
+    expect(result.scans).toEqual([{ url: OWN('face.jpg'), verdict: 'portrait' }])
+  })
+
+  it('registers a customer face the same way as a staff face', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    registeredUrls.clear()
     vi.mocked(registerOwnedVirtualPortrait).mockClear()
     const result = await registerDetectedFacePortraits(
-      { rpc: async () => ({ data: false, error: null }) } as never,
+      {
+        storage: {
+          from: () => ({
+            download: async () => ({ data: new Blob([Uint8Array.from([1])]), error: null }),
+          }),
+        },
+      } as never,
       USER,
       [ref('reference_image', 'image', 'face.jpg')],
       async () => true,
     )
     expect(result.rejected).toBeNull()
-    expect(registerOwnedVirtualPortrait).not.toHaveBeenCalled()
+    expect(result.scans).toEqual([{ url: OWN('face.jpg'), verdict: 'portrait' }])
+    expect(registerOwnedVirtualPortrait).toHaveBeenCalledTimes(1)
   })
 
   it('registers a reference image or video only when a face is found', async () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    registeredUrls.clear()
     vi.mocked(registerOwnedVirtualPortrait).mockClear()
     const references = [
       ref('reference_image', 'image', 'face.jpg'),
@@ -78,6 +142,7 @@ describe('registerDetectedFacePortraits', () => {
 
   it('leaves a faceless reference image as a normal URL', async () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    registeredUrls.clear()
     vi.mocked(registerOwnedVirtualPortrait).mockClear()
     const result = await registerDetectedFacePortraits(
       staffClient() as never,
@@ -86,13 +151,46 @@ describe('registerDetectedFacePortraits', () => {
       async () => false,
     )
     expect(result.rejected).toBeNull()
+    expect(result.scans).toEqual([{ url: OWN('logo.png'), verdict: 'clear' }])
     expect(registerOwnedVirtualPortrait).not.toHaveBeenCalled()
+  })
+
+  it('records a face as a portrait and a product as clear', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    registeredUrls.clear()
+    vi.mocked(registerOwnedVirtualPortrait).mockClear()
+    const face = ref('reference_image', 'image', 'face.jpg')
+    const product = ref('reference_image', 'image', 'bottle.jpg')
+    const client = {
+      rpc: async () => ({ data: true, error: null }),
+      storage: {
+        from: () => ({
+          download: async (path: string) => ({
+            data: new Blob([Uint8Array.from([path.endsWith('face.jpg') ? 1 : 0])]),
+            error: null,
+          }),
+        }),
+      },
+    }
+    const result = await registerDetectedFacePortraits(
+      client as never,
+      USER,
+      [face, product, ref('reference_audio', 'audio', 'voice.mp3')],
+      async bytes => bytes[0] === 1,
+    )
+    expect(result.scans).toEqual([
+      { url: face.url, verdict: 'portrait' },
+      { url: product.url, verdict: 'clear' },
+    ])
+    expect(registerOwnedVirtualPortrait).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(registerOwnedVirtualPortrait).mock.calls[0][2]).toBe(face.url)
   })
 })
 
 describe('retrySeedanceReferencesAsPortraits', () => {
   it('registers the photo BytePlus refused and swaps it to asset://', async () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    registeredUrls.clear()
     vi.mocked(registerOwnedVirtualPortrait).mockClear()
     const result = await retrySeedanceReferencesAsPortraits(staffClient() as never, USER, {
       references: [ref('reference_image', 'image', 'face.jpg')],
@@ -105,6 +203,56 @@ describe('retrySeedanceReferencesAsPortraits', () => {
     }
     expect(registerOwnedVirtualPortrait).toHaveBeenCalledTimes(1)
     expect(prepareStaffSeedanceReferences).toHaveBeenCalled()
+  })
+
+  it('leaves a picture the scan already cleared as a normal link', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    registeredUrls.clear()
+    vi.mocked(registerOwnedVirtualPortrait).mockClear()
+    const shampoo = ref('reference_image', 'image', 'shampoo.jpg')
+    const sheet = ref('reference_image', 'image', 'sheet.jpg')
+    const voice = ref('reference_audio', 'audio', 'voice.mp3')
+    const result = await retrySeedanceReferencesAsPortraits(staffClient() as never, USER, {
+      references: [shampoo, sheet, voice],
+      referenceFaceScans: [
+        { url: shampoo.url, verdict: 'clear' },
+        { url: sheet.url, verdict: 'portrait' },
+      ],
+    })
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      const urls = (result.options.references as { url: string }[]).map(reference => reference.url)
+      expect(urls).toEqual([shampoo.url, 'asset://Asset-1', voice.url])
+    }
+    expect(registerOwnedVirtualPortrait).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(registerOwnedVirtualPortrait).mock.calls[0][2]).toBe(sheet.url)
+  })
+
+  it('does not register products when every picture was already cleared', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    registeredUrls.clear()
+    vi.mocked(registerOwnedVirtualPortrait).mockClear()
+    const bottle = ref('reference_image', 'image', 'bottle.jpg')
+    const result = await retrySeedanceReferencesAsPortraits(staffClient() as never, USER, {
+      references: [bottle],
+      referenceFaceScans: [{ url: bottle.url, verdict: 'clear' }],
+    })
+    expect(result).toEqual({ ok: false, giveUp: true })
+    expect(registerOwnedVirtualPortrait).not.toHaveBeenCalled()
+  })
+
+  it('retries a customer face the same way', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    registeredUrls.clear()
+    vi.mocked(registerOwnedVirtualPortrait).mockClear()
+    const result = await retrySeedanceReferencesAsPortraits(
+      { storage: { from: () => ({ download: async () => ({ data: new Blob([Uint8Array.from([1])]), error: null }) }) } } as never,
+      USER,
+      { references: [ref('reference_image', 'image', 'face.jpg')] },
+    )
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.options.virtualPortraitRelease).toBe('pending')
+    expect(registerOwnedVirtualPortrait).toHaveBeenCalledTimes(1)
   })
 
   it('does not retry twice', async () => {

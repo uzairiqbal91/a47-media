@@ -86,14 +86,17 @@ async function fetchFeaturedImage(imageUrl: string, title: string): Promise<Word
  * /api/social/post). The workspace is resolved server-side from the content
  * output's `client_workspace_id`, then authorized via resolveWorkspaceActor.
  */
-export async function POST(req: NextRequest) {
+/**
+ * WordPress publish shared by the cookie route and Bearer `/api/v1`.
+ * Same gates as the UI. The caller has already authenticated the human `actorUserId`.
+ */
+export async function executeWordPressPublish(
+  req: NextRequest,
+  actorUserId: string,
+): Promise<Response> {
   try {
     // rpc-trycatch-ok: this route-level catch covers JSON, storage, image, and WordPress failures;
     // the try_claim_post_upload RPC still checks its returned `error` explicitly below.
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-
     const body = await req.json().catch(() => ({}))
     const contentOutputId = String(body.contentOutputId ?? '').trim()
     const postStatusOverride = body.postStatus === 'publish' || body.postStatus === 'draft' ? body.postStatus : undefined
@@ -126,7 +129,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Authorize the actor against the workspace and enforce the onboarding gate.
-    const actor = await resolveWorkspaceActor(workspaceId, user.id, service, { requireOnboarded: true })
+    const actor = await resolveWorkspaceActor(workspaceId, actorUserId, service, { requireOnboarded: true })
     if (!actor.ok) return workspaceActorErrorResponse(actor)
 
     // Load the workspace's WordPress connection (decrypted, server-only).
@@ -227,7 +230,7 @@ export async function POST(req: NextRequest) {
         // Workspace-EXCLUSIVE route — it refuses a NULL client_workspace_id far above, so the
         // NOT NULL audit column always has a value here.
         workspaceId: details.client_workspace_id,
-        actorUserId: user.id,
+        actorUserId,
         client: service,
         verdict: claim.diagnostics?.verdict,
         score: claim.diagnostics?.score,
@@ -280,8 +283,8 @@ export async function POST(req: NextRequest) {
     // must see everything the reader will see.
     let clearance
     try {
-      clearance = await assertPublishAllowed(service, contentOutputId, user.id, contentMarkdown)
-      if (clearance.regulated) await beginPublishing(service, contentOutputId, user.id)
+      clearance = await assertPublishAllowed(service, contentOutputId, actorUserId, contentMarkdown)
+      if (clearance.regulated) await beginPublishing(service, contentOutputId, actorUserId)
     } catch (e) {
       const mapped = publishBlockedToHttp(e)
       if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
@@ -305,7 +308,7 @@ export async function POST(req: NextRequest) {
     const category = categoryOverride ?? creds.config.category
     // content_outputs has no publisher_id (ownership is via runs.publisher_id);
     // the social posting flow records the acting user, so match that here.
-    const publisherId = user.id
+    const publisherId = actorUserId
 
     // Atomically CLAIM the upload slot BEFORE doing any work — race-safe via the
     // try_claim_post_upload CAS (INSERT ... ON CONFLICT DO UPDATE ... WHERE status NOT
@@ -415,4 +418,11 @@ export async function POST(req: NextRequest) {
     console.error('[wordpress publish route]', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
+}
+
+export async function POST(req: NextRequest) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  return executeWordPressPublish(req, user.id)
 }

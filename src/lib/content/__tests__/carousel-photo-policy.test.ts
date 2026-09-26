@@ -19,7 +19,6 @@ import {
   OPERATOR_SUPPLIED_PHOTO,
   UNVERIFIED_WEB_PHOTO_ADMITTED,
   operatorPhotoAssignments,
-  photoCreditFor,
   relaxGateForPhotoPolicy,
   webPhotoCreditLine,
   selectContentReferenceUrls,
@@ -258,12 +257,6 @@ describe('ENG-757 C — web-found photos by default (Andre, 20 Sept)', () => {
 
     // webDefault false: the web row is held to the policy like any other candidate.
     expect(relaxGateForPhotoPolicy({ match: match as never, slides: slides3, candidates: pool, requirements: reqs, webDefault: false })).toEqual([])
-  })
-
-  it('only a web-found photo gets the credit param; a source photo or a fallback gets none', () => {
-    expect(photoCreditFor({ asset: { assetType: 'real_photo', reasonCode: 'web_search_relevant_image', credit: 'Photo: pulse.ug' } })).toEqual({ photoCredit: 'Photo: pulse.ug' })
-    expect(photoCreditFor({ asset: { assetType: 'real_photo', reasonCode: 'verified_source_relevant_image', credit: 'CNA' } })).toEqual({})
-    expect(photoCreditFor({ asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' } })).toEqual({})
   })
 
   it('the credit line names the publisher host, never the page title', () => {

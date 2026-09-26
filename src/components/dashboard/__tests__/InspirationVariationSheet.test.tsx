@@ -1,7 +1,7 @@
 import userEvent from '@testing-library/user-event'
 import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { inspirationCatalog } from '@/lib/dashboard/inspiration-catalog'
+import { inspirationCatalog, type InspirationItem } from '@/lib/dashboard/inspiration-catalog'
 import { InspirationVariationSheet } from '../InspirationVariationSheet'
 
 describe('InspirationVariationSheet', () => {
@@ -42,6 +42,45 @@ describe('InspirationVariationSheet', () => {
     await user.click(screen.getByRole('button', { name: 'Start from scratch' }))
 
     expect(onStartFromScratch).toHaveBeenCalledWith('image')
+  })
+
+  it('opens a published showcase card on the video ratio and sends the edited prompt and shape', async () => {
+    const user = userEvent.setup()
+    const onCreate = vi.fn()
+    const item: InspirationItem = {
+      id: 'showcase-1',
+      title: 'Night market',
+      alt: 'Night market',
+      prompt: 'Original source prompt',
+      type: 'image',
+      previewSrc: '/inspiration/posters/showcase-recipe.webp',
+      width: 1920,
+      height: 1080,
+      publishedAt: '2026-09-24T00:00:00.000Z',
+      rank: 0,
+      videoPrefill: { model: 'seedance-2-5', duration: 15, ratio: '9:16', generateAudio: true },
+    }
+
+    render(<InspirationVariationSheet item={item} open onOpenChange={vi.fn()} onCreate={onCreate} />)
+
+    const dialog = screen.getByRole('dialog', { name: 'Night market' })
+    expect(within(dialog).getByRole('button', { name: 'Portrait (9:16)' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(dialog).getByRole('button', { name: 'Square (1:1)' })).toHaveAttribute('aria-pressed', 'false')
+    expect(within(dialog).getByRole('button', { name: 'video' })).toHaveAttribute('aria-pressed', 'true')
+
+    await user.clear(within(dialog).getByLabelText('Your variation'))
+    await user.type(within(dialog).getByLabelText('Your variation'), 'Edited night market prompt')
+    await user.click(within(dialog).getByRole('button', { name: 'Landscape (16:9)' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Create video' }))
+
+    expect(onCreate).toHaveBeenCalledWith({
+      mode: 'video',
+      prompt: 'Edited night market prompt',
+      shape: '16:9',
+      count: 1,
+      model: 'seedance-2-5',
+      options: { duration: 15, ratio: '16:9', generateAudio: true },
+    })
   })
 
   it('plays a sound-scene example and emits its structured creation draft', async () => {

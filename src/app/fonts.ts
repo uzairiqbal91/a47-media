@@ -1,4 +1,4 @@
-import { Inter, Newsreader } from 'next/font/google'
+import { Fraunces, Inter, Newsreader } from 'next/font/google'
 
 // Newsreader supplies editorial display moments; Inter is the default product
 // and body/UI face.
@@ -21,4 +21,12 @@ export const inter = Inter({
   subsets: ['latin'],
   display: 'swap',
   variable: '--font-inter',
+})
+
+/** Headings for Creator New Direction (`theme-a47`). Loaded on `<html>` only when that flag is on. */
+export const fraunces = Fraunces({
+  subsets: ['latin'],
+  axes: ['opsz'],
+  display: 'swap',
+  variable: '--font-fraunces',
 })

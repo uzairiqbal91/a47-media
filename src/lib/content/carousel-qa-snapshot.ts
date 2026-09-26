@@ -21,8 +21,9 @@ const ADVERSE_ASSET_REASON_CODES = new Set([
   // ENG-757 B — a photo the operator supplied went on the slide on their say-so; nobody verified
   // who is in it, so the reviewer looks. Not adverse in the failure sense, but it must be seen.
   'operator_supplied_photo',
-  // ENG-757 C — a photo from the web photo search went on the slide (credited); and one that was
-  // admitted past an event/person check the default allows. The reviewer looks at both.
+  // ENG-757 C — a photo from the web photo search went on the slide (credited in the post caption,
+  // ENG-845); and one that was admitted past an event/person check the default allows. The
+  // reviewer looks at both.
   'web_photo_placed',
   'unverified_web_photo_admitted',
   // ENG-720 — the generated picture drew a figure on a named-person slide and was refused; or the
@@ -131,6 +132,8 @@ export const carouselQaSlideSnapshotSchema = z.object({
     /** ENG-476 — researched photo pool size when this slide fell back. */
     candidateCount: z.number().int().min(0).nullable().optional(),
     sourceUrl: optionalText,
+    /** ENG-845 — the photo's credit ("Photo: outlet" for a web-found photo); the caption prints it. */
+    credit: optionalText,
     candidateId: optionalText,
     matchScore: z.number().nullable().optional(),
     assigned: z.boolean(),
@@ -410,6 +413,8 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
         imageRegister: decision.image_register === 'illustration' ? 'illustration' : undefined,
         candidateCount: number(decision.candidate_count) ?? null,
         sourceUrl: text(decision.source_url),
+        // Bounded: an over-long credit must never fail the whole snapshot parse.
+        credit: text(decision.credit)?.slice(0, 200),
         candidateId: text(decision.candidate_id),
         matchScore: number(decision.match_score) ?? null,
         assigned: boolean(decision.image_assigned) ?? false,

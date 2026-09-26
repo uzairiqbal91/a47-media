@@ -11,7 +11,7 @@ import sharp from 'sharp'
 const visionMock = vi.fn()
 vi.mock('@/lib/ai/openrouter', async (orig) => {
   const actual = await orig<typeof import('@/lib/ai/openrouter')>()
-  return { ...actual, callOpenRouterVision: (...a: unknown[]) => visionMock(...a) }
+  return { ...actual, callOpenRouterVisionWithFinishReason: (...a: unknown[]) => visionMock(...a) }
 })
 
 import {
@@ -48,8 +48,8 @@ async function pixelAt(bytes: Buffer, x: number, y: number): Promise<number> {
   return data[0]
 }
 
-function facesResponse(faces: Array<Record<string, number>>): string {
-  return JSON.stringify({ faces })
+function facesResponse(faces: Array<Record<string, number>>, finishReason = 'stop') {
+  return { content: JSON.stringify({ faces }), finishReason }
 }
 
 beforeEach(() => {
@@ -109,6 +109,16 @@ describe('detectReferenceFaces', () => {
     expect(visionMock).toHaveBeenCalledTimes(1)
   })
 
+  it('does not treat a length stop as no faces', async () => {
+    visionMock.mockResolvedValue({ content: '{"faces":[]}', finishReason: 'length' })
+    await expect(detectReferenceFaces(Buffer.from('cut-off'), 'image/png')).rejects.toThrow(/length/)
+  })
+
+  it('does not treat an unreadable reply as no faces', async () => {
+    visionMock.mockResolvedValue({ content: 'not json', finishReason: 'stop' })
+    await expect(detectReferenceFaces(Buffer.from('garbled'), 'image/png')).rejects.toThrow(/unreadable/)
+  })
+
   it('does not cache a failure — a transient outage must not disable masking for the process', async () => {
     visionMock.mockRejectedValueOnce(new Error('vision down'))
     visionMock.mockResolvedValueOnce(facesResponse([{ x: 0.1, y: 0.1, width: 0.2, height: 0.2 }]))
@@ -140,6 +150,16 @@ describe('maskReferenceFaces', () => {
     expect(result.facesDetected).toBe(0)
     expect(result.facesMasked).toBe(0)
     expect(result.detectionFailed).toBeUndefined()
+  })
+
+  it('fails OPEN on a length stop — a cut-off reply is not "there was no face"', async () => {
+    visionMock.mockResolvedValue({ content: '{"faces":[]}', finishReason: 'length' })
+    const source = await checkerImage()
+    const result = await maskReferenceFaces(source, 'image/png')
+
+    expect(result.bytes).toBe(source)
+    expect(result.detectionFailed).toBe(true)
+    expect(result.facesDetected).toBe(0)
   })
 
   it('fails OPEN and flags it — "we did not check" must never read as "there was no face"', async () => {

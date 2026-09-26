@@ -10,6 +10,8 @@ import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvide
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
+import { isCreatorNewDirectionEnabled } from '@/lib/dashboard/creator-new-direction'
+import { CreatorNewDirectionFrame } from '@/components/dashboard/CreatorNewDirectionFrame'
 
 export default async function DashboardLayout({
   children,
@@ -103,13 +105,13 @@ export default async function DashboardLayout({
     }
   }
 
-  return (
+  const shell = (
     <div className="theme-creator flex h-screen w-full overflow-hidden bg-background">
       <CreditBalanceErrorBoundary>
         <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
           <DashboardNav user={user} avatarUrl={avatarUrl} publisherName={publisherName} isStaff={isStaff} />
 
-          <div className="flex h-screen flex-1 flex-col overflow-hidden transition-[padding] duration-200 lg:pl-48 lg:peer-data-[collapsed=true]:pl-20">
+          <div className="flex h-screen flex-1 flex-col overflow-hidden transition-[padding] duration-200 lg:pl-48 lg:[--dashboard-sidebar-width:12rem] lg:peer-data-[collapsed=true]:pl-20 lg:peer-data-[collapsed=true]:[--dashboard-sidebar-width:5rem]">
             <DashboardHeader user={user} avatarUrl={avatarUrl} publisherName={publisherName} isStaff={isStaff} />
 
             {/* `mobile-nav-clearance` reserves the bottom tab bar + the home indicator
@@ -133,6 +135,29 @@ export default async function DashboardLayout({
       <AnalyticsIdentity userId={user.id} isStaff={isStaff} />
       <DashboardRouteGuard isUnlocked={isUnlocked} />
 
+      <AppToaster />
+    </div>
+  )
+
+  if (!isCreatorNewDirectionEnabled()) return shell
+
+  return (
+    <div className="theme-creator flex h-screen w-full overflow-hidden bg-background">
+      <CreditBalanceErrorBoundary>
+        <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
+          <CreatorNewDirectionFrame
+            user={user}
+            avatarUrl={avatarUrl}
+            publisherName={publisherName}
+            isStaff={isStaff}
+            isUnlocked={isUnlocked}
+            modal={modal}
+          >
+            {children}
+          </CreatorNewDirectionFrame>
+        </CreditBalanceProvider>
+      </CreditBalanceErrorBoundary>
+      <AnalyticsIdentity userId={user.id} isStaff={isStaff} />
       <AppToaster />
     </div>
   )

@@ -57,6 +57,14 @@ export interface XPost {
   outboundLinks: string[]
   /** The canonical status URL. */
   statusUrl: string
+  /** Attached photos, in order (ENG-829: Studio uses the first as a reference picture). */
+  photos: string[]
+  /**
+   * With `allowMediaOnly`, the post's picture when it has no photo of its own (ENG-829): its video's
+   * or GIF's poster frame, else a quoted post's photo, else its large link-card picture. Always empty
+   * when `photos` is not, and for callers that read the post as a source.
+   */
+  otherPictures: string[]
 }
 
 export type XPostResult =
@@ -65,7 +73,8 @@ export type XPostResult =
    * `unsupported_target` — a recognised X URL that is NOT a status (an `/i/article/…` long-form body,
    * a profile, a search). Its content is not publicly reachable, so refusing is the honest answer;
    * fetching it as a status would be wrong and reading its HTML shell would be worse.
-   * `fetch_failed` — the endpoint refused, 404'd, or returned a shape without `text`.
+   * `fetch_failed` — the endpoint refused, 404'd, or returned a shape without `text` (with
+   * `allowMediaOnly`: without text and without any picture).
    */
   | { ok: false; reason: 'unsupported_target' | 'fetch_failed' }
 
@@ -161,7 +170,14 @@ async function readCappedJson(res: Response): Promise<unknown | null> {
  * undocumented, so a shape change must degrade to `fetch_failed` and not to a survivor with an empty
  * body (which would be an "excerpt" of nothing, cited as though we had read the post).
  */
-export async function fetchXPost(url: string, opts: { signal?: AbortSignal } = {}): Promise<XPostResult> {
+export async function fetchXPost(
+  url: string,
+  /**
+   * `allowMediaOnly`: accept a post with a picture and no text, and fill `otherPictures` (Studio wants
+   * the picture, not a source).
+   */
+  opts: { signal?: AbortSignal; allowMediaOnly?: boolean } = {},
+): Promise<XPostResult> {
   const id = xStatusId(url)
   if (!id) return { ok: false, reason: 'unsupported_target' }
 
@@ -195,7 +211,9 @@ export async function fetchXPost(url: string, opts: { signal?: AbortSignal } = {
   const d = data as Record<string, unknown>
 
   const text = typeof d.text === 'string' ? d.text.trim() : ''
-  if (!text) return { ok: false, reason: 'fetch_failed' }
+  const photos = xPhotoUrls(d)
+  const otherPictures = opts.allowMediaOnly && photos.length === 0 ? xOtherPictureUrls(d) : []
+  if (!text && !(opts.allowMediaOnly && photos.length + otherPictures.length > 0)) return { ok: false, reason: 'fetch_failed' }
 
   const user = (d.user && typeof d.user === 'object' ? d.user : {}) as Record<string, unknown>
   // Author fields are ATTACKER-CONTROLLED (anyone can set an X display name) and they ride out to the
@@ -233,8 +251,60 @@ export async function fetchXPost(url: string, opts: { signal?: AbortSignal } = {
       createdAt: typeof d.created_at === 'string' ? d.created_at : null,
       outboundLinks: Array.from(new Set(outboundLinks)),
       statusUrl: handle ? `https://x.com/${handle}/status/${id}` : `https://x.com/i/status/${id}`,
+      photos,
+      otherPictures,
     },
   }
+}
+
+/** `mediaDetails[]` picture addresses of the given types (a video's `media_url_https` is its poster). */
+function mediaUrls(d: Record<string, unknown>, types: readonly string[]): string[] {
+  const urls: string[] = []
+  for (const media of Array.isArray(d.mediaDetails) ? d.mediaDetails : []) {
+    const m = media && typeof media === 'object' ? (media as Record<string, unknown>) : {}
+    if (typeof m.type === 'string' && types.includes(m.type) && typeof m.media_url_https === 'string' && m.media_url_https.startsWith('https://')) {
+      urls.push(m.media_url_https)
+    }
+  }
+  return urls
+}
+
+/** Photo URLs from the syndication payload: `photos[].url`, else `mediaDetails[]` of type photo. */
+function xPhotoUrls(d: Record<string, unknown>): string[] {
+  const urls: string[] = []
+  for (const photo of Array.isArray(d.photos) ? d.photos : []) {
+    const url = photo && typeof photo === 'object' ? (photo as Record<string, unknown>).url : null
+    if (typeof url === 'string' && url.startsWith('https://')) urls.push(url)
+  }
+  return urls.length > 0 ? urls : mediaUrls(d, ['photo'])
+}
+
+/**
+ * Picture fields of the cards that show one large picture, largest first; each holds
+ * `{ image_value: { url } }` (recorded from a live Reuters post, 2026-09-26). A small `summary` card's
+ * square thumbnail is left out: it is usually the site's logo, which is never the item.
+ */
+const CARD_IMAGE_FIELDS: Record<string, readonly string[]> = {
+  summary_large_image: ['photo_image_full_size_original', 'summary_photo_image_original', 'thumbnail_image_original', 'photo_image_full_size_large', 'summary_photo_image_large'],
+  player: ['player_image_original', 'player_image_large'],
+}
+
+/** A post's picture when it has no photo: its video's or GIF's poster, a quoted post's photo, its large card. */
+function xOtherPictureUrls(d: Record<string, unknown>): string[] {
+  const posters = mediaUrls(d, ['video', 'animated_gif'])
+  if (posters.length > 0) return posters
+  const quoted = d.quoted_tweet && typeof d.quoted_tweet === 'object' ? xPhotoUrls(d.quoted_tweet as Record<string, unknown>) : []
+  if (quoted.length > 0) return quoted
+  const card = d.card && typeof d.card === 'object' ? (d.card as Record<string, unknown>) : {}
+  const fields = typeof card.name === 'string' ? (CARD_IMAGE_FIELDS[card.name] ?? []) : []
+  const values = card.binding_values && typeof card.binding_values === 'object' ? (card.binding_values as Record<string, unknown>) : {}
+  const urls: string[] = []
+  for (const field of fields) {
+    const entry = values[field] as { image_value?: { url?: unknown } } | undefined
+    const url = entry?.image_value?.url
+    if (typeof url === 'string' && url.startsWith('https://') && !urls.includes(url)) urls.push(url)
+  }
+  return urls
 }
 
 /* ────────────────────────── ENG-776: the author's own follow-ups ────────────────────────── */

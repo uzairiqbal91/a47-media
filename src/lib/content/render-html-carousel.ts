@@ -7,12 +7,14 @@ import {
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { applyPhotoTreatment, measurePhotoTreatment, takesReferenceTint, type CarouselPhotoTreatment } from '@/lib/content/carousel-photo-treatment'
 import { photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
+import { withPhotoAskPictureBoxes } from '@/lib/content/carousel-photo-ask-layout'
 import sharp from 'sharp'
 import { generateGraphicImage, type GraphicModel } from '@/lib/ai/generate-graphic-image'
 import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure } from '@/lib/content/generated-figure-check'
 import { CAROUSEL_AI_MAX_CONCURRENCY, carouselContentStagePlan, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
 import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
+import { describeGraphicFailure, pictureFailureReasonCode, pictureFailureRecord } from '@/lib/ai/image-failure-class'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
 import {
@@ -34,6 +36,7 @@ import {
   shortenCarouselCopyToFit,
   type CarouselCopyShortening,
   fitCarouselSecondaryCopy,
+  carouselCopyBlockingReasons,
   hasHardCarouselCopyFailure,
   normalizeCarouselCopyForSlots,
   resolveCarouselCopySlots,
@@ -183,6 +186,12 @@ export interface CarouselContentStageRecord extends CarouselContentStagePlan {
   elapsedMs: number
   /** ENG-806 — each picture's own wall time, in the order the stage was given them. */
   pictureMs?: number[]
+  /**
+   * ENG-808 — of each picture's time, how long its references took to fetch, size and face-scan
+   * (the ladder's `referencesMs`), same order as `pictureMs`. Null when the picture was never
+   * generated or its ladder threw before reporting.
+   */
+  pictureReferencesMs?: Array<number | null>
 }
 
 export interface RenderHtmlCarouselResult {
@@ -196,6 +205,7 @@ export interface RenderHtmlCarouselResult {
     assetType: CarouselRenderSlide['asset']['assetType']
     reasonCode: CarouselRenderSlide['asset']['reasonCode']
     sourceUrl?: string
+    credit?: string
   }>
   qa?: CarouselQaSummary
   qaSnapshot?: CarouselQaSnapshot
@@ -251,8 +261,16 @@ interface CarouselLayoutMetric {
   }
   /** ENG-759 — the slots that needed a legibility panel behind them ('headline' | 'body'). */
   legibilityPanels?: string[]
-  /** ENG-757 C — the photo credit drawn on the slide, verbatim. */
-  photoCredit?: string
+  /**
+   * ENG-847 — where the workspace logo was stamped (normalized) and whether it was moved off the
+   * text; the Canva export puts the logo layer here so the download matches the posted slide.
+   */
+  logoStamp?: {
+    box: { x: number; y: number; width: number; height: number }
+    alignX: 'left' | 'center' | 'right'
+    alignY: 'top' | 'center' | 'bottom'
+    movedOffText: boolean
+  }
 }
 
 function workspaceProvenance(font: WorkspaceResolvedFont): CarouselFontProvenance {
@@ -594,7 +612,11 @@ export function isWebPhotoCandidate(candidate: Pick<CarouselImageCandidate, 'id'
   return candidate.id.startsWith(WEB_PHOTO_ID_PREFIX)
 }
 
-/** The credit line drawn on a slide for a web-found photo: the publisher host, never the page title. */
+/**
+ * The credit line for a web-found photo: the publisher host, never the page title. ENG-845 — it is
+ * recorded on the slide's asset (`credit`) and printed in the post CAPTION at publish, never drawn
+ * on the slide (`src/lib/content/photo-credits.ts`).
+ */
 export function webPhotoCreditLine(candidate: Pick<CarouselImageCandidate, 'outlet' | 'sourceUrl'>): string {
   const host = candidate.outlet ?? (() => { try { return new URL(candidate.sourceUrl).hostname } catch { return '' } })()
   return `Photo: ${host.replace(/^www\./, '') || 'web'}`
@@ -861,6 +883,9 @@ const CONTENT_ASSET_LADDER_BUDGET_MS = 150_000
  */
 const CONTENT_PICTURE_MIN_BUDGET_MS = FALLBACK_RUNG_RESERVE_MS
 
+/** ENG-825 — `ai_call_usage.tag` on every provider call a content (story) picture makes. */
+export const CONTENT_PICTURE_USAGE_TAG = 'carousel.content-picture'
+
 /** Exported for its tests (ENG-720); the pipeline reaches it through `loadHtmlCarouselContext`. */
 export async function resolveAiAsset(params: {
   position: number
@@ -898,6 +923,8 @@ export async function resolveAiAsset(params: {
    */
   budgetMs?: number
   stageDeadlineAt?: number
+  /** ENG-808 — told how long the ladder's references took, when it painted. Timing only. */
+  onReferencesMs?: (ms: number | null) => void
 }): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>> {
   // ENG-720 — the condition, decided once: the requirement kind says so, or a name was given.
   const names = (params.protectedPersonNames ?? []).filter(Boolean)
@@ -954,6 +981,9 @@ export async function resolveAiAsset(params: {
         },
       }
     }
+    // ENG-825 — set once the provider has answered, so a failure after it (the resize) is recorded
+    // against the model that produced the bytes rather than read as the provider's.
+    let producedBy: GraphicModel | undefined
     try {
       const generated = await generateGraphicImage({
         prompt,
@@ -964,7 +994,10 @@ export async function resolveAiAsset(params: {
         budgetMs: budgetMs - figureCheckReserveMs,
         ...(params.model ? { model: params.model } : {}),
         ...(params.fallbackModels?.length ? { fallbackModels: params.fallbackModels } : {}),
+        usageTag: CONTENT_PICTURE_USAGE_TAG,
       })
+      producedBy = generated.model
+      params.onReferencesMs?.(generated.timings?.referencesMs ?? null)
       const png = await sharp(generated.bytes)
         .resize(CAROUSEL_RENDER_WIDTH, CAROUSEL_RENDER_HEIGHT, { fit: 'cover', position: 'attention' })
         .png()
@@ -1035,12 +1068,18 @@ export async function resolveAiAsset(params: {
         },
       }
     } catch (error) {
-      console.warn(`[html-carousel] AI fallback failed for slide ${params.position}:`, error)
+      // ENG-825 — the failure's class on the record (and as a reason code), so a week of these
+      // says whether the fix is the prompt (moderation), a fallback (outage) or a retry (network).
+      // Recording only: what happens to the slide is unchanged.
+      const pictureFailure = describeGraphicFailure(error, { requestedModel: params.model ?? 'auto', producedBy })
+      console.warn(`[html-carousel] AI fallback failed for slide ${params.position} (${pictureFailure.errorClass}):`, error)
       return {
         asset: {
           assetType: 'typographic_fallback',
           candidateCount: params.candidateCount,
           reasonCode: 'ai_generation_failed',
+          reasonCodes: [pictureFailureReasonCode(pictureFailure.errorClass)],
+          pictureFailure,
           generationPrompt: prompt,
           ...(subjectKind ? { subjectKind } : {}),
           ...figureBanField,
@@ -1251,9 +1290,15 @@ export async function loadHtmlCarouselContext(
   // carried across: `copyCapacity` is how much text a slide can hold. A single attached poster
   // cannot tell us that, and dropping it overflows or starves every slide.
   const brandStyleProfile = await resolveCarouselStyleProfile(brand, serviceClient)
-  const styleProfile = adHocReferences.length > 0
+  const chosenStyleProfile = adHocReferences.length > 0
     ? referenceLedStyleProfile(brandStyleProfile)
     : brandStyleProfile
+  // ENG-846 — the operator asked for photos (the policy, or their own photos attached) and the
+  // chosen set has no picture box anywhere: give its layouts one in their free space, for this
+  // render only, so a photo can be placed. Every other deck keeps its profile as saved.
+  const styleProfile = photoPolicyPlacesPhotos(photoPolicy) || operatorPhotoRows.length > 0
+    ? withPhotoAskPictureBoxes(chosenStyleProfile)
+    : chosenStyleProfile
   const headingRequest = headingFontRequestForCategory(styleProfile.heading.family)
   let resolvedFonts: CarouselRenderInput['theme']['fontProvenance'] = {}
   let fontFaces: Partial<Record<'heading' | 'body' | 'bodyBold' | 'accent', { dataUrl: string; weight: number; variable: boolean }>> = {}
@@ -1679,6 +1724,7 @@ export async function loadHtmlCarouselContext(
   })
   const stageStartedAt = Date.now()
   const pictureMs = new Array<number>(unresolvedSlides.length).fill(0)
+  const pictureReferencesMs = new Array<number | null>(unresolvedSlides.length).fill(null)
   const aiAssets = await mapWithConcurrency(unresolvedSlides, assetConcurrency, async (slide, pictureIndex) => {
     const pictureStartedAt = Date.now()
     const requirement = requirementByPosition.get(slide.position)
@@ -1716,6 +1762,7 @@ export async function loadHtmlCarouselContext(
       fallbackModels: options.contentAssetFallbackModels,
       budgetMs: stagePlan.perPictureBudgetMs,
       stageDeadlineAt: stagePlan.stageDeadlineAt,
+      onReferencesMs: (ms) => { pictureReferencesMs[pictureIndex] = ms },
     }).finally(() => {
       pictureMs[pictureIndex] = Date.now() - pictureStartedAt
     })
@@ -1727,6 +1774,7 @@ export async function loadHtmlCarouselContext(
         skippedOutOfTime: aiAssets.filter((asset) => asset.asset.reasonCodes?.includes('content_picture_out_of_time')).length,
         elapsedMs: Date.now() - stageStartedAt,
         pictureMs,
+        pictureReferencesMs,
       }
     : undefined
   const aiAssetsByPosition = new Map(unresolvedSlides.map((slide, index) => [
@@ -1969,6 +2017,8 @@ async function saveSlideUrls(
       figure_ban: slide.asset.figureBan,
       figure_check: slide.asset.figureCheck,
       subject_kind: slide.asset.subjectKind,
+      // ENG-825 — why the generated picture failed, when it did.
+      ...(slide.asset.pictureFailure ? { picture_failure: pictureFailureRecord(slide.asset.pictureFailure) } : {}),
       style_archetype_id: slide.styleArchetypeId,
       style_archetype_role: slide.styleArchetypeRole,
       style_archetype_reason: slide.styleArchetypeReason,
@@ -2091,15 +2141,7 @@ export async function composeHtmlFallbackSlide(params: {
     logo,
     referenceLayout,
     safeArea: copySlots.safeArea,
-    ...photoCreditFor(slide),
   })
-}
-
-/** ENG-757 C — the compositor's credit param for a slide that carries a web-found photo; {} otherwise. */
-export function photoCreditFor(slide: Pick<CarouselRenderSlide, 'asset'>): { photoCredit?: string } {
-  return slide.asset.reasonCode === 'web_search_relevant_image' && slide.asset.credit
-    ? { photoCredit: slide.asset.credit }
-    : {}
 }
 
 export async function renderHtmlCarouselForRun(
@@ -2135,7 +2177,11 @@ export async function renderHtmlCarouselForRun(
     const referenceTreatmentFor = (slide: CarouselRenderSlide): Promise<CarouselPhotoTreatment | null> => {
       const entry = resolveCarouselReferenceEntry(context.input.styleProfile, slide)
       const assetId = entry ? context.styleReferenceAssetIds[entry.position - 1] : undefined
-      if (!entry?.layout?.mediaBox || !assetId) return Promise.resolve(null)
+      // ENG-846 — a photo-ask box was placed on a text layout: the reference has no photo there,
+      // and measuring its plain background would tint the photo the slide's flat colour.
+      if (!entry?.layout?.mediaBox || entry.layout.mediaBoxOrigin === 'photo_ask' || !assetId) {
+        return Promise.resolve(null)
+      }
       const mediaBox = entry.layout.mediaBox
       let pending = referenceTreatmentByAssetId.get(assetId)
       if (!pending) {
@@ -2230,10 +2276,7 @@ export async function renderHtmlCarouselForRun(
         logo,
         referenceLayout,
         safeArea: copySlots.safeArea,
-        // ENG-757 C — a web-found photo is credited on the slide (Andre, 20 Sept). Staging abdf5a9f:
-        // only the AI-path fallback composer passed the credit; this loop, the one the layered deck
-        // actually renders through, did not, and two web photos shipped uncredited.
-        ...photoCreditFor(slide),
+        // ENG-845 — no photo credit on the slide: a web-found photo is credited in the caption.
       })
       while (true) {
         const laidOut = await layoutSatoriSlideText(composeParams())
@@ -2277,7 +2320,7 @@ export async function renderHtmlCarouselForRun(
         lastReasons = verdict.reasons
         if (verdict.status === 'pass') break
         if (rewriteAttempts >= 2) {
-          copyFitStatus = hasHardCarouselCopyFailure(verdict.reasons, metric, {
+          copyFitStatus = hasHardCarouselCopyFailure(carouselCopyBlockingReasons(slide, verdict.reasons), metric, {
             headlineMaxLines: copySlots.headline.maxLines,
             bodyMaxLines: copySlots.body.maxLines,
           })
@@ -2359,7 +2402,8 @@ export async function renderHtmlCarouselForRun(
             .map((candidate) => candidate.headline)
           lastReasons = evaluateCarouselCopyFit(slide, metric, context.input.styleProfile, siblingHeadlines).reasons
           // A required slot that is still empty after the cut is the one case that stays withheld.
-          copyFitStatus = lastReasons.some((reason) => reason === 'headline_required' || reason === 'body_required')
+          copyFitStatus = carouselCopyBlockingReasons(slide, lastReasons)
+            .some((reason) => reason === 'headline_required' || reason === 'body_required')
             ? 'blocked'
             : 'rewrite_failed'
           console.warn(`[html-carousel] slide ${slide.position} shortened to fit: ${shortened.changes.join(', ')}${shortened.droppedFigures.length ? ` (figures dropped: ${shortened.droppedFigures.join(', ')})` : ''}`)
@@ -2421,7 +2465,16 @@ export async function renderHtmlCarouselForRun(
           ...(compose.metrics.colorsUsed.headlinePanel ? ['headline'] : []),
           ...(compose.metrics.colorsUsed.bodyPanel ? ['body'] : []),
         ],
-        ...(compose.metrics.photoCredit ? { photoCredit: compose.metrics.photoCredit } : {}),
+        ...(compose.metrics.logo
+          ? {
+              logoStamp: {
+                box: compose.metrics.logo.box,
+                alignX: compose.metrics.logo.alignX,
+                alignY: compose.metrics.logo.alignY,
+                movedOffText: compose.metrics.logo.movedOffText,
+              },
+            }
+          : {}),
       }
       const stamp = Date.now()
       // U4 contract: persist the CLEAN background beside the composite so the Canva export ships a
@@ -2491,6 +2544,8 @@ export async function renderHtmlCarouselForRun(
       assetType: slide.asset.assetType,
       reasonCode: slide.asset.reasonCode,
       sourceUrl: slide.asset.sourceUrl,
+      // ENG-845 — the photo's credit rides the variant record; the caption prints a web photo's.
+      ...(slide.asset.credit ? { credit: slide.asset.credit } : {}),
     })),
   }
 }

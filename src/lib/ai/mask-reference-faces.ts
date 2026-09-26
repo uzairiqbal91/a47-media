@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 
 import {
-  callOpenRouterVision,
+  callOpenRouterVisionWithFinishReason,
   GEMINI_FLASH_LATEST_MODEL,
   parseAIResponse,
 } from '@/lib/ai/openrouter'
@@ -105,7 +105,7 @@ export async function detectReferenceFaces(
   if (cached) return cached
 
   const pending = (async () => {
-    const raw = await callOpenRouterVision(
+    const completion = await callOpenRouterVisionWithFinishReason(
       DETECTION_PROMPT,
       [{ base64: bytes.toString('base64'), mimeType }],
       'List every human face in this image.',
@@ -116,9 +116,17 @@ export async function detectReferenceFaces(
         timeout: DETECTION_TIMEOUT_MS,
       },
     )
-    const parsed = parseAIResponse(raw) as { faces?: unknown } | null
-    const faces = Array.isArray(parsed?.faces) ? parsed.faces : []
-    return faces.filter(isUsableBox)
+    // gemini-3.8-flash spends this budget on reasoning, so a length stop is a cut-off
+    // reply. jsonrepair would close that fragment into {"faces":[]} and a real face
+    // would look like no face. Raising maxTokens does not help: reasoning is mandatory.
+    if (completion.finishReason !== 'stop') {
+      throw new Error(`face detection unfinished (finish_reason=${completion.finishReason ?? 'missing'})`)
+    }
+    const parsed = parseAIResponse(completion.content) as { faces?: unknown } | null
+    if (!parsed || !Array.isArray(parsed.faces)) {
+      throw new Error('face detection reply was unreadable')
+    }
+    return parsed.faces.filter(isUsableBox)
   })()
 
   // Cache the PROMISE so concurrent slides share one call, but do not cache a failure — a transient

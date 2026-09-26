@@ -191,8 +191,8 @@ export async function callGeminiImageGen(
       const base64Data = inline?.data ?? legacyInline?.data
       if (!base64Data) {
         const message = responseMessage(data)
-        // "refused" is load-bearing, not phrasing: `isModerationRefusal` in
-        // `generate-graphic-image.ts` matches /refus/ but neither "declined" nor "blocked the", so a
+        // "refused" is load-bearing, not phrasing: `isModerationRefusal` (image-failure-class.ts, used by
+        // `generate-graphic-image.ts`) matches /refus/ but neither "declined" nor "blocked the", so a
         // `blockReason` of OTHER or PROHIBITED_CONTENT used to read as an outage and the ladder
         // shopped the prompt to the next vendor — exactly what that ladder exists to prevent.
         throw new GeminiNonRetryableError(message

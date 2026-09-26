@@ -294,9 +294,6 @@ export function SoundScenePromptEditor({ active = true, timingEnabled = false, i
 
   return <div className="space-y-3">
     <div className="rounded-xl border border-border bg-background"><EditorContent editor={editor} /></div>
-    <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-      <span>Describe the voices, ambience, music, and sound effects. Use @ to add up to three audio references, or / to add timing.</span>
-    </div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {active && suggestion?.type === 'reference' && <div ref={referenceMenuRef} data-suggestion-menu="reference" className="fixed z-50 w-[min(24rem,calc(100vw-2rem))] overflow-y-auto overscroll-contain" style={menuPosition ?? undefined}><AudioReferencePicker query={suggestion.query} onClose={closeSuggestions} onSelect={(option, selection) => {
       if (!editor) return
@@ -309,7 +306,9 @@ export function SoundScenePromptEditor({ active = true, timingEnabled = false, i
     {active && suggestion?.type === 'timing' && <div role="menu" aria-label="Prompt commands" data-suggestion-menu="timing" className="fixed z-50 rounded-xl border border-border bg-card p-3" style={menuPosition ?? undefined}>
       <button autoFocus type="button" role="menuitem" disabled={!timingEnabled} className="rounded-md px-2 py-1 text-left text-sm hover:bg-muted focus:bg-muted focus:outline-none disabled:cursor-not-allowed disabled:opacity-50" onClick={() => {
         if (!editor) return
-        editor.chain().focus().insertContentAt(suggestion.range, { type: 'audioTiming', attrs: { startInput: '', endInput: '', focusStart: true } }).run()
+        // No `.focus()`: Tiptap focuses the editor on the next frame, which would pull focus back
+        // out of the start field the token's `focusStart` just moved it to.
+        editor.chain().insertContentAt(suggestion.range, { type: 'audioTiming', attrs: { startInput: '', endInput: '', focusStart: true } }).run()
         closeSuggestions()
       }}>Insert timing</button>
       {!timingEnabled && <p className="mt-1 text-xs text-muted-foreground">Timing is not available yet.</p>}

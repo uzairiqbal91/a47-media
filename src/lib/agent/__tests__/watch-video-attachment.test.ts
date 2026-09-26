@@ -19,9 +19,11 @@ vi.mock('@/lib/agent/watch-video', async (orig) => {
 })
 const prepareMock = vi.fn()
 const durationMock = vi.fn()
+const HLG = { transfer: 'arib-std-b67', range: 'tv', primaries: 'bt2020', matrix: 'bt2020nc' }
+const hdrMock = vi.fn((): typeof HLG | null => null)
 vi.mock('@/lib/agent/prepare-video', () => ({
   prepareVideoForAnalysis: (...a: unknown[]) => prepareMock(...a),
-  assertVideoWithinDuration: (...a: unknown[]) => durationMock(...a),
+  probeForWatch: async (...a: unknown[]) => ({ durationSeconds: await durationMock(...a), hdr: hdrMock() }),
 }))
 const acquireMock = vi.fn()
 vi.mock('@/lib/ingest/social-post-media', async (orig) => {
@@ -158,6 +160,19 @@ describe('watching an attached video', () => {
     // Nothing was sent to the vendor, and the credits went back.
     expect(bytesMock).not.toHaveBeenCalled()
     expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+  })
+
+  it('shrinks a SMALL iPhone HDR upload too, so its colours reach the model intact (ENG-839)', async () => {
+    hdrMock.mockReturnValueOnce(HLG)
+    const res = await executeAgentTool('watch_video', { path: VIDEO_PATH }, WS, USER, client)
+    expect(res.success).toBe(true)
+    expect(durationMock).toHaveBeenCalledTimes(1)
+    expect(prepareMock).toHaveBeenCalledTimes(1)
+    expect(String(prepareMock.mock.calls[0][0])).toMatch(/\/object\/sign\//)
+    // The probe's answer travels with it: a second read cannot drop the tone map.
+    expect(prepareMock.mock.calls[0][1]).toEqual({ hdr: HLG })
+    const [input] = bytesMock.mock.calls[0] as [{ bytes: Buffer }]
+    expect(input.bytes.length).toBe(512)
   })
 
   it('shrinks a large upload with ffmpeg, reading the SIGNED url rather than a second download', async () => {

@@ -108,7 +108,7 @@ Where this lives in the code (PR #994):
 - `src/lib/studio/higgsfield-client.ts:145-148` — `submitGeneration` throws `HiggsfieldError('Refusing to submit a generation without a prompt.', 0, 'validation')` before `request()` is called, so no bytes leave the process.
 - `src/lib/studio/higgsfield-client.ts:192-199` — `estimateGeneration` posts to `/estimate/${endpoint}` and returns `{ usd, credits, description }`, with `usd: null` when the reply is a `pricing_description` rather than a figure.
 - `src/lib/studio/higgsfield-client.ts:221-261` — `listCatalogue` assembles the model list from a fixed term list (`CATALOGUE_SEARCHES`) because of the 78-row cap, and de-duplicates by slug.
-- `src/lib/studio/queue.ts:233-244` — `drainQueue` calls `estimateGeneration` before `submitGeneration`, re-prices the row when Higgsfield returns a `usd`, re-checks the daily cap with the fresh figure, and lets a `validation` error from the estimate fail the job before submit (`queue.ts:238`).
+- `src/lib/studio/queue.ts:248-257` — `drainQueue` calls `estimateGeneration` before `submitGeneration`, re-prices the row when Higgsfield returns a `usd` (the daily cap it used to re-check was removed in ENG-828), and lets a `validation` error from the estimate fail the job before submit (`queue.ts:253`).
 - `src/lib/studio/models.ts:171-189` — `SEEDANCE_DIMENSIONS` and `seedanceUsd` computes the token-metered list price from the published formula, because the estimate endpoint gives Seedance no dollar figure (720p 16:9 5 s comes to about $2.31; the console's "$0.144/s" headline understates it).
 - `src/lib/studio/__tests__/higgsfield-client.test.ts:15-19` — "refuses to submit without a prompt before any network call" asserts the throw and `expect(fetchMock).not.toHaveBeenCalled()`.
 
@@ -124,7 +124,7 @@ In code, the two guards are placed at the boundaries that matter: the client ref
 - **Do not trust one model's validation for another.** Per-model schemas differ; confirm each slug you add against `/estimate`.
 - **Do not read "no error" as "accepted".** Unknown keys are ignored. Only a wrong-typed value on a key you care about tells you whether the key exists and what it accepts.
 - **Keep the client guard.** `submitGeneration` must keep refusing a prompt-less body before any fetch, and the test at `higgsfield-client.test.ts:15` must keep pinning `fetchMock` untouched.
-- **Keep estimate ahead of submit in the queue.** `drainQueue` prices through `/estimate` and re-checks the daily cap before `submitGeneration`; anything that reorders these two calls reopens both the cost and the validation gap.
+- **Keep estimate ahead of submit in the queue.** `drainQueue` prices through `/estimate` before `submitGeneration`; anything that reorders these two calls reopens both the cost and the validation gap.
 
 ### Applying to a new model
 
@@ -133,7 +133,7 @@ In code, the two guards are placed at the boundaries that matter: the client ref
 3. For each option you want to expose, `POST /estimate/<slug>` with a wrong-typed value (`"zzz"`, `999`) and copy the allowed set or bounds into the model's `options` in `src/lib/studio/models.ts`.
 4. `POST /estimate/<slug>` with a valid body — record `usd` or, if the reply is `type: "description"`, derive a formula the way `seedanceUsd` does and put it behind `previewUsd`.
 5. Add the endpoint to `buildSubmission` in `models.ts` and confirm the body always carries `prompt`; the client will refuse it otherwise.
-6. Only then run one real job through the Studio UI on staging, with the daily cap set low.
+6. Only then run one real job through the Studio UI on staging, with the shortest length and lowest quality the model allows.
 
 ## Related Issues
 

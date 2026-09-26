@@ -52,14 +52,16 @@ type RouteParams = { params: Promise<{ id: string }> }
  *      regulated piece marked "published" without an independent human approval is a false record,
  *      dry run or not. It is a strict no-op for non-regulated content.
  */
-export async function POST(req: NextRequest, { params }: RouteParams) {
-  const { id } = await params
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-
+/**
+ * Workbench dry-run shared by the cookie route and Bearer `/api/v1`.
+ * Marks `review_status` inside the Workbench and posts nowhere.
+ * The caller has already authenticated the human `actorUserId`.
+ */
+export async function executeContentFeedDryRun(
+  req: NextRequest,
+  id: string,
+  actorUserId: string,
+): Promise<Response> {
   // This internal-only action requires an explicit acknowledgement. A claim-check override, when
   // present, travels in the same body and is still independently validated below.
   const overridePayload: unknown = await req.json().catch(() => null)
@@ -114,7 +116,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   if (!co.client_workspace_id) {
     return NextResponse.json({ error: 'Content not found or access denied' }, { status: 403 })
   }
-  const actor = await resolveWorkspaceActor(co.client_workspace_id, user.id, service)
+  const actor = await resolveWorkspaceActor(co.client_workspace_id, actorUserId, service)
   // Collapse not-authorized and not-found to one 403 so ids stay un-enumerable.
   if (!actor.ok) {
     return NextResponse.json({ error: 'Content not found or access denied' }, { status: 403 })
@@ -127,14 +129,14 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   // piece so a double-click is harmless.
   if (co.review_status !== 'approved' && co.review_status !== 'published') {
     return NextResponse.json(
-      { error: 'This content must be approved before it can be published.' },
+      { error: 'This content must be approved before it can be published.', code: 'not_approved' },
       { status: 400 },
     )
   }
 
   const cancelled = await blockedByCancelledPlanItem(service, co.id)
   if (cancelled) {
-    return NextResponse.json({ error: cancelled }, { status: 400 })
+    return NextResponse.json({ error: cancelled, code: 'cancelled_plan' }, { status: 400 })
   }
 
   // Gated on the RENDERER, not on "has slides" — see `carouselRequiresQaEvidence`. Spelling the
@@ -208,7 +210,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         outputId: co.id,
         judgedBody: resolvedBody.body,
         workspaceId: co.client_workspace_id,
-        actorUserId: user.id,
+        actorUserId,
         client: service,
         verdict: claim.diagnostics?.verdict,
         score: claim.diagnostics?.score,
@@ -243,7 +245,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
   // ─── The compliance chokepoint — enforced even for a dry run ───
   try {
-    await assertPublishAllowed(service, co.id, user.id)
+    await assertPublishAllowed(service, co.id, actorUserId)
   } catch (e) {
     const mapped = publishBlockedToHttp(e)
     if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
@@ -267,6 +269,16 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     message:
       'Marked published in the Workbench. Nothing was posted to a live social account (dry run).',
   })
+}
+
+export async function POST(req: NextRequest, { params }: RouteParams) {
+  const { id } = await params
+  const supabase = await createClient()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  return executeContentFeedDryRun(req, id, user.id)
 }
 
 /**

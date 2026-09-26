@@ -21,9 +21,6 @@ export function StudioTopBar({
   overview: StudioOverview | null
   onOpenSettings: () => void
 }) {
-  const left = overview?.budget.leftUsd ?? null
-  const cap = overview?.budget.capUsd ?? null
-  const pct = left !== null && cap ? Math.max(0, Math.min(100, (left / cap) * 100)) : 100
   const busy = overview?.slots.busy ?? 0
   const waiting = overview?.slots.waiting ?? 0
   const balance = overview?.balance ?? null
@@ -48,21 +45,9 @@ export function StudioTopBar({
 
       <div className="flex-1" />
 
-      <div className={cn('hidden items-center gap-3 rounded-[10px] px-3.5 py-2 md:flex', ui.card)} title="Team budget today, resets at 08:00 Kuala Lumpur time">
-        <div className="flex flex-col gap-1">
-          <div className={cn(ui.label, 'text-[10px]')}>Team budget today</div>
-          <div className="h-1.5 w-[160px] overflow-hidden rounded-full bg-[#E6DFD3]">
-            <div className={cn('h-1.5 rounded-full', pct < 15 ? 'bg-[#B8451E]' : 'bg-[#2E7D5B]')} style={{ width: `${pct}%` }} />
-          </div>
-        </div>
-        <div className="whitespace-nowrap text-[14px] font-semibold">
-          {left !== null ? formatUsd(left) : '—'} <span className={cn('font-normal', ui.muted)}>of {cap !== null ? `$${cap.toFixed(0)}` : '—'} left</span>
-        </div>
-      </div>
-
       {balance ? (
         <div
-          className={cn('hidden items-center gap-2 rounded-[10px] px-3.5 py-2 lg:flex', ui.card)}
+          className={cn('hidden items-center gap-2 rounded-[10px] px-3.5 py-2 md:flex', ui.card)}
           title={`${formatUsd(balance.confirmedUsd)} confirmed on the Higgsfield console ${timeAgo(balance.confirmedAt)}, minus ${formatUsd(balance.spentSinceUsd)} of jobs since. Admins re-confirm it in Settings.`}
         >
           <div className="flex flex-col gap-0.5">

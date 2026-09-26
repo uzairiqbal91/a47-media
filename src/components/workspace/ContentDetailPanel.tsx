@@ -231,6 +231,8 @@ interface ContentDetail {
   /** ENG-526: `ai_reference` evidence arrives as the five-field SUMMARY — no `slides`, no
    *  `paletteStatus`. Anything reading this must narrow before touching either. */
   carouselQa: CarouselQaSnapshot | CarouselQaSummary | null
+  /** ENG-845 — "Photo: outlet" lines publishing appends to the caption for web-found photos. */
+  photoCredits?: string[]
   generatedImageUrls: string[]
   renderVariants: CarouselRenderVariant[]
   seedreamImageEdits?: SeedreamSavedEdit[]
@@ -612,6 +614,7 @@ function DetailBody({
         slides={slides}
         fallbackUrls={detail.generatedImageUrls}
         caption={caption}
+        photoCredits={detail.photoCredits ?? []}
         qaSnapshot={detail.carouselQa}
         styleContract={readCarouselStyleContract(detail.carouselCopy?.style_contract)}
         renderVariants={detail.renderVariants ?? []}
@@ -1043,6 +1046,7 @@ function CarouselDetail({
   slides,
   fallbackUrls,
   caption,
+  photoCredits = [],
   qaSnapshot,
   styleContract,
   renderVariants,
@@ -1054,6 +1058,8 @@ function CarouselDetail({
   slides: DetailSlide[]
   fallbackUrls: string[]
   caption?: string
+  /** ENG-845 — the photo credit lines publishing appends; shown under the caption. */
+  photoCredits?: string[]
   qaSnapshot: CarouselQaSnapshot | CarouselQaSummary | null
   styleContract: CarouselStyleContract | null
   renderVariants: CarouselRenderVariant[]
@@ -1727,8 +1733,17 @@ function CarouselDetail({
         ))}
         </div>
 
-        {caption && (
-          <div className="rounded-xl bg-muted/40 p-4 text-[13px] text-foreground whitespace-pre-wrap">{caption}</div>
+        {(caption || photoCredits.length > 0) && (
+          <div className="rounded-xl bg-muted/40 p-4 text-[13px] text-foreground whitespace-pre-wrap">
+            {caption}
+            {/* ENG-845 — a web-found photo is credited in the caption, not on the slide. Shown here
+                so the approver sees the line before the post goes out. */}
+            {photoCredits.length > 0 && (
+              <span className="block mt-3 text-muted-foreground" data-testid="caption-photo-credits">
+                {photoCredits.join('\n')}
+              </span>
+            )}
+          </div>
         )}
       </div>
         </div>
@@ -3085,7 +3100,7 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   web_photo_placed: {
     label: 'Web-found photo placed',
-    detail: 'This photo came from the web photo search, not from a cited source. It is credited on the slide by publisher. Check the picture matches the slide\u2019s claim and that the client is comfortable publishing a photo from that site.',
+    detail: 'This photo came from the web photo search, not from a cited source. It is credited by publisher in the post caption ("Photo: outlet"), not on the slide. Check the picture matches the slide\u2019s claim and that the client is comfortable publishing a photo from that site.',
   },
   unverified_web_photo_admitted: {
     label: 'Web photo not fully verified',

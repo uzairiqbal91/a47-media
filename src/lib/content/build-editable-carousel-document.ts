@@ -93,6 +93,25 @@ export function fitEditableTextSize(params: {
   return minimum
 }
 
+/**
+ * ENG-847 — the box a slide's logo was stamped in and the edge it hugs, as `render-html-carousel`
+ * records it (`layout_metrics[].logoStamp`). Null for a variant rendered before it was recorded.
+ */
+function stampedLogoFrom(value: unknown): { box: { x: number; y: number; width: number; height: number }; objectPosition: string } | null {
+  const record = value as { box?: Record<string, unknown>; alignX?: unknown; alignY?: unknown } | null | undefined
+  const box = record?.box
+  if (!box) return null
+  const { x, y, width, height } = box
+  if (![x, y, width, height].every((part) => typeof part === 'number' && Number.isFinite(part))) return null
+  if ((width as number) <= 0 || (height as number) <= 0) return null
+  const px = record?.alignX === 'left' ? '0%' : record?.alignX === 'right' ? '100%' : '50%'
+  const py = record?.alignY === 'top' ? '0%' : record?.alignY === 'bottom' ? '100%' : '50%'
+  return {
+    box: { x: x as number, y: y as number, width: width as number, height: height as number },
+    objectPosition: `${px} ${py}`,
+  }
+}
+
 export function buildEditableCarouselDocument(params: {
   input: CarouselRenderInput
   variant: Pick<CarouselRenderVariant, 'id' | 'method' | 'imageUrls'> & { renderMetadata?: Record<string, unknown> }
@@ -376,10 +395,15 @@ export function buildEditableCarouselDocument(params: {
       // ENG-803 — the brand's own setting wins, hugging the corner it names, exactly as the
       // compositor stamped it; else the reference's slot; else the corner default.
       const placed = input.theme.logoPlacement ? logoPlacementBox(input.theme.logoPlacement) : null
-      const logoBox = placed?.box ?? layout?.logoSlot?.box ?? DEFAULT_CAROUSEL_LOGO_BOX
-      const objectPosition = placed
-        ? logoObjectPosition(placed)
-        : '50% 50%'
+      // ENG-847 — the renderer may have moved the logo off the text; the layer goes where it was
+      // actually stamped, so the download matches the posted slide.
+      const stamped = stampedLogoFrom(storedMetric?.logoStamp)
+      const logoBox = stamped?.box ?? placed?.box ?? layout?.logoSlot?.box ?? DEFAULT_CAROUSEL_LOGO_BOX
+      const objectPosition = stamped
+        ? stamped.objectPosition
+        : placed
+          ? logoObjectPosition(placed)
+          : '50% 50%'
       elements.push({
         id: `slide-${slide.position}-logo`, name: 'Workspace primary logo', type: 'image',
         src: input.theme.brandMarkUrl, box: { ...logoBox },

@@ -2,9 +2,9 @@ import { z } from 'zod'
 
 /**
  * ENG-738 Studio read shapes.
- * Reads: `studio_generations`, `studio_settings`, `studio_assets`.
+ * Reads: `studio_generations`, `studio_assets`.
  * Asset `storage_path` values live in the private `studio` bucket.
- * Spend is the team USD cap (`daily_cap_usd`), not publisher `credits`.
+ * Prices are Higgsfield USD, not publisher `credits`.
  */
 
 export const studioAssetRefSchema = z.object({
@@ -33,7 +33,6 @@ export type StudioJobStatus = z.infer<typeof studioJobStatusSchema>
 export const studioJobEstimateSchema = z.object({
   id: z.string().uuid(),
   usd: z.number(),
-  daily_cap_usd: z.number(),
 })
 
 export type StudioJobEstimate = z.infer<typeof studioJobEstimateSchema>

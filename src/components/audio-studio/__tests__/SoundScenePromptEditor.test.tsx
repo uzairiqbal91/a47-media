@@ -83,11 +83,6 @@ describe('structured Sound Scene prompt', () => {
     expect(onChange.mock.calls.at(-1)![0].references).toEqual([{ referenceKey: 'stock-voice:alice', clipStartSeconds: 0, clipDurationSeconds: 10 }])
     expect(onChange.mock.calls.at(-1)![0].parts.filter((part: { type: string }) => part.type === 'reference')).toHaveLength(2)
   })
-  it('explains the keyboard shortcuts without rendering a separate reference button', async () => {
-    render(<SoundScenePromptEditor onChange={() => {}} />)
-    expect(await screen.findByText(/Use @ to add up to three audio references, or \/ to add timing\./)).toBeVisible()
-    expect(screen.queryByRole('button', { name: '@ Add reference' })).not.toBeInTheDocument()
-  })
   it('shows only Insert timing for slash and keeps it disabled by default', async () => {
     render(<SoundScenePromptEditor onChange={() => {}} />)
     const textbox = await screen.findByRole('textbox')

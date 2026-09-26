@@ -190,6 +190,34 @@ describe('normalizeVideoSubmission', () => {
     })
   })
 
+  it('treats a blank Motion Control orientation as Follow video', () => {
+    const result = normalize({
+      prompt: 'Drive the character',
+      model: 'kling-3-0-motion',
+      options: { motionImageUrl: OWN('appearance.png'), motionVideoUrl: OWN('motion.mp4') },
+    })
+    expect(result).toMatchObject({
+      ok: true,
+      value: { duration: 30, providerOptions: expect.objectContaining({ characterOrientation: 'video' }) },
+    })
+  })
+
+  it('rejects a Motion Control orientation that is neither video nor image', () => {
+    expect(normalize({
+      prompt: 'Drive the character',
+      model: 'kling-3-0-motion',
+      options: {
+        motionImageUrl: OWN('appearance.png'),
+        motionVideoUrl: OWN('motion.mp4'),
+        characterOrientation: 'Yes',
+      },
+    })).toEqual({
+      ok: false,
+      code: 'invalid_media',
+      message: 'Character orientation must be "video" or "image"',
+    })
+  })
+
   it('clamps quantity with the model-specific maximum', () => {
     expect(normalize({ prompt: 'A scene', model: 'seedance-2-0-mini', options: { quantity: 99 } }))
       .toMatchObject({ ok: true, value: { quantity: 2 } })

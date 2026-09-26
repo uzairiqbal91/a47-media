@@ -40,7 +40,6 @@ function validateSeedanceVideo({ width: w, height: h, duration: dur }: VideoRefe
   if (w > 6000 || h > 6000) return `Video too large (${w}×${h}). Maximum 6000px on each side.`
   if (ratio < 0.4 || ratio > 2.5) return `Video aspect ratio ${ratio.toFixed(2)} is out of range. Must be between 0.4 and 2.5.`
   if (pixels < 409_600) return `Video resolution too low (${w}×${h} = ${pixels.toLocaleString()} pixels). Minimum ~640×640 (409,600 pixels).`
-  if (pixels > 927_408) return `Video resolution too high (${w}×${h} = ${pixels.toLocaleString()} pixels). Maximum ~720p (927,408 pixels). Please use a 480p or 720p video.`
   if (dur < 2) return `Video too short (${dur.toFixed(1)}s). Minimum 2 seconds.`
   if (dur > 15) return `Video too long (${dur.toFixed(1)}s). Maximum 15 seconds per reference video.`
 }
@@ -92,14 +91,14 @@ export function ReferenceUploadZone({ references, onChange, mode, onModeChange, 
       return
     }
     if (file.size > MAX_REFERENCE_IMAGE_BYTES) {
-      toast.error('Image exceeds 4MB limit')
+      toast.error('Image exceeds 10MB limit')
       return
     }
     frameUploadBusy.current = true
     setIsUploading(true)
     try {
-      const url = await uploadVideoReferenceFile(file, 'image')
-      if (mounted.current) onChange([...references.filter(ref => ref.role !== slot), { type: 'image', url, role: slot, fileName: file.name }])
+      const uploaded = await uploadVideoReferenceFile(file, 'image')
+      if (mounted.current) onChange([...references.filter(ref => ref.role !== slot), { type: 'image', url: uploaded.url, role: slot, fileName: file.name }])
     } catch (error) {
       if (mounted.current) toast.error(error instanceof Error ? error.message : 'Failed to upload image')
     } finally {
@@ -246,7 +245,7 @@ export function ReferenceUploadZone({ references, onChange, mode, onModeChange, 
             })))}
             requireVisualCompanionForAudio
             validateVideoMetadata={validateSeedanceVideo}
-            formatHint="IMG: jpg/png/webp (≤4MB) · VID: mp4/mov (480p–720p, ≤50MB, 2–15s) · AUD: wav/mp3 (≤15MB)"
+            formatHint="IMG: jpg/png/webp (≤10MB) · VID: mp4/mov (resized to 720p, ≤50MB, 2–15s) · AUD: wav/mp3 (≤15MB)"
             disabled={disabled}
           />
           {references.length > 0 && (

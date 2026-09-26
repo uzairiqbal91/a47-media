@@ -128,6 +128,18 @@ describe('U10 — research_topic records the outcome from server state', () => {
     }))
   })
 
+  it('ENG-843 — hands research the workspace cost sink (service client, workspace, acting user)', async () => {
+    researchTopicMock.mockResolvedValue({
+      ok: true,
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5 },
+    })
+    const service = {} as unknown as SupabaseClient
+    await executeAgentTool('research_topic', { topic: 'lim guan eng graft trial' }, WS, USER, service, null, { research: createTurnResearchState() })
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
+      costSink: { service, workspaceId: WS, actorUserId: USER },
+    }))
+  })
+
   it('records the factual outcome when research ran and returned survivors', async () => {
     researchTopicMock.mockResolvedValue({
       ok: true,

@@ -89,6 +89,10 @@
       "schedule": "*/10 * * * *"
     },
     {
+      "path": "/api/cron/apify-cost-reconcile",
+      "schedule": "*/10 * * * *"
+    },
+    {
       "path": "/api/cron/brand-asset-text-density",
       "schedule": "*/5 * * * *"
     },
@@ -119,6 +123,10 @@
     {
       "path": "/api/cron/studio-queue",
       "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/showcase-intake",
+      "schedule": "0 2 * * *"
     }
   ]
 }

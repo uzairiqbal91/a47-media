@@ -836,7 +836,12 @@ export async function executeAgentTool(
 
       case 'read_social_post':
         // ENG-775 — a free read, no actor-scoped effect: the post is context, never a source.
-        return await executeReadSocialPost(validatedArgs, context?.urls)
+        // ENG-843 — but its X thread lookup is a paid Apify run, recorded on the workspace ledger.
+        return await executeReadSocialPost(validatedArgs, context?.urls, {
+          service: serviceClient,
+          workspaceId: scoped.workspaceId,
+          actorUserId: scoped.actorUserId,
+        })
 
       case 'generate_full_pipeline':
         // ENG-334 — the ONE generation executor that never received the per-turn context, which is
@@ -1315,6 +1320,8 @@ async function executeResearchTopic(
     // ENG-792 — the thread cache `read_social_post` fills, so a pinned X URL it already read this
     // turn is not scraped a second time here.
     ...(context?.urls ? { threadCache: threadCacheFor(context.urls) } : {}),
+    // ENG-843 — a pinned X thread's Apify run, recorded on the workspace ledger.
+    costSink: { service: serviceClient, workspaceId, actorUserId: userId },
   })
   if (!result.ok) {
     // ENG-176 U6 — a pinned read that failed leaves its URL REFUSED for the whole turn, so no
@@ -4152,22 +4159,24 @@ export async function executeWatchVideo(
 
     if (uploaded) {
       // The operator's own file. Already guarded and sized; nothing is fetched from the open web.
-      const transport = decideVideoTransport(uploaded.bytes, null)
+      let transport = decideVideoTransport(uploaded.bytes, null)
       if (transport.kind === 'refuse') throw new WatchVideoError(transport.code, transport.message)
       let bytes: Buffer
+      // The length limit must not depend on the file being big enough to shrink. An upload carries
+      // no duration — `decideVideoTransport` was handed `null` above and therefore CANNOT refuse
+      // `too_long` — so an hour of low-bitrate screen recording sits under the shrink threshold and
+      // would otherwise go to the vendor whole on a flat 3-credit price. The same probe says whether
+      // it is HDR, which decides its route too (ENG-839).
+      const { prepareVideoForAnalysis, probeForWatch } = await import('./prepare-video')
+      const probe = transport.kind === 'inline' ? await probeForWatch(uploaded.signedUrl) : null
+      if (probe) transport = decideVideoTransport(uploaded.bytes, probe.durationSeconds, probe.hdr !== null)
+      if (transport.kind === 'refuse') throw new WatchVideoError(transport.code, transport.message)
       if (transport.kind === 'shrink') {
-        const { prepareVideoForAnalysis } = await import('./prepare-video')
-        const prepared = await prepareVideoForAnalysis(uploaded.signedUrl)
+        const prepared = await prepareVideoForAnalysis(uploaded.signedUrl, probe ? { hdr: probe.hdr } : undefined)
         bytes = prepared.bytes
         if (prepared.durationSeconds) platformMeta = { duration_seconds: Math.round(prepared.durationSeconds) }
       } else {
-        // The length limit must not depend on the file being big enough to shrink. An upload
-        // carries no duration — `decideVideoTransport` was handed `null` above and therefore CANNOT
-        // refuse `too_long` — so an hour of low-bitrate screen recording sits under the shrink
-        // threshold and would otherwise go to the vendor whole on a flat 3-credit price.
-        const { assertVideoWithinDuration } = await import('./prepare-video')
-        const seconds = await assertVideoWithinDuration(uploaded.signedUrl)
-        if (seconds) platformMeta = { duration_seconds: Math.round(seconds) }
+        if (probe?.durationSeconds) platformMeta = { duration_seconds: Math.round(probe.durationSeconds) }
         bytes = await downloadUploadedVideo(serviceClient, uploaded.path)
       }
       analysis = await analyzeVideoBytes({ bytes }, focus)

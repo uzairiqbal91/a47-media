@@ -433,6 +433,13 @@ export const MAX_LAYOUT_WARNING_COUNT = 12
 
 export const carouselReferenceLayoutSchema = z.object({
   mediaBox: carouselNormalizedBoxSchema.optional(),
+  /**
+   * ENG-846 — where `mediaBox` came from. Absent = measured on the reference. `photo_ask` = placed
+   * for this render only, in the layout's free space, because the operator asked for real photos
+   * and the chosen set has no picture anywhere (`withPhotoAskPictureBoxes`). Never persisted, and
+   * never measured for the reference's photo tint: there is no photo there to measure.
+   */
+  mediaBoxOrigin: z.literal('photo_ask').optional(),
   headlineSlot: textSlotContractSchema.optional(),
   /** Element-local evidence only. A badge or logo accent must not imply coloured headline text. */
   headlineHighlightMode: z.enum(['accent_text', 'accent_block', 'none']).optional(),
@@ -601,6 +608,41 @@ export function resolveCarouselReferenceEntry(
   return isSingleImageReferenceAnchor(referenceClass, slide) ? reference : undefined
 }
 
+/** Written by the layout compiler when a cover's headline component was dropped as invalid. */
+export const RECOVERED_COVER_HEADLINE_WARNING = 'headline_geometry_recovered_from_archetype_after_invalid_component'
+
+function boxOverlapOfSmaller(
+  left: { x: number; y: number; width: number; height: number },
+  right: { x: number; y: number; width: number; height: number },
+): number {
+  const width = Math.min(left.x + left.width, right.x + right.width) - Math.max(left.x, right.x)
+  const height = Math.min(left.y + left.height, right.y + right.height) - Math.max(left.y, right.y)
+  if (width <= 0 || height <= 0) return 0
+  const smaller = Math.min(left.width * left.height, right.width * right.height)
+  return smaller > 0 ? (width * height) / smaller : 0
+}
+
+/**
+ * ENG-846 — the cover's headline read twice. When the analysis drops the cover's headline
+ * component as invalid and classifies the headline TEXT as body, the compiler restores a headline
+ * slot from the archetype (`RECOVERED_COVER_HEADLINE_WARNING`) and keeps the "body" — so the cover
+ * demands a headline AND a body in the same place. Torchlight 10's Rest of World cover (staging
+ * `c9e89ff3`, `0e2b418f`): the body sat inside the headline box with a 0–0 word range, no writer
+ * could fill it, and the cover was withheld (`body_required`) on every try. A body lying mostly
+ * inside the recovered headline IS that headline: the cover has no separate body.
+ */
+export function referenceBodyIsMisreadHeadline(layout: CarouselReferenceLayout): boolean {
+  const { headlineSlot, bodySlot } = layout
+  if (!headlineSlot || !bodySlot) return false
+  if (headlineSlot.presence === 'forbidden' || bodySlot.presence === 'forbidden') return false
+  if (!layout.warnings.includes(RECOVERED_COVER_HEADLINE_WARNING)) return false
+  return boxOverlapOfSmaller(headlineSlot.box, bodySlot.box) >= 0.5
+}
+
+function forbiddenSlot(slot: CarouselTextSlotContract): CarouselTextSlotContract {
+  return { ...slot, presence: 'forbidden', minWords: 0, maxWords: 0, minLines: 0, targetLines: 0, maxLines: 0 }
+}
+
 export function resolveCarouselSlideTextSlots(
   profile: CarouselStyleProfile,
   slide: {
@@ -645,10 +687,18 @@ export function resolveCarouselSlideTextSlots(
   return {
     archetype,
     headline: referenceLayout?.headlineSlot
-      ? widenObservedWordWindow(referenceLayout.headlineSlot, archetype.slots.headline)
+      ? ensureRequiredSlotHasRoom(
+          widenObservedWordWindow(referenceLayout.headlineSlot, archetype.slots.headline),
+          'headline',
+        )
       : applySemanticStyleToSlot(archetype.slots.headline, headlineSemanticStyle),
     body: referenceLayout?.bodySlot
-      ? widenObservedWordWindow(referenceLayout.bodySlot, archetype.slots.body)
+      ? referenceBodyIsMisreadHeadline(referenceLayout)
+        ? forbiddenSlot(referenceLayout.bodySlot)
+        : ensureRequiredSlotHasRoom(
+            widenObservedWordWindow(referenceLayout.bodySlot, archetype.slots.body),
+            'body',
+          )
       : applySemanticStyleToSlot(archetype.slots.body, bodySemanticStyle),
     ...(referenceLayout?.secondaryBodySlot
       ? { secondaryBody: widenObservedWordWindow(referenceLayout.secondaryBodySlot, archetype.slots.body) }
@@ -694,11 +744,79 @@ export function widenObservedWordWindow(
   const legacyMax = Math.min(120, observed)
   const legacyMin = Math.min(80, legacyMax, Math.max(1, observed - 1))
   if (slot.minWords !== legacyMin || slot.maxWords !== legacyMax) return slot
+  // ENG-847 — an archetype that forbids this slot has no range to widen to (0–0 would leave the
+  // one-word window in place); the reference's own count sets it instead.
+  if (archetypeSlot.maxWords < 1) return { ...slot, ...observedWordRange(observed) }
   const maxWords = Math.max(archetypeSlot.maxWords, legacyMax)
   return {
     ...slot,
     minWords: Math.min(archetypeSlot.minWords, maxWords),
     maxWords,
+  }
+}
+
+/**
+ * ENG-847 — the word range for a slot measured from the reference's text alone: roughly 60% to
+ * 150% of what the reference slide holds (never under 1, never a one-word window). The measured
+ * text box (`applyCarouselCopyBudget`) still caps it; `observedWords` stays the target.
+ */
+export function observedWordRange(observedWords: number): { minWords: number; maxWords: number } {
+  const observed = Math.max(1, Math.round(observedWords))
+  const maxWords = Math.min(120, Math.max(observed + 2, Math.ceil(observed * 1.5)))
+  const minWords = Math.min(80, maxWords, Math.max(1, Math.floor(observed * 0.6)))
+  return { minWords, maxWords }
+}
+
+/** The 4:5 canvas height the reference geometry is normalised against. */
+const REFERENCE_CANVAS_HEIGHT_PX = 1350
+
+/** How many lines of the slot's own type its box holds (at least 1). Without a size: 2. */
+function linesTheBoxHolds(slot: CarouselTextSlotContract): number {
+  const sizePx = slot.typography?.sizePx
+  if (!sizePx) return 2
+  const lineHeightPx = sizePx * (slot.typography?.lineHeight ?? 1.3)
+  return Math.max(1, Math.min(12, Math.round((slot.box.height * REFERENCE_CANVAS_HEIGHT_PX) / lineHeightPx)))
+}
+
+/**
+ * ENG-847 — a REQUIRED slot must have room for at least one word.
+ *
+ * The layout compiler lays each text block the scan read over the archetype's slot for it and
+ * marks it required. When the archetype FORBIDS that slot (a cover with no body, a text card with
+ * no headline) the forbidden slot's 0–0 words and 0 lines came along, so the slot demanded words
+ * and allowed none. The copy budget then floors it to one word on one line: Torchlight 10's Ending
+ * body (a 12-word line read on the reference, staging brand kit 551c8c27) and Saqib's two small
+ * label headlines (2 and 3 words, production ee701947) were all held to a single word.
+ *
+ * - The scan measured the text → the range comes from that count (`observedWordRange`) and the
+ *   lines from the box, so the slot stays required and can be written.
+ * - Nothing was measured → the slot becomes optional: the reference gives no length to demand.
+ *
+ * Applied where the compiler writes a slot AND where every renderer and writer reads one
+ * (`resolveCarouselSlideTextSlots`), so profiles already stored are corrected without a re-scan.
+ * Any other slot (optional, forbidden, or already with room) is returned unchanged.
+ */
+export function ensureRequiredSlotHasRoom(
+  slot: CarouselTextSlotContract,
+  kind: 'headline' | 'body',
+  lineCount?: number,
+): CarouselTextSlotContract {
+  if (slot.presence !== 'required' || slot.maxWords >= 1) return slot
+  const lines = Math.max(1, Math.min(12, Math.round(lineCount ?? linesTheBoxHolds(slot))))
+  const maxLines = Math.max(lines, Math.min(12, slot.maxLines))
+  const observed = slot.observedWords
+  if (observed != null && observed > 0) {
+    return { ...slot, ...observedWordRange(observed), minLines: 1, targetLines: lines, maxLines }
+  }
+  const fallback = kind === 'headline' ? defaultHeadlineSlot : defaultBodySlot
+  return {
+    ...slot,
+    presence: 'optional',
+    minWords: fallback.minWords,
+    maxWords: fallback.maxWords,
+    minLines: 0,
+    targetLines: lines,
+    maxLines,
   }
 }
 

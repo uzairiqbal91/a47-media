@@ -6,7 +6,8 @@ import { HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB } from '@/lib/ai/ai-video-models'
 import { studioPublicObjectUrl, studioSignedResponseUrl, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
 
 const BUCKET = 'ai_videos'
-const MAX_FILE_SIZE = 4 * 1024 * 1024   // 4MB — matches Vercel body limit
+const MAX_FILE_SIZE = 4 * 1024 * 1024   // FormData arm — Vercel body limit
+const MAX_SEEDANCE_REFERENCE_SIZE = 10 * 1024 * 1024
 const MAX_HAPPYHORSE_REFERENCE_SIZE = HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB * 1024 * 1024
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 const EXT_MAP: Record<string, string> = {
@@ -46,7 +47,11 @@ export async function POST(request: NextRequest) {
 
     if (request.headers.get('content-type')?.includes('application/json')) {
       const body = await request.json().catch(() => null) as Record<string, unknown> | null
-      if (body?.model === 'happyhorse-1.1-r2v') {
+      if (body?.model === 'happyhorse-1.1-r2v' || body?.model === 'seedance') {
+        const maxBytes = body.model === 'happyhorse-1.1-r2v'
+          ? MAX_HAPPYHORSE_REFERENCE_SIZE
+          : MAX_SEEDANCE_REFERENCE_SIZE
+        const maxLabel = body.model === 'happyhorse-1.1-r2v' ? HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB : 10
         if (!canCreateSignedImageUpload(user.id)) {
           return NextResponse.json({ error: 'Upload rate limit exceeded (60/hour). Please wait and try again.' }, { status: 429 })
         }
@@ -54,8 +59,8 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ error: 'File must be JPEG, PNG, or WebP.' }, { status: 400 })
         }
         if (typeof body.fileSize !== 'number' || !Number.isFinite(body.fileSize)
-          || body.fileSize <= 0 || body.fileSize > MAX_HAPPYHORSE_REFERENCE_SIZE) {
-          return NextResponse.json({ error: `File must be ${HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB} MB or smaller` }, { status: 400 })
+          || body.fileSize <= 0 || body.fileSize > maxBytes) {
+          return NextResponse.json({ error: `File must be ${maxLabel} MB or smaller` }, { status: 400 })
         }
 
         const ext = EXT_MAP[body.contentType] || 'jpg'

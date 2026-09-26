@@ -30,7 +30,7 @@ export function Stage({
   selectedId: string | null
   onSelect: (id: string) => void
   onOpenGallery: () => void
-  onUseAsInput: (asset: StudioAssetView) => void
+  onUseAsInput: (asset: StudioAssetView, role?: 'start' | 'edit' | 'extend') => void
   onRemix: (job: StudioJobView) => void
   onCancel: (job: StudioJobView) => void
 }) {
@@ -75,10 +75,15 @@ export function Stage({
             </div>
           ) : (
             <div className={cn('flex min-h-[200px] flex-col items-center justify-center gap-2 rounded-2xl p-6 text-center', ui.card)}>
-              <div className="text-[15px] font-semibold">{selected.status === 'canceled' ? 'Canceled' : 'Higgsfield could not finish this one'}</div>
+              <div className="text-[15px] font-semibold">{selected.status === 'canceled' ? 'Canceled' : selected.status === 'unconfirmed' ? 'Not confirmed by Higgsfield' : 'Higgsfield could not finish this one'}</div>
               <div className={cn('max-w-md text-[13px]', ui.muted)}>{selected.errorMessage ?? 'Nothing was charged.'}</div>
             </div>
           )}
+
+          {selected.status === 'ready' && selected.errorMessage ? (
+            // A ready job's note is why an extension is its new part only (ENG-844).
+            <div className={cn('text-[13px]', ui.muted)}>{selected.errorMessage}</div>
+          ) : null}
 
           {selected.assets.length > 1 ? (
             <div className="flex gap-2">

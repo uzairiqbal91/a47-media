@@ -47,6 +47,9 @@ import { generateSingleImage } from './seedream'
 import { SEEDREAM_PRO_MAX_REFERENCE_IMAGES, SEEDREAM_PRO_MODEL } from './ai-image-models'
 import { maskReferenceFaces } from './mask-reference-faces'
 import { withDeadline } from './with-deadline'
+// The refusal matcher lives with the failure classes (ENG-825) so the Seedream client's meter and
+// this ladder call a failure the same thing; the matcher itself is unchanged.
+import { isModerationRefusal } from './image-failure-class'
 import { describeStyleReference } from './describe-style-reference'
 import type { CarouselAiImageModel } from '@/lib/content/carousel-ai-models'
 import {
@@ -135,6 +138,11 @@ export interface GenerateGraphicImageOptions {
    * carousel path has the problem it solves. Left off, behaviour is exactly as before.
    */
   describeStyleReferences?: boolean
+  /**
+   * ENG-825 — the JOB this picture is for, written as `tag` on every `ai_call_usage` row its rungs
+   * record (the GPT and Seedream rungs meter themselves). Recording only.
+   */
+  usageTag?: string
   /** GPT Image 2 quality knob. Defaults to 'medium' — see {@link DEFAULT_QUALITY}. */
   quality?: 'low' | 'medium' | 'high'
   /** GPT Image 2 resolution tier. Defaults to 2K; latency-sensitive callers may request 1K. */
@@ -178,17 +186,6 @@ const MAX_REFERENCES = 4
 const REFERENCE_FETCH_TIMEOUT_MS = 15_000
 
 /**
- * Signals that a provider REFUSED on content grounds rather than failing to answer. Matched loosely
- * on purpose: a false positive stops the ladder (safe — the operator gets a clear refusal), while a
- * false negative would shop the prompt to the next vendor (not safe).
- */
-function isModerationRefusal(message: string): boolean {
-  return /moderation|content[_ -]?polic|safety|violat|blocked by|refus|not allowed|inappropriate|sensitive/i.test(
-    message,
-  )
-}
-
-/**
  * Bring one reference under the provider byte ceiling, preserving its format where it can.
  *
  * Called on BOTH sides of face masking: before, so vision and the mosaic work on a sane image, and
@@ -209,11 +206,117 @@ async function capReferenceBytes(
     : { buf: Buffer.from(await resized.jpeg({ quality: 85, mozjpeg: true }).toBuffer()), mimeType: 'image/jpeg' }
 }
 
+type ReferenceTraceEntry = GraphicImageResult['referenceTrace'][number]
+
+/**
+ * Fetch, size, describe and face-mask ONE reference. Never throws: a reference that cannot be
+ * prepared comes back as a dropped trace entry, and the ladder carries on without it.
+ */
+async function prepareReference(
+  url: string,
+  index: number,
+  label: string | undefined,
+  host: string | undefined,
+  describeStyle: boolean,
+): Promise<{
+  image?: { base64: string; mimeType: string }
+  trace: ReferenceTraceEntry
+  styleSummary?: string
+}> {
+  try {
+    const res = await safeFetch(url, { signal: AbortSignal.timeout(REFERENCE_FETCH_TIMEOUT_MS) })
+    if (!res.ok) {
+      return { trace: { index, label, host, status: 'dropped', reason: 'fetch_failed' } }
+    }
+    // Annotated: sharp hands back `Buffer<ArrayBufferLike>` and the inferred type here would be
+    // the narrower `Buffer<ArrayBuffer>`. Identical at runtime; only the declared store differs.
+    let buf: Buffer = Buffer.from(await res.arrayBuffer())
+    let mimeType = (res.headers.get('content-type') || 'image/png').split(';')[0].trim()
+    if (!mimeType.startsWith('image/')) {
+      return { trace: { index, label, host, status: 'dropped', reason: 'unsupported_type' } }
+    }
+    // Re-encode rather than refuse. A reference is a style cue, not evidence — losing resolution
+    // costs nothing that matters, and dropping it silently costs the operator their look.
+    ;({ buf, mimeType } = await capReferenceBytes(buf, mimeType))
+
+    // ENG-422: destroy every human likeness in a STYLE/LAYOUT reference before the model sees it.
+    //
+    // `content` and `logo` are deliberately NOT masked. Content is the story's own subject and the
+    // whole-slide prompt exists to preserve it; masking there would break the thing the caller is
+    // asking for. An UNLABELLED reference is also left alone — AI Image Studio passes images an
+    // operator chose by hand, and silently mosaicing those would be a defect, not a safeguard.
+    //
+    // Runs after the size normalization above so vision and the mosaic both work on the smaller
+    // image. Masking is per-reference; a failure here degrades one reference, never the ladder.
+    let faces: { facesDetected: number; facesMasked: number; faceScanFailed?: true } | undefined
+    let styleDescription: { styleDescribed: boolean; styleDescriptionFailed?: true } | undefined
+    let styleSummary: string | undefined
+    if (label === 'style' || label === 'layout') {
+      // ENG-527: describe the reference BEFORE masking, and only when the caller asked.
+      //
+      // Before, because the describer must see the reference as it is: the face is a SUBJECT to
+      // exclude, and a describer shown the mosaic instead would report the mosaic as an image
+      // treatment — teaching the model to draw the very artefact the operator complained about.
+      //
+      // The description and the mask solve two halves of one problem. The mask stops a likeness
+      // reaching the model; the description stops the model treating the rest of the reference's
+      // subject matter — landmarks, objects, scenery — as material for the slide.
+      //
+      // ENG-808 — the description and the face scan both read these same unmasked bytes and
+      // neither needs the other's answer, so they run side by side rather than one after the
+      // other (7–13 s and 3–9 s back to back at the head of a painted slide on prod). Same two
+      // calls, same inputs, same outputs; only the waiting overlaps.
+      const [described, masked] = await Promise.all([
+        describeStyle ? describeStyleReference(buf, mimeType) : Promise.resolve(undefined),
+        maskReferenceFaces(buf, mimeType),
+      ])
+      if (described) {
+        if (described.summary) styleSummary = described.summary
+        styleDescription = {
+          styleDescribed: Boolean(described.summary),
+          ...(described.descriptionFailed ? { styleDescriptionFailed: true as const } : {}),
+        }
+      }
+      // Re-wrap for the same reason the resize above does: sharp returns `Buffer<ArrayBufferLike>`
+      // and `buf` is declared `Buffer<ArrayBuffer>`. Identical at runtime, different declared store.
+      buf = Buffer.from(masked.bytes)
+      mimeType = masked.mimeType
+      faces = {
+        facesDetected: masked.facesDetected,
+        facesMasked: masked.facesMasked,
+        ...(masked.detectionFailed ? { faceScanFailed: true as const } : {}),
+      }
+    }
+
+    // Cap AGAIN after masking, not only before. Masking re-encodes, and a mosaiced 549 KB JPEG
+    // measured 4.3 MB as PNG — past the provider ceiling that the pre-mask check just cleared.
+    // One check either side is the only ordering where neither an oversized source nor an
+    // inflated mask can reach a provider.
+    if (faces && faces.facesMasked > 0) {
+      ;({ buf, mimeType } = await capReferenceBytes(buf, mimeType))
+    }
+
+    return {
+      image: { base64: buf.toString('base64'), mimeType },
+      trace: { index, label, host, status: 'loaded', ...faces, ...styleDescription },
+      ...(styleSummary ? { styleSummary } : {}),
+    }
+  } catch {
+    return { trace: { index, label, host, status: 'dropped', reason: 'fetch_failed' } }
+  }
+}
+
 /**
  * Fetch reference images and inline them as base64, downscaling anything over the per-reference cap.
  *
  * Never throws: a reference that cannot be fetched is DROPPED with a warning rather than failing the
  * render. A missing style reference produces a less on-brand image; a thrown error produces none.
+ *
+ * ENG-808 — the references are prepared at the same time, not one after another: a content
+ * picture's brand references were face-scanned back to back (3–22 s on prod, 26 Sep), on the
+ * render's critical path. At most `MAX_REFERENCES` (4) are ever prepared, which bounds this
+ * fan-out. The images, the trace and the style descriptions keep the references' own order — the
+ * prompt names them by position — whatever order the preparations finish in.
  */
 async function inlineReferences(
   urls: string[],
@@ -225,90 +328,23 @@ async function inlineReferences(
   /** ENG-527 — assembled style prose, one entry per described reference. Empty unless asked for. */
   styleDescriptions: string[]
 }> {
-  const styleDescriptions: string[] = []
-  const out: Array<{ base64: string; mimeType: string }> = []
-  const trace: GraphicImageResult['referenceTrace'] = []
   const host = (url: string) => {
     try { return new URL(url).hostname } catch { return undefined }
   }
-  urls.slice(MAX_REFERENCES).forEach((url, offset) => {
+  const trace: GraphicImageResult['referenceTrace'] = urls.slice(MAX_REFERENCES).map((url, offset) => {
     const index = MAX_REFERENCES + offset
-    trace.push({ index, label: labels[index], host: host(url), status: 'dropped', reason: 'reference_limit' })
+    return { index, label: labels[index], host: host(url), status: 'dropped' as const, reason: 'reference_limit' as const }
   })
-  for (const [index, url] of urls.slice(0, MAX_REFERENCES).entries()) {
-    try {
-      const res = await safeFetch(url, { signal: AbortSignal.timeout(REFERENCE_FETCH_TIMEOUT_MS) })
-      if (!res.ok) {
-        trace.push({ index, label: labels[index], host: host(url), status: 'dropped', reason: 'fetch_failed' })
-        continue
-      }
-      // Annotated: sharp hands back `Buffer<ArrayBufferLike>` and the inferred type here would be
-      // the narrower `Buffer<ArrayBuffer>`. Identical at runtime; only the declared store differs.
-      let buf: Buffer = Buffer.from(await res.arrayBuffer())
-      let mimeType = (res.headers.get('content-type') || 'image/png').split(';')[0].trim()
-      if (!mimeType.startsWith('image/')) {
-        trace.push({ index, label: labels[index], host: host(url), status: 'dropped', reason: 'unsupported_type' })
-        continue
-      }
-      // Re-encode rather than refuse. A reference is a style cue, not evidence — losing resolution
-      // costs nothing that matters, and dropping it silently costs the operator their look.
-      ;({ buf, mimeType } = await capReferenceBytes(buf, mimeType))
-
-      // ENG-422: destroy every human likeness in a STYLE/LAYOUT reference before the model sees it.
-      //
-      // `content` and `logo` are deliberately NOT masked. Content is the story's own subject and the
-      // whole-slide prompt exists to preserve it; masking there would break the thing the caller is
-      // asking for. An UNLABELLED reference is also left alone — AI Image Studio passes images an
-      // operator chose by hand, and silently mosaicing those would be a defect, not a safeguard.
-      //
-      // Runs after the size normalization above so vision and the mosaic both work on the smaller
-      // image. Masking is per-reference; a failure here degrades one reference, never the ladder.
-      const label = labels[index]
-      let faces: { facesDetected: number; facesMasked: number; faceScanFailed?: true } | undefined
-      let styleDescription: { styleDescribed: boolean; styleDescriptionFailed?: true } | undefined
-      if (label === 'style' || label === 'layout') {
-        // ENG-527: describe the reference BEFORE masking, and only when the caller asked.
-        //
-        // Before, because the describer must see the reference as it is: the face is a SUBJECT to
-        // exclude, and a describer shown the mosaic instead would report the mosaic as an image
-        // treatment — teaching the model to draw the very artefact the operator complained about.
-        //
-        // The description and the mask solve two halves of one problem. The mask stops a likeness
-        // reaching the model; the description stops the model treating the rest of the reference's
-        // subject matter — landmarks, objects, scenery — as material for the slide.
-        if (describeStyle) {
-          const described = await describeStyleReference(buf, mimeType)
-          if (described.summary) styleDescriptions.push(described.summary)
-          styleDescription = {
-            styleDescribed: Boolean(described.summary),
-            ...(described.descriptionFailed ? { styleDescriptionFailed: true as const } : {}),
-          }
-        }
-        const masked = await maskReferenceFaces(buf, mimeType)
-        // Re-wrap for the same reason the resize above does: sharp returns `Buffer<ArrayBufferLike>`
-        // and `buf` is declared `Buffer<ArrayBuffer>`. Identical at runtime, different declared store.
-        buf = Buffer.from(masked.bytes)
-        mimeType = masked.mimeType
-        faces = {
-          facesDetected: masked.facesDetected,
-          facesMasked: masked.facesMasked,
-          ...(masked.detectionFailed ? { faceScanFailed: true as const } : {}),
-        }
-      }
-
-      // Cap AGAIN after masking, not only before. Masking re-encodes, and a mosaiced 549 KB JPEG
-      // measured 4.3 MB as PNG — past the provider ceiling that the pre-mask check just cleared.
-      // One check either side is the only ordering where neither an oversized source nor an
-      // inflated mask can reach a provider.
-      if (faces && faces.facesMasked > 0) {
-        ;({ buf, mimeType } = await capReferenceBytes(buf, mimeType))
-      }
-
-      out.push({ base64: buf.toString('base64'), mimeType })
-      trace.push({ index, label, host: host(url), status: 'loaded', ...faces, ...styleDescription })
-    } catch {
-      trace.push({ index, label: labels[index], host: host(url), status: 'dropped', reason: 'fetch_failed' })
-    }
+  const prepared = await Promise.all(
+    urls.slice(0, MAX_REFERENCES).map((url, index) =>
+      prepareReference(url, index, labels[index], host(url), describeStyle)),
+  )
+  const out: Array<{ base64: string; mimeType: string }> = []
+  const styleDescriptions: string[] = []
+  for (const reference of prepared) {
+    if (reference.image) out.push(reference.image)
+    if (reference.styleSummary) styleDescriptions.push(reference.styleSummary)
+    trace.push(reference.trace)
   }
   return { images: out, trace: trace.sort((a, b) => a.index - b.index), styleDescriptions }
 }
@@ -494,6 +530,7 @@ export async function generateGraphicImage(
           // allowed two OpenRouter timeouts to starve Seedream completely.
           timeoutMs: rungBudget(fallbacksAfter(model), ceilingFor(model)),
           maxRetries: 1,
+          tag: opts.usageTag,
         })
         return { bytes: Buffer.from(base64Data, 'base64'), contentType: mimeType }
       },
@@ -537,6 +574,8 @@ export async function generateGraphicImage(
               false,
               undefined,
               dataUris,
+              undefined,
+              { tag: opts.usageTag },
             )
             // The download is part of the same budget — a 30s constant could outlive what is left.
             const res = await safeFetch(tempUrl, {
@@ -566,6 +605,7 @@ export async function generateGraphicImage(
               undefined,
               dataUris,
               SEEDREAM_PRO_MODEL,
+              { tag: opts.usageTag },
             )
             const res = await safeFetch(tempUrl, {
               signal: AbortSignal.timeout(Math.max(5_000, Math.min(30_000, remainingMs()))),
@@ -583,6 +623,10 @@ export async function generateGraphicImage(
   const ladder = configuredModels.map((model) => rungByModel.get(model)!)
 
   const fellBackFrom: Array<{ model: GraphicModel; error: string }> = []
+  // ENG-825 — each failed rung's raw error, kept as the `cause` of what the ladder throws so a
+  // record can classify the object (a `TimeoutError`, a `SyntaxError`) rather than its sentence.
+  // Recording only: nothing below reads it to decide anything.
+  const rungErrors = new Map<GraphicModel, unknown>()
   const rungTimings: NonNullable<GraphicImageResult['timings']>['rungs'] = []
 
   for (const rung of ladder) {
@@ -624,29 +668,38 @@ export async function generateGraphicImage(
         throw new GraphicModerationError(rung.model, message, fellBackFrom)
       }
       fellBackFrom.push({ model: rung.model, error: message })
+      rungErrors.set(rung.model, err)
     }
   }
 
   if (requestedModel !== 'auto' && configuredModels.length === 1) {
     const failure = fellBackFrom[0]
+    const cause = rungErrors.get(requestedModel)
     throw new Error(
       `Selected image model ${requestedModel} failed${failure ? `: ${failure.error}` : ''}`,
+      cause === undefined ? undefined : { cause },
     )
   }
 
   // Every configured rung failed for availability reasons. ONE error names every attempt so the
   // operator is not shown a stack of unrelated provider messages — and carries them structurally,
   // so a record does not have to parse the sentence to say which rungs were reached (ENG-616).
-  throw new GraphicLadderExhaustedError(fellBackFrom)
+  const lastRung = fellBackFrom[fellBackFrom.length - 1]
+  throw new GraphicLadderExhaustedError(fellBackFrom, lastRung ? rungErrors.get(lastRung.model) : undefined)
 }
 
 /** Every configured rung failed on availability. `fellBackFrom` is each rung, in order, with its reason. */
 export class GraphicLadderExhaustedError extends Error {
-  constructor(public readonly fellBackFrom: GraphicImageResult['fellBackFrom']) {
+  constructor(
+    public readonly fellBackFrom: GraphicImageResult['fellBackFrom'],
+    /** ENG-825 — the LAST rung's raw error, when it ran (a skipped rung has none). */
+    lastCause?: unknown,
+  ) {
     super(
       `Image generation failed on every configured provider: ${fellBackFrom
         .map((f) => `${f.model} (${f.error})`)
         .join('; ')}`,
+      lastCause === undefined ? undefined : { cause: lastCause },
     )
     this.name = 'GraphicLadderExhaustedError'
   }

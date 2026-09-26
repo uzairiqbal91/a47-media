@@ -29,6 +29,8 @@ import { prepareStaffSeedanceReferences, settlePendingLibraryOptions } from '@/l
 import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits } from '@/lib/ai/seedance-face-portrait'
 import { isFaceBlockError } from '@/lib/story-studio/model-routing'
 import { countActiveByProvider, getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
+import { countByteplusSeedanceSlots, seedanceFaceVendor, staffFaceJobsFirst } from '@/lib/ai/seedance-face-route'
+import { submitFalSeedanceFace } from '@/lib/ai/fal-seedance-video'
 import { hasGoogleNonterminalJobs, hasPendingUnsubmittedJobs } from '@/lib/ai/video-generation-idle'
 import { studioDurableValue } from '@/lib/storage/studio-signed-playback'
 
@@ -145,13 +147,29 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
     return result
   }
 
-  console.log(`[drain] ${pendingRows.length} pending; slots: ${Array.from(remaining.entries()).map(([p, n]) => `${p}=${n}`).join(' ')}`)
+  const faceSlots = await countByteplusSeedanceSlots(client)
+  const staffPublishers = new Set<string>()
+  if (faceSlots && faceSlots.activeStaffSeedanceJobs >= 0) {
+    const ids = [...new Set(pendingRows.map(row => row.publisher_id))]
+    const { data: publishers } = await client.from('publishers').select('id, is_staff').in('id', ids)
+    for (const publisher of publishers ?? []) {
+      if (publisher.is_staff === true) staffPublishers.add(publisher.id)
+    }
+  }
+  const orderedRows = staffFaceJobsFirst(pendingRows, row => {
+    const options = row.options as { referenceFaceScans?: { verdict?: string }[] } | null
+    const hasFace = Array.isArray(options?.referenceFaceScans)
+      && options.referenceFaceScans.some(scan => scan?.verdict === 'portrait')
+    return hasFace && staffPublishers.has(row.publisher_id)
+  })
+
+  console.log(`[drain] ${orderedRows.length} pending; slots: ${Array.from(remaining.entries()).map(([p, n]) => `${p}=${n}`).join(' ')}`)
 
   // Per-cycle DashScope pacing counter (see the dashscope branch below).
   let dashscopeSubmitted = 0
 
   // 4. Submit each pending row to its provider
-  for (const row of pendingRows) {
+  for (const row of orderedRows) {
     if (!isValidModelId(row.model) || !isModelReadyForSubmission(row.model)) {
       result.skipped++
       continue
@@ -170,6 +188,19 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
     }
 
     if (rowProvider === 'byteplus') {
+      const options = (row.options && typeof row.options === 'object') ? row.options as { referenceFaceScans?: { verdict?: string }[] } : {}
+      const hasFace = Array.isArray(options.referenceFaceScans)
+        && options.referenceFaceScans.some(scan => scan?.verdict === 'portrait')
+      if (hasFace && faceSlots && seedanceFaceVendor({
+        hasFace,
+        isStaff: staffPublishers.has(row.publisher_id),
+        activeSeedanceJobs: faceSlots.activeSeedanceJobs,
+        activeStaffSeedanceJobs: faceSlots.activeStaffSeedanceJobs,
+      }) === 'fal') {
+        result.skipped++
+        continue
+      }
+
       // BytePlus: least-loaded account selection
       const accountIndex = pickLeastLoadedAccount(accountCounts)
       if (accountIndex === null) {
@@ -223,6 +254,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
               ...storedOptions,
               references: prepared.references,
               facePortraitChecked: true,
+              referenceFaceScans: registered.scans,
               ...(prepared.pending ? { byteplusLibraryPending: true } : {}),
               ...(holdsPortrait ? { virtualPortraitRelease: 'pending' } : {}),
             }
@@ -492,6 +524,40 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         result.failed++
         console.error(`[drain] Failed DashScope job ${row.id}:`, message)
       }
+    } else if (rowProvider === 'fal' && isSeedance2(row.model)) {
+      const { data: claimed } = await client
+        .from('ai_video_generations')
+        .update({ status: 'processing', processing_started_at: new Date().toISOString() })
+        .eq('id', row.id)
+        .eq('status', 'pending')
+        .select('id')
+        .maybeSingle()
+      if (!claimed) {
+        result.skipped++
+        continue
+      }
+      const opts = (row.options && typeof row.options === 'object') ? row.options as Record<string, unknown> : {}
+      const references = Array.isArray(opts.references) ? opts.references as { url?: string }[] : []
+      const imageUrl = references.find(reference => typeof reference.url === 'string' && !reference.url.startsWith('asset://'))?.url
+      try {
+        if (!imageUrl) throw new Error(`Seedance fal row ${row.id} has no image url`)
+        const taskId = await submitFalSeedanceFace({
+          model: row.model,
+          prompt: row.prompt,
+          imageUrl,
+          duration: typeof opts.duration === 'number' ? opts.duration : 5,
+          resolution: typeof opts.resolution === 'string' ? opts.resolution : '720p',
+        })
+        await client.from('ai_video_generations').update({ external_task_id: taskId }).eq('id', row.id)
+        result.submitted++
+        remaining.set('fal', (remaining.get('fal') ?? 1) - 1)
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        await client.from('ai_video_generations').update({ status: 'failed', error_message: message.slice(0, 200) }).eq('id', row.id)
+        await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'queue submission failed')
+        result.failed++
+      }
+      continue
     } else if (rowProvider === 'kling' || rowProvider === 'fal') {
       // Kling (ENG-205 U6): single key, package-level slot ceiling. CAS claim mirrors the
       // other branches; Kling is deliberately NOT in the moderation-fallback chain (R16).

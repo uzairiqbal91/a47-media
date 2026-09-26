@@ -192,3 +192,64 @@ describe('U2 — a shape change or a miss refuses, and never falls back', () => 
     expect((options as { connectTimeIpCheck?: boolean }).connectTimeIpCheck).toBe(true)
   })
 })
+
+// ── Pictures (ENG-829: Studio reads a post into a reference picture) ────────────────────────────
+
+describe('ENG-829 — a post without a photo still shows a picture, for Studio only', () => {
+  // Recorded 2026-09-26: a Reuters post whose only picture is its link card (summary_large_image).
+  const CARD_POST = JSON.parse(
+    readFileSync(join(process.cwd(), 'src/lib/ai/__tests__/fixtures/x-syndication-2089662369718788459.json'), 'utf8'),
+  ) as Record<string, unknown>
+  const CARD_URL = 'https://x.com/Reuters/status/2089662369718788459'
+  const cardOriginal = ((CARD_POST.card as { binding_values: Record<string, { image_value: { url: string } }> }).binding_values.photo_image_full_size_original.image_value.url)
+
+  it('reads the large link card of a real post, largest first, and keeps its outbound link', async () => {
+    safeFetchMock.mockResolvedValue(jsonResponse(CARD_POST))
+    const result = await fetchXPost(CARD_URL, { allowMediaOnly: true })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.post.photos).toEqual([])
+    expect(result.post.otherPictures[0]).toBe(cardOriginal)
+    expect(result.post.outboundLinks).toEqual(['https://reut.rs/4zt3ct6'])
+  })
+
+  it('leaves other pictures out for callers that read the post as a source', async () => {
+    safeFetchMock.mockResolvedValue(jsonResponse(CARD_POST))
+    const result = await fetchXPost(CARD_URL)
+    expect(result.ok && result.post.otherPictures).toEqual([])
+  })
+
+  it('accepts a post with no text whose only picture is its card, only when asked to', async () => {
+    safeFetchMock.mockImplementation(async () => jsonResponse({ ...CARD_POST, text: '' }))
+    expect((await fetchXPost(CARD_URL, { allowMediaOnly: true })).ok).toBe(true)
+    expect(await fetchXPost(CARD_URL)).toEqual({ ok: false, reason: 'fetch_failed' })
+  })
+
+  it('takes a video’s poster, then a quoted post’s photo, before the card; and a photo before all of them', async () => {
+    const video = { type: 'video', media_url_https: 'https://pbs.twimg.com/ext_tw_video_thumb/1/pu/img/poster.jpg' }
+    const quoted = { photos: [{ url: 'https://pbs.twimg.com/media/quoted.jpg' }] }
+
+    safeFetchMock.mockResolvedValue(jsonResponse({ ...CARD_POST, mediaDetails: [video], quoted_tweet: quoted }))
+    const withVideo = await fetchXPost(CARD_URL, { allowMediaOnly: true })
+    expect(withVideo.ok && withVideo.post.otherPictures).toEqual([video.media_url_https])
+
+    safeFetchMock.mockResolvedValue(jsonResponse({ ...CARD_POST, quoted_tweet: quoted }))
+    const withQuote = await fetchXPost(CARD_URL, { allowMediaOnly: true })
+    expect(withQuote.ok && withQuote.post.otherPictures).toEqual(['https://pbs.twimg.com/media/quoted.jpg'])
+
+    safeFetchMock.mockResolvedValue(jsonResponse({ ...CARD_POST, photos: [{ url: 'https://pbs.twimg.com/media/p.jpg' }], mediaDetails: [video] }))
+    const withPhoto = await fetchXPost(CARD_URL, { allowMediaOnly: true })
+    expect(withPhoto.ok && withPhoto.post).toMatchObject({ photos: ['https://pbs.twimg.com/media/p.jpg'], otherPictures: [] })
+  })
+
+  it('skips a poster that is not an https address, and never takes a small card’s thumbnail (usually a logo)', async () => {
+    safeFetchMock.mockResolvedValue(jsonResponse({ ...CARD_POST, mediaDetails: [{ type: 'video', media_url_https: 'http://pbs.twimg.com/x.jpg' }] }))
+    const badPoster = await fetchXPost(CARD_URL, { allowMediaOnly: true })
+    expect(badPoster.ok && badPoster.post.otherPictures[0]).toBe(cardOriginal)
+
+    const small = { ...(CARD_POST.card as Record<string, unknown>), name: 'summary' }
+    safeFetchMock.mockResolvedValue(jsonResponse({ ...CARD_POST, card: small }))
+    const smallCard = await fetchXPost(CARD_URL, { allowMediaOnly: true })
+    expect(smallCard.ok && smallCard.post.otherPictures).toEqual([])
+  })
+})

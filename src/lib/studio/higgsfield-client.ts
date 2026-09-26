@@ -14,6 +14,8 @@
 
 const API_BASE = 'https://api.higgsfield.ai'
 const DEFAULT_TIMEOUT_MS = 30_000
+/** A 25 MB reference picture over a slow link; the PUT had no bound before ENG-835. */
+const UPLOAD_TIMEOUT_MS = 60_000
 
 export type HiggsfieldStatus = 'queued' | 'in_progress' | 'completed' | 'failed' | 'nsfw' | 'canceled'
 
@@ -46,11 +48,17 @@ export interface HiggsfieldCatalogueModel {
   operationTypes: string[]
 }
 
+/**
+ * Connection failures that happen before a byte of the request is sent, so repeating the request
+ * cannot duplicate anything. A timeout or a dropped socket is different: the body may have landed.
+ */
+const PRE_SEND_ERROR_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'])
+
 export class HiggsfieldError extends Error {
   constructor(
     message: string,
     readonly status: number,
-    readonly kind: 'auth' | 'validation' | 'concurrency' | 'not_found' | 'server' | 'network',
+    readonly kind: 'auth' | 'credits' | 'validation' | 'concurrency' | 'not_found' | 'unavailable' | 'server' | 'network' | 'unreachable' | 'unreadable',
   ) {
     super(message)
     this.name = 'HiggsfieldError'
@@ -79,21 +87,30 @@ async function request<T>(
   body?: unknown,
   timeoutMs = DEFAULT_TIMEOUT_MS,
 ): Promise<T> {
+  // Outside the try: a missing key is configuration, not a request that may have been sent.
+  const authorization = `Key ${credentials()}`
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   let res: Response
+  let text: string
   try {
     res = await fetch(`${API_BASE}${path}`, {
       method,
       headers: {
-        Authorization: `Key ${credentials()}`,
+        Authorization: authorization,
         Accept: 'application/json',
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: controller.signal,
     })
+    // Inside the timeout: a reply whose body never finishes arriving is as ambiguous as no reply.
+    text = await res.text()
   } catch (err) {
+    const code = (err as { cause?: { code?: unknown } } | null)?.cause?.code
+    if (typeof code === 'string' && PRE_SEND_ERROR_CODES.has(code)) {
+      throw new HiggsfieldError(`Could not reach Higgsfield (${code}).`, 0, 'unreachable')
+    }
     throw new HiggsfieldError(
       err instanceof Error && err.name === 'AbortError'
         ? 'Higgsfield did not answer in time.'
@@ -105,7 +122,6 @@ async function request<T>(
     clearTimeout(timer)
   }
 
-  const text = await res.text()
   let json: unknown = null
   try {
     json = text ? JSON.parse(text) : null
@@ -115,10 +131,17 @@ async function request<T>(
 
   if (!res.ok) {
     const detail = extractDetail(json) ?? text.slice(0, 300)
+    if (res.status === 402 || (res.status === 403 && /credit|balance|fund/i.test(detail))) throw new HiggsfieldError(detail || 'Payment required', res.status, 'credits')
     if (res.status === 401 || res.status === 403) throw new HiggsfieldError(detail || 'Invalid credentials', res.status, 'auth')
     if (res.status === 404) throw new HiggsfieldError(detail || 'Not found', res.status, 'not_found')
-    if (res.status === 400 && /concurrent/i.test(detail)) throw new HiggsfieldError(detail, res.status, 'concurrency')
+    if (res.status === 429 || (res.status === 400 && /concurrent/i.test(detail))) throw new HiggsfieldError(detail || 'Too many requests', res.status, 'concurrency')
     if (res.status === 400 || res.status === 422) throw new HiggsfieldError(detail, res.status, 'validation')
+    // Higgsfield's error table (docs/concepts/errors, read 2026-09-26): 423 "model is temporarily
+    // blocked", 503 "model is disabled or not ready". Both refuse the request before it exists (ENG-836).
+    // A 503 counts only in Higgsfield's own JSON naming the model: a proxy's bare 503 may come after
+    // the job was queued, so it stays ambiguous.
+    const modelRefusal = /\bmodel\b/i.test(extractDetail(json) ?? '')
+    if (res.status === 423 || (res.status === 503 && modelRefusal)) throw new HiggsfieldError(detail || 'Model unavailable', res.status, 'unavailable')
     throw new HiggsfieldError(detail || `Higgsfield answered ${res.status}`, res.status, 'server')
   }
   return json as T
@@ -136,6 +159,20 @@ function extractDetail(json: unknown): string | null {
   return null
 }
 
+/**
+ * True when a failed {@link submitGeneration} may still have created a paid request: a timeout or
+ * dropped connection after the body was sent, a 5xx, or a success reply we could not read.
+ * Higgsfield takes no idempotency key and says not to repeat a generation POST after an ambiguous
+ * failure, so such a job must be observed (its webhook still names our job) or escalated, never
+ * sent again. An unlisted 4xx is a refusal, not an acceptance, except 408 (a gateway timed out). A 503
+ * whose JSON names the model is Higgsfield's documented "model disabled or not ready" refusal
+ * (`unavailable`), so it is not here; any other 503 is.
+ */
+export function isAmbiguousSubmitFailure(err: unknown): boolean {
+  if (!(err instanceof HiggsfieldError)) return false
+  return err.kind === 'network' || err.kind === 'unreadable' || (err.kind === 'server' && (err.status >= 500 || err.status === 408))
+}
+
 /** Submit a generation. The webhook URL rides on the `hf_webhook` query parameter. */
 export async function submitGeneration(
   endpoint: string,
@@ -147,12 +184,15 @@ export async function submitGeneration(
     throw new HiggsfieldError('Refusing to submit a generation without a prompt.', 0, 'validation')
   }
   const query = webhookUrl ? `?hf_webhook=${encodeURIComponent(webhookUrl)}` : ''
-  const res = await request<{ request_id: string; status_url: string; cancel_url: string }>(
+  const res = await request<{ request_id?: unknown; status_url?: unknown; cancel_url?: unknown } | null>(
     'POST',
     `/${endpoint}${query}`,
     body,
   )
-  return { requestId: res.request_id, statusUrl: res.status_url, cancelUrl: res.cancel_url }
+  if (!res || typeof res.request_id !== 'string' || !res.request_id) {
+    throw new HiggsfieldError('Higgsfield accepted the request but its reply had no request id.', 200, 'unreadable')
+  }
+  return { requestId: res.request_id, statusUrl: String(res.status_url ?? ''), cancelUrl: String(res.cancel_url ?? '') }
 }
 
 export function parseStatusPayload(raw: Record<string, unknown>): HiggsfieldStatusResult {
@@ -173,8 +213,8 @@ export function parseStatusPayload(raw: Record<string, unknown>): HiggsfieldStat
   return { status, outputUrls, error, raw }
 }
 
-export async function getGenerationStatus(requestId: string): Promise<HiggsfieldStatusResult> {
-  const raw = await request<Record<string, unknown>>('GET', `/requests/${encodeURIComponent(requestId)}/status`)
+export async function getGenerationStatus(requestId: string, timeoutMs?: number): Promise<HiggsfieldStatusResult> {
+  const raw = await request<Record<string, unknown>>('GET', `/requests/${encodeURIComponent(requestId)}/status`, undefined, timeoutMs)
   return parseStatusPayload(raw)
 }
 
@@ -205,11 +245,18 @@ export async function uploadInputFile(bytes: Buffer, contentType: string): Promi
     '/files/generate-upload-url',
     { content_type: contentType },
   )
-  const put = await fetch(res.upload_url, {
-    method: 'PUT',
-    headers: { 'Content-Type': contentType, ...(res.upload_headers ?? {}) },
-    body: new Uint8Array(bytes),
-  })
+  let put: Response
+  try {
+    put = await fetch(res.upload_url, {
+      method: 'PUT',
+      headers: { 'Content-Type': contentType, ...(res.upload_headers ?? {}) },
+      body: new Uint8Array(bytes),
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+    })
+  } catch (err) {
+    // Storage, not a generation: nothing is charged. It fails this job rather than holding the line.
+    throw new HiggsfieldError(`Upload to Higgsfield storage did not finish: ${err instanceof Error ? err.message : String(err)}`, 0, 'server')
+  }
   if (!put.ok) {
     throw new HiggsfieldError(`Upload to Higgsfield storage failed (${put.status}).`, put.status, 'server')
   }

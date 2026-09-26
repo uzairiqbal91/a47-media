@@ -106,7 +106,11 @@ describe('DashboardCreatorHome', () => {
   it('uses the standard mobile page title, dense gallery, and safe sticky composer', () => {
     render(<DashboardCreatorHome />)
     expect(screen.getByLabelText('Inspiration gallery')).toHaveClass('columns-2')
-    expect(screen.getByLabelText('Quick creator')).toHaveClass('bottom-[calc(4.5rem+env(safe-area-inset-bottom))]', 'rounded-full')
+    expect(screen.getByLabelText('Quick creator')).toHaveClass(
+      'bottom-[calc(4.5rem+env(safe-area-inset-bottom))]',
+      'lg:left-[calc(var(--dashboard-sidebar-width,12rem)+1.25rem)]',
+      'rounded-full',
+    )
     expect(screen.getByRole('button', { name: 'Choose creation type' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 1, name: 'Home' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'What will you create?' })).not.toBeInTheDocument()

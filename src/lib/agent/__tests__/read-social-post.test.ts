@@ -14,18 +14,23 @@ vi.hoisted(() => {
 })
 
 const fetchMock = vi.fn()
+/** ENG-843 — the options each thread lookup was given, so the ledger sink can be asserted. */
+const threadCalls = vi.hoisted(() => [] as Array<Record<string, unknown> | undefined>)
 vi.mock('@/lib/ai/x-post', async (orig) => {
   const actual = await orig<typeof import('@/lib/ai/x-post')>()
   return {
     ...actual,
     fetchXPost: (...a: unknown[]) => fetchMock(...a),
     // ENG-776 — the thread lookup is a second network call; this suite pins the single-post read.
-    fetchXThread: async (post: { text: string; createdAt: string | null; outboundLinks: string[]; statusUrl: string }) => ({
-      tweets: [{ id: actual.xStatusId(post.statusUrl) ?? '', text: post.text, createdAt: post.createdAt, outboundLinks: post.outboundLinks }],
-      truncated: false,
-      dropped: 0,
-      lookup: 'ok' as const,
-    }),
+    fetchXThread: async (post: { text: string; createdAt: string | null; outboundLinks: string[]; statusUrl: string }, opts?: Record<string, unknown>) => {
+      threadCalls.push(opts)
+      return {
+        tweets: [{ id: actual.xStatusId(post.statusUrl) ?? '', text: post.text, createdAt: post.createdAt, outboundLinks: post.outboundLinks }],
+        truncated: false,
+        dropped: 0,
+        lookup: 'ok' as const,
+      }
+    },
   }
 })
 const threadsMock = vi.fn()
@@ -68,6 +73,7 @@ const client = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  threadCalls.length = 0
   rpcLog = []
   fetchMock.mockResolvedValue({ ok: true, post: POST })
   vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client, actorUserId: USER, workspaceId: WS, via: 'owner' } as never)
@@ -124,6 +130,22 @@ describe('read_social_post — the free read', () => {
     const res = await executeReadSocialPost({ url })
     expect(res.success).toBe(false)
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-843 — the X thread lookup is a paid Apify run, recorded on the workspace ledger', () => {
+  it('passes the workspace cost sink (service client, workspace, acting user) to the thread lookup', async () => {
+    const res = await executeAgentTool('read_social_post', { url: TWEET }, WS, USER, client)
+    expect(res.success).toBe(true)
+    expect(threadCalls).toHaveLength(1)
+    expect(threadCalls[0]?.sink).toEqual({ service: client, workspaceId: WS, actorUserId: USER })
+    expect(rpcLog).toEqual([]) // still free to the operator: recording spend is not a charge
+  })
+
+  it('a direct call with no sink records nothing (the lookup gets no sink)', async () => {
+    await executeReadSocialPost({ url: TWEET })
+    expect(threadCalls).toHaveLength(1)
+    expect(threadCalls[0]?.sink).toBeUndefined()
   })
 })
 

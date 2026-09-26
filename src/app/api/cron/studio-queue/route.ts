@@ -12,6 +12,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { isHiggsfieldConfigured } from '@/lib/studio/higgsfield-client'
 import { drainQueue, hasActiveWork, reconcileRendering } from '@/lib/studio/queue'
+import { sweepIncomingClips } from '@/lib/studio/storage'
 
 export const maxDuration = 300
 
@@ -23,6 +24,14 @@ export async function GET(request: NextRequest) {
   }
 
   const client = await createServiceClient()
+  // Once an hour, idle or not: clip uploads nobody finalized (ENG-831).
+  if (new Date().getUTCMinutes() === 23) {
+    const swept = await sweepIncomingClips(client).catch((err) => {
+      console.error('[studio-queue] incoming clip sweep failed', err instanceof Error ? err.message : err)
+      return 0
+    })
+    if (swept > 0) console.log('[studio-queue] swept incoming clips', { swept })
+  }
   if (!(await hasActiveWork(client))) {
     console.log('[studio-queue] skipped_idle')
     return NextResponse.json({ success: true, skipped_idle: true })
@@ -34,6 +43,6 @@ export async function GET(request: NextRequest) {
 
   const reconciled = await reconcileRendering(client)
   const drained = await drainQueue(client)
-  console.log('[studio-queue] pass', { ...reconciled, ...drained })
-  return NextResponse.json({ success: true, ...reconciled, ...drained })
+  console.log('[studio-queue] pass', { reconciled, drained })
+  return NextResponse.json({ success: true, reconciled, drained })
 }

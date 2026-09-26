@@ -324,6 +324,21 @@ const HARD_COPY_REASONS = new Set<CarouselCopyFitReason>([
   'body_forbidden',
 ])
 
+/**
+ * ENG-846 — the reasons that may WITHHOLD a slide. A cover with its headline is never withheld for
+ * an empty body: it renders headline-only and ships for review (`rewrite_failed`, the reason still
+ * recorded). A deck without its first slide is the worse failure — Torchlight 10 lost its cover on
+ * two tries to a body slot no writer could fill (staging `c9e89ff3`, `0e2b418f`). Every other
+ * slide, and a cover with no headline, keep the rule as it was.
+ */
+export function carouselCopyBlockingReasons(
+  slide: Pick<CarouselRenderSlide, 'kind' | 'headline'>,
+  reasons: readonly CarouselCopyFitReason[],
+): CarouselCopyFitReason[] {
+  if (slide.kind !== 'cover' || carouselWordCount(slide.headline) === 0) return [...reasons]
+  return reasons.filter((reason) => reason !== 'body_required')
+}
+
 export function hasHardCarouselCopyFailure(
   reasons: readonly CarouselCopyFitReason[],
   metric?: Pick<

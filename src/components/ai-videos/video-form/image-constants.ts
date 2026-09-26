@@ -3,6 +3,8 @@
 export const MIN_IMAGE_PX = 300
 export const MAX_IMAGE_PX = 6000
 export const MAX_FILE_SIZE_MB_BYTEPLUS = 4
+/** Seedance / BytePlus stills. Signed PUT bypasses the 4.5 MB Vercel body limit. */
+export const MAX_FILE_SIZE_MB_SEEDANCE = 10
 export const MAX_FILE_SIZE_MB_DASHSCOPE = 10
 /** Current application ceiling for Wan image uploads (not the provider API maximum). */
 export const MAX_FILE_SIZE_MB_WAN = 4

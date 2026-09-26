@@ -1,0 +1,75 @@
+'use client'
+
+import type { ReactNode } from 'react'
+import type { User as SupabaseUser } from '@supabase/supabase-js'
+import { usePathname } from 'next/navigation'
+import { AppShell } from '@/components/shell/app-shell'
+import { AccountTrigger } from '@/components/shell/sidebar'
+import { DashboardAccountMenu } from '@/components/dashboard/DashboardAccountMenu'
+import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
+import { DashboardRouteGuard } from '@/components/dashboard/DashboardRouteGuard'
+import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
+import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { DEFAULT_DASHBOARD_ROUTE, isCreateRoute } from '@/lib/dashboard/routes'
+
+export function CreatorNewDirectionFrame({
+  user,
+  avatarUrl,
+  publisherName,
+  isStaff,
+  isUnlocked,
+  children,
+  modal,
+}: {
+  user: SupabaseUser
+  avatarUrl: string | null
+  publisherName: string | null
+  isStaff: boolean
+  isUnlocked: boolean
+  children: ReactNode
+  modal: ReactNode
+}) {
+  const pathname = usePathname()
+  const { balance } = useCreditBalance()
+  const studio = isCreateRoute(pathname)
+  const bleed = pathname === DEFAULT_DASHBOARD_ROUTE || studio
+  const name = publisherName || 'Account'
+
+  return (
+    <>
+      <AppShell
+        variant={studio ? 'studio' : 'app'}
+        credits={balance}
+        bleed={bleed}
+        mobileHeader={(
+          <DashboardHeader
+            user={user}
+            avatarUrl={avatarUrl}
+            publisherName={publisherName}
+            isStaff={isStaff}
+          />
+        )}
+        renderAccount={(layout) => (
+          <DashboardAccountMenu
+            user={user}
+            avatarUrl={avatarUrl}
+            publisherName={publisherName}
+            side="top"
+            trigger={(
+              <AccountTrigger
+                name={name}
+                avatarUrl={avatarUrl}
+                showName={layout === 'sidebar'}
+              />
+            )}
+          />
+        )}
+      >
+        {children}
+      </AppShell>
+      {modal}
+      <MobileTabBar isStaff={isStaff} />
+      <DashboardRouteGuard isUnlocked={isUnlocked} />
+    </>
+  )
+}

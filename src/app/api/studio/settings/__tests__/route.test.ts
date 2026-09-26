@@ -1,6 +1,6 @@
 /**
  * ENG-728 — the Higgsfield balance is confirmed, not synced. The property that matters is that a
- * save WITHOUT the balance field leaves the last confirmation untouched (so editing the daily cap
+ * save WITHOUT the balance field leaves the last confirmation untouched (so editing another knob
  * never silently "re-confirms" a stale figure), and a save WITH it stamps the confirmation time.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -38,7 +38,7 @@ function put(body: unknown) {
   return new NextRequest('https://a47media.com/api/studio/settings', { method: 'PUT', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } })
 }
 
-const KNOBS = { dailyCapUsd: 50, perPersonMaxActive: 4, maxConcurrent: 20 }
+const KNOBS = { perPersonMaxActive: 4, maxConcurrent: 20 }
 
 describe('PUT /api/studio/settings', () => {
   beforeEach(() => {

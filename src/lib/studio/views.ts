@@ -6,10 +6,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database, Json } from '@/types/database'
 import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
-import { fallbackEtaSeconds, findFeaturedModel, type StudioOptions } from './models'
-import { higgsfieldBalance, loadSettings, nextUtcDayStart, slotSnapshot, spentTodayUsd } from './queue'
+import { inputAssetFromRow, jobMedia, promptForPeople } from './inputs'
+import { isJoinedVideoPath } from './extend-join'
+import { findFeaturedModel, jobEtaSeconds, type StudioOptions } from './models'
+import { higgsfieldBalance, loadSettings, slotSnapshot } from './queue'
 import { signPaths } from './storage'
-import type { StudioAssetView, StudioInput, StudioJobView, StudioKind, StudioOverview, StudioStatus } from './types'
+import { parseInputRole, type StudioAssetKind, type StudioAssetView, type StudioInput, type StudioJobView, type StudioKind, type StudioOverview, type StudioStatus } from './types'
 
 type Service = SupabaseClient<Database>
 type GenerationRow = Database['public']['Tables']['studio_generations']['Row']
@@ -30,7 +32,7 @@ function inputsOf(raw: Json): StudioInput[] {
     if (!item || typeof item !== 'object') return []
     const o = item as { assetId?: unknown; role?: unknown }
     if (typeof o.assetId !== 'string') return []
-    const role = o.role === 'start' || o.role === 'end' || o.role === 'reference' ? o.role : 'reference'
+    const role = parseInputRole(o.role) ?? 'reference'
     return [{ assetId: o.assetId, role }]
   })
 }
@@ -48,11 +50,19 @@ function modelTitle(modelId: string, endpoint: string): string {
   return findFeaturedModel(modelId)?.title ?? endpoint.split('/').slice(0, 2).join(' / ')
 }
 
+/** The database's CHECK allows exactly these; anything else is shown as a picture, never passed on unnamed. */
+function assetKind(kind: string): StudioAssetKind {
+  return kind === 'video' || kind === 'audio' ? kind : 'image'
+}
+
 export function assetView(row: AssetRow, signed: Map<string, string | null>): StudioAssetView {
+  const link = row.source === 'link' && row.link_meta && typeof row.link_meta === 'object' ? (row.link_meta as { title?: unknown }) : null
   return {
     id: row.id,
-    kind: row.kind as StudioKind,
-    source: row.source as 'generated' | 'upload',
+    kind: assetKind(row.kind),
+    source: row.source as StudioAssetView['source'],
+    sourceUrl: row.source === 'link' ? row.provider_url : null,
+    linkTitle: typeof link?.title === 'string' ? link.title : null,
     url: signed.get(row.storage_path) ?? '',
     thumbnailUrl: row.thumbnail_path ? signed.get(row.thumbnail_path) ?? null : null,
     width: row.width,
@@ -61,6 +71,17 @@ export function assetView(row: AssetRow, signed: Map<string, string | null>): St
     bytes: row.bytes === null ? null : Number(row.bytes),
     mimeType: row.mime_type,
   }
+}
+
+/**
+ * A job's results, and an extension's new-part-only file (ENG-844). When a Seedance extension was
+ * joined onto its original, the joined video is the one result and the new part is kept aside as a
+ * secondary download; otherwise every output is a result, in the order it was saved.
+ */
+export function splitOutputs(rows: AssetRow[]): { results: AssetRow[]; extensionPart: AssetRow | null } {
+  const joined = rows.find((a) => isJoinedVideoPath(a.storage_path))
+  if (!joined) return { results: rows, extensionPart: null }
+  return { results: [joined], extensionPart: rows.find((a) => a !== joined) ?? null }
 }
 
 async function creatorNames(client: Service, ids: string[]): Promise<Map<string, string>> {
@@ -126,6 +147,7 @@ async function hydrate(client: Service, rows: JobRow[]): Promise<StudioJobView[]
     outputsByJob.set(a.generation_id, [...(outputsByJob.get(a.generation_id) ?? []), a])
   }
   const inputById = new Map((inputAssets ?? []).map((a) => [a.id, a]))
+  const inputFacts = new Map((inputAssets ?? []).map((a) => [a.id, inputAssetFromRow(a)]))
   const position = new Map((waiting?.data ?? []).map((w, i) => [w.id, i + 1]))
 
   return rows.map((row) => {
@@ -134,6 +156,7 @@ async function hydrate(client: Service, rows: JobRow[]): Promise<StudioJobView[]
     const model = findFeaturedModel(row.model_id)
     const status = row.status as StudioStatus
     const active = status === 'waiting' || status === 'rendering' || status === 'saving'
+    const { results, extensionPart } = splitOutputs(outputsByJob.get(row.id) ?? [])
     return {
       id: row.id,
       createdBy: row.created_by,
@@ -142,7 +165,8 @@ async function hydrate(client: Service, rows: JobRow[]): Promise<StudioJobView[]
       modelId: row.model_id,
       modelTitle: modelTitle(row.model_id, row.endpoint),
       endpoint: row.endpoint,
-      prompt: row.prompt,
+      // Stored as sent; shown with Grok's picture tags as the pictures' names (a Remix sends them back).
+      prompt: promptForPeople(row.prompt, model),
       promptOriginal: row.prompt_original,
       options,
       inputs,
@@ -154,8 +178,9 @@ async function hydrate(client: Service, rows: JobRow[]): Promise<StudioJobView[]
       completedAt: row.completed_at,
       viewedAt: row.viewed_at,
       queuePosition: status === 'waiting' ? position.get(row.id) ?? null : null,
-      etaSeconds: active ? etas.get(row.model_id) ?? (model ? fallbackEtaSeconds(model, options) : 90) : null,
-      assets: (outputsByJob.get(row.id) ?? []).map((a) => assetView(a, signed)),
+      etaSeconds: active ? jobEtaSeconds(model, options, jobMedia(inputs, inputFacts), etas.get(row.model_id)) : null,
+      assets: results.map((a) => assetView(a, signed)),
+      extensionPart: extensionPart ? assetView(extensionPart, signed) : null,
       inputAssets: inputs
         .map((i) => inputById.get(i.assetId))
         .filter((a): a is AssetRow => !!a)
@@ -192,8 +217,7 @@ export async function getJob(client: Service, id: string): Promise<StudioJobView
 
 export async function buildOverview(client: Service, viewerId: string, isAdmin: boolean, configured: boolean): Promise<StudioOverview> {
   const settings = await loadSettings(client)
-  const [spent, balance, slots, { count: newReady }] = await Promise.all([
-    spentTodayUsd(client),
+  const [balance, slots, { count: newReady }] = await Promise.all([
     higgsfieldBalance(client, settings),
     slotSnapshot(client),
     client
@@ -204,12 +228,6 @@ export async function buildOverview(client: Service, viewerId: string, isAdmin: 
       .is('viewed_at', null),
   ])
   return {
-    budget: {
-      capUsd: settings.dailyCapUsd,
-      spentTodayUsd: Math.round(spent * 100) / 100,
-      leftUsd: Math.max(0, Math.round((settings.dailyCapUsd - spent) * 100) / 100),
-      resetsAt: nextUtcDayStart().toISOString(),
-    },
     balance,
     slots: {
       max: settings.maxConcurrent,

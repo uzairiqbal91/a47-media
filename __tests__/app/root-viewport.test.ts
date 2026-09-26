@@ -3,6 +3,7 @@ import { describe, it, expect, vi } from 'vitest'
 // `next/font/google` is compiled by Next's own loader, not by Vite. The layout's
 // fonts are irrelevant to what this suite asserts.
 vi.mock('next/font/google', () => ({
+  Fraunces: () => ({ variable: 'font-fraunces', className: 'font-fraunces' }),
   Inter: () => ({ variable: 'font-inter', className: 'font-inter' }),
   Newsreader: () => ({ variable: 'font-newsreader', className: 'font-newsreader' }),
 }))

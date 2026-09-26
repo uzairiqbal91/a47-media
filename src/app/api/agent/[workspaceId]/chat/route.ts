@@ -5,6 +5,7 @@ import { dispatchAgentTask } from '@/lib/agent/durable/dispatcher'
 import { createAgentTurn } from '@/lib/agent/durable/task-store'
 import {
   MAX_CHAT_ATTACHMENTS_PER_TURN,
+  attachmentOnlyMessage,
   type ChatAttachmentRef,
 } from '@/lib/agent/chat-attachments'
 import { createDurableUIStreamResponse } from '@/lib/agent/durable/ui-stream-response'
@@ -71,7 +72,7 @@ function parseWorkflowChatRequest(value: unknown): {
   return {
     conversationId: body.conversation_id,
     clientRequestId: body.clientRequestId ?? crypto.randomUUID(),
-    instruction: instruction || `Attached ${attachments.length} reference image${attachments.length === 1 ? '' : 's'}.`,
+    instruction: instruction || attachmentOnlyMessage(attachments),
     attachments,
   }
 }

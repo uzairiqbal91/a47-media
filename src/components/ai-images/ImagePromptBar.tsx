@@ -4,6 +4,7 @@ import { useEffect, useState, forwardRef, useImperativeHandle, useRef, type Reac
 import { toast } from 'sonner'
 import { Loader2, X, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { GenerateButton } from '@/components/creation/generate-button'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import {
@@ -56,6 +57,8 @@ interface Props {
   onAddReference: (url: string) => void
   onRemoveReference: (index: number) => void
   onClearAllReferences: () => void
+  /** Swap the pinned control for the New Direction Generate button. Today's button stays the default. */
+  newDirection?: boolean
 }
 
 export interface ImagePromptBarHandle {
@@ -69,7 +72,7 @@ const GPT_IMAGE_25_VARIANTS = [
 ] as const
 
 export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
-  function ImagePromptBar({ initialPrompt, onGenerate, isGenerating = false, availableSlots = 4, isConfiguring = false, isImportingReference = false, isAuto = false, hasAutoPlan = false, autoPlanPreview, onFingerprintInputChange, model, gptQuality, gptSize, onQualityChange, onSizeChange, onModelChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences }, ref) {
+  function ImagePromptBar({ initialPrompt, onGenerate, isGenerating = false, availableSlots = 4, isConfiguring = false, isImportingReference = false, isAuto = false, hasAutoPlan = false, autoPlanPreview, onFingerprintInputChange, model, gptQuality, gptSize, onQualityChange, onSizeChange, onModelChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences, newDirection = false }, ref) {
     const [prompt, setPrompt] = useState('')
     const maxRefs = isAuto ? MAX_REFERENCE_IMAGES : maxReferenceImagesFor(model)
     // Auto configuration is deliberately one image per request: users supply only
@@ -87,6 +90,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
     const [pendingEnhancement, setPendingEnhancement] = useState<string | null>(null)
     const [isUploading, setIsUploading] = useState(false)
     const [isDragOver, setIsDragOver] = useState(false)
+    const [isSubmitting, setIsSubmitting] = useState(false)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
     const isGptImageModel = isGptImageModelId(model)
     const isGptImage25Model = model === 'gpt-image-2.5-flare' || model === 'gpt-image-2.5-sunburst'
@@ -155,11 +159,13 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
       setNegativePrompt,
     }))
 
-    const isBusy = isGenerating || isConfiguring || isUploading
+    const isBusy = isGenerating || isConfiguring || isUploading || isSubmitting
     const canGenerate = prompt.trim().length > 0 && !isBusy && !isImportingReference && availableSlots > 0 && overCapBy <= 0
+    const creditCost = effectiveCount * IMAGE_CREDITS_PER_IMAGE
 
     const handleSubmit = () => {
       if (!canGenerate) return
+      if (newDirection) setIsSubmitting(true)
       void onGenerate({
         prompt,
         size,
@@ -167,7 +173,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
         negative_prompt: negativePrompt.trim() || undefined,
         watermark: false,
         reference_image_urls: referenceImages.length > 0 ? referenceImages.map(r => r.url) : undefined,
-      })
+      }).finally(() => setIsSubmitting(false))
     }
 
     const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -215,7 +221,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             prompt ate the settings' height. Generate stays pinned below. */}
         <div className="flex-1 overflow-y-auto min-h-0">
         {/* ── Prompt ── */}
-        <div className="px-6 py-5 lg:border-b lg:border-border">
+        <div className={cn('py-5 lg:border-b lg:border-border', newDirection ? 'px-0' : 'px-6')}>
           <div className="flex items-center justify-between mb-2">
             <label htmlFor="image-prompt" className="text-sm font-semibold text-foreground">
               Describe your image
@@ -306,7 +312,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
         </div>
 
         {/* ── Settings ── */}
-        <div className="px-6 py-5 space-y-4">
+        <div className={cn('space-y-4 py-5', newDirection ? 'px-0' : 'px-6')}>
           {/* Shared GPT/Gemini aspect-ratio controls stay visible because shape is a primary choice. */}
           {!isAuto && usesAspectRatioControls && (
             <div>
@@ -551,7 +557,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
         {/* ── end of the scroll region ── */}
 
         {/* ── Pinned generate button ── */}
-        <div className="px-6 py-4 lg:border-t lg:border-border">
+        <div className={cn('py-4 lg:border-t lg:border-border', newDirection ? 'px-0' : 'px-6')}>
           {isAuto && hasAutoPlan && autoPlanPreview}
           {overCapBy > 0 && (
             <p className="mb-2 text-xs text-destructive">
@@ -561,6 +567,15 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
           {availableSlots === 0 && (
             <p className="mb-2 text-center text-xs text-amber-500">All image slots are in use — wait for one to finish.</p>
           )}
+          {newDirection ? (
+            <GenerateButton
+              onClick={handleSubmit}
+              state={isConfiguring || isGenerating || isSubmitting ? 'loading' : canGenerate ? 'default' : 'disabled'}
+              credits={`${creditCost} ${creditCost === 1 ? 'credit' : 'credits'}`}
+              label={isAuto && !hasAutoPlan ? 'Configure' : 'Generate'}
+              loadingLabel={isConfiguring ? 'Configuring…' : 'Generating…'}
+            />
+          ) : (
           <Button
             onClick={handleSubmit}
             disabled={!canGenerate}
@@ -579,9 +594,10 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             ) : isAuto && !hasAutoPlan ? (
               <>Configure</>
             ) : (
-              <>Generate {effectiveCount} {effectiveCount === 1 ? 'image' : 'images'} · {effectiveCount * IMAGE_CREDITS_PER_IMAGE} {effectiveCount * IMAGE_CREDITS_PER_IMAGE === 1 ? 'credit' : 'credits'}</>
+              <>Generate {effectiveCount} {effectiveCount === 1 ? 'image' : 'images'} · {creditCost} {creditCost === 1 ? 'credit' : 'credits'}</>
             )}
           </Button>
+          )}
         </div>
       </div>
     )

@@ -52,7 +52,17 @@ describe('dashboard layout — mobile chrome wiring', () => {
   })
 
   it('matches the desktop content inset to the expanded sidebar width', () => {
-    expect(source).toContain('lg:pl-48 lg:peer-data-[collapsed=true]:pl-20')
+    // #1115 interleaved `--dashboard-sidebar-width` tokens (read by the fixed creator
+    // bar) between the two paddings, so each pair is asserted on the same element.
+    const column = source.match(/className="([^"]*lg:pl-48[^"]*)"/)?.[1] ?? ''
+    for (const token of [
+      'lg:pl-48',
+      'lg:[--dashboard-sidebar-width:12rem]',
+      'lg:peer-data-[collapsed=true]:pl-20',
+      'lg:peer-data-[collapsed=true]:[--dashboard-sidebar-width:5rem]',
+    ]) {
+      expect(column.split(/\s+/)).toContain(token)
+    }
   })
 })
 

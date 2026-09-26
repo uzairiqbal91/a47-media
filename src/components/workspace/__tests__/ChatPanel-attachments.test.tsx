@@ -119,7 +119,7 @@ describe('ChatPanel attachments (U4)', () => {
       // families. What must not change is that a non-raster, non-video pick is still REFUSED here
       // and never uploaded — an SVG can carry script, and the client check is the first of two.
       expect(vi.mocked(toast.error)).toHaveBeenCalledWith(
-        expect.stringMatching(/PNG, JPEG, WebP or GIF image, or an MP4 or WebM video/),
+        expect.stringMatching(/PNG, JPEG, WebP or GIF image, or an MP4, MOV or WebM video/),
       ),
     )
     expect(uploadMock).not.toHaveBeenCalled()

@@ -71,8 +71,9 @@ export { TRANSIENT_ATTACHMENT_BUCKET, TRANSIENT_VIDEO_BUCKET, isVideoAttachmentP
  * (what `watch_video` uses) and {@link resolveChatAttachmentReference} (what carries an attachment
  * from the composer to the turn).
  *
- * Provisioned by hand like the others — see the header note. PRIVATE, 200 MB, `video/mp4` and
- * `video/webm` only, zero storage.objects policies:
+ * Provisioned by hand like the others — see the header note. PRIVATE, 200 MB, `video/mp4`,
+ * `video/webm` and `video/quicktime` (an iPhone's `.mov`, ENG-840) — the list must match
+ * `CHAT_VIDEO_TYPES` — zero storage.objects policies:
  *
  *     Storage → New bucket → name: agent-chat-video   public: OFF
  */
