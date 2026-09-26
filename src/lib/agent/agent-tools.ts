@@ -836,7 +836,12 @@ export async function executeAgentTool(
 
       case 'read_social_post':
         // ENG-775 — a free read, no actor-scoped effect: the post is context, never a source.
-        return await executeReadSocialPost(validatedArgs, context?.urls)
+        // ENG-843 — but its X thread lookup is a paid Apify run, recorded on the workspace ledger.
+        return await executeReadSocialPost(validatedArgs, context?.urls, {
+          service: serviceClient,
+          workspaceId: scoped.workspaceId,
+          actorUserId: scoped.actorUserId,
+        })
 
       case 'generate_full_pipeline':
         // ENG-334 — the ONE generation executor that never received the per-turn context, which is
@@ -1315,6 +1320,8 @@ async function executeResearchTopic(
     // ENG-792 — the thread cache `read_social_post` fills, so a pinned X URL it already read this
     // turn is not scraped a second time here.
     ...(context?.urls ? { threadCache: threadCacheFor(context.urls) } : {}),
+    // ENG-843 — a pinned X thread's Apify run, recorded on the workspace ledger.
+    costSink: { service: serviceClient, workspaceId, actorUserId: userId },
   })
   if (!result.ok) {
     // ENG-176 U6 — a pinned read that failed leaves its URL REFUSED for the whole turn, so no

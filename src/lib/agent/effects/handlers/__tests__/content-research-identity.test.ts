@@ -173,6 +173,20 @@ describe('durable research — recording the article identity (ENG-334 U2)', () 
     expect(dbState.saved).toMatchObject({ research: { outcome: 'factual', articleId: RESEARCHED } })
   })
 
+  it('ENG-843 — hands research the workspace cost sink, as the inline producer does', async () => {
+    researchTopicMock.mockResolvedValue({
+      ok: true,
+      article: {
+        news_id: RESEARCHED, title: 'DAP convention', summary: 'S', sources: [{ url: 'https://reuters.com/x', title: 'T' }],
+        pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5,
+      },
+    })
+    await research()
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
+      costSink: { service: expect.anything(), workspaceId: WORKSPACE_ID, actorUserId: ACTOR_ID },
+    }))
+  })
+
   it('AE9: a failed research saves NO identity — no news row exists to rescue to', async () => {
     researchTopicMock.mockResolvedValue({
       ok: false,

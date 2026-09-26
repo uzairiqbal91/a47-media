@@ -17,6 +17,7 @@ import sharp from 'sharp'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database, Json } from '@/types/database'
 import { fetchExternalImageBytes } from '@/lib/agent/read-image-url'
+import { recordApifyCost, type CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 import { fetchXPost } from '@/lib/ai/x-post'
 import { looksLikeLogoUrl, parseOgImage } from '@/lib/content/source-image'
 import { apifyClient, hasApifyToken, runActorBounded } from '@/lib/ingest/apify'
@@ -244,7 +245,7 @@ export function proxyCountryFor(url: string): string | null {
  * the refusal came from, after any short-link redirect. `refused` is the answer when that read
  * gets no further.
  */
-async function readThroughProxy(pageUrl: string, url: string, site: string, refused: LinkRead): Promise<LinkRead> {
+async function readThroughProxy(pageUrl: string, url: string, site: string, refused: LinkRead, sink: CostSink | undefined): Promise<LinkRead> {
   if (!hasApifyToken()) return refused
   const country = proxyCountryFor(pageUrl)
   let item: { html?: unknown; crawl?: { httpStatusCode?: unknown }; metadata?: { redirectedUrl?: unknown } }
@@ -263,6 +264,8 @@ async function readThroughProxy(pageUrl: string, url: string, site: string, refu
       },
       { timeoutSecs: 90, waitMs: 85_000, maxChargeUsd: BLOCKED_PAGE_MAX_CHARGE_USD },
     )
+    // Recorded whatever the outcome: Apify bills a run that found nothing all the same.
+    await recordApifyCost(sink, run, 'studio_link_page_read')
     if (run.status !== 'SUCCEEDED' || !run.datasetId) {
       console.error('[studio] proxied page read did not finish', { runId: run.runId, status: run.status, indeterminate: run.indeterminate ?? false })
       // A run that may still settle is not a refusal; saying so would invite a second paid read.
@@ -333,7 +336,7 @@ function absoluteImage(raw: string, base: string): string | null {
   }
 }
 
-async function readWebPage(url: string, site: string): Promise<LinkRead> {
+async function readWebPage(url: string, site: string, sink: CostSink | undefined): Promise<LinkRead> {
   let res: Response
   let finalUrl = url
   try {
@@ -351,7 +354,7 @@ async function readWebPage(url: string, site: string): Promise<LinkRead> {
     void res.body?.cancel().catch(() => {})
     // Refused, not missing: many shops block servers or other countries but not a shopper there.
     const refused = failure('blocked', site)
-    return BLOCKING_STATUSES.has(res.status) ? readThroughProxy(finalUrl, url, site, refused) : refused
+    return BLOCKING_STATUSES.has(res.status) ? readThroughProxy(finalUrl, url, site, refused, sink) : refused
   }
 
   const type = (res.headers.get('content-type') ?? '').toLowerCase()
@@ -374,7 +377,7 @@ async function readWebPage(url: string, site: string): Promise<LinkRead> {
   const read = parsePage(html, finalUrl, url, site)
   if (read.ok || read.reason !== 'blocked') return read
   // A robot check served as a 200: the same residential fallback as a refusal.
-  return readThroughProxy(finalUrl, url, site, read)
+  return readThroughProxy(finalUrl, url, site, read, sink)
 }
 
 /** The item's picture and facts from a page's HTML, however it was fetched. */
@@ -434,7 +437,7 @@ export function amazonProductUrl(url: string): string | null {
   }
 }
 
-async function readAmazon(url: string, site: string): Promise<LinkRead> {
+async function readAmazon(url: string, site: string, sink: CostSink | undefined): Promise<LinkRead> {
   if (!hasApifyToken()) return failure('blocked', site)
   // One product, without the search-page tracking a pasted link carries; short links resolve first.
   const productUrl = amazonProductUrl(url) ?? amazonProductUrl(await resolveRedirect(url))
@@ -450,6 +453,7 @@ async function readAmazon(url: string, site: string): Promise<LinkRead> {
     console.error('[studio] amazon read failed to start', err instanceof Error ? err.message : err)
     return failure('unreadable', site, 'Amazon')
   }
+  await recordApifyCost(sink, run, 'studio_link_amazon')
   if (run.status !== 'SUCCEEDED' || !run.datasetId) {
     // An unfinished run may still settle and be charged: escalated to the log with its id, and the
     // person is not told to retry, which would start another run on top of an unknown one.
@@ -502,7 +506,7 @@ async function readTikTok(url: string, site: string): Promise<LinkRead> {
  * drop") is read through that page, the way a pasted link is: the product's own photos and facts,
  * logo filter included. Only then its video's first frame, a quoted post's photo or its large card.
  */
-async function readXPost(url: string, site: string, followLinks: boolean): Promise<LinkRead> {
+async function readXPost(url: string, site: string, followLinks: boolean, sink: CostSink | undefined): Promise<LinkRead> {
   const result = await fetchXPost(url, { allowMediaOnly: true })
   if (!result.ok) return failure('unreadable', site, 'X')
   const { post } = result
@@ -518,7 +522,7 @@ async function readXPost(url: string, site: string, followLinks: boolean): Promi
   if (post.photos.length > 0) return { ok: true, imageUrls: post.photos, facts: { url, site, title, details: [by] } }
   const linked = followLinks ? post.outboundLinks[0] : undefined
   if (linked) {
-    const page = await routeLink(linked, false)
+    const page = await routeLink(linked, false, sink)
     if (page.ok) {
       return { ok: true, imageUrls: page.imageUrls, facts: { url, site, title: page.facts.title ?? title, details: [...page.facts.details, by, `Links to: ${page.facts.site}`] } }
     }
@@ -529,10 +533,18 @@ async function readXPost(url: string, site: string, followLinks: boolean): Promi
 
 const YOUTUBE_HOST = /(^|\.)youtube\.com$|^youtu\.be$|(^|\.)youtube-nocookie\.com$/
 
-/** Work out what a link shows, without storing anything. Never throws. */
-export async function readLink(url: string): Promise<LinkRead> {
+/**
+ * Work out what a link shows, without storing anything. Never throws.
+ *
+ * `sink` (ENG-843) records every Apify run the read starts (the Amazon crawler, the proxied page
+ * read, an Instagram or Facebook post) on `workspace_cost_ledger`. Studio is staff-only and has no
+ * client workspace, so the Studio route passes `workspaceId: null` with the staff member as the
+ * actor: the rows are the same Apify rows as chat's, reconciled by the same cron, and a Studio row
+ * is the one with no workspace.
+ */
+export async function readLink(url: string, sink?: CostSink): Promise<LinkRead> {
   try {
-    return await routeLink(url)
+    return await routeLink(url, true, sink)
   } catch (err) {
     console.error('[studio] link read failed', { url, error: err instanceof Error ? err.message : err })
     return failure('unreadable', linkSite(url))
@@ -543,7 +555,7 @@ export async function readLink(url: string): Promise<LinkRead> {
  * `followLinks`: an X post without a photo is read through the page it links to. Off for that page
  * itself, so a post linking a post linking a post stops after one hop.
  */
-async function routeLink(url: string, followLinks = true): Promise<LinkRead> {
+async function routeLink(url: string, followLinks: boolean, sink: CostSink | undefined): Promise<LinkRead> {
   let parsed: URL
   try {
     parsed = new URL(url)
@@ -568,10 +580,10 @@ async function routeLink(url: string, followLinks = true): Promise<LinkRead> {
     }
   }
 
-  if (/(^|\.)(x|twitter)\.com$/.test(host) && /\/status\/\d+/.test(parsed.pathname)) return readXPost(url, site, followLinks)
+  if (/(^|\.)(x|twitter)\.com$/.test(host) && /\/status\/\d+/.test(parsed.pathname)) return readXPost(url, site, followLinks, sink)
 
   if (isResolvableSocialPost(url)) {
-    const media = await resolveSocialPostMedia(url).catch(() => null)
+    const media = await resolveSocialPostMedia(url, sink).catch(() => null)
     const platform = /threads/.test(host) ? 'Threads' : /facebook|fb\./.test(host) ? 'Facebook' : 'Instagram'
     if (!media) return failure('unreadable', site, platform)
     return {
@@ -582,8 +594,8 @@ async function routeLink(url: string, followLinks = true): Promise<LinkRead> {
   }
 
   if (/(^|\.)tiktok\.com$/.test(host)) return readTikTok(url, site)
-  if (AMAZON_HOST.test(host)) return readAmazon(url, site)
-  return readWebPage(url, site)
+  if (AMAZON_HOST.test(host)) return readAmazon(url, site, sink)
+  return readWebPage(url, site, sink)
 }
 
 /**

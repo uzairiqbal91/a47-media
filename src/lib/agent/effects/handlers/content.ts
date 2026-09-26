@@ -1618,6 +1618,12 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         }),
         // ENG-792 — the same cache `read_social_post` fills; saved with `turnState` after this handler.
         threadCache: threadCacheFor(turnState.urls),
+        // ENG-843 — the durable twin of the inline producer's ledger sink for a pinned X thread.
+        costSink: {
+          service: input.client,
+          workspaceId: input.context.workspaceId,
+          actorUserId: input.context.actorUserId,
+        },
       })
       if (!result.ok) {
         // ENG-714 — only a failure ABOUT the link marks it refused (the inline rule). An outage or a

@@ -20,6 +20,8 @@ vi.mock('@/lib/net/safe-fetch', async (orig) => {
 })
 
 const xPostMock = vi.fn()
+/** ENG-843 — the options each thread lookup was given, so the ledger sink can be asserted. */
+const threadCalls = vi.hoisted(() => [] as Array<Record<string, unknown> | undefined>)
 vi.mock('@/lib/ai/x-post', async (orig) => {
   const actual = await orig<typeof import('@/lib/ai/x-post')>()
   // `isXHost` / `xStatusId` stay REAL — recognition is part of what these tests exercise. Only the
@@ -28,12 +30,15 @@ vi.mock('@/lib/ai/x-post', async (orig) => {
     ...actual,
     fetchXPost: (...a: unknown[]) => xPostMock(...a),
     // ENG-776 — the thread lookup is a second network call; this suite pins the single-post read.
-    fetchXThread: async (post: { text: string; createdAt: string | null; outboundLinks: string[]; statusUrl: string }) => ({
-      tweets: [{ id: actual.xStatusId(post.statusUrl) ?? '', text: post.text, createdAt: post.createdAt, outboundLinks: post.outboundLinks }],
-      truncated: false,
-      dropped: 0,
-      lookup: 'ok' as const,
-    }),
+    fetchXThread: async (post: { text: string; createdAt: string | null; outboundLinks: string[]; statusUrl: string }, opts?: Record<string, unknown>) => {
+      threadCalls.push(opts)
+      return {
+        tweets: [{ id: actual.xStatusId(post.statusUrl) ?? '', text: post.text, createdAt: post.createdAt, outboundLinks: post.outboundLinks }],
+        truncated: false,
+        dropped: 0,
+        lookup: 'ok' as const,
+      }
+    },
   }
 })
 
@@ -139,6 +144,7 @@ const LONG_ARTICLE_HTML = `<html><head><title>Business desk</title></head><body>
 
 beforeEach(() => {
   vi.clearAllMocks()
+  threadCalls.length = 0
   inFlight = 0
   maxInFlight = 0
 })
@@ -653,6 +659,22 @@ describe('U3 — one hop from the post, and only one', () => {
     const dest = read.followed?.[0]
     if (!dest?.ok) return
     expect(dest.source.candidate.source_name).toBe('reuters.com')
+  })
+
+  it('ENG-843 — the pinned X thread lookup gets the workspace cost sink, through the batch reader too', async () => {
+    xPostMock.mockResolvedValue(post([]))
+    const sink = { service: {} as never, workspaceId: 'ws-1', actorUserId: 'user-1' }
+    const [read] = await readOperatorUrls([POST], { costSink: sink })
+    expect(read.ok).toBe(true)
+    expect(threadCalls).toHaveLength(1)
+    expect(threadCalls[0]?.sink).toBe(sink)
+  })
+
+  it('ENG-843 — with no sink the thread lookup records nothing (unchanged for non-chat callers)', async () => {
+    xPostMock.mockResolvedValue(post([]))
+    await readOperatorUrl(POST)
+    expect(threadCalls).toHaveLength(1)
+    expect(threadCalls[0]?.sink).toBeUndefined()
   })
 
   it('a post with NO outbound link yields one survivor and no error', async () => {

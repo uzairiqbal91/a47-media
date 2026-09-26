@@ -24,7 +24,9 @@ export async function POST(req: NextRequest) {
   const url = typeof body.url === 'string' ? body.url.trim() : ''
   if (!url || url.length > 2000) return NextResponse.json({ error: 'Send one link.' }, { status: 400 })
 
-  const read = await readLink(url)
+  // ENG-843 — the Apify runs a link read starts go on the cost ledger. Studio has no client
+  // workspace; the staff member is the actor.
+  const read = await readLink(url, { service: actor.service, workspaceId: null, actorUserId: actor.user.id })
   if (!read.ok) return NextResponse.json({ error: read.message, reason: read.reason }, { status: 422 })
 
   try {

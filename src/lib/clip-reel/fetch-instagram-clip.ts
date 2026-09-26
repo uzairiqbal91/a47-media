@@ -142,7 +142,11 @@ export interface ResolvedFootage {
 /** Ledger sink. Optional so the pure resolve path stays callable without a database. */
 export interface CostSink {
   service: SupabaseClient
-  workspaceId: string
+  /**
+   * The client workspace the spend is attributed to. `null` only for spend with no workspace at all
+   * (ENG-843: Studio is staff-only and has none); the ledger column is nullable for that reason.
+   */
+  workspaceId: string | null
   actorUserId?: string | null
 }
 

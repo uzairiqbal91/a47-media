@@ -2322,6 +2322,31 @@ describe('ENG-176 U5 — research_topic accepts operator URLs as URLs', () => {
     expect(persisted[0].excerpt).toContain('we actually read')
   })
 
+  it('ENG-843 — the caller\'s cost sink reaches the pinned reader (the X thread lookup records its Apify run)', async () => {
+    vi.mocked(readOperatorUrls).mockResolvedValue([pinnedRead(PASTED)])
+    vi.mocked(callOpenRouter)
+      .mockResolvedValueOnce(RESEARCH_JSON)
+      .mockResolvedValueOnce(currentNewsSynthesis(RUN_TOPIC))
+    const costSink = { service: {} as never, workspaceId: 'ws-1', actorUserId: 'user-1' }
+    await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
+      topic: RUN_TOPIC,
+      sourceUrls: [PASTED],
+      userId: 'user-1',
+      serviceClient: serviceClient({}),
+      costSink,
+    })
+    expect(vi.mocked(readOperatorUrls)).toHaveBeenCalledWith([PASTED], expect.objectContaining({ costSink }))
+  })
+
+  it('ENG-843 — with no cost sink the pinned reader gets none (non-chat callers unchanged)', async () => {
+    vi.mocked(readOperatorUrls).mockResolvedValue([pinnedRead(PASTED)])
+    await run([PASTED])
+    const opts = vi.mocked(readOperatorUrls).mock.calls[0]?.[1] as Record<string, unknown> | undefined
+    expect(opts).toBeDefined()
+    expect(opts && 'costSink' in opts).toBe(false)
+  })
+
   // ── ENG-781 — the SUBJECT of a pasted-link run is what the link says, not the model's guess ──
   describe('ENG-781 — subject from the pinned link', () => {
     const YT = 'https://www.youtube.com/watch?v=Sempwv5MPMQ'
