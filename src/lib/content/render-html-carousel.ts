@@ -196,6 +196,7 @@ export interface RenderHtmlCarouselResult {
     assetType: CarouselRenderSlide['asset']['assetType']
     reasonCode: CarouselRenderSlide['asset']['reasonCode']
     sourceUrl?: string
+    credit?: string
   }>
   qa?: CarouselQaSummary
   qaSnapshot?: CarouselQaSnapshot
@@ -251,8 +252,6 @@ interface CarouselLayoutMetric {
   }
   /** ENG-759 — the slots that needed a legibility panel behind them ('headline' | 'body'). */
   legibilityPanels?: string[]
-  /** ENG-757 C — the photo credit drawn on the slide, verbatim. */
-  photoCredit?: string
 }
 
 function workspaceProvenance(font: WorkspaceResolvedFont): CarouselFontProvenance {
@@ -594,7 +593,11 @@ export function isWebPhotoCandidate(candidate: Pick<CarouselImageCandidate, 'id'
   return candidate.id.startsWith(WEB_PHOTO_ID_PREFIX)
 }
 
-/** The credit line drawn on a slide for a web-found photo: the publisher host, never the page title. */
+/**
+ * The credit line for a web-found photo: the publisher host, never the page title. ENG-845 — it is
+ * recorded on the slide's asset (`credit`) and printed in the post CAPTION at publish, never drawn
+ * on the slide (`src/lib/content/photo-credits.ts`).
+ */
 export function webPhotoCreditLine(candidate: Pick<CarouselImageCandidate, 'outlet' | 'sourceUrl'>): string {
   const host = candidate.outlet ?? (() => { try { return new URL(candidate.sourceUrl).hostname } catch { return '' } })()
   return `Photo: ${host.replace(/^www\./, '') || 'web'}`
@@ -2091,15 +2094,7 @@ export async function composeHtmlFallbackSlide(params: {
     logo,
     referenceLayout,
     safeArea: copySlots.safeArea,
-    ...photoCreditFor(slide),
   })
-}
-
-/** ENG-757 C — the compositor's credit param for a slide that carries a web-found photo; {} otherwise. */
-export function photoCreditFor(slide: Pick<CarouselRenderSlide, 'asset'>): { photoCredit?: string } {
-  return slide.asset.reasonCode === 'web_search_relevant_image' && slide.asset.credit
-    ? { photoCredit: slide.asset.credit }
-    : {}
 }
 
 export async function renderHtmlCarouselForRun(
@@ -2230,10 +2225,7 @@ export async function renderHtmlCarouselForRun(
         logo,
         referenceLayout,
         safeArea: copySlots.safeArea,
-        // ENG-757 C — a web-found photo is credited on the slide (Andre, 20 Sept). Staging abdf5a9f:
-        // only the AI-path fallback composer passed the credit; this loop, the one the layered deck
-        // actually renders through, did not, and two web photos shipped uncredited.
-        ...photoCreditFor(slide),
+        // ENG-845 — no photo credit on the slide: a web-found photo is credited in the caption.
       })
       while (true) {
         const laidOut = await layoutSatoriSlideText(composeParams())
@@ -2421,7 +2413,6 @@ export async function renderHtmlCarouselForRun(
           ...(compose.metrics.colorsUsed.headlinePanel ? ['headline'] : []),
           ...(compose.metrics.colorsUsed.bodyPanel ? ['body'] : []),
         ],
-        ...(compose.metrics.photoCredit ? { photoCredit: compose.metrics.photoCredit } : {}),
       }
       const stamp = Date.now()
       // U4 contract: persist the CLEAN background beside the composite so the Canva export ships a
@@ -2491,6 +2482,8 @@ export async function renderHtmlCarouselForRun(
       assetType: slide.asset.assetType,
       reasonCode: slide.asset.reasonCode,
       sourceUrl: slide.asset.sourceUrl,
+      // ENG-845 — the photo's credit rides the variant record; the caption prints a web photo's.
+      ...(slide.asset.credit ? { credit: slide.asset.credit } : {}),
     })),
   }
 }

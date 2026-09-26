@@ -35,6 +35,7 @@ import {
   platformCaptionLimit,
 } from './sources'
 import type { ContentClass } from './content-class'
+import { formatPhotoCreditBlock, webPhotoCreditLines } from './photo-credits'
 
 /**
  * The migration timestamp that bounds the NULL-class grandfather (KTD6). A NULL class on a row
@@ -197,6 +198,11 @@ export interface CaptionSourcesResult {
   omittedSources?: boolean
   /** Exact verified block required by a needs-sources disposition, even when already in `caption`. */
   sourceBlock?: string
+  /**
+   * ENG-845 — the "Photo: outlet" lines for the web-found photos on the carousel that ships, one per
+   * distinct outlet, as they appear at the end of `caption`. Absent when the piece used none.
+   */
+  photoCreditBlock?: string
   /** True when the piece must not ship as-is — the caller MUST refuse. */
   blocked: boolean
   reason?: string
@@ -219,15 +225,64 @@ export interface CaptionSourcesOptions {
   includeSources?: boolean
 }
 
+const PHOTO_CREDIT_NO_ROOM_REASON =
+  'no room in the caption for the photo credit — shorten the caption and retry'
+
 /**
  * Compute the caption that ships, with research sources appended, and the gate decision.
  * `platform` sizes the compact fallback for non-text outputs (X ~280 vs LinkedIn 3000).
+ *
+ * ENG-845 — a carousel that carries a web-found photo also gets one "Photo: outlet" line per
+ * distinct outlet at the very end, read from the server-owned render record (see
+ * `photo-credits.ts`), whatever the piece's class and whether or not its sources are printed: the
+ * credit is the photo's, not the story's. No web photo → the caption is exactly what it was.
  */
 export function applyCaptionSources(
   output: SourcedOutput,
   baseCaption: string,
   platform: string | null | undefined,
   options: CaptionSourcesOptions = {}
+): CaptionSourcesResult {
+  const sourced = applySourcesBlock(output, baseCaption, platform, options)
+  if (sourced.blocked) return sourced
+  return appendPhotoCredits(sourced, output, baseCaption, platform)
+}
+
+/**
+ * The photo lines go last. Directly under a trailing `Sources:` line they share its paragraph, so
+ * `fitCaption`/`splitSourcesTail` keep the two together as the one tail a trim must not cut.
+ *
+ * Fitted to the platform's caption limit exactly as the `Sources:` block is: when the credit is
+ * what pushes the caption over, the piece is refused (shorten the caption and retry). A caption
+ * that was already over the limit is not blamed on the credit — the caller's own length refusal
+ * reports it, with the credit counted.
+ */
+function appendPhotoCredits(
+  sourced: CaptionSourcesResult,
+  output: SourcedOutput,
+  baseCaption: string,
+  platform: string | null | undefined,
+): CaptionSourcesResult {
+  const block = formatPhotoCreditBlock(webPhotoCreditLines(output.carousel_copy))
+  if (!block) return sourced
+  const caption = sourced.caption
+  if (caption.includes(block)) return { ...sourced, photoCreditBlock: block }
+  const trimmed = caption.trimEnd()
+  const lastParagraph = trimmed.split(/\n{2,}/).pop() ?? ''
+  const separator = !trimmed ? '' : /^\s*(?:---\s*\n)?sources?\s*:/i.test(lastParagraph) ? '\n' : '\n\n'
+  const next = `${trimmed}${separator}${block}`
+  const limit = platformCaptionLimit(platform)
+  if (captionLength(caption, platform) <= limit && captionLength(next, platform) > limit) {
+    return { caption: baseCaption, blocked: true, reason: PHOTO_CREDIT_NO_ROOM_REASON }
+  }
+  return { ...sourced, caption: next, photoCreditBlock: block }
+}
+
+function applySourcesBlock(
+  output: SourcedOutput,
+  baseCaption: string,
+  platform: string | null | undefined,
+  options: CaptionSourcesOptions,
 ): CaptionSourcesResult {
   const disposition = classifyDisposition(output)
 

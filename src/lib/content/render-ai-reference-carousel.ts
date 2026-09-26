@@ -249,6 +249,9 @@ function contentAssetRecord(slide: CarouselRenderSlide): Record<string, unknown>
     asset_type: slide.asset?.assetType,
     reason_code: slide.asset?.reasonCode,
     ...(slide.asset?.sourceUrl ? { source_url: slide.asset.sourceUrl } : {}),
+    // ENG-845 — the photo's credit ("Photo: outlet" for a web-found one): the post caption prints
+    // it at publish, so the painted path records it exactly as the layered path does.
+    ...(slide.asset?.credit ? { credit: slide.asset.credit } : {}),
     ...(slide.asset?.reasonCodes?.length ? { reason_codes: slide.asset.reasonCodes } : {}),
     // ENG-723 — 'slide' when this slide names the person, 'piece' when only the deck does.
     ...(slide.asset?.figureBan ? { figure_ban: slide.asset.figureBan } : {}),

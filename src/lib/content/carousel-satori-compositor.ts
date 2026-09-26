@@ -71,8 +71,6 @@ export interface SatoriSlideMetrics {
     headlinePanel: boolean
     bodyPanel: boolean
   }
-  /** ENG-757 C — the photo credit that was drawn, verbatim; absent when none was asked for. */
-  photoCredit?: string
 }
 
 /**
@@ -83,7 +81,7 @@ export interface SatoriSlideMetrics {
  * brand background at 72% with padding and a radius; the text is then resolved against IT.
  */
 export interface LegibilityPanel {
-  slot: 'headline' | 'body' | 'credit'
+  slot: 'headline' | 'body'
   left: number
   top: number
   width: number
@@ -533,17 +531,9 @@ export interface ComposeSatoriSlideParams {
    * boxes, and the returned metrics carry the geometry verdict.
    */
   safeArea?: CarouselSafeAreaContract
-  /**
-   * ENG-757 C — the credit for a photo found on the open web ("Photo: reuters.com"), drawn small in
-   * the picture's bottom-left corner on a dark pill so it reads on any photo. Absent = no credit.
-   */
-  photoCredit?: string
+  // ENG-845 — no photo credit is drawn on a slide. A web-found photo is credited in the post
+  // caption instead ("Photo: outlet", `src/lib/content/photo-credits.ts`), Andre, 26 Sept 2026.
 }
-
-/** The credit's type size as a share of the canvas width: ~19 px on the 1080-wide slide. */
-export const PHOTO_CREDIT_SIZE_RATIO = 0.018
-const PHOTO_CREDIT_PAD_PX = 10
-const PHOTO_CREDIT_INSET_PX = 24
 
 export interface LayoutSatoriSlideTextResult {
   items: AbsoluteTextItem[]
@@ -830,28 +820,6 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
       items.push({ text: line, baseline, fontSize: sizePx, fontWeight: weight, color: resolvedColor.color, fontFamily: family, ...anchor })
     })
     metrics.secondaryBody = { lines: lines.length, fontSizePx: sizePx, fitScale: sizePx / sizeBase, truncated }
-  }
-
-  if (params.photoCredit?.trim()) {
-    const credit = params.photoCredit.trim()
-    const size = Math.max(14, Math.round(width * PHOTO_CREDIT_SIZE_RATIO))
-    const media = normalizedBoxPx(params.referenceLayout?.mediaBox ?? { x: 0, y: 0, width: 1, height: 1 }, width, height)
-    const family = carouselFamilyFor('sans')
-    const textWidth = Math.min(media.width - PHOTO_CREDIT_INSET_PX * 2, Math.ceil(measureLineWidth(credit, size, 400)))
-    const x = media.left + PHOTO_CREDIT_INSET_PX
-    const baseline = media.top + media.height - PHOTO_CREDIT_INSET_PX
-    panels.push({
-      slot: 'credit',
-      left: x - PHOTO_CREDIT_PAD_PX,
-      top: baseline - size - PHOTO_CREDIT_PAD_PX,
-      width: textWidth + PHOTO_CREDIT_PAD_PX * 2,
-      height: size + Math.round(size * 0.3) + PHOTO_CREDIT_PAD_PX * 2,
-      color: '#000000',
-      opacity: 0.6,
-      radius: 8,
-    })
-    items.push({ text: credit, x, baseline, fontSize: size, fontWeight: 400, color: '#ffffff', fontFamily: family, align: 'left', boxWidth: textWidth })
-    metrics.photoCredit = credit
   }
 
   if (params.safeArea) {

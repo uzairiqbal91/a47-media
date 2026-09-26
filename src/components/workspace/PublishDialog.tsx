@@ -49,6 +49,8 @@ interface PublishDetail {
   carouselCopy: { caption?: string } | null
   /** Server-computed default caption (see /api/content-feed/[id]/detail). */
   defaultText: string
+  /** ENG-845 — "Photo: outlet" lines publishing appends for the web-found photos on the slides. */
+  photoCredits?: string[]
   publishOptions: PublishOption[]
   /** ENG-708 — the renders behind the picture; the selected one's canvas says whether it is story-size. */
   renderVariants?: Array<{ isSelected?: boolean; renderMetadata?: Record<string, unknown> | null }>
@@ -457,6 +459,7 @@ export function PublishDialog({
           platform={activeSocial.platform}
           postType={activeSocial.postType}
           defaultText={defaultText}
+          photoCredits={detail?.photoCredits ?? []}
           articleTitle={detail?.title}
           workspaceId={workspaceId}
           onPosted={() => void loadDetail(true)}

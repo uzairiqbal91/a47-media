@@ -25,7 +25,8 @@ export interface CarouselSlideAssetDecision {
   reasonCode:
     | 'operator_source_primary_image'
     | 'verified_source_relevant_image'
-    // ENG-757 C — the photo came from the web photo search, not a cited source; credited on the slide.
+    // ENG-757 C — the photo came from the web photo search, not a cited source. ENG-845: credited
+    // in the post caption (`credit`), never on the slide.
     | 'web_search_relevant_image'
     | 'operator_upload_selected'
     | 'no_eligible_real_image'

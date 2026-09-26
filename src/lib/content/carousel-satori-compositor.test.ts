@@ -471,35 +471,20 @@ describe('ENG-759 — legibility panel and end card', () => {
     expect(endCard.metrics.body!.fitScale).toBe(1)
   })
 
-  describe('ENG-757 C — the web photo credit', () => {
-  it('draws a small credit on a dark pill in the picture\'s bottom-left corner, and records it', async () => {
+  describe('ENG-845 — a web photo is credited in the caption, never on the slide', () => {
+  it('draws no credit and no pill, even when a caller still hands the old credit param in', async () => {
+    // The param was removed; a stale caller spreading it in must still get a clean slide.
+    const stale = { photoCredit: 'Photo: reuters.com' } as object
     const laidOut = await layoutSatoriSlideText({
       slide: { headline: 'A pardon with conditions', body: 'The board set a fine.' },
       archetype: noScrim, headlineSlot: slot(), bodySlot: slot({ box: { x: 0.08, y: 0.84, width: 0.84, height: 0.12 } }),
       theme: paleTheme, width: W, height: H, background: await busyPhoto(),
       referenceLayout: { mediaBox: { x: 0.1, y: 0.1, width: 0.8, height: 0.5 } } as never,
-      photoCredit: 'Photo: reuters.com',
-    })
-    const credit = laidOut.items.find((item) => item.text === 'Photo: reuters.com')!
-    expect(credit).toBeDefined()
-    expect(credit.fontSize).toBe(Math.max(14, Math.round(W * 0.018)))
-    expect(credit.x).toBe(Math.round(W * 0.1) + 24)
-    expect(credit.baseline).toBe(Math.round(H * 0.1) + Math.round(H * 0.5) - 24)
-    const pill = laidOut.panels.find((panel) => panel.slot === 'credit')!
-    expect(pill.color).toBe('#000000')
-    expect(pill.width).toBeGreaterThan(credit.fontSize * 4)
-    expect(laidOut.metrics.photoCredit).toBe('Photo: reuters.com')
-  })
-
-  it('no credit asked for → no credit item, no pill, nothing recorded', async () => {
-    const laidOut = await layoutSatoriSlideText({
-      slide: { headline: 'A pardon with conditions', body: 'The board set a fine.' },
-      archetype: noScrim, headlineSlot: slot(), bodySlot: slot({ box: { x: 0.08, y: 0.84, width: 0.84, height: 0.12 } }),
-      theme: paleTheme, width: W, height: H, background: await busyPhoto(),
+      ...stale,
     })
     expect(laidOut.items.some((item) => item.text.startsWith('Photo:'))).toBe(false)
-    expect(laidOut.panels.some((panel) => panel.slot === 'credit')).toBe(false)
-    expect(laidOut.metrics.photoCredit).toBeUndefined()
+    expect(laidOut.panels.some((panel) => (panel.slot as string) === 'credit')).toBe(false)
+    expect((laidOut.metrics as unknown as Record<string, unknown>).photoCredit).toBeUndefined()
   })
 })
 })
