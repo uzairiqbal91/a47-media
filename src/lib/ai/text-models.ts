@@ -25,6 +25,8 @@
  * chose the replacement in 5 of 10 and agreed with the judge on 4 of 9. He elected to ship anyway.
  * The writer swap therefore rests on the publish gate and the judges, not on human confirmation.
  * If article quality complaints appear, {@link WRITER_TEXT_MODEL} is the first thing to revert.
+ * (Since ENG-848 round 3 an article's PLAN — angles and storyboard — is also not Sonnet:
+ * {@link ARTICLE_PLANNING_SETTINGS}, which Andre's own blind review did favour, 3 / 2 / 0.)
  */
 
 import type { OpenRouterReasoning } from './openrouter'
@@ -79,8 +81,9 @@ export const WRITER_TEXT_MODEL = 'openai/gpt-5.6-terra'
  * ENG-848 — the model behind the three CAROUSEL writer calls, and nothing else: `writer.angles`,
  * `writer.storyboard` and `writer.carousel` in `src/lib/automation/pipeline.ts` (their in-step
  * retries, `writer.*.retry-*`, go with them). Angles and storyboard also serve articles, audio and
- * video; those keep inheriting `callOpenRouter`'s Sonnet 4.5 default — only carousel runs were
- * measured. Graphics already plan on {@link WRITER_TEXT_MODEL}. Each call keeps its own
+ * video: articles plan on {@link ARTICLE_PLANNING_SETTINGS} (round 3); audio and video keep
+ * inheriting `callOpenRouter`'s Sonnet 4.5 default. Graphics already plan on
+ * {@link WRITER_TEXT_MODEL}. Each call keeps its own
  * `max_tokens` (4,096 / 6,144 / 8,192): the bake-off ran at those caps and none truncated.
  *
  * Measured 26 Sept 2026 on three real production carousels (a numbers-heavy finance story, a
@@ -179,6 +182,53 @@ export const AUDIO_WRITER_SETTINGS: TextModelSettings = {
 export const VIDEO_STORYBOARD_SETTINGS: TextModelSettings = {
   model: 'openai/gpt-6-sol',
   reasoning: NO_REASONING,
+}
+
+/** A planning job's settings: its model, plus an optional block appended to the END of its system prompt. */
+export interface PlanningModelSettings extends TextModelSettings {
+  systemAddendum?: string
+}
+
+/**
+ * ENG-848 round 3 — the block {@link ARTICLE_PLANNING_SETTINGS} appends to the end of the angles and
+ * storyboard system prompts on an article run. Verbatim the text the bake-off tested
+ * (`eng848-bakeoff-3/out/c3-instruction.txt`): edit it and the evidence below no longer applies.
+ */
+export const ARTICLE_PLANNING_INSTRUCTION = `EXTRA GUIDANCE FOR THIS PLAN (plan for a reader, not an auditor):
+- Hook: open on something concrete and human the reader can picture or already feels (the scare in the headlines, the price they pay, the moment that changed things) and set up a question they want answered. Never open on a pile of figures or on "according to". Straight news may lead with its one headline number, said plainly.
+- Analogies: wherever the story turns on a big number, a mechanism or jargon, plan one everyday analogy for it and write it out in full (e.g. "like your landlord making you list 20 years of rent as money you owe today"). Familiar, local comparisons beat abstract ones. Skip this for schedules, results and fixture lists.
+- Numbers: don't stack statistics. Keep the few numbers that carry the point and plan a plain sentence on what each one means for the reader. Leave out side-comparisons and measurement footnotes unless the story is about them.
+- Keep a "why it matters / what happens next" beat.
+- The accuracy rules above still apply, but state them once: at most one short caution per section, not a "do not / avoid" note in every bullet. Spend the plan on what the piece should say.
+- In an angle menu, every suggested_hook follows the hook rule above, and emotional_arc is a real reader journey (what they assume or feel -> what they find out -> why it matters to them).`
+
+/**
+ * Article planning — `writer.angles` and `writer.storyboard` in `src/lib/automation/pipeline.ts` on
+ * ARTICLE runs only (`isArticleRun`), in-step retries (`writer.*.retry-*`) included. The article
+ * itself stays on {@link WRITER_TEXT_MODEL}. Carousels have their own {@link CAROUSEL_WRITER_SETTINGS}
+ * (no instruction — untested there); audio and video runs still plan on Sonnet 4.5, and Graphics
+ * keep what they had (angles on Sonnet 4.5, the picture brief on {@link WRITER_TEXT_MODEL}).
+ *
+ * Model and instruction are ONE setting because they were measured together: Sol without the
+ * instruction lost Andre's blind review (1 won / 2 tied / 2 lost); with it, it won. Measured 27 Sept
+ * 2026 on 6 real article runs (news, explainers, a long-form analysis, a 250-word brief, an
+ * evergreen blog post), two runs each, through production's own pipeline functions:
+ *
+ * | | Sonnet 4.5 | this |
+ * |---|---|---|
+ * | whole article run (angles → storyboard → article), typical | 157 s | **101 s** |
+ * | angles / storyboard, typical | 45 s / 61 s | **19 s / 32 s** |
+ * | passes `checkClaims`, the publish gate | 18 of 18 | 12 of 12 |
+ * | cost per article | $0.25 | $0.16 |
+ * | Andre's blind review (won / tied / lost) | | **3 / 2 / 0** |
+ *
+ * To revert model AND instruction, set this to `{ model: DEFAULT_TEXT_MODEL }` (Sonnet 4.5, no
+ * reasoning field, nothing appended) — one line.
+ */
+export const ARTICLE_PLANNING_SETTINGS: PlanningModelSettings = {
+  model: 'openai/gpt-6-sol',
+  reasoning: NO_REASONING,
+  systemAddendum: ARTICLE_PLANNING_INSTRUCTION,
 }
 
 /**
@@ -290,8 +340,10 @@ export const PROMPT_ENHANCER_MODEL = SMALL_JOB_MODEL
  *   GPT-6 Sol was faster but left 19–20 of 21 house rules blank, and the judges preferred Sonnet.
  * - **The writer's repair passes** (`writer.enforce`, `writer.repair`,
  *   `writer.requirements-repair`) and every job not named in this file keep the default.
- * - **Article planning** (`writer.angles` / `writer.storyboard` on non-carousel runs, audio and
- *   video runs included) keeps Sonnet 4.5 — only carousel planning moved.
+ * - **Audio and video planning** (`writer.angles` / `writer.storyboard` on audio and video runs)
+ *   keeps Sonnet 4.5 — only carousel planning ({@link CAROUSEL_WRITER_SETTINGS}) and article
+ *   planning ({@link ARTICLE_PLANNING_SETTINGS}) moved. So does a free-form text run that is not an
+ *   article (a script, a caption, a newsletter): only article runs were measured.
  *
  * Rejected outright as general replacements: **Grok 4.6** (77 seconds on a caption against a 20s
  * budget, hand-verified), **GPT-5.6 Sol** (the worst judge tested, and slow), **Qwen 3.8 Flash**

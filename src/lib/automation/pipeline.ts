@@ -26,7 +26,7 @@ import {
   buildHeroImagePrompt,
 } from '@/lib/ai'
 import { callOpenRouterWithFinishReason, type OpenRouterCompletion } from '@/lib/ai/openrouter'
-import { AUDIO_WRITER_SETTINGS, CAROUSEL_WRITER_SETTINGS, NO_REASONING, WRITER_TEXT_MODEL, type TextModelSettings } from '@/lib/ai/text-models'
+import { ARTICLE_PLANNING_SETTINGS, AUDIO_WRITER_SETTINGS, CAROUSEL_WRITER_SETTINGS, NO_REASONING, WRITER_TEXT_MODEL, type TextModelSettings } from '@/lib/ai/text-models'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE_HERO_MODEL } from '@/lib/content/hero-image'
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
@@ -307,7 +307,7 @@ export interface PipelineResult {
 
 /**
  * Is this run a CAROUSEL (not a Graphic, not an article/audio/video)? ONE rule, read by the angles
- * and storyboard writers (ENG-848: only carousel runs move to {@link CAROUSEL_WRITER_SETTINGS}) and
+ * and storyboard writers (ENG-848: carousel runs plan on {@link CAROUSEL_WRITER_SETTINGS}) and
  * by `generateContentForRun`'s carousel branch, so the writer that plans a carousel and the branch
  * that writes it cannot disagree about what a carousel is. A free-form run trusts its modality; a
  * legacy run is recognised by its spec name.
@@ -324,6 +324,45 @@ export function isCarouselRun(
 /** ENG-848 — the model options a writer call adds: the carousel writer's on a carousel run, none otherwise. */
 function carouselWriterOptions(isCarousel: boolean): Partial<typeof CAROUSEL_WRITER_SETTINGS> {
   return isCarousel ? { ...CAROUSEL_WRITER_SETTINGS } : {}
+}
+
+/**
+ * Is this run an ARTICLE? ONE rule, read by the angles and storyboard writers (ENG-848 round 3:
+ * only article runs plan on {@link ARTICLE_PLANNING_SETTINGS}) and by `generateContentForRun`'s
+ * `isArticleTextFormat`, so the plan and the article-only writer features cannot disagree about
+ * what an article is. A free-form run trusts its modality (`text`) and its `textKind` (`article`) —
+ * `modality: "text"` also carries scripts, captions and newsletters, which were never measured. A
+ * legacy run must be a `text` format AND one of the fixed Blog Post specs.
+ */
+export function isArticleRun(
+  intent: ReturnType<typeof readFormatIntent>,
+  specName: string,
+  formatCategory: string | null | undefined,
+): boolean {
+  const m = intent?.modality
+  const isText = m ? m === 'text' : (formatCategory || '').toLowerCase() === 'text'
+  return isText && isArticleTextRequest({ intent, formatSpecName: specName })
+}
+
+/**
+ * ENG-848 — the system prompt and model options for a PLANNING call (`writer.angles`,
+ * `writer.storyboard`, and their in-step retries). A carousel plans on the carousel writer; an article
+ * plans on {@link ARTICLE_PLANNING_SETTINGS}, whose instruction is appended to the END of the system
+ * prompt; every other run sends the prompt as-is on the default model.
+ */
+function planningWriterCall(
+  systemPrompt: string,
+  intent: ReturnType<typeof readFormatIntent>,
+  format: { spec_name: string; format?: string | null },
+): { systemPrompt: string; modelOptions: Partial<TextModelSettings> } {
+  if (isCarouselRun(intent, format.spec_name)) {
+    return { systemPrompt, modelOptions: carouselWriterOptions(true) }
+  }
+  if (isArticleRun(intent, format.spec_name, format.format)) {
+    const { systemAddendum, ...modelOptions } = ARTICLE_PLANNING_SETTINGS
+    return { systemPrompt: systemAddendum ? `${systemPrompt}\n\n${systemAddendum}` : systemPrompt, modelOptions }
+  }
+  return { systemPrompt, modelOptions: {} }
 }
 
 // ============================================
@@ -405,9 +444,9 @@ Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
 Generate 3-5 distinct story angles for this article based on the creator lens and output format.
 `.trim()
 
-  // ENG-848 — a carousel's angles are written on the carousel writer; every other format keeps the
-  // default model.
-  const anglesModelOptions = carouselWriterOptions(isCarouselRun(readFormatIntent(run.metadata), format.spec_name))
+  // ENG-848 — a carousel's angles are written on the carousel writer, an article's on the article
+  // planner (with its instruction); every other format keeps the default model.
+  const anglesCall = planningWriterCall(GENERATE_ANGLES, readFormatIntent(run.metadata), format)
 
   // ENG-848 (A3) — an unparseable reply is asked once more in-step, never a whole-pipeline re-run.
   const parsed = await withOneWriterRetry({
@@ -415,13 +454,13 @@ Generate 3-5 distinct story angles for this article based on the creator lens an
     runId,
     attempt: async (retry) => {
       const aiResponse = await callOpenRouter(
-        GENERATE_ANGLES,
+        anglesCall.systemPrompt,
         retry ? withWriterRetryFeedback(userPrompt, retry) : userPrompt,
         {
           temperature: 0.8,
           maxTokens: 4096,
           responseFormat: { type: 'json_object' },
-          ...anglesModelOptions,
+          ...anglesCall.modelOptions,
           tag: retry ? writerRetryTag('writer.angles', retry) : 'writer.angles',
         },
       )
@@ -658,6 +697,11 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
 `.trim()
 
   const storyboardTag = isGraphicStoryboard ? 'writer.picture-brief' : 'writer.storyboard'
+  // ENG-848 — a Graphic's picture brief stays on the writer model; otherwise the same planning rule
+  // as the angles (carousel writer / article planner + instruction / default).
+  const storyboardCall = isGraphicStoryboard
+    ? { systemPrompt: GENERATE_STORYBOARD, modelOptions: { model: WRITER_TEXT_MODEL, reasoning: NO_REASONING } }
+    : planningWriterCall(GENERATE_STORYBOARD, storyboardIntent, format)
   // ENG-848 (A3) — ONE attempt: call, parse, filter, and the Sources-marker gate, with nothing
   // persisted. A refused answer (unparseable, or carrying its own Sources block) is asked once more
   // in-step with the refusal stated, instead of failing the step and making the chat model re-run
@@ -670,16 +714,14 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
     storyboardSlopMetadata: Record<string, unknown> | null
   }>> => {
     const aiResponse = await callOpenRouter(
-      GENERATE_STORYBOARD,
+      storyboardCall.systemPrompt,
       retry ? withWriterRetryFeedback(userPrompt, retry) : userPrompt,
       {
         temperature: isGraphicStoryboard ? 0.4 : 0.7,
         maxTokens: 6144,
         timeout: 240_000,
         responseFormat: { type: 'json_object' },
-        ...(isGraphicStoryboard
-          ? { model: WRITER_TEXT_MODEL, reasoning: NO_REASONING }
-          : carouselWriterOptions(isCarouselRun(storyboardIntent, format.spec_name))),
+        ...storyboardCall.modelOptions,
         tag: retry ? writerRetryTag(storyboardTag, retry) : storyboardTag,
       },
     )
@@ -1003,7 +1045,8 @@ export async function generateContentForRun(
   // into an illustrated document, and the placeholder strip deletes the bracketed cues a script needs
   // (`[VISUAL: drone shot of the stadium]`). See `article-text-format.ts` for the predicate.
   const articleRequestContext = { intent, formatSpecName: format.spec_name }
-  const isArticleTextFormat = isTextFormat && isArticleTextRequest(articleRequestContext)
+  // ENG-848 — the shared `isArticleRun`, also read by the angles and storyboard writers.
+  const isArticleTextFormat = isArticleRun(intent, format.spec_name, format.format)
   const isScalarArticleTextFormat = isTextFormat && isScalarArticleTextRequest(articleRequestContext)
 
   let contentData: any
