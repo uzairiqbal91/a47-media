@@ -198,11 +198,18 @@ describe('ENG-846 — the cover whose headline was read twice', () => {
   it('an overlap the compiler did not flag as a recovered headline is left alone', () => {
     const unflagged = layout({ ...coverLayout, warnings: [] })
     expect(referenceBodyIsMisreadHeadline(unflagged)).toBe(false)
-    // …and keeps the old contract — the one that withheld the staging cover.
+    // …and keeps its body required. (ENG-847: a body given room — a 0–0 required slot with
+    // nothing measured is now optional on read, so the fixture's body is widened here to test
+    // only the ENG-846 scoping.)
+    const withRoom = layout({
+      ...unflagged,
+      bodySlot: { ...coverLayout.bodySlot!, minWords: 5, maxWords: 20, minLines: 1, targetLines: 1, maxLines: 2 },
+    })
+    expect(referenceBodyIsMisreadHeadline(withRoom)).toBe(false)
     const profile = restOfWorldSet()
     const old = {
       ...profile,
-      referenceSequence: profile.referenceSequence.map((entry) => entry.position === 1 ? { ...entry, layout: unflagged } : entry),
+      referenceSequence: profile.referenceSequence.map((entry) => entry.position === 1 ? { ...entry, layout: withRoom } : entry),
     }
     const verdict = evaluateCarouselCopyContract(coverSlide('What Digital Transformation Champion Actually Means'), old)
     expect(verdict.reasons).toContain('body_required')

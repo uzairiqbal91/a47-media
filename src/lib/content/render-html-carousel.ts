@@ -255,6 +255,16 @@ interface CarouselLayoutMetric {
   }
   /** ENG-759 — the slots that needed a legibility panel behind them ('headline' | 'body'). */
   legibilityPanels?: string[]
+  /**
+   * ENG-847 — where the workspace logo was stamped (normalized) and whether it was moved off the
+   * text; the Canva export puts the logo layer here so the download matches the posted slide.
+   */
+  logoStamp?: {
+    box: { x: number; y: number; width: number; height: number }
+    alignX: 'left' | 'center' | 'right'
+    alignY: 'top' | 'center' | 'bottom'
+    movedOffText: boolean
+  }
 }
 
 function workspaceProvenance(font: WorkspaceResolvedFont): CarouselFontProvenance {
@@ -2443,6 +2453,16 @@ export async function renderHtmlCarouselForRun(
           ...(compose.metrics.colorsUsed.headlinePanel ? ['headline'] : []),
           ...(compose.metrics.colorsUsed.bodyPanel ? ['body'] : []),
         ],
+        ...(compose.metrics.logo
+          ? {
+              logoStamp: {
+                box: compose.metrics.logo.box,
+                alignX: compose.metrics.logo.alignX,
+                alignY: compose.metrics.logo.alignY,
+                movedOffText: compose.metrics.logo.movedOffText,
+              },
+            }
+          : {}),
       }
       const stamp = Date.now()
       // U4 contract: persist the CLEAN background beside the composite so the Canva export ships a

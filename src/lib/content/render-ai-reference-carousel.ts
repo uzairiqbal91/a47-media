@@ -20,12 +20,14 @@ import {
   GPT_IMAGE_PROVIDER_ASPECT,
   projectSafeMarginsOntoProviderCanvas,
   resolveCarouselSafeAreaContract,
+  type StampedLogoBox,
 } from '@/lib/content/carousel-safe-areas'
 import {
   auditPaintedText,
   brandTokensFor,
   chooseCarouselCropWindow,
   collectPaintedWords,
+  paintedTextBoxes,
   paintedTextSafeArea,
   shiftPaintedWords,
   type CarouselCropWindow,
@@ -127,6 +129,11 @@ export interface NormalizedPaintedSlide {
   png: Buffer
   verdict: PaintedTextVerdict | null
   geometry: PaintedTextGeometry
+  /**
+   * ENG-847 — where the painted words sit on the delivered slide (normalized, brand name left out),
+   * so a stamped logo can stay off them. Empty when OCR did not run.
+   */
+  textBoxes: Array<{ x: number; y: number; width: number; height: number }>
 }
 
 /**
@@ -183,9 +190,10 @@ export async function normalizePaintedSlide(params: {
     .extract({ left, top: window.offsetPx, width: target.width, height: target.height })
     .png()
     .toBuffer()
-  const verdict = words
+  const keptWords = words ? shiftPaintedWords(words, { x: left, y: window.offsetPx }) : null
+  const verdict = keptWords
     ? auditPaintedText({
-        words: shiftPaintedWords(words, { x: left, y: window.offsetPx }),
+        words: keptWords,
         canvas: target,
         contract: params.contract,
         brandTokens: params.brandTokens,
@@ -194,6 +202,7 @@ export async function normalizePaintedSlide(params: {
   return {
     png,
     verdict,
+    textBoxes: keptWords ? paintedTextBoxes({ words: keptWords, canvas: target, brandTokens: params.brandTokens }) : [],
     geometry: {
       status: verdict?.status ?? 'unmeasured',
       words: verdict?.wordCount ?? 0,
@@ -519,15 +528,27 @@ export async function renderAiReferenceCarouselForRun(params: {
      * crop, so it cannot be trimmed). A logo that cannot be fetched leaves the slide unstamped and
      * says so on the record — never a painted stand-in.
      */
-    const stampLogo = async (png: Buffer, manifest: CarouselReferenceManifest): Promise<{ png: Buffer; reasonCodes: string[] }> => {
+    const stampLogo = async (
+      png: Buffer,
+      manifest: CarouselReferenceManifest,
+      textBoxes: NormalizedPaintedSlide['textBoxes'] = [],
+    ): Promise<{ png: Buffer; reasonCodes: string[]; logoStamp?: { box: StampedLogoBox['box']; moved_off_text: boolean } }> => {
       if (!manifest.logoStamped) return { png, reasonCodes: [] }
       try {
         const logo = await loadFallbackLogo()
-        const layer = logo
-          ? await brandLogoOverlay({ logo, width: WIDTH, height: HEIGHT, logoPlacement: context.input.theme.logoPlacement })
+        // ENG-847 — the painter was told to leave the brand's corner clear; when it painted words
+        // there anyway (read by OCR above), the stamp moves to the nearest free spot instead of
+        // covering them.
+        const overlay = logo
+          ? await brandLogoOverlay({ logo, width: WIDTH, height: HEIGHT, logoPlacement: context.input.theme.logoPlacement, avoid: textBoxes })
           : null
-        if (!layer) return { png, reasonCodes: ['workspace_logo_stamp_failed'] }
-        return { png: await sharp(png).composite([layer]).png().toBuffer(), reasonCodes: [] }
+        if (!overlay) return { png, reasonCodes: ['workspace_logo_stamp_failed'] }
+        const { stamped, ...layer } = overlay
+        return {
+          png: await sharp(png).composite([layer]).png().toBuffer(),
+          reasonCodes: [],
+          logoStamp: { box: stamped.box, moved_off_text: stamped.movedOffText },
+        }
       } catch (error) {
         console.warn('[ai-reference-carousel] logo stamp failed', { runId: params.runId, error: error instanceof Error ? error.message : String(error) })
         return { png, reasonCodes: ['workspace_logo_stamp_failed'] }
@@ -758,7 +779,7 @@ export async function renderAiReferenceCarouselForRun(params: {
               // is a slide, cut word and all, and `text_outside_safe_area` holds a routine publish
               // for a human (publish-headless). Ship it flagged rather than fail the card.
               const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
-              const stampedFlagged = await stampLogo(normalized.png, manifest)
+              const stampedFlagged = await stampLogo(normalized.png, manifest, normalized.textBoxes)
               const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, stampedFlagged.png, {
                 contentType: 'image/png',
                 upsert: true,
@@ -788,6 +809,7 @@ export async function renderAiReferenceCarouselForRun(params: {
                 ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
                 reference_mode: referenceMode,
                 ...paintedGeometry,
+                ...(stampedFlagged.logoStamp ? { logo_stamp: stampedFlagged.logoStamp } : {}),
               }
             }
             recordTiming()
@@ -796,7 +818,7 @@ export async function renderAiReferenceCarouselForRun(params: {
           // Deliberately outside Graphic/{runId}: that namespace has a storage trigger which projects
           // uploads into the legacy selected output. A comparison render must remain isolated.
           const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
-          const stamped = await stampLogo(normalized.png, manifest)
+          const stamped = await stampLogo(normalized.png, manifest, normalized.textBoxes)
           const uploadStartedAt = Date.now()
           const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, stamped.png, {
             contentType: 'image/png',
@@ -836,6 +858,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
             reference_mode: referenceMode,
             ...paintedGeometry,
+            ...(stamped.logoStamp ? { logo_stamp: stamped.logoStamp } : {}),
           }
         } catch (error) {
           // ENG-615 — the image model refused this slide (safety) or failed to render it (timeout,

@@ -20,8 +20,11 @@ import { carouselFamilyFor, registerUploadedHeadingFont } from '@/lib/content/ca
 import { measureLineWidth, wrapAndClampLines, wrapTextToWidth } from '@/lib/content/text-metrics'
 import {
   DEFAULT_CAROUSEL_LOGO_BOX,
+  resolveStampedLogoBox,
+  withStampedLogoRegion,
   type CarouselSafeAreaContract,
   type CarouselTextSlotName,
+  type StampedLogoBox,
 } from '@/lib/content/carousel-safe-areas'
 import {
   evaluateCarouselSafeAreaFit,
@@ -29,8 +32,9 @@ import {
   type CarouselTextPlacement,
 } from '@/lib/content/carousel-safe-area-audit'
 import type { CarouselRenderSlide, CarouselRenderTheme } from '@/lib/content/carousel-render-contract'
-import { logoPlacementBox, type LogoPlacement, type PlacedLogoBox } from '@/lib/brand/logo-placement'
+import type { LogoPlacement } from '@/lib/brand/logo-placement'
 import type {
+  CarouselNormalizedBox,
   CarouselReferenceLayout,
   CarouselSlideArchetype,
   CarouselTextSlotContract,
@@ -55,6 +59,11 @@ export interface SatoriSlideMetrics {
   uploadedFont: 'used' | 'unusable' | 'absent'
   /** Geometry verdict for what was actually painted (ENG-416). Absent when no contract was supplied. */
   safeArea: CarouselSafeAreaAudit | null
+  /**
+   * ENG-847 — where the workspace logo is stamped on this slide, chosen clear of the text laid out
+   * above. Absent when the slide carries no logo.
+   */
+  logo?: StampedLogoBox | null
   /** Resolved semantic colours are persisted with render QA so audits can compare scan vs output. */
   colorsUsed: {
     headlineRequested: string | null
@@ -786,6 +795,7 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
   // panel, not the dark canvas — with the reference's own colour as the first choice.
   const secondaryText = (params.slide.secondaryBody ?? '').replace(/\r/g, '').trim()
   const secondarySlot = params.secondaryBodySlot
+  let secondaryTextBox: CarouselNormalizedBox | null = null
   if (secondaryText && secondarySlot && secondarySlot.presence !== 'forbidden') {
     const box = slotBoxPx(secondarySlot.box, width, height)
     const weight = secondarySlot.typography?.weight ?? 400
@@ -820,10 +830,29 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
       items.push({ text: line, baseline, fontSize: sizePx, fontWeight: weight, color: resolvedColor.color, fontFamily: family, ...anchor })
     })
     metrics.secondaryBody = { lines: lines.length, fontSizePx: sizePx, fitScale: sizePx / sizeBase, truncated }
+    secondaryTextBox = paintedPlacement({
+      slot: 'body', box, lines, sizePx, lineHeight, weight, align: secondarySlot.align,
+      verticalAlign: secondarySlot.verticalAlign, truncated, fontFallback: false, canvas: { width, height },
+    }).box
   }
 
+  // ENG-847 — the logo goes where it covers none of the text just laid out (the first choice
+  // when it is clear), and the audit judges the logo where it is actually stamped.
+  const stampedLogo = params.logo
+    ? resolveStampedLogoBox({
+        logoPlacement: theme.logoPlacement,
+        detectedBox: params.referenceLayout?.logoSlot?.box,
+        endCard: params.slide.styleArchetypeRole === 'close_cta',
+        avoid: [...placements.map((placement) => placement.box), ...(secondaryTextBox ? [secondaryTextBox] : [])],
+      })
+    : null
+  metrics.logo = stampedLogo
+
   if (params.safeArea) {
-    metrics.safeArea = evaluateCarouselSafeAreaFit({ contract: params.safeArea, placements })
+    metrics.safeArea = evaluateCarouselSafeAreaFit({
+      contract: stampedLogo ? withStampedLogoRegion(params.safeArea, stampedLogo) : params.safeArea,
+      placements,
+    })
   }
 
   return { items, metrics, panels }
@@ -833,10 +862,12 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
  * The workspace logo as one composite layer — the ONE place a stamped logo is sized and placed, so
  * the template slides and (ENG-803) the AI-painted slides put the same mark in the same spot.
  *
- * Where it goes, in order: the brand's own `logoPlacement` (ENG-803 — it wins, on every slide,
- * end card included, hugging the corner it names); else the reference's measured slot; else, on
- * the brand end card, the ENG-759 centred mark at 2.5x; else the corner default. The logo is
- * fitted inside the box at its own aspect ratio and never cropped.
+ * Where it goes is `resolveStampedLogoBox`: the brand's own `logoPlacement` (ENG-803 — it wins, on
+ * every slide, end card included, hugging the corner it names); else the reference's measured
+ * slot; else, on the brand end card, the ENG-759 centred mark at 2.5x; else the corner default —
+ * and (ENG-847) moved to the nearest free edge position when that would cover any `avoid` box.
+ * A caller that already resolved the box passes it as `stamped`. The logo is fitted inside the
+ * box at its own aspect ratio and never cropped.
  */
 export async function brandLogoOverlay(params: {
   logo: Buffer
@@ -845,26 +876,20 @@ export async function brandLogoOverlay(params: {
   logoPlacement?: LogoPlacement | null
   detectedBox?: { x: number; y: number; width: number; height: number }
   endCard?: boolean
-}): Promise<sharp.OverlayOptions | null> {
+  /** ENG-847 — text on the slide (normalized boxes) the logo must not cover. */
+  avoid?: readonly CarouselNormalizedBox[]
+  stamped?: StampedLogoBox | null
+}): Promise<(sharp.OverlayOptions & { stamped: StampedLogoBox }) | null> {
   const meta = await sharp(params.logo).metadata()
   if (!meta.width || !meta.height) return null
   const { width, height } = params
-  const placed: PlacedLogoBox | null = params.logoPlacement ? logoPlacementBox(params.logoPlacement) : null
-  // ENG-759 — on the brand end card with no measured logo slot the mark is the slide: centred,
-  // two and a half times the corner default, above the CTA line.
-  const endCardLogo = params.endCard && !params.detectedBox
-    ? {
-        x: 0.5 - (DEFAULT_CAROUSEL_LOGO_BOX.width * 2.5) / 2,
-        y: 0.3,
-        width: DEFAULT_CAROUSEL_LOGO_BOX.width * 2.5,
-        height: DEFAULT_CAROUSEL_LOGO_BOX.height * 2.5,
-      }
-    : null
-  const slot = normalizedBoxPx(
-    placed?.box ?? params.detectedBox ?? endCardLogo ?? DEFAULT_CAROUSEL_LOGO_BOX,
-    width,
-    height,
-  )
+  const stamped = params.stamped ?? resolveStampedLogoBox({
+    logoPlacement: params.logoPlacement,
+    detectedBox: params.detectedBox,
+    endCard: params.endCard,
+    avoid: params.avoid,
+  })
+  const slot = normalizedBoxPx(stamped.box, width, height)
   const resized = await sharp(params.logo)
     .resize(slot.width, slot.height, { fit: 'inside', withoutEnlargement: false })
     .png()
@@ -874,11 +899,11 @@ export async function brandLogoOverlay(params: {
   const logoH = resizedMeta.height ?? slot.height
   const spareX = Math.max(0, slot.width - logoW)
   const spareY = Math.max(0, slot.height - logoH)
-  // A setting hugs the edge it names (a wide logo "bottom left" starts at the left inset); every
-  // other source keeps the logo centred in its slot, as before.
-  const offsetX = placed?.alignX === 'left' ? 0 : placed?.alignX === 'right' ? spareX : Math.round(spareX / 2)
-  const offsetY = placed?.alignY === 'top' ? 0 : placed?.alignY === 'bottom' ? spareY : Math.round(spareY / 2)
-  return { input: resized, left: slot.left + offsetX, top: slot.top + offsetY }
+  // A setting (or a move) hugs the edge it names (a wide logo "bottom left" starts at the left
+  // inset); every other source keeps the logo centred in its slot, as before.
+  const offsetX = stamped.alignX === 'left' ? 0 : stamped.alignX === 'right' ? spareX : Math.round(spareX / 2)
+  const offsetY = stamped.alignY === 'top' ? 0 : stamped.alignY === 'bottom' ? spareY : Math.round(spareY / 2)
+  return { input: resized, left: slot.left + offsetX, top: slot.top + offsetY, stamped }
 }
 
 export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParams): Promise<ComposeSatoriSlideResult> {
@@ -899,11 +924,15 @@ export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParam
       logo: params.logo,
       width,
       height,
+      stamped: metrics.logo,
       logoPlacement: params.theme.logoPlacement,
       detectedBox: params.referenceLayout?.logoSlot?.box,
       endCard: params.slide.styleArchetypeRole === 'close_cta',
     })
-    if (logoLayer) layers.push(logoLayer)
+    if (logoLayer) {
+      const { stamped: _stamped, ...layer } = logoLayer
+      layers.push(layer)
+    }
   }
 
   const composite = await sharp(background).composite(layers).png().toBuffer()
