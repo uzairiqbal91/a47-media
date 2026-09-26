@@ -17,6 +17,11 @@ describe('parseUploadObjectPath — the workspace prefix is the tenant boundary'
   it('accepts exactly what the upload route mints', () => {
     expect(parseUploadObjectPath(`${WS}/${OBJ}.mp4`, WS)).toBe(`${WS}/${OBJ}.mp4`)
     expect(parseUploadObjectPath(`${WS}/${OBJ}.webm`, WS)).toBe(`${WS}/${OBJ}.webm`)
+    // An iPhone .mov (ENG-840).
+    expect(parseUploadObjectPath(`${WS}/${OBJ}.mov`, WS)).toBe(`${WS}/${OBJ}.mov`)
+    expect(parseUploadObjectPath(`${WS}/${OBJ}.avi`, WS)).toBeNull()
+    // The answer is the key the route minted (lowercase), never the caller's casing.
+    expect(parseUploadObjectPath(`${WS.toUpperCase()}/${OBJ.toUpperCase()}.mov`, WS)).toBe(`${WS}/${OBJ}.mov`)
   })
 
   it('REFUSES a sibling workspace’s object — the request’s effect is a delete', () => {
@@ -68,6 +73,16 @@ describe('sniffVideo — the SNIFFED bytes decide, never the declared type', () 
 
   it('accepts ISO base media (MP4, MOV, M4V all carry ftyp) as video/mp4', () => {
     expect(sniffVideo(ftyp('isom'))).toEqual({ ext: 'mp4', mime: 'video/mp4' })
+    // An older QuickTime .mov with no ftyp starts with its first atom and a real box size (ENG-840).
+    for (const atom of ['moov', 'mdat', 'wide', 'free', 'skip', 'pnot']) {
+      const head = Buffer.alloc(16)
+      head.writeUInt32BE(atom === 'wide' ? 8 : 4096, 0)
+      head.write(atom, 4, 'latin1')
+      expect(sniffVideo(head)).toEqual({ ext: 'mp4', mime: 'video/mp4' })
+    }
+    // Text that happens to say one of those words there is not a video: its "size" is ASCII.
+    expect(sniffVideo(Buffer.from('The wide angle shot of the harbour'))).toBeNull()
+    expect(sniffVideo(Buffer.from('<!--mdat--> not a video at all'))).toBeNull()
     expect(sniffVideo(ftyp('qt  '))).toEqual({ ext: 'mp4', mime: 'video/mp4' })
     expect(sniffVideo(ftyp('M4V '))).toEqual({ ext: 'mp4', mime: 'video/mp4' })
   })

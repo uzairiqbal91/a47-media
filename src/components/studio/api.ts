@@ -2,6 +2,7 @@
 
 import { clipContentType, DIRECT_PICTURE_ABOVE_BYTES, pictureContentType } from '@/lib/studio/clips'
 import { createClient as createBrowserClient } from '@/lib/supabase/client'
+import { withUploadType } from '@/lib/storage/typed-file'
 import type { StudioModel } from '@/lib/studio/models'
 import type { StudioAssetView, StudioInput, StudioInputRole, StudioJobView, StudioOverview, StudioSettingsView } from '@/lib/studio/types'
 
@@ -87,7 +88,8 @@ async function uploadDirect(file: File, contentType: string): Promise<{ asset: S
     method: 'POST',
     body: JSON.stringify({ contentType, bytes: file.size }),
   })
-  const { error } = await createBrowserClient().storage.from(slot.bucket).uploadToSignedUrl(slot.path, slot.token, file, { contentType })
+  // The File itself carries the type: storage reads the part's own type, not an option (ENG-840).
+  const { error } = await createBrowserClient().storage.from(slot.bucket).uploadToSignedUrl(slot.path, slot.token, withUploadType(file, contentType))
   if (error) throw new Error(storageUploadMessage(file.name, error.message, contentType.startsWith('image/')))
   const finalize = () =>
     call<{ asset: StudioAssetView }>('/api/studio/clips/finalize', { method: 'POST', body: JSON.stringify({ path: slot.path }) }, CLIP_FINALIZE_TIMEOUT_MS)

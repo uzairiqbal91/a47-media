@@ -38,6 +38,48 @@ export const MAX_CHAT_ATTACHMENT_BYTES = MAX_REFERENCE_IMAGE_SIZE
  */
 export const MAX_CHAT_VIDEO_BYTES = 200 * 1024 * 1024
 
+/**
+ * The videos the chat takes, as browsers label them, and the extension each is stored under. It must
+ * match the `agent-chat-video` bucket's `allowed_mime_types` on both environments: offering a type the
+ * bucket refuses turns into a raw storage error at the upload. `video/quicktime` is an iPhone's
+ * `.mov` (ENG-840); its bytes are ISO base media and are sniffed like an MP4 at finalize.
+ */
+export const CHAT_VIDEO_TYPES: Readonly<Record<string, 'mp4' | 'webm' | 'mov'>> = {
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+}
+const CHAT_VIDEO_TYPE_BY_EXT = new Map<string, string>(Object.entries(CHAT_VIDEO_TYPES).map(([type, ext]) => [ext, type]))
+/** The picker's `accept` list for videos, from the same table: types, then extensions for untyped files. */
+export const CHAT_VIDEO_ACCEPT = [...Object.keys(CHAT_VIDEO_TYPES), ...[...CHAT_VIDEO_TYPE_BY_EXT.keys()].map((ext) => `.${ext}`)].join(',')
+
+/** The stored extension for a declared chat video type, or null. Own keys only: never `constructor`. */
+export function chatVideoExtension(type: string): 'mp4' | 'webm' | 'mov' | null {
+  return Object.hasOwn(CHAT_VIDEO_TYPES, type) ? CHAT_VIDEO_TYPES[type] : null
+}
+
+/**
+ * The type to declare for a video the operator picked: the browser's own when it is one of ours, or
+ * the one its extension names — a `.mov` often arrives untyped (Windows) or oddly typed (Android and
+ * cloud drives: `application/octet-stream`, `video/x-quicktime`). Null when it is not a chat video.
+ * The bytes are sniffed at finalize either way, so a name alone never makes a file a video.
+ */
+export function chatVideoContentType(name: string, type: string): string | null {
+  const declared = type.split(';')[0].trim().toLowerCase()
+  if (chatVideoExtension(declared)) return declared
+  const dot = name.lastIndexOf('.')
+  return dot > 0 ? CHAT_VIDEO_TYPE_BY_EXT.get(name.slice(dot + 1).toLowerCase()) ?? null : null
+}
+
+/**
+ * What the operator reads when storage refuses the browser's direct video upload: a refused TYPE is
+ * named plainly (the bucket and the picker have drifted apart, and a retry would repeat it); anything
+ * else — too big, an expired upload link — is storage's own words, which already say what to do.
+ */
+export function directUploadFailureMessage(raw: string): string {
+  return /mime type \S+ is not supported|invalid_mime_type/i.test(raw) ? uploadFailureMessage(raw) : raw
+}
+
 export interface SniffedVideo {
   ext: 'mp4' | 'webm'
   mime: 'video/mp4' | 'video/webm'
@@ -47,15 +89,18 @@ export interface SniffedVideo {
  * What a phone or a desktop editor actually produces. Sniffed, never taken from the header.
  *
  * Moved here from the ENG-534 footage route (it was the only copy, and this is now the second
- * caller). MOV and M4V are ISO base media too, so they sniff as `ftyp` and are stored as `video/mp4`
- * — the container is what ffmpeg and Gemini read, not the extension the operator's file had.
+ * caller). MOV and M4V are ISO base media too, so they sniff as the MP4 family — the container is
+ * what ffmpeg and Gemini read, not the extension the operator's file had. (The chat stores a `.mov`
+ * under its own name and type since ENG-840; the sniff only proves it is a video.)
  */
 const VIDEO_SIGNATURES: { ext: SniffedVideo['ext']; mime: SniffedVideo['mime']; test: (b: Buffer) => boolean }[] = [
   {
-    // ISO base media (MP4 / MOV / M4V): `....ftyp` at offset 4.
+    // ISO base media (MP4 / MOV / M4V): `....ftyp` at offset 4 — or, for an older QuickTime `.mov`
+    // with no `ftyp`, another first atom, whose size must then be a real box size so a text file
+    // that happens to say "wide" or "free" there is not taken for a video (ENG-840).
     ext: 'mp4',
     mime: 'video/mp4',
-    test: (b) => b.length > 12 && b.subarray(4, 8).toString('latin1') === 'ftyp',
+    test: (b) => b.length > 12 && (b.subarray(4, 8).toString('latin1') === 'ftyp' || isQuickTimeFirstAtom(b)),
   },
   {
     ext: 'webm',
@@ -63,6 +108,18 @@ const VIDEO_SIGNATURES: { ext: SniffedVideo['ext']; mime: SniffedVideo['mime']; 
     test: (b) => b.length > 4 && b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3,
   },
 ]
+
+/** QuickTime's other first atoms, for a `.mov` with no `ftyp`. */
+const QUICKTIME_FIRST_ATOMS = new Set(['moov', 'mdat', 'wide', 'free', 'skip', 'pnot'])
+/** Larger than any chat video; four printable ASCII bytes read as a size are always above this. */
+const MAX_FIRST_ATOM_BYTES = 256 * 1024 * 1024
+
+function isQuickTimeFirstAtom(b: Buffer): boolean {
+  if (!QUICKTIME_FIRST_ATOMS.has(b.subarray(4, 8).toString('latin1'))) return false
+  const size = b.readUInt32BE(0)
+  // 0 = runs to the end of the file, 1 = a 64-bit size follows; otherwise a header's own bytes at least.
+  return size === 0 || size === 1 || (size >= 8 && size <= MAX_FIRST_ATOM_BYTES)
+}
 
 /** Identify a video container by its magic bytes. Null for anything else, including every image. */
 export function sniffVideo(buffer: Buffer): SniffedVideo | null {
@@ -140,7 +197,12 @@ export function uploadFailureMessage(raw: string | undefined): string {
   if (m.includes('invalid compact jws') || m.includes('jwt') || m.includes('unauthorized')) {
     return 'Storage refused the upload — this deployment’s credentials are wrong. Retrying won’t help; this needs a fix from the team.'
   }
-  return 'Upload failed — try again. If it keeps failing it’s a problem on our side, not with your image.'
+  // The bucket's type list refused the file (it and the picker have drifted apart). Saying so is
+  // what makes the drift visible; "try again" would only repeat it (ENG-840).
+  if (/mime type \S+ is not supported|invalid_mime_type/.test(m)) {
+    return 'Storage on this deployment doesn’t accept this type of file yet. Retrying won’t help; this needs a fix from the team.'
+  }
+  return 'Upload failed — try again. If it keeps failing it’s a problem on our side, not with your file.'
 }
 
 /** One validated attachment as it travels: route → agent loop → message metadata. */

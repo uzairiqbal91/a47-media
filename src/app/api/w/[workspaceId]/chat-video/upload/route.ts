@@ -35,7 +35,7 @@ import {
   TRANSIENT_VIDEO_BUCKET,
   transientAttachmentPath,
 } from '@/lib/workspace/workspace-references'
-import { MAX_CHAT_VIDEO_BYTES, uploadFailureMessage } from '@/lib/agent/chat-attachments'
+import { chatVideoExtension, MAX_CHAT_VIDEO_BYTES, uploadFailureMessage } from '@/lib/agent/chat-attachments'
 import { WORKSPACE_LOCKED_REFUSAL } from '@/lib/clients/onboarding-copy'
 
 export const dynamic = 'force-dynamic'
@@ -47,22 +47,6 @@ const HOUR_MS = 60 * 60 * 1000
 
 /** Smaller than any real video container's header — anything under this is not a file we can read. */
 const MIN_VIDEO_BYTES = 1_000
-
-/**
- * What the composer offers — and it must be a SUBSET of the bucket's own `allowed_mime_types`.
- *
- * The bucket is the thing that actually binds: supabase-js sends the browser `File`'s type on the
- * multipart part, and storage rejects a type outside its list before any of our code runs. The
- * bucket is `{video/mp4, video/webm}` on both environments, so listing `video/quicktime` here (and
- * in the picker's `accept`) only promised iPhone operators an upload that fails at the PUT with a
- * raw storage error. MOV support is a bucket change on BOTH environments, tracked separately —
- * until then this list tells the truth. `chat-attachments.ts` still SNIFFS MOV, deliberately: a
- * container that lies about itself is caught server-side either way.
- */
-const ALLOWED_UPLOAD_TYPES: Record<string, 'mp4' | 'webm'> = {
-  'video/mp4': 'mp4',
-  'video/webm': 'webm',
-}
 
 export async function POST(
   req: NextRequest,
@@ -100,7 +84,11 @@ export async function POST(
     const fileSize = typeof body?.fileSize === 'number' ? body.fileSize : NaN
     const contentType = typeof body?.contentType === 'string' ? body.contentType.toLowerCase() : ''
 
-    const ext = ALLOWED_UPLOAD_TYPES[contentType]
+    // What the composer offers, and a SUBSET of the bucket's own `allowed_mime_types`: storage rejects
+    // a type outside its list before any of our code runs. The list is `CHAT_VIDEO_TYPES`, shared
+    // with the composer; `video/quicktime` joined it with ENG-840, with the bucket change on BOTH
+    // environments. Finalize still SNIFFS every upload, so a container that lies is caught either way.
+    const ext = chatVideoExtension(contentType)
     if (!ext) {
       return NextResponse.json({ error: 'That file must be an MP4, MOV or WebM video.' }, { status: 400 })
     }
@@ -117,7 +105,8 @@ export async function POST(
       )
     }
 
-    const objectPath = transientAttachmentPath(workspaceId, ext)
+    // Minted lowercase, the one form finalize accepts, whatever casing the request used.
+    const objectPath = transientAttachmentPath(workspaceId.toLowerCase(), ext)
     const { data: signed, error: signError } = await actor.client.storage
       .from(TRANSIENT_VIDEO_BUCKET)
       .createSignedUploadUrl(objectPath)

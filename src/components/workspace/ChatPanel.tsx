@@ -52,8 +52,12 @@ import {
   MAX_CHAT_ATTACHMENTS_PER_TURN,
   MAX_CHAT_ATTACHMENT_BYTES,
   MAX_CHAT_VIDEO_BYTES,
+  CHAT_VIDEO_ACCEPT,
+  chatVideoContentType,
+  directUploadFailureMessage,
   type ChatAttachmentRef,
 } from '@/lib/agent/chat-attachments'
+import { withUploadType } from '@/lib/storage/typed-file'
 import {
   formatAgentTaskProgress,
   isChatChromeIdleStatus,
@@ -357,20 +361,23 @@ async function uploadChatVideo(
     return { ok: false as const, error: data?.error || fallback }
   }
 
+  // Windows often leaves a `.mov`'s type blank: the extension names it, and storage is told the same.
+  const contentType = chatVideoContentType(file.name, file.type) ?? file.type
   const signRes = await fetch(`/api/w/${workspaceId}/chat-video/upload`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fileSize: file.size, contentType: file.type }),
+    body: JSON.stringify({ fileSize: file.size, contentType }),
   })
   if (!signRes.ok) return failed(signRes, 'Could not start the upload.')
   const signed = (await signRes.json()) as { token: string; bucket: string; objectPath: string }
 
   const supabase = createSupabaseBrowserClient()
+  // The File itself carries the type: storage reads the part's own type, not an option (ENG-840).
   const { error: uploadError } = await supabase.storage
     .from(signed.bucket)
-    .uploadToSignedUrl(signed.objectPath, signed.token, file)
+    .uploadToSignedUrl(signed.objectPath, signed.token, withUploadType(file, contentType))
   if (uploadError) {
-    return { ok: false, error: `Could not upload "${file.name}" — ${uploadError.message}` }
+    return { ok: false, error: `Could not upload "${file.name}" — ${directUploadFailureMessage(uploadError.message)}` }
   }
 
   const finalizeRes = await fetch(`/api/w/${workspaceId}/chat-video/finalize`, {
@@ -1920,10 +1927,10 @@ export function ChatPanel() {
       // sniff), so the kind is decided here, once, before anything is uploaded.
       // Must match the upload route's ALLOWED_UPLOAD_TYPES, which must match the bucket. Offering a
       // type the bucket refuses turns into a raw storage error at the PUT.
-      const isVideo = /^video\/(mp4|webm)$/i.test(file.type)
+      const isVideo = chatVideoContentType(file.name, file.type) !== null
       const isImage = /^image\/(png|jpe?g|webp|gif)$/i.test(file.type)
       if (!isVideo && !isImage) {
-        toast.error(`"${file.name}" isn't a supported file — attach a PNG, JPEG, WebP or GIF image, or an MP4 or WebM video`)
+        toast.error(`"${file.name}" isn't a supported file — attach a PNG, JPEG, WebP or GIF image, or an MP4, MOV or WebM video`)
         continue
       }
       const cap = isVideo ? MAX_CHAT_VIDEO_BYTES : MAX_CHAT_ATTACHMENT_BYTES
@@ -2615,7 +2622,7 @@ export function ChatPanel() {
           <input
             ref={attachInputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm"
+            accept={`image/png,image/jpeg,image/webp,image/gif,${CHAT_VIDEO_ACCEPT}`}
             multiple
             hidden
             onChange={(event) => {
