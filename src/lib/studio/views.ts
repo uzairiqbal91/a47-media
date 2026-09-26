@@ -6,7 +6,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database, Json } from '@/types/database'
 import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
-import { inputAssetFromRow, jobMedia } from './inputs'
+import { inputAssetFromRow, jobMedia, promptForPeople } from './inputs'
 import { findFeaturedModel, jobEtaSeconds, type StudioOptions } from './models'
 import { higgsfieldBalance, loadSettings, slotSnapshot } from './queue'
 import { signPaths } from './storage'
@@ -152,7 +152,8 @@ async function hydrate(client: Service, rows: JobRow[]): Promise<StudioJobView[]
       modelId: row.model_id,
       modelTitle: modelTitle(row.model_id, row.endpoint),
       endpoint: row.endpoint,
-      prompt: row.prompt,
+      // Stored as sent; shown with Grok's picture tags as the pictures' names (a Remix sends them back).
+      prompt: promptForPeople(row.prompt, model),
       promptOriginal: row.prompt_original,
       options,
       inputs,

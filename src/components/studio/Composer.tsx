@@ -5,7 +5,7 @@ import { ChevronLeft, ImagePlus, Loader2, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { clipAcceptTypes } from '@/lib/studio/clips'
-import { checkInputAssets, jobMedia } from '@/lib/studio/inputs'
+import { checkInputAssets, grokPictureName, jobMedia } from '@/lib/studio/inputs'
 import { extractLinks, linkSite } from '@/lib/studio/links'
 import {
   catalogueModel,
@@ -195,6 +195,12 @@ function seedanceTokens(inputs: readonly DraftInput[]): Map<string, string> {
   return out
 }
 
+/** The chip label of each Grok reference picture: the name its prompt shows for it (Picture 1, and the link's site). */
+export function grokTokens(inputs: readonly DraftInput[]): Map<string, string> {
+  const pictures = inputs.filter((i) => i.role === 'reference' && i.asset.kind === 'image')
+  return new Map(pictures.map((i, n) => [i.asset.id, i.asset.sourceUrl ? `${grokPictureName(n)} · ${linkSite(i.asset.sourceUrl)}` : grokPictureName(n)]))
+}
+
 /** Each input's role and kind, as the model rules read them. */
 function kinds(inputs: readonly DraftInput[]): { role: StudioInputRole; kind: StudioAssetKind }[] {
   return inputs.map((i) => ({ role: i.role, kind: i.asset.kind }))
@@ -338,7 +344,7 @@ export function Composer({
     : picker === 'reference' && !roomFor('image')
       ? []
       : recentImages
-  const tokens = model?.guide === 'seedance' ? seedanceTokens(inputs) : new Map<string, string>()
+  const tokens = model?.guide === 'seedance' ? seedanceTokens(inputs) : model?.guide === 'grok' ? grokTokens(inputs) : new Map<string, string>()
   // The video an edit or extension works on (ENG-832): billed as input, in its own shape.
   const source = inputs.find((i) => isSourceRole(i.role))
   const sourceTab = tab === 'edit' || tab === 'extend'
@@ -610,9 +616,9 @@ export function Composer({
   const promptLen = draft.prompt.length
   const unreadLinks = unreadLinksIn(draft.prompt, draft)
   const enhancedStale = draft.enhanced !== null && draftSignature(draft, model) !== draft.enhanced.signature
-  // A Grok `<IMAGE_n>` tag means nothing to another model: switching model pauses Generate too.
+  // A Grok picture name (Picture 1, sent as <IMAGE_0>) means nothing to another model: switching model pauses Generate too.
   const tagsPointAtOldPictures =
-    picturesShifted(draft) || (draft.enhanced !== null && draft.enhanced.model !== modelKey(draft) && /<IMAGE_\d+>|@(?:Image|Video|Audio) ?\d/.test(draft.prompt))
+    picturesShifted(draft) || (draft.enhanced !== null && draft.enhanced.model !== modelKey(draft) && /<IMAGE_\d+>|Picture \d|@(?:Image|Video|Audio) ?\d/.test(draft.prompt))
   const endWithoutStart = hasEnd && !hasStart
   const missingSource = sourceTab && !source
   // Motion Control needs both, and facing like the picture uses up to 10 s of the video (ENG-834).

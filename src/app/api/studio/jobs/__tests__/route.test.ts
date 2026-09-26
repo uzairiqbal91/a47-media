@@ -120,6 +120,17 @@ describe('POST /api/studio/jobs', () => {
     expect(body.error).toMatch(/won’t start it twice/)
   })
 
+  it('sends and stores Grok’s picture names as the tags Grok binds pictures by', async () => {
+    const EARBUDS = '55555555-5555-5555-5555-555555555555'
+    const fake = fakeService([], { assets: [{ id: EARBUDS, kind: 'image', source: 'upload', provider_url: null, link_meta: null, duration_seconds: null }] })
+    mocks.requireStudioStaff.mockResolvedValue({ actor: { user: { id: 'u1' }, service: fake.service }, error: null })
+    const { POST } = await import('../route')
+    const res = await POST(post({ prompt: 'Keep the earbuds from Picture 1 exactly the same', inputs: [{ assetId: EARBUDS, role: 'reference' }], clientRequestId: PRESS }))
+    expect(res.status).toBe(201)
+    // A change of form, not of words: nothing is recorded as the person's own words.
+    expect(fake.inserts[0]).toMatchObject({ prompt: 'Keep the earbuds from <IMAGE_0> exactly the same', prompt_original: null })
+  })
+
   describe('reference clips (ENG-831)', () => {
     const CLIP = '44444444-4444-4444-4444-444444444444'
     const clipRow = { id: CLIP, kind: 'video', source: 'upload', provider_url: null, link_meta: null, duration_seconds: 5 }

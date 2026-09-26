@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import { GROK_IMAGINE_20, GROK_VIDEO_15, KLING_30, KLING_30_MOTION, SEEDANCE_25 } from '@/lib/studio/models'
 import type { StudioAssetKind, StudioAssetView } from '@/lib/studio/types'
-import { chipLabel, compatibleInputs, hasInputTabs, inputTab, referenceWords, sendableInputs, type ComposerDraft, type DraftInput } from '../Composer'
+import { chipLabel, compatibleInputs, grokTokens, hasInputTabs, inputTab, referenceWords, sendableInputs, type ComposerDraft, type DraftInput } from '../Composer'
 
 function asset(id: string, kind: StudioAssetKind): StudioAssetView {
   return { id, kind, source: 'upload', sourceUrl: null, linkTitle: null, url: '', thumbnailUrl: null, width: null, height: null, durationSeconds: kind === 'image' ? null : 5, bytes: null, mimeType: kind === 'audio' ? 'audio/wav' : kind === 'video' ? 'video/mp4' : 'image/png' }
@@ -135,5 +135,12 @@ describe('chipLabel (ENG-838)', () => {
     expect(chipLabel(link, KLING_30, none)).toMatch(/^From /)
     expect(chipLabel(input('m', 'video', 'reference'), KLING_30_MOTION, none)).toBe('Motion video')
     expect(chipLabel(input('s', 'image', 'start'), KLING_30_MOTION, none)).toBe('Person')
+  })
+
+  it('numbers Grok’s reference pictures by the name its prompts show (Picture 1 is sent as <IMAGE_0>)', () => {
+    const link = { asset: { ...asset('l', 'image'), sourceUrl: 'https://www.amazon.com/dp/B0H8MVP8ZD' }, role: 'reference' as const }
+    const tokens = grokTokens([input('p', 'image', 'reference'), link])
+    expect(chipLabel(input('p', 'image', 'reference'), GROK_IMAGINE_20, tokens)).toBe('Picture 1')
+    expect(chipLabel(link, GROK_IMAGINE_20, tokens)).toBe('Picture 2 · amazon.com')
   })
 })
