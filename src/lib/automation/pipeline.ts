@@ -26,7 +26,7 @@ import {
   buildHeroImagePrompt,
 } from '@/lib/ai'
 import { callOpenRouterWithFinishReason, type OpenRouterCompletion } from '@/lib/ai/openrouter'
-import { NO_REASONING, WRITER_TEXT_MODEL } from '@/lib/ai/text-models'
+import { CAROUSEL_WRITER_SETTINGS, NO_REASONING, WRITER_TEXT_MODEL } from '@/lib/ai/text-models'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE_HERO_MODEL } from '@/lib/content/hero-image'
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
@@ -304,6 +304,27 @@ export interface PipelineResult {
   version: number
 }
 
+/**
+ * Is this run a CAROUSEL (not a Graphic, not an article/audio/video)? ONE rule, read by the angles
+ * and storyboard writers (ENG-848: only carousel runs move to {@link CAROUSEL_WRITER_SETTINGS}) and
+ * by `generateContentForRun`'s carousel branch, so the writer that plans a carousel and the branch
+ * that writes it cannot disagree about what a carousel is. A free-form run trusts its modality; a
+ * legacy run is recognised by its spec name.
+ */
+export function isCarouselRun(
+  intent: ReturnType<typeof readFormatIntent>,
+  specName: string,
+): boolean {
+  const m = intent?.modality
+  const isGraphic = m ? m === 'image' : specName === GRAPHIC_SPEC_NAME
+  return m ? isCarouselRenderedModality(m) && !isGraphic : CAROUSEL_FORMATS.includes(specName) && !isGraphic
+}
+
+/** ENG-848 — the model options a writer call adds: the carousel writer's on a carousel run, none otherwise. */
+function carouselWriterOptions(isCarousel: boolean): Partial<typeof CAROUSEL_WRITER_SETTINGS> {
+  return isCarousel ? { ...CAROUSEL_WRITER_SETTINGS } : {}
+}
+
 // ============================================
 // ANGLES GENERATION
 // ============================================
@@ -383,6 +404,10 @@ Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
 Generate 3-5 distinct story angles for this article based on the creator lens and output format.
 `.trim()
 
+  // ENG-848 — a carousel's angles are written on the carousel writer; every other format keeps the
+  // default model.
+  const anglesModelOptions = carouselWriterOptions(isCarouselRun(readFormatIntent(run.metadata), format.spec_name))
+
   // ENG-848 (A3) — an unparseable reply is asked once more in-step, never a whole-pipeline re-run.
   const parsed = await withOneWriterRetry({
     step: 'angles',
@@ -395,6 +420,7 @@ Generate 3-5 distinct story angles for this article based on the creator lens an
           temperature: 0.8,
           maxTokens: 4096,
           responseFormat: { type: 'json_object' },
+          ...anglesModelOptions,
           tag: retry ? writerRetryTag('writer.angles', retry) : 'writer.angles',
         },
       )
@@ -652,7 +678,7 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
         responseFormat: { type: 'json_object' },
         ...(isGraphicStoryboard
           ? { model: WRITER_TEXT_MODEL, reasoning: NO_REASONING }
-          : {}),
+          : carouselWriterOptions(isCarouselRun(storyboardIntent, format.spec_name))),
         tag: retry ? writerRetryTag(storyboardTag, retry) : storyboardTag,
       },
     )
@@ -966,7 +992,7 @@ export async function generateContentForRun(
   // built from the picture brief below (no carousel copy pass); a legacy row without an intent is
   // recognised by the spec, like every other format here.
   const isGraphicFormat     = m ? m === 'image' : format.spec_name === GRAPHIC_SPEC_NAME
-  const isCarouselFormat    = m ? isCarouselRenderedModality(m) && !isGraphicFormat : CAROUSEL_FORMATS.includes(format.spec_name) && !isGraphicFormat
+  const isCarouselFormat    = isCarouselRun(intent, format.spec_name)
   const isAudioFormat       = m ? m === 'audio'    : format.format === 'audio'
   const isTextFormat        = m ? m === 'text'     : (format.format || '').toLowerCase() === 'text'
 
@@ -1387,6 +1413,8 @@ ${selectedStyleRule}
           // request up to 20 slides, widening the output this must cover.
           maxTokens: 8192,
           responseFormat: { type: 'json_object' },
+          // ENG-848 — this branch IS the carousel branch (`isCarouselFormat`, from `isCarouselRun`).
+          ...carouselWriterOptions(true),
           tag: retry ? writerRetryTag('writer.carousel', retry) : 'writer.carousel',
         })
         const copyResponse = await acceptFinalWriterCompletion(copyCompletion, attemptPrompt)

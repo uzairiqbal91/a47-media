@@ -950,6 +950,8 @@ export async function resolveAiAsset(params: {
   candidateCount: number
   model?: GraphicModel
   fallbackModels?: GraphicModel[]
+  /** ENG-848 — the GPT rungs' resolution tier. Absent, the ladder's default (2K). */
+  resolution?: '512' | '1K' | '2K' | '4K'
   /**
    * ENG-722 — this picture's share of the render's time (`carouselContentStagePlan`), and when the
    * stage as a whole must be done. Absent, the nominal ladder budget: a caller with no deadline.
@@ -1029,6 +1031,7 @@ export async function resolveAiAsset(params: {
         budgetMs: budgetMs - figureCheckReserveMs,
         ...(params.model ? { model: params.model } : {}),
         ...(params.fallbackModels?.length ? { fallbackModels: params.fallbackModels } : {}),
+        ...(params.resolution ? { resolution: params.resolution } : {}),
         usageTag: CONTENT_PICTURE_USAGE_TAG,
         ...(params.referencePrewarm ? { referencePrewarm: params.referencePrewarm } : {}),
       })
@@ -1234,16 +1237,18 @@ export async function loadHtmlCarouselContext(
      */
     semanticAssignmentSource?: unknown
     /**
-     * Explicit model for AI content-asset fallbacks. The ai_reference renderer passes 'seedream':
-     * these images are only CONTENT REFERENCES fed into Seedream Pro's whole-slide manifest, and
-     * the auto ladder's GPT-Image-2 first rung burned ~45s per slide timing out (measured live
-     * 2026-08-14, 5/5 attempts, ~⅓ of total render time) for text-free imagery where GPT's
-     * lettering strength buys nothing. Omitted → the shared auto ladder, unchanged for the
-     * legacy HTML path, whose composites use these images directly.
+     * Explicit model for AI content-asset fallbacks. The ai_reference renderer passes
+     * `CAROUSEL_STORY_PICTURE_SETTINGS.model` (ENG-848: GPT Image 2.5 Flare, was Seedream): these
+     * images are only CONTENT REFERENCES fed into the whole-slide painter's manifest. The auto
+     * ladder is not used there: its GPT-Image-2 first rung burned ~45s per slide timing out
+     * (measured live 2026-08-14, 5/5 attempts, ~⅓ of total render time). Omitted → the shared
+     * auto ladder, unchanged for callers that name no model.
      */
     contentAssetModel?: GraphicModel
     /** Ordered provider fallbacks that keep producing only the text-free content layer. */
     contentAssetFallbackModels?: GraphicModel[]
+    /** ENG-848 — the GPT rungs' resolution tier for content assets. Absent, the ladder's 2K. */
+    contentAssetResolution?: '512' | '1K' | '2K' | '4K'
     /**
      * ENG-722 — the render's deadline (epoch ms), when the caller knows it. The content-picture
      * stage then spends at most its share of what is left (`carouselContentStagePlan`) so the
@@ -1873,6 +1878,7 @@ export async function loadHtmlCarouselContext(
       candidateCount: realImageCandidates.length,
       model: options.contentAssetModel,
       fallbackModels: options.contentAssetFallbackModels,
+      resolution: options.contentAssetResolution,
       budgetMs: stagePlan.perPictureBudgetMs,
       stageDeadlineAt: stagePlan.stageDeadlineAt,
       onReferencesMs: (ms) => { pictureReferencesMs[pictureIndex] = ms },

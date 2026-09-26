@@ -300,14 +300,16 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
     expect(maxInFlight).toBeLessThanOrEqual(CAROUSEL_AI_PAINT_CONCURRENCY)
     expect(maxInFlight).toBeGreaterThan(1)
 
-    // Content-asset fallbacks in the context loader must use single-rung Seedream Lite — never the
-    // auto ladder whose GPT-Image-2 rung burned ~45s/slide timing out (2026-08-14 live probe).
+    // ENG-848 — story pictures in the context loader are single-rung GPT Image 2.5 Flare at 1K
+    // (was Seedream Lite) — never the auto ladder whose GPT-Image-2 rung burned ~45s/slide timing
+    // out (2026-08-14 live probe), and no second model behind it.
     expect(loadContextMock).toHaveBeenCalledWith(
       'run-7',
       serviceClient,
       'workspace-7',
-      expect.objectContaining({ contentAssetModel: 'seedream' }),
+      expect.objectContaining({ contentAssetModel: 'gpt-image-2.5-flare', contentAssetResolution: '1K' }),
     )
+    expect(loadContextMock.mock.calls.find((call) => call[0] === 'run-7')?.[3]).not.toHaveProperty('contentAssetFallbackModels')
 
     expect(completeVariantMock).toHaveBeenCalledTimes(1)
     expect(createVariantMock).toHaveBeenCalledWith(expect.objectContaining({
@@ -485,7 +487,7 @@ describe('ENG-454 — a failed slide keeps its position', () => {
     // ENG-722 — the same deadline reaches the content-picture stage, so it takes its share.
     expect(loadContextMock).toHaveBeenCalledWith(
       'run-454', serviceClient, 'ws-454',
-      expect.objectContaining({ contentAssetModel: 'seedream', deadlineAt: now + 600_000 }),
+      expect.objectContaining({ contentAssetModel: 'gpt-image-2.5-flare', deadlineAt: now + 600_000 }),
     )
   })
 

@@ -76,6 +76,37 @@ export const NO_REASONING: OpenRouterReasoning = { effort: 'none' }
 export const WRITER_TEXT_MODEL = 'openai/gpt-5.6-terra'
 
 /**
+ * ENG-848 — the model behind the three CAROUSEL writer calls, and nothing else: `writer.angles`,
+ * `writer.storyboard` and `writer.carousel` in `src/lib/automation/pipeline.ts` (their in-step
+ * retries, `writer.*.retry-*`, go with them). Angles and storyboard also serve articles, audio and
+ * video; those keep inheriting `callOpenRouter`'s Sonnet 4.5 default — only carousel runs were
+ * measured. Graphics already plan on {@link WRITER_TEXT_MODEL}. Each call keeps its own
+ * `max_tokens` (4,096 / 6,144 / 8,192): the bake-off ran at those caps and none truncated.
+ *
+ * Measured 26 Sept 2026 on three real production carousels (a numbers-heavy finance story, a
+ * named-person story, a 7-slide morning deck), two runs each, through production's own pipeline
+ * functions with only the writer model swapped:
+ *
+ * | | Sonnet 4.5 | this |
+ * |---|---|---|
+ * | angles + storyboard + slide copy, typical | 134 s | **54 s** |
+ * | valid through production's own gates | 6 of 6 | 6 of 6 |
+ * | passes the claim check | 6 of 6 | 6 of 6 |
+ * | cost per carousel | $0.19 | $0.10 |
+ * | AI judges' preference | 0 | **6** |
+ * | Andre's blind review (won / tied / lost) | | **3 / 2 / 0** |
+ *
+ * Reasoning OFF is part of the choice, not a detail: with default reasoning the same model took
+ * 86 s. Not the `gpt-5.6-sol` the "not moved" notes below reject as a judge — a different model.
+ *
+ * To revert, set this to `{ model: DEFAULT_TEXT_MODEL }` (Sonnet 4.5, no reasoning field) — one line.
+ */
+export const CAROUSEL_WRITER_SETTINGS: { model: string; reasoning?: OpenRouterReasoning } = {
+  model: 'openai/gpt-6-sol',
+  reasoning: NO_REASONING,
+}
+
+/**
  * Shortening a caption to a hard character limit. `src/lib/social/rewrite-caption.ts`.
  *
  * Measured on 12 real captions, where "usable" means under the limit AND the model stopped on its

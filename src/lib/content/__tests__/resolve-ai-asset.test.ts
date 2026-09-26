@@ -303,6 +303,52 @@ describe('resolveAiAsset — a failed picture records why (ENG-825)', () => {
   })
 })
 
+describe('resolveAiAsset — a story picture on GPT Image 2.5 Flare (ENG-848)', () => {
+  const FLARE = { ...BASE, protectedPersonNames: [], subjectKind: 'generic' as const, model: 'gpt-image-2.5-flare' as const, resolution: '1K' as const }
+
+  it('hands the ladder the model, its 1K tier and the meter tag — and no second model', async () => {
+    mocks.generateGraphicImage.mockResolvedValue({
+      bytes: await painted(), contentType: 'image/png', model: 'gpt-image-2.5-flare', referenceTrace: [], fellBackFrom: [],
+    })
+    const result = await resolveAiAsset(FLARE)
+    const options = mocks.generateGraphicImage.mock.calls[0][0]
+    expect(options).toMatchObject({ model: 'gpt-image-2.5-flare', resolution: '1K', aspectRatio: '4:5', usageTag: 'carousel.content-picture' })
+    expect(options).not.toHaveProperty('fallbackModels')
+    expect(result.asset).toMatchObject({ assetType: 'ai_fallback', generationModel: 'gpt-image-2.5-flare' })
+  })
+
+  it('no resolution given: the ladder keeps its own default (the layered path is unchanged)', async () => {
+    await resolveAiAsset({ ...FLARE, resolution: undefined })
+    expect(mocks.generateGraphicImage.mock.calls[0][0]).not.toHaveProperty('resolution')
+  })
+
+  it('a moderation refusal is recorded against Flare on OpenRouter; the slide goes text-only, one call', async () => {
+    mocks.generateGraphicImage.mockRejectedValue(Object.assign(
+      new Error('Failed to generate image after 1 attempts. OpenRouter Image API error: 400 - {"error":{"message":"rejected by the safety system"}}'),
+      { name: 'GraphicModerationError', model: 'gpt-image-2.5-flare', fellBackFrom: [] },
+    ))
+    const result = await resolveAiAsset(FLARE)
+    expect(result.resolvedImageUrl).toBeUndefined()
+    expect(result.asset).toMatchObject({
+      assetType: 'typographic_fallback',
+      reasonCodes: ['picture_failed_moderation'],
+      pictureFailure: { errorClass: 'moderation', provider: 'openrouter', model: 'gpt-image-2.5-flare', httpStatus: 400 },
+    })
+    expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(1)
+  })
+
+  it('its clock running out is a timeout on Flare', async () => {
+    mocks.generateGraphicImage.mockRejectedValue(new Error(
+      'Selected image model gpt-image-2.5-flare failed: Failed to generate image after 1 attempts. The operation was aborted due to timeout',
+    ))
+    const result = await resolveAiAsset(FLARE)
+    expect(result.asset).toMatchObject({
+      reasonCodes: ['picture_failed_timeout'],
+      pictureFailure: { errorClass: 'timeout', provider: 'openrouter', model: 'gpt-image-2.5-flare' },
+    })
+  })
+})
+
 describe('resolveAiAsset — the picture reports how long its references took (ENG-808)', () => {
   const GENERIC = { ...BASE, protectedPersonNames: [], subjectKind: 'generic' as const }
 

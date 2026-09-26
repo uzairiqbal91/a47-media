@@ -58,6 +58,7 @@ import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { serializeCarouselSemanticAssignments } from '@/lib/content/carousel-semantic-assignment'
 import {
   CAROUSEL_AI_PAINT_CONCURRENCY,
+  CAROUSEL_STORY_PICTURE_SETTINGS,
   DEFAULT_CAROUSEL_AI_IMAGE_MODEL,
   DEFAULT_CAROUSEL_AI_REFERENCE_MODE,
   DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL,
@@ -385,7 +386,7 @@ export async function renderAiReferenceCarouselForRun(params: {
   /**
    * ENG-616 — when the caller's route deadline is (epoch ms), if it knows. The whole-slide plan
    * is sized on what is LEFT of the provider window at that stage — the context load above it
-   * may run its own Seedream ladder for content references — capped at the 240 s the plan always
+   * may run its own story-picture ladder for content references — capped at the 240 s the plan always
    * had. Absent, the plan is the nominal one, as before.
    */
   deadlineAt?: number
@@ -397,12 +398,18 @@ export async function renderAiReferenceCarouselForRun(params: {
     params.serviceClient,
     params.expectedWorkspaceId,
     // Content-asset fallbacks here are only REFERENCES into the whole-slide manifest — generate
-    // them with single-rung Seedream Lite instead of the auto ladder, whose GPT-Image-2 first rung
-    // timed out on 5/5 attempts (~45s each, serial) in the 2026-08-14 live probe.
+    // them single-rung on the story-picture model (ENG-848: GPT Image 2.5 Flare at 1K, was
+    // Seedream Lite; see `CAROUSEL_STORY_PICTURE_SETTINGS`) instead of the auto ladder, whose
+    // GPT-Image-2 first rung timed out on 5/5 attempts (~45s each, serial) in the 2026-08-14 probe.
     // ENG-722 — and they spend at most their share of the deadline, so the painter after them
     // still has a window: an 8-slide deck reached it with 41 s and shipped eight template slides.
     // ENG-808 — and the painter's style references are prepared while the photo search runs.
-    { contentAssetModel: 'seedream', deadlineAt: params.deadlineAt, prewarmPainterReferences: { referenceMode } },
+    {
+      contentAssetModel: CAROUSEL_STORY_PICTURE_SETTINGS.model,
+      ...(CAROUSEL_STORY_PICTURE_SETTINGS.resolution ? { contentAssetResolution: CAROUSEL_STORY_PICTURE_SETTINGS.resolution } : {}),
+      deadlineAt: params.deadlineAt,
+      prewarmPainterReferences: { referenceMode },
+    },
   )
   // ENG-722 — what the context load cost, on the record beside the painter's window.
   const contextLoadMs = Date.now() - contextStartedAt

@@ -863,6 +863,51 @@ describe('ENG-825 — what the ladder throws keeps the raw error, and every rung
 })
 
 /**
+ * ENG-848 — the painted carousel's story pictures moved from Seedream to GPT Image 2.5 Flare. The
+ * ladder must send it exactly as the 26 Sept bake-off did (medium, 1K, 4:5 asked, the masked
+ * references, one attempt), keep its meter tag, and stop on a refusal without asking anyone else.
+ */
+describe('ENG-848 — a story picture on GPT Image 2.5 Flare', () => {
+  const storyPicture = {
+    prompt: 'a text-free picture of the harbour',
+    model: 'gpt-image-2.5-flare' as const,
+    aspectRatio: '4:5',
+    resolution: '1K' as const,
+    usageTag: 'carousel.content-picture',
+  }
+
+  it('is sent as the bake-off sent it, with the content-picture meter tag', async () => {
+    const result = await generateGraphicImage(storyPicture)
+    expect(result.model).toBe('gpt-image-2.5-flare')
+    expect(imageGenMock).toHaveBeenCalledTimes(1)
+    const [prompt, options] = imageGenMock.mock.calls[0]
+    expect(prompt).toBe('a text-free picture of the harbour')
+    expect(options).toMatchObject({
+      model: GPT_IMAGE_25_FLARE_OPENROUTER_MODEL,
+      aspectRatio: '4:5',
+      quality: 'medium',
+      resolution: '1K',
+      maxRetries: 1,
+      tag: 'carousel.content-picture',
+    })
+    expect(seedreamMock).not.toHaveBeenCalled()
+    expect(geminiImageGenMock).not.toHaveBeenCalled()
+  })
+
+  it('a moderation refusal stops the picture: no second model is asked (ENG-616)', async () => {
+    imageGenMock.mockRejectedValue(new Error(
+      'Failed to generate image after 1 attempts. OpenRouter Image API error: 400 - {"error":{"message":"Your request was rejected by the safety system."}}',
+    ))
+    const failure = await generateGraphicImage(storyPicture).catch((e: unknown) => e)
+    expect(failure).toBeInstanceOf(GraphicModerationError)
+    expect((failure as GraphicModerationError).model).toBe('gpt-image-2.5-flare')
+    expect(imageGenMock).toHaveBeenCalledTimes(1)
+    expect(seedreamMock).not.toHaveBeenCalled()
+    expect(geminiImageGenMock).not.toHaveBeenCalled()
+  })
+})
+
+/**
  * ENG-808 — the references are prepared at the same time, not one after another.
  *
  * Measured on prod (26 Sep, 12 painted decks): a content picture's brand references were

@@ -1,4 +1,4 @@
-import { FALLBACK_RUNG_RESERVE_MS, GRAPHIC_MODEL_SELECTED_CEILING_MS, MIN_LADDER_RUNG_MS } from '@/lib/ai/graphic-ladder-limits'
+import { FALLBACK_RUNG_RESERVE_MS, GRAPHIC_MODEL_SELECTED_CEILING_MS, MIN_LADDER_RUNG_MS, type GraphicModel } from '@/lib/ai/graphic-ladder-limits'
 
 export const CAROUSEL_AI_IMAGE_MODEL_OPTIONS = [
   {
@@ -55,6 +55,34 @@ export const DEFAULT_CAROUSEL_AI_IMAGE_MODEL: CarouselAiImageModel = 'seedream-p
  * so in `fell_back_from` — never a silent change.
  */
 export const DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL: CarouselAiImageModel = 'gpt-image-2'
+
+/**
+ * ENG-848 — the model for the painted carousel's STORY PICTURES (`ai_call_usage.tag`
+ * `carousel.content-picture`): the text-free pictures `loadHtmlCarouselContext` draws for slides no
+ * researched photo covered, which the whole-slide painter is then handed as content references.
+ * Read by `renderAiReferenceCarouselForRun` only. The painter itself is NOT this setting.
+ *
+ * Was Seedream 5.0 Lite at 2K. Measured 26 Sept 2026 on the exact Seedream requests (prompt and
+ * masked references) of three real production carousels, two pictures each, twice:
+ *
+ * | | Seedream 2K | this |
+ * |---|---|---|
+ * | typical / slow one in ten | 57 s / 71 s | **17 s / 21 s** |
+ * | succeeded | 11 of 12 (one timeout) | **12 of 12** |
+ * | cost per picture | $0.035 | $0.056 |
+ * | Andre's blind review | | **won 2 of 2** |
+ *
+ * Medium quality (the ladder's default), 1K, 4:5 asked (GPT Image serves 3:4; the picture is
+ * cropped to the slide), single rung — exactly how the bake-off called it. A moderation refusal
+ * still stops the picture (the slide goes text-only); it never tries another model (ENG-616).
+ *
+ * To revert, set this to `{ model: 'seedream' }` — one line. (`resolution` is read by the GPT rungs
+ * only; Seedream keeps its own 2K size.)
+ */
+export const CAROUSEL_STORY_PICTURE_SETTINGS: {
+  model: GraphicModel
+  resolution?: '512' | '1K' | '2K' | '4K'
+} = { model: 'gpt-image-2.5-flare', resolution: '1K' }
 
 export const CAROUSEL_AI_REFERENCE_MODES = ['structured', 'raw'] as const
 export type CarouselAiReferenceMode = typeof CAROUSEL_AI_REFERENCE_MODES[number]

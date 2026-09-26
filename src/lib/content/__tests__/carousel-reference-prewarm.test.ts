@@ -259,6 +259,33 @@ describe('loadHtmlCarouselContext — references are prepared while the photo se
   })
 })
 
+describe('loadHtmlCarouselContext — the story-picture model reaches every picture (ENG-848)', () => {
+  it('the painted path\'s settings (Flare, 1K) reach each story picture, alone', async () => {
+    const context = await loadHtmlCarouselContext('run-1', fakeClient(), undefined, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+      contentAssetResolution: '1K',
+    })
+    expect(context).not.toBeNull()
+    expect(mocks.generateGraphicImage).toHaveBeenCalled()
+    for (const call of mocks.generateGraphicImage.mock.calls) {
+      expect(call[0]).toMatchObject({ model: 'gpt-image-2.5-flare', resolution: '1K', usageTag: 'carousel.content-picture' })
+      expect(call[0]).not.toHaveProperty('fallbackModels')
+    }
+  })
+
+  it('the layered path names no resolution, so its GPT Image 2 backgrounds keep the ladder\'s 2K', async () => {
+    await loadHtmlCarouselContext('run-1', fakeClient(), undefined, {
+      contentAssetModel: 'gpt-image-2',
+      contentAssetFallbackModels: ['seedream'],
+    })
+    expect(mocks.generateGraphicImage).toHaveBeenCalled()
+    for (const call of mocks.generateGraphicImage.mock.calls) {
+      expect(call[0]).toMatchObject({ model: 'gpt-image-2', fallbackModels: ['seedream'] })
+      expect(call[0]).not.toHaveProperty('resolution')
+    }
+  })
+})
+
 describe('painterStyleReferenceUrls — which painter references are warmed (ENG-808)', () => {
   const input = (count: number): CarouselRenderInput => ({
     runId: 'run-1', contentOutputId: 'output-1', width: 1080, height: 1350,
