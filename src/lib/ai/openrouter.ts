@@ -934,6 +934,8 @@ export interface ImageGenOptions {
   timeoutMs?: number
   /** Per-call attempt cap, overriding the per-model default. Same reasoning as {@link timeoutMs}. */
   maxRetries?: number
+  /** ENG-825 — the job this image is for, written as `ai_call_usage.tag`. Recording only. */
+  tag?: string | null
 }
 
 export async function callOpenRouterImageGen(
@@ -1021,7 +1023,7 @@ export async function callOpenRouterImageGen(
   const maxRetries = retriesOverride ?? (isGptImage ? 2 : MAX_RETRIES)   // 2 retries for GPT (502s come back fast, worth retrying once)
 
   let lastError: Error | null = null
-  const meterBase = { label: 'image', requestedModel: model }
+  const meterBase = { label: 'image', tag: options.tag ?? null, requestedModel: model }
 
   for (let attempt = 0; attempt < maxRetries; attempt++) {
     const started = nowMs()

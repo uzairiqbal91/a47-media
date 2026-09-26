@@ -47,6 +47,9 @@ import { generateSingleImage } from './seedream'
 import { SEEDREAM_PRO_MAX_REFERENCE_IMAGES, SEEDREAM_PRO_MODEL } from './ai-image-models'
 import { maskReferenceFaces } from './mask-reference-faces'
 import { withDeadline } from './with-deadline'
+// The refusal matcher lives with the failure classes (ENG-825) so the Seedream client's meter and
+// this ladder call a failure the same thing; the matcher itself is unchanged.
+import { isModerationRefusal } from './image-failure-class'
 import { describeStyleReference } from './describe-style-reference'
 import type { CarouselAiImageModel } from '@/lib/content/carousel-ai-models'
 import {
@@ -135,6 +138,11 @@ export interface GenerateGraphicImageOptions {
    * carousel path has the problem it solves. Left off, behaviour is exactly as before.
    */
   describeStyleReferences?: boolean
+  /**
+   * ENG-825 — the JOB this picture is for, written as `tag` on every `ai_call_usage` row its rungs
+   * record (the GPT and Seedream rungs meter themselves). Recording only.
+   */
+  usageTag?: string
   /** GPT Image 2 quality knob. Defaults to 'medium' — see {@link DEFAULT_QUALITY}. */
   quality?: 'low' | 'medium' | 'high'
   /** GPT Image 2 resolution tier. Defaults to 2K; latency-sensitive callers may request 1K. */
@@ -176,17 +184,6 @@ const MAX_REFERENCES = 4
 
 /** Bound on a single reference fetch — these are our own storage URLs, but nothing is unbounded. */
 const REFERENCE_FETCH_TIMEOUT_MS = 15_000
-
-/**
- * Signals that a provider REFUSED on content grounds rather than failing to answer. Matched loosely
- * on purpose: a false positive stops the ladder (safe — the operator gets a clear refusal), while a
- * false negative would shop the prompt to the next vendor (not safe).
- */
-function isModerationRefusal(message: string): boolean {
-  return /moderation|content[_ -]?polic|safety|violat|blocked by|refus|not allowed|inappropriate|sensitive/i.test(
-    message,
-  )
-}
 
 /**
  * Bring one reference under the provider byte ceiling, preserving its format where it can.
@@ -494,6 +491,7 @@ export async function generateGraphicImage(
           // allowed two OpenRouter timeouts to starve Seedream completely.
           timeoutMs: rungBudget(fallbacksAfter(model), ceilingFor(model)),
           maxRetries: 1,
+          tag: opts.usageTag,
         })
         return { bytes: Buffer.from(base64Data, 'base64'), contentType: mimeType }
       },
@@ -537,6 +535,8 @@ export async function generateGraphicImage(
               false,
               undefined,
               dataUris,
+              undefined,
+              { tag: opts.usageTag },
             )
             // The download is part of the same budget — a 30s constant could outlive what is left.
             const res = await safeFetch(tempUrl, {
@@ -566,6 +566,7 @@ export async function generateGraphicImage(
               undefined,
               dataUris,
               SEEDREAM_PRO_MODEL,
+              { tag: opts.usageTag },
             )
             const res = await safeFetch(tempUrl, {
               signal: AbortSignal.timeout(Math.max(5_000, Math.min(30_000, remainingMs()))),
@@ -583,6 +584,10 @@ export async function generateGraphicImage(
   const ladder = configuredModels.map((model) => rungByModel.get(model)!)
 
   const fellBackFrom: Array<{ model: GraphicModel; error: string }> = []
+  // ENG-825 — each failed rung's raw error, kept as the `cause` of what the ladder throws so a
+  // record can classify the object (a `TimeoutError`, a `SyntaxError`) rather than its sentence.
+  // Recording only: nothing below reads it to decide anything.
+  const rungErrors = new Map<GraphicModel, unknown>()
   const rungTimings: NonNullable<GraphicImageResult['timings']>['rungs'] = []
 
   for (const rung of ladder) {
@@ -624,29 +629,38 @@ export async function generateGraphicImage(
         throw new GraphicModerationError(rung.model, message, fellBackFrom)
       }
       fellBackFrom.push({ model: rung.model, error: message })
+      rungErrors.set(rung.model, err)
     }
   }
 
   if (requestedModel !== 'auto' && configuredModels.length === 1) {
     const failure = fellBackFrom[0]
+    const cause = rungErrors.get(requestedModel)
     throw new Error(
       `Selected image model ${requestedModel} failed${failure ? `: ${failure.error}` : ''}`,
+      cause === undefined ? undefined : { cause },
     )
   }
 
   // Every configured rung failed for availability reasons. ONE error names every attempt so the
   // operator is not shown a stack of unrelated provider messages — and carries them structurally,
   // so a record does not have to parse the sentence to say which rungs were reached (ENG-616).
-  throw new GraphicLadderExhaustedError(fellBackFrom)
+  const lastRung = fellBackFrom[fellBackFrom.length - 1]
+  throw new GraphicLadderExhaustedError(fellBackFrom, lastRung ? rungErrors.get(lastRung.model) : undefined)
 }
 
 /** Every configured rung failed on availability. `fellBackFrom` is each rung, in order, with its reason. */
 export class GraphicLadderExhaustedError extends Error {
-  constructor(public readonly fellBackFrom: GraphicImageResult['fellBackFrom']) {
+  constructor(
+    public readonly fellBackFrom: GraphicImageResult['fellBackFrom'],
+    /** ENG-825 — the LAST rung's raw error, when it ran (a skipped rung has none). */
+    lastCause?: unknown,
+  ) {
     super(
       `Image generation failed on every configured provider: ${fellBackFrom
         .map((f) => `${f.model} (${f.error})`)
         .join('; ')}`,
+      lastCause === undefined ? undefined : { cause: lastCause },
     )
     this.name = 'GraphicLadderExhaustedError'
   }

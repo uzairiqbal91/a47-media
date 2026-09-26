@@ -76,6 +76,12 @@ export interface CarouselSlideAssetDecision {
    * days had an AI picture with no rule at all.
    */
   figureBan?: 'slide' | 'piece'
+  /**
+   * ENG-825 — why a generated content picture failed (`reasonCode: 'ai_generation_failed'`): the
+   * error class, a short sanitized detail, and the provider/model whose failure decided it. The
+   * class is also in `reasonCodes` as `picture_failed_<class>`. Recording only.
+   */
+  pictureFailure?: import('@/lib/ai/image-failure-class').PictureFailure
 }
 
 /**

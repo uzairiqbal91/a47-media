@@ -14,6 +14,7 @@ import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure } from '@/lib/content
 import { CAROUSEL_AI_MAX_CONCURRENCY, carouselContentStagePlan, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
 import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
+import { describeGraphicFailure, pictureFailureReasonCode, pictureFailureRecord } from '@/lib/ai/image-failure-class'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
 import {
@@ -866,6 +867,9 @@ const CONTENT_ASSET_LADDER_BUDGET_MS = 150_000
  */
 const CONTENT_PICTURE_MIN_BUDGET_MS = FALLBACK_RUNG_RESERVE_MS
 
+/** ENG-825 — `ai_call_usage.tag` on every provider call a content (story) picture makes. */
+export const CONTENT_PICTURE_USAGE_TAG = 'carousel.content-picture'
+
 /** Exported for its tests (ENG-720); the pipeline reaches it through `loadHtmlCarouselContext`. */
 export async function resolveAiAsset(params: {
   position: number
@@ -959,6 +963,9 @@ export async function resolveAiAsset(params: {
         },
       }
     }
+    // ENG-825 — set once the provider has answered, so a failure after it (the resize) is recorded
+    // against the model that produced the bytes rather than read as the provider's.
+    let producedBy: GraphicModel | undefined
     try {
       const generated = await generateGraphicImage({
         prompt,
@@ -969,7 +976,9 @@ export async function resolveAiAsset(params: {
         budgetMs: budgetMs - figureCheckReserveMs,
         ...(params.model ? { model: params.model } : {}),
         ...(params.fallbackModels?.length ? { fallbackModels: params.fallbackModels } : {}),
+        usageTag: CONTENT_PICTURE_USAGE_TAG,
       })
+      producedBy = generated.model
       const png = await sharp(generated.bytes)
         .resize(CAROUSEL_RENDER_WIDTH, CAROUSEL_RENDER_HEIGHT, { fit: 'cover', position: 'attention' })
         .png()
@@ -1040,12 +1049,18 @@ export async function resolveAiAsset(params: {
         },
       }
     } catch (error) {
-      console.warn(`[html-carousel] AI fallback failed for slide ${params.position}:`, error)
+      // ENG-825 — the failure's class on the record (and as a reason code), so a week of these
+      // says whether the fix is the prompt (moderation), a fallback (outage) or a retry (network).
+      // Recording only: what happens to the slide is unchanged.
+      const pictureFailure = describeGraphicFailure(error, { requestedModel: params.model ?? 'auto', producedBy })
+      console.warn(`[html-carousel] AI fallback failed for slide ${params.position} (${pictureFailure.errorClass}):`, error)
       return {
         asset: {
           assetType: 'typographic_fallback',
           candidateCount: params.candidateCount,
           reasonCode: 'ai_generation_failed',
+          reasonCodes: [pictureFailureReasonCode(pictureFailure.errorClass)],
+          pictureFailure,
           generationPrompt: prompt,
           ...(subjectKind ? { subjectKind } : {}),
           ...figureBanField,
@@ -1980,6 +1995,8 @@ async function saveSlideUrls(
       figure_ban: slide.asset.figureBan,
       figure_check: slide.asset.figureCheck,
       subject_kind: slide.asset.subjectKind,
+      // ENG-825 — why the generated picture failed, when it did.
+      ...(slide.asset.pictureFailure ? { picture_failure: pictureFailureRecord(slide.asset.pictureFailure) } : {}),
       style_archetype_id: slide.styleArchetypeId,
       style_archetype_role: slide.styleArchetypeRole,
       style_archetype_reason: slide.styleArchetypeReason,

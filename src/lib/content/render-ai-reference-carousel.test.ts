@@ -462,6 +462,39 @@ describe('ENG-454 — a failed slide keeps its position', () => {
     expect(completed.qaSnapshot.reasonCodes).toContain('content_picture_out_of_time')
   })
 
+  it('ENG-825 — a failed story picture carries its error class under content_asset, and changes nothing else', async () => {
+    const { serviceClient } = harness([])
+    const context = await loadContextMock()
+    loadContextMock.mockResolvedValueOnce({
+      ...context,
+      input: {
+        ...context.input,
+        slides: context.input.slides.map((slide: CarouselRenderSlide, index: number) => index === 2
+          ? {
+              ...slide,
+              asset: {
+                assetType: 'typographic_fallback',
+                reasonCode: 'ai_generation_failed',
+                reasonCodes: ['picture_failed_moderation'],
+                pictureFailure: { errorClass: 'moderation', errorDetail: 'Seedream API error 400: OutputImageSensitiveContentDetected', provider: 'byteplus', model: 'seedream', httpStatus: 400 },
+              },
+            }
+          : slide),
+      },
+    })
+    await renderAiReferenceCarouselForRun({ runId: 'run-825', serviceClient, expectedWorkspaceId: 'ws-825', referenceMode: 'raw' })
+    const completed = completeVariantMock.mock.calls.at(-1)![0]
+    const failed = (completed.renderMetadata as { slides: Array<Record<string, unknown>> }).slides[2]
+    expect(failed.content_asset).toMatchObject({
+      reason_code: 'ai_generation_failed',
+      reason_codes: ['picture_failed_moderation'],
+      picture_failure: { error_class: 'moderation', provider: 'byteplus', model: 'seedream', http_status: 400, error_detail: expect.stringContaining('Sensitive') },
+    })
+    // Recording only: the class is not lifted onto the slide's review codes or the piece's QA.
+    expect(failed.reason_codes ?? []).not.toContain('picture_failed_moderation')
+    expect(completed.qaSnapshot.reasonCodes).not.toContain('picture_failed_moderation')
+  })
+
   it('a caller with no deadline gets the plan it always had — no fallback, and the record says no window', async () => {
     const { serviceClient } = harness([])
     generateImageMock.mockClear()

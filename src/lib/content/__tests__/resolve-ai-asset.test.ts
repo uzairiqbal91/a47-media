@@ -247,3 +247,58 @@ describe('resolveAiAsset — the content picture\'s time budget (ENG-722)', () =
     expect(options.timeoutMs).toBe(10_000)
   })
 })
+
+describe('resolveAiAsset — a failed picture records why (ENG-825)', () => {
+  const GENERIC = { ...BASE, protectedPersonNames: [], subjectKind: 'generic' as const }
+
+  it('tags every provider call the picture makes with the content-picture job', async () => {
+    await resolveAiAsset(GENERIC)
+    expect(mocks.generateGraphicImage.mock.calls[0][0]).toMatchObject({ usageTag: 'carousel.content-picture' })
+  })
+
+  it('a Seedream moderation refusal: the class on the record and in the reason codes; the slide still goes text-only as before', async () => {
+    mocks.generateGraphicImage.mockRejectedValue(Object.assign(
+      new Error('Seedream API error 400: {"error":{"code":"OutputImageSensitiveContentDetected"}}'),
+      { name: 'GraphicModerationError', model: 'seedream', fellBackFrom: [] },
+    ))
+    const result = await resolveAiAsset(GENERIC)
+    expect(result.resolvedImageUrl).toBeUndefined()
+    expect(result.asset).toMatchObject({
+      assetType: 'typographic_fallback',
+      reasonCode: 'ai_generation_failed',
+      reasonCodes: ['picture_failed_moderation'],
+      pictureFailure: { errorClass: 'moderation', provider: 'byteplus', model: 'seedream', httpStatus: 400 },
+    })
+    expect(result.asset.pictureFailure?.errorDetail).toContain('OutputImageSensitiveContentDetected')
+    // Recording only: exactly one call, no second model asked.
+    expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(1)
+  })
+
+  it('the ladder\'s clock running out on the single Seedream call is a timeout', async () => {
+    mocks.generateGraphicImage.mockRejectedValue(new Error('Selected image model seedream failed: seedream exceeded the image budget'))
+    const result = await resolveAiAsset(GENERIC)
+    expect(result.asset).toMatchObject({
+      reasonCode: 'ai_generation_failed',
+      reasonCodes: ['picture_failed_timeout'],
+      pictureFailure: { errorClass: 'timeout', model: 'seedream' },
+    })
+  })
+
+  it('a picture the provider returned but that cannot be decoded is an invalid response from that model', async () => {
+    mocks.generateGraphicImage.mockResolvedValue({
+      bytes: Buffer.from('not a picture'), contentType: 'image/png', model: 'seedream', referenceTrace: [], fellBackFrom: [],
+    })
+    const result = await resolveAiAsset(GENERIC)
+    expect(result.asset).toMatchObject({
+      reasonCode: 'ai_generation_failed',
+      reasonCodes: ['picture_failed_invalid_response'],
+      pictureFailure: { errorClass: 'invalid_response', model: 'seedream', provider: 'byteplus' },
+    })
+  })
+
+  it('a success carries no failure record', async () => {
+    const result = await resolveAiAsset(GENERIC)
+    expect(result.asset.assetType).toBe('ai_fallback')
+    expect(result.asset.pictureFailure).toBeUndefined()
+  })
+})

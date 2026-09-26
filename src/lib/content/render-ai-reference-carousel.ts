@@ -48,6 +48,7 @@ import {
 } from '@/lib/content/carousel-render-variants'
 import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 import { composeHtmlFallbackSlide, loadHtmlCarouselContext, type CarouselContentStageRecord } from '@/lib/content/render-html-carousel'
+import { pictureFailureRecord } from '@/lib/ai/image-failure-class'
 import { brandLogoOverlay } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { serializeCarouselSemanticAssignments } from '@/lib/content/carousel-semantic-assignment'
@@ -258,6 +259,8 @@ function contentAssetRecord(slide: CarouselRenderSlide): Record<string, unknown>
     ...(slide.asset?.figureCheck ? { figure_check: slide.asset.figureCheck } : {}),
     // The sentence the panel points the operator at — what was drawn, or how many seconds were left.
     ...(slide.asset?.rationale ? { rationale: slide.asset.rationale } : {}),
+    // ENG-825 — why the story picture failed (class, detail, provider, model), when it did.
+    ...(slide.asset?.pictureFailure ? { picture_failure: pictureFailureRecord(slide.asset.pictureFailure) } : {}),
   }
 }
 

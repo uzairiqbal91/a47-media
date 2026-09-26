@@ -827,3 +827,36 @@ describe('ENG-527 — the style description reaches the model, and only when ask
     expect(geminiImageGenMock.mock.calls[0][0]).toContain('STYLE, DESCRIBED')
   })
 })
+
+describe('ENG-825 — what the ladder throws keeps the raw error, and every rung carries the job tag', () => {
+  it('a single named model that fails throws the same sentence, with the rung\'s own error as `cause`', async () => {
+    const raw = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+    seedreamMock.mockRejectedValue(raw)
+    const error = await generateGraphicImage({ prompt: 'a doodle', model: 'seedream' }).catch((e: unknown) => e)
+    expect((error as Error).message).toBe('Selected image model seedream failed: The operation was aborted due to timeout')
+    expect((error as Error).cause).toBe(raw)
+  })
+
+  it('an exhausted ladder carries the LAST rung\'s raw error as `cause`; the fellBackFrom record is unchanged', async () => {
+    const last = new Error('Seedream API error 503: overloaded')
+    imageGenMock.mockRejectedValue(new Error('gateway down'))
+    seedreamMock.mockRejectedValue(last)
+    const error = await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['seedream'] })
+      .catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(GraphicLadderExhaustedError)
+    expect((error as GraphicLadderExhaustedError).cause).toBe(last)
+    expect((error as GraphicLadderExhaustedError).fellBackFrom).toEqual([
+      { model: 'gpt-image-2', error: 'gateway down' },
+      { model: 'seedream', error: 'Seedream API error 503: overloaded' },
+    ])
+  })
+
+  it('passes `usageTag` to the GPT rung (as `tag`) and to the Seedream rung (as its meter tag)', async () => {
+    imageGenMock.mockRejectedValue(new Error('gateway down'))
+    await generateGraphicImage({
+      prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['seedream'], usageTag: 'carousel.content-picture',
+    })
+    expect(imageGenMock.mock.calls[0][1]).toMatchObject({ tag: 'carousel.content-picture' })
+    expect(seedreamMock.mock.calls[0][6]).toEqual({ tag: 'carousel.content-picture' })
+  })
+})
