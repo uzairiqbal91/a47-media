@@ -1443,8 +1443,14 @@ ${selectedStyleRule}
 - Follow every position's required, optional, and forbidden slots and word limits exactly.${layeredHardCapsRule}${coverHeadlineRule ? `\n${coverHeadlineRule}` : ''}
 - Every body whose text mode is complete_prose must end as complete prose. Never truncate a claim or end on a dangling word such as "of", "to", "and", "with", or "for".
 - Match the creator lens voice. Ground every claim in the article.
+
+${NO_MODEL_SOURCES_BLOCK_RULE}
 `.trim()
 
+    // ENG-848 — the Sources rule above was missing from THIS prompt while the gate below judges the
+    // carousel payload too. Sonnet 4.5 never wrote a list here (0 of 55 staging runs); GPT-6 Sol,
+    // which follows a brand guideline more literally, wrote one in 2 of its first 9 and the whole
+    // pipeline was thrown away and rerun (staging runs 2910a954, 0aebe570, 26 Sept).
     // ENG-848 (A3) — an unparseable reply is asked once more in-step. A truncated completion still
     // throws from `acceptFinalWriterCompletion` exactly as before; only the parse refusal retries.
     const parsed = await withOneWriterRetry({

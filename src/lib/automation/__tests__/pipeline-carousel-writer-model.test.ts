@@ -331,6 +331,17 @@ describe('slide copy (writer.carousel)', () => {
     expect(region).toContain('maxTokens: 8192')
   })
 
+  it('the carousel copy prompt states the Sources rule its own gate enforces', () => {
+    // ENG-848 — the gate judges the carousel payload; a prompt that never states the rule gets a
+    // writer (GPT-6 Sol) that writes the list and loses the whole run.
+    const source = readFileSync(join(__dirname, '../pipeline.ts'), 'utf8')
+    const start = source.indexOf('Match the creator lens voice. Ground every claim in the article.')
+    expect(start).toBeGreaterThan(-1)
+    const tail = source.slice(start, source.indexOf('`.trim()', start))
+    expect(tail).toContain('${NO_MODEL_SOURCES_BLOCK_RULE}')
+    expect(source.indexOf("step: 'carousel-copy'")).toBeGreaterThan(start)
+  })
+
   it('that branch is chosen by the same rule the angles and storyboard read', () => {
     const source = readFileSync(join(__dirname, '../pipeline.ts'), 'utf8')
     expect(source).toContain('const isCarouselFormat    = isCarouselRun(intent, format.spec_name)')
