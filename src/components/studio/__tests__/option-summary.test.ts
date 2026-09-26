@@ -50,3 +50,11 @@ describe('optionSummary', () => {
     expect(optionSummary(job({ aspect_ratio: '16:9', duration: 5, sound: 'on' }, [asset('p', 'image')]))).toBe('16:9 · 5 s · sound')
   })
 })
+
+describe('optionSummary for Motion Control (ENG-834)', () => {
+  it('says the video’s sound is kept, and when the person faces like the picture', () => {
+    const mc = { ...job({ character_orientation: 'image', keep_original_sound: 'yes', pro: false }), modelId: 'kling-3.0-motion', modelTitle: 'Kling Motion Control' }
+    expect(optionSummary(mc)).toBe('video’s sound · faces like the picture')
+    expect(optionSummary({ ...mc, options: { character_orientation: 'video', keep_original_sound: 'no', pro: true } })).toBe('pro')
+  })
+})

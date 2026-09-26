@@ -12,12 +12,14 @@ import {
   sourceClip,
   type InputAsset,
   jobMedia,
+  missingInputs,
 } from '../inputs'
 import {
   GROK_IMAGINE_20,
   KLING_30,
   SEEDANCE_25,
   GROK_VIDEO_15,
+  KLING_30_MOTION,
 } from '../models'
 
 const START = { assetId: '11111111-1111-1111-1111-111111111111', role: 'start' }
@@ -231,5 +233,35 @@ describe('Grok Imagine Video inputs (ENG-834)', () => {
 
   it('counts its pictures for the price', () => {
     expect(jobMedia([ref(0), ref(1)], map)).toMatchObject({ referencePictures: 2, referenceVideos: 0 })
+  })
+})
+
+describe('Motion Control inputs (ENG-834)', () => {
+  const PERSON = { assetId: '12121212-1212-1212-1212-121212121212', role: 'start' as const }
+  const MOVES = { assetId: '34343434-3434-3434-3434-343434343434', role: 'reference' as const }
+  const PIC = { assetId: '56565656-5656-5656-5656-565656565656', role: 'reference' as const }
+
+  it('needs one picture of the person and one video before Generate, but not before Enhance', () => {
+    const error = 'Add a picture of the person and a video of the movement.'
+    expect(missingInputs(KLING_30_MOTION, [])).toBe(error)
+    expect(missingInputs(KLING_30_MOTION, [PERSON])).toBe(error)
+    expect(missingInputs(KLING_30_MOTION, [MOVES])).toBe(error)
+    expect(missingInputs(KLING_30_MOTION, [PERSON, MOVES])).toBeNull()
+    expect(missingInputs(KLING_30, [])).toBeNull()
+    // Enhance can write the look and the place from words alone.
+    expect(parseStudioInputs([], KLING_30_MOTION).error).toBeNull()
+    // One video, said plainly (never "0 pictures and 1 video clip").
+    const second = { assetId: '78787878-7878-7878-7878-787878787878', role: 'reference' as const }
+    expect(parseStudioInputs([PERSON, MOVES, second], KLING_30_MOTION).error).toBe('Kling Motion Control takes up to 1 video clip.')
+  })
+
+  it('takes a 3–30 s video and no reference pictures', () => {
+    const video = (s: number): InputAsset => ({ kind: 'video', durationSeconds: s })
+    const picture: InputAsset = { kind: 'image', durationSeconds: null }
+    const map = (s: number) => new Map([[PERSON.assetId, picture], [MOVES.assetId, video(s)], [PIC.assetId, picture]])
+    expect(checkInputAssets([PERSON, MOVES], KLING_30_MOTION, map(5))).toBeNull()
+    expect(checkInputAssets([PERSON, MOVES], KLING_30_MOTION, map(2))).toBe('That video clip is 2.0 s. Kling Motion Control takes a clip of 3–30 s.')
+    expect(checkInputAssets([PERSON, MOVES], KLING_30_MOTION, map(31))).toMatch(/31\.0 s\. Kling Motion Control takes a clip of 3–30 s/)
+    expect(checkInputAssets([PERSON, PIC], KLING_30_MOTION, map(5))).toBe('Kling Motion Control does not take reference pictures.')
   })
 })

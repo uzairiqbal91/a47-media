@@ -9,6 +9,7 @@ const FEATURED_SLUG_PREFIXES = [
   'kling-video/v3.0/',
   'kling-video/o3/image-reference',
   'kling-video/o3/video-reference',
+  'kling-video/v3/motion-control/',
   'xai/grok-imagine-image-2.0',
   'xai/grok-imagine-video/v1.5/reference-to-video',
 ]

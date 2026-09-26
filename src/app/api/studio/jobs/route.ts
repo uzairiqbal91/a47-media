@@ -9,11 +9,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { requireStudioStaff } from '@/lib/studio/auth'
-import { nearestSeedanceAspect, normalizeOptions, previewUsd, videoReferenceRules, withTaskOpening } from '@/lib/studio/models'
+import { motionClipRefusal, nearestSeedanceAspect, normalizeOptions, previewUsd, videoReferenceRules, withTaskOpening } from '@/lib/studio/models'
 import {
   checkInputAssets,
   inputAssetFromRow,
   jobMedia,
+  missingInputs,
   parseStudioInputs,
   pointLinksAtPictures,
   resolveRequestedModel,
@@ -102,6 +103,9 @@ export async function POST(req: NextRequest) {
 
   const parsedInputs = parseStudioInputs(body.inputs, model)
   if (parsedInputs.error) return NextResponse.json({ error: parsedInputs.error }, { status: 400 })
+  // Checked on every request, attachments or none (ENG-834).
+  const missing = missingInputs(model, parsedInputs.inputs)
+  if (missing) return NextResponse.json({ error: missing }, { status: 400 })
 
   const linkByAsset = new Map<string, { url: string; title: string | null }>()
   // Kinds and lengths come from the rows, never the request: they decide what is sent and priced.
@@ -143,10 +147,14 @@ export async function POST(req: NextRequest) {
   if (withVideo && Number(normalized.options.duration) > withVideo.maxDuration) {
     return NextResponse.json({ error: `With a video clip, ${model.title} makes up to ${withVideo.maxDuration} s. Set Length to ${withVideo.maxDuration} s or less.` }, { status: 400 })
   }
+  // Facing like the picture, Motion Control takes up to 10 s of the video (ENG-834).
+  const media = jobMedia(parsedInputs.inputs, assets)
+  const tooLong = motionClipRefusal(model, normalized.options, media.referenceVideoSeconds ?? 0)
+  if (tooLong) return NextResponse.json({ error: tooLong }, { status: 400 })
 
   // Seedance bills reference video, and the video an edit or extension works on, as input seconds
   // measured when the clip was saved; a clip puts Kling on its video-reference rate.
-  const estimate = previewUsd(model, normalized.options, parsedInputs.inputs, jobMedia(parsedInputs.inputs, assets))
+  const estimate = previewUsd(model, normalized.options, parsedInputs.inputs, media)
   const { data: inserted, error: insertError } = await actor.service
     .from('studio_generations')
     .insert({

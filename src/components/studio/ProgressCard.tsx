@@ -99,6 +99,9 @@ export function optionSummary(job: StudioJobView): string {
   const kindOf = new Map(job.inputAssets.map((a) => [a.id, a.kind]))
   if (model && videoReferenceRules(model, job.inputs.map((i) => ({ role: i.role, kind: kindOf.get(i.assetId) })))) parts.push('clip’s sound')
   else if (o.generate_audio === true || o.sound === 'on') parts.push('sound')
+  // Motion Control keeps the motion video's own sound unless it is turned off (ENG-834).
+  if (o.keep_original_sound === 'yes') parts.push('video’s sound')
+  if (o.character_orientation === 'image') parts.push('faces like the picture')
   if (o.pro === true) parts.push('pro')
   return parts.join(' · ') || job.modelTitle
 }

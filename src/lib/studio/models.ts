@@ -45,6 +45,8 @@ export interface StudioModel {
     startFrameSetsShape?: boolean
     /** What a reference video changes (Kling O3, ENG-833); absent means nothing does. */
     videoReferenceRules?: VideoReferenceRules
+    /** A person's picture takes on a video's movement (Kling Motion Control, ENG-834). */
+    motionControl?: MotionControlRules
     proTier: boolean
   }
   options: Record<string, StudioOptionSpec>
@@ -62,6 +64,15 @@ export interface VideoReferenceRules {
   pictures: number
   clipSeconds: { min: number; max: number }
   maxDuration: number
+}
+
+/**
+ * Motion Control (ENG-834): one picture of the person (the start role) and one motion video (a video
+ * reference) of 3–30 s. Facing as in the picture, Kling uses at most 10 s of the video.
+ */
+export interface MotionControlRules {
+  clipSeconds: { min: number; max: number }
+  maxSecondsFacingPicture: number
 }
 
 export const SEEDANCE_25: StudioModel = {
@@ -119,7 +130,7 @@ export const KLING_30: StudioModel = {
     sound: { type: 'choice', label: 'Sound', choices: ['on', 'off'], labels: { on: 'On', off: 'Off' }, default: 'on' },
     pro: { type: 'boolean', label: 'Pro quality', default: false, help: 'Higher fidelity, about a third more per second' },
   },
-  priceNote: '$0.35 per 5 s standard, $0.46 pro (with sound)',
+  priceNote: '$0.35 per 5 s standard, $0.46 pro (with sound) until 1 Oct; then $0.63 and $0.84',
 }
 
 export const GROK_IMAGINE_20: StudioModel = {
@@ -163,8 +174,55 @@ export const GROK_VIDEO_15: StudioModel = {
   priceNote: '$0.40 per 5 s at 480p, $0.70 at 720p',
 }
 
+/**
+ * Kling 3.0 Motion Control (ENG-834): the person in a picture takes on every move of a video. The
+ * result runs as long as the video's usable motion, so there is no length setting. Higgsfield's
+ * estimate cannot price it (HTTP 500 on 2026-09-26) and a job's status carries no cost, so the price
+ * is its published per-second rate for the video's length, marked "about".
+ */
+export const KLING_30_MOTION: StudioModel = {
+  id: 'kling-3.0-motion',
+  title: 'Kling Motion Control',
+  tagline: 'A person copies a video’s moves',
+  kind: 'video',
+  featured: true,
+  guide: 'kling',
+  promptMaxChars: 2500,
+  supports: {
+    startFrame: true,
+    endFrame: false,
+    references: 0,
+    videoReferences: 1,
+    motionControl: { clipSeconds: { min: 3, max: 30 }, maxSecondsFacingPicture: 10 },
+    proTier: true,
+  },
+  options: {
+    character_orientation: { type: 'choice', label: 'Faces', choices: ['video', 'image'], labels: { video: 'Like the video', image: 'Like the picture' }, default: 'video' },
+    keep_original_sound: { type: 'choice', label: 'Video’s sound', choices: ['yes', 'no'], labels: { yes: 'Keep', no: 'Off' }, default: 'yes' },
+    pro: { type: 'boolean', label: 'Pro quality', default: false, help: 'Higher fidelity, about a third more' },
+  },
+  priceNote: 'About $0.35 per 5 s of motion video ($0.46 pro) until 1 Oct; then $0.63 ($0.84)',
+}
+
 // New models go after the first video model: the composer opens on the first one of each kind.
-export const FEATURED_MODELS: readonly StudioModel[] = [SEEDANCE_25, KLING_30, GROK_IMAGINE_20, GROK_VIDEO_15]
+export const FEATURED_MODELS: readonly StudioModel[] = [SEEDANCE_25, KLING_30, KLING_30_MOTION, GROK_IMAGINE_20, GROK_VIDEO_15]
+
+/** The longest motion video Motion Control takes with these settings: 10 s facing like the picture. */
+export function motionSecondsLimit(model: StudioModel, options: StudioOptions): number | null {
+  const rules = model.supports.motionControl
+  if (!rules) return null
+  return options.character_orientation === 'image' ? rules.maxSecondsFacingPicture : rules.clipSeconds.max
+}
+
+/**
+ * Why a motion video is too long for these settings, or null: facing like the picture, Motion Control
+ * takes up to 10 s of it (ENG-834). One rule for the composer, the recent-video picker and the route.
+ */
+export function motionClipRefusal(model: StudioModel, options: StudioOptions, seconds: number): string | null {
+  const rules = model.supports.motionControl
+  if (!rules || options.character_orientation !== 'image' || seconds <= rules.maxSecondsFacingPicture + CLIP_ROUNDING_SECONDS) return null
+  return `Facing like the picture, ${model.title} takes up to ${rules.maxSecondsFacingPicture} s of video, and this one is ${seconds.toFixed(1)} s. Pick “Like the video”, or a shorter clip.`
+}
 
 /** A catalogue model we know nothing about beyond its slug: prompt, optional picture, generic settings. */
 export function catalogueModel(slug: string, title: string, kind: StudioKind, operationTypes: string[]): StudioModel {
@@ -213,7 +271,7 @@ export function enhanceRelevantOptions(
 ): StudioOptions {
   const out: StudioOptions = {}
   const task = sourceTask(inputs)
-  for (const key of ['aspect_ratio', 'duration', 'generate_audio', 'sound']) {
+  for (const key of ['aspect_ratio', 'duration', 'generate_audio', 'sound', 'character_orientation', 'keep_original_sound']) {
     if (options[key] === undefined) continue
     if (key === 'aspect_ratio' && (shapeFollowsStartFrame(model, inputs) || task)) continue
     // An edit keeps the video's length; an extension's length is what it adds.
@@ -273,12 +331,17 @@ export function normalizeOptions(model: StudioModel, raw: unknown): { options: S
   return { options, error: null }
 }
 
+/** The length of video clip a model takes, if it limits it: Kling O3's reference, Motion Control's motion. */
+export function clipRange(model: StudioModel): { min: number; max: number } | null {
+  return model.supports.videoReferenceRules?.clipSeconds ?? model.supports.motionControl?.clipSeconds ?? null
+}
+
 /** A container's own rounding (a 10 s render measures 10.04 s) is the only slack on Kling's clip range. */
 const CLIP_ROUNDING_SECONDS = 0.1
 
 /** Whether a reference clip is a length the model takes (Kling: 3–10 s, ENG-833). An unmeasured clip is refused elsewhere. */
 export function clipFitsModel(model: StudioModel, seconds: number | null): boolean {
-  const clip = model.supports.videoReferenceRules?.clipSeconds
+  const clip = clipRange(model)
   return !clip || seconds === null || (seconds >= clip.min - CLIP_ROUNDING_SECONDS && seconds <= clip.max + CLIP_ROUNDING_SECONDS)
 }
 
@@ -411,12 +474,20 @@ export function previewUsd(
         : inputs.some((i) => i.role === 'reference')
           ? KLING_USD_PER_SECOND.imageReference[tier][sound]
           : KLING_USD_PER_SECOND.v3[tier][sound]
-    return Math.round(perSecond * Number(options.duration ?? 5) * 100) / 100
+    return Math.round(klingPerSecond(perSecond) * Number(options.duration ?? 5) * 100) / 100
   }
   if (model.id === GROK_IMAGINE_20.id) {
     const base = options.resolution === '2k' ? 0.08 : 0.06
     const refs = inputs.filter((i) => i.role === 'reference').length
     return Math.round((base + refs * 0.02) * 100) / 100
+  }
+  if (model.id === KLING_30_MOTION.id) {
+    // Higgsfield's published Motion Control rate ($0.0693 a second standard, $0.0924 pro, the same as
+    // Kling 3.0 with sound; its estimate cannot price it) for the video's measured whole seconds, past a
+    // container's own rounding (a 5 s video measures 5.04 s). A longer video than the settings take is
+    // refused, never priced short. "About": Kling bills the usable motion, which can be a little less.
+    const seconds = Math.ceil(Math.max(0, (media.referenceVideoSeconds ?? 0) - CLIP_ROUNDING_SECONDS))
+    return Math.round(klingPerSecond(KLING_USD_PER_SECOND.v3[options.pro ? 'pro' : 'std'].on) * seconds * 100) / 100
   }
   if (model.id === GROK_VIDEO_15.id) {
     // Higgsfield's estimate, 2026-09-26: $0.08 a second at 480p, $0.14 at 720p, about a cent a
@@ -429,15 +500,27 @@ export function previewUsd(
 }
 
 /**
- * Kling list prices per second, read from Higgsfield's free estimate on 2026-09-26: 3.0 (text, start
- * and end pictures alike), O3 image reference, and O3 video reference (no new sound; the clip's own
- * length is not billed).
+ * Kling prices per second, read from Higgsfield's free estimate on 2026-09-26: 3.0 (text, start and
+ * end pictures alike), O3 image reference, and O3 video reference (no new sound; the clip's own length
+ * is not billed). Higgsfield's model pages show these as 45% off until 1 October 2026, then the
+ * standard rates ($0.126 a second standard with sound, $0.168 pro, $0.084 and $0.112 without).
  */
 const KLING_USD_PER_SECOND = {
   v3: { std: { on: 0.0693, off: 0.0462 }, pro: { on: 0.0924, off: 0.0616 } },
   imageReference: { std: { on: 0.0616, off: 0.0462 }, pro: { on: 0.077, off: 0.0616 } },
   videoReference: { std: 0.0693, pro: 0.0924 },
 } as const
+
+const KLING_DISCOUNT_ENDS_AT = Date.UTC(2026, 9, 1)
+
+/**
+ * A Kling rate as charged at `at`: the discounted rate until 1 October 2026, the standard one after.
+ * Kling jobs are re-priced by Higgsfield at submit; Motion Control's are not (it has no estimate), so
+ * its recorded price, and the running balance, depend on this date being right.
+ */
+export function klingPerSecond(discounted: number, at = Date.now()): number {
+  return at < KLING_DISCOUNT_ENDS_AT ? discounted : discounted / 0.55
+}
 
 /** Rough wall-clock guess for the ETA before we have measured jobs of this model. */
 export function fallbackEtaSeconds(model: StudioModel, options: StudioOptions): number {
@@ -596,6 +679,29 @@ export function buildSubmission(
   }
 
   if (model.id === GROK_VIDEO_15.id) return grokVideo(model, trimmed, options, inputs)
+
+  if (model.id === KLING_30_MOTION.id) {
+    // Both are required, and nothing else is taken: a job that does not fit is refused, never trimmed.
+    if (!inputs.startUrl || inputs.referenceVideoUrls.length !== 1) {
+      return { submission: null, error: `${model.title} needs a picture of the person and a video of the movement.` }
+    }
+    if (inputs.endUrl || inputs.referenceUrls.length > 0) {
+      return { submission: null, error: `${model.title} takes the person’s picture and the motion video only.` }
+    }
+    return {
+      submission: {
+        endpoint: `kling-video/v3/motion-control/${options.pro ? 'pro' : 'std'}`,
+        body: {
+          prompt: trimmed,
+          image_url: inputs.startUrl,
+          video_url: inputs.referenceVideoUrls[0],
+          character_orientation: options.character_orientation === 'image' ? 'image' : 'video',
+          keep_original_sound: options.keep_original_sound === 'no' ? 'no' : 'yes',
+        },
+      },
+      error: null,
+    }
+  }
 
   if (model.id === GROK_IMAGINE_20.id) {
     const body: Record<string, unknown> = {

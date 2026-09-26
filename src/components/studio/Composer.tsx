@@ -10,6 +10,9 @@ import { extractLinks, linkSite } from '@/lib/studio/links'
 import {
   catalogueModel,
   clipFitsModel,
+  clipRange,
+  motionClipRefusal,
+  motionSecondsLimit,
   defaultOptions,
   enhanceRelevantOptions,
   previewUsd,
@@ -321,8 +324,19 @@ export function Composer({
   const referenceRoom = roomKinds.length > 0
   const clipRoom = roomFor('video') || roomFor('audio')
   const words = referenceWords(roomKinds)
-  // Recent Studio assets the open picker can add: videos to edit or extend, pictures while one fits.
-  const pickerAssets = picker === 'edit' || picker === 'extend' ? recentVideos : picker === 'reference' && !roomFor('image') ? [] : recentImages
+  // Recent Studio assets the open picker can add: videos to edit, extend or (where only a video fits,
+  // as on Motion Control) take moves from; pictures while one fits.
+  const pickVideos = picker === 'edit' || picker === 'extend' || (picker === 'reference' && roomKinds.length === 1 && roomKinds[0] === 'video')
+  // A reference video must be a length the model takes (Motion Control: 3–30 s, 10 s facing like the picture).
+  const fitsAsReference = (a: StudioAssetView) =>
+    !model || (clipFitsModel(model, a.durationSeconds) && !motionClipRefusal(model, draft.options, a.durationSeconds ?? 0))
+  const pickerAssets = pickVideos
+    ? picker === 'reference'
+      ? recentVideos.filter(fitsAsReference)
+      : recentVideos
+    : picker === 'reference' && !roomFor('image')
+      ? []
+      : recentImages
   const tokens = model?.guide === 'seedance' ? seedanceTokens(inputs) : new Map<string, string>()
   // The video an edit or extension works on (ENG-832): billed as input, in its own shape.
   const source = inputs.find((i) => isSourceRole(i.role))
@@ -457,7 +471,9 @@ export function Composer({
     const pictureCap = referenceLimit(model, 'image', !!videoReferenceRules(model, kinds(start.inputs)))
     const refusal =
       model.supports.references === 0
-        ? `${model.title} can’t use a picture from a link yet. Switch to Grok or Kling, or take the link out.`
+        ? model.supports.motionControl
+          ? `${model.title} takes the person’s picture as a file, not a link. Add it with the Person box, or take the link out.`
+          : `${model.title} can’t use a picture from a link yet. Switch to Grok or Kling, or take the link out.`
         : model.supports.framesOrReferences && start.inputs.some((i) => i.role === 'start' || i.role === 'end')
           ? `${model.title} takes ${model.supports.endFrame ? 'start and end pictures' : 'a start picture'} or references, not both. A link becomes a reference picture: remove the ${model.supports.endFrame ? 'start and end pictures' : 'start picture'}, or take the link out.`
           : refs + pending.length > pictureCap
@@ -598,6 +614,10 @@ export function Composer({
     picturesShifted(draft) || (draft.enhanced !== null && draft.enhanced.model !== modelKey(draft) && /<IMAGE_\d+>|@(?:Image|Video|Audio) ?\d/.test(draft.prompt))
   const endWithoutStart = hasEnd && !hasStart
   const missingSource = sourceTab && !source
+  // Motion Control needs both, and facing like the picture uses up to 10 s of the video (ENG-834).
+  const motion = !!model?.supports.motionControl
+  const missingMotion = motion && (!hasStart || refsOf('video') === 0)
+  const motionTooLong = model ? motionClipRefusal(model, draft.options, media.referenceVideoSeconds ?? 0) : null
   const canGenerate =
     !!model &&
     draft.prompt.trim().length > 0 &&
@@ -608,6 +628,8 @@ export function Composer({
     !tagsPointAtOldPictures &&
     !endWithoutStart &&
     !missingSource &&
+    !missingMotion &&
+    !motionTooLong &&
     !uploading &&
     (overview?.configured ?? true)
 
@@ -790,7 +812,7 @@ export function Composer({
               ))}
             </div>
           ) : (
-            <div className={ui.label}>{model.kind === 'video' ? 'Start frame & references' : 'Reference pictures'}</div>
+            <div className={ui.label}>{model.kind === 'video' ? (motion ? 'Person & motion video' : 'Start frame & references') : 'Reference pictures'}</div>
           )}
           {tab === 'text' ? (
             <div className={cn('text-[11px]', ui.faint)}>
@@ -803,7 +825,7 @@ export function Composer({
                 <div key={`${i.role}-${i.asset.id}`} className="relative h-[70px] w-[118px]">
                   <MediaPreview asset={i.asset} className="h-full w-full rounded-[10px]" />
                   <span className="absolute bottom-1.5 left-1.5 max-w-[104px] truncate rounded-md bg-[#F6F1E9] px-1.5 py-0.5 text-[10px]" title={i.asset.linkTitle ?? undefined}>
-                    {tokens.get(i.asset.id) ?? (i.role === 'reference' && i.asset.sourceUrl ? `From ${linkSite(i.asset.sourceUrl)}` : roleLabel(i.role))}
+                    {tokens.get(i.asset.id) ?? (i.role === 'reference' && i.asset.sourceUrl ? `From ${linkSite(i.asset.sourceUrl)}` : roleLabel(i.role, model))}
                   </span>
                   <button type="button" aria-label="Remove" onClick={() => removeInput(i.asset.id, i.role)} className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#1A1714] text-[#F6F1E9]">
                     <X className="h-3 w-3" />
@@ -811,14 +833,14 @@ export function Composer({
                 </div>
               ))}
               {model.supports.startFrame && !hasStart && (tab === null ? !(model.supports.framesOrReferences && refs > 0) : tab === 'frames') ? (
-                <AddSlot label="Start picture" onClick={() => setPicker('start')} />
+                <AddSlot label={motion ? 'Person' : 'Start picture'} onClick={() => setPicker('start')} />
               ) : null}
               {/* On tabs the end box shows from the start; Generate waits for a start picture too. */}
               {model.supports.endFrame && !hasEnd && (tab === null ? hasStart : tab === 'frames') ? <AddSlot label="End picture" onClick={() => setPicker('end')} /> : null}
               {sourceTab && !source ? <AddSlot label={tab === 'edit' ? 'Video to edit' : 'Video to extend'} onClick={() => setPicker(tab)} /> : null}
               {referenceRoom && (tab === null ? !(model.supports.framesOrReferences && hasStart) : tab === 'references' || (sourceTab && !!source)) ? (
                 <AddSlot
-                  label={model.kind === 'image' ? 'Picture to edit' : sourceTab ? 'Reference picture' : takesClips ? words.label : 'Reference'}
+                  label={model.kind === 'image' ? 'Picture to edit' : sourceTab ? 'Reference picture' : motion ? 'Motion video' : takesClips ? words.label : 'Reference'}
                   onClick={() => setPicker('reference')}
                 />
               ) : null}
@@ -832,6 +854,12 @@ export function Composer({
             </div>
           ) : null}
           {endWithoutStart ? <div className={cn('text-[11px]', ui.rust)}>Add a start picture too: the video runs from the start picture to the end picture.</div> : null}
+          {motion ? (
+            <div className={cn('text-[11px]', motionTooLong ? ui.rust : ui.faint)}>
+              {motionTooLong ??
+                `The person in the picture copies every move of the video (${clipRange(model)?.min}–${clipRange(model)?.max} s; up to ${model.supports.motionControl?.maxSecondsFacingPicture} s facing like the picture). The result is as long as the video. Say what they wear and where it happens.`}
+            </div>
+          ) : null}
           {tab === 'references' && clipRules ? (
             <div className={cn('text-[11px]', ui.faint)}>
               {model.id === KLING_30.id ? 'References use Kling O3: up' : 'Up'} to {model.supports.references} pictures, or one {clipRules.clipSeconds.min}–{clipRules.clipSeconds.max} s video clip with up to {clipRules.pictures} pictures.
@@ -850,7 +878,7 @@ export function Composer({
           {picker ? (
             <div className={cn('flex flex-col gap-2 rounded-xl p-3', ui.card)}>
               <div className="flex items-center justify-between">
-                <div className="text-[13px] font-medium">Add {roleLabel(picker).toLowerCase()}</div>
+                <div className="text-[13px] font-medium">Add {roleLabel(picker, model).toLowerCase()}</div>
                 <button type="button" aria-label="Close" onClick={() => setPicker(null)} className={ui.muted}>
                   <X className="h-4 w-4" />
                 </button>
@@ -870,12 +898,12 @@ export function Composer({
                   : picker === 'edit' || picker === 'extend'
                     ? 'Upload a video (MP4, MOV or WebM, up to 30 s)'
                     : picker === 'reference' && clipRoom && !sourceTab
-                      ? `Upload ${words.upload}${roomFor('video') && clipRules ? ` (${clipRules.clipSeconds.min}–${clipRules.clipSeconds.max} s)` : ''}`
+                      ? `Upload ${motion ? 'the motion video' : words.upload}${roomFor('video') && clipRange(model) ? ` (${clipRange(model)?.min}–${motionSecondsLimit(model, draft.options) ?? clipRange(model)?.max} s)` : ''}`
                       : 'Upload a picture (JPEG, PNG, WebP)'}
               </button>
               {pickerAssets.length > 0 ? (
                 <>
-                  <div className={cn(ui.label, 'mt-1')}>{picker === 'edit' || picker === 'extend' ? 'Or pick a recent Studio video' : 'Or pick a recent Studio picture'}</div>
+                  <div className={cn(ui.label, 'mt-1')}>{pickVideos ? 'Or pick a recent Studio video' : 'Or pick a recent Studio picture'}</div>
                   <div className="grid max-h-40 grid-cols-4 gap-2 overflow-y-auto">
                     {pickerAssets.slice(0, 24).map((a) => (
                       <button key={a.id} type="button" onClick={() => addInput(a, picker)} className="aspect-[4/3] overflow-hidden rounded-lg border border-transparent hover:border-[#B8451E]">
@@ -955,7 +983,17 @@ export function Composer({
         <div className={cn('flex items-center justify-between text-xs', ui.muted)}>
           <span>
             Estimated{' '}
-            <strong className={cn('font-semibold', ui.ink)}>{model?.id.startsWith('catalogue:') ? 'at submit' : missingSource ? 'once a video is added' : formatUsd(estimate)}</strong>
+            <strong className={cn('font-semibold', ui.ink)}>
+              {model?.id.startsWith('catalogue:')
+                ? 'at submit'
+                : missingSource
+                  ? 'once a video is added'
+                  : missingMotion
+                    ? 'once both are added'
+                    : motion
+                      ? `about ${formatUsd(estimate)}`
+                      : formatUsd(estimate)}
+            </strong>
             {model?.id === 'seedance-2.5' ? ' list price' : ''}
           </span>
           <span className={beyondBalance || lineFull || mineAtCap ? 'text-[#A8721B]' : undefined}>
@@ -981,7 +1019,9 @@ function AddSlot({ label, onClick }: { label: string; onClick: () => void }) {
   )
 }
 
-function roleLabel(role: StudioInputRole): string {
+function roleLabel(role: StudioInputRole, model?: StudioModel | null): string {
+  // Motion Control's two inputs are the person and the motion video (ENG-834).
+  if (model?.supports.motionControl && (role === 'start' || role === 'reference')) return role === 'start' ? 'Person' : 'Motion video'
   return role === 'start' ? 'Start frame' : role === 'end' ? 'End frame' : role === 'edit' ? 'Video to edit' : role === 'extend' ? 'Video to extend' : 'Reference'
 }
 

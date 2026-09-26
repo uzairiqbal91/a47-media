@@ -3,7 +3,7 @@
  * of tab or model: only what the new choice can take, never a clip on a picture-only model.
  */
 import { describe, expect, it } from 'vitest'
-import { GROK_IMAGINE_20, GROK_VIDEO_15, KLING_30, SEEDANCE_25 } from '@/lib/studio/models'
+import { GROK_IMAGINE_20, GROK_VIDEO_15, KLING_30, KLING_30_MOTION, SEEDANCE_25 } from '@/lib/studio/models'
 import type { StudioAssetKind, StudioAssetView } from '@/lib/studio/types'
 import { compatibleInputs, hasInputTabs, inputTab, referenceWords, sendableInputs, type ComposerDraft, type DraftInput } from '../Composer'
 
@@ -106,5 +106,14 @@ describe('Grok Imagine Video in the composer (ENG-834)', () => {
     expect(referenceWords(['image', 'audio'])).toEqual({ label: 'Picture or sound', upload: 'a picture or a sound clip' })
     expect(referenceWords(['audio']).label).toBe('Sound clip')
     expect(referenceWords(['image']).label).toBe('Reference picture')
+  })
+})
+
+describe('Motion Control in the composer (ENG-834)', () => {
+  it('keeps the person and one 3–30 s video, never a reference picture or a second video', () => {
+    const long = { asset: { ...asset('long', 'video'), durationSeconds: 45 }, role: 'reference' as const }
+    const held = [input('p', 'image', 'start'), input('pic', 'image', 'reference'), input('v1', 'video', 'reference'), input('v2', 'video', 'reference'), long]
+    expect(hasInputTabs(KLING_30_MOTION)).toBe(false)
+    expect(compatibleInputs(held, KLING_30_MOTION, null).map((i) => i.asset.id)).toEqual(['p', 'v1'])
   })
 })

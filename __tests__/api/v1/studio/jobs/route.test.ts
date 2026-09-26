@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createServiceClient } from '@/lib/supabase/server'
 import { GET as getStatus } from '@/app/api/v1/studio/jobs/[id]/route'
 import { GET as getEstimate } from '@/app/api/v1/studio/jobs/[id]/estimate/route'
@@ -65,6 +65,11 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
+
+
+// The Kling prices asserted here are Higgsfield's until 1 October 2026 (klingPerSecond).
+beforeAll(() => vi.setSystemTime(new Date('2026-09-26T12:00:00Z')))
+afterAll(() => vi.useRealTimers())
 
 describe('GET /api/v1/studio/jobs/:id', () => {
   it('returns 401 when Bearer is missing, wrong, or only a cookie is sent', async () => {

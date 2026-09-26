@@ -62,7 +62,8 @@ function modelGuide(model: StudioModel, hasStart: boolean): string {
     case 'seedance':
       return buildSeedanceEnhanceSystemPrompt('2.5', { i2v: hasStart })
     case 'kling':
-      return buildKlingEnhanceSystemPrompt('kling-3-0', model.promptMaxChars)
+      // Motion Control has its own contract: wardrobe and scene only, never the movement (ENG-834).
+      return buildKlingEnhanceSystemPrompt(model.supports.motionControl ? 'kling-3-0-motion' : 'kling-3-0', model.promptMaxChars)
     case 'grok':
       return `You write prompts for ${model.title}.\n\n<grok_guide>\n${loadGrokGuide()}\n</grok_guide>`
     default:
@@ -148,7 +149,10 @@ export function pictureLabels(model: StudioModel, inputs: readonly EnhanceInput[
   let pictureNo = 0
   const refs = inputs.filter((i) => i.role === 'reference')
   const tokens = model.guide === 'seedance' ? seedanceReferenceTokens(refs.map((i) => i.kind ?? 'image')) : []
+  const motion = !!model.supports.motionControl
   return inputs.map((input) => {
+    if (motion && input.role === 'start') return `Picture ${++pictureNo} — THE PERSON (they take on every move of the motion video)${linkNote(input)}:`
+    if (motion && input.kind === 'video') return `THE MOTION VIDEO — its first frame (a ${seconds(input)}clip); the person copies its movement:`
     if (input.role === 'start') return `Picture ${++pictureNo} — START FRAME (the video opens on exactly this)${linkNote(input)}:`
     if (input.role === 'end') return `Picture ${++pictureNo} — END FRAME (the video ends on exactly this)${linkNote(input)}:`
     if (isSourceRole(input.role)) {
@@ -201,10 +205,23 @@ export function buildEnhanceSystemPrompt(model: StudioModel, options: StudioOpti
       `This EXTENDS @Video 1${shown}. Begin with "Extend @Video 1" and describe what happens next, continuing its look, people and motion with no jump. The shape is the video’s own: never state one.`,
     )
   }
-  if (hasStart && hasEnd) pictureRules.push('Start and end frames are attached: describe how the scene moves from the first to the last, not the frames themselves.')
+  const motion = !!model.supports.motionControl
+  if (motion) {
+    // ENG-834: the video owns the movement; the words own the look and the place.
+    pictureRules.push(
+      'The person in the picture takes on every movement, expression and the timing of the motion video. Never describe the movement. Describe what the person wears and looks like, where it happens, and anything added to the scene, in one or two sentences.',
+      options.character_orientation === 'image'
+        ? 'The person keeps the picture’s pose and direction: simple camera words (zoom in or out, camera up or down, still) are allowed.'
+        : 'The camera follows the motion video: write no camera words.',
+      options.keep_original_sound === 'no'
+        ? 'The video is silent: write no dialogue, music or sound effects.'
+        : 'The motion video’s own sound is kept: write no dialogue, music or sound effects.',
+      'Call the picture "the person" and the video "the motion video", never tags.',
+    )
+  } else if (hasStart && hasEnd) pictureRules.push('Start and end frames are attached: describe how the scene moves from the first to the last, not the frames themselves.')
   else if (hasStart) pictureRules.push('A start frame is attached: describe the MOTION and what changes from it, not what it already shows.')
-  if (hasStart || hasEnd) pictureRules.push('Frames are sent to the model separately: do not name them in the prompt with tags like @Image 1.')
-  if (referenceVideo) {
+  if (!motion && (hasStart || hasEnd)) pictureRules.push('Frames are sent to the model separately: do not name them in the prompt with tags like @Image 1.')
+  if (referenceVideo && !motion) {
     // Kling O3 (ENG-833): the clip is continued, preceded, or its camera move or action reused.
     const shownVideo = referenceVideo.url ? 'you see its first frame; the model sees all of it' : 'it is not shown to you: work from the idea'
     pictureRules.push(
@@ -247,7 +264,8 @@ export function buildEnhanceSystemPrompt(model: StudioModel, options: StudioOpti
     '- Keep the person’s subject, setting and intent. Add detail; never swap the idea.',
     '- Do not add named real people, brands, logos or on-screen text the person did not ask for.',
     '- Settings are chosen in the interface. Never write them as text: no aspect ratios, no durations in seconds as a spec, no resolutions or quality words like "4K", "HD", "8k".',
-    ...(model.kind === 'video' ? CAMERA_RULES.map((line) => `- ${line}`) : []),
+    // Motion Control's camera is the video's (or the few moves its rule allows).
+    ...(model.kind === 'video' && !motion ? CAMERA_RULES.map((line) => `- ${line}`) : []),
     ...settingsGuidance(model, options, inputs).map((line) => `- ${line}`),
     ...pictureRules.map((line) => `- ${line}`),
     '- When it is unclear which picture is which, make the most sensible guess and say so in the note. Never stop to ask.',

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   GROK_IMAGINE_20,
   KLING_30,
@@ -15,9 +15,18 @@ import {
   withTaskOpening,
   GROK_VIDEO_15,
   FEATURED_MODELS,
+  KLING_30_MOTION,
+  motionSecondsLimit,
+  motionClipRefusal,
+  klingPerSecond,
 } from '../models'
 
 const noInputs = { startUrl: null, endUrl: null, referenceUrls: [], referenceVideoUrls: [], referenceAudioUrls: [], sourceUrl: null, sourceTask: null }
+
+
+// The Kling prices below are Higgsfield's until 1 October 2026 (klingPerSecond).
+beforeAll(() => vi.setSystemTime(new Date('2026-09-26T12:00:00Z')))
+afterAll(() => vi.useRealTimers())
 
 describe('normalizeOptions', () => {
   it('fills defaults and drops unknown keys', () => {
@@ -258,5 +267,78 @@ describe('Grok Imagine Video (ENG-834)', () => {
     expect([SEEDANCE_25, KLING_30, GROK_VIDEO_15].every((m) => m.supports.startFrameSetsShape)).toBe(true)
     expect(shapeFollowsStartFrame(GROK_VIDEO_15, [{ role: 'start' }])).toBe(true)
     expect(shapeFollowsStartFrame(GROK_VIDEO_15, [{ role: 'reference' }])).toBe(false)
+  })
+})
+
+describe('Kling Motion Control (ENG-834)', () => {
+  const none = { startUrl: null, endUrl: null, referenceUrls: [], referenceVideoUrls: [], referenceAudioUrls: [], sourceUrl: null, sourceTask: null }
+  const both = { ...none, startUrl: 'https://x/person.jpg', referenceVideoUrls: ['https://x/moves.mp4'] }
+  const opts = defaultOptions(KLING_30_MOTION)
+
+  it('sends the person and the motion video, with no length (the video sets it)', () => {
+    const r = buildSubmission(KLING_30_MOTION, 'in a red dress on a rooftop', opts, both)
+    expect(r.submission).toEqual({
+      endpoint: 'kling-video/v3/motion-control/std',
+      body: { prompt: 'in a red dress on a rooftop', image_url: 'https://x/person.jpg', video_url: 'https://x/moves.mp4', character_orientation: 'video', keep_original_sound: 'yes' },
+    })
+    const pro = buildSubmission(KLING_30_MOTION, 'x', { ...opts, pro: true, character_orientation: 'image', keep_original_sound: 'no' }, both)
+    expect(pro.submission?.endpoint).toBe('kling-video/v3/motion-control/pro')
+    expect(pro.submission?.body).toMatchObject({ character_orientation: 'image', keep_original_sound: 'no' })
+  })
+
+  it('refuses a job missing the person or the video, before anything is sent', () => {
+    const error = 'Kling Motion Control needs a picture of the person and a video of the movement.'
+    expect(buildSubmission(KLING_30_MOTION, 'x', opts, none)).toEqual({ submission: null, error })
+    expect(buildSubmission(KLING_30_MOTION, 'x', opts, { ...none, startUrl: 'https://x/p.jpg' })).toEqual({ submission: null, error })
+    expect(buildSubmission(KLING_30_MOTION, 'x', opts, { ...none, referenceVideoUrls: ['https://x/m.mp4'] })).toEqual({ submission: null, error })
+  })
+
+  it('takes up to 30 s of video, or 10 s facing like the picture, and says so plainly', () => {
+    expect(motionSecondsLimit(KLING_30_MOTION, opts)).toBe(30)
+    expect(motionSecondsLimit(KLING_30_MOTION, { ...opts, character_orientation: 'image' })).toBe(10)
+    expect(motionSecondsLimit(KLING_30, defaultOptions(KLING_30))).toBeNull()
+    const facing = { ...opts, character_orientation: 'image' }
+    expect(motionClipRefusal(KLING_30_MOTION, facing, 10.04)).toBeNull()
+    expect(motionClipRefusal(KLING_30_MOTION, facing, 10.3)).toBe('Facing like the picture, Kling Motion Control takes up to 10 s of video, and this one is 10.3 s. Pick “Like the video”, or a shorter clip.')
+    expect(motionClipRefusal(KLING_30_MOTION, opts, 20)).toBeNull()
+    expect(motionClipRefusal(KLING_30, facing, 20)).toBeNull()
+  })
+
+  it('refuses anything beyond the person and the motion video, never dropping it', () => {
+    const error = 'Kling Motion Control takes the person’s picture and the motion video only.'
+    expect(buildSubmission(KLING_30_MOTION, 'x', opts, { ...both, referenceUrls: ['https://x/p2.jpg'] })).toEqual({ submission: null, error })
+    expect(buildSubmission(KLING_30_MOTION, 'x', opts, { ...both, endUrl: 'https://x/e.jpg' })).toEqual({ submission: null, error })
+  })
+
+  it('shows a working price from the video’s length at Kling 3.0’s rate, since Higgsfield gives none ahead', () => {
+    const inputs = [{ assetId: 'p', role: 'start' as const }, { assetId: 'v', role: 'reference' as const }]
+    // A 5 s video measures 5.04 s: that is 5 seconds, not 6.
+    expect(previewUsd(KLING_30_MOTION, opts, inputs, { referenceVideos: 1, referenceVideoSeconds: 5.04 })).toBe(0.35)
+    expect(previewUsd(KLING_30_MOTION, opts, inputs, { referenceVideos: 1, referenceVideoSeconds: 5.6 })).toBe(0.42)
+    expect(previewUsd(KLING_30_MOTION, opts, inputs, { referenceVideos: 1, referenceVideoSeconds: 5 })).toBe(0.35)
+    expect(previewUsd(KLING_30_MOTION, { ...opts, pro: true }, inputs, { referenceVideos: 1, referenceVideoSeconds: 5 })).toBe(0.46)
+    expect(previewUsd(KLING_30_MOTION, opts, inputs, { referenceVideos: 1, referenceVideoSeconds: 20 })).toBe(1.39)
+    expect(previewUsd(KLING_30_MOTION, opts, [], {})).toBe(0)
+  })
+
+  it('is listed after the first video model', () => {
+    expect(FEATURED_MODELS.find((m) => m.kind === 'video')).toBe(SEEDANCE_25)
+    expect(FEATURED_MODELS).toContain(KLING_30_MOTION)
+  })
+})
+
+describe('Kling prices after the discount (1 October 2026)', () => {
+  it('switches to Higgsfield’s standard rates, which Motion Control’s recorded price relies on', () => {
+    const before = Date.UTC(2026, 8, 30, 23, 59)
+    const after = Date.UTC(2026, 9, 1, 0, 1)
+    expect(klingPerSecond(0.0693, before)).toBe(0.0693)
+    expect(klingPerSecond(0.0693, after)).toBeCloseTo(0.126, 6)
+    expect(klingPerSecond(0.0924, after)).toBeCloseTo(0.168, 6)
+    expect(klingPerSecond(0.0462, after)).toBeCloseTo(0.084, 6)
+    vi.setSystemTime(new Date(after))
+    const inputs = [{ assetId: 'p', role: 'start' as const }, { assetId: 'v', role: 'reference' as const }]
+    expect(previewUsd(KLING_30_MOTION, defaultOptions(KLING_30_MOTION), inputs, { referenceVideos: 1, referenceVideoSeconds: 5 })).toBe(0.63)
+    expect(previewUsd(KLING_30, defaultOptions(KLING_30), [])).toBe(0.63)
+    vi.setSystemTime(new Date('2026-09-26T12:00:00Z'))
   })
 })

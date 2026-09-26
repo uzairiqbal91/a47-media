@@ -2,7 +2,7 @@
  * ENG-829 — one Generate press is one paid job. A press no job confirmed yet is sent again with the
  * same id, and the route hands back the job it already made instead of queueing a second.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
 const mocks = vi.hoisted(() => ({
@@ -74,6 +74,11 @@ async function press(rows: Row[], opts: { lostAfterCommit?: boolean } = {}) {
   const res = await POST(post({ clientRequestId: PRESS }))
   return { res, body: await res.json(), inserts: fake.inserts }
 }
+
+
+// The Kling prices asserted here are Higgsfield's until 1 October 2026 (klingPerSecond).
+beforeAll(() => vi.setSystemTime(new Date('2026-09-26T12:00:00Z')))
+afterAll(() => vi.useRealTimers())
 
 describe('POST /api/studio/jobs', () => {
   beforeEach(() => {
@@ -182,6 +187,46 @@ describe('POST /api/studio/jobs', () => {
       expect(res.status).toBe(400)
       expect((await res.json()).error).toMatch(/characters over/)
       expect(fake.inserts).toEqual([])
+    })
+  })
+
+  describe('Motion Control (ENG-834)', () => {
+    const PERSON = '12121212-1212-1212-1212-121212121212'
+    const MOVES = '34343434-3434-3434-3434-343434343434'
+    const rows = (seconds: number) => [
+      { id: PERSON, kind: 'image', source: 'upload', provider_url: null, link_meta: null, duration_seconds: null, width: 800, height: 1200 },
+      { id: MOVES, kind: 'video', source: 'upload', provider_url: null, link_meta: null, duration_seconds: seconds, width: 720, height: 1280 },
+    ]
+    const both = [{ assetId: PERSON, role: 'start' }, { assetId: MOVES, role: 'reference' }]
+
+    async function press(options: Record<string, unknown>, inputs: unknown, seconds = 5) {
+      const fake = fakeService([], { assets: rows(seconds) })
+      mocks.requireStudioStaff.mockResolvedValue({ actor: { user: { id: 'u1' }, service: fake.service }, error: null })
+      const { POST } = await import('../route')
+      const res = await POST(post({ modelId: 'kling-3.0-motion', options, prompt: 'in a red dress on a rooftop', inputs, clientRequestId: PRESS }))
+      return { res, body: await res.json(), inserts: fake.inserts }
+    }
+
+    it('refuses a job without the person and the video, even with nothing attached', async () => {
+      const { res, body, inserts } = await press({}, [])
+      expect(res.status).toBe(400)
+      expect(body.error).toBe('Add a picture of the person and a video of the movement.')
+      expect(inserts).toEqual([])
+      // Also when the request carries no inputs at all.
+      const none = await press({}, undefined)
+      expect(none.res.status).toBe(400)
+      expect(none.inserts).toEqual([])
+    })
+
+    it('refuses more than 10 s of video facing like the picture, and queues it facing like the video', async () => {
+      const facing = await press({ character_orientation: 'image' }, both, 20)
+      expect(facing.res.status).toBe(400)
+      expect(facing.body.error).toMatch(/Facing like the picture, Kling Motion Control takes up to 10 s of video, and this one is 20\.0 s/)
+      expect(facing.inserts).toEqual([])
+      const ok = await press({ character_orientation: 'video' }, both, 20)
+      expect(ok.res.status).toBe(201)
+      // A working figure: 20 s at Kling 3.0's standard rate with sound.
+      expect(ok.inserts[0]).toMatchObject({ model_id: 'kling-3.0-motion', cost_estimate_usd: 1.39 })
     })
   })
 })

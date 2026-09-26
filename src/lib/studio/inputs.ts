@@ -5,7 +5,7 @@
  */
 
 import { extractLinks, linkSite } from './links'
-import { catalogueModel, clipFitsModel, findFeaturedModel, referenceLimit, referenceVideoSecondsOf, sourceTask, type SourceClip, type StudioMedia, type StudioModel } from './models'
+import { catalogueModel, clipFitsModel, clipRange, findFeaturedModel, referenceLimit, referenceVideoSecondsOf, sourceTask, type SourceClip, type StudioMedia, type StudioModel } from './models'
 import { CLIP_MAX_SECONDS } from './clips'
 import { isSourceRole, parseInputRole, type StudioAssetKind, type StudioInput, type StudioKind } from './types'
 
@@ -71,14 +71,24 @@ export function parseStudioInputs(raw: unknown, model: StudioModel): { inputs: S
   return { inputs, error: null }
 }
 
+/**
+ * What Generate needs before it can send, beyond what fits (ENG-834): Motion Control needs the person
+ * and the motion video. Enhance does not: it can write the look and the place from words alone.
+ */
+export function missingInputs(model: StudioModel, inputs: readonly StudioInput[]): string | null {
+  if (!model.supports.motionControl) return null
+  const has = (role: StudioInput['role']) => inputs.filter((i) => i.role === role).length === 1
+  return has('start') && has('reference') ? null : 'Add a picture of the person and a video of the movement.'
+}
+
 /** A model's reference limits in words: "9 pictures, 3 video clips and 3 sound clips". */
 function referenceSummary(model: StudioModel): string {
   const parts = [
-    `${model.supports.references} ${model.supports.references === 1 ? 'picture' : 'pictures'}`,
+    ...(model.supports.references ? [`${model.supports.references} ${model.supports.references === 1 ? 'picture' : 'pictures'}`] : []),
     ...(model.supports.videoReferences ? [`${model.supports.videoReferences} video ${model.supports.videoReferences === 1 ? 'clip' : 'clips'}`] : []),
     ...(model.supports.audioReferences ? [`${model.supports.audioReferences} sound ${model.supports.audioReferences === 1 ? 'clip' : 'clips'}`] : []),
   ]
-  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : `${parts[0].replace('pictures', 'reference pictures')}`
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : `${(parts[0] ?? 'no references').replace('pictures', 'reference pictures')}`
 }
 
 /** What the routes know about each attached asset, from its row. */
@@ -131,7 +141,7 @@ export function checkInputAssets(inputs: readonly StudioInput[], model: StudioMo
       // A clip is priced and capped by its measured length: one without it is not sent on a guess.
       if (asset.durationSeconds === null) return 'One of the clips has no measured length. Remove it and add it again.'
       seconds[asset.kind] += asset.durationSeconds
-      const clip = model.supports.videoReferenceRules?.clipSeconds
+      const clip = clipRange(model)
       if (asset.kind === 'video' && clip && !clipFitsModel(model, asset.durationSeconds)) {
         return `That video clip is ${asset.durationSeconds.toFixed(1)} s. ${model.title} takes a clip of ${clip.min}–${clip.max} s.`
       }

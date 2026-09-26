@@ -96,11 +96,18 @@ export function StudioShell({ viewerId, isAdmin }: { viewerId: string; isAdmin: 
         })
         return
       }
+      // The model the picture lands on: the draft's own video model, or the first that takes a start picture.
+      const startModel = (base: ComposerDraft) => {
+        const videoModel = featured.find((m) => m.kind === 'video' && m.supports.startFrame) ?? featured.find((m) => m.kind === 'video')
+        return base.mode === 'video' && !base.catalogue ? findFeaturedModel(base.modelId) ?? videoModel : videoModel
+      }
+      const onMotion = !!startModel(draftRef.current ?? emptyDraft(featured))?.supports.motionControl
       setDraft((d) => {
         const base = d ?? emptyDraft(featured)
-        const videoModel = featured.find((m) => m.kind === 'video' && m.supports.startFrame) ?? featured.find((m) => m.kind === 'video')
-        const model = base.mode === 'video' && !base.catalogue ? findFeaturedModel(base.modelId) ?? videoModel : videoModel
+        const model = startModel(base)
         if (!model) return base
+        // On Motion Control the picture is the person, and the motion video stays (ENG-834).
+        const motion = !!model.supports.motionControl
         return {
           ...base,
           mode: 'video',
@@ -110,11 +117,14 @@ export function StudioShell({ viewerId, isAdmin }: { viewerId: string; isAdmin: 
           catalogue: null,
           options: { ...defaultOptions(model), ...base.options },
           // A start frame keeps an end frame, and nothing else (not a video loaded to edit).
-          inputs: [...base.inputs.filter((i) => i.role === 'end'), { asset, role: 'start' }],
+          inputs: [
+            ...base.inputs.filter((i) => i.role === 'end' || (motion && i.role === 'reference' && i.asset.kind === 'video')),
+            { asset, role: 'start' },
+          ],
         }
       })
       setView('create')
-      toast('Start frame set. Describe the motion, then Generate.')
+      toast(onMotion ? 'Person set. Add the video of the movement if it isn’t there, then Generate.' : 'Start frame set. Describe the motion, then Generate.')
     },
     [featured, setView],
   )

@@ -16,6 +16,7 @@ import {
   SEEDANCE_25,
   GROK_VIDEO_15,
   defaultOptions,
+  KLING_30_MOTION,
 } from '../models'
 
 describe('buildEnhanceSystemPrompt', () => {
@@ -303,5 +304,33 @@ describe('Grok Imagine Video Enhance (ENG-834)', () => {
 
   it('writes for the start picture’s own shape', () => {
     expect(settingsGuidance(GROK_VIDEO_15, { aspect_ratio: '9:16', duration: 5 }, [{ role: 'start' }])[0]).toMatch(/takes the start picture’s own shape/)
+  })
+})
+
+describe('Motion Control Enhance (ENG-834)', () => {
+  const inputs = [
+    { role: 'start' as const, kind: 'image' as const, url: 'p' },
+    { role: 'reference' as const, kind: 'video' as const, durationSeconds: 5, url: 'frame' },
+  ]
+
+  it('names the person and the motion video, not a start frame or an O3 reference', () => {
+    const labels = pictureLabels(KLING_30_MOTION, inputs)
+    expect(labels[0]).toBe('Picture 1 — THE PERSON (they take on every move of the motion video):')
+    expect(labels[1]).toBe('THE MOTION VIDEO — its first frame (a 5 s clip); the person copies its movement:')
+  })
+
+  it('writes wardrobe and scene only, with camera words only facing like the picture', () => {
+    const system = buildEnhanceSystemPrompt(KLING_30_MOTION, defaultOptions(KLING_30_MOTION), inputs)
+    expect(system).toContain('Kling Motion Control')
+    expect(system).toContain('Never describe the movement')
+    expect(system).toContain('The camera follows the motion video: write no camera words.')
+    expect(system).toContain('The motion video’s own sound is kept')
+    // Not the rules for other video models.
+    expect(system).not.toContain('Based on the reference video')
+    expect(system).not.toContain('A start frame is attached')
+    expect(system).not.toContain('Several camera moves run one after another')
+    const facing = buildEnhanceSystemPrompt(KLING_30_MOTION, { ...defaultOptions(KLING_30_MOTION), character_orientation: 'image', keep_original_sound: 'no' }, inputs)
+    expect(facing).toContain('simple camera words (zoom in or out, camera up or down, still) are allowed')
+    expect(facing).toContain('The video is silent')
   })
 })

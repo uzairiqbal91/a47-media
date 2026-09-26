@@ -351,11 +351,15 @@ async function drainPass(client: Service, renew: () => Promise<boolean>): Promis
       if (!built.submission) throw new Error(built.error)
 
       let estimate = Number(row.cost_estimate_usd)
-      try {
-        const priced = await estimateGeneration(built.submission.endpoint, built.submission.body)
-        if (priced.usd !== null) estimate = priced.usd
-      } catch (err) {
-        if (err instanceof HiggsfieldError && err.kind === 'validation') throw err
+      // Higgsfield's estimate cannot price Motion Control (HTTP 500 for every body, 2026-09-26): the
+      // row's working figure stands, and no round trip is spent before the paid submit (ENG-834).
+      if (!model.supports.motionControl) {
+        try {
+          const priced = await estimateGeneration(built.submission.endpoint, built.submission.body)
+          if (priced.usd !== null) estimate = priced.usd
+        } catch (err) {
+          if (err instanceof HiggsfieldError && err.kind === 'validation') throw err
+        }
       }
 
       const webhook = callbackUrl(`/api/webhook/higgsfield?job=${row.id}&token=${row.webhook_secret}`)
