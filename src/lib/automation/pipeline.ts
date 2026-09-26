@@ -26,7 +26,7 @@ import {
   buildHeroImagePrompt,
 } from '@/lib/ai'
 import { callOpenRouterWithFinishReason, type OpenRouterCompletion } from '@/lib/ai/openrouter'
-import { CAROUSEL_WRITER_SETTINGS, NO_REASONING, WRITER_TEXT_MODEL } from '@/lib/ai/text-models'
+import { AUDIO_WRITER_SETTINGS, CAROUSEL_WRITER_SETTINGS, NO_REASONING, WRITER_TEXT_MODEL, type TextModelSettings } from '@/lib/ai/text-models'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE_HERO_MODEL } from '@/lib/content/hero-image'
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
@@ -1674,8 +1674,11 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
      * branch, which is a different system prompt and an 8192-token budget the bake-off never
      * measured, and it would have been swapped too. The measurement covers the free-form branch
      * below and nothing else, so that branch is the only one that names a model.
+     *
+     * ENG-848 — the audio branch now names its own ({@link AUDIO_WRITER_SETTINGS}), measured
+     * separately. Still set BY the branch, for the same reason: the other three stay null.
      */
-    let writerModel: string | null = null
+    let writerSettings: TextModelSettings | null = null
     /** The job name on the usage meter. Also set by the branch, for the same reason. */
     let writerTag = 'writer.unbranched'
 
@@ -1689,7 +1692,7 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
       // typical against 36.0s, 30.1s at the tail against 101.6s, and the publish gate's verdict on
       // the drafts. Thinking off because `getFreeformTextMaxTokens` was sized for a model that does
       // none, and a reasoning model spends that budget thinking instead of writing.
-      writerModel = WRITER_TEXT_MODEL
+      writerSettings = { model: WRITER_TEXT_MODEL, reasoning: NO_REASONING }
       writerTag = 'writer.article'
 
       const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
@@ -1764,12 +1767,14 @@ ${JSON.stringify(storyboard, null, 2)}
 ${NO_MODEL_SOURCES_BLOCK_RULE}`,
       })
 
-    // Audio deliberately keeps the shared default: only the text writer was measured.
     } else if (audioPrompt && isAudioFormat) {
       // AUDIO FORMAT: Use format-specific audio prompt
       systemPrompt = audioPrompt
       maxTokens = getAudioFormatMaxTokens(format.spec_name)
       writerTag = 'writer.audio'
+      // ENG-848 — measured on its own: 41 s → 17 s, 8 of 8 valid, at the same token budget. Only
+      // this script step moved; the run's angles and storyboard still plan on the default.
+      writerSettings = { ...AUDIO_WRITER_SETTINGS }
 
       const isMultiArticle = !!(format.spec_details as Record<string, unknown>)?.multi_article
 
@@ -2054,7 +2059,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
       // ENG-571 — both of these are set by the branch that ran, not re-derived here. Five branches
       // share this one object, so anything computed at this line is a guess about which one it is.
       tag: writerTag,
-      ...(writerModel ? { model: writerModel, reasoning: NO_REASONING } : {}),
+      ...(writerSettings ?? {}),
     }
     // ONE injection for all five writer branches above (free-form text, both audio shapes, fixed
     // text, generic), because the gate below judges all five the same way and a copy per branch is

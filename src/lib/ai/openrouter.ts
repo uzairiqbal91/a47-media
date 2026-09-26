@@ -13,8 +13,8 @@ const OPENROUTER_IMAGES_API_URL = 'https://openrouter.ai/api/v1/images'
  * The model a caller gets when it names none.
  *
  * ENG-571 left this on Sonnet 4.5 deliberately. Roughly thirty jobs inherit it, only ten of which
- * were measured, so moving it would swap twenty jobs on no evidence — including the red-line judge's
- * neighbours and the audio writer, both of which the measurement says to keep. A job that has been
+ * were measured, so moving it would swap twenty jobs on no evidence — including the red-line judge
+ * and onboarding, both of which the measurement says to keep. A job that has been
  * measured names its model in `text-models.ts` instead of changing this.
  */
 export const DEFAULT_TEXT_MODEL = 'anthropic/claude-sonnet-4.5'

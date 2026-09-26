@@ -22,6 +22,7 @@ const RUN_ID = 'run-848-model'
 type FormatSpec = { spec_name: string; format: string }
 const CAROUSEL: FormatSpec = { spec_name: 'Carousel 5', format: 'Carousel' }
 const ARTICLE: FormatSpec = { spec_name: 'Blog Post', format: 'text' }
+const AUDIO: FormatSpec = { spec_name: 'Audio Short', format: 'audio' }
 
 function fakeRun(spec: FormatSpec, metadata: Record<string, unknown> = {}) {
   return {
@@ -138,6 +139,8 @@ describe('angles (writer.angles)', () => {
     ['an article', fakeRun(ARTICLE)],
     ['a free-form text piece on a carousel spec (the modality wins)', fakeRun(CAROUSEL, { format_intent: { modality: 'text', description: 'a piece' } })],
     ['a Graphic', fakeRun({ spec_name: 'Graphic', format: 'Carousel' }, { format_intent: { modality: 'image', description: 'a piece' } })],
+    // ENG-848 round 2 moved the audio SCRIPT only; an audio run still plans on the default.
+    ['an audio run', fakeRun(AUDIO)],
   ])('%s keeps the default model and sends no reasoning field', async (_label, run) => {
     fetchMock.mockResolvedValue(reply(ANGLES))
     await generateAnglesForRun(RUN_ID, fakeClient(run))
@@ -164,9 +167,12 @@ describe('storyboard (writer.storyboard)', () => {
     for (const body of bodies) expect(body).toMatchObject({ model: 'openai/gpt-6-sol', reasoning: { effort: 'none' } })
   })
 
-  it('an article keeps the default model and sends no reasoning field', async () => {
+  it.each([
+    ['an article', fakeRun(ARTICLE)],
+    ['an audio run', fakeRun(AUDIO)],
+  ])('%s keeps the default model and sends no reasoning field', async (_label, run) => {
     fetchMock.mockResolvedValue(reply(STORYBOARD))
-    await generateStoryboardForRun(RUN_ID, fakeClient(fakeRun(ARTICLE)))
+    await generateStoryboardForRun(RUN_ID, fakeClient(run))
     const [body] = sentBodies()
     expect(body.model).toBe(DEFAULT_TEXT_MODEL)
     expect(body).not.toHaveProperty('reasoning')
@@ -232,13 +238,14 @@ describe('nothing else moved', () => {
     expect(readers.sort()).toEqual(['lib/ai/text-models.ts', 'lib/automation/pipeline.ts'])
   })
 
-  it('research synthesis still names no model, so it keeps the Sonnet 4.5 default', () => {
+  it('research synthesis takes its OWN setting, not the carousel writer\'s (ENG-848 round 2)', () => {
     const source = readFileSync(join(__dirname, '../../ai/research-topic.ts'), 'utf8')
     const tagAt = source.indexOf("tag: 'research.synthesis'")
     const callAt = source.lastIndexOf('await callOpenRouter(', tagAt)
     expect(tagAt).toBeGreaterThan(-1)
     expect(callAt).toBeGreaterThan(-1)
-    expect(source.slice(callAt, tagAt)).not.toMatch(/\bmodel\s*:/)
-    expect(DEFAULT_TEXT_MODEL).toBe('anthropic/claude-sonnet-4.5')
+    const call = source.slice(callAt, source.indexOf('})', tagAt))
+    expect(call).toContain('...RESEARCH_SYNTHESIS_SETTINGS')
+    expect(call).not.toMatch(/\bmodel\s*:/)
   })
 })

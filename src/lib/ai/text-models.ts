@@ -70,8 +70,8 @@ export const NO_REASONING: OpenRouterReasoning = { effort: 'none' }
  * sources never mention. `claude-opus-5`, judging against its own family, still preferred this model
  * 20–6.
  *
- * ⚠ Audio stays on Sonnet 4.5: only the text writer was measured, and the two share one options
- * object at the call site. Do not widen this without measuring the audio branches.
+ * Audio scripts are NOT this model: they were measured separately (ENG-848) and have their own
+ * {@link AUDIO_WRITER_SETTINGS}, set by the audio branch itself at the shared call site.
  */
 export const WRITER_TEXT_MODEL = 'openai/gpt-5.6-terra'
 
@@ -101,7 +101,82 @@ export const WRITER_TEXT_MODEL = 'openai/gpt-5.6-terra'
  *
  * To revert, set this to `{ model: DEFAULT_TEXT_MODEL }` (Sonnet 4.5, no reasoning field) — one line.
  */
-export const CAROUSEL_WRITER_SETTINGS: { model: string; reasoning?: OpenRouterReasoning } = {
+export const CAROUSEL_WRITER_SETTINGS: TextModelSettings = {
+  model: 'openai/gpt-6-sol',
+  reasoning: NO_REASONING,
+}
+
+/** A job's model plus its thinking switch — the shape every ENG-848 setting below shares. */
+export interface TextModelSettings {
+  model: string
+  reasoning?: OpenRouterReasoning
+}
+
+/*
+ * ── ENG-848 round 2 — three more jobs moved to GPT-6 Sol, thinking off ──
+ *
+ * Measured 26–27 Sept 2026 by replaying real production inputs through production's own functions
+ * (staging code), with only the model changed, then read blind by Andre. Each setting is its own
+ * constant so each can be reverted alone: set it to `{ model: DEFAULT_TEXT_MODEL }` (Sonnet 4.5, no
+ * reasoning field) — one line. Samples are small (3–8 real cases, two runs each); the speed and
+ * grounding gaps are large enough to survive that, the taste calls are not, which is why Andre's
+ * blind review is quoted beside them.
+ */
+
+/**
+ * Research write-up — `research.synthesis` in `src/lib/ai/research-topic.ts`: turning the verified
+ * sources into the reference article every piece is then written from. 6 real stories, two runs:
+ *
+ * | | Sonnet 4.5 | this |
+ * |---|---|---|
+ * | typical | 15.2 s | **8.1 s** |
+ * | passes `checkClaims`, the publish gate | 6 of 12 | **12 of 12** |
+ * | claims the sources do not support | 29 of 287 | **5 of 205** |
+ * | cost per write-up | $0.024 | $0.011 |
+ *
+ * The write-ups are ~25% shorter (3.9k → 2.9k characters): fewer claims, and far fewer invented
+ * ones. That is the trade being made — this is the evidence base for everything downstream.
+ */
+export const RESEARCH_SYNTHESIS_SETTINGS: TextModelSettings = {
+  model: 'openai/gpt-6-sol',
+  reasoning: NO_REASONING,
+}
+
+/**
+ * Audio / podcast scripts — the `writer.audio` branch of `generateContentForRun` in
+ * `src/lib/automation/pipeline.ts` (both its single- and multi-article shapes), and nothing else in
+ * that call: the article writer stays on {@link WRITER_TEXT_MODEL}, and an audio run's angles and
+ * storyboard still plan on Sonnet 4.5 — the bake-off fed both arms production's own stored angles
+ * and storyboard, so only the script step was measured. 4 real Audio Short runs, two runs each:
+ *
+ * | | Sonnet 4.5 | this |
+ * |---|---|---|
+ * | typical | 40.7 s | **16.7 s** |
+ * | valid through production's own gates | 8 of 8 | 8 of 8 |
+ * | cost per script | $0.061 | $0.023 |
+ * | AI judges' preference (Opus / Gemini) | 0 / 2 | **8 / 4** |
+ * | Andre's blind review (won / tied / lost) | | 1 / 1 / 0 |
+ *
+ * Scripts come out ~20% shorter (456 → 368 words median).
+ */
+export const AUDIO_WRITER_SETTINGS: TextModelSettings = {
+  model: 'openai/gpt-6-sol',
+  reasoning: NO_REASONING,
+}
+
+/**
+ * Video planning — `video.storyboard` in `src/lib/agent/video/build-storyboard.ts`, the scene plan
+ * `generate_video` posts for approval. 3 real chat video requests, two runs each:
+ *
+ * | | Sonnet 4.5 | this |
+ * |---|---|---|
+ * | typical | 17.8 s | **9.4 s** |
+ * | valid storyboard JSON | 6 of 6 (one needed a re-roll) | 6 of 6 (none) |
+ * | cost per plan | $0.015 | $0.006 |
+ * | AI judges' preference | 0 | **6 / 5** |
+ * | Andre's blind review | | 1 win, 1 loss |
+ */
+export const VIDEO_STORYBOARD_SETTINGS: TextModelSettings = {
   model: 'openai/gpt-6-sol',
   reasoning: NO_REASONING,
 }
@@ -174,16 +249,27 @@ export const PROMPT_ENHANCER_MODEL = SMALL_JOB_MODEL
  *
  * Recorded here so the next reader does not re-derive them.
  *
- * - **The chat assistant** keeps `anthropic/claude-sonnet-4.5`. It already has the fastest first
- *   word of any candidate (2,844ms), and the model is only 6–11% of a chat turn — the wait is
- *   `research_topic` and `generate_full_pipeline`, not the model. Prompt caching, not a swap, is
- *   what makes it cheaper: ~$144/month with no model change at all.
+ * - **The chat assistant and the morning routine** (`agent.chat`, `agent.automation`, `agent.cron`
+ *   — one loop, `src/lib/agent/execution-profile.ts`) keep `anthropic/claude-sonnet-4.5`. ENG-848
+ *   measured GPT-6 Sol on both: first word 2.8 s → 1.4 s, but on the routine it widened a search its
+ *   brief forbade on 12 of 12 steps and wrote junk into an optional field, and in chat it asked the
+ *   operator a question on 16 of 16 turns. With the question rule fixed it stopped asking and did
+ *   the same thing as the routine — a placeholder `from_library_article_id` and an unrequested
+ *   `widen_search` on every research call. The chat switch is held for Andre's decision.
+ *   (ENG-571's reason still stands too: the model is 6–11% of a chat turn.)
  * - **The red-line judge** keeps Sonnet 4.5. Every stronger reader refuses far more clean client
  *   work: on 40 articles `gpt-5.6-sol` raised false alarms on 95% against Sonnet's 40%. ENG-438
- *   found the same thing at n=130. A better judge refuses more work, not less.
+ *   found the same thing at n=130. A better judge refuses more work, not less. ENG-848 re-ran it
+ *   on GPT-6 Sol: both caught 40 of 40, but Sol raised false alarms on 24 of 40 against Sonnet's 7.
+ *   The lens-coherence judges have no labelled set to test on and stay too.
  * - **The claim check** keeps `anthropic/claude-opus-5`. A calibrated gate whose whole line is
  *   $9.64/month; Sol would have blocked 8 of 10 publishable articles.
- * - **The audio writer** keeps Sonnet 4.5 — unmeasured, see {@link WRITER_TEXT_MODEL}.
+ * - **Onboarding** (master lens, house rules and the rest of `onboarding.*`) keeps Sonnet 4.5:
+ *   GPT-6 Sol was faster but left 19–20 of 21 house rules blank, and the judges preferred Sonnet.
+ * - **The writer's repair passes** (`writer.enforce`, `writer.repair`,
+ *   `writer.requirements-repair`) and every job not named in this file keep the default.
+ * - **Article planning** (`writer.angles` / `writer.storyboard` on non-carousel runs, audio and
+ *   video runs included) keeps Sonnet 4.5 — only carousel planning moved.
  *
  * Rejected outright as general replacements: **Grok 4.6** (77 seconds on a caption against a 20s
  * budget, hand-verified), **GPT-5.6 Sol** (the worst judge tested, and slow), **Qwen 3.8 Flash**

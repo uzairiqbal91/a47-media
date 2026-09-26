@@ -6,7 +6,7 @@ import {
   sanitizeForPrompt,
   GROK_SEARCH_MODEL,
 } from '@/lib/ai'
-import { SMALL_JOB_MODEL } from '@/lib/ai/text-models'
+import { RESEARCH_SYNTHESIS_SETTINGS, SMALL_JOB_MODEL } from '@/lib/ai/text-models'
 import type { XThreadCache } from '@/lib/ai/x-post'
 import type { CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 import { topicResearchSystemPrompt, topicSynthesisPrompt } from '@/lib/ai/search-prompts'
@@ -2246,6 +2246,8 @@ export async function researchTopicToArticle(params: {
     // under it. Deeper deadline-threading into verifySources is a separate follow-up.
     timeout: 40_000,
     tag: 'research.synthesis',
+    // ENG-848 — GPT-6 Sol, thinking off: half the time and far fewer unsupported claims.
+    ...RESEARCH_SYNTHESIS_SETTINGS,
   })
 
   if (!synthesizedArticle || synthesizedArticle.length < 100) {
