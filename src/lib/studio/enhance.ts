@@ -164,8 +164,6 @@ export function pictureLabels(model: StudioModel, inputs: readonly EnhanceInput[
     }
     // Shown by its frame, or named in the rules when it cannot be shown.
     if (input.kind === 'video') return `THE REFERENCE VIDEO — the first frame of a ${seconds(input)}clip; call it "the reference video", not a picture:`
-    // Never shown (ENG-834): the rules name it.
-    if (input.kind === 'audio') return `THE SOUND — a ${seconds(input)}sound clip; call it "the sound"`
     const label = `Picture ${++pictureNo} — REFERENCE ${refIndex + 1}${pictureTag(model, refIndex)}${linkNote(input)}:`
     refIndex += 1
     return label
@@ -187,7 +185,6 @@ export function buildEnhanceSystemPrompt(model: StudioModel, options: StudioOpti
   const refs = inputs.filter((i) => i.role === 'reference').length
   const pictureRefs = inputs.filter((i) => i.role === 'reference' && (i.kind ?? 'image') === 'image').length
   const referenceVideo = model.guide === 'seedance' ? undefined : inputs.find((i) => i.role === 'reference' && i.kind === 'video')
-  const referenceSound = model.guide === 'seedance' ? undefined : inputs.find((i) => i.role === 'reference' && i.kind === 'audio')
   const task = sourceTask(inputs)
   const medium = model.kind === 'video' ? 'a short video clip' : 'a single still image'
 
@@ -212,12 +209,6 @@ export function buildEnhanceSystemPrompt(model: StudioModel, options: StudioOpti
     const shownVideo = referenceVideo.url ? 'you see its first frame; the model sees all of it' : 'it is not shown to you: work from the idea'
     pictureRules.push(
       `A reference VIDEO is attached (${shownVideo}). From the idea, decide what it gives and say so in the first sentence: the shot to continue ("Based on the reference video, generate the next shot: …"), the shot that comes before it, or the camera movement or action to reuse in a new scene. Call it "the reference video", never a tag.`,
-    )
-  }
-  if (referenceSound) {
-    // ENG-834: a sound clip beside the pictures (Grok video). Its words decide how the video uses it.
-    pictureRules.push(
-      `A sound clip is attached (a ${seconds(referenceSound)}clip, not shown to you). From the idea, say plainly how the video goes with it (moves to its beat, lips follow its voice, it plays under the scene) and call it "the sound", never a tag. Write no other music or voice.`,
     )
   }
   if (model.guide === 'seedance' ? refs > 0 : pictureRefs > 0) {

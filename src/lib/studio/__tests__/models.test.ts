@@ -217,21 +217,26 @@ describe('Grok Imagine Video (ENG-834)', () => {
     expect(FEATURED_MODELS).toContain(GROK_VIDEO_15)
   })
 
-  it('sends text in the chosen shape, a start picture in its own shape, and references with the sound', () => {
+  it('sends text in the chosen shape, a start picture in its own shape, and references in the chosen shape', () => {
     const text = buildSubmission(GROK_VIDEO_15, 'waves', opts, none)
     expect(text.submission).toEqual({ endpoint: 'xai/grok-imagine-video/v1.5/reference-to-video', body: { prompt: 'waves', duration: 5, resolution: '720p', aspect_ratio: '16:9' } })
     const start = buildSubmission(GROK_VIDEO_15, 'waves', opts, { ...none, startUrl: 'https://x/s.jpg' })
     expect(start.submission?.body).toEqual({ prompt: 'waves', duration: 5, resolution: '720p', image_url: 'https://x/s.jpg' })
-    const refs = buildSubmission(GROK_VIDEO_15, 'waves', { ...opts, aspect_ratio: '9:16', resolution: '480p' }, { ...none, referenceUrls: ['https://x/1.jpg'], referenceAudioUrls: ['https://x/a.wav'] })
-    expect(refs.submission?.body).toEqual({ prompt: 'waves', duration: 5, resolution: '480p', aspect_ratio: '9:16', image_urls: ['https://x/1.jpg'], audio_url: 'https://x/a.wav' })
+    const refs = buildSubmission(GROK_VIDEO_15, 'waves', { ...opts, aspect_ratio: '9:16', resolution: '480p' }, { ...none, referenceUrls: ['https://x/1.jpg'] })
+    expect(refs.submission?.body).toEqual({ prompt: 'waves', duration: 5, resolution: '480p', aspect_ratio: '9:16', image_urls: ['https://x/1.jpg'] })
   })
 
   it('refuses what Higgsfield would refuse, rather than trimming a paid job', () => {
     const eight = { ...none, referenceUrls: Array.from({ length: 8 }, (_, i) => `https://x/${i}.jpg`) }
     expect(buildSubmission(GROK_VIDEO_15, 'x', opts, eight)).toEqual({ submission: null, error: 'Grok Imagine Video takes up to 7 reference pictures.' })
-    expect(buildSubmission(GROK_VIDEO_15, 'x', opts, { ...none, startUrl: 'https://x/s.jpg', referenceAudioUrls: ['https://x/a.wav'] })).toEqual({ submission: null, error: 'Grok Imagine Video takes a start picture or references, not both.' })
+    expect(buildSubmission(GROK_VIDEO_15, 'x', opts, { ...none, startUrl: 'https://x/s.jpg', referenceUrls: ['https://x/1.jpg'] })).toEqual({ submission: null, error: 'Grok Imagine Video takes a start picture or references, not both.' })
     expect(buildSubmission(GROK_VIDEO_15, 'x', opts, { ...none, referenceVideoUrls: ['https://x/v.mp4'] })).toEqual({ submission: null, error: 'Grok Imagine Video does not take video clips.' })
-    expect(buildSubmission(GROK_VIDEO_15, 'x', opts, { ...none, referenceAudioUrls: ['https://x/a.wav', 'https://x/b.wav'] }).error).toBe('Grok Imagine Video takes up to 1 sound clip.')
+    // A sound clip failed every staging job (2026-09-26): it is refused, never sent, and never dropped
+    // either, even if the model's limits were raised again.
+    expect(buildSubmission(GROK_VIDEO_15, 'x', opts, { ...none, referenceUrls: ['https://x/1.jpg'], referenceAudioUrls: ['https://x/a.wav'] })).toEqual({ submission: null, error: 'Grok Imagine Video does not take sound clips.' })
+    const oneSound = { ...GROK_VIDEO_15, supports: { ...GROK_VIDEO_15.supports, audioReferences: 1 } }
+    expect(buildSubmission(oneSound, 'x', opts, { ...none, referenceAudioUrls: ['https://x/a.wav'] }).error).toBe('Grok Imagine Video does not take sound clips.')
+    expect(buildSubmission(oneSound, 'x', opts, { ...none, referenceAudioUrls: ['https://x/a.wav', 'https://x/b.wav'] }).error).toBe('Grok Imagine Video takes up to 1 sound clip.')
     // It takes no end picture: one is refused, never dropped.
     expect(buildSubmission(GROK_VIDEO_15, 'x', opts, { ...none, startUrl: 'https://x/s.jpg', endUrl: 'https://x/e.jpg' })).toEqual({ submission: null, error: 'Grok Imagine Video takes no end picture.' })
     expect(normalizeOptions(GROK_VIDEO_15, { resolution: '1080p' }).error).toMatch(/Quality must be one of 480p, 720p/)

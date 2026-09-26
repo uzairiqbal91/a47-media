@@ -6,7 +6,7 @@ import { toast } from 'sonner'
 import { defaultOptions, findFeaturedModel } from '@/lib/studio/models'
 import type { StudioAssetView, StudioJobView } from '@/lib/studio/types'
 import { studioApi, type UnconfirmedPress } from './api'
-import { Composer, emptyDraft, enhancementBasis, type ComposerDraft, type StudioActivity } from './Composer'
+import { Composer, compatibleInputs, emptyDraft, enhancementBasis, hasInputTabs, inputTab, type ComposerDraft, type StudioActivity } from './Composer'
 import { Gallery } from './Gallery'
 import { canEditVideo } from './JobActions'
 import { SettingsDialog } from './SettingsDialog'
@@ -122,6 +122,10 @@ export function StudioShell({ viewerId, isAdmin }: { viewerId: string; isAdmin: 
   const remix = useCallback(
     (job: StudioJobView) => {
       const model = findFeaturedModel(job.modelId)
+      // A job's inputs as the model takes them today: one it no longer takes (Grok video's sound clips,
+      // ENG-834) is left out and named, never kept hidden in the draft.
+      const all = job.inputAssets.map((asset) => ({ asset, role: job.inputs.find((i) => i.assetId === asset.id)?.role ?? 'reference' }))
+      const kept = model ? compatibleInputs(all, model, hasInputTabs(model) ? inputTab({ ...emptyDraft(featured), inputs: all }) : null) : all
       setDraft((d) => {
         const base = d ?? emptyDraft(featured)
         const next: ComposerDraft = {
@@ -136,12 +140,14 @@ export function StudioShell({ viewerId, isAdmin }: { viewerId: string; isAdmin: 
           promptOriginal: job.promptOriginal,
           enhanced: null,
           options: model ? { ...defaultOptions(model), ...job.options } : base.options,
-          inputs: job.inputAssets.map((asset) => ({ asset, role: job.inputs.find((i) => i.assetId === asset.id)?.role ?? 'reference' })),
+          inputs: kept,
         }
         // A remixed rewrite refers to these pictures by position, so removing one must pause Generate.
         return job.promptOriginal ? { ...next, enhanced: { note: '', ...enhancementBasis(next, model) } } : next
       })
       setView('create')
+      const dropped = all.length - kept.length
+      if (dropped > 0) toast(`${dropped === 1 ? 'One attachment was' : `${dropped} attachments were`} left out: ${model?.title ?? 'this model'} can’t use ${dropped === 1 ? 'it' : 'them'} now.`)
     },
     [featured, setView],
   )

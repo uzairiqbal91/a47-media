@@ -139,20 +139,22 @@ export const GROK_IMAGINE_20: StudioModel = {
 }
 
 /**
- * Grok Imagine Video 1.5 (ENG-834): text, one start picture, or up to 7 reference pictures and one
- * sound clip, never a start picture with references (Higgsfield refuses the mix). 1080p is left out:
- * Higgsfield refuses it with references, and 720p keeps one rule for every tab.
+ * Grok Imagine Video 1.5 (ENG-834): text, one start picture, or up to 7 reference pictures, never a
+ * start picture with references (Higgsfield refuses the mix). 1080p is left out: Higgsfield refuses it
+ * with references, and 720p keeps one rule for every tab. No sound clip: on staging (2026-09-26) the
+ * same two pictures and prompt came back fine without one and failed within seconds with one (xAI
+ * lists custom sound as "on request"). Grok makes its own sound either way.
  */
 export const GROK_VIDEO_15: StudioModel = {
   id: 'grok-imagine-video-1.5',
   title: 'Grok Imagine Video',
-  tagline: 'Quick clips from pictures and sound',
+  tagline: 'Quick clips from words or pictures',
   kind: 'video',
   featured: true,
   // Plain words for its pictures: no tag form is confirmed for Grok video on Higgsfield.
   guide: 'generic',
   promptMaxChars: 2000,
-  supports: { startFrame: true, endFrame: false, references: 7, audioReferences: 1, framesOrReferences: true, startFrameSetsShape: true, proTier: false },
+  supports: { startFrame: true, endFrame: false, references: 7, framesOrReferences: true, startFrameSetsShape: true, proTier: false },
   options: {
     aspect_ratio: { type: 'choice', label: 'Shape', choices: ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3'], default: '16:9' },
     duration: { type: 'range', label: 'Length', min: 1, max: 15, step: 1, default: 5, suffix: 's' },
@@ -418,7 +420,7 @@ export function previewUsd(
   }
   if (model.id === GROK_VIDEO_15.id) {
     // Higgsfield's estimate, 2026-09-26: $0.08 a second at 480p, $0.14 at 720p, about a cent a
-    // picture (a start picture or a reference); a sound clip is free.
+    // picture (a start picture or a reference).
     const perSecond = options.resolution === '480p' ? 0.08 : 0.14
     const pictures = (media.referencePictures ?? 0) + (inputs.some((i) => i.role === 'start') ? 1 : 0)
     return Math.round((perSecond * Number(options.duration ?? 5) + 0.01 * pictures) * 100) / 100
@@ -506,21 +508,21 @@ function klingVideoReference(prompt: string, options: StudioOptions, inputs: Res
 
 /**
  * Grok Imagine Video 1.5 (ENG-834): text; a start picture (its shape is the picture's); or reference
- * pictures and a sound clip, in the chosen shape. Anything that does not fit is refused, never trimmed.
+ * pictures, in the chosen shape. Anything that does not fit is refused, never trimmed.
  */
 function grokVideo(model: StudioModel, prompt: string, options: StudioOptions, inputs: ResolvedInputs): { submission: Submission; error: null } | { submission: null; error: string } {
-  const { referenceUrls, referenceAudioUrls, startUrl } = inputs
+  const { referenceUrls, startUrl } = inputs
   if (inputs.endUrl) return { submission: null, error: `${model.title} takes no end picture.` }
+  // Its own refusal, whatever the model's limits say: a sound clip failed every staging job.
+  if (inputs.referenceAudioUrls.length > 0) return { submission: null, error: `${model.title} does not take sound clips.` }
   if (referenceUrls.length > model.supports.references) {
     return { submission: null, error: `${model.title} takes up to ${model.supports.references} reference pictures.` }
   }
-  const references = referenceUrls.length + referenceAudioUrls.length > 0
-  if (references && startUrl) return { submission: null, error: `${model.title} takes a start picture or references, not both.` }
+  if (referenceUrls.length > 0 && startUrl) return { submission: null, error: `${model.title} takes a start picture or references, not both.` }
   const body: Record<string, unknown> = { prompt, duration: Number(options.duration), resolution: String(options.resolution) }
   if (startUrl) body.image_url = startUrl
   else body.aspect_ratio = String(options.aspect_ratio)
   if (referenceUrls.length > 0) body.image_urls = referenceUrls
-  if (referenceAudioUrls.length > 0) body.audio_url = referenceAudioUrls[0]
   return { submission: { endpoint: 'xai/grok-imagine-video/v1.5/reference-to-video', body }, error: null }
 }
 

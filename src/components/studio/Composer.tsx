@@ -217,7 +217,7 @@ const KIND_TYPES: Record<StudioAssetKind, string> = { image: PICTURE_TYPES, vide
 
 /**
  * The References add box in words, from the kinds that still have room (ENG-834): each model takes
- * its own mix (Seedance all three, Kling pictures or one video clip, Grok video pictures and sound).
+ * its own mix (Seedance all three, Kling pictures or one video clip, Grok video pictures only).
  */
 export function referenceWords(kinds: readonly StudioAssetKind[]): { label: string; upload: string } {
   const has = (k: StudioAssetKind) => kinds.includes(k)
@@ -843,10 +843,9 @@ export function Composer({
             <div className={cn('text-[11px]', ui.faint)}>
               Up to {model.supports.references} pictures, {model.supports.videoReferences} video clips and {model.supports.audioReferences} sound clips; up to 30 s of each kind of clip. Name them in your idea as they’re labelled.
             </div>
-          ) : tab === 'references' && takesSound ? (
-            <div className={cn('text-[11px]', ui.faint)}>
-              Up to {model.supports.references} pictures and {model.supports.audioReferences === 1 ? 'a sound clip' : `${model.supports.audioReferences} sound clips`}. Refer to them in words: “the first picture”, “the sound”.
-            </div>
+          ) : tab === 'references' && model.kind === 'video' && model.guide !== 'grok' ? (
+            // Words, as Enhance names them for every guide but Grok's tags.
+            <div className={cn('text-[11px]', ui.faint)}>Up to {model.supports.references} pictures. Refer to them in words: “the first picture”, “the second picture”.</div>
           ) : null}
           {picker ? (
             <div className={cn('flex flex-col gap-2 rounded-xl p-3', ui.card)}>

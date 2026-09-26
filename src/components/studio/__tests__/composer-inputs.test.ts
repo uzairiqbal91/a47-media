@@ -94,10 +94,10 @@ describe('compatibleInputs', () => {
 })
 
 describe('Grok Imagine Video in the composer (ENG-834)', () => {
-  it('has tabs, and keeps pictures and one sound clip on References, never a video clip', () => {
+  it('has tabs, and keeps pictures on References, never a video or sound clip', () => {
     expect(hasInputTabs(GROK_VIDEO_15)).toBe(true)
-    const mixed = [input('i1', 'image', 'reference'), input('v1', 'video', 'reference'), input('a1', 'audio', 'reference'), input('a2', 'audio', 'reference')]
-    expect(compatibleInputs(mixed, GROK_VIDEO_15, 'references').map((i) => i.asset.id)).toEqual(['i1', 'a1'])
+    const mixed = [input('i1', 'image', 'reference'), input('v1', 'video', 'reference'), input('a1', 'audio', 'reference')]
+    expect(compatibleInputs(mixed, GROK_VIDEO_15, 'references').map((i) => i.asset.id)).toEqual(['i1'])
   })
 
   it('words the add box from the kinds with room, for every model’s mix', () => {

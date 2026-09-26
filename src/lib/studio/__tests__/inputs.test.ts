@@ -207,26 +207,29 @@ describe('Grok Imagine Video inputs (ENG-834)', () => {
     [ids[9], { kind: 'video', durationSeconds: 5 }],
   ])
 
-  it('takes up to 7 pictures and one sound clip, and no video clips', () => {
+  it('takes up to 7 pictures, and no video or sound clips (a sound clip failed every staging job)', () => {
     const seven = [0, 1, 2, 3, 4, 5, 6].map(ref)
-    expect(checkInputAssets([...seven, ref(8)], GROK_VIDEO_15, map)).toBeNull()
+    expect(checkInputAssets(seven, GROK_VIDEO_15, map)).toBeNull()
+    expect(checkInputAssets([...seven.slice(0, 2), ref(8)], GROK_VIDEO_15, map)).toBe('Grok Imagine Video does not take sound clips.')
     expect(checkInputAssets([...seven, ref(7)], GROK_VIDEO_15, map)).toBe('Grok Imagine Video takes up to 7 reference pictures.')
     expect(checkInputAssets([ref(9)], GROK_VIDEO_15, map)).toBe('Grok Imagine Video does not take video clips.')
   })
 
   it('says "1 sound clip", never "1 sound clips"', () => {
+    // A model that takes one sound clip (none of the featured ones does today).
+    const oneSound = { ...GROK_VIDEO_15, supports: { ...GROK_VIDEO_15.supports, audioReferences: 1 } }
     const second = new Map(map)
     second.set(ids[7], { kind: 'audio', durationSeconds: 4 })
-    expect(checkInputAssets([ref(8), ref(7)], GROK_VIDEO_15, second)).toBe('Grok Imagine Video takes up to 1 sound clip.')
+    expect(checkInputAssets([ref(8), ref(7)], oneSound, second)).toBe('Grok Imagine Video takes up to 1 sound clip.')
     const nine = Array.from({ length: 9 }, (_, i) => ({ assetId: `${String(i).padStart(8, '0')}-2222-0000-0000-000000000000`, role: 'reference' }))
-    expect(parseStudioInputs(nine, GROK_VIDEO_15).error).toBe('Grok Imagine Video takes up to 7 pictures and 1 sound clip.')
+    expect(parseStudioInputs(nine, oneSound).error).toBe('Grok Imagine Video takes up to 7 pictures and 1 sound clip.')
   })
 
-  it('keeps a start picture and references apart, a sound clip included', () => {
-    expect(parseStudioInputs([START, ref(8)], GROK_VIDEO_15).error).toMatch(/Grok takes either a start picture or references/)
+  it('keeps a start picture and references apart', () => {
+    expect(parseStudioInputs([START, ref(0)], GROK_VIDEO_15).error).toMatch(/Grok takes either a start picture or references/)
   })
 
-  it('counts pictures apart from the sound for the price', () => {
-    expect(jobMedia([ref(0), ref(1), ref(8)], map)).toMatchObject({ referencePictures: 2, referenceVideos: 0 })
+  it('counts its pictures for the price', () => {
+    expect(jobMedia([ref(0), ref(1)], map)).toMatchObject({ referencePictures: 2, referenceVideos: 0 })
   })
 })

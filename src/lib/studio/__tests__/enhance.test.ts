@@ -287,16 +287,15 @@ describe('enhancePrompt', () => {
 })
 
 describe('Grok Imagine Video Enhance (ENG-834)', () => {
-  it('names the sound in words and tells the writer how to use it, with pictures in words too', () => {
+  it('names its pictures in words, never tags', () => {
     const inputs = [
       { role: 'reference' as const, kind: 'image' as const, url: 'p' },
-      { role: 'reference' as const, kind: 'audio' as const, durationSeconds: 6, url: '' },
+      { role: 'reference' as const, kind: 'image' as const, url: 'q' },
     ]
     const labels = pictureLabels(GROK_VIDEO_15, inputs)
     expect(labels[0]).toContain('"the first reference picture"')
-    expect(labels[1]).toBe('THE SOUND — a 6 s sound clip; call it "the sound"')
+    expect(labels[1]).toContain('"the second reference picture"')
     const system = buildEnhanceSystemPrompt(GROK_VIDEO_15, defaultOptions(GROK_VIDEO_15), inputs)
-    expect(system).toContain('A sound clip is attached (a 6 s clip, not shown to you)')
     expect(system).toContain('Reference pictures are attached')
     // Words, not tags: no tag form is confirmed for Grok video.
     expect(labels.join(' ')).not.toMatch(/<IMAGE_\d>|@Image/)
