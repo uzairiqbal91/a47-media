@@ -139,6 +139,12 @@ export interface GenerateGraphicImageOptions {
    */
   describeStyleReferences?: boolean
   /**
+   * ENG-808 — the render's references, already being prepared (`createReferencePrewarm`). A
+   * reference found there is taken rather than fetched, described and face-scanned again; one not
+   * found (or whose early preparation failed) is prepared here exactly as before.
+   */
+  referencePrewarm?: ReferencePrewarm
+  /**
    * ENG-825 — the JOB this picture is for, written as `tag` on every `ai_call_usage` row its rungs
    * record (the GPT and Seedream rungs meter themselves). Recording only.
    */
@@ -180,7 +186,7 @@ const MAX_FALLBACK_RUNG_MS = 45_000
 const MAX_REFERENCE_BYTES = 4_000_000
 
 /** Hard cap on how many references we will fetch. Four is GPT Image 2's practical limit. */
-const MAX_REFERENCES = 4
+export const MAX_REFERENCES = 4
 
 /** Bound on a single reference fetch — these are our own storage URLs, but nothing is unbounded. */
 const REFERENCE_FETCH_TIMEOUT_MS = 15_000
@@ -306,6 +312,99 @@ async function prepareReference(
   }
 }
 
+type PreparedReference = Awaited<ReturnType<typeof prepareReference>>
+
+/** The only thing a label changes about preparation: a style/layout reference is face-masked, and
+ *  described when asked. Every other label (content, logo, none) is prepared the same way. */
+const isStyleLike = (label: string | undefined) => label === 'style' || label === 'layout'
+
+function prewarmKey(url: string, label: string | undefined, describeStyle: boolean): string {
+  const role = isStyleLike(label) ? (describeStyle ? 'style+described' : 'style') : 'plain'
+  return `${role} ${url}`
+}
+
+/** A preparation that fully worked. Anything less is not handed to a consumer that arrives later. */
+function preparedCleanly(prepared: PreparedReference): boolean {
+  return prepared.trace.status === 'loaded'
+    && !prepared.trace.faceScanFailed
+    && !prepared.trace.styleDescriptionFailed
+}
+
+/**
+ * ENG-808 — references prepared AHEAD of the image call that needs them, for one render.
+ *
+ * Measured on prod (26 Sep, 12 decks): the carousel's brand/style references were prepared (fetch,
+ * face scan, describe) only after its photo search had finished (~29 s), on the render's critical
+ * path. Nothing in that preparation depends on the photos, so a render starts it here as soon as it
+ * knows its references, and the image calls later take the work that is already running.
+ *
+ * What it must NOT change, and how:
+ *  - Outputs. A taken preparation is `prepareReference` with the same URL, the same masking role
+ *    and the same describe flag the consumer would have used; only the trace's index and label are
+ *    the consumer's own. The describe and face-scan caches underneath are the same ones as before.
+ *  - Failure semantics. Preparation never throws. A preparation that already FAILED (dropped, or its
+ *    face scan or description failed) when a consumer arrives is not taken: the consumer prepares
+ *    it itself, exactly as it did before this existed — so an early failure is invisible. One still
+ *    running is joined: that is the consumer's single attempt, started earlier.
+ *  - Budgets. A consumer waits on a taken preparation inside its ladder's own deadline, as it waited
+ *    on its own; the prewarm itself spends no render budget and is never awaited by the render.
+ */
+export interface ReferencePrewarm {
+  /** Start preparing these references now (deduplicated; returns immediately, never rejects). */
+  warm(urls: string[], label: 'style' | 'layout', options: { describeStyle: boolean }): void
+  /** The preparation to reuse for this reference, or undefined when the consumer must prepare it. */
+  take(url: string, label: string | undefined, describeStyle: boolean): Promise<PreparedReference> | undefined
+  /** Timing only: how many were warmed, when the first started and when the last one settled. */
+  snapshot(): { references: number; startedAt: number | null; finishedAt: number | null }
+}
+
+export function createReferencePrewarm(): ReferencePrewarm {
+  const entries = new Map<string, { pending: Promise<PreparedReference>; settled?: PreparedReference }>()
+  let warmed = 0
+  let outstanding = 0
+  let startedAt: number | null = null
+  let finishedAt: number | null = null
+  const host = (url: string) => {
+    try { return new URL(url).hostname } catch { return undefined }
+  }
+  return {
+    warm(urls, label, { describeStyle }) {
+      for (const url of urls) {
+        if (!url) continue
+        const key = prewarmKey(url, label, describeStyle)
+        if (entries.has(key)) continue
+        startedAt ??= Date.now()
+        finishedAt = null
+        warmed += 1
+        outstanding += 1
+        const entry: { pending: Promise<PreparedReference>; settled?: PreparedReference } = {
+          pending: prepareReference(url, 0, label, host(url), describeStyle),
+        }
+        entries.set(key, entry)
+        // `prepareReference` never rejects; `finally` keeps the count honest if that ever changed.
+        entry.pending
+          .then((prepared) => { entry.settled = prepared })
+          .catch(() => {})
+          .finally(() => {
+            outstanding -= 1
+            if (outstanding === 0) finishedAt = Date.now()
+          })
+      }
+    },
+    take(url, label, describeStyle) {
+      const key = prewarmKey(url, label, describeStyle)
+      const entry = entries.get(key)
+      if (!entry) return undefined
+      if (entry.settled && !preparedCleanly(entry.settled)) {
+        entries.delete(key)
+        return undefined
+      }
+      return entry.pending
+    },
+    snapshot: () => ({ references: warmed, startedAt, finishedAt }),
+  }
+}
+
 /**
  * Fetch reference images and inline them as base64, downscaling anything over the per-reference cap.
  *
@@ -322,6 +421,7 @@ async function inlineReferences(
   urls: string[],
   labels: string[],
   describeStyle = false,
+  prewarm?: ReferencePrewarm,
 ): Promise<{
   images: Array<{ base64: string; mimeType: string }>
   trace: GraphicImageResult['referenceTrace']
@@ -336,8 +436,14 @@ async function inlineReferences(
     return { index, label: labels[index], host: host(url), status: 'dropped' as const, reason: 'reference_limit' as const }
   })
   const prepared = await Promise.all(
-    urls.slice(0, MAX_REFERENCES).map((url, index) =>
-      prepareReference(url, index, labels[index], host(url), describeStyle)),
+    urls.slice(0, MAX_REFERENCES).map(async (url, index) => {
+      // ENG-808 — the render may already be preparing this reference; its trace is re-stamped with
+      // THIS call's position and label (a style-warmed reference can be this call's layout anchor).
+      const warmed = prewarm?.take(url, labels[index], describeStyle)
+      if (!warmed) return prepareReference(url, index, labels[index], host(url), describeStyle)
+      const reference = await warmed
+      return { ...reference, trace: { ...reference.trace, index, label: labels[index] } }
+    }),
   )
   const out: Array<{ base64: string; mimeType: string }> = []
   const styleDescriptions: string[] = []
@@ -447,7 +553,7 @@ export async function generateGraphicImage(
         inlining = (async () => {
           const referencesStartedAt = Date.now()
           const result = refUrls.length
-            ? await inlineReferences(refUrls, referenceLabels, opts.describeStyleReferences === true)
+            ? await inlineReferences(refUrls, referenceLabels, opts.describeStyleReferences === true, opts.referencePrewarm)
             : { images: [], trace: [], styleDescriptions: [] }
           inlined = result.images
           referenceTrace = result.trace

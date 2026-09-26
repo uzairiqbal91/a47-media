@@ -9,9 +9,20 @@ import { applyPhotoTreatment, measurePhotoTreatment, takesReferenceTint, type Ca
 import { photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
 import { withPhotoAskPictureBoxes } from '@/lib/content/carousel-photo-ask-layout'
 import sharp from 'sharp'
-import { generateGraphicImage, type GraphicModel } from '@/lib/ai/generate-graphic-image'
+import {
+  createReferencePrewarm,
+  generateGraphicImage,
+  MAX_REFERENCES,
+  type GraphicModel,
+  type ReferencePrewarm,
+} from '@/lib/ai/generate-graphic-image'
+import {
+  painterStyleReferenceUrls,
+  referencePrewarmTimings,
+  type CarouselPhotoSearchWindow,
+} from '@/lib/content/carousel-reference-prewarm'
 import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure } from '@/lib/content/generated-figure-check'
-import { CAROUSEL_AI_MAX_CONCURRENCY, carouselContentStagePlan, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
+import { CAROUSEL_AI_MAX_CONCURRENCY, carouselContentStagePlan, type CarouselAiReferenceMode, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
 import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { describeGraphicFailure, pictureFailureReasonCode, pictureFailureRecord } from '@/lib/ai/image-failure-class'
@@ -175,6 +186,20 @@ export interface HtmlCarouselContext {
    * a context that generated nothing (every slide had a real photo, or the export path).
    */
   contentStage?: CarouselContentStageRecord
+  /**
+   * ENG-808 — the render's references, prepared while the photo search ran. The story pictures
+   * already took from it; the whole-slide painter takes from it too. Absent on the export path.
+   */
+  referencePrewarm?: ReferencePrewarm
+  /** ENG-808 — when the photo search (source photos, matcher, web search, fetches) began and ended. */
+  photoSearch?: CarouselPhotoSearchWindow
+  /**
+   * ENG-808 — the brand's style references, signed early for the painter's warm-up. The manifests
+   * are built from these SAME URLs so the painter finds its warmed references. Absent when the
+   * caller did not ask, the style came from an attachment, or the early signing returned nothing —
+   * the manifests then sign them as before.
+   */
+  signedStyleReferenceUrls?: string[]
 }
 
 export interface CarouselContentStageRecord extends CarouselContentStagePlan {
@@ -925,6 +950,8 @@ export async function resolveAiAsset(params: {
   stageDeadlineAt?: number
   /** ENG-808 — told how long the ladder's references took, when it painted. Timing only. */
   onReferencesMs?: (ms: number | null) => void
+  /** ENG-808 — the render's references, already being prepared; handed to the ladder unchanged. */
+  referencePrewarm?: ReferencePrewarm
 }): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>> {
   // ENG-720 — the condition, decided once: the requirement kind says so, or a name was given.
   const names = (params.protectedPersonNames ?? []).filter(Boolean)
@@ -995,6 +1022,7 @@ export async function resolveAiAsset(params: {
         ...(params.model ? { model: params.model } : {}),
         ...(params.fallbackModels?.length ? { fallbackModels: params.fallbackModels } : {}),
         usageTag: CONTENT_PICTURE_USAGE_TAG,
+        ...(params.referencePrewarm ? { referencePrewarm: params.referencePrewarm } : {}),
       })
       producedBy = generated.model
       params.onReferencesMs?.(generated.timings?.referencesMs ?? null)
@@ -1214,6 +1242,12 @@ export async function loadHtmlCarouselContext(
      * whole-slide painter after it still has a window. Absent, the nominal budgets, as before.
      */
     deadlineAt?: number
+    /**
+     * ENG-808 — the whole-slide painter follows this context: warm ITS style references too (in
+     * its reference mode, which decides whether they are described), and hand back the signed URLs
+     * the manifests must use. The template renderer omits it; its story pictures warm regardless.
+     */
+    prewarmPainterReferences?: { referenceMode: CarouselAiReferenceMode }
   } = {},
 ): Promise<HtmlCarouselContext | null> {
   const [{ data: contentOutput }, { data: run }] = await Promise.all([
@@ -1260,6 +1294,32 @@ export async function loadHtmlCarouselContext(
     withImageBranding: true,
     ...(adHocReferences.length > 0 ? { adHocReferences } : {}),
   })
+  const styleReferenceAssetIds: string[] = Array.isArray(brand.visualIdentity?.style_reference_asset_ids)
+    ? brand.visualIdentity.style_reference_asset_ids.filter((id): id is string => typeof id === 'string')
+    : []
+  // ENG-808 — the references are known now, and nothing about preparing them depends on the photos,
+  // so the preparation starts here and runs WHILE the photo search does (prod, 26 Sep: ~29 s of
+  // search, then 3–22 s of story-picture references, then the painter's own). The consumers take
+  // the running work; one that finds a failed preparation prepares its own, as before. A warmed
+  // reference nobody ends up using is accepted (Andre, 26 Sep: cost does not matter here).
+  //
+  // Story pictures: the brand references `resolveAiAsset` hands the ladder, labelled style, not
+  // described — the first four, the most a ladder ever prepares. Only where a story picture could be
+  // drawn at all, the same provider gate `resolveAiAsset` applies.
+  const referencePrewarm = options.assetResolution === 'stored_only' ? undefined : createReferencePrewarm()
+  if (referencePrewarm && (process.env.OPENROUTER_API_KEY || isSeedreamConfigured())) {
+    referencePrewarm.warm(brand.referenceImageUrls.slice(0, MAX_REFERENCES), 'style', { describeStyle: false })
+  }
+  // The painter's style references: an attachment's URLs as they are, else the brand's selected set
+  // signed NOW (the manifests reuse these exact URLs). A failed signing is swallowed here — the
+  // manifests then sign as they always did, at the same point as before.
+  const painterAdHocStyleUrls = adHocStyleReferenceUrls(brand)
+  const earlyPainterStyleUrls: Promise<string[] | undefined> | undefined = referencePrewarm && options.prewarmPainterReferences
+    ? (painterAdHocStyleUrls.length > 0
+        ? Promise.resolve(painterAdHocStyleUrls)
+        : loadSelectedStyleReferenceUrls(styleReferenceAssetIds, serviceClient)
+      ).catch(() => undefined)
+    : undefined
   // ENG-757 — read through `readFormatIntent`, which clamps the client-writable metadata and keeps
   // the field carousel-only; the graphic path reads its shape the same way.
   const formatIntent = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)
@@ -1427,7 +1487,36 @@ export async function loadHtmlCarouselContext(
       asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' },
     }
   })
+  // ENG-808 — the painter's style references, warmed once its routing is knowable: raw mode routes
+  // by slide position/role alone, so the exact set is read off the manifests' own routing.
+  if (referencePrewarm && earlyPainterStyleUrls && options.prewarmPainterReferences) {
+    const { referenceMode } = options.prewarmPainterReferences
+    const draftInput: CarouselRenderInput = {
+      runId,
+      contentOutputId: contentOutput.id,
+      width: CAROUSEL_RENDER_WIDTH,
+      height: CAROUSEL_RENDER_HEIGHT,
+      theme,
+      styleProfile,
+      // Routing input only — the raw routing never reads it. The two real inputs set it below.
+      referenceLed: false,
+      slides: slideDrafts,
+    }
+    void earlyPainterStyleUrls
+      .then((styleUrls) => {
+        if (!styleUrls?.length) return
+        referencePrewarm.warm(
+          painterStyleReferenceUrls({ input: draftInput, styleUrls, mode: referenceMode }),
+          'style',
+          { describeStyle: referenceMode === 'raw' },
+        )
+      })
+      // Warming is an optimisation: a routing error here leaves the painter to prepare its own.
+      .catch(() => {})
+  }
   const primaryImageUrl = text(news.image_scrape_url)
+  // ENG-808 — the photo search starts here: source photos, the matcher, the web search, the fetches.
+  const photoSearchStartedAt = Date.now()
   const resolvedSourceImages = await resolveSourceImageUrls(verifiedSources, storedSlides.length)
   const verifiedRealImageRows: ResolvedSourceImage[] = [
     ...(primaryImageUrl
@@ -1533,11 +1622,7 @@ export async function loadHtmlCarouselContext(
         requestedImages: 0, candidatePages: [],
       },
       adHocStyleReferenceUrls: adHocStyleReferenceUrls(brand),
-      styleReferenceAssetIds: Array.isArray(brand.visualIdentity?.style_reference_asset_ids)
-        ? brand.visualIdentity.style_reference_asset_ids.filter(
-            (id): id is string => typeof id === 'string',
-          )
-        : [],
+      styleReferenceAssetIds,
       subjectRequirements,
       ...(photoPolicy ? { photoPolicy } : {}),
       semanticAssignments: persistedManifest.status === 'present' ? persistedManifest.assignments : [],
@@ -1689,6 +1774,7 @@ export async function loadHtmlCarouselContext(
     if (asset) realAssetsByPosition.set(assignment.slidePosition, asset)
   }))
 
+  const photoSearch: CarouselPhotoSearchWindow = { startedAt: photoSearchStartedAt, endedAt: Date.now() }
   const unresolvedSlides = pictureSlideDrafts.filter((slide) => !realAssetsByPosition.has(slide.position))
   // Explicit models (gpt-image-2 on the layered path, seedream on ai_reference) use the shared
   // carousel fan-out so a 7-slide GPT background run fits the 300s HTTP budget. The omitted auto
@@ -1763,6 +1849,7 @@ export async function loadHtmlCarouselContext(
       budgetMs: stagePlan.perPictureBudgetMs,
       stageDeadlineAt: stagePlan.stageDeadlineAt,
       onReferencesMs: (ms) => { pictureReferencesMs[pictureIndex] = ms },
+      ...(referencePrewarm ? { referencePrewarm } : {}),
     }).finally(() => {
       pictureMs[pictureIndex] = Date.now() - pictureStartedAt
     })
@@ -1807,6 +1894,10 @@ export async function loadHtmlCarouselContext(
     }
   })
   const resolvedRealImageCount = [...realAssetsByPosition.values()].length
+  // ENG-808 — settled long ago in practice (it began before the photo search). Only the brand's own
+  // selected set is handed on: an attachment's URLs already reach the manifests unchanged, and an
+  // empty answer leaves the manifests to sign as before.
+  const signedStyleReferenceUrls = painterAdHocStyleUrls.length === 0 ? await earlyPainterStyleUrls : undefined
 
   const gateForAssigned = new Map(
     imageMatch.gateResults
@@ -1869,16 +1960,15 @@ export async function loadHtmlCarouselContext(
     imageMatch,
     visualSearch,
     adHocStyleReferenceUrls: adHocStyleReferenceUrls(brand),
-    styleReferenceAssetIds: Array.isArray(brand.visualIdentity?.style_reference_asset_ids)
-      ? brand.visualIdentity.style_reference_asset_ids.filter(
-          (id): id is string => typeof id === 'string',
-        )
-      : [],
+    styleReferenceAssetIds,
     subjectRequirements,
     ...(photoPolicy ? { photoPolicy } : {}),
     semanticAssignments,
     sourceLineOverBudgetPositions,
     ...(contentStage ? { contentStage } : {}),
+    ...(referencePrewarm ? { referencePrewarm } : {}),
+    photoSearch,
+    ...(signedStyleReferenceUrls?.length ? { signedStyleReferenceUrls } : {}),
     input: {
       runId,
       contentOutputId: contentOutput.id,
@@ -1950,6 +2040,8 @@ async function saveSlideUrls(
       font_provenance: context.input.theme.fontProvenance,
     },
     layout_metrics: layoutMetrics,
+    // ENG-808 — the brand references prepared while the photo search ran, against that search.
+    timings: referencePrewarmTimings(context),
     research_source_count: context.researchSourceCount,
     research_source_limit: MAX_CITED_SET_SIZE,
     requested_image_count: context.requestedImageCount,

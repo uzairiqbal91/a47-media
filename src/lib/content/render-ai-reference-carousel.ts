@@ -50,6 +50,7 @@ import {
 } from '@/lib/content/carousel-render-variants'
 import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 import { composeHtmlFallbackSlide, loadHtmlCarouselContext, type CarouselContentStageRecord } from '@/lib/content/render-html-carousel'
+import { referencePrewarmTimings } from '@/lib/content/carousel-reference-prewarm'
 import { pictureFailureRecord } from '@/lib/ai/image-failure-class'
 import { brandLogoOverlay } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
@@ -389,6 +390,7 @@ export async function renderAiReferenceCarouselForRun(params: {
   deadlineAt?: number
 }): Promise<RenderAiReferenceCarouselResult> {
   const contextStartedAt = Date.now()
+  const referenceMode = params.referenceMode ?? DEFAULT_CAROUSEL_AI_REFERENCE_MODE
   const context = await loadHtmlCarouselContext(
     params.runId,
     params.serviceClient,
@@ -398,7 +400,8 @@ export async function renderAiReferenceCarouselForRun(params: {
     // timed out on 5/5 attempts (~45s each, serial) in the 2026-08-14 live probe.
     // ENG-722 — and they spend at most their share of the deadline, so the painter after them
     // still has a window: an 8-slide deck reached it with 41 s and shipped eight template slides.
-    { contentAssetModel: 'seedream', deadlineAt: params.deadlineAt },
+    // ENG-808 — and the painter's style references are prepared while the photo search runs.
+    { contentAssetModel: 'seedream', deadlineAt: params.deadlineAt, prewarmPainterReferences: { referenceMode } },
   )
   // ENG-722 — what the context load cost, on the record beside the painter's window.
   const contextLoadMs = Date.now() - contextStartedAt
@@ -418,7 +421,6 @@ export async function renderAiReferenceCarouselForRun(params: {
     return { ok: false, rendered: 0, total: context.input.slides.length, imageUrls: [], error: 'Workspace is required' }
   }
 
-  const referenceMode = params.referenceMode ?? DEFAULT_CAROUSEL_AI_REFERENCE_MODE
   const promptVersion = referenceMode === 'raw'
     ? CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION
     : CAROUSEL_AI_REFERENCE_PROMPT_VERSION
@@ -445,6 +447,8 @@ export async function renderAiReferenceCarouselForRun(params: {
       // Reference materialisation + manifests + planning: between the context load and the painters.
       setup_ms: (paintingStartedAt ?? finishedAt) - setupStartedAt,
       painting_ms: paintingMs,
+      // ENG-808 — the references prepared while the photo search ran, against that search.
+      ...referencePrewarmTimings(context),
     }
   }
   const urls = new Array<string>(context.input.slides.length).fill('')
@@ -484,6 +488,8 @@ export async function renderAiReferenceCarouselForRun(params: {
       input: context.input,
       styleReferenceAssetIds: context.styleReferenceAssetIds,
       adHocStyleReferenceUrls: context.adHocStyleReferenceUrls,
+      // ENG-808 — the URLs the warm-up prepared, so each slide finds its references ready.
+      signedStyleReferenceUrls: context.signedStyleReferenceUrls,
       contentReferenceUrls,
       mode: referenceMode,
     })
@@ -711,6 +717,8 @@ export async function renderAiReferenceCarouselForRun(params: {
             // The carousel is normalized to 1080x1350 below. Asking GPT Image 2 for 2K only adds
             // provider latency and was the last avoidable source of 180-second foreground aborts.
             resolution: '1K',
+            // ENG-808 — the style references began preparing while the photo search ran.
+            ...(context.referencePrewarm ? { referencePrewarm: context.referencePrewarm } : {}),
           })
           painted = result
           timing.paint = Date.now() - paintStartedAt

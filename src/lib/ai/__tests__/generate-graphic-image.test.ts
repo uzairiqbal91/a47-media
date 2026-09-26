@@ -51,6 +51,7 @@ vi.mock('@/lib/net/safe-fetch', async (orig) => {
 })
 
 import {
+  createReferencePrewarm,
   generateGraphicImage,
   GraphicLadderExhaustedError,
   GraphicModerationError,
@@ -978,5 +979,154 @@ describe('ENG-808 — references are prepared at the same time, and keep their o
     })
     expect(safeFetchMock.mock.calls.filter((call) => String(call[0]).startsWith('https://refs.example/'))).toHaveLength(4)
     expect(result.referenceTrace.at(-1)).toMatchObject({ index: 4, status: 'dropped', reason: 'reference_limit' })
+  })
+})
+
+/**
+ * ENG-808 — a render's references are prepared while its photo search runs, and the image calls
+ * take that work instead of repeating it. What must hold: the calls happen once, the output is the
+ * output preparing it in place gives, and an early failure changes nothing about the consumer.
+ */
+describe('ENG-808 — references prepared ahead are taken, once, with identical output', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>((res) => { resolve = res })
+    return { promise, resolve }
+  }
+  const bytesResponse = (text: string) => new Response(new Uint8Array(Buffer.from(text)) as unknown as BodyInit, {
+    headers: { 'content-type': 'image/png' },
+  })
+  const STYLE = 'https://refs.example/style.png'
+  const CONTENT = 'https://refs.example/content.png'
+  const fetchesOf = (url: string) => safeFetchMock.mock.calls.filter((call) => String(call[0]) === url).length
+  const settled = async (prewarm: ReturnType<typeof createReferencePrewarm>) => {
+    await vi.waitFor(() => expect(prewarm.snapshot().finishedAt).not.toBeNull())
+  }
+
+  beforeEach(() => {
+    safeFetchMock.mockImplementation(async (url: unknown) => bytesResponse(`bytes of ${String(url)}`))
+    describeMock.mockImplementation(async (bytes: Buffer) => ({
+      summary: `STYLE of ${bytes.toString()}`, palette: ['#000000'], typography: 'bold', composition: '', treatment: '',
+      excludedSubjects: [],
+    }))
+    maskMock.mockImplementation(async (_bytes: Buffer, mimeType: string) =>
+      ({ bytes: Buffer.from('masked style'), mimeType, facesDetected: 1, facesMasked: 1 }))
+  })
+
+  const paint = (prewarm?: ReturnType<typeof createReferencePrewarm>, styleLabel = 'style') => generateGraphicImage({
+    prompt: 'draw a slide', model: 'gpt-image-2',
+    referenceImageUrls: [STYLE, CONTENT], referenceLabels: [styleLabel, 'content'], describeStyleReferences: true,
+    ...(prewarm ? { referencePrewarm: prewarm } : {}),
+  })
+  const sentOf = (call: unknown[]) => ({
+    prompt: call[0] as string,
+    refs: (call[1] as { referenceImageBase64s: Array<{ base64: string; mimeType: string }> }).referenceImageBase64s,
+  })
+
+  it('two slides take one warmed reference: one fetch, one describe, one face scan — and the output of preparing it in place', async () => {
+    const inPlace = await paint()
+    const inPlaceSent = sentOf(imageGenMock.mock.calls[0])
+    vi.clearAllMocks()
+    imageGenMock.mockResolvedValue(imageOk())
+
+    const prewarm = createReferencePrewarm()
+    prewarm.warm([STYLE], 'style', { describeStyle: true })
+    await settled(prewarm)
+    // The second slide anchors on it as its LAYOUT reference: same preparation, its own label.
+    const [first, second] = await Promise.all([paint(prewarm), paint(prewarm, 'layout')])
+
+    expect(fetchesOf(STYLE)).toBe(1)
+    expect(describeMock).toHaveBeenCalledTimes(1)
+    expect(maskMock).toHaveBeenCalledTimes(1)
+    // The content reference was never warmed: each slide prepares its own, as before.
+    expect(fetchesOf(CONTENT)).toBe(2)
+    expect(sentOf(imageGenMock.mock.calls[0])).toEqual(inPlaceSent)
+    expect(sentOf(imageGenMock.mock.calls[1])).toEqual(inPlaceSent)
+    expect(first.referenceTrace).toEqual(inPlace.referenceTrace)
+    expect(second.referenceTrace).toEqual([{ ...inPlace.referenceTrace[0], label: 'layout' }, inPlace.referenceTrace[1]])
+  })
+
+  it('a slide that arrives while the reference is still preparing joins it rather than starting again', async () => {
+    const gate = deferred<Response>()
+    safeFetchMock.mockImplementation((url: unknown) =>
+      String(url) === STYLE ? gate.promise : Promise.resolve(bytesResponse(`bytes of ${String(url)}`)))
+    const prewarm = createReferencePrewarm()
+    prewarm.warm([STYLE], 'style', { describeStyle: true })
+    const pending = paint(prewarm)
+    await vi.waitFor(() => expect(fetchesOf(CONTENT)).toBe(1))
+    expect(fetchesOf(STYLE)).toBe(1)
+    expect(prewarm.snapshot().finishedAt).toBeNull()
+    gate.resolve(bytesResponse(`bytes of ${STYLE}`))
+    const result = await pending
+
+    expect(fetchesOf(STYLE)).toBe(1)
+    expect(describeMock).toHaveBeenCalledTimes(1)
+    expect(result.referenceTrace[0]).toMatchObject({ index: 0, label: 'style', status: 'loaded', styleDescribed: true })
+    expect(sentOf(imageGenMock.mock.calls[0]).prompt).toContain(`STYLE of bytes of ${STYLE}`)
+  })
+
+  it('an early fetch that failed is invisible: the slide prepares the reference itself, as it did before', async () => {
+    safeFetchMock.mockImplementationOnce(async () => { throw new Error('socket hang up') })
+    const prewarm = createReferencePrewarm()
+    prewarm.warm([STYLE], 'style', { describeStyle: true })
+    await settled(prewarm)
+
+    const result = await paint(prewarm)
+    expect(fetchesOf(STYLE)).toBe(2)
+    expect(result.referenceTrace[0]).toMatchObject({ index: 0, status: 'loaded', styleDescribed: true })
+  })
+
+  it('an early description that failed is retried by the slide — the same single attempt it always made', async () => {
+    describeMock.mockImplementationOnce(async () => ({
+      summary: '', palette: [], typography: '', composition: '', treatment: '', excludedSubjects: [], descriptionFailed: true,
+    }))
+    const prewarm = createReferencePrewarm()
+    prewarm.warm([STYLE], 'style', { describeStyle: true })
+    await settled(prewarm)
+
+    const result = await paint(prewarm)
+    expect(describeMock).toHaveBeenCalledTimes(2)
+    expect(result.referenceTrace[0]).toMatchObject({ status: 'loaded', styleDescribed: true })
+    expect(result.referenceTrace[0].styleDescriptionFailed).toBeUndefined()
+  })
+
+  it('a still-running preparation that then fails is that slide\'s one attempt: dropped, exactly as a failed fetch is', async () => {
+    const gate = deferred<Response>()
+    safeFetchMock.mockImplementation((url: unknown) =>
+      String(url) === STYLE ? gate.promise : Promise.resolve(bytesResponse(`bytes of ${String(url)}`)))
+    const prewarm = createReferencePrewarm()
+    prewarm.warm([STYLE], 'style', { describeStyle: true })
+    const pending = paint(prewarm)
+    await vi.waitFor(() => expect(fetchesOf(CONTENT)).toBe(1))
+    gate.resolve(new Response('nope', { status: 503 }))
+    const result = await pending
+
+    expect(fetchesOf(STYLE)).toBe(1)
+    expect(result.referenceTrace[0]).toMatchObject({ index: 0, status: 'dropped', reason: 'fetch_failed' })
+    // The ladder carried on with what it had, as it always has.
+    expect(sentOf(imageGenMock.mock.calls[0]).refs).toHaveLength(1)
+  })
+
+  it('a reference warmed without a description is not handed to a slide that asks for one', async () => {
+    const prewarm = createReferencePrewarm()
+    prewarm.warm([STYLE], 'style', { describeStyle: false })
+    await settled(prewarm)
+    expect(describeMock).not.toHaveBeenCalled()
+
+    const result = await paint(prewarm)
+    expect(fetchesOf(STYLE)).toBe(2)
+    expect(describeMock).toHaveBeenCalledTimes(1)
+    expect(result.referenceTrace[0]).toMatchObject({ styleDescribed: true })
+  })
+
+  it('records how many it warmed and when the last one settled; a duplicate is warmed once', async () => {
+    const prewarm = createReferencePrewarm()
+    expect(prewarm.snapshot()).toEqual({ references: 0, startedAt: null, finishedAt: null })
+    prewarm.warm([STYLE, STYLE, ''], 'style', { describeStyle: false })
+    await settled(prewarm)
+    const snapshot = prewarm.snapshot()
+    expect(snapshot.references).toBe(1)
+    expect(snapshot.finishedAt!).toBeGreaterThanOrEqual(snapshot.startedAt!)
+    expect(fetchesOf(STYLE)).toBe(1)
   })
 })

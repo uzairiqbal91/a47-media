@@ -1206,3 +1206,80 @@ describe('ENG-803 — the logo the brand placed is stamped on the painted slide'
     expect(slide.reason_codes).toContain('workspace_logo_stamp_failed')
   })
 })
+
+// ENG-808 — the painter's style references are prepared while the photo search runs: the context
+// loader is asked to warm them in this render's reference mode, every slide's ladder is handed that
+// warm-up, the manifests use the URLs it warmed (never signed a second time), and the record shows
+// the overlap.
+describe('ENG-808 — the painter takes the references warmed during the photo search', () => {
+  it('asks for the warm-up, hands it to every slide, builds the manifests from its URLs, and records the overlap', async () => {
+    completeVariantMock.mockClear()
+    generateImageMock.mockClear()
+    loadContextMock.mockClear()
+    const slides: CarouselRenderSlide[] = Array.from({ length: 3 }, (_, index) => ({
+      position: index + 1,
+      kind: index === 0 ? 'cover' : 'body',
+      headline: `Headline ${index + 1}`,
+      body: `Body copy for slide ${index + 1}.`,
+      asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' },
+    } as CarouselRenderSlide))
+    const signed = ['https://kit.example/s1.png?token=a', 'https://kit.example/s2.png?token=b']
+    const referencePrewarm = {
+      warm: vi.fn(), take: vi.fn(),
+      snapshot: () => ({ references: 2, startedAt: 1_000, finishedAt: 9_000 }),
+    }
+    loadContextMock.mockResolvedValue({
+      input: {
+        runId: 'run-808', contentOutputId: 'output-808', width: 1080, height: 1350,
+        theme: {
+          background: '#000', surface: '#111', foreground: '#fff', muted: '#888',
+          accent: '#0a8', headingFont: 'Inter', bodyFont: 'Inter', brandName: 'Example',
+        },
+        styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+        slides,
+      } as unknown as CarouselRenderInput,
+      // Two selected style assets. The client below has no database: signing them again would throw.
+      styleReferenceAssetIds: ['asset-1', 'asset-2'],
+      signedStyleReferenceUrls: signed,
+      referencePrewarm,
+      photoSearch: { startedAt: 2_000, endedAt: 31_000 },
+      subjectRequirements: [],
+      semanticAssignments: [],
+      imageMatch: { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] },
+    })
+    createVariantMock.mockResolvedValue({ id: 'variant-808', status: 'rendering' })
+    completeVariantMock.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({
+      id: 'variant-808', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls,
+    }))
+    const onePixelPng = Buffer.from(ONE_PIXEL_PNG.split(',')[1], 'base64')
+    generateImageMock.mockImplementation(async () => ({ bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+    const storageApi = {
+      upload: vi.fn().mockResolvedValue({ error: null }),
+      getPublicUrl: vi.fn().mockImplementation((path: string) => ({ data: { publicUrl: `https://storage.example/${path}` } })),
+      createSignedUrl: vi.fn(),
+    }
+    const serviceClient = { storage: { from: () => storageApi } } as unknown as SupabaseClient
+
+    const result = await renderAiReferenceCarouselForRun({
+      runId: 'run-808', serviceClient, expectedWorkspaceId: 'ws-808', referenceMode: 'raw',
+    })
+
+    expect(result.ok).toBe(true)
+    expect(loadContextMock.mock.calls[0][3]).toMatchObject({ prewarmPainterReferences: { referenceMode: 'raw' } })
+    expect(generateImageMock).toHaveBeenCalledTimes(3)
+    for (const call of generateImageMock.mock.calls) {
+      expect(call[0].referencePrewarm).toBe(referencePrewarm)
+      // Each slide's style reference is one of the URLs the warm-up prepared.
+      expect(signed).toContain(call[0].referenceImageUrls[0])
+      expect(call[0].referenceLabels[0]).toBe('style')
+    }
+    const metadata = completeVariantMock.mock.calls.at(-1)![0].renderMetadata as { timings: Record<string, unknown> }
+    expect(metadata.timings).toMatchObject({
+      references_prewarm_count: 2,
+      references_prewarm_ms: 8_000,
+      photo_search_ms: 29_000,
+      references_prewarm_start_vs_photo_search_start_ms: -1_000,
+      references_prewarm_end_vs_photo_search_end_ms: -22_000,
+    })
+  })
+})
