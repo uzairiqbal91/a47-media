@@ -50,6 +50,16 @@ vi.mock('@/lib/supabase/server', () => ({
   createServiceClient: () => createServiceClient(),
 }))
 
+// Studio references are signed at vendor submit (#1091, ENG-691 PR-B) and fetched from the signed
+// URL. The real signer reaches `@/lib/supabase/service` through a dynamic import; under Vitest 4 two
+// CONCURRENT dynamic imports of a mocked module hand the second caller the real module, so the
+// signer itself is stubbed here rather than the client it imports.
+vi.mock('@/lib/storage/studio-signed-playback', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/storage/studio-signed-playback')>()),
+  studioUrlForVendorFetch: (url: string) =>
+    Promise.resolve(`${url.replace('/object/public/', '/object/sign/')}?token=test`),
+}))
+
 import { POST } from '@/app/api/ai-images/route'
 import { NextRequest } from 'next/server'
 
@@ -66,33 +76,12 @@ function makeState(): MockState {
   return { inserted: [], mediaRequests: [], rpcCalls: [], insertError: null }
 }
 
-function supabaseFor(state: MockState) {
+function supabaseFor() {
   return {
+    // POST only authenticates with the cookie client; every read and write goes through the
+    // service client filtered by the charged publisher (#1128, ENG-755).
     auth: {
       getUser: () => Promise.resolve({ data: { user: { id: USER_ID } }, error: null }),
-    },
-    from(_table: string) {
-      return {
-        select(_cols: string, opts?: { count?: string; head?: boolean }) {
-          if (opts?.head) {
-            // Concurrency check: no active generations
-            const chain = {
-              eq: () => chain,
-              in: () => Promise.resolve({ count: 0 }),
-            }
-            return chain
-          }
-          return Promise.resolve({ data: [], error: null })
-        },
-        insert(rows: Array<Record<string, unknown>>) {
-          if (state.insertError) {
-            return { select: () => Promise.resolve({ data: null, error: state.insertError }) }
-          }
-          const withIds = rows.map((r, i) => ({ ...r, id: `row-${i}` }))
-          state.inserted.push(...withIds)
-          return { select: () => Promise.resolve({ data: withIds, error: null }) }
-        },
-      }
     },
   }
 }
@@ -105,6 +94,17 @@ function serviceFor(state: MockState) {
     },
     from(table: string) {
       return {
+        select(_cols: string, opts?: { count?: string; head?: boolean }) {
+          if (opts?.head) {
+            // Concurrency check: no active generations
+            const chain = {
+              eq: () => chain,
+              in: () => Promise.resolve({ count: 0 }),
+            }
+            return chain
+          }
+          return Promise.resolve({ data: [], error: null })
+        },
         insert(rows: Record<string, unknown> | Array<Record<string, unknown>>) {
           if (table === 'media_generation_requests') {
             const row = rows as Record<string, unknown>
@@ -144,7 +144,7 @@ let state: MockState
 beforeEach(() => {
   vi.clearAllMocks()
   state = makeState()
-  createClient.mockResolvedValue(supabaseFor(state))
+  createClient.mockResolvedValue(supabaseFor())
   createServiceClient.mockResolvedValue(serviceFor(state))
   generateSingleImage.mockResolvedValue({ tempUrl: 'https://cdn.volces.com/tmp.png' })
   downloadAndReupload.mockResolvedValue('https://example.supabase.co/storage/final.png')
@@ -358,6 +358,9 @@ describe('POST /api/ai-images — Nano Banana Pro direct Gemini', () => {
 
       expect(res.status).toBe(200)
       expect(fetchMock).toHaveBeenCalledTimes(refs.length)
+      expect(fetchMock.mock.calls.map(call => (call as unknown[])[0])).toEqual(
+        refs.map(ref => `${ref.replace('/object/public/', '/object/sign/')}?token=test`),
+      )
       const passed = callGeminiImageGen.mock.calls[0][1] as {
         referenceImageBase64s?: Array<{ base64: string }>
       }
