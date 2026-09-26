@@ -48,10 +48,15 @@ function service(row: typeof ROW | null, updates: Record<string, unknown>[] = []
             where[column] = values
             return chain
           },
+          is: (column: string, value: null) => {
+            where[`${column} is`] = value
+            return chain
+          },
           select: () => ({
             maybeSingle: async () => {
               const from = where.status
               const hit = row && row.id === where.id && (Array.isArray(from) ? from.includes(row.status) : row.status === from)
+                && (!('higgsfield_request_id is' in where) || row.higgsfield_request_id === null)
               if (hit) updates.push(patch)
               return { data: hit ? { id: row.id } : null }
             },
@@ -147,6 +152,88 @@ describe('POST /api/webhook/higgsfield', () => {
     expect(mocks.getGenerationStatus).toHaveBeenCalledWith('r1', expect.any(Number))
     expect(mocks.finishJob).toHaveBeenCalledWith(expect.anything(), ROW, expect.objectContaining({ status: 'completed', outputUrls: ['https://cdn/v.mp4'] }), 'webhook')
     expect(mocks.drainQueue).toHaveBeenCalledTimes(1)
+  })
+
+  describe('ENG-836 — a job-set callback for a row that never learnt its request id', () => {
+    const SET_ID = '06a843da-563c-4081-bdb8-e9d7ecb89add'
+    const LOST = { ...ROW, higgsfield_request_id: null }
+    const body = { ...JOB_SET, id: SET_ID }
+
+    const answer = (status: string, outputUrls: string[] = [], error: string | null = null) => ({ status, outputUrls, error, raw: { status } })
+
+    it('asks about the job-set id, saves it once the answer is final, then finishes the job', async () => {
+      const updates: Record<string, unknown>[] = []
+      mocks.createServiceClient.mockResolvedValue(service(LOST, updates))
+      mocks.getGenerationStatus.mockResolvedValueOnce(answer('completed', ['https://cdn/v.mp4']))
+      const { POST } = await import('../route')
+      const res = await POST(post(`?job=${ROW.id}&token=sekrit`, body))
+      await settled()
+      expect(res.status).toBe(200)
+      expect(mocks.getGenerationStatus).toHaveBeenCalledWith(SET_ID, expect.any(Number))
+      expect(updates).toEqual([
+        expect.not.objectContaining({ higgsfield_request_id: expect.anything() }),
+        expect.objectContaining({ higgsfield_request_id: SET_ID }),
+      ])
+      expect(mocks.finishJob).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ status: 'completed' }), 'webhook')
+    })
+
+    it('saves an id Higgsfield answered for even while unfinished, so the poll can follow it, and asks to be called again', async () => {
+      const updates: Record<string, unknown>[] = []
+      mocks.createServiceClient.mockResolvedValue(service(LOST, updates))
+      mocks.getGenerationStatus.mockResolvedValueOnce(answer('completed'))
+      const { POST } = await import('../route')
+      const res = await POST(post(`?job=${ROW.id}&token=sekrit`, body))
+      expect(res.status).toBe(503)
+      expect(updates).toContainEqual(expect.objectContaining({ higgsfield_request_id: SET_ID }))
+      expect(mocks.finishJob).not.toHaveBeenCalled()
+    })
+
+    it('saves nothing when the answer carries no status Higgsfield documents (it would read as queued forever)', async () => {
+      const updates: Record<string, unknown>[] = []
+      mocks.createServiceClient.mockResolvedValue(service(LOST, updates))
+      mocks.getGenerationStatus.mockResolvedValueOnce({ status: 'queued', outputUrls: [], error: null, raw: { id: SET_ID, jobs: [] } })
+      const { POST } = await import('../route')
+      const res = await POST(post(`?job=${ROW.id}&token=sekrit`, body))
+      expect(res.status).toBe(503)
+      expect(updates.some((u) => 'higgsfield_request_id' in u)).toBe(false)
+      expect(mocks.finishJob).not.toHaveBeenCalled()
+    })
+
+    it('finishes a learnt job Higgsfield says failed, at no charge', async () => {
+      mocks.createServiceClient.mockResolvedValue(service({ ...LOST }))
+      mocks.getGenerationStatus.mockResolvedValueOnce(answer('failed', [], 'could not detect a complete upper body'))
+      const { POST } = await import('../route')
+      const res = await POST(post(`?job=${ROW.id}&token=sekrit`, body))
+      await settled()
+      expect(res.status).toBe(200)
+      expect(mocks.finishJob).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ status: 'failed' }), 'webhook')
+    })
+
+    it('asks to be called again when the drain saved its own id first, and never overwrites it', async () => {
+      const racing: typeof ROW = { ...LOST }
+      const updates: Record<string, unknown>[] = []
+      mocks.createServiceClient.mockResolvedValue(service(racing, updates))
+      mocks.getGenerationStatus.mockImplementationOnce(async () => {
+        racing.higgsfield_request_id = 'r-drain'
+        return answer('completed', ['https://cdn/v.mp4'])
+      })
+      const { POST } = await import('../route')
+      const res = await POST(post(`?job=${ROW.id}&token=sekrit`, body))
+      expect(res.status).toBe(503)
+      expect(updates.some((u) => 'higgsfield_request_id' in u)).toBe(false)
+      expect(mocks.finishJob).not.toHaveBeenCalled()
+    })
+
+    it('saves nothing when Higgsfield does not know the id: 503, as before', async () => {
+      const updates: Record<string, unknown>[] = []
+      mocks.createServiceClient.mockResolvedValue(service(LOST, updates))
+      mocks.getGenerationStatus.mockRejectedValueOnce(new Error('Not found'))
+      const { POST } = await import('../route')
+      const res = await POST(post(`?job=${ROW.id}&token=sekrit`, body))
+      expect(res.status).toBe(503)
+      expect(updates.some((u) => 'higgsfield_request_id' in u)).toBe(false)
+      expect(mocks.finishJob).not.toHaveBeenCalled()
+    })
   })
 
   it('adopts an unconfirmed job that calls back in another shape, when its request id is known', async () => {

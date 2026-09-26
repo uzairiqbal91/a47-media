@@ -193,6 +193,29 @@ describe('reconcileRendering', () => {
     expect(rows[0]).toMatchObject({ status: 'rendering', cost_estimate_usd: 2.31 })
   })
 
+  it('keeps asking about a success that has no file yet, never failing a paid render (ENG-836)', async () => {
+    higgsfield.getGenerationStatus.mockResolvedValue({ status: 'completed', outputUrls: [], error: null, raw: {} })
+    const rows = [rendering('n', { higgsfield_request_id: 'r1', updated_at: minutesAgo(2) })]
+
+    const result = await reconcileRendering(service(rows))
+
+    expect(result.failed).toBe(0)
+    expect(rows[0]).toMatchObject({ status: 'rendering', cost_estimate_usd: 2.31 })
+    expect(storage.saveRemoteOutput).not.toHaveBeenCalled()
+  })
+
+  it('flags a finished job whose file never came after 45 minutes, without trying to cancel it (ENG-836)', async () => {
+    higgsfield.getGenerationStatus.mockResolvedValue({ status: 'completed', outputUrls: [], error: null, raw: {} })
+    const rows = [rendering('n', { higgsfield_request_id: 'r1', submitted_at: minutesAgo(50), updated_at: minutesAgo(2) })]
+
+    const result = await reconcileRendering(service(rows))
+
+    expect(higgsfield.cancelGeneration).not.toHaveBeenCalled()
+    expect(result.stranded).toBe(1)
+    expect(rows[0]).toMatchObject({ status: 'unconfirmed', cost_estimate_usd: 2.31 })
+    expect(rows[0].error_message).toMatch(/finished.*has not sent the file/)
+  })
+
   it('retries the copy when the file record cannot be written, instead of calling the job ready', async () => {
     higgsfield.getGenerationStatus.mockResolvedValue({ status: 'completed', outputUrls: ['https://cdn/v.mp4'], error: null, raw: {} })
     const rows = [rendering('c', { higgsfield_request_id: 'r1', updated_at: minutesAgo(2) })]
@@ -274,6 +297,13 @@ describe('adoptCallback', () => {
 
     expect(await adoptCallback(service([stored]), asReadByWebhook as never, 'r5')).toBe(true)
     expect(stored).toMatchObject({ status: 'rendering', higgsfield_request_id: 'r5' })
+  })
+
+  it('never overwrites a request id the drain saved after the webhook read the row (ENG-836)', async () => {
+    const stored = rendering('d', { higgsfield_request_id: 'r-drain' })
+    const asReadByWebhook = { ...stored, higgsfield_request_id: null }
+    expect(await adoptCallback(service([stored]), asReadByWebhook as never, 'r-callback')).toBe(false)
+    expect(stored.higgsfield_request_id).toBe('r-drain')
   })
 
   it('ignores a callback for a finished, failed or canceled job', async () => {

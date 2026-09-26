@@ -61,6 +61,8 @@ const POLL_IDLE_MS = 30_000
 const STRANDED_MS = 45 * 60 * 1000
 /** A callback, or a poll of a known request id, can finish a job from either state. */
 const ADOPTABLE: StudioStatus[] = ['rendering', 'unconfirmed']
+/** A submitted job's price may still be written: never onto one a callback refused or cancelled at $0. */
+const CHARGED_IN_FLIGHT: StudioStatus[] = ['rendering', 'saving', 'ready']
 /** Higgsfield keeps outputs about 7 days; an unconfirmed job with a request id is asked about until then. */
 const UNCONFIRMED_POLL_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 /** An unconfirmed job is not in a hurry: ask about each one at most this often. */
@@ -137,11 +139,21 @@ export interface SlotSnapshot {
   perPerson: Map<string, number>
 }
 
+/** For display: a count that could not be read shows as nothing running. */
 export async function slotSnapshot(client: Service): Promise<SlotSnapshot> {
-  const { data } = await client
+  return (await readSlots(client)) ?? { busy: 0, waiting: 0, perPerson: new Map() }
+}
+
+/** The live counts, or null when they could not be read: the drain must not admit on a guess (ENG-836). */
+async function readSlots(client: Service): Promise<SlotSnapshot | null> {
+  const { data, error } = await client
     .from('studio_generations')
     .select('created_by, status')
     .in('status', ['waiting', 'rendering', 'saving'])
+  if (error) {
+    console.error('[studio] slot counts unreadable; holding the line', error.message)
+    return null
+  }
   const perPerson = new Map<string, number>()
   let busy = 0
   let waiting = 0
@@ -186,12 +198,15 @@ async function transition(
   id: string,
   from: StudioStatus | StudioStatus[],
   patch: Partial<Database['public']['Tables']['studio_generations']['Update']>,
+  /** Only onto a row that has no request id yet, so a stale read cannot overwrite a saved one. */
+  opts: { withoutRequestId?: boolean } = {},
 ): Promise<boolean> {
   let query = client
     .from('studio_generations')
     .update({ ...patch, updated_at: new Date().toISOString() })
     .eq('id', id)
   query = Array.isArray(from) ? query.in('status', from) : query.eq('status', from)
+  if (opts.withoutRequestId) query = query.is('higgsfield_request_id', null)
   const { data } = await query.select('id').maybeSingle()
   return !!data
 }
@@ -237,6 +252,7 @@ function plainFailure(err: unknown): string {
     if (err.kind === 'credits') return 'Higgsfield is out of credit, so nothing was charged. Ask an admin to top up the Higgsfield account, then generate again.'
     if (err.kind === 'validation') return `Higgsfield refused the request: ${err.message}`
     if (err.kind === 'network') return 'Higgsfield did not answer. We will try again.'
+    if (err.kind === 'unavailable') return 'Higgsfield says this model is switched off or not ready right now, so nothing was charged. Try again in a few minutes.'
     return `Higgsfield error: ${err.message}`
   }
   return err instanceof Error ? err.message : 'Something went wrong.'
@@ -305,8 +321,8 @@ async function drainPass(client: Service, renew: () => Promise<boolean>): Promis
   const result: DrainResult = { submitted: 0, failed: 0, heldForSlots: 0, unconfirmed: 0, skipped: false }
   let halted = false
   const settings = await loadSettings(client)
-  const snapshot = await slotSnapshot(client)
-  if (snapshot.waiting === 0) return { result, halted: true }
+  const snapshot = await readSlots(client)
+  if (!snapshot || snapshot.waiting === 0) return { result, halted: true }
   if (settings.submitPausedUntil && Date.parse(settings.submitPausedUntil) > Date.now()) {
     result.heldForSlots = snapshot.waiting
     return { result, halted: true }
@@ -326,19 +342,30 @@ async function drainPass(client: Service, renew: () => Promise<boolean>): Promis
     .order('created_at', { ascending: true })
     .limit(50)
 
+  let counts = snapshot
   for (const row of waitingRows ?? []) {
-    if (free <= 0) {
-      result.heldForSlots += 1
-      continue
-    }
-    const mine = snapshot.perPerson.get(row.created_by) ?? 0
-    if (mine >= settings.perPersonMaxActive) {
+    if (free <= 0 || (counts.perPerson.get(row.created_by) ?? 0) >= settings.perPersonMaxActive) {
       result.heldForSlots += 1
       continue
     }
     if (!(await renew())) {
       halted = true
       break
+    }
+    // Counted again after every renewal (ENG-836): a lease that lapsed during the last row may have
+    // been taken, used and released by another drain, and this pass's own tally misses its admissions.
+    const fresh = await readSlots(client)
+    if (!fresh) {
+      result.heldForSlots += 1
+      halted = true
+      break
+    }
+    counts = fresh
+    free = Math.max(0, settings.maxConcurrent - penalty - counts.busy)
+    const mine = counts.perPerson.get(row.created_by) ?? 0
+    if (free <= 0 || mine >= settings.perPersonMaxActive) {
+      result.heldForSlots += 1
+      continue
     }
 
     const claimed = await transition(client, row.id, 'waiting', { status: 'rendering', submitted_at: new Date().toISOString() })
@@ -371,10 +398,12 @@ async function drainPass(client: Service, renew: () => Promise<boolean>): Promis
         // Higgsfield may have queued and be charging this. It stays `rendering` with no request id:
         // the webhook adopts it, and reconcileRendering escalates it if no answer ever comes. The
         // pass stops: a Higgsfield that is not answering would turn the whole line into these.
+        // Not onto a row a fast callback already refused at $0 (ENG-836); a finished one keeps the real price.
         await client
           .from('studio_generations')
           .update({ endpoint: built.submission.endpoint, cost_estimate_usd: estimate, updated_at: new Date().toISOString() })
           .eq('id', row.id)
+          .in('status', CHARGED_IN_FLIGHT)
         console.error('[studio] submit outcome unknown; not re-sending', { id: row.id, error: err instanceof Error ? err.message : err })
         await client
           .from('studio_settings')
@@ -395,7 +424,12 @@ async function drainPass(client: Service, renew: () => Promise<boolean>): Promis
       let saved: { error: { message: string } | null } = { error: null }
       for (const delay of REQUEST_ID_WRITE_DELAYS_MS) {
         if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
-        saved = await client.from('studio_generations').update({ ...accepted, updated_at: new Date().toISOString() }).eq('id', row.id)
+        // Not onto a row a fast callback already refused or cancelled: that would restore its price (ENG-836).
+        saved = await client
+          .from('studio_generations')
+          .update({ ...accepted, updated_at: new Date().toISOString() })
+          .eq('id', row.id)
+          .in('status', CHARGED_IN_FLIGHT)
         if (!saved.error) break
       }
       if (saved.error) {
@@ -403,7 +437,7 @@ async function drainPass(client: Service, renew: () => Promise<boolean>): Promis
         console.error('[studio] request id not saved; the webhook will adopt it', { id: row.id, requestId: submitted.requestId, error: saved.error.message })
       }
       free -= 1
-      snapshot.perPerson.set(row.created_by, mine + 1)
+      counts.perPerson.set(row.created_by, mine + 1)
       result.submitted += 1
     } catch (err) {
       if (err instanceof HiggsfieldError && err.kind === 'concurrency') {
@@ -433,8 +467,8 @@ async function drainPass(client: Service, renew: () => Promise<boolean>): Promis
         halted = true
         break
       }
-      // Refused before or by the paid submit: nothing was charged. Only a completed job Higgsfield
-      // sent no file for keeps its price as `failed` (see finishJob and studio_spent_since).
+      // Refused before or by the paid submit: nothing was charged, so the price is cleared. A job that
+      // may have been charged is never `failed` here: it stays in flight or becomes `unconfirmed`.
       await transition(client, row.id, 'rendering', {
         status: 'failed',
         error_message: plainFailure(err),
@@ -484,15 +518,10 @@ export async function finishJob(
     return claimed ? 'failed' : 'skipped'
   }
 
-  if (status.outputUrls.length === 0) {
-    const claimed = await transition(client, row.id, ADOPTABLE, {
-      status: 'failed',
-      error_message: 'Higgsfield reported success but sent no file.',
-      completed_at: new Date().toISOString(),
-      completed_via: via,
-    })
-    return claimed ? 'failed' : 'skipped'
-  }
+  // A success without its files is not final (ENG-836), as the webhook already reads it: failing it
+  // would end a paid render for good. The poll keeps asking, and a job that never gets its files is
+  // escalated after 45 minutes like any other that will not finish.
+  if (status.outputUrls.length === 0) return 'pending'
 
   const claimed = await transition(client, row.id, ADOPTABLE, { status: 'saving' })
   if (!claimed) return 'skipped'
@@ -569,6 +598,8 @@ export interface ReconcileResult {
 
 const UNCONFIRMED_SUBMIT_MESSAGE =
   'Higgsfield never confirmed it received this job, so Studio did not send it again (that could pay twice). If Higgsfield did run it, the result will still appear here and it may be charged.'
+const NO_FILE_MESSAGE =
+  'Higgsfield says this job finished, so it was probably charged, but it has not sent the file after 45 minutes. Studio keeps checking; if the file arrives, it will appear here.'
 const UNCANCELLABLE_MESSAGE =
   'Higgsfield was still working on this after 45 minutes and would not cancel it. Studio stopped waiting; if it finishes, the result will still appear here and it may be charged.'
 
@@ -585,18 +616,31 @@ export async function adoptCallback(
   if (row.status !== 'rendering' && row.status !== 'unconfirmed') return false
   if (row.higgsfield_request_id && requestId && requestId !== row.higgsfield_request_id) return false
   if (row.status === 'rendering' && row.higgsfield_request_id) return true
+  const learns = !row.higgsfield_request_id && !!requestId
   const patch: Partial<Database['public']['Tables']['studio_generations']['Update']> = {
     status: 'rendering',
     error_message: null,
     completed_at: null,
     completed_via: null,
-    ...(!row.higgsfield_request_id && requestId ? { higgsfield_request_id: requestId } : {}),
+    ...(learns ? { higgsfield_request_id: requestId } : {}),
     // Restarts the 45-minute clock, or the next reconcile pass would strand it again at once.
     // submitted_at stays: it is when the job was charged, which the running balance counts from.
     adopted_at: new Date().toISOString(),
   }
-  // Both states: reconcile may escalate the row between the webhook's read and this write.
-  return transition(client, row.id, ADOPTABLE, patch)
+  // Both states: reconcile may escalate the row between the webhook's read and this write. A learnt
+  // id goes only onto a row still without one: the drain may have saved its own since the read.
+  return transition(client, row.id, ADOPTABLE, patch, { withoutRequestId: learns })
+}
+
+/**
+ * ENG-836 — a Kling Motion Control job-set callback (`{ id, type, created_at, jobs }`) names its request
+ * by the body's own `id` (seen 2026-09-26: job 0b236d36's callback `id` was its request id). For a row
+ * whose submit answer was lost, that id is saved only once Higgsfield's status endpoint has answered
+ * for it, so an id Higgsfield does not know is never polled. Saving it on an unfinished answer is
+ * safe because the poll treats "completed without files" as still in flight.
+ */
+export async function adoptLearntRequestId(client: Service, jobId: string, requestId: string): Promise<boolean> {
+  return transition(client, jobId, 'rendering', { higgsfield_request_id: requestId }, { withoutRequestId: true })
 }
 
 /** Ask Higgsfield about rows the webhook has not closed. Runs every minute; near-free when idle. */
@@ -654,7 +698,17 @@ export async function reconcileRendering(client: Service): Promise<ReconcileResu
       else if (outcome === 'pending') {
         const since = Math.max(Date.parse(row.submitted_at ?? row.updated_at), row.adopted_at ? Date.parse(row.adopted_at) : 0)
         const age = Date.now() - since
-        if (age > STRANDED_MS) {
+        if (age > STRANDED_MS && status.status === 'completed') {
+          // Finished (so charged) but its files never came: nothing to cancel. Kept on the balance and
+          // asked about slowly, so a file that arrives late is still saved (ENG-836).
+          await transition(client, row.id, 'rendering', {
+            status: 'unconfirmed',
+            error_message: NO_FILE_MESSAGE,
+            completed_at: new Date().toISOString(),
+            completed_via: 'poll',
+          })
+          result.stranded += 1
+        } else if (age > STRANDED_MS) {
           // Only a request Higgsfield agreed to cancel was still queued, and so is not charged.
           const cancelled = await cancelGeneration(row.higgsfield_request_id as string).catch(() => false)
           await transition(
