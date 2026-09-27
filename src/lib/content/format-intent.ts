@@ -68,6 +68,53 @@ export function photoPolicyPlacesPhotos(policy: CarouselPhotoPolicy | undefined)
   return policy === 'real_photos' || policy === 'real_photos_with_people'
 }
 /**
+ * ENG-856 — does the text say "no illustrations"? The operator's words for it: "no illustrations",
+ * "no drawings", "no AI images / pictures / art", "real photos only", "only real photos". A
+ * fallback for a model that writes the words into the description and forgets `no_illustrations`
+ * (the QA-022 lesson, as `descriptionAsksForSingleCard`). The opposite ask — "no real photos",
+ * "illustrations only" — must not match.
+ */
+export function textAsksForNoIllustrations(text: unknown): boolean {
+  if (typeof text !== 'string') return false
+  return /\bno\s+(?:ai[\s-]*(?:generated\s+)?|generated\s+)?(?:illustrations?|drawings?|artwork)\b/i.test(text)
+    || /\bno\s+(?:ai[\s-]*(?:generated\s+)?|generated\s+)(?:images?|pictures?|art|visuals?)\b/i.test(text)
+    || /\b(?:without|not)\s+(?:any\s+)?(?:ai[\s-]*(?:generated\s+)?|generated\s+)?illustrations?\b/i.test(text)
+    || /\b(?:real|actual)\s+photo(?:graph)?s?\s+only\b/i.test(text)
+    || /\bonly\s+(?:use\s+)?(?:real|actual)\s+photo(?:graph)?s?\b/i.test(text)
+}
+
+/**
+ * ENG-856 (Andre, 27 Sept) — "real photos, no illustrations": a slide with no real photo that
+ * passes the checks becomes a text-only slide, never a generated picture. The photo half of the
+ * ask still decides WHICH photos may be placed, so "no illustrations" rides a photo-placing policy
+ * (`real_photos` when the operator named neither). An illustrations-only ask cannot also be
+ * no-illustrations: the explicit flag with it is refused, the same way `slide_photos` with it is.
+ * Only the explicit flag refuses — the words in the description are a fallback for a forgotten
+ * flag and never outvote an explicit policy.
+ */
+export function resolveCarouselPhotoAsk(input: {
+  photoPolicy: unknown
+  noIllustrations: unknown
+  description?: unknown
+  instructions?: unknown
+}): { photoPolicy?: CarouselPhotoPolicy; noIllustrations?: true } {
+  const policy = isCarouselPhotoPolicy(input.photoPolicy) ? input.photoPolicy : undefined
+  if (input.noIllustrations === true && policy === 'illustrations_only') {
+    throw new Error(
+      'photo_policy "illustrations_only" and no_illustrations contradict each other, so the piece was NOT generated. '
+      + 'Ask the operator which they want: real photos with text-only slides where no photo fits (no_illustrations), '
+      + 'or every slide illustrated (illustrations_only). Do NOT pick for them.',
+    )
+  }
+  const asked = input.noIllustrations === true || (
+    policy !== 'illustrations_only'
+    && (textAsksForNoIllustrations(input.description) || textAsksForNoIllustrations(input.instructions))
+  )
+  if (!asked) return policy ? { photoPolicy: policy } : {}
+  return { photoPolicy: photoPolicyPlacesPhotos(policy) ? policy : 'real_photos', noIllustrations: true }
+}
+
+/**
  * ENG-757 B — the most photos an operator can hand a carousel in one ask (`slide_photos`). Above
  * the 10-slide request ceiling by nothing: one photo per slide is the most that can be placed.
  */
@@ -189,6 +236,12 @@ export interface FormatIntent {
    * Absent = today's behaviour. The subject gate (right person / right event) is never bypassed.
    */
   photoPolicy?: CarouselPhotoPolicy
+  /**
+   * ENG-856 — the operator said "no illustrations" (real photos only, no AI images). A slide with
+   * no real photo that passes the checks is text-only instead of taking a generated picture, and
+   * the chat names it. Only ever beside a photo-placing `photoPolicy`; absent = today's behaviour.
+   */
+  noIllustrations?: true
   /**
    * ENG-757 B — photos the operator attached or linked TO BE PLACED ON THE SLIDES (carousel only),
    * as `{bucket}/{path}` own-storage refs. Distinct from `ad_hoc_references`, which steer the LOOK.
@@ -416,6 +469,8 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
   )
   const aspectRatio = isGraphicAspectRatio(raw.aspectRatio) ? raw.aspectRatio : undefined
   const photoPolicy = isCarouselPhotoPolicy(raw.photoPolicy) ? raw.photoPolicy : undefined
+  // ENG-856 — kept only beside a policy that places photos, the one shape the producers write.
+  const noIllustrations = raw.noIllustrations === true && photoPolicyPlacesPhotos(photoPolicy)
   const operatorPhotos = readOperatorPhotoRefs(raw.operatorPhotos)
   return {
     modality: raw.modality,
@@ -432,6 +487,7 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
     ...(raw.modality === 'carousel' && carouselRenderMethod ? { carouselRenderMethod } : {}),
     ...(raw.modality === 'carousel' && carouselImageModel ? { carouselImageModel } : {}),
     ...(raw.modality === 'carousel' && photoPolicy ? { photoPolicy } : {}),
+    ...(raw.modality === 'carousel' && noIllustrations ? { noIllustrations: true as const } : {}),
     ...(raw.modality === 'carousel' && operatorPhotos ? { operatorPhotos } : {}),
     ...(raw.modality === 'image' && aspectRatio ? { aspectRatio } : {}),
     ...(seconds ? { seconds } : {}),

@@ -100,7 +100,7 @@ import {
   DEFAULT_GRAPHIC_ASPECT_RATIO,
   DEFAULT_CAROUSEL_RENDER_METHOD,
   carouselRenderMethodForPhotoPolicy,
-  isCarouselPhotoPolicy,
+  resolveCarouselPhotoAsk,
   isContentModality,
   isTextKind,
   presetSpecNameForMediaModality,
@@ -765,9 +765,16 @@ async function prepareInputFromArgs(
   const carouselStyleMismatchAcknowledged = args.acknowledge_style_count_mismatch === true
   // ENG-757 — a real-photos ask (carousel only) renders on the layered path, the one that places
   // the photo's own pixels; every other carousel keeps the AI whole-slide default.
-  const photoPolicy = modality === 'carousel' && isCarouselPhotoPolicy(args.photo_policy)
-    ? args.photo_policy
-    : undefined
+  // ENG-856 — "no illustrations" rides a photo-placing policy (real_photos when none was named);
+  // with illustrations_only it is refused as a contradiction.
+  const { photoPolicy, noIllustrations } = modality === 'carousel'
+    ? resolveCarouselPhotoAsk({
+        photoPolicy: args.photo_policy,
+        noIllustrations: args.no_illustrations,
+        description,
+        instructions,
+      })
+    : {}
   // ENG-757 B — photos the operator handed us to PLACE on the slides. Guard-checked against this
   // workspace now (a sibling workspace's path must never reach the run), refused loudly like a
   // rejected reference image, and stored as `{bucket}/{path}` for the renderer to re-check + sign.
@@ -857,6 +864,7 @@ async function prepareInputFromArgs(
       ...(endCard ? { endCard: true as const } : {}),
       ...(carouselRenderMethod ? { carouselRenderMethod } : {}),
       ...(photoPolicy ? { photoPolicy } : {}),
+      ...(noIllustrations ? { noIllustrations } : {}),
       ...(operatorPhotos ? { operatorPhotos } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),

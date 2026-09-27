@@ -56,6 +56,7 @@ import { pictureFailureRecord } from '@/lib/ai/image-failure-class'
 import { brandLogoOverlay } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { serializeCarouselSemanticAssignments } from '@/lib/content/carousel-semantic-assignment'
+import { NO_REAL_PHOTO_TEXT_ONLY_CODE, noRealPhotoTextOnlyNote, withTextOnlyNote } from '@/lib/content/carousel-qa-snapshot'
 import {
   CAROUSEL_AI_PAINT_CONCURRENCY,
   CAROUSEL_STORY_PICTURE_SETTINGS,
@@ -252,7 +253,8 @@ export function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] 
  * summary and the panel see them on this renderer too, not only under `content_asset`.
  */
 // ENG-761 — `illustrations_by_request` is informational, lifted so the panel says WHY there is no photo.
-const CONTENT_ASSET_REVIEW_CODES = new Set(['generated_figure_refused', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request'])
+// ENG-856 — so is `no_real_photo_text_only`: the operator said no illustrations and no photo passed.
+const CONTENT_ASSET_REVIEW_CODES = new Set(['generated_figure_refused', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE])
 function contentAssetReviewCodes(slide: CarouselRenderSlide): string[] {
   return (slide.asset?.reasonCodes ?? []).filter((code) => CONTENT_ASSET_REVIEW_CODES.has(code))
 }
@@ -1082,9 +1084,15 @@ export async function renderAiReferenceCarouselForRun(params: {
             ...[...CONTENT_ASSET_REVIEW_CODES].filter((code) => slideReasonCodes.has(code)),
           ]
         : ['missing_rendered_slide', 'ai_reference_render_failed'],
-      safeSummary: complete
-        ? 'AI-reference slides rendered. Compare visually and verify exact copy before selecting.'
-        : `AI-reference render produced ${rendered}/${context.input.slides.length} slides.`,
+      // ENG-856 — the text-only slides by name, so the chat can say which had no suitable photo.
+      safeSummary: withTextOnlyNote(
+        complete
+          ? 'AI-reference slides rendered. Compare visually and verify exact copy before selecting.'
+          : `AI-reference render produced ${rendered}/${context.input.slides.length} slides.`,
+        noRealPhotoTextOnlyNote(context.input.slides
+          .filter((slide) => slide.asset?.reasonCodes?.includes(NO_REAL_PHOTO_TEXT_ONLY_CODE))
+          .map((slide) => slide.position)),
+      ),
       slides: slideMetadata,
     },
     renderMetadata: {
@@ -1099,6 +1107,8 @@ export async function renderAiReferenceCarouselForRun(params: {
       expected_count: context.input.slides.length,
       // ENG-761 — the operator's ask about the pictures, on the durable record.
       photo_policy: context.photoPolicy ?? null,
+      // ENG-856 — and whether they said "no illustrations".
+      no_illustrations: context.noIllustrations === true,
       style_reference_asset_ids: context.styleReferenceAssetIds,
       reference_policy: referenceMode === 'raw'
         ? 'raw_style_content_workspace_logo_brand_isolated'

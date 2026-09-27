@@ -3100,6 +3100,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Illustration by request',
     detail: 'The operator asked for illustrations only, so no photo was tried for this slide and a generated illustration was used. Nothing to fix; check the picture suits the slide\u2019s claim.',
   },
+  no_real_photo_text_only: {
+    label: 'Text-only: no suitable real photo',
+    detail: 'The operator asked for no illustrations, and no real photo passed the checks for this slide, so it is text-only and no picture was generated. To add a picture, attach a photo for this slide or add sources that carry one, then re-render.',
+  },
   web_photo_placed: {
     label: 'Web-found photo placed',
     detail: 'This photo came from the web photo search, not from a cited source. It is credited by publisher in the post caption ("Photo: outlet"), not on the slide. Check the picture matches the slide\u2019s claim and that the client is comfortable publishing a photo from that site.',

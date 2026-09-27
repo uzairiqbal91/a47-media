@@ -44,7 +44,8 @@ import {
   DEFAULT_GRAPHIC_ASPECT_RATIO,
   DEFAULT_CAROUSEL_RENDER_METHOD,
   carouselRenderMethodForPhotoPolicy,
-  isCarouselPhotoPolicy,
+  resolveCarouselPhotoAsk,
+  type CarouselPhotoPolicy,
   type FormatIntent,
 } from '@/lib/content/format-intent'
 import { queueCarouselSeedreamImageEdit } from '@/lib/ai/seedream-image-edit-jobs'
@@ -1839,13 +1840,22 @@ async function executeGenerateFullPipeline(
   // Keep the legacy executor aligned with the durable workflow executor and the render UI.
   // ENG-757 — a real-photos ask (carousel only) renders on the layered path, the one that places
   // the photo's own pixels; every other carousel keeps the AI whole-slide default.
-  const photoPolicy = modality === 'carousel' && isCarouselPhotoPolicy(args.photo_policy)
-    ? args.photo_policy
-    : undefined
+  // ENG-856 — mirrors the durable handler: "no illustrations" rides a photo-placing policy, and
+  // beside illustrations_only it is a refusal here too.
+  let photoPolicy: CarouselPhotoPolicy | undefined
+  let noIllustrations: true | undefined
   // ENG-757 B — mirrors the durable handler; a refused path is a refusal here too.
   let operatorPhotos: string[] | undefined
   if (modality === 'carousel') {
     try {
+      const photoAsk = resolveCarouselPhotoAsk({
+        photoPolicy: args.photo_policy,
+        noIllustrations: args.no_illustrations,
+        description: formatDescription,
+        instructions: craftInstructions,
+      })
+      photoPolicy = photoAsk.photoPolicy
+      noIllustrations = photoAsk.noIllustrations
       operatorPhotos = resolveOperatorSlidePhotos(args.slide_photos, workspaceId, photoPolicy)
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) }
@@ -1990,6 +2000,7 @@ async function executeGenerateFullPipeline(
       ...(endCard ? { endCard: true as const } : {}),
       ...(carouselRenderMethod ? { carouselRenderMethod } : {}),
       ...(photoPolicy ? { photoPolicy } : {}),
+      ...(noIllustrations ? { noIllustrations } : {}),
       ...(operatorPhotos ? { operatorPhotos } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),

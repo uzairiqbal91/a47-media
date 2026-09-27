@@ -301,6 +301,31 @@ function safeAreaSnapshot(
   return parsed.success ? parsed.data : undefined
 }
 
+/**
+ * ENG-856 — the slide-level code for a slide that is text-only because the operator said "no
+ * illustrations" and no real photo passed. Defined here (this module has no renderer imports) and
+ * re-exported by `render-html-carousel.ts` as `NO_REAL_PHOTO_TEXT_ONLY`.
+ */
+export const NO_REAL_PHOTO_TEXT_ONLY_CODE = 'no_real_photo_text_only'
+
+/**
+ * ENG-856 — the chat's sentence naming the text-only slides, or undefined when there are none. It
+ * rides `safeSummary`, the field both pipeline producers hand the model as the render's result.
+ */
+export function noRealPhotoTextOnlyNote(positions: readonly number[]): string | undefined {
+  const sorted = Array.from(new Set(positions)).sort((a, b) => a - b)
+  if (sorted.length === 0) return undefined
+  const list = sorted.length === 1
+    ? `slide ${sorted[0]}`
+    : `slides ${sorted.slice(0, -1).join(', ')} and ${sorted[sorted.length - 1]}`
+  return `No suitable real photo for ${list}, so ${sorted.length === 1 ? 'it is' : 'they are'} text-only (no illustrations, as asked).`
+}
+
+/** The note first, so the 1,000-character bound can never cut the one sentence the chat must say. */
+export function withTextOnlyNote(summary: string, note: string | undefined): string {
+  return (note ? `${note} ${summary}` : summary).slice(0, 1_000)
+}
+
 function safeSummary(
   status: CarouselQaStatus,
   renderedCount: number,
@@ -370,8 +395,11 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
       && decision.reason_codes.includes('illustrations_by_request')
     if (decision.asset_type === 'ai_fallback') reasons.push(illustrationByRequest ? 'illustrations_by_request' : 'ai_fallback_used')
     // ENG-762 — a text card whose layout has no picture box is not a fallback; nothing to review.
+    // ENG-856 — a slide text-only by the operator's "no illustrations" says so instead.
+    const textOnlyByRequest = Array.isArray(decision.reason_codes)
+      && decision.reason_codes.includes(NO_REAL_PHOTO_TEXT_ONLY_CODE)
     if (decision.asset_type === 'typographic_fallback' && decision.reason_code !== 'layout_has_no_picture') {
-      reasons.push('typographic_fallback_used')
+      reasons.push(textOnlyByRequest ? NO_REAL_PHOTO_TEXT_ONLY_CODE : 'typographic_fallback_used')
     }
     if (Array.isArray(decision.reason_codes)) {
       reasons.push(...decision.reason_codes.filter(
@@ -482,7 +510,15 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
     renderedCount,
     expectedCount: input.expectedSlideCount,
     reasonCodes,
-    safeSummary: safeSummary(status, renderedCount, input.expectedSlideCount, reasonCodes),
+    // ENG-856 — the text-only slides by name, once the render has an answer to give.
+    safeSummary: withTextOnlyNote(
+      safeSummary(status, renderedCount, input.expectedSlideCount, reasonCodes),
+      input.phase === 'rendering'
+        ? undefined
+        : noRealPhotoTextOnlyNote(slides
+            .filter((slide) => slide.reasonCodes.includes(NO_REAL_PHOTO_TEXT_ONLY_CODE))
+            .map((slide) => slide.position)),
+    ),
     paletteStatus,
     slides,
   })

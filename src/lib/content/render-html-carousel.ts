@@ -64,6 +64,7 @@ import {
 import { resolveCarouselSafeAreaContract } from '@/lib/content/carousel-safe-areas'
 import {
   buildCarouselQaSnapshot,
+  NO_REAL_PHOTO_TEXT_ONLY_CODE,
   summarizeCarouselQa,
   type CarouselQaSnapshot,
   type CarouselQaSummary,
@@ -176,6 +177,8 @@ export interface HtmlCarouselContext {
   subjectRequirements: CarouselSubjectRequirement[]
   /** ENG-757 — the operator's real-photos ask off the run's intent; absent = today's rules. */
   photoPolicy?: CarouselPhotoPolicy
+  /** ENG-856 — the operator said "no illustrations": a slide no real photo covered is text-only. */
+  noIllustrations?: true
   /** Durable per-position photo decision the exports replay instead of re-deriving. */
   semanticAssignments: CarouselSemanticAssignmentRecord[]
   /**
@@ -240,6 +243,7 @@ export interface RenderHtmlCarouselResult {
     reasonCode: CarouselRenderSlide['asset']['reasonCode']
     sourceUrl?: string
     credit?: string
+    reasonCodes?: string[]
   }>
   qa?: CarouselQaSummary
   qaSnapshot?: CarouselQaSnapshot
@@ -639,6 +643,35 @@ export const WEB_PHOTO_PLACED = 'web_photo_placed'
  * photo tried. The reviewer sees WHY there is no photo; it replaces the "no photo matched" note.
  */
 export const ILLUSTRATIONS_BY_REQUEST = 'illustrations_by_request'
+/**
+ * ENG-856 — the mirror of {@link ILLUSTRATIONS_BY_REQUEST}: the operator said "no illustrations" and
+ * no real photo passed the checks for this slide, so it is text-only by their rule — no picture of
+ * any kind was generated. The chat names these slides (`noRealPhotoTextOnlyNote`).
+ */
+export const NO_REAL_PHOTO_TEXT_ONLY = NO_REAL_PHOTO_TEXT_ONLY_CODE
+
+/**
+ * ENG-856 — the text-only asset for a picture slide no real photo covered, under "no
+ * illustrations". It keeps WHY no photo fitted (`reasonCode`, the same cause an illustration would
+ * have carried) and says the slide is text-only by the operator's rule. Nothing is generated.
+ */
+export function noRealPhotoTextOnlyAsset(params: {
+  fallbackReason: CarouselRenderSlide['asset']['reasonCode']
+  candidateCount: number
+  subjectKind?: CarouselSubjectKind
+}): Pick<CarouselRenderSlide, 'asset'> {
+  return {
+    asset: {
+      assetType: 'typographic_fallback',
+      candidateCount: params.candidateCount,
+      reasonCode: params.fallbackReason,
+      reasonCodes: [NO_REAL_PHOTO_TEXT_ONLY],
+      rationale: 'The operator asked for no illustrations and no real photo passed the checks for this slide, so it is text-only; no picture was generated.',
+      ...(params.subjectKind ? { subjectKind: params.subjectKind } : {}),
+    },
+  }
+}
+
 /** The review note for a web photo admitted past a gate refusal the operator's default allows. */
 export const UNVERIFIED_WEB_PHOTO_ADMITTED = 'unverified_web_photo_admitted'
 
@@ -1356,6 +1389,9 @@ export async function loadHtmlCarouselContext(
   // ENG-761 — "illustrations only": no photo is tried (cited, web-found or the operator's), the
   // matcher and the web photo search are skipped, every story slide takes a generated picture.
   const illustrationsOnly = photoPolicy === 'illustrations_only'
+  // ENG-856 — "no illustrations" (`readFormatIntent` keeps it only beside a photo-placing policy):
+  // photos are tried exactly as before, and a picture slide none covered is text-only, not drawn.
+  const noIllustrations = formatIntent?.noIllustrations === true
   // ENG-757 B — the operator's own photos for the slides: re-checked against THIS workspace (the
   // metadata is client-writable) and signed for the hour the render needs them.
   const operatorPhotoRows = workspaceId
@@ -1818,7 +1854,26 @@ export async function loadHtmlCarouselContext(
   }))
 
   const photoSearch: CarouselPhotoSearchWindow = { startedAt: photoSearchStartedAt, endedAt: Date.now() }
-  const unresolvedSlides = pictureSlideDrafts.filter((slide) => !realAssetsByPosition.has(slide.position))
+  const uncoveredSlides = pictureSlideDrafts.filter((slide) => !realAssetsByPosition.has(slide.position))
+  // Why each uncovered slide has no photo — the cause an illustration or a text-only slide records.
+  const fallbackReasonFor = (slide: CarouselRenderSlide) => unresolvedCarouselPhotoReason({
+    matcherStatus: imageMatch.status,
+    candidateCount: realImageCandidates.length,
+    assigned: assignmentByPosition.has(slide.position),
+    gateResults: imageMatch.gateResults.filter((gate) => gate.slidePosition === slide.position),
+    requirementKind: requirementByPosition.get(slide.position)?.kind,
+  })
+  // ENG-856 — under "no illustrations" nothing is generated: every uncovered slide is text-only.
+  const textOnlyByRequest = new Map<number, Pick<CarouselRenderSlide, 'asset'>>(
+    noIllustrations
+      ? uncoveredSlides.map((slide) => [slide.position, noRealPhotoTextOnlyAsset({
+          fallbackReason: fallbackReasonFor(slide),
+          candidateCount: realImageCandidates.length,
+          subjectKind: requirementByPosition.get(slide.position)?.kind,
+        })])
+      : [],
+  )
+  const unresolvedSlides = noIllustrations ? [] : uncoveredSlides
   // Explicit models (the story-picture setting on both render paths, ENG-848) use the shared
   // carousel fan-out so a 7-slide GPT background run fits the 300s HTTP budget. The omitted auto
   // ladder stays serial — its GPT first rung congests OpenRouter when several slides race.
@@ -1857,13 +1912,7 @@ export async function loadHtmlCarouselContext(
   const aiAssets = await mapWithConcurrency(unresolvedSlides, assetConcurrency, async (slide, pictureIndex) => {
     const pictureStartedAt = Date.now()
     const requirement = requirementByPosition.get(slide.position)
-    const fallbackReason = unresolvedCarouselPhotoReason({
-      matcherStatus: imageMatch.status,
-      candidateCount: realImageCandidates.length,
-      assigned: assignmentByPosition.has(slide.position),
-      gateResults: imageMatch.gateResults.filter((gate) => gate.slidePosition === slide.position),
-      requirementKind: requirement?.kind,
-    })
+    const fallbackReason = fallbackReasonFor(slide)
     return resolveAiAsset({
       position: slide.position,
       total: slideDrafts.length,
@@ -1927,6 +1976,7 @@ export async function loadHtmlCarouselContext(
       ...slide,
       ...(realAssetsByPosition.get(slide.position)
         ?? aiAssetsByPosition.get(slide.position)
+        ?? textOnlyByRequest.get(slide.position)
         ?? noPictureByPosition.get(slide.position)),
     }
     const archetype = selectCarouselSlideArchetype(styleProfile, resolved, slideDrafts.length)
@@ -2007,6 +2057,7 @@ export async function loadHtmlCarouselContext(
     styleReferenceAssetIds,
     subjectRequirements,
     ...(photoPolicy ? { photoPolicy } : {}),
+    ...(noIllustrations ? { noIllustrations: true as const } : {}),
     semanticAssignments,
     sourceLineOverBudgetPositions,
     ...(contentStage ? { contentStage } : {}),
@@ -2107,6 +2158,8 @@ async function saveSlideUrls(
     },
     // ENG-761 — the operator's ask about the pictures, on the durable record.
     photo_policy: context.photoPolicy ?? null,
+    // ENG-856 — and whether they said "no illustrations".
+    no_illustrations: context.noIllustrations === true,
     subject_requirements: context.subjectRequirements.map((requirement) => ({
       position: requirement.position,
       kind: requirement.kind,
@@ -2685,13 +2738,22 @@ export async function renderHtmlCarouselForRun(
     error: ok
       ? undefined
       : qaSnapshot?.safeSummary ?? 'No carousel slides could be rendered safely',
-    decisions: context.input.slides.map((slide) => ({
-      position: slide.position,
-      assetType: slide.asset.assetType,
-      reasonCode: slide.asset.reasonCode,
-      sourceUrl: slide.asset.sourceUrl,
-      // ENG-845 — the photo's credit rides the variant record; the caption prints a web photo's.
-      ...(slide.asset.credit ? { credit: slide.asset.credit } : {}),
-    })),
+    decisions: carouselRenderDecisions(context.input.slides),
   }
+}
+
+/** The per-slide picture decision the variant records as `render_metadata.decisions`. */
+export function carouselRenderDecisions(
+  slides: readonly Pick<CarouselRenderSlide, 'position' | 'asset'>[],
+): NonNullable<RenderHtmlCarouselResult['decisions']> {
+  return slides.map((slide) => ({
+    position: slide.position,
+    assetType: slide.asset.assetType,
+    reasonCode: slide.asset.reasonCode,
+    sourceUrl: slide.asset.sourceUrl,
+    // ENG-845 — the photo's credit rides the variant record; the caption prints a web photo's.
+    ...(slide.asset.credit ? { credit: slide.asset.credit } : {}),
+    // ENG-856 — the codes that say WHY, e.g. `no_real_photo_text_only` on a text-only slide.
+    ...(slide.asset.reasonCodes?.length ? { reasonCodes: slide.asset.reasonCodes } : {}),
+  }))
 }

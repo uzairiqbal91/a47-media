@@ -12,6 +12,8 @@ import {
   isCarouselPhotoPolicy,
   photoPolicyPlacesPhotos,
   readFormatIntent,
+  resolveCarouselPhotoAsk,
+  textAsksForNoIllustrations,
 } from '@/lib/content/format-intent'
 import { resolveOperatorSlidePhotos } from '@/lib/agent/operator-slide-photos'
 import {
@@ -73,6 +75,71 @@ describe('the intent field', () => {
     expect(resolveOperatorSlidePhotos(undefined, ws, 'illustrations_only')).toBeUndefined()
     expect(() => resolveOperatorSlidePhotos(refs, ws, 'illustrations_only')).toThrow(/contradict each other[\s\S]*NOT generated[\s\S]*Do NOT pick for them/)
     delete process.env.NEXT_PUBLIC_SUPABASE_URL
+  })
+})
+
+describe('ENG-856 — "no illustrations" on the intent', () => {
+  it.each([
+    'Use real photos, no illustrations.',
+    'no AI images please',
+    'No AI-generated pictures',
+    'real photos only',
+    'Only use real photographs',
+    'without any illustrations',
+    'no drawings or artwork',
+  ])('the words count: %s', (text) => {
+    expect(textAsksForNoIllustrations(text)).toBe(true)
+  })
+
+  it.each([
+    'Illustrations only, no real photos',
+    'Do not use any real photographs, illustrations only.',
+    'drawings and artwork please',
+    'A 5-slide carousel about the merger',
+    'use real photos',
+    'no photos',
+  ])('the opposite ask, or no ask, does not: %s', (text) => {
+    expect(textAsksForNoIllustrations(text)).toBe(false)
+  })
+
+  it('rides a photo-placing policy: real_photos when none was named, the named one kept', () => {
+    expect(resolveCarouselPhotoAsk({ photoPolicy: 'real_photos', noIllustrations: true }))
+      .toEqual({ photoPolicy: 'real_photos', noIllustrations: true })
+    expect(resolveCarouselPhotoAsk({ photoPolicy: 'real_photos_with_people', noIllustrations: true }))
+      .toEqual({ photoPolicy: 'real_photos_with_people', noIllustrations: true })
+    expect(resolveCarouselPhotoAsk({ photoPolicy: undefined, noIllustrations: true }))
+      .toEqual({ photoPolicy: 'real_photos', noIllustrations: true })
+    // The model forgot the flag but wrote the words: the words count (QA-022).
+    expect(resolveCarouselPhotoAsk({ photoPolicy: 'real_photos', noIllustrations: undefined, instructions: 'Real photos, no illustrations.' }))
+      .toEqual({ photoPolicy: 'real_photos', noIllustrations: true })
+  })
+
+  it('without the ask the result is exactly today\'s', () => {
+    expect(resolveCarouselPhotoAsk({ photoPolicy: 'real_photos', noIllustrations: undefined, description: 'A carousel' }))
+      .toEqual({ photoPolicy: 'real_photos' })
+    expect(resolveCarouselPhotoAsk({ photoPolicy: undefined, noIllustrations: false })).toEqual({})
+    expect(resolveCarouselPhotoAsk({ photoPolicy: 'illustrations_only', noIllustrations: undefined }))
+      .toEqual({ photoPolicy: 'illustrations_only' })
+    expect(resolveCarouselPhotoAsk({ photoPolicy: 'bogus', noIllustrations: 'yes' })).toEqual({})
+  })
+
+  it('illustrations only + the explicit flag is refused; the words never outvote an explicit illustrations_only', () => {
+    expect(() => resolveCarouselPhotoAsk({ photoPolicy: 'illustrations_only', noIllustrations: true }))
+      .toThrow(/contradict each other[\s\S]*NOT generated[\s\S]*Do NOT pick for them/)
+    expect(resolveCarouselPhotoAsk({ photoPolicy: 'illustrations_only', noIllustrations: undefined, description: 'no AI images' }))
+      .toEqual({ photoPolicy: 'illustrations_only' })
+  })
+
+  it('readFormatIntent keeps the flag only on a carousel with a photo-placing policy (the metadata is client-writable)', () => {
+    const read = (raw: Record<string, unknown>) => readFormatIntent({ format_intent: { description: 'a deck', ...raw } })
+    expect(read({ modality: 'carousel', photoPolicy: 'real_photos', noIllustrations: true })?.noIllustrations).toBe(true)
+    expect(read({ modality: 'carousel', noIllustrations: true })?.noIllustrations).toBeUndefined()
+    expect(read({ modality: 'carousel', photoPolicy: 'illustrations_only', noIllustrations: true })?.noIllustrations).toBeUndefined()
+    expect(read({ modality: 'carousel', photoPolicy: 'real_photos', noIllustrations: 'true' })?.noIllustrations).toBeUndefined()
+    expect(read({ modality: 'image', photoPolicy: 'real_photos', noIllustrations: true })?.noIllustrations).toBeUndefined()
+    // A no-illustrations deck places photos, so it renders on the layered path.
+    expect(carouselRenderMethodForPhotoPolicy(resolveCarouselPhotoAsk({ photoPolicy: undefined, noIllustrations: true }).photoPolicy))
+      .toBe('html_css')
   })
 })
 

@@ -536,6 +536,36 @@ describe('ENG-454 — a failed slide keeps its position', () => {
     expect(completed.qaSnapshot.reasonCodes).toContain('content_picture_out_of_time')
   })
 
+  it('ENG-856 — a slide text-only by "no illustrations" is named in the summary, reviewed, and painted with no picture', async () => {
+    const { serviceClient } = harness([])
+    generateImageMock.mockClear()
+    const context = await loadContextMock()
+    loadContextMock.mockResolvedValueOnce({
+      ...context,
+      noIllustrations: true,
+      input: {
+        ...context.input,
+        slides: context.input.slides.map((slide: CarouselRenderSlide, index: number) => index === 1 || index === 3
+          ? { ...slide, resolvedImageUrl: undefined, asset: { assetType: 'typographic_fallback', reasonCode: 'exact_event_photo_unavailable', reasonCodes: ['no_real_photo_text_only'] } }
+          : slide),
+      },
+    })
+    await renderAiReferenceCarouselForRun({ runId: 'run-454', serviceClient, expectedWorkspaceId: 'ws-454', referenceMode: 'raw' })
+    const completed = completeVariantMock.mock.calls.at(-1)![0]
+    expect(completed.renderMetadata).toMatchObject({ no_illustrations: true })
+    expect(completed.qaSnapshot.safeSummary.startsWith('No suitable real photo for slides 2 and 4, so they are text-only')).toBe(true)
+    expect(completed.qaSnapshot.reasonCodes).toContain('no_real_photo_text_only')
+    const slides = (completed.renderMetadata as { slides: Array<Record<string, unknown>> }).slides
+    expect(slides[1].reason_codes).toContain('no_real_photo_text_only')
+    expect(slides[0].reason_codes).not.toContain('no_real_photo_text_only')
+    // The painter was told: no picture of any kind on those two slides, and only on those.
+    const prompts = generateImageMock.mock.calls.map((call) => {
+      const prompt = (call[0] as { prompt?: unknown }).prompt
+      return typeof prompt === 'function' ? String(prompt('gpt-image-2')) : String(prompt ?? '')
+    })
+    expect(prompts.filter((prompt) => prompt.includes('TEXT-ONLY SLIDE — HARD CONSTRAINT'))).toHaveLength(2)
+  })
+
   it('ENG-825 — a failed story picture carries its error class under content_asset, and changes nothing else', async () => {
     const { serviceClient } = harness([])
     const context = await loadContextMock()
