@@ -1,11 +1,16 @@
 /**
  * AI Image — single image operations
- * DELETE: Soft-delete an image (set deleted_at) and remove from storage
+ * DELETE: Soft-delete an image (set deleted_at), remove storage blob, scrub sibling refs
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { STORAGE_BUCKET } from '@/lib/ai/ai-image-models'
+import {
+  deletedAiImageReferencePointers,
+  resolveOwnAiImageDeletePath,
+  scrubReferenceImageUrlColumn,
+} from '@/lib/ai/ai-image-delete-cleanup'
 
 export async function DELETE(
   _request: NextRequest,
@@ -21,7 +26,7 @@ export async function DELETE(
 
     const { data: image, error: fetchError } = await supabase
       .from('ai_image_generations')
-      .select('id, publisher_id, image_url')
+      .select('id, publisher_id, image_url, storage_path')
       .eq('id', id)
       .is('deleted_at', null)
       .maybeSingle()
@@ -33,19 +38,63 @@ export async function DELETE(
       return NextResponse.json({ error: 'Image not found' }, { status: 404 })
     }
 
-    if (image.image_url) {
+    const storagePath = resolveOwnAiImageDeletePath({
+      userId: user.id,
+      storagePath: image.storage_path,
+      imageUrl: image.image_url,
+    })
+
+    if (storagePath) {
       try {
         const serviceClient = await createServiceClient()
-        const urlPath = new URL(image.image_url).pathname
-        const bucketPrefix = `/storage/v1/object/public/${STORAGE_BUCKET}/`
-        if (urlPath.startsWith(bucketPrefix)) {
-          const storagePath = urlPath.slice(bucketPrefix.length)
-          await serviceClient.storage
-            .from(STORAGE_BUCKET)
-            .remove([storagePath])
-        }
+        await serviceClient.storage
+          .from(STORAGE_BUCKET)
+          .remove([storagePath])
       } catch (storageErr) {
         console.error('[AI Images] Storage delete failed (continuing):', storageErr)
+      }
+    }
+
+    const deletedPointers = deletedAiImageReferencePointers({
+      userId: user.id,
+      storagePath,
+      imageUrl: image.image_url,
+    })
+    if (storagePath || deletedPointers.size > 0) {
+      const pathNeedle = storagePath ?? ''
+      let siblingQuery = supabase
+        .from('ai_image_generations')
+        .select('id, reference_image_url')
+        .eq('publisher_id', user.id)
+        .neq('id', id)
+        .not('reference_image_url', 'is', null)
+
+      // Strip LIKE metacharacters; path identity is re-checked in scrubReferenceImageUrlColumn.
+      const likeNeedle = pathNeedle.replace(/[%_]/g, '')
+      if (likeNeedle) {
+        siblingQuery = siblingQuery.ilike('reference_image_url', `%${likeNeedle}%`)
+      }
+
+      const { data: siblings, error: siblingError } = await siblingQuery
+      if (siblingError) {
+        console.error('[AI Images] Sibling ref lookup failed (continuing):', siblingError)
+      } else {
+        for (const sibling of siblings ?? []) {
+          const next = scrubReferenceImageUrlColumn(sibling.reference_image_url, {
+            userId: user.id,
+            deletedPath: storagePath,
+            deletedPointers,
+          })
+          if (next === undefined) continue
+          const { error: scrubError } = await supabase
+            .from('ai_image_generations')
+            .update({ reference_image_url: next })
+            .eq('id', sibling.id)
+            .eq('publisher_id', user.id)
+          if (scrubError) {
+            console.error('[AI Images] Sibling ref scrub failed (continuing):', scrubError)
+          }
+        }
       }
     }
 
@@ -58,6 +107,16 @@ export async function DELETE(
 
     if (deleteError) {
       return NextResponse.json({ error: 'Failed to delete image' }, { status: 500 })
+    }
+
+    const { error: metadataError } = await supabase
+      .from('media_asset_metadata')
+      .delete()
+      .eq('publisher_id', user.id)
+      .eq('media_type', 'image')
+      .eq('generation_id', id)
+    if (metadataError) {
+      console.error('[AI Images] Metadata cleanup failed (continuing):', metadataError)
     }
 
     return NextResponse.json({ success: true })
