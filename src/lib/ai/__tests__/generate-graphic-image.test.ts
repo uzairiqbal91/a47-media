@@ -13,6 +13,7 @@
  *     unconditioned image that looked like a perfectly successful render.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import sharp from 'sharp'
 
 const imageGenMock = vi.fn()
 vi.mock('@/lib/ai/openrouter', async (orig) => {
@@ -1246,5 +1247,120 @@ describe('ENG-808 — references prepared ahead are taken, once, with identical 
     expect(snapshot.references).toBe(1)
     expect(snapshot.finishedAt!).toBeGreaterThanOrEqual(snapshot.startedAt!)
     expect(fetchesOf(STYLE)).toBe(1)
+  })
+})
+
+describe('ENG-863 — a story picture is handed to the model at the caller’s size', () => {
+  const STORY = 'https://storage.example/references/slide-1-content.png'
+  const STYLE = 'https://storage.example/style.png'
+
+  /** A real image of the given size (patterned, so no encoder can treat it as a flat fill). */
+  async function picture(width: number, height: number, options: { alpha?: boolean; format?: 'png' | 'jpeg'; orientation?: number } = {}) {
+    const channels = options.alpha ? 4 : 3
+    const raw = Buffer.alloc(width * height * channels)
+    for (let i = 0; i < raw.length; i += 1) raw[i] = (i * 2654435761) >>> 24
+    if (options.alpha) for (let i = 3; i < raw.length; i += 4) raw[i] = 128
+    let image = sharp(raw, { raw: { width, height, channels } })
+    if (options.orientation) image = image.withMetadata({ orientation: options.orientation })
+    return options.format === 'jpeg' ? image.jpeg().toBuffer() : image.png().toBuffer()
+  }
+
+  function serve(byUrl: Record<string, { bytes: Buffer; type: string }>) {
+    safeFetchMock.mockImplementation(async (url: string) => {
+      const hit = byUrl[url]
+      return new Response(new Uint8Array(hit.bytes) as unknown as BodyInit, { headers: { 'content-type': hit.type } })
+    })
+  }
+
+  const sent = (index: number) => {
+    const refs = (imageGenMock.mock.calls[0][1] as { referenceImageBase64s: Array<{ base64: string; mimeType: string }> }).referenceImageBase64s
+    return { mimeType: refs[index].mimeType, bytes: Buffer.from(refs[index].base64, 'base64') }
+  }
+
+  it('a full-size PNG story picture goes as a JPEG no longer than the edge, and the trace says so', async () => {
+    const story = await picture(1920, 1280)
+    serve({ [STORY]: { bytes: story, type: 'image/png' } })
+    const result = await generateGraphicImage({
+      prompt: 'a slide',
+      referenceImageUrls: [STORY],
+      referenceLabels: ['content'],
+      contentReferenceMaxEdgePx: 1536,
+    })
+    const { mimeType, bytes } = sent(0)
+    expect(mimeType).toBe('image/jpeg')
+    const meta = await sharp(bytes).metadata()
+    expect([meta.format, meta.width, meta.height]).toEqual(['jpeg', 1536, 1024])
+    expect(result.referenceTrace[0]).toMatchObject({
+      label: 'content',
+      status: 'loaded',
+      contentFit: { fromBytes: story.length, toBytes: bytes.length, width: 1536, height: 1024 },
+    })
+  })
+
+  it('a story picture already inside the edge is re-encoded, never enlarged', async () => {
+    serve({ [STORY]: { bytes: await picture(1200, 900), type: 'image/png' } })
+    await generateGraphicImage({ prompt: 'a slide', referenceImageUrls: [STORY], referenceLabels: ['content'], contentReferenceMaxEdgePx: 1536 })
+    const meta = await sharp(sent(0).bytes).metadata()
+    expect([meta.format, meta.width, meta.height]).toEqual(['jpeg', 1200, 900])
+  })
+
+  it('a JPEG already inside the edge travels as fetched — re-encoding it would only lose detail', async () => {
+    const story = await picture(1200, 900, { format: 'jpeg' })
+    serve({ [STORY]: { bytes: story, type: 'image/jpeg' } })
+    const result = await generateGraphicImage({ prompt: 'a slide', referenceImageUrls: [STORY], referenceLabels: ['content'], contentReferenceMaxEdgePx: 1536 })
+    expect(sent(0).bytes.equals(story)).toBe(true)
+    expect(result.referenceTrace[0].contentFit).toBeUndefined()
+  })
+
+  it('a camera JPEG turned by its EXIF orientation is re-encoded upright, not sent sideways', async () => {
+    serve({ [STORY]: { bytes: await picture(400, 200, { format: 'jpeg', orientation: 6 }), type: 'image/jpeg' } })
+    await generateGraphicImage({ prompt: 'a slide', referenceImageUrls: [STORY], referenceLabels: ['content'], contentReferenceMaxEdgePx: 1536 })
+    const meta = await sharp(sent(0).bytes).metadata()
+    expect([meta.width, meta.height]).toEqual([200, 400])
+  })
+
+  it('a picture with real transparency stays PNG — a JPEG would flatten it onto black', async () => {
+    serve({ [STORY]: { bytes: await picture(2000, 1000, { alpha: true }), type: 'image/png' } })
+    await generateGraphicImage({ prompt: 'a slide', referenceImageUrls: [STORY], referenceLabels: ['content'], contentReferenceMaxEdgePx: 1536 })
+    const { mimeType, bytes } = sent(0)
+    expect(mimeType).toBe('image/png')
+    const meta = await sharp(bytes).metadata()
+    expect([meta.format, meta.width, meta.height, meta.hasAlpha]).toEqual(['png', 1536, 768, true])
+  })
+
+  it('touches only the content role: a style reference beside it goes exactly as fetched', async () => {
+    const style = await picture(1920, 1280)
+    serve({
+      [STYLE]: { bytes: style, type: 'image/png' },
+      [STORY]: { bytes: await picture(1920, 1280), type: 'image/png' },
+    })
+    const result = await generateGraphicImage({
+      prompt: 'a slide',
+      referenceImageUrls: [STYLE, STORY],
+      referenceLabels: ['style', 'content'],
+      contentReferenceMaxEdgePx: 1536,
+    })
+    expect(sent(0).mimeType).toBe('image/png')
+    expect(sent(0).bytes.equals(style)).toBe(true)
+    expect(sent(1).mimeType).toBe('image/jpeg')
+    expect(result.referenceTrace[0].contentFit).toBeUndefined()
+  })
+
+  it('without the option, a story picture travels as fetched — every other caller is unchanged', async () => {
+    const story = await picture(1920, 1280)
+    serve({ [STORY]: { bytes: story, type: 'image/png' } })
+    const result = await generateGraphicImage({ prompt: 'a slide', referenceImageUrls: [STORY], referenceLabels: ['content'] })
+    expect(sent(0).mimeType).toBe('image/png')
+    expect(sent(0).bytes.equals(story)).toBe(true)
+    expect(result.referenceTrace[0].contentFit).toBeUndefined()
+  })
+
+  it('bytes sharp cannot read still reach the model as fetched — the fit never drops a story picture', async () => {
+    const junk = Buffer.from('not an image at all')
+    serve({ [STORY]: { bytes: junk, type: 'image/png' } })
+    const result = await generateGraphicImage({ prompt: 'a slide', referenceImageUrls: [STORY], referenceLabels: ['content'], contentReferenceMaxEdgePx: 1536 })
+    expect(sent(0).bytes.equals(junk)).toBe(true)
+    expect(result.referenceTrace[0]).toMatchObject({ status: 'loaded' })
+    expect(result.referenceTrace[0].contentFit).toBeUndefined()
   })
 })

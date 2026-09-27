@@ -59,6 +59,7 @@ vi.mock('@/lib/net/safe-fetch', async (original) => ({
 }))
 
 import {
+  CAROUSEL_PAINTER_STORY_PICTURE_MAX_EDGE_PX,
   materializeResolvedContentReferences,
   renderAiReferenceCarouselForRun,
 } from '@/lib/content/render-ai-reference-carousel'
@@ -281,6 +282,9 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
         // ENG-527 — the production on-switch. Dropping this line still passes every describer
         // test, because those call generateGraphicImage with the flag set by hand.
         describeStyleReferences: true,
+        // ENG-863 — the production on-switch for the smaller story picture; the painter's own
+        // tests set it by hand, so only this line fails if the renderer stops passing it.
+        contentReferenceMaxEdgePx: CAROUSEL_PAINTER_STORY_PICTURE_MAX_EDGE_PX,
       })
       // ENG-616 — the prompt is a function of the rung that runs, so a fallback on another vendor
       // is told its own canvas. Resolved here for the primary, as the ladder resolves it.

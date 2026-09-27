@@ -102,6 +102,18 @@ export const HEIGHT = 1350
 export const CAROUSEL_SEEDREAM_SIZE = `${WIDTH * 2}x${HEIGHT * 2}`
 
 /**
+ * ENG-863 — the long edge, in pixels, of the story picture (a slide's `content` reference) as the
+ * painter is handed it: a JPEG, not the full-size PNG it is stored as.
+ *
+ * Slides with a story picture were the only slow ones (prod, 14 days: 16 of 81 over 40 s; none of
+ * 150 without one), and the slow ones carried the biggest files. A/B on 27 Sept, 12 painted slides
+ * from 8 workspaces, same prompt and references, one paint at a time: the full-size picture went
+ * past 60 s on 8 of 32 paints; this size on none of 29 (median 36 s against 40 s). Side by side the
+ * slides looked the same: same subject, likeness, colour and copy.
+ */
+export const CAROUSEL_PAINTER_STORY_PICTURE_MAX_EDGE_PX = 1536
+
+/**
  * ENG-711 — the canvas a model really paints on, so the prompt's safe area is stated for THAT canvas.
  *
  * GPT Image has no 4:5: `openrouter.ts` sends 3:4, and 1080x1440 painted rows become a 1080x1350
@@ -775,6 +787,8 @@ export async function renderAiReferenceCarouselForRun(params: {
                 // which parts are the style, instead of leaving it to infer that from pixels
                 // alone. Structured mode is anchored to a detected layout contract and does not.
                 describeStyleReferences: referenceMode === 'raw',
+                // ENG-863 — the story picture goes to the painter as a 1,536 px JPEG, both paints.
+                contentReferenceMaxEdgePx: CAROUSEL_PAINTER_STORY_PICTURE_MAX_EDGE_PX,
                 // ENG-860 — the second paint gets what the slide's plan has left and no fallback
                 // model: the same rung, never a switch of model.
                 budgetMs: attempt === 'first' ? plan.budgetMs : Math.max(0, plan.budgetMs - (Date.now() - paintStartedAt)),

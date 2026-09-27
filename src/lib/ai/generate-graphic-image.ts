@@ -88,6 +88,11 @@ export interface GraphicImageResult {
     /** Vision could not answer, so this reference was passed through UNCHECKED. Never inferred from
      *  a zero count: "we did not look" and "there was nobody there" must stay distinguishable. */
     faceScanFailed?: true
+    /**
+     * ENG-863 — this `content` reference was re-encoded to the caller's size before the model saw
+     * it: the bytes fetched, the bytes sent, and the pixels sent. Absent when it travelled as fetched.
+     */
+    contentFit?: { fromBytes: number; toBytes: number; width: number; height: number }
     /** ENG-527 — this reference's style was described in words and carried in the prompt. */
     styleDescribed?: boolean
     /** The describer was asked and could not answer; the image travelled undescribed, as before. */
@@ -141,6 +146,13 @@ export interface GenerateGraphicImageOptions {
    * carousel path has the problem it solves. Left off, behaviour is exactly as before.
    */
   describeStyleReferences?: boolean
+  /**
+   * ENG-863 — hand every `content` reference (the story picture) to the model as a JPEG no longer
+   * than this on its long edge. Opt-in: the painted carousel's slides measured the same look and no
+   * slow tail this way. Absent, a content reference travels as fetched (capped only past
+   * {@link MAX_REFERENCE_BYTES}), as before. Other roles are never touched by it.
+   */
+  contentReferenceMaxEdgePx?: number
   /**
    * ENG-808 — the render's references, already being prepared (`createReferencePrewarm`). A
    * reference found there is taken rather than fetched, described and face-scanned again; one not
@@ -230,6 +242,42 @@ async function capReferenceBytes(
 type ReferenceTraceEntry = GraphicImageResult['referenceTrace'][number]
 
 /**
+ * ENG-863 — a story picture, as the model is handed it: at most `maxEdgePx` on its long edge, as a
+ * JPEG. Measured 27 Sept (A/B, 12 painted slides, GPT Image 2): the same slides with the same look,
+ * and none of the paints past 60 s that the full-size PNG gave a quarter of the time.
+ *
+ * A JPEG already inside the edge is sent as it is (re-encoding it only loses detail). A picture with
+ * real transparency keeps PNG, resized, so it is not flattened onto black. `rotate()` bakes in a
+ * camera photo's EXIF orientation, which re-encoding would otherwise strip. Never throws: a picture
+ * sharp cannot read travels as fetched, exactly as before this existed.
+ */
+async function fitContentReference(
+  buf: Buffer,
+  mimeType: string,
+  maxEdgePx: number,
+): Promise<{ buf: Buffer; mimeType: string; fit?: NonNullable<ReferenceTraceEntry['contentFit']> }> {
+  try {
+    const meta = await sharp(buf).metadata()
+    const width = meta.width ?? 0
+    const height = meta.height ?? 0
+    const orientationNeutral = !meta.orientation || meta.orientation === 1
+    if (meta.format === 'jpeg' && Math.max(width, height) <= maxEdgePx && orientationNeutral) return { buf, mimeType }
+    const transparent = Boolean(meta.hasAlpha) && !(await sharp(buf).stats()).isOpaque
+    const resized = sharp(buf).rotate().resize(maxEdgePx, maxEdgePx, { fit: 'inside', withoutEnlargement: true })
+    const { data, info } = transparent
+      ? await resized.png().toBuffer({ resolveWithObject: true })
+      : await resized.jpeg({ quality: 85, mozjpeg: true }).toBuffer({ resolveWithObject: true })
+    return {
+      buf: Buffer.from(data),
+      mimeType: transparent ? 'image/png' : 'image/jpeg',
+      fit: { fromBytes: buf.length, toBytes: data.length, width: info.width, height: info.height },
+    }
+  } catch {
+    return { buf, mimeType }
+  }
+}
+
+/**
  * Fetch, size, describe and face-mask ONE reference. Never throws: a reference that cannot be
  * prepared comes back as a dropped trace entry, and the ladder carries on without it.
  */
@@ -239,6 +287,7 @@ async function prepareReference(
   label: string | undefined,
   host: string | undefined,
   describeStyle: boolean,
+  contentMaxEdgePx?: number,
 ): Promise<{
   image?: { base64: string; mimeType: string }
   trace: ReferenceTraceEntry
@@ -255,6 +304,14 @@ async function prepareReference(
     let mimeType = (res.headers.get('content-type') || 'image/png').split(';')[0].trim()
     if (!mimeType.startsWith('image/')) {
       return { trace: { index, label, host, status: 'dropped', reason: 'unsupported_type' } }
+    }
+    // ENG-863 — a story picture the caller wants smaller is fitted first; the byte cap below still
+    // applies to whatever that produced (a transparent PNG can stay large).
+    let contentFit: ReferenceTraceEntry['contentFit']
+    if (label === 'content' && contentMaxEdgePx) {
+      const fitted = await fitContentReference(buf, mimeType, contentMaxEdgePx)
+      ;({ buf, mimeType } = fitted)
+      contentFit = fitted.fit
     }
     // Re-encode rather than refuse. A reference is a style cue, not evidence — losing resolution
     // costs nothing that matters, and dropping it silently costs the operator their look.
@@ -319,7 +376,7 @@ async function prepareReference(
 
     return {
       image: { base64: buf.toString('base64'), mimeType },
-      trace: { index, label, host, status: 'loaded', ...faces, ...styleDescription },
+      trace: { index, label, host, status: 'loaded', ...faces, ...styleDescription, ...(contentFit ? { contentFit } : {}) },
       ...(styleSummary ? { styleSummary } : {}),
     }
   } catch {
@@ -437,6 +494,7 @@ async function inlineReferences(
   labels: string[],
   describeStyle = false,
   prewarm?: ReferencePrewarm,
+  contentMaxEdgePx?: number,
 ): Promise<{
   images: Array<{ base64: string; mimeType: string }>
   trace: GraphicImageResult['referenceTrace']
@@ -454,8 +512,11 @@ async function inlineReferences(
     urls.slice(0, MAX_REFERENCES).map(async (url, index) => {
       // ENG-808 — the render may already be preparing this reference; its trace is re-stamped with
       // THIS call's position and label (a style-warmed reference can be this call's layout anchor).
-      const warmed = prewarm?.take(url, labels[index], describeStyle)
-      if (!warmed) return prepareReference(url, index, labels[index], host(url), describeStyle)
+      // ENG-863 — a story picture to be fitted is never taken warm: the warm-up prepares style
+      // references only, and a warmed copy would not have been fitted.
+      const fitsContent = labels[index] === 'content' && Boolean(contentMaxEdgePx)
+      const warmed = fitsContent ? undefined : prewarm?.take(url, labels[index], describeStyle)
+      if (!warmed) return prepareReference(url, index, labels[index], host(url), describeStyle, contentMaxEdgePx)
       const reference = await warmed
       return { ...reference, trace: { ...reference.trace, index, label: labels[index] } }
     }),
@@ -568,7 +629,7 @@ export async function generateGraphicImage(
         inlining = (async () => {
           const referencesStartedAt = Date.now()
           const result = refUrls.length
-            ? await inlineReferences(refUrls, referenceLabels, opts.describeStyleReferences === true, opts.referencePrewarm)
+            ? await inlineReferences(refUrls, referenceLabels, opts.describeStyleReferences === true, opts.referencePrewarm, opts.contentReferenceMaxEdgePx)
             : { images: [], trace: [], styleDescriptions: [] }
           inlined = result.images
           referenceTrace = result.trace
