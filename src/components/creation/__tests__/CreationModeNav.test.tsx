@@ -10,7 +10,7 @@ vi.mock('next/navigation', () => ({
 import { CreationModeNav } from '../CreationModeNav'
 
 describe('CreationModeNav', () => {
-  it('groups the three studios under Create and marks the current mode', () => {
+  it('groups the studios under Create and marks the current mode', () => {
     render(<CreationModeNav />)
 
     const heading = screen.getByRole('heading', { level: 1, name: 'Create' })
@@ -20,6 +20,7 @@ describe('CreationModeNav', () => {
     expect(heading.parentElement).toBe(navigation.parentElement)
     expect(screen.getByRole('link', { name: 'Image' })).toHaveAttribute('href', '/dashboard/ai-images')
     expect(screen.getByRole('link', { name: 'Video' })).toHaveAttribute('href', '/dashboard/ai-videos')
+    expect(screen.getByRole('link', { name: 'Power' })).toHaveAttribute('href', '/dashboard/power-studio')
     expect(screen.getByRole('link', { name: 'Audio' })).toHaveAttribute('href', '/dashboard/ai-audio')
     expect(screen.getByRole('link', { name: 'Video' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Image' })).not.toHaveAttribute('aria-current')

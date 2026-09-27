@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 const MODES = [
   { label: 'Image', href: '/dashboard/ai-images' },
   { label: 'Video', href: '/dashboard/ai-videos' },
+  { label: 'Power', href: '/dashboard/power-studio' },
   { label: 'Audio', href: '/dashboard/ai-audio' },
 ] as const
 
