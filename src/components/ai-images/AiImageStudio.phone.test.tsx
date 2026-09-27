@@ -80,10 +80,10 @@ describe('AiImageStudio phone generation', () => {
     ]
     let uploadIndex = 0
     const fetch = vi.fn().mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (input === '/api/ai-images/upload-reference') {
+      if (input === '/api/v1/ai-images/upload-reference') {
         return new Response(JSON.stringify({ url: uploadedUrls[uploadIndex++] }), { status: 200 })
       }
-      if (input === '/api/ai-images/configure') {
+      if (input === '/api/v1/ai-images/configure') {
         const request = JSON.parse(String(init?.body)) as { imageCount: number }
         return new Response(JSON.stringify({
           plan: {
@@ -113,7 +113,7 @@ describe('AiImageStudio phone generation', () => {
     await user.click(screen.getByRole('button', { name: 'Configure' }))
 
     expect(await screen.findByRole('region', { name: 'Automatic image configuration' })).toBeVisible()
-    let configureCalls = fetch.mock.calls.filter(([input]) => input === '/api/ai-images/configure')
+    let configureCalls = fetch.mock.calls.filter(([input]) => input === '/api/v1/ai-images/configure')
     expect(JSON.parse(String(configureCalls[0][1]?.body))).toEqual({
       prompt: 'A phone image',
       referenceImages: uploadedUrls.slice(0, 2),
@@ -129,7 +129,7 @@ describe('AiImageStudio phone generation', () => {
     ])
     await user.click(screen.getByRole('button', { name: 'Configure' }))
     expect(await screen.findByRole('region', { name: 'Automatic image configuration' })).toBeVisible()
-    configureCalls = fetch.mock.calls.filter(([request]) => request === '/api/ai-images/configure')
+    configureCalls = fetch.mock.calls.filter(([request]) => request === '/api/v1/ai-images/configure')
     expect(JSON.parse(String(configureCalls[1][1]?.body)).referenceImages).toEqual([
       uploadedUrls[2],
       uploadedUrls[3],
@@ -140,13 +140,13 @@ describe('AiImageStudio phone generation', () => {
   it('generates from the phone sheet with the exact displayed Auto plan', async () => {
     const user = userEvent.setup()
     const fetch = vi.fn().mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (input === '/api/ai-images/configure') {
+      if (input === '/api/v1/ai-images/configure') {
         return new Response(JSON.stringify({ plan: gptAutoPlan }), { status: 200 })
       }
-      if (input === '/api/ai-images' && init?.method === 'POST') {
+      if (input === '/api/v1/ai-images' && init?.method === 'POST') {
         return new Response(JSON.stringify({ images: [] }), { status: 200 })
       }
-      if (input === '/api/ai-images') {
+      if (input === '/api/v1/ai-images') {
         return new Response(JSON.stringify({ images: [] }), { status: 200 })
       }
       throw new Error(`Unexpected fetch: ${String(input)}`)
@@ -161,7 +161,7 @@ describe('AiImageStudio phone generation', () => {
 
     await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
 
-    const generationCall = fetch.mock.calls.find(([input, init]) => input === '/api/ai-images' && init?.method === 'POST')
+    const generationCall = fetch.mock.calls.find(([input, init]) => input === '/api/v1/ai-images' && init?.method === 'POST')
     expect(JSON.parse(String(generationCall?.[1]?.body))).toMatchObject({
       model: 'gpt-image-2',
       quality: 'high',

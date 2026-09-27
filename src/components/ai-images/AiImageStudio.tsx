@@ -39,7 +39,7 @@ interface Props {
   initialImages: AiImageGeneration[]
   initialDraft?: Extract<OnboardingDraft, { mode: 'image' }>
   maxConcurrent?: number
-  /** Fish Creator New Direction chrome. Generate still posts to /api/ai-images. */
+  /** Fish Creator New Direction chrome. Generate still posts to /api/v1/ai-images. */
   newDirection?: boolean
 }
 
@@ -119,8 +119,8 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4, 
     let cancelled = false
     setIsImportingReference(true)
     const importReference = draft.sourceImageId
-      ? importCreationReference(draft.sourceImageId, '/api/ai-images/upload-reference')
-      : importInspirationReference(draft.referenceUrl!, '/api/ai-images/upload-reference')
+      ? importCreationReference(draft.sourceImageId, '/api/v1/ai-images/upload-reference')
+      : importInspirationReference(draft.referenceUrl!, '/api/v1/ai-images/upload-reference')
     void importReference
       .then((url) => {
         if (!cancelled) setReferenceImages([{ url }])
@@ -185,7 +185,7 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4, 
     const inputRevision = autoInputRevisionRef.current
 
     try {
-      const response = await fetch('/api/ai-images/configure', {
+      const response = await fetch('/api/v1/ai-images/configure', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -275,7 +275,7 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4, 
     setImages(prev => [...placeholders, ...prev])
 
     try {
-      const res = await fetch('/api/ai-images', {
+      const res = await fetch('/api/v1/ai-images', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -321,7 +321,7 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4, 
         setImages(prev => [...completed, ...prev.filter(image => !placeholderIds.has(image.id))])
       } else {
         // Some providers acknowledge accepted asynchronous jobs before any row is returned.
-        const refreshRes = await fetch('/api/ai-images')
+        const refreshRes = await fetch('/api/v1/ai-images')
         if (refreshRes.ok) {
           const refreshData = await refreshRes.json() as { images?: AiImageGeneration[] }
           setImages(refreshData.images ?? [])
@@ -351,7 +351,7 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4, 
   )
 
   const handleDelete = useCallback(async (id: string) => {
-    const res = await fetch(`/api/ai-images/${id}`, { method: 'DELETE' })
+    const res = await fetch(`/api/v1/ai-images/${id}`, { method: 'DELETE' })
     if (!res.ok) {
       const body: unknown = await res.json().catch(() => null)
       const message = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
@@ -434,7 +434,7 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4, 
   }, [])
 
   const refreshImagesAfterEdit = useCallback(async (sourceImageId: string) => {
-    const response = await fetch('/api/ai-images')
+    const response = await fetch('/api/v1/ai-images')
     if (!response.ok) {
       throw new Error('The edited image is ready, but the library could not refresh.')
     }

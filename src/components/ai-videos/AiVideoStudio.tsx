@@ -119,8 +119,8 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     let cancelled = false
     const sourceIsCreation = Boolean(draft.sourceImageId)
     const importReference = draft.sourceImageId
-      ? importCreationReference(draft.sourceImageId, '/api/ai-videos/upload-frame')
-      : importInspirationReference(draft.referenceUrl!, '/api/ai-videos/upload-frame')
+      ? importCreationReference(draft.sourceImageId, '/api/v1/ai-videos/upload-frame')
+      : importInspirationReference(draft.referenceUrl!, '/api/v1/ai-videos/upload-frame')
     void importReference
       .then(async (url) => {
         if (cancelled) return
@@ -173,7 +173,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
         if (signal.aborted) break
 
         try {
-          const res = await fetch(`/api/ai-videos/${id}`, { signal })
+          const res = await fetch(`/api/v1/ai-videos/${id}`, { signal })
 
           if (res.status === 401) {
             toast.error('Session expired. Please log in again.')
@@ -314,7 +314,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     setTotalVideoCount(previous => previous + optimisticVideos.length)
 
     try {
-      const res = await fetch('/api/ai-videos', {
+      const res = await fetch('/api/v1/ai-videos', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(envelope.mode === 'manual' && meta?.parentVideoId
@@ -417,7 +417,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     const video = videos.find(v => v.id === id)
     const wasInProgress = video && ['pending', 'processing', 'downloading'].includes(video.status)
 
-    const res = await fetch(`/api/ai-videos/${id}`, { method: 'DELETE' })
+    const res = await fetch(`/api/v1/ai-videos/${id}`, { method: 'DELETE' })
     if (res.ok) {
       // Abort any ongoing polling for this job
       const controller = abortMapRef.current.get(id)
@@ -487,7 +487,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     if (isLoadingMore || !hasMore) return
     setIsLoadingMore(true)
     try {
-      const res = await fetch(`/api/ai-videos?offset=${serverVideoCount}&sort=${resultSort}`)
+      const res = await fetch(`/api/v1/ai-videos?offset=${serverVideoCount}&sort=${resultSort}`)
       if (!res.ok) throw new Error('Failed to load more')
       const data = await res.json()
       const newVideos = (data.videos ?? []) as AiVideoGeneration[]
@@ -514,7 +514,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     setIsLoadingMore(true)
 
     try {
-      const res = await fetch(`/api/ai-videos?offset=0&sort=${nextSort}`)
+      const res = await fetch(`/api/v1/ai-videos?offset=0&sort=${nextSort}`)
       if (!res.ok) throw new Error('Failed to sort videos')
       const data = await res.json()
       const sortedVideos = (data.videos ?? []) as AiVideoGeneration[]
@@ -543,7 +543,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
       onUpdateMetadata={handleUpdateMetadata}
       onCreate={() => { setIsCreateOpen(true); setTimeout(() => formRef.current?.focusPrompt(), 0) }}
       onPromoted={async (videoId) => {
-        const res = await fetch(`/api/ai-videos/${videoId}`)
+        const res = await fetch(`/api/v1/ai-videos/${videoId}`)
         if (!res.ok) return
         const row = await res.json() as AiVideoGeneration
         if (!row?.id) return

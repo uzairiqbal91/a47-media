@@ -113,11 +113,11 @@ describe('creation prefill', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ url: 'https://project.supabase.co/storage/v1/object/public/ai_images/user-1/inspiration.webp' }), { status: 200 }))
     vi.stubGlobal('fetch', fetch)
 
-    await expect(importInspirationReference('/inspiration/images/monumental-gateway.webp', '/api/ai-images/upload-reference')).resolves.toBe(
+    await expect(importInspirationReference('/inspiration/images/monumental-gateway.webp', '/api/v1/ai-images/upload-reference')).resolves.toBe(
       'https://project.supabase.co/storage/v1/object/public/ai_images/user-1/inspiration.webp',
     )
     expect(fetch).toHaveBeenNthCalledWith(1, '/inspiration/images/monumental-gateway.webp')
-    expect(fetch).toHaveBeenNthCalledWith(2, '/api/ai-images/upload-reference', expect.objectContaining({ method: 'POST' }))
+    expect(fetch).toHaveBeenNthCalledWith(2, '/api/v1/ai-images/upload-reference', expect.objectContaining({ method: 'POST' }))
   })
 
   it('hands Animate in Video an empty prompt plus the source image', () => {
@@ -139,7 +139,7 @@ describe('creation prefill', () => {
     vi.stubGlobal('fetch', fetch)
 
     await expect(requestAnimateMotionPrompt(firstFrameUrl)).resolves.toBe('Slow push in. Fabric lifts in the wind.')
-    expect(fetch).toHaveBeenCalledWith('/api/ai-videos/enhance-prompt', expect.objectContaining({
+    expect(fetch).toHaveBeenCalledWith('/api/v1/ai-videos/enhance-prompt', expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({
         prompt: '',

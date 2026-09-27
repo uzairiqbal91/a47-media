@@ -114,7 +114,7 @@ export function LayerDecompositionPanel({ startEndpoint }: { startEndpoint: stri
     const requestNumber = ++detailRequest.current
     if (options?.selection) setLoadingSelection(true)
     try {
-      const response = await fetch(`/api/ai-images/decompositions/${id}`, { cache: 'no-store' })
+      const response = await fetch(`/api/v1/ai-images/decompositions/${id}`, { cache: 'no-store' })
       const body = await response.json()
       if (!response.ok) throw new Error(body.error || 'Could not read layer job')
       if (requestNumber !== detailRequest.current) return
@@ -164,7 +164,7 @@ export function LayerDecompositionPanel({ startEndpoint }: { startEndpoint: stri
     if (!activeJob || POLLING_TERMINAL.has(activeJob.status)) return
     const timer = window.setTimeout(async () => {
       try {
-        const response = await fetch(`/api/ai-images/decompositions/${activeJob.id}`, { cache: 'no-store' })
+        const response = await fetch(`/api/v1/ai-images/decompositions/${activeJob.id}`, { cache: 'no-store' })
         const body = await response.json()
         if (!response.ok) throw new Error(body.error || 'Could not read layer job')
         const updated = body.decomposition as Decomposition

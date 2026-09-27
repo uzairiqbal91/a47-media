@@ -32,7 +32,7 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(
 describe('MediaLibrary', () => {
   it.each([
     ['sound-scene', '/api/audio-scenes/', 'Edit scene', '/dashboard/ai-audio?mode=sound-scene'],
-    ['voiceover', '/api/ai-voice/', 'Edit script', '/dashboard/ai-audio?mode=voiceover'],
+    ['voiceover', '/api/v1/ai-voice/', 'Edit script', '/dashboard/ai-audio?mode=voiceover'],
   ] as const)('routes %s metadata, reuse, and deletion to the right source', async (audioSourceKind, endpoint, action, destination) => {
     const user = userEvent.setup()
     const item = { ...VOICE, audioSourceKind, key: `voice:${audioSourceKind}:${VOICE.id}` }
@@ -212,7 +212,7 @@ describe('MediaLibrary', () => {
     await user.click(await screen.findByRole('button', { name: `Open video: ${VIDEO.title}` }))
     await user.click(screen.getByRole('button', { name: 'Cancel generation' }))
 
-    await waitFor(() => expect(fetchMock()).toHaveBeenLastCalledWith(`/api/ai-videos/${VIDEO.id}`, { method: 'DELETE' }))
+    await waitFor(() => expect(fetchMock()).toHaveBeenLastCalledWith(`/api/v1/ai-videos/${VIDEO.id}`, { method: 'DELETE' }))
     expect(await screen.findByText('Generation cancelled')).toBeInTheDocument()
     expect(screen.getByRole('dialog', { name: VIDEO.title })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Close video preview' }))

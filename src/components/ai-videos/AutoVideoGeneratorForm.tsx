@@ -97,7 +97,7 @@ export function AutoVideoGeneratorForm({ onGenerate, onPromptChange, isSubmittin
     const requestRevision = revision.current
     setIsEnhancing(true)
     try {
-      const response = await fetch('/api/ai-videos/enhance-prompt', {
+      const response = await fetch('/api/v1/ai-videos/enhance-prompt', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: prompt.trim(), model: 'auto' }),
@@ -126,7 +126,7 @@ export function AutoVideoGeneratorForm({ onGenerate, onPromptChange, isSubmittin
     setError(null)
     try {
       const autoInputs = inputs()
-      const response = await fetch('/api/ai-videos/configure', {
+      const response = await fetch('/api/v1/ai-videos/configure', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
         body: JSON.stringify({
           ...autoInputs,

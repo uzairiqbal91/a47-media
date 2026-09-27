@@ -46,7 +46,7 @@ async function readError(response: Response, fallback: string): Promise<string> 
 
 export async function generateHomeImage(rawPrompt: string): Promise<HomeGenerateSuccess> {
   const prompt = trimmedPrompt(rawPrompt, MAX_PROMPT_LENGTH)
-  const configure = await fetch('/api/ai-images/configure', {
+  const configure = await fetch('/api/v1/ai-images/configure', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ prompt, referenceImages: [], imageCount: 1 }),
@@ -55,7 +55,7 @@ export async function generateHomeImage(rawPrompt: string): Promise<HomeGenerate
   const configured = await configure.json().catch(() => null) as { plan?: AutoImagePlan } | null
   if (!configured?.plan) throw new HomeGenerateError('Could not configure this image.')
 
-  const generate = await fetch('/api/ai-images', {
+  const generate = await fetch('/api/v1/ai-images', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -86,7 +86,7 @@ export async function generateHomeImage(rawPrompt: string): Promise<HomeGenerate
 export async function generateHomeVideo(rawPrompt: string): Promise<HomeGenerateSuccess> {
   const prompt = trimmedPrompt(rawPrompt, AI_VIDEO_MODELS[HOME_VIDEO_MODEL].maxPromptChars)
   const options = getDefaultOptions(HOME_VIDEO_MODEL)
-  const generate = await fetch('/api/ai-videos', {
+  const generate = await fetch('/api/v1/ai-videos', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ prompt, model: HOME_VIDEO_MODEL, options }),

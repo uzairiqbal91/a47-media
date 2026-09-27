@@ -117,7 +117,7 @@ export function animateImageToVideoPrefill(sourceImageId: string): Extract<Onboa
 }
 
 export async function requestAnimateMotionPrompt(firstFrameUrl: string, model = 'seedance-2-0'): Promise<string | null> {
-  const response = await fetch('/api/ai-videos/enhance-prompt', {
+  const response = await fetch('/api/v1/ai-videos/enhance-prompt', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

@@ -133,7 +133,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
       const formData = new FormData()
       formData.append('file', file)
       try {
-        const res = await fetch('/api/ai-images/upload-reference', {
+        const res = await fetch('/api/v1/ai-images/upload-reference', {
           method: 'POST',
           body: formData,
         })
@@ -187,7 +187,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
       if (isEnhancing || prompt.trim().length === 0) return
       setIsEnhancing(true)
       try {
-        const res = await fetch('/api/ai-images/enhance-prompt', {
+        const res = await fetch('/api/v1/ai-images/enhance-prompt', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

@@ -32,7 +32,7 @@ import type { VideoConfig, VoiceSource } from '@/lib/brand/video-config'
  *
  * A stock voice ships with a sample. A CLONE does not — the only recording of it is the client
  * reading whatever they happened to read, which does not tell you how it handles your copy. So a
- * clone gets a text box, and synthesising costs a credit. It goes through `/api/ai-voice`, the
+ * clone gets a text box, and synthesising costs a credit. It goes through `/api/v1/ai-voice`, the
  * studio's own paid path, rather than a second billing route: that one already has the deduct,
  * the refund and the indeterminate-failure handling this must not reimplement.
  *
@@ -207,7 +207,7 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
     if (!text) return
     setPreviewing(clone.id)
     try {
-      const res = await fetch('/api/ai-voice', {
+      const res = await fetch('/api/v1/ai-voice', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -106,7 +106,7 @@ describe('Auto studio integration', () => {
     let acknowledge!: (response: unknown) => void
     const fetch = globalThis.fetch as ReturnType<typeof vi.fn>
     fetch.mockImplementation((url: string, init?: RequestInit) => {
-      if (url === '/api/ai-videos/configure') return Promise.resolve({ ok: true, json: async () => ({ plan: autoPlan }) })
+      if (url === '/api/v1/ai-videos/configure') return Promise.resolve({ ok: true, json: async () => ({ plan: autoPlan }) })
       if (init?.method === 'POST') return new Promise(resolve => { acknowledge = resolve })
       return Promise.resolve({ ok: true, status: 200, json: async () => ({ ...processing, id: 'auto-video', prompt: 'A forest at dawn' }) })
     })
@@ -121,7 +121,7 @@ describe('Auto studio integration', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Prompt' }), { target: { value: 'A forest at dawn' } })
     await userEvent.click(screen.getByRole('button', { name: 'Configure' }))
     await userEvent.click(await screen.findByRole('button', { name: 'Generate' }))
-    const post = fetch.mock.calls.find(([url, init]) => url === '/api/ai-videos' && init?.method === 'POST')!
+    const post = fetch.mock.calls.find(([url, init]) => url === '/api/v1/ai-videos' && init?.method === 'POST')!
     expect(JSON.parse(post[1].body)).toEqual({ autoPlan, autoInputs: { prompt: 'A forest at dawn', references: [] } })
     expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)
     await act(async () => { acknowledge({ ok: true, status: 200, json: async () => ({ ids: ['auto-video'] }) }) })

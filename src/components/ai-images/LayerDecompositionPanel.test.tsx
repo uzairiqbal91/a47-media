@@ -28,7 +28,7 @@ describe('LayerDecompositionPanel', () => {
       }))
     vi.stubGlobal('fetch', fetchMock)
 
-    render(<LayerDecompositionPanel startEndpoint="/api/ai-images/image-1/decompositions" />)
+    render(<LayerDecompositionPanel startEndpoint="/api/v1/ai-images/image-1/decompositions" />)
     await screen.findByRole('button', { name: 'Split into layers' })
     fireEvent.change(screen.getByPlaceholderText(/describe which elements/i), {
       target: { value: 'Separate the presenter and headline' },
@@ -37,10 +37,10 @@ describe('LayerDecompositionPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Split into layers' }))
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
-    expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/ai-images/image-1/decompositions', {
+    expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/v1/ai-images/image-1/decompositions', {
       cache: 'no-store',
     })
-    expect(fetchMock).toHaveBeenCalledWith('/api/ai-images/image-1/decompositions', {
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/ai-images/image-1/decompositions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -102,14 +102,14 @@ describe('LayerDecompositionPanel', () => {
       }))
     vi.stubGlobal('fetch', fetchMock)
 
-    render(<LayerDecompositionPanel startEndpoint="/api/ai-images/image-1/decompositions" />)
+    render(<LayerDecompositionPanel startEndpoint="/api/v1/ai-images/image-1/decompositions" />)
 
     expect(await screen.findByText('Presenter')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /download layer bundle/i })).toBeInTheDocument()
-    expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/ai-images/image-1/decompositions', {
+    expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/v1/ai-images/image-1/decompositions', {
       cache: 'no-store',
     })
-    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/ai-images/decompositions/job-ready', {
+    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/v1/ai-images/decompositions/job-ready', {
       cache: 'no-store',
     })
   })

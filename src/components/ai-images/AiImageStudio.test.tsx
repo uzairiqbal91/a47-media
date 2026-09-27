@@ -84,16 +84,16 @@ describe('AiImageStudio desktop generation', () => {
     ]
     let uploadIndex = 0
     const fetch = vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
-      if (input === '/api/ai-images/upload-reference') {
+      if (input === '/api/v1/ai-images/upload-reference') {
         return Promise.resolve(new Response(JSON.stringify({ url: referenceUrls[uploadIndex++] }), { status: 200 }))
       }
-      if (input === '/api/ai-images/configure') {
+      if (input === '/api/v1/ai-images/configure') {
         return Promise.resolve(new Response(JSON.stringify({ plan: autoPlan }), { status: 200 }))
       }
-      if (input === '/api/ai-images' && init?.method === 'POST') {
+      if (input === '/api/v1/ai-images' && init?.method === 'POST') {
         return Promise.resolve(new Response(JSON.stringify({ images: [] }), { status: 200 }))
       }
-      if (input === '/api/ai-images') {
+      if (input === '/api/v1/ai-images') {
         return Promise.resolve(new Response(JSON.stringify({ images: [] }), { status: 200 }))
       }
       throw new Error(`Unexpected fetch: ${String(input)}`)
@@ -112,7 +112,7 @@ describe('AiImageStudio desktop generation', () => {
     await user.click(screen.getByRole('button', { name: 'Configure' }))
 
     await waitFor(() => expect(screen.getByRole('region', { name: 'Automatic image configuration' })).toBeVisible())
-    const configureCall = fetch.mock.calls.find(([input]) => input === '/api/ai-images/configure')
+    const configureCall = fetch.mock.calls.find(([input]) => input === '/api/v1/ai-images/configure')
     expect(JSON.parse(String(configureCall?.[1]?.body))).toEqual({
       prompt: 'A wide investigative-news illustration',
       referenceImages: referenceUrls,
@@ -127,7 +127,7 @@ describe('AiImageStudio desktop generation', () => {
 
     await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
 
-    const generationCall = fetch.mock.calls.find(([input, init]) => input === '/api/ai-images' && init?.method === 'POST')
+    const generationCall = fetch.mock.calls.find(([input, init]) => input === '/api/v1/ai-images' && init?.method === 'POST')
     expect(generationCall).toBeDefined()
     expect(JSON.parse(String(generationCall?.[1]?.body))).toMatchObject({
       prompt: 'A wide investigative-news illustration',
@@ -142,10 +142,10 @@ describe('AiImageStudio desktop generation', () => {
   it('invalidates the approved plan after prompt or reference-set changes', async () => {
     const user = userEvent.setup()
     const fetch = vi.fn().mockImplementation((input: RequestInfo | URL) => {
-      if (input === '/api/ai-images/configure') {
+      if (input === '/api/v1/ai-images/configure') {
         return Promise.resolve(new Response(JSON.stringify({ plan: autoPlan }), { status: 200 }))
       }
-      if (input === '/api/ai-images/upload-reference') {
+      if (input === '/api/v1/ai-images/upload-reference') {
         return Promise.resolve(new Response(JSON.stringify({ url: 'https://media.example/reference.png' }), { status: 200 }))
       }
       throw new Error(`Unexpected fetch: ${String(input)}`)
@@ -240,7 +240,7 @@ describe('AiImageStudio desktop generation', () => {
     />)
 
     expect(await screen.findByRole('img', { name: 'Reference 1' })).toHaveAttribute('src', sourceUrl)
-    expect(fetch).toHaveBeenCalledWith('/api/ai-images/upload-reference', expect.objectContaining({
+    expect(fetch).toHaveBeenCalledWith('/api/v1/ai-images/upload-reference', expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({ sourceImageId }),
     }))
@@ -327,8 +327,8 @@ describe('AiImageStudio desktop generation', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Delete service unavailable')
     expect(screen.getByRole('button', { name: 'Delete image' })).toBeInTheDocument()
     expect(fetch).toHaveBeenCalledTimes(2)
-    expect(fetch).toHaveBeenNthCalledWith(1, `/api/ai-images/${image.id}/edits`)
-    expect(fetch).toHaveBeenNthCalledWith(2, `/api/ai-images/${image.id}`, { method: 'DELETE' })
+    expect(fetch).toHaveBeenNthCalledWith(1, `/api/v1/ai-images/${image.id}/edits`)
+    expect(fetch).toHaveBeenNthCalledWith(2, `/api/v1/ai-images/${image.id}`, { method: 'DELETE' })
   })
 
   it('regenerates with the selected creation prompt, references, model, quality, and aspect ratio', async () => {

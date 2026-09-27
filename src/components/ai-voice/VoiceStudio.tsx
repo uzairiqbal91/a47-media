@@ -428,7 +428,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
 
     setSubmitting(true)
     try {
-      const response = await fetch('/api/ai-voice', {
+      const response = await fetch('/api/v1/ai-voice', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ generationId: attempt.id, text, voice: selection }),
@@ -485,7 +485,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
     setGenerations((current) => current.filter((generation) => generation.id !== id))
     let ok = false
     try {
-      const response = await fetch(`/api/ai-voice/${id}`, { method: 'DELETE' })
+      const response = await fetch(`/api/v1/ai-voice/${id}`, { method: 'DELETE' })
       ok = response.ok || response.status === 404
       if (!ok) {
         const body = await response.json().catch(() => ({}))

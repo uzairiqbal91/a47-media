@@ -158,7 +158,7 @@ describe('VoiceStudio', () => {
     fireEvent.change(scriptBox(), { target: { value: text } })
     expect(screen.getByTestId('credit-cost')).toHaveTextContent('2 credits')
     await userEvent.click(generateButton())
-    expect(fetch).toHaveBeenCalledWith('/api/ai-voice', expect.objectContaining({ method: 'POST' }))
+    expect(fetch).toHaveBeenCalledWith('/api/v1/ai-voice', expect.objectContaining({ method: 'POST' }))
     expect(JSON.parse(lastGenerationRequest()?.body as string)).toEqual({
       generationId: expect.any(String), text,
       voice: { type: 'stock', model: ILMU_TTS_MODEL, voiceId: 'voice_1' },

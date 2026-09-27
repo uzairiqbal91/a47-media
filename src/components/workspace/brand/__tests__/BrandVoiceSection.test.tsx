@@ -54,7 +54,7 @@ function mockFetch(payload: Record<string, unknown>) {
       posts.push(JSON.parse(String(init?.body)))
       // The paid studio path answers with a playable URL; the brand-kit write does not.
       return new Response(
-        JSON.stringify(String(url).includes('/api/ai-voice')
+        JSON.stringify(String(url).includes('/api/v1/ai-voice')
           ? { generation: { id: 'gen-1' }, audioUrl: 'https://signed/preview.wav' }
           : { success: true }),
         { status: 200 },

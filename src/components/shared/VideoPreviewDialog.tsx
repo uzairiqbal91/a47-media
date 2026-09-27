@@ -435,7 +435,7 @@ export function VideoPreviewDialog({
     setPromoting(true)
     setActionError(null)
     try {
-      const res = await fetch(`/api/ai-videos/${item.id}/promote`, { method: 'POST' })
+      const res = await fetch(`/api/v1/ai-videos/${item.id}/promote`, { method: 'POST' })
       const body = await res.json().catch(() => ({})) as { error?: string; id?: string; already?: boolean }
       if (!res.ok) {
         setActionError(body.error || 'Could not start the 1080p video.')

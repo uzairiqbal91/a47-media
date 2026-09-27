@@ -128,7 +128,7 @@ describe('Audio Studio user journeys (HTTP boundaries mocked)', () => {
     fireEvent.click(screen.getByRole('button', { name: /generate voiceover/i }))
     await waitFor(() => expect(fetcher).toHaveBeenCalledOnce())
     const [url, init] = fetcher.mock.calls[0]
-    expect(url).toBe('/api/ai-voice')
+    expect(url).toBe('/api/v1/ai-voice')
     expect(init!.method).toBe('POST')
     expect(JSON.parse(init!.body as string)).toEqual({ generationId: expect.stringMatching(/^[0-9a-f-]{36}$/), text: 'a'.repeat(1501),
       voice: { type: 'stock', model: ILMU_TTS_MODEL, voiceId: 'voice_1' } })

@@ -51,9 +51,9 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock)
   vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:video'), revokeObjectURL: vi.fn() }))
   fetchMock.mockImplementation(async (url: string, options?: RequestInit) => {
-    if (url === '/api/ai-videos/upload-video') return response({ signedUrl: 'https://storage.test/signed', publicUrl: 'https://storage.test/video.mp4' })
-    if (url === '/api/ai-videos/upload-frame') return response({ signedUrl: 'https://storage.test/signed-image', publicUrl: 'https://storage.test/image.png' })
-    if (url === '/api/ai-videos/normalize-reference') return response({ url: 'https://storage.test/video.mp4', width: videoMetadata.width, height: videoMetadata.height })
+    if (url === '/api/v1/ai-videos/upload-video') return response({ signedUrl: 'https://storage.test/signed', publicUrl: 'https://storage.test/video.mp4' })
+    if (url === '/api/v1/ai-videos/upload-frame') return response({ signedUrl: 'https://storage.test/signed-image', publicUrl: 'https://storage.test/image.png' })
+    if (url === '/api/v1/ai-videos/normalize-reference') return response({ url: 'https://storage.test/video.mp4', width: videoMetadata.width, height: videoMetadata.height })
     if (options?.method === 'PUT') return response({})
     const file = (options?.body as FormData).get('file') as File
     return response({ url: `https://storage.test/${file.name}` })
@@ -133,9 +133,9 @@ describe('VideoReferenceUploader', () => {
     selectFiles([image(), video(), audio()])
     await waitFor(() => expect(references()).toHaveLength(3))
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      '/api/ai-videos/upload-frame', 'https://storage.test/signed-image',
-      '/api/ai-videos/upload-video', 'https://storage.test/signed', '/api/ai-videos/normalize-reference',
-      '/api/ai-videos/upload-audio',
+      '/api/v1/ai-videos/upload-frame', 'https://storage.test/signed-image',
+      '/api/v1/ai-videos/upload-video', 'https://storage.test/signed', '/api/v1/ai-videos/normalize-reference',
+      '/api/v1/ai-videos/upload-audio',
     ])
     const result = references()
     expect(result.map(ref => ref.type)).toEqual(['image', 'video', 'audio'])
@@ -318,7 +318,7 @@ describe('Manual ReferenceUploadZone adapter', () => {
     expect(fetchMock).not.toHaveBeenCalled()
     fireEvent.change(first, { target: { files: [image()] } })
     await waitFor(() => expect(onChange).toHaveBeenCalledWith([expect.objectContaining({ type: 'image', role: 'first_frame', fileName: 'image.png' })]))
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/ai-videos/upload-frame')
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/ai-videos/upload-frame')
   })
 
   it('disables first/last selection and removal while submitting', () => {
@@ -357,7 +357,7 @@ describe('Manual ReferenceUploadZone adapter', () => {
     render(<ManualHarness />)
     selectFiles([video()])
     await waitFor(() => expect(references()).toHaveLength(1))
-    expect(fetchMock.mock.calls.map(call => call[0])).toContain('/api/ai-videos/normalize-reference')
+    expect(fetchMock.mock.calls.map(call => call[0])).toContain('/api/v1/ai-videos/normalize-reference')
   })
 
   it('maps uploads to Manual roles and retains reference hints', async () => {

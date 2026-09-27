@@ -149,11 +149,11 @@ describe('AiVideoStudio creation prefill', () => {
         }],
       },
     }))
-    expect(fetch).toHaveBeenCalledWith('/api/ai-videos/upload-frame', expect.objectContaining({
+    expect(fetch).toHaveBeenCalledWith('/api/v1/ai-videos/upload-frame', expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({ sourceImageId }),
     }))
-    expect(fetch).not.toHaveBeenCalledWith('/api/ai-videos/enhance-prompt', expect.anything())
+    expect(fetch).not.toHaveBeenCalledWith('/api/v1/ai-videos/enhance-prompt', expect.anything())
   })
 
   it('fills a motion starter after Animate in Video, not the still image prompt', async () => {
@@ -178,7 +178,7 @@ describe('AiVideoStudio creation prefill', () => {
         }],
       },
     }))
-    expect(fetch).toHaveBeenCalledWith('/api/ai-videos/enhance-prompt', expect.objectContaining({
+    expect(fetch).toHaveBeenCalledWith('/api/v1/ai-videos/enhance-prompt', expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({
         prompt: '',
