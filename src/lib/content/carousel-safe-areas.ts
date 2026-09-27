@@ -777,7 +777,7 @@ export function resolveCarouselSafeAreaContract(params: {
  * margin scaled to the shorter height. The contract itself is untouched — the compositor, the audit
  * and every export still read one boundary; only the sentence sent to a provider changes.
  *
- * A provider whose canvas is not taller than the target (Seedream paints 1080x1350 exactly) gets the
+ * A provider whose canvas is not taller than the target (Seedream paints 4:5 exactly) gets the
  * contract back unchanged with a zero crop — the projection is the identity, and a prompt built for
  * GPT Image that lands on a Seedream fallback is merely a little conservative, never wrong.
  */

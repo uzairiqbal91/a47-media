@@ -132,7 +132,7 @@ export interface CarouselAiGuidanceContract {
 
 /**
  * ENG-711 — the canvas the chosen provider will actually paint on, when it is not 4:5. Passed by
- * the renderer for GPT Image models (3:4); omitted for a provider that paints 1080x1350 exactly.
+ * the renderer for GPT Image models (3:4); omitted for a provider that paints 4:5 exactly.
  * See {@link projectSafeMarginsOntoProviderCanvas} for the geometry and the measurement behind it.
  */
 export interface CarouselAiProviderCanvas {

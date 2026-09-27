@@ -81,6 +81,17 @@ export const WIDTH = 1080
 export const HEIGHT = 1350
 
 /**
+ * ENG-853 — the size the Seedream rung is asked for: 4:5 at twice the slide, 5.8 MP.
+ *
+ * Seedream 5.0 Lite refuses anything under 3,686,400 px ("image size must be at least 3686400
+ * pixels", prod variant d626ef25, 17 Sept), and the slide itself (1080x1350) is 1.46 MP — so this
+ * rung, asked for the slide's own size, could never paint. It paints 2160x2700 instead, the same
+ * 4:5, and {@link normalizePaintedSlide} scales it down to 1080x1350 (sharp, as every painted slide
+ * is scaled) before its words are read; nothing is cropped.
+ */
+export const CAROUSEL_SEEDREAM_SIZE = `${WIDTH * 2}x${HEIGHT * 2}`
+
+/**
  * ENG-711 — the canvas a model really paints on, so the prompt's safe area is stated for THAT canvas.
  *
  * GPT Image has no 4:5: `openrouter.ts` sends 3:4, and 1080x1440 painted rows become a 1080x1350
@@ -88,7 +99,8 @@ export const HEIGHT = 1350
  * had, and 35% of a week's slides (343 measured, 2026-09-10 → 16) ended with text inside the bottom
  * margin, 15% cut through. Telling the model the truth moved nothing (measured 2026-09-16: it keeps
  * ~45–56 px above ITS bottom edge whatever number it is given), so ENG-712 chooses WHICH 90 rows go
- * from the words themselves — see {@link normalizePaintedSlide}. Seedream paints 1080x1350 exactly.
+ * from the words themselves — see {@link normalizePaintedSlide}. Seedream paints 4:5 exactly
+ * ({@link CAROUSEL_SEEDREAM_SIZE}, scaled down to the slide), so nothing of it is trimmed.
  */
 export function providerCanvasFor(model: string): CarouselAiProviderCanvas | undefined {
   return isGptImageModelId(model) ? { aspect: GPT_IMAGE_PROVIDER_ASPECT } : undefined
@@ -720,7 +732,8 @@ export async function renderAiReferenceCarouselForRun(params: {
                 }),
             model: requestedModel,
             aspectRatio: '4:5',
-            seedreamSize: `${WIDTH}x${HEIGHT}`,
+            // ENG-853 — at least Seedream 5.0 Lite's 3.69 MP; scaled down to the slide below.
+            seedreamSize: CAROUSEL_SEEDREAM_SIZE,
             referenceImageUrls: manifest.entries.map((entry) => entry.url),
             referenceLabels: manifest.entries.map((entry) => entry.role),
             // ENG-527 — raw mode follows the reference faithfully, which is the point and also the

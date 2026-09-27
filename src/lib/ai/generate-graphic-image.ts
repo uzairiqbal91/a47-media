@@ -125,7 +125,10 @@ export interface GenerateGraphicImageOptions {
    * intent.
    */
   aspectRatio?: string
-  /** Exact size string for the Seedream rung — '2K', or `${w}x${h}`. */
+  /**
+   * Exact size string for the Seedream rung — '2K', or `${w}x${h}`. ENG-853: Seedream 5.0 Lite
+   * refuses a pixel size under 3,686,400 px, so ask for at least that and scale the result down.
+   */
   seedreamSize?: string
   /** Public URLs of style/brand references. Fetched once and inlined for GPT and Gemini. */
   referenceImageUrls?: string[]
