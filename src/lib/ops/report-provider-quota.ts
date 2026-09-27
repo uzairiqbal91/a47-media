@@ -22,7 +22,7 @@ export async function reportProviderQuotaExhausted(
   await reportOpsAlert(serviceClient, {
     kind: PROVIDER_QUOTA_KIND,
     dedupeKey: provider,
-    message: `${provider} cannot be billed — its prepaid balance may be empty. Voice generation is failing for all users.`,
+    message: `${provider} cannot be billed — its prepaid balance may be empty. Generations on this route are failing.`,
     context: { provider, detail: detail.slice(0, 300) },
   })
 }

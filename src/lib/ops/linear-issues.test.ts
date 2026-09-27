@@ -18,7 +18,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { fileLinearIssue, linearWriteRefusal, reopenLinearIssue } from './linear-issues'
+import { commentOnLinearIssue, fileLinearIssue, linearWriteRefusal, reopenLinearIssue } from './linear-issues'
 
 const ORIGINAL_VERCEL_ENV = process.env.VERCEL_ENV
 const ORIGINAL_API_KEY = process.env.LINEAR_API_KEY
@@ -32,6 +32,7 @@ function stubLinearFetch() {
       data: {
         teams: { nodes: [{ id: 'team-1' }] },
         issueCreate: { success: true, issue: { id: 'i1', identifier: 'ENG-1', url: 'https://linear.app/x' } },
+        commentCreate: { success: true, comment: { id: 'c1' } },
         workflowStates: { nodes: [{ id: 's1', name: 'Todo', type: 'unstarted', position: 1 }] },
         issueUpdate: { success: true },
       },
@@ -115,6 +116,47 @@ describe('fileLinearIssue', () => {
     expect(result.ok === true && result.data.identifier).toBe('ENG-1')
     // Two round-trips: resolve the team, then create. Proves the guard did not short-circuit.
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('passes assignee and subscribers on the create mutation when given', async () => {
+    process.env.VERCEL_ENV = 'production'
+    const fetchMock = stubLinearFetch()
+
+    await fileLinearIssue({
+      title: 't',
+      description: 'd',
+      assigneeId: 'assignee-1',
+      subscriberIds: ['a', 'b'],
+    })
+
+    const init = fetchMock.mock.calls[1]?.[1] as { body: string }
+    const payload = JSON.parse(init.body) as {
+      variables: { input: { assigneeId?: string; subscriberIds?: string[] } }
+    }
+    expect(payload.variables.input.assigneeId).toBe('assignee-1')
+    expect(payload.variables.input.subscriberIds).toEqual(['a', 'b'])
+  })
+})
+
+describe('commentOnLinearIssue', () => {
+  it('makes NO network call when refused', async () => {
+    process.env.VERCEL_ENV = 'preview'
+    const fetchMock = stubLinearFetch()
+
+    const result = await commentOnLinearIssue('issue-1', 'ping')
+
+    expect(result.ok).toBe(false)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('DOES comment on production', async () => {
+    process.env.VERCEL_ENV = 'production'
+    const fetchMock = stubLinearFetch()
+
+    const result = await commentOnLinearIssue('issue-1', 'ping')
+
+    expect(result.ok).toBe(true)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })
 

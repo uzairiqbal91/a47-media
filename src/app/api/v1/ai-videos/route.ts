@@ -19,6 +19,7 @@ import { getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
 import { FalKlingApiError, attachKlingExecutionMetadata, inspectFalMotionVideoDuration, submitFalKlingJob, useFalForNewKlingJobs, validateFalKlingImageAspectRatios } from '@/lib/ai/fal-kling-video-provider'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
+import { reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
 import { calculateSeedance25ReservationCredits, SEEDANCE_25_PRICING_POLICY_VERSION } from '@/lib/ai/seedance-2-5-pricing'
 import { mergeAiVideoMetadata, type AiVideoMetadataRow } from '@/lib/ai/ai-video-metadata'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
@@ -1300,6 +1301,10 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
             serviceCode: (err as { serviceCode?: number })?.serviceCode,
             httpStatus: (err as { httpStatus?: number })?.httpStatus,
           })
+
+          if (err instanceof FalKlingApiError && err.httpStatus === 402) {
+            await reportProviderQuotaExhausted(serviceClient, 'fal', message)
+          }
 
           if (failureClass === 'retryable') {
             // Transient (rate limit / concurrency / 5xx): leave the row pending with the

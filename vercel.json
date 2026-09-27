@@ -105,6 +105,10 @@
       "schedule": "0 7 * * *"
     },
     {
+      "path": "/api/cron/vendor-wallets",
+      "schedule": "0 4 * * *"
+    },
+    {
       "path": "/api/cron/preference-dream",
       "schedule": "0 */4 * * *"
     },
