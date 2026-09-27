@@ -94,7 +94,10 @@ import {
   resolveCarouselReferenceEntry,
   resolveCarouselStyleProfile,
   type CarouselArchetypeRole,
+  type CarouselNormalizedBox,
+  type CarouselReferenceLayout,
   type CarouselStyleProfile,
+  type CarouselTextSlotContract,
 } from '@/lib/content/carousel-style-profile'
 import {
   discoverPerplexityVisualSources,
@@ -309,6 +312,10 @@ interface CarouselLayoutMetric {
     alignY: 'top' | 'center' | 'bottom'
     movedOffText: boolean
   }
+  /** ENG-857 — how far (px) the second text block moved to clear the headline's ink. */
+  secondaryBodyShiftPx?: number
+  /** ENG-857 — two text blocks still overlap after every move the canvas allowed; QA reviews it. */
+  textOverlap?: boolean
 }
 
 function workspaceProvenance(font: WorkspaceResolvedFont): CarouselFontProvenance {
@@ -523,6 +530,38 @@ async function signOperatorPhotos(
   return rows.filter((row): row is ResolvedSourceImage => row !== null)
 }
 
+/**
+ * ENG-857 — where this slide's text will sit over its story picture, as whole percentages of the
+ * picture's height; `'outside'` when every text box lies outside the picture box; undefined when
+ * the slide has no measured layout (the prompt then keeps its generic lower-panel line).
+ *
+ * The picture prompt used to reserve "a lower text panel" whatever the layout said. Torchlight 10's
+ * cover sets its title at 52–64% of a full-bleed picture, so the drawing ended in a blank strip
+ * right there and the headline ran along the drawing's bottom edge (staging 1f5dfe52, 92e98e46).
+ */
+export function storyPictureTextBand(
+  layout: CarouselReferenceLayout | undefined,
+  copy: { headline?: string; body?: string; secondaryBody?: string },
+): { top: number; bottom: number } | 'outside' | undefined {
+  const media = layout?.mediaBox
+  if (!layout || !media) return undefined
+  const present = (slot: CarouselTextSlotContract | undefined, text: string | undefined) =>
+    slot && slot.presence !== 'forbidden' && (text ?? '').trim() ? slot.box : undefined
+  const boxes = [
+    present(layout.headlineSlot, copy.headline),
+    present(layout.bodySlot, copy.body),
+    present(layout.secondaryBodySlot, copy.secondaryBody),
+  ].filter((box): box is CarouselNormalizedBox => Boolean(box))
+    .filter((box) => box.x < media.x + media.width && media.x < box.x + box.width
+      && box.y < media.y + media.height && media.y < box.y + box.height)
+  if (boxes.length === 0) return 'outside'
+  const toPicture = (y: number) => Math.min(1, Math.max(0, (y - media.y) / media.height))
+  // A little air either side: type sits a touch outside its measured box (ascenders, a panel).
+  const top = Math.max(0, Math.min(...boxes.map((box) => toPicture(box.y))) - 0.03)
+  const bottom = Math.min(1, Math.max(...boxes.map((box) => toPicture(box.y + box.height))) + 0.03)
+  return { top: Math.round(top * 100), bottom: Math.round(bottom * 100) }
+}
+
 export function buildAiImagePrompt(params: {
   position: number
   total: number
@@ -530,6 +569,8 @@ export function buildAiImagePrompt(params: {
   headline: string
   body: string
   brandContext: string
+  /** ENG-857 — where the slide's text sits over this picture (`storyPictureTextBand`). */
+  textBand?: { top: number; bottom: number } | 'outside'
   /**
    * Named people this slide's copy is about. Reaching this function at all means NO verified
    * photograph of them survived the subject gate — so the model is told to depict nobody, and
@@ -585,9 +626,15 @@ export function buildAiImagePrompt(params: {
     // On a named-person slide no face may exist, so the line must not presuppose one: a prompt
     // that says "keep faces out of the text area" beside "no figure at all" invites the model to
     // arbitrate, and the ENG-476 note below records what arbitration draws.
-    namedPersonSlide
-      ? 'Leave useful negative space for a lower HTML/CSS text panel. Keep the main subject out of that lower text area.'
-      : 'Leave useful negative space for a lower HTML/CSS text panel. Keep faces and the main subject out of that lower text area.',
+    // ENG-857 — when the layout says where the text goes, the picture is told THAT band, and to
+    // carry the scene to its edges everywhere else, so no blank strip ends the drawing mid-headline.
+    params.textBand === 'outside'
+      ? 'The slide\'s text sits outside this picture, so fill the whole frame edge to edge: no blank strip, border, frame or empty margin.'
+      : params.textBand
+        ? `The slide's text will be set over this picture from about ${params.textBand.top}% to ${params.textBand.bottom}% of its height, measured from the top. Keep that band calm and uncluttered, with ${namedPersonSlide ? 'the main subject' : 'faces and the main subject'} out of it. Everywhere else, carry the scene right to the picture's edges: no blank strip, border, frame or empty margin.`
+        : namedPersonSlide
+          ? 'Leave useful negative space for a lower HTML/CSS text panel. Keep the main subject out of that lower text area.'
+          : 'Leave useful negative space for a lower HTML/CSS text panel. Keep faces and the main subject out of that lower text area.',
     ...identityPolicy,
     `Article: ${redact(params.articleTitle)}`,
     `Slide headline: ${redact(params.headline)}`,
@@ -979,6 +1026,8 @@ export async function resolveAiAsset(params: {
    * 'piece'` so the whole-slide painter keys its own ban on it too.
    */
   figureBanFromPiece?: boolean
+  /** ENG-857 — where the slide's text sits over this picture; the prompt keeps that band calm. */
+  textBand?: { top: number; bottom: number } | 'outside'
   fallbackReason: CarouselRenderSlide['asset']['reasonCode']
   /** Size of the researched photo pool when this slide fell through to generation. */
   candidateCount: number
@@ -1929,6 +1978,8 @@ export async function loadHtmlCarouselContext(
       // ENG-723 — a later slide of a named-person story ("the minister", "he") classifies generic;
       // the piece's ban reaches it. Real photos are untouched (they never come through here).
       figureBanFromPiece: pieceNamesPerson,
+      // ENG-857 — the picture keeps calm where this slide's text will actually sit.
+      textBand: storyPictureTextBand(resolveCarouselReferenceEntry(styleProfile, slide)?.layout, slide),
       // Never on a named-person slide: the only researched photo worth grounding on there would be
       // of the person, and that is a likeness the model must not be asked to reproduce.
       contentReferenceUrls: requirement?.kind === 'named_person'
@@ -2663,7 +2714,11 @@ export async function renderHtmlCarouselForRun(
         legibilityPanels: [
           ...(compose.metrics.colorsUsed.headlinePanel ? ['headline'] : []),
           ...(compose.metrics.colorsUsed.bodyPanel ? ['body'] : []),
+          ...(compose.metrics.colorsUsed.secondaryBodyPanel ? ['secondary_body'] : []),
         ],
+        // ENG-857 — the second block moved clear of the headline, and any overlap left over.
+        ...(compose.metrics.secondaryBody?.shiftedPx ? { secondaryBodyShiftPx: compose.metrics.secondaryBody.shiftedPx } : {}),
+        ...(compose.metrics.textOverlap ? { textOverlap: true } : {}),
         ...(compose.metrics.logo
           ? {
               logoStamp: {

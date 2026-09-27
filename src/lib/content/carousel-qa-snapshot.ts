@@ -375,6 +375,8 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
     const safeArea = safeAreaSnapshot(metric)
     if (safeArea) reasons.push(...safeArea.reasonCodes)
     if (Array.isArray(metric.legibilityPanels) && metric.legibilityPanels.length > 0) reasons.push('legibility_panel_added')
+    // ENG-857 — two text blocks still overlap (the renderer moved what the canvas allowed).
+    if (metric.textOverlap === true) reasons.push('text_blocks_overlap')
     if (metric.headlineOverflow === true) reasons.push('headline_overflow')
     if (metric.bodyOverflow === true) reasons.push('body_overflow')
     if ((number(metric.fitScale) ?? 1) < 0.94) reasons.push('copy_fit_below_threshold')

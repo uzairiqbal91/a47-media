@@ -51,8 +51,16 @@ export interface SlotRenderMetrics {
 export interface SatoriSlideMetrics {
   headline: SlotRenderMetrics | null
   body: SlotRenderMetrics | null
-  /** ENG-762 — the second text block, when the slide carried one and a slot existed for it. */
-  secondaryBody?: SlotRenderMetrics | null
+  /**
+   * ENG-762 — the second text block, when the slide carried one and a slot existed for it.
+   * ENG-857 — `shiftedPx` is how far it was moved to clear the headline it would have collided with.
+   */
+  secondaryBody?: (SlotRenderMetrics & { shiftedPx?: number }) | null
+  /**
+   * ENG-857 — two painted text blocks still overlap after the renderer moved what it could (the
+   * canvas ran out). Absent when nothing overlaps; the QA snapshot turns it into a review note.
+   */
+  textOverlap?: boolean
   highlightRun: 'rendered' | 'fallback_whole_headline' | 'absent'
   /** The faces that actually typeset — the export's font report reads this, never guesses. */
   fontsUsed: { headline: string | null; body: string | null }
@@ -79,6 +87,8 @@ export interface SatoriSlideMetrics {
     /** ENG-759 — a panel was drawn behind the slot because no text colour reached the contrast floor. */
     headlinePanel: boolean
     bodyPanel: boolean
+    /** ENG-857 — the same, for the second text block. */
+    secondaryBodyPanel?: boolean
   }
 }
 
@@ -90,7 +100,7 @@ export interface SatoriSlideMetrics {
  * brand background at 72% with padding and a radius; the text is then resolved against IT.
  */
 export interface LegibilityPanel {
-  slot: 'headline' | 'body'
+  slot: 'headline' | 'body' | 'secondary_body'
   left: number
   top: number
   width: number
@@ -123,7 +133,7 @@ function paintedExtent(params: {
 }
 
 function legibilityPanelFor(params: {
-  slot: 'headline' | 'body'
+  slot: LegibilityPanel['slot']
   contrast: number
   minimum: number
   box: { x: number; y: number; w: number; h: number }
@@ -151,6 +161,100 @@ function panelSvg(width: number, height: number, panel: LegibilityPanel): Buffer
     `<rect x="${panel.left}" y="${panel.top}" width="${panel.width}" height="${panel.height}" rx="${panel.radius}" ` +
     `fill="${panel.color}" fill-opacity="${panel.opacity}"/></svg>`,
   )
+}
+
+/**
+ * ENG-857 — a painted text block, in canvas pixels: where its ink sits (the lines' measured width,
+ * cap height to descender), not the slot box it was offered.
+ */
+export interface PaintedTextBlock {
+  slot: LegibilityPanel['slot']
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+/** The air kept between a panel (or a moved block) and a neighbouring block's ink. */
+export const TEXT_BLOCK_GAP_PX = 8
+
+function spansOverlap(a0: number, a1: number, b0: number, b1: number): boolean {
+  return a0 < b1 && b0 < a1
+}
+
+export function textBlocksOverlap(a: PaintedTextBlock, b: PaintedTextBlock): boolean {
+  return spansOverlap(a.left, a.right, b.left, b.right) && spansOverlap(a.top, a.bottom, b.top, b.bottom)
+}
+
+/**
+ * ENG-857 — a legibility panel never lies on another block's text.
+ *
+ * Staging 92e98e46 (Torchlight 10): the cover's reference sets its headline and a second title line
+ * in two boxes that touch. The headline got a panel padded 28px past its ink (ENG-759), which put
+ * the dark box over the top of "Paramount and Warner Bros. Discovery" — black type on the dark panel
+ * the ticket photographed. On prod (A47 social posts 7d57a80e, 26 Sept) the same padding reached 9px
+ * into the body's first line. A panel's padding is cosmetic; a neighbour's words are not, so each
+ * panel gives way on the side facing another block — never past its own ink — and two panels facing
+ * each other meet halfway between their texts. Blocks side by side give way sideways the same way.
+ */
+export function clearPanelsOfNeighbours(
+  panels: readonly LegibilityPanel[],
+  blocks: readonly PaintedTextBlock[],
+): LegibilityPanel[] {
+  const own = new Map(blocks.map((block) => [block.slot, block]))
+  const rects = panels.map((panel) => ({
+    panel,
+    left: panel.left,
+    top: panel.top,
+    right: panel.left + panel.width,
+    bottom: panel.top + panel.height,
+  }))
+  for (const rect of rects) {
+    const mine = own.get(rect.panel.slot)
+    if (!mine) continue
+    for (const other of blocks) {
+      if (other.slot === rect.panel.slot) continue
+      const stacked = !spansOverlap(mine.top, mine.bottom, other.top, other.bottom)
+      if (stacked) {
+        if (!spansOverlap(rect.left, rect.right, other.left, other.right)) continue
+        // A panel facing another panel stops halfway between the two texts; facing bare text it
+        // stops a gap short of the ink.
+        const facingPanel = rects.some((candidate) => candidate.panel.slot === other.slot)
+        if (other.top >= mine.bottom) {
+          const limit = facingPanel
+            ? Math.floor((mine.bottom + other.top) / 2 - TEXT_BLOCK_GAP_PX / 2)
+            : other.top - TEXT_BLOCK_GAP_PX
+          rect.bottom = Math.max(mine.bottom, Math.min(rect.bottom, limit))
+        } else {
+          const limit = facingPanel
+            ? Math.ceil((other.bottom + mine.top) / 2 + TEXT_BLOCK_GAP_PX / 2)
+            : other.bottom + TEXT_BLOCK_GAP_PX
+          rect.top = Math.min(mine.top, Math.max(rect.top, limit))
+        }
+      } else if (spansOverlap(rect.top, rect.bottom, other.top, other.bottom)) {
+        // Side by side: give way horizontally, by the same rules.
+        const facingPanel = rects.some((candidate) => candidate.panel.slot === other.slot)
+        if (other.left >= mine.right) {
+          const limit = facingPanel
+            ? Math.floor((mine.right + other.left) / 2 - TEXT_BLOCK_GAP_PX / 2)
+            : other.left - TEXT_BLOCK_GAP_PX
+          rect.right = Math.max(mine.right, Math.min(rect.right, limit))
+        } else if (other.right <= mine.left) {
+          const limit = facingPanel
+            ? Math.ceil((other.right + mine.left) / 2 + TEXT_BLOCK_GAP_PX / 2)
+            : other.right + TEXT_BLOCK_GAP_PX
+          rect.left = Math.min(mine.left, Math.max(rect.left, limit))
+        }
+      }
+    }
+  }
+  return rects.map((rect) => ({
+    ...rect.panel,
+    left: rect.left,
+    top: rect.top,
+    width: Math.max(1, rect.right - rect.left),
+    height: Math.max(1, rect.bottom - rect.top),
+  }))
 }
 
 export interface ComposeSatoriSlideResult {
@@ -254,6 +358,23 @@ function paintedPlacement(params: {
     measuredWidthPx,
     wordCount: params.lines.join(' ').trim().split(/\s+/).filter(Boolean).length,
   }
+}
+
+/** ENG-857 — a laid-out block's ink: its lines' measured width at the slot's alignment, over its painted extent. */
+function inkBlock(
+  slot: LegibilityPanel['slot'],
+  extent: { y: number; h: number },
+  box: { x: number; w: number },
+  lines: readonly string[],
+  sizePx: number,
+  weight: number,
+  align: 'left' | 'center' | 'right',
+): PaintedTextBlock {
+  const inkWidth = lines.reduce((widest, line) => Math.max(widest, measureLineWidth(line, sizePx, overlayWeight(weight))), 0)
+  const left = align === 'center'
+    ? box.x + (box.w - inkWidth) / 2
+    : align === 'right' ? box.x + box.w - inkWidth : box.x
+  return { slot, left: Math.round(left), right: Math.round(left + inkWidth), top: extent.y, bottom: extent.y + extent.h }
 }
 
 /** Baseline of the first line for a stack of `total` lines inside a box, honoring verticalAlign. */
@@ -589,6 +710,8 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     },
   }
   const panels: LegibilityPanel[] = []
+  // ENG-857 — where each block's ink landed, so no panel and no other block is laid on it.
+  const blocks: PaintedTextBlock[] = []
 
   const headlineText = (params.slide.headline ?? '').trim()
   if (headlineText && params.headlineSlot.presence !== 'forbidden') {
@@ -618,9 +741,11 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     const text = archetype.headingUppercase ? headlineText.toUpperCase() : headlineText
     const layout = layoutSlot(text, maxLinesAllowed, box.w, sizeBase, weight)
     const eyebrowAbove = (params.slide.eyebrow ?? '').trim() ? Math.round((params.safeArea?.slots.eyebrow?.typography.sizePx ?? 23) * 1.6) : 0
+    const headlineExtent = paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign, above: eyebrowAbove })
+    blocks.push(inkBlock('headline', headlineExtent, box, layout.lines, layout.sizePx, weight, slot.align))
     const headlinePanel = legibilityPanelFor({
       slot: 'headline', contrast: resolvedColor.contrast, minimum: 3,
-      box: paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign, above: eyebrowAbove }),
+      box: headlineExtent,
       canvas: { width, height }, color: theme.background,
     })
     if (headlinePanel) {
@@ -753,9 +878,11 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
       minimumContrast: 4.5,
     })
     const layout = layoutSlot(bodyText, maxLinesAllowed, box.w, sizeBase, weight)
+    const bodyExtent = paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign })
+    blocks.push(inkBlock('body', bodyExtent, box, layout.lines, layout.sizePx, weight, slot.align))
     const bodyPanel = legibilityPanelFor({
       slot: 'body', contrast: resolvedColor.contrast, minimum: 4.5,
-      box: paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign }),
+      box: bodyExtent,
       canvas: { width, height }, color: theme.background,
     })
     if (bodyPanel) {
@@ -797,31 +924,73 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
   const secondarySlot = params.secondaryBodySlot
   let secondaryTextBox: CarouselNormalizedBox | null = null
   if (secondaryText && secondarySlot && secondarySlot.presence !== 'forbidden') {
-    const box = slotBoxPx(secondarySlot.box, width, height)
+    const slotBox = slotBoxPx(secondarySlot.box, width, height)
     const weight = secondarySlot.typography?.weight ?? 400
     const sizeBase = secondarySlot.typography?.sizePx ?? 28
     const lineHeight = secondarySlot.typography?.lineHeight ?? 1.35
     const maxLinesAllowed = Math.max(1, secondarySlot.maxLines || 1)
     const rows = secondaryText.split(/\n+/).map((row) => row.trim()).filter(Boolean)
     let sizePx = sizeBase
-    let laid = rows.map((row) => layoutSlot(row, 99, box.w, sizePx, weight))
+    let laid = rows.map((row) => layoutSlot(row, 99, slotBox.w, sizePx, weight))
     let total = laid.reduce((sum, row) => sum + row.lines.length, 0)
     while (total > maxLinesAllowed && sizePx > sizeBase * 0.7) {
       sizePx = Math.round(sizePx * 0.92)
-      laid = rows.map((row) => layoutSlot(row, 99, box.w, sizePx, weight))
+      laid = rows.map((row) => layoutSlot(row, 99, slotBox.w, sizePx, weight))
       total = laid.reduce((sum, row) => sum + row.lines.length, 0)
     }
     let lines = laid.flatMap((row) => row.lines)
     const truncated = lines.length > maxLinesAllowed
     if (truncated) lines = lines.slice(0, maxLinesAllowed)
+    // ENG-857 — the block never lands on the headline's (or the body's) ink. Torchlight 10's cover
+    // sets it in a box touching the headline's; a headline or a block that runs past its box would
+    // print one over the other. It moves away from what it hit, a gap clear, as far as the canvas allows.
+    const extentAt = (boxY: number) => paintedExtent({ box: { ...slotBox, y: boxY }, lines: lines.length, sizePx, lineHeight, verticalAlign: secondarySlot.verticalAlign })
+    let shiftedPx = 0
+    for (const other of [...blocks]) {
+      const extent = extentAt(slotBox.y + shiftedPx)
+      const mine = inkBlock('secondary_body', extent, slotBox, lines, sizePx, weight, secondarySlot.align)
+      const cleared = { ...other, top: other.top - TEXT_BLOCK_GAP_PX, bottom: other.bottom + TEXT_BLOCK_GAP_PX }
+      if (!textBlocksOverlap(mine, cleared)) continue
+      const below = (mine.top + mine.bottom) / 2 >= (other.top + other.bottom) / 2
+      const wanted = below ? cleared.bottom - mine.top : cleared.top - mine.bottom
+      // Never off the canvas: what it cannot clear is reported (`textOverlap`), not hidden.
+      const room = below ? height - mine.bottom : -mine.top
+      shiftedPx += below ? Math.min(wanted, Math.max(0, room)) : Math.max(wanted, Math.min(0, room))
+    }
+    const box = { ...slotBox, y: slotBox.y + shiftedPx }
+    const secondaryExtent = extentAt(box.y)
+    blocks.push(inkBlock('secondary_body', secondaryExtent, box, lines, sizePx, weight, secondarySlot.align))
     const requestedColor = secondarySlot.colorSemantics?.baseColor ?? secondarySlot.typography?.color ?? theme.foreground
-    const sampledBackgrounds = await sampleBackgroundColors(legibilitySurface, secondarySlot.box, width, height)
-    const resolvedColor = resolveReadableTextColor({
+    const sampledBackgrounds = await sampleBackgroundColors(
+      legibilitySurface,
+      { ...secondarySlot.box, y: box.y / height },
+      width,
+      height,
+    )
+    const fallbacks = [theme.foreground, archetype.colors?.foreground ?? '', '#111111', theme.accent]
+    let resolvedColor = resolveReadableTextColor({
       preferred: requestedColor,
       backgrounds: sampledBackgrounds,
-      fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', '#111111', theme.accent],
+      fallbacks,
       minimumContrast: 4.5,
     })
+    // ENG-857 — the second block reads like the other two: where no colour reaches the floor over
+    // the picture, it gets its own panel (ENG-759) instead of black type on a dark photo.
+    const secondaryPanel = legibilityPanelFor({
+      slot: 'secondary_body', contrast: resolvedColor.contrast, minimum: 4.5,
+      box: secondaryExtent,
+      canvas: { width, height }, color: theme.background,
+    })
+    if (secondaryPanel) {
+      panels.push(secondaryPanel)
+      metrics.colorsUsed.secondaryBodyPanel = true
+      resolvedColor = resolveReadableTextColor({
+        preferred: requestedColor,
+        backgrounds: [secondaryPanel.color],
+        fallbacks,
+        minimumContrast: 4.5,
+      })
+    }
     const family = carouselFamilyFor(secondarySlot.typography?.family ?? 'sans')
     const anchor = anchorX(secondarySlot, box)
     lines.forEach((line, index) => {
@@ -829,11 +998,22 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
         + index * Math.round(sizePx * lineHeight)
       items.push({ text: line, baseline, fontSize: sizePx, fontWeight: weight, color: resolvedColor.color, fontFamily: family, ...anchor })
     })
-    metrics.secondaryBody = { lines: lines.length, fontSizePx: sizePx, fitScale: sizePx / sizeBase, truncated }
+    metrics.secondaryBody = {
+      lines: lines.length, fontSizePx: sizePx, fitScale: sizePx / sizeBase, truncated,
+      ...(shiftedPx !== 0 ? { shiftedPx } : {}),
+    }
     secondaryTextBox = paintedPlacement({
       slot: 'body', box, lines, sizePx, lineHeight, weight, align: secondarySlot.align,
       verticalAlign: secondarySlot.verticalAlign, truncated, fontFallback: false, canvas: { width, height },
     }).box
+  }
+
+  // ENG-857 — every panel gives way to the other blocks' ink; any two blocks still overlapping
+  // (the canvas ran out before the second block cleared the first) are reported, never hidden.
+  const clearedPanels = clearPanelsOfNeighbours(panels, blocks)
+  panels.splice(0, panels.length, ...clearedPanels)
+  if (blocks.some((block, index) => blocks.slice(index + 1).some((other) => textBlocksOverlap(block, other)))) {
+    metrics.textOverlap = true
   }
 
   // ENG-847 — the logo goes where it covers none of the text just laid out (the first choice
