@@ -7,8 +7,8 @@ import {
   buildCharacterSheetPrompt,
   ugcVideoRequest,
   type UgcAdBrief,
-  type UgcAdSlice,
 } from '@/lib/ai/ugc-ad-brief'
+import type { UgcAdSlice } from '@/lib/ai/ugc-ad-prompt'
 
 type VideoRow = { id?: string; status?: string; video_url?: string | null; error_message?: string | null }
 

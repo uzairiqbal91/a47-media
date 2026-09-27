@@ -451,7 +451,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
   const runVideoNode = useContext(runVideoNodeContext)
   const openPortMenu = useContext(openPortMenuContext)
   const edges = useEdges()
-  const flowNodes = useNodes()
+  const flowNodes = useNodes<PowerStudioNode>()
   const updateNodeInternals = useUpdateNodeInternals()
   const requirements = runRequirementsFor(data)
   const inputs = requirements.inputs
@@ -462,7 +462,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
 
   const effectivePrompt =
     data.kind === 'imageGen' || data.kind === 'videoGen'
-      ? resolvePromptForNode(id, flowNodes as { id: string; data: PowerNodeData }[], edges)
+      ? resolvePromptForNode(id, flowNodes, edges)
       : data.text
   const promptFromWire =
     (data.kind === 'imageGen' || data.kind === 'videoGen') &&
@@ -1055,7 +1055,7 @@ function isPortKind(value: string | null | undefined): value is PortKind {
   return value === 'text' || value === 'image' || value === 'video'
 }
 
-function isConnectableHandle(value: string | null | undefined): boolean {
+function isConnectableHandle(value: string | null | undefined): value is string {
   return isPortKind(value) || isReferenceHandle(value)
 }
 
@@ -1750,7 +1750,7 @@ export function PowerStudioCanvas({
                       setPortMenu(null)
                     }}
                     onSelectionChange={onSelectionChange}
-                    onPaneContextMenu={(event: ReactMouseEvent) => {
+                    onPaneContextMenu={(event: ReactMouseEvent | MouseEvent) => {
                       event.preventDefault()
                       setPortMenu(null)
                       const bounds = paneRef.current?.getBoundingClientRect()

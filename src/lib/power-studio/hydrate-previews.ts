@@ -49,7 +49,7 @@ async function resignStoredPreviewUrls(
 ): Promise<PowerStudioNode[]> {
   const candidates = nodes
     .map(node => node.data.previewUrl?.trim())
-    .filter((url): url is string => Boolean(url) && !url.startsWith('blob:'))
+    .filter((url): url is string => typeof url === 'string' && url !== '' && !url.startsWith('blob:'))
   if (candidates.length === 0) return nodes
 
   try {
@@ -121,7 +121,7 @@ export async function hydrateNodePreviews(
             ) {
               return {
                 ...node,
-                data: { ...node.data, previewUrl: match.image_url, status: 'done' },
+                data: { ...node.data, previewUrl: match.image_url, status: 'done' as const },
               }
             }
             return node
