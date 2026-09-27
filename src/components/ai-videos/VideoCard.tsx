@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useRef, useEffect } from 'react'
-import { AlertCircle, X as XIcon } from 'lucide-react'
+import { AlertCircle, ImageIcon, X as XIcon } from 'lucide-react'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { GenerationWaves } from '@/components/shared/GenerationWaves'
 import { categorizeVideoError } from '@/lib/ai/video-error-categories'
@@ -168,8 +168,21 @@ function CompletedCard({ video, onClick, view }: { video: AiVideoGeneration; onC
   const thumbRef = useRef<HTMLVideoElement>(null)
   // Pin URL on mount so background reupload URL swap doesn't restart playback
   const [pinnedUrl] = useState(() => video.video_url)
+  const [previewFailed, setPreviewFailed] = useState(false)
 
   if (!pinnedUrl) return null
+
+  if (previewFailed) {
+    return (
+      <CardShell onClick={onClick} label={`Open video: ${video.prompt}`} view={view} className="opacity-70">
+        <div data-testid="video-thumbnail" className={cn(thumbnailFrameClass(view), 'flex flex-col items-center justify-center gap-2 text-muted-foreground')}>
+          <ImageIcon className="h-7 w-7" aria-hidden="true" />
+          <span className="text-xs font-medium">Preview unavailable</span>
+        </div>
+        {view === 'list' && <VideoListDetails video={video} />}
+      </CardShell>
+    )
+  }
 
   return (
     <CardShell onClick={onClick} label={`Open video: ${video.prompt}`} view={view} className="group">
@@ -190,6 +203,7 @@ function CompletedCard({ video, onClick, view }: { video: AiVideoGeneration; onC
           muted
           playsInline
           preload="metadata"
+          onError={() => setPreviewFailed(true)}
           data-testid="video-preview"
           className="h-full w-full object-cover"
         />
