@@ -5,6 +5,7 @@ import {
   buildCarouselAiReferencePrompt,
   CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION,
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
+  NO_ILLUSTRATIONS_TEXT_ONLY_RULE,
 } from '@/lib/content/carousel-ai-reference-prompt'
 import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import { GPT_IMAGE_PROVIDER_ASPECT } from '@/lib/content/carousel-safe-areas'
@@ -146,6 +147,25 @@ describe('AI-reference carousel prompt', () => {
     it('in structured mode too', () => {
       const prompt = buildCarouselAiReferencePrompt({ input, manifest: styleOnly, slide: slideWith({ assetType: 'typographic_fallback', reasonCode: 'exact_person_photo_unavailable', subjectKind: 'named_person' }) })
       expect(prompt).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
+    })
+
+    // ENG-856 — a real-photos deck re-rendered on the painted path (the panel's "Render all" sends
+    // ai_reference). A slide text-only by "no illustrations" must not be handed the no-content rule,
+    // which asks the painter for "landscape or environmental imagery" — an AI picture by another name.
+    it('ENG-856: a text-only-by-request slide is told to paint no picture at all, raw and structured', () => {
+      const textOnly = slideWith({ assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: ['no_real_photo_text_only'] })
+      const manifest = styleOnly as unknown as CarouselReferenceManifest
+      const raw = buildCarouselAiRawReferencePrompt({ input, manifest, slide: textOnly })
+      expect(raw).toContain(NO_ILLUSTRATIONS_TEXT_ONLY_RULE)
+      expect(raw).not.toContain('NO CONTENT REFERENCE IS AVAILABLE')
+      expect(raw).not.toContain('environmental imagery')
+      expect(raw).toContain('This is a TEXT-ONLY slide')
+      const structured = buildCarouselAiReferencePrompt({ input, manifest, slide: textOnly })
+      expect(structured).toContain(NO_ILLUSTRATIONS_TEXT_ONLY_RULE)
+      // Any other no-content slide reads exactly as before.
+      const ordinary = buildCarouselAiRawReferencePrompt({ input, manifest, slide: slideWith({ assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match' }) })
+      expect(ordinary).toContain('NO CONTENT REFERENCE IS AVAILABLE')
+      expect(ordinary).not.toContain('TEXT-ONLY SLIDE')
     })
   })
 

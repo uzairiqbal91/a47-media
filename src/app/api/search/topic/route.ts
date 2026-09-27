@@ -2,7 +2,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
 import { checkResearchTopicRateLimit } from '@/lib/ai/research-rate-limit'
-import { studioSearchWindowDays } from '@/lib/ai/recency-window'
+import {
+  asksForOlderCoverage,
+  formatDateInTimezone,
+  operatorWindowLadderCeiling,
+  studioSearchWindowDays,
+} from '@/lib/ai/recency-window'
 
 /**
  * Route budget. The research fan-out cap that used to sit here is `checkResearchTopicRateLimit`
@@ -18,12 +23,33 @@ export const maxDuration = 120
 const RESEARCH_TAIL_RESERVE_SECONDS = 60
 
 /**
+ * ENG-861 — what a person reads when a "latest"-type search found nothing inside its window. The
+ * engine's own message is written for the agent (it says "ask them IN YOUR REPLY"), so it is not
+ * shown here; the offer is carried as `can_search_further_back`, which a caller accepts by sending
+ * the same topic again with `search_further_back: true`.
+ */
+function nothingRecentMessage(capped: { days: number; newestSourceDate: string | null }): string {
+  // The engine keeps the provider's raw timestamp; a person reads the calendar date.
+  const newestMs = capped.newestSourceDate ? Date.parse(capped.newestSourceDate) : Number.NaN
+  const newest = Number.isNaN(newestMs)
+    ? ''
+    : ` The newest coverage anywhere is dated ${formatDateInTimezone(new Date(newestMs), 'UTC')}.`
+  return (
+    `Nothing reliable found on this topic in the last ${capped.days} days. You asked for recent news,`
+    + ` so older stories were not used.${newest} Search further back to include older coverage.`
+  )
+}
+
+/**
  * Create content from a topic: live web research (Grok :online) → synthesized reference article.
  * POST /api/search/topic
  *
  * The research + synthesis + persistence now live in `researchTopicToArticle` so the agent's
  * `research_topic` tool and this wizard route share one engine. This route is the thin auth +
  * HTTP wrapper; the response shape is unchanged for the wizard consumer.
+ *
+ * Body: `{ topic: string, search_further_back?: boolean }`. The optional flag (ENG-861) accepts the
+ * offer a "latest"-type search makes when nothing turned up within its month.
  */
 export async function POST(request: NextRequest) {
   try {
@@ -61,6 +87,14 @@ export async function POST(request: NextRequest) {
     // default here would silently put a date floor on every evergreen search the wizard has ever run.
     const now = new Date()
     const windowDays = studioSearchWindowDays(body.topic, now)
+    // ENG-861 — the chat rule from ENG-848 (#1202), read from the typed topic: a window set by time
+    // words stops the engine's own widening at a month, unless the topic asks for background /
+    // history or the caller accepted the offer to search further back. No time words, no ceiling.
+    const ladderCeilingDays = operatorWindowLadderCeiling({
+      timeWordsPresent: windowDays !== null,
+      requestedDays: windowDays,
+      olderCoverageAsked: body.search_further_back === true || asksForOlderCoverage(body.topic),
+    })
     const result = await researchTopicToArticle({
       topic: body.topic,
       userId: user.id,
@@ -74,6 +108,7 @@ export async function POST(request: NextRequest) {
         // No workspace conversation here, so no stamped zone; UTC is the documented fallback.
         timezone: 'UTC',
         forcedNews: windowDays !== null,
+        ladderCeilingDays,
         now,
       },
     })
@@ -87,6 +122,20 @@ export async function POST(request: NextRequest) {
       // `source_urls` tool argument and tells the caller not to invent a search. This route has no
       // such argument (the wizard is topic-only), so passing it through verbatim would show a human
       // an instruction about an argument they cannot send. Say the true thing instead.
+      //
+      // ENG-861 — same exception for a search the month ceiling ended: say "nothing in the last N
+      // days" and offer the wider look, rather than the agent's "ask them in your reply" text.
+      if (result.cappedWindow) {
+        return NextResponse.json(
+          {
+            error: nothingRecentMessage(result.cappedWindow),
+            reason: result.reason,
+            nothing_within_days: result.cappedWindow.days,
+            can_search_further_back: true,
+          },
+          { status: result.status },
+        )
+      }
       const error =
         result.reason === 'url_in_topic'
           ? 'Paste a topic to research, not a link — this form searches the live web for a subject you describe. To write from a specific page, use workspace chat, where a pasted link is fetched and cited.'

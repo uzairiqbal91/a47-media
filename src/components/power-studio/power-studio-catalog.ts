@@ -1,0 +1,180 @@
+/**
+ * Single add catalog for Power Studio sidebar + right-click.
+ * Image/video tiles come from the same registries AI Images / AI Videos use.
+ */
+
+import { AI_IMAGE_MODELS, type ImageModelId } from '@/lib/ai/ai-image-models'
+import {
+  AI_VIDEO_MODELS,
+  getVisibleProviderGroups,
+  type ModelId,
+  type VideoGenerationMode,
+} from '@/lib/ai/ai-video-models'
+import {
+  POWER_NODE_KIND_LABEL,
+  NODE_INPUT_KINDS,
+  NODE_OUTPUT_KIND,
+  type PowerNodeData,
+  type PowerNodeKind,
+  type PowerNodeOptionValue,
+  type PortKind,
+} from './power-studio-graph'
+
+export type CatalogCategory = 'tools' | 'image' | 'video'
+
+export type CatalogEntry = {
+  id: string
+  category: CatalogCategory
+  boxKind: PowerNodeKind
+  title: string
+  subtitle?: string
+  provider?: string
+  modelId?: string
+  videoProductKey?: string
+  videoModes?: { mode: VideoGenerationMode; modelId: ModelId; label: string }[]
+}
+
+export const CATALOG_CATEGORY_LABEL: Record<CatalogCategory, string> = {
+  tools: 'Tools',
+  image: 'Image',
+  video: 'Video',
+}
+
+export const CATALOG_CATEGORY_SUBTITLE: Record<CatalogCategory, string> = {
+  tools: 'Inputs for the board',
+  image: 'Generate from text',
+  video: 'Generate from text or image',
+}
+
+const TOOL_ENTRIES: CatalogEntry[] = [
+  {
+    id: 'tool-prompt',
+    category: 'tools',
+    boxKind: 'prompt',
+    title: POWER_NODE_KIND_LABEL.prompt,
+    subtitle: 'Write words on the board',
+  },
+  {
+    id: 'tool-upload-image',
+    category: 'tools',
+    boxKind: 'uploadImage',
+    title: POWER_NODE_KIND_LABEL.uploadImage,
+    subtitle: 'Drop a picture into the graph',
+  },
+  {
+    id: 'tool-upload-video',
+    category: 'tools',
+    boxKind: 'uploadVideo',
+    title: POWER_NODE_KIND_LABEL.uploadVideo,
+    subtitle: 'Drop a clip into the graph',
+  },
+]
+
+function imageEntries(): CatalogEntry[] {
+  return (Object.keys(AI_IMAGE_MODELS) as ImageModelId[]).map(id => ({
+    id: `image-${id}`,
+    category: 'image' as const,
+    boxKind: 'imageGen' as const,
+    title: AI_IMAGE_MODELS[id].label,
+    subtitle: AI_IMAGE_MODELS[id].description,
+    provider: AI_IMAGE_MODELS[id].provider,
+    modelId: id,
+  }))
+}
+
+function videoEntries(): CatalogEntry[] {
+  return getVisibleProviderGroups().flatMap(group =>
+    group.products.map(product => {
+      const key = `${product.family}:${product.version}:${product.defaultModelId}`
+      return {
+        id: `video-${product.defaultModelId}`,
+        category: 'video' as const,
+        boxKind: 'videoGen' as const,
+        title: product.label,
+        subtitle: product.description,
+        provider: group.label,
+        modelId: product.defaultModelId,
+        videoProductKey: key,
+        videoModes: product.modes.map(mode => ({
+          mode: mode.mode,
+          modelId: mode.modelId,
+          label: mode.label,
+        })),
+      }
+    }),
+  )
+}
+
+let cachedCatalog: CatalogEntry[] | null = null
+
+/** Full flat catalog (tools, then images, then videos). */
+export function getPowerStudioCatalog(): CatalogEntry[] {
+  if (!cachedCatalog) {
+    cachedCatalog = [...TOOL_ENTRIES, ...imageEntries(), ...videoEntries()]
+  }
+  return cachedCatalog
+}
+
+export function catalogByCategory(category: CatalogCategory): CatalogEntry[] {
+  return getPowerStudioCatalog().filter(entry => entry.category === category)
+}
+
+export function findCatalogEntry(id: string): CatalogEntry | undefined {
+  return getPowerStudioCatalog().find(entry => entry.id === id)
+}
+
+/**
+ * Sidebar/catalog entries whose output can legally wire into this input port.
+ * Text ← Prompt; Image ← Upload image / Image gen; Video ← Upload video / Video gen.
+ */
+export function catalogEntriesForInputPort(port: PortKind): CatalogEntry[] {
+  return getPowerStudioCatalog().filter(entry => NODE_OUTPUT_KIND[entry.boxKind] === port)
+}
+
+/** Entries whose output matches any of the accepted kinds (Reference slots). */
+export function catalogEntriesForAcceptedPorts(accept: PortKind[]): CatalogEntry[] {
+  const allowed = new Set(accept)
+  return getPowerStudioCatalog().filter(entry => allowed.has(NODE_OUTPUT_KIND[entry.boxKind]))
+}
+
+/**
+ * Catalog entries that accept this port as an input (drop targets when dragging from a source).
+ * Text → Image gen / Video gen; Image → Image gen / Video gen; Video → Video gen.
+ */
+export function catalogEntriesThatAcceptPort(port: PortKind): CatalogEntry[] {
+  return getPowerStudioCatalog().filter(entry => NODE_INPUT_KINDS[entry.boxKind].includes(port))
+}
+
+export function defaultOptionsForModel(modelId: string | null | undefined): Record<string, PowerNodeOptionValue> {
+  if (!modelId || !(modelId in AI_VIDEO_MODELS)) return {}
+  const options = AI_VIDEO_MODELS[modelId as ModelId].options as Record<
+    string,
+    { default?: PowerNodeOptionValue }
+  >
+  const out: Record<string, PowerNodeOptionValue> = {}
+  for (const [key, spec] of Object.entries(options)) {
+    if (spec.default !== undefined) out[key] = spec.default
+  }
+  // Power Studio: Seedance 2.5 defaults to 480p draft (AI Videos keeps Preview as a separate CTA).
+  if (modelId === 'seedance-2-5') out.resolution = '480p'
+  return out
+}
+
+export function createDataFromCatalogEntry(entry: CatalogEntry): PowerNodeData {
+  const modelId = entry.modelId ?? null
+  const mode = entry.videoModes?.find(item => item.modelId === modelId)?.mode ?? null
+  return {
+    kind: entry.boxKind,
+    label: entry.title,
+    text: '',
+    status: 'idle',
+    previewUrl: null,
+    generationId: null,
+    modelId,
+    options: entry.boxKind === 'videoGen' ? defaultOptionsForModel(modelId) : {},
+    mode,
+    catalogId: entry.id,
+    referenceSlotCount: entry.boxKind === 'imageGen' || entry.boxKind === 'videoGen' ? 1 : 0,
+    durationSec: null,
+  }
+}

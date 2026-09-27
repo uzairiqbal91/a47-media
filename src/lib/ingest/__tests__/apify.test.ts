@@ -190,7 +190,18 @@ describe('fetchRun', () => {
       status: 'SUCCEEDED',
       defaultDatasetId: 'the-real-dataset',
       usageTotalUsd: 0.004,
+      finishedAt: null,
     })
+  })
+
+  it('ENG-843 — carries when the run finished, for the cost reconciler', async () => {
+    runGetMock.mockResolvedValue({
+      status: 'SUCCEEDED',
+      defaultDatasetId: 'ds',
+      usageTotalUsd: 0.005,
+      finishedAt: new Date('2026-09-26T07:59:52.000Z'),
+    })
+    expect((await fetchRun('run-2'))?.finishedAt).toBe('2026-09-26T07:59:52.000Z')
   })
 
   it('returns null for a run Apify has never heard of', async () => {

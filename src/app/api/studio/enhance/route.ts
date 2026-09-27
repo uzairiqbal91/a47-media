@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireStudioStaff } from '@/lib/studio/auth'
 import { enhancePrompt, type EnhanceInput } from '@/lib/studio/enhance'
-import { checkInputAssets, inputAssetFromRow, parseStudioInputs, resolveRequestedModel, type RequestedModel } from '@/lib/studio/inputs'
+import { checkInputAssets, inputAssetFromRow, parseStudioInputs, promptForPeople, resolveRequestedModel, type RequestedModel } from '@/lib/studio/inputs'
 import { normalizeOptions } from '@/lib/studio/models'
 import { signPaths } from '@/lib/studio/storage'
 
@@ -88,7 +88,8 @@ export async function POST(req: NextRequest) {
 
   try {
     const enhanced = await enhancePrompt({ model, prompt, options: normalized.options, inputs })
-    return NextResponse.json(enhanced)
+    // The rewrite goes into the idea box: Grok's picture tags read as the chips name them.
+    return NextResponse.json({ ...enhanced, prompt: promptForPeople(enhanced.prompt, model) })
   } catch (err) {
     console.error('[studio] enhance failed', err)
     return NextResponse.json({ error: 'Enhance did not work this time. Try again in a moment.' }, { status: 502 })

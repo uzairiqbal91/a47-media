@@ -16,6 +16,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { timeAgo } from '@/components/ai-videos/utils'
 import { bufferIncompleteMarkdown } from '@/lib/format/buffer-incomplete-markdown'
+import { isVideoAttachmentPath } from '@/lib/workspace/storage-buckets'
 import { userBubbleLabel } from './chat-ui-messages'
 import {
   sourcesFromToolResult,
@@ -207,6 +208,8 @@ export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachm
  * chip degrades to a labelled tile instead of a broken image). U5: each live chip can be
  * PROMOTED to the brand kit — the hover bookmark fires the workspace-scoped promote route;
  * content-hash dedupe on the server means a repeat click is a toast, not a duplicate row.
+ * ENG-841: a video (known by its bucket) gets a film tile, never an `<img>` and never a promote
+ * button; its url is still what tells a live video from an expired one.
  */
 function UserMessage({
   message,
@@ -240,8 +243,18 @@ function UserMessage({
       )}
       {atts.length > 0 && (
         <div className="flex flex-wrap justify-end gap-1.5 pr-0.5">
-          {atts.map((a, i) =>
-            a.url ? (
+          {atts.map((a, i) => {
+            const isVideo = isVideoAttachmentPath(a.path ?? '')
+            return a.url && isVideo ? (
+              <span
+                key={`${a.path ?? i}`}
+                title={a.name || 'Attached video'}
+                className="h-16 w-16 rounded-lg border border-black/10 bg-muted flex flex-col items-center justify-center gap-1 text-[9px] text-muted-foreground"
+              >
+                <Film className="h-4 w-4" />
+                Video
+              </span>
+            ) : a.url ? (
               <div key={`${a.path ?? i}`} className="relative group" title={a.name || 'Attached image'}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
@@ -273,13 +286,13 @@ function UserMessage({
             ) : (
               <span
                 key={`${a.path ?? i}`}
-                title={a.name || 'Attached image (expired)'}
+                title={a.name || (isVideo ? 'Attached video (expired)' : 'Attached image (expired)')}
                 className="h-16 w-16 rounded-lg border border-black/10 bg-muted flex items-center justify-center text-[9px] text-muted-foreground text-center px-1"
               >
                 expired
               </span>
-            ),
-          )}
+            )
+          })}
         </div>
       )}
     </div>

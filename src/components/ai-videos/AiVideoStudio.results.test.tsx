@@ -116,7 +116,7 @@ describe('AiVideoStudio results controls', () => {
     await user.click(screen.getByRole('option', { name: 'Oldest' }))
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Open video: Oldest video' })).toBeInTheDocument())
-    expect(fetch).toHaveBeenCalledWith('/api/ai-videos?offset=0&sort=oldest')
+    expect(fetch).toHaveBeenCalledWith('/api/v1/ai-videos?offset=0&sort=oldest')
     expect(screen.queryByRole('button', { name: 'Open video: Newest video' })).not.toBeInTheDocument()
   })
 

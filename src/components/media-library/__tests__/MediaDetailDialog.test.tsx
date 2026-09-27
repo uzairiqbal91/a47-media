@@ -15,6 +15,32 @@ const video: MediaLibraryItem = { ...image, key: 'video:22222222-2222-4222-8222-
 const voice: MediaLibraryItem = { ...image, key: 'voice:33333333-3333-4333-8333-333333333333', id: '33333333-3333-4333-8333-333333333333', type: 'voice', title: 'Morning briefing', mediaUrl: 'https://media.example/voice.mp3', prompt: 'This is the actual voice script.', model: 'ilmu-tts-v2', modelLabel: 'ILMU TTS v2', voiceLabel: 'Malaysian Female', provider: 'ilmu', durationSeconds: 42 }
 
 describe('MediaDetailDialog', () => {
+  it('shows Music brief and verified lyrics with copy and download', async () => {
+    const user = userEvent.setup()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const item: MediaLibraryItem = { ...voice, key: `voice:music:${voice.id}`, audioSourceKind: 'music',
+      title: 'New light', prompt: 'Warm indie pop', provider: 'google', modelLabel: 'Lyria 3.5',
+      musicTrackType: 'song', musicLength: 'full', musicLyrics: '[Verse]\nNew light', musicLyricsLabel: 'Lyrics', creditsCharged: 2 }
+    const onCreate = vi.fn()
+    render(<MediaDetailDialog open item={item} items={[item]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={onCreate} />)
+    expect(screen.getByText('Music brief')).toBeVisible()
+    expect(screen.getByText('[Verse] New light', { exact: false })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Copy lyrics' }))
+    expect(writeText).toHaveBeenCalledWith('[Verse]\nNew light')
+    await user.click(screen.getByRole('button', { name: 'Download creation' }))
+    expect(downloadFile).toHaveBeenCalledWith(item.mediaUrl, expect.stringMatching(/^music-.*\.mp3$/))
+    await user.click(screen.getByRole('button', { name: 'Make another' }))
+    expect(onCreate).toHaveBeenCalledWith(item)
+  })
+
+  it('omits the lyrics panel for Music without verified or supplied lyrics', () => {
+    const item: MediaLibraryItem = { ...voice, key: `voice:music:${voice.id}`, audioSourceKind: 'music',
+      title: 'Piano bed', prompt: 'Gentle piano', musicTrackType: 'background', musicLyrics: null, musicLyricsLabel: null }
+    render(<MediaDetailDialog open item={item} items={[item]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: 'Copy lyrics' })).toBeNull()
+    expect(screen.queryByText('Lyrics')).toBeNull()
+  })
   it('shows scene details without voiceover labels', () => {
     const item: MediaLibraryItem = { ...voice, audioSourceKind: 'sound-scene', provider: 'byteplus', modelLabel: 'Seed Audio 1.0', prompt: 'Rain on a tin roof', requestedDurationSeconds: 31, durationSeconds: 32.5, creditsCharged: 2 }
     render(<MediaDetailDialog open item={item} items={[item]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)

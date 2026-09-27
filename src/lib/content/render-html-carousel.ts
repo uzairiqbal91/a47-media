@@ -7,12 +7,26 @@ import {
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { applyPhotoTreatment, measurePhotoTreatment, takesReferenceTint, type CarouselPhotoTreatment } from '@/lib/content/carousel-photo-treatment'
 import { photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
+import { withPhotoAskPictureBoxes } from '@/lib/content/carousel-photo-ask-layout'
 import sharp from 'sharp'
-import { generateGraphicImage, type GraphicModel } from '@/lib/ai/generate-graphic-image'
+import {
+  createReferencePrewarm,
+  generateGraphicImage,
+  MAX_REFERENCES,
+  type GraphicModel,
+  type ReferencePrewarm,
+} from '@/lib/ai/generate-graphic-image'
+import {
+  painterStyleReferenceUrls,
+  referencePrewarmTimings,
+  type CarouselPhotoSearchWindow,
+  type CarouselSourcePhotosWindow,
+} from '@/lib/content/carousel-reference-prewarm'
 import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure } from '@/lib/content/generated-figure-check'
-import { CAROUSEL_AI_MAX_CONCURRENCY, carouselContentStagePlan, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
+import { CAROUSEL_AI_MAX_CONCURRENCY, CAROUSEL_STORY_PICTURE_SETTINGS, carouselContentStagePlan, type CarouselAiReferenceMode, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
 import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
+import { describeGraphicFailure, pictureFailureReasonCode, pictureFailureRecord } from '@/lib/ai/image-failure-class'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
 import {
@@ -34,11 +48,13 @@ import {
   shortenCarouselCopyToFit,
   type CarouselCopyShortening,
   fitCarouselSecondaryCopy,
+  carouselCopyBlockingReasons,
   hasHardCarouselCopyFailure,
   normalizeCarouselCopyForSlots,
   resolveCarouselCopySlots,
   resolveCarouselTextMode,
-  rewriteCarouselCopyToFit,
+  rewriteCarouselCopyRemembering,
+  type CopyFitRefusalMemory,
   type CarouselCopyFitReason,
 } from '@/lib/content/carousel-copy-fit'
 import {
@@ -48,12 +64,14 @@ import {
 import { resolveCarouselSafeAreaContract } from '@/lib/content/carousel-safe-areas'
 import {
   buildCarouselQaSnapshot,
+  NO_REAL_PHOTO_TEXT_ONLY_CODE,
   summarizeCarouselQa,
   type CarouselQaSnapshot,
   type CarouselQaSummary,
 } from '@/lib/content/carousel-qa-snapshot'
 import {
   assignCarouselImages,
+  extendCarouselImageMatch,
   matchCarouselImages,
   MIN_IMAGE_MATCH_SCORE,
   type CarouselSlideImageScore,
@@ -76,7 +94,10 @@ import {
   resolveCarouselReferenceEntry,
   resolveCarouselStyleProfile,
   type CarouselArchetypeRole,
+  type CarouselNormalizedBox,
+  type CarouselReferenceLayout,
   type CarouselStyleProfile,
+  type CarouselTextSlotContract,
 } from '@/lib/content/carousel-style-profile'
 import {
   discoverPerplexityVisualSources,
@@ -159,6 +180,8 @@ export interface HtmlCarouselContext {
   subjectRequirements: CarouselSubjectRequirement[]
   /** ENG-757 — the operator's real-photos ask off the run's intent; absent = today's rules. */
   photoPolicy?: CarouselPhotoPolicy
+  /** ENG-856 — the operator said "no illustrations": a slide no real photo covered is text-only. */
+  noIllustrations?: true
   /** Durable per-position photo decision the exports replay instead of re-deriving. */
   semanticAssignments: CarouselSemanticAssignmentRecord[]
   /**
@@ -172,6 +195,26 @@ export interface HtmlCarouselContext {
    * a context that generated nothing (every slide had a real photo, or the export path).
    */
   contentStage?: CarouselContentStageRecord
+  /**
+   * ENG-808 — the render's references, prepared while the photo search ran. The story pictures
+   * already took from it; the whole-slide painter takes from it too. Absent on the export path.
+   */
+  referencePrewarm?: ReferencePrewarm
+  /** ENG-808 — when the photo search (source photos, matcher, web search, fetches) began and ended. */
+  photoSearch?: CarouselPhotoSearchWindow
+  /**
+   * ENG-848 (A1) — when the cited sources' photos began and finished resolving. They start before
+   * the brand loads, so the part of them that finished before `photoSearch` began was off the
+   * critical path.
+   */
+  sourcePhotos?: CarouselSourcePhotosWindow
+  /**
+   * ENG-808 — the brand's style references, signed early for the painter's warm-up. The manifests
+   * are built from these SAME URLs so the painter finds its warmed references. Absent when the
+   * caller did not ask, the style came from an attachment, or the early signing returned nothing —
+   * the manifests then sign them as before.
+   */
+  signedStyleReferenceUrls?: string[]
 }
 
 export interface CarouselContentStageRecord extends CarouselContentStagePlan {
@@ -183,6 +226,12 @@ export interface CarouselContentStageRecord extends CarouselContentStagePlan {
   elapsedMs: number
   /** ENG-806 — each picture's own wall time, in the order the stage was given them. */
   pictureMs?: number[]
+  /**
+   * ENG-808 — of each picture's time, how long its references took to fetch, size and face-scan
+   * (the ladder's `referencesMs`), same order as `pictureMs`. Null when the picture was never
+   * generated or its ladder threw before reporting.
+   */
+  pictureReferencesMs?: Array<number | null>
 }
 
 export interface RenderHtmlCarouselResult {
@@ -196,6 +245,8 @@ export interface RenderHtmlCarouselResult {
     assetType: CarouselRenderSlide['asset']['assetType']
     reasonCode: CarouselRenderSlide['asset']['reasonCode']
     sourceUrl?: string
+    credit?: string
+    reasonCodes?: string[]
   }>
   qa?: CarouselQaSummary
   qaSnapshot?: CarouselQaSnapshot
@@ -251,8 +302,20 @@ interface CarouselLayoutMetric {
   }
   /** ENG-759 — the slots that needed a legibility panel behind them ('headline' | 'body'). */
   legibilityPanels?: string[]
-  /** ENG-757 C — the photo credit drawn on the slide, verbatim. */
-  photoCredit?: string
+  /**
+   * ENG-847 — where the workspace logo was stamped (normalized) and whether it was moved off the
+   * text; the Canva export puts the logo layer here so the download matches the posted slide.
+   */
+  logoStamp?: {
+    box: { x: number; y: number; width: number; height: number }
+    alignX: 'left' | 'center' | 'right'
+    alignY: 'top' | 'center' | 'bottom'
+    movedOffText: boolean
+  }
+  /** ENG-857 — how far (px) the second text block moved to clear the headline's ink. */
+  secondaryBodyShiftPx?: number
+  /** ENG-857 — two text blocks still overlap after every move the canvas allowed; QA reviews it. */
+  textOverlap?: boolean
 }
 
 function workspaceProvenance(font: WorkspaceResolvedFont): CarouselFontProvenance {
@@ -467,6 +530,38 @@ async function signOperatorPhotos(
   return rows.filter((row): row is ResolvedSourceImage => row !== null)
 }
 
+/**
+ * ENG-857 — where this slide's text will sit over its story picture, as whole percentages of the
+ * picture's height; `'outside'` when every text box lies outside the picture box; undefined when
+ * the slide has no measured layout (the prompt then keeps its generic lower-panel line).
+ *
+ * The picture prompt used to reserve "a lower text panel" whatever the layout said. Torchlight 10's
+ * cover sets its title at 52–64% of a full-bleed picture, so the drawing ended in a blank strip
+ * right there and the headline ran along the drawing's bottom edge (staging 1f5dfe52, 92e98e46).
+ */
+export function storyPictureTextBand(
+  layout: CarouselReferenceLayout | undefined,
+  copy: { headline?: string; body?: string; secondaryBody?: string },
+): { top: number; bottom: number } | 'outside' | undefined {
+  const media = layout?.mediaBox
+  if (!layout || !media) return undefined
+  const present = (slot: CarouselTextSlotContract | undefined, text: string | undefined) =>
+    slot && slot.presence !== 'forbidden' && (text ?? '').trim() ? slot.box : undefined
+  const boxes = [
+    present(layout.headlineSlot, copy.headline),
+    present(layout.bodySlot, copy.body),
+    present(layout.secondaryBodySlot, copy.secondaryBody),
+  ].filter((box): box is CarouselNormalizedBox => Boolean(box))
+    .filter((box) => box.x < media.x + media.width && media.x < box.x + box.width
+      && box.y < media.y + media.height && media.y < box.y + box.height)
+  if (boxes.length === 0) return 'outside'
+  const toPicture = (y: number) => Math.min(1, Math.max(0, (y - media.y) / media.height))
+  // A little air either side: type sits a touch outside its measured box (ascenders, a panel).
+  const top = Math.max(0, Math.min(...boxes.map((box) => toPicture(box.y))) - 0.03)
+  const bottom = Math.min(1, Math.max(...boxes.map((box) => toPicture(box.y + box.height))) + 0.03)
+  return { top: Math.round(top * 100), bottom: Math.round(bottom * 100) }
+}
+
 export function buildAiImagePrompt(params: {
   position: number
   total: number
@@ -474,6 +569,8 @@ export function buildAiImagePrompt(params: {
   headline: string
   body: string
   brandContext: string
+  /** ENG-857 — where the slide's text sits over this picture (`storyPictureTextBand`). */
+  textBand?: { top: number; bottom: number } | 'outside'
   /**
    * Named people this slide's copy is about. Reaching this function at all means NO verified
    * photograph of them survived the subject gate — so the model is told to depict nobody, and
@@ -529,9 +626,15 @@ export function buildAiImagePrompt(params: {
     // On a named-person slide no face may exist, so the line must not presuppose one: a prompt
     // that says "keep faces out of the text area" beside "no figure at all" invites the model to
     // arbitrate, and the ENG-476 note below records what arbitration draws.
-    namedPersonSlide
-      ? 'Leave useful negative space for a lower HTML/CSS text panel. Keep the main subject out of that lower text area.'
-      : 'Leave useful negative space for a lower HTML/CSS text panel. Keep faces and the main subject out of that lower text area.',
+    // ENG-857 — when the layout says where the text goes, the picture is told THAT band, and to
+    // carry the scene to its edges everywhere else, so no blank strip ends the drawing mid-headline.
+    params.textBand === 'outside'
+      ? 'The slide\'s text sits outside this picture, so fill the whole frame edge to edge: no blank strip, border, frame or empty margin.'
+      : params.textBand
+        ? `The slide's text will be set over this picture from about ${params.textBand.top}% to ${params.textBand.bottom}% of its height, measured from the top. Keep that band calm and uncluttered, with ${namedPersonSlide ? 'the main subject' : 'faces and the main subject'} out of it. Everywhere else, carry the scene right to the picture's edges: no blank strip, border, frame or empty margin.`
+        : namedPersonSlide
+          ? 'Leave useful negative space for a lower HTML/CSS text panel. Keep the main subject out of that lower text area.'
+          : 'Leave useful negative space for a lower HTML/CSS text panel. Keep faces and the main subject out of that lower text area.',
     ...identityPolicy,
     `Article: ${redact(params.articleTitle)}`,
     `Slide headline: ${redact(params.headline)}`,
@@ -587,6 +690,35 @@ export const WEB_PHOTO_PLACED = 'web_photo_placed'
  * photo tried. The reviewer sees WHY there is no photo; it replaces the "no photo matched" note.
  */
 export const ILLUSTRATIONS_BY_REQUEST = 'illustrations_by_request'
+/**
+ * ENG-856 — the mirror of {@link ILLUSTRATIONS_BY_REQUEST}: the operator said "no illustrations" and
+ * no real photo passed the checks for this slide, so it is text-only by their rule — no picture of
+ * any kind was generated. The chat names these slides (`noRealPhotoTextOnlyNote`).
+ */
+export const NO_REAL_PHOTO_TEXT_ONLY = NO_REAL_PHOTO_TEXT_ONLY_CODE
+
+/**
+ * ENG-856 — the text-only asset for a picture slide no real photo covered, under "no
+ * illustrations". It keeps WHY no photo fitted (`reasonCode`, the same cause an illustration would
+ * have carried) and says the slide is text-only by the operator's rule. Nothing is generated.
+ */
+export function noRealPhotoTextOnlyAsset(params: {
+  fallbackReason: CarouselRenderSlide['asset']['reasonCode']
+  candidateCount: number
+  subjectKind?: CarouselSubjectKind
+}): Pick<CarouselRenderSlide, 'asset'> {
+  return {
+    asset: {
+      assetType: 'typographic_fallback',
+      candidateCount: params.candidateCount,
+      reasonCode: params.fallbackReason,
+      reasonCodes: [NO_REAL_PHOTO_TEXT_ONLY],
+      rationale: 'The operator asked for no illustrations and no real photo passed the checks for this slide, so it is text-only; no picture was generated.',
+      ...(params.subjectKind ? { subjectKind: params.subjectKind } : {}),
+    },
+  }
+}
+
 /** The review note for a web photo admitted past a gate refusal the operator's default allows. */
 export const UNVERIFIED_WEB_PHOTO_ADMITTED = 'unverified_web_photo_admitted'
 
@@ -594,7 +726,11 @@ export function isWebPhotoCandidate(candidate: Pick<CarouselImageCandidate, 'id'
   return candidate.id.startsWith(WEB_PHOTO_ID_PREFIX)
 }
 
-/** The credit line drawn on a slide for a web-found photo: the publisher host, never the page title. */
+/**
+ * The credit line for a web-found photo: the publisher host, never the page title. ENG-845 — it is
+ * recorded on the slide's asset (`credit`) and printed in the post CAPTION at publish, never drawn
+ * on the slide (`src/lib/content/photo-credits.ts`).
+ */
 export function webPhotoCreditLine(candidate: Pick<CarouselImageCandidate, 'outlet' | 'sourceUrl'>): string {
   const host = candidate.outlet ?? (() => { try { return new URL(candidate.sourceUrl).hostname } catch { return '' } })()
   return `Photo: ${host.replace(/^www\./, '') || 'web'}`
@@ -861,6 +997,9 @@ const CONTENT_ASSET_LADDER_BUDGET_MS = 150_000
  */
 const CONTENT_PICTURE_MIN_BUDGET_MS = FALLBACK_RUNG_RESERVE_MS
 
+/** ENG-825 — `ai_call_usage.tag` on every provider call a content (story) picture makes. */
+export const CONTENT_PICTURE_USAGE_TAG = 'carousel.content-picture'
+
 /** Exported for its tests (ENG-720); the pipeline reaches it through `loadHtmlCarouselContext`. */
 export async function resolveAiAsset(params: {
   position: number
@@ -887,17 +1026,25 @@ export async function resolveAiAsset(params: {
    * 'piece'` so the whole-slide painter keys its own ban on it too.
    */
   figureBanFromPiece?: boolean
+  /** ENG-857 — where the slide's text sits over this picture; the prompt keeps that band calm. */
+  textBand?: { top: number; bottom: number } | 'outside'
   fallbackReason: CarouselRenderSlide['asset']['reasonCode']
   /** Size of the researched photo pool when this slide fell through to generation. */
   candidateCount: number
   model?: GraphicModel
   fallbackModels?: GraphicModel[]
+  /** ENG-848 — the GPT rungs' resolution tier. Absent, the ladder's default (2K). */
+  resolution?: '512' | '1K' | '2K' | '4K'
   /**
    * ENG-722 — this picture's share of the render's time (`carouselContentStagePlan`), and when the
    * stage as a whole must be done. Absent, the nominal ladder budget: a caller with no deadline.
    */
   budgetMs?: number
   stageDeadlineAt?: number
+  /** ENG-808 — told how long the ladder's references took, when it painted. Timing only. */
+  onReferencesMs?: (ms: number | null) => void
+  /** ENG-808 — the render's references, already being prepared; handed to the ladder unchanged. */
+  referencePrewarm?: ReferencePrewarm
 }): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>> {
   // ENG-720 — the condition, decided once: the requirement kind says so, or a name was given.
   const names = (params.protectedPersonNames ?? []).filter(Boolean)
@@ -954,6 +1101,9 @@ export async function resolveAiAsset(params: {
         },
       }
     }
+    // ENG-825 — set once the provider has answered, so a failure after it (the resize) is recorded
+    // against the model that produced the bytes rather than read as the provider's.
+    let producedBy: GraphicModel | undefined
     try {
       const generated = await generateGraphicImage({
         prompt,
@@ -964,7 +1114,12 @@ export async function resolveAiAsset(params: {
         budgetMs: budgetMs - figureCheckReserveMs,
         ...(params.model ? { model: params.model } : {}),
         ...(params.fallbackModels?.length ? { fallbackModels: params.fallbackModels } : {}),
+        ...(params.resolution ? { resolution: params.resolution } : {}),
+        usageTag: CONTENT_PICTURE_USAGE_TAG,
+        ...(params.referencePrewarm ? { referencePrewarm: params.referencePrewarm } : {}),
       })
+      producedBy = generated.model
+      params.onReferencesMs?.(generated.timings?.referencesMs ?? null)
       const png = await sharp(generated.bytes)
         .resize(CAROUSEL_RENDER_WIDTH, CAROUSEL_RENDER_HEIGHT, { fit: 'cover', position: 'attention' })
         .png()
@@ -1035,12 +1190,18 @@ export async function resolveAiAsset(params: {
         },
       }
     } catch (error) {
-      console.warn(`[html-carousel] AI fallback failed for slide ${params.position}:`, error)
+      // ENG-825 — the failure's class on the record (and as a reason code), so a week of these
+      // says whether the fix is the prompt (moderation), a fallback (outage) or a retry (network).
+      // Recording only: what happens to the slide is unchanged.
+      const pictureFailure = describeGraphicFailure(error, { requestedModel: params.model ?? 'auto', producedBy })
+      console.warn(`[html-carousel] AI fallback failed for slide ${params.position} (${pictureFailure.errorClass}):`, error)
       return {
         asset: {
           assetType: 'typographic_fallback',
           candidateCount: params.candidateCount,
           reasonCode: 'ai_generation_failed',
+          reasonCodes: [pictureFailureReasonCode(pictureFailure.errorClass)],
+          pictureFailure,
           generationPrompt: prompt,
           ...(subjectKind ? { subjectKind } : {}),
           ...figureBanField,
@@ -1159,22 +1320,30 @@ export async function loadHtmlCarouselContext(
      */
     semanticAssignmentSource?: unknown
     /**
-     * Explicit model for AI content-asset fallbacks. The ai_reference renderer passes 'seedream':
-     * these images are only CONTENT REFERENCES fed into Seedream Pro's whole-slide manifest, and
-     * the auto ladder's GPT-Image-2 first rung burned ~45s per slide timing out (measured live
-     * 2026-08-14, 5/5 attempts, ~⅓ of total render time) for text-free imagery where GPT's
-     * lettering strength buys nothing. Omitted → the shared auto ladder, unchanged for the
-     * legacy HTML path, whose composites use these images directly.
+     * Explicit model for AI content-asset fallbacks. The ai_reference renderer passes
+     * `CAROUSEL_STORY_PICTURE_SETTINGS.model` (ENG-848: GPT Image 2.5 Flare, was Seedream): these
+     * images are only CONTENT REFERENCES fed into the whole-slide painter's manifest. The auto
+     * ladder is not used there: its GPT-Image-2 first rung burned ~45s per slide timing out
+     * (measured live 2026-08-14, 5/5 attempts, ~⅓ of total render time). Omitted → the shared
+     * auto ladder, unchanged for callers that name no model.
      */
     contentAssetModel?: GraphicModel
     /** Ordered provider fallbacks that keep producing only the text-free content layer. */
     contentAssetFallbackModels?: GraphicModel[]
+    /** ENG-848 — the GPT rungs' resolution tier for content assets. Absent, the ladder's 2K. */
+    contentAssetResolution?: '512' | '1K' | '2K' | '4K'
     /**
      * ENG-722 — the render's deadline (epoch ms), when the caller knows it. The content-picture
      * stage then spends at most its share of what is left (`carouselContentStagePlan`) so the
      * whole-slide painter after it still has a window. Absent, the nominal budgets, as before.
      */
     deadlineAt?: number
+    /**
+     * ENG-808 — the whole-slide painter follows this context: warm ITS style references too (in
+     * its reference mode, which decides whether they are described), and hand back the signed URLs
+     * the manifests must use. The template renderer omits it; its story pictures warm regardless.
+     */
+    prewarmPainterReferences?: { referenceMode: CarouselAiReferenceMode }
   } = {},
 ): Promise<HtmlCarouselContext | null> {
   const [{ data: contentOutput }, { data: run }] = await Promise.all([
@@ -1204,6 +1373,20 @@ export async function loadHtmlCarouselContext(
 
   const newsValue = (run as { news?: RunNews | RunNews[] | null } | null)?.news
   const news = (Array.isArray(newsValue) ? newsValue[0] : newsValue) ?? {}
+  // ENG-848 (A1) — the source photos need only the article (its cited sources) and the slide count,
+  // both known now. Resolving them (a page fetch and a photo download per source, concurrent,
+  // ~12 s + 12 s worst case) used to wait for the brand, the style profile, the fonts and the
+  // brand mark; it now runs beside them. Same call, same inputs, awaited at the point it always
+  // was — a rejection surfaces there, as before; the `.catch` only keeps an early return from
+  // leaving it unobserved.
+  const sourcePhotosStartedAt = Date.now()
+  let sourcePhotosEndedAt: number | undefined
+  // ENG-848 (A1) — and a page the pipeline already resolved while it wrote the angles is read back.
+  const earlySourceImages = resolveSourceImageUrls(normalizeSources(news.sources), storedSlides.length, {
+    reusePrefetched: options.assetResolution !== 'stored_only',
+  })
+    .finally(() => { sourcePhotosEndedAt = Date.now() })
+  earlySourceImages.catch(() => {})
   // The operator's chat attachment has to reach the SAME two levers here that it reaches on the
   // graphic paths — `paletteDirective` and `referenceImageUrls`, both consumed below when the AI
   // slide prompt is built. Omitting it made the reference-led rule silently inert for carousels:
@@ -1221,6 +1404,32 @@ export async function loadHtmlCarouselContext(
     withImageBranding: true,
     ...(adHocReferences.length > 0 ? { adHocReferences } : {}),
   })
+  const styleReferenceAssetIds: string[] = Array.isArray(brand.visualIdentity?.style_reference_asset_ids)
+    ? brand.visualIdentity.style_reference_asset_ids.filter((id): id is string => typeof id === 'string')
+    : []
+  // ENG-808 — the references are known now, and nothing about preparing them depends on the photos,
+  // so the preparation starts here and runs WHILE the photo search does (prod, 26 Sep: ~29 s of
+  // search, then 3–22 s of story-picture references, then the painter's own). The consumers take
+  // the running work; one that finds a failed preparation prepares its own, as before. A warmed
+  // reference nobody ends up using is accepted (Andre, 26 Sep: cost does not matter here).
+  //
+  // Story pictures: the brand references `resolveAiAsset` hands the ladder, labelled style, not
+  // described — the first four, the most a ladder ever prepares. Only where a story picture could be
+  // drawn at all, the same provider gate `resolveAiAsset` applies.
+  const referencePrewarm = options.assetResolution === 'stored_only' ? undefined : createReferencePrewarm()
+  if (referencePrewarm && (process.env.OPENROUTER_API_KEY || isSeedreamConfigured())) {
+    referencePrewarm.warm(brand.referenceImageUrls.slice(0, MAX_REFERENCES), 'style', { describeStyle: false })
+  }
+  // The painter's style references: an attachment's URLs as they are, else the brand's selected set
+  // signed NOW (the manifests reuse these exact URLs). A failed signing is swallowed here — the
+  // manifests then sign as they always did, at the same point as before.
+  const painterAdHocStyleUrls = adHocStyleReferenceUrls(brand)
+  const earlyPainterStyleUrls: Promise<string[] | undefined> | undefined = referencePrewarm && options.prewarmPainterReferences
+    ? (painterAdHocStyleUrls.length > 0
+        ? Promise.resolve(painterAdHocStyleUrls)
+        : loadSelectedStyleReferenceUrls(styleReferenceAssetIds, serviceClient)
+      ).catch(() => undefined)
+    : undefined
   // ENG-757 — read through `readFormatIntent`, which clamps the client-writable metadata and keeps
   // the field carousel-only; the graphic path reads its shape the same way.
   const formatIntent = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)
@@ -1229,6 +1438,9 @@ export async function loadHtmlCarouselContext(
   // ENG-761 — "illustrations only": no photo is tried (cited, web-found or the operator's), the
   // matcher and the web photo search are skipped, every story slide takes a generated picture.
   const illustrationsOnly = photoPolicy === 'illustrations_only'
+  // ENG-856 — "no illustrations" (`readFormatIntent` keeps it only beside a photo-placing policy):
+  // photos are tried exactly as before, and a picture slide none covered is text-only, not drawn.
+  const noIllustrations = formatIntent?.noIllustrations === true
   // ENG-757 B — the operator's own photos for the slides: re-checked against THIS workspace (the
   // metadata is client-writable) and signed for the hour the render needs them.
   const operatorPhotoRows = workspaceId
@@ -1251,9 +1463,15 @@ export async function loadHtmlCarouselContext(
   // carried across: `copyCapacity` is how much text a slide can hold. A single attached poster
   // cannot tell us that, and dropping it overflows or starves every slide.
   const brandStyleProfile = await resolveCarouselStyleProfile(brand, serviceClient)
-  const styleProfile = adHocReferences.length > 0
+  const chosenStyleProfile = adHocReferences.length > 0
     ? referenceLedStyleProfile(brandStyleProfile)
     : brandStyleProfile
+  // ENG-846 — the operator asked for photos (the policy, or their own photos attached) and the
+  // chosen set has no picture box anywhere: give its layouts one in their free space, for this
+  // render only, so a photo can be placed. Every other deck keeps its profile as saved.
+  const styleProfile = photoPolicyPlacesPhotos(photoPolicy) || operatorPhotoRows.length > 0
+    ? withPhotoAskPictureBoxes(chosenStyleProfile)
+    : chosenStyleProfile
   const headingRequest = headingFontRequestForCategory(styleProfile.heading.family)
   let resolvedFonts: CarouselRenderInput['theme']['fontProvenance'] = {}
   let fontFaces: Partial<Record<'heading' | 'body' | 'bodyBold' | 'accent', { dataUrl: string; weight: number; variable: boolean }>> = {}
@@ -1382,8 +1600,41 @@ export async function loadHtmlCarouselContext(
       asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' },
     }
   })
+  // ENG-808 — the painter's style references, warmed once its routing is knowable: raw mode routes
+  // by slide position/role alone, so the exact set is read off the manifests' own routing.
+  if (referencePrewarm && earlyPainterStyleUrls && options.prewarmPainterReferences) {
+    const { referenceMode } = options.prewarmPainterReferences
+    const draftInput: CarouselRenderInput = {
+      runId,
+      contentOutputId: contentOutput.id,
+      width: CAROUSEL_RENDER_WIDTH,
+      height: CAROUSEL_RENDER_HEIGHT,
+      theme,
+      styleProfile,
+      // Routing input only — the raw routing never reads it. The two real inputs set it below.
+      referenceLed: false,
+      slides: slideDrafts,
+    }
+    void earlyPainterStyleUrls
+      .then((styleUrls) => {
+        if (!styleUrls?.length) return
+        referencePrewarm.warm(
+          painterStyleReferenceUrls({ input: draftInput, styleUrls, mode: referenceMode }),
+          'style',
+          { describeStyle: referenceMode === 'raw' },
+        )
+      })
+      // Warming is an optimisation: a routing error here leaves the painter to prepare its own.
+      .catch(() => {})
+  }
   const primaryImageUrl = text(news.image_scrape_url)
-  const resolvedSourceImages = await resolveSourceImageUrls(verifiedSources, storedSlides.length)
+  // ENG-808 — the photo search starts here: source photos, the matcher, the web search, the fetches.
+  const photoSearchStartedAt = Date.now()
+  const resolvedSourceImages = await earlySourceImages
+  const sourcePhotos: CarouselSourcePhotosWindow = {
+    startedAt: sourcePhotosStartedAt,
+    endedAt: sourcePhotosEndedAt ?? Date.now(),
+  }
   const verifiedRealImageRows: ResolvedSourceImage[] = [
     ...(primaryImageUrl
       ? [{
@@ -1488,13 +1739,10 @@ export async function loadHtmlCarouselContext(
         requestedImages: 0, candidatePages: [],
       },
       adHocStyleReferenceUrls: adHocStyleReferenceUrls(brand),
-      styleReferenceAssetIds: Array.isArray(brand.visualIdentity?.style_reference_asset_ids)
-        ? brand.visualIdentity.style_reference_asset_ids.filter(
-            (id): id is string => typeof id === 'string',
-          )
-        : [],
+      styleReferenceAssetIds,
       subjectRequirements,
       ...(photoPolicy ? { photoPolicy } : {}),
+      sourcePhotos,
       semanticAssignments: persistedManifest.status === 'present' ? persistedManifest.assignments : [],
       input: {
         runId,
@@ -1586,8 +1834,18 @@ export async function loadHtmlCarouselContext(
       id: `visual-search-image-${index + 1}`,
     })),
   ].slice(0, Math.max(MAX_CITED_SET_SIZE, verifiedCandidates.length))
+  // ENG-848 — only the web photos go to the matcher again; the source photos keep the scores call 1
+  // gave them, and the gates and the assignment run over the merged set (`extendCarouselImageMatch`).
+  // A failed second call leaves call 1's matches as they were.
+  const verifiedCandidateIds = new Set(verifiedCandidates.map((candidate) => candidate.id))
   const imageMatch = discoveryRows.length > 0
-    ? await matchCarouselImages(matchSlides, realImageCandidates, subjectRequirements)
+    ? await extendCarouselImageMatch({
+        slides: matchSlides,
+        previous: initialMatch,
+        previousCandidates: verifiedCandidates,
+        newCandidates: realImageCandidates.filter((candidate) => !verifiedCandidateIds.has(candidate.id)),
+        requirements: subjectRequirements,
+      })
     : initialMatch
   // Fail closed: an unavailable matcher must never approve candidates in source order. That path
   // admitted a Wikipedia circuit schematic after an unrelated publisher URL returned 403.
@@ -1644,8 +1902,28 @@ export async function loadHtmlCarouselContext(
     if (asset) realAssetsByPosition.set(assignment.slidePosition, asset)
   }))
 
-  const unresolvedSlides = pictureSlideDrafts.filter((slide) => !realAssetsByPosition.has(slide.position))
-  // Explicit models (gpt-image-2 on the layered path, seedream on ai_reference) use the shared
+  const photoSearch: CarouselPhotoSearchWindow = { startedAt: photoSearchStartedAt, endedAt: Date.now() }
+  const uncoveredSlides = pictureSlideDrafts.filter((slide) => !realAssetsByPosition.has(slide.position))
+  // Why each uncovered slide has no photo — the cause an illustration or a text-only slide records.
+  const fallbackReasonFor = (slide: CarouselRenderSlide) => unresolvedCarouselPhotoReason({
+    matcherStatus: imageMatch.status,
+    candidateCount: realImageCandidates.length,
+    assigned: assignmentByPosition.has(slide.position),
+    gateResults: imageMatch.gateResults.filter((gate) => gate.slidePosition === slide.position),
+    requirementKind: requirementByPosition.get(slide.position)?.kind,
+  })
+  // ENG-856 — under "no illustrations" nothing is generated: every uncovered slide is text-only.
+  const textOnlyByRequest = new Map<number, Pick<CarouselRenderSlide, 'asset'>>(
+    noIllustrations
+      ? uncoveredSlides.map((slide) => [slide.position, noRealPhotoTextOnlyAsset({
+          fallbackReason: fallbackReasonFor(slide),
+          candidateCount: realImageCandidates.length,
+          subjectKind: requirementByPosition.get(slide.position)?.kind,
+        })])
+      : [],
+  )
+  const unresolvedSlides = noIllustrations ? [] : uncoveredSlides
+  // Explicit models (the story-picture setting on both render paths, ENG-848) use the shared
   // carousel fan-out so a 7-slide GPT background run fits the 300s HTTP budget. The omitted auto
   // ladder stays serial — its GPT first rung congests OpenRouter when several slides race.
   const assetConcurrency = options.contentAssetModel ? CAROUSEL_AI_MAX_CONCURRENCY : 1
@@ -1679,16 +1957,11 @@ export async function loadHtmlCarouselContext(
   })
   const stageStartedAt = Date.now()
   const pictureMs = new Array<number>(unresolvedSlides.length).fill(0)
+  const pictureReferencesMs = new Array<number | null>(unresolvedSlides.length).fill(null)
   const aiAssets = await mapWithConcurrency(unresolvedSlides, assetConcurrency, async (slide, pictureIndex) => {
     const pictureStartedAt = Date.now()
     const requirement = requirementByPosition.get(slide.position)
-    const fallbackReason = unresolvedCarouselPhotoReason({
-      matcherStatus: imageMatch.status,
-      candidateCount: realImageCandidates.length,
-      assigned: assignmentByPosition.has(slide.position),
-      gateResults: imageMatch.gateResults.filter((gate) => gate.slidePosition === slide.position),
-      requirementKind: requirement?.kind,
-    })
+    const fallbackReason = fallbackReasonFor(slide)
     return resolveAiAsset({
       position: slide.position,
       total: slideDrafts.length,
@@ -1705,6 +1978,8 @@ export async function loadHtmlCarouselContext(
       // ENG-723 — a later slide of a named-person story ("the minister", "he") classifies generic;
       // the piece's ban reaches it. Real photos are untouched (they never come through here).
       figureBanFromPiece: pieceNamesPerson,
+      // ENG-857 — the picture keeps calm where this slide's text will actually sit.
+      textBand: storyPictureTextBand(resolveCarouselReferenceEntry(styleProfile, slide)?.layout, slide),
       // Never on a named-person slide: the only researched photo worth grounding on there would be
       // of the person, and that is a likeness the model must not be asked to reproduce.
       contentReferenceUrls: requirement?.kind === 'named_person'
@@ -1714,8 +1989,11 @@ export async function loadHtmlCarouselContext(
       candidateCount: realImageCandidates.length,
       model: options.contentAssetModel,
       fallbackModels: options.contentAssetFallbackModels,
+      resolution: options.contentAssetResolution,
       budgetMs: stagePlan.perPictureBudgetMs,
       stageDeadlineAt: stagePlan.stageDeadlineAt,
+      onReferencesMs: (ms) => { pictureReferencesMs[pictureIndex] = ms },
+      ...(referencePrewarm ? { referencePrewarm } : {}),
     }).finally(() => {
       pictureMs[pictureIndex] = Date.now() - pictureStartedAt
     })
@@ -1727,6 +2005,7 @@ export async function loadHtmlCarouselContext(
         skippedOutOfTime: aiAssets.filter((asset) => asset.asset.reasonCodes?.includes('content_picture_out_of_time')).length,
         elapsedMs: Date.now() - stageStartedAt,
         pictureMs,
+        pictureReferencesMs,
       }
     : undefined
   const aiAssetsByPosition = new Map(unresolvedSlides.map((slide, index) => [
@@ -1748,6 +2027,7 @@ export async function loadHtmlCarouselContext(
       ...slide,
       ...(realAssetsByPosition.get(slide.position)
         ?? aiAssetsByPosition.get(slide.position)
+        ?? textOnlyByRequest.get(slide.position)
         ?? noPictureByPosition.get(slide.position)),
     }
     const archetype = selectCarouselSlideArchetype(styleProfile, resolved, slideDrafts.length)
@@ -1759,6 +2039,10 @@ export async function loadHtmlCarouselContext(
     }
   })
   const resolvedRealImageCount = [...realAssetsByPosition.values()].length
+  // ENG-808 — settled long ago in practice (it began before the photo search). Only the brand's own
+  // selected set is handed on: an attachment's URLs already reach the manifests unchanged, and an
+  // empty answer leaves the manifests to sign as before.
+  const signedStyleReferenceUrls = painterAdHocStyleUrls.length === 0 ? await earlyPainterStyleUrls : undefined
 
   const gateForAssigned = new Map(
     imageMatch.gateResults
@@ -1821,16 +2105,17 @@ export async function loadHtmlCarouselContext(
     imageMatch,
     visualSearch,
     adHocStyleReferenceUrls: adHocStyleReferenceUrls(brand),
-    styleReferenceAssetIds: Array.isArray(brand.visualIdentity?.style_reference_asset_ids)
-      ? brand.visualIdentity.style_reference_asset_ids.filter(
-          (id): id is string => typeof id === 'string',
-        )
-      : [],
+    styleReferenceAssetIds,
     subjectRequirements,
     ...(photoPolicy ? { photoPolicy } : {}),
+    ...(noIllustrations ? { noIllustrations: true as const } : {}),
     semanticAssignments,
     sourceLineOverBudgetPositions,
     ...(contentStage ? { contentStage } : {}),
+    ...(referencePrewarm ? { referencePrewarm } : {}),
+    photoSearch,
+    sourcePhotos,
+    ...(signedStyleReferenceUrls?.length ? { signedStyleReferenceUrls } : {}),
     input: {
       runId,
       contentOutputId: contentOutput.id,
@@ -1902,6 +2187,8 @@ async function saveSlideUrls(
       font_provenance: context.input.theme.fontProvenance,
     },
     layout_metrics: layoutMetrics,
+    // ENG-808 — the brand references prepared while the photo search ran, against that search.
+    timings: referencePrewarmTimings(context),
     research_source_count: context.researchSourceCount,
     research_source_limit: MAX_CITED_SET_SIZE,
     requested_image_count: context.requestedImageCount,
@@ -1917,9 +2204,13 @@ async function saveSlideUrls(
       analyses: context.imageMatch.analyses,
       scores: context.imageMatch.scores,
       gate_results: context.imageMatch.gateResults,
+      // ENG-848 — the web photos' own call, when the source photos' scores were reused.
+      ...(context.imageMatch.webPhotoMatch ? { web_photo_match: context.imageMatch.webPhotoMatch } : {}),
     },
     // ENG-761 — the operator's ask about the pictures, on the durable record.
     photo_policy: context.photoPolicy ?? null,
+    // ENG-856 — and whether they said "no illustrations".
+    no_illustrations: context.noIllustrations === true,
     subject_requirements: context.subjectRequirements.map((requirement) => ({
       position: requirement.position,
       kind: requirement.kind,
@@ -1969,6 +2260,8 @@ async function saveSlideUrls(
       figure_ban: slide.asset.figureBan,
       figure_check: slide.asset.figureCheck,
       subject_kind: slide.asset.subjectKind,
+      // ENG-825 — why the generated picture failed, when it did.
+      ...(slide.asset.pictureFailure ? { picture_failure: pictureFailureRecord(slide.asset.pictureFailure) } : {}),
       style_archetype_id: slide.styleArchetypeId,
       style_archetype_role: slide.styleArchetypeRole,
       style_archetype_reason: slide.styleArchetypeReason,
@@ -2034,7 +2327,7 @@ export interface HtmlFallbackSlideResult {
  * and composes. A refused slide observed overflowing is a follow-up, not this rescue path.
  *
  * ── Touches no rows, mutates no shared state ──
- * The AI renderer runs {@link CAROUSEL_AI_MAX_CONCURRENCY} workers over ONE shared
+ * The AI renderer runs `CAROUSEL_AI_PAINT_CONCURRENCY` workers over ONE shared
  * `context.input.slides`; `normalizeCarouselCopyForSlots` mutates the slide it is given, so this
  * works on a shallow CLONE. Persistence (uploads, `content_outputs`, the variant row) stays with
  * the caller, position-aligned.
@@ -2091,15 +2384,7 @@ export async function composeHtmlFallbackSlide(params: {
     logo,
     referenceLayout,
     safeArea: copySlots.safeArea,
-    ...photoCreditFor(slide),
   })
-}
-
-/** ENG-757 C — the compositor's credit param for a slide that carries a web-found photo; {} otherwise. */
-export function photoCreditFor(slide: Pick<CarouselRenderSlide, 'asset'>): { photoCredit?: string } {
-  return slide.asset.reasonCode === 'web_search_relevant_image' && slide.asset.credit
-    ? { photoCredit: slide.asset.credit }
-    : {}
 }
 
 export async function renderHtmlCarouselForRun(
@@ -2107,12 +2392,16 @@ export async function renderHtmlCarouselForRun(
   serviceClient: SupabaseClient,
   expectedWorkspaceId?: string | null,
 ): Promise<RenderHtmlCarouselResult> {
-  // Layered-path backgrounds are TEXT-FREE fields that later carry satori-drawn typography, so
-  // GPT Image 2 gets its measured foreground budget; Seedream is an availability fallback for the
-  // same TEXT-FREE layer. Satori still owns typography, so provider fallback cannot bake in copy.
+  // Layered-path story pictures are TEXT-FREE fields that later carry satori-drawn typography.
+  // ENG-848 — drawn on the SAME setting as the painted path (`CAROUSEL_STORY_PICTURE_SETTINGS`: GPT
+  // Image 2.5 Flare, medium, 1K, 4:5 asked), one attempt, no fallback model. Was GPT Image 2 at 2K
+  // with Seedream 5.0 Lite behind it; that fallback is dropped, not moved: it answered an outage
+  // with a model that refuses images under 3,686,400 px and references over 36 MP (ENG-852/853),
+  // and the painted path has run with no fallback since #1186. A moderation refusal still never
+  // asks another model (ENG-616). A failed picture leaves the slide text-only, as before.
   const context = await loadHtmlCarouselContext(runId, serviceClient, expectedWorkspaceId, {
-    contentAssetModel: 'gpt-image-2',
-    contentAssetFallbackModels: ['seedream'],
+    contentAssetModel: CAROUSEL_STORY_PICTURE_SETTINGS.model,
+    ...(CAROUSEL_STORY_PICTURE_SETTINGS.resolution ? { contentAssetResolution: CAROUSEL_STORY_PICTURE_SETTINGS.resolution } : {}),
   })
   if (!context) {
     return { ok: false, skipped: true, rendered: 0, total: 0, imageUrls: [], error: 'Not a carousel' }
@@ -2135,7 +2424,11 @@ export async function renderHtmlCarouselForRun(
     const referenceTreatmentFor = (slide: CarouselRenderSlide): Promise<CarouselPhotoTreatment | null> => {
       const entry = resolveCarouselReferenceEntry(context.input.styleProfile, slide)
       const assetId = entry ? context.styleReferenceAssetIds[entry.position - 1] : undefined
-      if (!entry?.layout?.mediaBox || !assetId) return Promise.resolve(null)
+      // ENG-846 — a photo-ask box was placed on a text layout: the reference has no photo there,
+      // and measuring its plain background would tint the photo the slide's flat colour.
+      if (!entry?.layout?.mediaBox || entry.layout.mediaBoxOrigin === 'photo_ask' || !assetId) {
+        return Promise.resolve(null)
+      }
       const mediaBox = entry.layout.mediaBox
       let pending = referenceTreatmentByAssetId.get(assetId)
       if (!pending) {
@@ -2185,6 +2478,9 @@ export async function renderHtmlCarouselForRun(
         }
       }
       let rewriteAttempts = 0
+      // ENG-848 (A5, #1180) — why the last rewrite of this slide was refused, told to the next one so
+      // the second attempt is a correction, never the first prompt sent again. Same attempt cap.
+      const refusalMemory: CopyFitRefusalMemory = { previousRefusal: null }
       let lastReasons: CarouselCopyFitReason[] = []
       let copyFitStatus: CarouselLayoutMetric['copyFitStatus'] = 'pass'
       const copyShortening: CarouselCopyShortening[] = []
@@ -2230,10 +2526,7 @@ export async function renderHtmlCarouselForRun(
         logo,
         referenceLayout,
         safeArea: copySlots.safeArea,
-        // ENG-757 C — a web-found photo is credited on the slide (Andre, 20 Sept). Staging abdf5a9f:
-        // only the AI-path fallback composer passed the credit; this loop, the one the layered deck
-        // actually renders through, did not, and two web photos shipped uncredited.
-        ...photoCreditFor(slide),
+        // ENG-845 — no photo credit on the slide: a web-found photo is credited in the caption.
       })
       while (true) {
         const laidOut = await layoutSatoriSlideText(composeParams())
@@ -2277,7 +2570,7 @@ export async function renderHtmlCarouselForRun(
         lastReasons = verdict.reasons
         if (verdict.status === 'pass') break
         if (rewriteAttempts >= 2) {
-          copyFitStatus = hasHardCarouselCopyFailure(verdict.reasons, metric, {
+          copyFitStatus = hasHardCarouselCopyFailure(carouselCopyBlockingReasons(slide, verdict.reasons), metric, {
             headlineMaxLines: copySlots.headline.maxLines,
             bodyMaxLines: copySlots.body.maxLines,
           })
@@ -2286,7 +2579,7 @@ export async function renderHtmlCarouselForRun(
           break
         }
         rewriteAttempts++
-        const rewritten = await rewriteCarouselCopyToFit({
+        const rewritten = await rewriteCarouselCopyRemembering(refusalMemory, {
           slide,
           metric,
           profile: context.input.styleProfile,
@@ -2359,7 +2652,8 @@ export async function renderHtmlCarouselForRun(
             .map((candidate) => candidate.headline)
           lastReasons = evaluateCarouselCopyFit(slide, metric, context.input.styleProfile, siblingHeadlines).reasons
           // A required slot that is still empty after the cut is the one case that stays withheld.
-          copyFitStatus = lastReasons.some((reason) => reason === 'headline_required' || reason === 'body_required')
+          copyFitStatus = carouselCopyBlockingReasons(slide, lastReasons)
+            .some((reason) => reason === 'headline_required' || reason === 'body_required')
             ? 'blocked'
             : 'rewrite_failed'
           console.warn(`[html-carousel] slide ${slide.position} shortened to fit: ${shortened.changes.join(', ')}${shortened.droppedFigures.length ? ` (figures dropped: ${shortened.droppedFigures.join(', ')})` : ''}`)
@@ -2420,8 +2714,21 @@ export async function renderHtmlCarouselForRun(
         legibilityPanels: [
           ...(compose.metrics.colorsUsed.headlinePanel ? ['headline'] : []),
           ...(compose.metrics.colorsUsed.bodyPanel ? ['body'] : []),
+          ...(compose.metrics.colorsUsed.secondaryBodyPanel ? ['secondary_body'] : []),
         ],
-        ...(compose.metrics.photoCredit ? { photoCredit: compose.metrics.photoCredit } : {}),
+        // ENG-857 — the second block moved clear of the headline, and any overlap left over.
+        ...(compose.metrics.secondaryBody?.shiftedPx ? { secondaryBodyShiftPx: compose.metrics.secondaryBody.shiftedPx } : {}),
+        ...(compose.metrics.textOverlap ? { textOverlap: true } : {}),
+        ...(compose.metrics.logo
+          ? {
+              logoStamp: {
+                box: compose.metrics.logo.box,
+                alignX: compose.metrics.logo.alignX,
+                alignY: compose.metrics.logo.alignY,
+                movedOffText: compose.metrics.logo.movedOffText,
+              },
+            }
+          : {}),
       }
       const stamp = Date.now()
       // U4 contract: persist the CLEAN background beside the composite so the Canva export ships a
@@ -2486,11 +2793,22 @@ export async function renderHtmlCarouselForRun(
     error: ok
       ? undefined
       : qaSnapshot?.safeSummary ?? 'No carousel slides could be rendered safely',
-    decisions: context.input.slides.map((slide) => ({
-      position: slide.position,
-      assetType: slide.asset.assetType,
-      reasonCode: slide.asset.reasonCode,
-      sourceUrl: slide.asset.sourceUrl,
-    })),
+    decisions: carouselRenderDecisions(context.input.slides),
   }
+}
+
+/** The per-slide picture decision the variant records as `render_metadata.decisions`. */
+export function carouselRenderDecisions(
+  slides: readonly Pick<CarouselRenderSlide, 'position' | 'asset'>[],
+): NonNullable<RenderHtmlCarouselResult['decisions']> {
+  return slides.map((slide) => ({
+    position: slide.position,
+    assetType: slide.asset.assetType,
+    reasonCode: slide.asset.reasonCode,
+    sourceUrl: slide.asset.sourceUrl,
+    // ENG-845 — the photo's credit rides the variant record; the caption prints a web photo's.
+    ...(slide.asset.credit ? { credit: slide.asset.credit } : {}),
+    // ENG-856 — the codes that say WHY, e.g. `no_real_photo_text_only` on a text-only slide.
+    ...(slide.asset.reasonCodes?.length ? { reasonCodes: slide.asset.reasonCodes } : {}),
+  }))
 }

@@ -1,0 +1,805 @@
+import { useEffect } from 'react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+
+type MockNode = { id: string; type: string; selected?: boolean; data: Record<string, unknown> }
+type MockEdge = { id: string; source: string; target: string }
+type MockChange = { type?: string; id?: string; selected?: boolean }
+
+let mockFlowNodes: MockNode[] = []
+let lastConnectEnd:
+  | ((event: MouseEvent | TouchEvent, state: { fromHandle: unknown; toHandle: unknown }) => void)
+  | undefined
+
+vi.mock('@xyflow/react', () => ({
+  ReactFlow: ({
+    nodes,
+    edges = [],
+    nodeTypes,
+    onNodeClick,
+    onNodesChange,
+    onEdgesChange,
+    onSelectionChange,
+    onConnectEnd,
+    deleteKeyCode,
+    children,
+  }: {
+    nodes: MockNode[]
+    edges?: MockEdge[]
+    nodeTypes: Record<string, (props: { id: string; data: Record<string, unknown>; selected?: boolean }) => unknown>
+    onNodeClick?: (_: unknown, node: { id: string }) => void
+    onNodesChange?: (changes: MockChange[]) => void
+    onEdgesChange?: (changes: MockChange[]) => void
+    onSelectionChange?: (selection: { nodes: Array<{ id: string }> }) => void
+    onConnectEnd?: (
+      event: MouseEvent | TouchEvent,
+      state: { fromHandle: unknown; toHandle: unknown },
+    ) => void
+    deleteKeyCode?: string | string[] | null
+    children?: unknown
+  }) => {
+    mockFlowNodes = nodes
+    lastConnectEnd = onConnectEnd
+    useEffect(() => {
+      function onKey(event: KeyboardEvent) {
+        const codes = Array.isArray(deleteKeyCode) ? deleteKeyCode : deleteKeyCode ? [deleteKeyCode] : []
+        if (!codes.includes(event.key)) return
+        const target = event.target
+        if (target instanceof HTMLElement && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
+        const selected = nodes.filter(node => node.selected)
+        if (selected.length === 0) return
+        onNodesChange?.(selected.map(node => ({ id: node.id, type: 'remove' })))
+        const ids = new Set(selected.map(node => node.id))
+        onEdgesChange?.(
+          edges
+            .filter(edge => ids.has(edge.source) || ids.has(edge.target))
+            .map(edge => ({ id: edge.id, type: 'remove' })),
+        )
+      }
+      window.addEventListener('keydown', onKey)
+      return () => window.removeEventListener('keydown', onKey)
+    }, [nodes, edges, deleteKeyCode, onNodesChange, onEdgesChange])
+
+    return (
+      <div>
+        {edges.map(edge => (
+          <span key={edge.id} data-edge-id={edge.id} />
+        ))}
+        {nodes.map(node => {
+          const Card = nodeTypes[node.type]
+          return (
+            <div
+              key={node.id}
+              role="group"
+              data-node-id={node.id}
+              data-selected={node.selected ? 'true' : 'false'}
+              onClick={() => {
+                onNodesChange?.(
+                  nodes.map(item => ({ id: item.id, type: 'select', selected: item.id === node.id })),
+                )
+                onSelectionChange?.({ nodes: [{ id: node.id }] })
+                onNodeClick?.(null, { id: node.id })
+              }}
+            >
+              <Card id={node.id} data={node.data} selected={Boolean(node.selected)} />
+            </div>
+          )
+        })}
+        {children}
+      </div>
+    )
+  },
+  Background: () => null,
+  Controls: () => null,
+  Handle: ({
+    'aria-label': label,
+    style,
+    onClick,
+  }: {
+    'aria-label'?: string
+    style?: { top?: string; backgroundColor?: string }
+    onClick?: (event: { clientX: number; clientY: number; stopPropagation: () => void }) => void
+  }) => (
+    <button
+      type="button"
+      aria-label={label}
+      data-handle={label}
+      style={style}
+      onClick={event => {
+        onClick?.({
+          clientX: event.clientX,
+          clientY: event.clientY,
+          stopPropagation: () => event.stopPropagation(),
+        })
+      }}
+    >
+      {label}
+    </button>
+  ),
+  Position: { Left: 'left', Right: 'right' },
+  addEdge: (edge: unknown, edges: unknown[]) => [...edges, edge],
+  applyNodeChanges: (changes: MockChange[], nodes: MockNode[]) => {
+    const removed = new Set(changes.filter(change => change.type === 'remove').map(change => change.id))
+    return nodes
+      .filter(node => !removed.has(node.id))
+      .map(node => {
+        const select = [...changes].reverse().find(change => change.type === 'select' && change.id === node.id)
+        return select ? { ...node, selected: Boolean(select.selected) } : node
+      })
+  },
+  applyEdgeChanges: (changes: MockChange[], edges: MockEdge[]) => {
+    const removed = new Set(changes.filter(change => change.type === 'remove').map(change => change.id))
+    return edges.filter(edge => !removed.has(edge.id))
+  },
+  BackgroundVariant: { Dots: 'dots' },
+  useUpdateNodeInternals: () => () => {},
+  useEdges: () => [
+    { id: 'e-prompt-image', source: 'prompt-1', target: 'imageGen-1', sourceHandle: 'text', targetHandle: 'text' },
+  ],
+  useNodes: () => mockFlowNodes,
+  useReactFlow: () => ({
+    screenToFlowPosition: (point: { x: number; y: number }) => point,
+  }),
+}))
+
+vi.mock('@xyflow/react/dist/style.css', () => ({}))
+
+vi.mock('sonner', () => ({
+  toast: { error: vi.fn(), success: vi.fn() },
+}))
+
+import { getPowerStudioCatalog, catalogByCategory } from './power-studio-catalog'
+import { PowerStudioCanvas, portMenuFromConnectEnd } from './PowerStudioCanvas'
+import { isValidPowerConnection } from './power-studio-graph'
+
+describe('isValidPowerConnection', () => {
+  it('allows prompt text into image gen text', () => {
+    expect(
+      isValidPowerConnection({
+        sourceId: 'a',
+        targetId: 'b',
+        sourceKind: 'prompt',
+        targetKind: 'imageGen',
+        targetHandle: 'text',
+      }),
+    ).toBe(true)
+  })
+
+  it('blocks video output into prompt', () => {
+    expect(
+      isValidPowerConnection({
+        sourceId: 'a',
+        targetId: 'b',
+        sourceKind: 'videoGen',
+        targetKind: 'prompt',
+        targetHandle: null,
+      }),
+    ).toBe(false)
+  })
+
+  it('blocks self-loops', () => {
+    expect(
+      isValidPowerConnection({
+        sourceId: 'a',
+        targetId: 'a',
+        sourceKind: 'prompt',
+        targetKind: 'imageGen',
+        targetHandle: 'text',
+      }),
+    ).toBe(false)
+  })
+})
+
+describe('power studio catalog', () => {
+  it('lists tools, all image models, and all visible video products', () => {
+    const catalog = getPowerStudioCatalog()
+    expect(catalogByCategory('tools').map(e => e.boxKind)).toEqual([
+      'prompt',
+      'uploadImage',
+      'uploadVideo',
+    ])
+    expect(catalogByCategory('image')).toHaveLength(7)
+    expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2')).toBe(true)
+    expect(catalogByCategory('video').length).toBeGreaterThanOrEqual(11)
+    expect(catalogByCategory('video').some(e => e.title === 'Seedance 2.5')).toBe(true)
+    expect(catalog.some(e => e.title.toLowerCase().includes('flux'))).toBe(false)
+  })
+})
+
+describe('Power Studio canvas', () => {
+  it('shows the catalog and titles starter nodes from the registries', () => {
+    render(<PowerStudioCanvas />)
+
+    const catalog = screen.getByRole('complementary', { name: 'Power Studio catalog' })
+    expect(catalog).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Image' })).toBeInTheDocument()
+    expect(catalog).toHaveTextContent('GPT Image 2')
+    expect(screen.getByRole('complementary', { name: 'Node inspector' })).toBeInTheDocument()
+
+    const imageNode = document.querySelector('[data-node-id="imageGen-1"]')
+    expect(imageNode).toHaveTextContent('GPT Image 2')
+  })
+
+  it('shows provider logos on image and video model tiles in the sidebar', () => {
+    render(<PowerStudioCanvas />)
+    const catalog = screen.getByRole('complementary', { name: 'Power Studio catalog' })
+    const gptTile = [...catalog.querySelectorAll('button')].find(btn =>
+      btn.textContent?.includes('GPT Image 2') && !btn.textContent?.includes('2.5'),
+    )
+    expect(gptTile?.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Video' }))
+    const seedance = [...catalog.querySelectorAll('button')].find(btn => btn.textContent?.includes('Seedance 2.5'))
+    expect(seedance?.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
+  })
+
+  it('shows a provider logo on the GPT Image 2 canvas node', () => {
+    const { container } = render(<PowerStudioCanvas />)
+    const imageNode = container.querySelector('[data-node-id="imageGen-1"]')
+    expect(imageNode?.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
+    expect(imageNode).toHaveTextContent('Ready')
+  })
+
+  it('shows an editable title above each box and keeps the model name inside', () => {
+    const { container } = render(<PowerStudioCanvas />)
+    const imageNode = container.querySelector('[data-node-id="imageGen-1"]') as HTMLElement
+    const titles = within(imageNode).getAllByLabelText('Block title')
+    expect(titles[0]).toHaveValue('GPT Image 2')
+    fireEvent.change(titles[0], { target: { value: 'Hero product shot' } })
+    expect(titles[0]).toHaveValue('Hero product shot')
+    expect(imageNode).toHaveTextContent(/GPT Image 2/i)
+    fireEvent.click(imageNode)
+    expect(within(screen.getByLabelText('Node inspector')).getByLabelText('Block title')).toHaveValue(
+      'Hero product shot',
+    )
+  })
+
+  it('adds GPT Image 2 from the sidebar with model id on the node', () => {
+    const { container } = render(<PowerStudioCanvas />)
+    const catalog = screen.getByRole('complementary', { name: 'Power Studio catalog' })
+    const tile = [...catalog.querySelectorAll('button')].find(btn => btn.textContent?.includes('GPT Image 2'))
+    expect(tile).toBeTruthy()
+    fireEvent.click(tile!)
+    const ids = [...container.querySelectorAll('[data-node-id]')].map(node => node.getAttribute('data-node-id'))
+    expect(ids.filter(id => id?.startsWith('imageGen-'))).toHaveLength(2)
+  })
+
+  it('keeps prompt text and media wells inside their blocks', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:champ')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ url: 'https://cdn/champ.png' }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(<PowerStudioCanvas />)
+
+    fireEvent.click(container.querySelector('[data-node-id="prompt-1"]')!)
+    const text = screen.getByLabelText('Node text') as HTMLTextAreaElement
+    fireEvent.change(text, { target: { value: 'A cedar soap close-up' } })
+    expect(screen.getByLabelText('Prompt text')).toHaveValue('A cedar soap close-up')
+
+    expect(container.querySelector('[data-node-id="imageGen-1"] [data-media-well="image"]')).toBeTruthy()
+    expect(container.querySelector('[data-node-id="videoGen-1"] [data-media-well="video"]')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
+    fireEvent.click(screen.getByRole('button', { name: /Upload image/i }))
+    const file = new File(['img'], 'champion.jpg', { type: 'image/jpeg' })
+    fireEvent.change(screen.getByLabelText('Upload image file'), { target: { files: [file] } })
+
+    await vi.waitFor(() => {
+      expect(
+        container.querySelector('[data-node-id^="uploadImage-"] [data-media-well="image"] img'),
+      ).toHaveAttribute('src', 'https://cdn/champ.png')
+    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/ai-images/upload-reference',
+      expect.objectContaining({ method: 'POST' }),
+    )
+
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('accepts an image dropped onto the Upload image well', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ url: 'https://cdn/drop.png' }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(<PowerStudioCanvas />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
+    fireEvent.click(screen.getByRole('button', { name: /Upload image/i }))
+
+    const well = container.querySelector(
+      '[data-node-id^="uploadImage-"] [data-media-well="image"]',
+    ) as HTMLElement
+    expect(well).toHaveAttribute('aria-label', 'Upload image drop zone')
+    expect(well).toHaveTextContent(/Drop image here/i)
+
+    const file = new File(['img'], 'dropped.png', { type: 'image/png' })
+    fireEvent.drop(well, {
+      dataTransfer: { files: [file], types: ['Files'] },
+    })
+
+    await vi.waitFor(() => {
+      expect(well.querySelector('img')).toHaveAttribute('src', 'https://cdn/drop.png')
+    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/ai-images/upload-reference',
+      expect.objectContaining({ method: 'POST' }),
+    )
+
+    vi.unstubAllGlobals()
+  })
+
+  it('deletes the prompt the catalog just selected, and leaves the starter wire', () => {
+    const { container } = render(<PowerStudioCanvas />)
+
+    fireEvent.click(container.querySelector('[data-node-id="prompt-1"]')!)
+    fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
+    fireEvent.click(screen.getByRole('button', { name: 'PromptWrite words on the board' }))
+
+    const added = [...container.querySelectorAll('[data-node-id]')].find(node => {
+      const id = node.getAttribute('data-node-id')
+      return id !== 'prompt-1' && id?.startsWith('prompt-')
+    })
+    const addedId = added?.getAttribute('data-node-id')
+    expect(added?.getAttribute('data-selected')).toBe('true')
+    expect(container.querySelector('[data-node-id="prompt-1"]')?.getAttribute('data-selected')).toBe('false')
+
+    fireEvent.keyDown(window, { key: 'Delete' })
+
+    expect(container.querySelector('[data-node-id="prompt-1"]')).toBeTruthy()
+    expect(container.querySelector('[data-edge-id="e-prompt-image"]')).toBeTruthy()
+    expect(addedId ? container.querySelector(`[data-node-id="${addedId}"]`) : null).toBeNull()
+  })
+
+  it('accepts a video dropped onto the Upload video well', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/v1/ai-videos/upload-video') {
+        return {
+          ok: true,
+          json: async () => ({
+            signedUrl: 'https://storage.test/signed',
+            publicUrl: 'https://storage.test/public/user-1/uploads/clip.mp4',
+          }),
+        }
+      }
+      if (url === 'https://storage.test/signed') {
+        return { ok: true, json: async () => ({}) }
+      }
+      if (url === '/api/v1/ai-videos/normalize-reference') {
+        return {
+          ok: true,
+          json: async () => ({
+            url: 'https://storage.test/public/user-1/uploads/clip.mp4',
+            width: 1280,
+            height: 720,
+          }),
+        }
+      }
+      return { ok: false, json: async () => ({}) }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(<PowerStudioCanvas />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
+    fireEvent.click(screen.getByRole('button', { name: /Upload video/i }))
+
+    const well = container.querySelector(
+      '[data-node-id^="uploadVideo-"] [data-media-well="video"]',
+    ) as HTMLElement
+    expect(well).toHaveAttribute('aria-label', 'Upload video drop zone')
+    expect(well).toHaveTextContent(/Drop video here/i)
+
+    const file = new File(['vid'.repeat(400)], 'clip.mp4', { type: 'video/mp4' })
+    fireEvent.drop(well, {
+      dataTransfer: { files: [file], types: ['Files'] },
+    })
+
+    await vi.waitFor(() => {
+      expect(well.querySelector('video')).toHaveAttribute(
+        'src',
+        'https://storage.test/public/user-1/uploads/clip.mp4',
+      )
+    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/ai-videos/upload-video',
+      expect.objectContaining({ method: 'POST' }),
+    )
+
+    vi.unstubAllGlobals()
+  })
+
+  it('shows video registry options in the inspector for Seedance 2.5', () => {
+    const { container } = render(<PowerStudioCanvas />)
+    fireEvent.click(container.querySelector('[data-node-id="videoGen-1"]')!)
+    const inspector = screen.getByLabelText('Node inspector')
+    expect(within(inspector).getByLabelText('Duration')).toBeInTheDocument()
+    expect(within(inspector).getByLabelText('Aspect Ratio')).toBeInTheDocument()
+    const resolution = within(inspector).getByLabelText('Resolution') as HTMLSelectElement
+    expect(resolution).toHaveValue('480p')
+    expect([...resolution.options].map(o => o.value)).toEqual(['480p', '720p'])
+    expect(within(inspector).getByText(/480p runs as a draft/i)).toBeInTheDocument()
+    expect(within(inspector).queryByRole('button', { name: 'Preview 480p' })).not.toBeInTheDocument()
+    expect(within(inspector).getByRole('button', { name: 'Run Model' })).toBeInTheDocument()
+  })
+
+  it('posts draftPreview when Seedance 2.5 resolution is 480p draft', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ ids: ['vid-draft-1'] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ status: 'completed', video_url: 'https://cdn/draft.mp4' }),
+      })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(<PowerStudioCanvas />)
+    fireEvent.click(container.querySelector('[data-node-id="videoGen-1"]')!)
+    fireEvent.change(screen.getByLabelText('Node text'), { target: { value: 'a walking cat' } })
+    const inspector = screen.getByLabelText('Node inspector')
+    expect(within(inspector).getByLabelText('Resolution')).toHaveValue('480p')
+    fireEvent.click(within(inspector).getByRole('button', { name: 'Run Model' }))
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/ai-videos',
+        expect.objectContaining({ method: 'POST' }),
+      )
+    })
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body) as {
+      model: string
+      draftPreview?: boolean
+    }
+    expect(body.model).toBe('seedance-2-5')
+    expect(body.draftPreview).toBe(true)
+
+    vi.unstubAllGlobals()
+  })
+
+  it('posts a normal Seedance 2.5 run when resolution is 720p', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ ids: ['vid-full-1'] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ status: 'completed', video_url: 'https://cdn/full.mp4' }),
+      })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(<PowerStudioCanvas />)
+    fireEvent.click(container.querySelector('[data-node-id="videoGen-1"]')!)
+    fireEvent.change(screen.getByLabelText('Node text'), { target: { value: 'a walking cat' } })
+    const inspector = screen.getByLabelText('Node inspector')
+    fireEvent.change(within(inspector).getByLabelText('Resolution'), { target: { value: '720p' } })
+    fireEvent.click(within(inspector).getByRole('button', { name: 'Run Model' }))
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/ai-videos',
+        expect.objectContaining({ method: 'POST' }),
+      )
+    })
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body) as {
+      model: string
+      draftPreview?: boolean
+      options: { resolution?: string }
+    }
+    expect(body.model).toBe('seedance-2-5')
+    expect(body.draftPreview).toBeUndefined()
+    expect(body.options.resolution).toBe('720p')
+
+    vi.unstubAllGlobals()
+  })
+
+  it('places video gen text and reference inputs at different heights', () => {
+    const { container } = render(<PowerStudioCanvas />)
+    const video = container.querySelector('[data-node-id="videoGen-1"]')
+    const inputs = [
+      'target Text required empty — click to add',
+      'target Reference 1 empty — click to add',
+    ].map(label => {
+      const handle = video?.querySelector(`[data-handle="${label}"]`) as HTMLElement | null
+      return handle?.style.top ?? ''
+    })
+    expect(inputs[0]).not.toBe('')
+    expect(inputs[1]).not.toBe('')
+    expect(new Set(inputs).size).toBe(2)
+  })
+
+  it('colours text and reference ports differently on GPT Image 2', () => {
+    const { container } = render(<PowerStudioCanvas />)
+    const image = container.querySelector('[data-node-id="imageGen-1"]')
+    const text = image?.querySelector('[data-handle="target Text required"]') as HTMLElement | null
+    const ref = image?.querySelector(
+      '[data-handle="target Reference 1 empty — click to add"]',
+    ) as HTMLElement | null
+    expect(text?.style.backgroundColor).toBe('rgb(14, 165, 233)')
+    expect(ref?.style.backgroundColor).toBe('rgb(16, 185, 129)')
+  })
+
+  it('shows run needs in the inspector for the selected cube', () => {
+    const { container } = render(<PowerStudioCanvas />)
+    fireEvent.click(container.querySelector('[data-node-id="imageGen-1"]')!)
+    const needs = screen.getByLabelText('Run needs')
+    expect(needs).toHaveTextContent(/prompt text is required/i)
+    expect(needs).toHaveTextContent(/Reference 1 \(optional\)/i)
+  })
+
+  it('shows connected Prompt text on the image cube and in the inspector', () => {
+    const { container } = render(<PowerStudioCanvas />)
+    fireEvent.click(container.querySelector('[data-node-id="prompt-1"]')!)
+    fireEvent.change(screen.getByLabelText('Node text'), {
+      target: { value: 'side profile carbon-fiber race car' },
+    })
+
+    const imageCube = container.querySelector('[data-node-id="imageGen-1"]') as HTMLElement
+    expect(imageCube).toHaveTextContent('From connected Prompt')
+    expect(imageCube).toHaveTextContent('side profile carbon-fiber race car')
+
+    fireEvent.click(imageCube)
+    const inspector = screen.getByLabelText('Node inspector')
+    expect(within(inspector).getByText('Text (from connected Prompt)')).toBeInTheDocument()
+    expect(within(inspector).getByLabelText('Connected prompt text')).toHaveTextContent(
+      'side profile carbon-fiber race car',
+    )
+    expect(within(inspector).getByLabelText('Node text')).toHaveValue('')
+    expect(within(inspector).getByLabelText('Node text')).toHaveAttribute(
+      'placeholder',
+      'Optional override — leave empty to use the connected Prompt',
+    )
+  })
+
+  it('prompt chat lets the user pick a model, send, and apply a suggested prompt', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        reply: 'Here you go.\n\nPROMPT:\nA detailed cinematic cat portrait',
+        creditsCharged: 1,
+        suggestedPrompt: 'A detailed cinematic cat portrait',
+      }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(<PowerStudioCanvas />)
+    fireEvent.click(container.querySelector('[data-node-id="prompt-1"]')!)
+    const inspector = screen.getByLabelText('Node inspector')
+    const chat = within(inspector).getByLabelText('Prompt chat')
+    const trigger = within(chat).getByRole('button', { name: 'Prompt chat model' })
+    expect(trigger).toHaveTextContent(/Claude Opus 5\.5/i)
+    expect(trigger.querySelector('img')).toHaveAttribute('src', '/provider-marks/anthropic.svg')
+    expect(within(chat).getByLabelText('Prompt chat credit cost')).toHaveTextContent(/1 credit/i)
+    fireEvent.click(trigger)
+    const astra = within(chat).getByRole('option', { name: /GPT-6 Astra/i })
+    expect(astra.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
+    fireEvent.click(astra)
+    expect(trigger).toHaveTextContent(/GPT-6 Astra/i)
+    fireEvent.click(trigger)
+    fireEvent.click(within(chat).getByRole('option', { name: /Claude Opus 5\.5/i }))
+    fireEvent.change(within(chat).getByLabelText('Prompt chat message'), {
+      target: { value: 'make it cinematic' },
+    })
+    fireEvent.click(within(chat).getByRole('button', { name: 'Send prompt chat' }))
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/power-studio/prompt-chat',
+        expect.objectContaining({ method: 'POST' }),
+      )
+    })
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body) as {
+      modelId: string
+      targetKind: string
+      targetModelId: string
+      references: unknown[]
+    }
+    expect(body.modelId).toBe('anthropic/claude-opus-5.5')
+    expect(body.targetKind).toBe('image')
+    expect(body.targetModelId).toBeTruthy()
+    expect(body.references).toEqual([])
+    expect(await within(chat).findByText(/Ready prompt/i)).toBeInTheDocument()
+    fireEvent.click(within(chat).getByRole('button', { name: 'Use in prompt block' }))
+    expect(screen.getByLabelText('Node text')).toHaveValue('A detailed cinematic cat portrait')
+
+    vi.unstubAllGlobals()
+  })
+
+  it('shows Run Model on the image cube and posts to /api/ai-images', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        images: [{ id: 'g1', status: 'completed', image_url: 'https://cdn/out.png' }],
+      }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(<PowerStudioCanvas />)
+    fireEvent.click(container.querySelector('[data-node-id="imageGen-1"]')!)
+    fireEvent.change(screen.getByLabelText('Node text'), { target: { value: 'a red bicycle' } })
+    const onCube = container.querySelector('[data-node-id="imageGen-1"]')!
+    expect(within(onCube as HTMLElement).getByRole('button', { name: 'Run Model' })).toHaveTextContent(
+      /1 credit/i,
+    )
+    expect(screen.getByLabelText('Run credit cost')).toHaveTextContent(/AI Images/i)
+    fireEvent.click(within(onCube as HTMLElement).getByRole('button', { name: 'Run Model' }))
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/ai-images',
+        expect.objectContaining({ method: 'POST' }),
+      )
+    })
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body) as {
+      prompt: string
+      client_source: string
+      model: string
+    }
+    expect(body.prompt).toBe('a red bicycle')
+    expect(body.client_source).toBe('power-studio')
+    expect(body.model).toBe('gpt-image-2')
+
+    vi.unstubAllGlobals()
+  })
+
+  it('shows AI Videos credit estimate and posts to /api/ai-videos for a video cube', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 202,
+        json: async () => ({ ids: ['vid-1'] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ status: 'completed', video_url: 'https://cdn/out.mp4' }),
+      })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(<PowerStudioCanvas />)
+    fireEvent.click(container.querySelector('[data-node-id="videoGen-1"]')!)
+    fireEvent.change(screen.getByLabelText('Node text'), { target: { value: 'a walking cat' } })
+    const inspector = screen.getByLabelText('Node inspector')
+    expect(within(inspector).getByLabelText('Run credit cost')).toHaveTextContent(/AI Videos/i)
+    const run = within(inspector).getByRole('button', { name: 'Run Model' })
+    expect(run).not.toBeDisabled()
+    expect(run).toHaveTextContent(/credit/i)
+    fireEvent.click(run)
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/ai-videos',
+        expect.objectContaining({ method: 'POST' }),
+      )
+    })
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body) as {
+      prompt: string
+      model: string
+    }
+    expect(body.prompt).toBe('a walking cat')
+    expect(body.model).toBe('seedance-2-5')
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith('/api/ai-videos/vid-1')
+    })
+
+    vi.unstubAllGlobals()
+  })
+
+  it('copies and pastes a selected cube with ⌘/Ctrl+C/V', () => {
+    const { container } = render(<PowerStudioCanvas />)
+    fireEvent.click(container.querySelector('[data-node-id="imageGen-1"]')!)
+    fireEvent.keyDown(document, { key: 'c', metaKey: true })
+    fireEvent.keyDown(document, { key: 'v', metaKey: true })
+    const imageIds = [...container.querySelectorAll('[data-node-id]')].map(node =>
+      node.getAttribute('data-node-id'),
+    )
+    expect(imageIds.filter(id => id?.startsWith('imageGen-'))).toHaveLength(2)
+  })
+
+  it('opens a valid-only add menu when clicking an empty Reference input', () => {
+    const { container } = render(<PowerStudioCanvas />)
+    const image = container.querySelector('[data-node-id="imageGen-1"]')!
+    const emptyRef = within(image as HTMLElement).getByRole('button', {
+      name: /target Reference 1 empty/i,
+    })
+    fireEvent.click(emptyRef)
+    const dialog = screen.getByRole('dialog', { name: /Add reference source/i })
+    expect(within(dialog).getByRole('tab', { name: /Tools/i })).not.toBeDisabled()
+    expect(within(dialog).getByRole('tab', { name: /Image/i })).not.toBeDisabled()
+    expect(within(dialog).getByRole('tab', { name: /Video/i })).toBeDisabled()
+    fireEvent.click(within(dialog).getByRole('tab', { name: /Image/i }))
+    expect(within(dialog).getByRole('tab', { name: /Image/i })).toHaveAttribute('aria-selected', 'true')
+    expect(dialog).toHaveTextContent(/GPT Image 2/i)
+    fireEvent.click(within(dialog).getByRole('tab', { name: /Tools/i }))
+    expect(dialog).toHaveTextContent(/Upload image/i)
+    expect(within(dialog).queryByLabelText('Search catalog')).not.toBeInTheDocument()
+    const titles = [...within(dialog).getByRole('listbox').querySelectorAll('button')].map(
+      btn => btn.textContent ?? '',
+    )
+    expect(titles.some(t => t.startsWith('Prompt'))).toBe(false)
+    expect(titles.some(t => /Upload video/i.test(t))).toBe(false)
+  })
+
+  it('adds another Reference slot from + Add another input', () => {
+    const { container } = render(<PowerStudioCanvas />)
+    const image = container.querySelector('[data-node-id="imageGen-1"]') as HTMLElement
+    expect(within(image).queryByRole('button', { name: /target Reference 2/i })).toBeNull()
+    fireEvent.click(within(image).getByRole('button', { name: 'Add another input' }))
+    expect(within(image).getByRole('button', { name: /target Reference 2 empty/i })).toBeInTheDocument()
+  })
+
+  it('opens add-source menu when a Text target wire is dropped on empty space', () => {
+    lastConnectEnd = undefined
+    const { container } = render(<PowerStudioCanvas />)
+    expect(lastConnectEnd).toBeTypeOf('function')
+    act(() => {
+      lastConnectEnd?.(
+        { clientX: 420, clientY: 240 } as MouseEvent,
+        {
+          fromHandle: { nodeId: 'videoGen-1', id: 'text', type: 'target' },
+          toHandle: null,
+        },
+      )
+    })
+    const dialog = screen.getByRole('dialog', { name: /Add text source/i })
+    expect(within(dialog).getByRole('tab', { name: /Tools/i })).toHaveAttribute('aria-selected', 'true')
+    expect(within(dialog).getByRole('tab', { name: /Image/i })).toBeDisabled()
+    expect(within(dialog).getByRole('tab', { name: /Video/i })).toBeDisabled()
+    expect(dialog).toHaveTextContent(/Prompt/i)
+    expect(within(dialog).queryByLabelText('Search catalog')).not.toBeInTheDocument()
+    const titles = [...within(dialog).getByRole('listbox').querySelectorAll('button')].map(
+      btn => btn.textContent ?? '',
+    )
+    expect(titles.some(t => t.includes('GPT Image'))).toBe(false)
+    expect(container.querySelector('[data-node-id="videoGen-1"]')).toBeTruthy()
+  })
+})
+
+describe('portMenuFromConnectEnd', () => {
+  it('opens add-source when dragging from an empty target into space', () => {
+    expect(
+      portMenuFromConnectEnd({
+        fromHandle: { nodeId: 'videoGen-1', id: 'text', type: 'target' },
+        toHandle: null,
+      }),
+    ).toEqual({ nodeId: 'videoGen-1', handleId: 'text', mode: 'add-source' })
+  })
+
+  it('opens add-source from a Reference handle', () => {
+    expect(
+      portMenuFromConnectEnd({
+        fromHandle: { nodeId: 'videoGen-1', id: 'ref-1', type: 'target' },
+        toHandle: null,
+      }),
+    ).toEqual({ nodeId: 'videoGen-1', handleId: 'ref-1', mode: 'add-source' })
+  })
+
+  it('opens add-target when dragging from a source into space', () => {
+    expect(
+      portMenuFromConnectEnd({
+        fromHandle: { nodeId: 'prompt-1', id: 'text', type: 'source' },
+        toHandle: null,
+      }),
+    ).toEqual({ nodeId: 'prompt-1', handleId: 'text', mode: 'add-target' })
+  })
+
+  it('ignores drops that already landed on a handle', () => {
+    expect(
+      portMenuFromConnectEnd({
+        fromHandle: { nodeId: 'prompt-1', id: 'text', type: 'source' },
+        toHandle: { nodeId: 'imageGen-1', id: 'text' },
+      }),
+    ).toBeNull()
+  })
+})

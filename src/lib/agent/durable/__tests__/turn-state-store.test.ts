@@ -134,7 +134,25 @@ describe('persisted turn state — the recency window (ENG-335 U2)', () => {
     matchedPhrase: 'latest',
     timezone: 'Asia/Kuala_Lumpur',
     effectiveDays: 7,
+    // ENG-848 — both guard fields, as a turn saved after the guard shipped carries them.
+    olderCoverageAsked: false,
+    thinSearchSeen: true,
   }
+
+  it('ENG-848 — a window saved BEFORE the guard re-derives olderCoverageAsked from the stamped message', async () => {
+    const { client } = taskClient({ message: 'the latest on the budget, and the background to it', timezone: 'Asia/Kuala_Lumpur' })
+    const { olderCoverageAsked: _dropped, thinSearchSeen: _alsoNew, ...legacy } = RECENCY
+
+    await saveAgentTurnState(client, TASK_ID, WORKSPACE_ID, {
+      urls: { urls: [] },
+      research: { outcome: null, articleId: null },
+      recency: legacy,
+    })
+    const loaded = await loadAgentTurnState(client, TASK_ID, WORKSPACE_ID)
+
+    // Derived, never defaulted to false — that would strip a widen the operator explicitly asked for.
+    expect(loaded.recency).toEqual({ ...legacy, olderCoverageAsked: true })
+  })
 
   it('round-trips a window through save → load without falling back to a fresh state', async () => {
     const { client, state } = taskClient({ message: 'the latest on the budget', timezone: 'Asia/Kuala_Lumpur' })

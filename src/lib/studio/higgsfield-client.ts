@@ -58,7 +58,7 @@ export class HiggsfieldError extends Error {
   constructor(
     message: string,
     readonly status: number,
-    readonly kind: 'auth' | 'credits' | 'validation' | 'concurrency' | 'not_found' | 'server' | 'network' | 'unreachable' | 'unreadable',
+    readonly kind: 'auth' | 'credits' | 'validation' | 'concurrency' | 'not_found' | 'unavailable' | 'server' | 'network' | 'unreachable' | 'unreadable',
   ) {
     super(message)
     this.name = 'HiggsfieldError'
@@ -136,6 +136,12 @@ async function request<T>(
     if (res.status === 404) throw new HiggsfieldError(detail || 'Not found', res.status, 'not_found')
     if (res.status === 429 || (res.status === 400 && /concurrent/i.test(detail))) throw new HiggsfieldError(detail || 'Too many requests', res.status, 'concurrency')
     if (res.status === 400 || res.status === 422) throw new HiggsfieldError(detail, res.status, 'validation')
+    // Higgsfield's error table (docs/concepts/errors, read 2026-09-26): 423 "model is temporarily
+    // blocked", 503 "model is disabled or not ready". Both refuse the request before it exists (ENG-836).
+    // A 503 counts only in Higgsfield's own JSON naming the model: a proxy's bare 503 may come after
+    // the job was queued, so it stays ambiguous.
+    const modelRefusal = /\bmodel\b/i.test(extractDetail(json) ?? '')
+    if (res.status === 423 || (res.status === 503 && modelRefusal)) throw new HiggsfieldError(detail || 'Model unavailable', res.status, 'unavailable')
     throw new HiggsfieldError(detail || `Higgsfield answered ${res.status}`, res.status, 'server')
   }
   return json as T
@@ -158,7 +164,9 @@ function extractDetail(json: unknown): string | null {
  * dropped connection after the body was sent, a 5xx, or a success reply we could not read.
  * Higgsfield takes no idempotency key and says not to repeat a generation POST after an ambiguous
  * failure, so such a job must be observed (its webhook still names our job) or escalated, never
- * sent again. An unlisted 4xx is a refusal, not an acceptance, except 408 (a gateway timed out).
+ * sent again. An unlisted 4xx is a refusal, not an acceptance, except 408 (a gateway timed out). A 503
+ * whose JSON names the model is Higgsfield's documented "model disabled or not ready" refusal
+ * (`unavailable`), so it is not here; any other 503 is.
  */
 export function isAmbiguousSubmitFailure(err: unknown): boolean {
   if (!(err instanceof HiggsfieldError)) return false

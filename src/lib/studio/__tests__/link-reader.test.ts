@@ -393,3 +393,76 @@ describe('readLink', () => {
     })
   })
 })
+
+describe('ENG-843 — every Apify run a Studio link read starts is on the cost ledger', () => {
+  const inserts: Array<{ table: string; row: Record<string, unknown> }> = []
+  const sink = {
+    service: {
+      from: (table: string) => ({
+        insert: async (row: Record<string, unknown>) => {
+          inserts.push({ table, row })
+          return { error: null }
+        },
+      }),
+    } as never,
+    // Studio is staff-only and has no client workspace.
+    workspaceId: null,
+    actorUserId: 'staff-1',
+  }
+
+  beforeEach(() => {
+    for (const fn of Object.values(deps)) fn.mockReset()
+    inserts.length = 0
+    deps.hasApifyToken.mockReturnValue(true)
+  })
+
+  it('records the Amazon crawler run against no workspace, with the staff member as the actor', async () => {
+    deps.runActorBounded.mockResolvedValue({ status: 'SUCCEEDED', datasetId: 'ds1', costUsd: 0.004, runId: 'ghoqSe7r7qEc5MsbK' })
+    deps.listItems.mockResolvedValue({ items: [{ title: 'Jacket', highResolutionImages: ['https://m.media-amazon.com/images/I/jacket.jpg'] }] })
+    const read = await readLink('https://www.amazon.com/dp/B0TEST1234', sink)
+    expect(read.ok).toBe(true)
+    expect(inserts).toEqual([
+      {
+        table: 'workspace_cost_ledger',
+        row: {
+          client_workspace_id: null,
+          actor_user_id: 'staff-1',
+          provider: 'apify',
+          operation: 'studio_link_amazon',
+          cost_usd: 0.004,
+          external_id: 'ghoqSe7r7qEc5MsbK',
+        },
+      },
+    ])
+  })
+
+  it('records an Amazon run that did not finish too: Apify bills it all the same', async () => {
+    deps.runActorBounded.mockResolvedValue({ status: 'TIMED-OUT', datasetId: null, costUsd: 0.001, runId: 'r-late', indeterminate: true })
+    const read = await readLink('https://www.amazon.com/dp/B0TEST1234', sink)
+    expect(read).toMatchObject({ ok: false, reason: 'unfinished' })
+    expect(inserts.map((i) => [i.row.operation, i.row.external_id, i.row.cost_usd])).toEqual([['studio_link_amazon', 'r-late', 0.001]])
+  })
+
+  it('records the proxied page read, even when it gets no further', async () => {
+    deps.safeFetch.mockResolvedValue(html('<h1>403 Forbidden</h1>', 403))
+    deps.runActorBounded.mockResolvedValue({ status: 'FAILED', datasetId: null, costUsd: 0.002, runId: 'r-proxy' })
+    const read = await readLink('https://shop.example/thing', sink)
+    expect(read).toMatchObject({ ok: false, reason: 'blocked' })
+    expect(inserts.map((i) => [i.row.operation, i.row.external_id, i.row.cost_usd, i.row.client_workspace_id])).toEqual([
+      ['studio_link_page_read', 'r-proxy', 0.002, null],
+    ])
+  })
+
+  it('hands the sink to the social-post resolver, which records its own Apify run', async () => {
+    deps.resolveSocialPostMedia.mockResolvedValue({ imageUrl: 'https://cdn.example/p.jpg', caption: 'A post', authorHandle: 'brand' })
+    await readLink('https://www.instagram.com/p/DdUKA-hICr1/', sink)
+    expect(deps.resolveSocialPostMedia).toHaveBeenCalledWith('https://www.instagram.com/p/DdUKA-hICr1/', sink)
+  })
+
+  it('without a sink nothing is written (the read itself is unchanged)', async () => {
+    deps.runActorBounded.mockResolvedValue({ status: 'SUCCEEDED', datasetId: 'ds1', costUsd: 0.004, runId: 'r1' })
+    deps.listItems.mockResolvedValue({ items: [{ title: 'Jacket', highResolutionImages: ['https://m.media-amazon.com/images/I/jacket.jpg'] }] })
+    expect((await readLink('https://www.amazon.com/dp/B0TEST1234')).ok).toBe(true)
+    expect(inserts).toEqual([])
+  })
+})

@@ -6,6 +6,11 @@ const mocks = vi.hoisted(() => ({
   taskMaybeSingle: vi.fn(),
   eventMaybeSingle: vi.fn(),
   approvalsLimit: vi.fn(),
+  loadPipelineProgress: vi.fn(),
+}))
+
+vi.mock('@/lib/agent/pipeline-progress', () => ({
+  loadPipelineProgress: mocks.loadPipelineProgress,
 }))
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -119,5 +124,48 @@ describe('active production task recovery route', () => {
     })
     expect(JSON.stringify(body)).not.toContain('vendor-run-private')
     expect(JSON.stringify(body)).not.toContain('private prompt')
+  })
+
+  // ENG-848 (C3) — the progress line rides on the same poll, only while the task is running.
+  it('adds the pipeline progress line to a running task', async () => {
+    mocks.taskMaybeSingle.mockResolvedValue({
+      data: {
+        id: taskId,
+        conversation_id: conversationId,
+        status: 'running',
+        status_reason: null,
+        current_stage: 'running',
+        wait_sequence: 0,
+        created_at: '2026-07-23T00:00:00.000Z',
+        updated_at: '2026-07-23T00:01:00.000Z',
+      },
+      error: null,
+    })
+    mocks.loadPipelineProgress.mockResolvedValue('Painting the slides (3 of 5 done)')
+
+    const response = await GET(
+      new Request('http://localhost/api'),
+      { params: Promise.resolve({ workspaceId, conversationId }) },
+    )
+    const body = await response.json()
+
+    expect(body.task.progress).toBe('Painting the slides (3 of 5 done)')
+    expect(mocks.loadPipelineProgress).toHaveBeenCalledWith(expect.anything(), {
+      taskId,
+      workspaceId,
+      conversationId,
+      since: '2026-07-23T00:00:00.000Z',
+    })
+  })
+
+  it('does not look for progress on a task that is waiting', async () => {
+    const response = await GET(
+      new Request('http://localhost/api'),
+      { params: Promise.resolve({ workspaceId, conversationId }) },
+    )
+    const body = await response.json()
+
+    expect(body.task.progress).toBeNull()
+    expect(mocks.loadPipelineProgress).not.toHaveBeenCalled()
   })
 })

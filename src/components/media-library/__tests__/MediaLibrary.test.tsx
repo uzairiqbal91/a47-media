@@ -30,9 +30,30 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('MediaLibrary', () => {
+  it('routes Music reuse, rename, favourite, and deletion through the Music source', async () => {
+    const user = userEvent.setup()
+    const item: MediaLibraryItem = { ...VOICE, audioSourceKind: 'music', key: `voice:music:${VOICE.id}`,
+      title: 'New light', prompt: 'Warm indie pop', musicTrackType: 'song', musicLength: 'full',
+      musicLyricMode: 'provided', musicLyrics: '[Verse]\nNew light', musicLyricsLabel: 'Provided lyrics' }
+    fetchMock().mockResolvedValue(response(libraryResponse([item])))
+    render(<MediaLibrary />)
+    await user.click(await screen.findByRole('button', { name: `Open voice: ${item.title}` }))
+    await user.click(screen.getByRole('button', { name: 'Make another' }))
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-audio?mode=music')
+    expect(consumeCreationPrefill('music')).toEqual({ mode: 'music', brief: item.prompt, trackType: 'song', length: 'full', lyricMode: 'provided', providedLyrics: item.musicLyrics })
+    await user.click(screen.getByRole('button', { name: 'Rename creation' }))
+    const input = screen.getByRole('textbox', { name: 'Creation title' })
+    await user.clear(input); await user.type(input, 'Renamed{Enter}')
+    await waitFor(() => expect(fetchMock()).toHaveBeenCalledWith(`/api/media-library/voice/${item.id}/metadata`, expect.objectContaining({ body: JSON.stringify({ displayName: 'Renamed', audioSourceKind: 'music' }) })))
+    await user.click(screen.getByRole('button', { name: 'Favourite Renamed' }))
+    await waitFor(() => expect(fetchMock()).toHaveBeenCalledWith(`/api/media-library/voice/${item.id}/metadata`, expect.objectContaining({ body: JSON.stringify({ isFavorite: true, audioSourceKind: 'music' }) })))
+    await user.click(screen.getByRole('button', { name: 'Delete creation' }))
+    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    expect(fetchMock()).toHaveBeenCalledWith(`/api/v1/music/${item.id}`, { method: 'DELETE' })
+  })
   it.each([
     ['sound-scene', '/api/audio-scenes/', 'Edit scene', '/dashboard/ai-audio?mode=sound-scene'],
-    ['voiceover', '/api/ai-voice/', 'Edit script', '/dashboard/ai-audio?mode=voiceover'],
+    ['voiceover', '/api/v1/ai-voice/', 'Edit script', '/dashboard/ai-audio?mode=voiceover'],
   ] as const)('routes %s metadata, reuse, and deletion to the right source', async (audioSourceKind, endpoint, action, destination) => {
     const user = userEvent.setup()
     const item = { ...VOICE, audioSourceKind, key: `voice:${audioSourceKind}:${VOICE.id}` }
@@ -212,7 +233,7 @@ describe('MediaLibrary', () => {
     await user.click(await screen.findByRole('button', { name: `Open video: ${VIDEO.title}` }))
     await user.click(screen.getByRole('button', { name: 'Cancel generation' }))
 
-    await waitFor(() => expect(fetchMock()).toHaveBeenLastCalledWith(`/api/ai-videos/${VIDEO.id}`, { method: 'DELETE' }))
+    await waitFor(() => expect(fetchMock()).toHaveBeenLastCalledWith(`/api/v1/ai-videos/${VIDEO.id}`, { method: 'DELETE' }))
     expect(await screen.findByText('Generation cancelled')).toBeInTheDocument()
     expect(screen.getByRole('dialog', { name: VIDEO.title })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Close video preview' }))

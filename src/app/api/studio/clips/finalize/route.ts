@@ -5,12 +5,13 @@
  * Safe to repeat: the saved clip keeps the upload's id and its path is unique, so a finalize whose
  * answer was lost, or two at once, end in one asset. The upload itself is removed only once that
  * asset exists (or the clip was refused), so a failure of ours can be retried without uploading again.
+ * A picture over 4 MB comes this way too (ENG-838): checked and kept, not converted.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { requireStudioStaff } from '@/lib/studio/auth'
-import { ClipRefused, parseIncomingClipPath } from '@/lib/studio/clips'
-import { removeIncomingClip, saveUploadedClip, signPaths } from '@/lib/studio/storage'
+import { ClipRefused, isIncomingPicture, parseIncomingClipPath, savedUploadPaths } from '@/lib/studio/clips'
+import { removeIncomingClip, saveIncomingReference, saveUploadedClip, signPaths } from '@/lib/studio/storage'
 import { assetView } from '@/lib/studio/views'
 
 // Converting a 30 s phone clip is well inside this; each step's own limit keeps it so.
@@ -22,23 +23,25 @@ export async function POST(req: NextRequest) {
 
   const body = (await req.json().catch(() => null)) as { path?: unknown } | null
   const incoming = parseIncomingClipPath(body?.path, actor.user.id)
-  if (!incoming) return NextResponse.json({ error: 'That upload could not be matched to you. Add the clip again.' }, { status: 400 })
+  if (!incoming) return NextResponse.json({ error: 'That upload could not be matched to you. Add the file again.' }, { status: 400 })
+  const noun = isIncomingPicture(incoming.path) ? 'picture' : 'clip'
 
   const answer = async (row: Parameters<typeof assetView>[0], status: 200 | 201) => {
     await removeIncomingClip(actor.service, incoming.path)
     const signed = await signPaths(actor.service, [row.storage_path, ...(row.thumbnail_path ? [row.thumbnail_path] : [])])
     return NextResponse.json({ asset: assetView(row, signed) }, { status })
   }
-  const savedPaths = [`uploads/${actor.user.id}/${incoming.id}.mp4`, `uploads/${actor.user.id}/${incoming.id}.wav`]
+  const savedPaths = savedUploadPaths(actor.user.id, incoming.id)
   const findSaved = () =>
     actor.service.from('studio_assets').select('*').eq('created_by', actor.user.id).eq('source', 'upload').in('storage_path', savedPaths).maybeSingle()
 
   const { data: existing, error: lookupError } = await findSaved()
-  if (lookupError) return NextResponse.json({ error: 'Studio couldn’t check that clip just now. Try again in a moment.' }, { status: 502 })
+  if (lookupError) return NextResponse.json({ error: `Studio couldn’t check that ${noun} just now. Try again in a moment.` }, { status: 502 })
   if (existing) return answer(existing, 200)
 
   try {
-    const saved = await saveUploadedClip(actor.service, { userId: actor.user.id, incomingPath: incoming.path, id: incoming.id })
+    const args = { userId: actor.user.id, incomingPath: incoming.path, id: incoming.id }
+    const saved = isIncomingPicture(incoming.path) ? await saveIncomingReference(actor.service, args) : await saveUploadedClip(actor.service, args)
     const { data: row, error: insertError } = await actor.service
       .from('studio_assets')
       .insert({
@@ -63,8 +66,13 @@ export async function POST(req: NextRequest) {
     if (insertError || !row) throw new Error(insertError?.message ?? 'insert failed')
     return answer(row, 201)
   } catch (err) {
+    // A finalize that already won took the upload away mid-read: its asset is the answer, whatever
+    // this one's read then failed with. If that cannot be checked, a retry will find out.
+    const { data: saved, error: recheckError } = await findSaved()
+    if (saved) return answer(saved, 200)
+    if (recheckError) return NextResponse.json({ error: `Studio couldn’t check that ${noun} just now. Try again in a moment.` }, { status: 502 })
     if (err instanceof ClipRefused) return NextResponse.json({ error: err.message }, { status: err.status })
     console.error('[studio] clip finalize failed', err)
-    return NextResponse.json({ error: 'Studio couldn’t save that clip just now. Try again in a moment.' }, { status: 500 })
+    return NextResponse.json({ error: `Studio couldn’t save that ${noun} just now. Try again in a moment.` }, { status: 500 })
   }
 }

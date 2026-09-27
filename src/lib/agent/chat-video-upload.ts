@@ -11,7 +11,7 @@
 export const HEAD_BYTES = 64 * 1024
 
 /**
- * The object path this workspace is allowed to finalize: `{workspaceId}/{uuid}.{mp4|webm}` — exactly
+ * The object path this workspace is allowed to finalize: `{workspaceId}/{uuid}.{mp4|webm|mov}` — exactly
  * the shape the upload route minted, and nothing else.
  *
  * The caller supplies this string, so every part of it is checked rather than trusted: the shape
@@ -24,9 +24,11 @@ export function parseUploadObjectPath(raw: unknown, workspaceId: string): string
   const path = raw.trim()
   if (!path || path.length > 512) return null
   if (path.includes('..') || path.startsWith('/')) return null
-  const match = /^([0-9a-fA-F-]{36})\/([0-9a-fA-F-]{36})\.(mp4|webm)$/.exec(path)
+  const match = /^([0-9a-fA-F-]{36})\/([0-9a-fA-F-]{36})\.(mp4|webm|mov)$/.exec(path)
   if (!match) return null
-  return match[1].toLowerCase() === workspaceId.toLowerCase() ? path : null
+  // The key the upload route minted is lowercase; the answer is that key, never the caller's casing.
+  const canonical = path.toLowerCase()
+  return match[1].toLowerCase() === workspaceId.toLowerCase() ? canonical : null
 }
 
 /**

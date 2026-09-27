@@ -19,13 +19,15 @@
  * Studio does not know; another request's id) is only news that the job moved: Studio asks Higgsfield's
  * status endpoint about the job's own request. Whatever cannot be settled now is answered 503, so
  * Higgsfield calls again; nothing that may be a paid render is ever answered with a final refusal.
+ * A row that never learnt its request id asks about the job-set's own `id` instead, and saves it
+ * once Higgsfield's status endpoint has answered for it (ENG-836).
  */
 
 import { timingSafeEqual } from 'crypto'
 import { NextRequest, NextResponse, after } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { getGenerationStatus, parseStatusPayload, type HiggsfieldStatusResult } from '@/lib/studio/higgsfield-client'
-import { adoptCallback, drainQueue, finishJob } from '@/lib/studio/queue'
+import { adoptCallback, adoptLearntRequestId, drainQueue, finishJob } from '@/lib/studio/queue'
 
 function safeCompare(a: string, b: string): boolean {
   // Byte lengths: timingSafeEqual throws on buffers of different lengths.
@@ -33,6 +35,9 @@ function safeCompare(a: string, b: string): boolean {
   const right = Buffer.from(b)
   return left.length === right.length && timingSafeEqual(left, right)
 }
+
+/** The statuses Higgsfield documents for a request. */
+const KNOWN_STATUSES = new Set<string>(['queued', 'in_progress', 'completed', 'failed', 'nsfw', 'canceled'])
 
 /** Inside Higgsfield's ten seconds, after the row read and the adoption write. */
 const STATUS_TIMEOUT_MS = 6_000
@@ -67,6 +72,16 @@ function describeBody(body: unknown): Record<string, unknown> {
       j && typeof j === 'object' ? { keys: Object.keys(j), id: (j as { id?: unknown }).id, status: (j as { status?: unknown }).status } : typeof j,
     ),
   }
+}
+
+/**
+ * The request a Kling Motion Control job-set callback (`{ id, type, created_at, jobs }`) names by its
+ * own `id` (ENG-836; equal to the request id on 2026-09-26). Null for any other body.
+ */
+function jobSetRequestId(body: unknown): string | null {
+  if (!body || typeof body !== 'object' || readEnvelope(body)) return null
+  const o = body as { id?: unknown; jobs?: unknown }
+  return typeof o.id === 'string' && /^[0-9a-f-]{36}$/i.test(o.id) && Array.isArray(o.jobs) ? o.id : null
 }
 
 const callAgain = (error: string) => NextResponse.json({ error }, { status: 503 })
@@ -116,7 +131,10 @@ export async function POST(req: NextRequest) {
     // Documented progress news: the final callback is still to come.
     return NextResponse.json({ received: true })
   } else {
-    const requestId = rowRequestId ?? (forThisRequest ? envelope.requestId : null)
+    const known = rowRequestId ?? (forThisRequest ? envelope.requestId : null)
+    // Tried only when nothing else names the request, and saved only once Higgsfield answers for it.
+    const learnt = known ? null : jobSetRequestId(body)
+    const requestId = known ?? learnt
     if (!requestId) {
       // Nothing to ask about yet (the submit's answer was lost, or its id is still being saved).
       // Higgsfield calls again; each call logs the body's own ids, the handle an operator needs.
@@ -129,6 +147,16 @@ export async function POST(req: NextRequest) {
     } catch (err) {
       console.error('[higgsfield-webhook] status lookup failed; asking Higgsfield to call again', { jobId, error: err instanceof Error ? err.message : err })
       return callAgain('Status lookup failed')
+    }
+    // Higgsfield answered for it with a status it documents, so the id is real: saved now, the poll can
+    // follow the job even if no later callback settles it, and a copy that fails is retried rather
+    // than lost. An answer without a known status (read as "queued" by default) proves nothing.
+    if (learnt) {
+      if (!KNOWN_STATUSES.has(String(status.raw?.status))) {
+        console.warn('[higgsfield-webhook] job-set id answered without a known status; asking Higgsfield to call again', { jobId, ...describeBody(status.raw) })
+        return callAgain('Unreadable status for the job-set id')
+      }
+      if (!(await adoptLearntRequestId(service, row.id, learnt))) return callAgain('Could not save the request id')
     }
     if (!settles(status)) {
       console.warn('[higgsfield-webhook] status endpoint not final yet; asking Higgsfield to call again', { jobId, status: status.status, files: status.outputUrls.length })

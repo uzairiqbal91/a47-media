@@ -489,6 +489,61 @@ describe('content effect handlers', () => {
     delete process.env.NEXT_PUBLIC_SUPABASE_URL
   })
 
+  it('ENG-856: "no illustrations" rides the intent beside a photo-placing policy, and refuses beside illustrations_only', async () => {
+    const caps = capabilities()
+    const api = effects({})
+    const handlers = createContentEffectHandlers(caps)
+    const base = { article_id: 'article-1', lens_id: 'lens-1', format_spec_id: 'carousel-id', modality: 'carousel' }
+
+    // Staging 92e98e46's ask, with the flag this time.
+    await handlers.generate_full_pipeline!(context('generate_full_pipeline', 'prepare', {
+      ...base,
+      format_description: 'A 5-slide Instagram carousel about the Paramount–Warner Bros. Discovery merger fight',
+      photo_policy: 'real_photos',
+      no_illustrations: true,
+    }, api))
+    expect(vi.mocked(caps.prepare).mock.calls.at(-1)?.[0].formatIntent).toEqual({
+      modality: 'carousel',
+      description: 'A 5-slide Instagram carousel about the Paramount–Warner Bros. Discovery merger fight',
+      slides: 5,
+      carouselRenderMethod: 'html_css',
+      photoPolicy: 'real_photos',
+      noIllustrations: true,
+    })
+
+    // The flag alone implies real photos (and so the layered path).
+    await handlers.generate_full_pipeline!(context('generate_full_pipeline', 'prepare', {
+      ...base,
+      format_description: 'A carousel on the merger',
+      no_illustrations: true,
+    }, api))
+    expect(vi.mocked(caps.prepare).mock.calls.at(-1)?.[0].formatIntent).toMatchObject({
+      carouselRenderMethod: 'html_css',
+      photoPolicy: 'real_photos',
+      noIllustrations: true,
+    })
+
+    // Without the ask: exactly today's intent, no flag.
+    await handlers.generate_full_pipeline!(context('generate_full_pipeline', 'prepare', {
+      ...base,
+      format_description: 'A carousel with real photos',
+      photo_policy: 'real_photos',
+    }, api))
+    expect(vi.mocked(caps.prepare).mock.calls.at(-1)?.[0].formatIntent).toEqual({
+      modality: 'carousel',
+      description: 'A carousel with real photos',
+      carouselRenderMethod: 'html_css',
+      photoPolicy: 'real_photos',
+    })
+
+    await expect(handlers.generate_full_pipeline!(context('generate_full_pipeline', 'prepare', {
+      ...base,
+      format_description: 'Illustrations only',
+      photo_policy: 'illustrations_only',
+      no_illustrations: true,
+    }, api))).rejects.toThrow(/contradict each other[\s\S]*NOT generated/)
+  })
+
   it('ENG-757 B: slide_photos ride the intent as {bucket}/{path}, force the layered path, and a sibling path refuses loudly', async () => {
     const caps = capabilities()
     const api = effects({})

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireStudioStaff } from '@/lib/studio/auth'
+import { ClipRefused } from '@/lib/studio/clips'
 import { saveUploadedReference, signPaths } from '@/lib/studio/storage'
 import { assetView } from '@/lib/studio/views'
 
@@ -41,9 +42,9 @@ export async function POST(req: NextRequest) {
     const signed = await signPaths(actor.service, [row.storage_path, ...(row.thumbnail_path ? [row.thumbnail_path] : [])])
     return NextResponse.json({ asset: assetView(row, signed) }, { status: 201 })
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Upload failed.'
-    const userFacing = /JPEG|25 MB/.test(message) ? message : 'Could not save that picture.'
-    if (userFacing !== message) console.error('[studio] upload failed', err)
-    return NextResponse.json({ error: userFacing }, { status: userFacing === message ? 400 : 500 })
+    // The picture's own faults (too big, not a picture) in the person's words; anything else is ours.
+    if (err instanceof ClipRefused) return NextResponse.json({ error: err.message }, { status: err.status })
+    console.error('[studio] upload failed', err)
+    return NextResponse.json({ error: 'Could not save that picture.' }, { status: 500 })
   }
 }

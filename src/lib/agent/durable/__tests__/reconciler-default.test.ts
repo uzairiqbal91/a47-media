@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   createServiceClient: vi.fn(),
   getRun: vi.fn(),
   update: vi.fn(),
+  reportOpsAlert: vi.fn(async () => undefined),
 }))
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -13,10 +14,10 @@ vi.mock('workflow/api', () => ({
   getRun: mocks.getRun,
 }))
 vi.mock('@/lib/ops/report-ops-alert', () => ({
-  reportOpsAlert: vi.fn(async () => undefined),
+  reportOpsAlert: mocks.reportOpsAlert,
 }))
 
-import { reconcileAgentTasks } from '../reconciler'
+import { OBSERVE_EFFECTS_RPC, reconcileAgentTasks } from '../reconciler'
 
 const candidate = {
   id: '11111111-1111-4111-8111-111111111111',
@@ -198,5 +199,125 @@ describe('default agent reconciler persistence', () => {
       message_type: 'text',
       content: "This turn stopped before it finished. If the article already appeared in the feed, it's saved — you can keep going.",
     })])
+  })
+})
+
+/**
+ * ENG-851 — the reconciler must read the private effect ledger through the service-role RPC.
+ *
+ * `agent_runtime` is not exposed to PostgREST, so the client below answers a `.schema('agent_runtime')`
+ * read exactly as staging does (`PGRST106 Invalid schema: agent_runtime`), and only the RPC returns
+ * rows. The old REST read reached the per-task catch instead: the task stayed `running`, the
+ * submitted effect was reported as an escalation, and the indeterminate one never reached
+ * `needs_reconciliation`. A mock whose `.schema()` happily returned rows would have passed it.
+ */
+describe('default agent reconciler: effect_submitted tasks (ENG-851)', () => {
+  const submittedTask = {
+    ...candidate,
+    external_run_id: null,
+    current_stage: 'effect_submitted',
+  }
+
+  function clientWithEffects(effects: Array<{ id: string; state: string }>) {
+    const loadQuery = {
+      select: vi.fn(() => loadQuery),
+      in: vi.fn(() => loadQuery),
+      or: vi.fn(() => loadQuery),
+      order: vi.fn(() => loadQuery),
+      limit: vi.fn(async () => ({ data: [submittedTask], error: null })),
+    }
+    const slotQuery = {
+      select: vi.fn(() => slotQuery),
+      in: vi.fn(async () => ({ data: [], error: null })),
+    }
+    const updateQuery = { eq: vi.fn(async () => ({ error: null })) }
+    mocks.update.mockReturnValue(updateQuery)
+
+    const invalidSchema = {
+      data: null,
+      error: {
+        code: 'PGRST106',
+        message: 'Invalid schema: agent_runtime',
+        hint: 'Only the following schemas are exposed: public, graphql_public',
+      },
+    }
+    const restRead: Record<string, unknown> = {
+      then: (resolve: (value: typeof invalidSchema) => unknown) => resolve(invalidSchema),
+    }
+    for (const method of ['from', 'select', 'eq', 'in', 'order', 'limit']) {
+      restRead[method] = vi.fn(() => restRead)
+    }
+    const schema = vi.fn(() => restRead)
+    const rpc = vi.fn(async (name: string) => (
+      name === OBSERVE_EFFECTS_RPC
+        ? { data: effects, error: null }
+        : { data: null, error: { message: `unexpected rpc ${name}` } }
+    ))
+
+    mocks.createServiceClient.mockResolvedValue({
+      from: vi.fn((table: string) => {
+        if (table === 'agent_workspace_compute_slots') return slotQuery
+        return {
+          select: loadQuery.select,
+          update: mocks.update,
+        }
+      }),
+      rpc,
+      schema,
+    })
+    return { rpc, schema }
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('escalates a task whose submitted effect became indeterminate, and raises an alert', async () => {
+    const { rpc, schema } = clientWithEffects([
+      { id: 'effect-indeterminate', state: 'indeterminate' },
+    ])
+
+    const results = await reconcileAgentTasks()
+
+    expect(schema).not.toHaveBeenCalled()
+    expect(rpc).toHaveBeenCalledWith(OBSERVE_EFFECTS_RPC, { p_task_id: submittedTask.id })
+    expect(results).toEqual([{
+      taskId: submittedTask.id,
+      action: 'escalate',
+      outcome: 'escalated',
+      errorId: expect.any(String),
+    }])
+    expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'needs_reconciliation',
+      reconciliation_reason: 'agent_effect_indeterminate',
+      error_id: results[0].errorId,
+    }))
+    // Not the catch-all "this task threw" stamp — that path leaves the task `running`.
+    expect(mocks.update).not.toHaveBeenCalledWith(expect.objectContaining({
+      reconciliation_reason: expect.stringMatching(/^escalated_/),
+    }))
+    expect(mocks.reportOpsAlert).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      kind: 'agent_reconciliation',
+      dedupeKey: submittedTask.id,
+      context: expect.objectContaining({ action: 'escalate', errorId: results[0].errorId }),
+    }))
+  })
+
+  it('observes a still-submitted effect without escalating the task', async () => {
+    const { rpc, schema } = clientWithEffects([
+      { id: 'effect-submitted', state: 'submitted' },
+    ])
+
+    const results = await reconcileAgentTasks()
+
+    expect(schema).not.toHaveBeenCalled()
+    expect(rpc).toHaveBeenCalledWith(OBSERVE_EFFECTS_RPC, { p_task_id: submittedTask.id })
+    expect(results).toEqual([{
+      taskId: submittedTask.id,
+      action: 'observe_submitted',
+      outcome: 'repaired',
+    }])
+    expect(mocks.update).not.toHaveBeenCalled()
+    expect(mocks.reportOpsAlert).not.toHaveBeenCalled()
   })
 })

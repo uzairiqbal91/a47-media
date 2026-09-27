@@ -128,7 +128,7 @@ export function ImageLightbox({
   const loadSavedEdit = useCallback(async () => {
     if (!image?.id) return
     try {
-      const response = await fetch(`/api/ai-images/${image.id}/edits`)
+      const response = await fetch(`/api/v1/ai-images/${image.id}/edits`)
       if (!response.ok) return
       const body = await response.json().catch(() => ({})) as { edit?: SavedImageEdit | null }
       const nextEdit = body.edit ?? null
@@ -170,7 +170,7 @@ export function ImageLightbox({
   }, [loadSavedEdit, savedEdit])
 
   const queueEdit = async (request: SeedreamTargetedEditRequest) => {
-    const response = await fetch(`/api/ai-images/${image.id}/edits`, {
+    const response = await fetch(`/api/v1/ai-images/${image.id}/edits`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),
@@ -236,7 +236,7 @@ export function ImageLightbox({
           details={showLayers ? (
             <LayerDecompositionPanel
               key={image.id}
-              startEndpoint={`/api/ai-images/${image.id}/decompositions`}
+              startEndpoint={`/api/v1/ai-images/${image.id}/decompositions`}
             />
           ) : null}
           onDelete={() => onDelete(image.id)}
@@ -367,7 +367,7 @@ export function ImageLightbox({
           {showLayers && (
             <LayerDecompositionPanel
               key={image.id}
-              startEndpoint={`/api/ai-images/${image.id}/decompositions`}
+              startEndpoint={`/api/v1/ai-images/${image.id}/decompositions`}
             />
           )}
         </div>

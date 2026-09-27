@@ -80,6 +80,11 @@ export interface StudioJobView {
   /** Seconds, from the last finished jobs of this model; null until we have data. */
   etaSeconds: number | null
   assets: StudioAssetView[]
+  /**
+   * A Seedance extension's new part on its own, when `assets[0]` is it joined onto the original
+   * (ENG-844): a secondary download. Null for every other job, and for an extension kept unjoined.
+   */
+  extensionPart: StudioAssetView | null
   inputAssets: StudioAssetView[]
 }
 

@@ -14,6 +14,7 @@
 export const ILMU_TTS_MODEL = 'ilmu-tts-v2'
 /** Exact Singapore-compatible Qwen model used for every curated DashScope stock voice. */
 export const DASHSCOPE_FLASH_TTS_MODEL = 'qwen3-tts-flash'
+export const MAX_ACTIVE_VOICEOVERS = 3
 
 /** Private storage bucket for generated voiceovers (signed-URL access only). */
 export const AI_VOICE_BUCKET = 'ai-voice'

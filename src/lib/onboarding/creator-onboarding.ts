@@ -13,6 +13,7 @@ export type SoundSceneOnboardingDraft = {
 
 export type OnboardingDraft =
   | SoundSceneOnboardingDraft
+  | { mode: 'music'; brief: string; trackType: 'song' | 'background'; length: 'clip' | 'full'; lyricMode: 'generated' | 'provided' | null; providedLyrics: string | null }
   | { mode: 'image'; prompt: string; referenceUrl?: string; sourceImageId?: string }
   | { mode: 'video'; prompt: string; referenceUrl?: string; sourceImageId?: string; model?: string; negativePrompt?: string; options?: Record<string, unknown> }
   | { mode: 'voice'; script: string }

@@ -183,7 +183,7 @@ describe('HappyHorse reference image upload', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     await expect(uploadHappyHorseReferenceImage(file)).resolves.toBe('https://storage.test/reference.png')
-    expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/ai-videos/upload-frame', expect.objectContaining({
+    expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/v1/ai-videos/upload-frame', expect.objectContaining({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: 'happyhorse-1.1-r2v', fileSize: file.size, contentType: file.type }),

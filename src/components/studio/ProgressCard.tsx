@@ -97,7 +97,10 @@ export function optionSummary(job: StudioJobView): string {
   // Beside a reference video Kling makes no new sound; the clip's own can carry over (ENG-833).
   const model = findFeaturedModel(job.modelId)
   const kindOf = new Map(job.inputAssets.map((a) => [a.id, a.kind]))
-  if (model && videoReferenceRules(model, job.inputs.map((i) => ({ role: i.role, kind: kindOf.get(i.assetId) })))) parts.push('clip’s sound')
+  if (model && videoReferenceRules(model, job.inputs.map((i) => ({ role: i.role, kind: kindOf.get(i.assetId) })))) {
+    // Sound off saves it silent (ENG-838).
+    if (o.sound !== 'off') parts.push('clip’s sound')
+  }
   else if (o.generate_audio === true || o.sound === 'on') parts.push('sound')
   // Motion Control keeps the motion video's own sound unless it is turned off (ENG-834).
   if (o.keep_original_sound === 'yes') parts.push('video’s sound')

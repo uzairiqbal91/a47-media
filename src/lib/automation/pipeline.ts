@@ -23,15 +23,10 @@ import {
   getAudioFormatPrompt,
   getAudioFormatMaxTokens,
   getTTSInstructions,
-  buildHeroImagePrompt,
 } from '@/lib/ai'
 import { callOpenRouterWithFinishReason, type OpenRouterCompletion } from '@/lib/ai/openrouter'
-import { NO_REASONING, WRITER_TEXT_MODEL } from '@/lib/ai/text-models'
-import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
-import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE_HERO_MODEL } from '@/lib/content/hero-image'
-import { resolveSourceImageUrl } from '@/lib/content/source-image'
-import { DEFAULT_WATERMARK, watermarkConfigFor } from '@/lib/brand/watermark-defaults'
-import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
+import { ARTICLE_PLANNING_SETTINGS, AUDIO_WRITER_SETTINGS, CAROUSEL_WRITER_SETTINGS, NO_REASONING, WRITER_TEXT_MODEL, type TextModelSettings } from '@/lib/ai/text-models'
+import { startArticlePictures } from '@/lib/content/article-pictures-dispatch'
 import { resolveRunLanguage, type RunLanguageRow } from '@/lib/i18n/resolve-run-language'
 import { WriterInputCollector, hashPromptBlock } from '@/lib/agent/writer-input-manifest'
 import { recordWriterInputs } from '@/lib/agent/writer-input-recorder'
@@ -54,7 +49,6 @@ import {
 } from '@/lib/ai/picture-brief-prompts'
 import { MAX_MULTI_SOURCE_BODY_LENGTH } from '@/lib/ai/grounded-judge'
 import { wrapDocumentContent, wrapUserContent } from '@/lib/ai/prompt-safety'
-import { generateBodyImages } from '@/lib/content/body-images'
 import {
   isFixedBlogPostFormat,
   isArticleTextRequest,
@@ -132,7 +126,6 @@ import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
 import { loadBrandIdentity, resolveWorkspaceBrandVoice } from '@/lib/brand/brand-identity'
-import { buildVisualBrief } from '@/lib/brand/brand-brief'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import {
   isAudioScriptOutput,
@@ -177,15 +170,22 @@ import {
   resolveCarouselStyleProfile,
 } from '@/lib/content/carousel-style-profile'
 import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
-import type { CarouselSlideKind } from '@/lib/content/carousel-render-contract'
 import {
   CAROUSEL_EYEBROW_MAX_WORDS,
   carouselEyebrowForPosition,
+  carouselCoverHeadlineRule,
   compileCarouselGenerationCopyContracts,
   formatCarouselGenerationCopyContracts,
-  prepareCarouselCopyForSlots,
+  prepareCarouselDeckCopy,
 } from '@/lib/content/carousel-copy-fit'
 import { CONTENT_LANGUAGE_NAMES } from '@/lib/i18n/content-languages'
+import {
+  withOneWriterRetry,
+  withWriterRetryFeedback,
+  writerRetryTag,
+  type WriterAttemptResult,
+  type WriterRetryReason,
+} from '@/lib/automation/writer-retry'
 
 // How many slides each carousel spec produces (native path — no templates to count).
 const CAROUSEL_SLIDE_COUNTS: Record<string, number> = {
@@ -197,6 +197,9 @@ const CAROUSEL_SLIDE_COUNTS: Record<string, number> = {
   // ENG-708 — one picture. The intent always stamps `slides: 1`; this is the legacy-arm fallback.
   Graphic: 1,
 }
+
+/** The provenance gate's refusal. The chat reads this text, so it stays byte-identical. */
+const FINAL_SOURCES_BLOCK_ERROR = 'Final content contained an unverified Sources block; no content was saved.'
 
 /** System prompt for the template-free carousel copy pass (headline + body per slide + a caption). */
 const GENERATE_NATIVE_CAROUSEL_SYSTEM = `You write Instagram news carousels for a publisher. You are given an article, an approved storyboard, the brand's creator lens, and a target slide count. Write scannable, factual, on-brand slide copy. The imagery is generated separately — you only write the words. Return ONLY the requested JSON, no markdown.`
@@ -298,6 +301,66 @@ export interface PipelineResult {
   version: number
 }
 
+/**
+ * Is this run a CAROUSEL (not a Graphic, not an article/audio/video)? ONE rule, read by the angles
+ * and storyboard writers (ENG-848: carousel runs plan on {@link CAROUSEL_WRITER_SETTINGS}) and
+ * by `generateContentForRun`'s carousel branch, so the writer that plans a carousel and the branch
+ * that writes it cannot disagree about what a carousel is. A free-form run trusts its modality; a
+ * legacy run is recognised by its spec name.
+ */
+export function isCarouselRun(
+  intent: ReturnType<typeof readFormatIntent>,
+  specName: string,
+): boolean {
+  const m = intent?.modality
+  const isGraphic = m ? m === 'image' : specName === GRAPHIC_SPEC_NAME
+  return m ? isCarouselRenderedModality(m) && !isGraphic : CAROUSEL_FORMATS.includes(specName) && !isGraphic
+}
+
+/** ENG-848 — the model options a writer call adds: the carousel writer's on a carousel run, none otherwise. */
+function carouselWriterOptions(isCarousel: boolean): Partial<typeof CAROUSEL_WRITER_SETTINGS> {
+  return isCarousel ? { ...CAROUSEL_WRITER_SETTINGS } : {}
+}
+
+/**
+ * Is this run an ARTICLE? ONE rule, read by the angles and storyboard writers (ENG-848 round 3:
+ * only article runs plan on {@link ARTICLE_PLANNING_SETTINGS}) and by `generateContentForRun`'s
+ * `isArticleTextFormat`, so the plan and the article-only writer features cannot disagree about
+ * what an article is. A free-form run trusts its modality (`text`) and its `textKind` (`article`) —
+ * `modality: "text"` also carries scripts, captions and newsletters, which were never measured. A
+ * legacy run must be a `text` format AND one of the fixed Blog Post specs.
+ */
+export function isArticleRun(
+  intent: ReturnType<typeof readFormatIntent>,
+  specName: string,
+  formatCategory: string | null | undefined,
+): boolean {
+  const m = intent?.modality
+  const isText = m ? m === 'text' : (formatCategory || '').toLowerCase() === 'text'
+  return isText && isArticleTextRequest({ intent, formatSpecName: specName })
+}
+
+/**
+ * ENG-848 — the system prompt and model options for a PLANNING call (`writer.angles`,
+ * `writer.storyboard`, and their in-step retries). A carousel plans on the carousel writer; an article
+ * plans on {@link ARTICLE_PLANNING_SETTINGS}, whose instruction is appended to the END of the system
+ * prompt; every other run sends the prompt as-is on the default model.
+ */
+function planningWriterCall(
+  systemPrompt: string,
+  intent: ReturnType<typeof readFormatIntent>,
+  format: { spec_name: string; format?: string | null },
+): { systemPrompt: string; modelOptions: Partial<TextModelSettings> } {
+  if (isCarouselRun(intent, format.spec_name)) {
+    return { systemPrompt, modelOptions: carouselWriterOptions(true) }
+  }
+  if (isArticleRun(intent, format.spec_name, format.format)) {
+    const { systemAddendum, ...modelOptions } = ARTICLE_PLANNING_SETTINGS
+    return { systemPrompt: systemAddendum ? `${systemPrompt}\n\n${systemAddendum}` : systemPrompt, modelOptions }
+  }
+  return { systemPrompt, modelOptions: {} }
+}
+
 // ============================================
 // ANGLES GENERATION
 // ============================================
@@ -377,17 +440,32 @@ Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
 Generate 3-5 distinct story angles for this article based on the creator lens and output format.
 `.trim()
 
-  const aiResponse = await callOpenRouter(GENERATE_ANGLES, userPrompt, {
-    temperature: 0.8,
-    maxTokens: 4096,
-    responseFormat: { type: 'json_object' },
-    tag: 'writer.angles',
-  })
+  // ENG-848 — a carousel's angles are written on the carousel writer, an article's on the article
+  // planner (with its instruction); every other format keeps the default model.
+  const anglesCall = planningWriterCall(GENERATE_ANGLES, readFormatIntent(run.metadata), format)
 
-  const parsed = parseAIResponse(aiResponse)
-  if (!parsed) {
-    throw new Error('Failed to parse angles: AI returned invalid JSON')
-  }
+  // ENG-848 (A3) — an unparseable reply is asked once more in-step, never a whole-pipeline re-run.
+  const parsed = await withOneWriterRetry({
+    step: 'angles',
+    runId,
+    attempt: async (retry) => {
+      const aiResponse = await callOpenRouter(
+        anglesCall.systemPrompt,
+        retry ? withWriterRetryFeedback(userPrompt, retry) : userPrompt,
+        {
+          temperature: 0.8,
+          maxTokens: 4096,
+          responseFormat: { type: 'json_object' },
+          ...anglesCall.modelOptions,
+          tag: retry ? writerRetryTag('writer.angles', retry) : 'writer.angles',
+        },
+      )
+      const value = parseAIResponse(aiResponse)
+      return value
+        ? { ok: true as const, value }
+        : { ok: false as const, reason: 'invalid_json' as const, error: new Error('Failed to parse angles: AI returned invalid JSON') }
+    },
+  })
 
   // Version management: always version 1 for automation (first-time generation)
   const { error: insertError } = await client
@@ -614,70 +692,106 @@ Make it actionable for content creators to execute from.
 ${NO_MODEL_SOURCES_BLOCK_RULE}
 `.trim()
 
-  const aiResponse = await callOpenRouter(GENERATE_STORYBOARD, userPrompt, {
-    temperature: isGraphicStoryboard ? 0.4 : 0.7,
-    maxTokens: 6144,
-    timeout: 240_000,
-    responseFormat: { type: 'json_object' },
-    ...(isGraphicStoryboard
-      ? { model: WRITER_TEXT_MODEL, reasoning: NO_REASONING, tag: 'writer.picture-brief' }
-      : { tag: 'writer.storyboard' }),
-  })
-
-  const parsed = parseAIResponse(aiResponse)
-  if (!parsed) {
-    throw new Error('Failed to parse storyboard: AI returned invalid JSON')
-  }
-
-  // ENG-126 U7 — filter the reader-facing storyboard copy BEFORE the artifacts row is written, so
-  // the PERSISTED `graphic_structure` is the filtered one.
-  //
-  // Before the write, not after, because the graphics queue re-reads this row out of band to letter
-  // the image: filtering an in-memory storyboard later would reach the derived caption and never the
-  // on-image copy. R23 — an ALLOWLIST of reader-facing paths. Editorial and production direction in
-  // the same artifact (pacing notes, narrative framework, quality checks) is never read and never
-  // written, and a storyboard that gains a new direction field is untouched by construction rather
-  // than by a check that has to remember it.
-  let storyboardContent = parsed
-  /** Held until AFTER the artifacts insert — the marker must never outlive the artifact it certifies. */
-  let storyboardSlopMetadata: Record<string, unknown> | null = null
-  const graphicFields = readStoryboardField(parsed?.graphic_structure)
-  if (graphicFields.length > 0) {
-    const filtered = await filterFieldsAtSeam(
-      graphicFields.map((f) => ({ value: f.value, charCap: f.charCap })),
+  const storyboardTag = isGraphicStoryboard ? 'writer.picture-brief' : 'writer.storyboard'
+  // ENG-848 — a Graphic's picture brief stays on the writer model; otherwise the same planning rule
+  // as the angles (carousel writer / article planner + instruction / default).
+  const storyboardCall = isGraphicStoryboard
+    ? { systemPrompt: GENERATE_STORYBOARD, modelOptions: { model: WRITER_TEXT_MODEL, reasoning: NO_REASONING } }
+    : planningWriterCall(GENERATE_STORYBOARD, storyboardIntent, format)
+  // ENG-848 (A3) — ONE attempt: call, parse, filter, and the Sources-marker gate, with nothing
+  // persisted. A refused answer (unparseable, or carrying its own Sources block) is asked once more
+  // in-step with the refusal stated, instead of failing the step and making the chat model re-run
+  // angles + storyboard from scratch. The gate itself is untouched: it runs on the retried answer
+  // exactly as on the first, and a second Sources block fails the step with the same error as before.
+  const storyboardAttempt = async (
+    retry: WriterRetryReason | null,
+  ): Promise<WriterAttemptResult<{
+    storyboardContent: any
+    storyboardSlopMetadata: Record<string, unknown> | null
+  }>> => {
+    const aiResponse = await callOpenRouter(
+      storyboardCall.systemPrompt,
+      retry ? withWriterRetryFeedback(userPrompt, retry) : userPrompt,
       {
-        seam: 'graphic-storyboard',
-        surface: 'written',
-        workspaceId: run.client_workspace_id ?? null,
-        // ENG-447 (R14, KTD8) — resolved from the run row, the same source the content funnel uses.
-        // `null` means record, do not edit: English rules on non-English prose mis-measure, and the
-        // live config then edits on the mis-measurement.
-        language: recordedLanguage,
-        client,
-        metadata: run.metadata,
-        disclaimerTexts: [],
-        outletNames: [],
-        // Prompt-only: the confirmed block sits in the storyboard user prompt.
-        // Enforcement stays off this seam.
+        temperature: isGraphicStoryboard ? 0.4 : 0.7,
+        maxTokens: 6144,
+        timeout: 240_000,
+        responseFormat: { type: 'json_object' },
+        ...storyboardCall.modelOptions,
+        tag: retry ? writerRetryTag(storyboardTag, retry) : storyboardTag,
       },
     )
-    let structure: unknown = parsed.graphic_structure
-    graphicFields.forEach((field, index) => {
-      const next = filtered.values[index]
-      if (typeof next === 'string' && next !== field.value) {
-        structure = writeStoryboardField(structure, field.path, next)
+
+    const parsed = parseAIResponse(aiResponse)
+    if (!parsed) {
+      return {
+        ok: false,
+        reason: 'invalid_json',
+        error: new Error('Failed to parse storyboard: AI returned invalid JSON'),
       }
-    })
-    storyboardContent = { ...parsed, graphic_structure: structure }
-    storyboardSlopMetadata = filtered.metadata as Record<string, unknown>
+    }
+
+    // ENG-126 U7 — filter the reader-facing storyboard copy BEFORE the artifacts row is written, so
+    // the PERSISTED `graphic_structure` is the filtered one.
+    //
+    // Before the write, not after, because the graphics queue re-reads this row out of band to letter
+    // the image: filtering an in-memory storyboard later would reach the derived caption and never the
+    // on-image copy. R23 — an ALLOWLIST of reader-facing paths. Editorial and production direction in
+    // the same artifact (pacing notes, narrative framework, quality checks) is never read and never
+    // written, and a storyboard that gains a new direction field is untouched by construction rather
+    // than by a check that has to remember it.
+    let storyboardContent = parsed
+    /** Held until AFTER the artifacts insert — the marker must never outlive the artifact it certifies. */
+    let storyboardSlopMetadata: Record<string, unknown> | null = null
+    const graphicFields = readStoryboardField(parsed?.graphic_structure)
+    if (graphicFields.length > 0) {
+      const filtered = await filterFieldsAtSeam(
+        graphicFields.map((f) => ({ value: f.value, charCap: f.charCap })),
+        {
+          seam: 'graphic-storyboard',
+          surface: 'written',
+          workspaceId: run.client_workspace_id ?? null,
+          // ENG-447 (R14, KTD8) — resolved from the run row, the same source the content funnel uses.
+          // `null` means record, do not edit: English rules on non-English prose mis-measure, and the
+          // live config then edits on the mis-measurement.
+          language: recordedLanguage,
+          client,
+          metadata: run.metadata,
+          disclaimerTexts: [],
+          outletNames: [],
+          // Prompt-only: the confirmed block sits in the storyboard user prompt.
+          // Enforcement stays off this seam.
+        },
+      )
+      let structure: unknown = parsed.graphic_structure
+      graphicFields.forEach((field, index) => {
+        const next = filtered.values[index]
+        if (typeof next === 'string' && next !== field.value) {
+          structure = writeStoryboardField(structure, field.path, next)
+        }
+      })
+      storyboardContent = { ...parsed, graphic_structure: structure }
+      storyboardSlopMetadata = filtered.metadata as Record<string, unknown>
+    }
+
+    // This artifact is still entirely model-authored: no canonical verified footnote is ever added
+    // to a storyboard. Reject every nested marker after the model-backed filter and before the first
+    // persistence boundary, so the graphics queue cannot later render a fabricated Sources label.
+    if (hasUntrustedSourcesMarker(storyboardContent)) {
+      return {
+        ok: false,
+        reason: 'unverified_sources_block',
+        error: new Error('Storyboard contained an unverified Sources block; no artifact was saved.'),
+      }
+    }
+    return { ok: true, value: { storyboardContent, storyboardSlopMetadata } }
   }
 
-  // This artifact is still entirely model-authored: no canonical verified footnote is ever added
-  // to a storyboard. Reject every nested marker after the model-backed filter and before the first
-  // persistence boundary, so the graphics queue cannot later render a fabricated Sources label.
-  if (hasUntrustedSourcesMarker(storyboardContent)) {
-    throw new Error('Storyboard contained an unverified Sources block; no artifact was saved.')
-  }
+  const { storyboardContent, storyboardSlopMetadata } = await withOneWriterRetry({
+    step: isGraphicStoryboard ? 'picture-brief' : 'storyboard',
+    runId,
+    attempt: storyboardAttempt,
+  })
 
   // Version 1 for automation (first-time generation)
   const { error: artifactError } = await client
@@ -917,7 +1031,7 @@ export async function generateContentForRun(
   // built from the picture brief below (no carousel copy pass); a legacy row without an intent is
   // recognised by the spec, like every other format here.
   const isGraphicFormat     = m ? m === 'image' : format.spec_name === GRAPHIC_SPEC_NAME
-  const isCarouselFormat    = m ? isCarouselRenderedModality(m) && !isGraphicFormat : CAROUSEL_FORMATS.includes(format.spec_name) && !isGraphicFormat
+  const isCarouselFormat    = isCarouselRun(intent, format.spec_name)
   const isAudioFormat       = m ? m === 'audio'    : format.format === 'audio'
   const isTextFormat        = m ? m === 'text'     : (format.format || '').toLowerCase() === 'text'
 
@@ -927,7 +1041,8 @@ export async function generateContentForRun(
   // into an illustrated document, and the placeholder strip deletes the bracketed cues a script needs
   // (`[VISUAL: drone shot of the stadium]`). See `article-text-format.ts` for the predicate.
   const articleRequestContext = { intent, formatSpecName: format.spec_name }
-  const isArticleTextFormat = isTextFormat && isArticleTextRequest(articleRequestContext)
+  // ENG-848 — the shared `isArticleRun`, also read by the angles and storyboard writers.
+  const isArticleTextFormat = isArticleRun(intent, format.spec_name, format.format)
   const isScalarArticleTextFormat = isTextFormat && isScalarArticleTextRequest(articleRequestContext)
 
   let contentData: any
@@ -941,6 +1056,8 @@ export async function generateContentForRun(
   // because the marker is absent rather than present-with-an-empty-record.
   let slopFilterMetadata: unknown | undefined
   let writerDiagnosticsMetadata: Record<string, unknown> | undefined
+  /** ENG-858 — the carousel copy writer was asked again for a Sources block; the funnel gate decides. */
+  let carouselSourcesRetried = false
   /**
    * §15 (U4/U5) — the verdict the publish gate reads, and the record behind it.
    *
@@ -1051,6 +1168,38 @@ export async function generateContentForRun(
     if (diagnosticsError) {
       console.warn(`[generateContentForRun] writer diagnostics not persisted: ${diagnosticsError.message}`)
     }
+  }
+
+  /**
+   * The provenance refusal: `validation.sources = 'failed'` recorded on the run, and the error the
+   * caller throws. ONE copy for every site that runs `hasUntrustedSourcesMarker` on a final payload,
+   * so the record and the message cannot drift between them.
+   */
+  const recordSourcesRefusal = async (): Promise<Error> => {
+    const writerDiagnostics = {
+      ...(writerDiagnosticsMetadata ?? {}),
+      validation: {
+        ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
+        sources: 'failed',
+      },
+    }
+    writerDiagnosticsMetadata = writerDiagnostics
+    await persistWriterDiagnostics(writerDiagnostics)
+    return new Error(FINAL_SOURCES_BLOCK_ERROR)
+  }
+
+  /**
+   * ENG-858 — a writer answer that wrote its own Sources block is asked for ONCE more, and this
+   * records that it happened and what the gate said about the answer that followed. It goes into
+   * `writer_diagnostics`, so it rides every later write of that record (a refusal or the success
+   * funnel) and a retry can be counted from `runs.metadata`. Set only AFTER the retried answer is
+   * accepted, because `acceptFinalWriterCompletion` replaces the record for each completion.
+   */
+  const noteSourcesRetry = (
+    step: 'final-writer' | 'carousel-copy',
+    outcome: 'recovered' | 'failed_again',
+  ) => {
+    writerDiagnosticsMetadata = { ...(writerDiagnosticsMetadata ?? {}), sourcesRetry: { step, outcome } }
   }
 
   const acceptFinalWriterCompletion = async (
@@ -1237,6 +1386,8 @@ export async function generateContentForRun(
     const generationCopyContractPrompt = formatCarouselGenerationCopyContracts(
       generationCopyContracts,
     )
+    // ENG-848 — the cover's own word range, stated as a rule and not only as a contract line.
+    const coverHeadlineRule = carouselCoverHeadlineRule(generationCopyContracts[0])
     // #369: the operator's free-form request, folded in as extra guidance on top
     // of the fixed carousel schema (the schema is non-negotiable — the native
     // renderer needs headline+body per slide).
@@ -1319,26 +1470,60 @@ ${selectedStyleRule}
 - Headlines are short and punchy; bodies are plain, factual, on-brand. No markdown, no emojis in headlines.
 - eyebrow is OPTIONAL and usually empty. Write one only when a short signpost genuinely helps the reader place the slide in the story — an explainer's "Myth two", a long deck's "The evidence" — and never as a routine. A short news deck may have none. 1-${CAROUSEL_EYEBROW_MAX_WORDS} words, ${eyebrowLanguageRule}. NEVER a fact: no numbers or digits (write "Myth two", not "Myth 2"), no names, dates or claims. Always an empty string on slide 1${endCard ? ` and on the brand end card (slide ${slideCount})` : ''}. Never the same eyebrow on two slides.
 - Every highlight_phrase must occur verbatim inside its headline and identify the new story's key entity, outcome, statistic, or action. Never choose filler and never reuse highlighted words from the style reference.
-- Follow every position's required, optional, and forbidden slots and word limits exactly.${layeredHardCapsRule}
+- Follow every position's required, optional, and forbidden slots and word limits exactly.${layeredHardCapsRule}${coverHeadlineRule ? `\n${coverHeadlineRule}` : ''}
 - Every body whose text mode is complete_prose must end as complete prose. Never truncate a claim or end on a dangling word such as "of", "to", "and", "with", or "for".
 - Match the creator lens voice. Ground every claim in the article.
+
+${NO_MODEL_SOURCES_BLOCK_RULE}
 `.trim()
 
-    const copyCompletion = await callOpenRouterWithFinishReason(GENERATE_NATIVE_CAROUSEL_SYSTEM, copyPrompt, {
-      temperature: 0.7,
-      // 8192+ per the documented carousel floor (CLAUDE.md): below it, JSON
-      // truncation is silently masked by jsonrepair. Free-form runs can now
-      // request up to 20 slides, widening the output this must cover.
-      maxTokens: 8192,
-      responseFormat: { type: 'json_object' },
-      tag: 'writer.carousel',
+    // ENG-848 — the Sources rule above was missing from THIS prompt while the gate below judges the
+    // carousel payload too. Sonnet 4.5 never wrote a list here (0 of 55 staging runs); GPT-6 Sol,
+    // which follows a brand guideline more literally, wrote one in 2 of its first 9 and the whole
+    // pipeline was thrown away and rerun (staging runs 2910a954, 0aebe570, 26 Sept).
+    // ENG-848 (A3) — an unparseable reply is asked once more in-step. A truncated completion still
+    // throws from `acceptFinalWriterCompletion` exactly as before; only the parse refusal retries.
+    const parsed = await withOneWriterRetry({
+      step: 'carousel-copy',
+      runId,
+      attempt: async (retry) => {
+        const attemptPrompt = retry ? withWriterRetryFeedback(copyPrompt, retry) : copyPrompt
+        const copyCompletion = await callOpenRouterWithFinishReason(GENERATE_NATIVE_CAROUSEL_SYSTEM, attemptPrompt, {
+          temperature: 0.7,
+          // 8192+ per the documented carousel floor (CLAUDE.md): below it, JSON
+          // truncation is silently masked by jsonrepair. Free-form runs can now
+          // request up to 20 slides, widening the output this must cover.
+          maxTokens: 8192,
+          responseFormat: { type: 'json_object' },
+          // ENG-848 — this branch IS the carousel branch (`isCarouselFormat`, from `isCarouselRun`).
+          ...carouselWriterOptions(true),
+          tag: retry ? writerRetryTag('writer.carousel', retry) : 'writer.carousel',
+        })
+        const copyResponse = await acceptFinalWriterCompletion(copyCompletion, attemptPrompt)
+        const value = parseAIResponse(copyResponse)
+        if (!value || !Array.isArray(value.slides)) {
+          return {
+            ok: false as const,
+            reason: 'invalid_json' as const,
+            error: new Error('Failed to parse carousel copy: AI returned invalid JSON'),
+          }
+        }
+        // ENG-858 — the writer's own Sources block, caught HERE and asked for once more, instead of
+        // at the funnel gate after the slop filter and the per-slide fit, where the only way back
+        // was the chat rerunning the whole pipeline. This check only decides whether to ask again:
+        // it is the first answer's, and the funnel gate below (unchanged) still judges whatever
+        // answer ships, so a retried answer is held to exactly the rule the first one was.
+        if (retry === null && hasUntrustedSourcesMarker(value)) {
+          return {
+            ok: false as const,
+            reason: 'unverified_sources_block' as const,
+            error: new Error(FINAL_SOURCES_BLOCK_ERROR),
+          }
+        }
+        if (retry === 'unverified_sources_block') carouselSourcesRetried = true
+        return { ok: true as const, value }
+      },
     })
-    const copyResponse = await acceptFinalWriterCompletion(copyCompletion, copyPrompt)
-
-    const parsed = parseAIResponse(copyResponse)
-    if (!parsed || !Array.isArray(parsed.slides)) {
-      throw new Error('Failed to parse carousel copy: AI returned invalid JSON')
-    }
     // ENG-609 — the one predictable miscount. Told the last slide carries no story, a writer may
     // hand back only the story slides. That is not a wrong deck, it is a missing closer, and the
     // closer needs nothing from the article — so it is supplied here rather than thrown at. The
@@ -1384,15 +1569,8 @@ ${selectedStyleRule}
     })
     slopFilterMetadata = carouselFiltered.metadata
 
-    const slides: Array<Record<string, unknown>> = []
-    const preparedSiblings: Array<{
-      position: number
-      kind: CarouselSlideKind
-      headline: string
-      body?: string
-    }> = []
     const carouselVoiceBrief = lensMarkdown ? clampAssembledLensHead(lensMarkdown) : null
-    for (let index = 0; index < slideCount; index++) {
+    const slideInputs = Array.from({ length: slideCount }, (_, index) => {
       const generated = parsed.slides[index] as Record<string, unknown>
       const source = {
         headline: String(carouselFiltered.values[index * 2] ?? '').trim(),
@@ -1418,20 +1596,26 @@ ${selectedStyleRule}
       // be told from one the writer never wrote. The first post-deploy deck (2026-09-16 14:33 UTC,
       // a three-myths explainer) stored '' on every slide and nothing recorded why.
       const writerEyebrow = typeof generated.eyebrow === 'string' ? generated.eyebrow.trim().slice(0, 120) : ''
-      const prepared = await prepareCarouselCopyForSlots({
-        source,
-        position: index + 1,
-        totalSlides: slideCount,
-        endCard,
-        profile: styleProfile,
-        articleTitle: news?.title || 'Untitled Article',
-        articleSummary: news?.deep_research_article || news?.summary || '',
-        siblingSlides: preparedSiblings,
-        // ENG-481 round 2 — the fit rewrites keep the voice the copy pass wrote in. The BRIEF
-        // (bounded head of the lens), because this runs per slide.
-        brandVoiceBrief: carouselVoiceBrief,
-      })
-      slides.push({
+      return { source, eyebrow, writerEyebrow }
+    })
+    // ENG-848 (A5) — every slide fits at once; see `prepareCarouselDeckCopy` for why the earlier
+    // slides' PRE-fit copy is the sibling context, and the one refit that keeps the old order's
+    // duplicate-headline guarantee.
+    const preparedSlides = await prepareCarouselDeckCopy({
+      sources: slideInputs.map(({ source }) => source),
+      endCard,
+      profile: styleProfile,
+      articleTitle: news?.title || 'Untitled Article',
+      articleSummary: news?.deep_research_article || news?.summary || '',
+      // ENG-481 round 2 — the fit rewrites keep the voice the copy pass wrote in. The BRIEF
+      // (bounded head of the lens), because this runs per slide.
+      brandVoiceBrief: carouselVoiceBrief,
+      runId,
+    })
+
+    const slides: Array<Record<string, unknown>> = preparedSlides.map((prepared, index) => {
+      const { writerEyebrow, eyebrow } = slideInputs[index]
+      return {
         position: index + 1,
         source_content: {
           eyebrow: writerEyebrow,
@@ -1455,6 +1639,8 @@ ${selectedStyleRule}
           archetype_role: prepared.contract.archetypeRole,
           reason_codes: prepared.reasons,
           rewrite_attempts: prepared.rewriteAttempts,
+          // ENG-848 — the cover's headline came from a fallback after two refused rewrites.
+          ...(prepared.headlineFallback ? { headline_fallback: prepared.headlineFallback } : {}),
           headline: {
             presence: prepared.contract.headline.presence,
             text_mode: prepared.contract.headline.textMode,
@@ -1472,14 +1658,8 @@ ${selectedStyleRule}
             max_lines: prepared.contract.body.maxLines,
           },
         },
-      })
-      preparedSiblings.push({
-        position: index + 1,
-        kind: prepared.contract.kind,
-        headline: prepared.fitted.headline,
-        body: prepared.fitted.body,
-      })
-    }
+      }
+    })
 
     // `figma_template_mode: false` marks this as a native carousel — display/editor components must
     // NOT assume template composition. The imagery lands in generated_image_urls at Step 5.
@@ -1587,8 +1767,11 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
      * branch, which is a different system prompt and an 8192-token budget the bake-off never
      * measured, and it would have been swapped too. The measurement covers the free-form branch
      * below and nothing else, so that branch is the only one that names a model.
+     *
+     * ENG-848 — the audio branch now names its own ({@link AUDIO_WRITER_SETTINGS}), measured
+     * separately. Still set BY the branch, for the same reason: the other three stay null.
      */
-    let writerModel: string | null = null
+    let writerSettings: TextModelSettings | null = null
     /** The job name on the usage meter. Also set by the branch, for the same reason. */
     let writerTag = 'writer.unbranched'
 
@@ -1602,7 +1785,7 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
       // typical against 36.0s, 30.1s at the tail against 101.6s, and the publish gate's verdict on
       // the drafts. Thinking off because `getFreeformTextMaxTokens` was sized for a model that does
       // none, and a reasoning model spends that budget thinking instead of writing.
-      writerModel = WRITER_TEXT_MODEL
+      writerSettings = { model: WRITER_TEXT_MODEL, reasoning: NO_REASONING }
       writerTag = 'writer.article'
 
       const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
@@ -1677,12 +1860,14 @@ ${JSON.stringify(storyboard, null, 2)}
 ${NO_MODEL_SOURCES_BLOCK_RULE}`,
       })
 
-    // Audio deliberately keeps the shared default: only the text writer was measured.
     } else if (audioPrompt && isAudioFormat) {
       // AUDIO FORMAT: Use format-specific audio prompt
       systemPrompt = audioPrompt
       maxTokens = getAudioFormatMaxTokens(format.spec_name)
       writerTag = 'writer.audio'
+      // ENG-848 — measured on its own: 41 s → 17 s, 8 of 8 valid, at the same token budget. Only
+      // this script step moved; the run's angles and storyboard still plan on the default.
+      writerSettings = { ...AUDIO_WRITER_SETTINGS }
 
       const isMultiArticle = !!(format.spec_details as Record<string, unknown>)?.multi_article
 
@@ -1967,7 +2152,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
       // ENG-571 — both of these are set by the branch that ran, not re-derived here. Five branches
       // share this one object, so anything computed at this line is a guess about which one it is.
       tag: writerTag,
-      ...(writerModel ? { model: writerModel, reasoning: NO_REASONING } : {}),
+      ...(writerSettings ?? {}),
     }
     // ONE injection for all five writer branches above (free-form text, both audio shapes, fixed
     // text, generic), because the gate below judges all five the same way and a copy per branch is
@@ -1975,66 +2160,83 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // free-form path — the only path the agent uses — because the creator's editorial guideline
     // also arrives there via `brandContext`, and a rule has to sit beside the instruction it
     // overrides to reliably win it.
-    const completion = await callOpenRouterWithFinishReason(
-      `${systemPrompt}\n\n${NO_MODEL_SOURCES_BLOCK_RULE}`,
-      userPrompt,
-      completionOptions,
-    )
-    const aiResponse = await acceptFinalWriterCompletion(completion, userPrompt)
+    //
+    // ENG-858 — an answer refused for its OWN Sources block is asked for once more, here, with the
+    // refusal stated (`withOneWriterRetry`). Before this the refusal threw out of the pipeline and
+    // the chat reran angles, storyboard and writer from scratch. What does NOT change:
+    //   - The gate is the same call on the same payload at the same point, on BOTH answers. A second
+    //     marker ends the step with today's error and today's `validation.sources = 'failed'`.
+    //   - Nothing is stripped, and no answer carrying a marker is ever used.
+    //   - Every other refusal — unparseable JSON, a cut-off answer, the Blog envelope — still
+    //     throws on the first answer, exactly as before. Only the Sources refusal is retried.
+    //   - The retry sends the same system prompt and the same user prompt (so the same one stored
+    //     source set) plus the refusal. It is metered as `<writerTag>.retry-sources`.
+    let parsed = await withOneWriterRetry({
+      step: 'final-writer',
+      runId,
+      attempt: async (retry) => {
+        const attemptPrompt = retry ? withWriterRetryFeedback(userPrompt, retry) : userPrompt
+        const completion = await callOpenRouterWithFinishReason(
+          `${systemPrompt}\n\n${NO_MODEL_SOURCES_BLOCK_RULE}`,
+          attemptPrompt,
+          retry ? { ...completionOptions, tag: writerRetryTag(writerTag, retry) } : completionOptions,
+        )
+        const aiResponse = await acceptFinalWriterCompletion(completion, attemptPrompt)
 
-    let parsed = parseAIResponse(aiResponse)
-    if (!parsed) {
-      throw new Error('Failed to parse content: AI returned invalid JSON')
-    }
-
-    if (
-      isTextFormat
-      && isFixedBlogPostFormat(format.spec_name)
-      && !blogPostOutputSchema.safeParse(parsed).success
-    ) {
-      const writerDiagnostics = {
-        ...(writerDiagnosticsMetadata ?? {}),
-        validation: {
-          ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
-          formatEnvelope: 'failed',
-        },
-      }
-      writerDiagnosticsMetadata = writerDiagnostics
-      await persistWriterDiagnostics(writerDiagnostics)
-      throw new Error('Fixed Blog output did not match the required Blog format; no content was saved.')
-    }
-
-    // Strip writer-emitted inline image placeholders (`[Image N: …]`, `[Photo: …]`) BEFORE anything
-    // persists or renders the body. The model art-directs with these bracketed notes despite the
-    // prompt's ban, and left in they show as literal text to the reader; the real in-body images are
-    // added downstream by `generateBodyImages` as `![](url)`. Text formats only, and only when the
-    // strip actually changes something (keeps carousel/audio/video bodies untouched). Runs BEFORE the
-    // Sources footnote so the strip's trailing-trim can't clip the appended `Sources:` block.
-    if (isArticleTextFormat) {
-      const resolvedBody = resolveArticleBody(parsed)
-      if (resolvedBody) {
-        const cleaned = stripInlineImagePlaceholders(resolvedBody.body)
-        if (cleaned !== resolvedBody.body) {
-          parsed = replaceArticleBody(parsed, resolvedBody, cleaned) as typeof parsed
+        let candidate = parseAIResponse(aiResponse)
+        if (!candidate) {
+          throw new Error('Failed to parse content: AI returned invalid JSON')
         }
-      }
-    }
 
-    // Generated text must never supply its own Sources marker. At this point the verified
-    // provenance footer has not been appended yet, so any marker in any rendered structured field
-    // is model-authored. Rejecting it prevents suppression of the canonical verified source block.
-    if (hasUntrustedSourcesMarker(parsed)) {
-      const writerDiagnostics = {
-        ...(writerDiagnosticsMetadata ?? {}),
-        validation: {
-          ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
-          sources: 'failed',
-        },
-      }
-      writerDiagnosticsMetadata = writerDiagnostics
-      await persistWriterDiagnostics(writerDiagnostics)
-      throw new Error('Final content contained an unverified Sources block; no content was saved.')
-    }
+        if (
+          isTextFormat
+          && isFixedBlogPostFormat(format.spec_name)
+          && !blogPostOutputSchema.safeParse(candidate).success
+        ) {
+          const writerDiagnostics = {
+            ...(writerDiagnosticsMetadata ?? {}),
+            validation: {
+              ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
+              formatEnvelope: 'failed',
+            },
+          }
+          writerDiagnosticsMetadata = writerDiagnostics
+          await persistWriterDiagnostics(writerDiagnostics)
+          throw new Error('Fixed Blog output did not match the required Blog format; no content was saved.')
+        }
+
+        // Strip writer-emitted inline image placeholders (`[Image N: …]`, `[Photo: …]`) BEFORE anything
+        // persists or renders the body. The model art-directs with these bracketed notes despite the
+        // prompt's ban, and left in they show as literal text to the reader; the real in-body images are
+        // added downstream by `generateBodyImages` as `![](url)`. Text formats only, and only when the
+        // strip actually changes something (keeps carousel/audio/video bodies untouched). Runs BEFORE the
+        // Sources footnote so the strip's trailing-trim can't clip the appended `Sources:` block.
+        if (isArticleTextFormat) {
+          const resolvedBody = resolveArticleBody(candidate)
+          if (resolvedBody) {
+            const cleaned = stripInlineImagePlaceholders(resolvedBody.body)
+            if (cleaned !== resolvedBody.body) {
+              candidate = replaceArticleBody(candidate, resolvedBody, cleaned) as typeof candidate
+            }
+          }
+        }
+
+        // Generated text must never supply its own Sources marker. At this point the verified
+        // provenance footer has not been appended yet, so any marker in any rendered structured field
+        // is model-authored. Rejecting it prevents suppression of the canonical verified source block.
+        if (!hasUntrustedSourcesMarker(candidate)) {
+          if (retry) noteSourcesRetry('final-writer', 'recovered')
+          return { ok: true as const, value: candidate }
+        }
+        if (retry) noteSourcesRetry('final-writer', 'failed_again')
+        return {
+          ok: false as const,
+          reason: 'unverified_sources_block' as const,
+          // Recorded on the run only for the answer that ends the step; the first is asked again.
+          error: retry ? await recordSourcesRefusal() : new Error(FINAL_SOURCES_BLOCK_ERROR),
+        }
+      },
+    })
 
     // ENG-126 U5 — the anti-slop filter, inserted BETWEEN the placeholder strip and the Sources
     // footnote append (KTD5). Both existing body-mutating passes already run here and the ordering
@@ -2829,17 +3031,13 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // The anti-slop seam and requirements repair are model-backed mutators. Re-check the complete
     // structured payload after all of them and immediately before the only canonical append, so an
     // injected Sources heading is still rejected at the provenance boundary.
+    //
+    // ENG-858 — NOT retried. The writer's own answer already passed the same gate above, so a marker
+    // here was put in by one of those mutators; asking the writer again would mean re-running all of
+    // them. It did not fire once on prod in the 30 days to 26 Sept 2026. Read with `sourcesRetry`: a
+    // `failed` here without a `failed_again` retry record is this site.
     if (hasUntrustedSourcesMarker(parsed)) {
-      const writerDiagnostics = {
-        ...(writerDiagnosticsMetadata ?? {}),
-        validation: {
-          ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
-          sources: 'failed',
-        },
-      }
-      writerDiagnosticsMetadata = writerDiagnostics
-      await persistWriterDiagnostics(writerDiagnostics)
-      throw new Error('Final content contained an unverified Sources block; no content was saved.')
+      throw await recordSourcesRefusal()
     }
 
     // #provenance: bake the Sources footnote INTO the text story body so it is part of the story
@@ -2864,18 +3062,13 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // The generic branch validates its complete parsed payload before the canonical verified append.
   // These two branches append nothing, so scan their post-filter payload here at the shared write
   // funnel. This rejects both direct writer output and a marker introduced by a model-backed seam.
+  // ENG-858 — for a carousel whose copy writer was asked again, this is the gate that says whether
+  // the retry worked, so the outcome is recorded here rather than at the writer.
   if (hasUntrustedSourcesMarker(nonCanonicalGeneratedPayload)) {
-    const writerDiagnostics = {
-      ...(writerDiagnosticsMetadata ?? {}),
-      validation: {
-        ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
-        sources: 'failed',
-      },
-    }
-    writerDiagnosticsMetadata = writerDiagnostics
-    await persistWriterDiagnostics(writerDiagnostics)
-    throw new Error('Final content contained an unverified Sources block; no content was saved.')
+    if (carouselSourcesRetried) noteSourcesRetry('carousel-copy', 'failed_again')
+    throw await recordSourcesRefusal()
   }
+  if (carouselSourcesRetried) noteSourcesRetry('carousel-copy', 'recovered')
 
   // Bind the output to the client workspace that commissioned the run. Every
   // insertPayload branch above funnels through this one insert, so one assignment
@@ -3254,17 +3447,14 @@ Transform this storyboard into publish-ready content that matches the creator's 
   }
 
   // Mark the run completed AS SOON AS the content_output is persisted — BEFORE the
-  // hero image. The hero call below takes 60-120s, and the automation cron runs
-  // under maxDuration=120 (`/api/cron/automation`); flipping the run after the
-  // hero meant a hero that ran past the budget got the whole function killed with
-  // the content saved but the run stuck at 'generating' forever (issue #368). The
-  // run's success does not depend on a decorative hero image, so completion must
-  // not either. The hero still runs, now genuinely post-completion: on the happy
-  // path (whole run < budget) it finishes and populates the row; on a timeout the
-  // run is already 'completed' and the content is reachable, with the hero merely
-  // absent. This mirrors the text/audio path in generate-text-audio.ts, which
-  // already flips before the hero. Compliance intake is unaffected — it runs in
-  // routeByFormat AFTER this function returns, i.e. after completion either way.
+  // pictures are handed off. The hero used to be painted inline here (60-120s), and
+  // the automation cron runs under maxDuration=120 (`/api/cron/automation`); flipping
+  // the run after the hero meant a hero that ran past the budget got the whole
+  // function killed with the content saved but the run stuck at 'generating' forever
+  // (issue #368). The run's success does not depend on a picture, so completion must
+  // not either. Since ENG-859 the pictures are a background job (below), so this
+  // ordering now only guards the hand-off. Compliance intake is unaffected — it runs
+  // in routeByFormat AFTER this function returns, i.e. after completion either way.
   const { error: completionFlipError } = await client
     .from('runs')
     .update({ status: 'completed', completed_at: new Date().toISOString() })
@@ -3275,154 +3465,25 @@ Transform this storyboard into publish-ready content that matches the creator's 
     console.error(`[generateContentForRun] Failed to mark run ${runId} completed:`, completionFlipError.message)
   }
 
-  // Generate hero image for text formats (best-effort, post-completion). Awaited so
-  // it completes within the invocation's remaining budget on the happy path; a
-  // failure or a mid-hero kill can no longer strand the run (flipped above).
+  // ENG-859 — the cover picture and the in-body pictures no longer hold the reply.
+  //
+  // They used to be painted HERE, awaited: the cover alone is ~35–40 s on `openai/gpt-image-2`, and
+  // the chat reply waited for it although the words were saved and gated long before (staging task
+  // `77f89ab7`). They are now made by a durable Workflow DevKit job keyed on this row, with the SAME
+  // rules (source photo first, AI fallback, the client's watermark on every picture, the in-body
+  // pass for articles only — see `article-pictures.ts`). The insert above already set
+  // `hero_image: { status: 'generating' }`, which is the "pictures coming" state every reader shows,
+  // and approval / publishing / the .docx download wait on it (`article-pictures-state.ts`).
+  //
+  // `startArticlePictures` never throws and never waits for a picture. If the job cannot be queued
+  // it marks the cover `failed` on the row, so the piece never sits "coming" with nothing behind it.
   if (isTextFormat && insertedRow.id) {
-    // The image URL the hero consumed (its source og:image), shared with the in-body pass below so
-    // no paragraph repeats the hero. Stays null when the hero was AI-generated.
-    let heroImageUrlForBody: string | null = null
-    // The workspace Brand Identity, loaded ONCE for this whole block: the hero prompt's visual
-    // brief, the watermark below, and the in-body pass all read it. It used to be loaded only
-    // inside the watermark branch, which is why the hero prompt had no visual source at all and
-    // fell back to slicing the House Lens markdown. Watermarking is on by default, so in the
-    // common case this is the same single load, moved earlier rather than added.
-    const heroWsId = run.client_workspace_id ?? null
-    const heroBrand = await loadBrandIdentity(heroWsId, client)
-    const visualBrief = buildVisualBrief(heroBrand.visualIdentity)
-    try {
-      const headline = contentData?.title || contentData?.headline || news?.title || 'Untitled'
-      const themes: string[] = contentData?.tags || contentData?.key_themes || []
-      const prompt = buildHeroImagePrompt(
-        news?.title || 'Untitled Article',
-        news?.summary || '',
-        headline,
-        themes,
-        visualBrief
-      )
-
-      // Prefer the REAL source photo (#hero-from-source): the article's share image captured on
-      // `news.image_scrape_url` during research. Falls back to the Seedream AI illustration when
-      // there's no source photo or it isn't usable (too small, a logo, download/SSRF failure), so a
-      // story never ends up without a hero.
-      let imageBytes: Uint8Array
-      let mimeType: 'image/png'
-      let heroModel = SEEDREAM_MODEL
-      let heroSourceUrl: string | null = null
-
-      let sourceHero: { bytes: Uint8Array; mimeType: 'image/png' } | null = null
-      // The URL the source hero was actually rendered from — either the pre-captured share image or
-      // whichever cited source the cascade landed on. Threaded into body dedup so no paragraph reuses it.
-      let heroPhotoUrl: string | null = null
-      if (news?.image_scrape_url) {
-        sourceHero = await renderSourceHeroBytes(news.image_scrape_url)
-        if (sourceHero) heroPhotoUrl = news.image_scrape_url
-      }
-      // No pre-captured share image (or it wasn't a usable photo): walk the cited sources in order for
-      // a real og:image before falling back to an AI illustration (#hero-from-source cascade).
-      if (!sourceHero && news?.sources?.length) {
-        const cascadeUrl = await resolveSourceImageUrl(news.sources as Source[])
-        if (cascadeUrl) {
-          sourceHero = await renderSourceHeroBytes(cascadeUrl)
-          if (sourceHero) heroPhotoUrl = cascadeUrl
-        }
-      }
-
-      if (sourceHero) {
-        imageBytes = sourceHero.bytes
-        mimeType = sourceHero.mimeType
-        heroModel = SOURCE_HERO_MODEL
-        heroSourceUrl = heroPhotoUrl
-        heroImageUrlForBody = heroPhotoUrl
-      } else {
-        const generated = await renderHeroImageBytes(prompt)
-        imageBytes = generated.bytes
-        mimeType = generated.mimeType
-      }
-
-      // Paint the client's branded credit bar on EVERY hero — source photo AND AI illustration —
-      // using the masthead name + per-client colour/opacity overrides. The brand identity is
-      // already loaded above (the hero prompt needs its visual identity), so only the cheap
-      // overrides read is left here; a client who opted out of the watermark still skips the
-      // compositing work.
-      const wsId = heroWsId
-      const overrides = await loadWatermarkOverrides(wsId, client)
-      const watermarkEnabled = overrides?.enabled ?? DEFAULT_WATERMARK.enabled
-      if (watermarkEnabled) {
-        const watermark = watermarkConfigFor(heroBrand.name, overrides)
-        imageBytes = await applyHeroWatermark(imageBytes, watermark)
-      }
-
-      const storagePath = `${runId}/hero-v1.png`
-
-      const { error: uploadError } = await client.storage
-        .from('hero-images')
-        .upload(storagePath, imageBytes, { contentType: mimeType, upsert: false })
-
-      if (uploadError) {
-        throw new Error(`Upload failed: ${uploadError.message}`)
-      }
-
-      const { data: urlData } = client.storage.from('hero-images').getPublicUrl(storagePath)
-
-      await client
-        .from('content_outputs')
-        .update({
-          hero_image: {
-            status: 'completed' as const,
-            image_url: urlData.publicUrl,
-            storage_path: storagePath,
-            // A source-photo hero records its origin URL; an AI hero records the prompt.
-            ...(heroSourceUrl ? { source_url: heroSourceUrl } : { prompt_used: prompt }),
-            model: heroModel,
-            mime_type: mimeType,
-            generated_at: new Date().toISOString(),
-          },
-        })
-        .eq('id', insertedRow.id)
-
-    } catch (heroErr) {
-      console.error(`[generateContentForRun] Hero image failed for run ${runId}:`, heroErr)
-      await client
-        .from('content_outputs')
-        .update({
-          hero_image: {
-            status: 'failed',
-            error: heroErr instanceof Error ? heroErr.message : 'Hero image generation failed',
-          },
-        })
-        .eq('id', insertedRow.id)
-      // Don't throw — text content was saved successfully
-    }
-
-    // In-body images (#body-images): thread one image per ~200 words through the article, each placed
-    // with the paragraph it's most relevant to (matched to a cited source, AI fallback) and
-    // watermarked like the hero. The hero counts as image #1, so this adds ceil(words/200) − 1 more.
-    // Runs after the hero, best-effort — a failure leaves the saved body (with its hero) untouched.
-    // ARTICLES ONLY: a video script or a poem is also `modality:"text"`, and splicing photos into one
-    // corrupts it (see `isArticleTextFormat`).
-    if (isArticleTextFormat) {
-      try {
-        const overrides = await loadWatermarkOverrides(heroWsId, client)
-        const watermark = watermarkConfigFor(heroBrand.name, overrides)
-        await generateBodyImages({
-          content: contentData,
-          // The CITED set — the same array the `Sources:` footnote and the publish gate read (ENG-170:
-          // one set, not a second read of `news.sources`). Illustrating from a source the piece does
-          // not cite would credit a photo to research the reader is never shown.
-          sources: provenanceSources as Source[],
-          watermark,
-          heroImageUrl: heroImageUrlForBody,
-          title: news?.title || contentData?.title || contentData?.headline || 'Untitled',
-          visualBrief,
-          runId,
-          rowId: insertedRow.id,
-          client,
-        })
-      } catch (bodyErr) {
-        console.warn(`[generateContentForRun] Body images failed for run ${runId}:`, bodyErr)
-      }
-    }
+    await startArticlePictures(client, {
+      contentOutputId: insertedRow.id as string,
+      // ARTICLES ONLY: a video script or a poem is also `modality:"text"`, and splicing photos into
+      // one corrupts it (see `isArticleTextFormat`).
+      bodyImages: isArticleTextFormat,
+    })
   }
 
   return {

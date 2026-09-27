@@ -105,6 +105,31 @@ describe('carousel QA snapshot', () => {
     expect(snapshot.slides[0].asset.reasonCode).toBe('verified_source_relevant_image')
   })
 
+  it('ENG-825: a failed picture\'s error class is recorded, not reviewed — the QA reads exactly what it read before', () => {
+    const snapshot = buildCarouselQaSnapshot({
+      runId: 'run-825',
+      contentOutputId: 'output-825',
+      phase: 'complete',
+      expectedSlideCount: 1,
+      imageUrls: ['https://example.com/slide-1.png'],
+      renderMetadata: {
+        ...baseMetadata,
+        asset_decisions: [{
+          ...baseMetadata.asset_decisions[0],
+          asset_type: 'typographic_fallback',
+          image_assigned: false,
+          image_rendered: false,
+          reason_code: 'ai_generation_failed',
+          reason_codes: ['picture_failed_moderation'],
+          picture_failure: { error_class: 'moderation', error_detail: 'Seedream API error 400', provider: 'byteplus', model: 'seedream' },
+        }],
+      },
+    })
+
+    expect(snapshot.reasonCodes).toEqual(['typographic_fallback_used', 'ai_generation_failed'])
+    expect(snapshot.reasonCodes).not.toContain('picture_failed_moderation')
+  })
+
   it('ENG-757 C: a web-found photo on a slide is a review note, so is one admitted unverified', () => {
     const snapshot = buildCarouselQaSnapshot({
       runId: 'run-web',

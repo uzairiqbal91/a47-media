@@ -62,6 +62,10 @@ const persistedTurnStateSchema = z.strictObject({
     // `null` is UNBOUNDED (the ladder's last rung); absent is "no research has run yet". Both are
     // real states and the schema must admit each — see `TurnRecencyState`.
     effectiveDays: z.number().int().min(1).max(3_650).nullable().optional(),
+    // ENG-848 — declared HERE in the change that first writes them (see `articleId` above for why
+    // an undeclared key is an outage). Optional so a row persisted before them still loads.
+    olderCoverageAsked: z.boolean().optional(),
+    thinSearchSeen: z.boolean().optional(),
   }).optional(),
 })
 
@@ -103,9 +107,16 @@ function parseState(input: TaskInput): PersistedAgentTurnState {
   // A row persisted before ENG-335 carries no `recency` at all. Re-derive it from the SAME stamped
   // input the turn started with rather than leaving it absent: a missing window would silently
   // return the tool to its pre-ticket unbounded behaviour, which is the bug, not a safe default.
-  return parsed.data.recency
-    ? parsed.data as PersistedAgentTurnState
-    : { ...parsed.data, recency: initialState(input).recency }
+  if (!parsed.data.recency) return { ...parsed.data, recency: initialState(input).recency }
+  // ENG-848 — a row persisted before `olderCoverageAsked` existed: derive it from the SAME stamped
+  // message, never default it to false, which would strip a widen the operator explicitly asked for.
+  if (parsed.data.recency.olderCoverageAsked === undefined) {
+    return {
+      ...parsed.data,
+      recency: { ...parsed.data.recency, olderCoverageAsked: initialState(input).recency.olderCoverageAsked },
+    } as PersistedAgentTurnState
+  }
+  return parsed.data as PersistedAgentTurnState
 }
 
 async function loadTaskInput(

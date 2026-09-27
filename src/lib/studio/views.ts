@@ -6,7 +6,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database, Json } from '@/types/database'
 import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
-import { fallbackEtaSeconds, findFeaturedModel, type StudioOptions } from './models'
+import { inputAssetFromRow, jobMedia, promptForPeople } from './inputs'
+import { isJoinedVideoPath } from './extend-join'
+import { findFeaturedModel, jobEtaSeconds, type StudioOptions } from './models'
 import { higgsfieldBalance, loadSettings, slotSnapshot } from './queue'
 import { signPaths } from './storage'
 import { parseInputRole, type StudioAssetKind, type StudioAssetView, type StudioInput, type StudioJobView, type StudioKind, type StudioOverview, type StudioStatus } from './types'
@@ -69,6 +71,17 @@ export function assetView(row: AssetRow, signed: Map<string, string | null>): St
     bytes: row.bytes === null ? null : Number(row.bytes),
     mimeType: row.mime_type,
   }
+}
+
+/**
+ * A job's results, and an extension's new-part-only file (ENG-844). When a Seedance extension was
+ * joined onto its original, the joined video is the one result and the new part is kept aside as a
+ * secondary download; otherwise every output is a result, in the order it was saved.
+ */
+export function splitOutputs(rows: AssetRow[]): { results: AssetRow[]; extensionPart: AssetRow | null } {
+  const joined = rows.find((a) => isJoinedVideoPath(a.storage_path))
+  if (!joined) return { results: rows, extensionPart: null }
+  return { results: [joined], extensionPart: rows.find((a) => a !== joined) ?? null }
 }
 
 async function creatorNames(client: Service, ids: string[]): Promise<Map<string, string>> {
@@ -134,6 +147,7 @@ async function hydrate(client: Service, rows: JobRow[]): Promise<StudioJobView[]
     outputsByJob.set(a.generation_id, [...(outputsByJob.get(a.generation_id) ?? []), a])
   }
   const inputById = new Map((inputAssets ?? []).map((a) => [a.id, a]))
+  const inputFacts = new Map((inputAssets ?? []).map((a) => [a.id, inputAssetFromRow(a)]))
   const position = new Map((waiting?.data ?? []).map((w, i) => [w.id, i + 1]))
 
   return rows.map((row) => {
@@ -142,6 +156,7 @@ async function hydrate(client: Service, rows: JobRow[]): Promise<StudioJobView[]
     const model = findFeaturedModel(row.model_id)
     const status = row.status as StudioStatus
     const active = status === 'waiting' || status === 'rendering' || status === 'saving'
+    const { results, extensionPart } = splitOutputs(outputsByJob.get(row.id) ?? [])
     return {
       id: row.id,
       createdBy: row.created_by,
@@ -150,7 +165,8 @@ async function hydrate(client: Service, rows: JobRow[]): Promise<StudioJobView[]
       modelId: row.model_id,
       modelTitle: modelTitle(row.model_id, row.endpoint),
       endpoint: row.endpoint,
-      prompt: row.prompt,
+      // Stored as sent; shown with Grok's picture tags as the pictures' names (a Remix sends them back).
+      prompt: promptForPeople(row.prompt, model),
       promptOriginal: row.prompt_original,
       options,
       inputs,
@@ -162,8 +178,9 @@ async function hydrate(client: Service, rows: JobRow[]): Promise<StudioJobView[]
       completedAt: row.completed_at,
       viewedAt: row.viewed_at,
       queuePosition: status === 'waiting' ? position.get(row.id) ?? null : null,
-      etaSeconds: active ? etas.get(row.model_id) ?? (model ? fallbackEtaSeconds(model, options) : 90) : null,
-      assets: (outputsByJob.get(row.id) ?? []).map((a) => assetView(a, signed)),
+      etaSeconds: active ? jobEtaSeconds(model, options, jobMedia(inputs, inputFacts), etas.get(row.model_id)) : null,
+      assets: results.map((a) => assetView(a, signed)),
+      extensionPart: extensionPart ? assetView(extensionPart, signed) : null,
       inputAssets: inputs
         .map((i) => inputById.get(i.assetId))
         .filter((a): a is AssetRow => !!a)

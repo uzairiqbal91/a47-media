@@ -59,7 +59,7 @@ vi.mock('@/lib/content/guideline-check-pass', async (importOriginal) => ({
 }))
 
 import { callOpenRouterWithFinishReason } from '@/lib/ai/openrouter'
-import { WRITER_TEXT_MODEL } from '@/lib/ai/text-models'
+import { AUDIO_WRITER_SETTINGS, WRITER_TEXT_MODEL } from '@/lib/ai/text-models'
 import { generateContentForRun } from '@/lib/automation/pipeline'
 import { runGuidelineCheckPass } from '@/lib/content/guideline-check-pass'
 import { guidelineBodyHash } from '@/lib/content/gate-body-hash'
@@ -549,7 +549,8 @@ describe('article-requirements arm: save-and-flag (ENG-326)', () => {
  *
  * The audio case is the one that actually needed writing. All five writer branches share ONE
  * options object — only the meter `tag` distinguished them — so the obvious way to move the writer
- * moves the audio script generator with it, and audio was never measured.
+ * moves the audio script generator with it, and audio was never measured. (ENG-848 later measured
+ * it separately and gave the audio branch its own setting — still set by the branch, not shared.)
  */
 describe('ENG-571 writer model wiring', () => {
   beforeEach(() => {
@@ -574,7 +575,7 @@ describe('ENG-571 writer model wiring', () => {
     expect(opts?.tag).toBe('writer.article')
   })
 
-  it('leaves the AUDIO writer on the shared default, because audio was never measured', async () => {
+  it('sends the AUDIO writer its OWN measured setting (ENG-848), not the article writer\'s', async () => {
     const { client } = makeArticleClient({ writerOutput: null, modality: 'audio' })
 
     await generateContentForRun(RUN_ID, client as never)
@@ -584,8 +585,11 @@ describe('ENG-571 writer model wiring', () => {
     // asserted only `model === undefined` and passed while landing in the generic branch, which is
     // the same false green the swap itself nearly shipped.
     expect(opts?.tag).toBe('writer.audio')
-    expect(opts?.model).toBeUndefined()
-    expect(opts?.reasoning).toBeUndefined()
+    // ENG-848 round 2 measured audio on its own (41 s → 17 s, 8 of 8 valid): GPT-6 Sol, thinking off.
+    expect(opts?.model).toBe(AUDIO_WRITER_SETTINGS.model)
+    expect(opts?.model).toBe('openai/gpt-6-sol')
+    expect(opts?.model).not.toBe(WRITER_TEXT_MODEL)
+    expect(opts?.reasoning).toEqual({ effort: 'none' })
   })
 
   it('leaves the GENERIC video/other branch on the shared default too', async () => {

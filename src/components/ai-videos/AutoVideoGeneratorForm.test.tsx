@@ -73,7 +73,7 @@ describe('AutoVideoGeneratorForm', () => {
     await user.click(screen.getByRole('button', { name: 'Enhance prompt' }))
 
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Prompt' })).toHaveValue('A cinematic tracking shot through a misty forest'))
-    expect(fetchMock).toHaveBeenCalledWith('/api/ai-videos/enhance-prompt', expect.objectContaining({
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/ai-videos/enhance-prompt', expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({ prompt: 'A forest', model: 'auto' }),
     }))
@@ -106,7 +106,7 @@ describe('AutoVideoGeneratorForm', () => {
     expect(onGenerate).not.toHaveBeenCalled()
     expect(onPromptChange).toHaveBeenCalledWith('A camera moves through a forest')
     const [url, request] = fetchMock.mock.calls[0]
-    expect(url).toBe('/api/ai-videos/configure')
+    expect(url).toBe('/api/v1/ai-videos/configure')
     expect(request.method).toBe('POST')
     const configureBody = JSON.parse(request.body)
     expect(configureBody.references).toEqual(refs.map(({ fileName: _fileName, ...ref }) => ref))

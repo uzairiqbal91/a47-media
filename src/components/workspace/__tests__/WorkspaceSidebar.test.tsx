@@ -90,8 +90,11 @@ describe('WorkspaceSidebar — collapsible desktop rail', () => {
   })
 
   it('does not read the dashboard sidebar storage key', async () => {
-    const getItem = vi.spyOn(Storage.prototype, 'getItem')
-    window.localStorage.setItem('a47-dashboard-sidebar-collapsed', 'true')
+    // Under Node 25 `window.localStorage` is the plain-object stub from vitest.setup.ts, which
+    // owns its methods, so a spy on `Storage.prototype` never sees the call. Spy on the owner.
+    const storage = window.localStorage
+    const getItem = vi.spyOn(Object.hasOwn(storage, 'getItem') ? storage : Storage.prototype, 'getItem')
+    storage.setItem('a47-dashboard-sidebar-collapsed', 'true')
 
     try {
       render(<WorkspaceSidebar workspaces={WORKSPACES} />)

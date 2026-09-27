@@ -1,0 +1,282 @@
+'use client'
+
+import { useCallback, useEffect, useState } from 'react'
+import dynamic from 'next/dynamic'
+import type { Edge } from '@xyflow/react'
+import { useDebouncedSave } from '@/lib/clients/use-debounced-save'
+import {
+  DEFAULT_GRAPH_STATE,
+  deserializeGraphState,
+  serializeGraphState,
+  type PowerGraphState,
+} from '@/lib/power-studio/graph-state'
+import { hydrateNodePreviews } from '@/lib/power-studio/hydrate-previews'
+import type { PowerStudioNode } from './power-studio-graph'
+
+const PowerStudioCanvas = dynamic(
+  () => import('./PowerStudioCanvas').then(module => module.PowerStudioCanvas),
+  { ssr: false, loading: () => <p className="text-sm text-muted-foreground">Opening the canvas…</p> },
+)
+
+const AUTOSAVE_MS = 600
+
+type ProjectPayload = {
+  id: string
+  name: string
+  templateId: string | null
+  graphState: unknown
+  createdAt: string
+  updatedAt: string
+}
+
+type SaveStatus = 'idle' | 'saving' | 'saved' | 'error'
+
+function sameGraph(a: PowerGraphState | null, b: PowerGraphState): boolean {
+  return a !== null && JSON.stringify(a) === JSON.stringify(b)
+}
+
+type ProjectSavedPatch = {
+  updatedAt: string
+  name?: string
+}
+
+/** Mounted only after load so the hydrated graph is the debounce "first" value (no spurious PATCH). */
+function GraphAutosave({
+  projectId,
+  snapshot,
+  onStatus,
+  onSaved,
+}: {
+  projectId: string
+  snapshot: PowerGraphState
+  onStatus: (status: SaveStatus) => void
+  onSaved: (patch: ProjectSavedPatch) => void
+}) {
+  const saveGraph = useCallback(
+    async (state: PowerGraphState) => {
+      onStatus('saving')
+      try {
+        const res = await fetch(`/api/power-studio/projects/${projectId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ graphState: state }),
+        })
+        if (!res.ok) {
+          onStatus('error')
+          return
+        }
+        const body = (await res.json()) as { project: ProjectPayload }
+        onSaved({ updatedAt: body.project.updatedAt })
+        onStatus('saved')
+      } catch {
+        onStatus('error')
+      }
+    },
+    [projectId, onSaved, onStatus],
+  )
+
+  useDebouncedSave(snapshot, state => {
+    void saveGraph(state)
+  }, AUTOSAVE_MS)
+
+  return null
+}
+
+/** Debounced rename — same PATCH route as graph autosave, name only. */
+function NameAutosave({
+  projectId,
+  name,
+  fallbackName,
+  onStatus,
+  onSaved,
+}: {
+  projectId: string
+  name: string
+  fallbackName: string
+  onStatus: (status: SaveStatus) => void
+  onSaved: (patch: ProjectSavedPatch) => void
+}) {
+  const saveName = useCallback(
+    async (raw: string) => {
+      const trimmed = raw.trim().slice(0, 100)
+      if (!trimmed || trimmed === fallbackName) return
+      onStatus('saving')
+      try {
+        const res = await fetch(`/api/power-studio/projects/${projectId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: trimmed }),
+        })
+        if (!res.ok) {
+          onStatus('error')
+          return
+        }
+        const body = (await res.json()) as { project: ProjectPayload }
+        onSaved({ updatedAt: body.project.updatedAt, name: body.project.name })
+        onStatus('saved')
+      } catch {
+        onStatus('error')
+      }
+    },
+    [fallbackName, onSaved, onStatus, projectId],
+  )
+
+  useDebouncedSave(name, value => {
+    void saveName(value)
+  }, AUTOSAVE_MS)
+
+  return null
+}
+
+function LocalCanvasWorkspace() {
+  // Stabilize once — re-deserializing DEFAULT_GRAPH_STATE every render remounted the
+  // dynamic canvas after parent credit/nav updates and felt like a full page reload.
+  const [seed] = useState(() => deserializeGraphState(DEFAULT_GRAPH_STATE))
+  return (
+    <section aria-label="Power Studio canvas" className="flex min-h-0 flex-1 flex-col gap-3">
+      <div>
+        <p className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">Canvas</p>
+        <h1 className="text-xl font-semibold tracking-[-0.02em] text-foreground">Untitled (not saved)</h1>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Local canvas — project save needs the staging migration. Image and video Run still work.
+        </p>
+      </div>
+      <PowerStudioCanvas initialNodes={seed.nodes} initialEdges={seed.edges} />
+    </section>
+  )
+}
+
+export function PowerStudioWorkspace({ projectId }: { projectId?: string }) {
+  const [project, setProject] = useState<ProjectPayload | null>(null)
+  const [draftName, setDraftName] = useState('')
+  const [initialNodes, setInitialNodes] = useState<PowerStudioNode[] | null>(null)
+  const [initialEdges, setInitialEdges] = useState<Edge[] | null>(null)
+  const [graphSnapshot, setGraphSnapshot] = useState<PowerGraphState | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle')
+
+  useEffect(() => {
+    if (!projectId) return
+    let cancelled = false
+    async function load() {
+      setLoadError(null)
+      setProject(null)
+      setDraftName('')
+      setInitialNodes(null)
+      setInitialEdges(null)
+      setGraphSnapshot(null)
+      setSaveStatus('idle')
+      const res = await fetch(`/api/power-studio/projects/${projectId}`)
+      if (!res.ok) {
+        if (!cancelled) {
+          setLoadError(res.status === 404 ? 'Project not found' : 'Failed to load project')
+        }
+        return
+      }
+      const body = (await res.json()) as { project: ProjectPayload }
+      if (cancelled) return
+      const { nodes, edges } = deserializeGraphState(body.project.graphState)
+      const hydrated = await hydrateNodePreviews(nodes)
+      if (cancelled) return
+      setProject(body.project)
+      setDraftName(body.project.name)
+      setInitialNodes(hydrated)
+      setInitialEdges(edges)
+      setGraphSnapshot(serializeGraphState(hydrated, edges))
+    }
+    void load()
+    return () => {
+      cancelled = true
+    }
+  }, [projectId])
+
+  const onSaved = useCallback((patch: ProjectSavedPatch) => {
+    setProject(prev => {
+      if (!prev) return prev
+      return {
+        ...prev,
+        updatedAt: patch.updatedAt,
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+      }
+    })
+    if (patch.name !== undefined) setDraftName(patch.name)
+  }, [])
+
+  const onGraphChange = useCallback((nodes: PowerStudioNode[], edges: Edge[]) => {
+    const next = serializeGraphState(nodes, edges)
+    setGraphSnapshot(prev => (sameGraph(prev, next) ? prev : next))
+  }, [])
+
+  if (!projectId) {
+    return <LocalCanvasWorkspace />
+  }
+
+  if (loadError) {
+    return (
+      <section className="flex flex-1 flex-col gap-2 p-4">
+        <p className="text-sm text-destructive">{loadError}</p>
+        <a href="/dashboard/power-studio" className="text-sm text-foreground underline">
+          Back to projects
+        </a>
+      </section>
+    )
+  }
+
+  if (!project || !initialNodes || !initialEdges || !graphSnapshot) {
+    return <p className="p-4 text-sm text-muted-foreground">Loading project…</p>
+  }
+
+  return (
+    <section aria-label="Power Studio canvas" className="flex min-h-0 flex-1 flex-col gap-3">
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">Canvas</p>
+          <label className="mt-0.5 block">
+            <span className="sr-only">Project name</span>
+            <input
+              type="text"
+              value={draftName}
+              maxLength={100}
+              aria-label="Project name"
+              className="w-full max-w-xl border-0 bg-transparent p-0 text-xl font-semibold tracking-[-0.02em] text-foreground outline-none ring-0 placeholder:text-muted-foreground focus-visible:underline"
+              placeholder="Untitled project"
+              onChange={event => setDraftName(event.target.value)}
+              onBlur={() => {
+                if (!draftName.trim()) setDraftName(project.name)
+              }}
+            />
+          </label>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Wire prompt, upload, image, and video nodes. Name and graph autosave.
+          </p>
+        </div>
+        <p className="text-xs text-muted-foreground" aria-live="polite">
+          {saveStatus === 'saving' && 'Saving…'}
+          {saveStatus === 'saved' && 'Saved'}
+          {saveStatus === 'error' && 'Save failed — retry by editing again'}
+          {saveStatus === 'idle' && '\u00a0'}
+        </p>
+      </div>
+      <NameAutosave
+        key={`${projectId}-name`}
+        projectId={projectId}
+        name={draftName}
+        fallbackName={project.name}
+        onStatus={setSaveStatus}
+        onSaved={onSaved}
+      />
+      <GraphAutosave
+        key={`${projectId}-graph`}
+        projectId={projectId}
+        snapshot={graphSnapshot}
+        onStatus={setSaveStatus}
+        onSaved={onSaved}
+      />
+      <PowerStudioCanvas
+        initialNodes={initialNodes}
+        initialEdges={initialEdges}
+        onGraphChange={onGraphChange}
+      />
+    </section>
+  )
+}

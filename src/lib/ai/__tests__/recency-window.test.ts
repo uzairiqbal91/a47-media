@@ -204,3 +204,30 @@ describe('posture forcing and the Studio box (R13, R16 / AE7, AE9)', () => {
     expect(studioSearchWindowDays('Malaysia palm oil industry history', NOW)).toBeNull()
   })
 })
+
+describe('ENG-848 — the operator-window ladder ceiling', () => {
+  it('"latest"-type words, no older ask → one month; a wider ask is its own ceiling', async () => {
+    const { operatorWindowLadderCeiling, OPERATOR_WINDOW_LADDER_CEILING_DAYS } = await import('../recency-window')
+    expect(OPERATOR_WINDOW_LADDER_CEILING_DAYS).toBe(30)
+    expect(operatorWindowLadderCeiling({ timeWordsPresent: true, requestedDays: 2, olderCoverageAsked: false })).toBe(30)
+    expect(operatorWindowLadderCeiling({ timeWordsPresent: true, requestedDays: 7, olderCoverageAsked: false })).toBe(30)
+    expect(operatorWindowLadderCeiling({ timeWordsPresent: true, requestedDays: 365, olderCoverageAsked: false })).toBe(365)
+  })
+
+  it('an explicit background ask is uncapped, and no time words is unchanged (no ceiling)', async () => {
+    const { operatorWindowLadderCeiling } = await import('../recency-window')
+    expect(operatorWindowLadderCeiling({ timeWordsPresent: true, requestedDays: 2, olderCoverageAsked: true })).toBeNull()
+    expect(operatorWindowLadderCeiling({ timeWordsPresent: false, requestedDays: 7, olderCoverageAsked: false })).toBeNull()
+    expect(operatorWindowLadderCeiling({ timeWordsPresent: false, requestedDays: null, olderCoverageAsked: false })).toBeNull()
+  })
+
+  it('nextLadderStepWithin stops at the ceiling and never passes it', async () => {
+    const { nextLadderStepWithin } = await import('../recency-window')
+    expect(nextLadderStepWithin(2, 30)).toBe(7)
+    expect(nextLadderStepWithin(7, 30)).toBe(30)
+    expect(nextLadderStepWithin(30, 30)).toBeUndefined()
+    expect(nextLadderStepWithin(10, 20)).toBe(20) // a rung past the ceiling becomes the ceiling
+    expect(nextLadderStepWithin(30, null)).toBe(365) // uncapped: unchanged
+    expect(nextLadderStepWithin(365, undefined)).toBeNull()
+  })
+})

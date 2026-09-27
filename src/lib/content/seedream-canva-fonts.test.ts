@@ -27,8 +27,11 @@ describe('chooseSeedreamCanvaFont', () => {
     expect(choice.fitSize(lines)).toBeCloseTo(90, 0)
   })
 
-  it('swaps a guess that runs wider than the lettering for a font that matches it', () => {
-    const lines = headline.map((text) => lettering('Manrope', 800, text, 90))
+  it('swaps a guess whose letters are a different shape from the lettering', () => {
+    // The words are set in a condensed face and the model offers a normal-width one: a miss of a
+    // fifth or more, which no amount of closing the letter gaps can cover. Only then is the whole
+    // font catalogue searched; a guess that misses by a few percent is kept (see the test below).
+    const lines = headline.map((text) => lettering('Oswald', 600, text, 90))
     const choice = chooseSeedreamCanvaFont({ family: 'Montserrat', weight: 900, lines })!
     expect(choice.fontFamily).not.toBe('Montserrat')
     for (const line of lines) {
@@ -46,14 +49,17 @@ describe('chooseSeedreamCanvaFont', () => {
     expect(seedreamCanvaTextWidthPx('Poppins', 500, line.text, size)!).toBeCloseTo(200, 0)
   })
 
-  it('drops a guess a few percent wider than the lettering, so the text still fills its panel', () => {
-    // ENG-802: the size is pulled down until no line outruns the picture, so a font wider than the
-    // real one costs letter height. Here the words are set in Outfit and the model offers Inter.
+  it('keeps a guess a few percent wider than the lettering, and still fills the panel', () => {
+    // ENG-822: letter widths cannot name a font — measured against a real slide, a handwriting face
+    // matched a bold sans headline's lines to within one percent, because a narrow font at a larger
+    // size draws the same width as a normal font at the right size. So a few percent is not evidence
+    // of a different font, and the name the model read off the picture stands. The letter gaps pay
+    // for the difference instead, which is what keeps the text filling its panel (ENG-802).
     const panel = ['Your pay dropped.', 'Your contract still', 'says otherwise.']
     const lines = panel.map((text) => lettering('Outfit', 700, text, 105))
     const choice = chooseSeedreamCanvaFont({ family: 'Inter', weight: 700, lines })!
-    expect(choice.fontFamily).not.toBe('Inter')
-    expect(choice.fitSize(lines)).toBeGreaterThan(103)
+    expect(choice.fontFamily).toBe('Inter')
+    expect(choice.fitSize(lines, choice.trackingEm(lines, choice.measuredSize(lines)))).toBeGreaterThan(100)
 
     const kept = chooseSeedreamCanvaFont({ family: 'Inter', weight: 700, lines: panel.map((text) => lettering('Inter', 700, text, 105)) })!
     expect(kept.fontFamily).toBe('Inter')

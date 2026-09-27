@@ -7,6 +7,8 @@ import {
   checkInputAssets,
   parseStudioInputs,
   pointLinksAtPictures,
+  promptForModel,
+  promptForPeople,
   referenceVideoSeconds,
   resolveRequestedModel,
   sourceClip,
@@ -263,5 +265,33 @@ describe('Motion Control inputs (ENG-834)', () => {
     expect(checkInputAssets([PERSON, MOVES], KLING_30_MOTION, map(2))).toBe('That video clip is 2.0 s. Kling Motion Control takes a clip of 3–30 s.')
     expect(checkInputAssets([PERSON, MOVES], KLING_30_MOTION, map(31))).toMatch(/31\.0 s\. Kling Motion Control takes a clip of 3–30 s/)
     expect(checkInputAssets([PERSON, PIC], KLING_30_MOTION, map(5))).toBe('Kling Motion Control does not take reference pictures.')
+  })
+})
+
+describe('Grok picture names (tags are sent, names are shown)', () => {
+  const sent = 'Keep the wireless earbuds from <IMAGE_0> (white earbuds) exactly the same, on the desk in <IMAGE_1>.'
+  const shown = 'Keep the wireless earbuds from Picture 1 (white earbuds) exactly the same, on the desk in Picture 2.'
+
+  it('shows each Grok tag as the name its chip shows', () => {
+    expect(promptForPeople(sent, GROK_IMAGINE_20)).toBe(shown)
+  })
+
+  it('sends each name back as its tag, so the round trip loses nothing', () => {
+    expect(promptForModel(shown, GROK_IMAGINE_20, 2)).toBe(sent)
+    expect(promptForModel(promptForPeople(sent, GROK_IMAGINE_20), GROK_IMAGINE_20, 2)).toBe(sent)
+    // Typed by hand, in any case, a name still reaches its picture.
+    expect(promptForModel('the logo from picture 2 on the shirt', GROK_IMAGINE_20, 2)).toBe('the logo from <IMAGE_1> on the shirt')
+  })
+
+  it('leaves text with no tags or names unchanged', () => {
+    expect(promptForPeople('a red kite over the dunes', GROK_IMAGINE_20)).toBe('a red kite over the dunes')
+    expect(promptForModel('a red kite over the dunes', GROK_IMAGINE_20, 2)).toBe('a red kite over the dunes')
+  })
+
+  it('keeps words that name no attached picture, and other models’ text, as written', () => {
+    expect(promptForModel('picture 3 of a sunset', GROK_IMAGINE_20, 2)).toBe('picture 3 of a sunset')
+    expect(promptForModel('picture 1 of a sunset', GROK_IMAGINE_20, 0)).toBe('picture 1 of a sunset')
+    expect(promptForModel('the dress in Picture 1', KLING_30, 1)).toBe('the dress in Picture 1')
+    expect(promptForPeople('she wears @Image 1', SEEDANCE_25)).toBe('she wears @Image 1')
   })
 })

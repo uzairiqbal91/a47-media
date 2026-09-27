@@ -406,4 +406,22 @@ describe('buildEditableCarouselDocument — per-slide Seedream preparation (ENG-
     expect(document.slides).toHaveLength(1)
     expect(document.slides[0].provenance.fixture).toBe('seedream_layers_v1')
   })
+
+  // ENG-847 — the template renderer moved the logo off the cover headline; the Canva layer follows.
+  it('puts the logo layer where the template renderer stamped it, hugging the same corner', () => {
+    const logoOf = (renderMetadata?: Record<string, unknown>) => buildEditableCarouselDocument({
+      input: input(),
+      variant: { id: 'variant-2', method: 'html_css' as const, imageUrls: ['https://assets.example/slide.png'], renderMetadata },
+    }).slides[0].elements.find((element) => element.name === 'Workspace primary logo')
+    const moved = logoOf({
+      layout_metrics: [{
+        position: 1,
+        logoStamp: { box: { x: 0.82, y: 0.84, width: 0.14, height: 0.12 }, alignX: 'right', alignY: 'bottom', movedOffText: true },
+      }],
+    })
+    expect(moved?.box).toEqual({ x: 0.82, y: 0.84, width: 0.14, height: 0.12 })
+    expect(moved && 'objectPosition' in moved ? moved.objectPosition : null).toBe('100% 100%')
+    // A variant rendered before the box was recorded keeps today's placement.
+    expect(logoOf({ layout_metrics: [{ position: 1 }] })?.box).toEqual({ x: 0.82, y: 0.04, width: 0.14, height: 0.12 })
+  })
 })

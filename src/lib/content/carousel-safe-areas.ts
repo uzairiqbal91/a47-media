@@ -184,6 +184,110 @@ export function carouselBoxesOverlap(
   )
 }
 
+/** The audit's allowance for touching edges (`evaluateCarouselSafeAreaFit`); the logo mover uses the same. */
+export const CAROUSEL_PROTECTED_OVERLAP_TOLERANCE = 0.0005
+
+/** Distance from the canvas edge a moved logo keeps — the same 4% the default and the setting use. */
+const LOGO_EDGE_INSET = 0.04
+
+export interface StampedLogoBox {
+  /** Normalized 0–1 box the logo is fitted inside. */
+  box: CarouselNormalizedBox
+  /** Where the logo sits INSIDE the box once fitted at its own aspect ratio. */
+  alignX: 'left' | 'center' | 'right'
+  alignY: 'top' | 'center' | 'bottom'
+  source: 'workspace_logo_setting' | 'reference_layout' | 'end_card' | 'workspace_logo_default'
+  /** ENG-847 — the first choice would have covered text, so the logo went to the nearest free spot. */
+  movedOffText: boolean
+}
+
+/**
+ * Where a stamped workspace logo goes — the ONE answer for the compositor, the painted path, the
+ * safe-area audit and the Canva export.
+ *
+ * First choice, in order: the brand's own `logoPlacement` (ENG-803, it wins); else the
+ * reference's measured slot; else, on the brand end card, the ENG-759 centred mark at 2.5x; else
+ * the corner default.
+ *
+ * ENG-847 — then the text. Torchlight 10's cover (staging variant `92dcbdd4`) has no measured logo
+ * slot, so the logo fell to the top-right default, where the four-line headline runs: the pink mark
+ * sat on the word "named" and QA held the piece (`text_overlaps_protected_region`). When the first
+ * choice covers any of `avoid` (the text actually laid out or painted), the logo moves, at the same
+ * size, to the nearest of the six edge positions that covers none. A first choice that covers no
+ * text — an operator's placement included — is kept exactly. When every position covers text the
+ * first choice stays, and the audit still reports the overlap.
+ */
+export function resolveStampedLogoBox(params: {
+  logoPlacement?: LogoPlacement | null
+  detectedBox?: CarouselNormalizedBox
+  endCard?: boolean
+  avoid?: readonly CarouselNormalizedBox[]
+}): StampedLogoBox {
+  const placed = params.logoPlacement ? logoPlacementBox(params.logoPlacement) : null
+  const first: StampedLogoBox = placed
+    ? { box: placed.box, alignX: placed.alignX, alignY: placed.alignY, source: 'workspace_logo_setting', movedOffText: false }
+    : params.detectedBox
+      ? { box: params.detectedBox, alignX: 'center', alignY: 'center', source: 'reference_layout', movedOffText: false }
+      : params.endCard
+        ? {
+            box: {
+              x: 0.5 - (DEFAULT_CAROUSEL_LOGO_BOX.width * 2.5) / 2,
+              y: 0.3,
+              width: DEFAULT_CAROUSEL_LOGO_BOX.width * 2.5,
+              height: DEFAULT_CAROUSEL_LOGO_BOX.height * 2.5,
+            },
+            alignX: 'center',
+            alignY: 'center',
+            source: 'end_card',
+            movedOffText: false,
+          }
+        : { box: { ...DEFAULT_CAROUSEL_LOGO_BOX }, alignX: 'center', alignY: 'center', source: 'workspace_logo_default', movedOffText: false }
+
+  const avoid = (params.avoid ?? []).filter((box) => box.width > 0 && box.height > 0)
+  const coversText = (box: CarouselNormalizedBox): boolean =>
+    avoid.some((text) => carouselBoxesOverlap(box, text, CAROUSEL_PROTECTED_OVERLAP_TOLERANCE))
+  if (!coversText(first.box)) return first
+
+  const { width, height } = first.box
+  const centre = { x: first.box.x + width / 2, y: first.box.y + height / 2 }
+  const candidates = (['top', 'bottom'] as const).flatMap((vertical) =>
+    (['left', 'center', 'right'] as const).map((horizontal) => ({
+      box: {
+        x: horizontal === 'left' ? LOGO_EDGE_INSET : horizontal === 'right' ? 1 - LOGO_EDGE_INSET - width : 0.5 - width / 2,
+        y: vertical === 'top' ? LOGO_EDGE_INSET : 1 - LOGO_EDGE_INSET - height,
+        width,
+        height,
+      },
+      alignX: horizontal,
+      alignY: vertical,
+    })),
+  )
+  const distance = (box: CarouselNormalizedBox): number =>
+    Math.hypot(box.x + width / 2 - centre.x, box.y + height / 2 - centre.y)
+  const free = candidates
+    .filter((candidate) => candidate.box.x >= 0 && candidate.box.y >= 0 && !coversText(candidate.box))
+    .sort((left, rightCandidate) => distance(left.box) - distance(rightCandidate.box))[0]
+  if (!free) return first
+  return { box: free.box, alignX: free.alignX, alignY: free.alignY, source: first.source, movedOffText: true }
+}
+
+/**
+ * The contract with its logo region at the box the logo is actually stamped in, so the audit
+ * judges the slide that ships. A contract with no logo region (no brand mark) is returned as is.
+ */
+export function withStampedLogoRegion(
+  contract: CarouselSafeAreaContract,
+  stamped: StampedLogoBox,
+): CarouselSafeAreaContract {
+  if (!contract.protectedRegions.some((region) => region.kind === 'logo')) return contract
+  return {
+    ...contract,
+    protectedRegions: contract.protectedRegions.map((region) =>
+      region.kind === 'logo' ? { ...region, box: normalizeBox(stamped.box) } : region,
+    ),
+  }
+}
+
 export function carouselBoxInside(
   box: CarouselNormalizedBox,
   bounds: CarouselNormalizedBox,
@@ -673,7 +777,7 @@ export function resolveCarouselSafeAreaContract(params: {
  * margin scaled to the shorter height. The contract itself is untouched — the compositor, the audit
  * and every export still read one boundary; only the sentence sent to a provider changes.
  *
- * A provider whose canvas is not taller than the target (Seedream paints 1080x1350 exactly) gets the
+ * A provider whose canvas is not taller than the target (Seedream paints 4:5 exactly) gets the
  * contract back unchanged with a zero crop — the projection is the identity, and a prompt built for
  * GPT Image that lands on a Seedream fallback is merely a little conservative, never wrong.
  */

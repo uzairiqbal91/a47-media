@@ -52,8 +52,13 @@ import {
   MAX_CHAT_ATTACHMENTS_PER_TURN,
   MAX_CHAT_ATTACHMENT_BYTES,
   MAX_CHAT_VIDEO_BYTES,
+  CHAT_VIDEO_ACCEPT,
+  chatVideoContentType,
+  directUploadFailureMessage,
+  attachmentOnlyMessage,
   type ChatAttachmentRef,
 } from '@/lib/agent/chat-attachments'
+import { withUploadType } from '@/lib/storage/typed-file'
 import {
   formatAgentTaskProgress,
   isChatChromeIdleStatus,
@@ -257,6 +262,7 @@ function sameTaskSnapshot(
     && a.waitSequence === b.waitSequence
     && a.streamTailIndex === b.streamTailIndex
     && a.inputWaitSequence === b.inputWaitSequence
+    && (a.progress ?? null) === (b.progress ?? null)
     && JSON.stringify(a.pendingQuestions) === JSON.stringify(b.pendingQuestions)
     && JSON.stringify(a.approvals) === JSON.stringify(b.approvals)
 }
@@ -316,7 +322,34 @@ const MAX_STREAM_REATTACHES = 5
 const TERMINAL_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled'])
 
 export const ACTIVE_TASK_POLL_MS = 15_000
+/**
+ * ENG-848 — while the task is actually working, ask every 3 s instead of every 15 s. Two reasons:
+ * the progress line ("Painting the slides (3 of 5 done)") is only as fresh as this poll, and when the
+ * stream has closed during a long tool call this poll is what notices the turn finished — at 15 s
+ * with two misses required, the final reply could land up to 30 s late. A task waiting on a person
+ * or on nothing goes back to 15 s, and so does a hidden tab.
+ */
+export const ACTIVE_TASK_FAST_POLL_MS = 3_000
 export const ACTIVE_TASK_GONE_POLLS = 2
+
+const WORKING_TASK_STATUSES = new Set(['queued', 'dispatching', 'running'])
+
+export function activeTaskPollDelayMs(
+  task: Pick<ActiveAgentTaskSnapshot, 'status'> | null,
+  tabHidden: boolean,
+): number {
+  if (tabHidden || !task) return ACTIVE_TASK_POLL_MS
+  return WORKING_TASK_STATUSES.has(task.status) ? ACTIVE_TASK_FAST_POLL_MS : ACTIVE_TASK_POLL_MS
+}
+
+/** The running step's trailing line: what the pipeline is doing, then how long it has taken. */
+export function runningStepProgressLabel(
+  progress: string | null | undefined,
+  elapsedLabel: string | null,
+): string | null {
+  const parts = [progress?.trim() || null, elapsedLabel].filter((part): part is string => Boolean(part))
+  return parts.length > 0 ? parts.join(' · ') : null
+}
 /**
  * ENG-780 — gaps between the post-finish park re-checks: 2.5 s, then 7.5 s, then 15 s after the
  * stream closed. An object rather than a bare array so a test can shorten the gaps in place.
@@ -351,26 +384,29 @@ interface PendingAttachment {
 async function uploadChatVideo(
   workspaceId: string,
   file: File,
-): Promise<{ ok: true; path: string; name: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; path: string; name: string; signedUrl: string } | { ok: false; error: string }> {
   const failed = async (res: Response, fallback: string) => {
     const data = (await res.json().catch(() => null)) as { error?: string } | null
     return { ok: false as const, error: data?.error || fallback }
   }
 
+  // Windows often leaves a `.mov`'s type blank: the extension names it, and storage is told the same.
+  const contentType = chatVideoContentType(file.name, file.type) ?? file.type
   const signRes = await fetch(`/api/w/${workspaceId}/chat-video/upload`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fileSize: file.size, contentType: file.type }),
+    body: JSON.stringify({ fileSize: file.size, contentType }),
   })
   if (!signRes.ok) return failed(signRes, 'Could not start the upload.')
   const signed = (await signRes.json()) as { token: string; bucket: string; objectPath: string }
 
   const supabase = createSupabaseBrowserClient()
+  // The File itself carries the type: storage reads the part's own type, not an option (ENG-840).
   const { error: uploadError } = await supabase.storage
     .from(signed.bucket)
-    .uploadToSignedUrl(signed.objectPath, signed.token, file)
+    .uploadToSignedUrl(signed.objectPath, signed.token, withUploadType(file, contentType))
   if (uploadError) {
-    return { ok: false, error: `Could not upload "${file.name}" — ${uploadError.message}` }
+    return { ok: false, error: `Could not upload "${file.name}" — ${directUploadFailureMessage(uploadError.message)}` }
   }
 
   const finalizeRes = await fetch(`/api/w/${workspaceId}/chat-video/finalize`, {
@@ -379,8 +415,8 @@ async function uploadChatVideo(
     body: JSON.stringify({ objectPath: signed.objectPath, name: file.name }),
   })
   if (!finalizeRes.ok) return failed(finalizeRes, 'That upload could not be checked.')
-  const done = (await finalizeRes.json()) as { path: string; name: string }
-  return { ok: true, path: done.path, name: done.name }
+  const done = (await finalizeRes.json()) as { path: string; name: string; signedUrl?: string }
+  return { ok: true, path: done.path, name: done.name, signedUrl: done.signedUrl ?? '' }
 }
 
 /** MB, one decimal under 10 — enough for "why is this slow", not a precision claim. */
@@ -561,6 +597,7 @@ function snapshotFromActiveTask(value: unknown): ActiveAgentTaskSnapshot | null 
     streamTailIndex: Number.isInteger(task.streamTailIndex) ? Number(task.streamTailIndex) : null,
     inputWaitSequence: Number.isInteger(task.inputWaitSequence) ? Number(task.inputWaitSequence) : null,
     pendingQuestions: parsePendingQuestions(task.pendingQuestions),
+    progress: typeof task.progress === 'string' && task.progress.trim() ? task.progress.trim() : null,
     approvals: Array.isArray(task.pendingApprovals)
       ? task.pendingApprovals.map((approval) => {
           const row = approval as Record<string, unknown>
@@ -934,8 +971,8 @@ export function ChatPanel() {
    * stream to join, so that ends immediately and calls back into the same handler — a loop.
    *
    * And only `waiting` is adopted. `src/workflows/agent-turn.ts` emits the UI `finish` chunk when
-   * the model stream ends, then persists, then generates a conversation title with an LLM call,
-   * and only THEN calls `markTaskTerminal`. So for seconds after a perfectly ordinary turn ends,
+   * the model stream ends, then persists the turn's rows (each a durable step), and only THEN calls
+   * `markTaskTerminal` (the title comes after it since ENG-848). So for seconds after a perfectly ordinary turn ends,
    * this endpoint still answers `running`. Adopting that would re-install a progress spinner on a
    * finished turn, which the 8-second poll would then take two missed ticks to clear — trading the
    * bug this ticket is about for a new one on every single turn.
@@ -1625,7 +1662,21 @@ export function ChatPanel() {
         // Next tick retries.
       }
     }
-    const timer = setInterval(() => { void poll() }, ACTIVE_TASK_POLL_MS)
+    // ENG-848 — the interval ticks at the FAST cadence and a tick polls only once the cadence the
+    // task needs right now has elapsed: every tick while it works, every fifth while it waits on a
+    // person or the tab is hidden. Counted in ticks, not clock reads, so the gap follows the task's
+    // state without restarting this effect.
+    let sinceLastPollMs = 0
+    const timer = setInterval(() => {
+      sinceLastPollMs += ACTIVE_TASK_FAST_POLL_MS
+      const due = activeTaskPollDelayMs(
+        activeTaskRef.current,
+        typeof document !== 'undefined' && document.visibilityState === 'hidden',
+      )
+      if (sinceLastPollMs < due) return
+      sinceLastPollMs = 0
+      void poll()
+    }, ACTIVE_TASK_FAST_POLL_MS)
     return () => {
       cancelled = true
       clearInterval(timer)
@@ -1920,10 +1971,10 @@ export function ChatPanel() {
       // sniff), so the kind is decided here, once, before anything is uploaded.
       // Must match the upload route's ALLOWED_UPLOAD_TYPES, which must match the bucket. Offering a
       // type the bucket refuses turns into a raw storage error at the PUT.
-      const isVideo = /^video\/(mp4|webm)$/i.test(file.type)
+      const isVideo = chatVideoContentType(file.name, file.type) !== null
       const isImage = /^image\/(png|jpe?g|webp|gif)$/i.test(file.type)
       if (!isVideo && !isImage) {
-        toast.error(`"${file.name}" isn't a supported file — attach a PNG, JPEG, WebP or GIF image, or an MP4 or WebM video`)
+        toast.error(`"${file.name}" isn't a supported file — attach a PNG, JPEG, WebP or GIF image, or an MP4, MOV or WebM video`)
         continue
       }
       const cap = isVideo ? MAX_CHAT_VIDEO_BYTES : MAX_CHAT_ATTACHMENT_BYTES
@@ -1957,7 +2008,10 @@ export function ChatPanel() {
           const result = await uploadChatVideo(workspace.id, file)
           if (result.ok) {
             setAttachments((current) => current.map((attachment) => (
-              attachment.id === id ? { ...attachment, uploading: false, path: result.path } : attachment
+              // The composer chip draws a film icon; the link is for the sent message's tile (ENG-841).
+              attachment.id === id
+                ? { ...attachment, uploading: false, path: result.path, previewUrl: result.signedUrl }
+                : attachment
             )))
           } else {
             toast.error(result.error)
@@ -2099,9 +2153,7 @@ export function ChatPanel() {
     stoppedTaskIdRef.current = null
     setStopRequested(false)
 
-    const displayText = text || `Attached ${readyAttachments.length} reference image${
-      readyAttachments.length === 1 ? '' : 's'
-    }.`
+    const displayText = text || attachmentOnlyMessage(readyAttachments)
 
     // Pinned for the turn rather than read off `attachments`: the list is cleared above, and the
     // transport prepares its body asynchronously — by then the live list is empty.
@@ -2430,7 +2482,9 @@ export function ChatPanel() {
                 key={msg.id}
                 message={msg}
                 onPromoteAttachment={handlePromoteAttachment}
-                progressLabel={msg.id === activity.runningToolGroupId ? elapsedLabel : null}
+                progressLabel={msg.id === activity.runningToolGroupId
+                  ? runningStepProgressLabel(activeTask?.progress, elapsedLabel)
+                  : null}
                 soloOperatorThread={soloOperatorThread}
               />
             ))
@@ -2447,7 +2501,7 @@ export function ChatPanel() {
 
           <AgentTaskStatus
             task={suppressTaskStatus ? null : activeTask}
-            label={activityLabel}
+            label={activityLabel ?? activeTask?.progress ?? null}
             elapsedLabel={elapsedLabel}
           />
 
@@ -2615,7 +2669,7 @@ export function ChatPanel() {
           <input
             ref={attachInputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm"
+            accept={`image/png,image/jpeg,image/webp,image/gif,${CHAT_VIDEO_ACCEPT}`}
             multiple
             hidden
             onChange={(event) => {

@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
+import { VIDEO_STORYBOARD_SETTINGS } from '@/lib/ai/text-models'
 import { filterFieldsAtSeam } from '@/lib/content/slop/seam'
 import { styleDirective } from '@/lib/ai/story-studio/prompts'
 import { negativesList } from '@/lib/ai/seedance-prompt-kit'
@@ -304,6 +305,8 @@ export async function buildAgentStoryboard(input: BuildStoryboardInput): Promise
         timeout: 120_000,
         responseFormat: { type: 'json_object' },
         tag: 'video.storyboard',
+        // ENG-848 — GPT-6 Sol, thinking off: half the time, same valid-plan rate.
+        ...VIDEO_STORYBOARD_SETTINGS,
       })
     } catch (err) {
       lastError = err instanceof Error ? err.message : 'model call failed'

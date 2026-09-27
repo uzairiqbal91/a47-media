@@ -99,6 +99,11 @@ function makeClient(opts: {
         state.filters[`in:${col}`] = val
         return b
       }
+      // ENG-793 (#1092): the held-virtual-portrait sweep filters on `options @> {...}`.
+      b.contains = (col: string, val: unknown) => {
+        state.filters[`contains:${col}`] = val
+        return b
+      }
       b.order = () => b
       b.limit = (n: number) => {
         state.filters.limit = n

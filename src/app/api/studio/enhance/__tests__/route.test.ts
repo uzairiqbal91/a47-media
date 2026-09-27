@@ -56,6 +56,14 @@ describe('POST /api/studio/enhance', () => {
     )
   })
 
+  it('hands back Grok’s rewrite with each picture tag shown as the picture’s name', async () => {
+    mocks.enhancePrompt.mockResolvedValue({ prompt: 'Keep the earbuds from <IMAGE_0> exactly the same, on the desk in <IMAGE_1>.', note: 'Earbuds = picture 1.' })
+    const { POST } = await import('../route')
+    const res = await POST(post({ modelId: 'grok-imagine-2.0', prompt: 'earbuds on the desk', inputs: [{ assetId: DRESS, role: 'reference' }, { assetId: PERSON, role: 'reference' }] }))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ prompt: 'Keep the earbuds from Picture 1 exactly the same, on the desk in Picture 2.', note: 'Earbuds = picture 1.' })
+  })
+
   it('refuses to enhance around a picture it cannot open, instead of silently leaving it out', async () => {
     mocks.requireStudioStaff.mockResolvedValue(actor([ASSETS[0]]))
     const { POST } = await import('../route')

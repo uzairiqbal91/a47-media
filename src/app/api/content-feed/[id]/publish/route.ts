@@ -14,6 +14,7 @@ import {
   readCarouselQaFromCarouselCopy,
 } from '@/lib/content/carousel-qa-snapshot'
 import { blockedByCancelledPlanItem } from '@/lib/editorial/sweep/approve-from-plan'
+import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesRefusal } from '@/lib/content/article-pictures-state'
 
 // The publish-time claim check runs an LLM judge INSIDE this request. ENG-171 moved that judge to
 // a reasoning model with its own 60s per-call ceiling (`CLAIM_CHECK_TIMEOUT_MS`), measured at ~11s
@@ -88,7 +89,7 @@ export async function executeContentFeedDryRun(
     // column missing from a gate-read select arrives as undefined → reads as NULL → and for created_at
     // a missing value fails CLOSED, while a missing class would grandfather the row (KTD6). Select the
     // full fixed list so the gate never fails open.
-    .select('id, review_status, client_workspace_id, content_class, created_at, sources, research_derived, content, carousel_copy')
+    .select('id, review_status, client_workspace_id, content_class, created_at, sources, research_derived, content, carousel_copy, hero_image')
     .eq('id', id)
     .single()
 
@@ -105,6 +106,7 @@ export async function executeContentFeedDryRun(
     research_derived: boolean | null
     content: unknown
     carousel_copy: unknown
+    hero_image: unknown
   }
 
   // ─── Authorize on the workspace — the real (and only) boundary ───
@@ -137,6 +139,12 @@ export async function executeContentFeedDryRun(
   const cancelled = await blockedByCancelledPlanItem(service, co.id)
   if (cancelled) {
     return NextResponse.json({ error: cancelled, code: 'cancelled_plan' }, { status: 400 })
+  }
+
+  // ENG-859 — an article whose pictures are still being made is not marked published until they land.
+  const picturesWait = articlePicturesRefusal(co.hero_image, 'publish')
+  if (picturesWait) {
+    return NextResponse.json({ error: picturesWait, code: ARTICLE_PICTURES_PENDING_CODE }, { status: 409 })
   }
 
   // Gated on the RENDERER, not on "has slides" — see `carouselRequiresQaEvidence`. Spelling the

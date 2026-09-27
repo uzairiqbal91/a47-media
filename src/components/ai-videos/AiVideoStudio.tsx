@@ -4,7 +4,9 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { toast } from 'sonner'
 
 import { VideoGeneratorForm, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
+import { UgcAdPanel } from './UgcAdPanel'
 import { AutoVideoGeneratorForm, type OptimisticVideoDraft, type VideoGenerationEnvelope } from './AutoVideoGeneratorForm'
+import { ProductHeroPanel } from './ProductHeroPanel'
 import { manualVideoPrefillFromAutoPlan } from './auto-video-manual-prefill'
 import { VideoHistoryList } from './VideoHistoryList'
 import {
@@ -55,10 +57,11 @@ interface AiVideoStudioProps {
   initialTotalCount?: number
   maxConcurrent: number
   autoRouterEnabled?: boolean
+  soundSceneEnabled?: boolean
   initialDraft?: Extract<OnboardingDraft, { mode: 'video' }>
 }
 
-export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTotalCount = initialVideos.length, maxConcurrent, initialDraft, autoRouterEnabled = false }: AiVideoStudioProps) {
+export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTotalCount = initialVideos.length, maxConcurrent, initialDraft, autoRouterEnabled = false, soundSceneEnabled = false }: AiVideoStudioProps) {
   const isPhone = useIsPhoneViewport()
   const [creationMode, setCreationMode] = useState<'auto' | 'manual'>(autoRouterEnabled && !initialDraft ? 'auto' : 'manual')
   const [autoPrompt, setAutoPrompt] = useState('')
@@ -91,7 +94,9 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
   const prefillAutoOpenedRef = useRef(false)
 
   useEffect(() => {
-    const draft = sanitizeVideoCreationPrefill(initialDraft ?? consumeCreationPrefill('video'))
+    const draft = initialDraft
+      ? sanitizeVideoCreationPrefill(initialDraft)
+      : consumeCreationPrefill('video')
     if (!draft) return
     setCreationMode('manual')
     const prefill = {
@@ -114,8 +119,8 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     let cancelled = false
     const sourceIsCreation = Boolean(draft.sourceImageId)
     const importReference = draft.sourceImageId
-      ? importCreationReference(draft.sourceImageId, '/api/ai-videos/upload-frame')
-      : importInspirationReference(draft.referenceUrl!, '/api/ai-videos/upload-frame')
+      ? importCreationReference(draft.sourceImageId, '/api/v1/ai-videos/upload-frame')
+      : importInspirationReference(draft.referenceUrl!, '/api/v1/ai-videos/upload-frame')
     void importReference
       .then(async (url) => {
         if (cancelled) return
@@ -168,7 +173,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
         if (signal.aborted) break
 
         try {
-          const res = await fetch(`/api/ai-videos/${id}`, { signal })
+          const res = await fetch(`/api/v1/ai-videos/${id}`, { signal })
 
           if (res.status === 401) {
             toast.error('Session expired. Please log in again.')
@@ -224,6 +229,29 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     } finally {
       abortMapRef.current.delete(id)
     }
+  }
+
+  function adoptUgcVideo(row: { id: string; prompt: string }) {
+    const now = new Date().toISOString()
+    setVideos(prev => {
+      if (prev.some(video => video.id === row.id)) return prev
+      return [{
+        id: row.id,
+        publisher_id: '',
+        status: 'processing' as const,
+        prompt: row.prompt,
+        negative_prompt: null,
+        model: 'seedance-2-5',
+        options: {},
+        created_at: now,
+        updated_at: now,
+        credit_cost: 0,
+        credits_refunded: false,
+        storage_provider: 'supabase',
+      }, ...prev]
+    })
+    setTotalVideoCount(count => count + 1)
+    if (!abortMapRef.current.has(row.id)) pollJob(row.id)
   }
 
   // Resume polling for any in-progress videos on mount (handles page refresh)
@@ -286,7 +314,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     setTotalVideoCount(previous => previous + optimisticVideos.length)
 
     try {
-      const res = await fetch('/api/ai-videos', {
+      const res = await fetch('/api/v1/ai-videos', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(envelope.mode === 'manual' && meta?.parentVideoId
@@ -389,7 +417,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     const video = videos.find(v => v.id === id)
     const wasInProgress = video && ['pending', 'processing', 'downloading'].includes(video.status)
 
-    const res = await fetch(`/api/ai-videos/${id}`, { method: 'DELETE' })
+    const res = await fetch(`/api/v1/ai-videos/${id}`, { method: 'DELETE' })
     if (res.ok) {
       // Abort any ongoing polling for this job
       const controller = abortMapRef.current.get(id)
@@ -418,7 +446,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
       model: video.model,
       negativePrompt: video.negative_prompt ?? undefined,
       options: video.options,
-    })
+    }, video.publisher_id)
     if (!prefill) throw new Error('Could not prepare this video.')
     setCreationMode('manual')
     setRetryData({
@@ -459,7 +487,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     if (isLoadingMore || !hasMore) return
     setIsLoadingMore(true)
     try {
-      const res = await fetch(`/api/ai-videos?offset=${serverVideoCount}&sort=${resultSort}`)
+      const res = await fetch(`/api/v1/ai-videos?offset=${serverVideoCount}&sort=${resultSort}`)
       if (!res.ok) throw new Error('Failed to load more')
       const data = await res.json()
       const newVideos = (data.videos ?? []) as AiVideoGeneration[]
@@ -486,7 +514,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     setIsLoadingMore(true)
 
     try {
-      const res = await fetch(`/api/ai-videos?offset=0&sort=${nextSort}`)
+      const res = await fetch(`/api/v1/ai-videos?offset=0&sort=${nextSort}`)
       if (!res.ok) throw new Error('Failed to sort videos')
       const data = await res.json()
       const sortedVideos = (data.videos ?? []) as AiVideoGeneration[]
@@ -515,7 +543,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
       onUpdateMetadata={handleUpdateMetadata}
       onCreate={() => { setIsCreateOpen(true); setTimeout(() => formRef.current?.focusPrompt(), 0) }}
       onPromoted={async (videoId) => {
-        const res = await fetch(`/api/ai-videos/${videoId}`)
+        const res = await fetch(`/api/v1/ai-videos/${videoId}`)
         if (!res.ok) return
         const row = await res.json() as AiVideoGeneration
         if (!row?.id) return
@@ -551,6 +579,9 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
 
     return (
       <div className="flex h-full min-h-0 flex-col">
+        <div className="max-h-[45%] shrink-0 overflow-y-auto">
+          <ProductHeroPanel />
+        </div>
         {creationMode === 'auto' ? (
           <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
             <AutoVideoGeneratorForm onGenerate={generate} onPromptChange={setAutoPrompt}
@@ -565,7 +596,14 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
               }} />
           </div>
         ) : (
-          <div className="min-h-0 flex-1">
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="px-6 pt-4">
+              <UgcAdPanel
+                soundSceneEnabled={soundSceneEnabled}
+                videos={videos}
+                onVideoStarted={adoptUgcVideo}
+              />
+            </div>
             <VideoGeneratorForm ref={formRef} onSubmit={data => generate({ mode: 'manual', body: data }, data)}
               isSubmitting={isSubmitting} isImportingReference={isImportingReference}
               prefillData={retryData ?? creationPrefill} availableSlots={availableSlots}

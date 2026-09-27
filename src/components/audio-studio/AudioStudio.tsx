@@ -7,6 +7,8 @@ import type { AudioSceneFeature } from '@/lib/ai/audio-scene-feature'
 import { parseAudioStudioMode, type AudioStudioMode, type PublicAudioScene } from '@/lib/ai/audio-scene-model'
 import { AudioModeSwitcher } from './AudioModeSwitcher'
 import { SoundSceneStudio } from './SoundSceneStudio'
+import { MusicStudio } from './MusicStudio'
+import type { PublicMusicGeneration } from '@/lib/ai/music-model'
 
 export interface SoundSceneStudioSlotProps {
   active: boolean
@@ -14,6 +16,15 @@ export interface SoundSceneStudioSlotProps {
   onModeChange(mode: AudioStudioMode): void
   feature: AudioSceneFeature
   initialGenerations: PublicAudioScene[]
+  availableModes?: readonly AudioStudioMode[]
+}
+
+export interface MusicStudioSlotProps {
+  active: boolean
+  mode: AudioStudioMode
+  onModeChange(mode: AudioStudioMode): void
+  availableModes: readonly AudioStudioMode[]
+  initialGenerations: PublicMusicGeneration[]
 }
 
 export interface AudioStudioProps {
@@ -21,12 +32,20 @@ export interface AudioStudioProps {
   voiceover: Omit<ComponentProps<typeof VoiceStudio>, 'active' | 'modeSwitcher'>
   soundScene: Pick<SoundSceneStudioSlotProps, 'initialGenerations'>
   SoundSceneComponent?: ComponentType<SoundSceneStudioSlotProps>
+  music?: { enabled: boolean; initialGenerations: PublicMusicGeneration[] }
+  MusicComponent?: ComponentType<MusicStudioSlotProps>
 }
 
-export function AudioStudio({ feature, voiceover, soundScene, SoundSceneComponent = SoundSceneStudio }: AudioStudioProps) {
+export function AudioStudio({ feature, voiceover, soundScene, SoundSceneComponent = SoundSceneStudio,
+  music, MusicComponent = MusicStudio }: AudioStudioProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const mode = parseAudioStudioMode(searchParams.get('mode'), feature.soundScene)
+  const musicEnabled = music?.enabled ?? false
+  const mode = parseAudioStudioMode(searchParams.get('mode'), feature.soundScene, musicEnabled)
+  const availableModes: AudioStudioMode[] = [
+    ...(feature.soundScene ? ['sound-scene' as const] : []), 'voiceover',
+    ...(musicEnabled ? ['music' as const] : []),
+  ]
   const selectMode = (next: AudioStudioMode) => {
     router.replace(`/dashboard/ai-audio?mode=${next}`, { scroll: false })
   }
@@ -35,14 +54,19 @@ export function AudioStudio({ feature, voiceover, soundScene, SoundSceneComponen
       {feature.soundScene && (
         <section hidden={mode !== 'sound-scene'} aria-hidden={mode !== 'sound-scene'}
           className={mode === 'sound-scene' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-          <SoundSceneComponent {...soundScene} feature={feature} active={mode === 'sound-scene'} mode={mode} onModeChange={selectMode} />
+          <SoundSceneComponent {...soundScene} feature={feature} active={mode === 'sound-scene'} mode={mode} onModeChange={selectMode} availableModes={availableModes} />
         </section>
       )}
       <section hidden={mode !== 'voiceover'} aria-hidden={mode !== 'voiceover'}
         className={mode === 'voiceover' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
         <VoiceStudio {...voiceover} active={mode === 'voiceover'}
-          modeSwitcher={feature.soundScene ? <AudioModeSwitcher mode={mode} onChange={selectMode} /> : undefined} />
+          modeSwitcher={availableModes.length > 1 ? <AudioModeSwitcher mode={mode} onChange={selectMode} availableModes={availableModes} /> : undefined} />
       </section>
+      {musicEnabled && <section hidden={mode !== 'music'} aria-hidden={mode !== 'music'}
+        className={mode === 'music' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+        <MusicComponent active={mode === 'music'} mode={mode} onModeChange={selectMode}
+          availableModes={availableModes} initialGenerations={music?.initialGenerations ?? []} />
+      </section>}
     </>
   )
 }

@@ -90,6 +90,13 @@ whether it earns one.
 
 ### D3 — Fires once per piece of work; later asks are ambiguity-gated
 
+> **Superseded 2026-09-27 (ENG-848).** The unconditional first ask is gone. In the chat replay on
+> GPT-6 Sol, the model obeyed it on 16 of 16 turns — including asking what angle to take on
+> a link it had not read yet (Sonnet 4.5 had mostly ignored the rule). Andre's rule now, in both the
+> system prompt and the `ask_operator` description: understand first (read the link, do the obvious
+> first step), act when the request is clear, ask at most once per piece and only when the answer
+> would materially change it. The tool, its limits and D4–D13 are unchanged.
+
 "Once per piece of work" = the first time in a task that the operator asks for something to be
 **made**. A follow-up "now do another one" is a new piece of work and earns its own ask.
 "Make it shorter" is not.

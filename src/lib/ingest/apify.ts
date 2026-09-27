@@ -227,6 +227,11 @@ export interface FetchedRun {
   /** The dataset id, read from APIFY — never from a webhook payload. */
   defaultDatasetId: string | null
   usageTotalUsd: number | null
+  /**
+   * ENG-843 — when the run reached its terminal status, ISO, or null while it is still going. The
+   * cost reconciler reads it: pay-per-event charges keep landing for a few seconds after this.
+   */
+  finishedAt?: string | null
 }
 
 /**
@@ -248,7 +253,14 @@ export async function fetchRun(externalRunId: string): Promise<FetchedRun | null
     // ENG-790 — the same reading the bounded runner uses: a pay-per-event total of 0 at settle is
     // summed from the charged events rather than recorded as free.
     usageTotalUsd: runCostUsd(run),
+    finishedAt: isoOrNull(run.finishedAt),
   }
+}
+
+function isoOrNull(value: Date | string | null | undefined): string | null {
+  if (!value) return null
+  const at = new Date(value)
+  return Number.isNaN(at.getTime()) ? null : at.toISOString()
 }
 
 /** The rows an actor produced. Untyped by the client — zod-parsed by the caller. */

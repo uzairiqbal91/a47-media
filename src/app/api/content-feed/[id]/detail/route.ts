@@ -19,6 +19,7 @@ import { actorCanRetract } from '@/lib/compliance/actor-can-retract'
 import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requirements-flag'
 import { isMissingWritingRuleColumn, type WritingRuleCheck } from '@/lib/content/writing-rule-flag'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
+import { webPhotoCreditLines } from '@/lib/content/photo-credits'
 import type { ArticleRequirementsCheckRecord } from '@/lib/content/article-requirements'
 import {
   describeArticleLengthViolation,
@@ -395,6 +396,10 @@ export async function GET(
     content: row.content ?? null,
     carouselCopy: row.carousel_copy ?? null,
     carouselQa,
+    // ENG-845 — the "Photo: outlet" lines the publish gate appends to the caption for the web-found
+    // photos on the carousel that ships. Same helper, same server-owned record, so the review panel
+    // and the publish composer show exactly what `applyCaptionSources` will add.
+    photoCredits: webPhotoCreditLines(row.carousel_copy),
     generatedImageUrls: (row.generated_image_urls as string[] | null) ?? [],
     renderVariants,
     seedreamImageEdits: seedreamImageEdits ?? [],

@@ -19,6 +19,9 @@ import {
   motionSecondsLimit,
   motionClipRefusal,
   klingPerSecond,
+  outputMustBeSilent,
+  KLING_VIDEO_REFERENCE_ENDPOINT,
+  jobEtaSeconds,
 } from '../models'
 
 const noInputs = { startUrl: null, endUrl: null, referenceUrls: [], referenceVideoUrls: [], referenceAudioUrls: [], sourceUrl: null, sourceTask: null }
@@ -340,5 +343,48 @@ describe('Kling prices after the discount (1 October 2026)', () => {
     expect(previewUsd(KLING_30_MOTION, defaultOptions(KLING_30_MOTION), inputs, { referenceVideos: 1, referenceVideoSeconds: 5 })).toBe(0.63)
     expect(previewUsd(KLING_30, defaultOptions(KLING_30), [])).toBe(0.63)
     vi.setSystemTime(new Date('2026-09-26T12:00:00Z'))
+  })
+})
+
+describe('a Kling video reference with Sound off (ENG-838)', () => {
+  it('is saved silent; with Sound on it keeps the clip’s own sound; nothing else is touched', () => {
+    const clip = [{ role: 'reference' as const, kind: 'video' as const }]
+    expect(outputMustBeSilent(KLING_30, { sound: 'off' }, clip)).toBe(true)
+    expect(outputMustBeSilent(KLING_30, { sound: 'on' }, clip)).toBe(false)
+    // Kling 3.0 without a clip already makes no sound with Sound off; nothing to strip.
+    expect(outputMustBeSilent(KLING_30, { sound: 'off' }, [{ role: 'reference', kind: 'image' }])).toBe(false)
+    expect(outputMustBeSilent(KLING_30, { sound: 'off' }, [{ role: 'start', kind: 'image' }])).toBe(false)
+    // Only models whose clip keeps its own sound.
+    expect(outputMustBeSilent(SEEDANCE_25, { generate_audio: false, sound: 'off' }, clip)).toBe(false)
+    expect(outputMustBeSilent(null, { sound: 'off' }, clip)).toBe(false)
+  })
+
+  it('still sends Kling no sound setting with a clip: the choice is applied when the video is saved', () => {
+    const clip = { startUrl: null, endUrl: null, referenceUrls: [], referenceVideoUrls: ['https://x/1.mp4'], referenceAudioUrls: [], sourceUrl: null, sourceTask: null }
+    const r = buildSubmission(KLING_30, 'the next shot', { ...defaultOptions(KLING_30), sound: 'off' }, clip)
+    expect(r.submission?.endpoint).toBe(KLING_VIDEO_REFERENCE_ENDPOINT)
+    expect(r.submission?.body).not.toHaveProperty('sound')
+  })
+})
+
+describe('jobEtaSeconds (ENG-838)', () => {
+  it('guesses from the clip when a clip sets the result’s length, measured history or not', () => {
+    const mc = defaultOptions(KLING_30_MOTION)
+    // Motion Control copies the motion video's length: a 20 s video is a 20 s result.
+    expect(jobEtaSeconds(KLING_30_MOTION, mc, { referenceVideoSeconds: 20 }, undefined)).toBe(300)
+    expect(jobEtaSeconds(KLING_30_MOTION, mc, { referenceVideoSeconds: 20 }, 413)).toBe(300)
+    // A Seedance edit keeps the video's own length.
+    const edit = { source: { task: 'edit' as const, seconds: 12, width: null, height: null } }
+    expect(jobEtaSeconds(SEEDANCE_25, defaultOptions(SEEDANCE_25), edit, 250)).toBe(204)
+  })
+
+  it('otherwise uses the measured average, then the Length setting', () => {
+    expect(jobEtaSeconds(KLING_30_MOTION, defaultOptions(KLING_30_MOTION), {}, undefined)).toBe(120)
+    expect(jobEtaSeconds(KLING_30, { ...defaultOptions(KLING_30), duration: 10 }, { referenceVideoSeconds: 8 }, undefined)).toBe(180)
+    expect(jobEtaSeconds(KLING_30, defaultOptions(KLING_30), {}, 95)).toBe(95)
+    const extend = { source: { task: 'extend' as const, seconds: 12, width: null, height: null } }
+    expect(jobEtaSeconds(SEEDANCE_25, { ...defaultOptions(SEEDANCE_25), duration: 5 }, extend, undefined)).toBe(120)
+    expect(jobEtaSeconds(GROK_IMAGINE_20, defaultOptions(GROK_IMAGINE_20), {}, undefined)).toBe(20)
+    expect(jobEtaSeconds(null, {}, {}, undefined)).toBe(90)
   })
 })

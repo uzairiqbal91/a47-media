@@ -1,13 +1,27 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
+import { IN_FLIGHT_RUN_STATUSES, RUN_STATUSES_WITHOUT_A_ROW_YET } from '@/lib/content/graphics-queue-status'
 
 /**
  * Shared `/active-runs` cadence (ENG-622 / ENG-625).
  * Generation is ~2 min — 15s is still ~8 polls while work is moving.
  */
 export const ACTIVE_RUNS_POLL_MS = 15_000
+/**
+ * ENG-848 — while a piece is actually being MADE (`generating`), ask every 5 s. A finishing run is
+ * what refetches the feed, so at 15 s the finished piece waited 7.5 s on average for nobody. Queued
+ * graphics (`awaiting_image` / `rendering`) drain on the render queue's minute-scale clock and keep
+ * the 15 s cadence, as does a hidden tab.
+ */
+export const ACTIVE_RUNS_FAST_POLL_MS = 5_000
+
+export function activeRunsPollDelayMs(runs: readonly ActiveRun[], tabHidden: boolean): number {
+  if (tabHidden) return ACTIVE_RUNS_POLL_MS
+  return runs.some((r) => RUN_STATUSES_WITHOUT_A_ROW_YET.has(r.status))
+    ? ACTIVE_RUNS_FAST_POLL_MS
+    : ACTIVE_RUNS_POLL_MS
+}
 
 /** First-load failures retry a few times, then wait for a wake instead of polling idle forever. */
 const IDLE_ERROR_RETRIES = 3
@@ -54,6 +68,7 @@ export function useActiveRunsPoller({
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const scheduledRef = useRef(false)
   const lastBusyRef = useRef(false)
+  const lastRunsRef = useRef<ActiveRun[]>([])
   const gotSnapshotRef = useRef(false)
   const idleErrorRetriesRef = useRef(0)
   const pollRef = useRef<() => Promise<void>>(async () => {})
@@ -73,7 +88,10 @@ export function useActiveRunsPoller({
       scheduledRef.current = false
       timerRef.current = undefined
       void pollRef.current()
-    }, ACTIVE_RUNS_POLL_MS)
+    }, activeRunsPollDelayMs(
+      lastRunsRef.current,
+      typeof document !== 'undefined' && document.visibilityState === 'hidden',
+    ))
   }, [])
 
   useEffect(() => {
@@ -89,6 +107,7 @@ export function useActiveRunsPoller({
         gotSnapshotRef.current = true
         idleErrorRetriesRef.current = 0
         lastBusyRef.current = isBusy(next)
+        lastRunsRef.current = next
         setRuns(next)
         if (lastBusyRef.current || keepAliveRef.current) schedule()
       } catch {
@@ -116,6 +135,7 @@ export function useActiveRunsPoller({
     cancelledRef.current = false
     gotSnapshotRef.current = false
     lastBusyRef.current = false
+    lastRunsRef.current = []
     idleErrorRetriesRef.current = 0
     setRuns(null)
     if (enabled) void pollRef.current()

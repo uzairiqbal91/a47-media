@@ -1,0 +1,376 @@
+import { describe, expect, it, vi } from 'vitest'
+import { createDataFromCatalogEntry, findCatalogEntry } from './power-studio-catalog'
+import {
+  bridgeSeedanceImageReferences,
+  ensureAiVideoReferenceImageUrl,
+  looksLikeAiVideoUploadUrl,
+  resolveVideoRunRequest,
+  runVideoGeneration,
+  videoRunErrorMessage,
+} from './power-studio-run-video'
+import type { PowerNodeData } from './power-studio-graph'
+
+function node(id: string, partial: Partial<PowerNodeData> & Pick<PowerNodeData, 'kind'>): {
+  id: string
+  data: PowerNodeData
+} {
+  return {
+    id,
+    data: {
+      label: id,
+      text: '',
+      status: 'idle',
+      previewUrl: null,
+      generationId: null,
+      modelId: null,
+      options: {},
+      mode: null,
+      catalogId: null,
+      referenceSlotCount: partial.kind === 'imageGen' || partial.kind === 'videoGen' ? 1 : 0,
+      durationSec: null,
+      ...partial,
+    },
+  }
+}
+
+describe('resolveVideoRunRequest', () => {
+  it('builds a Seedance T2V request from prompt + defaults', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'a cat walks'
+    const nodes = [node('v', data)]
+    const resolved = resolveVideoRunRequest('v', nodes, [])
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.model).toBe('seedance-2-5')
+    expect(resolved.request.prompt).toBe('a cat walks')
+    expect(resolved.request.draftPreview).toBe(true)
+    expect(resolved.request.options.quantity).toBe(1)
+    expect(resolved.request.options.resolution).toBeDefined()
+  })
+
+  it('marks Seedance 2.5 draftPreview when resolution is 480p', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'preview me'
+    expect(data.options.resolution).toBe('480p')
+    const resolved = resolveVideoRunRequest('v', [node('v', data)], [])
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.draftPreview).toBe(true)
+  })
+
+  it('does not draftPreview when Seedance 2.5 resolution is 720p', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'full run'
+    data.options = { ...data.options, resolution: '720p' }
+    const resolved = resolveVideoRunRequest('v', [node('v', data)], [])
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.draftPreview).toBeUndefined()
+    expect(resolved.request.options.resolution).toBe('720p')
+  })
+
+  it('attaches Seedance reference images from a Reference port', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'with ref'
+    const nodes = [
+      node('v', data),
+      node('img', { kind: 'uploadImage', previewUrl: 'https://cdn/ref.png', status: 'done' }),
+    ]
+    const edges = [{ id: 'e1', source: 'img', target: 'v', targetHandle: 'ref-1' }]
+    const resolved = resolveVideoRunRequest('v', nodes, edges)
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.options.references).toEqual([
+      {
+        type: 'image',
+        url: 'https://cdn/ref.png',
+        role: 'reference_image',
+        fileName: 'ref_1.jpg',
+      },
+    ])
+  })
+
+  it('attaches Seedance reference video from a Reference port', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'with clip'
+    const nodes = [
+      node('v', data),
+      node('vid', {
+        kind: 'uploadVideo',
+        previewUrl: 'https://cdn/clip.mp4',
+        status: 'done',
+        durationSec: 6,
+      }),
+    ]
+    const edges = [{ id: 'e1', source: 'vid', target: 'v', targetHandle: 'ref-1' }]
+    const resolved = resolveVideoRunRequest('v', nodes, edges)
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.options.references).toEqual([
+      {
+        type: 'video',
+        url: 'https://cdn/clip.mp4',
+        role: 'reference_video',
+        fileName: 'ref_video_1.mp4',
+        durationSec: 6,
+      },
+    ])
+  })
+
+  it('rejects Seedance reference video without a measured duration', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'with clip'
+    const nodes = [
+      node('v', data),
+      node('vid', { kind: 'uploadVideo', previewUrl: 'https://cdn/clip.mp4', status: 'done' }),
+    ]
+    const edges = [{ id: 'e1', source: 'vid', target: 'v', targetHandle: 'ref-1' }]
+    const resolved = resolveVideoRunRequest('v', nodes, edges)
+    expect(resolved.ok).toBe(false)
+    if (resolved.ok) return
+    expect(videoRunErrorMessage(resolved.error)).toMatch(/re-upload|length/i)
+  })
+
+  it('dedupes the same media when both legacy image and ref-N edges exist', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'with ref'
+    const nodes = [
+      node('v', data),
+      node('img', { kind: 'uploadImage', previewUrl: 'https://cdn/ref.png', status: 'done' }),
+    ]
+    const edges = [
+      { id: 'legacy', source: 'img', target: 'v', targetHandle: 'image' },
+      { id: 'ref', source: 'img', target: 'v', targetHandle: 'ref-1' },
+    ]
+    const resolved = resolveVideoRunRequest('v', nodes, edges)
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.options.references).toEqual([
+      {
+        type: 'image',
+        url: 'https://cdn/ref.png',
+        role: 'reference_image',
+        fileName: 'ref_1.jpg',
+      },
+    ])
+  })
+
+  it('requires a prompt for multimodal T2V', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    const resolved = resolveVideoRunRequest('v', [node('v', data)], [])
+    expect(resolved.ok).toBe(false)
+    if (resolved.ok) return
+    expect(videoRunErrorMessage(resolved.error)).toMatch(/prompt/i)
+  })
+})
+
+describe('Seedance image URL bridge (reuse upload-frame)', () => {
+  it('recognizes ai_videos upload URLs only', () => {
+    expect(
+      looksLikeAiVideoUploadUrl(
+        'https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/ref.jpg',
+      ),
+    ).toBe(true)
+    expect(
+      looksLikeAiVideoUploadUrl(
+        'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/user-1/ref.jpg',
+      ),
+    ).toBe(false)
+  })
+
+  it('copies ai-generated images through /api/ai-videos/upload-frame', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('ai-generated-images')) {
+        return {
+          ok: true,
+          blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }),
+        }
+      }
+      if (url === '/api/ai-videos/upload-frame') {
+        expect(init?.method).toBe('POST')
+        expect(init?.body).toBeInstanceOf(FormData)
+        return {
+          ok: true,
+          json: async () => ({
+            url: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/bridged.png',
+          }),
+        }
+      }
+      return { ok: false, json: async () => ({}) }
+    })
+
+    const result = await ensureAiVideoReferenceImageUrl({
+      url: 'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/user-1/sheet.png',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+    expect(result).toEqual({
+      ok: true,
+      url: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/bridged.png',
+    })
+  })
+
+  it('prefers sourceImageId import on upload-frame when generationId is present', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe('/api/ai-videos/upload-frame')
+      expect(init?.headers).toMatchObject({ 'Content-Type': 'application/json' })
+      expect(JSON.parse(String(init?.body))).toEqual({ sourceImageId: 'gen-1' })
+      return {
+        ok: true,
+        json: async () => ({
+          url: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/from-gen.png',
+        }),
+      }
+    })
+
+    const result = await ensureAiVideoReferenceImageUrl({
+      url: 'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/user-1/out.png',
+      generationId: 'gen-1',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.url).toContain('/ai_videos/')
+  })
+
+  it('rewrites Seedance request image refs in place', async () => {
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        url: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/ok.png',
+      }),
+    }))
+    const bridged = await bridgeSeedanceImageReferences(
+      {
+        prompt: 'go',
+        model: 'seedance-2-5',
+        options: {
+          references: [
+            {
+              type: 'image',
+              url: 'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/user-1/a.png',
+              role: 'reference_image',
+            },
+          ],
+        },
+        draftPreview: true,
+      },
+      [
+        {
+          url: 'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/user-1/a.png',
+          generationId: 'g1',
+        },
+      ],
+      fetchImpl as unknown as typeof fetch,
+    )
+    expect(bridged.ok).toBe(true)
+    if (!bridged.ok) return
+    expect(bridged.request.options.references).toEqual([
+      {
+        type: 'image',
+        url: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/ok.png',
+        role: 'reference_image',
+      },
+    ])
+  })
+})
+
+describe('runVideoGeneration', () => {
+  it('POSTs then polls until completed', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 202,
+        json: async () => ({ ids: ['vid-1'] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ status: 'processing' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ status: 'completed', video_url: 'https://cdn/out.mp4' }),
+      })
+
+    const sleep = vi.fn(async () => {})
+    const result = await runVideoGeneration(
+      {
+        prompt: 'go',
+        model: 'seedance-2-5',
+        options: { duration: 5, resolution: '720p', quantity: 1 },
+      },
+      { fetchImpl: fetchImpl as unknown as typeof fetch, sleep, intervalMs: 1, maxAttempts: 5 },
+    )
+
+    expect(result).toEqual({ ok: true, videoUrl: 'https://cdn/out.mp4', generationId: 'vid-1' })
+    expect(fetchImpl).toHaveBeenNthCalledWith(
+      1,
+      '/api/ai-videos',
+      expect.objectContaining({ method: 'POST' }),
+    )
+    const postBody = JSON.parse((fetchImpl.mock.calls[0][1] as { body: string }).body) as {
+      draftPreview?: boolean
+    }
+    expect(postBody.draftPreview).toBeUndefined()
+    expect(fetchImpl).toHaveBeenCalledWith('/api/ai-videos/vid-1')
+    expect(sleep).toHaveBeenCalled()
+  })
+
+  it('POSTs draftPreview for Seedance 2.5 preview runs', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ ids: ['vid-draft'] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ status: 'completed', video_url: 'https://cdn/draft.mp4' }),
+      })
+
+    await runVideoGeneration(
+      {
+        prompt: 'go',
+        model: 'seedance-2-5',
+        options: { duration: 5, resolution: '720p', quantity: 1 },
+        draftPreview: true,
+      },
+      { fetchImpl: fetchImpl as unknown as typeof fetch, sleep: async () => {}, intervalMs: 1 },
+    )
+
+    const body = JSON.parse((fetchImpl.mock.calls[0][1] as { body: string }).body) as {
+      draftPreview?: boolean
+    }
+    expect(body.draftPreview).toBe(true)
+  })
+
+  it('surfaces provider failure from poll', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ ids: ['vid-2'] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ status: 'failed', error_message: 'moderation' }),
+      })
+
+    const result = await runVideoGeneration(
+      { prompt: 'x', model: 'seedance-2-5', options: {} },
+      { fetchImpl: fetchImpl as unknown as typeof fetch, sleep: async () => {}, intervalMs: 1 },
+    )
+    expect(result).toEqual({ ok: false, message: 'moderation' })
+  })
+})

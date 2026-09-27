@@ -64,7 +64,7 @@ export async function uploadHappyHorseReferenceImage(file: File): Promise<string
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
     throw new Error('Image must be JPEG, PNG, or WebP')
   }
-  const signRes = await fetch('/api/ai-videos/upload-frame', {
+  const signRes = await fetch('/api/v1/ai-videos/upload-frame', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -541,7 +541,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       } else {
         const formData = new FormData()
         formData.append('file', file)
-        const res = await fetch('/api/ai-videos/upload-frame', { method: 'POST', body: formData })
+        const res = await fetch('/api/v1/ai-videos/upload-frame', { method: 'POST', body: formData })
         if (!res.ok) {
           if (res.status === 413) {
             toast.error(`Image too large (${(file.size / 1024 / 1024).toFixed(1)}MB). Maximum is 4MB. Resize or compress the image.`)
@@ -574,7 +574,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     // Retry transient 5xx (e.g. Supabase storage "503 Service Unavailable") with a
     // fresh signed URL each attempt (signed upload URLs are single-use).
     for (let attempt = 1; attempt <= 3; attempt++) {
-      const signRes = await fetch('/api/ai-videos/upload-video', {
+      const signRes = await fetch('/api/v1/ai-videos/upload-video', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fileName: file.name, fileSize: file.size, contentType: file.type }),
@@ -629,7 +629,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         }
         const formData = new FormData()
         formData.append('file', file)
-        const res = await fetch('/api/ai-videos/upload-frame', { method: 'POST', body: formData })
+        const res = await fetch('/api/v1/ai-videos/upload-frame', { method: 'POST', body: formData })
         if (!res.ok) {
           const { error: message } = await res.json().catch(() => ({ error: 'Upload failed' }))
           toast.error(message ?? 'Failed to upload image')
@@ -664,7 +664,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       try {
         const formData = new FormData()
         formData.append('file', file)
-        const res = await fetch('/api/ai-videos/upload-audio', { method: 'POST', body: formData })
+        const res = await fetch('/api/v1/ai-videos/upload-audio', { method: 'POST', body: formData })
         if (!res.ok) {
           const { error } = await res.json().catch(() => ({ error: 'Upload failed' }))
           toast.error(error ?? 'Failed to upload audio')
@@ -755,7 +755,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     if (editedSinceEnhance || originalPrompt === null) setOriginalPrompt(base)
     setIsEnhancing(true)
     try {
-      const res = await fetch('/api/ai-videos/enhance-prompt', {
+      const res = await fetch('/api/v1/ai-videos/enhance-prompt', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1013,7 +1013,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     try {
       const formData = new FormData()
       formData.append('file', file)
-      const res = await fetch('/api/ai-videos/upload-audio', { method: 'POST', body: formData })
+      const res = await fetch('/api/v1/ai-videos/upload-audio', { method: 'POST', body: formData })
       if (!res.ok) {
         const data = await res.json().catch(() => ({ error: 'Upload failed' }))
         toast.error(data.error || 'Failed to upload audio')

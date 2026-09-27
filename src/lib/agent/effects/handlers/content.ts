@@ -35,6 +35,7 @@ import {
   WIDEN_TOKEN_DAYS,
   clampWindowDays,
   effectiveResearchPosture,
+  operatorWindowLadderCeiling,
   resolveWindowDays,
   type WidenToken,
 } from '@/lib/ai/recency-window'
@@ -44,6 +45,7 @@ import {
   recordRecencyWidening,
   type RecencyWindowReport,
 } from '@/lib/agent/recency-window-fields'
+import { guardTurnWidenSearch, recordIgnoredWiden, recordResearchThinness } from '@/lib/agent/widen-guard'
 import {
   markTurnUrl,
   recordEffectiveWindow,
@@ -77,6 +79,8 @@ import {
   lengthOverrideFields,
   lengthOverrideFromReceipt,
 } from '@/lib/agent/length-override-notice'
+import { coverPictureFields } from '@/lib/agent/cover-picture-notice'
+import { articlePicturesRefusal } from '@/lib/content/article-pictures-state'
 import {
   carouselQaHasHardBlocker,
   carouselRequiresQaEvidence,
@@ -98,7 +102,7 @@ import {
   DEFAULT_GRAPHIC_ASPECT_RATIO,
   DEFAULT_CAROUSEL_RENDER_METHOD,
   carouselRenderMethodForPhotoPolicy,
-  isCarouselPhotoPolicy,
+  resolveCarouselPhotoAsk,
   isContentModality,
   isTextKind,
   presetSpecNameForMediaModality,
@@ -763,9 +767,16 @@ async function prepareInputFromArgs(
   const carouselStyleMismatchAcknowledged = args.acknowledge_style_count_mismatch === true
   // ENG-757 — a real-photos ask (carousel only) renders on the layered path, the one that places
   // the photo's own pixels; every other carousel keeps the AI whole-slide default.
-  const photoPolicy = modality === 'carousel' && isCarouselPhotoPolicy(args.photo_policy)
-    ? args.photo_policy
-    : undefined
+  // ENG-856 — "no illustrations" rides a photo-placing policy (real_photos when none was named);
+  // with illustrations_only it is refused as a contradiction.
+  const { photoPolicy, noIllustrations } = modality === 'carousel'
+    ? resolveCarouselPhotoAsk({
+        photoPolicy: args.photo_policy,
+        noIllustrations: args.no_illustrations,
+        description,
+        instructions,
+      })
+    : {}
   // ENG-757 B — photos the operator handed us to PLACE on the slides. Guard-checked against this
   // workspace now (a sibling workspace's path must never reach the run), refused loudly like a
   // rejected reference image, and stored as `{bucket}/{path}` for the renderer to re-check + sign.
@@ -855,6 +866,7 @@ async function prepareInputFromArgs(
       ...(endCard ? { endCard: true as const } : {}),
       ...(carouselRenderMethod ? { carouselRenderMethod } : {}),
       ...(photoPolicy ? { photoPolicy } : {}),
+      ...(noIllustrations ? { noIllustrations } : {}),
       ...(operatorPhotos ? { operatorPhotos } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
@@ -1406,7 +1418,9 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         .from('content_outputs')
         // ENG-267 — `client_workspaces(agent_config)` is deliberately NOT selected: its only reader
         // was the auto-approve threshold, which no longer exists. `carousel_copy` is ENG-197's.
-        .select('content, carousel_copy, review_status, runs(status, news(title), format_specs(spec_name))')
+        // ENG-859 — `hero_image` rides the main select: it is a long-standing column, not a
+        // hand-applied one, so it cannot trip the missing-column trap described above.
+        .select('content, carousel_copy, review_status, hero_image, runs(status, news(title), format_specs(spec_name))')
         .eq('id', input.contentOutputId)
         .eq('is_current', true)
         .single()
@@ -1531,6 +1545,9 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             // happened: the receipt recorded the override, the operator was told nothing, and the
             // smoke test caught it. This result has TWO producers which must emit the same shape.
             ...lengthOverrideFields(lengthOverrideFromReceipt(storedReceipt)),
+            // ENG-859 — the article is returned before its pictures exist; say so as a field. The
+            // SECOND producer of this shape (the first is `executeGenerateFullPipeline`).
+            ...coverPictureFields(outputRecord?.hero_image),
             ...(carouselStyleContract ? { carouselStyleContract } : {}),
             ...(qaSummary ? { carouselQa: qaSummary } : {}),
           },
@@ -1581,8 +1598,18 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       const detection = turnRecencyDetection(turnState.recency)
       const researchPosture = effectiveResearchPosture(detection, resolvedPosture)
       const requestedWindowDays = resolveWindowDays(detection, researchPosture)
+      // ENG-848 — the model only PROPOSES `widen_search`; the server decides from the turn's own
+      // record (did the operator ask for older coverage, did an earlier search come back thin). The
+      // same guard runs in the inline producer. Every ignored widen is recorded, so it can be counted.
+      const widenGuard = guardTurnWidenSearch(input.widenSearch, turnState.recency)
+      await recordIgnoredWiden(widenGuard, {
+        taskId: input.context.task.id,
+        workspaceId: input.context.workspaceId,
+        toolCallId: input.context.command.toolCallId,
+        timeWordsPresent: turnState.recency.timeWordsPresent,
+      })
       // R4 — the SAME clamp the inline producer uses: `max(server, widenToken)`.
-      const effectiveWindowDays = clampWindowDays(requestedWindowDays, input.widenSearch)
+      const effectiveWindowDays = clampWindowDays(requestedWindowDays, widenGuard.widen)
       const now = new Date()
       const result = await researchTopicToArticle({
         topic: input.topic,
@@ -1601,6 +1628,15 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           effectiveDays: effectiveWindowDays,
           timezone: turnState.recency.timezone,
           forcedNews: detection.timeWordsPresent,
+          // ENG-848 — a model widen allowed past the operator's own window must be SAID.
+          discloseLift: widenGuard.discloseLift,
+          // ENG-848 — the engine's own ladder stops at a month when the operator's words set the
+          // window (and did not ask for older coverage). Automation turns run this same handler.
+          ladderCeilingDays: operatorWindowLadderCeiling({
+            timeWordsPresent: detection.timeWordsPresent,
+            requestedDays: requestedWindowDays,
+            olderCoverageAsked: turnState.recency.olderCoverageAsked === true,
+          }),
           now,
         },
         // ENG-568 — the DURABLE twin of the inline producer's reader. Both must supply one, or a
@@ -1618,7 +1654,18 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         }),
         // ENG-792 — the same cache `read_social_post` fills; saved with `turnState` after this handler.
         threadCache: threadCacheFor(turnState.urls),
+        // ENG-843 — the durable twin of the inline producer's ledger sink for a pinned X thread.
+        costSink: {
+          service: input.client,
+          workspaceId: input.context.workspaceId,
+          actorUserId: input.context.actorUserId,
+        },
       })
+      // ENG-848 — a thin result is what lets a LATER call this turn widen. Saved with the turn state
+      // on both branches below.
+      recordResearchThinness(turnState.recency, result.ok
+        ? { ok: true, recency: result.article.recency, sourceQuality: result.article.source_quality }
+        : { ok: false, reason: result.reason })
       if (!result.ok) {
         // ENG-714 — only a failure ABOUT the link marks it refused (the inline rule). An outage or a
         // no-survivors verdict is not a fact about the operator's link and used to be recorded as
@@ -1763,10 +1810,13 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       if (input.action === 'approve') {
         const { data: output, error } = await input.client
           .from('content_outputs')
-          .select('carousel_copy')
+          .select('carousel_copy, hero_image')
           .eq('id', input.contentOutputId)
           .single()
         if (error) throw new Error(`Could not verify carousel QA before approval: ${error.message}`)
+        // ENG-859 — the same wait as the human review route: not while the pictures are coming.
+        const picturesWait = articlePicturesRefusal(output?.hero_image, 'approve')
+        if (picturesWait) throw new Error(picturesWait)
         const carouselCopy = output?.carousel_copy
         // Gated on the RENDERER, not on "has slides" — see `carouselRequiresQaEvidence`. The agent
         // must refuse on exactly the same population as the two HTTP gates, never a wider one.

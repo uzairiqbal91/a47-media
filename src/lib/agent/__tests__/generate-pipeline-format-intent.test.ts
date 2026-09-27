@@ -561,6 +561,25 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
     })
   })
 
+  it('ENG-856 — the inline producer carries "no illustrations" the same way, and refuses it beside illustrations_only', async () => {
+    await executeAgentTool(
+      'generate_full_pipeline',
+      { article_id: 'news-1', modality: 'carousel', format_description: 'A carousel on the merger', photo_policy: 'real_photos', no_illustrations: true },
+      WS, USER, makeClient(),
+    )
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+    expect(arg.formatIntent).toMatchObject({ carouselRenderMethod: 'html_css', photoPolicy: 'real_photos', noIllustrations: true })
+
+    const refused = await executeAgentTool(
+      'generate_full_pipeline',
+      { article_id: 'news-1', modality: 'carousel', format_description: 'Illustrations only', photo_policy: 'illustrations_only', no_illustrations: true },
+      WS, USER, makeClient(),
+    )
+    expect(refused).toMatchObject({ success: false })
+    expect(String((refused as { error?: unknown }).error)).toMatch(/contradict each other/)
+    expect(prepareRunMock).toHaveBeenCalledTimes(1)
+  })
+
   it('records the AI whole-slide renderer explicitly for an ordinary carousel request', async () => {
     await executeAgentTool(
       'generate_full_pipeline',

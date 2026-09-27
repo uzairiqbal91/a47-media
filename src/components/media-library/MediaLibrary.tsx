@@ -93,26 +93,38 @@ export function MediaLibrary() {
     setItems(previous => previous.map(candidate => candidate.key === item.key ? { ...candidate, title: body.metadata?.displayName ?? update.title ?? candidate.title, isFavorite: body.metadata?.isFavorite ?? update.isFavorite ?? candidate.isFavorite } : candidate))
   }
   const deleteItem = async (item: MediaLibraryItem) => {
-    const endpoint = item.audioSourceKind === 'sound-scene' ? '/api/audio-scenes' : `/api/ai-${item.type === 'voice' ? 'voice' : `${item.type}s`}`
+    const endpoint = item.audioSourceKind === 'music' ? '/api/v1/music' : item.audioSourceKind === 'sound-scene' ? '/api/audio-scenes' : `/api/v1/ai-${item.type === 'voice' ? 'voice' : `${item.type}s`}`
     const response = await fetch(`${endpoint}/${item.id}`, { method: 'DELETE' })
     if (!response.ok) { const body = await response.json().catch(() => ({})) as { error?: string }; throw new Error(body.error || 'Could not delete creation.') }
     setItems(previous => previous.filter(candidate => candidate.key !== item.key)); setOpenKey(null)
   }
   const cancelVideo = async (item: MediaLibraryItem) => {
-    const response = await fetch(`/api/ai-videos/${item.id}`, { method: 'DELETE' })
+    const response = await fetch(`/api/v1/ai-videos/${item.id}`, { method: 'DELETE' })
     if (!response.ok) { const body = await response.json().catch(() => ({})) as { error?: string }; throw new Error(body.error || 'Could not cancel generation.') }
     setItems(previous => previous.map(candidate => candidate.key === item.key ? { ...candidate, status: 'cancelled', mediaUrl: null } : candidate))
   }
   const createWith = (item: MediaLibraryItem, mode: MediaLibraryItem['type'] = item.type) => {
     if (mode === 'voice') {
+      if (item.audioSourceKind === 'music') {
+        saveCreationPrefill({ mode: 'music', brief: item.prompt ?? '', trackType: item.musicTrackType ?? 'background',
+          length: item.musicLength ?? 'clip', lyricMode: item.musicLyricMode ?? null,
+          providedLyrics: item.musicLyricMode === 'provided' ? item.musicLyrics ?? null : null })
+        router.push('/dashboard/ai-audio?mode=music')
+        return
+      }
       const scene = item.audioSourceKind === 'sound-scene'
       saveCreationPrefill(scene ? { mode: 'sound-scene', prompt: item.prompt ?? '' } : { mode: 'voice', script: item.prompt ?? '' })
       router.push(`/dashboard/ai-audio?mode=${scene ? 'sound-scene' : 'voiceover'}`)
     }
     else if (mode === 'video') {
-      saveCreationPrefill(item.type === 'image'
-        ? animateImageToVideoPrefill(item.id)
-        : { mode, prompt: item.prompt ?? '', model: item.model ?? undefined, negativePrompt: item.negativePrompt ?? undefined, options: item.videoOptions ?? undefined })
+      if (item.type === 'image') saveCreationPrefill(animateImageToVideoPrefill(item.id))
+      else saveCreationPrefill({
+        mode,
+        prompt: item.prompt ?? '',
+        model: item.model ?? undefined,
+        negativePrompt: item.negativePrompt ?? undefined,
+        options: item.videoOptions ?? undefined,
+      }, item.ownerId)
       router.push('/dashboard/ai-videos')
     } else { saveCreationPrefill({ mode, prompt: item.prompt ?? '', sourceImageId: item.id }); router.push('/dashboard/ai-images') }
   }

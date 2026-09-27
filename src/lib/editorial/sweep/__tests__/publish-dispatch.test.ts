@@ -246,6 +246,11 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
       kind: 'held',
       reason: HELD_REASONS.templateFallbackNeedsReview,
     })
+    // ENG-859 — pictures still being made is WAITING, never a dead piece.
+    expect(actionForRefusal('pictures_pending')).toMatchObject({
+      kind: 'held',
+      reason: HELD_REASONS.picturesPending,
+    })
   })
 
   it('records one publish run row per routine and closes it', async () => {

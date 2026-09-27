@@ -39,7 +39,11 @@ import { WORKSPACE_LOCKED_REFUSAL } from '@/lib/clients/onboarding-copy'
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
-const SIGNED_READ_TTL_SECONDS = 60
+/**
+ * One link serves the read-back below AND the sent message's tile (ENG-841): a tile with no link reads
+ * as "expired". An hour matches the image upload's preview and the history read's re-signing.
+ */
+const SIGNED_URL_TTL_SECONDS = 3600
 
 export async function POST(
   req: NextRequest,
@@ -75,7 +79,7 @@ export async function POST(
       if (error) console.error('[chat-video] could not remove a rejected upload:', error.message)
     }
 
-    const { data: signed, error: signError } = await storage.createSignedUrl(objectPath, SIGNED_READ_TTL_SECONDS)
+    const { data: signed, error: signError } = await storage.createSignedUrl(objectPath, SIGNED_URL_TTL_SECONDS)
     if (signError || !signed?.signedUrl) {
       // The object is not there: the browser's PUT never completed. Nothing to clean up.
       return NextResponse.json(
@@ -128,6 +132,7 @@ export async function POST(
       ok: true,
       // The normalized `{bucket}/{path}` the chat route, the manifest and `watch_video` all speak.
       path: `${TRANSIENT_VIDEO_BUCKET}/${objectPath}`,
+      signedUrl: signed.signedUrl,
       name,
       size: total,
       mime: sniffed.mime,

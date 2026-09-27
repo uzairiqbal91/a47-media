@@ -230,6 +230,67 @@ describe('ContentDetailPanel text branch (U1)', () => {
   })
 })
 
+describe('ContentDetailPanel article pictures (ENG-859)', () => {
+  const body = { content: { body: '## AirAsia adds routes\n\nBody copy.' } }
+
+  it('shows the article at once with "Cover picture coming", holds edit and download, then shows the cover when it lands', async () => {
+    vi.useFakeTimers()
+    let detailFetches = 0
+    global.fetch = vi.fn(async () => {
+      detailFetches += 1
+      const heroImage = detailFetches === 1
+        ? { status: 'generating' }
+        : { status: 'completed', image_url: 'https://example.com/hero.png', body_images: 'done' }
+      return new Response(JSON.stringify({ ...detailResponse(body), heroImage }), { status: 200 })
+    }) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+
+    // The words are readable straight away…
+    await vi.waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'AirAsia adds routes' })).toBeInTheDocument())
+    // …with the cover's state said out loud rather than a blank space.
+    expect(screen.getByText('Cover picture coming')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^edit$/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /waiting for pictures/i })).toBeDisabled()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+
+    await vi.waitFor(() => expect(screen.getByAltText('Test article')).toHaveAttribute('src', 'https://example.com/hero.png'))
+    expect(screen.queryByText('Cover picture coming')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^edit$/i })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /download \.docx/i })).toBeEnabled()
+  })
+
+  it('says when the pictures inside the article are still being added', async () => {
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({
+      ...detailResponse(body),
+      heroImage: { status: 'completed', image_url: 'https://example.com/hero.png', body_images: 'pending' },
+    }), { status: 200 })) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+
+    await waitFor(() => expect(screen.getByAltText('Test article')).toBeInTheDocument())
+    expect(screen.getByText(/Adding the pictures inside the article/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^edit$/i })).toBeDisabled()
+  })
+
+  it('shows a failed cover clearly instead of nothing, and does not hold the piece', async () => {
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({
+      ...detailResponse(body),
+      heroImage: { status: 'failed', error: 'every image model refused' },
+    }), { status: 200 })) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+
+    await waitFor(() => expect(screen.getByText('Cover picture failed')).toBeInTheDocument())
+    expect(screen.queryByText('every image model refused')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^edit$/i })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /download \.docx/i })).toBeEnabled()
+  })
+})
+
 describe('ContentDetailPanel carousel review', () => {
   it('downloads a hero image through the authorized endpoint using the server filename', async () => {
     const detail = {

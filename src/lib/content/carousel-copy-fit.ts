@@ -309,7 +309,16 @@ export interface PreparedCarouselCopy {
   reasons: CarouselCopyFitReason[]
   rewriteAttempts: number
   contract: CarouselGenerationCopyContract
+  /** ENG-848 — how the cover got its headline when the ordinary rewrites could not fit it. */
+  headlineFallback?: CarouselCoverHeadlineFallback
 }
+
+/**
+ * ENG-848 — the cover's headline after two refused rewrites: a fresh model headline (one more
+ * attempt, stricter), else the writer's own highlight phrase when it fits, else the first words
+ * inside the cap. Recorded on the slide (`copy_policy.headline_fallback`) so a reviewer can see it.
+ */
+export type CarouselCoverHeadlineFallback = 'fresh_rewrite' | 'highlight_phrase' | 'shortened'
 
 export interface CarouselCopyFitVerdict {
   status: 'pass' | 'rewrite'
@@ -323,6 +332,21 @@ const HARD_COPY_REASONS = new Set<CarouselCopyFitReason>([
   'headline_forbidden',
   'body_forbidden',
 ])
+
+/**
+ * ENG-846 — the reasons that may WITHHOLD a slide. A cover with its headline is never withheld for
+ * an empty body: it renders headline-only and ships for review (`rewrite_failed`, the reason still
+ * recorded). A deck without its first slide is the worse failure — Torchlight 10 lost its cover on
+ * two tries to a body slot no writer could fill (staging `c9e89ff3`, `0e2b418f`). Every other
+ * slide, and a cover with no headline, keep the rule as it was.
+ */
+export function carouselCopyBlockingReasons(
+  slide: Pick<CarouselRenderSlide, 'kind' | 'headline'>,
+  reasons: readonly CarouselCopyFitReason[],
+): CarouselCopyFitReason[] {
+  if (slide.kind !== 'cover' || carouselWordCount(slide.headline) === 0) return [...reasons]
+  return reasons.filter((reason) => reason !== 'body_required')
+}
 
 export function hasHardCarouselCopyFailure(
   reasons: readonly CarouselCopyFitReason[],
@@ -566,6 +590,24 @@ export function formatCarouselGenerationCopyContracts(
   ].join('\n')).join('\n')
 }
 
+/**
+ * ENG-848 — the cover headline rule, stated to the carousel writer with the cover's own word range.
+ *
+ * The range was already in the position contracts above it, but as one line of jargon
+ * ("2-4 words; …; headline_phrase"). GPT-6 Sol returned the article's title — a string of topic
+ * keywords, 8 words — as a 4-word cover (staging `6f694b76`). Empty when the cover has no headline.
+ */
+export function carouselCoverHeadlineRule(contract: Pick<CarouselGenerationCopyContract, 'headline'> | undefined): string {
+  if (!contract || contract.headline.presence === 'forbidden') return ''
+  const { minWords, maxWords } = contract.headline
+  return `- Slide 1's headline is the cover headline: ${minWords}-${maxWords} words, and ${maxWords} is a hard limit — count the words before you answer. It is a REAL HEADLINE that says what happened ("Rates held at record high"), never a list of topic keywords and never the article title copied over. Put a name's catalogue number (a star cluster's "IC 348", a flight's "MH370") on a later slide if it does not fit.`
+}
+
+/** ENG-848 — the cover's last rewrite: a new headline, not a trim of the one that failed twice. */
+function freshCoverHeadlineInstruction(minWords: number, maxWords: number): string {
+  return `LAST ATTEMPT FOR THIS COVER: do not trim the current headline — it may be a list of topic keywords, not a headline. Write a NEW cover headline of ${minWords}-${maxWords} words from the article summary that says what happened (a subject and what it did, e.g. "Rates held at record high"). Never a keyword list, never the article title copied. ${maxWords} words is a hard limit. A catalogue number inside a name ("IC 348") may be left out.`
+}
+
 function secondaryShapeInstruction(shape: CarouselSecondaryShape, maxLines: number): string {
   if (shape === 'rows') return `it is a block of ${Math.max(2, Math.min(6, maxLines))} SHORT LABEL ROWS ("Ruling: December 2025"), one row per line separated by newlines, each row under 7 words, no full sentences`
   if (shape === 'line') return 'it is ONE short line (a title or a subtitle under the picture), no newlines, not a sentence with a full stop'
@@ -648,7 +690,36 @@ export function normalizeCarouselCopyForSlots(
 // A figure is compared without the punctuation that follows it: staging da4b830a reported "2026"
 // dropped from a body that still read "June 2026." because the token carried its full stop.
 const numericTokens = (value: string | undefined): string[] =>
-  value?.match(/\d[\d,.%-]*/g)?.map((token) => token.toLocaleLowerCase().replace(/[.,\-]+$/u, '')) ?? []
+  stripDesignationNumbers(value)?.match(/\d[\d,.%-]*/g)?.map((token) => token.toLocaleLowerCase().replace(/[.,\-]+$/u, '')) ?? []
+
+/**
+ * ENG-848 — the number inside a NAME is not a figure. "IC 348" (a star cluster), "COVID-19",
+ * "MH370", "NGC 1300": the digits are part of what the thing is called, and no claim rests on them.
+ *
+ * The figure rule below refused every rewrite that dropped them. Staging `6f694b76` (26 Sept 2026):
+ * a 4-word cover over "NASA Webb telescope smallest brown dwarfs IC 348" — Haiku kept "IC 348" and
+ * ran to 5 words ("headline outside 2-4 words"), was told so, dropped it ("figure dropped: 348"), and
+ * the keyword string was painted as the cover. The Sonnet run of the same story had no digit in its
+ * headline and was rescued on the first try.
+ *
+ * Deliberately narrow: an ALL-CAPS token of 2–5 letters directly before a whole number, in text
+ * that is not itself set in capitals (where every word would look like an acronym). Currency codes
+ * are never a name — "RM 500", "USD 20", "SGD500" stay figures — and neither is a decimal ("PM 2.5")
+ * or a percentage. "Boeing 737" and "June 2026" are not all-caps and stay figures, as before.
+ */
+const CURRENCY_CODES = new Set([
+  'RM', 'MYR', 'US', 'USD', 'EUR', 'GBP', 'SGD', 'IDR', 'RP', 'INR', 'RS', 'AED', 'SAR', 'QAR', 'KWD',
+  'BHD', 'OMR', 'EGP', 'JPY', 'CNY', 'RMB', 'HKD', 'TWD', 'AUD', 'NZD', 'CAD', 'CHF', 'KRW', 'THB',
+  'PHP', 'VND', 'PKR', 'BDT', 'NGN', 'KES', 'KSH', 'SH', 'ZAR', 'BRL', 'MXN', 'TRY', 'SEK', 'NOK',
+  'DKK', 'PLN', 'BND',
+])
+const DESIGNATION_NUMBER = /\b([A-Z]{2,5})([\s-]?)(\d+)\b(?![.,]\d|\s?%)/g
+
+function stripDesignationNumbers(value: string | undefined): string | undefined {
+  if (!value || !/[a-z]/.test(value)) return value
+  return value.replace(DESIGNATION_NUMBER, (match, letters: string) =>
+    CURRENCY_CODES.has(letters) ? match : letters)
+}
 
 function respectsSlotWordBudget(
   value: string,
@@ -694,7 +765,7 @@ export function evaluateCarouselCopyContract(
       !isCompleteCarouselProse(slide.body)
     ) reasons.push('body_incomplete')
   }
-  if (siblingHeadlines.some((headline) => headlineSimilarity(slide.headline, headline) >= 0.72)) {
+  if (duplicatesAnEarlierHeadline(slide.headline, siblingHeadlines)) {
     reasons.push('duplicate_headline')
   }
 
@@ -718,6 +789,11 @@ export function headlineSimilarity(left: string, right: string): number {
   const intersection = [...leftTokens].filter((token) => rightTokens.has(token)).length
   const union = new Set([...leftTokens, ...rightTokens]).size
   return union > 0 ? intersection / union : 0
+}
+
+/** The `duplicate_headline` rule: a headline too close (≥ 0.72 word overlap) to any sibling's. */
+export function duplicatesAnEarlierHeadline(headline: string, siblingHeadlines: string[]): boolean {
+  return siblingHeadlines.some((sibling) => headlineSimilarity(headline, sibling) >= 0.72)
 }
 
 export function evaluateCarouselCopyFit(
@@ -798,6 +874,20 @@ export async function rewriteCarouselCopyToFit(params: {
    * to twice per slide, and again at generation — a document here is a cost multiplier.
    */
   brandVoiceBrief?: string | null
+  /**
+   * ENG-848 (A5) — why the previous rewrite of THIS slide was refused. Without it a refused first
+   * attempt was followed by a byte-identical second prompt (152 of 379 production copy-fit calls in
+   * the 7 days to 26 Sept 2026 had the previous call's exact prompt size), a re-roll at temperature
+   * 0.2 that usually met the same refusal. Stated, the second attempt is a correction.
+   */
+  previousRefusal?: string | null
+  /** ENG-848 (A5) — told the named reason whenever this rewrite is refused, so a retry can state it. */
+  onRefusal?: (reason: string) => void
+  /**
+   * ENG-848 — the cover's last try, after the ordinary rewrites failed: write a NEW headline from the
+   * article rather than trim the current one (which may be a list of topic keywords). Same checks.
+   */
+  freshCoverHeadline?: boolean
 }): Promise<(Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase'> & { droppedFigures?: string[] }) | null> {
   if (!process.env.OPENROUTER_API_KEY) return null
   const voiceBrief = params.brandVoiceBrief?.trim() || null
@@ -852,7 +942,11 @@ ${isQuotationHeadline(params.slide.headline)
 ${headlineSlot.colorSemantics?.emphasisColor
   ? `- detected colour pattern: base ${headlineSlot.colorSemantics.baseColor}, emphasis ${headlineSlot.colorSemantics.emphasisColor}, mode ${headlineSlot.colorSemantics.emphasisMode}`
   : '- no detected semantic emphasis colour; keep highlightPhrase meaningful for the brand accent fallback'}
-
+${params.previousRefusal
+  ? `\nYour previous rewrite of this slide was rejected because: ${params.previousRefusal}. Fix exactly that while keeping every rule above.\n`
+  : ''}${params.freshCoverHeadline
+  ? `\n${freshCoverHeadlineInstruction(headlineSlot.minWords, headlineSlot.maxWords)}\n`
+  : ''}
 Return:
 {"headline":"...","body":"...","highlightPhrase":"..."}`
 
@@ -872,6 +966,7 @@ Return:
     // broken" and "the rule cannot be met" were indistinguishable.
     const refuse = (reason: string): null => {
       console.warn(`[html-carousel] copy-fit rewrite refused for slide ${params.slide.position}: ${reason}`)
+      params.onRefusal?.(reason)
       return null
     }
     if (!parsed.success) return refuse('invalid JSON')
@@ -927,6 +1022,40 @@ Return:
     console.warn(`[html-carousel] copy-fit rewrite failed for slide ${params.slide.position}:`, error)
     return null
   }
+}
+
+/** ENG-848 (A5) — what one slide's rewrite loop remembers between attempts. */
+export interface CopyFitRefusalMemory {
+  previousRefusal: string | null
+}
+
+/**
+ * ENG-848 (A5) — one rewrite attempt that states why the previous one was refused, and remembers
+ * why this one was. Shared by both copy-fit loops (the deck pass, `fitCarouselSlideCopy`, and the
+ * render-time loop in `renderHtmlCarouselForRun`) so neither ever re-sends a refused prompt as-is.
+ * An accepted answer that changed nothing would re-measure the same failure, so it is remembered as
+ * a refusal too. Nothing else about the attempt changes: same prompt otherwise, same model, same cap.
+ */
+export async function rewriteCarouselCopyRemembering(
+  memory: CopyFitRefusalMemory,
+  params: Omit<Parameters<typeof rewriteCarouselCopyToFit>[0], 'previousRefusal' | 'onRefusal'>,
+): ReturnType<typeof rewriteCarouselCopyToFit> {
+  let refusal: string | null = null
+  const rewritten = await rewriteCarouselCopyToFit({
+    ...params,
+    previousRefusal: memory.previousRefusal,
+    onRefusal: (reason) => { refusal = reason },
+  })
+  memory.previousRefusal = refusal
+  if (
+    rewritten &&
+    rewritten.headline === params.slide.headline &&
+    rewritten.body === params.slide.body &&
+    (rewritten.highlightPhrase ?? undefined) === (params.slide.highlightPhrase ?? undefined)
+  ) {
+    memory.previousRefusal = `it returned the copy unchanged, which still fails: ${params.reasons.join(', ')}`
+  }
+  return rewritten
 }
 
 /**
@@ -1130,10 +1259,13 @@ export async function prepareCarouselCopyForSlots(params: {
   )
   let rewriteAttempts = 0
   const maxRewriteAttempts = params.maxRewriteAttempts ?? 2
+  // ENG-848 (A5) — the reason the last attempt was refused, stated to the next one so the second
+  // attempt is never the first prompt sent again.
+  const refusalMemory: CopyFitRefusalMemory = { previousRefusal: null }
 
   while (verdict.status === 'rewrite' && rewriteAttempts < maxRewriteAttempts) {
     rewriteAttempts++
-    const rewritten = await rewriteCarouselCopyToFit({
+    const rewritten = await rewriteCarouselCopyRemembering(refusalMemory, {
       slide,
       metric: {
         headlineLines: contract.headline.targetLines,
@@ -1156,6 +1288,44 @@ export async function prepareCarouselCopyForSlots(params: {
     )
   }
 
+  // ENG-848 — the cover never ships the headline two rewrites could not fit. Staging `6f694b76`:
+  // "NASA Webb telescope smallest brown dwarfs IC 348" (the article's keyword title) against a
+  // 4-word cover was recorded `blocked` and painted anyway — the painted renderer reads no copy
+  // status. Here the cover gets a headline inside its cap before any renderer sees it.
+  let headlineFallback: CarouselCoverHeadlineFallback | undefined
+  const coverHeadlineUnfit = contract.kind === 'cover'
+    && contract.headline.presence !== 'forbidden'
+    && !isQuotationHeadline(slide.headline)
+    && verdict.reasons.some((reason) => reason === 'headline_overfilled' || reason === 'headline_underfilled')
+  if (verdict.status === 'rewrite' && rewriteAttempts > 0 && coverHeadlineUnfit) {
+    const siblingHeadlines = params.siblingSlides.map((sibling) => sibling.headline)
+    const fresh = await rewriteCarouselCopyRemembering(refusalMemory, {
+      slide,
+      metric: { headlineLines: contract.headline.targetLines, bodyLines: contract.body.targetLines, fitScale: 1 },
+      profile: params.profile,
+      articleTitle: params.articleTitle,
+      articleSummary: params.articleSummary,
+      reasons: verdict.reasons,
+      siblingSlides: params.siblingSlides,
+      brandVoiceBrief: params.brandVoiceBrief ?? null,
+      freshCoverHeadline: true,
+    })
+    const freshVerdict = fresh
+      ? evaluateCarouselCopyContract({ ...slide, ...fresh }, params.profile, siblingHeadlines)
+      : null
+    if (fresh && freshVerdict && !freshVerdict.reasons.some(isHeadlineFitReason)) {
+      slide = { ...slide, ...fresh }
+      verdict = freshVerdict
+      headlineFallback = 'fresh_rewrite'
+    } else {
+      const deterministic = deterministicCoverHeadline(slide, source.highlightPhrase, contract.headline)
+      slide = { ...slide, headline: deterministic.headline, highlightPhrase: deterministic.highlightPhrase }
+      verdict = evaluateCarouselCopyContract(slide, params.profile, siblingHeadlines)
+      headlineFallback = deterministic.fallback
+    }
+    console.warn(`[carousel-copy-fit] cover headline did not fit after ${rewriteAttempts} rewrite(s); fallback=${headlineFallback}`)
+  }
+
   return {
     source,
     fitted: {
@@ -1168,5 +1338,103 @@ export async function prepareCarouselCopyForSlots(params: {
     reasons: verdict.reasons,
     rewriteAttempts,
     contract,
+    ...(headlineFallback ? { headlineFallback } : {}),
   }
+}
+
+const isHeadlineFitReason = (reason: CarouselCopyFitReason): boolean =>
+  reason === 'headline_overfilled' || reason === 'headline_underfilled' || reason === 'headline_required'
+  || reason === 'duplicate_headline'
+
+/**
+ * ENG-848 — the cover's headline when no model could fit it. The writer's highlight phrase first: it
+ * is the writer's own choice of the story's key entity or outcome ("smallest brown dwarfs"), a
+ * verbatim part of what it wrote, and it already sits inside most cover caps. Else the first words
+ * inside the cap (ENG-760's shortener) — never the over-cap original.
+ */
+function deterministicCoverHeadline(
+  slide: Pick<CarouselRenderSlide, 'headline' | 'highlightPhrase'>,
+  writerHighlight: string | undefined,
+  slot: Pick<CarouselTextSlotContract, 'minWords' | 'maxWords'>,
+): { headline: string; highlightPhrase: string | undefined; fallback: CarouselCoverHeadlineFallback } {
+  const highlight = writerHighlight?.trim().replace(/[,;:—–-]+$/u, '') ?? ''
+  const highlightWords = carouselWordCount(highlight)
+  if (highlightWords >= Math.max(2, slot.minWords) && highlightWords <= slot.maxWords) {
+    return { headline: highlight, highlightPhrase: undefined, fallback: 'highlight_phrase' }
+  }
+  const headline = firstClauseWithin(slide.headline, slot.maxWords)
+  const highlightPhrase = slide.highlightPhrase && headline.toLocaleLowerCase().includes(slide.highlightPhrase.toLocaleLowerCase())
+    ? slide.highlightPhrase
+    : undefined
+  return { headline, highlightPhrase, fallback: 'shortened' }
+}
+
+/**
+ * ENG-848 (A5) — fit a whole deck's copy with every slide AT ONCE.
+ *
+ * The pipeline used to fit slide N only after slides 1..N-1 had finished, solely so slide N could be
+ * compared with their FITTED headlines — up to two Haiku calls per slide, one after another (about
+ * 10 s on a 5-slide deck). One deck is at most 20 slides, so the deck is the concurrency bound.
+ *
+ * Each slide is now compared with the EARLIER slides' PRE-FIT copy — the same one-directional rule as
+ * before (slide 1 is never checked against slide 3). Pre-fit and fitted headlines differ only where an
+ * earlier slide was rewritten, so the one case the old order caught and this one cannot — a rewrite
+ * that lands on a later slide's headline — is checked afterwards against the fitted deck, and only
+ * that slide is refitted, exactly as the old sequential loop would have fitted it. Every rule, budget
+ * and outcome of {@link prepareCarouselCopyForSlots} is unchanged.
+ */
+export async function prepareCarouselDeckCopy(params: {
+  sources: Array<Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase' | 'secondaryBody'>>
+  profile: CarouselStyleProfile
+  articleTitle: string
+  articleSummary: string
+  brandVoiceBrief?: string | null
+  endCard?: boolean
+  /** For the log line only. */
+  runId?: string
+}): Promise<PreparedCarouselCopy[]> {
+  const totalSlides = params.sources.length
+  const contracts = compileCarouselGenerationCopyContracts(params.profile, totalSlides, {
+    endCard: params.endCard,
+  })
+  const fit = (
+    index: number,
+    siblingSlides: Array<Pick<CarouselRenderSlide, 'position' | 'kind' | 'headline' | 'body'>>,
+  ) =>
+    prepareCarouselCopyForSlots({
+      source: params.sources[index],
+      position: index + 1,
+      totalSlides,
+      endCard: params.endCard,
+      profile: params.profile,
+      articleTitle: params.articleTitle,
+      articleSummary: params.articleSummary,
+      siblingSlides,
+      brandVoiceBrief: params.brandVoiceBrief ?? null,
+    })
+
+  const preFit = params.sources.map((source, index) => ({
+    position: index + 1,
+    kind: contracts[index].kind,
+    headline: source.headline.trim(),
+    body: source.body?.trim() ?? '',
+  }))
+  const prepared = await Promise.all(params.sources.map((_, index) => fit(index, preFit.slice(0, index))))
+
+  for (let index = 1; index < totalSlides; index++) {
+    const earlierFitted = prepared.slice(0, index).map((earlier, earlierIndex) => ({
+      position: earlierIndex + 1,
+      kind: earlier.contract.kind,
+      headline: earlier.fitted.headline,
+      body: earlier.fitted.body,
+    }))
+    if (!duplicatesAnEarlierHeadline(prepared[index].fitted.headline, earlierFitted.map((slide) => slide.headline))) {
+      continue
+    }
+    console.warn(
+      `[carousel-copy-fit] run=${params.runId ?? 'unknown'} slide ${index + 1} collides with an earlier slide's fitted headline — refitting it against the fitted deck`,
+    )
+    prepared[index] = await fit(index, earlierFitted)
+  }
+  return prepared
 }

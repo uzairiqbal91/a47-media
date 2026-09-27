@@ -56,6 +56,14 @@ interface ContentFeedProps {
 // Image-status poll shares the in-flight cadence. `/active-runs` lives in `useActiveRunsPoller`.
 const ACTIVE_RUN_POLL_MS = ACTIVE_RUNS_POLL_MS
 /**
+ * ENG-848 — while the server says a watched card is RENDERING, ask every 3 s. The finished deck is
+ * already in the database the moment its render completes; at 15 s it sat there for 7.5 s on
+ * average before the card showed it. Only confirmed live work gets the fast cadence — an unknown
+ * state keeps 15 s (and its poll budget), and a hidden tab drops back to 15 s too. One request at a
+ * time either way: the next tick is scheduled only after the answer arrives.
+ */
+export const RENDERING_IMAGE_STATUS_POLL_MS = 3_000
+/**
  * The budget for a carousel whose render state we do not KNOW — ENG-475.
  *
  * ENG-429 bounded this with a ten-minute age window that also gated admission, so a row older than
@@ -953,7 +961,12 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       // finding 9).
       const live = charged
       if (cancelled || live.length === 0) return
-      for (const id of live) attempts.set(id, (attempts.get(id) ?? 0) + 1)
+      // Only a guess is charged (ENG-475): a row the server calls `rendering` polls unbudgeted, so
+      // counting its faster ticks (ENG-848) would only pre-spend a budget it may never need.
+      for (const id of live) {
+        if (renderStatesRef.current.get(id)?.state === 'rendering') continue
+        attempts.set(id, (attempts.get(id) ?? 0) + 1)
+      }
       // Tell the operator when we stop guessing — not when a live `rendering` answer keeps us going.
       for (const id of live) {
         if (renderStatesRef.current.get(id)?.state === 'rendering') continue
@@ -1013,7 +1026,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
            */
           if (!ready) {
             reportFailure('200 without a `ready` body', true)
-            if (!cancelled) timer = setTimeout(tick, ACTIVE_RUN_POLL_MS)
+            if (!cancelled) timer = setTimeout(tick, nextDelay())
             return
           }
           // RE-ARMED only once an answer has actually PARSED, so the latch silences a repeating
@@ -1146,7 +1159,12 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
       }
       // Self-rescheduling AFTER the response: a fixed interval stacks requests and lets a slow one
       // supersede a newer one on arrival.
-      if (!cancelled) timer = setTimeout(tick, ACTIVE_RUN_POLL_MS)
+      if (!cancelled) timer = setTimeout(tick, nextDelay())
+    }
+    const nextDelay = () => {
+      const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
+      const rendering = watched.some((entry) => renderStatesRef.current.get(entry.id)?.state === 'rendering')
+      return !hidden && rendering ? RENDERING_IMAGE_STATUS_POLL_MS : ACTIVE_RUN_POLL_MS
     }
 
     timer = setTimeout(tick, ACTIVE_RUN_POLL_MS)

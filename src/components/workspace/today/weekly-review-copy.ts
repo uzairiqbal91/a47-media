@@ -237,6 +237,7 @@ export const HELD_REASON_PHRASES: Record<string, string> = {
     'more than one Instagram account is connected and we will not guess which one you meant',
   // ENG-615 — a slide fell back to the brand template, so the mixed-look carousel waited for a look.
   template_fallback_needs_review: 'the image tool would not draw one slide, so we used your template and held it for a look',
+  pictures_pending: 'its pictures were still being made when its time came',
 }
 
 export function heldReasonPhrase(reason: string): string {

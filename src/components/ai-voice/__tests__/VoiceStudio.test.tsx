@@ -158,7 +158,7 @@ describe('VoiceStudio', () => {
     fireEvent.change(scriptBox(), { target: { value: text } })
     expect(screen.getByTestId('credit-cost')).toHaveTextContent('2 credits')
     await userEvent.click(generateButton())
-    expect(fetch).toHaveBeenCalledWith('/api/ai-voice', expect.objectContaining({ method: 'POST' }))
+    expect(fetch).toHaveBeenCalledWith('/api/v1/ai-voice', expect.objectContaining({ method: 'POST' }))
     expect(JSON.parse(lastGenerationRequest()?.body as string)).toEqual({
       generationId: expect.any(String), text,
       voice: { type: 'stock', model: ILMU_TTS_MODEL, voiceId: 'voice_1' },
@@ -479,6 +479,64 @@ describe('VoiceStudio', () => {
       'This should appear before synthesis finishes.',
     )
     expect(screen.getByRole('status', { name: 'Generating voiceover' })).toHaveTextContent(/generating/i)
+  })
+
+  it('accepts three different voiceovers while earlier requests run and blocks a fourth', async () => {
+    const requests: Array<{ text: string; resolve: (value: unknown) => void }> = []
+    ;(fetch as ReturnType<typeof vi.fn>).mockImplementation((_url: string, init: RequestInit) =>
+      new Promise(resolve => requests.push({ text: JSON.parse(init.body as string).text, resolve })))
+    setup()
+
+    for (const script of ['First script.', 'Second script.', 'Third script.']) {
+      fireEvent.change(scriptBox(), { target: { value: script } })
+      fireEvent.click(generateButton())
+    }
+
+    expect(requests.map(request => request.text)).toEqual(['First script.', 'Second script.', 'Third script.'])
+    expect(screen.getAllByRole('status', { name: 'Generating voiceover' })).toHaveLength(3)
+    fireEvent.change(scriptBox(), { target: { value: 'Fourth script.' } })
+    expect(generateButton()).toBeDisabled()
+
+    requests[0].resolve({ ok: false, status: 502, json: async () => ({ error: 'Generation failed.' }) })
+    await waitFor(() => expect(generateButton()).toBeEnabled())
+    fireEvent.click(generateButton())
+    expect(requests.map(request => request.text)).toContain('Fourth script.')
+  })
+
+  it('preserves a newer draft when an earlier voiceover completes', async () => {
+    let finishFirst: (value: unknown) => void = () => {}
+    ;(fetch as ReturnType<typeof vi.fn>).mockImplementation(() => new Promise(resolve => { finishFirst = resolve }))
+    setup()
+    fireEvent.change(scriptBox(), { target: { value: 'First script.' } })
+    fireEvent.click(generateButton())
+    fireEvent.change(scriptBox(), { target: { value: 'New draft.' } })
+    finishFirst({ ok: true, status: 200, json: async () => ({
+      generation: { id: 'voice-1', status: 'completed', input_text: 'First script.', voice_id: 'voice_1', voice_label: 'Female 1', credits_charged: 1, created_at: new Date().toISOString() },
+      audioUrl: null,
+    }) })
+    await waitFor(() => expect(screen.getByText('First script.')).toBeInTheDocument())
+    expect(scriptBox()).toHaveValue('New draft.')
+  })
+
+  it('reopens a slot when polling finds a voiceover completed in another tab', async () => {
+    const pending: AiVoiceGeneration[] = [1, 2, 3].map(index => ({
+      id: `voice-${index}`, model: ILMU_TTS_MODEL, voice_id: 'voice_1', voice_label: 'Female 1',
+      input_text: `Script ${index}`, word_count: 2, char_count: 8, credits_charged: 1,
+      credits_refunded: false, status: 'processing', audio_format: null, duration_sec: null,
+      error_code: null, error_message: null, created_at: new Date().toISOString(),
+      completed_at: null, audioUrl: null,
+    }))
+    ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, json: async () => ({
+      generations: [{ ...pending[0], status: 'completed', audioUrl: 'https://signed.example/voice.mp3' }, ...pending.slice(1)],
+    }) })
+    vi.useFakeTimers()
+    try {
+      setup(pending)
+      fireEvent.change(scriptBox(), { target: { value: 'Next script.' } })
+      expect(generateButton()).toBeDisabled()
+      await act(() => vi.advanceTimersByTimeAsync(5000))
+      expect(generateButton()).toBeEnabled()
+    } finally { vi.useRealTimers() }
   })
 
   it('a successful generation lands at the top of the library', async () => {

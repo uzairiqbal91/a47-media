@@ -53,6 +53,26 @@ describe('higgsfield client', () => {
     expect(isAmbiguousSubmitFailure(err)).toBe(true)
   })
 
+  it.each([503, 423])('reads a %s as Higgsfield’s documented "model unavailable" refusal, not a job that may be running (ENG-836)', async (status) => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'Model is disabled' }), { status }))
+    const { submitGeneration, isAmbiguousSubmitFailure } = await import('../higgsfield-client')
+    const err = await submitGeneration('x/y', { prompt: 'hi' }).catch((e: unknown) => e)
+    expect(err).toMatchObject({ kind: 'unavailable', status })
+    expect(isAmbiguousSubmitFailure(err)).toBe(false)
+  })
+
+  it.each([
+    ['a proxy’s HTML page', '<html><body>503 Service Temporarily Unavailable</body></html>'],
+    ['plain text', 'upstream connect error or disconnect/reset before headers'],
+    ['JSON that does not name the model', JSON.stringify({ detail: 'Service unavailable' })],
+  ])('keeps any other 503 ambiguous (%s): a proxy may answer it after the job was queued', async (_label, body) => {
+    fetchMock.mockResolvedValueOnce(new Response(body, { status: 503 }))
+    const { submitGeneration, isAmbiguousSubmitFailure } = await import('../higgsfield-client')
+    const err = await submitGeneration('x/y', { prompt: 'hi' }).catch((e: unknown) => e)
+    expect(err).toMatchObject({ kind: 'server', status: 503 })
+    expect(isAmbiguousSubmitFailure(err)).toBe(true)
+  })
+
   it('calls a failure before any byte was sent safe to retry', async () => {
     fetchMock.mockRejectedValueOnce(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } }))
     const { submitGeneration, isAmbiguousSubmitFailure } = await import('../higgsfield-client')

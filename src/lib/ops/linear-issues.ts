@@ -137,12 +137,23 @@ async function resolveTeamId(): Promise<LinearResult<string>> {
 export async function fileLinearIssue(input: {
   title: string
   description: string
+  /** Optional. Watchdog leaves this unset (unassigned ENG ticket). Wallet pings assign Ken. */
+  assigneeId?: string
+  /** Optional. Wallet pings subscribe Ken + Andre + Haris so Linear notifies those accounts. */
+  subscriberIds?: string[]
 }): Promise<LinearResult<FiledLinearIssue>> {
   // Before `resolveTeamId`, so a refused environment makes no Linear request at all.
   const refusal = linearWriteRefusal()
   if (refusal) return { ok: false, error: `refused: ${refusal}` }
   const team = await resolveTeamId()
   if (!team.ok) return team
+  const createInput: Record<string, unknown> = {
+    title: input.title,
+    description: input.description,
+    teamId: team.data,
+  }
+  if (input.assigneeId) createInput.assigneeId = input.assigneeId
+  if (input.subscriberIds?.length) createInput.subscriberIds = input.subscriberIds
   const result = await linearRequest<{
     issueCreate: { success: boolean; issue: FiledLinearIssue | null }
   }>(
@@ -152,7 +163,7 @@ export async function fileLinearIssue(input: {
          issue { id identifier url }
        }
      }`,
-    { input: { title: input.title, description: input.description, teamId: team.data } },
+    { input: createInput },
   )
   if (!result.ok) return result
   const { success, issue } = result.data.issueCreate
@@ -160,6 +171,31 @@ export async function fileLinearIssue(input: {
   // how a stored issue id ends up pointing at nothing, which then suppresses every future filing.
   if (!success || !issue) return { ok: false, error: 'Linear issueCreate returned no issue' }
   return { ok: true, data: issue }
+}
+
+/** Best-effort comment. Used to @mention Ken/Andre/Haris when a wallet ticket is reopened. */
+export async function commentOnLinearIssue(
+  issueId: string,
+  body: string,
+): Promise<LinearResult<{ id: string }>> {
+  const refusal = linearWriteRefusal()
+  if (refusal) return { ok: false, error: `refused: ${refusal}` }
+  const result = await linearRequest<{
+    commentCreate: { success: boolean; comment: { id: string } | null }
+  }>(
+    `mutation CommentOnIssue($input: CommentCreateInput!) {
+       commentCreate(input: $input) {
+         success
+         comment { id }
+       }
+     }`,
+    { input: { issueId, body } },
+  )
+  if (!result.ok) return result
+  if (!result.data.commentCreate.success || !result.data.commentCreate.comment) {
+    return { ok: false, error: 'Linear commentCreate returned no comment' }
+  }
+  return { ok: true, data: { id: result.data.commentCreate.comment.id } }
 }
 
 export type LinearIssueState = { closed: boolean; stateName: string | null }

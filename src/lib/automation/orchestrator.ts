@@ -36,6 +36,7 @@ import {
 // means. A miss at one layer that resolves at the other would silently skip the rescue.
 import { accessibleArticleFilter, articleNotFoundGuidance, unsourcedArticleGuidance } from '@/lib/agent/article-id-rescue'
 import { articleHasSources } from '@/lib/content/sources'
+import { prefetchCarouselSourcePhotosForRun } from '@/lib/content/source-photo-prefetch'
 
 export interface PrepareRunInput {
   publisherId: string
@@ -322,7 +323,12 @@ async function loadCurrentContentOutputId(
 export function createDefaultContentPipelineOperations(): ContentPipelineOperationFunctions {
   return {
     async generateAngles({ runId, client }) {
+      // ENG-848 (A1) — a carousel's cited-source photos need only the article, so they are resolved
+      // beside the angles call and stored for the render (`prefetchCarouselSourcePhotosForRun`:
+      // one per run, bounded, never throws). A failed angles call does not wait for it.
+      const sourcePhotos = prefetchCarouselSourcePhotosForRun(runId, client)
       const anglesResult = await generateAnglesForRun(runId, client)
+      await sourcePhotos
       return {
         runId,
         angleIds: angleIdsFromAngles(anglesResult.data),

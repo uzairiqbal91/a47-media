@@ -59,10 +59,11 @@ vi.mock('@/lib/net/safe-fetch', async (original) => ({
 }))
 
 import {
+  CAROUSEL_PAINTER_STORY_PICTURE_MAX_EDGE_PX,
   materializeResolvedContentReferences,
   renderAiReferenceCarouselForRun,
 } from '@/lib/content/render-ai-reference-carousel'
-import { CAROUSEL_AI_MAX_CONCURRENCY, carouselAiPerSlideBudgetMs } from '@/lib/content/carousel-ai-models'
+import { CAROUSEL_AI_PAINT_CONCURRENCY, carouselAiPerSlideBudgetMs } from '@/lib/content/carousel-ai-models'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 
 const ONE_PIXEL_PNG =
@@ -120,6 +121,69 @@ describe('AI carousel content reference materialization', () => {
 
     expect(upload).toHaveBeenCalledOnce()
     expect(urls).toEqual(['https://storage.example/large-signed-content.png'])
+  })
+})
+
+describe('ENG-848 (A7) — the painter paints eight at once, never more', () => {
+  it('a 12-slide deck has exactly eight paints in flight at its peak, and records the fan-out', async () => {
+    const slides: CarouselRenderSlide[] = Array.from({ length: 12 }, (_, index) => ({
+      position: index + 1,
+      kind: index === 0 ? 'cover' : 'body',
+      headline: `Headline ${index + 1}`,
+      body: `Body copy for slide ${index + 1}.`,
+      asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' },
+    } as CarouselRenderSlide))
+    loadContextMock.mockResolvedValue({
+      input: {
+        runId: 'run-12', contentOutputId: 'output-12', width: 1080, height: 1350,
+        theme: {
+          background: '#000000', surface: '#111111', foreground: '#ffffff', muted: '#888888',
+          accent: '#00aa88', headingFont: 'Inter', bodyFont: 'Inter', brandName: 'Example',
+        },
+        styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+        slides,
+      } as unknown as CarouselRenderInput,
+      styleReferenceAssetIds: [],
+      subjectRequirements: [],
+      semanticAssignments: [],
+      imageMatch: { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] },
+    })
+    createVariantMock.mockResolvedValue({ id: 'variant-12', status: 'rendering' })
+    completeVariantMock.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({
+      id: 'variant-12', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls,
+    }))
+    let inFlight = 0
+    let maxInFlight = 0
+    const onePixelPng = Buffer.from(ONE_PIXEL_PNG.split(',')[1], 'base64')
+    generateImageMock.mockImplementation(async () => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      inFlight -= 1
+      return { bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+    })
+    const storageApi = {
+      upload: vi.fn().mockResolvedValue({ error: null }),
+      getPublicUrl: vi.fn().mockImplementation((path: string) => ({ data: { publicUrl: `https://storage.example/${path}` } })),
+      createSignedUrl: vi.fn(),
+    }
+    const serviceClient = { storage: { from: () => storageApi } } as unknown as SupabaseClient
+
+    const result = await renderAiReferenceCarouselForRun({
+      runId: 'run-12', serviceClient, expectedWorkspaceId: 'workspace-12', referenceMode: 'raw',
+    })
+
+    expect(result.ok).toBe(true)
+    expect(result.rendered).toBe(12)
+    expect(CAROUSEL_AI_PAINT_CONCURRENCY).toBe(8)
+    expect(maxInFlight).toBe(8)
+    const completed = completeVariantMock.mock.calls.at(-1)![0] as { renderMetadata: Record<string, unknown> }
+    expect(completed.renderMetadata.concurrency).toBe(8)
+    // This file has no beforeEach: leave the call history as the next block expects to find it.
+    generateImageMock.mockClear()
+    completeVariantMock.mockClear()
+    createVariantMock.mockClear()
+    loadContextMock.mockClear()
   })
 })
 
@@ -218,6 +282,9 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
         // ENG-527 — the production on-switch. Dropping this line still passes every describer
         // test, because those call generateGraphicImage with the flag set by hand.
         describeStyleReferences: true,
+        // ENG-863 — the production on-switch for the smaller story picture; the painter's own
+        // tests set it by hand, so only this line fails if the renderer stops passing it.
+        contentReferenceMaxEdgePx: CAROUSEL_PAINTER_STORY_PICTURE_MAX_EDGE_PX,
       })
       // ENG-616 — the prompt is a function of the rung that runs, so a fallback on another vendor
       // is told its own canvas. Resolved here for the primary, as the ladder resolves it.
@@ -234,17 +301,19 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
       expect(fallbackPrompt).toContain('1080 x 1350 pixels (4:5 portrait)')
       expect(fallbackPrompt).not.toContain('1080 x 1440')
     }
-    expect(maxInFlight).toBeLessThanOrEqual(CAROUSEL_AI_MAX_CONCURRENCY)
+    expect(maxInFlight).toBeLessThanOrEqual(CAROUSEL_AI_PAINT_CONCURRENCY)
     expect(maxInFlight).toBeGreaterThan(1)
 
-    // Content-asset fallbacks in the context loader must use single-rung Seedream Lite — never the
-    // auto ladder whose GPT-Image-2 rung burned ~45s/slide timing out (2026-08-14 live probe).
+    // ENG-848 — story pictures in the context loader are single-rung GPT Image 2.5 Flare at 1K
+    // (was Seedream Lite) — never the auto ladder whose GPT-Image-2 rung burned ~45s/slide timing
+    // out (2026-08-14 live probe), and no second model behind it.
     expect(loadContextMock).toHaveBeenCalledWith(
       'run-7',
       serviceClient,
       'workspace-7',
-      expect.objectContaining({ contentAssetModel: 'seedream' }),
+      expect.objectContaining({ contentAssetModel: 'gpt-image-2.5-flare', contentAssetResolution: '1K' }),
     )
+    expect(loadContextMock.mock.calls.find((call) => call[0] === 'run-7')?.[3]).not.toHaveProperty('contentAssetFallbackModels')
 
     expect(completeVariantMock).toHaveBeenCalledTimes(1)
     expect(createVariantMock).toHaveBeenCalledWith(expect.objectContaining({
@@ -422,7 +491,7 @@ describe('ENG-454 — a failed slide keeps its position', () => {
     // ENG-722 — the same deadline reaches the content-picture stage, so it takes its share.
     expect(loadContextMock).toHaveBeenCalledWith(
       'run-454', serviceClient, 'ws-454',
-      expect.objectContaining({ contentAssetModel: 'seedream', deadlineAt: now + 600_000 }),
+      expect.objectContaining({ contentAssetModel: 'gpt-image-2.5-flare', deadlineAt: now + 600_000 }),
     )
   })
 
@@ -431,7 +500,12 @@ describe('ENG-454 — a failed slide keeps its position', () => {
     generateImageMock.mockClear()
     const now = 1_760_000_000_000
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
-    const stage = { windowMs: 120_000, perPictureBudgetMs: 60_000, stageDeadlineAt: now + 120_000, waves: 1, pictures: 5, skippedOutOfTime: 1, elapsedMs: 98_000 }
+    const stage = {
+      windowMs: 120_000, perPictureBudgetMs: 60_000, stageDeadlineAt: now + 120_000, waves: 1, pictures: 5, skippedOutOfTime: 1, elapsedMs: 98_000,
+      pictureMs: [61_000, 58_000, 60_500, 59_000, 0],
+      // ENG-808 — each picture's reference time, null for the one never started.
+      pictureReferencesMs: [6_100, 5_900, 6_000, 5_800, null],
+    }
     const context = await loadContextMock()
     loadContextMock.mockResolvedValueOnce({
       ...context,
@@ -454,12 +528,79 @@ describe('ENG-454 — a failed slide keeps its position', () => {
     const completed = completeVariantMock.mock.calls.at(-1)![0]
     // The record's own casing, and the stage's cost apart from the whole load's.
     expect(completed.renderMetadata).toMatchObject({
-      content_stage: { window_ms: 120_000, per_picture_budget_ms: 60_000, waves: 1, pictures: 5, skipped_out_of_time: 1, elapsed_ms: 98_000 },
+      content_stage: {
+        window_ms: 120_000, per_picture_budget_ms: 60_000, waves: 1, pictures: 5, skipped_out_of_time: 1, elapsed_ms: 98_000,
+        picture_ms: [61_000, 58_000, 60_500, 59_000, 0],
+        picture_references_ms: [6_100, 5_900, 6_000, 5_800, null],
+      },
     })
     const skipped = (completed.renderMetadata as { slides: Array<Record<string, unknown>> }).slides[4]
     expect(skipped.reason_codes).toContain('content_picture_out_of_time')
     expect(skipped.content_asset).toMatchObject({ reason_codes: ['content_picture_out_of_time'], rationale: expect.stringContaining('was 14 s') })
     expect(completed.qaSnapshot.reasonCodes).toContain('content_picture_out_of_time')
+  })
+
+  it('ENG-856 — a slide text-only by "no illustrations" is named in the summary, reviewed, and painted with no picture', async () => {
+    const { serviceClient } = harness([])
+    generateImageMock.mockClear()
+    const context = await loadContextMock()
+    loadContextMock.mockResolvedValueOnce({
+      ...context,
+      noIllustrations: true,
+      input: {
+        ...context.input,
+        slides: context.input.slides.map((slide: CarouselRenderSlide, index: number) => index === 1 || index === 3
+          ? { ...slide, resolvedImageUrl: undefined, asset: { assetType: 'typographic_fallback', reasonCode: 'exact_event_photo_unavailable', reasonCodes: ['no_real_photo_text_only'] } }
+          : slide),
+      },
+    })
+    await renderAiReferenceCarouselForRun({ runId: 'run-454', serviceClient, expectedWorkspaceId: 'ws-454', referenceMode: 'raw' })
+    const completed = completeVariantMock.mock.calls.at(-1)![0]
+    expect(completed.renderMetadata).toMatchObject({ no_illustrations: true })
+    expect(completed.qaSnapshot.safeSummary.startsWith('No suitable real photo for slides 2 and 4, so they are text-only')).toBe(true)
+    expect(completed.qaSnapshot.reasonCodes).toContain('no_real_photo_text_only')
+    const slides = (completed.renderMetadata as { slides: Array<Record<string, unknown>> }).slides
+    expect(slides[1].reason_codes).toContain('no_real_photo_text_only')
+    expect(slides[0].reason_codes).not.toContain('no_real_photo_text_only')
+    // The painter was told: no picture of any kind on those two slides, and only on those.
+    const prompts = generateImageMock.mock.calls.map((call) => {
+      const prompt = (call[0] as { prompt?: unknown }).prompt
+      return typeof prompt === 'function' ? String(prompt('gpt-image-2')) : String(prompt ?? '')
+    })
+    expect(prompts.filter((prompt) => prompt.includes('TEXT-ONLY SLIDE — HARD CONSTRAINT'))).toHaveLength(2)
+  })
+
+  it('ENG-825 — a failed story picture carries its error class under content_asset, and changes nothing else', async () => {
+    const { serviceClient } = harness([])
+    const context = await loadContextMock()
+    loadContextMock.mockResolvedValueOnce({
+      ...context,
+      input: {
+        ...context.input,
+        slides: context.input.slides.map((slide: CarouselRenderSlide, index: number) => index === 2
+          ? {
+              ...slide,
+              asset: {
+                assetType: 'typographic_fallback',
+                reasonCode: 'ai_generation_failed',
+                reasonCodes: ['picture_failed_moderation'],
+                pictureFailure: { errorClass: 'moderation', errorDetail: 'Seedream API error 400: OutputImageSensitiveContentDetected', provider: 'byteplus', model: 'seedream', httpStatus: 400 },
+              },
+            }
+          : slide),
+      },
+    })
+    await renderAiReferenceCarouselForRun({ runId: 'run-825', serviceClient, expectedWorkspaceId: 'ws-825', referenceMode: 'raw' })
+    const completed = completeVariantMock.mock.calls.at(-1)![0]
+    const failed = (completed.renderMetadata as { slides: Array<Record<string, unknown>> }).slides[2]
+    expect(failed.content_asset).toMatchObject({
+      reason_code: 'ai_generation_failed',
+      reason_codes: ['picture_failed_moderation'],
+      picture_failure: { error_class: 'moderation', provider: 'byteplus', model: 'seedream', http_status: 400, error_detail: expect.stringContaining('Sensitive') },
+    })
+    // Recording only: the class is not lifted onto the slide's review codes or the piece's QA.
+    expect(failed.reason_codes ?? []).not.toContain('picture_failed_moderation')
+    expect(completed.qaSnapshot.reasonCodes).not.toContain('picture_failed_moderation')
   })
 
   it('a caller with no deadline gets the plan it always had — no fallback, and the record says no window', async () => {
@@ -1162,5 +1303,82 @@ describe('ENG-803 — the logo the brand placed is stamped on the painted slide'
     const { isRed, slide } = await run({ position: 'bottom-left', size: 'small' }, false)
     expect(isRed(60, 1270)).toBe(false)
     expect(slide.reason_codes).toContain('workspace_logo_stamp_failed')
+  })
+})
+
+// ENG-808 — the painter's style references are prepared while the photo search runs: the context
+// loader is asked to warm them in this render's reference mode, every slide's ladder is handed that
+// warm-up, the manifests use the URLs it warmed (never signed a second time), and the record shows
+// the overlap.
+describe('ENG-808 — the painter takes the references warmed during the photo search', () => {
+  it('asks for the warm-up, hands it to every slide, builds the manifests from its URLs, and records the overlap', async () => {
+    completeVariantMock.mockClear()
+    generateImageMock.mockClear()
+    loadContextMock.mockClear()
+    const slides: CarouselRenderSlide[] = Array.from({ length: 3 }, (_, index) => ({
+      position: index + 1,
+      kind: index === 0 ? 'cover' : 'body',
+      headline: `Headline ${index + 1}`,
+      body: `Body copy for slide ${index + 1}.`,
+      asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' },
+    } as CarouselRenderSlide))
+    const signed = ['https://kit.example/s1.png?token=a', 'https://kit.example/s2.png?token=b']
+    const referencePrewarm = {
+      warm: vi.fn(), take: vi.fn(),
+      snapshot: () => ({ references: 2, startedAt: 1_000, finishedAt: 9_000 }),
+    }
+    loadContextMock.mockResolvedValue({
+      input: {
+        runId: 'run-808', contentOutputId: 'output-808', width: 1080, height: 1350,
+        theme: {
+          background: '#000', surface: '#111', foreground: '#fff', muted: '#888',
+          accent: '#0a8', headingFont: 'Inter', bodyFont: 'Inter', brandName: 'Example',
+        },
+        styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+        slides,
+      } as unknown as CarouselRenderInput,
+      // Two selected style assets. The client below has no database: signing them again would throw.
+      styleReferenceAssetIds: ['asset-1', 'asset-2'],
+      signedStyleReferenceUrls: signed,
+      referencePrewarm,
+      photoSearch: { startedAt: 2_000, endedAt: 31_000 },
+      subjectRequirements: [],
+      semanticAssignments: [],
+      imageMatch: { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] },
+    })
+    createVariantMock.mockResolvedValue({ id: 'variant-808', status: 'rendering' })
+    completeVariantMock.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({
+      id: 'variant-808', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls,
+    }))
+    const onePixelPng = Buffer.from(ONE_PIXEL_PNG.split(',')[1], 'base64')
+    generateImageMock.mockImplementation(async () => ({ bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+    const storageApi = {
+      upload: vi.fn().mockResolvedValue({ error: null }),
+      getPublicUrl: vi.fn().mockImplementation((path: string) => ({ data: { publicUrl: `https://storage.example/${path}` } })),
+      createSignedUrl: vi.fn(),
+    }
+    const serviceClient = { storage: { from: () => storageApi } } as unknown as SupabaseClient
+
+    const result = await renderAiReferenceCarouselForRun({
+      runId: 'run-808', serviceClient, expectedWorkspaceId: 'ws-808', referenceMode: 'raw',
+    })
+
+    expect(result.ok).toBe(true)
+    expect(loadContextMock.mock.calls[0][3]).toMatchObject({ prewarmPainterReferences: { referenceMode: 'raw' } })
+    expect(generateImageMock).toHaveBeenCalledTimes(3)
+    for (const call of generateImageMock.mock.calls) {
+      expect(call[0].referencePrewarm).toBe(referencePrewarm)
+      // Each slide's style reference is one of the URLs the warm-up prepared.
+      expect(signed).toContain(call[0].referenceImageUrls[0])
+      expect(call[0].referenceLabels[0]).toBe('style')
+    }
+    const metadata = completeVariantMock.mock.calls.at(-1)![0].renderMetadata as { timings: Record<string, unknown> }
+    expect(metadata.timings).toMatchObject({
+      references_prewarm_count: 2,
+      references_prewarm_ms: 8_000,
+      photo_search_ms: 29_000,
+      references_prewarm_start_vs_photo_search_start_ms: -1_000,
+      references_prewarm_end_vs_photo_search_end_ms: -22_000,
+    })
   })
 })

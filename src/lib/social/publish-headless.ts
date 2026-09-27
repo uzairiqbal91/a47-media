@@ -108,6 +108,7 @@ import {
   carouselRequiresQaEvidence,
   readCarouselQaFromCarouselCopy,
 } from '@/lib/content/carousel-qa-snapshot'
+import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesRefusal } from '@/lib/content/article-pictures-state'
 import { checkClaims } from '@/lib/content/claim-check'
 import { resolveArticleBody } from '@/lib/content/article-body'
 
@@ -153,6 +154,8 @@ export type PublishRefusalCode =
   | 'qa_gate'
   /** ENG-615 — an unattended routine publish of a carousel with a template-fallback slide; held for a human. */
   | 'template_fallback_review'
+  /** ENG-859 — an article whose cover / in-body pictures are still being made. Not broken — waiting. */
+  | 'pictures_pending'
   | 'not_postable'
   | 'no_connection'
   | 'connection_ambiguous'
@@ -167,6 +170,7 @@ export type PublishRefusalGateName =
   | 'workspace'
   | 'format'
   | 'carousel_qa'
+  | 'pictures'
   | 'caption'
   | 'sources'
   | 'claim_check'
@@ -446,6 +450,17 @@ export async function preparePublish(
     return refuse('approval_gate', 'approval', cancelled, {
       status: 400,
       body: { error: cancelled },
+    })
+  }
+
+  // ─── ENG-859 — an article's pictures are made after it is saved ───
+  // Publishing now would ship it without the cover and in-body pictures that are about to land.
+  // Free and server-state only, so it sits with the other cheap gates, before any paid check.
+  const picturesWait = articlePicturesRefusal(output.hero_image, 'publish')
+  if (picturesWait) {
+    return refuse('pictures_pending', 'pictures', picturesWait, {
+      status: 409,
+      body: { error: picturesWait, code: ARTICLE_PICTURES_PENDING_CODE },
     })
   }
 

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { VideoCard } from './VideoCard'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
@@ -56,6 +56,29 @@ describe('VideoCard thumbnail frame', () => {
     expect(screen.getByText('Seedance 2.0')).toBeVisible()
     expect(screen.getByText(/5s · 720p · 16:9/)).toBeVisible()
     expect(screen.getByText('Aug 30, 2026')).toBeVisible()
+  })
+})
+
+describe('VideoCard unplayable preview', () => {
+  it('shows Preview unavailable instead of a black frame when the video fails to load', () => {
+    const onClick = vi.fn()
+    render(<VideoCard video={video} onClick={onClick} view="grid" />)
+
+    fireEvent.error(screen.getByTestId('video-preview'))
+
+    expect(screen.queryByTestId('video-preview')).not.toBeInTheDocument()
+    expect(screen.getByText('Preview unavailable')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: `Open video: ${video.prompt}` }))
+    expect(onClick).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the list details beside the fallback in list view', () => {
+    render(<VideoCard video={video} onClick={vi.fn()} view="list" />)
+
+    fireEvent.error(screen.getByTestId('video-preview'))
+
+    expect(screen.getByText('Preview unavailable')).toBeVisible()
+    expect(screen.getByText(video.prompt)).toBeVisible()
   })
 })
 

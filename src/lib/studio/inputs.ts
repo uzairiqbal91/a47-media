@@ -231,6 +231,33 @@ export function pointLinksAtPictures(
   return { prompt: null, error: `Once its links point at their pictures, the prompt is ${bare.length - model.promptMaxChars} characters over ${model.title}'s limit. Shorten it a little.` }
 }
 
+/** The name a Grok reference picture goes by on its chip and in the prompt people read: "Picture 1". */
+export function grokPictureName(refIndex: number): string {
+  return `Picture ${refIndex + 1}`
+}
+
+/**
+ * Grok binds each reference picture by its tag, <IMAGE_0> for the first (xAI's multi-picture
+ * editing), so the tag is what Higgsfield must receive. People never see it: every prompt shown to
+ * them (the idea box after Enhance, the result, the gallery) names the picture as its chip does.
+ */
+export function promptForPeople(prompt: string, model: StudioModel | null | undefined): string {
+  if (model?.guide !== 'grok') return prompt
+  return prompt.replace(/<IMAGE_(\d+)>/gi, (_, n: string) => grokPictureName(Number(n)))
+}
+
+/**
+ * Generate turns each name back into its tag. Only a name of an attached picture counts: words
+ * like "picture 3" with two pictures attached, or any with none, stay words.
+ */
+export function promptForModel(prompt: string, model: StudioModel, pictures: number): string {
+  if (model.guide !== 'grok' || pictures === 0) return prompt
+  return prompt.replace(/\bpicture (\d+)\b/gi, (name, n: string) => {
+    const no = Number(n)
+    return no >= 1 && no <= pictures ? `<IMAGE_${no - 1}>` : name
+  })
+}
+
 /**
  * A page title or post caption as plain words for the pointer: text anyone can write, so no tags or
  * braces, no web addresses (a caption's link would reach the model, or be read as a new link on a

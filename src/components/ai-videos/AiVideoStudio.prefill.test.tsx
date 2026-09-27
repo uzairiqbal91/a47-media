@@ -149,11 +149,11 @@ describe('AiVideoStudio creation prefill', () => {
         }],
       },
     }))
-    expect(fetch).toHaveBeenCalledWith('/api/ai-videos/upload-frame', expect.objectContaining({
+    expect(fetch).toHaveBeenCalledWith('/api/v1/ai-videos/upload-frame', expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({ sourceImageId }),
     }))
-    expect(fetch).not.toHaveBeenCalledWith('/api/ai-videos/enhance-prompt', expect.anything())
+    expect(fetch).not.toHaveBeenCalledWith('/api/v1/ai-videos/enhance-prompt', expect.anything())
   })
 
   it('fills a motion starter after Animate in Video, not the still image prompt', async () => {
@@ -178,7 +178,7 @@ describe('AiVideoStudio creation prefill', () => {
         }],
       },
     }))
-    expect(fetch).toHaveBeenCalledWith('/api/ai-videos/enhance-prompt', expect.objectContaining({
+    expect(fetch).toHaveBeenCalledWith('/api/v1/ai-videos/enhance-prompt', expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({
         prompt: '',
@@ -244,6 +244,50 @@ describe('AiVideoStudio creation prefill', () => {
     expect(JSON.parse(screen.getByTestId('video-prefill').textContent ?? '{}')).toEqual({
       prompt: 'Original prompt', model: 'seedance-2-0', negativePrompt: 'No text', options: { ratio: '9:16', duration: 8 },
     })
+  })
+
+  it('brings the original run’s own photos and videos back into the form', async () => {
+    const previous = process.env.NEXT_PUBLIC_SUPABASE_URL
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://project.supabase.co'
+    const user = userEvent.setup()
+    const ownerId = 'publisher-1'
+    const photo = `https://project.supabase.co/storage/v1/object/public/ai_videos/${ownerId}/uploads/car.jpg`
+    const clip = `https://project.supabase.co/storage/v1/object/public/ai_videos/${ownerId}/uploads/clip.mp4`
+    const video = {
+      id: 'video-1', publisher_id: ownerId, prompt: 'Original prompt', model: 'seedance-2-0',
+      negative_prompt: 'No text',
+      options: {
+        ratio: '9:16',
+        duration: 8,
+        firstFrameUrl: 'https://unsafe.example/frame.png',
+        references: [
+          { type: 'image', role: 'reference_image', url: photo, fileName: 'car.jpg' },
+          { type: 'video', role: 'reference_video', url: clip, fileName: 'clip.mp4', durationSec: 6 },
+          { type: 'image', role: 'reference_image', url: 'https://tos.example/provider.jpg' },
+        ],
+      },
+      status: 'completed', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z',
+      credit_cost: 10, credits_refunded: false, storage_provider: 'supabase',
+    } as AiVideoGeneration
+    try {
+      render(<AiVideoStudio initialVideos={[video]} maxConcurrent={2} autoRouterEnabled />)
+      await user.click(screen.getByRole('button', { name: 'Prefill selected video' }))
+      expect(JSON.parse(screen.getByTestId('video-prefill').textContent ?? '{}')).toEqual({
+        prompt: 'Original prompt',
+        model: 'seedance-2-0',
+        negativePrompt: 'No text',
+        options: {
+          ratio: '9:16',
+          duration: 8,
+          references: [
+            { type: 'image', role: 'reference_image', url: photo, fileName: 'car.jpg' },
+            { type: 'video', role: 'reference_video', url: clip, fileName: 'clip.mp4', durationSec: 6 },
+          ],
+        },
+      })
+    } finally {
+      process.env.NEXT_PUBLIC_SUPABASE_URL = previous
+    }
   })
 
   it('persists rename and favourite metadata and updates the source collection', async () => {

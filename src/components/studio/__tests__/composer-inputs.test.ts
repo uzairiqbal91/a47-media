@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import { GROK_IMAGINE_20, GROK_VIDEO_15, KLING_30, KLING_30_MOTION, SEEDANCE_25 } from '@/lib/studio/models'
 import type { StudioAssetKind, StudioAssetView } from '@/lib/studio/types'
-import { compatibleInputs, hasInputTabs, inputTab, referenceWords, sendableInputs, type ComposerDraft, type DraftInput } from '../Composer'
+import { chipLabel, compatibleInputs, grokTokens, hasInputTabs, inputTab, referenceWords, sendableInputs, type ComposerDraft, type DraftInput } from '../Composer'
 
 function asset(id: string, kind: StudioAssetKind): StudioAssetView {
   return { id, kind, source: 'upload', sourceUrl: null, linkTitle: null, url: '', thumbnailUrl: null, width: null, height: null, durationSeconds: kind === 'image' ? null : 5, bytes: null, mimeType: kind === 'audio' ? 'audio/wav' : kind === 'video' ? 'video/mp4' : 'image/png' }
@@ -115,5 +115,32 @@ describe('Motion Control in the composer (ENG-834)', () => {
     const held = [input('p', 'image', 'start'), input('pic', 'image', 'reference'), input('v1', 'video', 'reference'), input('v2', 'video', 'reference'), long]
     expect(hasInputTabs(KLING_30_MOTION)).toBe(false)
     expect(compatibleInputs(held, KLING_30_MOTION, null).map((i) => i.asset.id)).toEqual(['p', 'v1'])
+  })
+})
+
+describe('chipLabel (ENG-838)', () => {
+  const none = new Map<string, string>()
+  it('says what a clip is, never just "Reference"', () => {
+    expect(chipLabel(input('v', 'video', 'reference'), KLING_30, none)).toBe('Video clip')
+    // Seedance names its clips by tag; before a tag is given, the chip still says what it is.
+    expect(chipLabel(input('a', 'audio', 'reference'), SEEDANCE_25, none)).toBe('Sound clip')
+    expect(chipLabel(input('p', 'image', 'reference'), KLING_30, none)).toBe('Reference')
+    expect(chipLabel(input('s', 'image', 'start'), KLING_30, none)).toBe('Start picture')
+    expect(chipLabel(input('e', 'image', 'end'), KLING_30, none)).toBe('End picture')
+  })
+
+  it('keeps Seedance’s tags, a link’s site and Motion Control’s names first', () => {
+    expect(chipLabel(input('v', 'video', 'reference'), SEEDANCE_25, new Map([['v', '@Video 1']]))).toBe('@Video 1')
+    const link = { asset: { ...asset('l', 'image'), sourceUrl: 'https://www.amazon.com/dp/B0H8MVP8ZD' }, role: 'reference' as const }
+    expect(chipLabel(link, KLING_30, none)).toMatch(/^From /)
+    expect(chipLabel(input('m', 'video', 'reference'), KLING_30_MOTION, none)).toBe('Motion video')
+    expect(chipLabel(input('s', 'image', 'start'), KLING_30_MOTION, none)).toBe('Person')
+  })
+
+  it('numbers Grok’s reference pictures by the name its prompts show (Picture 1 is sent as <IMAGE_0>)', () => {
+    const link = { asset: { ...asset('l', 'image'), sourceUrl: 'https://www.amazon.com/dp/B0H8MVP8ZD' }, role: 'reference' as const }
+    const tokens = grokTokens([input('p', 'image', 'reference'), link])
+    expect(chipLabel(input('p', 'image', 'reference'), GROK_IMAGINE_20, tokens)).toBe('Picture 1')
+    expect(chipLabel(link, GROK_IMAGINE_20, tokens)).toBe('Picture 2 · amazon.com')
   })
 })

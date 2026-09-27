@@ -17,6 +17,7 @@ import {
   missingInputs,
   parseStudioInputs,
   pointLinksAtPictures,
+  promptForModel,
   resolveRequestedModel,
   sourceClip,
   type InputAsset,
@@ -126,8 +127,11 @@ export async function POST(req: NextRequest) {
     if (assetError) return NextResponse.json({ error: assetError }, { status: 400 })
   }
 
+  // Grok's pictures are shown by name ("Picture 1") and sent by tag (<IMAGE_0>).
+  const pictures = parsedInputs.inputs.filter((i) => i.role === 'reference' && (assets.get(i.assetId)?.kind ?? 'image') === 'image').length
+  const named = promptForModel(typed, model, pictures)
   // A model cannot open a web address: every pasted link must already be a reference picture.
-  const pointed = pointLinksAtPictures(typed, model, parsedInputs.inputs, linkByAsset, (id) => assets.get(id)?.kind ?? 'image')
+  const pointed = pointLinksAtPictures(named, model, parsedInputs.inputs, linkByAsset, (id) => assets.get(id)?.kind ?? 'image')
   if (pointed.error !== null) return NextResponse.json({ error: pointed.error }, { status: 400 })
   // An edit or extension opens with its task, and is stored with the video's own shape (and, for an
   // edit, length), so the length check, the gallery and the price all see what is sent (ENG-832).
@@ -140,9 +144,9 @@ export async function POST(req: NextRequest) {
     normalized.options.aspect_ratio = nearestSeedanceAspect(source.width, source.height)
     if (source.task === 'edit') normalized.options.duration = Math.round(source.seconds)
   }
-  // Beside a reference video, Kling makes up to 10 s (ENG-833). Its sound setting is kept as chosen, for a
-  // Remix without the clip: the request sent WITH a clip carries no sound setting (Kling makes no new
-  // sound there, and the clip's own can carry over).
+  // Beside a reference video, Kling makes up to 10 s (ENG-833). Its sound setting is stored as chosen:
+  // the request sent WITH a clip carries no sound field (Kling makes no new sound there and keeps the
+  // clip's own), and Sound off makes the saved result silent (ENG-838).
   const withVideo = videoReferenceRules(model, parsedInputs.inputs.map((i) => ({ role: i.role, kind: assets.get(i.assetId)?.kind })))
   if (withVideo && Number(normalized.options.duration) > withVideo.maxDuration) {
     return NextResponse.json({ error: `With a video clip, ${model.title} makes up to ${withVideo.maxDuration} s. Set Length to ${withVideo.maxDuration} s or less.` }, { status: 400 })
@@ -168,7 +172,7 @@ export async function POST(req: NextRequest) {
       prompt_original:
         typeof body.promptOriginal === 'string' && body.promptOriginal.trim() && body.promptOriginal.trim() !== prompt
           ? body.promptOriginal.trim()
-          : typed !== prompt
+          : named !== prompt
             ? typed
             : null,
       options: normalized.options as Json,

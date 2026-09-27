@@ -53,6 +53,8 @@ interface FakeOptions {
   lease?: { data: boolean | null; error: { message: string } | null }[]
   /** Fail this many writes that carry a request id. */
   failRequestIdWrites?: number
+  /** Fail these reads of the slot counts (1 = the pass's first). */
+  failSlotReads?: number[]
 }
 
 /** An in-memory Supabase client: filters are honoured, awaiting any chain resolves it. */
@@ -70,13 +72,19 @@ function service(rows: Row[], opts: FakeOptions = {}) {
   }
   const leaseAnswers = [...(opts.lease ?? [{ data: true, error: null }])]
   let requestIdWriteFailures = opts.failRequestIdWrites ?? 0
+  let slotReads = 0
   function builder(table: string) {
     const filters: ((r: Row) => boolean)[] = []
     let patch: Record<string, unknown> | null = null
+    let slotRead = false
     const resolve = () => {
       if (table === 'studio_settings') {
         if (patch) Object.assign(settings, patch)
         return { data: settings, error: null }
+      }
+      if (slotRead && !patch) {
+        slotReads += 1
+        if (opts.failSlotReads?.includes(slotReads)) return { data: null, error: { message: 'pooler timeout' } }
       }
       const hit = rows.filter((r) => filters.every((f) => f(r)))
       if (patch) {
@@ -102,6 +110,7 @@ function service(rows: Row[], opts: FakeOptions = {}) {
         return chain
       },
       in: (column: string, values: unknown[]) => {
+        if (column === 'status' && values.includes('waiting') && values.includes('saving')) slotRead = true
         filters.push((r) => values.includes(r[column]))
         return chain
       },
@@ -196,6 +205,70 @@ describe('drainQueue', () => {
 
     expect(await drainQueue(client)).toEqual({ ...EMPTY, failed: 1 })
     expect(rows[0].status).toBe('failed')
+  })
+
+  it('fails a job at $0 when Higgsfield says the model is switched off (503), without holding the line (ENG-836)', async () => {
+    higgsfield.submitGeneration.mockRejectedValueOnce(new HiggsfieldError('Model is disabled', 503, 'unavailable'))
+    const rows = [job('a', 'andre', 2.31), job('b', 'ken', 2.31)]
+    const { client, settings } = service(rows)
+
+    expect(await drainQueue(client)).toEqual({ ...EMPTY, submitted: 1, failed: 1 })
+    expect(rows[0]).toMatchObject({ status: 'failed', cost_estimate_usd: 0 })
+    expect(rows[0].error_message).toMatch(/switched off or not ready.*nothing was charged/i)
+    expect(rows[1].status).toBe('rendering')
+    expect(settings.submit_paused_until).toBeNull()
+  })
+
+  it('counts slots again after each renewal, so another drain’s admissions are respected (ENG-836)', async () => {
+    const rows = [job('a', 'andre', 30), job('b', 'andre', 30)]
+    higgsfield.submitGeneration.mockImplementationOnce(async () => {
+      // While this row was being sent, another drain admitted three more of Andre's jobs.
+      rows.push(...['x', 'y', 'z'].map((id) => ({ ...job(id, 'andre', 30), status: 'rendering' })))
+      return { requestId: 'req-a', statusUrl: '', cancelUrl: '' }
+    })
+    const { client } = service(rows)
+
+    expect(await drainQueue(client)).toEqual({ ...EMPTY, submitted: 1, heldForSlots: 1 })
+    expect(rows[1].status).toBe('waiting')
+  })
+
+  it('holds the line when the slot counts cannot be read, rather than admit on a guess (ENG-836)', async () => {
+    // Read 1 opens the pass; read 2 is the re-count before the first job.
+    const rows = [job('a', 'andre', 30), job('b', 'ken', 30)]
+    const { client } = service(rows, { failSlotReads: [2] })
+
+    expect(await drainQueue(client)).toEqual({ ...EMPTY, heldForSlots: 1 })
+    expect(rows.map((r) => r.status)).toEqual(['waiting', 'waiting'])
+    expect(higgsfield.submitGeneration).not.toHaveBeenCalled()
+  })
+
+  it('gives a job a fast callback already finished its real price, even when the submit timed out', async () => {
+    const rows = [job('a', 'andre', 2.31)]
+    higgsfield.submitGeneration.mockImplementationOnce(async () => {
+      rows[0].status = 'ready'
+      throw new HiggsfieldError('Higgsfield did not answer in time.', 0, 'network')
+    })
+    const { client } = service(rows)
+
+    await drainQueue(client)
+
+    expect(rows[0]).toMatchObject({ status: 'ready', cost_estimate_usd: 30 })
+  })
+
+  it.each([
+    ['answered', async () => ({ requestId: 'req-a', statusUrl: '', cancelUrl: '' })],
+    ['timed out', async () => { throw new HiggsfieldError('Higgsfield did not answer in time.', 0, 'network') }],
+  ])('never puts a price back on a job a fast callback already refused, when the submit %s (ENG-836)', async (_label, answer) => {
+    const rows = [job('a', 'andre', 2.31)]
+    higgsfield.submitGeneration.mockImplementationOnce(async () => {
+      Object.assign(rows[0], { status: 'failed', cost_estimate_usd: 0 })
+      return answer()
+    })
+    const { client } = service(rows)
+
+    await drainQueue(client)
+
+    expect(rows[0]).toMatchObject({ status: 'failed', cost_estimate_usd: 0 })
   })
 
   it('puts a job back in line when Higgsfield could not be reached at all, and sends it next pass', async () => {

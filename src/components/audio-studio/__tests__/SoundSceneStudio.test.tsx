@@ -112,6 +112,8 @@ describe('SoundSceneStudio', () => {
     expect(library).toHaveClass('rounded-2xl', 'shadow-[0_8px_30px_rgba(20,20,20,0.05)]')
     expect(within(library).getByRole('tab', { name: 'Creations' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByText('1 sound scene')).toBeVisible()
+    expect(screen.getByText('Tips')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Browse examples' })).toBeVisible()
   })
 
   it('opens the library-style detail modal when a completed creation is selected', async () => {
@@ -345,7 +347,13 @@ describe('SoundSceneStudio', () => {
     textbox.focus()
     await userEvent.type(textbox, '/', { skipClick: true })
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Insert timing' }))
-    await userEvent.type(await screen.findByRole('textbox', { name: 'Start time in seconds' }), '2.2')
+    const start = await screen.findByRole('textbox', { name: 'Start time in seconds' })
+    // The new token hands focus to its start field and keeps it: an editor focus queued for the
+    // next frame used to pull it back mid-typing, sending '.2' into the prompt text.
+    await waitFor(() => expect(start).toHaveFocus())
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    expect(start).toHaveFocus()
+    await userEvent.type(start, '2.2')
     await userEvent.type(await screen.findByRole('textbox', { name: 'End time in seconds' }), '9')
     textbox.focus()
     await userEvent.type(textbox, 'Detective speaks.', { skipClick: true })

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
-import { mergeMediaItems, normalizeImage, normalizeVideo, normalizeVoice, normalizeSoundScene } from '@/lib/media-library/normalize'
+import { mergeMediaItems, normalizeImage, normalizeVideo, normalizeVoice, normalizeSoundScene, normalizeMusic } from '@/lib/media-library/normalize'
 import { AUDIO_SCENE_BUCKET } from '@/lib/ai/audio-scene-references'
 import { getAudioSceneFeature } from '@/lib/ai/audio-scene-feature'
 import { withPortraitReferencePreviews } from '@/lib/ai/byteplus-library'
@@ -9,7 +9,7 @@ import { withStudioImagePlayback, withStudioVideoPlayback } from '@/lib/storage/
 import { canonicalizeLibraryTimestamp, decodeCursor, encodeCursor, hasLibraryContinuation, parseMediaLibraryFilters } from '@/lib/media-library/query'
 import type { MediaLibraryItem, MediaMetadata, MediaType } from '@/lib/media-library/types'
 
-type SourceKind = 'image' | 'video' | 'avatar' | 'voice' | 'sound-scene' | 'story-voice' | 'reel-voice'
+type SourceKind = 'image' | 'video' | 'avatar' | 'voice' | 'sound-scene' | 'music' | 'story-voice' | 'reel-voice'
 type Source = { type: MediaType; kind: SourceKind; query: any }
 
 function withCursor(query: any, type: MediaType, position: { createdAt: string; id: string } | undefined, newest: boolean, limit: number) {
@@ -64,8 +64,12 @@ export async function GET(request: NextRequest) {
       .neq('status', 'failed'))
   }
   if (active.includes('voice')) {
+    const service = await createServiceClient()
+    add('voice', 'music', service.from('music_generations')
+      .select('id,publisher_id,brief,track_type,length,lyric_mode,provided_lyrics,generated_lyrics,created_at,status,output_path,output_duration_sec,credits_charged,credits_refunded,model')
+      .eq('publisher_id', user.id)
+      .eq('status', 'completed'))
     if (getAudioSceneFeature().soundScene) {
-      const service = await createServiceClient()
       add('voice', 'sound-scene', service.from('audio_scene_generations')
         .select('id,prompt,created_at,status,output_path,output_duration_sec,requested_duration_sec,credits_charged,credits_refunded,model')
         .eq('publisher_id', user.id)
@@ -90,6 +94,9 @@ export async function GET(request: NextRequest) {
   const results = await Promise.all(sources.map(async (source) => ({ source, result: await source.query })))
   if (results.some(({ result }) => result.error)) {
     return NextResponse.json({ error: 'Failed to load media library' }, { status: 500 })
+  }
+  for (const entry of results) {
+    if (entry.source.kind === 'music') entry.result.data = (entry.result.data ?? []).filter((row: { publisher_id: string }) => row.publisher_id === user.id)
   }
 
   const service = await createServiceClient()
@@ -121,6 +128,13 @@ export async function GET(request: NextRequest) {
   const sceneRows = results.filter(({ source }) => source.kind === 'sound-scene').flatMap(({ result }) => result.data ?? [])
   const scenePaths = sceneRows.filter((row: { id: string; output_path?: string }) => row.output_path === `${user.id}/generations/${row.id}/output.mp3`).map((row: { output_path: string }) => row.output_path)
   const signedScenesByPath = new Map<string, string>()
+  const musicRows = results.filter(({ source }) => source.kind === 'music').flatMap(({ result }) => result.data ?? [])
+  const musicPaths = musicRows.filter((row: { id: string; output_path?: string }) => row.output_path === `${user.id}/music/${row.id}/output.mp3`).map((row: { output_path: string }) => row.output_path)
+  const signedMusicByPath = new Map<string, string>()
+  if (musicPaths.length) {
+    const { data, error } = await service.storage.from(AUDIO_SCENE_BUCKET).createSignedUrls(musicPaths, 3600)
+    if (!error) for (const item of data ?? []) if (item.path && item.signedUrl) signedMusicByPath.set(item.path, item.signedUrl)
+  }
   if (scenePaths.length) {
     const service = await createServiceClient()
     const { data, error } = await service.storage.from(AUDIO_SCENE_BUCKET).createSignedUrls(scenePaths, 3600)
@@ -149,6 +163,9 @@ export async function GET(request: NextRequest) {
     }
     if (source.kind === 'sound-scene') {
       return normalizeSoundScene(row, itemMetadata, signedScenesByPath.get(row.output_path) ?? null)
+    }
+    if (source.kind === 'music') {
+      return normalizeMusic(row, itemMetadata, signedMusicByPath.get(row.output_path) ?? null)
     }
     if (source.kind === 'story-voice') {
       return { ...normalizeVoice({

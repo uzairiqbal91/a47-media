@@ -10,6 +10,7 @@ import {
   chooseSeedreamCanvaFont,
   seedreamCanvaLineHasAscent,
   seedreamCanvaTextWidthPx,
+  type SeedreamCanvaFontChoice,
   type SeedreamCanvaFontLine,
 } from './seedream-canva-fonts'
 
@@ -73,7 +74,10 @@ export type SeedreamTextGeometry = {
 type Band = { top: number; bottom: number }
 
 const DESCENDERS = /[gjpqy,;]/
-const ASCENDERS = /[A-Z0-9bdfhklt!?'"&@#$%()[\]{}/\\|]/
+// `t` is left out on purpose: it stops well short of the ascenders, so counting it as one made
+// every all-lowercase line of a headline measure about a fifth small, and the line was then set
+// smaller than the rest of the headline it belongs to (ENG-822).
+const ASCENDERS = /[A-Z0-9bdfhkl!?'"&@#$%()[\]{}/\\|]/
 
 function round(value: number, digits = 4): number {
   return Number(value.toFixed(digits))
@@ -402,6 +406,27 @@ function seedreamCanvaLineSizeLimitPx(family: string, weight: number, text: stri
   return canvasWidth / (widthEm * SEEDREAM_CANVA_WRAP_MARGIN + BOX_SIDE_MARGIN)
 }
 
+/**
+ * Keep a box, already measured in shares of the canvas, inside the canvas.
+ *
+ * The manifest refuses a box that hangs off the slide, and that refusal throws away the whole
+ * slide, not the one box (ENG-820). So a box that runs past an edge slides back inside first, and
+ * only gives up width or height when the slide is genuinely too small to hold it.
+ */
+function boxInsideCanvas(box: { x: number; y: number; width: number; height: number }) {
+  // Keep the width the line needs. If that runs past the right (or bottom) edge, slide the box
+  // back onto the slide first; only then clamp. Clamping width in place left a far-right
+  // left-aligned line a sliver wide and a third of the size the picture measured (ENG-820).
+  const width = round(Math.min(Math.max(box.width, 0), 1))
+  const height = round(Math.min(Math.max(box.height, 0), 1))
+  return {
+    x: round(Math.max(0, Math.min(box.x, 1 - width))),
+    y: round(Math.max(0, Math.min(box.y, 1 - height))),
+    width,
+    height,
+  }
+}
+
 function applySeedreamCanvaFontFit(params: {
   geometry: SeedreamTextGeometry
   fontFamily: string
@@ -425,26 +450,62 @@ function applySeedreamCanvaFontFit(params: {
     * SEEDREAM_CANVA_WRAP_MARGIN + margin
   const currentLeftPx = geometry.box.x * canvas.width
   const currentWidthPx = geometry.box.width * canvas.width
-  const boxWidthPx = Math.max(currentWidthPx, contentWidthPx)
+  const remainingPx = canvas.width - currentLeftPx
+  // Wrap padding can make a box a little wider than the leftover sliver even when the letters
+  // themselves already fit. Keep the drawn left edge in that case (ENG-822). Only slide left when
+  // the measured letters are wider than the sliver (ENG-820).
+  const keepLeftEdge = params.align === 'left' && inkWidthPx <= remainingPx
+  const boxWidthPx = keepLeftEdge
+    ? Math.min(Math.max(currentWidthPx, contentWidthPx), remainingPx)
+    : Math.max(currentWidthPx, contentWidthPx)
   const leftPx = params.align === 'center'
     ? currentLeftPx + (currentWidthPx - boxWidthPx) / 2
     : params.align === 'right'
       ? currentLeftPx + currentWidthPx - boxWidthPx
       : currentLeftPx
+  // The gap between lines is the distance between the baselines the picture actually draws, so it is
+  // already right in pixels whatever size the font is finally set at, and it is kept as measured. It
+  // is only ever pushed wider, never narrower, and only far enough that lines cannot print over each
+  // other once the font is set larger than the picture drew it (ENG-822).
+  //
+  // Scaling it by how far the font moved was worse than useless: it trusts the measured size, and
+  // when one line of a block mismeasures the whole block's size goes with it. On a real slide a body
+  // block measured its baselines 62px apart and its size at a third of the truth, and the leading
+  // came out at 144px — every line of the paragraph pitched three sizes apart, with the last lines
+  // pushed off the bottom of the slide.
+  const lineSpacingPx = Math.max(geometry.lineSpacingPx, params.fontSizePx * MIN_LINE_HEIGHT)
+  const lineCount = Math.max(1, params.lines.length)
+  // Canva draws the first line a fixed way down its box, so the box top rises with the leading to
+  // leave that line where the picture has it; everything the wider gaps add falls below it.
+  // Only a gap that has opened moves the top; a layer set smaller leaves its first line where it is.
+  const openedPx = Math.max(0, lineSpacingPx - geometry.lineSpacingPx)
+  const topPx = geometry.box.y * canvas.height - (lineCount > 1 ? openedPx * 0.8 : 0)
+  const neededPx = (lineCount - 1) * lineSpacingPx + params.fontSizePx * LINE_BOX_HEIGHT
+  const heightPx = Math.max(geometry.box.height * canvas.height, neededPx)
   return {
     ...geometry,
     fontSizePx: params.fontSizePx,
     fontFamily: params.fontFamily,
     fontWeight: params.fontWeight,
+    lineSpacingPx: round(lineSpacingPx, 1),
     ...(params.letterSpacingEm ? { letterSpacingEm: round(params.letterSpacingEm, 3) } : {}),
-    box: {
-      x: round(Math.max(0, leftPx) / canvas.width),
-      y: geometry.box.y,
-      width: round(Math.min(1, boxWidthPx / canvas.width)),
-      height: geometry.box.height,
-    },
+    box: boxInsideCanvas({
+      x: leftPx / canvas.width,
+      y: topPx / canvas.height,
+      width: boxWidthPx / canvas.width,
+      height: heightPx / canvas.height,
+    }),
   }
 }
+
+/**
+ * The tightest a line of text may sit below the one above, as a share of the font size.
+ *
+ * Capitals and descenders together take about 0.92 of the size, so anything under this prints one
+ * line into the next. Slides set their headlines tighter than body copy — measured leading on real
+ * slides runs from about 1.05 upwards — so this only catches a reading that went wrong.
+ */
+const MIN_LINE_HEIGHT = 1
 
 /** Layers this close in lettering height are the same kind of copy, so they share one font. */
 const SAME_BLOCK_SIZE_RATIO = 1.35
@@ -514,18 +575,80 @@ function clusterBySize<T>(layers: T[], sizeOf: (layer: T) => number, ratio: numb
 /**
  * Group the layers that make up one block of copy: Seedream draws a headline as a layer per line,
  * and each line alone is too little lettering to tell fonts apart, so the lines end up in different
- * fonts and sizes. Layers join a block when the model read them as the same font and weight and
- * their lettering is about as tall.
+ * fonts and sizes. Layers join a block on the height of their lettering alone.
+ *
+ * The model's own reading cannot decide the grouping (ENG-823). Two words of a headline are too
+ * little for it to name a font from, so it reads one line of a headline as Urbanist Bold and the
+ * next as Inter Regular; grouping on that answer keeps the lines apart, and each then goes on to be
+ * set in the font it was misread as. Lettering of the same height on one slide is one block, and
+ * which font that block is in is settled below, from the letters of all of its lines together.
  */
 function seedreamCanvaTextBlocks<T extends SeedreamTextEntry>(text: Map<number, T>): Array<Array<[number, T]>> {
-  const byGuess = new Map<string, Array<[number, T]>>()
-  for (const [zIndex, entry] of text) {
+  return clusterBySize([...text], ([, entry]) => blockSizePx(entry), SAME_BLOCK_SIZE_RATIO)
+}
+
+/** Every font and weight the model read anywhere in a block, most lettering first. */
+function blockGuesses<T extends SeedreamTextEntry>(
+  block: Array<[number, T]>,
+): Array<{ family: string; weight: number }> {
+  const letters = new Map<string, number>()
+  for (const [, entry] of block) {
     const key = `${entry.spec.fontFamily}|${entry.spec.fontWeight}`
-    byGuess.set(key, [...(byGuess.get(key) ?? []), [zIndex, entry]])
+    const count = entry.spec.lines.reduce((sum, line) => sum + joinSeedreamLineRuns(line).replace(/\s+/g, '').length, 0)
+    letters.set(key, (letters.get(key) ?? 0) + count)
   }
-  return [...byGuess.values()].flatMap((layers) => (
-    clusterBySize(layers, ([, entry]) => blockSizePx(entry), SAME_BLOCK_SIZE_RATIO)
-  ))
+  return [...letters]
+    .sort(([, left], [, right]) => right - left)
+    .map(([key]) => ({ family: key.split('|')[0], weight: Number(key.split('|')[1]) }))
+}
+
+/**
+ * The font for a whole block, chosen from every reading the model gave any of its layers.
+ *
+ * Each reading is tried against the letters of all the block's lines at once, and the one the
+ * letters bear out best wins. A headline whose first line was read as bold and whose second was read
+ * as regular is then set wholly in whichever of the two its lettering is actually the width of.
+ */
+function chooseSeedreamCanvaBlockFont(
+  guesses: Array<{ family: string; weight: number }>,
+  lines: SeedreamCanvaFontLine[],
+  preferFamily?: string,
+): SeedreamCanvaFontChoice | null {
+  if (guesses.length === 0) return null
+  const [first, ...rest] = guesses
+  return chooseSeedreamCanvaFont({
+    family: first.family,
+    weight: first.weight,
+    lines,
+    otherReadings: rest,
+    preferFamily,
+  })
+}
+
+/**
+ * How much of the slide's width a layer's text may fill.
+ *
+ * Right-aligned copy keeps its right edge and grows left. Centred copy keeps the same gap either
+ * side of where it is centred. Left-aligned copy keeps the leftover sliver to its right when that
+ * sliver already holds the measured letters (ENG-822). Only when those letters are wider than the
+ * sliver does it open the whole slide, so the box can slide left and keep its size (ENG-820).
+ */
+function seedreamCanvaRoomPx<T extends SeedreamTextEntry>(entry: T, canvasWidth: number): number {
+  const left = entry.geometry.box.x * canvasWidth
+  const right = left + entry.geometry.box.width * canvasWidth
+  if (entry.spec.align === 'right') return Math.max(1, right)
+  if (entry.spec.align === 'center') {
+    const middle = (left + right) / 2
+    return Math.max(1, Math.min(middle, canvasWidth - middle) * 2)
+  }
+  const remaining = Math.max(1, canvasWidth - left)
+  const ink = Math.max(0, ...(entry.geometry.fontLines?.map((line) => line.inkWidthPx) ?? [0]))
+  return ink > remaining ? canvasWidth : remaining
+}
+
+/** The height of a block's lettering: the taller it is, the more exactly its widths were measured. */
+function blockLetteringPx<T extends SeedreamTextEntry>(block: Array<[number, T]>): number {
+  return Math.max(0, ...block.map(([, entry]) => blockSizePx(entry)))
 }
 
 /**
@@ -538,15 +661,18 @@ export function fitSeedreamCanvaFonts<T extends SeedreamTextEntry>(
   canvas: { width: number; height: number },
 ): Map<number, T> {
   const fitted = new Map(text)
-  for (const block of seedreamCanvaTextBlocks(text)) {
-    const [, first] = block[0]
+  // The block with the tallest lettering settles the slide's family, and the smaller blocks keep to
+  // it unless their own letters plainly say otherwise. Big letters carry the most pixels per letter,
+  // so their widths are the most exactly measured; deciding from small print instead put one slide's
+  // standfirst in Sora and left its headline behind in Poppins (ENG-823).
+  const blocks = seedreamCanvaTextBlocks(text)
+    .sort((left, right) => blockLetteringPx(right) - blockLetteringPx(left))
+  let slideFamily: string | undefined
+  for (const block of blocks) {
     const linesOf = ([, entry]: [number, T]) => seedreamCanvaFontLines(entry)
-    const choice = chooseSeedreamCanvaFont({
-      family: first.spec.fontFamily,
-      weight: first.spec.fontWeight,
-      lines: block.flatMap(linesOf),
-    })
+    const choice = chooseSeedreamCanvaBlockFont(blockGuesses(block), block.flatMap(linesOf), slideFamily)
     if (!choice) continue
+    slideFamily ??= choice.fontFamily
     // One font for the whole block, but only layers drawn at the same size share a size: lines of one
     // headline differ by measuring noise, while a headline and a standfirst differ on purpose.
     for (const group of clusterBySize(block, (layer) => choice.measuredSize(linesOf(layer)), SAME_SIZE_RATIO)) {
@@ -557,8 +683,11 @@ export function fitSeedreamCanvaFonts<T extends SeedreamTextEntry>(
       // cover comes off the size, which is what used to leave text sitting small in its panel.
       const tracking = choice.trackingEm(groupLines, choice.measuredSize(groupLines))
       // A box cannot grow past the slide, so a line that would then be wider has to be set smaller.
+      // Left-aligned copy may slide left to keep its measured size (ENG-820). Right and centre still
+      // keep the edge they are drawn against.
+      const room = Math.min(...group.map(([, entry]) => seedreamCanvaRoomPx(entry, canvas.width)))
       const size = Math.min(choice.fitSize(groupLines, tracking), ...texts.map((text) => (
-        seedreamCanvaLineSizeLimitPx(choice.fontFamily, choice.fontWeight, text, canvas.width)
+        seedreamCanvaLineSizeLimitPx(choice.fontFamily, choice.fontWeight, text, room)
       )))
       if (!(size > 0)) continue
       for (const [zIndex, entry] of group) {
@@ -1002,7 +1131,9 @@ export function buildSeedreamCanvaManifest(params: {
         const closeLine = runIndex === line.length - 1 && lineIndex < spec.lines.length - 1
         return {
           text: `${run.text}${gap}${closeLine ? '\n' : ''}`,
-          color: snapColor(run.color, geometry.palette),
+          // A colour handed over by another layer is not in this layer's pixels, so snapping it to
+          // them would paint it back over in the surrounding colour.
+          color: run.exact ? run.color.toLowerCase() : snapColor(run.color, geometry.palette),
         }
       }))
       const lineText = spec.lines.map((line) => joinSeedreamLineRuns(line))

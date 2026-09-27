@@ -32,11 +32,21 @@ interface Sweep {
 
 let sweeps: Sweep[] = []
 let audioScenes: Record<string, unknown>[] = []
+let musicRows: Record<string, unknown>[] = []
 const audioAlerts = new Set<string>()
+const musicAlerts = new Set<string>()
 const dispatchAudioScene = vi.fn()
 const settleAudioScene = vi.fn()
+const dispatchMusic = vi.fn()
+const settleMusic = vi.fn()
+const markMusic = vi.fn()
 vi.mock('@/lib/ai/audio-scene-dispatch', () => ({ dispatchAudioSceneGeneration: (...args: unknown[]) => dispatchAudioScene(...args) }))
 vi.mock('@/lib/ai/process-audio-scene', () => ({ settleFailedAudioSceneGeneration: (...args: unknown[]) => settleAudioScene(...args) }))
+vi.mock('@/lib/ai/music-dispatch', () => ({ dispatchMusicGeneration: (...args: unknown[]) => dispatchMusic(...args) }))
+vi.mock('@/lib/ai/process-music', () => ({
+  settleFailedMusicGeneration: (...args: unknown[]) => settleMusic(...args),
+  markMusicIndeterminate: (...args: unknown[]) => markMusic(...args),
+}))
 let staleGenerating: { id: string }[] = []
 let staleRendering: Record<string, unknown>[] = []
 let staleAwaiting: Record<string, unknown>[] = []
@@ -183,6 +193,14 @@ function makeClient() {
 
   return {
     async rpc(name: string, args: Record<string, unknown>) {
+      if (name === 'claim_stale_music_indeterminate_alerts') {
+        const rows = musicRows.filter(row => row.status === 'indeterminate'
+          && String(row.updated_at) < String(args.p_stale_before)
+          && !musicAlerts.has(String(row.id))).slice(0, Number(args.p_limit))
+        rows.forEach(row => musicAlerts.add(String(row.id)))
+        return { data: rows.map(row => ({ id: row.id, interaction_id: row.interaction_id,
+          updated_at: row.updated_at })), error: null }
+      }
       if (name === 'claim_stale_audio_scene_indeterminate_alerts') {
         const rows = audioScenes.filter(row => row.status === 'indeterminate' && String(row.updated_at) < String(args.p_stale_before)
           && !audioAlerts.has(String(row.id))).slice(0, Number(args.p_limit))
@@ -585,8 +603,8 @@ function makeClient() {
         },
         single: () => Promise.resolve({ data: singleRow(), error: null }),
         then: (onOk: (v: unknown) => unknown) => {
-          if (sweep.table === 'audio_scene_generations') {
-            let rows = audioScenes
+          if (sweep.table === 'audio_scene_generations' || sweep.table === 'music_generations') {
+            let rows = sweep.table === 'music_generations' ? musicRows : audioScenes
             for (const filter of sweep.filters) {
               if (filter.op === 'eq') rows = rows.filter(row => row[filter.column] === filter.value)
               if (filter.op === 'lt') rows = rows.filter(row => String(row[filter.column]) < String(filter.value))
@@ -795,6 +813,38 @@ describe('Sound Scene recovery', () => {
     expect(dispatchAudioScene).not.toHaveBeenCalled()
   })
 })
+
+describe('Music recovery', () => {
+  it('settles a failed row, dispatches queued work, checks dead work, and alerts once', async () => {
+    musicRows = [
+      { id: 'music-failed', status: 'failed', credits_refunded: false, updated_at: minutesAgo(30) },
+      { id: 'music-queued', status: 'queued', updated_at: minutesAgo(30) },
+      { id: 'music-dead', status: 'generating', workflow_run_id: 'run-dead', updated_at: minutesAgo(30) },
+      { id: 'music-unknown', status: 'indeterminate', interaction_id: 'google-123', updated_at: minutesAgo(30),
+        brief: 'SECRET_BRIEF', provided_lyrics: 'SECRET_LYRICS' },
+    ]
+    settleMusic.mockImplementation(async () => {
+      musicRows[0].credits_refunded = true
+      return { status: 'failed', refunded: true }
+    })
+    markMusic.mockImplementation(async () => {
+      musicRows[2].status = 'indeterminate'
+      musicRows[2].updated_at = new Date().toISOString()
+      return { status: 'indeterminate' }
+    })
+    const first = await GET(req(`Bearer ${SECRET}`))
+    expect((await first.json()).reaped).toMatchObject({
+      musicRefunded: 1, musicDispatched: 1, musicMarkedIndeterminate: 1, musicAlerted: 1,
+    })
+    await GET(req(`Bearer ${SECRET}`))
+    expect(settleMusic).toHaveBeenCalledTimes(1)
+    expect(dispatchMusic.mock.calls.map(call => call[1])).toEqual(['music-queued', 'music-queued'])
+    expect(markMusic).toHaveBeenCalledTimes(1)
+    const alerts = vi.mocked(console.error).mock.calls.filter(call => String(call[0]).includes('[music] outcome requires reconciliation'))
+    expect(alerts).toHaveLength(1)
+    expect(JSON.stringify(alerts)).not.toContain('SECRET')
+  })
+})
 function req(authHeader: string | null) {
   return { headers: { get: (h: string) => (h === 'authorization' ? authHeader : null) } } as never
 }
@@ -813,9 +863,14 @@ const queuedFailWrite = () =>
 beforeEach(() => {
   sweeps = []
   audioScenes = []
+  musicRows = []
   audioAlerts.clear()
+  musicAlerts.clear()
   dispatchAudioScene.mockReset().mockResolvedValue({ started: true, bound: true })
   settleAudioScene.mockReset()
+  dispatchMusic.mockReset().mockResolvedValue({ started: true, bound: true })
+  settleMusic.mockReset()
+  markMusic.mockReset()
   staleGenerating = []
   staleRendering = []
   staleAwaiting = []

@@ -233,6 +233,30 @@ export function chooseCarouselCropWindow(params: {
   }
 }
 
+/**
+ * ENG-847 — the painted words a stamped logo must not cover, as normalized boxes on the delivered
+ * slide: every word the OCR kept that is on the canvas, except the brand's own name (a stamp over
+ * a painted brand name covers nothing the reader needs). Unlike the safe-area verdict, a word
+ * inside the logo's corner counts: that is exactly the word the stamp would hide.
+ */
+export function paintedTextBoxes(params: {
+  words: PaintedWordBox[]
+  canvas: { width: number; height: number }
+  brandTokens?: Set<string>
+}): Array<{ x: number; y: number; width: number; height: number }> {
+  const brandTokens = params.brandTokens ?? new Set<string>()
+  const { width, height } = params.canvas
+  return params.words.flatMap((word) => {
+    if (brandTokens.has(normalizeToken(word.text))) return []
+    const x0 = Math.max(0, word.x0)
+    const y0 = Math.max(0, word.y0)
+    const x1 = Math.min(width, word.x1)
+    const y1 = Math.min(height, word.y1)
+    if (!(x1 > x0 && y1 > y0)) return []
+    return [{ x: x0 / width, y: y0 / height, width: (x1 - x0) / width, height: (y1 - y0) / height }]
+  })
+}
+
 /** Shift measured words into the kept window's coordinates. Words that left the window stay
  *  (with negative or overflowing coordinates) so the audit can name them as cut. */
 export function shiftPaintedWords(words: PaintedWordBox[], offset: { x: number; y: number }): PaintedWordBox[] {

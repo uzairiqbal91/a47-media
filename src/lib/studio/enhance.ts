@@ -71,17 +71,18 @@ function modelGuide(model: StudioModel, hasStart: boolean): string {
   }
 }
 
+/** Each shape in words, never as a ratio: the writer copies a ratio it is handed into the prompt (ENG-838). */
 const SHAPE_WORDS: Record<string, string> = {
-  '16:9': 'wide (16:9): compose horizontally, room either side of the subject',
-  '21:9': 'extra wide (21:9): a panoramic, cinematic frame',
-  '9:16': 'tall (9:16, a phone screen): compose vertically, subject centred, room above and below',
-  '1:1': 'square (1:1): centre the subject, keep the edges calm',
-  '4:3': 'nearly square landscape (4:3)',
-  '3:4': 'nearly square portrait (3:4)',
-  '3:2': 'landscape (3:2)',
-  '2:3': 'portrait (2:3)',
-  '2:1': 'wide banner (2:1)',
-  '1:2': 'tall banner (1:2)',
+  '16:9': 'wide: compose horizontally, room either side of the subject',
+  '21:9': 'extra wide: a panoramic, cinematic frame',
+  '9:16': 'tall (a phone screen): compose vertically, subject centred, room above and below',
+  '1:1': 'square: centre the subject, keep the edges calm',
+  '4:3': 'nearly square landscape',
+  '3:4': 'nearly square portrait',
+  '3:2': 'landscape',
+  '2:3': 'portrait',
+  '2:1': 'wide banner',
+  '1:2': 'tall banner',
 }
 
 /** What each setting means for the WRITING. The values themselves never go into the prompt. */
@@ -92,7 +93,7 @@ export function settingsGuidance(model: StudioModel, allOptions: StudioOptions, 
   if (shapeFollowsStartFrame(model, inputs)) {
     lines.push('Shape: the video takes the start picture’s own shape (the shape setting is not used with a start picture). Compose for that frame and say so in the note.')
   } else if (shape === 'auto') lines.push('Shape: automatic. With a reference picture the output follows the first picture’s framing.')
-  else if (shape) lines.push(`Shape: ${SHAPE_WORDS[shape] ?? shape}. Compose every description for this frame.`)
+  else if (SHAPE_WORDS[shape]) lines.push(`Shape: ${SHAPE_WORDS[shape]}. Compose every description for this frame.`)
 
   if (model.kind === 'video') {
     const seconds = Number(options.duration ?? 0)
@@ -111,7 +112,7 @@ export function settingsGuidance(model: StudioModel, allOptions: StudioOptions, 
     const soundOff = options.generate_audio === false || options.sound === 'off'
     if (soundOff && videoReferenceRules(model, inputs)) {
       lines.push(
-        'Sound: no new sound. Beside a reference video the model makes none (the clip’s own sound can carry over). Write no dialogue, no voice-over, no music and no sound effects.',
+        'Sound: no new sound. Beside a reference video the model makes none (the clip’s own sound is kept or removed by the Sound setting). Write no dialogue, no voice-over, no music and no sound effects.',
       )
     } else if (soundOff) lines.push('Sound: OFF. Write no dialogue, no voice-over, no music and no sound effects.')
     else if (soundOn) {
@@ -181,6 +182,7 @@ export function pictureLabels(model: StudioModel, inputs: readonly EnhanceInput[
 const CAMERA_RULES = [
   'Every other direction the person gave survives, in their words where possible: each camera move at the speed they asked for, the lighting, the mood, the pacing. Never drop one or soften it.',
   'Several camera moves run one after another, in the person’s order, never at once. If this clip is one continuous take (the guide or the length says no cuts), make each shot they asked for a move inside the take, and say so in the note.',
+  'Pace: keep the speed the person asked for, move by move; where they ask for fast and slow moments, keep each one where they put it. When the whole idea is fast-paced (fast-paced, high-action, energetic, quick) and names no slow moment, every camera move and action is quick (a fast push-in, a whip pan, a snap zoom): never a slow pan, a slow push-in or slow motion.',
 ]
 
 export function buildEnhanceSystemPrompt(model: StudioModel, options: StudioOptions, inputs: readonly EnhanceInput[]): string {
@@ -309,6 +311,103 @@ const enhanceAnswer = z.preprocess(
   }),
 )
 
+/** Stands where a setting was cut, until the words right beside it have been mended. */
+const CUT = '\u0000'
+const NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen']
+/** Words that make a ratio the frame's shape: "wide 16:9", "16:9 frame". Without one, "2:1" is a score. */
+const SHAPE_WORD = String.raw`(?:wide|tall|vertical|horizontal|widescreen|landscape|portrait|cinematic|square)`
+const FRAME_NOUN = String.raw`(?:frame|framing|composition|format|aspect\s+ratio|shot)`
+/** What a length names when it is the clip's own: "a 5-second take", not "a 5-second hold". */
+const SHOT_NOUN = String.raw`(?:take|shot|clip|sequence|flow|movement|promo|video|film|spot|scene|montage|close-up|loop|reel|ad)`
+/** The words of a spec phrase: "in wide 16:9 aspect ratio", "at 16:9 format". */
+const RATIO_PHRASE = (ratio: string) =>
+  String.raw`(?:in|at)[ \t]+(?:an?[ \t]+|the[ \t]+)?(?:${SHAPE_WORD},?[ \t]+)*${ratio}[ \t]+(?:aspect[ \t]+ratio|format)\b`
+const PARTICIPLE = String.raw`(?:framed|filmed|composed|presented)`
+/** Words the person or a speaker says — quoted text and "Name (tone): line" dialogue — are never cut. */
+const SPOKEN = /"[^"\n]*"|“[^”\n]*”|^[ \t]*[A-Z][\w .'’-]{0,40}\([^)\n]{0,40}\):[^\n]*/gm
+
+const MEND: [RegExp, string | ((...m: string[]) => string)][] = [
+  // Cuts side by side ("A 5-second, 16:9 shot") are one cut.
+  [new RegExp(`${CUT}(?:[ \\t]*,?[ \\t]*${CUT})+`, 'g'), CUT],
+  // "a 16:9 overhead view" lost its ratio: "an overhead view".
+  [new RegExp(`\\b([Aa])n?[ \\t]+${CUT}[ \\t]*,?[ \\t]*(?=([\\w-]+))`, 'g'), (_m, a, next) => `${takesAn(next) ? `${a}n` : a} `],
+  // "5-second take: …" lost its first word: "Take: …".
+  [new RegExp(`(^|[.!?][ \\t]+)${CUT}[ \\t]*[,;:]?[ \\t]*([a-z])`, 'gm'), (_m, lead, ch) => lead + ch.toUpperCase()],
+  // "A wide, 16:9 shot": the comma went with the ratio.
+  [new RegExp(`(\\b${SHAPE_WORD}),[ \\t]*${CUT}[ \\t]+`, 'gi'), '$1 '],
+  [new RegExp(`(?<=[(\\[“‘])[ \\t]*${CUT}[ \\t]*`, 'g'), ''],
+  [new RegExp(`[ \\t]*${CUT}[ \\t]*(?=[,.;:!?)\\]]|$)`, 'gm'), ''],
+  [new RegExp(`^[ \\t]*${CUT}[ \\t]*`, 'gm'), ''],
+  [new RegExp(`[ \\t]*${CUT}[ \\t]*`, 'g'), ' '],
+]
+
+/** Whether a word is said with a vowel first: "an uninterrupted", "an MRI", "an 800-metre", "an X-ray", but "a one-shot", "a NASA", "a 180-degree". */
+function takesAn(word: string): boolean {
+  // Letters said one by one: "X-ray", "F1", "MRI".
+  if (/^[A-Z](?:[-\d]|$)/.test(word) || /^[A-Z]{2,3}\b/.test(word)) return /^[AEFHILMNORSX]/.test(word)
+  if (/^\d/.test(word)) return /^8/.test(word) || /^1[18](?:(?!\d)|,\d{3})/.test(word)
+  const w = word.toLowerCase()
+  if (/^(?:hour|honest|honou?r|heir)/.test(w)) return true
+  if (/^(?:one\b|once|eu|ewe|u(?:ni(?:t|q|v|f|c|s|on|form|lat)|s[aeiu]|til|topi|kul|bi|r[aeio]))/.test(w)) return false
+  return /^[aeiou]/.test(w)
+}
+
+function settingPatterns(told: { shape?: string | null; seconds?: number | null }): RegExp[] {
+  const patterns: RegExp[] = []
+  const seconds = told.seconds && Number.isInteger(told.seconds) && told.seconds > 0 ? told.seconds : null
+  if (seconds) {
+    const n = `(?:${seconds}${NUMBER_WORDS[seconds] ? `|${NUMBER_WORDS[seconds]}` : ''})`
+    patterns.push(
+      // "A continuous 5-second take", "a 5-second, high-action culinary shot" — the clip's own length,
+      // named as a shot within three words. Not "the 5-second mark", "a 5-second hold", "2.5-second",
+      // "thirty-five-second" or "0-5-second".
+      new RegExp(`(?<![\\w-]|\\d[.,])${n}-second(?:-long)?(?=(?:,?[ \\t]+[\\w:-]+){0,3}?,?[ \\t]+${SHOT_NOUN}\\b)`, 'gi'),
+      // "She turns over 5 seconds." — at the end of a clause, and never "for over 5 seconds".
+      new RegExp(`(?<!\\bfor)[ \\t]+(?:over|across|spanning|lasting)[ \\t]+(?:the[ \\t]+(?:full|entire|whole)[ \\t]+)?${n}[ \\t]+seconds(?=[ \\t]*(?:[.,;:!?]|$))`, 'gim'),
+    )
+  }
+  const ratio = told.shape && /^\d{1,2}:\d{1,2}$/.test(told.shape) ? `(?<![\\d:])${told.shape}(?![\\d:])` : null
+  if (ratio) {
+    patterns.push(
+      // "Shot in a cinematic 16:9 aspect ratio, a dancer spins." — a clause that only states the setting.
+      new RegExp(`(?<=^|[.!?][ \\t]+)(?:shot|${PARTICIPLE})[ \\t]+${RATIO_PHRASE(ratio)}[ \\t]*,?`, 'gim'),
+      // "The shot, in 16:9 format, sweeps the bay."
+      new RegExp(`,[ \\t]*(?:(?:shot|${PARTICIPLE})[ \\t]+)?${RATIO_PHRASE(ratio)}[ \\t]*,?`, 'gi'),
+      // "A culinary shot framed in wide 16:9 aspect ratio.", "A wide shot in 16:9 format of the bay."
+      new RegExp(`[ \\t]+(?:${PARTICIPLE}[ \\t]+)?${RATIO_PHRASE(ratio)}`, 'gi'),
+      // "A wide 16:9 shot", "a 16:9 wide frame", "a 16:9-framed shot": the ratio alone.
+      new RegExp(`(?<=\\b${SHAPE_WORD}[ \\t]+)${ratio}(?:[ \\t]+aspect[ \\t]+ratio)?`, 'gi'),
+      new RegExp(`${ratio}(?=[ \\t]+(?:${SHAPE_WORD}[ \\t]+)?${FRAME_NOUN}\\b)|${ratio}-framed\\b`, 'gi'),
+    )
+  }
+  return patterns
+}
+
+/**
+ * The settings the writer copied into the prompt anyway (ENG-838): on staging's ideas, 22 of 32
+ * rewrites named the shape ("A wide 16:9 shot") or the length ("A continuous 5-second take")
+ * despite the rule against it. Only those forms are cut, and only for the shape and length the
+ * writer was told: the chosen ratio beside a shape or frame word, "N-second" naming a shot, and
+ * "over N seconds" closing a clause. A score ("Arsenal 2:1"), a "1:1 video call", a moment ("the
+ * 5-second mark"), quoted words and "Name (tone): line" dialogue stay. Only the words right beside a
+ * cut are mended; a prompt with nothing to cut comes back exactly as it was.
+ */
+export function withoutSettingWords(text: string, told: { shape?: string | null; seconds?: number | null }): string {
+  const patterns = settingPatterns(told)
+  if (patterns.length === 0) return text
+  const cutPart = (part: string) => patterns.reduce((out, pattern) => out.replace(pattern, CUT), part)
+  let cut = ''
+  let last = 0
+  for (const spoken of text.matchAll(SPOKEN)) {
+    const at = spoken.index ?? 0
+    cut += cutPart(text.slice(last, at)) + spoken[0]
+    last = at + spoken[0].length
+  }
+  cut += cutPart(text.slice(last))
+  if (cut === text) return text
+  return MEND.reduce((out, [pattern, to]) => (typeof to === 'string' ? out.replace(pattern, to) : out.replace(pattern, to)), cut).trim()
+}
+
 /** A reference cut in half by the word fallback: `@Image`, `@Video`, `@Audio`, `<IMAGE_`, `<<<image_`. */
 const DANGLING_TAG = /\s*(?:@(?:Image|Video|Audio)\s?\d*|<IMAGE_\d*|<<<image_\d*)\s*$/i
 
@@ -362,5 +461,16 @@ export async function enhancePrompt(args: {
     console.error('[studio] enhance answer refused', { content: typeof content === 'string' ? content.slice(0, 500) : content })
     throw new Error('The rewrite came back in a shape Studio could not read.')
   }
-  return { prompt: fitToLimit(parsed.data.prompt, args.model.promptMaxChars), note: parsed.data.note }
+  // Cut only what the writer was told: the length beside a Kling clip is clamped to 10 s, an edit has none.
+  const told = enhanceRelevantOptions(args.model, args.options, args.inputs)
+  const prompt = withoutSettingWords(parsed.data.prompt, {
+    shape: typeof told.aspect_ratio === 'string' ? told.aspect_ratio : null,
+    seconds: args.model.kind === 'video' && told.duration !== undefined ? Number(told.duration) : null,
+  })
+  if (prompt.length < 3) {
+    // A rewrite that was nothing but settings is no rewrite; the log keeps what it said.
+    console.error('[studio] enhance answer was only settings', { content: parsed.data.prompt.slice(0, 500) })
+    throw new Error('The rewrite came back in a shape Studio could not read.')
+  }
+  return { prompt: fitToLimit(prompt, args.model.promptMaxChars), note: parsed.data.note }
 }

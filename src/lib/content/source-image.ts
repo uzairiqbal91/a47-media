@@ -20,6 +20,7 @@
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { isUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import type { Source } from '@/lib/content/sources'
+import { readRenderPrep, writeRenderPrep } from '@/lib/ai/render-prep-cache'
 
 /** A real browser UA — some publishers (e.g. news blogs on WAFs) 403 an unknown agent. */
 const BROWSER_UA =
@@ -193,6 +194,13 @@ export interface ResolvedSourceImage {
 export async function resolveSourceImageUrls(
   sources: Source[],
   maxImages: number,
+  options: {
+    /**
+     * ENG-848 (A1) — take a source's photo from the pipeline's prefetch (`prefetchSourcePhotos`)
+     * when one is stored for its URL; a source with none is resolved here exactly as before.
+     */
+    reusePrefetched?: boolean
+  } = {},
 ): Promise<ResolvedSourceImage[]> {
   const limit = Math.max(0, Math.min(Math.floor(maxImages), sources.length))
   if (limit === 0) return []
@@ -200,8 +208,9 @@ export async function resolveSourceImageUrls(
   const candidates = await Promise.all(
     sources.map(async (source, index) => {
       if (!source?.url) return null
-      const imageUrl = await extractSourceImageUrl(source.url)
-      if (!imageUrl || !(await isUsableSourcePhoto(imageUrl))) return null
+      const prefetched = options.reusePrefetched ? await readPrefetchedSourcePhoto(source.url) : undefined
+      const imageUrl = prefetched !== undefined ? prefetched : await usableSourcePhotoUrl(source.url)
+      if (!imageUrl) return null
       return {
         index,
         imageUrl,
@@ -222,4 +231,52 @@ export async function resolveSourceImageUrls(
     })
     .slice(0, limit)
     .map(({ imageUrl, sourceUrl, sourceName }) => ({ imageUrl, sourceUrl, sourceName }))
+}
+
+/** One source page's usable photo URL, or null — the exact check `resolveSourceImageUrls` makes. */
+async function usableSourcePhotoUrl(pageUrl: string): Promise<string | null> {
+  const imageUrl = await extractSourceImageUrl(pageUrl)
+  if (!imageUrl || !(await isUsableSourcePhoto(imageUrl))) return null
+  return imageUrl
+}
+
+/**
+ * ENG-848 (A1) — the stored answer for one source page. The prefetch runs minutes before the render
+ * (while the angles are written), so an hour is generous; an older answer is resolved again.
+ */
+const SOURCE_PHOTO_CACHE_VERSION = 'og-image-v1'
+const SOURCE_PHOTO_CACHE_MAX_AGE_MS = 60 * 60_000
+
+/** The prefetched photo URL, `null` for "this page has no usable photo", undefined when not stored. */
+async function readPrefetchedSourcePhoto(pageUrl: string): Promise<string | null | undefined> {
+  const stored = await readRenderPrep('source_photo', pageUrl, SOURCE_PHOTO_CACHE_VERSION, {
+    maxAgeMs: SOURCE_PHOTO_CACHE_MAX_AGE_MS,
+  })
+  if (!stored || typeof stored !== 'object' || !('imageUrl' in stored)) return undefined
+  const imageUrl = (stored as { imageUrl: unknown }).imageUrl
+  if (imageUrl === null) return null
+  return typeof imageUrl === 'string' && /^https?:\/\//i.test(imageUrl) ? imageUrl : undefined
+}
+
+/**
+ * ENG-848 (A1) — resolve every cited source's photo AHEAD of the render and store the answers.
+ *
+ * The render's photo search needs the final slide copy for everything except this: which photo (if
+ * any) each cited source page offers. That depends only on the article, so the pipeline runs it
+ * while the angles are written and the render reads it back (`resolveSourceImageUrls` with
+ * `reusePrefetched`). Same fetch, same validation, stored per page URL; the render computes any
+ * page not stored, exactly as before. Never throws. Returns how many pages it stored.
+ */
+export async function prefetchSourcePhotos(sources: Source[]): Promise<number> {
+  const urls = Array.from(new Set(sources.map((source) => source?.url).filter((url): url is string => Boolean(url))))
+  const results = await Promise.all(urls.map(async (url) => {
+    try {
+      const imageUrl = await usableSourcePhotoUrl(url)
+      writeRenderPrep('source_photo', url, SOURCE_PHOTO_CACHE_VERSION, { imageUrl })
+      return true
+    } catch {
+      return false
+    }
+  }))
+  return results.filter(Boolean).length
 }

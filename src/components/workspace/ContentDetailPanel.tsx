@@ -16,6 +16,11 @@ import { RichText } from '@/components/content-display/RichText'
 import { CopyArticleButton } from '@/components/content-display/CopyArticleButton'
 import { DownloadDocxButton } from '@/components/content-display/DownloadDocxButton'
 import { replaceArticleBody, resolveArticleBody } from '@/lib/content/article-body'
+import {
+  ARTICLE_PICTURES_APPROVE_WAIT,
+  ARTICLE_PICTURES_EXPORT_WAIT,
+  articlePicturesPending,
+} from '@/lib/content/article-pictures-state'
 import type {
   CarouselQaSnapshot,
   CarouselQaStatus,
@@ -86,10 +91,12 @@ const TextArticleEditor = dynamic(
 /**
  * How often the open piece re-reads itself while its render is live (ENG-475 / ENG-623).
  *
- * Matches the feed's 15s active-run cadence. This is one open piece, the render takes minutes
- * (prod p50 3.2m), and `/detail` is a heavier read than the narrow image-status question.
+ * ENG-848 — 5 s, down from 15 s: the operator who opened a piece mid-render is watching it, and
+ * the finished slides are in the database the moment the render completes. Still slower than the
+ * feed's 3 s rendering cadence, because `/detail` is a heavier read than the narrow image-status
+ * question, and it runs only for the one open piece and only while its state is `rendering`.
  */
-const DETAIL_RENDER_POLL_MS = 15_000
+export const DETAIL_RENDER_POLL_MS = 5_000
 
 function imageDownloadEndpoint(
   contentId: string,
@@ -231,10 +238,13 @@ interface ContentDetail {
   /** ENG-526: `ai_reference` evidence arrives as the five-field SUMMARY — no `slides`, no
    *  `paletteStatus`. Anything reading this must narrow before touching either. */
   carouselQa: CarouselQaSnapshot | CarouselQaSummary | null
+  /** ENG-845 — "Photo: outlet" lines publishing appends to the caption for web-found photos. */
+  photoCredits?: string[]
   generatedImageUrls: string[]
   renderVariants: CarouselRenderVariant[]
   seedreamImageEdits?: SeedreamSavedEdit[]
-  heroImage: { image_url?: string; status?: string } | null
+  /** ENG-859 — `body_images` is `pending` while the pictures inside the article are still landing. */
+  heroImage: { image_url?: string; status?: string; body_images?: string } | null
   audioFile: { file_url?: string; mime_type?: string } | null
   videoUrl: string | null
   videoStatus: string | null
@@ -482,8 +492,12 @@ export function ContentDetailPanel({
    */
   const detailRenderState = detail ? readDetailRenderState(detail) : null
   const detailIsRendering = detailRenderState?.state === 'rendering'
+  // ENG-859 — an article's cover and in-body pictures land after it is shown. Same poll, same bound:
+  // it runs only while the row says they are coming, and the cron sweep guarantees that ends.
+  const detailPicturesPending = detail ? articlePicturesPending(detail.heroImage) : false
+  const detailIsLive = detailIsRendering || detailPicturesPending
   useEffect(() => {
-    if (!detailIsRendering) return
+    if (!detailIsLive) return
     let cancelled = false
     const timer = setInterval(() => {
       fetch(`/api/content-feed/${contentOutputId}/detail`)
@@ -499,7 +513,7 @@ export function ContentDetailPanel({
       cancelled = true
       clearInterval(timer)
     }
-  }, [detailIsRendering, contentOutputId])
+  }, [detailIsLive, contentOutputId])
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
@@ -563,7 +577,9 @@ export function ContentDetailPanel({
         <PhoneDecisionBar
           detail={detail}
           workspaceId={workspaceId}
-          approveBlockedReason={approveBlockedReason}
+          approveBlockedReason={
+            approveBlockedReason ?? (detailPicturesPending ? ARTICLE_PICTURES_APPROVE_WAIT : undefined)
+          }
           onApproved={handleApproved}
           onRequestReject={onRequestReject}
         />
@@ -612,6 +628,7 @@ function DetailBody({
         slides={slides}
         fallbackUrls={detail.generatedImageUrls}
         caption={caption}
+        photoCredits={detail.photoCredits ?? []}
         qaSnapshot={detail.carouselQa}
         styleContract={readCarouselStyleContract(detail.carouselCopy?.style_contract)}
         renderVariants={detail.renderVariants ?? []}
@@ -637,6 +654,10 @@ function DetailBody({
   // through RichText). resolveArticleBody is the same resolver the edit-text write path uses,
   // so what is displayed here is exactly the field an edit targets.
   const article = resolveArticleBody(detail.content)
+  // ENG-859 — the article is shown before its pictures land. While they are coming, approving and
+  // the .docx download wait (the server refuses too), and editing waits: the in-body pictures are
+  // written into this same body, and an edit racing them would be refused or would drop them.
+  const picturesPending = articlePicturesPending(detail.heroImage)
   return (
     <div className="max-w-[640px] mx-auto space-y-3">
       {/* ENG-370 — ABOVE the body, and present in edit mode too: the thing it explains is the thing
@@ -650,7 +671,9 @@ function DetailBody({
         onEdit={() => setEditing(true)}
         onApproved={onApproved}
         onRequestReject={onRequestReject}
+        waitReason={picturesPending ? ARTICLE_PICTURES_APPROVE_WAIT : undefined}
       />
+      <ArticleCoverPicture detail={detail} />
       {detail.heroImage?.image_url && (
         <div className="space-y-2">
           {/* Hero photo — a watermarked source photo (#hero-from-source) or the AI fallback. */}
@@ -666,6 +689,7 @@ function DetailBody({
           />
         </div>
       )}
+      <ArticleBodyPicturesNote detail={detail} />
       {detail.audioFile?.file_url && <audio src={detail.audioFile.file_url} controls className="w-full" />}
       {article ? (
         editing ? (
@@ -692,7 +716,9 @@ function DetailBody({
               <button
                 type="button"
                 onClick={() => setEditing(true)}
-                className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-foreground transition-colors"
+                disabled={picturesPending}
+                title={picturesPending ? 'Editing opens when the pictures are in' : undefined}
+                className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 disabled:hover:text-muted-foreground"
               >
                 <Pencil className="h-4 w-4" />
                 Edit
@@ -703,6 +729,8 @@ function DetailBody({
                 title={detail.title}
                 // Same field the <img> above renders from — the download matches what is on screen.
                 heroImageUrl={detail.heroImage?.image_url}
+                // ENG-309 — the file carries the cover and the in-body pictures; not before they exist.
+                waitingReason={picturesPending ? ARTICLE_PICTURES_EXPORT_WAIT : undefined}
               />
             </div>
             <PhoneAwareArticleBody markdown={article.body} pieceId={detail.id} />
@@ -714,6 +742,58 @@ function DetailBody({
         </pre>
       )}
     </div>
+  )
+}
+
+/**
+ * ENG-859 — the cover when it is not (yet) a picture.
+ *
+ * Both of these used to render as NOTHING: a cover still being made and a cover that failed looked
+ * identical to a piece that never had one. Since the article is now shown before its cover exists,
+ * "coming" is the normal first state, so it has to be said — and a failure has to be said too, or it
+ * is lost. The finished picture itself still renders from `image_url` in the article view.
+ */
+function ArticleCoverPicture({ detail }: { detail: ContentDetail }) {
+  const hero = detail.heroImage
+  if (hero?.status === 'generating') {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="flex aspect-[4/3] w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-black/15 bg-muted/50 px-6 text-center"
+      >
+        <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" aria-hidden="true" />
+        <p className="text-[13px] font-medium text-foreground">Cover picture coming</p>
+        <p className="max-w-[360px] text-[12px] leading-relaxed text-muted-foreground">
+          It is being made now and appears here by itself, usually within a minute. Read the article
+          meanwhile — approving, editing and the download open once the pictures are in.
+        </p>
+      </div>
+    )
+  }
+  if (hero?.status === 'failed' && !hero.image_url) {
+    return (
+      <div role="status" className="rounded-xl border border-amber-300 bg-amber-50/60 p-3 text-[12px] text-amber-950">
+        <p className="font-medium">Cover picture failed</p>
+        <p className="mt-0.5 leading-relaxed">
+          The cover picture could not be made. The article itself is complete without it.
+        </p>
+      </div>
+    )
+  }
+  return null
+}
+
+/** ENG-859 — the cover is settled but the pictures inside the article are still landing. */
+function ArticleBodyPicturesNote({ detail }: { detail: ContentDetail }) {
+  const hero = detail.heroImage
+  if (!hero || hero.status === 'generating' || hero.body_images !== 'pending') return null
+  return (
+    <p role="status" aria-live="polite" className="flex items-center gap-2 text-[12px] text-muted-foreground">
+      <Loader2 className="h-3.5 w-3.5 flex-shrink-0 animate-spin" aria-hidden="true" />
+      Adding the pictures inside the article — they appear by themselves in a minute or two. Approving,
+      editing and the download open once they are in.
+    </p>
   )
 }
 
@@ -1043,6 +1123,7 @@ function CarouselDetail({
   slides,
   fallbackUrls,
   caption,
+  photoCredits = [],
   qaSnapshot,
   styleContract,
   renderVariants,
@@ -1054,6 +1135,8 @@ function CarouselDetail({
   slides: DetailSlide[]
   fallbackUrls: string[]
   caption?: string
+  /** ENG-845 — the photo credit lines publishing appends; shown under the caption. */
+  photoCredits?: string[]
   qaSnapshot: CarouselQaSnapshot | CarouselQaSummary | null
   styleContract: CarouselStyleContract | null
   renderVariants: CarouselRenderVariant[]
@@ -1727,8 +1810,17 @@ function CarouselDetail({
         ))}
         </div>
 
-        {caption && (
-          <div className="rounded-xl bg-muted/40 p-4 text-[13px] text-foreground whitespace-pre-wrap">{caption}</div>
+        {(caption || photoCredits.length > 0) && (
+          <div className="rounded-xl bg-muted/40 p-4 text-[13px] text-foreground whitespace-pre-wrap">
+            {caption}
+            {/* ENG-845 — a web-found photo is credited in the caption, not on the slide. Shown here
+                so the approver sees the line before the post goes out. */}
+            {photoCredits.length > 0 && (
+              <span className="block mt-3 text-muted-foreground" data-testid="caption-photo-credits">
+                {photoCredits.join('\n')}
+              </span>
+            )}
+          </div>
         )}
       </div>
         </div>
@@ -2302,6 +2394,60 @@ function CarouselVariantComparison({
                   : 'image generation failed',
             ]),
         )
+        // ENG-820: the card's action belongs beside the status, at the top. Below a full grid of
+        // slide images it sat a screen or more down, so the button that selects an attempt was out
+        // of sight exactly when the operator had finished looking at the attempt.
+        const variantAction = seedreamCanva ? null : variant.isSelected && exportEnabled ? (
+          <div className="flex flex-col items-end gap-1.5">
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-9 bg-background px-3 text-[12px]"
+              disabled={exportingVariant !== null || preparingVariant !== null || exportChecking || (exportUnavailable && !preparationRequired)}
+              aria-label={preparationRequired
+                ? 'Prepare Canva export'
+                : exportUnavailable
+                ? 'Canva export unavailable'
+                : partialExport
+                  ? 'Download partially editable Canva export'
+                  : 'Download Canva export'}
+              onClick={() => preparationRequired
+                ? onPrepareExport(variant)
+                : onExport(variant, partialExportVariants.has(variant.id))}
+            >
+              {exportingVariant === variant.id || preparationActive
+                ? <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                : <Download className="mr-1 h-3 w-3" />}
+              {exportChecking
+                ? 'Checking editability…'
+                : preparationRequired
+                  ? preparationActive
+                    ? `Preparing Canva export ${preparation?.completedSlides ?? 0}/${preparation?.expectedSlides ?? variant.imageUrls.length}…`
+                    : 'Prepare Canva export'
+                : exportUnavailable
+                  ? 'Canva export unavailable'
+                  : partialExport
+                    ? 'Download partial Canva export'
+                    : 'Download Canva export'}
+            </Button>
+            {(!exportUnavailable || preparationRequired) && (
+              <span className="text-right text-[10px] leading-tight text-muted-foreground">
+                PowerPoint file (.pptx) · import into Canva
+              </span>
+            )}
+          </div>
+        ) : (
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-9 bg-background px-3 text-[12px]"
+            disabled={!selectable || selectingVariant !== null}
+            onClick={() => onSelect(variant)}
+          >
+            {selectingVariant === variant.id && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+            Use this output
+          </Button>
+        )
         return (
           <section
             key={variant.id}
@@ -2328,16 +2474,19 @@ function CarouselVariantComparison({
                   </p>
                 </div>
               </div>
-              <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium capitalize ${
-                variant.status === 'failed'
-                  ? 'border-red-200 bg-red-50 text-red-700'
-                  : variant.status === 'pass'
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                    : 'border-amber-200 bg-amber-50 text-amber-700'
-              }`}>
-                <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-current" />
-                {variant.status.replace('_', ' ')}
-              </span>
+              <div className="flex shrink-0 flex-col items-end gap-2">
+                <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium capitalize ${
+                  variant.status === 'failed'
+                    ? 'border-red-200 bg-red-50 text-red-700'
+                    : variant.status === 'pass'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                      : 'border-amber-200 bg-amber-50 text-amber-700'
+                }`}>
+                  <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-current" />
+                  {variant.status.replace('_', ' ')}
+                </span>
+                {variantAction}
+              </div>
             </div>
             {variant.method === 'ai_reference' && typographyResolution && (
               <div className={`rounded-md border px-2.5 py-2 text-[10px] leading-relaxed ${
@@ -2427,72 +2576,19 @@ function CarouselVariantComparison({
             )}
             </div>
             <div className="space-y-3 border-t border-black/5 bg-muted/30 px-4 py-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                <span>Attempt {variant.attemptNumber}</span>
-                {variant.model && (
-                  <>
-                    <span aria-hidden>·</span>
-                    <span>{isCarouselAiImageModel(variant.model) ? carouselAiImageModelLabel(variant.model) : variant.model}</span>
-                  </>
-                )}
-                {variant.isSelected && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700">
-                    <CheckCircle2 aria-hidden className="h-3 w-3" />
-                    Selected output
-                  </span>
-                )}
-              </div>
-              {seedreamCanva ? null : variant.isSelected && exportEnabled ? (
-                <div className="flex flex-col items-end gap-1.5">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-9 bg-background px-3 text-[12px]"
-                    disabled={exportingVariant !== null || preparingVariant !== null || exportChecking || (exportUnavailable && !preparationRequired)}
-                    aria-label={preparationRequired
-                      ? 'Prepare Canva export'
-                      : exportUnavailable
-                      ? 'Canva export unavailable'
-                      : partialExport
-                        ? 'Download partially editable Canva export'
-                        : 'Download Canva export'}
-                    onClick={() => preparationRequired
-                      ? onPrepareExport(variant)
-                      : onExport(variant, partialExportVariants.has(variant.id))}
-                  >
-                    {exportingVariant === variant.id || preparationActive
-                      ? <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-                      : <Download className="mr-1 h-3 w-3" />}
-                    {exportChecking
-                      ? 'Checking editability…'
-                      : preparationRequired
-                        ? preparationActive
-                          ? `Preparing Canva export ${preparation?.completedSlides ?? 0}/${preparation?.expectedSlides ?? variant.imageUrls.length}…`
-                          : 'Prepare Canva export'
-                      : exportUnavailable
-                        ? 'Canva export unavailable'
-                        : partialExport
-                          ? 'Download partial Canva export'
-                          : 'Download Canva export'}
-                  </Button>
-                  {(!exportUnavailable || preparationRequired) && (
-                    <span className="text-right text-[10px] leading-tight text-muted-foreground">
-                      PowerPoint file (.pptx) · import into Canva
-                    </span>
-                  )}
-                </div>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="h-9 bg-background px-3 text-[12px]"
-                  disabled={!selectable || selectingVariant !== null}
-                  onClick={() => onSelect(variant)}
-                >
-                  {selectingVariant === variant.id && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
-                  Use this output
-                </Button>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+              <span>Attempt {variant.attemptNumber}</span>
+              {variant.model && (
+                <>
+                  <span aria-hidden>·</span>
+                  <span>{isCarouselAiImageModel(variant.model) ? carouselAiImageModelLabel(variant.model) : variant.model}</span>
+                </>
+              )}
+              {variant.isSelected && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700">
+                  <CheckCircle2 aria-hidden className="h-3 w-3" />
+                  Selected output
+                </span>
               )}
             </div>
             {seedreamCanva && (
@@ -2811,11 +2907,17 @@ function AttentionPanel({
   onEdit,
   onApproved,
   onRequestReject,
+  waitReason,
 }: {
   detail: ContentDetail
   onEdit: () => void
   onApproved: () => void
   onRequestReject?: (id: string) => void
+  /**
+   * ENG-859 — why Approve and Edit are not available yet (the article's pictures are still landing).
+   * Said beside the controls, not only in a tooltip, which never fires on a touchscreen.
+   */
+  waitReason?: string
 }) {
   const [approving, setApproving] = useState(false)
 
@@ -2921,7 +3023,13 @@ function AttentionPanel({
             created here, and rejecting hands off to the feed's existing reason dialog rather than
             growing a second one. */}
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Button size="sm" variant="outline" className="text-[11px] h-11 lg:h-7 px-3" onClick={onEdit}>
+          <Button
+            size="sm"
+            variant="outline"
+            className="text-[11px] h-11 lg:h-7 px-3"
+            onClick={onEdit}
+            disabled={Boolean(waitReason)}
+          >
             <Pencil className="mr-1 h-3 w-3" />
             Edit the piece
           </Button>
@@ -2934,7 +3042,7 @@ function AttentionPanel({
           */}
           <div className="contents max-lg:hidden">
           {canApprove && (
-            <Button size="sm" className="text-[11px] h-7 px-3" disabled={approving} onClick={approve}>
+            <Button size="sm" className="text-[11px] h-7 px-3" disabled={approving || Boolean(waitReason)} onClick={approve}>
               {approving ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : null}
               Approve as OK
             </Button>
@@ -2952,6 +3060,7 @@ function AttentionPanel({
           )}
           </div>
         </div>
+        {waitReason && <p className="text-[11px] opacity-80">{waitReason}.</p>}
       </div>
     </details>
   )
@@ -3075,13 +3184,21 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'No picture by design',
     detail: 'The selected reference slide for this position is a text card on a plain background, so no photo was tried and no picture was generated. Nothing to fix.',
   },
+  text_blocks_overlap: {
+    label: 'Two lines of text overlap',
+    detail: 'Two text blocks on this slide overlap, and there was no room on the slide to move one clear of the other. Shorten one of them, or re-render, before approving.',
+  },
   illustrations_by_request: {
     label: 'Illustration by request',
     detail: 'The operator asked for illustrations only, so no photo was tried for this slide and a generated illustration was used. Nothing to fix; check the picture suits the slide\u2019s claim.',
   },
+  no_real_photo_text_only: {
+    label: 'Text-only: no suitable real photo',
+    detail: 'The operator asked for no illustrations, and no real photo passed the checks for this slide, so it is text-only and no picture was generated. To add a picture, attach a photo for this slide or add sources that carry one, then re-render.',
+  },
   web_photo_placed: {
     label: 'Web-found photo placed',
-    detail: 'This photo came from the web photo search, not from a cited source. It is credited on the slide by publisher. Check the picture matches the slide\u2019s claim and that the client is comfortable publishing a photo from that site.',
+    detail: 'This photo came from the web photo search, not from a cited source. It is credited by publisher in the post caption ("Photo: outlet"), not on the slide. Check the picture matches the slide\u2019s claim and that the client is comfortable publishing a photo from that site.',
   },
   unverified_web_photo_admitted: {
     label: 'Web photo not fully verified',

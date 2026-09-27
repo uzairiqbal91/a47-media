@@ -2,6 +2,7 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import type { LanguageModelV4 } from '@ai-sdk/provider'
 import { WORKFLOW_DESERIALIZE, WORKFLOW_SERIALIZE } from '@ai-sdk/provider-utils'
 
+import type { OpenRouterReasoning } from './openrouter'
 import { withPromptCache } from './prompt-cache'
 import { meteredFetch } from './usage-meter'
 
@@ -33,6 +34,13 @@ export interface OpenRouterWorkflowModelOptions {
    * `tool-registrations.ts:44-50` records.
    */
   cachePrompt?: boolean
+  /**
+   * ENG-848 — OpenRouter's `reasoning` request field, e.g. `{ effort: 'none' }` for a model that
+   * would otherwise think before every step. Plain data for the same reason as `cachePrompt`. Added
+   * to the body as-is (the provider's own `reasoning_effort` mapping drops `'none'`); omitted
+   * entirely when unset, so a model that was never measured with it bills exactly as before.
+   */
+  reasoning?: OpenRouterReasoning
 }
 
 /**
@@ -66,6 +74,7 @@ class OpenRouterWorkflowLanguageModel implements LanguageModelV4 {
   private readonly referer?: string
   private readonly meter?: OpenRouterWorkflowModelMeter
   private readonly cachePrompt?: boolean
+  private readonly reasoning?: OpenRouterReasoning
   private readonly delegate: LanguageModelV4
 
   constructor(modelId: string, options: OpenRouterWorkflowModelOptions = {}) {
@@ -73,6 +82,8 @@ class OpenRouterWorkflowLanguageModel implements LanguageModelV4 {
     this.referer = options.referer
     this.meter = options.meter
     this.cachePrompt = options.cachePrompt
+    this.reasoning = options.reasoning
+    const reasoning = options.reasoning
     // Order matters, outermost first:
     //   meter → cache breakpoint → error normalizer → real fetch
     // The meter is outermost so it times and prices the request the provider ACTUALLY receives,
@@ -102,6 +113,7 @@ class OpenRouterWorkflowLanguageModel implements LanguageModelV4 {
       },
       fetch,
       includeUsage: true,
+      ...(reasoning ? { transformRequestBody: (body: Record<string, unknown>) => ({ ...body, reasoning }) } : {}),
     })
     this.delegate = provider.chatModel(modelId)
   }
@@ -112,6 +124,7 @@ class OpenRouterWorkflowLanguageModel implements LanguageModelV4 {
       referer: model.referer,
       meter: model.meter,
       cachePrompt: model.cachePrompt,
+      reasoning: model.reasoning,
     }
   }
 
@@ -120,11 +133,13 @@ class OpenRouterWorkflowLanguageModel implements LanguageModelV4 {
     referer?: string
     meter?: OpenRouterWorkflowModelMeter
     cachePrompt?: boolean
+    reasoning?: OpenRouterReasoning
   }) {
     return new OpenRouterWorkflowLanguageModel(options.modelId, {
       referer: options.referer,
       meter: options.meter,
       cachePrompt: options.cachePrompt,
+      reasoning: options.reasoning,
     })
   }
 

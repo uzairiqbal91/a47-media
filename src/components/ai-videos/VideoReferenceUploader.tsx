@@ -64,7 +64,7 @@ export async function uploadVideoReferenceFile(
   isActive: () => boolean = () => true,
 ): Promise<UploadedReferenceFile> {
   if (type === 'image') {
-    const signRes = await fetch('/api/ai-videos/upload-frame', {
+    const signRes = await fetch('/api/v1/ai-videos/upload-frame', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: 'seedance', fileSize: file.size, contentType: file.type }),
@@ -81,7 +81,7 @@ export async function uploadVideoReferenceFile(
   }
 
   if (type === 'video') {
-    const signRes = await fetch('/api/ai-videos/upload-video', {
+    const signRes = await fetch('/api/v1/ai-videos/upload-video', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ fileName: file.name, fileSize: file.size, contentType: file.type }),
@@ -95,7 +95,7 @@ export async function uploadVideoReferenceFile(
     if (!uploadRes.ok) {
       throw new Error(uploadRes.status === 413 ? 'Video exceeds 50MB limit' : 'Direct upload to storage failed')
     }
-    const normRes = await fetch('/api/ai-videos/normalize-reference', {
+    const normRes = await fetch('/api/v1/ai-videos/normalize-reference', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url: publicUrl }),
@@ -114,7 +114,7 @@ export async function uploadVideoReferenceFile(
 
   const body = new FormData()
   body.append('file', file)
-  const res = await fetch('/api/ai-videos/upload-audio', { method: 'POST', body })
+  const res = await fetch('/api/v1/ai-videos/upload-audio', { method: 'POST', body })
   if (!res.ok) {
     if (res.status === 413) throw new Error(`${file.name} exceeds ${MAX_BYTES[type] / (1024 * 1024)}MB limit`)
     const data = await res.json().catch(() => ({}))

@@ -4,6 +4,7 @@ export const CREATOR_ROUTE_PREFIXES = [
   '/dashboard/create',
   '/dashboard/ai-images',
   '/dashboard/ai-videos',
+  '/dashboard/power-studio',
   '/dashboard/ai-voice',
   '/dashboard/ai-audio',
 ] as const

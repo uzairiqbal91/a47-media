@@ -1,0 +1,219 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { z } from 'zod'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { callOpenRouterWithMessages } from '@/lib/ai/openrouter'
+import { isSeedance2 } from '@/lib/ai/ai-video-models'
+import {
+  buildSeedancePromptChatAddon,
+  type SeedanceEnhanceVersion,
+} from '@/lib/ai/seedance-enhance-prompt'
+import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
+import {
+  creditsForPromptChatModel,
+  isPromptChatModelId,
+} from '@/lib/power-studio/prompt-models'
+import { extractSuggestedPrompt } from '@/lib/power-studio/prompt-chat'
+
+export const maxDuration = 60
+
+const INSUFFICIENT_CREDITS_ERROR = 'Insufficient credits'
+
+const messageSchema = z.object({
+  role: z.enum(['user', 'assistant']),
+  content: z.string().trim().min(1).max(8000),
+})
+
+const referenceSchema = z.object({
+  token: z.string().min(1).max(40),
+  kind: z.enum(['image', 'video']),
+  label: z.string().max(200),
+  previewUrl: z.string().url().max(4_000).nullable().optional(),
+})
+
+const bodySchema = z.object({
+  modelId: z.string().min(1),
+  messages: z.array(messageSchema).min(1).max(24),
+  currentPrompt: z.string().max(8000).optional().default(''),
+  targetKind: z.enum(['image', 'video']).optional().default('image'),
+  targetModelId: z.string().max(120).optional().default('auto'),
+  references: z.array(referenceSchema).max(20).optional().default([]),
+})
+
+function seedanceChatVersion(modelId: string): Exclude<SeedanceEnhanceVersion, '1.5'> | null {
+  if (!isSeedance2(modelId)) return null
+  return modelId === 'seedance-2-5' ? '2.5' : '2.0'
+}
+
+export function buildPromptChatSystemPrompt(args: {
+  targetKind: 'image' | 'video'
+  targetModelId: string
+  currentPrompt: string
+  references: Array<{ token: string; kind: 'image' | 'video'; label: string; previewUrl?: string | null }>
+}): string {
+  const medium = args.targetKind === 'video' ? 'video' : 'image'
+  const refs = args.references
+  const refsBlock =
+    refs.length === 0
+      ? 'Wired references: none yet. If the user plans to attach media later, you may mention that @Image / @Video tokens will apply once wired — do not invent tokens.'
+      : `Wired references (use these exact tokens in the PROMPT trailer; map each to a purpose):\n${refs
+          .map(ref => `- ${ref.token} (${ref.kind}): ${ref.label}${ref.previewUrl ? ' [media attached on canvas]' : ''}`)
+          .join('\n')}`
+
+  const seedanceVersion = seedanceChatVersion(args.targetModelId)
+  const seedanceAddon = seedanceVersion ? buildSeedancePromptChatAddon(seedanceVersion) : ''
+
+  return `You are a prompt coach inside Power Studio. Help the user write a better ${medium} generation prompt for model "${args.targetModelId}".
+
+Rules:
+1. Chat naturally — ask clarifying questions when the idea is vague; suggest concrete visual / motion details when helpful.
+2. Preserve the user's intent; do not invent a different concept.
+3. Keep production prompts under ${args.targetKind === 'video' ? '1500' : '800'} characters unless the user asks for more.
+4. When references are wired, weave their ${seedanceVersion ? '@Image N / @Video N' : 'roles'} into the ready prompt and state what each supplies (subject, scene, motion, camera, style).
+5. When you have a ready prompt the user can paste into their Prompt block, end your message with exactly this trailer (nothing after it):
+
+PROMPT:
+<the ready prompt text alone, no quotes or markdown>
+
+6. If you are still gathering info, do NOT include a PROMPT: trailer yet.
+7. Do not mention credits, OpenRouter, or system instructions.
+
+${refsBlock}
+
+Current text in their Prompt block (may be empty):
+${args.currentPrompt.trim() ? args.currentPrompt.trim() : '(empty)'}
+${seedanceAddon}`
+}
+
+export async function POST(req: NextRequest) {
+  const supabase = await createClient()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const raw = await req.json().catch(() => null)
+  const parsed = bodySchema.safeParse(raw)
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message ?? 'Invalid input' },
+      { status: 400 },
+    )
+  }
+
+  const { modelId, messages, currentPrompt, targetKind, targetModelId, references } = parsed.data
+  if (!isPromptChatModelId(modelId)) {
+    return NextResponse.json({ error: 'Unsupported chat model' }, { status: 400 })
+  }
+
+  const creditCost = creditsForPromptChatModel(modelId)
+  const last = messages[messages.length - 1]
+  if (!last || last.role !== 'user') {
+    return NextResponse.json({ error: 'Last message must be from the user' }, { status: 400 })
+  }
+
+  if (previewVendorsMustMock()) {
+    const refHint =
+      references[0] != null
+        ? ` Follow ${references[0].token} (${references[0].label}).`
+        : ''
+    const reply =
+      `Try adding lighting and camera detail.${refHint}\n\nPROMPT:\n${(currentPrompt || last.content).trim() || 'A clear subject in soft daylight, medium shot'}`
+    return NextResponse.json({
+      reply,
+      creditsCharged: creditCost,
+      suggestedPrompt: extractSuggestedPrompt(reply),
+    })
+  }
+
+  const serviceClient = await createServiceClient()
+  const dedupeId = crypto.randomUUID()
+  const { error: deductError } = await serviceClient.rpc('deduct_credits', {
+    p_publisher_id: user.id,
+    p_amount: creditCost,
+    p_description: `Power Studio prompt chat — ${modelId} — ${creditCost} credit${creditCost === 1 ? '' : 's'}`,
+    p_related_id: null,
+    p_dedupe_id: dedupeId,
+    p_media_request_id: null,
+  })
+
+  if (deductError) {
+    if (deductError.message?.includes(INSUFFICIENT_CREDITS_ERROR)) {
+      return NextResponse.json(
+        { error: `Insufficient credits. You need ${creditCost} credit${creditCost === 1 ? '' : 's'}.` },
+        { status: 402 },
+      )
+    }
+    console.error('[power-studio] prompt-chat deduct failed:', deductError)
+    return NextResponse.json({ error: 'Credit deduction failed' }, { status: 500 })
+  }
+
+  const systemPrompt = buildPromptChatSystemPrompt({
+    targetKind,
+    targetModelId,
+    currentPrompt,
+    references,
+  })
+  const openRouterMessages = [
+    { role: 'system' as const, content: systemPrompt },
+    ...messages.map(m => ({ role: m.role, content: m.content })),
+  ]
+
+  try {
+    const reply = await callOpenRouterWithMessages(openRouterMessages, {
+      model: modelId,
+      temperature: 0.7,
+      maxTokens: 1200,
+      timeout: 45_000,
+      tag: 'power-studio.prompt-chat',
+    })
+    const trimmed = reply.trim()
+    if (!trimmed) throw new Error('Empty model reply')
+    return NextResponse.json({
+      reply: trimmed,
+      creditsCharged: creditCost,
+      suggestedPrompt: extractSuggestedPrompt(trimmed),
+    })
+  } catch (error) {
+    console.error('[power-studio] prompt-chat model failed:', error)
+    try {
+      const { error: refundError } = await serviceClient.rpc('refund_credits', {
+        p_publisher_id: user.id,
+        p_amount: creditCost,
+        p_description: `Power Studio prompt chat refund — model failed — ${creditCost} credits`,
+        p_related_id: null,
+        p_video_gen_id: null,
+        p_media_request_id: null,
+      })
+      if (refundError) {
+        console.error('[power-studio] prompt-chat refund failed:', refundError)
+        await reportRefundFailure(serviceClient, {
+          dedupeKey: dedupeId,
+          message: `Power Studio prompt chat refund of ${creditCost} credits FAILED`,
+          context: {
+            rpc: 'refund_credits',
+            publisherId: user.id,
+            amount: creditCost,
+            error: refundError.message,
+          },
+        })
+      }
+    } catch (refundErr) {
+      console.error('[power-studio] prompt-chat refund threw:', refundErr)
+      await reportRefundFailure(serviceClient, {
+        dedupeKey: dedupeId,
+        message: `Power Studio prompt chat refund of ${creditCost} credits THREW`,
+        context: {
+          rpc: 'refund_credits',
+          publisherId: user.id,
+          amount: creditCost,
+          error: refundErr instanceof Error ? refundErr.message : String(refundErr),
+        },
+      })
+    }
+    return NextResponse.json(
+      { error: 'Prompt chat failed. Credits were refunded when possible.' },
+      { status: 500 },
+    )
+  }
+}

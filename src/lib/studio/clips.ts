@@ -6,6 +6,9 @@
  * read, convert or delete a file this person has just uploaded. There it is converted once:
  * Higgsfield's file store takes MP4 video and WAV sound only.
  *
+ * A picture over 4 MB takes the same way (ENG-838): it is not converted, only checked and kept as
+ * any uploaded picture is.
+ *
  * Pure rules here, with no server imports (the browser uses them too), so they can be tested
  * without storage or ffmpeg; the work, including the byte sniff, is in `storage.ts`.
  */
@@ -68,11 +71,56 @@ export function clipContentType(name: string, type: string): string | null {
   return TYPE_BY_EXT[ext] ?? null
 }
 
+/**
+ * The pictures Studio keeps, as browsers label them (older ones say image/jpg or image/pjpeg); the
+ * bytes are sniffed by sharp anyway, so a label only picks the path, never the verdict.
+ */
+const PICTURE_TYPES: Record<string, string> = { 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/pjpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }
+const PICTURE_TYPE_BY_EXT: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }
+/** Picture kinds Studio never keeps, named so a blank browser type is still refused before the upload. */
+const REFUSED_PICTURE_TYPE_BY_EXT: Record<string, string> = { heic: 'image/heic', heif: 'image/heif', gif: 'image/gif', avif: 'image/avif' }
+const PICTURE_EXTS = [...new Set(Object.values(PICTURE_TYPES))]
+export const PICTURE_MAX_BYTES = 25 * MB
+/** A picture bigger than this goes straight to storage: the upload route's body caps at 4.5 MB, form included. */
+export const DIRECT_PICTURE_ABOVE_BYTES = 4 * MB
+
+export function pictureUploadType(contentType: unknown): { ext: string } | null {
+  if (typeof contentType !== 'string') return null
+  const ext = PICTURE_TYPES[contentType.split(';')[0].trim().toLowerCase()]
+  return ext ? { ext } : null
+}
+
+/**
+ * The type to declare for a picture sent straight to storage: the browser's, the one its extension
+ * names, or JPEG when the browser gave none, since the finalize step sniffs the bytes either way.
+ * Only a picture type Studio never keeps (HEIC, GIF) is declared as it is, to be refused plainly.
+ */
+export function pictureContentType(name: string, type: string): string {
+  // The bucket takes image/jpeg, not image/jpg or image/pjpeg: always declare the plain type.
+  const known = pictureUploadType(type)
+  if (known) return PICTURE_TYPE_BY_EXT[known.ext]
+  const ext = name.split('.').pop()?.toLowerCase() ?? ''
+  const byName = PICTURE_TYPE_BY_EXT[ext] ?? REFUSED_PICTURE_TYPE_BY_EXT[ext]
+  if (byName) return byName
+  return /^image\//.test(type) ? type : 'image/jpeg'
+}
+
 export function incomingClipPath(userId: string, ext: string, id: string = crypto.randomUUID()): string {
   return `incoming/${userId}/${id}.${ext}`
 }
 
-const INCOMING_PATH = /^incoming\/([0-9a-f-]{36})\/([0-9a-f-]{36})\.(mp4|mov|m4v|webm|mp3|wav|m4a)$/
+const INCOMING_EXTS = [...new Set([...Object.values(CLIP_TYPES).map((t) => t.ext), ...PICTURE_EXTS])]
+const INCOMING_PATH = new RegExp(`^incoming/([0-9a-f-]{36})/([0-9a-f-]{36})\\.(${INCOMING_EXTS.join('|')})$`)
+
+/** Whether an upload the person sent straight to storage is a picture rather than a clip (ENG-838). */
+export function isIncomingPicture(path: string): boolean {
+  return PICTURE_EXTS.includes(path.split('.').pop() ?? '')
+}
+
+/** Where a finalized upload with this id can have been saved: a clip as MP4 or WAV, a picture as JPEG or WebP. */
+export function savedUploadPaths(userId: string, id: string): string[] {
+  return ['mp4', 'wav', ...PICTURE_EXTS].map((ext) => `uploads/${userId}/${id}.${ext}`)
+}
 
 /**
  * The clip this person may finalize: exactly the shape the sign route minted, in their own folder.

@@ -98,7 +98,7 @@ describe('R11 — every remaining viewer closes through a control with an access
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Split into layers' }))
-    expect(screen.getByTestId('layer-decomposition-panel')).toHaveTextContent('/api/ai-images/img-1/decompositions')
+    expect(screen.getByTestId('layer-decomposition-panel')).toHaveTextContent('/api/v1/ai-images/img-1/decompositions')
     expect(screen.getByRole('button', { name: 'Hide layers' })).toBeInTheDocument()
   })
 

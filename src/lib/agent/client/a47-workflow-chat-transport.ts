@@ -33,6 +33,12 @@ export interface ActiveAgentTaskSnapshot {
    * answers against a superseded sequence 409s and leaves a dead card on screen.
    */
   pendingQuestions?: PendingClarifyingQuestions | null
+  /**
+   * ENG-848 — one plain-English line about the running pipeline ("Writing the words", "Painting
+   * the slides (3 of 5 done)"), derived on the server from the effect ledger and render record.
+   * Null when nothing is running or nothing is known.
+   */
+  progress?: string | null
 }
 
 export interface PendingClarifyingQuestions {

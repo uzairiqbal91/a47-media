@@ -8,6 +8,9 @@ describe('creator route matching', () => {
   it.each([
     ['/dashboard/ai-images', true],
     ['/dashboard/ai-videos/run-1', true],
+    ['/dashboard/power-studio', true],
+    ['/dashboard/power-studio/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', true],
+    ['/dashboard/power-studio/local', true],
     ['/dashboard/ai-voice', true],
     ['/dashboard/ai-audio', true],
     ['/dashboard/library', false],

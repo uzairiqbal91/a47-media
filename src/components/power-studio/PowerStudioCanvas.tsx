@@ -1,0 +1,2022 @@
+'use client'
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  type MutableRefObject,
+} from 'react'
+import {
+  Background,
+  BackgroundVariant,
+  Controls,
+  Handle,
+  Position,
+  ReactFlow,
+  useReactFlow,
+  useUpdateNodeInternals,
+  useEdges,
+  useNodes,
+  addEdge,
+  applyEdgeChanges,
+  applyNodeChanges,
+  type Connection,
+  type Edge,
+  type EdgeChange,
+  type FinalConnectionState,
+  type IsValidConnection,
+  type NodeChange,
+  type NodeProps,
+} from '@xyflow/react'
+import '@xyflow/react/dist/style.css'
+import {
+  AI_IMAGE_MODELS,
+  GPT_IMAGE_2_QUALITIES,
+  GPT_IMAGE_2_SIZES,
+  isGptImageModelId,
+  type ImageModelId,
+} from '@/lib/ai/ai-image-models'
+import { AI_VIDEO_MODELS, type ModelId } from '@/lib/ai/ai-video-models'
+import { cn } from '@/lib/utils'
+import {
+  CATALOG_CATEGORY_LABEL,
+  CATALOG_CATEGORY_SUBTITLE,
+  catalogByCategory,
+  catalogEntriesForAcceptedPorts,
+  catalogEntriesThatAcceptPort,
+  createDataFromCatalogEntry,
+  defaultOptionsForModel,
+  findCatalogEntry,
+  getPowerStudioCatalog,
+  type CatalogCategory,
+  type CatalogEntry,
+} from './power-studio-catalog'
+import {
+  isReferenceHandle,
+  isValidPowerConnection,
+  NODE_OUTPUT_KIND,
+  POWER_NODE_KIND_LABEL,
+  type PowerNodeData,
+  type PowerNodeKind,
+  type PowerNodeOptionValue,
+  type PowerStudioNode,
+  type PortKind,
+} from './power-studio-graph'
+import {
+  buildClipboard,
+  materializeClipboard,
+  type PowerStudioClipboard,
+} from './power-studio-clipboard'
+import {
+  PORT_HEX,
+  PORT_LEGEND,
+  runRequirementsFor,
+  type PortSpec,
+} from './power-studio-run-requirements'
+import {
+  imageRunErrorMessage,
+  resolveImageRunRequest,
+  resolvePromptForNode,
+  runImageGeneration,
+  uploadImageReference,
+} from './power-studio-run-image'
+import {
+  resolveVideoRunRequest,
+  runVideoGeneration,
+  bridgeSeedanceImageReferences,
+  readVideoDurationSecFromFile,
+  readVideoDurationSecFromUrl,
+  SEEDANCE_25_CANVAS_RESOLUTIONS,
+  videoRunErrorMessage,
+  wiredMediaSources,
+} from './power-studio-run-video'
+import { estimateRunCredits } from './power-studio-run-credits'
+import { persistablePreviewUrl } from '@/lib/power-studio/graph-state'
+import { uploadVideoReferenceFile } from '@/components/ai-videos/VideoReferenceUploader'
+import { resolvePromptChatTarget } from '@/lib/power-studio/prompt-chat'
+import { PowerStudioPromptChat } from './PowerStudioPromptChat'
+import { ProviderMark } from '@/components/shared/ProviderMark'
+import { toast } from 'sonner'
+
+export type { PowerStudioNode }
+
+const patchNodeContext = createContext<(id: string, partial: Partial<PowerNodeData>) => void>(() => {})
+const runImageNodeContext = createContext<(id: string) => void>(() => {})
+const runVideoNodeContext = createContext<(id: string) => void>(() => {})
+const openPortMenuContext = createContext<
+  (args: { nodeId: string; handleId: string; clientX: number; clientY: number }) => void
+>(() => {})
+
+const NODE_WIDTH: Record<PowerNodeKind, string> = {
+  prompt: 'w-96',
+  uploadImage: 'w-96',
+  uploadVideo: 'w-96',
+  imageGen: 'w-96',
+  videoGen: 'w-96',
+}
+
+const fieldClass =
+  'nodrag nopan w-full rounded-md border border-input bg-background px-2 py-1.5 text-sm text-foreground'
+
+function PortHandle({
+  kind,
+  type,
+  id,
+  index = 0,
+  count = 1,
+  need = 'optional',
+  label,
+  empty,
+  onEmptyClick,
+}: {
+  kind: PortKind
+  type: 'source' | 'target'
+  id: string
+  index?: number
+  count?: number
+  need?: 'required' | 'optional'
+  label?: string
+  empty?: boolean
+  onEmptyClick?: (event: ReactMouseEvent) => void
+}) {
+  const top = count <= 1 ? '50%' : `${((index + 1) / (count + 1)) * 100}%`
+  const color = PORT_HEX[kind]
+  const style: CSSProperties =
+    type === 'source'
+      ? { right: -6, top, backgroundColor: color, borderColor: '#fff' }
+      : { left: -6, top, backgroundColor: color, borderColor: need === 'required' ? color : '#fff' }
+  return (
+    <>
+      <Handle
+        id={id}
+        type={type}
+        position={type === 'source' ? Position.Right : Position.Left}
+        className={cn(
+          '!h-3 !w-3 !rounded-full !border-2',
+          need === 'required' && type === 'target' && '!ring-2 !ring-offset-1',
+          empty && type === 'target' && 'cursor-pointer',
+        )}
+        style={{
+          ...style,
+          ...(need === 'required' && type === 'target' ? { ['--tw-ring-color' as string]: color } : {}),
+        }}
+        aria-label={`${type} ${label ?? kind}${need === 'required' ? ' required' : ''}${empty && type === 'target' ? ' empty — click to add' : ''}`}
+        onClick={event => {
+          if (type !== 'target' || !empty || !onEmptyClick) return
+          event.stopPropagation()
+          onEmptyClick(event)
+        }}
+      />
+      {label && type === 'target' ? (
+        <span
+          className="pointer-events-none absolute -translate-y-1/2 text-[9px] font-medium"
+          style={{ left: 10, top, color }}
+        >
+          {label}
+          {need === 'required' ? '*' : ''}
+        </span>
+      ) : null}
+    </>
+  )
+}
+
+function optionChips(data: PowerNodeData): string | null {
+  const parts: string[] = []
+  if (typeof data.options.duration === 'number') parts.push(`${data.options.duration}s`)
+  if (typeof data.options.resolution === 'string') parts.push(data.options.resolution)
+  if (typeof data.options.quality === 'string') parts.push(String(data.options.quality))
+  if (typeof data.options.size === 'string') parts.push(String(data.options.size))
+  return parts.length ? parts.join(' · ') : null
+}
+
+function MediaWell({ kind, url }: { kind: 'image' | 'video'; url: string | null }) {
+  return (
+    <div
+      data-media-well={kind}
+      aria-label={kind === 'video' ? 'Video output' : 'Image'}
+      className="mt-2 overflow-hidden rounded-md bg-muted"
+    >
+      {url && kind === 'image' ? (
+        // eslint-disable-next-line @next/next/no-img-element -- canvas preview, including local blob uploads
+        <img src={url} alt="" className="mx-auto block max-h-[28rem] w-full object-contain" />
+      ) : url && kind === 'video' ? (
+        <video
+          src={url}
+          controls
+          className="nodrag nopan nowheel mx-auto block max-h-72 w-full bg-black object-contain"
+        />
+      ) : (
+        <div className="aspect-square min-h-48 w-full" />
+      )}
+    </div>
+  )
+}
+
+/** Upload-image cube: click or drag-and-drop a still onto the well. */
+function UploadImageWell({
+  url,
+  uploading,
+  onFile,
+}: {
+  url: string | null
+  uploading: boolean
+  onFile: (file: File) => void
+}) {
+  const inputRef = useRef<HTMLInputElement>(null)
+  const [dragging, setDragging] = useState(false)
+
+  function takeImageFile(list: FileList | null | undefined): File | null {
+    const file = list?.[0]
+    if (!file) return null
+    if (!file.type.startsWith('image/')) {
+      toast.error('Drop an image file (JPEG, PNG, or WebP)')
+      return null
+    }
+    return file
+  }
+
+  return (
+    <div
+      data-media-well="image"
+      aria-label="Upload image drop zone"
+      className={cn(
+        'nodrag nopan nowheel mt-2 overflow-hidden rounded-md border-2 border-dashed transition-colors',
+        dragging ? 'border-primary bg-primary/5' : 'border-transparent bg-muted',
+        uploading && 'pointer-events-none opacity-60',
+      )}
+      onDragEnter={event => {
+        event.preventDefault()
+        event.stopPropagation()
+        setDragging(true)
+      }}
+      onDragOver={event => {
+        event.preventDefault()
+        event.stopPropagation()
+        setDragging(true)
+      }}
+      onDragLeave={event => {
+        event.preventDefault()
+        event.stopPropagation()
+        setDragging(false)
+      }}
+      onDrop={event => {
+        event.preventDefault()
+        event.stopPropagation()
+        setDragging(false)
+        const file = takeImageFile(event.dataTransfer.files)
+        if (file) onFile(file)
+      }}
+    >
+      {url ? (
+        // eslint-disable-next-line @next/next/no-img-element -- canvas preview, including local blob uploads
+        <img src={url} alt="" className="mx-auto block max-h-[28rem] w-full object-contain" />
+      ) : (
+        <button
+          type="button"
+          className="flex aspect-square min-h-48 w-full flex-col items-center justify-center gap-1 px-3 text-center"
+          onClick={() => inputRef.current?.click()}
+        >
+          <span className="text-[11px] font-medium text-foreground">
+            {dragging ? 'Drop image' : 'Drop image here'}
+          </span>
+          <span className="text-[10px] text-muted-foreground">or click to browse</span>
+        </button>
+      )}
+      <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-background/80 px-2 py-1.5">
+        <button
+          type="button"
+          className="text-[10px] text-muted-foreground hover:text-foreground"
+          onClick={() => inputRef.current?.click()}
+        >
+          {url ? 'Replace image' : 'Add image'}
+        </button>
+        {uploading ? <span className="text-[10px] text-muted-foreground">Uploading…</span> : null}
+      </div>
+      <input
+        ref={inputRef}
+        aria-label="Upload image file"
+        type="file"
+        accept="image/jpeg,image/png,image/webp,image/*"
+        className="sr-only"
+        onChange={event => {
+          const file = takeImageFile(event.target.files)
+          event.target.value = ''
+          if (file) onFile(file)
+        }}
+      />
+    </div>
+  )
+}
+
+/** Upload-video cube: click or drag-and-drop a clip onto the well. */
+function UploadVideoWell({
+  url,
+  uploading,
+  onFile,
+}: {
+  url: string | null
+  uploading: boolean
+  onFile: (file: File) => void
+}) {
+  const inputRef = useRef<HTMLInputElement>(null)
+  const [dragging, setDragging] = useState(false)
+
+  function takeVideoFile(list: FileList | null | undefined): File | null {
+    const file = list?.[0]
+    if (!file) return null
+    if (!file.type.startsWith('video/')) {
+      toast.error('Drop a video file (MP4 or MOV)')
+      return null
+    }
+    return file
+  }
+
+  return (
+    <div
+      data-media-well="video"
+      aria-label="Upload video drop zone"
+      className={cn(
+        'nodrag nopan nowheel mt-2 overflow-hidden rounded-md border-2 border-dashed transition-colors',
+        dragging ? 'border-primary bg-primary/5' : 'border-transparent bg-muted',
+        uploading && 'pointer-events-none opacity-60',
+      )}
+      onDragEnter={event => {
+        event.preventDefault()
+        event.stopPropagation()
+        setDragging(true)
+      }}
+      onDragOver={event => {
+        event.preventDefault()
+        event.stopPropagation()
+        setDragging(true)
+      }}
+      onDragLeave={event => {
+        event.preventDefault()
+        event.stopPropagation()
+        setDragging(false)
+      }}
+      onDrop={event => {
+        event.preventDefault()
+        event.stopPropagation()
+        setDragging(false)
+        const file = takeVideoFile(event.dataTransfer.files)
+        if (file) onFile(file)
+      }}
+    >
+      {url ? (
+        <video
+          src={url}
+          controls
+          className="nodrag nopan nowheel mx-auto block max-h-72 w-full bg-black object-contain"
+        />
+      ) : (
+        <button
+          type="button"
+          className="flex aspect-square min-h-48 w-full flex-col items-center justify-center gap-1 px-3 text-center"
+          onClick={() => inputRef.current?.click()}
+        >
+          <span className="text-[11px] font-medium text-foreground">
+            {dragging ? 'Drop video' : 'Drop video here'}
+          </span>
+          <span className="text-[10px] text-muted-foreground">or click to browse</span>
+        </button>
+      )}
+      <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-background/80 px-2 py-1.5">
+        <button
+          type="button"
+          className="text-[10px] text-muted-foreground hover:text-foreground"
+          onClick={() => inputRef.current?.click()}
+        >
+          {url ? 'Replace video' : 'Add video'}
+        </button>
+        {uploading ? <span className="text-[10px] text-muted-foreground">Uploading…</span> : null}
+      </div>
+      <input
+        ref={inputRef}
+        aria-label="Upload video file"
+        type="file"
+        accept="video/mp4,video/quicktime,video/*"
+        className="sr-only"
+        onChange={event => {
+          const file = takeVideoFile(event.target.files)
+          event.target.value = ''
+          if (file) onFile(file)
+        }}
+      />
+    </div>
+  )
+}
+
+function providerForNode(data: PowerNodeData): string | null {
+  if (data.modelId && data.modelId in AI_IMAGE_MODELS) {
+    return AI_IMAGE_MODELS[data.modelId as ImageModelId].provider
+  }
+  if (data.modelId && data.modelId in AI_VIDEO_MODELS) {
+    return AI_VIDEO_MODELS[data.modelId as ModelId].provider
+  }
+  return null
+}
+
+/** Model / tool name shown inside the box (not the user note above it). */
+function faceTitleFor(data: PowerNodeData): string {
+  if (data.catalogId) {
+    const entry = findCatalogEntry(data.catalogId)
+    if (entry?.title) return entry.title
+  }
+  if (data.modelId && data.modelId in AI_IMAGE_MODELS) {
+    return AI_IMAGE_MODELS[data.modelId as ImageModelId].label
+  }
+  if (data.modelId && data.modelId in AI_VIDEO_MODELS) {
+    return AI_VIDEO_MODELS[data.modelId as ModelId].label
+  }
+  return POWER_NODE_KIND_LABEL[data.kind]
+}
+
+const STATUS_LABEL: Record<PowerNodeData['status'], string> = {
+  idle: 'Ready',
+  running: 'Running',
+  done: 'Done',
+  error: 'Error',
+}
+
+function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
+  const patchNode = useContext(patchNodeContext)
+  const runImageNode = useContext(runImageNodeContext)
+  const runVideoNode = useContext(runVideoNodeContext)
+  const openPortMenu = useContext(openPortMenuContext)
+  const edges = useEdges()
+  const flowNodes = useNodes<PowerStudioNode>()
+  const updateNodeInternals = useUpdateNodeInternals()
+  const requirements = runRequirementsFor(data)
+  const inputs = requirements.inputs
+  const output = requirements.output
+  useEffect(() => {
+    updateNodeInternals(id)
+  }, [id, inputs, updateNodeInternals])
+
+  const effectivePrompt =
+    data.kind === 'imageGen' || data.kind === 'videoGen'
+      ? resolvePromptForNode(id, flowNodes, edges)
+      : data.text
+  const promptFromWire =
+    (data.kind === 'imageGen' || data.kind === 'videoGen') &&
+    !data.text.trim() &&
+    effectivePrompt.trim().length > 0
+      ? effectivePrompt
+      : null
+
+  async function applyLocalMediaFile(file: File) {
+    const localUrl = URL.createObjectURL(file)
+    if (data.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(data.previewUrl)
+    patchNode(id, { previewUrl: localUrl, label: file.name, status: 'running' })
+
+    if (data.kind === 'uploadImage') {
+      const uploaded = await uploadImageReference(file)
+      if (!uploaded.ok) {
+        if (localUrl.startsWith('blob:')) URL.revokeObjectURL(localUrl)
+        patchNode(id, { previewUrl: null, status: 'error' })
+        toast.error(uploaded.message)
+        return
+      }
+      // Keep the signed playback URL for the live session; autosave converts to a durable pointer.
+      patchNode(id, { previewUrl: uploaded.url, status: 'done' })
+      if (localUrl.startsWith('blob:')) URL.revokeObjectURL(localUrl)
+      return
+    }
+
+    if (data.kind === 'uploadVideo') {
+      try {
+        const uploaded = await uploadVideoReferenceFile(file, 'video')
+        const durable = persistablePreviewUrl(uploaded.url) ?? uploaded.url
+        patchNode(id, {
+          previewUrl: durable,
+          status: 'done',
+          durationSec: null,
+        })
+        if (localUrl.startsWith('blob:')) URL.revokeObjectURL(localUrl)
+        // Duration is required for Seedance reference_video — measure after the durable URL is set
+        // so a slow/failed inspect never leaves the cube stuck on a blob preview.
+        void readVideoDurationSecFromFile(file).then(durationSec => {
+          if (durationSec == null || !Number.isFinite(durationSec) || durationSec <= 0) return
+          patchNode(id, { durationSec })
+        })
+      } catch (error) {
+        if (localUrl.startsWith('blob:')) URL.revokeObjectURL(localUrl)
+        patchNode(id, { previewUrl: null, status: 'error', durationSec: null })
+        toast.error(error instanceof Error ? error.message : 'Video upload failed')
+      }
+      return
+    }
+
+    if (localUrl.startsWith('blob:')) URL.revokeObjectURL(localUrl)
+    patchNode(id, { status: 'idle' })
+  }
+
+  const chips = optionChips(data)
+  const provider = providerForNode(data)
+  const mediaKind =
+    data.kind === 'videoGen' || data.kind === 'uploadVideo'
+      ? 'video'
+      : data.kind === 'prompt'
+        ? null
+        : 'image'
+  const showRunModel = data.kind === 'imageGen' || data.kind === 'videoGen'
+  const runBusy = data.status === 'running'
+  const hasWiredVideo = edges.some(edge => {
+    if (edge.target !== id) return false
+    if (edge.targetHandle === 'video') return true
+    if (!isReferenceHandle(edge.targetHandle)) return false
+    const source = flowNodes.find(node => node.id === edge.source)
+    return source ? NODE_OUTPUT_KIND[(source.data as PowerNodeData).kind] === 'video' : false
+  })
+  const creditEstimate = estimateRunCredits(data, { hasWiredVideo })
+  const canRunImage = data.kind === 'imageGen'
+  const canRunVideo = data.kind === 'videoGen'
+  const canRun = canRunImage || canRunVideo
+  const runLabel = runBusy
+    ? 'Running…'
+    : creditEstimate
+      ? `Run Model · ${creditEstimate.label}`
+      : 'Run Model'
+
+  const faceTitle = faceTitleFor(data)
+
+  return (
+    <div className={cn('relative', NODE_WIDTH[data.kind])}>
+      {inputs.map((port: PortSpec, index: number) => {
+        const empty = !edges.some(edge => edge.target === id && edge.targetHandle === port.id)
+        return (
+          <PortHandle
+            key={`in-${port.id}`}
+            kind={port.kind}
+            type="target"
+            id={port.id}
+            index={index}
+            count={inputs.length}
+            need={port.need}
+            label={port.label}
+            empty={empty}
+            onEmptyClick={event =>
+              openPortMenu({
+                nodeId: id,
+                handleId: port.id,
+                clientX: event.clientX,
+                clientY: event.clientY,
+              })
+            }
+          />
+        )
+      })}
+      <div className="mb-1 block px-0.5">
+        <span className="sr-only">Block title</span>
+        <input
+          type="text"
+          aria-label="Block title"
+          value={data.label}
+          maxLength={200}
+          placeholder="Add a note…"
+          title="Title shown above this block"
+          className="nodrag nopan w-full truncate border-0 bg-transparent px-0 py-0 text-xs font-medium text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-0"
+          onChange={event => patchNode(id, { label: event.target.value.slice(0, 200) })}
+          onClick={event => event.stopPropagation()}
+          onMouseDown={event => event.stopPropagation()}
+          onKeyDown={event => {
+            // Keep Enter from submitting any ancestor form / navigating.
+            if (event.key === 'Enter') event.preventDefault()
+          }}
+        />
+      </div>
+      <div
+        className={cn(
+          'overflow-hidden rounded-md border bg-background px-3 py-2 shadow-none',
+          selected ? 'border-primary ring-1 ring-primary/30' : 'border-border',
+        )}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {provider ? <ProviderMark provider={provider} className="h-5 w-5" /> : null}
+            <p className="truncate text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+              {faceTitle}
+            </p>
+          </div>
+          <p className="shrink-0 text-[10px] text-muted-foreground" title={data.status}>
+            {STATUS_LABEL[data.status]}
+          </p>
+        </div>
+        {chips ? <p className="mt-1 text-[10px] text-muted-foreground">{chips}</p> : null}
+        {data.kind === 'prompt' ? (
+          <textarea
+            aria-label="Prompt text"
+            value={data.text}
+            placeholder="Write the prompt in this block"
+            onChange={event => patchNode(id, { text: event.target.value })}
+            className="nodrag nopan nowheel mt-2 max-h-56 min-h-36 w-full resize-none overflow-auto break-words rounded-md border border-input bg-muted/40 px-2 py-1.5 text-xs leading-snug text-foreground"
+          />
+        ) : null}
+        {data.kind !== 'prompt' && (data.text || promptFromWire) ? (
+          <div className="mt-2 max-h-24 overflow-auto break-words text-xs leading-snug text-foreground">
+            {promptFromWire ? (
+              <p className="mb-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                From connected Prompt
+              </p>
+            ) : null}
+            <p>{data.text.trim() || promptFromWire}</p>
+          </div>
+        ) : null}
+        {data.kind === 'uploadImage' ? (
+          <UploadImageWell
+            url={data.previewUrl}
+            uploading={data.status === 'running'}
+            onFile={file => void applyLocalMediaFile(file)}
+          />
+        ) : data.kind === 'uploadVideo' ? (
+          <UploadVideoWell
+            url={data.previewUrl}
+            uploading={data.status === 'running'}
+            onFile={file => void applyLocalMediaFile(file)}
+          />
+        ) : mediaKind ? (
+          <MediaWell kind={mediaKind} url={data.previewUrl} />
+        ) : null}
+        {showRunModel ? (
+          <div className="mt-2 flex items-center justify-between gap-2">
+            {requirements.canAddReferenceSlot ? (
+              <button
+                type="button"
+                aria-label="Add another input"
+                className="nodrag nopan inline-flex items-center gap-1 rounded px-1 py-1 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+                onClick={event => {
+                  event.stopPropagation()
+                  const next = Math.max(1, data.referenceSlotCount || 1) + 1
+                  patchNode(id, { referenceSlotCount: next })
+                }}
+              >
+                <span aria-hidden>+</span>
+                Add another input
+              </button>
+            ) : (
+              <span />
+            )}
+            <button
+              type="button"
+              aria-label="Run Model"
+              title={creditEstimate?.detail}
+              className="nodrag nopan inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
+              disabled={runBusy || !canRun}
+              onClick={event => {
+                event.stopPropagation()
+                if (canRunImage) runImageNode(id)
+                else if (canRunVideo) runVideoNode(id)
+              }}
+            >
+              <span aria-hidden className="text-sm leading-none">
+                →
+              </span>
+              {runLabel}
+            </button>
+          </div>
+        ) : null}
+      </div>
+      <PortHandle kind={output} type="source" id={output} label={undefined} />
+    </div>
+  )
+}
+
+const nodeTypes = {
+  prompt: NodeFace,
+  uploadImage: NodeFace,
+  uploadVideo: NodeFace,
+  imageGen: NodeFace,
+  videoGen: NodeFace,
+}
+
+let nodeSeq = 0
+function nextNodeId(kind: PowerNodeKind, existingIds: Iterable<string>) {
+  const taken = new Set(existingIds)
+  let id = ''
+  do {
+    nodeSeq += 1
+    id = `${kind}-${nodeSeq}`
+  } while (taken.has(id))
+  return id
+}
+
+function starter(catalogId: string, id: string, position: { x: number; y: number }): PowerStudioNode {
+  const entry = findCatalogEntry(catalogId)!
+  const data = createDataFromCatalogEntry(entry)
+  if (entry.boxKind === 'imageGen' && entry.modelId && isGptImageModelId(entry.modelId)) {
+    data.options = { quality: 'medium', size: '1:1' }
+  }
+  return { id, type: entry.boxKind, position, data }
+}
+
+const INITIAL_NODES: PowerStudioNode[] = [
+  starter('tool-prompt', 'prompt-1', { x: 40, y: 120 }),
+  starter('image-gpt-image-2', 'imageGen-1', { x: 360, y: 80 }),
+  starter('video-seedance-2-5', 'videoGen-1', { x: 700, y: 140 }),
+]
+
+const INITIAL_EDGES: Edge[] = [
+  {
+    id: 'e-prompt-image',
+    source: 'prompt-1',
+    target: 'imageGen-1',
+    sourceHandle: 'text',
+    targetHandle: 'text',
+  },
+]
+
+function VideoOptionFields({
+  modelId,
+  options,
+  onChange,
+}: {
+  modelId: string
+  options: Record<string, PowerNodeOptionValue>
+  onChange: (key: string, value: PowerNodeOptionValue) => void
+}) {
+  if (!(modelId in AI_VIDEO_MODELS)) return null
+  const specs = AI_VIDEO_MODELS[modelId as ModelId].options as Record<
+    string,
+    {
+      label: string
+      type: string
+      choices?: readonly string[]
+      labels?: Record<string, string> | readonly string[]
+      min?: number
+      max?: number
+      step?: number
+      default?: PowerNodeOptionValue
+      suffix?: string
+    }
+  >
+
+  return (
+    <div className="grid gap-3">
+      {Object.entries(specs).map(([key, spec]) => {
+        const value = options[key] ?? spec.default
+        if (spec.type === 'boolean') {
+          return (
+            <label key={key} className="flex items-center justify-between gap-2 text-sm">
+              <span className="text-muted-foreground">{spec.label}</span>
+              <input
+                type="checkbox"
+                aria-label={spec.label}
+                checked={Boolean(value)}
+                onChange={event => onChange(key, event.target.checked)}
+              />
+            </label>
+          )
+        }
+        if (spec.type === 'range' && typeof spec.min === 'number' && typeof spec.max === 'number') {
+          return (
+            <label key={key} className="grid gap-1 text-sm">
+              <span className="text-muted-foreground">
+                {spec.label}
+                {typeof value === 'number' ? ` · ${value}${spec.suffix ?? ''}` : ''}
+              </span>
+              <input
+                type="range"
+                aria-label={spec.label}
+                min={spec.min}
+                max={spec.max}
+                step={spec.step ?? 1}
+                value={typeof value === 'number' ? value : Number(spec.default ?? spec.min)}
+                onChange={event => onChange(key, Number(event.target.value))}
+              />
+            </label>
+          )
+        }
+        if (spec.choices) {
+          const choiceLabels = Array.isArray(spec.labels)
+            ? null
+            : (spec.labels as Record<string, string> | undefined)
+          const isSeedance25Resolution = key === 'resolution' && modelId === 'seedance-2-5'
+          const choices = isSeedance25Resolution
+            ? SEEDANCE_25_CANVAS_RESOLUTIONS.map(item => item.value)
+            : [...spec.choices]
+          const labelFor = (choice: string, index: number) => {
+            if (isSeedance25Resolution) {
+              return (
+                SEEDANCE_25_CANVAS_RESOLUTIONS.find(item => item.value === choice)?.label ?? choice
+              )
+            }
+            return (
+              choiceLabels?.[choice] ??
+              (Array.isArray(spec.labels) ? spec.labels[index] : undefined) ??
+              choice
+            )
+          }
+          const selectValue = isSeedance25Resolution
+            ? choices.includes(String(value))
+              ? String(value)
+              : '480p'
+            : String(value ?? '')
+          return (
+            <label key={key} className="grid gap-1 text-sm">
+              <span className="text-muted-foreground">{spec.label}</span>
+              <select
+                aria-label={spec.label}
+                className={fieldClass}
+                value={selectValue}
+                onChange={event => onChange(key, event.target.value)}
+                disabled={!isSeedance25Resolution && spec.choices.length <= 1}
+              >
+                {choices.map((choice, index) => (
+                  <option key={choice} value={choice}>
+                    {labelFor(choice, index)}
+                  </option>
+                ))}
+              </select>
+              {isSeedance25Resolution ? (
+                <span className="text-xs text-muted-foreground">
+                  480p runs as a draft (same as AI Videos Preview). 720p is a full paid Run. 1080p
+                  promote is available later in AI Videos after a draft finishes.
+                </span>
+              ) : null}
+            </label>
+          )
+        }
+        return null
+      })}
+    </div>
+  )
+}
+
+function ImageOptionFields({
+  modelId,
+  options,
+  onChange,
+}: {
+  modelId: string
+  options: Record<string, PowerNodeOptionValue>
+  onChange: (key: string, value: PowerNodeOptionValue) => void
+}) {
+  if (!(modelId in AI_IMAGE_MODELS)) return null
+  if (isGptImageModelId(modelId)) {
+    return (
+      <div className="grid gap-3">
+        <label className="grid gap-1 text-sm">
+          <span className="text-muted-foreground">Quality</span>
+          <select
+            aria-label="Quality"
+            className={fieldClass}
+            value={String(options.quality ?? 'medium')}
+            onChange={event => onChange('quality', event.target.value)}
+          >
+            {Object.entries(GPT_IMAGE_2_QUALITIES).map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="grid gap-1 text-sm">
+          <span className="text-muted-foreground">Size</span>
+          <select
+            aria-label="Size"
+            className={fieldClass}
+            value={String(options.size ?? '1:1')}
+            onChange={event => onChange('size', event.target.value)}
+          >
+            {Object.entries(GPT_IMAGE_2_SIZES).map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+    )
+  }
+  return (
+    <p className="text-sm text-muted-foreground">{AI_IMAGE_MODELS[modelId as ImageModelId].description}</p>
+  )
+}
+
+function CatalogSidebar({
+  category,
+  onCategoryChange,
+  onAdd,
+}: {
+  category: CatalogCategory
+  onCategoryChange: (category: CatalogCategory) => void
+  onAdd: (entry: CatalogEntry) => void
+}) {
+  const [query, setQuery] = useState('')
+  const entries = catalogByCategory(category).filter(entry => {
+    if (!query.trim()) return true
+    const q = query.toLowerCase()
+    return (
+      entry.title.toLowerCase().includes(q) ||
+      (entry.subtitle?.toLowerCase().includes(q) ?? false) ||
+      (entry.provider?.toLowerCase().includes(q) ?? false)
+    )
+  })
+
+  return (
+    <aside
+      className="flex w-full shrink-0 flex-col gap-3 border-r border-border bg-background lg:w-72"
+      aria-label="Power Studio catalog"
+    >
+      <div className="flex gap-1 p-2" role="tablist" aria-label="Catalog categories">
+        {(['tools', 'image', 'video'] as CatalogCategory[]).map(item => (
+          <button
+            key={item}
+            type="button"
+            role="tab"
+            aria-selected={category === item}
+            className={cn(
+              'flex-1 rounded-md px-2 py-1.5 text-xs font-medium',
+              category === item ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted/60',
+            )}
+            onClick={() => onCategoryChange(item)}
+          >
+            {CATALOG_CATEGORY_LABEL[item]}
+          </button>
+        ))}
+      </div>
+      <div className="grid gap-2 px-3">
+        <input
+          aria-label="Search catalog"
+          className={fieldClass}
+          placeholder="Search"
+          value={query}
+          onChange={event => setQuery(event.target.value)}
+        />
+        <div>
+          <h2 className="text-sm font-semibold text-foreground">
+            {category === 'tools' ? 'Tools' : category === 'image' ? 'Image models' : 'Video models'}
+          </h2>
+          <p className="text-xs text-muted-foreground">{CATALOG_CATEGORY_SUBTITLE[category]}</p>
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+        {category === 'tools' ? (
+          <ul className="grid gap-2">
+            {entries.map(entry => (
+              <li key={entry.id}>
+                <button
+                  type="button"
+                  className="w-full rounded-md border border-border bg-background px-3 py-2 text-left text-sm hover:bg-muted"
+                  onClick={() => onAdd(entry)}
+                >
+                  <span className="font-medium text-foreground">{entry.title}</span>
+                  {entry.subtitle ? (
+                    <span className="mt-0.5 block text-xs text-muted-foreground">{entry.subtitle}</span>
+                  ) : null}
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="grid grid-cols-2 gap-2">
+            {entries.map(entry => (
+              <button
+                key={entry.id}
+                type="button"
+                className="flex flex-col gap-2 rounded-md border border-border bg-background p-2 text-left hover:bg-muted"
+                onClick={() => onAdd(entry)}
+              >
+                {entry.provider ? (
+                  <ProviderMark provider={entry.provider} className="h-8 w-8" />
+                ) : null}
+                <span className="block text-xs font-medium leading-snug text-foreground">{entry.title}</span>
+                {entry.provider ? (
+                  <span className="block text-[10px] text-muted-foreground">{entry.provider}</span>
+                ) : null}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </aside>
+  )
+}
+
+function ContextMenu({
+  point,
+  onAdd,
+  onClose,
+}: {
+  point: { x: number; y: number }
+  onAdd: (entry: CatalogEntry) => void
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    function onDoc(event: MouseEvent) {
+      if (!ref.current?.contains(event.target as globalThis.Node)) onClose()
+    }
+    document.addEventListener('mousedown', onDoc)
+    return () => document.removeEventListener('mousedown', onDoc)
+  }, [onClose])
+
+  return (
+    <div
+      ref={ref}
+      role="menu"
+      aria-label="Add to canvas"
+      className="absolute z-50 max-h-80 w-56 overflow-y-auto rounded-md border border-border bg-background p-1 shadow-md"
+      style={{ left: point.x, top: point.y }}
+    >
+      {(['tools', 'image', 'video'] as CatalogCategory[]).map(cat => (
+        <div key={cat} className="mb-1">
+          <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+            {CATALOG_CATEGORY_LABEL[cat]}
+          </p>
+          {catalogByCategory(cat).map(entry => (
+            <button
+              key={entry.id}
+              type="button"
+              role="menuitem"
+              className="w-full rounded px-2 py-1.5 text-left text-sm text-foreground hover:bg-muted"
+              onClick={() => {
+                onAdd(entry)
+                onClose()
+              }}
+            >
+              {entry.title}
+            </button>
+          ))}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function isPortKind(value: string | null | undefined): value is PortKind {
+  return value === 'text' || value === 'image' || value === 'video'
+}
+
+function isConnectableHandle(value: string | null | undefined): value is string {
+  return isPortKind(value) || isReferenceHandle(value)
+}
+
+/** Resolve which source kinds the add-source menu should offer for this handle. */
+function acceptKindsForHandle(handleId: string, targetData: PowerNodeData | undefined): PortKind[] {
+  if (isPortKind(handleId) && handleId === 'text') return ['text']
+  if (handleId === 'image') return ['image']
+  if (handleId === 'video') return ['video']
+  if (isReferenceHandle(handleId) && targetData) {
+    const port = runRequirementsFor(targetData).inputs.find(item => item.id === handleId)
+    if (port) return port.accept
+    return targetData.kind === 'imageGen' ? ['image'] : ['image', 'video']
+  }
+  return isPortKind(handleId) ? [handleId] : ['image']
+}
+
+/** Pick the target handle on a new cube when wiring from a source output kind. */
+function targetHandleForIncoming(data: PowerNodeData, sourceOut: PortKind): string | null {
+  const inputs = runRequirementsFor(data).inputs
+  if (sourceOut === 'text') return inputs.find(port => port.id === 'text')?.id ?? null
+  const match = inputs.find(port => port.accept.includes(sourceOut))
+  return match?.id ?? null
+}
+
+/** When a wire is dropped on empty canvas, open the add menu for that handle. */
+export function portMenuFromConnectEnd(connectionState: {
+  fromHandle: { nodeId: string; id?: string | null; type: 'source' | 'target' } | null
+  toHandle: unknown
+}): { nodeId: string; handleId: string; mode: 'add-source' | 'add-target' } | null {
+  if (connectionState.toHandle || !connectionState.fromHandle) return null
+  const handleId = connectionState.fromHandle.id
+  if (!isConnectableHandle(handleId)) return null
+  return {
+    nodeId: connectionState.fromHandle.nodeId,
+    handleId,
+    mode: connectionState.fromHandle.type === 'target' ? 'add-source' : 'add-target',
+  }
+}
+
+function clientPointFromEvent(event: MouseEvent | TouchEvent): { x: number; y: number } {
+  if ('changedTouches' in event && event.changedTouches[0]) {
+    return { x: event.changedTouches[0].clientX, y: event.changedTouches[0].clientY }
+  }
+  const mouse = event as MouseEvent
+  return { x: mouse.clientX, y: mouse.clientY }
+}
+
+/** Weave-style picker: Tools / Image / Video, then expand valid options for this wire. */
+function PortAddMenu({
+  point,
+  handleId,
+  mode,
+  accept,
+  onPick,
+  onClose,
+}: {
+  point: { x: number; y: number }
+  handleId: string
+  mode: 'add-source' | 'add-target'
+  accept: PortKind[]
+  onPick: (entry: CatalogEntry) => void
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const validEntries = useMemo(() => {
+    if (mode === 'add-source') return catalogEntriesForAcceptedPorts(accept)
+    // add-target: dragging from a source — filter receivers by that output kind
+    const out = accept[0]
+    return out ? catalogEntriesThatAcceptPort(out) : []
+  }, [mode, accept])
+  const byCategory = useMemo(() => {
+    const groups: Record<CatalogCategory, CatalogEntry[]> = { tools: [], image: [], video: [] }
+    for (const entry of validEntries) groups[entry.category].push(entry)
+    return groups
+  }, [validEntries])
+  const firstWithOptions =
+    (['tools', 'image', 'video'] as CatalogCategory[]).find(item => byCategory[item].length > 0) ??
+    'tools'
+  const [expanded, setExpanded] = useState<CatalogCategory>(firstWithOptions)
+
+  useEffect(() => {
+    function onDoc(event: MouseEvent) {
+      if (!ref.current?.contains(event.target as globalThis.Node)) onClose()
+    }
+    document.addEventListener('mousedown', onDoc)
+    return () => document.removeEventListener('mousedown', onDoc)
+  }, [onClose])
+
+  const portLabel = isReferenceHandle(handleId)
+    ? 'reference'
+    : isPortKind(handleId)
+      ? handleId
+      : 'port'
+  const heading = mode === 'add-source' ? `Add ${portLabel} source` : `Add ${portLabel} receiver`
+  const options = byCategory[expanded]
+
+  return (
+    <div
+      ref={ref}
+      role="dialog"
+      aria-label={heading}
+      className="absolute z-50 flex max-h-96 overflow-hidden rounded-md border border-border bg-background shadow-md"
+      style={{ left: point.x, top: point.y }}
+    >
+      <div
+        className="flex w-24 shrink-0 flex-col gap-0.5 border-r border-border p-1"
+        role="tablist"
+        aria-label="Add menu categories"
+      >
+        {(['tools', 'image', 'video'] as CatalogCategory[]).map(item => {
+          const count = byCategory[item].length
+          const selected = expanded === item
+          return (
+            <button
+              key={item}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              disabled={count === 0}
+              className={cn(
+                'rounded px-1.5 py-1.5 text-left text-[10px] font-medium leading-tight',
+                selected ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted/60',
+                count === 0 && 'cursor-not-allowed opacity-40 hover:bg-transparent',
+              )}
+              onClick={() => {
+                if (count > 0) setExpanded(item)
+              }}
+            >
+              <span className="block">{CATALOG_CATEGORY_LABEL[item]}</span>
+              <span className="mt-0.5 block text-[9px] font-normal text-muted-foreground">
+                {count === 0 ? 'None for this port' : `${count} option${count === 1 ? '' : 's'}`}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+      <div className="flex w-48 flex-col">
+        <div className="border-b border-border px-2 py-1.5">
+          <p className="text-[10px] font-semibold text-foreground">
+            {expanded === 'tools' ? 'Tools' : expanded === 'image' ? 'Image models' : 'Video models'}
+          </p>
+          <p className="text-[9px] text-muted-foreground">
+            {mode === 'add-source'
+              ? `Valid ${portLabel} sources`
+              : `Blocks that accept ${portLabel}`}
+          </p>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto p-1" role="listbox" aria-label={`${expanded} options`}>
+          {options.length === 0 ? (
+            <p className="px-1.5 py-2 text-[10px] text-muted-foreground">No options in this category</p>
+          ) : (
+            options.map(entry => (
+              <button
+                key={entry.id}
+                type="button"
+                role="option"
+                className="flex w-full flex-col rounded px-1.5 py-1 text-left hover:bg-muted"
+                onClick={() => {
+                  onPick(entry)
+                  onClose()
+                }}
+              >
+                <span className="text-[11px] leading-snug text-foreground">{entry.title}</span>
+                {entry.provider ? (
+                  <span className="text-[9px] text-muted-foreground">{entry.provider}</span>
+                ) : entry.subtitle ? (
+                  <span className="line-clamp-1 text-[9px] text-muted-foreground">{entry.subtitle}</span>
+                ) : null}
+              </button>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function FlowPositionCapture({
+  flowApiRef,
+}: {
+  flowApiRef: MutableRefObject<{
+    screenToFlowPosition: (p: { x: number; y: number }) => { x: number; y: number }
+  } | null>
+}) {
+  const api = useReactFlow()
+  useEffect(() => {
+    flowApiRef.current = { screenToFlowPosition: point => api.screenToFlowPosition(point) }
+  }, [api, flowApiRef])
+  return null
+}
+
+export function PowerStudioCanvas({
+  initialNodes,
+  initialEdges,
+  onGraphChange,
+}: {
+  initialNodes?: PowerStudioNode[]
+  initialEdges?: Edge[]
+  onGraphChange?: (nodes: PowerStudioNode[], edges: Edge[]) => void
+} = {}) {
+  const [nodes, setNodes] = useState<PowerStudioNode[]>(initialNodes ?? INITIAL_NODES)
+  const [edges, setEdges] = useState<Edge[]>(initialEdges ?? INITIAL_EDGES)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [category, setCategory] = useState<CatalogCategory>('image')
+  const [menu, setMenu] = useState<{ screen: { x: number; y: number }; flow: { x: number; y: number } } | null>(
+    null,
+  )
+  const [portMenu, setPortMenu] = useState<{
+    nodeId: string
+    handleId: string
+    mode: 'add-source' | 'add-target'
+    screen: { x: number; y: number }
+    flow: { x: number; y: number }
+  } | null>(null)
+  const clipboardRef = useRef<PowerStudioClipboard | null>(null)
+  const flowApiRef = useRef<{
+    screenToFlowPosition: (p: { x: number; y: number }) => { x: number; y: number }
+  } | null>(null)
+  const paneRef = useRef<HTMLDivElement>(null)
+  /** React Flow fires a pane click after connect-end; keep the add menu open. */
+  const ignoreNextPaneClickRef = useRef(false)
+
+  const selected = useMemo(() => nodes.find(node => node.id === selectedId) ?? null, [nodes, selectedId])
+  const selectedCatalog = selected?.data.catalogId ? findCatalogEntry(selected.data.catalogId) : undefined
+  const selectedRequirements = selected ? runRequirementsFor(selected.data) : null
+
+  const kindById = useMemo(() => {
+    const map = new Map<string, PowerNodeKind>()
+    for (const node of nodes) map.set(node.id, node.data.kind)
+    return map
+  }, [nodes])
+
+  const selectedIds = useMemo(() => {
+    const fromRf = nodes.filter(node => node.selected).map(node => node.id)
+    if (fromRf.length > 0) return fromRf
+    return selectedId ? [selectedId] : []
+  }, [nodes, selectedId])
+
+  const onNodesChange = useCallback((changes: NodeChange<PowerStudioNode>[]) => {
+    setNodes(prev => applyNodeChanges(changes, prev))
+  }, [])
+
+  const onEdgesChange = useCallback((changes: EdgeChange[]) => {
+    setEdges(prev => applyEdgeChanges(changes, prev))
+  }, [])
+
+  useEffect(() => {
+    onGraphChange?.(nodes, edges)
+  }, [nodes, edges, onGraphChange])
+
+  const isValidConnection = useCallback<IsValidConnection>(
+    connection => {
+      const sourceId = connection.source
+      const targetId = connection.target
+      if (!sourceId || !targetId) return false
+      const sourceKind = kindById.get(sourceId)
+      const targetKind = kindById.get(targetId)
+      if (
+        !isValidPowerConnection({
+          sourceId,
+          targetId,
+          sourceKind,
+          targetKind,
+          targetHandle: connection.targetHandle,
+        })
+      ) {
+        return false
+      }
+      const target = nodes.find(node => node.id === targetId)
+      const source = nodes.find(node => node.id === sourceId)
+      if (!target || !source || !connection.targetHandle) return false
+      const out = NODE_OUTPUT_KIND[source.data.kind]
+      const port = runRequirementsFor(target.data).inputs.find(item => item.id === connection.targetHandle)
+      if (port) return port.accept.includes(out)
+      return true
+    },
+    [kindById, nodes],
+  )
+
+  const onConnect = useCallback(
+    (connection: Connection) => {
+      if (!isValidConnection(connection)) return
+      setEdges(prev => {
+        const withoutSameHandle = prev.filter(
+          edge =>
+            !(edge.target === connection.target && edge.targetHandle === connection.targetHandle),
+        )
+        return addEdge(
+          {
+            ...connection,
+            id: `e-${connection.source}-${connection.target}-${connection.targetHandle ?? 'in'}`,
+          },
+          withoutSameHandle,
+        )
+      })
+    },
+    [isValidConnection],
+  )
+
+  const patchNode = useCallback((id: string, partial: Partial<PowerNodeData>) => {
+    setNodes(prev =>
+      prev.map(node => (node.id === id ? { ...node, data: { ...node.data, ...partial } } : node)),
+    )
+  }, [])
+
+  const onSelectionChange = useCallback((selection: { nodes: Array<{ id: string }> }) => {
+    setSelectedId(selection.nodes.length === 1 ? selection.nodes[0]!.id : null)
+  }, [])
+
+  function createNodeFromEntry(
+    entry: CatalogEntry,
+    position: { x: number; y: number },
+    existingIds: string[],
+  ): PowerStudioNode {
+    const id = nextNodeId(entry.boxKind, existingIds)
+    const data = createDataFromCatalogEntry(entry)
+    if (entry.boxKind === 'imageGen' && entry.modelId && isGptImageModelId(entry.modelId)) {
+      data.options = { quality: 'medium', size: '1:1' }
+    }
+    return { id, type: entry.boxKind, position, data, selected: true }
+  }
+
+  function addCatalogEntry(entry: CatalogEntry, position?: { x: number; y: number }) {
+    const slot = Math.max(0, nodes.length - INITIAL_NODES.length)
+    const pos = position ?? { x: 40 + (slot % 4) * 240, y: 360 + Math.floor(slot / 4) * 140 }
+    const node = createNodeFromEntry(
+      entry,
+      pos,
+      nodes.map(n => n.id),
+    )
+    setNodes(prev => [...prev.map(n => ({ ...n, selected: false })), node])
+    setSelectedId(node.id)
+  }
+
+  function addPortSource(
+    entry: CatalogEntry,
+    targetId: string,
+    handleId: string,
+    flowPosition?: { x: number; y: number },
+  ) {
+    const target = nodes.find(node => node.id === targetId)
+    if (!target) return
+    const position = flowPosition ?? {
+      x: target.position.x - 300,
+      y: target.position.y + (isReferenceHandle(handleId) ? 40 : handleId === 'video' ? 80 : 0),
+    }
+    const node = createNodeFromEntry(
+      entry,
+      position,
+      nodes.map(n => n.id),
+    )
+    if (
+      !isValidPowerConnection({
+        sourceId: node.id,
+        targetId,
+        sourceKind: node.data.kind,
+        targetKind: target.data.kind,
+        targetHandle: handleId,
+      })
+    ) {
+      toast.error('That option cannot wire into this input')
+      return
+    }
+    const port = runRequirementsFor(target.data).inputs.find(item => item.id === handleId)
+    const out = NODE_OUTPUT_KIND[node.data.kind]
+    if (port && !port.accept.includes(out)) {
+      toast.error('That option cannot wire into this input')
+      return
+    }
+    setNodes(prev => [...prev.map(n => ({ ...n, selected: false })), node])
+    setEdges(prev => [
+      ...prev.filter(edge => !(edge.target === targetId && edge.targetHandle === handleId)),
+      {
+        id: `e-${node.id}-${targetId}-${handleId}`,
+        source: node.id,
+        target: targetId,
+        sourceHandle: NODE_OUTPUT_KIND[node.data.kind],
+        targetHandle: handleId,
+      },
+    ])
+    setSelectedId(node.id)
+  }
+
+  function addPortTarget(
+    entry: CatalogEntry,
+    sourceId: string,
+    sourceOut: PortKind,
+    flowPosition?: { x: number; y: number },
+  ) {
+    const source = nodes.find(node => node.id === sourceId)
+    if (!source) return
+    const position = flowPosition ?? {
+      x: source.position.x + 300,
+      y: source.position.y,
+    }
+    const node = createNodeFromEntry(
+      entry,
+      position,
+      nodes.map(n => n.id),
+    )
+    const targetHandle = targetHandleForIncoming(node.data, sourceOut)
+    if (
+      !targetHandle ||
+      !isValidPowerConnection({
+        sourceId,
+        targetId: node.id,
+        sourceKind: source.data.kind,
+        targetKind: node.data.kind,
+        targetHandle,
+      })
+    ) {
+      toast.error('That option cannot accept this wire')
+      return
+    }
+    setNodes(prev => [...prev.map(n => ({ ...n, selected: false })), node])
+    setEdges(prev => [
+      ...prev,
+      {
+        id: `e-${sourceId}-${node.id}-${targetHandle}`,
+        source: sourceId,
+        target: node.id,
+        sourceHandle: sourceOut,
+        targetHandle,
+      },
+    ])
+    setSelectedId(node.id)
+  }
+
+  function copySelected() {
+    const clip = buildClipboard(nodes, edges, selectedIds)
+    if (!clip) {
+      toast.error('Select a cube to copy')
+      return
+    }
+    clipboardRef.current = clip
+    toast.success(clip.nodes.length === 1 ? 'Cube copied' : `${clip.nodes.length} cubes copied`)
+  }
+
+  function pasteClipboard() {
+    const clip = clipboardRef.current
+    if (!clip) {
+      toast.error('Nothing to paste')
+      return
+    }
+    const { nodes: pastedNodes, edges: pastedEdges } = materializeClipboard(
+      clip,
+      nodes.map(node => node.id),
+      (kind, taken) => nextNodeId(kind, taken),
+    )
+    setNodes(prev => [...prev.map(node => ({ ...node, selected: false })), ...pastedNodes])
+    setEdges(prev => [...prev, ...pastedEdges])
+    setSelectedId(pastedNodes[0]?.id ?? null)
+  }
+
+  function deleteSelected() {
+    const ids = new Set(selectedIds)
+    if (ids.size === 0) return
+    setNodes(prev => prev.filter(node => !ids.has(node.id)))
+    setEdges(prev => prev.filter(edge => !ids.has(edge.source) && !ids.has(edge.target)))
+    setSelectedId(null)
+  }
+
+  function patchSelectedOption(key: string, value: PowerNodeOptionValue) {
+    if (!selectedId || !selected) return
+    patchNode(selectedId, { options: { ...selected.data.options, [key]: value } })
+  }
+
+  function switchVideoMode(modelId: string, mode: string) {
+    if (!selectedId) return
+    patchNode(selectedId, {
+      modelId,
+      mode,
+      options: defaultOptionsForModel(modelId),
+    })
+  }
+
+  const runImageNode = useCallback(
+    async (nodeId: string) => {
+      const target = nodes.find(node => node.id === nodeId)
+      if (!target || target.data.kind !== 'imageGen') return
+      if (target.data.status === 'running') return
+
+      const resolved = resolveImageRunRequest(nodeId, nodes, edges)
+      if (!resolved.ok) {
+        toast.error(imageRunErrorMessage(resolved.error))
+        return
+      }
+
+      patchNode(nodeId, { status: 'running' })
+      const result = await runImageGeneration(resolved.request)
+      if (!result.ok) {
+        patchNode(nodeId, { status: 'error' })
+        toast.error(result.message)
+        return
+      }
+      patchNode(nodeId, {
+        status: 'done',
+        previewUrl: result.imageUrl,
+        generationId: result.generationId,
+      })
+      toast.success('Image ready')
+    },
+    [edges, nodes, patchNode],
+  )
+
+  const runVideoNode = useCallback(
+    async (nodeId: string) => {
+      const target = nodes.find(node => node.id === nodeId)
+      if (!target || target.data.kind !== 'videoGen') return
+      if (target.data.status === 'running') return
+
+      // Seedance needs durationSec on every reference_video. Older uploads may lack it —
+      // probe the stored URL and patch the source cube before resolve.
+      let workingNodes = nodes
+      const durationPatches = new Map<string, number>()
+      for (const source of wiredMediaSources(nodeId, nodes, edges, 'video')) {
+        if (source.durationSec != null) continue
+        if (source.url.startsWith('blob:')) continue
+        const measured = await readVideoDurationSecFromUrl(source.url)
+        if (measured == null) continue
+        durationPatches.set(source.sourceId, measured)
+        patchNode(source.sourceId, { durationSec: measured })
+      }
+      if (durationPatches.size > 0) {
+        workingNodes = nodes.map(node => {
+          const next = durationPatches.get(node.id)
+          if (next == null) return node
+          return { ...node, data: { ...node.data, durationSec: next } }
+        })
+      }
+
+      const resolved = resolveVideoRunRequest(nodeId, workingNodes, edges)
+      if (!resolved.ok) {
+        toast.error(videoRunErrorMessage(resolved.error))
+        return
+      }
+
+      const imageSources = wiredMediaSources(nodeId, workingNodes, edges, 'image')
+      const bridged = await bridgeSeedanceImageReferences(resolved.request, imageSources)
+      if (!bridged.ok) {
+        toast.error(bridged.message)
+        return
+      }
+
+      patchNode(nodeId, { status: 'running' })
+      const result = await runVideoGeneration(bridged.request)
+      if (!result.ok) {
+        patchNode(nodeId, { status: 'error' })
+        toast.error(result.message)
+        return
+      }
+      patchNode(nodeId, {
+        status: 'done',
+        previewUrl: result.videoUrl,
+        generationId: result.generationId,
+      })
+      toast.success(bridged.request.draftPreview ? '480p draft ready' : 'Video ready')
+    },
+    [edges, nodes, patchNode],
+  )
+
+  const copySelectedRef = useRef(copySelected)
+  copySelectedRef.current = copySelected
+  const pasteClipboardRef = useRef(pasteClipboard)
+  pasteClipboardRef.current = pasteClipboard
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      const target = event.target
+      if (target instanceof HTMLElement && target.closest('input, textarea, select, [contenteditable="true"]')) {
+        return
+      }
+      const mod = event.metaKey || event.ctrlKey
+      if (!mod) return
+      const key = event.key.toLowerCase()
+      if (key === 'c') {
+        event.preventDefault()
+        copySelectedRef.current()
+      } else if (key === 'v') {
+        event.preventDefault()
+        pasteClipboardRef.current()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  function openPortMenuFromHandle(args: {
+    nodeId: string
+    handleId: string
+    clientX: number
+    clientY: number
+  }) {
+    const bounds = paneRef.current?.getBoundingClientRect()
+    const screen = {
+      x: args.clientX - (bounds?.left ?? 0),
+      y: args.clientY - (bounds?.top ?? 0),
+    }
+    const flow =
+      flowApiRef.current?.screenToFlowPosition({
+        x: args.clientX,
+        y: args.clientY,
+      }) ?? { x: screen.x, y: screen.y }
+    setMenu(null)
+    setPortMenu({
+      nodeId: args.nodeId,
+      handleId: args.handleId,
+      mode: 'add-source',
+      screen,
+      flow,
+    })
+  }
+
+  const onConnectEnd = useCallback((event: MouseEvent | TouchEvent, connectionState: FinalConnectionState) => {
+    const intent = portMenuFromConnectEnd(connectionState)
+    if (!intent) return
+    const client = clientPointFromEvent(event)
+    const bounds = paneRef.current?.getBoundingClientRect()
+    const screen = {
+      x: client.x - (bounds?.left ?? 0),
+      y: client.y - (bounds?.top ?? 0),
+    }
+    const flow =
+      flowApiRef.current?.screenToFlowPosition({ x: client.x, y: client.y }) ?? {
+        x: screen.x,
+        y: screen.y,
+      }
+    setMenu(null)
+    ignoreNextPaneClickRef.current = true
+    setPortMenu({
+      nodeId: intent.nodeId,
+      handleId: intent.handleId,
+      mode: intent.mode,
+      screen,
+      flow,
+    })
+  }, [])
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
+      <CatalogSidebar category={category} onCategoryChange={setCategory} onAdd={entry => addCatalogEntry(entry)} />
+
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col gap-2">
+        <div
+          className="flex flex-wrap items-center gap-3 px-1 text-[11px] text-muted-foreground"
+          aria-label="Port colour key"
+        >
+          {PORT_LEGEND.map(item => (
+            <span key={item.kind} className="inline-flex items-center gap-1.5">
+              <span
+                className="inline-block h-2.5 w-2.5 rounded-full border border-white shadow-sm"
+                style={{ backgroundColor: PORT_HEX[item.kind] }}
+              />
+              <span>
+                <span className="font-medium text-foreground">{item.label}</span>
+                {' — '}
+                {item.hint}
+              </span>
+            </span>
+          ))}
+          <span className="text-muted-foreground">* required to run</span>
+        </div>
+        <div
+          ref={paneRef}
+          className="relative min-h-[28rem] min-w-0 flex-1 overflow-hidden rounded-md border border-border bg-muted/30 lg:min-h-0"
+        >
+          <patchNodeContext.Provider value={patchNode}>
+            <runImageNodeContext.Provider value={id => void runImageNode(id)}>
+              <runVideoNodeContext.Provider value={id => void runVideoNode(id)}>
+                <openPortMenuContext.Provider value={openPortMenuFromHandle}>
+                  <ReactFlow
+                    nodes={nodes}
+                    edges={edges}
+                    nodeTypes={nodeTypes}
+                    onNodesChange={onNodesChange}
+                    onEdgesChange={onEdgesChange}
+                    onConnect={onConnect}
+                    onConnectEnd={onConnectEnd}
+                    isValidConnection={isValidConnection}
+                    onNodeClick={(_, node) => {
+                      setSelectedId(node.id)
+                      setMenu(null)
+                      setPortMenu(null)
+                    }}
+                    onPaneClick={() => {
+                      if (ignoreNextPaneClickRef.current) {
+                        ignoreNextPaneClickRef.current = false
+                        return
+                      }
+                      setSelectedId(null)
+                      setMenu(null)
+                      setPortMenu(null)
+                    }}
+                    onSelectionChange={onSelectionChange}
+                    onPaneContextMenu={(event: ReactMouseEvent | MouseEvent) => {
+                      event.preventDefault()
+                      setPortMenu(null)
+                      const bounds = paneRef.current?.getBoundingClientRect()
+                      const screen = {
+                        x: event.clientX - (bounds?.left ?? 0),
+                        y: event.clientY - (bounds?.top ?? 0),
+                      }
+                      const flow =
+                        flowApiRef.current?.screenToFlowPosition({
+                          x: event.clientX,
+                          y: event.clientY,
+                        }) ?? { x: screen.x, y: screen.y }
+                      setMenu({ screen, flow })
+                    }}
+                    fitView
+                    fitViewOptions={{ padding: 0.2 }}
+                    proOptions={{ hideAttribution: true }}
+                    deleteKeyCode={['Backspace', 'Delete']}
+                    multiSelectionKeyCode="Shift"
+                    nodesDraggable
+                    elementsSelectable
+                  >
+                    <Background variant={BackgroundVariant.Dots} gap={20} size={1} />
+                    <Controls showInteractive={false} />
+                    <FlowPositionCapture flowApiRef={flowApiRef} />
+                  </ReactFlow>
+                </openPortMenuContext.Provider>
+              </runVideoNodeContext.Provider>
+            </runImageNodeContext.Provider>
+          </patchNodeContext.Provider>
+          {menu ? (
+            <ContextMenu
+              point={menu.screen}
+              onClose={() => setMenu(null)}
+              onAdd={entry => addCatalogEntry(entry, menu.flow)}
+            />
+          ) : null}
+          {portMenu ? (
+            <PortAddMenu
+              point={portMenu.screen}
+              handleId={portMenu.handleId}
+              mode={portMenu.mode}
+              accept={
+                portMenu.mode === 'add-source'
+                  ? acceptKindsForHandle(
+                      portMenu.handleId,
+                      nodes.find(node => node.id === portMenu.nodeId)?.data,
+                    )
+                  : isPortKind(portMenu.handleId)
+                    ? [portMenu.handleId]
+                    : ['image']
+              }
+              onClose={() => setPortMenu(null)}
+              onPick={entry => {
+                if (portMenu.mode === 'add-source') {
+                  addPortSource(entry, portMenu.nodeId, portMenu.handleId, portMenu.flow)
+                } else if (isPortKind(portMenu.handleId)) {
+                  addPortTarget(entry, portMenu.nodeId, portMenu.handleId, portMenu.flow)
+                }
+              }}
+            />
+          ) : null}
+        </div>
+        <p className="px-1 text-[11px] text-muted-foreground">
+          ⌘/Ctrl+C copy · ⌘/Ctrl+V paste · click or drag an empty port into space to add a matching
+          block
+        </p>
+      </div>
+
+      <aside className="flex w-full shrink-0 flex-col gap-3 lg:w-80" aria-label="Node inspector">
+        <div>
+          <h2 className="text-sm font-semibold text-foreground">Inspector</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Select a node for settings. Wires must match port types.
+          </p>
+        </div>
+        {selected ? (
+          <div className="grid gap-3">
+            <p className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+              {faceTitleFor(selected.data)}
+            </p>
+            {selectedRequirements ? (
+              <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm" aria-label="Run needs">
+                <p className="text-xs font-semibold text-foreground">To run</p>
+                <ul className="mt-1 list-disc space-y-1 pl-4 text-muted-foreground">
+                  {selectedRequirements.summary.map(line => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+                {selectedRequirements.inputs.length > 0 ? (
+                  <p className="mt-2 flex flex-wrap gap-2 text-xs">
+                    {selectedRequirements.inputs.map(port => (
+                      <span key={port.id} className="inline-flex items-center gap-1">
+                        <span
+                          className="inline-block h-2 w-2 rounded-full"
+                          style={{ backgroundColor: PORT_HEX[port.kind] }}
+                        />
+                        {port.label}
+                        {port.need === 'required' ? ' (required)' : ' (optional)'}
+                      </span>
+                    ))}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+            <label className="grid gap-1 text-sm">
+              <span className="text-muted-foreground">Title</span>
+              <input
+                aria-label="Block title"
+                className={fieldClass}
+                value={selected.data.label}
+                maxLength={200}
+                placeholder="Add a note…"
+                onChange={event => patchNode(selected.id, { label: event.target.value.slice(0, 200) })}
+              />
+              <span className="text-xs text-muted-foreground">Shown above the box on the canvas.</span>
+            </label>
+            {(selected.data.kind === 'prompt' ||
+              selected.data.kind === 'imageGen' ||
+              selected.data.kind === 'videoGen') && (
+              <div className="grid gap-1 text-sm">
+                {(() => {
+                  const wired =
+                    selected.data.kind === 'imageGen' || selected.data.kind === 'videoGen'
+                      ? resolvePromptForNode(selected.id, nodes, edges)
+                      : selected.data.text
+                  const fromWire =
+                    (selected.data.kind === 'imageGen' || selected.data.kind === 'videoGen') &&
+                    !selected.data.text.trim() &&
+                    wired.trim().length > 0
+                  return (
+                    <>
+                      <span className="text-muted-foreground">
+                        {fromWire ? 'Text (from connected Prompt)' : 'Text'}
+                      </span>
+                      {fromWire ? (
+                        <p
+                          aria-label="Connected prompt text"
+                          className="max-h-40 min-h-28 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted/40 px-2 py-1.5 text-xs leading-snug text-foreground"
+                        >
+                          {wired}
+                        </p>
+                      ) : null}
+                      <label className="grid gap-1">
+                        <span className="sr-only">Node text</span>
+                        <textarea
+                          aria-label="Node text"
+                          className={cn(fieldClass, 'min-h-28')}
+                          value={selected.data.text}
+                          placeholder={
+                            fromWire
+                              ? 'Optional override — leave empty to use the connected Prompt'
+                              : undefined
+                          }
+                          onChange={event => patchNode(selected.id, { text: event.target.value })}
+                        />
+                      </label>
+                      {fromWire ? (
+                        <p className="text-xs text-muted-foreground">
+                          Run uses the connected Prompt until you type an override here.
+                        </p>
+                      ) : null}
+                    </>
+                  )
+                })()}
+              </div>
+            )}
+            {selected.data.kind === 'prompt' ? (
+              <PowerStudioPromptChat
+                currentPrompt={selected.data.text}
+                target={resolvePromptChatTarget(selected.id, nodes, edges)}
+                onApplyPrompt={text => {
+                  patchNode(selected.id, { text })
+                  toast.success('Prompt updated')
+                }}
+              />
+            ) : null}
+            {selected.data.kind === 'videoGen' &&
+            selectedCatalog?.videoModes &&
+            selectedCatalog.videoModes.length > 1 ? (
+              <label className="grid gap-1 text-sm">
+                <span className="text-muted-foreground">Mode</span>
+                <select
+                  aria-label="Video mode"
+                  className={fieldClass}
+                  value={selected.data.modelId ?? ''}
+                  onChange={event => {
+                    const mode = selectedCatalog.videoModes?.find(item => item.modelId === event.target.value)
+                    if (mode) switchVideoMode(mode.modelId, mode.mode)
+                  }}
+                >
+                  {selectedCatalog.videoModes.map(mode => (
+                    <option key={mode.modelId} value={mode.modelId}>
+                      {mode.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            {selected.data.kind === 'videoGen' && selected.data.modelId ? (
+              <VideoOptionFields
+                modelId={selected.data.modelId}
+                options={selected.data.options}
+                onChange={patchSelectedOption}
+              />
+            ) : null}
+            {selected.data.kind === 'imageGen' && selected.data.modelId ? (
+              <ImageOptionFields
+                modelId={selected.data.modelId}
+                options={selected.data.options}
+                onChange={patchSelectedOption}
+              />
+            ) : null}
+            {(() => {
+              const hasWiredVideo = edges.some(edge => {
+                if (edge.target !== selected.id) return false
+                if (edge.targetHandle === 'video') return true
+                if (!isReferenceHandle(edge.targetHandle)) return false
+                const source = nodes.find(node => node.id === edge.source)
+                return source ? NODE_OUTPUT_KIND[source.data.kind] === 'video' : false
+              })
+              const credits = estimateRunCredits(selected.data, { hasWiredVideo })
+              if (!credits) return null
+              const isImage = selected.data.kind === 'imageGen'
+              const isVideo = selected.data.kind === 'videoGen'
+              const busy = selected.data.status === 'running'
+              return (
+                <div className="grid gap-2 rounded-md border border-border bg-muted/30 p-3">
+                  <p className="text-xs text-muted-foreground" aria-label="Run credit cost">
+                    {credits.detail}
+                  </p>
+                  <button
+                    type="button"
+                    aria-label="Run Model"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                    disabled={busy || (!isImage && !isVideo)}
+                    onClick={() => {
+                      if (isImage) void runImageNode(selected.id)
+                      else if (isVideo) void runVideoNode(selected.id)
+                    }}
+                  >
+                    <span aria-hidden>→</span>
+                    {busy ? 'Running…' : `Run Model · ${credits.label}`}
+                  </button>
+                  {isVideo ? (
+                    <p className="text-xs text-muted-foreground">
+                      Charges through AI Videos — estimate above already uses that pricing.
+                    </p>
+                  ) : null}
+                </div>
+              )
+            })()}
+            <button
+              type="button"
+              className="rounded-md border border-border px-3 py-2 text-sm text-foreground hover:bg-muted"
+              onClick={deleteSelected}
+            >
+              Delete node
+            </button>
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            Click a node, or pick a model from the catalog ({getPowerStudioCatalog().length} entries).
+          </p>
+        )}
+      </aside>
+    </div>
+  )
+}

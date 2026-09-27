@@ -5,6 +5,33 @@ import { clientVisibleUserContent } from '@/lib/automation/client-visible-instru
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveChatAttachmentReference } from '@/lib/workspace/workspace-references'
 
+interface TurnAttachments {
+  requestId: string | null
+  attachments: unknown
+}
+
+/**
+ * ENG-841 — a durable turn stores its attachments on the TASK: `create_agent_turn` writes the user
+ * row with `{clientRequestId}` only. Without this, every tile under a sent message vanished when
+ * the turn ended and never came back on a reload. Only the row the turn itself wrote (same client
+ * request id) gets them. Attachments carried from an earlier turn are worked out at run time and
+ * never stored on the later task, so they cannot appear under the wrong message. The paths still
+ * go through the workspace re-validation below before anything is signed.
+ */
+function withTurnAttachments<M>(metadata: M, turn: TurnAttachments | undefined): M {
+  const meta = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+    ? (metadata as Record<string, unknown>)
+    : null
+  if (!meta || !turn?.requestId || meta.clientRequestId !== turn.requestId) return metadata
+  if (Array.isArray(meta.attachments) || !Array.isArray(turn.attachments)) return metadata
+  const attachments = turn.attachments.flatMap((a: unknown) => {
+    const row = a as { path?: unknown; name?: unknown } | null
+    if (typeof row?.path !== 'string') return []
+    return [{ path: row.path, ...(typeof row.name === 'string' ? { name: row.name } : {}) }]
+  })
+  return attachments.length > 0 ? ({ ...meta, attachments } as M) : metadata
+}
+
 /**
  * GET /api/agent/[workspaceId]/conversations/[conversationId]/messages
  *
@@ -77,13 +104,15 @@ export async function GET(
     new Set(displayable.map((m) => m.task_id).filter((id): id is string => Boolean(id))),
   )
   const triggerByTaskId = new Map<string, string>()
+  const turnByTaskId = new Map<string, TurnAttachments>()
   if (taskIds.length > 0) {
     const { data: tasks } = await client
       .from('agent_tasks')
-      .select('id, trigger_type')
+      .select('id, trigger_type, client_request_id, attachments:input->attachments')
       .in('id', taskIds)
     for (const task of tasks || []) {
       triggerByTaskId.set(task.id, task.trigger_type)
+      turnByTaskId.set(task.id, { requestId: task.client_request_id, attachments: task.attachments })
     }
   }
 
@@ -95,6 +124,7 @@ export async function GET(
       visible.fromAutomation || isUnattendedAgentTrigger(triggerByTaskId.get(task_id ?? ''))
     return {
       ...m,
+      metadata: m.role === 'user' ? withTurnAttachments(m.metadata, turnByTaskId.get(task_id ?? '')) : m.metadata,
       content: visible.content,
       fromAutomation,
       senderName: sender_id ? nameById.get(sender_id) || 'Unknown' : null,

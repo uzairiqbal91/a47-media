@@ -225,6 +225,9 @@ const currentPipelineInputShape = {
   photo_policy: z.enum(['real_photos', 'real_photos_with_people', 'illustrations_only']).optional().describe(
     'modality "carousel" only. Set "real_photos" when the operator asks for real / actual photos instead of illustrations: the slides then carry the sources\' own photos (and the web photo search\'s), placed as-is, and a matcher failure uses them in source order instead of dropping them. Set "real_photos_with_people" when they ALSO ask to show the real people; a photo is still only used when it verifiably shows that person or event. Set "illustrations_only" when the operator asks for illustrations, drawings or artwork, or says NO real photos / no photographs: no photo is placed, every slide gets a generated picture. An explicit ask wins over the default. OMIT otherwise.',
   ),
+  no_illustrations: z.boolean().optional().describe(
+    'modality "carousel" only. true when the operator says "no illustrations", "no AI images / pictures / art", "no drawings" or "real photos only". Then a slide with no real photo that passes the checks becomes a TEXT-ONLY slide instead of a generated picture, and the result names those slides. Goes with photo_policy "real_photos" (or "real_photos_with_people"); if they named neither, "real_photos" is used. Never with "illustrations_only". OMIT otherwise.',
+  ),
   slide_photos: z.array(z.string().trim().min(1).max(4_000)).max(10).optional().describe(
     'modality "carousel" only. Own-storage paths (from the attachment manifest, or a brand-kit asset path) of photos the operator supplied TO BE PLACED ON THE SLIDES as the picture — "use this photo on the slide", "here is the picture for slide 2". NOT reference_images, which only steer the look. The matcher picks which slide each photo suits; the operator vouches for who and what is in them, so the identity check does not refuse them and each slide that takes one is marked for review. The deck renders on the layered path (real pixels placed as-is). OMIT unless the operator attached or linked a photo meant to appear on a slide.',
   ),
@@ -366,7 +369,13 @@ export function createAgentToolRegistry(
          */
         widen_search: z.enum(WIDEN_TOKENS)
           .optional()
-          .describe('Widen the date window for this search: week, month, year, or all (no limit). Use it only when the operator asks to look further back, or when a previous result said it found nothing in the window. It can only WIDEN — a value narrower than the operator\'s own request is ignored.'),
+          .describe('Widen the date window for this search: week, month, year, or all (no limit). Use it only when the operator asks to look further back, or when a previous result said it found nothing in the window. It can only WIDEN — a value narrower than the operator\'s own request is ignored. '
+            // ENG-848 — stated because it is enforced: a bound the model is not told is one it
+            // discovers by being silently overruled.
+            + 'The server also ignores it unless the operator\'s own message asks for older or background '
+            + 'coverage, or an earlier search this turn came back thin. When the operator\'s own words set a '
+            + 'date window ("latest", "this week"), a widen after a thin search is capped at week — ask for '
+            + 'week, and say how far back you looked.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       // ENG-568 — the research itself is 1 credit, but a pasted video in `source_urls` is watched
@@ -557,9 +566,10 @@ export function createAgentToolRegistry(
         + '- target_words / target_slides / target_seconds (optional) — numeric targets. For carousel counts use target_slides only; never use carousel_slide_count.\n'
         + '- end_card (optional, carousels only) — true when the last slide is the brand end card (logo, a follow / call-to-action question, no facts). Only for a "single card" the operator asked for in those words; a "one image" / "single image" ask is modality "image".\n'
         + '- photo_policy (optional, modality "carousel" only) — "real_photos" when the operator asks for real/actual photos rather than illustrations; "real_photos_with_people" when they also want the real people shown; "illustrations_only" when they ask for illustrations/drawings/artwork or say no real photos — then no photo is placed and every slide is illustrated. An explicit operator ask wins: never refuse it or call it impossible. A real-photos deck renders on the layered path, so it edits via the Canva/PPTX export rather than edit_carousel_image — say so if they ask for a targeted edit.\n'
+        + '- no_illustrations (optional, modality "carousel" only) — true when the operator says "no illustrations", "no AI images", "no drawings" or "real photos only" (pair it with photo_policy "real_photos" or "real_photos_with_people"). A slide with no real photo that passes the checks is then text-only, never a generated picture; tell the operator which slides those are (the result\'s carouselQa.safeSummary names them).\n'
         + '- slide_photos (optional, modality "carousel" only) — the attachment-manifest paths of photos the operator wants ON the slides (not as a style reference). The matcher places each on the slide it suits; the operator vouches for who is in them, so they are never refused for identity, and each such slide is marked for review. If the tool refuses a path, say which and ask them to attach it again — never retry without it.\n'
         + '- aspect_ratio (optional, modality "image" only) — OMIT unless the operator named a shape: "1:1" only for the word square, "9:16" only for story/vertical. Never infer one from the kind of picture.\n'
-        + 'Optional fields the schema also accepts: article_id, language, reference_images, slide_photos, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
+        + 'Optional fields the schema also accepts: article_id, language, reference_images, slide_photos, no_illustrations, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
       inputSchema: currentPipelineInputSchema,
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: 1, timeoutMs: 300_000, retry: 'observe_existing',
@@ -1006,9 +1016,12 @@ export function createAgentToolRegistry(
         + 'you are asking. Put the context in your message before the call, never inside the '
         + 'question text. A question over the limit is REJECTED outright and the operator sees the '
         + 'error, so count before you send. '
-        + 'ALWAYS call this once before you start a new piece of work, before any research or '
-        + 'generation, and use their answers to shape it. After that, call it again only when '
-        + 'something is genuinely ambiguous and guessing wrong would waste the work. '
+        // ENG-848 — this read "ALWAYS call this once before you start … before any research", and
+        // GPT-6 Sol obeyed it on every replayed chat turn, asking about a link it had not read.
+        + 'Never call this as your first move on material you have not looked at: read any link or '
+        + 'attachment the operator gave first, then ask only if something is still unclear AND the '
+        + 'answer would materially change the piece. When the request is clear enough to act on, act '
+        + 'instead of asking. At most one ask per piece of work. '
         + 'Ask about choices only the operator can make — angle, length, audience, destination, '
         + 'which of two readings they meant. Never ask what you can look up, and never ask them '
         + 'to confirm something you already know. One question is better than three; ask for what '

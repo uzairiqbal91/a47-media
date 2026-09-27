@@ -33,6 +33,7 @@ function job(options: StudioJobView['options'], refs: StudioAssetView[] = []): S
     queuePosition: null,
     etaSeconds: null,
     assets: [],
+    extensionPart: null,
     inputAssets: refs,
   }
 }
@@ -43,8 +44,9 @@ describe('optionSummary', () => {
     expect(optionSummary(job({ aspect_ratio: '16:9', duration: 5, sound: 'off' }))).toBe('16:9 · 5 s')
   })
 
-  it('says a clip job’s sound is the clip’s, whatever the saved setting (ENG-833)', () => {
-    expect(optionSummary(job({ aspect_ratio: '16:9', duration: 5, sound: 'off' }, [asset('v', 'video')]))).toBe('16:9 · 5 s · clip’s sound')
+  it('says a clip job’s sound is the clip’s when it is kept (ENG-833, ENG-838)', () => {
+    // Sound off saves it silent (ENG-838): no sound to name.
+    expect(optionSummary(job({ aspect_ratio: '16:9', duration: 5, sound: 'off' }, [asset('v', 'video')]))).toBe('16:9 · 5 s')
     expect(optionSummary(job({ aspect_ratio: '16:9', duration: 5, sound: 'on' }, [asset('v', 'video'), asset('p', 'image')]))).toBe('16:9 · 5 s · clip’s sound')
     // Pictures alone are not a clip.
     expect(optionSummary(job({ aspect_ratio: '16:9', duration: 5, sound: 'on' }, [asset('p', 'image')]))).toBe('16:9 · 5 s · sound')

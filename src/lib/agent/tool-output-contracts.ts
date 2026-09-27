@@ -188,6 +188,12 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     }).optional(),
     carouselStyleContract: carouselStyleContractOutputSchema.optional(),
     articleIdRescue: articleIdRescueOutputSchema.optional(),
+    // ENG-859 — the article came back before its pictures. Declared in BOTH layers, like every
+    // field here; either layer alone deletes it before the model reads it.
+    coverPicture: z.object({
+      status: z.enum(['pending', 'failed']),
+      note: z.string().max(2_000),
+    }).optional(),
     // ENG-217 — declared HERE as well as in TOOL_SAFE_OUTPUT_CONTRACTS. Finalize emits this when
     // carousel QA is available (or a synthetic unknown summary when it is not); either layer alone
     // strips it before the model sees it.
@@ -817,6 +823,12 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       warning: safeNullable(safeString(1_000)),
     })),
     articleIdRescue: safeOptional(safeArticleIdRescueShape),
+    // ENG-859 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS; this layer projects then
+    // re-validates strictly, so a one-layer declaration never reaches the model.
+    coverPicture: safeOptional(safeObject({
+      status: safeValue(z.enum(['pending', 'failed'])),
+      note: safeText,
+    })),
     // ENG-217 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS. Finalize emits carouselQa; this
     // layer strips on projection and re-validates strictly, so omitting it deletes the field before
     // the model reads it.

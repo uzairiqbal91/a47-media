@@ -39,7 +39,7 @@ A47 is **two products sharing one editorial design language**:
   |---|---|
   | AI Videos (multi-provider T2V/I2V/R2V) | `/dashboard/ai-videos` |
   | AI Images (multi-model T2I) | `/dashboard/ai-images` |
-  | Audio Studio (Voiceover; Sound Scene for enabled users) | `/dashboard/ai-audio` |
+  | Audio Studio (Voiceover; Sound Scene and Music for enabled users) | `/dashboard/ai-audio` |
   | Settings, Help, Notifications | `/dashboard/settings`, `/dashboard/help`, `/dashboard/notifications` |
 
   **Staff tier (`is_staff = true`, adds)** — the agentic newsroom:
@@ -157,7 +157,7 @@ README.md     # this file
 **Supported self-serve AI studio** (every user):
 - **AI Videos** — multi-provider T2V/I2V/R2V (Seedance 2.0, Wan 2.7, HappyHorse 1.0, Gemini Omni Flash) with credit billing and webhook + polling reconciliation.
 - **AI Images** — multi-model T2I (Seedream 5.0 + Pro, GPT Image 2 via OpenRouter) with reference uploads and aspect-ratio config.
-- **Audio Studio** — Voiceover retains character billing at `/dashboard/ai-audio?mode=voiceover`; `/dashboard/ai-voice` redirects there. Sound Scene is the default for enabled users and bills requested duration through its own generation records and durable workflow. Image and timing capabilities are independently feature-gated; timing uses 100-millisecond start/end dialogue windows.
+- **Audio Studio** — Voiceover retains character billing at `/dashboard/ai-audio?mode=voiceover`; `/dashboard/ai-voice` redirects there. Sound Scene is the default for enabled users and bills requested duration through its own generation records and durable workflow. Music is an allowlisted mode for standalone songs or instrumental background tracks. It bills one credit for a 30-second clip or two for a longer track and provides MP3 downloads. Image and timing capabilities are independently feature-gated; timing uses 100-millisecond start/end dialogue windows.
 
 **Retired legacy media:** AI Avatars, Story Studio, and Reels/Paper Explainer are unsupported and excluded from the product. Their code and data structures remain only until safe removal.
 
@@ -193,6 +193,9 @@ SUPABASE_BUCKET=
 # AI / research (all LLM via OpenRouter; Gemini + Tavily direct)
 OPENROUTER_API_KEY=
 GEMINI_API_KEY=            # server-side (NOT NEXT_PUBLIC)
+# Music mode is off until a small creator allowlist is configured.
+AUDIO_STUDIO_MUSIC_ENABLED=false
+AUDIO_STUDIO_MUSIC_ALLOWLIST=  # comma-separated user UUIDs; * alone opens to all signed-in users
 TAVILY_API_KEY=
 
 # Video providers — DashScope (Wan/HappyHorse) + BytePlus (Seedance/Seedream) + TOS storage

@@ -1,0 +1,653 @@
+/**
+ * AI Image Generation API
+ * POST: Generate 1-4 images via BytePlus Seedream, GPT Image 2, or direct Gemini Nano Banana models
+ * GET:  Fetch user's image history
+ */
+
+// 300s is the whole request: references download → generate → upload → DB write → refund path.
+// Both slow models are capped at ONE image per request (`maxBatchFor`) precisely so this ceiling
+// holds — GPT Image 2 aborts at 270s (openrouter.ts) and Gemini at 240s (below), each leaving
+// headroom for the rest. A batch of these would not fit, and overrunning strands rows in
+// `processing` with the credits kept: there is no reaper for `ai_image_generations`.
+export const maxDuration = 300
+
+import { NextRequest, NextResponse } from 'next/server'
+import { z } from 'zod'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import {
+  MAX_PROMPT_LENGTH,
+  MAX_NEGATIVE_PROMPT_LENGTH,
+  MAX_BATCH_SIZE,
+  IMAGE_CREDITS_PER_IMAGE,
+  maxBatchFor,
+  MAX_REFERENCE_IMAGE_SIZE,
+  STORAGE_BUCKET,
+  VALID_MODELS,
+  VALID_GPT_QUALITIES,
+  VALID_GPT_SIZES,
+  SEEDREAM_MODEL,
+  SEEDREAM_PRO_MODEL,
+  maxReferenceImagesFor,
+  overCapMessage,
+  NANO_BANANA_FLASH_MODEL,
+  NANO_BANANA_PRO_MODEL,
+  isGptImageModelId,
+  persistImageModel,
+} from '@/lib/ai/ai-image-models'
+import type { GptImage2Quality, GptImage2Size, ImageModelId } from '@/lib/ai/ai-image-models'
+import { isSeedreamConfigured, generateSingleImage, downloadAndReupload } from '@/lib/ai/seedream'
+import { generateGptImage } from '@/lib/ai/gpt-image'
+import { callGeminiImageGen } from '@/lib/ai/gemini-image'
+import { uploadImageToStorage } from '@/lib/ai/image-storage'
+import { IMAGE_SIGNED_TTL_SECONDS, studioDurablePointer, studioSignedResponseUrl, studioUrlForVendorFetch, withStudioImagePlayback } from '@/lib/storage/studio-signed-playback'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
+import { mergeAiImageMetadata, type AiImageMetadataRow } from '@/lib/ai/ai-image-metadata'
+import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
+import {
+  autoImageInputFingerprint,
+  eligibleAutoImageModels,
+  normalizeAutoImageSubmission,
+  type AutoImageInputs,
+  type ImageModelAvailability,
+} from '@/lib/ai/ai-image-auto-plan'
+import { isOwnAiImageReferenceUrl } from '@/lib/ai/upload-url-guard'
+import { previewPngBuffer } from '@/lib/ops/preview-media-fixtures'
+import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
+
+const AutoImagePlanSchema = z.object({
+  version: z.literal(1),
+  inputFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  model: z.enum(VALID_MODELS),
+  aspectRatio: z.string(),
+  quality: z.string(),
+  size: z.string(),
+  imageCount: z.number().int().min(1).max(MAX_BATCH_SIZE),
+  reasonCode: z.enum([
+    'general_quality',
+    'batch_generation',
+    'reference_editing',
+    'prompt_fidelity',
+    'text_rendering',
+    'fast_single_image',
+    'automatic_fallback',
+  ]),
+  reason: z.string(),
+  warnings: z.array(z.string()),
+  estimatedCredits: z.number().int().nonnegative(),
+  source: z.enum(['ai', 'deterministic']),
+  intent: z.enum([
+    'new_image',
+    'reference_edit',
+    'precise_composition',
+    'text_layout',
+    'product_brand',
+    'character_consistency',
+    'fast_draft',
+  ]).optional(),
+}).strict()
+
+const aiImageRequestSchema = z.object({
+  autoPlan: AutoImagePlanSchema.optional(),
+}).passthrough()
+
+function configuredAutoImageModels(): ImageModelAvailability {
+  if (previewVendorsMustMock()) {
+    return Object.fromEntries(VALID_MODELS.map((model) => [model, true])) as ImageModelAvailability
+  }
+  const seedream = isSeedreamConfigured()
+  const gemini = Boolean(process.env.GEMINI_API_KEY)
+  return {
+    seedream,
+    'seedream-pro': seedream,
+    'gpt-image-2': Boolean(process.env.OPENROUTER_API_KEY),
+    'nano-banana-flash': gemini,
+    'nano-banana-pro': gemini,
+  }
+}
+
+function logAutoGenerationRejection(outcome: 'validation_rejected' | 'stale_plan_rejected') {
+  console.info('[ai-image-auto-generation]', {
+    outcome,
+    source: null,
+    selectedModel: null,
+  })
+}
+
+export async function POST(request: NextRequest) {
+  const supabase = await createClient()
+  const { data: { user }, error: authError } = await supabase.auth.getUser()
+  if (authError || !user) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+  return runPublisherImagePost(request, user.id)
+}
+
+/** Shared by the cookie route and Bearer `/api/v1`. `publisherId` is the human who is charged. */
+export async function runPublisherImagePost(request: NextRequest, publisherId: string) {
+  try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
+
+    const body = await request.json()
+    const parsedRequest = aiImageRequestSchema.safeParse(body)
+    if (!parsedRequest.success) {
+      logAutoGenerationRejection('validation_rejected')
+      return NextResponse.json({ error: 'Invalid image configuration' }, { status: 400 })
+    }
+
+    let {
+      prompt,
+      size = '2K',
+      count = 1,
+      negative_prompt,
+      reference_image_url,
+      reference_image_urls,
+      watermark = false,
+      model = 'seedream',
+      quality = 'medium',
+      gpt_size = '1:1',
+      client_source,
+    } = body
+
+    // Provenance for library filters (e.g. Power Studio). Free string column — not autoPlan.source.
+    const generationSource =
+      client_source === 'power-studio' ? 'power-studio' : null
+
+    const autoPlan = parsedRequest.data.autoPlan
+
+    // Normalize reference images: accept both single URL and array. Auto fingerprints this exact,
+    // ordered list before any model-specific cap can alter it.
+    const rawRefUrls: string[] = Array.isArray(reference_image_urls)
+      ? reference_image_urls
+      : reference_image_url
+        ? [reference_image_url]
+        : []
+
+    if (autoPlan) {
+      if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
+        logAutoGenerationRejection('validation_rejected')
+        return NextResponse.json({ error: 'A prompt is required' }, { status: 400 })
+      }
+      if (prompt.length > MAX_PROMPT_LENGTH) {
+        logAutoGenerationRejection('validation_rejected')
+        return NextResponse.json({ error: `Prompt must be ${MAX_PROMPT_LENGTH} characters or fewer` }, { status: 400 })
+      }
+      if (!Number.isInteger(count) || count < 1 || count > MAX_BATCH_SIZE || !rawRefUrls.every(url => typeof url === 'string')) {
+        logAutoGenerationRejection('validation_rejected')
+        return NextResponse.json({ error: 'Invalid image configuration' }, { status: 400 })
+      }
+
+      const autoInputs: AutoImageInputs = {
+        prompt: prompt.trim(),
+        referenceImages: rawRefUrls,
+        imageCount: count,
+      }
+      if (autoImageInputFingerprint(autoInputs) !== autoPlan.inputFingerprint) {
+        logAutoGenerationRejection('stale_plan_rejected')
+        return NextResponse.json(
+          { error: 'Image configuration is stale. Configure again.' },
+          { status: 409 },
+        )
+      }
+
+      let normalizedAutoPlan: ReturnType<typeof normalizeAutoImageSubmission>
+      try {
+        normalizedAutoPlan = normalizeAutoImageSubmission(autoPlan)
+      } catch {
+        logAutoGenerationRejection('validation_rejected')
+        return NextResponse.json({ error: 'Invalid approved image configuration.' }, { status: 400 })
+      }
+
+      const exactSettings = autoPlan.model === normalizedAutoPlan.model
+        && autoPlan.aspectRatio === normalizedAutoPlan.aspectRatio
+        && autoPlan.quality === normalizedAutoPlan.quality
+        && autoPlan.size === normalizedAutoPlan.size
+        && autoPlan.imageCount === normalizedAutoPlan.imageCount
+        && autoPlan.imageCount === count
+        && autoPlan.estimatedCredits === count * IMAGE_CREDITS_PER_IMAGE
+      if (!exactSettings) {
+        logAutoGenerationRejection('validation_rejected')
+        return NextResponse.json({ error: 'Invalid approved image configuration.' }, { status: 400 })
+      }
+
+      let eligibleModels: ImageModelId[]
+      try {
+        eligibleModels = eligibleAutoImageModels(autoInputs, configuredAutoImageModels())
+          .map(candidate => candidate.model)
+      } catch {
+        logAutoGenerationRejection('validation_rejected')
+        return NextResponse.json({ error: 'Invalid approved image configuration.' }, { status: 400 })
+      }
+      if (!eligibleModels.includes(normalizedAutoPlan.model)) {
+        logAutoGenerationRejection('validation_rejected')
+        return NextResponse.json(
+          { error: 'Approved image configuration is no longer available.' },
+          { status: 400 },
+        )
+      }
+
+      model = normalizedAutoPlan.model
+      size = normalizedAutoPlan.size
+      count = normalizedAutoPlan.imageCount
+      quality = normalizedAutoPlan.quality
+      gpt_size = normalizedAutoPlan.aspectRatio
+      negative_prompt = undefined
+      watermark = false
+    }
+
+    // ── Validate model param FIRST (closed enum, before any credit deduction) ──
+    if (!(VALID_MODELS as readonly string[]).includes(model)) {
+      return NextResponse.json({ error: 'Invalid model' }, { status: 400 })
+    }
+
+    const isGpt = isGptImageModelId(model)
+    const isGemini = model === 'nano-banana-pro' || model === 'nano-banana-flash'
+    const usesAspectRatio = isGpt || isGemini
+
+    // GPT quality is unique; GPT and Gemini share the studio's aspect-ratio vocabulary.
+    if (isGpt) {
+      if (!(VALID_GPT_QUALITIES as readonly string[]).includes(quality)) {
+        return NextResponse.json({ error: 'Invalid quality' }, { status: 400 })
+      }
+    }
+    if (usesAspectRatio) {
+      if (!(VALID_GPT_SIZES as readonly string[]).includes(gpt_size)) {
+        return NextResponse.json({ error: 'Invalid size' }, { status: 400 })
+      }
+    }
+
+    const isPro = model === 'seedream-pro'
+    const effectiveSize = usesAspectRatio ? gpt_size : size
+
+    // Seedream only accepts '2K' — reject aspect ratio values intended for GPT Image 2
+    if (!usesAspectRatio && effectiveSize !== '2K') {
+      return NextResponse.json({ error: 'Invalid size for model' }, { status: 400 })
+    }
+
+    // Check provider is configured
+    const previewMock = previewVendorsMustMock()
+    if (!previewMock && isGemini && !process.env.GEMINI_API_KEY) {
+      return NextResponse.json({ error: 'Gemini image generation not configured' }, { status: 503 })
+    }
+    if (!previewMock && !usesAspectRatio && !isSeedreamConfigured()) {
+      return NextResponse.json({ error: 'Image generation not configured' }, { status: 503 })
+    }
+
+    const maxRefs = maxReferenceImagesFor(model as ImageModelId)
+
+    // Pro hard-errors above its cap upstream, so over-cap blocks here (400) rather than
+    // silently trimming; GPT keeps its existing silent slice (surgical — UI blocks both).
+    if (isPro && rawRefUrls.length > maxRefs) {
+      return NextResponse.json({
+        error: overCapMessage(model as ImageModelId, rawRefUrls.length),
+      }, { status: 400 })
+    }
+    const refUrls: string[] = rawRefUrls.slice(0, maxRefs)
+
+    // Keep the legacy Manual validation order unchanged. Auto validated the same fields before
+    // checking its fingerprint and server-side eligibility above.
+    if (!autoPlan) {
+      if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
+        return NextResponse.json({ error: 'A prompt is required' }, { status: 400 })
+      }
+      if (prompt.length > MAX_PROMPT_LENGTH) {
+        return NextResponse.json({ error: `Prompt must be ${MAX_PROMPT_LENGTH} characters or fewer` }, { status: 400 })
+      }
+    }
+
+    // Validate count — see `maxBatchFor`: GPT Image 2 and Nano Banana models are 1 per request
+    const maxBatch = maxBatchFor(model as ImageModelId)
+    const batchCount = Math.min(Math.max(Math.floor(count), 1), maxBatch)
+
+    // Validate negative prompt
+    if (negative_prompt && negative_prompt.length > MAX_NEGATIVE_PROMPT_LENGTH) {
+      return NextResponse.json({ error: `Negative prompt must be ${MAX_NEGATIVE_PROMPT_LENGTH} characters or fewer` }, { status: 400 })
+    }
+
+    // Validate reference image URLs (SSRF guard + cross-user scoping) — applies to both providers
+    for (const refUrl of refUrls) {
+      if (typeof refUrl !== 'string' || !isOwnAiImageReferenceUrl(refUrl, publisherId)) {
+        if (autoPlan) logAutoGenerationRejection('validation_rejected')
+        return NextResponse.json({ error: 'All reference images must be from your own storage' }, { status: 400 })
+      }
+    }
+
+    // Service role, filtered by the charged publisher. Bearer calls have no cookie session.
+    const serviceClient = await createServiceClient()
+    const MAX_USER_CONCURRENT = parseInt(process.env.MAX_USER_CONCURRENT_IMAGES || '4')
+
+    const concurrencyResult = await serviceClient
+      .from('ai_image_generations')
+      .select('*', { count: 'exact', head: true })
+      .eq('publisher_id', publisherId)
+      .in('status', ['pending', 'processing'])
+
+    const activeCount = concurrencyResult.count ?? 0
+    if (activeCount + batchCount > MAX_USER_CONCURRENT) {
+      return NextResponse.json({
+        error: `You already have ${activeCount} images being generated. Please wait for them to finish before submitting more.`,
+      }, { status: 429 })
+    }
+
+    // Deduct credits before generation (1 credit per image, atomic)
+    const creditCost = batchCount * IMAGE_CREDITS_PER_IMAGE
+    const imageModel = isGpt
+      ? persistImageModel(model)
+      : isGemini
+        ? model === 'nano-banana-flash' ? NANO_BANANA_FLASH_MODEL : NANO_BANANA_PRO_MODEL
+        : isPro ? SEEDREAM_PRO_MODEL : SEEDREAM_MODEL
+    const { data: mediaRequest, error: mediaRequestError } = await serviceClient
+      .from('media_generation_requests')
+      .insert({
+        publisher_id: publisherId,
+        kind: 'image',
+        prompt: prompt.trim(),
+        negative_prompt: negative_prompt?.trim() || null,
+        settings: {
+          model: imageModel,
+          size: effectiveSize,
+          quality: isGpt ? quality : null,
+          imageCount: batchCount,
+        },
+      })
+      .select('id')
+      .single()
+
+    if (mediaRequestError || !mediaRequest) {
+      console.error('[AI Images] Request record creation failed:', mediaRequestError)
+      return NextResponse.json({ error: 'Failed to prepare image generation' }, { status: 500 })
+    }
+
+    const { error: deductError } = await serviceClient.rpc('deduct_credits', {
+      p_publisher_id: publisherId,
+      p_amount: creditCost,
+      p_description: `AI Image generation: ${batchCount} image(s)`,
+      p_related_id: null,
+      p_media_request_id: mediaRequest.id,
+    })
+
+    if (deductError) {
+      console.error('[AI Images] Credit deduction failed:', deductError)
+      return NextResponse.json(
+        { error: `Insufficient credits. You need ${creditCost} credits to generate ${batchCount} image(s).` },
+        { status: 402 }
+      )
+    }
+
+    // Insert pending rows
+    const pendingRows = Array.from({ length: batchCount }, () => ({
+      publisher_id: publisherId,
+      prompt: prompt.trim(),
+      negative_prompt: negative_prompt?.trim() || null,
+      size: effectiveSize,
+      model: imageModel,
+      quality: isGpt ? quality : null,
+      status: 'pending' as const,
+      reference_image_url: refUrls.length > 0 ? JSON.stringify(refUrls.map(studioDurablePointer)) : null,
+      media_request_id: mediaRequest.id,
+      source: generationSource,
+    }))
+
+    const { data: insertedRows, error: insertError } = await serviceClient
+      .from('ai_image_generations')
+      .insert(pendingRows)
+      .select()
+
+    if (insertError || !insertedRows) {
+      console.error('[AI Images] Insert error:', insertError?.code, insertError?.message)
+      // Refund credits since we couldn't create the records
+      try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
+        const { error: refundError } = await serviceClient.rpc('refund_credits', {
+          p_publisher_id: publisherId,
+          p_amount: creditCost,
+          p_description: `AI Image refund: failed to create records`,
+          p_related_id: null,
+          p_video_gen_id: null,
+          p_media_request_id: mediaRequest.id,
+        })
+        if (refundError) {
+          console.error('[AI Images] Refund after insert failure failed:', refundError)
+          await reportRefundFailure(serviceClient, {
+            dedupeKey: crypto.randomUUID(), // no rows exist — each incident is its own alert
+            message: `AI Images refund of ${creditCost} credits after insert failure FAILED`,
+            context: { rpc: 'refund_credits', publisherId: publisherId, amount: creditCost, error: refundError.message },
+          })
+        }
+      } catch (err) {
+        console.error('[AI Images] Refund after insert failure threw:', err)
+        await reportRefundFailure(serviceClient, {
+          dedupeKey: crypto.randomUUID(),
+          message: `AI Images refund of ${creditCost} credits after insert failure THREW`,
+          context: { rpc: 'refund_credits', publisherId: publisherId, amount: creditCost, error: err instanceof Error ? err.message : String(err) },
+        })
+      }
+      return NextResponse.json({ error: 'Failed to create image records' }, { status: 500 })
+    }
+
+    // Download and inline the references ONCE for the whole batch. Every row in a batch is the
+    // same prompt against the same references, so doing this inside the per-row map re-fetched the
+    // identical objects N times and held N copies of every base64 string live in one function.
+    // Hoisting it also means a broken reference fails the batch before any provider call is paid for.
+    let sharedRefBase64s: Array<{ base64: string; mimeType: string }> | undefined
+    let referenceLoadError: string | undefined
+    if (usesAspectRatio && refUrls.length > 0) {
+      try {
+        sharedRefBase64s = await Promise.all(
+          refUrls.map(async (url) => {
+            const res = await fetch(await studioUrlForVendorFetch(url), { redirect: 'error' })
+            if (!res.ok) throw new Error(`Failed to download reference image: ${res.status}`)
+            const buf = Buffer.from(await res.arrayBuffer())
+            if (buf.byteLength > MAX_REFERENCE_IMAGE_SIZE) {
+              throw new Error(`Reference image exceeds ${MAX_REFERENCE_IMAGE_SIZE} bytes`)
+            }
+            const ct = res.headers.get('content-type') || 'image/png'
+            return { base64: buf.toString('base64'), mimeType: ct }
+          })
+        )
+      } catch (err) {
+        // Recorded, not thrown: every row still runs the per-row catch below, which marks it
+        // `failed` and feeds the refund. Throwing here would leave the rows in `pending`.
+        referenceLoadError = err instanceof Error ? err.message : 'Failed to load reference images'
+      }
+    }
+
+    // Fire all API calls in parallel
+    let failedCount = 0
+    const results = await Promise.allSettled(
+      insertedRows.map(async (row) => {
+        try {
+          // Update to processing
+          await serviceClient
+            .from('ai_image_generations')
+            .update({ status: 'processing' })
+            .eq('id', row.id)
+
+          let permanentUrl: string
+          let storagePath: string
+
+          if (previewMock) {
+            storagePath = `${publisherId}/${row.id}.png`
+            permanentUrl = await uploadImageToStorage(
+              previewPngBuffer(), 'image/png', storagePath, serviceClient, STORAGE_BUCKET,
+            )
+          } else if (usesAspectRatio) {
+            // GPT/Gemini path: shared base64 references → generate → upload.
+            if (referenceLoadError) throw new Error(referenceLoadError)
+
+            let buffer: Buffer
+            let contentType: string
+            if (isGpt) {
+              ({ buffer, contentType } = await generateGptImage(
+                prompt.trim(),
+                model,
+                quality as GptImage2Quality,
+                gpt_size as GptImage2Size,
+                sharedRefBase64s,
+              ))
+            } else {
+              const { base64Data, mimeType } = await callGeminiImageGen(prompt.trim(), {
+                model: model === 'nano-banana-flash' ? 'nano-banana-flash' : 'nano-banana-pro',
+                aspectRatio: gpt_size,
+                referenceImageBase64s: sharedRefBase64s,
+                // Leaves ~60s of the 300s ceiling for the upload, DB write and refund path.
+                timeoutMs: 240_000,
+                maxRetries: 1,
+              })
+              buffer = Buffer.from(base64Data, 'base64')
+              contentType = mimeType
+            }
+
+            const ext = contentType.includes('png') ? 'png' : 'jpg'
+            storagePath = `${publisherId}/${row.id}.${ext}`
+            permanentUrl = await uploadImageToStorage(
+              buffer, contentType, storagePath, serviceClient, STORAGE_BUCKET,
+            )
+          } else {
+            // Seedream path: CDN URL → download → reupload
+            const { tempUrl } = await generateSingleImage(
+              prompt.trim(),
+              effectiveSize,
+              watermark,
+              negative_prompt?.trim(),
+              refUrls.length > 0 ? refUrls : undefined,
+              isPro ? SEEDREAM_PRO_MODEL : undefined,
+            )
+            storagePath = `${publisherId}/${row.id}.png`
+            permanentUrl = await downloadAndReupload(tempUrl, storagePath, serviceClient, STORAGE_BUCKET)
+          }
+
+          await serviceClient
+            .from('ai_image_generations')
+            .update({ status: 'completed', image_url: permanentUrl, storage_path: storagePath })
+            .eq('id', row.id)
+
+          try {
+            return {
+              id: row.id,
+              status: 'completed' as const,
+              image_url: await studioSignedResponseUrl(
+                serviceClient,
+                STORAGE_BUCKET,
+                storagePath,
+                IMAGE_SIGNED_TTL_SECONDS,
+              ),
+            }
+          } catch (signError) {
+            console.error(`[AI Images] Sign-at-read failed for ${row.id}:`, signError)
+            return { id: row.id, status: 'completed' as const, image_url: permanentUrl }
+          }
+        } catch (err) {
+          const errorMessage = err instanceof Error ? err.message : 'Unknown error'
+          console.error(`[AI Images] Generation failed for ${row.id}:`, errorMessage)
+
+          await serviceClient
+            .from('ai_image_generations')
+            .update({ status: 'failed', error_message: errorMessage })
+            .eq('id', row.id)
+
+          failedCount++
+          return { id: row.id, status: 'failed' as const, error_message: errorMessage }
+        }
+      })
+    )
+
+    const imageResults = results.map((r) =>
+      r.status === 'fulfilled' ? r.value : { id: 'unknown', status: 'failed' as const, error_message: 'Unexpected error' }
+    )
+
+    // Refund credits for failed images
+    if (failedCount > 0) {
+      try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
+        const { error: refundError } = await serviceClient.rpc('refund_credits', {
+          p_publisher_id: publisherId,
+          p_amount: failedCount,
+          p_description: `AI Image refund: ${failedCount} image(s) failed`,
+          p_related_id: null,
+          p_video_gen_id: null,
+          p_media_request_id: mediaRequest.id,
+        })
+        if (refundError) {
+          console.error('[AI Images] Refund for failed images failed:', refundError)
+          await reportRefundFailure(serviceClient, {
+            dedupeKey: insertedRows[0].id, // the batch's first row id — stable per request
+            message: `AI Images refund of ${failedCount} credit(s) for failed images FAILED`,
+            context: { rpc: 'refund_credits', publisherId: publisherId, amount: failedCount, error: refundError.message },
+          })
+        }
+      } catch (err) {
+        console.error('[AI Images] Refund for failed images threw:', err)
+        await reportRefundFailure(serviceClient, {
+          dedupeKey: insertedRows[0].id,
+          message: `AI Images refund of ${failedCount} credit(s) for failed images THREW`,
+          context: { rpc: 'refund_credits', publisherId: publisherId, amount: failedCount, error: err instanceof Error ? err.message : String(err) },
+        })
+      }
+    }
+
+    if (autoPlan) {
+      const successfulImages = imageResults.filter(image => image.status === 'completed').length
+      if (successfulImages > 0) {
+        console.info('[ai-image-auto-generation]', {
+          outcome: 'completed',
+          selectedModel: model as ImageModelId,
+          successfulImages,
+        })
+      }
+    }
+
+    return NextResponse.json({
+      images: imageResults,
+    })
+  } catch (error) {
+    console.error('[AI Images] Error:', error)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+  }
+}
+
+export async function GET() {
+  try {
+    const supabase = await createClient()
+    const { data: { user }, error: authError } = await supabase.auth.getUser()
+    if (authError || !user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    const { data: images, error: imagesError } = await supabase
+      .from('ai_image_generations')
+      .select('*')
+      .eq('publisher_id', user.id)
+      .neq('status', 'failed')
+      .is('deleted_at', null)
+      // Exclude Story Studio keyframes/references (own project view). Keep NULL
+      // legacy rows AND any future non-story-studio source — IS DISTINCT FROM.
+      .or('source.is.null,source.neq.story-studio')
+      .order('created_at', { ascending: false })
+      .limit(50)
+
+    if (imagesError) {
+      console.error('[AI Images] Fetch error:', imagesError)
+      return NextResponse.json({ error: 'Failed to fetch images' }, { status: 500 })
+    }
+
+    let imageRows = (images ?? []) as AiImageGeneration[]
+    imageRows = await withStudioImagePlayback(await createServiceClient(), user, imageRows)
+    const imageIds = imageRows.map(image => image.id)
+    const { data: metadataRows, error: metadataError } = imageIds.length
+      ? await (supabase.from('media_asset_metadata' as never) as any)
+        .select('generation_id,display_name,is_favorite')
+        .eq('publisher_id', user.id)
+        .eq('media_type', 'image')
+        .in('generation_id', imageIds)
+      : { data: [], error: null }
+
+    if (metadataError) {
+      console.error('[AI Images] Metadata fetch error:', metadataError)
+      return NextResponse.json({ error: 'Failed to fetch image metadata' }, { status: 500 })
+    }
+
+    return NextResponse.json({
+      images: mergeAiImageMetadata(imageRows, (metadataRows ?? []) as AiImageMetadataRow[]),
+    })
+  } catch (error) {
+    console.error('[AI Images] Error:', error)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+  }
+}

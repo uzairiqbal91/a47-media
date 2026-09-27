@@ -128,6 +128,18 @@ describe('U10 — research_topic records the outcome from server state', () => {
     }))
   })
 
+  it('ENG-843 — hands research the workspace cost sink (service client, workspace, acting user)', async () => {
+    researchTopicMock.mockResolvedValue({
+      ok: true,
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5 },
+    })
+    const service = {} as unknown as SupabaseClient
+    await executeAgentTool('research_topic', { topic: 'lim guan eng graft trial' }, WS, USER, service, null, { research: createTurnResearchState() })
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
+      costSink: { service, workspaceId: WS, actorUserId: USER },
+    }))
+  })
+
   it('records the factual outcome when research ran and returned survivors', async () => {
     researchTopicMock.mockResolvedValue({
       ok: true,
@@ -465,7 +477,7 @@ describe('ENG-335 U7 — the recency window in the inline producer', () => {
     }))
   })
 
-  it('AE6 — widen_search WIDENS a 48-hour window to 30 days', async () => {
+  it('ENG-848 — a FIRST-call widen_search over the operator\'s 48-hour window is ignored', async () => {
     researchTopicMock.mockResolvedValue(okResult())
 
     await runResearch(
@@ -475,8 +487,54 @@ describe('ENG-335 U7 — the recency window in the inline producer', () => {
     )
 
     expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
+      recency: expect.objectContaining({ requestedDays: 2, effectiveDays: 2 }),
+    }))
+  })
+
+  it('AE6 — widen_search still WIDENS a 48-hour window to 30 days when the operator asked for background', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+
+    await runResearch(
+      createTurnResearchState(),
+      { topic: 'malaysia DAP convention', widen_search: 'month' },
+      recencyFor('the latest on the malaysia DAP convention, with the background'),
+    )
+
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
       recency: expect.objectContaining({ requestedDays: 2, effectiveDays: 30 }),
     }))
+  })
+
+  it('ENG-848 — "latest" + a thin first search: the follow-up "all" is clamped to a week (inline twin)', async () => {
+    const recency = recencyFor('the latest on the malaysia DAP convention')
+    researchTopicMock.mockResolvedValueOnce({ ok: false, reason: 'no_survivors', error: 'nothing', status: 422 })
+    await runResearch(createTurnResearchState(), { topic: 'malaysia DAP convention', widen_search: 'all' }, recency)
+    expect(researchTopicMock.mock.calls[0][0]).toMatchObject({ recency: { requestedDays: 2, effectiveDays: 2 } })
+
+    researchTopicMock.mockResolvedValueOnce(okResult())
+    await runResearch(createTurnResearchState(), { topic: 'malaysia DAP convention', widen_search: 'all' }, recency)
+    expect(researchTopicMock.mock.calls[1][0]).toMatchObject({ recency: { requestedDays: 2, effectiveDays: 7, discloseLift: true } })
+  })
+
+  it('ENG-848 — "latest" caps the engine ladder at 30 days; no time words and a background ask do not (inline twin)', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    await runResearch(createTurnResearchState(), { topic: 'malaysia DAP convention' }, recencyFor('the latest on the malaysia DAP convention'))
+    await runResearch(createTurnResearchState(), { topic: 'malaysia DAP convention' }, recencyFor('write a piece on the malaysia DAP convention'))
+    await runResearch(createTurnResearchState(), { topic: 'malaysia DAP convention' }, recencyFor('the latest on DAP, and the history behind it'))
+    expect(researchTopicMock.mock.calls.map((call) => call[0].recency.ladderCeilingDays)).toEqual([30, null, null])
+  })
+
+  it('ENG-848 — after a THIN first search (no operator window), a follow-up widen is honoured', async () => {
+    const recency = recencyFor('write a piece on the malaysia DAP convention')
+    researchTopicMock.mockResolvedValueOnce({ ok: false, reason: 'no_survivors', error: 'nothing', status: 422 })
+    await runResearch(createTurnResearchState(), { topic: 'malaysia DAP convention', widen_search: 'month' }, recency)
+    // The first call's widen was ignored — nothing had come back thin yet.
+    expect(researchTopicMock.mock.calls[0][0]).toMatchObject({ recency: { effectiveDays: 7 } })
+    expect(recency.thinSearchSeen).toBe(true)
+
+    researchTopicMock.mockResolvedValueOnce(okResult())
+    await runResearch(createTurnResearchState(), { topic: 'malaysia DAP convention', widen_search: 'month' }, recency)
+    expect(researchTopicMock.mock.calls[1][0]).toMatchObject({ recency: { requestedDays: 7, effectiveDays: 30 } })
   })
 
   it('R4 — a widen token NARROWER than the operator asked for has no effect', async () => {

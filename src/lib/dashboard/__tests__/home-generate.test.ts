@@ -48,11 +48,13 @@ describe('home generate APIs', () => {
       studioHref: '/dashboard/ai-images',
       studioLabel: 'Open in Image',
     })
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/ai-images/configure')
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
       prompt: 'A red fox in mist',
       referenceImages: [],
       imageCount: 1,
     })
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/ai-images')
     expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({
       prompt: 'A red fox in mist',
       count: 1,
@@ -69,6 +71,7 @@ describe('home generate APIs', () => {
       id: 'video-1',
       studioHref: '/dashboard/ai-videos',
     })
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/ai-videos')
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
       prompt: 'A night train through rain',
       model: HOME_VIDEO_MODEL,

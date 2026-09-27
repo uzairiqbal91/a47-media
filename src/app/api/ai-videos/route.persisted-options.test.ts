@@ -56,6 +56,17 @@ vi.mock('@/lib/ai/ai-video-providers', async (importOriginal) => ({
   submitSeedance2Job: vi.fn(async (_m: unknown, _p: unknown, opts: unknown) => { state.submitted.push(opts); return 'task-2' }),
 }))
 
+// ENG-730 (#1127) face-scans every Seedance 2.x likeness reference, for customers too. The
+// scan needs real pixels (ffmpeg + a vision call) and these fixtures are header-only uploads, so
+// they are declared face-free here; the face path is pinned in src/lib/ai/__tests__/seedance-face-*.
+vi.mock('@/lib/ai/seedance-face-portrait', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  registerDetectedFacePortraits: vi.fn(async (_client: unknown, _publisherId: string, references: Array<{ url: string }>) => ({
+    rejected: null,
+    scans: references.map(reference => ({ url: reference.url, verdict: 'clear' as const })),
+  })),
+}))
+
 vi.mock('@/lib/ai/gemini-video-provider', () => ({
   generateGeminiVideo: vi.fn(async () => ({ videoUrl: 'https://gemini.test/out.mp4', outputSeconds: 10 })),
   reconcileGeminiCredit: vi.fn(async () => undefined),
@@ -90,6 +101,7 @@ function serviceClient() {
             gte: () => chain,
             lt: () => Promise.resolve({ data: [] }),
             single: () => Promise.resolve({ data: null }),
+            maybeSingle: () => Promise.resolve({ data: null, error: null }),
             then: (resolve: (v: { data: unknown[]; error: null }) => unknown) => resolve({ data: [], error: null }),
           }
           return chain

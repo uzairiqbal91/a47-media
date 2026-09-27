@@ -306,7 +306,9 @@ export function SoundScenePromptEditor({ active = true, timingEnabled = false, i
     {active && suggestion?.type === 'timing' && <div role="menu" aria-label="Prompt commands" data-suggestion-menu="timing" className="fixed z-50 rounded-xl border border-border bg-card p-3" style={menuPosition ?? undefined}>
       <button autoFocus type="button" role="menuitem" disabled={!timingEnabled} className="rounded-md px-2 py-1 text-left text-sm hover:bg-muted focus:bg-muted focus:outline-none disabled:cursor-not-allowed disabled:opacity-50" onClick={() => {
         if (!editor) return
-        editor.chain().focus().insertContentAt(suggestion.range, { type: 'audioTiming', attrs: { startInput: '', endInput: '', focusStart: true } }).run()
+        // No `.focus()`: Tiptap focuses the editor on the next frame, which would pull focus back
+        // out of the start field the token's `focusStart` just moved it to.
+        editor.chain().insertContentAt(suggestion.range, { type: 'audioTiming', attrs: { startInput: '', endInput: '', focusStart: true } }).run()
         closeSuggestions()
       }}>Insert timing</button>
       {!timingEnabled && <p className="mt-1 text-xs text-muted-foreground">Timing is not available yet.</p>}

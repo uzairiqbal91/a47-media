@@ -6,8 +6,9 @@ import {
   sanitizeForPrompt,
   GROK_SEARCH_MODEL,
 } from '@/lib/ai'
-import { SMALL_JOB_MODEL } from '@/lib/ai/text-models'
+import { RESEARCH_SYNTHESIS_SETTINGS, SMALL_JOB_MODEL } from '@/lib/ai/text-models'
 import type { XThreadCache } from '@/lib/ai/x-post'
+import type { CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 import { topicResearchSystemPrompt, topicSynthesisPrompt } from '@/lib/ai/search-prompts'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 import { looksLikeAbsenceReport, absenceReportMessage } from '@/lib/ai/absence-report'
@@ -25,7 +26,9 @@ import {
 import {
   NEWS_DEFAULT_WINDOW_DAYS,
   formatDateInTimezone,
+  isWiderWindow,
   nextLadderStep,
+  nextLadderStepWithin,
   resolveTimezone,
   windowStartDate,
   windowStartInstant,
@@ -302,6 +305,12 @@ export type ResearchTopicResult =
      * this is the message's companion, nothing more.
      */
     stoppedEarly?: boolean
+    /**
+     * ENG-861 — set only on a `no_survivors` that the operator-window ceiling (ENG-848) ended: how
+     * many days back the search looked, and the newest coverage that exists anywhere. `error` is
+     * written for the agent; the Studio search route rewrites it for a person from these.
+     */
+    cappedWindow?: { days: number; newestSourceDate: string | null }
   }
 
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search'
@@ -672,6 +681,12 @@ export interface ResearchWindowRequest {
   timezone: string
   /** Injected clock — the whole window is testable at a fixed instant. */
   now: Date
+  /**
+   * ENG-848 — the widest the ladder (and the thin-set refill) may climb to by itself, in days. Set by
+   * the caller from the operator's own time words (`operatorWindowLadderCeiling`); absent or null is
+   * today's uncapped ladder.
+   */
+  ladderCeilingDays?: number | null
 }
 
 /** What the search reports back about the window it actually ran under (R12). */
@@ -684,6 +699,11 @@ export interface ResearchWindowOutcome {
   newestSourceDate: string | null
   /** The ladder ran all the way to its unbounded rung and still found nothing. */
   ladderExhausted: boolean
+  /**
+   * ENG-848 — the ladder stopped at the operator-window ceiling rather than its last rung. The run
+   * owes the operator an offer to look further back, not older sources.
+   */
+  ladderCapped?: boolean
   /**
    * The deadline or the byte budget stopped the run before it could look further.
    *
@@ -1041,7 +1061,8 @@ export async function findVerifiedResearchSources(
     if (providerUnavailable) return { added: [], ran: false, skippedNoBudget: true }
     if (!canVerifyMore()) return { added: [], ran: false, skippedNoBudget: true }
 
-    const nextRung = nextLadderStep(atDays)
+    // ENG-848 — the refill's broader rung obeys the same ceiling as the ladder.
+    const nextRung = nextLadderStepWithin(atDays, window.ladderCeilingDays)
     const broaderDays = nextRung === undefined ? atDays : nextRung
     const outcome = nextRung === undefined
       ? await searchAt(atDays, { maxResults: REFILL_MAX_RESULTS })
@@ -1077,6 +1098,7 @@ export async function findVerifiedResearchSources(
   let stoppedEarly = false
   let stopReason: ResearchStopReason | null = null
   let ladderExhausted = false
+  let ladderCapped = false
   let providerUnavailable = false
   let verified: SearchedSource[] = []
 
@@ -1162,9 +1184,11 @@ export async function findVerifiedResearchSources(
       }
     }
 
-    const next = nextLadderStep(effectiveDays)
+    const next = nextLadderStepWithin(effectiveDays, window.ladderCeilingDays)
     if (next === undefined) {
       ladderExhausted = true
+      // ENG-848 — stopped at the operator-window ceiling, not at the ladder's last rung.
+      if (nextLadderStep(effectiveDays) !== undefined) ladderCapped = true
       break
     }
     if (!canVerifyMore()) {
@@ -1302,6 +1326,7 @@ export async function findVerifiedResearchSources(
       widened,
       newestSourceDate,
       ladderExhausted: grokVerified.length === 0 && ladderExhausted,
+      ladderCapped: grokVerified.length === 0 && ladderCapped,
       // ENG-344 — reported as it is, not masked behind `grokVerified.length === 0`. Every stop now
       // takes the early return above, so this is structurally false here; reading the flag rather
       // than writing `false` keeps that true by construction if a later stop site forgets to return.
@@ -1772,6 +1797,11 @@ function describeEmptyWindow(outcome: ResearchWindowOutcome, topic: string): str
   const widened = outcome.widened && outcome.requestedDays !== null
     ? ` (widened from the ${outcome.requestedDays}-day window you asked for)`
     : ''
+  // ENG-848 — the ceiling, not the world, ended the search: say so, and hand the choice back.
+  const capped = outcome.ladderCapped === true
+    ? ' I stopped there on purpose: you asked for recent coverage, so I did not reach further back'
+      + ' than that on my own.'
+    : ''
   const newest = outcome.newestSourceDate
     ? ` The newest coverage I could find anywhere is dated ${outcome.newestSourceDate}.`
     : ' Nothing dated came back at all, so I cannot say how old the available coverage is.'
@@ -1789,6 +1819,19 @@ function describeEmptyWindow(outcome: ResearchWindowOutcome, topic: string): str
     ? ' I did not finish that search — it ran out of its search budget before it could look any'
       + ' further back, so this is what I got through, not everything that exists.'
     : ''
+  if (capped) {
+    // ENG-848 — a `widen_search` in THIS turn cannot lift an operator window past a week (see
+    // `guardWidenSearch`), so offering it here would promise what the server then refuses. The
+    // operator's next message can: "look further back" lifts the ceiling, and a reply with no time
+    // words carries no window at all.
+    return (
+      `I searched ${looked}${widened} and could not verify a single reliable source on "${topic}".`
+      + `${capped}${cutShort}`
+      + `${newest} Tell the operator that plainly — do NOT present older coverage as recent — and ask`
+      + ' them IN YOUR REPLY (not with ask_operator) whether they want you to look further back; their'
+      + ' next message saying so lifts this limit. Or offer a more specific description of the subject.'
+    )
+  }
   return (
     `I searched ${looked}${widened} and could not verify a single reliable source on "${topic}".`
     + `${cutShort}`
@@ -1796,6 +1839,9 @@ function describeEmptyWindow(outcome: ResearchWindowOutcome, topic: string): str
     + 'either a wider window (`widen_search`) or a more specific description of the subject.'
   )
 }
+
+/** `news.news_id` is a uuid; anything else in `fromLibraryArticleId` is not a library claim. */
+const LIBRARY_ARTICLE_ID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export async function researchTopicToArticle(params: {
   topic: string
@@ -1825,6 +1871,17 @@ export async function researchTopicToArticle(params: {
     timezone: string
     /** R13 — the operator's own time words forced news mode for this call. Recorded, not decided here. */
     forcedNews?: boolean
+    /**
+     * ENG-848 — the widest the engine's own ladder may climb, from the operator's time words
+     * (`operatorWindowLadderCeiling`). Absent/null = uncapped, today's behaviour.
+     */
+    ladderCeilingDays?: number | null
+    /**
+     * ENG-848 — the caller let the model's `widen_search` start this search past the window the
+     * operator's words set (`effectiveDays` wider than `requestedDays`). Reported as `widened`, so the
+     * agent is told to say how far back it looked — the ladder's own wording, the same obligation.
+     */
+    discloseLift?: boolean
     /** Injected clock. */
     now?: Date
   }
@@ -1874,6 +1931,11 @@ export async function researchTopicToArticle(params: {
   videoReader?: OperatorVideoReader
   /** ENG-792 — the turn's X thread cache, threaded to the pinned read. Agent chat only. */
   threadCache?: XThreadCache
+  /**
+   * ENG-843 — the workspace cost ledger for the paid reads a pinned URL can start (the X thread
+   * lookup). Agent chat only; a caller without one records nothing, as before.
+   */
+  costSink?: CostSink
 }): Promise<ResearchTopicResult> {
   // R12 — check the RAW argument, before `sanitizeForPrompt` slices it to 200 chars and could cut a
   // long URL's scheme out of view.
@@ -1918,6 +1980,14 @@ export async function researchTopicToArticle(params: {
   // (KTD2), and if one cannot be read the turn produces no content at all (KTD3) — so spending a
   // search call before knowing that would be waste.
   const sourceUrls = Array.from(new Set((params.sourceUrls ?? []).map((u) => u.trim()).filter(Boolean)))
+  // ENG-848 — a library claim counts only when it is shaped like a library id (`news.news_id` is a
+  // uuid). GPT-6 Sol filled this optional field on every replayed research call — "none", "omit?",
+  // ".", "unused", an id it made up — and ANY non-empty claim switches off ENG-781's
+  // subject-from-the-link below, so the piece would be written about the model's placeholder topic.
+  const fromLibraryArticleId = typeof params.fromLibraryArticleId === 'string'
+    && LIBRARY_ARTICLE_ID_SHAPE.test(params.fromLibraryArticleId.trim())
+    ? params.fromLibraryArticleId.trim()
+    : null
 
   if (sourceUrls.length > MAX_PINNED_SOURCES) {
     // R17 — NAME the excess. An operator who pasted eleven links and got a piece citing ten would
@@ -1999,6 +2069,7 @@ export async function researchTopicToArticle(params: {
       // refusal everywhere it has always been one.
       ...(params.videoReader ? { videoReader: params.videoReader } : {}),
       ...(params.threadCache ? { threadCache: params.threadCache } : {}),
+      ...(params.costSink ? { costSink: params.costSink } : {}),
     }))
 
     // TERMINAL only for a URL the OPERATOR pasted (R14/R16/KTD3). No search substitute, no partial
@@ -2053,7 +2124,7 @@ export async function researchTopicToArticle(params: {
   // library article's `source_urls` plus the operator's real subject, and source #1's headline is
   // one story among several, not the ask.
   const derivedSubject =
-    sourceUrls.length > 0 && !params.fromLibraryArticleId
+    sourceUrls.length > 0 && !fromLibraryArticleId
       ? pinnedSubject(pinned)
       : null
   const subject = derivedSubject && derivedSubject.length >= 3 ? sanitizeForPrompt(derivedSubject, 200) : topic
@@ -2132,6 +2203,7 @@ export async function researchTopicToArticle(params: {
         effectiveDays: startingWindowDays,
         timezone: recencyTimezone,
         now,
+        ladderCeilingDays: params.recency?.ladderCeilingDays ?? null,
       },
       params.deadlineAt,
       // ENG-276 R8 — the searched slots the cited set has to fill. `searchSlots`, not
@@ -2140,6 +2212,16 @@ export async function researchTopicToArticle(params: {
       searchSlots,
     )
     windowOutcome = searchResult.window
+    // ENG-848 — the ladder only reports ITS OWN climb; a start the caller already lifted past the
+    // operator's window (a guard-allowed widen) would otherwise read as "found coverage inside it".
+    if (
+      params.recency?.discloseLift === true
+      && !windowOutcome.widened
+      && requestedWindowDays !== null
+      && isWiderWindow(windowOutcome.effectiveDays, requestedWindowDays)
+    ) {
+      windowOutcome = { ...windowOutcome, widened: true }
+    }
     // ENG-335 R7/R9/R11 — the ONE re-ordering, on the searched array only, BEFORE the cut below.
     // Nothing after `selectCitedSurvivors` may reorder, re-filter or re-cap: array position is how
     // the writer's `[n]` and the reader's `n.` line up (#601), so a later reorder desynchronises them.
@@ -2173,7 +2255,12 @@ export async function researchTopicToArticle(params: {
     }
     searchedSurvivors = rankedSearched
     if (searchedSurvivors.length === 0 && !hasPinned) {
-      if (!searchResult.hadDefinitiveVerdict) return outageResult()
+      // ENG-848 — a CAPPED ladder that the provider answered at every rung with nothing is a real
+      // finding ("nothing within a month"), not an outage: it takes the no-results path, which tells
+      // the agent to offer a look further back. A capped ladder only exists when every rung answered
+      // (an unavailable provider leaves the loop before it can reach the ceiling).
+      const cappedEmpty = windowOutcome.ladderCapped === true && !searchResult.window.stoppedEarly
+      if (!searchResult.hadDefinitiveVerdict && !cappedEmpty) return outageResult()
       // ENG-344 R3 — OUR starvation is not an editorial finding about the operator's topic.
       //
       // A run the budget stopped before ANY candidate got a completed judgment has learned nothing
@@ -2191,8 +2278,12 @@ export async function researchTopicToArticle(params: {
         // R5's terminal case: a refusal that names the ladder outcome and the newest thing that
         // exists is actionable ("nothing this week; the newest is from March 2025"); a bare "no
         // sources" is the answer that let a 17-month-old story pass as recent.
-        error: describeEmptyWindow(searchResult.window, topic),
+        // `windowOutcome`, not `searchResult.window`: it carries a disclosed guard lift (ENG-848).
+        error: describeEmptyWindow(windowOutcome, topic),
         status: 422,
+        ...(cappedEmpty && windowOutcome.effectiveDays !== null
+          ? { cappedWindow: { days: windowOutcome.effectiveDays, newestSourceDate: windowOutcome.newestSourceDate } }
+          : {}),
       }
     }
   }
@@ -2239,6 +2330,8 @@ export async function researchTopicToArticle(params: {
     // under it. Deeper deadline-threading into verifySources is a separate follow-up.
     timeout: 40_000,
     tag: 'research.synthesis',
+    // ENG-848 — GPT-6 Sol, thinking off: half the time and far fewer unsupported claims.
+    ...RESEARCH_SYNTHESIS_SETTINGS,
   })
 
   if (!synthesizedArticle || synthesizedArticle.length < 100) {
@@ -2370,11 +2463,11 @@ export async function researchTopicToArticle(params: {
    * `search_articles`, and false when it guessed.
    */
   let pinnedProvenance: 'user_url' | 'library_url' = 'user_url'
-  if (sourceUrls.length > 0 && params.fromLibraryArticleId) {
+  if (sourceUrls.length > 0 && fromLibraryArticleId) {
     const { data: libraryRow, error: libraryError } = await params.serviceClient
       .from('news')
       .select('sources')
-      .eq('news_id', params.fromLibraryArticleId)
+      .eq('news_id', fromLibraryArticleId)
       .maybeSingle()
     if (libraryError) {
       // Provenance is a metric; a failed read must never cost the operator their article.

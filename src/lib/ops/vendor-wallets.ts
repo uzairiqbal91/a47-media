@@ -1,0 +1,343 @@
+/**
+ * ENG-731 — vendor prepaid remaining + threshold math.
+ *
+ * New because: no vendor-wallet reader existed. The editorial watchdog is ingest health, not
+ * billing. Settings → Usage is user Studio credits, not these wallets.
+ *
+ * Prepaid remaining is only proven for OpenRouter (`/credits`) and Fal billing (Admin key).
+ * PAYG vendors have no remaining % — auth probes + generate-path 402 only.
+ */
+
+export const WALLET_KIND = 'vendor_wallet'
+
+export const PING_USERS = [
+  { id: '8d6050fd-d50c-4c4f-a312-4395c438ea39', label: 'ken' },
+  { id: '89505921-38f6-4bf3-a6ed-5cf6b02387e4', label: 'andreteow01' },
+  { id: '55aada3c-ca83-44de-9730-01fd3af924a4', label: 'haris' },
+] as const
+
+export const PING_ASSIGNEE_ID = PING_USERS[0].id
+export const PING_SUBSCRIBER_IDS = PING_USERS.map((user) => user.id)
+
+export function walletMentionLine(): string {
+  return PING_USERS.map((user) => `<user id="${user.id}">${user.label}</user>`).join(' ')
+}
+
+export const WARN_FRACTION = 0.2
+export const CRITICAL_FRACTION = 0.1
+export const WARN_DAYS = 7
+export const CRITICAL_DAYS = 3
+
+const FETCH_MS = 12_000
+const DEFAULT_FAL_LAST_TOPUP_USD = 200
+const DEFAULT_FAL_LAST_TOPUP_AT = '2026-09-16'
+
+export type ThresholdLevel = 'ok' | 'warn' | 'critical'
+
+export interface PrepaidEvaluation {
+  level: ThresholdLevel
+  daysLeft: number | null
+  reasons: string[]
+}
+
+export function evaluatePrepaid(input: {
+  remaining: number
+  lastTopup: number | null
+  dailyBurn: number | null
+}): PrepaidEvaluation {
+  const reasons: string[] = []
+  const daysLeft =
+    input.dailyBurn != null && input.dailyBurn > 0 ? input.remaining / input.dailyBurn : null
+  const fraction =
+    input.lastTopup != null && input.lastTopup > 0 ? input.remaining / input.lastTopup : null
+
+  if (input.remaining <= 0) {
+    return { level: 'critical', daysLeft, reasons: ['remaining is at or below zero'] }
+  }
+  if (fraction != null && fraction <= CRITICAL_FRACTION) {
+    reasons.push(`remaining is ${(fraction * 100).toFixed(1)}% of last top-up`)
+  }
+  if (daysLeft != null && daysLeft <= CRITICAL_DAYS) {
+    reasons.push(`${daysLeft.toFixed(1)} days of burn left`)
+  }
+  if (reasons.length > 0) return { level: 'critical', daysLeft, reasons }
+
+  if (fraction != null && fraction <= WARN_FRACTION) {
+    reasons.push(`remaining is ${(fraction * 100).toFixed(1)}% of last top-up`)
+  }
+  if (daysLeft != null && daysLeft <= WARN_DAYS) {
+    reasons.push(`${daysLeft.toFixed(1)} days of burn left`)
+  }
+  if (reasons.length > 0) return { level: 'warn', daysLeft, reasons }
+  return { level: 'ok', daysLeft, reasons: [] }
+}
+
+export function dailyBurnFromTopup(remaining: number, lastTopup: number, topupAtIso: string, now = new Date()): number | null {
+  const started = Date.parse(topupAtIso)
+  if (!Number.isFinite(started)) return null
+  const days = (now.getTime() - started) / (24 * 60 * 60 * 1000)
+  if (days <= 0) return null
+  const spent = lastTopup - remaining
+  if (spent <= 0) return 0
+  return spent / days
+}
+
+export type WalletRead =
+  | {
+      ok: true
+      provider: 'fal' | 'openrouter'
+      remaining: number
+      dailyBurn: number | null
+      lastTopup: number | null
+      source: string
+    }
+  | {
+      ok: false
+      provider: 'fal' | 'openrouter'
+      reason: 'missing_key' | 'forbidden' | 'http' | 'parse'
+      detail: string
+    }
+
+export type AuthProbe =
+  | { provider: string; status: 'ok' | 'auth_failed'; httpStatus: number }
+  | { provider: string; status: 'skipped'; detail: string }
+
+type JsonFetch = (url: string, headers: Record<string, string>) => Promise<{ status: number; json: unknown }>
+
+async function defaultJsonFetch(url: string, headers: Record<string, string>): Promise<{ status: number; json: unknown }> {
+  const response = await fetch(url, {
+    method: 'GET',
+    headers,
+    signal: AbortSignal.timeout(FETCH_MS),
+  })
+  const json = await response.json().catch(() => null)
+  return { status: response.status, json }
+}
+
+function num(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function envFloat(name: string): number | null {
+  const raw = process.env[name]?.trim()
+  if (!raw) return null
+  const value = Number(raw)
+  return Number.isFinite(value) && value > 0 ? value : null
+}
+
+export async function readFalWallet(fetchJson: JsonFetch = defaultJsonFetch): Promise<WalletRead> {
+  const key = process.env.FAL_BILLING_KEY?.trim() || process.env.FAL_KEY?.trim()
+  if (!key) return { ok: false, provider: 'fal', reason: 'missing_key', detail: 'FAL_BILLING_KEY and FAL_KEY are unset' }
+
+  const { status, json } = await fetchJson('https://api.fal.ai/v1/account/billing?expand=credits', {
+    Authorization: `Key ${key}`,
+    Accept: 'application/json',
+  })
+  if (status === 401 || status === 403) {
+    return {
+      ok: false,
+      provider: 'fal',
+      reason: 'forbidden',
+      detail: 'Fal billing requires an Admin-scope FAL_BILLING_KEY (generate FAL_KEY is API-scope)',
+    }
+  }
+  if (status !== 200) {
+    return { ok: false, provider: 'fal', reason: 'http', detail: `Fal billing HTTP ${status}` }
+  }
+  const remaining = num((json as { credits?: { current_balance?: unknown } } | null)?.credits?.current_balance)
+  if (remaining == null) {
+    return { ok: false, provider: 'fal', reason: 'parse', detail: 'Fal billing JSON had no credits.current_balance' }
+  }
+  const lastTopup = envFloat('FAL_LAST_TOPUP_USD') ?? DEFAULT_FAL_LAST_TOPUP_USD
+  const topupAt = process.env.FAL_LAST_TOPUP_AT?.trim() || DEFAULT_FAL_LAST_TOPUP_AT
+  return {
+    ok: true,
+    provider: 'fal',
+    remaining,
+    lastTopup,
+    dailyBurn: dailyBurnFromTopup(remaining, lastTopup, topupAt),
+    source: 'GET /v1/account/billing?expand=credits',
+  }
+}
+
+export async function readOpenRouterWallet(
+  fetchJson: JsonFetch = defaultJsonFetch,
+  now = new Date(),
+): Promise<WalletRead> {
+  const managementKey = process.env.OPENROUTER_MANAGEMENT_KEY?.trim()
+  if (!managementKey) {
+    return { ok: false, provider: 'openrouter', reason: 'missing_key', detail: 'OPENROUTER_MANAGEMENT_KEY is unset' }
+  }
+  const credits = await fetchJson('https://openrouter.ai/api/v1/credits', {
+    Authorization: `Bearer ${managementKey}`,
+    Accept: 'application/json',
+  })
+  if (credits.status === 401 || credits.status === 403) {
+    return {
+      ok: false,
+      provider: 'openrouter',
+      reason: 'forbidden',
+      detail: 'OPENROUTER_MANAGEMENT_KEY was rejected by OpenRouter /credits',
+    }
+  }
+  if (credits.status !== 200) {
+    return { ok: false, provider: 'openrouter', reason: 'http', detail: `OpenRouter /credits HTTP ${credits.status}` }
+  }
+  const data = (credits.json as { data?: { total_credits?: unknown; total_usage?: unknown } } | null)?.data
+  const totalCredits = num(data?.total_credits)
+  const totalUsage = num(data?.total_usage)
+  if (totalCredits == null || totalUsage == null) {
+    return { ok: false, provider: 'openrouter', reason: 'parse', detail: 'OpenRouter /credits missing total_credits or total_usage' }
+  }
+  const remaining = totalCredits - totalUsage
+  return {
+    ok: true,
+    provider: 'openrouter',
+    remaining,
+    lastTopup: envFloat('OPENROUTER_LAST_TOPUP_USD'),
+    dailyBurn: await openRouterMonthlyBurn(fetchJson, now),
+    source: 'GET /api/v1/credits + /api/v1/key',
+  }
+}
+
+async function openRouterMonthlyBurn(fetchJson: JsonFetch, now: Date): Promise<number | null> {
+  const inferenceKey = process.env.OPENROUTER_API_KEY?.trim()
+  if (!inferenceKey) return null
+  try {
+    const keyInfo = await fetchJson('https://openrouter.ai/api/v1/key', {
+      Authorization: `Bearer ${inferenceKey}`,
+      Accept: 'application/json',
+    })
+    if (keyInfo.status !== 200) return null
+    const usageMonthly = num(
+      (keyInfo.json as { data?: { usage_monthly?: unknown } } | null)?.data?.usage_monthly,
+    )
+    return openRouterDailyBurn(usageMonthly, now)
+  } catch {
+    return null
+  }
+}
+
+export function openRouterDailyBurn(usageMonthly: number | null, now = new Date()): number | null {
+  if (now.getUTCDate() < 2) return null
+  if (usageMonthly == null || usageMonthly <= 0) return null
+  return usageMonthly / now.getUTCDate()
+}
+
+export async function probeVendorAuth(fetchJson: JsonFetch = defaultJsonFetch): Promise<AuthProbe[]> {
+  const probes: Array<{ provider: string; run: () => Promise<AuthProbe> }> = [
+    {
+      provider: 'fal',
+      run: async () => {
+        const key = process.env.FAL_KEY?.trim()
+        if (!key) return { provider: 'fal', status: 'skipped', detail: 'FAL_KEY unset' }
+        const { status } = await fetchJson('https://api.fal.ai/v1/models?limit=1', {
+          Authorization: `Key ${key}`,
+          Accept: 'application/json',
+        })
+        return status === 401 || status === 403
+          ? { provider: 'fal', status: 'auth_failed', httpStatus: status }
+          : { provider: 'fal', status: 'ok', httpStatus: status }
+      },
+    },
+    {
+      provider: 'byteplus',
+      run: async () => {
+        const key = process.env.BYTEPLUS_MODELARK_API_KEY?.trim()
+          || process.env.ARK_API_KEY?.trim()
+          || process.env.BYTEPLUS_API_KEY?.trim()
+        if (!key) return { provider: 'byteplus', status: 'skipped', detail: 'Ark key unset' }
+        const { status } = await fetchJson('https://ark.ap-southeast.bytepluses.com/api/v3/models', {
+          Authorization: `Bearer ${key}`,
+        })
+        return status === 401 || status === 403
+          ? { provider: 'byteplus', status: 'auth_failed', httpStatus: status }
+          : { provider: 'byteplus', status: 'ok', httpStatus: status }
+      },
+    },
+    {
+      provider: 'dashscope',
+      run: async () => {
+        const key = process.env.DASHSCOPE_API_KEY?.trim()
+        if (!key) return { provider: 'dashscope', status: 'skipped', detail: 'DASHSCOPE_API_KEY unset' }
+        const { status } = await fetchJson('https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models', {
+          Authorization: `Bearer ${key}`,
+        })
+        return status === 401 || status === 403
+          ? { provider: 'dashscope', status: 'auth_failed', httpStatus: status }
+          : { provider: 'dashscope', status: 'ok', httpStatus: status }
+      },
+    },
+    {
+      provider: 'gemini',
+      run: async () => {
+        const key = process.env.GEMINI_API_KEY?.trim()
+        if (!key) return { provider: 'gemini', status: 'skipped', detail: 'GEMINI_API_KEY unset' }
+        const { status } = await fetchJson(
+          `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}&pageSize=1`,
+          {},
+        )
+        return status === 401 || status === 403
+          ? { provider: 'gemini', status: 'auth_failed', httpStatus: status }
+          : { provider: 'gemini', status: 'ok', httpStatus: status }
+      },
+    },
+    {
+      provider: 'ilmu',
+      run: async () => {
+        const key = process.env.ILMU_API_KEY?.trim()
+        if (!key) return { provider: 'ilmu', status: 'skipped', detail: 'ILMU_API_KEY unset' }
+        const { status } = await fetchJson('https://api.ilmu.ai/v1/models', {
+          Authorization: `Bearer ${key}`,
+        })
+        return status === 401 || status === 403
+          ? { provider: 'ilmu', status: 'auth_failed', httpStatus: status }
+          : { provider: 'ilmu', status: 'ok', httpStatus: status }
+      },
+    },
+    {
+      provider: 'higgsfield',
+      run: async () => {
+        const key = process.env.HIGGSFIELD_API_KEY?.trim()
+        if (!key || !key.includes(':')) {
+          return { provider: 'higgsfield', status: 'skipped', detail: 'HIGGSFIELD_API_KEY unset or not ID:SECRET' }
+        }
+        const { status } = await fetchJson('https://api.higgsfield.ai/models?search=seedance', {
+          Authorization: `Key ${key}`,
+          Accept: 'application/json',
+        })
+        return status === 401 || status === 403
+          ? { provider: 'higgsfield', status: 'auth_failed', httpStatus: status }
+          : { provider: 'higgsfield', status: 'ok', httpStatus: status }
+      },
+    },
+  ]
+
+  const settled = await Promise.allSettled(probes.map((probe) => probe.run()))
+  return settled.map((result, index) => {
+    if (result.status === 'fulfilled') return result.value
+    return {
+      provider: probes[index]!.provider,
+      status: 'skipped' as const,
+      detail: 'probe unreachable',
+    }
+  })
+}
+
+export function alarmKey(provider: string, arm: 'warn' | 'critical' | 'could_not_measure' | 'auth'): {
+  kind: string
+  dedupeKey: string
+} {
+  return { kind: WALLET_KIND, dedupeKey: `vendor_wallet:${provider}:${arm}` }
+}
+
+export function walletRunbook(): string {
+  return [
+    'Top-up runbook (do not auto-buy):',
+    '- Fal Kling — Ken buys, Andre owns org A47 media — fal.ai → Settings → Credits. Needs Admin FAL_BILLING_KEY.',
+    '- OpenRouter — Andre — openrouter.ai credits.',
+    '- ILMU — Ken ken@a47.ae — console.ilmu.ai Usage (no balance API; 402 is the empty-pool signal).',
+    '- BytePlus Ark + Seed Audio — Andre (console login andre_2734) — PAYG ModelArk billing.',
+    '- DashScope / Gemini / Higgsfield — Andre — PAYG consoles.',
+  ].join('\n')
+}

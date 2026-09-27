@@ -6,8 +6,10 @@ import {
 import {
   carouselStyleProfileSchema,
   carouselSlideClassForArchetypeRole,
+  ensureRequiredSlotHasRoom,
   MAX_LAYOUT_WARNING_CHARS,
   MAX_LAYOUT_WARNING_COUNT,
+  RECOVERED_COVER_HEADLINE_WARNING,
   type CarouselReferenceLayout,
   type CarouselSlideArchetype,
   type CarouselStyleProfile,
@@ -416,7 +418,7 @@ function compileLayout(
   )
   const recoverMissingCoverHeadline = slide.slideClass === 'cover' &&
     !headline && Boolean(body) && invalidComponentWasDropped
-  const headlineSlot = recoverMissingCoverHeadline
+  const resolvedHeadlineSlot = recoverMissingCoverHeadline
     ? { ...archetype.slots.headline, presence: 'required' as const }
     : resolveAnalysedSlot(
         archetype.slots.headline,
@@ -424,7 +426,15 @@ function compileLayout(
         analysisHasText,
         headlineFamily,
       )
-  const bodySlot = resolveAnalysedSlot(archetype.slots.body, body, analysisHasText, 'sans')
+  const resolvedBodySlot = resolveAnalysedSlot(archetype.slots.body, body, analysisHasText, 'sans')
+  // ENG-847 — a text block the scan read where the archetype forbids that slot inherits the
+  // forbidden slot's 0–0 words; never store a required slot nobody can write into.
+  const headlineSlot = resolvedHeadlineSlot
+    ? ensureRequiredSlotHasRoom(resolvedHeadlineSlot, 'headline', headline?.lineCount)
+    : undefined
+  const bodySlot = resolvedBodySlot
+    ? ensureRequiredSlotHasRoom(resolvedBodySlot, 'body', body?.lineCount)
+    : undefined
   // ENG-762 — the strongest text block left over once the headline and the body are chosen: the
   // stat card's label rows inside its panel, the cover's story-title line. A two-slot contract
   // dropped it, so the panel rendered empty with a five-word headline and the cover lost its title
@@ -484,7 +494,7 @@ function compileLayout(
   ].filter((value): value is number => value != null)
   const warnings = [...slide.warnings]
   if (recoverMissingCoverHeadline) {
-    warnings.push('headline_geometry_recovered_from_archetype_after_invalid_component')
+    warnings.push(RECOVERED_COVER_HEADLINE_WARNING)
   }
   if (slide.components.some((component) =>
     ['media', 'screenshot', 'figure', 'document'].includes(component.role) &&

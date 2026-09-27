@@ -5,7 +5,7 @@ export const AUDIO_SCENE_MAX_REFERENCES = 3
 export const AUDIO_SCENE_MAX_REFERENCE_SECONDS = 30
 export const AUDIO_SCENE_MAX_REFERENCE_BYTES = 10 * 1024 * 1024
 
-export type AudioStudioMode = 'sound-scene' | 'voiceover'
+export type AudioStudioMode = 'sound-scene' | 'voiceover' | 'music'
 export type AudioSceneSourceMode = 'text' | 'image'
 export type AudioSceneStatus = 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate'
 export type AudioSceneReferenceKind = 'stock-voice' | 'cloned-voice' | 'upload' | 'voiceover' | 'sound-scene'
@@ -68,9 +68,10 @@ export function calculateAudioSceneCredits(requestedDurationSeconds: number): nu
   return Math.max(1, Math.ceil(requestedDurationSeconds / 30))
 }
 
-export function parseAudioStudioMode(value: string | null, soundSceneEnabled: boolean): AudioStudioMode {
+export function parseAudioStudioMode(value: string | null, soundSceneEnabled: boolean, musicEnabled = false): AudioStudioMode {
   if (value === 'voiceover') return 'voiceover'
   if (value === 'sound-scene' && soundSceneEnabled) return 'sound-scene'
+  if (value === 'music' && musicEnabled) return 'music'
   return soundSceneEnabled ? 'sound-scene' : 'voiceover'
 }
 

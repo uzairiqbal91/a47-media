@@ -8,6 +8,7 @@
  * review note, because the selected style reference is what decides where a logo or pill sits.
  */
 import {
+  CAROUSEL_PROTECTED_OVERLAP_TOLERANCE,
   CAROUSEL_SAFE_AREA_CONTRACT_VERSION,
   carouselBoxInside,
   carouselBoxesOverlap,
@@ -91,7 +92,7 @@ export function evaluateCarouselSafeAreaFit(params: {
       add(placement.slot, 'text_outside_safe_area', 'Placed text crosses the resolved safe area.')
     }
     for (const region of contract.protectedRegions) {
-      if (carouselBoxesOverlap(placement.box, region.box, 0.0005)) {
+      if (carouselBoxesOverlap(placement.box, region.box, CAROUSEL_PROTECTED_OVERLAP_TOLERANCE)) {
         add(placement.slot, 'text_overlaps_protected_region', `Placed text covers the protected ${region.kind}.`)
       }
     }

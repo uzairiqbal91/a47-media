@@ -10,6 +10,8 @@
  * separately with its reason.
  */
 
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { AGENT_TOOL_REGISTRY, HEADLESS_FORBIDDEN_TOOLS } from '../tool-registry'
@@ -98,6 +100,32 @@ describe('ENG-478 D8 · the confirm gates point at the tool, not at prose', () =
     // was never given. If this assertion is ever "simplified", read that sentence again.
     expect(HEADLESS_FORBIDDEN_TOOLS).not.toContain('resolve_partial_video')
     expect(source).toMatch(/If you have ask_operator, use it to offer the choices; otherwise ask in plain words/)
+  })
+})
+
+describe('ENG-848 · understand first, ask at most once', () => {
+  // GPT-6 Sol obeyed the old "ALWAYS ask once before you start, before any research" line on 16 of
+  // 16 replayed chat turns — asking what angle to take on a link it had not read. Both places the
+  // model reads about asking must say the same new thing, and neither may bring the old line back.
+  const prompt = readFileSync(join(process.cwd(), 'src/lib/agent/workspace-context.ts'), 'utf8')
+  const description = registration('ask_operator').description
+
+  it('the system prompt reads first, acts when clear, and asks at most once', () => {
+    expect(prompt).toMatch(/it is never your first move on material you have not looked at/)
+    expect(prompt).toMatch(/When the request is clear enough to act on, act/)
+    expect(prompt).toMatch(/at most ONE ask per piece of work/)
+    expect(prompt).not.toMatch(/call it ONCE before beginning a new piece of work/)
+  })
+
+  it('keeps the rule conditional on the tool, so an unattended run is never told to ask', () => {
+    expect(prompt).toMatch(/\*\*if ask_operator is among your tools\*\*/)
+    expect(prompt).toMatch(/If ask_operator is NOT among your tools, ask nothing and proceed/)
+  })
+
+  it('the tool description says the same thing', () => {
+    expect(description).toMatch(/Never call this as your first move on material you have not looked at/)
+    expect(description).toMatch(/At most one ask per piece of work/)
+    expect(description).not.toMatch(/ALWAYS call this once before you start/)
   })
 })
 

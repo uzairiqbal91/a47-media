@@ -107,6 +107,88 @@ export function clampWindowDays(serverDays: WindowDays, widen?: WidenToken | nul
 }
 
 /**
+ * ENG-848 — does the operator's OWN message ask for older or background coverage?
+ *
+ * Read from the raw message at turn start, like the time words, because by the time a tool argument
+ * exists the model has rewritten the ask. Deliberately generous: a false positive only restores the
+ * pre-guard behaviour (the model's `widen_search` is honoured), while a false negative costs a
+ * legitimate "give me the history of X" its older sources.
+ *
+ * Two things it deliberately does NOT read, both found in the ENG-848 chat replay:
+ *   - QUOTED text. "I want this opening hook: 'If I could go back…'" is the operator's copy, not an
+ *     instruction about the search, and it let an unrequested widen through.
+ *   - a bare "go back" / "look back" — ordinary words in a brief. "further back" is the ask.
+ */
+const OLDER_COVERAGE_PATTERN = new RegExp(
+  [
+    'background', 'back-?story', 'history', 'historical', 'timeline', 'origins?',
+    'how (?:it|this|they) (?:all )?(?:started|began)', 'older', 'earlier (?:coverage|reporting|stories|articles)',
+    'archives?', '(?:further|farther) back', 'all[- ]time',
+    'over the (?:past|last) (?:few |several |\\d+ )?(?:years|decades?)', 'past (?:few |several )?years',
+    'decades?', 'widen', 'wider (?:search|window)', 'any date', 'no date limit', 'not just (?:the )?latest',
+  ].map((phrase) => `\\b${phrase}\\b`).join('|'),
+  'i',
+)
+
+/** Straight and curly double quotes, and single quotes that open after a space or colon. */
+const QUOTED_SPAN = /"[^"]*"|“[^”]*”|‘[^’]*’|(?<=^|[\s:(])'[^']*'(?=$|[\s.,;:!?)])/g
+
+export function asksForOlderCoverage(message: string): boolean {
+  return OLDER_COVERAGE_PATTERN.test((message ?? '').replace(QUOTED_SPAN, ' '))
+}
+
+/**
+ * ENG-848 — the SERVER decides whether a model's `widen_search` is honoured; the model only proposes.
+ *
+ * GPT-6 Sol sent `widen_search: "all"` (or "month") on EVERY first research call in the chat replay,
+ * unasked — and the prompt rule against it changed nothing. Honoured as-is, that lifts the window the
+ * operator's words set ("latest", "this week") or the default news window, and pulls old stories.
+ *
+ * The rule, one copy for both producers:
+ *   - the operator's own message asked for older/background coverage → honour it;
+ *   - the operator set NO window, and an earlier search THIS turn came back thin → honour it (the
+ *     documented ENG-335 follow-up: "a result found nothing, look further back");
+ *   - the operator's words SET a window ("latest", "this week") and an earlier search this turn came
+ *     back thin → honour it up to {@link WINDOWED_THIN_WIDEN_CAP} (a week) and no further; a larger
+ *     token is clamped down to it. Andre's rule after a staging run (task a696ec9b): the guard held a
+ *     "latest" carousel to ONE source where Sonnet had widened to a week and found four. The lift is
+ *     disclosed — `discloseLift` makes the recency report say how far back the search looked;
+ *   - otherwise → ignore it. On a FIRST call (nothing has come back thin yet) a window the operator's
+ *     words set is never lifted by the model.
+ */
+export const WINDOWED_THIN_WIDEN_CAP: WidenToken = 'week'
+
+export interface WidenGuardVerdict {
+  /** The token the search actually runs with, if any. */
+  widen: WidenToken | undefined
+  /** The model's token when the server overrode it (dropped, or clamped — see `clampedTo`). */
+  ignored: WidenToken | null
+  /** Set when the model's token was reduced rather than dropped: the token it was reduced to. */
+  clampedTo: WidenToken | null
+  /** The search may run past the window the operator's words set: the report must say how far. */
+  discloseLift: boolean
+}
+
+export function guardWidenSearch(input: {
+  widen: WidenToken | null | undefined
+  olderCoverageAsked: boolean
+  operatorSetWindow: boolean
+  earlierSearchThin: boolean
+}): WidenGuardVerdict {
+  const none = { ignored: null, clampedTo: null, discloseLift: false }
+  const widen = input.widen && input.widen in WIDEN_TOKEN_DAYS ? input.widen : undefined
+  if (!widen) return { widen: undefined, ...none }
+  if (input.olderCoverageAsked) return { widen, ...none }
+  if (!input.earlierSearchThin) return { widen: undefined, ignored: widen, clampedTo: null, discloseLift: false }
+  if (!input.operatorSetWindow) return { widen, ...none }
+  const cap = WINDOWED_THIN_WIDEN_CAP
+  if (isWiderWindow(WIDEN_TOKEN_DAYS[widen], WIDEN_TOKEN_DAYS[cap])) {
+    return { widen: cap, ignored: widen, clampedTo: cap, discloseLift: true }
+  }
+  return { widen, ignored: null, clampedTo: null, discloseLift: true }
+}
+
+/**
  * R5 — the next rung strictly wider than `current`, or `undefined` when the ladder is exhausted
  * (i.e. `current` is already unbounded). Returning `undefined` rather than `null` matters: `null` IS
  * a rung here, so "no further step" needs a value the ladder itself never holds.
@@ -116,6 +198,46 @@ export function nextLadderStep(current: WindowDays): WindowDays | undefined {
     if (isWiderWindow(rung, current)) return rung
   }
   return undefined
+}
+
+/**
+ * ENG-848 — how far the research ENGINE may widen by itself when the window came from the operator's
+ * own time words: one month.
+ *
+ * Andre's rule after staging task 460dade2: "latest news on Malaysia's data-centre electricity
+ * tariffs" asked for 2 days, the ladder climbed to 365 on its own, and the "latest" carousel shipped
+ * sources from July and August. It disclosed that — but a "latest" piece built on a year-old window
+ * is the wrong piece. Past a month the run returns the no-results path, which tells the agent to say
+ * so and offer to look further back, instead of quietly using older sources.
+ */
+export const OPERATOR_WINDOW_LADDER_CEILING_DAYS = RECENT_WINDOW_DAYS
+
+/**
+ * The ceiling for one research call, or `null` for none (today's uncapped ladder).
+ *
+ * Capped only when the operator's own words set the window and did NOT ask for older/background
+ * coverage. A window the operator asked for that is already wider than a month ("this year") is its
+ * own ceiling: the engine never widens past what they asked for, and never below it.
+ */
+export function operatorWindowLadderCeiling(input: {
+  timeWordsPresent: boolean
+  requestedDays: WindowDays
+  olderCoverageAsked: boolean
+}): number | null {
+  if (!input.timeWordsPresent || input.olderCoverageAsked || input.requestedDays === null) return null
+  return Math.max(OPERATOR_WINDOW_LADDER_CEILING_DAYS, input.requestedDays)
+}
+
+/**
+ * {@link nextLadderStep}, stopped at `ceiling`. A rung past the ceiling becomes the ceiling itself
+ * (so a 2-day window still gets its full month), and once the ceiling is reached there is no next
+ * rung. A `null`/`undefined` ceiling is the uncapped ladder, unchanged.
+ */
+export function nextLadderStepWithin(current: WindowDays, ceiling: number | null | undefined): WindowDays | undefined {
+  const next = nextLadderStep(current)
+  if (ceiling === null || ceiling === undefined || next === undefined) return next
+  if (!isWiderWindow(next, ceiling)) return next
+  return isWiderWindow(ceiling, current) ? ceiling : undefined
 }
 
 // ─── Timezone-aware day boundaries (R14 / KD7) ───────────────────────────────────────────────────

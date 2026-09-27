@@ -13,6 +13,7 @@
  *     unconditioned image that looked like a perfectly successful render.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import sharp from 'sharp'
 
 const imageGenMock = vi.fn()
 vi.mock('@/lib/ai/openrouter', async (orig) => {
@@ -51,6 +52,7 @@ vi.mock('@/lib/net/safe-fetch', async (orig) => {
 })
 
 import {
+  createReferencePrewarm,
   generateGraphicImage,
   GraphicLadderExhaustedError,
   GraphicModerationError,
@@ -525,6 +527,79 @@ describe('a moderation refusal is a verdict, not an outage', () => {
   })
 })
 
+describe('ENG-860 — a caller that abandons the picture', () => {
+  const abandonedBy = (signal: AbortSignal) => new Promise<never>((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason))
+  })
+
+  it('hands the GPT request its signal and tag, and says when the request goes out — after the references', async () => {
+    const controller = new AbortController()
+    const events: string[] = []
+    describeMock.mockImplementation(async () => {
+      events.push('references')
+      return { summary: 'STYLE, DESCRIBED', palette: [], typography: '', composition: '', treatment: '', excludedSubjects: [] }
+    })
+    imageGenMock.mockImplementation(async () => {
+      events.push('request')
+      return imageOk()
+    })
+    await generateGraphicImage({
+      prompt: 'a slide',
+      model: 'gpt-image-2',
+      referenceImageUrls: ['https://storage.example/style.png'],
+      referenceLabels: ['style'],
+      describeStyleReferences: true,
+      usageTag: 'carousel.paint-hedge',
+      signal: controller.signal,
+      onProviderCall: (model) => events.push(`call:${model}`),
+    })
+    expect(events).toEqual(['references', 'call:gpt-image-2', 'request'])
+    expect(imageGenMock.mock.calls[0][1]).toMatchObject({ signal: controller.signal, tag: 'carousel.paint-hedge' })
+  })
+
+  it('an abort mid-request is thrown as it is — it never walks the ladder to another model', async () => {
+    const controller = new AbortController()
+    imageGenMock.mockImplementation((_prompt: string, options: { signal: AbortSignal }) => abandonedBy(options.signal))
+    const painting = generateGraphicImage({
+      prompt: 'a slide',
+      model: 'gpt-image-2',
+      fallbackModels: ['nano-banana-pro'],
+      budgetMs: 225_000,
+      signal: controller.signal,
+    })
+    await vi.waitFor(() => expect(imageGenMock).toHaveBeenCalledTimes(1))
+    controller.abort(new Error('paint abandoned: the other paint of this slide was kept'))
+    await expect(painting).rejects.toThrow('paint abandoned')
+    expect(geminiImageGenMock).not.toHaveBeenCalled()
+    expect(seedreamMock).not.toHaveBeenCalled()
+  })
+
+  it('an already-abandoned picture sends no request at all', async () => {
+    const controller = new AbortController()
+    controller.abort(new Error('paint abandoned'))
+    await expect(generateGraphicImage({ prompt: 'a slide', model: 'gpt-image-2', signal: controller.signal }))
+      .rejects.toThrow('paint abandoned')
+    expect(imageGenMock).not.toHaveBeenCalled()
+  })
+
+  it('a Nano fallback in flight is aborted too', async () => {
+    const controller = new AbortController()
+    imageGenMock.mockRejectedValue(new Error('502 upstream'))
+    geminiImageGenMock.mockImplementation((_prompt: string, options: { signal: AbortSignal }) => abandonedBy(options.signal))
+    const painting = generateGraphicImage({
+      prompt: 'a slide',
+      model: 'gpt-image-2',
+      fallbackModels: ['nano-banana-pro'],
+      budgetMs: 225_000,
+      signal: controller.signal,
+    })
+    await vi.waitFor(() => expect(geminiImageGenMock).toHaveBeenCalledTimes(1))
+    expect(geminiImageGenMock.mock.calls[0][1]).toMatchObject({ signal: controller.signal })
+    controller.abort(new Error('paint abandoned'))
+    await expect(painting).rejects.toThrow('paint abandoned')
+  })
+})
+
 describe('the style reference reaches whichever rung runs', () => {
   const refs = ['https://storage.example/ref-a.png']
 
@@ -825,5 +900,467 @@ describe('ENG-527 — the style description reaches the model, and only when ask
       describeStyleReferences: true,
     })
     expect(geminiImageGenMock.mock.calls[0][0]).toContain('STYLE, DESCRIBED')
+  })
+})
+
+describe('ENG-825 — what the ladder throws keeps the raw error, and every rung carries the job tag', () => {
+  it('a single named model that fails throws the same sentence, with the rung\'s own error as `cause`', async () => {
+    const raw = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+    seedreamMock.mockRejectedValue(raw)
+    const error = await generateGraphicImage({ prompt: 'a doodle', model: 'seedream' }).catch((e: unknown) => e)
+    expect((error as Error).message).toBe('Selected image model seedream failed: The operation was aborted due to timeout')
+    expect((error as Error).cause).toBe(raw)
+  })
+
+  it('an exhausted ladder carries the LAST rung\'s raw error as `cause`; the fellBackFrom record is unchanged', async () => {
+    const last = new Error('Seedream API error 503: overloaded')
+    imageGenMock.mockRejectedValue(new Error('gateway down'))
+    seedreamMock.mockRejectedValue(last)
+    const error = await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['seedream'] })
+      .catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(GraphicLadderExhaustedError)
+    expect((error as GraphicLadderExhaustedError).cause).toBe(last)
+    expect((error as GraphicLadderExhaustedError).fellBackFrom).toEqual([
+      { model: 'gpt-image-2', error: 'gateway down' },
+      { model: 'seedream', error: 'Seedream API error 503: overloaded' },
+    ])
+  })
+
+  it('passes `usageTag` to the GPT rung (as `tag`) and to the Seedream rung (as its meter tag)', async () => {
+    imageGenMock.mockRejectedValue(new Error('gateway down'))
+    await generateGraphicImage({
+      prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['seedream'], usageTag: 'carousel.content-picture',
+    })
+    expect(imageGenMock.mock.calls[0][1]).toMatchObject({ tag: 'carousel.content-picture' })
+    expect(seedreamMock.mock.calls[0][6]).toEqual({ tag: 'carousel.content-picture' })
+  })
+})
+
+/**
+ * ENG-848 — the painted carousel's story pictures moved from Seedream to GPT Image 2.5 Flare. The
+ * ladder must send it exactly as the 26 Sept bake-off did (medium, 1K, 4:5 asked, the masked
+ * references, one attempt), keep its meter tag, and stop on a refusal without asking anyone else.
+ */
+describe('ENG-848 — a story picture on GPT Image 2.5 Flare', () => {
+  const storyPicture = {
+    prompt: 'a text-free picture of the harbour',
+    model: 'gpt-image-2.5-flare' as const,
+    aspectRatio: '4:5',
+    resolution: '1K' as const,
+    usageTag: 'carousel.content-picture',
+  }
+
+  it('is sent as the bake-off sent it, with the content-picture meter tag', async () => {
+    const result = await generateGraphicImage(storyPicture)
+    expect(result.model).toBe('gpt-image-2.5-flare')
+    expect(imageGenMock).toHaveBeenCalledTimes(1)
+    const [prompt, options] = imageGenMock.mock.calls[0]
+    expect(prompt).toBe('a text-free picture of the harbour')
+    expect(options).toMatchObject({
+      model: GPT_IMAGE_25_FLARE_OPENROUTER_MODEL,
+      aspectRatio: '4:5',
+      quality: 'medium',
+      resolution: '1K',
+      maxRetries: 1,
+      tag: 'carousel.content-picture',
+    })
+    expect(seedreamMock).not.toHaveBeenCalled()
+    expect(geminiImageGenMock).not.toHaveBeenCalled()
+  })
+
+  it('a moderation refusal stops the picture: no second model is asked (ENG-616)', async () => {
+    imageGenMock.mockRejectedValue(new Error(
+      'Failed to generate image after 1 attempts. OpenRouter Image API error: 400 - {"error":{"message":"Your request was rejected by the safety system."}}',
+    ))
+    const failure = await generateGraphicImage(storyPicture).catch((e: unknown) => e)
+    expect(failure).toBeInstanceOf(GraphicModerationError)
+    expect((failure as GraphicModerationError).model).toBe('gpt-image-2.5-flare')
+    expect(imageGenMock).toHaveBeenCalledTimes(1)
+    expect(seedreamMock).not.toHaveBeenCalled()
+    expect(geminiImageGenMock).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * ENG-808 — the references are prepared at the same time, not one after another.
+ *
+ * Measured on prod (26 Sep, 12 painted decks): a content picture's brand references were
+ * face-scanned back to back (3–22 s), and a painted slide described its style reference and THEN
+ * face-scanned it (7–13 s + 3–9 s). Nothing in either needed the other's answer. What must NOT
+ * change: the same calls with the same bytes, the describer still sees the UNMASKED reference, the
+ * model still gets the MASKED one, and everything keeps the references' own order.
+ */
+describe('ENG-808 — references are prepared at the same time, and keep their order', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (error: unknown) => void
+    const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+    return { promise, resolve, reject }
+  }
+  const bytesResponse = (text: string) => new Response(new Uint8Array(Buffer.from(text)) as unknown as BodyInit, {
+    headers: { 'content-type': 'image/png' },
+  })
+  const refs = ['https://refs.example/a.png', 'https://refs.example/b.png', 'https://refs.example/c.png']
+  const nameOf = (url: string) => url.slice('https://refs.example/'.length, -'.png'.length)
+
+  beforeEach(() => {
+    describeMock.mockImplementation(async (bytes: Buffer) => ({
+      summary: `STYLE of ${bytes.toString()}`, palette: ['#000000'], typography: 'bold', composition: '', treatment: '',
+      excludedSubjects: [],
+    }))
+  })
+
+  it('starts every reference before any has been answered, and keeps their order whatever order they finish in', async () => {
+    const fetches = new Map<string, ReturnType<typeof deferred<Response>>>()
+    safeFetchMock.mockImplementation((url: unknown) => {
+      const gate = deferred<Response>()
+      fetches.set(String(url), gate)
+      return gate.promise
+    })
+    const pending = generateGraphicImage({
+      prompt: 'draw a slide', model: 'gpt-image-2',
+      referenceImageUrls: refs, referenceLabels: ['style', 'content', 'style'], describeStyleReferences: true,
+    })
+    // One after another, the second fetch would wait for the first reference to finish.
+    await vi.waitFor(() => expect(fetches.size).toBe(3))
+    // Finish in REVERSE order.
+    for (const url of [...refs].reverse()) {
+      fetches.get(url)!.resolve(bytesResponse(`ref-${nameOf(url)}`))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    const result = await pending
+
+    const sent = imageGenMock.mock.calls[0][1] as { referenceImageBase64s: Array<{ base64: string }> }
+    expect(sent.referenceImageBase64s.map((image) => Buffer.from(image.base64, 'base64').toString()))
+      .toEqual(['ref-a', 'ref-b', 'ref-c'])
+    expect(result.referenceTrace.map((entry) => [entry.index, entry.label, entry.status])).toEqual([
+      [0, 'style', 'loaded'], [1, 'content', 'loaded'], [2, 'style', 'loaded'],
+    ])
+    const prompt = imageGenMock.mock.calls[0][0] as string
+    expect(prompt.indexOf('STYLE of ref-a')).toBeGreaterThan(-1)
+    expect(prompt.indexOf('STYLE of ref-a')).toBeLessThan(prompt.indexOf('STYLE of ref-c'))
+    // Content is still neither described nor masked.
+    expect(describeMock).toHaveBeenCalledTimes(2)
+    expect(maskMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('face-scans a style reference while it is still being described — the describer sees it unmasked, the model masked', async () => {
+    safeFetchMock.mockImplementation(async () => bytesResponse('original'))
+    const describing = deferred<unknown>()
+    describeMock.mockImplementation(() => describing.promise)
+    maskMock.mockImplementation(async (_bytes: Buffer, mimeType: string) =>
+      ({ bytes: Buffer.from('masked'), mimeType, facesDetected: 1, facesMasked: 1 }))
+    const pending = generateGraphicImage({
+      prompt: 'draw a slide', model: 'gpt-image-2',
+      referenceImageUrls: ['https://refs.example/a.png'], referenceLabels: ['style'], describeStyleReferences: true,
+    })
+    // One after another, the scan would wait for the description.
+    await vi.waitFor(() => expect(maskMock).toHaveBeenCalledTimes(1))
+    expect(describeMock).toHaveBeenCalledTimes(1)
+    describing.resolve({
+      summary: 'STYLE, DESCRIBED — flat', palette: ['#000000'], typography: '', composition: 'centred', treatment: '',
+      excludedSubjects: ['a man'],
+    })
+    const result = await pending
+
+    expect((describeMock.mock.calls[0][0] as Buffer).toString()).toBe('original')
+    expect((maskMock.mock.calls[0][0] as Buffer).toString()).toBe('original')
+    const sent = imageGenMock.mock.calls[0][1] as { referenceImageBase64s: Array<{ base64: string }> }
+    expect(Buffer.from(sent.referenceImageBase64s[0].base64, 'base64').toString()).toBe('masked')
+    expect(imageGenMock.mock.calls[0][0]).toContain('STYLE, DESCRIBED — flat')
+    expect(result.referenceTrace[0]).toMatchObject({ status: 'loaded', styleDescribed: true, facesDetected: 1, facesMasked: 1 })
+  })
+
+  it('a reference that fails is dropped on its own; the others load, in order', async () => {
+    safeFetchMock.mockImplementation(async (url: unknown) => {
+      if (String(url).endsWith('/b.png')) throw new Error('socket hang up')
+      return bytesResponse(`ref-${nameOf(String(url))}`)
+    })
+    const result = await generateGraphicImage({
+      prompt: 'draw a slide', model: 'gpt-image-2',
+      referenceImageUrls: refs, referenceLabels: ['style', 'style', 'content'],
+    })
+    const sent = imageGenMock.mock.calls[0][1] as { referenceImageBase64s: Array<{ base64: string }> }
+    expect(sent.referenceImageBase64s.map((image) => Buffer.from(image.base64, 'base64').toString())).toEqual(['ref-a', 'ref-c'])
+    expect(result.referenceTrace).toEqual([
+      expect.objectContaining({ index: 0, status: 'loaded' }),
+      expect.objectContaining({ index: 1, status: 'dropped', reason: 'fetch_failed' }),
+      expect.objectContaining({ index: 2, status: 'loaded' }),
+    ])
+  })
+
+  it('never prepares more than four at once — a fifth is dropped at the limit, as before', async () => {
+    // Seedream Pro accepts ten, so five reach the inliner — which still prepares four.
+    const urls = ['a', 'b', 'c', 'd', 'e'].map((name) => `https://refs.example/${name}.png`)
+    const result = await generateGraphicImage({
+      prompt: 'draw a slide', model: 'seedream-pro',
+      referenceImageUrls: urls, referenceLabels: urls.map(() => 'content'),
+    })
+    expect(safeFetchMock.mock.calls.filter((call) => String(call[0]).startsWith('https://refs.example/'))).toHaveLength(4)
+    expect(result.referenceTrace.at(-1)).toMatchObject({ index: 4, status: 'dropped', reason: 'reference_limit' })
+  })
+})
+
+/**
+ * ENG-808 — a render's references are prepared while its photo search runs, and the image calls
+ * take that work instead of repeating it. What must hold: the calls happen once, the output is the
+ * output preparing it in place gives, and an early failure changes nothing about the consumer.
+ */
+describe('ENG-808 — references prepared ahead are taken, once, with identical output', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>((res) => { resolve = res })
+    return { promise, resolve }
+  }
+  const bytesResponse = (text: string) => new Response(new Uint8Array(Buffer.from(text)) as unknown as BodyInit, {
+    headers: { 'content-type': 'image/png' },
+  })
+  const STYLE = 'https://refs.example/style.png'
+  const CONTENT = 'https://refs.example/content.png'
+  const fetchesOf = (url: string) => safeFetchMock.mock.calls.filter((call) => String(call[0]) === url).length
+  const settled = async (prewarm: ReturnType<typeof createReferencePrewarm>) => {
+    await vi.waitFor(() => expect(prewarm.snapshot().finishedAt).not.toBeNull())
+  }
+
+  beforeEach(() => {
+    safeFetchMock.mockImplementation(async (url: unknown) => bytesResponse(`bytes of ${String(url)}`))
+    describeMock.mockImplementation(async (bytes: Buffer) => ({
+      summary: `STYLE of ${bytes.toString()}`, palette: ['#000000'], typography: 'bold', composition: '', treatment: '',
+      excludedSubjects: [],
+    }))
+    maskMock.mockImplementation(async (_bytes: Buffer, mimeType: string) =>
+      ({ bytes: Buffer.from('masked style'), mimeType, facesDetected: 1, facesMasked: 1 }))
+  })
+
+  const paint = (prewarm?: ReturnType<typeof createReferencePrewarm>, styleLabel = 'style') => generateGraphicImage({
+    prompt: 'draw a slide', model: 'gpt-image-2',
+    referenceImageUrls: [STYLE, CONTENT], referenceLabels: [styleLabel, 'content'], describeStyleReferences: true,
+    ...(prewarm ? { referencePrewarm: prewarm } : {}),
+  })
+  const sentOf = (call: unknown[]) => ({
+    prompt: call[0] as string,
+    refs: (call[1] as { referenceImageBase64s: Array<{ base64: string; mimeType: string }> }).referenceImageBase64s,
+  })
+
+  it('two slides take one warmed reference: one fetch, one describe, one face scan — and the output of preparing it in place', async () => {
+    const inPlace = await paint()
+    const inPlaceSent = sentOf(imageGenMock.mock.calls[0])
+    vi.clearAllMocks()
+    imageGenMock.mockResolvedValue(imageOk())
+
+    const prewarm = createReferencePrewarm()
+    prewarm.warm([STYLE], 'style', { describeStyle: true })
+    await settled(prewarm)
+    // The second slide anchors on it as its LAYOUT reference: same preparation, its own label.
+    const [first, second] = await Promise.all([paint(prewarm), paint(prewarm, 'layout')])
+
+    expect(fetchesOf(STYLE)).toBe(1)
+    expect(describeMock).toHaveBeenCalledTimes(1)
+    expect(maskMock).toHaveBeenCalledTimes(1)
+    // The content reference was never warmed: each slide prepares its own, as before.
+    expect(fetchesOf(CONTENT)).toBe(2)
+    expect(sentOf(imageGenMock.mock.calls[0])).toEqual(inPlaceSent)
+    expect(sentOf(imageGenMock.mock.calls[1])).toEqual(inPlaceSent)
+    expect(first.referenceTrace).toEqual(inPlace.referenceTrace)
+    expect(second.referenceTrace).toEqual([{ ...inPlace.referenceTrace[0], label: 'layout' }, inPlace.referenceTrace[1]])
+  })
+
+  it('a slide that arrives while the reference is still preparing joins it rather than starting again', async () => {
+    const gate = deferred<Response>()
+    safeFetchMock.mockImplementation((url: unknown) =>
+      String(url) === STYLE ? gate.promise : Promise.resolve(bytesResponse(`bytes of ${String(url)}`)))
+    const prewarm = createReferencePrewarm()
+    prewarm.warm([STYLE], 'style', { describeStyle: true })
+    const pending = paint(prewarm)
+    await vi.waitFor(() => expect(fetchesOf(CONTENT)).toBe(1))
+    expect(fetchesOf(STYLE)).toBe(1)
+    expect(prewarm.snapshot().finishedAt).toBeNull()
+    gate.resolve(bytesResponse(`bytes of ${STYLE}`))
+    const result = await pending
+
+    expect(fetchesOf(STYLE)).toBe(1)
+    expect(describeMock).toHaveBeenCalledTimes(1)
+    expect(result.referenceTrace[0]).toMatchObject({ index: 0, label: 'style', status: 'loaded', styleDescribed: true })
+    expect(sentOf(imageGenMock.mock.calls[0]).prompt).toContain(`STYLE of bytes of ${STYLE}`)
+  })
+
+  it('an early fetch that failed is invisible: the slide prepares the reference itself, as it did before', async () => {
+    safeFetchMock.mockImplementationOnce(async () => { throw new Error('socket hang up') })
+    const prewarm = createReferencePrewarm()
+    prewarm.warm([STYLE], 'style', { describeStyle: true })
+    await settled(prewarm)
+
+    const result = await paint(prewarm)
+    expect(fetchesOf(STYLE)).toBe(2)
+    expect(result.referenceTrace[0]).toMatchObject({ index: 0, status: 'loaded', styleDescribed: true })
+  })
+
+  it('an early description that failed is retried by the slide — the same single attempt it always made', async () => {
+    describeMock.mockImplementationOnce(async () => ({
+      summary: '', palette: [], typography: '', composition: '', treatment: '', excludedSubjects: [], descriptionFailed: true,
+    }))
+    const prewarm = createReferencePrewarm()
+    prewarm.warm([STYLE], 'style', { describeStyle: true })
+    await settled(prewarm)
+
+    const result = await paint(prewarm)
+    expect(describeMock).toHaveBeenCalledTimes(2)
+    expect(result.referenceTrace[0]).toMatchObject({ status: 'loaded', styleDescribed: true })
+    expect(result.referenceTrace[0].styleDescriptionFailed).toBeUndefined()
+  })
+
+  it('a still-running preparation that then fails is that slide\'s one attempt: dropped, exactly as a failed fetch is', async () => {
+    const gate = deferred<Response>()
+    safeFetchMock.mockImplementation((url: unknown) =>
+      String(url) === STYLE ? gate.promise : Promise.resolve(bytesResponse(`bytes of ${String(url)}`)))
+    const prewarm = createReferencePrewarm()
+    prewarm.warm([STYLE], 'style', { describeStyle: true })
+    const pending = paint(prewarm)
+    await vi.waitFor(() => expect(fetchesOf(CONTENT)).toBe(1))
+    gate.resolve(new Response('nope', { status: 503 }))
+    const result = await pending
+
+    expect(fetchesOf(STYLE)).toBe(1)
+    expect(result.referenceTrace[0]).toMatchObject({ index: 0, status: 'dropped', reason: 'fetch_failed' })
+    // The ladder carried on with what it had, as it always has.
+    expect(sentOf(imageGenMock.mock.calls[0]).refs).toHaveLength(1)
+  })
+
+  it('a reference warmed without a description is not handed to a slide that asks for one', async () => {
+    const prewarm = createReferencePrewarm()
+    prewarm.warm([STYLE], 'style', { describeStyle: false })
+    await settled(prewarm)
+    expect(describeMock).not.toHaveBeenCalled()
+
+    const result = await paint(prewarm)
+    expect(fetchesOf(STYLE)).toBe(2)
+    expect(describeMock).toHaveBeenCalledTimes(1)
+    expect(result.referenceTrace[0]).toMatchObject({ styleDescribed: true })
+  })
+
+  it('records how many it warmed and when the last one settled; a duplicate is warmed once', async () => {
+    const prewarm = createReferencePrewarm()
+    expect(prewarm.snapshot()).toEqual({ references: 0, startedAt: null, finishedAt: null })
+    prewarm.warm([STYLE, STYLE, ''], 'style', { describeStyle: false })
+    await settled(prewarm)
+    const snapshot = prewarm.snapshot()
+    expect(snapshot.references).toBe(1)
+    expect(snapshot.finishedAt!).toBeGreaterThanOrEqual(snapshot.startedAt!)
+    expect(fetchesOf(STYLE)).toBe(1)
+  })
+})
+
+describe('ENG-863 — a story picture is handed to the model at the caller’s size', () => {
+  const STORY = 'https://storage.example/references/slide-1-content.png'
+  const STYLE = 'https://storage.example/style.png'
+
+  /** A real image of the given size (patterned, so no encoder can treat it as a flat fill). */
+  async function picture(width: number, height: number, options: { alpha?: boolean; format?: 'png' | 'jpeg'; orientation?: number } = {}) {
+    const channels = options.alpha ? 4 : 3
+    const raw = Buffer.alloc(width * height * channels)
+    for (let i = 0; i < raw.length; i += 1) raw[i] = (i * 2654435761) >>> 24
+    if (options.alpha) for (let i = 3; i < raw.length; i += 4) raw[i] = 128
+    let image = sharp(raw, { raw: { width, height, channels } })
+    if (options.orientation) image = image.withMetadata({ orientation: options.orientation })
+    return options.format === 'jpeg' ? image.jpeg().toBuffer() : image.png().toBuffer()
+  }
+
+  function serve(byUrl: Record<string, { bytes: Buffer; type: string }>) {
+    safeFetchMock.mockImplementation(async (url: string) => {
+      const hit = byUrl[url]
+      return new Response(new Uint8Array(hit.bytes) as unknown as BodyInit, { headers: { 'content-type': hit.type } })
+    })
+  }
+
+  const sent = (index: number) => {
+    const refs = (imageGenMock.mock.calls[0][1] as { referenceImageBase64s: Array<{ base64: string; mimeType: string }> }).referenceImageBase64s
+    return { mimeType: refs[index].mimeType, bytes: Buffer.from(refs[index].base64, 'base64') }
+  }
+
+  it('a full-size PNG story picture goes as a JPEG no longer than the edge, and the trace says so', async () => {
+    const story = await picture(1920, 1280)
+    serve({ [STORY]: { bytes: story, type: 'image/png' } })
+    const result = await generateGraphicImage({
+      prompt: 'a slide',
+      referenceImageUrls: [STORY],
+      referenceLabels: ['content'],
+      contentReferenceMaxEdgePx: 1536,
+    })
+    const { mimeType, bytes } = sent(0)
+    expect(mimeType).toBe('image/jpeg')
+    const meta = await sharp(bytes).metadata()
+    expect([meta.format, meta.width, meta.height]).toEqual(['jpeg', 1536, 1024])
+    expect(result.referenceTrace[0]).toMatchObject({
+      label: 'content',
+      status: 'loaded',
+      contentFit: { fromBytes: story.length, toBytes: bytes.length, width: 1536, height: 1024 },
+    })
+  })
+
+  it('a story picture already inside the edge is re-encoded, never enlarged', async () => {
+    serve({ [STORY]: { bytes: await picture(1200, 900), type: 'image/png' } })
+    await generateGraphicImage({ prompt: 'a slide', referenceImageUrls: [STORY], referenceLabels: ['content'], contentReferenceMaxEdgePx: 1536 })
+    const meta = await sharp(sent(0).bytes).metadata()
+    expect([meta.format, meta.width, meta.height]).toEqual(['jpeg', 1200, 900])
+  })
+
+  it('a JPEG already inside the edge travels as fetched — re-encoding it would only lose detail', async () => {
+    const story = await picture(1200, 900, { format: 'jpeg' })
+    serve({ [STORY]: { bytes: story, type: 'image/jpeg' } })
+    const result = await generateGraphicImage({ prompt: 'a slide', referenceImageUrls: [STORY], referenceLabels: ['content'], contentReferenceMaxEdgePx: 1536 })
+    expect(sent(0).bytes.equals(story)).toBe(true)
+    expect(result.referenceTrace[0].contentFit).toBeUndefined()
+  })
+
+  it('a camera JPEG turned by its EXIF orientation is re-encoded upright, not sent sideways', async () => {
+    serve({ [STORY]: { bytes: await picture(400, 200, { format: 'jpeg', orientation: 6 }), type: 'image/jpeg' } })
+    await generateGraphicImage({ prompt: 'a slide', referenceImageUrls: [STORY], referenceLabels: ['content'], contentReferenceMaxEdgePx: 1536 })
+    const meta = await sharp(sent(0).bytes).metadata()
+    expect([meta.width, meta.height]).toEqual([200, 400])
+  })
+
+  it('a picture with real transparency stays PNG — a JPEG would flatten it onto black', async () => {
+    serve({ [STORY]: { bytes: await picture(2000, 1000, { alpha: true }), type: 'image/png' } })
+    await generateGraphicImage({ prompt: 'a slide', referenceImageUrls: [STORY], referenceLabels: ['content'], contentReferenceMaxEdgePx: 1536 })
+    const { mimeType, bytes } = sent(0)
+    expect(mimeType).toBe('image/png')
+    const meta = await sharp(bytes).metadata()
+    expect([meta.format, meta.width, meta.height, meta.hasAlpha]).toEqual(['png', 1536, 768, true])
+  })
+
+  it('touches only the content role: a style reference beside it goes exactly as fetched', async () => {
+    const style = await picture(1920, 1280)
+    serve({
+      [STYLE]: { bytes: style, type: 'image/png' },
+      [STORY]: { bytes: await picture(1920, 1280), type: 'image/png' },
+    })
+    const result = await generateGraphicImage({
+      prompt: 'a slide',
+      referenceImageUrls: [STYLE, STORY],
+      referenceLabels: ['style', 'content'],
+      contentReferenceMaxEdgePx: 1536,
+    })
+    expect(sent(0).mimeType).toBe('image/png')
+    expect(sent(0).bytes.equals(style)).toBe(true)
+    expect(sent(1).mimeType).toBe('image/jpeg')
+    expect(result.referenceTrace[0].contentFit).toBeUndefined()
+  })
+
+  it('without the option, a story picture travels as fetched — every other caller is unchanged', async () => {
+    const story = await picture(1920, 1280)
+    serve({ [STORY]: { bytes: story, type: 'image/png' } })
+    const result = await generateGraphicImage({ prompt: 'a slide', referenceImageUrls: [STORY], referenceLabels: ['content'] })
+    expect(sent(0).mimeType).toBe('image/png')
+    expect(sent(0).bytes.equals(story)).toBe(true)
+    expect(result.referenceTrace[0].contentFit).toBeUndefined()
+  })
+
+  it('bytes sharp cannot read still reach the model as fetched — the fit never drops a story picture', async () => {
+    const junk = Buffer.from('not an image at all')
+    serve({ [STORY]: { bytes: junk, type: 'image/png' } })
+    const result = await generateGraphicImage({ prompt: 'a slide', referenceImageUrls: [STORY], referenceLabels: ['content'], contentReferenceMaxEdgePx: 1536 })
+    expect(sent(0).bytes.equals(junk)).toBe(true)
+    expect(result.referenceTrace[0]).toMatchObject({ status: 'loaded' })
+    expect(result.referenceTrace[0].contentFit).toBeUndefined()
   })
 })

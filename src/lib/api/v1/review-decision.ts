@@ -23,6 +23,7 @@ import {
   readCarouselQaFromCarouselCopy,
 } from '@/lib/content/carousel-qa-snapshot'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
+import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesPending } from '@/lib/content/article-pictures-state'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 
@@ -34,6 +35,7 @@ type OutputRow = {
   client_workspace_id: string | null
   content: unknown
   carousel_copy: unknown
+  hero_image: unknown
 }
 
 /**
@@ -122,6 +124,12 @@ export async function handleV1ReviewDecision(req: NextRequest, contentOutputId: 
       return NextResponse.json(COMPLIANCE_REQUIRED, { status: 403 })
     }
 
+    // ENG-859 — an article whose pictures are still being made is not approved until they land.
+    if (parsed.data.action === 'approve' && articlePicturesPending(row.hero_image)) {
+      opened.log(409)
+      return NextResponse.json({ error: ARTICLE_PICTURES_PENDING_CODE }, { status: 409 })
+    }
+
     if (parsed.data.action === 'approve' && carouselRequiresQaEvidence(row.carousel_copy)) {
       const qa = readCarouselQaFromCarouselCopy(row.carousel_copy)
       if (!qa) {
@@ -190,7 +198,7 @@ export async function handleV1ReviewDecision(req: NextRequest, contentOutputId: 
 async function loadOutput(supabase: ServiceClient, id: string): Promise<OutputRow | null> {
   const { data, error } = await supabase
     .from('content_outputs')
-    .select('id, review_status, client_workspace_id, content, carousel_copy')
+    .select('id, review_status, client_workspace_id, content, carousel_copy, hero_image')
     .eq('id', id)
     .maybeSingle()
   if (error) throw error
@@ -201,6 +209,7 @@ async function loadOutput(supabase: ServiceClient, id: string): Promise<OutputRo
     client_workspace_id: typeof data.client_workspace_id === 'string' ? data.client_workspace_id : null,
     content: data.content,
     carousel_copy: data.carousel_copy,
+    hero_image: data.hero_image,
   }
 }
 

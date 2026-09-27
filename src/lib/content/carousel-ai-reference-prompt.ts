@@ -5,6 +5,7 @@ import type {
   CarouselRenderSlide,
 } from '@/lib/content/carousel-render-contract'
 import { isNamedPersonSlideAsset } from '@/lib/content/carousel-render-contract'
+import { NO_REAL_PHOTO_TEXT_ONLY_CODE } from '@/lib/content/carousel-qa-snapshot'
 import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import { describeLogoPlacement, logoPlacementBox, type LogoPlacement } from '@/lib/brand/logo-placement'
 import {
@@ -131,7 +132,7 @@ export interface CarouselAiGuidanceContract {
 
 /**
  * ENG-711 — the canvas the chosen provider will actually paint on, when it is not 4:5. Passed by
- * the renderer for GPT Image models (3:4); omitted for a provider that paints 1080x1350 exactly.
+ * the renderer for GPT Image models (3:4); omitted for a provider that paints 4:5 exactly.
  * See {@link projectSafeMarginsOntoProviderCanvas} for the geometry and the measurement behind it.
  */
 export interface CarouselAiProviderCanvas {
@@ -569,6 +570,18 @@ function namedPersonSlide(slide: CarouselRenderSlide): boolean {
   return isNamedPersonSlideAsset(slide.asset)
 }
 
+/**
+ * ENG-856 — the operator said "no illustrations" and no real photo passed for this slide, so the
+ * content step drew nothing. The whole-slide painter must not paint a picture in its place either:
+ * without this line the no-content rule below asks it for "abstract, landscape or environmental
+ * imagery", which is an AI picture on the very slide the operator ruled one out of.
+ */
+export const NO_ILLUSTRATIONS_TEXT_ONLY_RULE = '- TEXT-ONLY SLIDE — HARD CONSTRAINT: the operator asked for no illustrations and no real photograph passed the checks for this slide. Paint NO picture of any kind: no photograph, illustration, drawing, scene, landscape, object, icon art or figure, and none carried over from STYLE or LAYOUT. Where the reference has a picture, use a plain brand-colour field instead. The slide is typography, flat colour fields and simple shapes only.'
+
+function textOnlyByRequest(slide: CarouselRenderSlide): boolean {
+  return slide.asset?.reasonCodes?.includes(NO_REAL_PHOTO_TEXT_ONLY_CODE) === true
+}
+
 export function buildCarouselAiReferencePrompt(params: {
   input: CarouselRenderInput
   slide: CarouselRenderSlide
@@ -628,6 +641,7 @@ CONTENT IMAGE FIDELITY — HARD CONSTRAINT:
 - Cropping, proportional scaling, masking, and non-destructive color treatment are allowed only when needed to fit the LAYOUT composition. They must not change the subject's features or scene contents.
 - When CONTENT conflicts with LAYOUT or STYLE about a person, pose, clothing, room, or photographic detail, CONTENT always wins. LAYOUT controls placement, not identity or reality.
 ${namedPersonSlide(slide) ? NAMED_PERSON_FIGURE_BAN : ''}
+${textOnlyByRequest(slide) ? NO_ILLUSTRATIONS_TEXT_ONLY_RULE : ''}
 BRAND ISOLATION — HARD CONSTRAINT:
 - LAYOUT, STYLE, and CONTENT references are forbidden sources of brand identity. Ignore and remove their logos, publisher names, watermarks, mastheads, initials, slogans, and brand marks.
 - A logo visible inside a LAYOUT or STYLE reference defines placement only. It is a placeholder, not artwork to reproduce.
@@ -677,6 +691,7 @@ export function buildCarouselAiRawReferencePrompt(params: {
   const { input, slide, manifest, providerCanvas } = params
   const hasContentReference = manifest.entries.some((entry) => entry.role === 'content')
   const namedPerson = namedPersonSlide(slide)
+  const textOnly = textOnlyByRequest(slide)
   const roleGuide = manifest.entries.length > 0
     ? manifest.entries.map((entry, index) => `Reference ${index + 1}: ${entry.role.toUpperCase()}`).join('\n')
     : 'No image references are available.'
@@ -720,7 +735,9 @@ REFERENCE AUTHORITY — HARD RULES:
 - LOGO is the only approved brand mark. Never copy, redraw, retype, or retain any logo, publisher name, watermark, handle, slogan, CTA, date, disclaimer, person, or factual claim from STYLE.
 - Treat every word and person visible in STYLE as disposable template material. Replace them with the supplied new copy and CONTENT subject. Do not reuse them even when they visually fit.
 - If no LOGO reference exists, leave the logo area empty. Never invent one.
-${hasContentReference ? '' : `- NO CONTENT REFERENCE IS AVAILABLE: do not generate any identifiable person, face, product, product design, or logo. Do not infer a spokesperson, executive, device, or branded object from the story topic. Use only abstract, typographic, data-led, architectural, landscape, or non-identifying environmental imagery that is supported by the supplied copy.`}
+${textOnly
+  ? NO_ILLUSTRATIONS_TEXT_ONLY_RULE
+  : hasContentReference ? '' : `- NO CONTENT REFERENCE IS AVAILABLE: do not generate any identifiable person, face, product, product design, or logo. Do not infer a spokesperson, executive, device, or branded object from the story topic. Use only abstract, typographic, data-led, architectural, landscape, or non-identifying environmental imagery that is supported by the supplied copy.`}
 ${namedPerson ? NAMED_PERSON_FIGURE_BAN : ''}
 Slide position: ${slide.position} of ${input.slides.length}
 Slide purpose: ${slide.styleArchetypeRole ?? slide.kind}
@@ -736,7 +753,9 @@ OUTPUT RULES:
 - The TEXT SAFE AREA outranks STYLE. Where STYLE sets copy closer to an edge, move it inward and keep STYLE's alignment.
 - Keep all required copy legible at mobile size.
 - Preserve intentional empty space. Do not fill gaps with invented elements.
-- When no CONTENT reference is supplied, keep imagery non-identifying and never invent a person, face, product, product design, or logo.
+${textOnly
+  ? '- This is a TEXT-ONLY slide: no imagery at all, only type, flat colour and simple shapes.'
+  : '- When no CONTENT reference is supplied, keep imagery non-identifying and never invent a person, face, product, product design, or logo.'}
 - Use the brand palette where compatible with STYLE, and maintain strong text/background contrast.
 - If a highlighted phrase is supplied, use the accent treatment only for that phrase. Do not recolour the whole headline.
 - Return only the image.`

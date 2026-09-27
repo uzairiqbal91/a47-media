@@ -24,6 +24,7 @@
  */
 import { fetchXPost, fetchXThread, isXArticle, isXHost, threadCacheFor, threadText, xStatusId, type XThreadCache } from '@/lib/ai/x-post'
 import { fetchThreadsPost, isThreadsHost, threadsPostRef } from '@/lib/ai/threads-post'
+import type { CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 
 export interface ReadSocialPostData {
   platform: 'x' | 'threads'
@@ -61,6 +62,12 @@ export async function executeReadSocialPost(
   args: Record<string, unknown>,
   /** ENG-792 — the turn's URL state, whose thread cache the research read shares. */
   turnUrls?: { xThreads?: XThreadCache } | null,
+  /**
+   * ENG-843 — the workspace cost ledger. The read is free to the operator, but the thread lookup is
+   * a paid Apify run, and a run with no ledger row is spend nobody can see (0 `x_thread_lookup`
+   * rows had ever been written before this was passed).
+   */
+  sink?: CostSink,
 ): Promise<ReadSocialPostResult> {
   const raw = typeof args.url === 'string' ? args.url.trim() : ''
   let parsed: URL
@@ -140,7 +147,7 @@ export async function executeReadSocialPost(
   const { post } = result
   // ENG-776 — the author's own follow-ups, numbered, read from the conversation through the
   // bounded Apify actor; on any failure the single tweet, exactly as before.
-  const thread = await fetchXThread(post, { cache: threadCacheFor(turnUrls) })
+  const thread = await fetchXThread(post, { cache: threadCacheFor(turnUrls), sink })
   return {
     success: true,
     data: {

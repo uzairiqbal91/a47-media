@@ -22,6 +22,7 @@ import { WorkspaceProvider } from '../WorkspaceProvider'
 import { ContentFeed } from '../ContentFeed'
 import { IMAGE_STATUS_MAX_IDS } from '@/lib/content/feed-image-status'
 import { ACTIVE_RUNS_POLL_MS } from '../useActiveRunsPoller'
+import { RENDERING_IMAGE_STATUS_POLL_MS } from '../ContentFeed'
 
 // `WorkspaceProvider` calls `router.refresh()` to re-read the awaiting-review count from the
 // server (ENG-439 U4/KTD3), so anything rendering the real provider needs a router here.
@@ -358,6 +359,44 @@ describe('ENG-429 — the feed keeps asking while a carousel has no pictures', (
     const atTwentyMinutes = statusCalls.length
     await vi.advanceTimersByTimeAsync(30_000)
     expect(statusCalls.length).toBeGreaterThan(atTwentyMinutes)
+  })
+
+  /**
+   * ENG-848 (C1) — a card the server calls RENDERING is asked about every 3 s, so the finished deck
+   * shows within seconds of its render completing instead of up to 15 s later. A card whose state
+   * is unknown keeps the 15 s cadence.
+   */
+  it('asks every few seconds while the server says the card is rendering, and shows the deck when it lands', async () => {
+    items = [carouselItem()]
+    renderStateForAll = { state: 'rendering', renderedSlides: 1, expectedSlides: 5 }
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderFeed()
+    await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
+
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
+    await waitFor(() => expect(statusCalls.length).toBe(1))
+    await vi.advanceTimersByTimeAsync(RENDERING_IMAGE_STATUS_POLL_MS + 50)
+    await waitFor(() => expect(statusCalls.length).toBe(2))
+
+    imagesReady = true
+    renderStateForAll = { state: 'ready', renderedSlides: 5, expectedSlides: 5 }
+    await vi.advanceTimersByTimeAsync(RENDERING_IMAGE_STATUS_POLL_MS + 50)
+    await waitFor(() => expect(document.querySelector('img[src="https://cdn.test/co-carousel/slide-1.png"]')).not.toBeNull())
+    const settled = statusCalls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(statusCalls.length).toBe(settled)
+  })
+
+  it('keeps the slow cadence while the render state is unknown', async () => {
+    items = [carouselItem()]
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderFeed()
+    await waitFor(() => expect(feedCalls).toBeGreaterThan(0))
+
+    await vi.advanceTimersByTimeAsync(ACTIVE_RUNS_POLL_MS)
+    await waitFor(() => expect(statusCalls.length).toBe(1))
+    await vi.advanceTimersByTimeAsync(RENDERING_IMAGE_STATUS_POLL_MS * 3)
+    expect(statusCalls.length).toBe(1)
   })
 
   /**

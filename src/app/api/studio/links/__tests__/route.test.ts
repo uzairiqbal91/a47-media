@@ -60,4 +60,13 @@ describe('POST /api/studio/links', () => {
     expect(await res.json()).toMatchObject({ reason: 'blocked', error: expect.stringContaining('screenshot') })
     expect(mocks.saveLinkPicture).not.toHaveBeenCalled()
   })
+
+  it('ENG-843 — passes the cost sink: service client, no workspace (Studio has none), the staff member as actor', async () => {
+    const service = { tag: 'service' }
+    mocks.requireStudioStaff.mockResolvedValue({ actor: { user: { id: 'u1' }, service }, error: null })
+    mocks.readLink.mockResolvedValue({ ok: false, reason: 'blocked', message: 'no' })
+    const { POST } = await import('../route')
+    await POST(post({ url: 'https://www.amazon.com/dp/B0TEST' }))
+    expect(mocks.readLink).toHaveBeenCalledWith('https://www.amazon.com/dp/B0TEST', { service, workspaceId: null, actorUserId: 'u1' })
+  })
 })

@@ -24,6 +24,7 @@ import {
   renderVoiceCosts,
   renderAudioSceneCapabilities,
   renderAudioSceneCosts,
+  renderMusicCosts,
   renderNewAccountBalance,
 } from '@/lib/help/knowledge-facts'
 
@@ -38,7 +39,7 @@ export interface HelpTopicMeta {
 export const HELP_TOPICS: readonly HelpTopicMeta[] = [
   { id: 'images', label: 'Images', description: 'Create, edit, and enhance images.' },
   { id: 'videos', label: 'Videos', description: 'Generate, refine, and export videos.' },
-  { id: 'voice', label: 'Audio', description: 'Create sound scenes and voiceovers.' },
+  { id: 'voice', label: 'Audio', description: 'Create music, sound scenes, and voiceovers.' },
   { id: 'library', label: 'Library', description: 'Manage and organize your creations.' },
   { id: 'credits', label: 'Plan & credits', description: 'Billing, credits, and plan management.' },
   { id: 'security', label: 'Account & security', description: 'Profile, sign-in, and data privacy.' },
@@ -54,6 +55,10 @@ export interface FaqEntry {
   /** Rendered facts, one bullet per line, shown as a list under the answer. */
   bullets?: string[]
   action?: {
+    label: string
+    href: string
+  }
+  guide?: {
     label: string
     href: string
   }
@@ -91,7 +96,7 @@ export function bulletsFrom(block: string): string[] {
 
 /** Everything an entry says, for assertions and for grep-style checks. */
 export function faqEntryText(entry: FaqEntry): string {
-  return [entry.question, entry.summary, entry.answer, ...(entry.bullets ?? [])].join('\n')
+  return [entry.question, entry.summary, entry.answer, ...(entry.bullets ?? []), entry.guide?.label].filter(Boolean).join('\n')
 }
 
 export const FAQ_ENTRIES: readonly FaqEntry[] = [
@@ -152,12 +157,13 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
     question: 'How much do images, videos, and audio cost?',
     summary: 'Compare current generation costs before starting a request.',
     answer:
-      'Images are priced per image, video is priced per second and scales with resolution, Voiceover is priced by characters, and Sound Scene is priced by requested duration. The generate screen shows the exact figure before you confirm.',
+      'Images are priced per image, video is priced per second and scales with resolution, Voiceover is priced by characters, Sound Scene is priced by requested duration, and Music is priced by track length when available. The generate screen shows the exact figure before you confirm.',
     bullets: [
       ...bulletsFrom(renderImageCosts()),
       ...bulletsFrom(renderVideoCosts()),
       ...bulletsFrom(renderVoiceCosts()),
       ...bulletsFrom(renderAudioSceneCosts()),
+      ...bulletsFrom(renderMusicCosts()),
     ],
     action: { label: 'View credit options', href: '/dashboard/settings?tab=credits' },
   },
@@ -165,16 +171,29 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
     id: 'generate-voice',
     topic: 'voice',
     question: 'How do I generate audio?',
-    summary: 'Use Audio Studio to create a mixed Sound Scene or a narrated Voiceover.',
+    summary: 'Use Audio Studio to create music, a mixed Sound Scene, or a narrated Voiceover.',
     answer:
-      'Open Create and select Audio. Audio Studio contains Sound Scene and Voiceover, with Sound Scene selected by default when the feature is enabled. Sound Scene turns a direct brief into one mixed audio track with speech, ambience, and sound effects; you can add compatible audio references and choose the requested duration. When Image is available, you can use one image instead of audio references to guide the scene. Switch to Voiceover to paste or write a script and choose a voice; Voiceover keeps character billing. The form shows the credit estimate before you submit. When processing completes, play or download the MP3 from Audio Studio or Library. If a request is still being checked, keep the saved request and do not submit it again.',
+      'Open Create and select Audio. Audio Studio contains Sound Scene and Voiceover, with Sound Scene selected by default when the feature is enabled. Music is also available for enabled accounts. Sound Scene turns a direct brief into one mixed audio track with speech, ambience, and sound effects; you can add compatible audio references and choose the requested duration. When Image is available, you can use one image instead of audio references to guide the scene. Switch to Voiceover to paste or write a script and choose a voice; Voiceover keeps character billing. The form shows the credit estimate before you submit. When processing completes, play or download the MP3 from Audio Studio or Library. If a request is still being checked, keep the saved request and do not submit it again.',
     bullets: [
       ...bulletsFrom(renderAudioSceneCapabilities()),
       ...bulletsFrom(renderAudioSceneCosts()),
+      ...bulletsFrom(renderMusicCosts()),
       ...bulletsFrom(renderVoiceModels()),
       ...bulletsFrom(renderVoiceCosts()),
     ],
     action: { label: 'Create audio', href: '/dashboard/ai-audio' },
+    guide: { label: 'Seed Audio tips from ByteDance', href: 'https://seed.bytedance.com/en/blog/from-speech-to-audio-creation-introducing-the-seed-audio-1-0-audio-creation-model' },
+  },
+  {
+    id: 'generate-music',
+    topic: 'voice',
+    question: 'How do I create music?',
+    summary: 'Make a song or instrumental track in Audio Studio when Music is available.',
+    answer:
+      'Open Create → Audio and choose Music. Select Song or Background music, then choose a 30-second clip or a longer track. Describe the genre, mood, instruments, and musical direction. For a song, let Lyria write the lyrics or provide your own; a short clip may not fit every line. Background music is instrumental. Review the credit cost before generating, then play or download the finished MP3 from Audio Studio or Library. If a request is still being checked, keep the saved request and do not submit it again. Music is currently available only to enabled accounts.',
+    bullets: bulletsFrom(renderMusicCosts()),
+    action: { label: 'Open Music', href: '/dashboard/ai-audio?mode=music' },
+    guide: { label: 'Google’s Lyria prompt guide', href: 'https://ai.google.dev/gemini-api/docs/lyria-prompt-guide' },
   },
   {
     id: 'buy-credits',
@@ -280,7 +299,7 @@ export const GETTING_STARTED_STEPS: readonly GettingStartedStep[] = [
   {
     step: 3,
     title: 'Create audio',
-    description: 'Create a sound scene or switch to Voiceover.',
+    description: 'Create music, a sound scene, or a voiceover.',
     link: '/dashboard/ai-audio',
   },
   {

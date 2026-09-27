@@ -270,9 +270,12 @@ describe('slide url contracts — position-aligned out, compacted to the DB', ()
     expect(SOURCE).toContain("new Array<string>(context.input.slides.length).fill('')")
   })
 
-  it('keeps the layered renderer on GPT Image 2 with Seedream as its background-only fallback', () => {
-    expect(SOURCE).toContain("contentAssetModel: 'gpt-image-2'")
-    expect(SOURCE).toContain("contentAssetFallbackModels: ['seedream']")
+  it('ENG-848 — draws the layered renderer\'s story pictures on the shared story-picture setting, with no fallback model', () => {
+    const call = SOURCE.slice(SOURCE.indexOf('export async function renderHtmlCarouselForRun('))
+    const options = call.slice(call.indexOf('loadHtmlCarouselContext('), call.indexOf('})', call.indexOf('loadHtmlCarouselContext(')))
+    expect(options).toContain('contentAssetModel: CAROUSEL_STORY_PICTURE_SETTINGS.model')
+    expect(options).toContain('contentAssetResolution: CAROUSEL_STORY_PICTURE_SETTINGS.resolution')
+    expect(options).not.toContain('contentAssetFallbackModels')
     expect(SOURCE).toContain('fallbackModels: options.contentAssetFallbackModels')
   })
 })

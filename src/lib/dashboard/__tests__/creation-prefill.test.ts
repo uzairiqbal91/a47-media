@@ -38,6 +38,14 @@ describe('creation prefill', () => {
     })
   })
 
+  it('preserves a safe Music draft with provided lyrics for Make another', () => {
+    const draft = { mode: 'music' as const, brief: 'Warm indie pop', trackType: 'song' as const,
+      length: 'full' as const, lyricMode: 'provided' as const, providedLyrics: '[Verse]\nNew light' }
+    saveCreationPrefill(draft)
+    expect(consumeCreationPrefill('music')).toEqual(draft)
+    expect(consumeCreationPrefill('music')).toBeNull()
+  })
+
   it('preserves a validated structured sound-scene draft', () => {
     const draft: SoundSceneOnboardingDraft = {
       mode: 'sound-scene',
@@ -113,11 +121,11 @@ describe('creation prefill', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ url: 'https://project.supabase.co/storage/v1/object/public/ai_images/user-1/inspiration.webp' }), { status: 200 }))
     vi.stubGlobal('fetch', fetch)
 
-    await expect(importInspirationReference('/inspiration/images/monumental-gateway.webp', '/api/ai-images/upload-reference')).resolves.toBe(
+    await expect(importInspirationReference('/inspiration/images/monumental-gateway.webp', '/api/v1/ai-images/upload-reference')).resolves.toBe(
       'https://project.supabase.co/storage/v1/object/public/ai_images/user-1/inspiration.webp',
     )
     expect(fetch).toHaveBeenNthCalledWith(1, '/inspiration/images/monumental-gateway.webp')
-    expect(fetch).toHaveBeenNthCalledWith(2, '/api/ai-images/upload-reference', expect.objectContaining({ method: 'POST' }))
+    expect(fetch).toHaveBeenNthCalledWith(2, '/api/v1/ai-images/upload-reference', expect.objectContaining({ method: 'POST' }))
   })
 
   it('hands Animate in Video an empty prompt plus the source image', () => {
@@ -139,7 +147,7 @@ describe('creation prefill', () => {
     vi.stubGlobal('fetch', fetch)
 
     await expect(requestAnimateMotionPrompt(firstFrameUrl)).resolves.toBe('Slow push in. Fabric lifts in the wind.')
-    expect(fetch).toHaveBeenCalledWith('/api/ai-videos/enhance-prompt', expect.objectContaining({
+    expect(fetch).toHaveBeenCalledWith('/api/v1/ai-videos/enhance-prompt', expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({
         prompt: '',
@@ -166,5 +174,70 @@ describe('creation prefill', () => {
       mode: 'video', prompt: 'A slow orbit around Earth', model: 'seedance-2-0', negativePrompt: 'text overlays',
       options: { ratio: '9:16', duration: 8, resolution: '1080p', quantity: 2, generateAudio: true },
     })
+  })
+
+  it('keeps photos and videos from the original run when they are that publisher’s uploads', () => {
+    const previous = process.env.NEXT_PUBLIC_SUPABASE_URL
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://project.supabase.co'
+    const ownerId = 'a69e93c4-894f-4cb3-8c49-24660d58f41e'
+    const own = (file: string) => `https://project.supabase.co/storage/v1/object/public/ai_videos/${ownerId}/uploads/${file}`
+    try {
+      saveCreationPrefill({
+        mode: 'video',
+        prompt: 'A low pass under the Sepang roof',
+        model: 'seedance-2-0',
+        options: {
+          ratio: 'adaptive',
+          duration: 6,
+          firstFrameUrl: own('frame.jpg'),
+          lastFrameUrl: 'https://cdn.example/provider.png',
+          referenceUrls: [own('gemini.jpg'), 'https://unsafe.example/gemini.png'],
+          references: [
+            { type: 'image', role: 'reference_image', url: own('car.jpg'), fileName: 'car.jpg', previewPath: `${ownerId}/uploads/face.png` },
+            { type: 'video', role: 'reference_video', url: own('clip.mp4'), fileName: 'clip.mp4', durationSec: 6 },
+            { type: 'image', role: 'reference_image', url: 'https://unsafe.example/ref.png' },
+            { type: 'video', role: 'reference_image', url: own('wrong-type.mp4') },
+            { type: 'image', role: 'style', url: own('style.jpg') },
+            { type: 'image', role: 'reference_image', url: 'asset://portrait-1', previewPath: `${ownerId}/uploads/original.jpg`, fileName: 'original.jpg' },
+          ],
+        },
+      } as any, ownerId)
+
+      expect(consumeCreationPrefill('video')).toEqual({
+        mode: 'video',
+        prompt: 'A low pass under the Sepang roof',
+        model: 'seedance-2-0',
+        options: {
+          ratio: 'adaptive',
+          duration: 6,
+          firstFrameUrl: own('frame.jpg'),
+          referenceUrls: [own('gemini.jpg')],
+          references: [
+            { type: 'image', role: 'reference_image', url: own('car.jpg'), fileName: 'car.jpg' },
+            { type: 'video', role: 'reference_video', url: own('clip.mp4'), fileName: 'clip.mp4', durationSec: 6 },
+            { type: 'image', role: 'reference_image', url: own('original.jpg'), fileName: 'original.jpg' },
+          ],
+        },
+      })
+    } finally {
+      process.env.NEXT_PUBLIC_SUPABASE_URL = previous
+    }
+  })
+
+  it('drops the original uploads when the publisher id is missing or belongs to someone else', () => {
+    const previous = process.env.NEXT_PUBLIC_SUPABASE_URL
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://project.supabase.co'
+    const ownerId = 'a69e93c4-894f-4cb3-8c49-24660d58f41e'
+    const url = `https://project.supabase.co/storage/v1/object/public/ai_videos/${ownerId}/uploads/car.jpg`
+    const options = { references: [{ type: 'image', role: 'reference_image', url, fileName: 'car.jpg' }] }
+    try {
+      saveCreationPrefill({ mode: 'video', prompt: 'Orbit', model: 'seedance-2-0', options } as any)
+      expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: 'Orbit', model: 'seedance-2-0' })
+
+      saveCreationPrefill({ mode: 'video', prompt: 'Orbit', model: 'seedance-2-0', options } as any, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb')
+      expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: 'Orbit', model: 'seedance-2-0' })
+    } finally {
+      process.env.NEXT_PUBLIC_SUPABASE_URL = previous
+    }
   })
 })

@@ -11,6 +11,12 @@ import {
   attachmentsForTurn,
   uploadFailureMessage,
   CHAT_ATTACHMENT_CARRY_TTL_MS,
+  CHAT_VIDEO_ACCEPT,
+  CHAT_VIDEO_TYPES,
+  chatVideoContentType,
+  chatVideoExtension,
+  directUploadFailureMessage,
+  attachmentOnlyMessage,
 } from '../chat-attachments'
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 1])
@@ -151,7 +157,17 @@ describe('uploadFailureMessage — never name a remedy that cannot work', () => 
   it('an unrecognised cause DOES invite a retry, and clears the operator', () => {
     const msg = uploadFailureMessage('socket hang up')
     expect(msg).toMatch(/try again/i)
-    expect(msg).toMatch(/not with your image/i)
+    expect(msg).toMatch(/not with your file/i)
+  })
+
+  it('a type the bucket refuses says so, instead of inviting a retry that repeats it (ENG-840)', () => {
+    const msg = uploadFailureMessage('mime type video/quicktime is not supported')
+    expect(msg).toMatch(/doesn’t accept this type of file/i)
+    expect(msg).not.toMatch(/try again/i)
+    // Images use this too: no video advice.
+    expect(msg).not.toMatch(/MP4/)
+    // Something else "not supported" is not the bucket's type list: a retry may well work.
+    expect(uploadFailureMessage('Operation not supported')).toMatch(/try again/i)
   })
 
   it('an absent message still returns the retryable default, never empty', () => {
@@ -229,5 +245,56 @@ describe('the manifest tells the truth about WHERE the attachment came from', ()
       expect(turn).toContain('read_attachment')
       expect(turn).toContain('reference_images')
     }
+  })
+})
+
+describe('chat video types (ENG-840)', () => {
+  it('takes an iPhone .mov alongside MP4 and WebM, by the browser’s type or, when blank, its name', () => {
+    expect(Object.keys(CHAT_VIDEO_TYPES).sort()).toEqual(['video/mp4', 'video/quicktime', 'video/webm'])
+    expect(chatVideoContentType('IMG_0042.MOV', 'video/quicktime')).toBe('video/quicktime')
+    expect(chatVideoContentType('IMG_0042.MOV', '')).toBe('video/quicktime')
+    expect(chatVideoContentType('clip.mp4', 'video/mp4')).toBe('video/mp4')
+    expect(chatVideoContentType('screen.webm', '')).toBe('video/webm')
+  })
+
+  it('names an oddly typed .mov by its extension, as Android and cloud drives send them', () => {
+    expect(chatVideoContentType('IMG_0042.MOV', 'application/octet-stream')).toBe('video/quicktime')
+    expect(chatVideoContentType('IMG_0042.mov', 'video/x-quicktime')).toBe('video/quicktime')
+  })
+
+  it('refuses what the bucket does not take', () => {
+    expect(chatVideoContentType('clip.avi', 'video/x-msvideo')).toBeNull()
+    expect(chatVideoContentType('photo.png', 'image/png')).toBeNull()
+    expect(chatVideoContentType('noext', '')).toBeNull()
+    // A name with no dot has no extension; lookups never reach Object's own keys.
+    expect(chatVideoContentType('mov', '')).toBeNull()
+    expect(chatVideoContentType('x.constructor', '')).toBeNull()
+    expect(chatVideoExtension('constructor')).toBeNull()
+    expect(chatVideoExtension('__proto__')).toBeNull()
+    expect(chatVideoExtension('video/quicktime')).toBe('mov')
+  })
+
+  it('words a direct-upload refusal plainly only when storage refused the TYPE', () => {
+    expect(directUploadFailureMessage('mime type video/quicktime is not supported')).toMatch(/doesn’t accept this type of file/)
+    // Too big, or an expired upload link: storage's own words say what to do.
+    expect(directUploadFailureMessage('The object exceeded the maximum allowed size')).toBe('The object exceeded the maximum allowed size')
+    expect(directUploadFailureMessage('jwt expired')).toBe('jwt expired')
+  })
+
+  it('offers the picker the same list, types and extensions', () => {
+    expect(CHAT_VIDEO_ACCEPT.split(',').sort()).toEqual(['.mov', '.mp4', '.webm', 'video/mp4', 'video/quicktime', 'video/webm'])
+  })
+})
+
+describe('attachmentOnlyMessage (ENG-841)', () => {
+  const img = { path: 'agent-chat-attachments/ws/a.png' }
+  const vid = { path: 'agent-chat-video/ws/b.mov' }
+  it('keeps the original wording for pictures, so older history still pairs', () => {
+    expect(attachmentOnlyMessage([img])).toBe('Attached 1 reference image.')
+    expect(attachmentOnlyMessage([img, img])).toBe('Attached 2 reference images.')
+  })
+  it('calls a video a video, alone or beside pictures', () => {
+    expect(attachmentOnlyMessage([vid])).toBe('Attached 1 video.')
+    expect(attachmentOnlyMessage([vid, vid, img])).toBe('Attached 2 videos and 1 reference image.')
   })
 })

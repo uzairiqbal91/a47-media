@@ -90,6 +90,7 @@ import { MAX_BATCH_BYTES } from '@/lib/ai/verify-sources'
 import { callOpenRouter } from '@/lib/ai'
 import { freshnessLabel } from '@/components/workspace/ChatMessage'
 import { assessTopicAdherence } from '@/lib/content/topic-adherence'
+import { recencyWindowFields } from '@/lib/agent/recency-window-fields'
 
 const OIL_UAE = 'The importance of oil for the United Arab Emirates'
 const OIL_UAE_SYNTH = `# ${OIL_UAE}
@@ -2322,6 +2323,31 @@ describe('ENG-176 U5 — research_topic accepts operator URLs as URLs', () => {
     expect(persisted[0].excerpt).toContain('we actually read')
   })
 
+  it('ENG-843 — the caller\'s cost sink reaches the pinned reader (the X thread lookup records its Apify run)', async () => {
+    vi.mocked(readOperatorUrls).mockResolvedValue([pinnedRead(PASTED)])
+    vi.mocked(callOpenRouter)
+      .mockResolvedValueOnce(RESEARCH_JSON)
+      .mockResolvedValueOnce(currentNewsSynthesis(RUN_TOPIC))
+    const costSink = { service: {} as never, workspaceId: 'ws-1', actorUserId: 'user-1' }
+    await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
+      topic: RUN_TOPIC,
+      sourceUrls: [PASTED],
+      userId: 'user-1',
+      serviceClient: serviceClient({}),
+      costSink,
+    })
+    expect(vi.mocked(readOperatorUrls)).toHaveBeenCalledWith([PASTED], expect.objectContaining({ costSink }))
+  })
+
+  it('ENG-843 — with no cost sink the pinned reader gets none (non-chat callers unchanged)', async () => {
+    vi.mocked(readOperatorUrls).mockResolvedValue([pinnedRead(PASTED)])
+    await run([PASTED])
+    const opts = vi.mocked(readOperatorUrls).mock.calls[0]?.[1] as Record<string, unknown> | undefined
+    expect(opts).toBeDefined()
+    expect(opts && 'costSink' in opts).toBe(false)
+  })
+
   // ── ENG-781 — the SUBJECT of a pasted-link run is what the link says, not the model's guess ──
   describe('ENG-781 — subject from the pinned link', () => {
     const YT = 'https://www.youtube.com/watch?v=Sempwv5MPMQ'
@@ -2416,6 +2442,17 @@ Firefly, Voyager, Blue Origin, Intuitive Machines and Northrop Grumman each carr
       expect(input).not.toContain('Operator request:')
       expect(insert?.search_keyword).toBe('lunar lander contracts')
     })
+
+    it.each(['none', 'omit?', '.', 'unused', 'NASA-thread-2100306604344132055'])(
+      'ENG-848 — a placeholder library claim (%j) is no claim: the pasted link still names the subject',
+      async (junk) => {
+        // Every one of these was sent by GPT-6 Sol in the chat replay, on a link the operator pasted.
+        vi.mocked(readOperatorUrls).mockResolvedValue([videoRead()])
+        const { input } = await runDerived('a short LinkedIn text post based on this link', { fromLibraryArticleId: junk })
+        expect(input).toMatch(/^Topic: Moon Base: Lunar Landers \(August 2026 Update\)/m)
+        expect(input).toContain('Operator request: a short LinkedIn text post based on this link')
+      },
+    )
 
     it('a thin read (label title, no usable text) falls back to the operator\'s topic — the pre-ENG-781 behaviour', async () => {
       vi.mocked(readOperatorUrls).mockResolvedValue([videoRead({
@@ -2883,6 +2920,46 @@ describe('ENG-335 — the recency window reaches the search and the row', () => 
     vi.unstubAllGlobals()
   })
 
+  it('ENG-848 — a guard-allowed lift past the operator\'s window is REPORTED as widened, so the agent says how far it looked', async () => {
+    const fetchMock = tavilyFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+
+    const result = await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'the latest on malaysia data-centre electricity tariffs',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+      // "latest" = 2 days; the model's follow-up widen, clamped to a week by the guard.
+      recency: { requestedDays: 2, effectiveDays: 7, timezone: 'UTC', forcedNews: true, discloseLift: true, now: NOW },
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.article.recency).toMatchObject({ requested_days: 2, effective_days: 7, widened: true })
+    // The existing wording is what fires: the agent is TOLD to say how far back it looked.
+    const { recency } = recencyWindowFields(result.article.recency)
+    expect(recency.note).toContain('the search widened to')
+    expect(recency.note).toContain('TELL THE OPERATOR THIS')
+    vi.unstubAllGlobals()
+  })
+
+  it('ENG-848 — without discloseLift the same lifted start reports as before (not widened)', async () => {
+    vi.stubGlobal('fetch', tavilyFetch())
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+
+    const result = await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'the latest on malaysia data-centre electricity tariffs, with the background',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+      recency: { requestedDays: 2, effectiveDays: 7, timezone: 'UTC', forcedNews: true, now: NOW },
+    })
+
+    expect(result.ok && result.article.recency.widened).toBe(false)
+    vi.unstubAllGlobals()
+  })
+
   it('R10 — the audit record lands in its OWN column, with scores and the provider order', async () => {
     vi.stubGlobal('fetch', tavilyFetch())
     vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
@@ -3060,6 +3137,48 @@ describe('ENG-335 — the recency window reaches the search and the row', () => 
     vi.unstubAllGlobals()
   })
 
+  it('ENG-848 — "latest" + nothing within 30 days → the absence path, and the agent is told to OFFER a wider look', async () => {
+    const starts: Array<string | undefined> = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body) as { start_date?: string }
+      starts.push(body.start_date)
+      return {
+        ok: true,
+        json: async () => ({
+          // Only an UNBOUNDED search finds anything (a July story): the capped ladder must not use it.
+          results: body.start_date
+            ? []
+            : [{ title: 'Tariff review', url: 'https://thestar.com.my/tariff', content: 'old', published_date: '2026-07-07T00:00:00.000Z', score: 0.9 }],
+        }),
+      }
+    }))
+    vi.mocked(callOpenRouter).mockResolvedValue('[]')
+    vi.mocked(verifySources).mockResolvedValue({ verified: [], rejected: [], outage: false })
+
+    const result = await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'latest news on malaysia data-centre electricity tariffs',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+      recency: { requestedDays: 2, effectiveDays: 2, timezone: 'UTC', forcedNews: true, ladderCeilingDays: 30, now: NOW },
+    })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('no_survivors')
+    // The disclosure reports the CAPPED value, never a year.
+    expect(result.error).toContain('going back 30 days (widened from the 2-day window you asked for)')
+    expect(result.error).toContain('I stopped there on purpose')
+    expect(result.error).toContain('whether they want you to look further back')
+    // Not the same-turn widen_search the server would clamp to a week.
+    expect(result.error).not.toContain('widen_search')
+    expect(result.error).toContain('2026-07-07') // still names the newest thing that exists
+    expect(starts.filter((s) => s !== undefined)).not.toContain('2025-08-18')
+    // ENG-861 — the same finding, structured, for the Studio route to tell a PERSON.
+    expect(result.cappedWindow).toEqual({ days: 30, newestSourceDate: '2026-07-07T00:00:00.000Z' })
+    vi.unstubAllGlobals()
+  })
+
   it("R5's terminal case — the refusal names how far back it looked and the newest thing found", async () => {
     // The window search is empty at every rung; the final unbounded probe finds one stale story.
     let call = 0
@@ -3101,6 +3220,8 @@ describe('ENG-335 — the recency window reaches the search and the row', () => 
     expect(result.error).toMatch(/no date limit at all|going back/)
     expect(result.error).toContain('2025-03-16')
     expect(call).toBeGreaterThan(1)
+    // ENG-861 — no ceiling was set, so the ladder was never capped: no "nothing in N days" finding.
+    expect(result.cappedWindow).toBeUndefined()
     vi.unstubAllGlobals()
   })
 })

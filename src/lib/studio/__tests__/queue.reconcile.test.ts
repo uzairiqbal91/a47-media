@@ -18,27 +18,55 @@ vi.mock('../higgsfield-client', async (importOriginal) => ({
   cancelGeneration: higgsfield.cancelGeneration,
 }))
 
-const storage = vi.hoisted(() => ({ saveRemoteOutput: vi.fn() }))
+const storage = vi.hoisted(() => ({ saveRemoteOutput: vi.fn(), saveJoinedExtension: vi.fn() }))
 vi.mock('../storage', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../storage')>()),
   saveRemoteOutput: storage.saveRemoteOutput,
+  saveJoinedExtension: storage.saveJoinedExtension,
 }))
 
-import { adoptCallback, hasActiveWork, reconcileRendering } from '../queue'
+import { adoptCallback, finishJob, hasActiveWork, reconcileRendering } from '../queue'
+import { ExtendJoinSkipped } from '../extend-join'
 
 type Row = Record<string, unknown> & { id: string; status: string }
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString()
 
 /** An in-memory table that honours the filters `reconcileRendering` and `transition` use. */
-function service(rows: Row[], opts: { assetInsertError?: string } = {}) {
+function service(
+  rows: Row[],
+  opts: { assetInsertError?: string; assetKinds?: Record<string, string>; assetPaths?: Record<string, string>; failInsertOnce?: boolean } = {},
+) {
   const assets: Record<string, unknown>[] = []
   function builder(table: string) {
     if (table === 'studio_assets') {
       return {
-        delete: () => ({ eq: async () => ({ error: null }) }),
+        // The kinds of a job's inputs (ENG-838).
+        select: () => ({
+          in: async (_column: string, ids: string[]) => ({
+            data: ids.filter((id) => opts.assetKinds?.[id]).map((id) => ({ id, kind: opts.assetKinds?.[id] })),
+            error: null,
+          }),
+          // The video an extension continues (ENG-844).
+          eq: (_column: string, id: string) => ({
+            maybeSingle: async () => ({
+              data: opts.assetPaths?.[id] ? { storage_path: opts.assetPaths[id], kind: opts.assetKinds?.[id] ?? 'video' } : null,
+              error: null,
+            }),
+          }),
+        }),
+        delete: () => ({
+          eq: async () => {
+            assets.length = 0
+            return { error: null }
+          },
+        }),
         insert: async (row: Record<string, unknown>) => {
           if (opts.assetInsertError) return { error: { message: opts.assetInsertError } }
+          if (opts.failInsertOnce) {
+            opts.failInsertOnce = false
+            return { error: { message: 'connection reset' } }
+          }
           assets.push(row)
           return { error: null }
         },
@@ -186,6 +214,29 @@ describe('reconcileRendering', () => {
     expect(rows[0]).toMatchObject({ status: 'rendering', cost_estimate_usd: 2.31 })
   })
 
+  it('keeps asking about a success that has no file yet, never failing a paid render (ENG-836)', async () => {
+    higgsfield.getGenerationStatus.mockResolvedValue({ status: 'completed', outputUrls: [], error: null, raw: {} })
+    const rows = [rendering('n', { higgsfield_request_id: 'r1', updated_at: minutesAgo(2) })]
+
+    const result = await reconcileRendering(service(rows))
+
+    expect(result.failed).toBe(0)
+    expect(rows[0]).toMatchObject({ status: 'rendering', cost_estimate_usd: 2.31 })
+    expect(storage.saveRemoteOutput).not.toHaveBeenCalled()
+  })
+
+  it('flags a finished job whose file never came after 45 minutes, without trying to cancel it (ENG-836)', async () => {
+    higgsfield.getGenerationStatus.mockResolvedValue({ status: 'completed', outputUrls: [], error: null, raw: {} })
+    const rows = [rendering('n', { higgsfield_request_id: 'r1', submitted_at: minutesAgo(50), updated_at: minutesAgo(2) })]
+
+    const result = await reconcileRendering(service(rows))
+
+    expect(higgsfield.cancelGeneration).not.toHaveBeenCalled()
+    expect(result.stranded).toBe(1)
+    expect(rows[0]).toMatchObject({ status: 'unconfirmed', cost_estimate_usd: 2.31 })
+    expect(rows[0].error_message).toMatch(/finished.*has not sent the file/)
+  })
+
   it('retries the copy when the file record cannot be written, instead of calling the job ready', async () => {
     higgsfield.getGenerationStatus.mockResolvedValue({ status: 'completed', outputUrls: ['https://cdn/v.mp4'], error: null, raw: {} })
     const rows = [rendering('c', { higgsfield_request_id: 'r1', updated_at: minutesAgo(2) })]
@@ -269,11 +320,216 @@ describe('adoptCallback', () => {
     expect(stored).toMatchObject({ status: 'rendering', higgsfield_request_id: 'r5' })
   })
 
+  it('never overwrites a request id the drain saved after the webhook read the row (ENG-836)', async () => {
+    const stored = rendering('d', { higgsfield_request_id: 'r-drain' })
+    const asReadByWebhook = { ...stored, higgsfield_request_id: null }
+    expect(await adoptCallback(service([stored]), asReadByWebhook as never, 'r-callback')).toBe(false)
+    expect(stored.higgsfield_request_id).toBe('r-drain')
+  })
+
   it('ignores a callback for a finished, failed or canceled job', async () => {
     for (const status of ['ready', 'failed', 'canceled', 'waiting']) {
       const row = rendering('f', { status })
       expect(await adoptCallback(service([row]), row as never, 'r1')).toBe(false)
       expect(row.status).toBe(status)
     }
+  })
+})
+
+describe('saving a Kling video reference (ENG-838)', () => {
+  beforeEach(() => {
+    storage.saveRemoteOutput.mockReset().mockResolvedValue({
+      storagePath: 'generated/andre/x/0.mp4',
+      thumbnailPath: null,
+      mimeType: 'video/mp4',
+      width: 1280,
+      height: 720,
+      durationSeconds: 5,
+      bytes: 1000,
+    })
+    higgsfield.getGenerationStatus.mockReset().mockResolvedValue({ status: 'completed', outputUrls: ['https://cdn/v.mp4'], error: null, raw: {} })
+  })
+
+  const CLIP = '11111111-0000-0000-0000-00000000c11b'
+  const PICTURE = '11111111-0000-0000-0000-0000000000f0'
+  const kling = (id: string, sound: string, inputs: unknown[]) =>
+    rendering(id, { higgsfield_request_id: `r-${id}`, updated_at: minutesAgo(5), model_id: 'kling-3.0', options: { sound, duration: 5 }, inputs })
+
+  it('saves it silent when Sound was off, and with the clip’s own sound when it was on', async () => {
+    const rows = [
+      kling('off', 'off', [{ assetId: CLIP, role: 'reference' }]),
+      kling('on', 'on', [{ assetId: CLIP, role: 'reference' }]),
+      // Kling without a clip honours Sound off itself: nothing to strip.
+      kling('pictures', 'off', [{ assetId: PICTURE, role: 'reference' }]),
+    ]
+
+    const result = await reconcileRendering(service(rows, { assetKinds: { [CLIP]: 'video', [PICTURE]: 'image' } }))
+
+    expect(result.saved).toBe(3)
+    const silentFor = (jobId: string) => storage.saveRemoteOutput.mock.calls.find((c) => (c[1] as { jobId: string }).jobId === jobId)?.[1] as { silent?: boolean }
+    expect(silentFor('off').silent).toBe(true)
+    expect(silentFor('on').silent).toBe(false)
+    expect(silentFor('pictures').silent).toBe(false)
+  })
+
+  it('never saves it with the sound turned off when stripping fails: it stays rendering for the next pass', async () => {
+    storage.saveRemoteOutput.mockRejectedValueOnce(new Error('ffmpeg failed'))
+    const row = kling('fails', 'off', [{ assetId: CLIP, role: 'reference' }])
+    const table = service([row], { assetKinds: { [CLIP]: 'video' } }) as unknown as { assets: unknown[] }
+
+    const result = await reconcileRendering(table as never)
+
+    expect(result.saved).toBe(0)
+    expect(row.status).toBe('rendering')
+    expect(table.assets).toEqual([])
+  })
+})
+
+describe('saving a Seedance extension (ENG-844)', () => {
+  const SOURCE = '11111111-0000-0000-0000-0000000e7e7d'
+  const PART = {
+    storagePath: 'generated/andre/ext/0.mp4',
+    thumbnailPath: 'generated/andre/ext/0.thumb.webp',
+    mimeType: 'video/mp4',
+    width: 864,
+    height: 480,
+    durationSeconds: 4,
+    bytes: 1000,
+  }
+  const JOINED = {
+    storagePath: 'generated/andre/ext/joined.mp4',
+    thumbnailPath: 'generated/andre/ext/joined.thumb.webp',
+    mimeType: 'video/mp4',
+    width: 864,
+    height: 480,
+    durationSeconds: 8,
+    bytes: 2000,
+  }
+  const completed = { status: 'completed', outputUrls: ['https://cdn/part.mp4'], error: null, raw: {} }
+  const extendJob = (extra: Partial<Row> = {}) =>
+    rendering('ext', {
+      higgsfield_request_id: 'r-ext',
+      updated_at: minutesAgo(5),
+      model_id: 'seedance-2.5',
+      endpoint: 'bytedance/seedance-2.5/video-extend',
+      options: { duration: 4, resolution: '480p' },
+      inputs: [{ assetId: SOURCE, role: 'extend' }],
+      ...extra,
+    })
+  const table = (rows: Row[], opts: Parameters<typeof service>[1] = {}) =>
+    service(rows, { assetPaths: { [SOURCE]: 'uploads/andre/source.mp4' }, assetKinds: { [SOURCE]: 'video' }, ...opts }) as unknown as {
+      assets: Record<string, unknown>[]
+    }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    storage.saveRemoteOutput.mockReset().mockResolvedValue(PART)
+    storage.saveJoinedExtension.mockReset().mockResolvedValue(JOINED)
+    higgsfield.getGenerationStatus.mockReset().mockResolvedValue(completed)
+  })
+
+  it('saves the joined video as the result and keeps the new part beside it, at the Extend price', async () => {
+    const row = extendJob()
+    const db = table([row])
+
+    const outcome = await finishJob(db as never, row as never, completed as never, 'webhook')
+
+    expect(outcome).toBe('saved')
+    expect(storage.saveJoinedExtension).toHaveBeenCalledWith(db, {
+      jobId: 'ext',
+      userId: 'andre',
+      sourceStoragePath: 'uploads/andre/source.mp4',
+      partStoragePath: PART.storagePath,
+      requestedSeconds: 4,
+    })
+    expect(db.assets.map((a) => a.storage_path)).toEqual([JOINED.storagePath, PART.storagePath])
+    expect(db.assets[0]).toMatchObject({ duration_seconds: 8, provider_url: null, source: 'generated' })
+    expect(db.assets[1]).toMatchObject({ duration_seconds: 4, provider_url: 'https://cdn/part.mp4' })
+    expect(row).toMatchObject({ status: 'ready', error_message: null, completed_via: 'webhook', cost_estimate_usd: 2.31 })
+  })
+
+  it('keeps the new part as the result and says why when the join fails, never losing the paid render', async () => {
+    storage.saveJoinedExtension.mockRejectedValue(Object.assign(new Error('Command failed: ffmpeg'), { killed: true, signal: 'SIGTERM' }))
+    const row = extendJob()
+    const db = table([row])
+
+    const result = await reconcileRendering(db as never)
+
+    expect(result.saved).toBe(1)
+    expect(db.assets.map((a) => a.storage_path)).toEqual([PART.storagePath])
+    expect(row).toMatchObject({ status: 'ready', cost_estimate_usd: 2.31 })
+    expect(row.error_message).toMatch(/could not join .*joining took too long.*new part only/)
+  })
+
+  it('keeps the new part alone when the original video is gone', async () => {
+    const row = extendJob()
+    const db = table([row], { assetPaths: {} })
+
+    await finishJob(db as never, row as never, completed as never, 'poll')
+
+    expect(storage.saveJoinedExtension).not.toHaveBeenCalled()
+    expect(db.assets.map((a) => a.storage_path)).toEqual([PART.storagePath])
+    expect(row.status).toBe('ready')
+    expect(row.error_message).toMatch(/the original video is no longer in Studio/)
+  })
+
+  it('records the plan’s own reason when it declines to join', async () => {
+    storage.saveJoinedExtension.mockRejectedValue(new ExtendJoinSkipped('Seedance already sent back the original with the new part'))
+    const row = extendJob()
+    const db = table([row])
+
+    await finishJob(db as never, row as never, completed as never, 'webhook')
+
+    expect(row.status).toBe('ready')
+    expect(row.error_message).toMatch(/already sent back the original/)
+  })
+
+  it('joins once when the webhook and the poll both finish the job', async () => {
+    const row = extendJob()
+    const db = table([row])
+    const asRead = { ...row }
+
+    const [first, second] = await Promise.all([
+      finishJob(db as never, asRead as never, completed as never, 'webhook'),
+      finishJob(db as never, asRead as never, completed as never, 'poll'),
+    ])
+
+    expect([first, second].sort()).toEqual(['saved', 'skipped'])
+    expect(storage.saveRemoteOutput).toHaveBeenCalledTimes(1)
+    expect(storage.saveJoinedExtension).toHaveBeenCalledTimes(1)
+    expect(db.assets).toHaveLength(2)
+    // A late callback for a ready job changes nothing.
+    expect(await finishJob(db as never, asRead as never, completed as never, 'webhook')).toBe('skipped')
+    expect(storage.saveJoinedExtension).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries a copy whose record failed from a clean slate, joining again onto the same file', async () => {
+    const row = extendJob()
+    const db = table([row], { failInsertOnce: true })
+
+    expect(await finishJob(db as never, row as never, completed as never, 'poll')).toBe('skipped')
+    expect(row.status).toBe('rendering')
+
+    expect(await finishJob(db as never, row as never, completed as never, 'poll')).toBe('saved')
+    expect(db.assets.map((a) => a.storage_path)).toEqual([JOINED.storagePath, PART.storagePath])
+  })
+
+  it('never joins a job that is not an extension', async () => {
+    const row = rendering('plain', { higgsfield_request_id: 'r1', model_id: 'seedance-2.5', options: { duration: 5 }, inputs: [] })
+    const db = table([row])
+
+    await finishJob(db as never, row as never, completed as never, 'webhook')
+
+    expect(storage.saveJoinedExtension).not.toHaveBeenCalled()
+    expect(db.assets).toHaveLength(1)
+  })
+
+  it('clears an escalation message when a late file finally arrives', async () => {
+    const row = extendJob({ status: 'unconfirmed', error_message: 'Higgsfield says this job finished…' })
+    const db = table([row])
+
+    await finishJob(db as never, row as never, completed as never, 'poll')
+
+    expect(row).toMatchObject({ status: 'ready', error_message: null })
   })
 })

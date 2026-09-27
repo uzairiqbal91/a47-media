@@ -52,6 +52,13 @@ describe('parseAudioStudioMode', () => {
   it('preserves an explicit Voiceover link', () => {
     expect(parseAudioStudioMode('voiceover', true)).toBe('voiceover')
   })
+
+  it('opens Music only for enabled users without changing the default', () => {
+    expect(parseAudioStudioMode(null, true, true)).toBe('sound-scene')
+    expect(parseAudioStudioMode('music', true, true)).toBe('music')
+    expect(parseAudioStudioMode('music', true, false)).toBe('sound-scene')
+    expect(parseAudioStudioMode('music', false, true)).toBe('music')
+  })
 })
 
 it('never serializes storage coordinates or workflow ids', () => {

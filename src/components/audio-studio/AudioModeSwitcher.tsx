@@ -1,6 +1,6 @@
 'use client'
 
-import { AudioLines, ChevronDown, Mic } from 'lucide-react'
+import { AudioLines, ChevronDown, Mic, Music2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import type { AudioStudioMode } from '@/lib/ai/audio-scene-model'
@@ -8,14 +8,16 @@ import type { AudioStudioMode } from '@/lib/ai/audio-scene-model'
 interface AudioModeSwitcherProps {
   mode: AudioStudioMode
   onChange(mode: AudioStudioMode): void
+  availableModes?: readonly AudioStudioMode[]
 }
 
 const modes = [
   { value: 'sound-scene', label: 'Sound Scene', icon: AudioLines },
   { value: 'voiceover', label: 'Voiceover', icon: Mic },
+  { value: 'music', label: 'Music', icon: Music2 },
 ] as const
 
-export function AudioModeSwitcher({ mode, onChange }: AudioModeSwitcherProps) {
+export function AudioModeSwitcher({ mode, onChange, availableModes = ['sound-scene', 'voiceover'] }: AudioModeSwitcherProps) {
   const selected = modes.find(item => item.value === mode)!
   const Icon = selected.icon
   return (
@@ -30,9 +32,9 @@ export function AudioModeSwitcher({ mode, onChange }: AudioModeSwitcherProps) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-[var(--radix-dropdown-menu-trigger-width)] rounded-xl border-border bg-white p-1 text-foreground">
         <DropdownMenuRadioGroup value={mode} onValueChange={value => {
-          if (value === 'sound-scene' || value === 'voiceover') onChange(value)
+          if (availableModes.includes(value as AudioStudioMode)) onChange(value as AudioStudioMode)
         }}>
-          {modes.map(({ value, label, icon: ItemIcon }) => (
+          {modes.filter(item => availableModes.includes(item.value)).map(({ value, label, icon: ItemIcon }) => (
             <DropdownMenuRadioItem key={value} value={value} className="min-h-11 gap-3 rounded-lg">
               <ItemIcon className="h-4 w-4" aria-hidden="true" />{label}
             </DropdownMenuRadioItem>

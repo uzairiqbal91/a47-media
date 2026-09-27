@@ -22,6 +22,8 @@ import { assertUrlSafeToFetch } from '@/lib/net/safe-fetch'
  * and half of what Studio saves is a picture, so this enforces the byte cap on the header AND on
  * the running count (a chunked response carries no Content-Length).
  */
+class FileTooLarge extends Error {}
+
 async function fetchBounded(url: string, maxBytes: number, timeoutMs: number): Promise<{ bytes: Buffer; contentType: string }> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -29,7 +31,7 @@ async function fetchBounded(url: string, maxBytes: number, timeoutMs: number): P
     const res = await fetch(url, { signal: controller.signal, redirect: 'follow' })
     if (!res.ok) throw new Error(`the file host answered ${res.status}`)
     const declared = Number(res.headers.get('content-length') ?? '0')
-    if (declared > maxBytes) throw new Error(`the file is ${Math.round(declared / 1048576)} MB, over the ${Math.round(maxBytes / 1048576)} MB limit`)
+    if (declared > maxBytes) throw new FileTooLarge(`the file is ${Math.round(declared / 1048576)} MB, over the ${Math.round(maxBytes / 1048576)} MB limit`)
     if (!res.body) throw new Error('the file host sent no body')
     const chunks: Uint8Array[] = []
     let received = 0
@@ -40,29 +42,31 @@ async function fetchBounded(url: string, maxBytes: number, timeoutMs: number): P
       received += value.byteLength
       if (received > maxBytes) {
         await reader.cancel().catch(() => undefined)
-        throw new Error(`the file is over the ${Math.round(maxBytes / 1048576)} MB limit`)
+        throw new FileTooLarge(`the file is over the ${Math.round(maxBytes / 1048576)} MB limit`)
       }
       chunks.push(value)
     }
     return { bytes: Buffer.concat(chunks), contentType: res.headers.get('content-type') ?? '' }
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') throw new Error('Could not fetch the finished file: the download timed out')
-    throw new Error(`Could not fetch the finished file: ${err instanceof Error ? err.message : String(err)}`)
+    const message = `Could not fetch the finished file: ${err instanceof Error ? err.message : String(err)}`
+    throw err instanceof FileTooLarge ? new FileTooLarge(message) : new Error(message)
   } finally {
     clearTimeout(timer)
   }
 }
 import { HEAD_BYTES, totalBytesFromContentRange } from '@/lib/agent/chat-video-upload'
-import { extractClipFrame, ffmpegBinaryPath, probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
+import { extractClipFrame, ffmpegBinaryPath, hdrSource, probeMedia, toneMapSteps, withToneMapFallback, type HdrSource } from '@/lib/clip-reel/compose-seventy-thirty'
 import { sniffAudio, sniffVideo } from '@/lib/agent/chat-attachments'
-import { CLIP_MAX_BYTES, CLIP_MAX_SECONDS, CLIP_MIN_SECONDS, ClipRefused, type ClipKind } from './clips'
+import { CLIP_MAX_BYTES, CLIP_MAX_SECONDS, CLIP_MIN_SECONDS, ClipRefused, PICTURE_MAX_BYTES, type ClipKind } from './clips'
+import { buildJoinArgs, ExtendJoinSkipped, joinedVideoBase, planExtendJoin } from './extend-join'
 import type { StudioKind } from './types'
 
 export const STUDIO_BUCKET = 'studio'
 /** Signed links last a week; the gallery re-signs on every load anyway. */
 export const SIGNED_URL_SECONDS = 7 * 24 * 60 * 60
 const MAX_OUTPUT_BYTES = 200 * 1024 * 1024
-const MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+const MAX_UPLOAD_BYTES = PICTURE_MAX_BYTES
 const THUMBNAIL_EDGE = 640
 
 type Service = SupabaseClient<Database>
@@ -121,17 +125,33 @@ async function imageThumbnail(bytes: Buffer): Promise<Buffer> {
 /** Copy one Higgsfield output into the bucket, with a thumbnail and measured facts. */
 export async function saveRemoteOutput(
   client: Service,
-  args: { url: string; jobId: string; userId: string; kind: StudioKind; index: number },
+  args: {
+    url: string
+    jobId: string
+    userId: string
+    kind: StudioKind
+    index: number
+    /** Save the video without its sound track (Kling video reference with Sound off, ENG-838). */
+    silent?: boolean
+  },
 ): Promise<SavedFile> {
   await assertUrlSafeToFetch(args.url)
   const workDir = await mkdtemp(join(tmpdir(), `studio-${args.jobId.slice(0, 8)}-`))
   try {
-    const dest = join(workDir, 'output.bin')
+    let dest = join(workDir, 'output.bin')
     const downloaded = await fetchBounded(args.url, MAX_OUTPUT_BYTES, 180_000)
     await writeFile(dest, downloaded.bytes)
 
-    const bytes = downloaded.bytes
-    const mimeType = guessMime(args.url, downloaded.contentType, args.kind)
+    let bytes = downloaded.bytes
+    let mimeType = guessMime(args.url, downloaded.contentType, args.kind)
+    if (args.silent && args.kind === 'video' && (await probeMedia(dest)).hasAudio) {
+      // A failure throws: the copy is retried rather than saved with the sound the person turned off.
+      const silentPath = join(workDir, 'silent.mp4')
+      await stripAudioTrack(dest, silentPath)
+      bytes = await readFile(silentPath)
+      dest = silentPath
+      mimeType = 'video/mp4'
+    }
     const ext = EXT_BY_MIME[mimeType] ?? (args.kind === 'video' ? 'mp4' : 'png')
     const base = `generated/${args.userId}/${args.jobId}/${args.index}`
     const storagePath = `${base}.${ext}`
@@ -183,21 +203,23 @@ export async function saveRemoteOutput(
 /** A reference picture someone uploaded from the composer. Validated by sniffing the bytes, not the name. */
 export async function saveUploadedReference(
   client: Service,
-  args: { userId: string; bytes: Buffer },
+  args: { userId: string; bytes: Buffer; id?: string },
 ): Promise<SavedFile> {
   if (args.bytes.byteLength > MAX_UPLOAD_BYTES) {
-    throw new Error('That picture is over 25 MB. Please use a smaller file.')
+    throw new ClipRefused('That picture is over 25 MB. Please use a smaller file.', 413)
   }
-  const meta = await sharp(args.bytes).metadata()
-  const mimeType = meta.format === 'jpeg' ? 'image/jpeg' : meta.format === 'png' ? 'image/png' : meta.format === 'webp' ? 'image/webp' : null
-  if (!mimeType) throw new Error('Please upload a JPEG, PNG or WebP picture.')
-  const id = crypto.randomUUID()
+  // Every writer (the form, a big upload, a link's picture) keeps a picture the models can take.
+  const bytes = await withinReferenceBounds(args.bytes)
+  const meta = await pictureMetadata(bytes)
+  const mimeType = meta?.format === 'jpeg' ? 'image/jpeg' : meta?.format === 'png' ? 'image/png' : meta?.format === 'webp' ? 'image/webp' : null
+  if (!meta || !mimeType) throw new ClipRefused(NOT_A_PICTURE)
+  const id = args.id ?? crypto.randomUUID()
   const base = `uploads/${args.userId}/${id}`
   const storagePath = `${base}.${EXT_BY_MIME[mimeType]}`
-  await uploadBytes(client, storagePath, args.bytes, mimeType)
+  await uploadBytes(client, storagePath, bytes, mimeType)
   let thumbnailPath: string | null = null
   try {
-    const thumb = await imageThumbnail(args.bytes)
+    const thumb = await imageThumbnail(bytes)
     thumbnailPath = `${base}.thumb.webp`
     await uploadBytes(client, thumbnailPath, thumb, 'image/webp')
   } catch {
@@ -210,7 +232,7 @@ export async function saveUploadedReference(
     width: meta.width ?? null,
     height: meta.height ?? null,
     durationSeconds: null,
-    bytes: args.bytes.byteLength,
+    bytes: bytes.byteLength,
   }
 }
 
@@ -224,6 +246,105 @@ const CLIP_FORMATS = 'MP4, MOV, WebM, MP3, WAV or M4A'
 const CLIP_HEAD_TIMEOUT_MS = 20_000
 const CLIP_DOWNLOAD_TIMEOUT_MS = 60_000
 const CLIP_CONVERT_TIMEOUT_MS = 100_000
+/** A stream copy of a result of 15 s or less takes a second or two; kept well inside the route's 300 s. */
+const STRIP_AUDIO_TIMEOUT_MS = 45_000
+
+/**
+ * Copy a video without its sound track: the picture is copied as it is, not re-encoded (ENG-838).
+ * Kling's video reference keeps the reference clip's own sound; this is how Sound off is honoured.
+ */
+export async function stripAudioTrack(input: string, output: string): Promise<void> {
+  const binary = ffmpegBinaryPath()
+  if (!binary) throw new Error('ffmpeg binary is unavailable')
+  // Fast start, like every other MP4 Studio writes: players need the index before the first frame.
+  await execFileAsync(binary, ['-hide_banner', '-nostdin', '-y', '-i', input, '-map', '0:v', '-c', 'copy', '-an', '-movflags', '+faststart', '-f', 'mp4', output], {
+    timeout: STRIP_AUDIO_TIMEOUT_MS,
+    maxBuffer: 4 * 1024 * 1024,
+  })
+}
+
+/**
+ * Re-encoding up to 30 s of original plus the new part at 1080p takes well under a minute; the cap
+ * keeps a slow one inside the finalize route's 300 s, so it falls back to the new part rather than
+ * being killed with the job stuck in `saving`.
+ */
+const JOIN_TIMEOUT_MS = 120_000
+/** The joined file's measured length may differ from the two sides' sum by a frame or two of rounding. */
+const JOIN_LENGTH_SLACK_SECONDS = 1
+
+/**
+ * ENG-844 — join a Seedance extension's original and its new part into one video, saved as
+ * `generated/{userId}/{jobId}/joined.mp4` with a thumbnail. Both sides are read from the bucket (the
+ * new part was just saved there). Throws `ExtendJoinSkipped` when the plan declines to join, and any
+ * other error when the join fails; the caller keeps the new part as the result either way. The
+ * facts returned are measured from the joined file, which must run as long as both sides together.
+ */
+export async function saveJoinedExtension(
+  client: Service,
+  args: { jobId: string; userId: string; sourceStoragePath: string; partStoragePath: string; requestedSeconds: number | null },
+): Promise<SavedFile> {
+  const binary = ffmpegBinaryPath()
+  if (!binary) throw new Error('ffmpeg binary is unavailable')
+  const workDir = await mkdtemp(join(tmpdir(), `studio-join-${args.jobId.slice(0, 8)}-`))
+  try {
+    const sourcePath = join(workDir, 'source.mp4')
+    const partPath = join(workDir, 'part.mp4')
+    const outPath = join(workDir, 'joined.mp4')
+    const [sourceBytes, partBytes] = await Promise.all([
+      readStoredBytes(client, args.sourceStoragePath),
+      readStoredBytes(client, args.partStoragePath),
+    ])
+    await Promise.all([writeFile(sourcePath, sourceBytes), writeFile(partPath, partBytes)])
+    const [source, part] = await Promise.all([probeMedia(sourcePath), probeMedia(partPath)])
+    const plan = planExtendJoin(source, part, args.requestedSeconds)
+    if (!plan.join) throw new ExtendJoinSkipped(plan.reason)
+
+    await withToneMapFallback(
+      hdrSource(source),
+      (toneMap) =>
+        execFileAsync(binary, buildJoinArgs(plan, { sourcePath, partPath, outPath }, toneMap), {
+          timeout: JOIN_TIMEOUT_MS,
+          maxBuffer: 8 * 1024 * 1024,
+        }),
+      'studio-join',
+    )
+
+    const joined = await probeMedia(outPath)
+    const expected = plan.sourceSeconds + plan.partSeconds
+    if (!joined.videoCodec || joined.durationSeconds === null || Math.abs(joined.durationSeconds - expected) > JOIN_LENGTH_SLACK_SECONDS) {
+      throw new Error(`the joined video runs ${joined.durationSeconds ?? '?'} s, not ${expected.toFixed(1)} s`)
+    }
+    const bytes = await readFile(outPath)
+    if (bytes.byteLength > MAX_OUTPUT_BYTES) throw new Error(`the joined video is ${Math.round(bytes.byteLength / MB)} MB`)
+
+    const base = joinedVideoBase(args.userId, args.jobId)
+    const storagePath = `${base}.mp4`
+    await uploadBytes(client, storagePath, bytes, 'video/mp4')
+    let thumbnailPath: string | null = null
+    try {
+      const frame = await extractClipFrame(outPath, join(workDir, 'frame.png'), Math.min(1, plan.sourceSeconds / 2))
+      if (frame) {
+        thumbnailPath = `${base}.thumb.webp`
+        await uploadBytes(client, thumbnailPath, await imageThumbnail(frame), 'image/webp')
+      }
+    } catch (err) {
+      console.warn('[studio] joined video thumbnail skipped:', err instanceof Error ? err.message : err)
+      thumbnailPath = null
+    }
+    return {
+      storagePath,
+      thumbnailPath,
+      mimeType: 'video/mp4',
+      width: joined.width,
+      height: joined.height,
+      durationSeconds: joined.durationSeconds,
+      bytes: bytes.byteLength,
+    }
+  } finally {
+    await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
 /** The demuxer ffmpeg must use, from the sniffed container, so the sniff decides which parser runs. */
 const DEMUXER: Record<string, string> = { mp4: 'mov', webm: 'matroska', wav: 'wav', mp3: 'mp3' }
 
@@ -236,6 +357,15 @@ export function sniffClip(head: Buffer): 'mp4' | 'webm' | 'wav' | 'mp3' | null {
   if (video) return video.ext
   const audio = sniffAudio(head)
   return audio === 'audio/wav' ? 'wav' : audio === 'audio/mpeg' ? 'mp3' : null
+}
+
+/**
+ * Upright (ffmpeg applies a phone's rotation), at most 1280 px a side, even dimensions; an HDR clip is
+ * then tone-mapped to ordinary (BT.709) video (ENG-838; the steps are shared, ENG-839).
+ */
+export function clipVideoFilter(hdr: HdrSource | null): string {
+  const scale = "scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2"
+  return [scale, ...toneMapSteps(hdr)].join(',')
 }
 
 /**
@@ -262,22 +392,25 @@ export async function convertClip(
   const binary = ffmpegBinaryPath()
   if (!binary) throw new Error('ffmpeg binary is unavailable')
   const out = join(workDir, kind === 'video' ? 'clip.mp4' : 'clip.wav')
-  const encode =
+  const hdr = kind === 'video' ? hdrSource(probed) : null
+  const encode = (toneMap: HdrSource | null) =>
     kind === 'video'
       ? [
-          '-map', '0:v:0', '-map', '0:a:0?',
-          // Upright (ffmpeg applies a phone's rotation), at most 1280 px a side, even dimensions.
-          '-vf', "scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+          // `V`, not `v`: a cover picture is never the video the probe read.
+          '-map', '0:V:0', '-map', '0:a:0?',
+          '-vf', clipVideoFilter(toneMap),
           '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
           '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart',
         ]
       : ['-map', '0:a:0', '-vn', '-ac', '2', '-ar', '44100', '-c:a', 'pcm_s16le']
   // A second past the limit, so a clip with no stated length that runs long is caught, not cut.
   const input = ['-protocol_whitelist', 'file', ...(DEMUXER[opts.container] ? ['-f', DEMUXER[opts.container]] : []), '-i', source]
-  await execFileAsync(binary, ['-hide_banner', '-nostdin', '-y', ...input, '-t', String(CLIP_MAX_SECONDS + 1), ...encode, out], {
-    timeout: CLIP_CONVERT_TIMEOUT_MS,
-    maxBuffer: 8 * 1024 * 1024,
-  })
+  const run = (toneMap: HdrSource | null) =>
+    execFileAsync(binary, ['-hide_banner', '-nostdin', '-y', ...input, '-t', String(CLIP_MAX_SECONDS + 1), ...encode(toneMap), out], {
+      timeout: CLIP_CONVERT_TIMEOUT_MS,
+      maxBuffer: 8 * 1024 * 1024,
+    })
+  await withToneMapFallback(hdr, run, 'studio')
   const converted = await probeMedia(out)
   if (converted.durationSeconds === null || (kind === 'video' && !converted.videoCodec)) {
     throw new Error('the converted clip could not be read back')
@@ -389,6 +522,82 @@ export async function saveUploadedClip(
     throw err
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+const NOT_A_PICTURE = 'Please upload a JPEG, PNG or WebP picture.'
+
+/** A picture's header, or null when the bytes are no picture sharp can read: the person's file, not our failure. */
+async function pictureMetadata(bytes: Buffer): Promise<sharp.Metadata | null> {
+  try {
+    return await sharp(bytes).metadata()
+  } catch (err) {
+    if (err instanceof Error && /unsupported image format|Input buffer/i.test(err.message)) return null
+    if (err instanceof Error && /pixel limit/i.test(err.message)) throw new ClipRefused('That picture has too many pixels to read. Export it smaller.', 413)
+    throw err
+  }
+}
+
+/** A stored reference picture stays within what every model and Enhance's vision read accept (ENG-838). */
+export const REFERENCE_MAX_EDGE = 4096
+export const REFERENCE_MAX_BYTES = 4 * 1024 * 1024
+const SHRINK_STEPS = [
+  { edge: REFERENCE_MAX_EDGE, quality: 88 },
+  { edge: 3072, quality: 82 },
+  { edge: 2048, quality: 80 },
+  { edge: 1536, quality: 75 },
+]
+
+/**
+ * A big picture, upright and at most 4096 px on its long edge, re-encoded until it is 4 MB or less:
+ * JPEG, or WebP when it has transparency. Before ENG-838 every picture was under the 4.5 MB request
+ * cap; a 12 MB camera original would now reach Enhance and the models as it is.
+ */
+export async function shrinkReferencePicture(bytes: Buffer): Promise<Buffer> {
+  const meta = await pictureMetadata(bytes)
+  if (!meta || !['jpeg', 'png', 'webp'].includes(meta.format ?? '')) throw new ClipRefused(NOT_A_PICTURE)
+  let out = bytes
+  for (const step of SHRINK_STEPS) {
+    // A truncated camera file still decodes what it has, as the form route always kept it.
+    const resized = sharp(bytes, { failOn: 'none' }).rotate().resize({ width: step.edge, height: step.edge, fit: 'inside', withoutEnlargement: true })
+    const encoded = meta.hasAlpha ? resized.webp({ quality: step.quality, alphaQuality: step.quality }) : resized.jpeg({ quality: step.quality, mozjpeg: true })
+    out = await encoded.toBuffer()
+    if (out.byteLength <= REFERENCE_MAX_BYTES) return out
+  }
+  console.warn('[studio] a reference picture is still over 4 MB after shrinking', { bytes: out.byteLength })
+  return out
+}
+
+/** Shrunk only when it has to be: a small logo keeps its own file (and its PNG) untouched. */
+async function withinReferenceBounds(bytes: Buffer): Promise<Buffer> {
+  if (bytes.byteLength > REFERENCE_MAX_BYTES) return shrinkReferencePicture(bytes)
+  const meta = await pictureMetadata(bytes)
+  if (meta && Math.max(meta.width ?? 0, meta.height ?? 0) > REFERENCE_MAX_EDGE) return shrinkReferencePicture(bytes)
+  return bytes
+}
+
+/**
+ * A picture over 4 MB the browser sent straight to storage (ENG-838): read back and kept as an
+ * uploaded picture (shrunk for the models) under the upload's own id, so a repeated finalize saves
+ * the same file. A refused picture's upload is removed at once; a failure of ours keeps it for a retry.
+ */
+export async function saveIncomingReference(
+  client: Service,
+  args: { userId: string; incomingPath: string; id: string },
+): Promise<SavedFile & { kind: 'image' }> {
+  const { data: signed, error: signError } = await client.storage.from(STUDIO_BUCKET).createSignedUrl(args.incomingPath, 300)
+  if (!signed?.signedUrl) {
+    if (!signError || /not.?found/i.test(signError.message)) throw new ClipRefused('That upload didn’t finish. Add the picture again.')
+    throw new Error(`could not open the incoming picture: ${signError.message}`)
+  }
+  try {
+    const { bytes } = await fetchBounded(signed.signedUrl, MAX_UPLOAD_BYTES, CLIP_DOWNLOAD_TIMEOUT_MS).catch((err: unknown) => {
+      throw err instanceof FileTooLarge ? new ClipRefused('That picture is over 25 MB. Please use a smaller file.', 413) : err
+    })
+    return { kind: 'image', ...(await saveUploadedReference(client, { userId: args.userId, bytes, id: args.id })) }
+  } catch (err) {
+    if (err instanceof ClipRefused) await removeIncomingClip(client, args.incomingPath)
+    throw err
   }
 }
 

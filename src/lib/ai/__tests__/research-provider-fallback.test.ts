@@ -465,6 +465,57 @@ describe('the date bound and the widening ladder (ENG-335 U3 / R5, R6)', () => {
   })
 })
 
+describe('ENG-848 — an operator window caps the engine\'s own ladder at 30 days', () => {
+  it('"latest" (2 days) + nothing anywhere: the ladder climbs 2 → 7 → 30 and STOPS — never a year', async () => {
+    const tavily = vi.fn().mockResolvedValue(emptyWindow())
+
+    const result = await findVerifiedResearchSources(
+      'q', 't', createByteBudget(), 'current_news', window48h({ ladderCeilingDays: 30 }), DEADLINE, FILL_TARGET,
+      { tavily, grok: vi.fn().mockResolvedValue(null), verify: vi.fn(), judgeRelevance },
+    )
+
+    const starts = tavily.mock.calls.map((call) => call[2].startDate)
+    // The three ladder rungs, then ONLY the budget-free newest-date probe (unbounded, never verified).
+    expect(starts).toEqual(['2026-08-16', '2026-08-11', '2026-07-19', null])
+    expect(starts).not.toContain('2025-08-18') // the 365-day rung the staging run climbed to
+    expect(result.window).toMatchObject({
+      requestedDays: 2, effectiveDays: 30, widened: true, ladderExhausted: true, ladderCapped: true,
+    })
+    expect(result.verified).toHaveLength(0)
+  })
+
+  it('a source at 365 days is never reached — the staging case (task 460dade2)', async () => {
+    const yearOld = candidate('tavily', '2026-07-07T00:00:00.000Z')
+    const tavily = vi.fn()
+      .mockResolvedValueOnce(emptyWindow()) // 2 days
+      .mockResolvedValueOnce(emptyWindow()) // 7 days
+      .mockResolvedValueOnce(emptyWindow()) // 30 days
+      .mockResolvedValue(found([yearOld])) // anything wider — must not be verified
+    const verify = vi.fn().mockResolvedValue({ verified: [survivor(yearOld)], rejected: [], outage: false })
+
+    const result = await findVerifiedResearchSources(
+      'q', 't', createByteBudget(), 'current_news', window48h({ ladderCeilingDays: 30 }), DEADLINE, FILL_TARGET,
+      { tavily, grok: vi.fn().mockResolvedValue(null), verify, judgeRelevance },
+    )
+
+    expect(verify).not.toHaveBeenCalled()
+    expect(result.verified).toHaveLength(0)
+    expect(result.window.effectiveDays).toBe(30)
+  })
+
+  it('with no ceiling the ladder is unchanged — it still climbs to the unbounded rung', async () => {
+    const tavily = vi.fn().mockResolvedValue(emptyWindow())
+
+    const result = await findVerifiedResearchSources(
+      'q', 't', createByteBudget(), 'current_news', window48h({ ladderCeilingDays: null }), DEADLINE, FILL_TARGET,
+      { tavily, grok: vi.fn().mockResolvedValue(null), verify: vi.fn(), judgeRelevance },
+    )
+
+    expect(result.window).toMatchObject({ effectiveDays: null, ladderExhausted: true })
+    expect(result.window.ladderCapped).toBeFalsy()
+  })
+})
+
 describe('the windowed fallback (ENG-335 U3 / R6, R9)', () => {
   it('carries the window into the Grok prompt as concrete dates', async () => {
     const grok = vi.fn().mockResolvedValue(null)

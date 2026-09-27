@@ -247,3 +247,126 @@ describe('resolveAiAsset — the content picture\'s time budget (ENG-722)', () =
     expect(options.timeoutMs).toBe(10_000)
   })
 })
+
+describe('resolveAiAsset — a failed picture records why (ENG-825)', () => {
+  const GENERIC = { ...BASE, protectedPersonNames: [], subjectKind: 'generic' as const }
+
+  it('tags every provider call the picture makes with the content-picture job', async () => {
+    await resolveAiAsset(GENERIC)
+    expect(mocks.generateGraphicImage.mock.calls[0][0]).toMatchObject({ usageTag: 'carousel.content-picture' })
+  })
+
+  it('a Seedream moderation refusal: the class on the record and in the reason codes; the slide still goes text-only as before', async () => {
+    mocks.generateGraphicImage.mockRejectedValue(Object.assign(
+      new Error('Seedream API error 400: {"error":{"code":"OutputImageSensitiveContentDetected"}}'),
+      { name: 'GraphicModerationError', model: 'seedream', fellBackFrom: [] },
+    ))
+    const result = await resolveAiAsset(GENERIC)
+    expect(result.resolvedImageUrl).toBeUndefined()
+    expect(result.asset).toMatchObject({
+      assetType: 'typographic_fallback',
+      reasonCode: 'ai_generation_failed',
+      reasonCodes: ['picture_failed_moderation'],
+      pictureFailure: { errorClass: 'moderation', provider: 'byteplus', model: 'seedream', httpStatus: 400 },
+    })
+    expect(result.asset.pictureFailure?.errorDetail).toContain('OutputImageSensitiveContentDetected')
+    // Recording only: exactly one call, no second model asked.
+    expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(1)
+  })
+
+  it('the ladder\'s clock running out on the single Seedream call is a timeout', async () => {
+    mocks.generateGraphicImage.mockRejectedValue(new Error('Selected image model seedream failed: seedream exceeded the image budget'))
+    const result = await resolveAiAsset(GENERIC)
+    expect(result.asset).toMatchObject({
+      reasonCode: 'ai_generation_failed',
+      reasonCodes: ['picture_failed_timeout'],
+      pictureFailure: { errorClass: 'timeout', model: 'seedream' },
+    })
+  })
+
+  it('a picture the provider returned but that cannot be decoded is an invalid response from that model', async () => {
+    mocks.generateGraphicImage.mockResolvedValue({
+      bytes: Buffer.from('not a picture'), contentType: 'image/png', model: 'seedream', referenceTrace: [], fellBackFrom: [],
+    })
+    const result = await resolveAiAsset(GENERIC)
+    expect(result.asset).toMatchObject({
+      reasonCode: 'ai_generation_failed',
+      reasonCodes: ['picture_failed_invalid_response'],
+      pictureFailure: { errorClass: 'invalid_response', model: 'seedream', provider: 'byteplus' },
+    })
+  })
+
+  it('a success carries no failure record', async () => {
+    const result = await resolveAiAsset(GENERIC)
+    expect(result.asset.assetType).toBe('ai_fallback')
+    expect(result.asset.pictureFailure).toBeUndefined()
+  })
+})
+
+describe('resolveAiAsset — a story picture on GPT Image 2.5 Flare (ENG-848)', () => {
+  const FLARE = { ...BASE, protectedPersonNames: [], subjectKind: 'generic' as const, model: 'gpt-image-2.5-flare' as const, resolution: '1K' as const }
+
+  it('hands the ladder the model, its 1K tier and the meter tag — and no second model', async () => {
+    mocks.generateGraphicImage.mockResolvedValue({
+      bytes: await painted(), contentType: 'image/png', model: 'gpt-image-2.5-flare', referenceTrace: [], fellBackFrom: [],
+    })
+    const result = await resolveAiAsset(FLARE)
+    const options = mocks.generateGraphicImage.mock.calls[0][0]
+    expect(options).toMatchObject({ model: 'gpt-image-2.5-flare', resolution: '1K', aspectRatio: '4:5', usageTag: 'carousel.content-picture' })
+    expect(options).not.toHaveProperty('fallbackModels')
+    expect(result.asset).toMatchObject({ assetType: 'ai_fallback', generationModel: 'gpt-image-2.5-flare' })
+  })
+
+  it('no resolution given: the ladder keeps its own default (the layered path is unchanged)', async () => {
+    await resolveAiAsset({ ...FLARE, resolution: undefined })
+    expect(mocks.generateGraphicImage.mock.calls[0][0]).not.toHaveProperty('resolution')
+  })
+
+  it('a moderation refusal is recorded against Flare on OpenRouter; the slide goes text-only, one call', async () => {
+    mocks.generateGraphicImage.mockRejectedValue(Object.assign(
+      new Error('Failed to generate image after 1 attempts. OpenRouter Image API error: 400 - {"error":{"message":"rejected by the safety system"}}'),
+      { name: 'GraphicModerationError', model: 'gpt-image-2.5-flare', fellBackFrom: [] },
+    ))
+    const result = await resolveAiAsset(FLARE)
+    expect(result.resolvedImageUrl).toBeUndefined()
+    expect(result.asset).toMatchObject({
+      assetType: 'typographic_fallback',
+      reasonCodes: ['picture_failed_moderation'],
+      pictureFailure: { errorClass: 'moderation', provider: 'openrouter', model: 'gpt-image-2.5-flare', httpStatus: 400 },
+    })
+    expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(1)
+  })
+
+  it('its clock running out is a timeout on Flare', async () => {
+    mocks.generateGraphicImage.mockRejectedValue(new Error(
+      'Selected image model gpt-image-2.5-flare failed: Failed to generate image after 1 attempts. The operation was aborted due to timeout',
+    ))
+    const result = await resolveAiAsset(FLARE)
+    expect(result.asset).toMatchObject({
+      reasonCodes: ['picture_failed_timeout'],
+      pictureFailure: { errorClass: 'timeout', provider: 'openrouter', model: 'gpt-image-2.5-flare' },
+    })
+  })
+})
+
+describe('resolveAiAsset — the picture reports how long its references took (ENG-808)', () => {
+  const GENERIC = { ...BASE, protectedPersonNames: [], subjectKind: 'generic' as const }
+
+  it('hands the ladder\'s referencesMs to the caller when it painted, and changes nothing about the picture', async () => {
+    mocks.generateGraphicImage.mockResolvedValue({
+      bytes: await painted(), contentType: 'image/png', model: 'seedream', referenceTrace: [], fellBackFrom: [],
+      timings: { referencesMs: 4_321, rungs: [{ model: 'seedream', ms: 50_000, outcome: 'painted' }] },
+    })
+    const seen: Array<number | null> = []
+    const result = await resolveAiAsset({ ...GENERIC, onReferencesMs: (ms) => seen.push(ms) })
+    expect(seen).toEqual([4_321])
+    expect(result.asset.assetType).toBe('ai_fallback')
+  })
+
+  it('reports nothing when the ladder threw', async () => {
+    mocks.generateGraphicImage.mockRejectedValue(new Error('Selected image model seedream failed: overloaded'))
+    const seen: Array<number | null> = []
+    await resolveAiAsset({ ...GENERIC, onReferencesMs: (ms) => seen.push(ms) })
+    expect(seen).toEqual([])
+  })
+})

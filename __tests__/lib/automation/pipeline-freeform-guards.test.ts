@@ -97,7 +97,13 @@ describe('generateContentForRun free-form guards (#369)', () => {
     // Every guard must be `m ? <modality check> : <the original spec_name/format expression>`.
     // ENG-708 — the Graphic flag keeps the same shape, and the carousel flag excludes it.
     expect(body).toMatch(/isGraphicFormat\s*=\s*m\s*\?[^\n]*format\.spec_name === GRAPHIC_SPEC_NAME/)
-    expect(body).toMatch(/isCarouselFormat\s*=\s*m\s*\?[^\n]*CAROUSEL_FORMATS\.includes\(format\.spec_name\)/)
+    // ENG-848 — the carousel flag is the shared `isCarouselRun` (also read by the angles and
+    // storyboard writers), which keeps the same `m ? … : <legacy spec expression>` shape.
+    expect(body).toMatch(/isCarouselFormat\s*=\s*isCarouselRun\(intent, format\.spec_name\)/)
+    const carouselRule = src.slice(src.indexOf('export function isCarouselRun'), src.indexOf('\n}\n', src.indexOf('export function isCarouselRun')))
+    expect(carouselRule).toMatch(/const m = intent\?\.modality/)
+    expect(carouselRule).toMatch(/isGraphic\s*=\s*m\s*\?[^\n]*specName === GRAPHIC_SPEC_NAME/)
+    expect(carouselRule).toMatch(/return m \?[^\n]*CAROUSEL_FORMATS\.includes\(specName\)/)
     expect(body).toMatch(/isAudioFormat\s*=\s*m\s*\?[^\n]*format\.format === 'audio'/)
     expect(body).toMatch(/isTextFormat\s*=\s*m\s*\?[^\n]*format\.format \|\| ''/)
   })

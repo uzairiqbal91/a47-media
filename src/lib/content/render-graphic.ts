@@ -9,6 +9,8 @@
  * `select_content_render_variant` auto-select are all reused untouched. What is new is the prompt
  * (brief-led, `graphic-paint-prompt.ts`), the word-check with its one redraw, and a paint plan that
  * splits the render window in two so the redraw has time (the carousel plans one paint per slide).
+ * ENG-848 (A8): the first attempt is two paints at once, and the first whose words pass ships
+ * (`raceFirstPassingPaint`); the redraw runs only when both mismatch.
  *
  * Three things a carousel does that this deliberately does NOT:
  *  - no content-picture stage (`assetResolution: 'stored_only'`): a diagram or a cover is composed
@@ -25,6 +27,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { MIN_LADDER_RUNG_MS } from '@/lib/ai/graphic-ladder-limits'
 import {
+  createReferencePrewarm,
   generateGraphicImage,
   GraphicModerationError,
   type GraphicImageResult,
@@ -77,6 +80,7 @@ import {
   type RenderAiReferenceCarouselResult,
 } from '@/lib/content/render-ai-reference-carousel'
 import { loadHtmlCarouselContext } from '@/lib/content/render-html-carousel'
+import { raceFirstPassingPaint } from '@/lib/content/race-first-passing-paint'
 import sharp from 'sharp'
 import { brandLogoOverlay } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
@@ -84,6 +88,15 @@ import type { LogoPlacement } from '@/lib/brand/logo-placement'
 
 /** How many paints a Graphic may spend: the first, and one redraw when the words came out wrong. */
 export const GRAPHIC_MAX_PAINT_ATTEMPTS = 2
+
+/**
+ * ENG-848 (A8) — the FIRST attempt paints this many candidates at once and keeps the first whose
+ * words pass. Prod (26 Sep): 4 of 7 Graphics failed the word check on their first paint and spent
+ * ~45 s on a redraw. Two independent paints of the same prompt make "both wrong" far rarer than
+ * "one wrong", and the winner is whichever passes first. Same model, same prompt, same budget,
+ * same word check; only the paint count doubles (cost approved, Andre 26 Sep).
+ */
+export const GRAPHIC_FIRST_PASS_CANDIDATES = 2
 
 /**
  * ENG-708 — the paint plan for one picture with a redraw in reserve.
@@ -235,28 +248,33 @@ export async function renderGraphicForRun(params: {
     }
 
     stage = 'paint'
-    const attempts: PaintAttempt[] = []
-    let misspelled: string[] = []
-    for (let attempt = 1; attempt <= GRAPHIC_MAX_PAINT_ATTEMPTS; attempt++) {
-      const elapsed = Date.now() - startedAt
-      const remaining = windowMs === undefined ? undefined : Math.max(0, windowMs - elapsed)
-      const budgetMs = attempt === 1
-        ? plan.firstBudgetMs
-        : Math.min(plan.firstBudgetMs, Math.max(0, (remaining ?? plan.firstBudgetMs) - WORD_CHECK_TIMEOUT_MS))
-      if (attempt > 1 && budgetMs < MIN_LADDER_RUNG_MS) break
+    // ENG-848 (A8) — the first pass's candidates (and a redraw) share their style references: one
+    // fetch, one description and one face scan, taken by every paint (`createReferencePrewarm`).
+    const referencePrewarm = createReferencePrewarm()
+    const styleUrls = manifest.entries.filter((entry) => entry.role === 'style').map((entry) => entry.url)
+    if (styleUrls.length > 0) referencePrewarm.warm(styleUrls, 'style', { describeStyle: true })
+    const paintOnce = async (paint: {
+      budgetMs: number
+      fallbackModels: GraphicModel[]
+      misspelled: string[]
+      abandoned?: () => boolean
+    }): Promise<PaintAttempt | null> => {
       const result = await generateGraphicImage({
-        prompt: (model) => promptFor(model, misspelled),
+        prompt: (model) => promptFor(model, paint.misspelled),
         model: requestedModel,
         aspectRatio,
         seedreamSize: seedreamSizeFor(canvas),
         referenceImageUrls: manifest.entries.map((entry) => entry.url),
         referenceLabels: manifest.entries.map((entry) => entry.role),
         describeStyleReferences: true,
-        budgetMs,
-        fallbackModels: attempt === 1 ? plan.fallbackModels : [],
+        referencePrewarm,
+        budgetMs: paint.budgetMs,
+        fallbackModels: paint.fallbackModels,
         quality: 'medium',
         resolution: '1K',
       })
+      // A sibling already passed: this picture will never ship, so spend no OCR or check on it.
+      if (paint.abandoned?.()) return null
       const normalized = await normalizePaintedSlide({
         bytes: result.bytes,
         ocr: ocr?.worker ?? null,
@@ -264,6 +282,7 @@ export async function renderGraphicForRun(params: {
         brandTokens,
         target: canvas,
       })
+      if (paint.abandoned?.()) return null
       const checkBudget = windowMs === undefined
         ? WORD_CHECK_TIMEOUT_MS
         : Math.max(0, windowMs - (Date.now() - startedAt))
@@ -273,15 +292,47 @@ export async function renderGraphicForRun(params: {
         wordless: brief.wordless,
         timeoutMs: Math.max(checkBudget, 0) >= WORD_CHECK_MIN_TIMEOUT_MS ? checkBudget : 0,
       })
-      attempts.push({ result, normalized, check })
-      if (check.status !== 'mismatch') break
-      misspelled = [...check.misspelled, ...check.missing, ...check.unexpectedText].slice(0, 12)
+      return { result, normalized, check }
+    }
+
+    // Attempt 1: the candidates at once, each on the full first-paint plan (fallback included).
+    const firstPass = await raceFirstPassingPaint({
+      candidates: GRAPHIC_FIRST_PASS_CANDIDATES,
+      paint: (_candidate, abandoned) => paintOnce({
+        budgetMs: plan.firstBudgetMs,
+        fallbackModels: plan.fallbackModels,
+        misspelled: [],
+        abandoned,
+      }),
+    })
+    const attempts: Array<PaintAttempt & { attemptNumber: number; candidate?: number }> = firstPass.settled
+      .flatMap((outcome) => (outcome.status === 'painted'
+        ? [{ ...outcome.attempt, attemptNumber: 1, candidate: outcome.candidate }]
+        : []))
+    const firstPassFailures = firstPass.settled.flatMap((outcome) => (outcome.status === 'failed'
+      ? [{ candidate: outcome.candidate, error: outcome.error instanceof Error ? outcome.error.message : String(outcome.error) }]
+      : []))
+    let final: PaintAttempt = firstPass.kept
+    // Attempt 2: the redraw, exactly as before — only when the kept first-pass picture mismatched
+    // (so every candidate did), told the kept picture's misspellings, with no fallback model.
+    if (firstPass.kept.check.status === 'mismatch' && GRAPHIC_MAX_PAINT_ATTEMPTS > 1) {
+      const kept = firstPass.kept.check
+      const misspelled = [...kept.misspelled, ...kept.missing, ...kept.unexpectedText].slice(0, 12)
+      const elapsed = Date.now() - startedAt
+      const remaining = windowMs === undefined ? undefined : Math.max(0, windowMs - elapsed)
+      const budgetMs = Math.min(plan.firstBudgetMs, Math.max(0, (remaining ?? plan.firstBudgetMs) - WORD_CHECK_TIMEOUT_MS))
+      if (budgetMs >= MIN_LADDER_RUNG_MS) {
+        const redraw = await paintOnce({ budgetMs, fallbackModels: [], misspelled })
+        if (redraw) {
+          attempts.push({ ...redraw, attemptNumber: 2 })
+          final = redraw
+        }
+      }
     }
 
     stage = 'upload'
-    // The last attempt is the one that ships: a redraw that still mismatches is flagged, not
-    // replaced by the first attempt (which mismatched too).
-    const final = attempts[attempts.length - 1]
+    // The redraw, when there was one, is what ships: a redraw that still mismatches is flagged, not
+    // replaced by the first attempt (which mismatched too). Otherwise the first pass's kept picture.
     // ENG-803 — the brand set where its logo goes: stamp the exact file there now, AFTER the word
     // check (the logo must not read as unexpected text) and on the kept canvas (it cannot be trimmed).
     const stamp = await stampGraphicLogo({
@@ -337,8 +388,11 @@ export async function renderGraphicForRun(params: {
       word_check: {
         expected_words: expectedWords,
         wordless: brief.wordless,
-        attempts: attempts.map((entry, index) => ({
-          attempt: index + 1,
+        attempts: attempts.map((entry) => ({
+          attempt: entry.attemptNumber,
+          // ENG-848 (A8) — which first-pass candidate this was, and whether it is the one that shipped.
+          ...(entry.candidate !== undefined ? { candidate: entry.candidate } : {}),
+          ...(entry.result === final.result ? { shipped: true } : {}),
           model: entry.result.model,
           verdict: entry.check.status,
           ...(entry.check.status === 'mismatch'
@@ -386,6 +440,11 @@ export async function renderGraphicForRun(params: {
         requested_model: requestedModel,
         provider_ladder: [requestedModel, ...plan.fallbackModels],
         paint_attempts: attempts.length,
+        // ENG-848 (A8) — the first pass painted this many at once. A candidate that failed on
+        // availability is named; one abandoned because a sibling passed is absent from
+        // `word_check.attempts` (it was never checked).
+        first_pass_candidates: GRAPHIC_FIRST_PASS_CANDIDATES,
+        ...(firstPassFailures.length > 0 ? { first_pass_failures: firstPassFailures } : {}),
         first_paint_budget_ms: plan.firstBudgetMs,
         provider_window_ms: windowMs ?? null,
         picture_brief: brief,

@@ -124,7 +124,7 @@ export function StudioShell({ viewerId, isAdmin }: { viewerId: string; isAdmin: 
         }
       })
       setView('create')
-      toast(onMotion ? 'Person set. Add the video of the movement if it isn’t there, then Generate.' : 'Start frame set. Describe the motion, then Generate.')
+      toast(onMotion ? 'Person set. Add the video of the movement if it isn’t there, then Generate.' : 'Start picture set. Describe the motion, then Generate.')
     },
     [featured, setView],
   )

@@ -2,7 +2,7 @@
  * Local Multi-Account Verification Test
  *
  * Tests the full multi-account code path end-to-end against local dev server:
- * 1. Submits 6 videos via POST /api/ai-videos (mock provider)
+ * 1. Submits 6 videos via POST /api/v1/ai-videos (mock provider)
  * 2. Polls until completed
  * 3. Checks DB: account_index should distribute across accounts
  *
@@ -85,7 +85,7 @@ async function login(): Promise<string> {
 }
 
 async function submitVideo(cookie: string, index: number): Promise<string[]> {
-  const res = await fetch(`${BASE_URL}/api/ai-videos`, {
+  const res = await fetch(`${BASE_URL}/api/v1/ai-videos`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -119,7 +119,7 @@ async function pollUntilDone(cookie: string, videoId: string): Promise<string> {
   for (let i = 0; i < MAX_POLL_ATTEMPTS; i++) {
     await new Promise(r => setTimeout(r, POLL_INTERVAL_MS))
 
-    const res = await fetch(`${BASE_URL}/api/ai-videos/${videoId}`, {
+    const res = await fetch(`${BASE_URL}/api/v1/ai-videos/${videoId}`, {
       headers: { 'Cookie': cookie },
     })
 

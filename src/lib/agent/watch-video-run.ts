@@ -101,14 +101,18 @@ export async function watchVideoTarget(
       // unknown that needs a person is the Apify charge, and only that.
       throw new WatchVideoError(acquired.code === 'indeterminate' ? 'vendor_error' : acquired.code, acquired.reason)
     }
-    const transport = decideVideoTransport(acquired.bytes, acquired.durationSeconds ?? null)
+    let transport = decideVideoTransport(acquired.bytes, acquired.durationSeconds ?? null)
     if (transport.kind === 'refuse') throw new WatchVideoError(transport.code, transport.message)
 
     let bytes: Buffer
+    // Node-only module (ffmpeg), reached by dynamic import so the workflow-safe registry's static
+    // graph never sees it — the same port shape `clip-reel-port.ts` uses. A small clip is checked
+    // for HDR, which decides its route too (ENG-839); the check fails open, so it can refuse nothing.
+    const { prepareVideoForAnalysis, isHdrVideo } = await import('./prepare-video')
+    if (transport.kind === 'inline' && (await isHdrVideo(acquired.path))) {
+      transport = decideVideoTransport(acquired.bytes, acquired.durationSeconds ?? null, true)
+    }
     if (transport.kind === 'shrink') {
-      // Node-only module (ffmpeg), reached by dynamic import so the workflow-safe registry's static
-      // graph never sees it — the same port shape `clip-reel-port.ts` uses.
-      const { prepareVideoForAnalysis } = await import('./prepare-video')
       bytes = (await prepareVideoForAnalysis(acquired.path)).bytes
     } else {
       bytes = await readFile(acquired.path)

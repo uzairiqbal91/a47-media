@@ -34,6 +34,12 @@ export function JobActions({
           <Download className="h-4 w-4" /> Download
         </a>
       ) : null}
+      {asset && job.extensionPart ? (
+        // An extension's result is the whole video; its new seconds alone stay one click away (ENG-844).
+        <a href={job.extensionPart.url} download className={cn(btn, 'justify-center')}>
+          <Download className="h-4 w-4" /> New part only
+        </a>
+      ) : null}
       {asset ? (
         <button
           type="button"

@@ -79,11 +79,34 @@ export interface FeedRenderStatus {
  * Six real images existed in that row. None of them were reachable. An image nobody can see is not
  * a rendered carousel, and counting it as one reproduced the exact silence this work removes.
  */
+/** ENG-848 — where a rendering variant records slides finished so far (see render-paint-progress). */
+export const PAINT_PROGRESS_KEY = 'paint_progress'
+
+export interface PaintProgress {
+  done: number
+  total: number
+}
+
+/** Reads the progress a rendering variant carries, or null when absent or malformed. */
+export function paintProgressFrom(value: unknown): PaintProgress | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const { done, total } = value as { done?: unknown; total?: unknown }
+  if (!Number.isInteger(done) || !Number.isInteger(total)) return null
+  if ((total as number) <= 0 || (done as number) < 0) return null
+  return { done: Math.min(done as number, total as number), total: total as number }
+}
+
 export interface FeedRenderVariantFacts {
   status: string
   imageCount: number
   /** Whether this variant's images are the ones the piece actually shows. */
   isSelected: boolean
+  /**
+   * ENG-848 — slides finished so far on a variant still rendering (`render_metadata.paint_progress`).
+   * `image_urls` is written only when the whole deck is done, so without this "Drawing n/m" read 0
+   * until the end.
+   */
+  paintedCount?: number
 }
 
 /**
@@ -146,7 +169,11 @@ export function deriveFeedRenderState(
   // while a render is working, and it is the honest number to show beside a failure too.
   const renderedSlides = Math.max(
     publishedImageCount,
-    variants.reduce((most, v) => Math.max(most, v.imageCount), 0),
+    variants.reduce((most, v) => Math.max(
+      most,
+      v.imageCount,
+      v.status === 'rendering' || v.status === 'queued' ? v.paintedCount ?? 0 : 0,
+    ), 0),
   )
   const base = { renderedSlides, expectedSlides }
 

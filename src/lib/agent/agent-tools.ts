@@ -44,7 +44,8 @@ import {
   DEFAULT_GRAPHIC_ASPECT_RATIO,
   DEFAULT_CAROUSEL_RENDER_METHOD,
   carouselRenderMethodForPhotoPolicy,
-  isCarouselPhotoPolicy,
+  resolveCarouselPhotoAsk,
+  type CarouselPhotoPolicy,
   type FormatIntent,
 } from '@/lib/content/format-intent'
 import { queueCarouselSeedreamImageEdit } from '@/lib/ai/seedream-image-edit-jobs'
@@ -64,7 +65,9 @@ import { researchTopicToArticle, extractUrls, canonicalizePastedUrl } from '@/li
 import {
   NEWS_DEFAULT_WINDOW_DAYS,
   WIDEN_TOKEN_DAYS,
+  asksForOlderCoverage,
   clampWindowDays,
+  operatorWindowLadderCeiling,
   detectRecency,
   effectiveResearchPosture,
   isWiderWindow,
@@ -79,8 +82,11 @@ import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
 import { lengthOverrideFields } from './length-override-notice'
+import { coverPictureFields } from './cover-picture-notice'
+import { articlePicturesRefusal } from '@/lib/content/article-pictures-state'
 import { recencyWindowFields, recordRecencyWidening } from './recency-window-fields'
 import { recordSourceQualityDrops, sourceQualityFields } from './source-quality-fields'
+import { guardTurnWidenSearch, recordIgnoredWiden, recordResearchThinness } from './widen-guard'
 import {
   articleIdRescueFields,
   unsourcedArticleGuidance,
@@ -522,6 +528,17 @@ export interface TurnRecencyState {
    * means unbounded. Only ever widened — see {@link recordEffectiveWindow}.
    */
   effectiveDays?: number | null
+  /**
+   * ENG-848 — did the operator's own message ask for older/background coverage? FIXED at turn start,
+   * like the time words. Optional because turn states persisted before it existed must still load
+   * (the store re-derives it from the stamped message). Read by the `widen_search` guard.
+   */
+  olderCoverageAsked?: boolean
+  /**
+   * ENG-848 — has a research call THIS turn come back thin (nothing found, or a thin set)? Only ever
+   * set. It is what lets a follow-up call's `widen_search` through — see `widen-guard.ts`.
+   */
+  thinSearchSeen?: boolean
 }
 
 /**
@@ -543,6 +560,7 @@ export function createTurnRecencyState(
     requestedDays: detection.requestedDays,
     matchedPhrase: detection.matchedPhrase,
     timezone: resolveTimezone(timezone),
+    olderCoverageAsked: asksForOlderCoverage(userMessage ?? ''),
   }
 }
 
@@ -836,7 +854,12 @@ export async function executeAgentTool(
 
       case 'read_social_post':
         // ENG-775 — a free read, no actor-scoped effect: the post is context, never a source.
-        return await executeReadSocialPost(validatedArgs, context?.urls)
+        // ENG-843 — but its X thread lookup is a paid Apify run, recorded on the workspace ledger.
+        return await executeReadSocialPost(validatedArgs, context?.urls, {
+          service: serviceClient,
+          workspaceId: scoped.workspaceId,
+          actorUserId: scoped.actorUserId,
+        })
 
       case 'generate_full_pipeline':
         // ENG-334 — the ONE generation executor that never received the per-turn context, which is
@@ -1275,7 +1298,15 @@ async function executeResearchTopic(
   const widenToken = typeof args.widen_search === 'string' && args.widen_search in WIDEN_TOKEN_DAYS
     ? args.widen_search as WidenToken
     : undefined
-  const effectiveWindowDays = clampWindowDays(requestedWindowDays, widenToken)
+  // ENG-848 — the same server-side guard the durable producer runs: the model only proposes a widen.
+  const widenGuard = guardTurnWidenSearch(widenToken, recencyState)
+  await recordIgnoredWiden(widenGuard, {
+    taskId: context?.agentTaskId,
+    workspaceId,
+    toolCallId: context?.toolCallId,
+    timeWordsPresent: recencyState?.timeWordsPresent === true,
+  })
+  const effectiveWindowDays = clampWindowDays(requestedWindowDays, widenGuard.widen)
   const now = new Date()
   const result = await researchTopicToArticle({
     topic,
@@ -1294,6 +1325,14 @@ async function executeResearchTopic(
       effectiveDays: effectiveWindowDays,
       timezone: recencyState?.timezone ?? 'UTC',
       forcedNews: detection?.timeWordsPresent === true,
+      // ENG-848 — a model widen allowed past the operator's own window must be SAID.
+      discloseLift: widenGuard.discloseLift,
+      // ENG-848 — the engine's own ladder stops at a month under an operator window (durable twin).
+      ladderCeilingDays: operatorWindowLadderCeiling({
+        timeWordsPresent: detection?.timeWordsPresent === true,
+        requestedDays: requestedWindowDays,
+        olderCoverageAsked: recencyState?.olderCoverageAsked === true,
+      }),
       now,
     },
     // ENG-568 — a pasted TikTok / reel / YouTube link becomes a source through the watch path.
@@ -1315,7 +1354,13 @@ async function executeResearchTopic(
     // ENG-792 — the thread cache `read_social_post` fills, so a pinned X URL it already read this
     // turn is not scraped a second time here.
     ...(context?.urls ? { threadCache: threadCacheFor(context.urls) } : {}),
+    // ENG-843 — a pinned X thread's Apify run, recorded on the workspace ledger.
+    costSink: { service: serviceClient, workspaceId, actorUserId: userId },
   })
+  // ENG-848 — a thin result is what lets a LATER call this turn widen (durable twin: `content.ts`).
+  recordResearchThinness(recencyState, result.ok
+    ? { ok: true, recency: result.article.recency, sourceQuality: result.article.source_quality }
+    : { ok: false, reason: result.reason })
   if (!result.ok) {
     // ENG-176 U6 — a pinned read that failed leaves its URL REFUSED for the whole turn, so no
     // drafting tool can run afterwards. Recorded from THIS call's server-side result; the model
@@ -1797,13 +1842,22 @@ async function executeGenerateFullPipeline(
   // Keep the legacy executor aligned with the durable workflow executor and the render UI.
   // ENG-757 — a real-photos ask (carousel only) renders on the layered path, the one that places
   // the photo's own pixels; every other carousel keeps the AI whole-slide default.
-  const photoPolicy = modality === 'carousel' && isCarouselPhotoPolicy(args.photo_policy)
-    ? args.photo_policy
-    : undefined
+  // ENG-856 — mirrors the durable handler: "no illustrations" rides a photo-placing policy, and
+  // beside illustrations_only it is a refusal here too.
+  let photoPolicy: CarouselPhotoPolicy | undefined
+  let noIllustrations: true | undefined
   // ENG-757 B — mirrors the durable handler; a refused path is a refusal here too.
   let operatorPhotos: string[] | undefined
   if (modality === 'carousel') {
     try {
+      const photoAsk = resolveCarouselPhotoAsk({
+        photoPolicy: args.photo_policy,
+        noIllustrations: args.no_illustrations,
+        description: formatDescription,
+        instructions: craftInstructions,
+      })
+      photoPolicy = photoAsk.photoPolicy
+      noIllustrations = photoAsk.noIllustrations
       operatorPhotos = resolveOperatorSlidePhotos(args.slide_photos, workspaceId, photoPolicy)
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) }
@@ -1948,6 +2002,7 @@ async function executeGenerateFullPipeline(
       ...(endCard ? { endCard: true as const } : {}),
       ...(carouselRenderMethod ? { carouselRenderMethod } : {}),
       ...(photoPolicy ? { photoPolicy } : {}),
+      ...(noIllustrations ? { noIllustrations } : {}),
       ...(operatorPhotos ? { operatorPhotos } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
@@ -2058,6 +2113,24 @@ async function executeGenerateFullPipeline(
     .eq('run_id', prepResult.runId)
     .eq('is_current', true)
 
+  // ENG-859 — the article's pictures are made after it is saved, so the model must be told when
+  // they are still coming. A read failure costs only the notice, never the result.
+  let pictureRow: { hero_image?: unknown } | null = null
+  try {
+    const { data } = await serviceClient
+      .from('content_outputs')
+      .select('hero_image')
+      .eq('run_id', prepResult.runId)
+      .eq('is_current', true)
+      .maybeSingle()
+    pictureRow = data as { hero_image?: unknown } | null
+  } catch (error) {
+    console.warn('[generate_full_pipeline] picture state unreadable — no cover notice', {
+      runId: prepResult.runId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+
   return {
     success: true,
     data: {
@@ -2086,6 +2159,9 @@ async function executeGenerateFullPipeline(
       // both, the queued-graphic honesty note is the more urgent one to survive. The
       // `lengthOverride` object has its own key and survives either way.
       ...lengthOverrideFields(contentResult.lengthOverride),
+      // ENG-859 — its own key, not `note`: a length override and a coming cover can both be true of
+      // one article, and neither may overwrite the other.
+      ...coverPictureFields(pictureRow?.hero_image),
       // ENG-334 (R5): same idea, same style — when the server used a different article from the one
       // the arguments named, the model reads it as a field, not as prose it might compress away.
       ...(articleResolution.rescue ? articleIdRescueFields(articleResolution.rescue) : {}),
@@ -2415,7 +2491,7 @@ async function executeReviewContent(
   // Verify content belongs to this workspace
   const { data: contentOutput } = await scoped.client
     .from('content_outputs')
-    .select('id, review_status, client_workspace_id, content')
+    .select('id, review_status, client_workspace_id, content, hero_image')
     .eq('id', contentOutputId)
     .eq('client_workspace_id', scoped.workspaceId)
     .single()
@@ -2423,6 +2499,13 @@ async function executeReviewContent(
   if (!contentOutput) {
     return { success: false, error: 'Content output not found in this workspace' }
   }
+
+  // ENG-859 — the same wait the human review route applies: an article whose pictures are still
+  // being made is not approved until they land. The sentence is what the model relays.
+  const picturesWait = action === 'approve'
+    ? articlePicturesRefusal((contentOutput as { hero_image?: unknown }).hero_image, 'approve')
+    : null
+  if (picturesWait) return { success: false, error: picturesWait }
 
   const updates: Record<string, unknown> = {
     review_status: action === 'approve' ? 'approved' : 'rejected',
@@ -4152,22 +4235,24 @@ export async function executeWatchVideo(
 
     if (uploaded) {
       // The operator's own file. Already guarded and sized; nothing is fetched from the open web.
-      const transport = decideVideoTransport(uploaded.bytes, null)
+      let transport = decideVideoTransport(uploaded.bytes, null)
       if (transport.kind === 'refuse') throw new WatchVideoError(transport.code, transport.message)
       let bytes: Buffer
+      // The length limit must not depend on the file being big enough to shrink. An upload carries
+      // no duration — `decideVideoTransport` was handed `null` above and therefore CANNOT refuse
+      // `too_long` — so an hour of low-bitrate screen recording sits under the shrink threshold and
+      // would otherwise go to the vendor whole on a flat 3-credit price. The same probe says whether
+      // it is HDR, which decides its route too (ENG-839).
+      const { prepareVideoForAnalysis, probeForWatch } = await import('./prepare-video')
+      const probe = transport.kind === 'inline' ? await probeForWatch(uploaded.signedUrl) : null
+      if (probe) transport = decideVideoTransport(uploaded.bytes, probe.durationSeconds, probe.hdr !== null)
+      if (transport.kind === 'refuse') throw new WatchVideoError(transport.code, transport.message)
       if (transport.kind === 'shrink') {
-        const { prepareVideoForAnalysis } = await import('./prepare-video')
-        const prepared = await prepareVideoForAnalysis(uploaded.signedUrl)
+        const prepared = await prepareVideoForAnalysis(uploaded.signedUrl, probe ? { hdr: probe.hdr } : undefined)
         bytes = prepared.bytes
         if (prepared.durationSeconds) platformMeta = { duration_seconds: Math.round(prepared.durationSeconds) }
       } else {
-        // The length limit must not depend on the file being big enough to shrink. An upload
-        // carries no duration — `decideVideoTransport` was handed `null` above and therefore CANNOT
-        // refuse `too_long` — so an hour of low-bitrate screen recording sits under the shrink
-        // threshold and would otherwise go to the vendor whole on a flat 3-credit price.
-        const { assertVideoWithinDuration } = await import('./prepare-video')
-        const seconds = await assertVideoWithinDuration(uploaded.signedUrl)
-        if (seconds) platformMeta = { duration_seconds: Math.round(seconds) }
+        if (probe?.durationSeconds) platformMeta = { duration_seconds: Math.round(probe.durationSeconds) }
         bytes = await downloadUploadedVideo(serviceClient, uploaded.path)
       }
       analysis = await analyzeVideoBytes({ bytes }, focus)

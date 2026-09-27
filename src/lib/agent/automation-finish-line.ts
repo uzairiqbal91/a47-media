@@ -1,0 +1,97 @@
+/**
+ * ENG-848 (A6a) — an unattended turn ends when its one draft exists.
+ *
+ * Every automation and morning-routine turn carries the same standing order: "Produce exactly one
+ * on-brand draft for later review, then call complete_task" (`HEADLESS_DIRECTIVE`,
+ * `execution-directive.ts`). After the pipeline returned, the runtime spent two more full model
+ * calls on a ~26k-token prompt — one to call `complete_task`, one to write a closing message —
+ * about 25 s per run measured on production 2026-09-26, for a reply nobody was watching.
+ *
+ * So the unattended turn stops right after the step whose `generate_full_pipeline` result carries a
+ * saved draft, and a fixed summary built from that result stands in for the model's closing reply.
+ *
+ * What does NOT stop the turn: a failed pipeline (the model may still recover — research again, fix
+ * an argument), a pipeline that returned no draft id, or any other tool. Chat turns never use this:
+ * a person is reading, and the closing reply is where warnings get explained.
+ *
+ * Pure and workflow-safe: imported by `src/workflows/agent-turn.ts`, whose bundle has no Node.js.
+ */
+
+export interface AutomationDraft {
+  contentOutputId: string
+  format: string | null
+  article: string | null
+  /** True when a graphic's picture was handed to the render queue and is not drawn yet. */
+  imageQueued: boolean
+  /** The carousel check's own summary, only when it asks for a human look. */
+  reviewNote: string | null
+}
+
+const FINISH_TOOL = 'generate_full_pipeline'
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null
+}
+
+function text(value: unknown, max = 200): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.replace(/\s+/g, ' ').trim()
+  if (!trimmed) return null
+  return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed
+}
+
+/** The draft a tool result proves exists, or null when this result does not end the turn. */
+export function automationDraftFromToolResult(
+  toolName: string,
+  result: unknown,
+): AutomationDraft | null {
+  if (toolName !== FINISH_TOOL) return null
+  const outer = record(result)
+  if (!outer || outer.success !== true) return null
+  const data = record(outer.data)
+  const contentOutputId = text(data?.contentOutputId, 500)
+  if (!data || !contentOutputId) return null
+  const qa = record(data.carouselQa)
+  const qaStatus = typeof qa?.status === 'string' ? qa.status : null
+  return {
+    contentOutputId,
+    format: text(data.format, 80),
+    // The finalize step writes the literal 'Article' when it could not read a headline.
+    article: data.article === 'Article' ? null : text(data.article),
+    imageQueued: data.queued === true,
+    reviewNote: qaStatus === 'needs_review' || qaStatus === 'failed' ? text(qa?.safeSummary, 400) : null,
+  }
+}
+
+/** The closing message an unattended turn leaves in its conversation. */
+export function automationDraftSummary(draft: AutomationDraft): string {
+  const what = draft.format ? `one ${draft.format} draft` : 'one draft'
+  const lines = [
+    `Done. I made ${what}${draft.article ? ` about “${draft.article}”` : ''} and saved it for review. Nothing was published.`,
+  ]
+  if (draft.imageQueued) lines.push('The picture is still being drawn and will appear on the card when it is ready.')
+  if (draft.reviewNote) lines.push(`Check before approving: ${draft.reviewNote}`)
+  return lines.join('\n\n')
+}
+
+/**
+ * Watches tool results for the turn's finish line. `observe` is fed every tool result in order;
+ * `reached` is the stop condition the agent loop checks after each step.
+ */
+export function createAutomationFinishLine() {
+  let draft: AutomationDraft | null = null
+  return {
+    observe(toolName: string, result: unknown): void {
+      if (draft) return
+      draft = automationDraftFromToolResult(toolName, result)
+    },
+    reached(): boolean {
+      return draft !== null
+    },
+    draft(): AutomationDraft | null {
+      return draft
+    },
+  }
+}

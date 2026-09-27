@@ -1,0 +1,490 @@
+/**
+ * Resolve graph inputs and POST/poll /api/ai-videos for a videoGen cube.
+ */
+
+import {
+  AI_VIDEO_MODELS,
+  getDefaultOptions,
+  isSeedance2,
+  type ModelId,
+} from '@/lib/ai/ai-video-models'
+import type { Edge } from '@xyflow/react'
+import {
+  isReferenceHandle,
+  NODE_OUTPUT_KIND,
+  type PowerNodeKind,
+} from './power-studio-graph'
+import { resolvePromptForNode, type PowerStudioImageNode } from './power-studio-run-image'
+
+export type PowerStudioVideoNode = PowerStudioImageNode
+
+export type ResolvedVideoRun = {
+  prompt: string
+  model: ModelId
+  options: Record<string, unknown>
+  /** Seedance 2.5 only — server forces one 480p draft (same as AI Videos Preview). */
+  draftPreview?: boolean
+}
+
+/** Canvas-only resolution choices for Seedance 2.5 (registry stays 720p; 480p is draftPreview). */
+export const SEEDANCE_25_CANVAS_RESOLUTIONS = [
+  { value: '480p', label: '480p — draft' },
+  { value: '720p', label: '720p' },
+] as const
+
+export function isSeedance25DraftResolution(resolution: unknown): boolean {
+  return resolution === '480p'
+}
+
+export type ResolveVideoRunError =
+  | { code: 'not_video_gen' }
+  | { code: 'no_model' }
+  | { code: 'no_prompt' }
+  | { code: 'blob_reference' }
+  | { code: 'missing_image' }
+  | { code: 'missing_references' }
+  | { code: 'missing_video_duration' }
+  | { code: 'video_duration_out_of_range' }
+
+/** Collect wired media by source output kind (Image/Video ports + Reference slots). */
+export function wiredMediaSources(
+  nodeId: string,
+  nodes: PowerStudioVideoNode[],
+  edges: Edge[],
+  mediaKind: 'image' | 'video',
+): Array<{ sourceId: string; url: string; durationSec: number | null; generationId: string | null }> {
+  const out: Array<{
+    sourceId: string
+    url: string
+    durationSec: number | null
+    generationId: string | null
+  }> = []
+  const seen = new Set<string>()
+  for (const edge of edges) {
+    if (edge.target !== nodeId) continue
+    const handle = edge.targetHandle
+    const source = nodes.find(node => node.id === edge.source)
+    if (!source) continue
+    const outKind = NODE_OUTPUT_KIND[source.data.kind as PowerNodeKind]
+    if (outKind !== mediaKind) continue
+
+    const acceptsLegacy = handle === mediaKind
+    const acceptsRef = isReferenceHandle(handle)
+    if (!acceptsLegacy && !acceptsRef) continue
+
+    const url = source.data.previewUrl?.trim()
+    if (!url || seen.has(url)) continue
+    seen.add(url)
+    const durationSec =
+      typeof source.data.durationSec === 'number' && Number.isFinite(source.data.durationSec)
+        ? source.data.durationSec
+        : null
+    const generationId =
+      typeof source.data.generationId === 'string' && source.data.generationId.trim()
+        ? source.data.generationId.trim()
+        : null
+    out.push({ sourceId: source.id, url, durationSec, generationId })
+  }
+  return out
+}
+
+/**
+ * /api/ai-videos only accepts assets already in ai_videos/{user}/uploads/
+ * (same guard as AI Videos Manual). Image Gen + /api/ai-images/upload-reference
+ * land in ai-generated-images — bridge via existing /api/ai-videos/upload-frame.
+ */
+export function looksLikeAiVideoUploadUrl(url: string): boolean {
+  try {
+    const path = decodeURIComponent(new URL(url).pathname)
+    const inVideosBucket =
+      path.includes('/storage/v1/object/public/ai_videos/') ||
+      path.includes('/storage/v1/object/sign/ai_videos/')
+    return inVideosBucket && path.includes('/uploads/')
+  } catch {
+    return false
+  }
+}
+
+const bridgedImageUrlCache = new Map<string, string>()
+
+/** Copy an image into ai_videos uploads using existing upload-frame (no new endpoint). */
+export async function ensureAiVideoReferenceImageUrl(
+  args: {
+    url: string
+    generationId?: string | null
+    fetchImpl?: typeof fetch
+  },
+): Promise<{ ok: true; url: string } | { ok: false; message: string }> {
+  if (looksLikeAiVideoUploadUrl(args.url)) return { ok: true, url: args.url }
+  const cached = bridgedImageUrlCache.get(args.url)
+  if (cached) return { ok: true, url: cached }
+
+  const fetchImpl = args.fetchImpl ?? fetch
+  const generationId = args.generationId?.trim() || null
+
+  if (generationId) {
+    const res = await fetchImpl('/api/ai-videos/upload-frame', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sourceImageId: generationId }),
+    })
+    const body = (await res.json().catch(() => null)) as { url?: string; error?: string } | null
+    if (res.ok && typeof body?.url === 'string' && body.url.trim()) {
+      const durable = body.url.trim()
+      bridgedImageUrlCache.set(args.url, durable)
+      return { ok: true, url: durable }
+    }
+    // Fall through to FormData copy when the generation row is missing / not owned.
+  }
+
+  try {
+    const assetResponse = await fetchImpl(args.url)
+    if (!assetResponse.ok) {
+      return { ok: false, message: 'Could not load a reference image for video Run' }
+    }
+    const asset = await assetResponse.blob()
+    if (!asset.type.startsWith('image/')) {
+      return { ok: false, message: 'Reference must be an image to use with Seedance' }
+    }
+    const form = new FormData()
+    const ext = asset.type.includes('png') ? 'png' : asset.type.includes('webp') ? 'webp' : 'jpg'
+    form.append('file', new File([asset], `power-studio-ref.${ext}`, { type: asset.type || 'image/jpeg' }))
+    const uploadResponse = await fetchImpl('/api/ai-videos/upload-frame', {
+      method: 'POST',
+      body: form,
+    })
+    const uploaded = (await uploadResponse.json().catch(() => null)) as {
+      url?: string
+      error?: string
+    } | null
+    if (!uploadResponse.ok || typeof uploaded?.url !== 'string' || !uploaded.url.trim()) {
+      return {
+        ok: false,
+        message: uploaded?.error || 'Could not prepare image for Seedance (upload-frame)',
+      }
+    }
+    const durable = uploaded.url.trim()
+    bridgedImageUrlCache.set(args.url, durable)
+    return { ok: true, url: durable }
+  } catch {
+    return { ok: false, message: 'Could not prepare image for Seedance' }
+  }
+}
+
+/**
+ * Rewrite Seedance image reference URLs so they pass /api/ai-videos ownership
+ * (reuse upload-frame; leave source cubes on ai-generated-images for Image Gen).
+ */
+export async function bridgeSeedanceImageReferences(
+  request: ResolvedVideoRun,
+  imageSources: Array<{ url: string; generationId: string | null }>,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: true; request: ResolvedVideoRun } | { ok: false; message: string }> {
+  if (!isSeedance2(request.model)) return { ok: true, request }
+  const refs = request.options.references
+  if (!Array.isArray(refs) || refs.length === 0) return { ok: true, request }
+
+  const byUrl = new Map(imageSources.map(source => [source.url, source.generationId]))
+  const nextRefs: unknown[] = []
+  for (const entry of refs) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      nextRefs.push(entry)
+      continue
+    }
+    const ref = entry as Record<string, unknown>
+    if (ref.type !== 'image' || typeof ref.url !== 'string') {
+      nextRefs.push(entry)
+      continue
+    }
+    const bridged = await ensureAiVideoReferenceImageUrl({
+      url: ref.url,
+      generationId: byUrl.get(ref.url) ?? null,
+      fetchImpl,
+    })
+    if (!bridged.ok) return bridged
+    nextRefs.push({ ...ref, url: bridged.url })
+  }
+
+  return {
+    ok: true,
+    request: {
+      ...request,
+      options: { ...request.options, references: nextRefs },
+    },
+  }
+}
+
+/** Seedance API requires reference_video durationSec in [2, 15]. */
+export function seedanceVideoReferenceDurationSec(raw: number | null | undefined): number | null {
+  if (raw == null || !Number.isFinite(raw)) return null
+  if (raw < 2 || raw > 15) return null
+  return raw
+}
+
+/** Browser helper: read duration from a playable video URL (public/signed). */
+export function readVideoDurationSecFromUrl(url: string): Promise<number | null> {
+  if (typeof document === 'undefined') return Promise.resolve(null)
+  return new Promise(resolve => {
+    const video = document.createElement('video')
+    video.preload = 'metadata'
+    video.muted = true
+    video.playsInline = true
+    const done = (value: number | null) => {
+      video.onloadedmetadata = null
+      video.onerror = null
+      video.removeAttribute('src')
+      video.load()
+      resolve(value)
+    }
+    const timeout = window.setTimeout(() => done(null), 3_000)
+    video.onloadedmetadata = () => {
+      window.clearTimeout(timeout)
+      const duration = video.duration
+      done(Number.isFinite(duration) && duration > 0 ? duration : null)
+    }
+    video.onerror = () => {
+      window.clearTimeout(timeout)
+      done(null)
+    }
+    video.src = url
+  })
+}
+
+/** Browser helper: read duration from a local File before upload. */
+export function readVideoDurationSecFromFile(file: File): Promise<number | null> {
+  if (typeof document === 'undefined') return Promise.resolve(null)
+  const objectUrl = URL.createObjectURL(file)
+  return readVideoDurationSecFromUrl(objectUrl).finally(() => {
+    URL.revokeObjectURL(objectUrl)
+  })
+}
+
+export function resolveVideoRunRequest(
+  nodeId: string,
+  nodes: PowerStudioVideoNode[],
+  edges: Edge[],
+  opts?: { draftPreview?: boolean },
+): { ok: true; request: ResolvedVideoRun } | { ok: false; error: ResolveVideoRunError } {
+  const node = nodes.find(n => n.id === nodeId)
+  if (!node || node.data.kind !== 'videoGen') return { ok: false, error: { code: 'not_video_gen' } }
+
+  const modelId = node.data.modelId
+  if (!modelId || !(modelId in AI_VIDEO_MODELS)) return { ok: false, error: { code: 'no_model' } }
+
+  const model = AI_VIDEO_MODELS[modelId as ModelId]
+  const prompt = resolvePromptForNode(nodeId, nodes, edges)
+  const imageSources = wiredMediaSources(nodeId, nodes, edges, 'image')
+  const videoSources = wiredMediaSources(nodeId, nodes, edges, 'video')
+  const imageUrls = imageSources.map(item => item.url)
+  const videoUrls = videoSources.map(item => item.url)
+
+  if ([...imageUrls, ...videoUrls].some(url => url.startsWith('blob:'))) {
+    return { ok: false, error: { code: 'blob_reference' } }
+  }
+
+  // Motion / I2V / R2V can run without text; multimodal T2V needs a prompt.
+  const needsPrompt = !model.requiresImage && !model.requiresReferences && !('motionControl' in model && model.motionControl)
+  if (needsPrompt && !prompt) return { ok: false, error: { code: 'no_prompt' } }
+
+  if (model.requiresImage && imageUrls.length === 0) {
+    return { ok: false, error: { code: 'missing_image' } }
+  }
+  if (model.requiresReferences && imageUrls.length === 0) {
+    return { ok: false, error: { code: 'missing_references' } }
+  }
+
+  const defaults = getDefaultOptions(modelId as ModelId)
+  const options: Record<string, unknown> = {
+    ...defaults,
+    ...node.data.options,
+    quantity: 1,
+  }
+
+  const draftPreview =
+    modelId === 'seedance-2-5' &&
+    (opts?.draftPreview === true || isSeedance25DraftResolution(node.data.options.resolution))
+
+  if (draftPreview) {
+    // API only accepts registry resolutions unless draftPreview is set; server then forces 480p.
+    options.resolution = '720p'
+  }
+
+  if (isSeedance2(modelId) && (imageUrls.length > 0 || videoUrls.length > 0)) {
+    const videoRefs: Array<{
+      type: 'video'
+      url: string
+      role: 'reference_video'
+      fileName: string
+      durationSec: number
+    }> = []
+    for (const [index, source] of videoSources.entries()) {
+      const durationSec = seedanceVideoReferenceDurationSec(source.durationSec)
+      if (source.durationSec == null) {
+        return { ok: false, error: { code: 'missing_video_duration' } }
+      }
+      if (durationSec == null) {
+        return { ok: false, error: { code: 'video_duration_out_of_range' } }
+      }
+      videoRefs.push({
+        type: 'video',
+        url: source.url,
+        role: 'reference_video',
+        fileName: `ref_video_${index + 1}.mp4`,
+        durationSec,
+      })
+    }
+    options.references = [
+      ...imageSources.map((source, index) => ({
+        type: 'image' as const,
+        url: source.url,
+        role: 'reference_image' as const,
+        fileName: `ref_${index + 1}.jpg`,
+      })),
+      ...videoRefs,
+    ]
+  } else if (model.requiresImage && imageUrls[0]) {
+    options.imgUrl = imageUrls[0]
+  } else if (model.requiresReferences) {
+    options.media = imageUrls.map((url, index) => ({
+      type: 'image',
+      url,
+      name: `ref_${index + 1}.jpg`,
+    }))
+  }
+
+  return {
+    ok: true,
+    request: {
+      prompt,
+      model: modelId as ModelId,
+      options,
+      ...(draftPreview ? { draftPreview: true } : {}),
+    },
+  }
+}
+
+export function videoRunErrorMessage(error: ResolveVideoRunError): string {
+  switch (error.code) {
+    case 'not_video_gen':
+      return 'Only video cubes can Run'
+    case 'no_model':
+      return 'Pick a video model'
+    case 'no_prompt':
+      return 'Add a prompt on the cube or wire a Prompt cube'
+    case 'blob_reference':
+      return 'Finish uploading wired media before Run'
+    case 'missing_image':
+      return 'Wire a start image into Reference 1'
+    case 'missing_references':
+      return 'Wire at least one reference image into a Reference port'
+    case 'missing_video_duration':
+      return 'Re-upload the reference video so we can read its length (2–15s)'
+    case 'video_duration_out_of_range':
+      return 'Reference video must be between 2 and 15 seconds'
+    default:
+      return 'Cannot run video'
+  }
+}
+
+export type RunVideoGenerationResult =
+  | { ok: true; videoUrl: string; generationId: string }
+  | { ok: false; message: string }
+
+export type VideoPollDeps = {
+  fetchImpl?: typeof fetch
+  sleep?: (ms: number) => Promise<void>
+  intervalMs?: number
+  maxAttempts?: number
+}
+
+const DEFAULT_POLL_MS = 5_000
+const DEFAULT_MAX_ATTEMPTS = 120 // ~10 minutes at 5s
+
+async function defaultSleep(ms: number): Promise<void> {
+  await new Promise(resolve => setTimeout(resolve, ms))
+}
+
+/** POST /api/ai-videos then poll until completed / failed. */
+export async function runVideoGeneration(
+  request: ResolvedVideoRun,
+  deps: VideoPollDeps = {},
+): Promise<RunVideoGenerationResult> {
+  const fetchImpl = deps.fetchImpl ?? fetch
+  const sleep = deps.sleep ?? defaultSleep
+  const intervalMs = deps.intervalMs ?? DEFAULT_POLL_MS
+  const maxAttempts = deps.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
+
+  try {
+    const res = await fetchImpl('/api/ai-videos', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: request.prompt,
+        model: request.model,
+        options: request.options,
+        ...(request.draftPreview ? { draftPreview: true } : {}),
+      }),
+    })
+
+    const body = (await res.json().catch(() => ({}))) as {
+      error?: string
+      ids?: string[]
+      id?: string
+    }
+
+    if (!res.ok) {
+      return { ok: false, message: body.error || 'Video generation failed to start' }
+    }
+
+    const generationId =
+      Array.isArray(body.ids) && typeof body.ids[0] === 'string'
+        ? body.ids[0]
+        : typeof body.id === 'string'
+          ? body.id
+          : null
+    if (!generationId) {
+      return { ok: false, message: 'No video job id returned' }
+    }
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const poll = await fetchImpl(`/api/ai-videos/${generationId}`)
+      if (poll.status === 401) {
+        return { ok: false, message: 'Session expired. Sign in again.' }
+      }
+      if (!poll.ok) {
+        if (attempt + 1 >= maxAttempts) {
+          return { ok: false, message: 'Video status check failed' }
+        }
+        await sleep(intervalMs)
+        continue
+      }
+
+      const row = (await poll.json().catch(() => null)) as {
+        status?: string
+        video_url?: string | null
+        error_message?: string | null
+      } | null
+
+      if (!row) {
+        await sleep(intervalMs)
+        continue
+      }
+
+      if (row.status === 'completed') {
+        if (!row.video_url) {
+          return { ok: false, message: 'Video completed without a playback URL' }
+        }
+        return { ok: true, videoUrl: row.video_url, generationId }
+      }
+      if (row.status === 'failed' || row.status === 'cancelled') {
+        return { ok: false, message: row.error_message || 'Video generation failed' }
+      }
+
+      await sleep(intervalMs)
+    }
+
+    return { ok: false, message: 'Video generation timed out — check AI Videos / Library' }
+  } catch {
+    return { ok: false, message: 'Video generation failed' }
+  }
+}

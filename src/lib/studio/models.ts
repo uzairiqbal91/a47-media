@@ -526,7 +526,28 @@ export function klingPerSecond(discounted: number, at = Date.now()): number {
 export function fallbackEtaSeconds(model: StudioModel, options: StudioOptions): number {
   if (model.kind === 'image') return 20
   const seconds = Number(options.duration ?? 5)
-  return 60 + seconds * 12
+  return Math.round(60 + seconds * 12)
+}
+
+/**
+ * How long the result runs when a clip sets it instead of the Length setting (ENG-838): Motion
+ * Control copies the motion video's length, and a Seedance edit keeps the video's own. Null otherwise.
+ */
+export function resultSecondsFromClip(model: StudioModel, media: StudioMedia): number | null {
+  if (model.supports.motionControl) return media.referenceVideoSeconds || null
+  if (media.source?.task === 'edit') return media.source.seconds || null
+  return null
+}
+
+/**
+ * A job's expected render time: the model's measured average, unless a clip sets the result's
+ * length. That average mixes 3 s and 30 s results, so the job's own length guesses better (ENG-838).
+ */
+export function jobEtaSeconds(model: StudioModel | null, options: StudioOptions, media: StudioMedia, measured: number | undefined): number {
+  if (!model) return measured ?? 90
+  const seconds = resultSecondsFromClip(model, media)
+  if (seconds) return fallbackEtaSeconds(model, { ...options, duration: seconds })
+  return measured ?? fallbackEtaSeconds(model, options)
 }
 
 /**
@@ -568,6 +589,20 @@ function clipRefusal(model: StudioModel, inputs: ResolvedInputs): string | null 
   return null
 }
 
+/** Where a Kling job with a reference video is sent (ENG-833). */
+export const KLING_VIDEO_REFERENCE_ENDPOINT = 'kling-video/o3/video-reference'
+
+/**
+ * Kling's video reference makes no new sound and keeps the reference clip's own. Andre's rule
+ * (2026-09-26): Sound on keeps it, Sound off makes the saved video silent. The same rule that sends a
+ * clip to the video reference decides it (a clip sent to a model with video-reference rules), never a
+ * stored endpoint a lost write could leave stale. Higgsfield's video reference takes no sound field
+ * (every one tried was ignored by its estimate, 2026-09-26), so Studio strips the saved file.
+ */
+export function outputMustBeSilent(model: StudioModel | null, options: StudioOptions, inputs: readonly { role: StudioInputRole; kind?: StudioAssetKind }[]): boolean {
+  return !!model && options.sound === 'off' && !!videoReferenceRules(model, inputs)
+}
+
 /** Kling O3 video reference (ENG-833): one clip, up to four pictures, up to 10 s, and no sound setting. */
 function klingVideoReference(prompt: string, options: StudioOptions, inputs: ResolvedInputs): { submission: Submission; error: null } | { submission: null; error: string } {
   const rules = KLING_30.supports.videoReferenceRules as VideoReferenceRules
@@ -586,7 +621,7 @@ function klingVideoReference(prompt: string, options: StudioOptions, inputs: Res
     mode: options.pro ? 'pro' : 'std',
   }
   if (inputs.referenceUrls.length > 0) body.image_urls = inputs.referenceUrls
-  return { submission: { endpoint: 'kling-video/o3/video-reference', body }, error: null }
+  return { submission: { endpoint: KLING_VIDEO_REFERENCE_ENDPOINT, body }, error: null }
 }
 
 /**

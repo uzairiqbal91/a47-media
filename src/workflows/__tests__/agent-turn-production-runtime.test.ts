@@ -110,10 +110,19 @@ describe('persisted preview runtime boundary', () => {
   it('keeps production model settings and metering unchanged', async () => {
     await createProductionAgentRuntime().runAgentStream({ task: { ...previewTask, executionProfile: 'workspace', triggerType: 'automation' }, systemPrompt: 'Production', enabledTools: [], messages: [], inputMessageCount: 0, userInstruction: 'Help' })
     expect(mocks.model).toHaveBeenCalledWith('anthropic/claude-sonnet-4.5', expect.objectContaining({ cachePrompt: true, meter: { tag: 'agent.automation', workspaceId: previewTask.workspaceId, taskId: previewTask.id } }))
+    // ENG-848 — the morning routine stays on Sonnet and sends no reasoning field at all.
+    expect((mocks.model.mock.calls[0] as unknown[])[1]).not.toHaveProperty('reasoning')
     const config = mocks.agent.mock.calls[0][0]
     expect(config.maxOutputTokens).toBe(4096)
     expect(config.prepareStep).toBeUndefined()
     expect(config.stopWhen({ steps: Array(14) })).toBe(false)
+    expect(config.stopWhen({ steps: Array(15) })).toBe(true)
+  })
+  it('ENG-848 — a workspace chat turn runs on GPT-6 Sol with thinking off, same cache flag, meter and limits', async () => {
+    await createProductionAgentRuntime().runAgentStream({ task: { ...previewTask, executionProfile: 'workspace', triggerType: 'chat' }, systemPrompt: 'Production', enabledTools: [], messages: [], inputMessageCount: 0, userInstruction: 'Help' })
+    expect(mocks.model).toHaveBeenCalledWith('openai/gpt-6-sol', expect.objectContaining({ cachePrompt: true, reasoning: { effort: 'none' }, meter: { tag: 'agent.chat', workspaceId: previewTask.workspaceId, taskId: previewTask.id } }))
+    const config = mocks.agent.mock.calls[0][0]
+    expect(config.maxOutputTokens).toBe(4096)
     expect(config.stopWhen({ steps: Array(15) })).toBe(true)
   })
   it('configures a cumulative preview budget and exclusively preview tools when an evaluated model is supplied by the test', async () => {
