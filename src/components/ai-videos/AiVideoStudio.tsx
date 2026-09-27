@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 
 import { VideoGeneratorForm, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
 import { AutoVideoGeneratorForm, type OptimisticVideoDraft, type VideoGenerationEnvelope } from './AutoVideoGeneratorForm'
+import { ProductHeroPanel } from './ProductHeroPanel'
 import { manualVideoPrefillFromAutoPlan } from './auto-video-manual-prefill'
 import { VideoHistoryList } from './VideoHistoryList'
 import {
@@ -553,6 +554,9 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
 
     return (
       <div className="flex h-full min-h-0 flex-col">
+        <div className="max-h-[45%] shrink-0 overflow-y-auto">
+          <ProductHeroPanel />
+        </div>
         {creationMode === 'auto' ? (
           <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
             <AutoVideoGeneratorForm onGenerate={generate} onPromptChange={setAutoPrompt}
