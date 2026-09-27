@@ -39,6 +39,8 @@ export const HELD_REASON_NOTES: Record<HeldReason, string> = {
     'more than one Instagram account is connected and we will not guess which one you meant',
   [HELD_REASONS.templateFallbackNeedsReview]:
     'the image tool would not draw one slide, so we used your template for it — have a look before it goes out',
+  [HELD_REASONS.picturesPending]:
+    'its pictures were still being made when its time came — publish it once they are in',
 }
 
 /** `<headline> — <why it is waiting>`, for a notification body. */

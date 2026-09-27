@@ -18,17 +18,24 @@ export function DownloadDocxButton({
   markdown,
   title,
   heroImageUrl,
+  waitingReason,
   className = '',
 }: {
   markdown: string
   title?: string
   heroImageUrl?: string
+  /**
+   * ENG-859 — set while the article's pictures are still being made. The file is built from what is
+   * on screen, so exporting now would ship a document without the cover and in-body pictures that
+   * are about to land (the ENG-309 defect, by timing instead of by wiring).
+   */
+  waitingReason?: string
   className?: string
 }) {
   const [state, setState] = useState<'idle' | 'working' | 'failed'>('idle')
 
   async function handleDownload() {
-    if (state === 'working') return
+    if (state === 'working' || waitingReason) return
     setState('working')
     try {
       const blob = await buildArticleDocx(markdown, title, { heroImageUrl })
@@ -53,10 +60,16 @@ export function DownloadDocxButton({
     <button
       type="button"
       onClick={handleDownload}
-      disabled={state === 'working'}
+      disabled={state === 'working' || Boolean(waitingReason)}
+      title={waitingReason}
       className={`inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-foreground transition-colors disabled:opacity-60 ${className}`}
     >
-      {state === 'working' ? (
+      {waitingReason ? (
+        <>
+          <Loader2 className="h-4 w-4 animate-spin" />
+          Waiting for pictures
+        </>
+      ) : state === 'working' ? (
         <>
           <Loader2 className="h-4 w-4 animate-spin" />
           Preparing…

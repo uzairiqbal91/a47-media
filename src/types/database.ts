@@ -849,6 +849,19 @@ export interface HeroImageMetadata {
   mime_type?: string
   generated_at?: string
   error?: string
+  // ─── ENG-859 — the background picture job's own record (`src/lib/content/article-pictures.ts`) ───
+  /** The job that owns this cover: a token its starter generated, never a vendor run id. */
+  paint_claim?: string
+  claimed_at?: string
+  /** Stamped just before the paid cover call, so a re-run step never paints twice. */
+  paint_started_at?: string
+  /** Articles only. `pending` holds approval and publishing until the in-body pictures land. */
+  body_images?: 'pending' | 'done' | 'failed'
+  body_images_started_at?: string
+  body_image_count?: number
+  body_images_error?: string
+  /** Set when the cron sweep settled a job that stopped moving. */
+  swept_at?: string
 }
 
 // ============================================

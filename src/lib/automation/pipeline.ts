@@ -23,15 +23,10 @@ import {
   getAudioFormatPrompt,
   getAudioFormatMaxTokens,
   getTTSInstructions,
-  buildHeroImagePrompt,
 } from '@/lib/ai'
 import { callOpenRouterWithFinishReason, type OpenRouterCompletion } from '@/lib/ai/openrouter'
 import { ARTICLE_PLANNING_SETTINGS, AUDIO_WRITER_SETTINGS, CAROUSEL_WRITER_SETTINGS, NO_REASONING, WRITER_TEXT_MODEL, type TextModelSettings } from '@/lib/ai/text-models'
-import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
-import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE_HERO_MODEL } from '@/lib/content/hero-image'
-import { resolveSourceImageUrl } from '@/lib/content/source-image'
-import { DEFAULT_WATERMARK, watermarkConfigFor } from '@/lib/brand/watermark-defaults'
-import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
+import { startArticlePictures } from '@/lib/content/article-pictures-dispatch'
 import { resolveRunLanguage, type RunLanguageRow } from '@/lib/i18n/resolve-run-language'
 import { WriterInputCollector, hashPromptBlock } from '@/lib/agent/writer-input-manifest'
 import { recordWriterInputs } from '@/lib/agent/writer-input-recorder'
@@ -54,7 +49,6 @@ import {
 } from '@/lib/ai/picture-brief-prompts'
 import { MAX_MULTI_SOURCE_BODY_LENGTH } from '@/lib/ai/grounded-judge'
 import { wrapDocumentContent, wrapUserContent } from '@/lib/ai/prompt-safety'
-import { generateBodyImages } from '@/lib/content/body-images'
 import {
   isFixedBlogPostFormat,
   isArticleTextRequest,
@@ -132,7 +126,6 @@ import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
 import { loadBrandIdentity, resolveWorkspaceBrandVoice } from '@/lib/brand/brand-identity'
-import { buildVisualBrief } from '@/lib/brand/brand-brief'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import {
   isAudioScriptOutput,
@@ -3454,17 +3447,14 @@ Transform this storyboard into publish-ready content that matches the creator's 
   }
 
   // Mark the run completed AS SOON AS the content_output is persisted — BEFORE the
-  // hero image. The hero call below takes 60-120s, and the automation cron runs
-  // under maxDuration=120 (`/api/cron/automation`); flipping the run after the
-  // hero meant a hero that ran past the budget got the whole function killed with
-  // the content saved but the run stuck at 'generating' forever (issue #368). The
-  // run's success does not depend on a decorative hero image, so completion must
-  // not either. The hero still runs, now genuinely post-completion: on the happy
-  // path (whole run < budget) it finishes and populates the row; on a timeout the
-  // run is already 'completed' and the content is reachable, with the hero merely
-  // absent. This mirrors the text/audio path in generate-text-audio.ts, which
-  // already flips before the hero. Compliance intake is unaffected — it runs in
-  // routeByFormat AFTER this function returns, i.e. after completion either way.
+  // pictures are handed off. The hero used to be painted inline here (60-120s), and
+  // the automation cron runs under maxDuration=120 (`/api/cron/automation`); flipping
+  // the run after the hero meant a hero that ran past the budget got the whole
+  // function killed with the content saved but the run stuck at 'generating' forever
+  // (issue #368). The run's success does not depend on a picture, so completion must
+  // not either. Since ENG-859 the pictures are a background job (below), so this
+  // ordering now only guards the hand-off. Compliance intake is unaffected — it runs
+  // in routeByFormat AFTER this function returns, i.e. after completion either way.
   const { error: completionFlipError } = await client
     .from('runs')
     .update({ status: 'completed', completed_at: new Date().toISOString() })
@@ -3475,154 +3465,25 @@ Transform this storyboard into publish-ready content that matches the creator's 
     console.error(`[generateContentForRun] Failed to mark run ${runId} completed:`, completionFlipError.message)
   }
 
-  // Generate hero image for text formats (best-effort, post-completion). Awaited so
-  // it completes within the invocation's remaining budget on the happy path; a
-  // failure or a mid-hero kill can no longer strand the run (flipped above).
+  // ENG-859 — the cover picture and the in-body pictures no longer hold the reply.
+  //
+  // They used to be painted HERE, awaited: the cover alone is ~35–40 s on `openai/gpt-image-2`, and
+  // the chat reply waited for it although the words were saved and gated long before (staging task
+  // `77f89ab7`). They are now made by a durable Workflow DevKit job keyed on this row, with the SAME
+  // rules (source photo first, AI fallback, the client's watermark on every picture, the in-body
+  // pass for articles only — see `article-pictures.ts`). The insert above already set
+  // `hero_image: { status: 'generating' }`, which is the "pictures coming" state every reader shows,
+  // and approval / publishing / the .docx download wait on it (`article-pictures-state.ts`).
+  //
+  // `startArticlePictures` never throws and never waits for a picture. If the job cannot be queued
+  // it marks the cover `failed` on the row, so the piece never sits "coming" with nothing behind it.
   if (isTextFormat && insertedRow.id) {
-    // The image URL the hero consumed (its source og:image), shared with the in-body pass below so
-    // no paragraph repeats the hero. Stays null when the hero was AI-generated.
-    let heroImageUrlForBody: string | null = null
-    // The workspace Brand Identity, loaded ONCE for this whole block: the hero prompt's visual
-    // brief, the watermark below, and the in-body pass all read it. It used to be loaded only
-    // inside the watermark branch, which is why the hero prompt had no visual source at all and
-    // fell back to slicing the House Lens markdown. Watermarking is on by default, so in the
-    // common case this is the same single load, moved earlier rather than added.
-    const heroWsId = run.client_workspace_id ?? null
-    const heroBrand = await loadBrandIdentity(heroWsId, client)
-    const visualBrief = buildVisualBrief(heroBrand.visualIdentity)
-    try {
-      const headline = contentData?.title || contentData?.headline || news?.title || 'Untitled'
-      const themes: string[] = contentData?.tags || contentData?.key_themes || []
-      const prompt = buildHeroImagePrompt(
-        news?.title || 'Untitled Article',
-        news?.summary || '',
-        headline,
-        themes,
-        visualBrief
-      )
-
-      // Prefer the REAL source photo (#hero-from-source): the article's share image captured on
-      // `news.image_scrape_url` during research. Falls back to the Seedream AI illustration when
-      // there's no source photo or it isn't usable (too small, a logo, download/SSRF failure), so a
-      // story never ends up without a hero.
-      let imageBytes: Uint8Array
-      let mimeType: 'image/png'
-      let heroModel = SEEDREAM_MODEL
-      let heroSourceUrl: string | null = null
-
-      let sourceHero: { bytes: Uint8Array; mimeType: 'image/png' } | null = null
-      // The URL the source hero was actually rendered from — either the pre-captured share image or
-      // whichever cited source the cascade landed on. Threaded into body dedup so no paragraph reuses it.
-      let heroPhotoUrl: string | null = null
-      if (news?.image_scrape_url) {
-        sourceHero = await renderSourceHeroBytes(news.image_scrape_url)
-        if (sourceHero) heroPhotoUrl = news.image_scrape_url
-      }
-      // No pre-captured share image (or it wasn't a usable photo): walk the cited sources in order for
-      // a real og:image before falling back to an AI illustration (#hero-from-source cascade).
-      if (!sourceHero && news?.sources?.length) {
-        const cascadeUrl = await resolveSourceImageUrl(news.sources as Source[])
-        if (cascadeUrl) {
-          sourceHero = await renderSourceHeroBytes(cascadeUrl)
-          if (sourceHero) heroPhotoUrl = cascadeUrl
-        }
-      }
-
-      if (sourceHero) {
-        imageBytes = sourceHero.bytes
-        mimeType = sourceHero.mimeType
-        heroModel = SOURCE_HERO_MODEL
-        heroSourceUrl = heroPhotoUrl
-        heroImageUrlForBody = heroPhotoUrl
-      } else {
-        const generated = await renderHeroImageBytes(prompt)
-        imageBytes = generated.bytes
-        mimeType = generated.mimeType
-      }
-
-      // Paint the client's branded credit bar on EVERY hero — source photo AND AI illustration —
-      // using the masthead name + per-client colour/opacity overrides. The brand identity is
-      // already loaded above (the hero prompt needs its visual identity), so only the cheap
-      // overrides read is left here; a client who opted out of the watermark still skips the
-      // compositing work.
-      const wsId = heroWsId
-      const overrides = await loadWatermarkOverrides(wsId, client)
-      const watermarkEnabled = overrides?.enabled ?? DEFAULT_WATERMARK.enabled
-      if (watermarkEnabled) {
-        const watermark = watermarkConfigFor(heroBrand.name, overrides)
-        imageBytes = await applyHeroWatermark(imageBytes, watermark)
-      }
-
-      const storagePath = `${runId}/hero-v1.png`
-
-      const { error: uploadError } = await client.storage
-        .from('hero-images')
-        .upload(storagePath, imageBytes, { contentType: mimeType, upsert: false })
-
-      if (uploadError) {
-        throw new Error(`Upload failed: ${uploadError.message}`)
-      }
-
-      const { data: urlData } = client.storage.from('hero-images').getPublicUrl(storagePath)
-
-      await client
-        .from('content_outputs')
-        .update({
-          hero_image: {
-            status: 'completed' as const,
-            image_url: urlData.publicUrl,
-            storage_path: storagePath,
-            // A source-photo hero records its origin URL; an AI hero records the prompt.
-            ...(heroSourceUrl ? { source_url: heroSourceUrl } : { prompt_used: prompt }),
-            model: heroModel,
-            mime_type: mimeType,
-            generated_at: new Date().toISOString(),
-          },
-        })
-        .eq('id', insertedRow.id)
-
-    } catch (heroErr) {
-      console.error(`[generateContentForRun] Hero image failed for run ${runId}:`, heroErr)
-      await client
-        .from('content_outputs')
-        .update({
-          hero_image: {
-            status: 'failed',
-            error: heroErr instanceof Error ? heroErr.message : 'Hero image generation failed',
-          },
-        })
-        .eq('id', insertedRow.id)
-      // Don't throw — text content was saved successfully
-    }
-
-    // In-body images (#body-images): thread one image per ~200 words through the article, each placed
-    // with the paragraph it's most relevant to (matched to a cited source, AI fallback) and
-    // watermarked like the hero. The hero counts as image #1, so this adds ceil(words/200) − 1 more.
-    // Runs after the hero, best-effort — a failure leaves the saved body (with its hero) untouched.
-    // ARTICLES ONLY: a video script or a poem is also `modality:"text"`, and splicing photos into one
-    // corrupts it (see `isArticleTextFormat`).
-    if (isArticleTextFormat) {
-      try {
-        const overrides = await loadWatermarkOverrides(heroWsId, client)
-        const watermark = watermarkConfigFor(heroBrand.name, overrides)
-        await generateBodyImages({
-          content: contentData,
-          // The CITED set — the same array the `Sources:` footnote and the publish gate read (ENG-170:
-          // one set, not a second read of `news.sources`). Illustrating from a source the piece does
-          // not cite would credit a photo to research the reader is never shown.
-          sources: provenanceSources as Source[],
-          watermark,
-          heroImageUrl: heroImageUrlForBody,
-          title: news?.title || contentData?.title || contentData?.headline || 'Untitled',
-          visualBrief,
-          runId,
-          rowId: insertedRow.id,
-          client,
-        })
-      } catch (bodyErr) {
-        console.warn(`[generateContentForRun] Body images failed for run ${runId}:`, bodyErr)
-      }
-    }
+    await startArticlePictures(client, {
+      contentOutputId: insertedRow.id as string,
+      // ARTICLES ONLY: a video script or a poem is also `modality:"text"`, and splicing photos into
+      // one corrupts it (see `isArticleTextFormat`).
+      bodyImages: isArticleTextFormat,
+    })
   }
 
   return {

@@ -410,6 +410,8 @@ export const HELD_REASONS = {
    * "not connected", and an unattended publisher must not guess which account a client meant.
    */
   connectionAmbiguous: 'connection_ambiguous',
+  /** ENG-859. An article's cover / in-body pictures were still being made when its slot came. */
+  picturesPending: 'pictures_pending',
 } as const
 export type HeldReason = (typeof HELD_REASONS)[keyof typeof HELD_REASONS]
 

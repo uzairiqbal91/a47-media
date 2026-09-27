@@ -13,6 +13,7 @@ import {
   carouselRequiresQaEvidence,
   readCarouselQaFromCarouselCopy,
 } from '@/lib/content/carousel-qa-snapshot'
+import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesPending } from '@/lib/content/article-pictures-state'
 import type { ContentClass } from '@/lib/content/content-class'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { blockedByCancelledPlanItem } from '@/lib/editorial/sweep/approve-from-plan'
@@ -37,6 +38,7 @@ type EligibilityRow = {
   sources: unknown
   research_derived: boolean | null
   carousel_copy: unknown
+  hero_image: unknown
 }
 
 /**
@@ -77,6 +79,9 @@ export async function handleV1PublishEligibility(
     const cancelled = await blockedByCancelledPlanItem(opened.supabase, row.id)
     if (cancelled) blockers.push('cancelled_plan')
 
+    // ENG-859 — an article whose pictures are still being made.
+    if (articlePicturesPending(row.hero_image)) blockers.push(ARTICLE_PICTURES_PENDING_CODE)
+
     if (carouselRequiresQaEvidence(row.carousel_copy)) {
       const qa = readCarouselQaFromCarouselCopy(row.carousel_copy)
       blockers.push(!qa ? 'carousel_qa_required' : carouselQaHasHardBlocker(qa) ? 'carousel_qa_blocked' : '')
@@ -116,7 +121,7 @@ export async function handleV1PublishEligibility(
 async function loadRow(supabase: ServiceClient, id: string): Promise<EligibilityRow | null> {
   const { data, error } = await supabase
     .from('content_outputs')
-    .select('id, review_status, client_workspace_id, content_class, created_at, sources, research_derived, carousel_copy')
+    .select('id, review_status, client_workspace_id, content_class, created_at, sources, research_derived, carousel_copy, hero_image')
     .eq('id', id)
     .maybeSingle()
   if (error) throw error
@@ -130,6 +135,7 @@ async function loadRow(supabase: ServiceClient, id: string): Promise<Eligibility
     sources: data.sources,
     research_derived: typeof data.research_derived === 'boolean' ? data.research_derived : null,
     carousel_copy: data.carousel_copy,
+    hero_image: data.hero_image,
   }
 }
 

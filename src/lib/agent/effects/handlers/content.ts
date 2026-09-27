@@ -79,6 +79,8 @@ import {
   lengthOverrideFields,
   lengthOverrideFromReceipt,
 } from '@/lib/agent/length-override-notice'
+import { coverPictureFields } from '@/lib/agent/cover-picture-notice'
+import { articlePicturesRefusal } from '@/lib/content/article-pictures-state'
 import {
   carouselQaHasHardBlocker,
   carouselRequiresQaEvidence,
@@ -1416,7 +1418,9 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         .from('content_outputs')
         // ENG-267 — `client_workspaces(agent_config)` is deliberately NOT selected: its only reader
         // was the auto-approve threshold, which no longer exists. `carousel_copy` is ENG-197's.
-        .select('content, carousel_copy, review_status, runs(status, news(title), format_specs(spec_name))')
+        // ENG-859 — `hero_image` rides the main select: it is a long-standing column, not a
+        // hand-applied one, so it cannot trip the missing-column trap described above.
+        .select('content, carousel_copy, review_status, hero_image, runs(status, news(title), format_specs(spec_name))')
         .eq('id', input.contentOutputId)
         .eq('is_current', true)
         .single()
@@ -1541,6 +1545,9 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             // happened: the receipt recorded the override, the operator was told nothing, and the
             // smoke test caught it. This result has TWO producers which must emit the same shape.
             ...lengthOverrideFields(lengthOverrideFromReceipt(storedReceipt)),
+            // ENG-859 — the article is returned before its pictures exist; say so as a field. The
+            // SECOND producer of this shape (the first is `executeGenerateFullPipeline`).
+            ...coverPictureFields(outputRecord?.hero_image),
             ...(carouselStyleContract ? { carouselStyleContract } : {}),
             ...(qaSummary ? { carouselQa: qaSummary } : {}),
           },
@@ -1803,10 +1810,13 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       if (input.action === 'approve') {
         const { data: output, error } = await input.client
           .from('content_outputs')
-          .select('carousel_copy')
+          .select('carousel_copy, hero_image')
           .eq('id', input.contentOutputId)
           .single()
         if (error) throw new Error(`Could not verify carousel QA before approval: ${error.message}`)
+        // ENG-859 — the same wait as the human review route: not while the pictures are coming.
+        const picturesWait = articlePicturesRefusal(output?.hero_image, 'approve')
+        if (picturesWait) throw new Error(picturesWait)
         const carouselCopy = output?.carousel_copy
         // Gated on the RENDERER, not on "has slides" — see `carouselRequiresQaEvidence`. The agent
         // must refuse on exactly the same population as the two HTTP gates, never a wider one.

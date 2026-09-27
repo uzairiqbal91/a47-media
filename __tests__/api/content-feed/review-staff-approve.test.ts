@@ -50,7 +50,7 @@ const PARAMS = { params: Promise.resolve({ id: CO }) }
 
 /** Service client: content_outputs select→single, compliance_workspace_config→maybeSingle (regulated
  *  or not), content_outputs update→single. Captures whether update ran. */
-function makeService(cfg: { regulated: boolean; onUpdate?: () => void; carouselCopy?: unknown }) {
+function makeService(cfg: { regulated: boolean; onUpdate?: () => void; carouselCopy?: unknown; heroImage?: unknown }) {
   let table = ''
   let op: 'select' | 'update' = 'select'
   const b: Record<string, unknown> = {}
@@ -77,6 +77,7 @@ function makeService(cfg: { regulated: boolean; onUpdate?: () => void; carouselC
           client_workspace_id: WS,
           content: { body: 'sample' },
           carousel_copy: cfg.carouselCopy,
+          hero_image: cfg.heroImage ?? null,
           runs: { publisher_id: CLIENT },
         },
         error: null,
@@ -203,6 +204,38 @@ describe('content-feed review route (U13)', () => {
     expect(res.status).toBe(422)
     expect(await res.json()).toMatchObject({ code: 'carousel_qa_required' })
     expect(onUpdate).not.toHaveBeenCalled()
+  })
+
+  it('ENG-859 — refuses approval while an article\'s pictures are still being made', async () => {
+    for (const heroImage of [
+      { status: 'generating' },
+      { status: 'completed', image_url: 'https://x/h.png', body_images: 'pending' },
+    ]) {
+      const onUpdate = vi.fn()
+      vi.mocked(createServiceClient).mockResolvedValue(makeService({ regulated: false, onUpdate, heroImage }) as never)
+      const res = await POST(req({ action: 'approve' }), PARAMS)
+      expect(res.status).toBe(409)
+      const body = await res.json()
+      expect(body.code).toBe('pictures_pending')
+      expect(body.error).toMatch(/still being made\. Approve it once they are in/)
+      expect(onUpdate).not.toHaveBeenCalled()
+    }
+  })
+
+  it('ENG-859 — a FAILED cover does not hold approval, and reject is never held', async () => {
+    const onApprove = vi.fn()
+    vi.mocked(createServiceClient).mockResolvedValue(
+      makeService({ regulated: false, onUpdate: onApprove, heroImage: { status: 'failed', error: 'x' } }) as never,
+    )
+    expect((await POST(req({ action: 'approve' }), PARAMS)).status).toBe(200)
+    expect(onApprove).toHaveBeenCalledTimes(1)
+
+    const onReject = vi.fn()
+    vi.mocked(createServiceClient).mockResolvedValue(
+      makeService({ regulated: false, onUpdate: onReject, heroImage: { status: 'generating' } }) as never,
+    )
+    await POST(req({ action: 'reject', rejection_reason: 'off-brand' }), PARAMS)
+    expect(onReject).toHaveBeenCalledTimes(1)
   })
 
   it('GRANDFATHERS a pre-ENG-197 carousel — no renderer key, approval proceeds', async () => {

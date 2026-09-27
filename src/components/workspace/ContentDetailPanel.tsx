@@ -16,6 +16,11 @@ import { RichText } from '@/components/content-display/RichText'
 import { CopyArticleButton } from '@/components/content-display/CopyArticleButton'
 import { DownloadDocxButton } from '@/components/content-display/DownloadDocxButton'
 import { replaceArticleBody, resolveArticleBody } from '@/lib/content/article-body'
+import {
+  ARTICLE_PICTURES_APPROVE_WAIT,
+  ARTICLE_PICTURES_EXPORT_WAIT,
+  articlePicturesPending,
+} from '@/lib/content/article-pictures-state'
 import type {
   CarouselQaSnapshot,
   CarouselQaStatus,
@@ -238,7 +243,8 @@ interface ContentDetail {
   generatedImageUrls: string[]
   renderVariants: CarouselRenderVariant[]
   seedreamImageEdits?: SeedreamSavedEdit[]
-  heroImage: { image_url?: string; status?: string } | null
+  /** ENG-859 — `body_images` is `pending` while the pictures inside the article are still landing. */
+  heroImage: { image_url?: string; status?: string; body_images?: string } | null
   audioFile: { file_url?: string; mime_type?: string } | null
   videoUrl: string | null
   videoStatus: string | null
@@ -486,8 +492,12 @@ export function ContentDetailPanel({
    */
   const detailRenderState = detail ? readDetailRenderState(detail) : null
   const detailIsRendering = detailRenderState?.state === 'rendering'
+  // ENG-859 — an article's cover and in-body pictures land after it is shown. Same poll, same bound:
+  // it runs only while the row says they are coming, and the cron sweep guarantees that ends.
+  const detailPicturesPending = detail ? articlePicturesPending(detail.heroImage) : false
+  const detailIsLive = detailIsRendering || detailPicturesPending
   useEffect(() => {
-    if (!detailIsRendering) return
+    if (!detailIsLive) return
     let cancelled = false
     const timer = setInterval(() => {
       fetch(`/api/content-feed/${contentOutputId}/detail`)
@@ -503,7 +513,7 @@ export function ContentDetailPanel({
       cancelled = true
       clearInterval(timer)
     }
-  }, [detailIsRendering, contentOutputId])
+  }, [detailIsLive, contentOutputId])
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
@@ -567,7 +577,9 @@ export function ContentDetailPanel({
         <PhoneDecisionBar
           detail={detail}
           workspaceId={workspaceId}
-          approveBlockedReason={approveBlockedReason}
+          approveBlockedReason={
+            approveBlockedReason ?? (detailPicturesPending ? ARTICLE_PICTURES_APPROVE_WAIT : undefined)
+          }
           onApproved={handleApproved}
           onRequestReject={onRequestReject}
         />
@@ -642,6 +654,10 @@ function DetailBody({
   // through RichText). resolveArticleBody is the same resolver the edit-text write path uses,
   // so what is displayed here is exactly the field an edit targets.
   const article = resolveArticleBody(detail.content)
+  // ENG-859 — the article is shown before its pictures land. While they are coming, approving and
+  // the .docx download wait (the server refuses too), and editing waits: the in-body pictures are
+  // written into this same body, and an edit racing them would be refused or would drop them.
+  const picturesPending = articlePicturesPending(detail.heroImage)
   return (
     <div className="max-w-[640px] mx-auto space-y-3">
       {/* ENG-370 — ABOVE the body, and present in edit mode too: the thing it explains is the thing
@@ -655,7 +671,9 @@ function DetailBody({
         onEdit={() => setEditing(true)}
         onApproved={onApproved}
         onRequestReject={onRequestReject}
+        waitReason={picturesPending ? ARTICLE_PICTURES_APPROVE_WAIT : undefined}
       />
+      <ArticleCoverPicture detail={detail} />
       {detail.heroImage?.image_url && (
         <div className="space-y-2">
           {/* Hero photo — a watermarked source photo (#hero-from-source) or the AI fallback. */}
@@ -671,6 +689,7 @@ function DetailBody({
           />
         </div>
       )}
+      <ArticleBodyPicturesNote detail={detail} />
       {detail.audioFile?.file_url && <audio src={detail.audioFile.file_url} controls className="w-full" />}
       {article ? (
         editing ? (
@@ -697,7 +716,9 @@ function DetailBody({
               <button
                 type="button"
                 onClick={() => setEditing(true)}
-                className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-foreground transition-colors"
+                disabled={picturesPending}
+                title={picturesPending ? 'Editing opens when the pictures are in' : undefined}
+                className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 disabled:hover:text-muted-foreground"
               >
                 <Pencil className="h-4 w-4" />
                 Edit
@@ -708,6 +729,8 @@ function DetailBody({
                 title={detail.title}
                 // Same field the <img> above renders from — the download matches what is on screen.
                 heroImageUrl={detail.heroImage?.image_url}
+                // ENG-309 — the file carries the cover and the in-body pictures; not before they exist.
+                waitingReason={picturesPending ? ARTICLE_PICTURES_EXPORT_WAIT : undefined}
               />
             </div>
             <PhoneAwareArticleBody markdown={article.body} pieceId={detail.id} />
@@ -719,6 +742,58 @@ function DetailBody({
         </pre>
       )}
     </div>
+  )
+}
+
+/**
+ * ENG-859 — the cover when it is not (yet) a picture.
+ *
+ * Both of these used to render as NOTHING: a cover still being made and a cover that failed looked
+ * identical to a piece that never had one. Since the article is now shown before its cover exists,
+ * "coming" is the normal first state, so it has to be said — and a failure has to be said too, or it
+ * is lost. The finished picture itself still renders from `image_url` in the article view.
+ */
+function ArticleCoverPicture({ detail }: { detail: ContentDetail }) {
+  const hero = detail.heroImage
+  if (hero?.status === 'generating') {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="flex aspect-[4/3] w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-black/15 bg-muted/50 px-6 text-center"
+      >
+        <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" aria-hidden="true" />
+        <p className="text-[13px] font-medium text-foreground">Cover picture coming</p>
+        <p className="max-w-[360px] text-[12px] leading-relaxed text-muted-foreground">
+          It is being made now and appears here by itself, usually within a minute. Read the article
+          meanwhile — approving, editing and the download open once the pictures are in.
+        </p>
+      </div>
+    )
+  }
+  if (hero?.status === 'failed' && !hero.image_url) {
+    return (
+      <div role="status" className="rounded-xl border border-amber-300 bg-amber-50/60 p-3 text-[12px] text-amber-950">
+        <p className="font-medium">Cover picture failed</p>
+        <p className="mt-0.5 leading-relaxed">
+          The cover picture could not be made. The article itself is complete without it.
+        </p>
+      </div>
+    )
+  }
+  return null
+}
+
+/** ENG-859 — the cover is settled but the pictures inside the article are still landing. */
+function ArticleBodyPicturesNote({ detail }: { detail: ContentDetail }) {
+  const hero = detail.heroImage
+  if (!hero || hero.status === 'generating' || hero.body_images !== 'pending') return null
+  return (
+    <p role="status" aria-live="polite" className="flex items-center gap-2 text-[12px] text-muted-foreground">
+      <Loader2 className="h-3.5 w-3.5 flex-shrink-0 animate-spin" aria-hidden="true" />
+      Adding the pictures inside the article — they appear by themselves in a minute or two. Approving,
+      editing and the download open once they are in.
+    </p>
   )
 }
 
@@ -2832,11 +2907,17 @@ function AttentionPanel({
   onEdit,
   onApproved,
   onRequestReject,
+  waitReason,
 }: {
   detail: ContentDetail
   onEdit: () => void
   onApproved: () => void
   onRequestReject?: (id: string) => void
+  /**
+   * ENG-859 — why Approve and Edit are not available yet (the article's pictures are still landing).
+   * Said beside the controls, not only in a tooltip, which never fires on a touchscreen.
+   */
+  waitReason?: string
 }) {
   const [approving, setApproving] = useState(false)
 
@@ -2942,7 +3023,13 @@ function AttentionPanel({
             created here, and rejecting hands off to the feed's existing reason dialog rather than
             growing a second one. */}
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Button size="sm" variant="outline" className="text-[11px] h-11 lg:h-7 px-3" onClick={onEdit}>
+          <Button
+            size="sm"
+            variant="outline"
+            className="text-[11px] h-11 lg:h-7 px-3"
+            onClick={onEdit}
+            disabled={Boolean(waitReason)}
+          >
             <Pencil className="mr-1 h-3 w-3" />
             Edit the piece
           </Button>
@@ -2955,7 +3042,7 @@ function AttentionPanel({
           */}
           <div className="contents max-lg:hidden">
           {canApprove && (
-            <Button size="sm" className="text-[11px] h-7 px-3" disabled={approving} onClick={approve}>
+            <Button size="sm" className="text-[11px] h-7 px-3" disabled={approving || Boolean(waitReason)} onClick={approve}>
               {approving ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : null}
               Approve as OK
             </Button>
@@ -2973,6 +3060,7 @@ function AttentionPanel({
           )}
           </div>
         </div>
+        {waitReason && <p className="text-[11px] opacity-80">{waitReason}.</p>}
       </div>
     </details>
   )

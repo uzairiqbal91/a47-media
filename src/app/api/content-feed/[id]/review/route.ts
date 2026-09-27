@@ -8,6 +8,7 @@ import {
   carouselRequiresQaEvidence,
   readCarouselQaFromCarouselCopy,
 } from '@/lib/content/carousel-qa-snapshot'
+import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesRefusal } from '@/lib/content/article-pictures-state'
 
 type RouteParams = { params: Promise<{ id: string }> }
 
@@ -52,7 +53,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   const { data: contentOutput, error: fetchError } = await serviceClient
     .from('content_outputs')
     .select(`
-      id, review_status, client_workspace_id, content, carousel_copy,
+      id, review_status, client_workspace_id, content, carousel_copy, hero_image,
       runs!inner (publisher_id)
     `)
     .eq('id', id)
@@ -90,6 +91,15 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   }
 
   if (action === 'approve') {
+    // ENG-859 — an article's pictures are made after it is saved. Approving before they land would
+    // approve a piece that is about to change, so approval waits (reject does not).
+    const picturesWait = articlePicturesRefusal(contentOutput.hero_image, 'approve')
+    if (picturesWait) {
+      return NextResponse.json(
+        { error: picturesWait, code: ARTICLE_PICTURES_PENDING_CODE },
+        { status: 409 },
+      )
+    }
     const carouselCopy = contentOutput.carousel_copy
     // Gated on the RENDERER, not on "has slides" — see `carouselRequiresQaEvidence`.
     if (carouselRequiresQaEvidence(carouselCopy)) {

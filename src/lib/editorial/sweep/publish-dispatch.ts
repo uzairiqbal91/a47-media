@@ -91,6 +91,11 @@ export function actionForRefusal(code: PublishRefusalCode, submitted?: 'unknown'
       // ENG-615 — a slide fell back to the brand template; the routine holds the mixed-look carousel
       // for a person to see before it goes out. Not broken — waiting.
       return { kind: 'held', reason: HELD_REASONS.templateFallbackNeedsReview }
+    case 'pictures_pending':
+      // ENG-859 — an article's pictures were still being made at the slot. Not broken — waiting.
+      // The routine makes carousels and single cards today, which never carry pending article
+      // pictures, so this is a guard for the day it makes articles rather than a live path.
+      return { kind: 'held', reason: HELD_REASONS.picturesPending }
     case 'already_in_flight':
       return { kind: 'observe' }
     case 'provider_error':

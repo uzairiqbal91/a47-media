@@ -82,6 +82,8 @@ import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
 import { lengthOverrideFields } from './length-override-notice'
+import { coverPictureFields } from './cover-picture-notice'
+import { articlePicturesRefusal } from '@/lib/content/article-pictures-state'
 import { recencyWindowFields, recordRecencyWidening } from './recency-window-fields'
 import { recordSourceQualityDrops, sourceQualityFields } from './source-quality-fields'
 import { guardTurnWidenSearch, recordIgnoredWiden, recordResearchThinness } from './widen-guard'
@@ -2111,6 +2113,24 @@ async function executeGenerateFullPipeline(
     .eq('run_id', prepResult.runId)
     .eq('is_current', true)
 
+  // ENG-859 — the article's pictures are made after it is saved, so the model must be told when
+  // they are still coming. A read failure costs only the notice, never the result.
+  let pictureRow: { hero_image?: unknown } | null = null
+  try {
+    const { data } = await serviceClient
+      .from('content_outputs')
+      .select('hero_image')
+      .eq('run_id', prepResult.runId)
+      .eq('is_current', true)
+      .maybeSingle()
+    pictureRow = data as { hero_image?: unknown } | null
+  } catch (error) {
+    console.warn('[generate_full_pipeline] picture state unreadable — no cover notice', {
+      runId: prepResult.runId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+
   return {
     success: true,
     data: {
@@ -2139,6 +2159,9 @@ async function executeGenerateFullPipeline(
       // both, the queued-graphic honesty note is the more urgent one to survive. The
       // `lengthOverride` object has its own key and survives either way.
       ...lengthOverrideFields(contentResult.lengthOverride),
+      // ENG-859 — its own key, not `note`: a length override and a coming cover can both be true of
+      // one article, and neither may overwrite the other.
+      ...coverPictureFields(pictureRow?.hero_image),
       // ENG-334 (R5): same idea, same style — when the server used a different article from the one
       // the arguments named, the model reads it as a field, not as prose it might compress away.
       ...(articleResolution.rescue ? articleIdRescueFields(articleResolution.rescue) : {}),
@@ -2468,7 +2491,7 @@ async function executeReviewContent(
   // Verify content belongs to this workspace
   const { data: contentOutput } = await scoped.client
     .from('content_outputs')
-    .select('id, review_status, client_workspace_id, content')
+    .select('id, review_status, client_workspace_id, content, hero_image')
     .eq('id', contentOutputId)
     .eq('client_workspace_id', scoped.workspaceId)
     .single()
@@ -2476,6 +2499,13 @@ async function executeReviewContent(
   if (!contentOutput) {
     return { success: false, error: 'Content output not found in this workspace' }
   }
+
+  // ENG-859 — the same wait the human review route applies: an article whose pictures are still
+  // being made is not approved until they land. The sentence is what the model relays.
+  const picturesWait = action === 'approve'
+    ? articlePicturesRefusal((contentOutput as { hero_image?: unknown }).hero_image, 'approve')
+    : null
+  if (picturesWait) return { success: false, error: picturesWait }
 
   const updates: Record<string, unknown> = {
     review_status: action === 'approve' ? 'approved' : 'rejected',

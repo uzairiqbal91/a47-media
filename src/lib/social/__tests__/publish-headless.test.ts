@@ -327,6 +327,26 @@ describe('every gate refuses with its own code', () => {
     expect(rpcCalls).toHaveLength(0)
   })
 
+  it('pictures_pending — an approved piece whose pictures are still being made (ENG-859)', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      hero_image: { status: 'completed', image_url: 'https://x/h.png', body_images: 'pending' },
+    } as never)
+    const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('pictures_pending')
+    expect(result.refusal.gate).toBe('pictures')
+    expect(result.refusal.reason).toMatch(/Publish it once they are in/)
+    expect(result.http).toMatchObject({ status: 409, body: { code: 'pictures_pending' } })
+    // Refused BEFORE anything outward or anything claimed.
+    expect(rpcCalls).toHaveLength(0)
+    expect(createPost).not.toHaveBeenCalled()
+  })
+
   it('qa_gate — a gated carousel with NO snapshot at all', async () => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...CAROUSEL_OUTPUT,

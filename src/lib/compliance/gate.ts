@@ -11,6 +11,11 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isFormatSentinel } from '@/lib/content/article-body';
+import {
+  ARTICLE_PICTURES_PENDING_CODE,
+  articlePicturesPending,
+  articlePicturesWaitMessage,
+} from '@/lib/content/article-pictures-state';
 import { canonicalize, sha256Hex } from './audit-chain';
 import { type AppendResult, appendAuditAndTransition } from './audit-store';
 import { runAdvisoryCheck, collectScannableText } from './check';
@@ -97,6 +102,8 @@ const STATUS_BY_CODE: Record<string, number> = {
   // state conflict (the piece carries unhashable video), so 409 — and the publish-guard backstop
   // maps the same code to 409 too, so submit/approve/publish agree on the status.
   regulated_video_unsupported: 409,
+  // ENG-859 — an article's pictures are still being made; the piece is not finished yet.
+  pictures_pending: 409,
   // ENG-185. Its OWN code, not `content_missing` — that one also means "the content_output row is
   // gone" (see loadPieceArtifact), and a client keying off the code could not tell an operator-
   // actionable "write a caption" from an internal lookup failure.
@@ -197,6 +204,12 @@ export interface PieceArtifact {
    * past the guard. video_url is excluded from the approval hash, so any video presence must block. */
   hasVideo: boolean;
   /**
+   * ENG-859 — true while an article's cover or in-body pictures are still being made by the
+   * background picture job. The approval hash binds `hero_image` and the body, so a fingerprint
+   * taken now would not match the finished piece: submit and approve refuse until it settles.
+   */
+  picturesPending: boolean;
+  /**
    * True iff this shape publishes a CAPTION BESIDE ITS MEDIA — a carousel (ENG-451; the retired
    * infographic was the other shape, ENG-185). This is the guard signal for the disclaimer
    * controls, keyed off the actual hazard — a caption that ships and that the approval hash does
@@ -264,6 +277,7 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
     hero_image: data.hero_image ?? null,
     infographic_image: null,
   };
+  const picturesPending = articlePicturesPending(data.hero_image);
 
   if (isCarousel) {
     return {
@@ -272,6 +286,7 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
       language,
       format,
       hasVideo,
+      picturesPending,
       carriesPublishableCaption: true,
       publishableCaption: carouselCaption(data.carousel_copy),
       persistScanContent: async (updated) => {
@@ -304,6 +319,7 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
     language,
     format,
     hasVideo,
+    picturesPending,
     // Text and audio publish their BODY, which the approval hash binds and the advisory check
     // already scans. There is no second, unhashed string riding alongside, so there is no caption
     // hazard to guard — widening the controls here would enforce disclaimers on prose that already
@@ -483,6 +499,8 @@ export async function submitForApproval(
   // hasVideo (video_url present) too — a dual-populated output (carousel_copy + video_url) derives
   // format='carousel' but still carries unhashable video, so format alone would let it through.
   if (isRegulatedVideoUnsupported(art.format) || art.hasVideo) throw new GateError('regulated_video_unsupported', REGULATED_VIDEO_BLOCK_MESSAGE);
+  // ENG-859 — before the disclaimer is injected: nothing is written to a piece still being finished.
+  if (art.picturesPending) throw new GateError(ARTICLE_PICTURES_PENDING_CODE, articlePicturesWaitMessage('submit'));
   const dimension = { jurisdiction, format: art.format as string | null, category: null as string | null };
   let scan = art.scanContent;
   const required = requiredDisclaimers(resolved, dimension);
@@ -611,6 +629,9 @@ export async function approvePiece(
   // not bound by the artifact hash, so a post-approval swap would be undetectable at publish).
   // hasVideo catches a dual-populated output that derives a non-'video' format yet ships video.
   if (isRegulatedVideoUnsupported(art.format) || art.hasVideo) throw new GateError('regulated_video_unsupported', REGULATED_VIDEO_BLOCK_MESSAGE);
+  // ENG-859 — the approved-artifact hash below binds `hero_image` and the body. Taken while the
+  // pictures are still landing, it would refuse every publish of the finished piece as a mismatch.
+  if (art.picturesPending) throw new GateError(ARTICLE_PICTURES_PENDING_CODE, articlePicturesWaitMessage('approve'));
   const resolved = await resolveRulesetOrGateError(client, piece.client_workspace_id, jurisdiction);
 
   // Disclaimer must be present + content-equal at approval, not just at publish.

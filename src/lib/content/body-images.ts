@@ -266,8 +266,9 @@ export async function generateBodyImages(
     const resolved = resolveArticleBody(content)
     if (!resolved) return { updated: false, bodyImageCount: 0 }
 
-    // The whole pass is best-effort work running AFTER the run is already flipped complete, inside the
-    // same invocation. Bound it the way the sibling hero cascade bounds itself (`CASCADE_TOTAL_BUDGET_MS`
+    // The whole pass is best-effort work running AFTER the article is saved — since ENG-859 in its own
+    // durable step (`article-pictures.ts`), and approval waits on it, so it must end. Bound it the way
+    // the sibling hero cascade bounds itself (`CASCADE_TOTAL_BUDGET_MS`
     // in `source-image.ts`): without a deadline, N slow/unreachable publishers plus up to
     // MAX_IMAGES_PER_STORY-1 AI renders can outlive the function budget and the body update never lands.
     const deadline = Date.now() + BODY_IMAGES_TOTAL_BUDGET_MS

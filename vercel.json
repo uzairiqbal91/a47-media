@@ -33,6 +33,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/cron/article-pictures-sweep",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/api/cron/agent-video-drain",
       "schedule": "* * * * *"
     },
