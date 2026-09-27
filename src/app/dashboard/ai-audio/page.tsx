@@ -3,6 +3,8 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { AudioStudio } from '@/components/audio-studio/AudioStudio'
 import { getAudioSceneFeature } from '@/lib/ai/audio-scene-feature'
 import { publicAudioScene, type AudioSceneRow } from '@/lib/ai/audio-scene-api'
+import { getMusicFeature } from '@/lib/ai/music-feature'
+import { publicMusic, type MusicRow } from '@/lib/ai/music-api'
 import { LowCreditBanner } from '@/components/shared/LowCreditBanner'
 import { CreationModeNav } from '@/components/creation/CreationModeNav'
 import {
@@ -40,8 +42,9 @@ export default async function AiAudioPage() {
 
   const serviceClient = await createServiceClient()
   const feature = getAudioSceneFeature()
+  const musicEnabled = getMusicFeature(user.id)
 
-  const [{ data: rows }, { data: samples }, { data: cloneRows }, sceneResult] = await Promise.all([
+  const [{ data: rows }, { data: samples }, { data: cloneRows }, sceneResult, musicResult] = await Promise.all([
     // RLS scopes the read to the caller's own rows; the explicit filter is
     // belt-and-braces, matching the ai-avatars read path.
     supabase
@@ -72,11 +75,21 @@ export default async function AiAudioPage() {
         .order('created_at', { ascending: false })
         .limit(50)
       : Promise.resolve({ data: [], error: null }),
+    musicEnabled
+      ? serviceClient.from('music_generations').select('*')
+        .eq('publisher_id', user.id)
+        .order('created_at', { ascending: false })
+        .limit(50)
+      : Promise.resolve({ data: [], error: null }),
   ])
 
   if (sceneResult.error) throw new Error('Could not load sound scenes.')
+  if (musicResult.error) throw new Error('Could not load Music tracks.')
   const scenes = await Promise.all((sceneResult.data ?? []).map(row =>
     publicAudioScene(serviceClient, user.id, row as AudioSceneRow),
+  ))
+  const musicGenerations = await Promise.all((musicResult.data ?? []).map(row =>
+    publicMusic(serviceClient, user.id, row as MusicRow),
   ))
 
   // The output bucket is private — mint signed URLs server-side for the initial render.
@@ -158,7 +171,8 @@ export default async function AiAudioPage() {
       <LowCreditBanner />
       <AudioStudio feature={feature}
         voiceover={{ stockVoices: voices, initialClones: clones, initialGenerations: generations }}
-        soundScene={{ initialGenerations: scenes }} />
+        soundScene={{ initialGenerations: scenes }}
+        music={{ enabled: musicEnabled, initialGenerations: musicGenerations }} />
     </div>
   )
 }

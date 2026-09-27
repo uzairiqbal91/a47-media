@@ -112,6 +112,8 @@ describe('SoundSceneStudio', () => {
     expect(library).toHaveClass('rounded-2xl', 'shadow-[0_8px_30px_rgba(20,20,20,0.05)]')
     expect(within(library).getByRole('tab', { name: 'Creations' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByText('1 sound scene')).toBeVisible()
+    expect(screen.getByText('Tips')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Browse examples' })).toBeVisible()
   })
 
   it('opens the library-style detail modal when a completed creation is selected', async () => {

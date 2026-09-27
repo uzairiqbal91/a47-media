@@ -9,8 +9,10 @@ const ownedPath = `${USER_ID}/clones/clone-1/original.wav`
 let studioProps: Record<string, unknown> | null = null
 let audioProps: Record<string, unknown> | null = null
 let sceneRows: Record<string, unknown>[] = []
+let musicRows: Record<string, unknown>[] = []
 let authenticated = true
 const sceneQuery = { select: vi.fn(), eq: vi.fn(), order: vi.fn(), limit: vi.fn() }
+const musicQuery = { select: vi.fn(), eq: vi.fn(), order: vi.fn(), limit: vi.fn() }
 const createSignedUrl = vi.fn()
 let generationRows: Record<string, unknown>[] = []
 let sampleRows: Record<string, unknown>[] = []
@@ -117,8 +119,12 @@ describe('AI Voice server page clone loading', () => {
     authenticated = true
     audioProps = null
     sceneRows = []
+    musicRows = []
     vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'false')
+    vi.stubEnv('AUDIO_STUDIO_MUSIC_ENABLED', 'false')
+    vi.stubEnv('AUDIO_STUDIO_MUSIC_ALLOWLIST', '')
     Object.values(sceneQuery).forEach(mock => mock.mockClear())
+    Object.values(musicQuery).forEach(mock => mock.mockClear())
     createSignedUrl.mockReset().mockResolvedValue({ data: { signedUrl: 'https://signed.example/scene' }, error: null })
     studioProps = null
     generationRows = []
@@ -150,6 +156,13 @@ describe('AI Voice server page clone loading', () => {
           const builder = query({ data: sceneRows, error: null })
           for (const key of ['select', 'eq', 'order', 'limit'] as const) {
             builder[key] = (...args: unknown[]) => { sceneQuery[key](...args); return builder }
+          }
+          return builder
+        }
+        if (table === 'music_generations') {
+          const builder = query({ data: musicRows, error: null })
+          for (const key of ['select', 'eq', 'order', 'limit'] as const) {
+            builder[key] = (...args: unknown[]) => { musicQuery[key](...args); return builder }
           }
           return builder
         }
@@ -197,6 +210,33 @@ describe('AI Voice server page clone loading', () => {
     expect(sceneQuery.select).not.toHaveBeenCalled()
     expect(audioProps?.feature).toEqual({ soundScene: false, imageMode: false, timing: false })
     expect(audioProps?.soundScene).toEqual({ initialGenerations: [] })
+  })
+
+  it('loads only owned Music rows for the allowlist and passes a safe signed result', async () => {
+    vi.stubEnv('AUDIO_STUDIO_MUSIC_ENABLED', 'true')
+    vi.stubEnv('AUDIO_STUDIO_MUSIC_ALLOWLIST', USER_ID)
+    musicRows = [{
+      id: 'music-1', publisher_id: USER_ID, track_type: 'background', length: 'clip',
+      brief: 'Gentle piano', lyric_mode: null, provided_lyrics: null, generated_lyrics: null,
+      model: 'lyria-3-clip-preview', status: 'completed', credits_charged: 1,
+      credits_refunded: false, output_duration_seconds: 30,
+      output_path: `${USER_ID}/music/music-1/output.mp3`,
+      created_at: '2026-09-24T00:00:00Z', completed_at: '2026-09-24T00:01:00Z',
+      provider_interaction_id: 'secret-interaction', error_code: null, error_message: null,
+    }]
+    render(await AiVoicePage())
+    expect(musicQuery.eq).toHaveBeenCalledWith('publisher_id', USER_ID)
+    expect(musicQuery.limit).toHaveBeenCalledWith(50)
+    expect(audioProps?.music).toEqual({ enabled: true, initialGenerations: [
+      expect.objectContaining({ id: 'music-1', outputUrl: expect.any(String) }),
+    ] })
+    expect(JSON.stringify(audioProps?.music)).not.toMatch(/output_path|provider_interaction_id|secret-interaction/)
+  })
+
+  it('does not query Music when the rollout is disabled', async () => {
+    render(await AiVoicePage())
+    expect(musicQuery.select).not.toHaveBeenCalled()
+    expect(audioProps?.music).toEqual({ enabled: false, initialGenerations: [] })
   })
 
   it('passes legacy DashScope previews to the current matching stock voice', async () => {

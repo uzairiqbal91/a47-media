@@ -102,7 +102,6 @@ function tableMock(table: string) {
 const mockUpload = vi.fn()
 const mockCreateSignedUrl = vi.fn()
 const mockHistoryScope = vi.fn()
-const mockHistoryStatus = vi.fn()
 const mockCreateSignedUrls = vi.fn()
 
 let historyResult: { data: unknown; error: unknown } = { data: [], error: null }
@@ -114,12 +113,7 @@ vi.mock('@/lib/supabase/server', () => ({
       select: () => ({
         eq: (col: string, val: string) => {
           mockHistoryScope(col, val)
-          return {
-            neq: (statusCol: string, status: string) => {
-              mockHistoryStatus(statusCol, status)
-              return { order: () => ({ limit: async () => historyResult }) }
-            },
-          }
+          return { order: () => ({ limit: async () => historyResult }) }
         },
       }),
     }),
@@ -332,6 +326,15 @@ describe('POST /api/ai-voice', () => {
     expect((await POST(req({ ...STOCK, generationId: 'not-a-uuid' }))).status).toBe(400)
     expect(inserted).toEqual([])
     expect(mockRpc).not.toHaveBeenCalled()
+  })
+
+  it('returns 429 before charging when three voiceovers are already active', async () => {
+    insertResult = { data: null, error: { code: 'P0001', message: 'Voice concurrency limit reached' } }
+    const res = await POST(req(STOCK))
+    expect(res.status).toBe(429)
+    expect((await res.json()).error).toMatch(/three voiceovers/i)
+    expect(mockRpc).not.toHaveBeenCalled()
+    expect(mockStudioSynthesis).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -967,13 +970,18 @@ describe('GET /api/ai-voice', () => {
   it('scopes the history read to the caller, not just to RLS', async () => {
     await GET()
     expect(mockHistoryScope).toHaveBeenCalledWith('publisher_id', 'user-1')
-    expect(mockHistoryStatus).toHaveBeenCalledWith('status', 'failed')
   })
 
   it('500 when the history query fails, rather than reporting an empty library', async () => {
     historyResult = { data: null, error: { message: 'query blew up' } }
     const res = await GET()
     expect(res.status).toBe(500)
+  })
+
+  it('includes failed rows so an open studio can release their active slots', async () => {
+    historyResult = { data: [{ id: 'failed-voice', status: 'failed', storage_path: null }], error: null }
+    const body = await (await GET()).json()
+    expect(body.generations).toEqual([expect.objectContaining({ id: 'failed-voice', status: 'failed' })])
   })
 
   it('maps a signed URL onto each row by its own storage_path', async () => {

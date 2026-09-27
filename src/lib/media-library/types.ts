@@ -1,12 +1,17 @@
 export const mediaTypes = ['image', 'video', 'voice'] as const
 export type MediaType = (typeof mediaTypes)[number]
-export type AudioSourceKind = 'voiceover' | 'sound-scene' | 'story-voice' | 'reel-voice'
+export type AudioSourceKind = 'voiceover' | 'sound-scene' | 'music' | 'story-voice' | 'reel-voice'
 export type MediaSort = 'newest' | 'oldest'
 export interface MediaMetadata { display_name: string | null; is_favorite: boolean }
 export interface MediaLibraryItem {
   audioSourceKind?: AudioSourceKind
   requestedDurationSeconds?: number | null
   creditsCharged?: number | null
+  musicTrackType?: 'song' | 'background'
+  musicLength?: 'clip' | 'full'
+  musicLyricMode?: 'generated' | 'provided' | null
+  musicLyrics?: string | null
+  musicLyricsLabel?: 'Lyrics' | 'Provided lyrics' | null
   key: string; id: string; type: MediaType; title: string; createdAt: string
   status: string; refunded: boolean; isFavorite: boolean; mediaUrl: string | null
   /** Optional generation-owned preview image. Never populated from a third-party placeholder. */

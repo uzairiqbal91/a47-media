@@ -24,6 +24,7 @@ import {
   renderImageCapabilities,
   renderImageCosts,
   renderImageAutoMode,
+  renderMusicCosts,
   visibleVideoModels,
 } from '../knowledge-facts'
 
@@ -153,6 +154,16 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
     expect(text).not.toMatch(/for your account/i)
   })
 
+  it('explains Music creation and prices from the shared cost renderer', () => {
+    const entry = FAQ_ENTRIES.find((item) => item.id === 'generate-music')
+    expect(entry).toBeDefined()
+    expect(faqEntryText(entry!)).toMatch(/Song or Background music.*30-second clip or a longer track/i)
+    expect(faqEntryText(entry!)).toMatch(/enabled accounts/i)
+    expect(entry!.bullets).toEqual(bulletsFrom(renderMusicCosts()))
+    expect(entry!.action?.href).toBe('/dashboard/ai-audio?mode=music')
+    expect(entry!.guide?.href).toBe('https://ai.google.dev/gemini-api/docs/lyria-prompt-guide')
+  })
+
   it('uses navigation-neutral wording for the Library', () => {
     const entry = FAQ_ENTRIES.find((item) => item.question === 'Where can I find past generations?')
     const text = faqEntryText(entry!)
@@ -229,6 +240,13 @@ describe('FAQ entries — structural integrity after the extraction', () => {
       expect(entry.action.label.trim()).not.toBe('')
       expect(entry.action.href.startsWith('/dashboard/')).toBe(true)
     }
+  })
+
+  it('links each audio mode to its provider guidance', () => {
+    const scene = FAQ_ENTRIES.find((entry) => entry.id === 'generate-voice')
+    const music = FAQ_ENTRIES.find((entry) => entry.id === 'generate-music')
+    expect(scene?.guide?.href).toMatch(/^https:\/\/seed\.bytedance\.com\//)
+    expect(music?.guide?.href).toMatch(/^https:\/\/ai\.google\.dev\//)
   })
 
   it('every bullet is a non-empty single line — nothing collapsed during rendering', () => {

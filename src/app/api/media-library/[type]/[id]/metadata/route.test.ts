@@ -9,7 +9,7 @@ const req = (body: unknown) => new NextRequest(`http://localhost/api/media-libra
 const params = { params: Promise.resolve({ type: 'image', id }) }
 beforeEach(() => { vi.clearAllMocks(); getUser.mockResolvedValue({ data: { user: { id: 'publisher-1' } }, error: null }) })
 describe('PATCH /api/media-library/:type/:id/metadata', () => {
-  it.each([['voiceover', 'ai_voice_generations'], ['sound-scene', 'audio_scene_generations'], ['story-voice', 'story_scenes'], ['reel-voice', 'ugc_reels']])('checks the %s owner in its server-selected table', async (audioSourceKind, table) => {
+  it.each([['voiceover', 'ai_voice_generations'], ['sound-scene', 'audio_scene_generations'], ['music', 'music_generations'], ['story-voice', 'story_scenes'], ['reel-voice', 'ugc_reels']])('checks the %s owner in its server-selected table', async (audioSourceKind, table) => {
     const lookup: any = { select: vi.fn(() => lookup), eq: vi.fn(() => lookup), maybeSingle: vi.fn(async () => ({ data: null })) }
     from.mockReturnValue(lookup)
     const response = await PATCH(req({ isFavorite: true, audioSourceKind }), { params: Promise.resolve({ type: 'voice', id }) })

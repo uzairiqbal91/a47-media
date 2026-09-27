@@ -38,6 +38,14 @@ describe('creation prefill', () => {
     })
   })
 
+  it('preserves a safe Music draft with provided lyrics for Make another', () => {
+    const draft = { mode: 'music' as const, brief: 'Warm indie pop', trackType: 'song' as const,
+      length: 'full' as const, lyricMode: 'provided' as const, providedLyrics: '[Verse]\nNew light' }
+    saveCreationPrefill(draft)
+    expect(consumeCreationPrefill('music')).toEqual(draft)
+    expect(consumeCreationPrefill('music')).toBeNull()
+  })
+
   it('preserves a validated structured sound-scene draft', () => {
     const draft: SoundSceneOnboardingDraft = {
       mode: 'sound-scene',

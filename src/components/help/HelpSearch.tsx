@@ -37,7 +37,7 @@ const gettingStartedIcons = [ImageIcon, Video, Volume2, FolderOpen, WalletCards]
 function matches(entry: FaqEntry, query: string) {
   const needle = query.trim().toLocaleLowerCase()
   if (!needle) return true
-  return [entry.question, entry.summary, entry.answer, ...(entry.bullets ?? [])]
+  return [entry.question, entry.summary, entry.answer, ...(entry.bullets ?? []), entry.guide?.label]
     .join(' ')
     .toLocaleLowerCase()
     .includes(needle)
@@ -251,6 +251,11 @@ export function HelpSearch({ entries = FAQ_ENTRIES }: { entries?: readonly FaqEn
                         {entry.action.label}
                         <ArrowRight className="size-4" aria-hidden="true" />
                       </Link>
+                    )}
+                    {entry.guide && (
+                      <a href={entry.guide.href} target="_blank" rel="noopener noreferrer" className="mt-4 ml-3 inline-flex min-h-11 items-center text-sm font-semibold text-primary underline underline-offset-2">
+                        {entry.guide.label} ↗
+                      </a>
                     )}
                   </div>
                 </article>

@@ -33,6 +33,7 @@ import {
   type ImageModelId,
 } from '@/lib/ai/ai-image-models'
 import { AI_VOICE_MODELS, calculateVoiceCreditCost } from '@/lib/ai/ai-voice-models'
+import { musicCredits } from '@/lib/ai/music-model'
 import {
   AUDIO_SCENE_DURATION,
   AUDIO_SCENE_MAX_PROMPT_CHARS,
@@ -327,6 +328,10 @@ export function renderAudioSceneCapabilities(): string {
 
 export function renderAudioSceneCosts(): string {
   return `- Sound Scene (Seed Audio 1.0): 1 credit per started 30 seconds of requested duration (30 seconds cost ${calculateAudioSceneCredits(30)} credit; 31 seconds cost ${calculateAudioSceneCredits(31)} credits; 120 seconds cost ${calculateAudioSceneCredits(120)} credits)`
+}
+
+export function renderMusicCosts(): string {
+  return `- Music: 30-second clip costs ${musicCredits('clip')} credit; longer track costs ${musicCredits('full')} credits. Longer-track duration is approximate.`
 }
 
 // ── Credits & pricing ───────────────────────────────────────────────────────

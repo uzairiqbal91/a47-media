@@ -33,6 +33,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { dispatchAudioSceneGeneration } from '@/lib/ai/audio-scene-dispatch'
 import { settleFailedAudioSceneGeneration } from '@/lib/ai/process-audio-scene'
+import { dispatchMusicGeneration } from '@/lib/ai/music-dispatch'
+import { markMusicIndeterminate, settleFailedMusicGeneration } from '@/lib/ai/process-music'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
 import { refundImageCredits } from '@/lib/credits/refund-image-credits'
 import { IMAGE_CREDITS_PER_IMAGE } from '@/lib/ai/ai-image-models'
@@ -312,6 +314,79 @@ export async function GET(request: NextRequest) {
   } catch {
     audioSceneRecoveryFailed = true
     console.error('[audio-scene] recovery sweep unavailable')
+  }
+
+  let musicDispatched = 0
+  let musicAlerted = 0
+  let musicRefunded = 0
+  let musicMarkedIndeterminate = 0
+  let musicRecoveryFailed = false
+  try { // rpc-trycatch-ok: the recovery sweep checks every RPC error and catches transport failures.
+    const musicCutoff = new Date(Date.now() - 15 * 60_000).toISOString()
+    const { data: failed, error: failedError } = await client.from('music_generations')
+      .select('id').eq('status', 'failed').eq('credits_refunded', false)
+      .order('updated_at', { ascending: true }).order('id', { ascending: true }).limit(25)
+    if (failedError) throw new Error('Music refund read')
+    for (const row of failed ?? []) {
+      if (Date.now() >= cronDeadlineMs - 12_000) break
+      try {
+        const result = await settleFailedMusicGeneration(row.id)
+        if (result.status === 'failed' && result.refunded) musicRefunded += 1
+      } catch {
+        musicRecoveryFailed = true
+        console.error('[music] refund settlement deferred', { generationId: row.id })
+      }
+    }
+
+    const { data: dead, error: deadError } = await client.from('music_generations')
+      .select('id,workflow_run_id').eq('status', 'generating').lt('updated_at', musicCutoff)
+      .order('updated_at', { ascending: true }).order('id', { ascending: true }).limit(25)
+    if (deadError) throw new Error('Music generating read')
+    for (const row of dead ?? []) {
+      if (Date.now() >= cronDeadlineMs - 12_000) break
+      if (!row.workflow_run_id) continue
+      try {
+        const result = await markMusicIndeterminate({ generationId: row.id, workflowRunId: row.workflow_run_id })
+        if (result.status === 'indeterminate') musicMarkedIndeterminate += 1
+      } catch {
+        musicRecoveryFailed = true
+        console.error('[music] uncertain outcome marking deferred', { generationId: row.id })
+      }
+    }
+
+    const { data: alerts, error: alertError } = await client.rpc('claim_stale_music_indeterminate_alerts', {
+      p_stale_before: musicCutoff, p_limit: 25,
+    })
+    if (alertError) throw new Error('Music alert claim')
+    for (const row of alerts ?? []) {
+      console.error('[music] outcome requires reconciliation', {
+        generationId: row.id, interactionId: row.interaction_id,
+        ageMs: Math.max(0, Date.now() - Date.parse(row.updated_at)), status: 'indeterminate',
+      })
+      await reportOpsAlert(client, { kind: 'music_indeterminate', dedupeKey: row.id,
+        message: 'Music generation needs provider outcome review',
+        context: { generationId: row.id, interactionId: row.interaction_id } })
+      musicAlerted += 1
+    }
+
+    const { data: queued, error: queuedError } = await client.from('music_generations')
+      .select('id').eq('status', 'queued').lt('updated_at', musicCutoff)
+      .order('updated_at', { ascending: true }).order('id', { ascending: true }).limit(5)
+    if (queuedError) throw new Error('Music queued read')
+    const dispatchDeadline = Math.min(Date.now() + 15_000, cronDeadlineMs - 12_000)
+    for (const row of queued ?? []) {
+      if (Date.now() >= dispatchDeadline) break
+      try {
+        const dispatched = await dispatchMusicGeneration(client, row.id)
+        if (dispatched.started) musicDispatched += 1
+      } catch {
+        musicRecoveryFailed = true
+        console.error('[music] queued dispatch deferred', { generationId: row.id })
+      }
+    }
+  } catch {
+    musicRecoveryFailed = true
+    console.error('[music] recovery sweep unavailable')
   }
 
   /**
@@ -878,12 +953,16 @@ export async function GET(request: NextRequest) {
   // ever report zero is the same lie in a different shape, and a consumer reading it should break
   // loudly rather than quietly read calm.
   return NextResponse.json({
-    ok: !staleRunsError && !audioSceneRecoveryFailed,
+    ok: !staleRunsError && !audioSceneRecoveryFailed && !musicRecoveryFailed,
     ...(staleRunsError ? { error: staleRunsError.message } : {}),
     reaped: {
       audioScenesDispatched,
       audioScenesAlerted,
       audioScenesRefunded,
+      musicDispatched,
+      musicAlerted,
+      musicRefunded,
+      musicMarkedIndeterminate,
       runsFailed,
       runsCompleted,
       voiceRefunded,

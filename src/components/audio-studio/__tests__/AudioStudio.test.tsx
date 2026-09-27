@@ -3,7 +3,7 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AI_VOICE_MODELS, ILMU_TTS_MODEL, type AiVoiceGeneration } from '@/lib/ai/ai-voice-models'
-import { AudioStudio, type SoundSceneStudioSlotProps } from '../AudioStudio'
+import { AudioStudio, type MusicStudioSlotProps, type SoundSceneStudioSlotProps } from '../AudioStudio'
 import { AudioModeSwitcher } from '../AudioModeSwitcher'
 
 const navigation = vi.hoisted(() => ({ mode: null as string | null, replace: vi.fn() }))
@@ -23,6 +23,15 @@ function SceneDraft({ active, mode, onModeChange }: SoundSceneStudioSlotProps) {
     <AudioModeSwitcher mode={mode} onChange={onModeChange} />
     <input aria-label="Sound Scene draft" value={draft} onChange={event => setDraft(event.target.value)} />
     <span data-testid="scene-active">{String(active)}</span>
+  </div>
+}
+
+function MusicDraft({ active, mode, onModeChange, availableModes }: MusicStudioSlotProps) {
+  const [draft, setDraft] = useState('')
+  return <div>
+    <AudioModeSwitcher mode={mode} onChange={onModeChange} availableModes={availableModes} />
+    <input aria-label="Music draft" value={draft} onChange={event => setDraft(event.target.value)} />
+    <span data-testid="music-active">{String(active)}</span>
   </div>
 }
 
@@ -126,5 +135,23 @@ describe('AudioStudio', () => {
     navigation.mode = 'voiceover'
     view.rerender(<AudioStudio {...props} />)
     expect(screen.getByPlaceholderText(/paste or write the script/i)).toHaveValue('Tonight’s report')
+  })
+
+  it('opens Music only when enabled and preserves its draft across mode switches', async () => {
+    const musicProps = { ...props, music: { enabled: true, initialGenerations: [] }, MusicComponent: MusicDraft }
+    navigation.mode = 'music'
+    const view = render(<AudioStudio {...musicProps} />)
+    fireEvent.change(screen.getByRole('textbox', { name: 'Music draft' }), { target: { value: 'Warm piano song' } })
+    await userEvent.click(screen.getByRole('button', { name: /audio mode: music/i }))
+    await userEvent.click(screen.getByRole('menuitemradio', { name: 'Voiceover' }))
+    expect(navigation.replace).toHaveBeenCalledWith('/dashboard/ai-audio?mode=voiceover', { scroll: false })
+    navigation.mode = 'voiceover'
+    view.rerender(<AudioStudio {...musicProps} />)
+    expect(screen.getByTestId('music-active')).toHaveTextContent('false')
+    navigation.mode = 'music'
+    view.rerender(<AudioStudio {...musicProps} />)
+    expect(screen.getByRole('textbox', { name: 'Music draft' })).toHaveValue('Warm piano song')
+    view.rerender(<AudioStudio {...props} />)
+    expect(screen.queryByRole('textbox', { name: 'Music draft' })).not.toBeInTheDocument()
   })
 })

@@ -1,0 +1,236 @@
+'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import { AudioLines, Music2 } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
+import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { musicCredits, musicModel, type MusicLength, type MusicLyricMode,
+  type MusicTrackType, type PublicMusicGeneration } from '@/lib/ai/music-model'
+import { AudioModeSwitcher } from './AudioModeSwitcher'
+import { MusicHistoryList } from './MusicHistoryList'
+import { MediaDetailDialog } from '@/components/media-library/MediaDetailDialog'
+import type { MediaLibraryItem } from '@/lib/media-library/types'
+import type { MusicStudioSlotProps } from './AudioStudio'
+import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
+
+const pending = (generation: PublicMusicGeneration) => ['queued', 'generating', 'indeterminate'].includes(generation.status)
+
+export function MusicStudio({ active, mode, onModeChange, availableModes, initialGenerations }: MusicStudioSlotProps) {
+  const { balance, refresh } = useCreditBalance()
+  const [trackType, setTrackType] = useState<MusicTrackType>('song')
+  const [length, setLength] = useState<MusicLength>('clip')
+  const [brief, setBrief] = useState('')
+  const [lyricMode, setLyricMode] = useState<Exclude<MusicLyricMode, null>>('generated')
+  const [providedLyrics, setProvidedLyrics] = useState('')
+  const [generations, setGenerations] = useState(initialGenerations)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+  const [openMusicId, setOpenMusicId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [musicMetadata, setMusicMetadata] = useState<Record<string, { title?: string; isFavorite?: boolean }>>({})
+  const submitLock = useRef(false)
+  const cost = musicCredits(length)
+  const canGenerate = active && !submitting && !!brief.trim() && brief.trim().length <= 2000
+    && (trackType === 'background' || lyricMode === 'generated' || (!!providedLyrics.trim() && providedLyrics.trim().length <= 5000))
+    && balance !== null && balance >= cost
+  const pendingIds = generations.filter(pending).map(item => item.id).join(',')
+
+  useEffect(() => {
+    const prefill = consumeCreationPrefill('music')
+    if (!prefill) return
+    setBrief(prefill.brief)
+    setTrackType(prefill.trackType)
+    setLength(prefill.length)
+    setLyricMode(prefill.lyricMode ?? 'generated')
+    setProvidedLyrics(prefill.providedLyrics ?? '')
+  }, [])
+
+  useEffect(() => {
+    if (!pendingIds) return
+    const ids = pendingIds.split(',')
+    const poll = async () => {
+      for (const id of ids) {
+        try {
+          const response = await fetch(`/api/music/${id}`, { cache: 'no-store' })
+          if (!response.ok) continue
+          const value = await response.json() as { generation?: PublicMusicGeneration }
+          if (!value.generation || value.generation.id !== id) continue
+          setGenerations(current => current.map(item => item.id === id ? value.generation! : item))
+          if (!pending(value.generation)) void refresh()
+        } catch { /* Refresh or the next poll can recover a missed read. */ }
+      }
+    }
+    const timer = window.setInterval(() => void poll(), 5000)
+    return () => window.clearInterval(timer)
+  }, [pendingIds, refresh])
+
+  async function generate() {
+    if (!canGenerate || submitLock.current) return
+    submitLock.current = true
+    setSubmitting(true); setError('')
+    const generationId = crypto.randomUUID()
+    const submittedBrief = brief.trim()
+    const chosenLyricMode = trackType === 'song' ? lyricMode : null
+    const lyrics = trackType === 'song' && lyricMode === 'provided' ? providedLyrics.trim() : null
+    const optimistic: PublicMusicGeneration = {
+      id: generationId, status: 'queued', trackType, length, brief: submittedBrief,
+      lyricMode: chosenLyricMode, providedLyrics: lyrics, generatedLyrics: null,
+      model: musicModel(length), creditsCharged: cost, creditsRefunded: false,
+      outputDurationSeconds: null, outputUrl: null, createdAt: new Date().toISOString(),
+      completedAt: null, errorMessage: null,
+    }
+    setGenerations(current => [optimistic, ...current])
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), 30_000)
+    try {
+      const response = await fetch('/api/music', { method: 'POST', signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+          generationId, trackType, length, brief: submittedBrief, lyricMode: chosenLyricMode,
+          providedLyrics: lyrics,
+        }) })
+      if (!response.ok && response.status < 500) {
+        setGenerations(current => current.filter(item => item.id !== generationId))
+        setError(response.status === 402 ? 'Not enough credits. Your balance has been refreshed.'
+          : 'Could not submit this track. Check your choices and try again.')
+        return
+      }
+      if (!response.ok) throw new Error('uncertain submission')
+      const value = await response.json() as { generation?: PublicMusicGeneration }
+      if (!value.generation?.id) throw new Error('uncertain submission')
+      setGenerations(current => current.map(item => item.id === generationId ? value.generation! : item))
+    } catch {
+      setGenerations(current => current.map(item => item.id === generationId
+        ? { ...item, status: 'indeterminate', errorMessage: 'Submission is being checked.' } : item))
+    } finally {
+      window.clearTimeout(timeout)
+      void refresh()
+      setSubmitting(false); submitLock.current = false
+    }
+  }
+
+  async function deleteGeneration(id: string) {
+    if (deletingId) return
+    setDeletingId(id)
+    try {
+      const response = await fetch(`/api/music/${id}`, { method: 'DELETE' })
+      if (!response.ok) throw new Error('delete failed')
+      setGenerations(current => current.filter(item => item.id !== id))
+      setOpenMusicId(current => current === id ? null : current)
+    } catch {
+      setError('Could not delete this track. Please try again.')
+      throw new Error('Could not delete this track. Please try again.')
+    } finally { setDeletingId(null) }
+  }
+
+  function makeAnother(generation: PublicMusicGeneration) {
+    setTrackType(generation.trackType)
+    setLength(generation.length)
+    setBrief(generation.brief)
+    setLyricMode(generation.lyricMode ?? 'generated')
+    setProvidedLyrics(generation.providedLyrics ?? '')
+    setError('')
+    setOpenMusicId(null)
+  }
+
+  const mediaItems: MediaLibraryItem[] = generations.map(generation => {
+    const generated = generation.generatedLyrics?.trim() ? generation.generatedLyrics : null
+    const provided = generation.providedLyrics?.trim() ? generation.providedLyrics : null
+    return {
+      key: `voice:music:${generation.id}`, id: generation.id, type: 'voice',
+      title: musicMetadata[generation.id]?.title ?? generation.brief,
+      createdAt: generation.createdAt, status: generation.status, refunded: generation.creditsRefunded,
+      isFavorite: musicMetadata[generation.id]?.isFavorite ?? false, mediaUrl: generation.outputUrl,
+      durationSeconds: generation.outputDurationSeconds, creditsCharged: generation.creditsCharged,
+      prompt: generation.brief, model: generation.model, provider: 'google',
+      modelLabel: generation.model === 'lyria-3.5' ? 'Lyria 3.5' : 'Lyria 3 Clip',
+      audioSourceKind: 'music', errorMessage: generation.errorMessage,
+      musicTrackType: generation.trackType, musicLength: generation.length,
+      musicLyricMode: generation.lyricMode, musicLyrics: generated ?? provided,
+      musicLyricsLabel: generated ? 'Lyrics' : provided ? 'Provided lyrics' : null,
+    }
+  })
+  const openItem = mediaItems.find(item => item.id === openMusicId) ?? null
+  const updateMetadata = async (item: MediaLibraryItem, update: { title?: string; isFavorite?: boolean }) => {
+    const response = await fetch(`/api/media-library/voice/${item.id}/metadata`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ displayName: update.title, isFavorite: update.isFavorite, audioSourceKind: 'music' }) })
+    const body = await response.json().catch(() => ({})) as { error?: string; metadata?: { displayName?: string; isFavorite?: boolean } }
+    if (!response.ok) throw new Error(body.error ?? 'Could not save creation details.')
+    setMusicMetadata(current => ({ ...current, [item.id]: { title: body.metadata?.displayName ?? update.title ?? current[item.id]?.title, isFavorite: body.metadata?.isFavorite ?? update.isFavorite ?? current[item.id]?.isFavorite } }))
+  }
+
+  return <div className="flex min-h-0 flex-1 flex-col bg-background text-foreground lg:flex-row lg:gap-4 lg:px-3 lg:py-4 xl:px-5">
+    <section aria-label="Music creation controls" className="flex w-full flex-col rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] lg:w-[320px] lg:shrink-0 lg:overflow-hidden xl:w-[360px]">
+      <div className="border-b border-border px-5 py-5 sm:px-6">
+        <AudioModeSwitcher mode={mode} onChange={onModeChange} availableModes={availableModes} />
+      </div>
+      <div className="space-y-6 p-5 sm:p-6 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+        <div><h1 className="font-display text-xl font-semibold">Create music</h1><p className="mt-1 text-sm text-muted-foreground">Make a song or instrumental background track, then download its MP3.</p></div>
+        <div role="group" aria-label="Track type" className="space-y-2">
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Track type</p>
+          <div className="grid grid-cols-2 gap-2">
+            <Button type="button" variant="outline" aria-pressed={trackType === 'song'} onClick={() => setTrackType('song')}
+              className="h-auto min-h-20 flex-col items-start rounded-xl border-border p-3 text-left aria-pressed:border-primary aria-pressed:bg-primary/5">
+              <Music2 className="h-5 w-5 text-primary" aria-hidden="true" /><span>Song</span>
+            </Button>
+            <Button type="button" variant="outline" aria-pressed={trackType === 'background'} onClick={() => setTrackType('background')}
+              className="h-auto min-h-20 flex-col items-start rounded-xl border-border p-3 text-left aria-pressed:border-primary aria-pressed:bg-primary/5">
+              <AudioLines className="h-5 w-5 text-primary" aria-hidden="true" /><span>Background music</span>
+            </Button>
+          </div>
+          {trackType === 'background' && <p className="text-xs text-muted-foreground">Instrumental only, with no vocals or lyrics.</p>}
+        </div>
+        <fieldset className="space-y-2"><legend className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Track length</legend>
+          <label className="block cursor-pointer"><input className="peer sr-only" type="radio" name="music-length" checked={length === 'clip'} onChange={() => setLength('clip')} />
+            <span className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background px-4 py-3 text-sm peer-checked:border-primary peer-checked:bg-primary/5 peer-focus-visible:ring-2 peer-focus-visible:ring-ring"><span className="font-medium">30-second clip</span><span className="text-muted-foreground">1 credit</span></span>
+          </label>
+          <label className="block cursor-pointer"><input className="peer sr-only" type="radio" name="music-length" checked={length === 'full'} onChange={() => setLength('full')} />
+            <span className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background px-4 py-3 text-sm peer-checked:border-primary peer-checked:bg-primary/5 peer-focus-visible:ring-2 peer-focus-visible:ring-ring"><span className="font-medium">Longer track</span><span className="text-muted-foreground">2 credits</span></span>
+          </label>
+          {length === 'full' && <p className="text-xs text-muted-foreground">The duration is approximate and may vary.</p>}
+        </fieldset>
+        <div>
+          <label className="block space-y-2"><span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Describe your music</span>
+            <Textarea value={brief} onChange={event => setBrief(event.target.value)} maxLength={2000} rows={5}
+              placeholder="Mood, genre, instruments, and musical direction" className="rounded-xl bg-background" />
+          </label>
+          <p className="mt-2 text-right text-xs text-muted-foreground">{brief.length.toLocaleString()} / 2,000 characters</p>
+          <a href="https://ai.google.dev/gemini-api/docs/lyria-prompt-guide" target="_blank" rel="noopener noreferrer" className="mt-2 inline-block text-sm font-medium text-primary underline underline-offset-2">Google’s Lyria prompt guide ↗</a>
+        </div>
+        {trackType === 'song' && <fieldset className="space-y-2"><legend className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Lyrics</legend>
+          <label className="block cursor-pointer"><input className="peer sr-only" type="radio" name="lyric-mode" checked={lyricMode === 'generated'} onChange={() => setLyricMode('generated')} />
+            <span className="block rounded-xl border border-border bg-background px-4 py-3 text-sm font-medium peer-checked:border-primary peer-checked:bg-primary/5 peer-focus-visible:ring-2 peer-focus-visible:ring-ring">Lyria writes the lyrics</span>
+          </label>
+          <label className="block cursor-pointer"><input className="peer sr-only" type="radio" name="lyric-mode" checked={lyricMode === 'provided'} onChange={() => setLyricMode('provided')} />
+            <span className="block rounded-xl border border-border bg-background px-4 py-3 text-sm font-medium peer-checked:border-primary peer-checked:bg-primary/5 peer-focus-visible:ring-2 peer-focus-visible:ring-ring">I will provide lyrics</span>
+          </label>
+          {lyricMode === 'provided' && <label className="block pt-2 text-sm font-medium">Lyrics
+            <Textarea value={providedLyrics} onChange={event => setProvidedLyrics(event.target.value)} maxLength={5000} rows={5} className="mt-2 rounded-xl bg-background" />
+            <span className="mt-2 block text-xs font-normal text-muted-foreground">A 30-second clip may not fit every line.</span>
+          </label>}
+        </fieldset>}
+      </div>
+      <div className="border-t border-border p-5 sm:p-6">
+        <Button type="button" disabled={!canGenerate} onClick={() => void generate()} className="h-11 w-full rounded-xl">
+          Generate music · {cost} credit{cost === 1 ? '' : 's'}
+        </Button>
+        {balance !== null && balance < cost && <p className="mt-3 text-sm text-muted-foreground">You need {cost} credits. Your balance is {balance}.</p>}
+        {balance === null && <p className="mt-3 text-sm text-muted-foreground">Checking your credit balance…</p>}
+        {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
+      </div>
+    </section>
+    <section aria-label="Music creations library" className="flex min-h-0 min-w-0 flex-1 flex-col rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] lg:overflow-hidden">
+      <div className="border-b border-border bg-background px-5 py-4 sm:px-6">
+        <h2 className="font-sans text-base font-semibold text-foreground">Creations</h2>
+        <p className="text-xs text-muted-foreground">{generations.length} track{generations.length === 1 ? '' : 's'}</p>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto bg-background/40 p-4 sm:p-5 sm:px-6">
+        <MusicHistoryList generations={generations} active={active} onOpen={generation => setOpenMusicId(generation.id)}
+          onDelete={id => void deleteGeneration(id).catch(() => {})} deletingId={deletingId} />
+      </div>
+    </section>
+    <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={mediaItems}
+      onOpenChange={open => { if (!open) setOpenMusicId(null) }} onOpenItem={item => setOpenMusicId(item.id)}
+      onUpdate={updateMetadata} onDelete={async item => { await deleteGeneration(item.id) }}
+      onCreate={item => { const generation = generations.find(candidate => candidate.id === item.id); if (generation) makeAnother(generation) }} />
+  </div>
+}

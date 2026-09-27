@@ -56,6 +56,25 @@ export const normalizeSoundScene = (row: Record<string, unknown>, metadata: Medi
   requestedDurationSeconds: typeof row.requested_duration_sec === 'number' ? row.requested_duration_sec : null,
   creditsCharged: typeof row.credits_charged === 'number' ? row.credits_charged : null,
 })
+export const normalizeMusic = (row: Record<string, unknown>, metadata: MediaMetadata | null, signedUrl: string | null): MediaLibraryItem => {
+  const generated = typeof row.generated_lyrics === 'string' && row.generated_lyrics.trim() ? row.generated_lyrics : null
+  const provided = typeof row.provided_lyrics === 'string' && row.provided_lyrics.trim() ? row.provided_lyrics : null
+  return {
+    ...base('voice', row, metadata, String(row.brief ?? 'Untitled music'), signedUrl),
+    key: `voice:music:${row.id}`,
+    audioSourceKind: 'music',
+    provider: 'google',
+    modelLabel: row.model === 'lyria-3.5' ? 'Lyria 3.5' : 'Lyria 3 Clip',
+    prompt: typeof row.brief === 'string' ? row.brief : null,
+    durationSeconds: typeof row.output_duration_sec === 'number' ? row.output_duration_sec : null,
+    creditsCharged: typeof row.credits_charged === 'number' ? row.credits_charged : null,
+    musicTrackType: row.track_type === 'song' ? 'song' : 'background',
+    musicLength: row.length === 'full' ? 'full' : 'clip',
+    musicLyricMode: row.lyric_mode === 'provided' ? 'provided' : row.lyric_mode === 'generated' ? 'generated' : null,
+    musicLyrics: generated ?? provided,
+    musicLyricsLabel: generated ? 'Lyrics' : provided ? 'Provided lyrics' : null,
+  }
+}
 export const mergeMediaItems = (items: MediaLibraryItem[], sort: 'newest' | 'oldest' = 'newest') => [...items].sort((a, b) => {
   const date = a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
   return sort === 'newest' ? -date : date

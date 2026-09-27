@@ -1,3 +1,34 @@
+type MusicGenerationRow = {
+  id: string
+  publisher_id: string
+  media_request_id: string
+  track_type: 'song' | 'background'
+  length: 'clip' | 'full'
+  brief: string
+  lyric_mode: 'generated' | 'provided' | null
+  provided_lyrics: string | null
+  generated_lyrics: string | null
+  model: 'lyria-3-clip-preview' | 'lyria-3.5'
+  interaction_id: string | null
+  workflow_run_id: string | null
+  status: 'queued' | 'generating' | 'completed' | 'failed' | 'indeterminate'
+  output_path: string | null
+  output_byte_size: number | null
+  output_duration_sec: number | null
+  credits_charged: number
+  credits_refunded: boolean
+  error_code: string | null
+  reconciliation_resolution: 'completed-confirmed-delivery' | 'refund-confirmed-nondelivery' | null
+  reconciliation_evidence: string | null
+  reconciliation_operator: string | null
+  reconciled_at: string | null
+  indeterminate_alerted_at: string | null
+  created_at: string
+  updated_at: string
+  started_at: string | null
+  completed_at: string | null
+}
+
 export interface Publisher {
   id: string
   publisher_id: string
@@ -2298,11 +2329,28 @@ export type Database = {
           },
         ]
       }
+      music_generations: {
+        Row: MusicGenerationRow
+        Insert: Pick<MusicGenerationRow, 'id' | 'publisher_id' | 'media_request_id' | 'track_type' |
+          'length' | 'brief' | 'lyric_mode' | 'provided_lyrics' | 'model' | 'credits_charged'> &
+          Partial<Omit<MusicGenerationRow, 'id' | 'publisher_id' | 'media_request_id' | 'track_type' |
+            'length' | 'brief' | 'lyric_mode' | 'provided_lyrics' | 'model' | 'credits_charged'>>
+        Update: Partial<MusicGenerationRow>
+        Relationships: [
+          {
+            foreignKeyName: "music_media_request_owner_fk"
+            columns: ["media_request_id", "publisher_id"]
+            isOneToOne: false
+            referencedRelation: "media_generation_requests"
+            referencedColumns: ["id", "publisher_id"]
+          },
+        ]
+      }
       media_generation_requests: {
         Row: {
           created_at: string
           id: string
-          kind: 'image' | 'video' | 'audio_scene'
+          kind: 'image' | 'video' | 'audio_scene' | 'music'
           negative_prompt: string | null
           prompt: string
           publisher_id: string
@@ -2311,7 +2359,7 @@ export type Database = {
         Insert: {
           created_at?: string
           id?: string
-          kind: 'image' | 'video' | 'audio_scene'
+          kind: 'image' | 'video' | 'audio_scene' | 'music'
           negative_prompt?: string | null
           prompt: string
           publisher_id: string
@@ -2320,7 +2368,7 @@ export type Database = {
         Update: {
           created_at?: string
           id?: string
-          kind?: 'image' | 'video' | 'audio_scene'
+          kind?: 'image' | 'video' | 'audio_scene' | 'music'
           negative_prompt?: string | null
           prompt?: string
           publisher_id?: string
@@ -7079,6 +7127,28 @@ export type Database = {
         Args: { p_stale_before: string; p_limit?: number }
         Returns: { id: string; provider_request_id: string; updated_at: string }[]
       }
+      create_music_generation: {
+        Args: { p_generation_id: string; p_publisher_id: string; p_track_type: string;
+          p_length: string; p_brief: string; p_lyric_mode: string | null; p_provided_lyrics: string | null }
+        Returns: MusicGenerationRow
+      }
+      bind_music_workflow_run: { Args: { p_generation_id: string; p_workflow_run_id: string }; Returns: boolean }
+      claim_music_generation: { Args: { p_generation_id: string; p_workflow_run_id: string }; Returns: boolean }
+      record_music_interaction: { Args: { p_generation_id: string; p_workflow_run_id: string; p_interaction_id: string }; Returns: boolean }
+      complete_music_generation: { Args: { p_generation_id: string; p_workflow_run_id: string;
+        p_output_path: string; p_output_byte_size: number; p_output_duration_sec: number;
+        p_generated_lyrics: string | null }; Returns: boolean }
+      fail_music_generation: { Args: { p_generation_id: string; p_workflow_run_id: string | null;
+        p_error_code: string }; Returns: boolean }
+      mark_music_indeterminate: { Args: { p_generation_id: string; p_workflow_run_id: string;
+        p_interaction_id?: string | null }; Returns: boolean }
+      refund_music_credits: { Args: { p_generation_id: string; p_publisher_id: string }; Returns: boolean }
+      resolve_indeterminate_music: { Args: { p_generation_id: string; p_resolution: string;
+        p_evidence_reference: string; p_operator_id: string; p_output_path?: string | null;
+        p_output_byte_size?: number | null; p_output_duration_sec?: number | null;
+        p_generated_lyrics?: string | null }; Returns: boolean }
+      claim_stale_music_indeterminate_alerts: { Args: { p_stale_before: string; p_limit?: number };
+        Returns: { id: string; interaction_id: string | null; updated_at: string }[] }
       acquire_agent_compute_slot: {
         Args: {
           p_claim_owner: string

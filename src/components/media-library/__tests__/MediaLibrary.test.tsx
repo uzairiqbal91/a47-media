@@ -30,6 +30,27 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('MediaLibrary', () => {
+  it('routes Music reuse, rename, favourite, and deletion through the Music source', async () => {
+    const user = userEvent.setup()
+    const item: MediaLibraryItem = { ...VOICE, audioSourceKind: 'music', key: `voice:music:${VOICE.id}`,
+      title: 'New light', prompt: 'Warm indie pop', musicTrackType: 'song', musicLength: 'full',
+      musicLyricMode: 'provided', musicLyrics: '[Verse]\nNew light', musicLyricsLabel: 'Provided lyrics' }
+    fetchMock().mockResolvedValue(response(libraryResponse([item])))
+    render(<MediaLibrary />)
+    await user.click(await screen.findByRole('button', { name: `Open voice: ${item.title}` }))
+    await user.click(screen.getByRole('button', { name: 'Make another' }))
+    expect(push).toHaveBeenCalledWith('/dashboard/ai-audio?mode=music')
+    expect(consumeCreationPrefill('music')).toEqual({ mode: 'music', brief: item.prompt, trackType: 'song', length: 'full', lyricMode: 'provided', providedLyrics: item.musicLyrics })
+    await user.click(screen.getByRole('button', { name: 'Rename creation' }))
+    const input = screen.getByRole('textbox', { name: 'Creation title' })
+    await user.clear(input); await user.type(input, 'Renamed{Enter}')
+    await waitFor(() => expect(fetchMock()).toHaveBeenCalledWith(`/api/media-library/voice/${item.id}/metadata`, expect.objectContaining({ body: JSON.stringify({ displayName: 'Renamed', audioSourceKind: 'music' }) })))
+    await user.click(screen.getByRole('button', { name: 'Favourite Renamed' }))
+    await waitFor(() => expect(fetchMock()).toHaveBeenCalledWith(`/api/media-library/voice/${item.id}/metadata`, expect.objectContaining({ body: JSON.stringify({ isFavorite: true, audioSourceKind: 'music' }) })))
+    await user.click(screen.getByRole('button', { name: 'Delete creation' }))
+    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    expect(fetchMock()).toHaveBeenCalledWith(`/api/music/${item.id}`, { method: 'DELETE' })
+  })
   it.each([
     ['sound-scene', '/api/audio-scenes/', 'Edit scene', '/dashboard/ai-audio?mode=sound-scene'],
     ['voiceover', '/api/v1/ai-voice/', 'Edit script', '/dashboard/ai-audio?mode=voiceover'],

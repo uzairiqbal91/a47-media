@@ -31,7 +31,7 @@ function draftFromPrompt(prompt: string): SoundScenePromptInitialDraft {
   return { parts, references: [], text: prompt, referenceLabels: {} }
 }
 
-export function SoundSceneStudio({ active, mode, onModeChange, feature, initialGenerations }: SoundSceneStudioSlotProps) {
+export function SoundSceneStudio({ active, mode, onModeChange, feature, initialGenerations, availableModes }: SoundSceneStudioSlotProps) {
   const { balance, refresh } = useCreditBalance()
   const [sourceMode, setSourceMode] = useState<AudioSceneSourceMode>('text')
   const [draft, setDraft] = useState<SoundScenePromptDraft>({ parts: [], references: [], text: '', hasInvalidTiming: false })
@@ -262,7 +262,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
   return <div className="flex min-h-0 flex-1 flex-col lg:overflow-hidden lg:bg-background lg:px-3 lg:pb-3 lg:pt-1 xl:px-5 xl:pb-5">
     <div className="mx-auto flex min-h-0 w-full max-w-[96rem] flex-1 flex-col gap-4 lg:flex-row lg:gap-5">
     <section ref={creationControlsRef} aria-label="Sound scene creation controls" className="flex w-full flex-col rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] lg:w-[320px] lg:shrink-0 lg:overflow-hidden xl:w-[360px]">
-      <div className="border-b border-border px-5 py-5 sm:px-6"><AudioModeSwitcher mode={mode} onChange={onModeChange} /></div>
+      <div className="border-b border-border px-5 py-5 sm:px-6"><AudioModeSwitcher mode={mode} onChange={onModeChange} availableModes={availableModes} /></div>
       <div className="space-y-5 p-5 sm:p-6 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
         <div><h1 className="font-display text-xl font-semibold">Create a sound scene</h1><p className="mt-1 text-sm text-muted-foreground">Describe what you want to hear.</p></div>
         <details open className="rounded-xl bg-muted/40 p-3 text-sm text-muted-foreground">

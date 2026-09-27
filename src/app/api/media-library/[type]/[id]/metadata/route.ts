@@ -5,6 +5,7 @@ const tables: Record<MediaType, string> = { image: 'ai_image_generations', video
 const AUDIO_OWNER_TABLE = {
   voiceover: 'ai_voice_generations',
   'sound-scene': 'audio_scene_generations',
+  music: 'music_generations',
   'story-voice': 'story_scenes',
   'reel-voice': 'ugc_reels',
 } as const

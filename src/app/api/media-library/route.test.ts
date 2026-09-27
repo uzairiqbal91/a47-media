@@ -19,6 +19,49 @@ beforeEach(() => {
   serviceFrom.mockImplementation(() => chain([]))
 })
 describe('GET /api/media-library', () => {
+  it('lists completed owned Music with exact-path signed MP3 even when creation is disabled', async () => {
+    vi.stubEnv('AUDIO_STUDIO_MUSIC_ENABLED', 'false')
+    const id = '11111111-1111-4111-8111-111111111111'
+    const path = `publisher-1/music/${id}/output.mp3`
+    const music = chain([{ id, publisher_id: 'publisher-1', brief: 'Gentle piano', track_type: 'background', length: 'clip', created_at: '2026-09-24T00:00:00Z', status: 'completed', output_path: path, output_duration_sec: 30, credits_charged: 1, generated_lyrics: null, provided_lyrics: null, model: 'lyria-3-clip-preview' }])
+    from.mockImplementation(() => chain([]))
+    serviceFrom.mockImplementation((table: string) => table === 'music_generations' ? music : chain([]))
+    createSignedUrls.mockResolvedValue({ data: [{ path, signedUrl: 'https://signed.example/music.mp3' }] })
+    const body = await (await GET(request('?type=voice'))).json()
+    expect(music.eq).toHaveBeenCalledWith('publisher_id', 'publisher-1')
+    expect(body.items).toEqual([expect.objectContaining({ key: `voice:music:${id}`, mediaUrl: 'https://signed.example/music.mp3' })])
+    expect(createSignedUrls).toHaveBeenCalledWith([path], 3600)
+    expect(JSON.stringify(body)).not.toContain(path)
+  })
+
+  it('never signs a Music output path that differs from the owner and generation coordinate', async () => {
+    const id = '11111111-1111-4111-8111-111111111111'
+    from.mockImplementation(() => chain([]))
+    serviceFrom.mockImplementation((table: string) => table === 'music_generations' ? chain([{ id, publisher_id: 'publisher-1', brief: 'Piano', created_at: '2026-09-24T00:00:00Z', status: 'completed', output_path: 'other-user/music/track/output.mp3' }]) : chain([]))
+    const body = await (await GET(request('?type=voice'))).json()
+    expect(body.items[0].mediaUrl).toBeNull()
+    expect(createSignedUrls).not.toHaveBeenCalled()
+  })
+  it('drops a foreign Music row even if a service query returns one', async () => {
+    const id = '11111111-1111-4111-8111-111111111111'
+    from.mockImplementation(() => chain([]))
+    serviceFrom.mockImplementation((table: string) => table === 'music_generations' ? chain([{ id, publisher_id: 'other-user', brief: 'Private', created_at: '2026-09-24T00:00:00Z', status: 'completed', output_path: `other-user/music/${id}/output.mp3` }]) : chain([]))
+    const body = await (await GET(request('?type=voice'))).json()
+    expect(body.items).toEqual([])
+    expect(createSignedUrls).not.toHaveBeenCalled()
+  })
+  it('continues mixed Audio pages containing Music and Voiceover without changing the cursor shape', async () => {
+    const musicId = '11111111-1111-4111-8111-111111111111'
+    const voiceId = '22222222-2222-4222-8222-222222222222'
+    const music = chain([{ id: musicId, publisher_id: 'publisher-1', brief: 'Music', created_at: '2026-09-24T00:00:00Z', status: 'completed', output_path: null }])
+    const voice = chain([{ id: voiceId, input_text: 'Voice', created_at: '2026-09-23T00:00:00Z', status: 'completed', storage_path: null }])
+    from.mockImplementation((table: string) => table === 'ai_voice_generations' ? voice : chain([]))
+    serviceFrom.mockImplementation((table: string) => table === 'music_generations' ? music : chain([]))
+    const one = await (await GET(request('?type=voice&limit=1'))).json()
+    expect(one.items[0].key).toBe(`voice:music:${musicId}`)
+    expect(one.nextCursor).toEqual(expect.any(String))
+    expect(JSON.parse(Buffer.from(one.nextCursor, 'base64url').toString()).positions).toHaveProperty('voice')
+  })
   it('queries owned completed scenes despite authenticated column grants and signs their private output', async () => {
     vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'true')
     const scene = chain([{ id: '11111111-1111-4111-8111-111111111111', prompt: 'Rain', created_at: '2026-09-15T00:00:00Z', status: 'completed', output_path: 'publisher-1/generations/11111111-1111-4111-8111-111111111111/output.mp3', output_duration_sec: 32, requested_duration_sec: 31, credits_charged: 2, credits_refunded: false, model: 'seed-audio-1.0' }])
@@ -48,7 +91,7 @@ describe('GET /api/media-library', () => {
     from.mockImplementation(() => chain([]))
     expect((await GET(request('?type=voice'))).status).toBe(200)
     expect(from).not.toHaveBeenCalledWith('audio_scene_generations')
-    expect(serviceFrom).not.toHaveBeenCalled()
+    expect(serviceFrom).not.toHaveBeenCalledWith('audio_scene_generations')
   })
   it('rejects unauthenticated callers', async () => { getUser.mockResolvedValue({ data: { user: null }, error: null }); expect((await GET(request())).status).toBe(401) })
   it('rejects an invalid cursor before querying', async () => { expect((await GET(request('?cursor=bad'))).status).toBe(400); expect(from).not.toHaveBeenCalled() })

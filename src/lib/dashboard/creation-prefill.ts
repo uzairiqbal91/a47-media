@@ -292,6 +292,17 @@ function sanitizeDraft(value: unknown, ownerId?: string): OnboardingDraft | null
   if (draft.mode === 'sound-scene') {
     return sanitizeSoundSceneDraft(draft as Record<string, unknown>)
   }
+  if (draft.mode === 'music') {
+    const music = draft as Record<string, unknown>
+    if (typeof music.brief !== 'string' || !music.brief.trim() || music.brief.length > 2000
+      || (music.trackType !== 'song' && music.trackType !== 'background')
+      || (music.length !== 'clip' && music.length !== 'full')) return null
+    if (music.trackType === 'background') return { mode: 'music', brief: music.brief, trackType: 'background', length: music.length, lyricMode: null, providedLyrics: null }
+    if (music.lyricMode !== 'generated' && music.lyricMode !== 'provided') return null
+    if (music.lyricMode === 'provided' && (typeof music.providedLyrics !== 'string' || !music.providedLyrics.trim() || music.providedLyrics.length > 5000)) return null
+    return { mode: 'music', brief: music.brief, trackType: 'song', length: music.length, lyricMode: music.lyricMode,
+      providedLyrics: music.lyricMode === 'provided' ? music.providedLyrics as string : null }
+  }
   if (!isCreatorMode(draft.mode)) return null
 
   if (draft.mode === 'voice') {

@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { mergeMediaItems, normalizeImage, normalizeVideo, normalizeVoice, normalizeSoundScene } from './normalize'
+import { mergeMediaItems, normalizeImage, normalizeVideo, normalizeVoice, normalizeSoundScene, normalizeMusic } from './normalize'
 
 describe('media-library normalization', () => {
+  it('maps Music to Audio without exposing storage details or inventing lyrics', () => {
+    const row = { id: 'music-1', brief: 'Gentle piano', track_type: 'background', length: 'clip', created_at: '2026-09-24T00:00:00Z', status: 'completed', output_path: 'private/path.mp3', output_duration_sec: 29, credits_charged: 1, generated_lyrics: null, provided_lyrics: null, model: 'lyria-3-clip-preview' }
+    const item = normalizeMusic(row, null, 'https://signed.example/track')
+    expect(item).toMatchObject({ key: 'voice:music:music-1', type: 'voice', audioSourceKind: 'music', provider: 'google', prompt: 'Gentle piano', mediaUrl: 'https://signed.example/track', musicLyrics: null })
+    expect(JSON.stringify(item)).not.toContain('private/path.mp3')
+  })
   it('keeps sound scenes distinct from voiceovers and exposes only signed output', () => {
     const row = { id: 'scene-1', prompt: 'Rain on a tin roof', created_at: '2026-09-15T00:00:00Z', status: 'completed', requested_duration_sec: 31, output_duration_sec: 32.5, credits_charged: 2, credits_refunded: false, model: 'seed-audio-1.0', output_storage_path: 'private/path.mp3' }
     expect(normalizeSoundScene(row, null, 'https://signed.example/scene')).toMatchObject({ key: 'voice:sound-scene:scene-1', type: 'voice', audioSourceKind: 'sound-scene', provider: 'byteplus', modelLabel: 'Seed Audio 1.0', prompt: 'Rain on a tin roof', requestedDurationSeconds: 31, durationSeconds: 32.5, creditsCharged: 2, refunded: false, mediaUrl: 'https://signed.example/scene' })

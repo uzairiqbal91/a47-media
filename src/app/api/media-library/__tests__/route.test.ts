@@ -54,7 +54,7 @@ vi.mock('@/lib/supabase/server', () => ({
     from: table,
     storage: { from: () => ({ getPublicUrl: () => ({ data: { publicUrl: 'https://example.com/reel.wav' } }) }) },
   }),
-  createServiceClient: async () => ({ storage: { from: () => ({ createSignedUrls: async () => ({ data: [] }) }) } }),
+  createServiceClient: async () => ({ from: table, storage: { from: () => ({ createSignedUrls: async () => ({ data: [] }) }) } }),
 }))
 
 import { GET } from '../route'
