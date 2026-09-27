@@ -103,6 +103,12 @@ export interface ReconcileAgentTasksOptions {
 const DEFAULT_BATCH_SIZE = 25
 
 /**
+ * Reads a task's `submitted` / `indeterminate` effects from the private ledger
+ * (migration 20260927_01_list_agent_task_effects_to_observe; service_role only).
+ */
+export const OBSERVE_EFFECTS_RPC = 'list_agent_task_effects_to_observe'
+
+/**
  * How long a task may sit at `dispatching` after Workflow bind before it is a zombie.
  * Shorter than the 15-minute stranded reaper, which does not touch WorkflowAgent statuses.
  * Local `next dev` restart after bind orphans the run until this fires (or Stop).
@@ -527,12 +533,11 @@ async function createDefaultReconcilerDeps(): Promise<ReconcilerDeps> {
       }).eq('id', taskId)
     },
     async observeSubmittedEffects(taskId) {
-      const { data, error } = await (service as any)
-        .schema('agent_runtime')
-        .from('effects')
-        .select('id, state')
-        .eq('task_id', taskId)
-        .in('state', ['submitted', 'indeterminate'])
+      // Through the service-role-only function, never a REST read of the `agent_runtime` schema:
+      // PostgREST does not expose it and service_role has no grant on it, so that read failed every
+      // time with `Invalid schema: agent_runtime` (ENG-851). The effect ledger is only reached
+      // through `public.*` SECURITY DEFINER functions.
+      const { data, error } = await service.rpc(OBSERVE_EFFECTS_RPC, { p_task_id: taskId })
       if (error) throw new Error(`observe submitted effects: ${error.message}`)
       const rows = (data ?? []) as Array<{ id: string; state: string }>
       return {
