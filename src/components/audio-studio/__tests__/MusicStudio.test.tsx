@@ -53,7 +53,7 @@ it('opens a music creation from its thumbnail and keeps delete separate', async 
   expect(screen.getByRole('dialog')).toHaveTextContent(ready.brief)
   await userEvent.click(screen.getAllByRole('button', { name: 'Close detail' })[0])
   await userEvent.click(screen.getByRole('button', { name: 'Delete music' }))
-  await waitFor(() => expect(fetcher).toHaveBeenCalledWith(`/api/music/${id}`, { method: 'DELETE' }))
+  await waitFor(() => expect(fetcher).toHaveBeenCalledWith(`/api/v1/music/${id}`, { method: 'DELETE' }))
   expect(screen.queryByRole('button', { name: `Open music: ${ready.brief}` })).toBeNull()
 })
 

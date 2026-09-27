@@ -113,7 +113,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
     if (deletingId) return
     setDeletingId(id)
     try {
-      const response = await fetch(`/api/music/${id}`, { method: 'DELETE' })
+      const response = await fetch(`/api/v1/music/${id}`, { method: 'DELETE' })
       if (!response.ok) throw new Error('delete failed')
       setGenerations(current => current.filter(item => item.id !== id))
       setOpenMusicId(current => current === id ? null : current)

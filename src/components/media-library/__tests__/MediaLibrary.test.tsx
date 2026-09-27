@@ -49,7 +49,7 @@ describe('MediaLibrary', () => {
     await waitFor(() => expect(fetchMock()).toHaveBeenCalledWith(`/api/media-library/voice/${item.id}/metadata`, expect.objectContaining({ body: JSON.stringify({ isFavorite: true, audioSourceKind: 'music' }) })))
     await user.click(screen.getByRole('button', { name: 'Delete creation' }))
     await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
-    expect(fetchMock()).toHaveBeenCalledWith(`/api/music/${item.id}`, { method: 'DELETE' })
+    expect(fetchMock()).toHaveBeenCalledWith(`/api/v1/music/${item.id}`, { method: 'DELETE' })
   })
   it.each([
     ['sound-scene', '/api/audio-scenes/', 'Edit scene', '/dashboard/ai-audio?mode=sound-scene'],
