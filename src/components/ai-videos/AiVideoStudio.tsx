@@ -91,7 +91,9 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
   const prefillAutoOpenedRef = useRef(false)
 
   useEffect(() => {
-    const draft = sanitizeVideoCreationPrefill(initialDraft ?? consumeCreationPrefill('video'))
+    const draft = initialDraft
+      ? sanitizeVideoCreationPrefill(initialDraft)
+      : consumeCreationPrefill('video')
     if (!draft) return
     setCreationMode('manual')
     const prefill = {
@@ -418,7 +420,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
       model: video.model,
       negativePrompt: video.negative_prompt ?? undefined,
       options: video.options,
-    })
+    }, video.publisher_id)
     if (!prefill) throw new Error('Could not prepare this video.')
     setCreationMode('manual')
     setRetryData({

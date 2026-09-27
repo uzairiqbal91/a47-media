@@ -1,4 +1,5 @@
 import { MAX_PROMPT_LENGTH } from '@/lib/ai/ai-image-models'
+import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import {
   AUDIO_SCENE_DURATION,
   AUDIO_SCENE_MAX_PROMPT_CHARS,
@@ -21,6 +22,8 @@ const PREFILL_TTL_MS = 10 * 60 * 1000
 type StoredCreationPrefill = {
   draft: OnboardingDraft
   expiresAt: number
+  /** Used only to re-check upload ownership. Never copied onto the draft. */
+  ownerId?: string
 }
 
 const INSPIRATION_REFERENCE_URLS = new Set(
@@ -143,6 +146,34 @@ export async function importCreationReference(sourceImageId: string, uploadEndpo
   return body.url
 }
 
+const SEEDANCE_REFERENCE_ROLES = new Set(['first_frame', 'last_frame', 'reference_image', 'reference_video', 'reference_audio'])
+const WAN_MEDIA_TYPES = new Set(['first_frame', 'last_frame', 'driving_audio', 'first_clip', 'reference_image', 'reference_video', 'image', 'video'])
+const OWNED_URL_OPTION_KEYS = ['firstFrameUrl', 'lastFrameUrl', 'referenceImageUrl', 'imgUrl', 'audioUrl', 'editVideoUrl', 'motionVideoUrl', 'motionImageUrl'] as const
+const MAX_PREFILL_MEDIA = 12
+const MAX_PREFILL_NAME = 255
+
+function ownedUpload(url: unknown, ownerId: string | undefined): url is string {
+  return typeof ownerId === 'string' && ownerId.length > 0 && typeof url === 'string' && isOwnSupabaseUpload(url, ownerId)
+}
+
+/** The original upload, when the stored link was replaced by a face-scan asset id. */
+function ownedPreviewUrl(previewPath: unknown, ownerId: string | undefined): string | undefined {
+  if (typeof ownerId !== 'string' || !ownerId || typeof previewPath !== 'string') return undefined
+  if (!previewPath.startsWith(`${ownerId}/uploads/`) || previewPath.includes('..') || previewPath.endsWith('/')) return undefined
+  const base = process.env.NEXT_PUBLIC_SUPABASE_URL?.replace(/\/$/, '')
+  if (!base) return undefined
+  const url = `${base}/storage/v1/object/public/ai_videos/${previewPath}`
+  return isOwnSupabaseUpload(url, ownerId) ? url : undefined
+}
+
+function boundedLabel(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 && value.length <= MAX_PREFILL_NAME ? value : undefined
+}
+
+function positiveDuration(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
 function sanitizeVideoOptions(model: keyof typeof AI_VIDEO_MODELS, value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
   const source = value as Record<string, unknown>
@@ -158,7 +189,78 @@ function sanitizeVideoOptions(model: keyof typeof AI_VIDEO_MODELS, value: unknow
   return safe
 }
 
-export function sanitizeVideoCreationPrefill(value: unknown): Extract<OnboardingDraft, { mode: 'video' }> | null {
+function sanitizeOwnedUrlList(value: unknown, ownerId: string | undefined, max = MAX_PREFILL_MEDIA): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter(url => ownedUpload(url, ownerId)).slice(0, max)
+}
+
+function sanitizeSeedanceReferences(value: unknown, ownerId: string | undefined): Record<string, unknown>[] {
+  if (!Array.isArray(value)) return []
+  const kept: Record<string, unknown>[] = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const ref = entry as Record<string, unknown>
+    if (typeof ref.role !== 'string' || !SEEDANCE_REFERENCE_ROLES.has(ref.role)) continue
+    const expectedType = ref.role === 'reference_video' ? 'video' : ref.role === 'reference_audio' ? 'audio' : 'image'
+    const url = ownedUpload(ref.url, ownerId) ? ref.url : ownedPreviewUrl(ref.previewPath, ownerId)
+    if (ref.type !== expectedType || !url) continue
+    const fileName = boundedLabel(ref.fileName)
+    const durationSec = ref.role === 'reference_video' ? positiveDuration(ref.durationSec) : undefined
+    kept.push({
+      type: ref.type,
+      role: ref.role,
+      url,
+      ...(fileName ? { fileName } : {}),
+      ...(durationSec !== undefined ? { durationSec } : {}),
+    })
+    if (kept.length >= MAX_PREFILL_MEDIA) break
+  }
+  return kept
+}
+
+function sanitizeAttachedMedia(value: unknown, ownerId: string | undefined): Record<string, unknown>[] {
+  if (!Array.isArray(value)) return []
+  const kept: Record<string, unknown>[] = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const media = entry as Record<string, unknown>
+    if (typeof media.type !== 'string' || !WAN_MEDIA_TYPES.has(media.type) || !ownedUpload(media.url, ownerId)) continue
+    const name = boundedLabel(media.name)
+    const durationSec = positiveDuration(media.durationSec)
+    kept.push({
+      type: media.type,
+      url: media.url,
+      ...(name ? { name } : {}),
+      ...(durationSec !== undefined ? { durationSec } : {}),
+    })
+    if (kept.length >= MAX_PREFILL_MEDIA) break
+  }
+  return kept
+}
+
+/** Schema settings plus this publisher's own uploads. Provider URLs, face-scan paths, and the finished clip stay out. */
+function sanitizeVideoOptionsWithMedia(model: keyof typeof AI_VIDEO_MODELS, value: unknown, ownerId?: string): Record<string, unknown> {
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+  const options = sanitizeVideoOptions(model, source)
+  for (const key of OWNED_URL_OPTION_KEYS) {
+    if (ownedUpload(source[key], ownerId)) options[key] = source[key]
+  }
+  const referenceImageUrls = sanitizeOwnedUrlList(source.referenceImageUrls, ownerId)
+  if (referenceImageUrls.length > 0) options.referenceImageUrls = referenceImageUrls
+  const referenceUrls = sanitizeOwnedUrlList(source.referenceUrls, ownerId, 4)
+  if (referenceUrls.length > 0) options.referenceUrls = referenceUrls
+  const references = sanitizeSeedanceReferences(source.references, ownerId)
+  if (references.length > 0) options.references = references
+  const media = sanitizeAttachedMedia(source.media, ownerId)
+  if (media.length > 0) options.media = media
+  if (ownedUpload(source.motionVideoUrl, ownerId)) {
+    const durationSec = positiveDuration(source.motionVideoDurationSec)
+    if (durationSec !== undefined) options.motionVideoDurationSec = durationSec
+  }
+  return options
+}
+
+export function sanitizeVideoCreationPrefill(value: unknown, ownerId?: string): Extract<OnboardingDraft, { mode: 'video' }> | null {
   if (!value || typeof value !== 'object') return null
   const draft = value as { mode?: unknown; prompt?: unknown; referenceUrl?: unknown; sourceImageId?: unknown; model?: unknown; negativePrompt?: unknown; options?: unknown }
   if (draft.mode !== 'video' || typeof draft.prompt !== 'string') return null
@@ -167,7 +269,7 @@ export function sanitizeVideoCreationPrefill(value: unknown): Extract<Onboarding
   if (draft.prompt.length > maxPromptChars) return null
   if (!model) return { mode: 'video', prompt: draft.prompt, ...(isInspirationReferenceUrl(draft.referenceUrl) && { referenceUrl: draft.referenceUrl }), ...(isSourceImageId(draft.sourceImageId) && { sourceImageId: draft.sourceImageId }) }
   if (draft.negativePrompt !== undefined && (typeof draft.negativePrompt !== 'string' || draft.negativePrompt.length > AI_VIDEO_MODELS[model].maxNegativePromptChars)) return null
-  const options = sanitizeVideoOptions(model, draft.options)
+  const options = sanitizeVideoOptionsWithMedia(model, draft.options, ownerId)
   return { mode: 'video', prompt: draft.prompt, model, ...(isInspirationReferenceUrl(draft.referenceUrl) && { referenceUrl: draft.referenceUrl }), ...(isSourceImageId(draft.sourceImageId) && { sourceImageId: draft.sourceImageId }), ...(typeof draft.negativePrompt === 'string' && { negativePrompt: draft.negativePrompt }), ...(Object.keys(options).length > 0 && { options }) }
 }
 
@@ -175,7 +277,7 @@ function getStorage(): Storage | null {
   return typeof window === 'undefined' ? null : window.sessionStorage
 }
 
-function sanitizeDraft(value: unknown): OnboardingDraft | null {
+function sanitizeDraft(value: unknown, ownerId?: string): OnboardingDraft | null {
   if (!value || typeof value !== 'object') return null
   const draft = value as {
     mode?: unknown
@@ -198,25 +300,27 @@ function sanitizeDraft(value: unknown): OnboardingDraft | null {
       : null
   }
 
-  if (draft.mode === 'video') return sanitizeVideoCreationPrefill(draft)
+  if (draft.mode === 'video') return sanitizeVideoCreationPrefill(draft, ownerId)
   const maxPromptChars = MAX_PROMPT_LENGTH
   return typeof draft.prompt === 'string' && draft.prompt.length <= maxPromptChars
     ? { mode: 'image', prompt: draft.prompt, ...(isInspirationReferenceUrl(draft.referenceUrl) && { referenceUrl: draft.referenceUrl }), ...(isSourceImageId(draft.sourceImageId) && { sourceImageId: draft.sourceImageId }) }
     : null
 }
 
-export function saveCreationPrefill(draft: OnboardingDraft): void {
+export function saveCreationPrefill(draft: OnboardingDraft, ownerId?: string): void {
   const storage = getStorage()
   if (!storage) return
 
   storage.removeItem(CREATOR_ONBOARDING_PREFILL_STORAGE_KEY)
-  const safeDraft = sanitizeDraft(draft)
+  const safeDraft = sanitizeDraft(draft, ownerId)
   if (!safeDraft) return
 
-  storage.setItem(
-    CREATOR_ONBOARDING_PREFILL_STORAGE_KEY,
-    JSON.stringify({ draft: safeDraft, expiresAt: Date.now() + PREFILL_TTL_MS } satisfies StoredCreationPrefill),
-  )
+  const stored: StoredCreationPrefill = {
+    draft: safeDraft,
+    expiresAt: Date.now() + PREFILL_TTL_MS,
+    ...(safeDraft.mode === 'video' && ownerId ? { ownerId } : {}),
+  }
+  storage.setItem(CREATOR_ONBOARDING_PREFILL_STORAGE_KEY, JSON.stringify(stored))
 }
 
 export function consumeCreationPrefill<M extends OnboardingDraft['mode']>(mode: M): Extract<OnboardingDraft, { mode: M }> | null {
@@ -228,7 +332,8 @@ export function consumeCreationPrefill<M extends OnboardingDraft['mode']>(mode: 
 
   try {
     const stored = JSON.parse(raw) as Partial<StoredCreationPrefill>
-    const draft = sanitizeDraft(stored.draft)
+    const ownerId = typeof stored.ownerId === 'string' && stored.ownerId ? stored.ownerId : undefined
+    const draft = sanitizeDraft(stored.draft, ownerId)
     if (typeof stored.expiresAt !== 'number' || !Number.isFinite(stored.expiresAt) || stored.expiresAt <= Date.now() || !draft) {
       storage.removeItem(CREATOR_ONBOARDING_PREFILL_STORAGE_KEY)
       return null

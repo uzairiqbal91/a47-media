@@ -26,6 +26,7 @@ export const normalizeVideo = (row: Record<string, unknown>, metadata: MediaMeta
   errorMessage: typeof row.error_message === 'string' ? row.error_message : null,
   negativePrompt: typeof row.negative_prompt === 'string' ? row.negative_prompt : null,
   videoOptions: row.options && typeof row.options === 'object' && !Array.isArray(row.options) ? row.options as Record<string, unknown> : null,
+  ...(typeof row.publisher_id === 'string' && row.publisher_id ? { ownerId: row.publisher_id } : {}),
   seedanceDraftRole: seedanceDraftRole(row.seedance_draft_role),
 })
 export const normalizeVoice = (row: Record<string, unknown>, metadata: MediaMetadata | null, signedUrl: string | null) => {

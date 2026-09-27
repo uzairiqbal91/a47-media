@@ -15,6 +15,8 @@ export interface MediaLibraryItem {
   provider?: string | null; queuePosition?: number | null; errorMessage?: string | null
   modelLabel?: string | null; voiceLabel?: string | null
   negativePrompt?: string | null; videoOptions?: Record<string, unknown> | null
+  /** Publisher who owns this video's uploads. Used only while preparing Refine. */
+  ownerId?: string
   seedanceDraftRole?: 'preview' | 'final' | null
 }
 export interface MediaLibraryCursor { v: 1; positions: Partial<Record<MediaType, { createdAt: string; id: string }>>; fingerprint: string }

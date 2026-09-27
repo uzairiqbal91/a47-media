@@ -110,9 +110,14 @@ export function MediaLibrary() {
       router.push(`/dashboard/ai-audio?mode=${scene ? 'sound-scene' : 'voiceover'}`)
     }
     else if (mode === 'video') {
-      saveCreationPrefill(item.type === 'image'
-        ? animateImageToVideoPrefill(item.id)
-        : { mode, prompt: item.prompt ?? '', model: item.model ?? undefined, negativePrompt: item.negativePrompt ?? undefined, options: item.videoOptions ?? undefined })
+      if (item.type === 'image') saveCreationPrefill(animateImageToVideoPrefill(item.id))
+      else saveCreationPrefill({
+        mode,
+        prompt: item.prompt ?? '',
+        model: item.model ?? undefined,
+        negativePrompt: item.negativePrompt ?? undefined,
+        options: item.videoOptions ?? undefined,
+      }, item.ownerId)
       router.push('/dashboard/ai-videos')
     } else { saveCreationPrefill({ mode, prompt: item.prompt ?? '', sourceImageId: item.id }); router.push('/dashboard/ai-images') }
   }
