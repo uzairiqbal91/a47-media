@@ -4,6 +4,7 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { toast } from 'sonner'
 
 import { VideoGeneratorForm, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
+import { UgcAdPanel } from './UgcAdPanel'
 import { AutoVideoGeneratorForm, type OptimisticVideoDraft, type VideoGenerationEnvelope } from './AutoVideoGeneratorForm'
 import { ProductHeroPanel } from './ProductHeroPanel'
 import { manualVideoPrefillFromAutoPlan } from './auto-video-manual-prefill'
@@ -56,10 +57,11 @@ interface AiVideoStudioProps {
   initialTotalCount?: number
   maxConcurrent: number
   autoRouterEnabled?: boolean
+  soundSceneEnabled?: boolean
   initialDraft?: Extract<OnboardingDraft, { mode: 'video' }>
 }
 
-export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTotalCount = initialVideos.length, maxConcurrent, initialDraft, autoRouterEnabled = false }: AiVideoStudioProps) {
+export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTotalCount = initialVideos.length, maxConcurrent, initialDraft, autoRouterEnabled = false, soundSceneEnabled = false }: AiVideoStudioProps) {
   const isPhone = useIsPhoneViewport()
   const [creationMode, setCreationMode] = useState<'auto' | 'manual'>(autoRouterEnabled && !initialDraft ? 'auto' : 'manual')
   const [autoPrompt, setAutoPrompt] = useState('')
@@ -227,6 +229,29 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     } finally {
       abortMapRef.current.delete(id)
     }
+  }
+
+  function adoptUgcVideo(row: { id: string; prompt: string }) {
+    const now = new Date().toISOString()
+    setVideos(prev => {
+      if (prev.some(video => video.id === row.id)) return prev
+      return [{
+        id: row.id,
+        publisher_id: '',
+        status: 'processing' as const,
+        prompt: row.prompt,
+        negative_prompt: null,
+        model: 'seedance-2-5',
+        options: {},
+        created_at: now,
+        updated_at: now,
+        credit_cost: 0,
+        credits_refunded: false,
+        storage_provider: 'supabase',
+      }, ...prev]
+    })
+    setTotalVideoCount(count => count + 1)
+    if (!abortMapRef.current.has(row.id)) pollJob(row.id)
   }
 
   // Resume polling for any in-progress videos on mount (handles page refresh)
@@ -571,7 +596,14 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
               }} />
           </div>
         ) : (
-          <div className="min-h-0 flex-1">
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="px-6 pt-4">
+              <UgcAdPanel
+                soundSceneEnabled={soundSceneEnabled}
+                videos={videos}
+                onVideoStarted={adoptUgcVideo}
+              />
+            </div>
             <VideoGeneratorForm ref={formRef} onSubmit={data => generate({ mode: 'manual', body: data }, data)}
               isSubmitting={isSubmitting} isImportingReference={isImportingReference}
               prefillData={retryData ?? creationPrefill} availableSlots={availableSlots}
