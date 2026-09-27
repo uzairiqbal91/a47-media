@@ -93,7 +93,7 @@ export function MediaLibrary() {
     setItems(previous => previous.map(candidate => candidate.key === item.key ? { ...candidate, title: body.metadata?.displayName ?? update.title ?? candidate.title, isFavorite: body.metadata?.isFavorite ?? update.isFavorite ?? candidate.isFavorite } : candidate))
   }
   const deleteItem = async (item: MediaLibraryItem) => {
-    const endpoint = item.audioSourceKind === 'music' ? '/api/music' : item.audioSourceKind === 'sound-scene' ? '/api/audio-scenes' : `/api/v1/ai-${item.type === 'voice' ? 'voice' : `${item.type}s`}`
+    const endpoint = item.audioSourceKind === 'music' ? '/api/v1/music' : item.audioSourceKind === 'sound-scene' ? '/api/audio-scenes' : `/api/v1/ai-${item.type === 'voice' ? 'voice' : `${item.type}s`}`
     const response = await fetch(`${endpoint}/${item.id}`, { method: 'DELETE' })
     if (!response.ok) { const body = await response.json().catch(() => ({})) as { error?: string }; throw new Error(body.error || 'Could not delete creation.') }
     setItems(previous => previous.filter(candidate => candidate.key !== item.key)); setOpenKey(null)
