@@ -1,0 +1,53 @@
+import { describe, expect, it } from 'vitest'
+import { createDataFromCatalogEntry, findCatalogEntry, getPowerStudioCatalog } from './power-studio-catalog'
+import { runRequirementsFor } from './power-studio-run-requirements'
+
+describe('runRequirementsFor', () => {
+  it('marks GPT Image 2 text required and Reference 1 optional', () => {
+    const entry = findCatalogEntry('image-gpt-image-2')!
+    const req = runRequirementsFor(createDataFromCatalogEntry(entry))
+    expect(req.inputs.map(p => [p.id, p.need, p.label])).toEqual([
+      ['text', 'required', 'Text'],
+      ['ref-1', 'optional', 'Reference 1'],
+    ])
+    expect(req.canAddReferenceSlot).toBe(true)
+  })
+
+  it('adds more Reference slots when referenceSlotCount grows', () => {
+    const entry = findCatalogEntry('image-gpt-image-2')!
+    const data = createDataFromCatalogEntry(entry)
+    data.referenceSlotCount = 3
+    const req = runRequirementsFor(data)
+    expect(req.inputs.filter(p => p.id.startsWith('ref-')).map(p => p.label)).toEqual([
+      'Reference 1',
+      'Reference 2',
+      'Reference 3',
+    ])
+  })
+
+  it('requires image + video for Kling Motion Control (fixed ports)', () => {
+    const motion = getPowerStudioCatalog().find(e => e.title === 'Kling Motion Control')!
+    const req = runRequirementsFor(createDataFromCatalogEntry(motion))
+    expect(req.inputs.find(p => p.id === 'image')?.need).toBe('required')
+    expect(req.inputs.find(p => p.id === 'video')?.need).toBe('required')
+    expect(req.canAddReferenceSlot).toBe(false)
+  })
+
+  it('requires Reference 1 for HappyHorse image-to-video mode', () => {
+    const entry = findCatalogEntry('video-happyhorse-1.1-t2v')!
+    const data = createDataFromCatalogEntry(entry)
+    const i2v = entry.videoModes?.find(m => m.mode === 'i2v')!
+    data.modelId = i2v.modelId
+    data.mode = i2v.mode
+    const req = runRequirementsFor(data)
+    expect(req.inputs.find(p => p.id === 'ref-1')?.need).toBe('required')
+  })
+
+  it('Seedance accepts image and video on Reference slots', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const req = runRequirementsFor(createDataFromCatalogEntry(entry))
+    const ref = req.inputs.find(p => p.id === 'ref-1')
+    expect(ref?.accept).toEqual(['image', 'video'])
+    expect(req.canAddReferenceSlot).toBe(true)
+  })
+})

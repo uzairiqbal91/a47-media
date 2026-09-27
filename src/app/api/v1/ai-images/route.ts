@@ -144,7 +144,12 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
       model = 'seedream',
       quality = 'medium',
       gpt_size = '1:1',
+      client_source,
     } = body
+
+    // Provenance for library filters (e.g. Power Studio). Free string column — not autoPlan.source.
+    const generationSource =
+      client_source === 'power-studio' ? 'power-studio' : null
 
     const autoPlan = parsedRequest.data.autoPlan
 
@@ -378,6 +383,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
       status: 'pending' as const,
       reference_image_url: refUrls.length > 0 ? JSON.stringify(refUrls.map(studioDurablePointer)) : null,
       media_request_id: mediaRequest.id,
+      source: generationSource,
     }))
 
     const { data: insertedRows, error: insertError } = await serviceClient

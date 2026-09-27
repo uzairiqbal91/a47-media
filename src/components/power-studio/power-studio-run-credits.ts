@@ -1,0 +1,124 @@
+/**
+ * Credit estimates for Power Studio Run — same sources as AI Images / AI Videos.
+ */
+
+import { IMAGE_CREDITS_PER_IMAGE } from '@/lib/ai/ai-image-models'
+import {
+  AI_VIDEO_MODELS,
+  calculateVideoCreditCost,
+  getModelDurationBounds,
+  isSeedance2,
+  klingMotionCapSeconds,
+  SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS,
+  WAN3_REFERENCE_VIDEO_HOLD_SECONDS,
+  type ModelId,
+} from '@/lib/ai/ai-video-models'
+import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
+import type { PowerNodeData } from './power-studio-graph'
+import { isSeedance25DraftResolution } from './power-studio-run-video'
+
+export type RunCreditEstimate = {
+  /** Whole credits held / charged for one Run (quantity 1). */
+  credits: number
+  /** Short button suffix, e.g. "1 credit" */
+  label: string
+  /** Plain-English line for the inspector */
+  detail: string
+}
+
+function creditLabel(n: number): string {
+  return `${n} ${n === 1 ? 'credit' : 'credits'}`
+}
+
+/** Image Run = AI Images: always IMAGE_CREDITS_PER_IMAGE per output (batch 1 on canvas). */
+export function estimateImageRunCredits(): RunCreditEstimate {
+  const credits = IMAGE_CREDITS_PER_IMAGE
+  return {
+    credits,
+    label: creditLabel(credits),
+    detail: `Same as AI Images — ${creditLabel(credits)} per image (charged when Run starts).`,
+  }
+}
+
+function videoDurationSec(data: PowerNodeData, modelId: ModelId): number {
+  const model = AI_VIDEO_MODELS[modelId]
+  const motion = 'motionControl' in model && model.motionControl === true
+  if (motion) {
+    return klingMotionCapSeconds(data.options.characterOrientation ?? 'video')
+  }
+  if (modelId.startsWith('gemini-')) return 10
+  const raw = typeof data.options.duration === 'number' ? data.options.duration : 5
+  return raw === -1 ? getModelDurationBounds(modelId).max : raw
+}
+
+/**
+ * Video Run estimate = AI Videos pricing.
+ * Seedance 2.5 uses token reservation (480p draft vs 720p), matching AI Videos.
+ */
+export function estimateVideoRunCredits(
+  data: PowerNodeData,
+  opts?: { hasWiredVideo?: boolean },
+): RunCreditEstimate | null {
+  const modelId = data.modelId
+  if (!modelId || !(modelId in AI_VIDEO_MODELS)) return null
+
+  const quantity = 1
+  const hasWiredVideo = opts?.hasWiredVideo === true
+  const durationSec = videoDurationSec(data, modelId as ModelId)
+
+  if (modelId === 'seedance-2-5') {
+    const draft = isSeedance25DraftResolution(data.options.resolution)
+    const tier = hasWiredVideo ? 'with-reference-video' : 'without-reference-video'
+    const referenceSeconds = hasWiredVideo ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : 0
+    const billableResolution = draft ? '480p' : '720p'
+    const credits = calculateSeedance25ReservationCredits(
+      durationSec,
+      tier,
+      referenceSeconds,
+      billableResolution,
+    )
+    return {
+      credits,
+      label: creditLabel(credits),
+      detail: draft
+        ? `Same as AI Videos Preview 480p — about ${creditLabel(credits)} held for a draft look. Promote to 1080p later in AI Videos if you keep it.`
+        : `Same as AI Videos — about ${creditLabel(credits)} held for 720p (unused credits refund after the job finishes when the provider reconciles).`,
+    }
+  }
+
+  const resolution = typeof data.options.resolution === 'string' ? data.options.resolution : '720p'
+  let inputVideoHold = 0
+  if (hasWiredVideo) {
+    if (isSeedance2(modelId)) inputVideoHold = SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS
+    else if (modelId === 'wan3.0-r2v') inputVideoHold = WAN3_REFERENCE_VIDEO_HOLD_SECONDS
+  }
+
+  const perVideo = calculateVideoCreditCost(modelId, durationSec, resolution, inputVideoHold)
+  const credits = perVideo * quantity
+  return {
+    credits,
+    label: creditLabel(credits),
+    detail: `Same as AI Videos — about ${creditLabel(credits)} held for this settings combo (unused credits refund after the job finishes when the provider reconciles).`,
+  }
+}
+
+/** @deprecated Prefer estimateVideoRunCredits — kept for callers that want an explicit draft estimate. */
+export function estimateSeedance25DraftPreviewCredits(
+  data: PowerNodeData,
+  opts?: { hasWiredVideo?: boolean },
+): RunCreditEstimate | null {
+  if (data.kind !== 'videoGen' || data.modelId !== 'seedance-2-5') return null
+  return estimateVideoRunCredits(
+    { ...data, options: { ...data.options, resolution: '480p' } },
+    opts,
+  )
+}
+
+export function estimateRunCredits(
+  data: PowerNodeData,
+  opts?: { hasWiredVideo?: boolean },
+): RunCreditEstimate | null {
+  if (data.kind === 'imageGen') return estimateImageRunCredits()
+  if (data.kind === 'videoGen') return estimateVideoRunCredits(data, opts)
+  return null
+}

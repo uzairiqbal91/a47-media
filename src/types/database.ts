@@ -4930,6 +4930,36 @@ export type Database = {
           },
         ]
       }
+      power_studio_projects: {
+        Row: {
+          id: string
+          publisher_id: string
+          name: string
+          template_id: string | null
+          graph_state: Json
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          publisher_id: string
+          name: string
+          template_id?: string | null
+          graph_state?: Json
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          publisher_id?: string
+          name?: string
+          template_id?: string | null
+          graph_state?: Json
+          created_at?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       presenter_backgrounds: {
         Row: {
           created_at: string | null

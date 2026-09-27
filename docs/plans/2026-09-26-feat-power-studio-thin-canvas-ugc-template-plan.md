@@ -3,11 +3,25 @@ title: "feat: Power Studio thin canvas (B) then UGC template (A)"
 type: feat
 status: active
 date: 2026-09-26
+updated: 2026-09-27
 linear: ENG-826
 parent: ENG-823
 ---
 
 # Power Studio — thin canvas (B) then UGC template (A)
+
+## Where this plan lives
+
+**Authoritative file:** this doc (`docs/plans/2026-09-26-feat-power-studio-thin-canvas-ugc-template-plan.md`).  
+**Ticket:** [ENG-826](https://linear.app/a47-media/issue/ENG-826).  
+Chat notes are not the plan — update this file when product shape changes.
+
+### Changelog — 2026-09-27
+
+- **Product positioning:** Power Studio = **canvas mode** under Create — richer wiring, ports, models, and options than standard Create (Images / Videos forms). Same credits and APIs.
+- **Catalog (B1 complete shape):** Tools / Image / Video sidebar + right-click + empty-port picker from live registries. Cubes are **named models** (e.g. GPT Image 2, Seedance 2.5), not anonymous “Image gen.” Box kinds stay `prompt` | `uploadImage` | `uploadVideo` | `imageGen` | `videoGen` with `modelId` / `options` / `mode` / `catalogId` on node data.
+- **B2 `graph_state`:** Must persist the richer node fields + `generationId` (durable media), not only label/text/`previewUrl`. Draft PR #1176 serializer needs a version bump when landing.
+- **Phase A UGC:** “Open UGC template” creates a **Power Studio project** whose graph is **pre-seeded** from ENG-823 constants (person upload, product upload, locked prompt shape, Seedance 2.5 cube). User swaps in their own photos/videos; they do not rebuild the board from scratch. Standard Create UGC (ENG-823 panel) remains the simple path; Power Studio is the canvas path into the same UGC project idea.
 
 ## Linear
 
@@ -47,15 +61,32 @@ parent: ENG-823
 
 ## What this is
 
-Power Studio is a **node-based creative workspace** under Create (`/dashboard/power-studio`).
+Power Studio is **canvas mode** under Create (`/dashboard/power-studio`): a node-based workspace where users see **connections, ports, named models, and options** that the standard Create forms (AI Images / AI Videos / ENG-823 UGC panel) keep simpler.
 
-Users place **nodes** (prompt, upload, image generation, video generation), **wire** them, **run** a node using the same Image/Video APIs and credits as the rest of the product, see **previews on the canvas**, and **save projects** so they can leave and come back.
+Users place **catalog cubes** (prompt, upload image/video, named image/video models), **wire** them, **run** a node using the same Image/Video APIs and credits, see **previews on the canvas**, and **save projects** so each canvas stays its own project (leave and return with media still on the cubes).
 
-After that foundation works, **UGC Ad** ships as a **pre-wired template** on the same canvas (person + product + beats → locked Seedance prompt → video), not as a separate form that only pastes a prompt into AI Videos.
+**UGC Ad** ties in as a **set canvas template**: choosing “UGC template” creates a Power Studio project whose graph is **pre-defined from ENG-823 constants** (upload slots for person/product, locked prompt / Seedance mapping, Seedance 2.5 cube). The user uploads their own photos/videos into those slots and runs on the board — not a second UGC product and not only “paste prompt into Video.”
 
 This is **not** Figma Weave (no GPU compositor), **not** ComfyUI (no external graph executor), and **not** a revival of full Story Studio wizard+episode orchestration. It is the thinnest real canvas that matches how Weave/Higgsfield *feel* for wiring and running steps, built on our existing stack.
 
 **Stack:** Next.js + React + `@xyflow/react`, Vercel-hosted. No Rust, WASM, or WebGPU in this plan.
+
+```mermaid
+flowchart LR
+  Create["Create"]
+  Forms["Standard mode\nImages / Videos / UGC panel"]
+  Power["Power Studio\ncanvas mode"]
+  Proj["power_studio_projects"]
+  UgcTpl["New from template:\nUGC Ad"]
+  Eng823["ENG-823 constants\nprompt + asset map"]
+
+  Create --> Forms
+  Create --> Power
+  Power --> Proj
+  UgcTpl --> Proj
+  Eng823 --> UgcTpl
+  Forms -.->|"same APIs + credits"| Power
+```
 
 ---
 
@@ -68,6 +99,8 @@ This is **not** Figma Weave (no GPU compositor), **not** ComfyUI (no external gr
 | **B first, then A** | Today’s Power Studio looks like a canvas but only builds a text prompt and hands off to Video. A guided UGC form on that fake canvas would lock in the wrong abstraction. Runnable nodes + saved graphs come first; UGC then becomes one template on a real system. |
 | **A as a template on the same graph (not a separate UI)** | Story Studio proved wizard + canvas can share one project model. UGC as a template reuses B’s run/save paths instead of maintaining two products. |
 | **Opposite of Story Studio’s ship order** | Story Studio shipped guided wizard first, canvas later. That left the canvas as a second view of episode data. We deliberately invert: canvas is the product; guided UGC is a starter graph. |
+| **Catalog named models (2026-09-27)** | “Image gen” blanks do not match Create’s model pickers. Power Studio must surface the same registries so canvas mode is a real power tool, not a toy graph. |
+| **Standard Create vs canvas mode** | Forms = fast linear path. Power Studio = see wires, swap models, inspect options, run with credit cost on the cube. Same wallet. |
 
 ### Why this tech path
 
@@ -92,6 +125,7 @@ This is **not** Figma Weave (no GPU compositor), **not** ComfyUI (no external gr
 | Keep “Use in video” as the only exit | Leaves Power Studio as a prompt helper; users never finish on the page. |
 | Full Story Studio revive | Heavy episode/beat/shot schema and retired UI; wrong scope for UGC + multi-model wiring. |
 | Sidebar row for Power Studio | Create → mode pills is the nav model; add discovery via Video link + templates instead. |
+| Separate UGC canvas product | Duplicates Power Studio; template seed graph is enough. |
 
 ---
 
@@ -118,30 +152,59 @@ This is **not** Figma Weave (no GPU compositor), **not** ComfyUI (no external gr
 - Public / shareable templates marketplace  
 - Mobile canvas  
 - WASM preview helpers for local image ops  
+- Hard FK `project_id` on every generation row (v1 soft-links via `generationId` in `graph_state`)
 
 ---
 
 ## Phases
 
-### Phase B1 — Real canvas shell
+### Phase B1 — Real canvas shell (+ catalog)
 
 Replace prompt-form cards with a real React Flow graph: add/connect/delete nodes, typed handles, inspector.
 
-**Node types (UI):** `prompt`, `uploadImage`, `imageGen`, `videoGen`.
+**Box kinds (UI):** `prompt`, `uploadImage`, `uploadVideo`, `imageGen`, `videoGen`.
+
+**Catalog (required for B1 complete):** Tools / Image / Video rail from `AI_IMAGE_MODELS` + `getVisibleProviderGroups()`; right-click add; empty-port picker filtered to valid outputs; named model faces; inspector options; Run Model credit estimate on gen cubes. Copy/paste of selected cubes is in-scope polish.
 
 ### Phase B2 — Save projects
 
 **Prerequisite:** [Staging DB scope-out](#staging-db-scope-out-before-any-migration) complete and recorded on ENG-826.
 
-Then: `power_studio_projects` (or equivalent chosen in the scope-out) with RLS; list/create/get/patch; URL `/dashboard/power-studio/[projectId]`; debounced graph autosave. Apply migration on **staging only** via the staging-bound PR.
+Then: `power_studio_projects` with RLS; list/create/get/patch; URL `/dashboard/power-studio/[projectId]`; debounced graph autosave. Apply migration on **staging only** via the staging-bound PR.
+
+**`graph_state` (versioned)** must round-trip catalog fields:
+
+- nodes: id, type, position, `label`, `text`, `status`, `modelId`, `options`, `mode`, `catalogId`, `previewUrl` (cache), **`generationId`** (durable)
+- edges: id, source, target, handles
+
+One project = one locked canvas. New project = new blank (or template) graph. Reopen restores cubes + re-signs media from `generationId`.
 
 ### Phase B3 — Run nodes
 
-Run from inspector using existing Image/Video APIs; status + preview on node; credits unchanged; tag `source: 'power-studio'`.
+Run from cube / inspector using existing Image/Video APIs; status + preview on node; credits unchanged; tag `source: 'power-studio'`. Persist `generationId` on success so B2 reopen works.
 
-### Phase A — UGC Ad template
+### Phase A — UGC Ad template (ties into ENG-823)
 
-“New from template: UGC Ad” pre-wires uploads + beats/story → locked UGC prompt → Seedance video node; generate on canvas; Video studio entry link; remove dead prompt-only UGC board path.
+**Entry points**
+
+1. Power Studio landing: **New from template → UGC Ad**
+2. Create → Video / ENG-823 panel: **Open in Power Studio** (optional discovery)
+
+**What opens**
+
+- Creates a `power_studio_projects` row with `template_id = 'ugc_ad'`
+- Seeds `graph_state` from a **constant template graph** (code module), aligned to ENG-823:
+
+| Cube (catalog) | Role (ENG-823) |
+|---|---|
+| Upload image — person / character | `@Image 1` slot (user can replace with their photo or character still) |
+| Upload image — product | `@Image 2` slot (user’s product photo) |
+| Prompt (locked / editable per product rules) | Seedance prompt shape from ENG-823 locked constants |
+| Video gen — Seedance 2.5 | Pre-set duration / ratio / 480p draft options from ENG-823 |
+
+User flow: open template → drop their photos/videos into the pre-wired uploads → edit beats/prompt if allowed → **Run Model** on Seedance → preview on cube → promote / new take still via existing video APIs.
+
+Does **not** invent a second prompt or credit path. Reuses ENG-823 brief/constants when those land on staging.
 
 ---
 
@@ -150,33 +213,37 @@ Run from inspector using existing Image/Video APIs; status + preview on node; cr
 ### Product / journey
 
 - [ ] From Create, **Power** opens Power Studio (list or project), not a dead end.  
-- [ ] User can create a project, edit the graph, leave the site, return, and see the same nodes/edges/field values.  
+- [ ] User can create a project, edit the graph, leave the site, return, and see the same nodes/edges/field values **including model + options**.  
+- [ ] Catalog: Tools / Image / Video adds **named** model cubes; empty input picker only offers valid sources.  
 - [ ] User can run an **image** node and see a preview on that node without opening AI Images.  
 - [ ] User can run a **video** node (with required refs wired) and see status → preview on that node without pasting a prompt into AI Videos.  
+- [ ] Run Model shows credit cost from AI Images / AI Videos pricing.  
 - [ ] Illegal wires are blocked (e.g. video output into a prompt-only text input if types do not match).  
 - [ ] Credits deducted/refunded through existing image/video paths; no second wallet.  
-- [ ] UGC template: starting from template, user can attach person + product, fill beats, run Seedance, and get a draft on-canvas.  
-- [ ] AI Videos has a clear link into Power Studio UGC (discovery).  
+- [ ] **UGC template:** “New from template: UGC Ad” opens a pre-wired project; user uploads own person/product media into predefined slots; run Seedance; draft appears on-canvas.  
+- [ ] AI Videos / ENG-823 has a clear link into Power Studio UGC canvas (discovery).  
 - [ ] Phone: no broken half-canvas; either usable subset or explicit desktop handoff.
 
 ### Technical
 
 - [ ] **Staging DB scope-out completed before any DDL** (env-health, inventory, schema proposal posted on ENG-826).  
 - [ ] Migration applied on staging Supabase (`tizwxetsanhgrwuzldim`); not production-first.  
-- [ ] Graph model is structured (nodes, edges, typed ports)—not a single prompt textarea driving the UI.  
+- [ ] Graph model is structured (nodes, edges, typed ports, catalog fields)—not a single prompt textarea driving the UI.  
 - [ ] Projects scoped by `publisher_id` with RLS (user A cannot read user B’s project).  
 - [ ] Generations created from the canvas carry `source: 'power-studio'` (or agreed equivalent).  
+- [ ] Reopen project rehydrates previews from stored `generationId` (not expired signed URLs alone).  
 - [ ] No new compositor runtime, ComfyUI dependency, or Rust/WASM toolchain required to pass the above.  
 - [ ] Gated-user allowlist continues to include `/dashboard/power-studio` via Create route prefixes.  
 - [ ] Dead code from the prompt-only board (`UgcAdPromptReview` mounted nowhere / obsolete handoff) removed or redirected so Video and Power do not diverge.
 - [ ] Power Studio does **not** reuse `story_*` tables for new writes.
+- [ ] UGC template graph is defined from shared constants with ENG-823 (no forked prompt shape).
 
 ### Explicit non-criteria (do not block ship)
 
 - Matching Weave’s compositing quality  
 - Multiplayer cursors  
 - Run-all DAG scheduler with caching  
-- Product page scrape  
+- Product page scrape on the canvas itself (ENG-823 brief stays on Video unless we later deep-link results into a project)
 
 ---
 
@@ -185,6 +252,7 @@ Run from inspector using existing Image/Video APIs; status + preview on node; cr
 ```mermaid
 flowchart LR
   subgraph ui [Power Studio UI]
+    Catalog["Catalog rail"]
     Canvas["React Flow canvas"]
     Inspector["Right inspector"]
   end
@@ -197,6 +265,7 @@ flowchart LR
     ImgAPI["/api/ai-images"]
     VidAPI["/api/ai-videos"]
   end
+  Catalog --> Canvas
   Canvas --> Inspector
   Canvas --> Projects
   Projects --> GraphJSON
@@ -207,18 +276,18 @@ flowchart LR
   VidAPI --> Canvas
 ```
 
-**Reuse:** `@xyflow/react`, existing image/video POST + poll + upload + credits.  
-**New:** project persistence, graph schema, canvas node components, run orchestration that calls existing APIs, UGC template seed graph.
+**Reuse:** `@xyflow/react`, existing image/video POST + poll + upload + credits, ENG-823 UGC constants for Phase A.  
+**New:** project persistence, versioned graph schema (catalog-aware), canvas node components, run orchestration, UGC template seed graph.
 
 ---
 
 ## Build order
 
-1. B1 — canvas + inspector + typed nodes (**no DB migration**)  
+1. B1 — canvas + inspector + typed nodes + **catalog** (**no DB migration**)  
 2. **Staging DB scope-out** — inventory + schema proposal on ENG-826 (hard gate)  
-3. B2 — migration on staging + routes + autosave  
-4. B3 — run image + video on nodes  
-5. A — UGC template + Video discovery link + cleanup  
+3. B2 — migration on staging + routes + autosave (**rich `graph_state`**)  
+4. B3 — run image + video on nodes + persist `generationId`  
+5. A — UGC **set template** + Video discovery link + cleanup  
 
 ---
 
@@ -229,10 +298,10 @@ Every PR: **base `staging`**, localhost video proof, Fish signs UI look when use
 | PR | Ships | Open when | Depends on | Notes |
 |---|---|---|---|---|
 | **PR-0 (optional)** | Plan doc only (`docs/plans/2026-09-26-…`) | Anytime | None | Keeps ENG-826 link from 404 on staging; no product behavior |
-| **PR-1** | **B1** — real React Flow canvas + inspector + typed nodes on `/dashboard/power-studio` | B1 demoable locally | None for shell UI | No migration. Replace prompt-only cards. Can land while ENG-823 is still In Review |
-| **PR-2** | **B2** — `power_studio_projects` (or scoped name) + APIs + autosave | Staging DB scope-out posted on ENG-826 **and** Haris can review DDL | **PR-1** merged (or stacked on PR-1). Scope-out completed | First schema change. Staging apply only |
+| **PR-1** | **B1** — React Flow canvas + catalog + inspector on `/dashboard/power-studio` | B1 demoable locally | None for shell UI | No migration. Can land while ENG-823 is still In Review |
+| **PR-2** | **B2** — `power_studio_projects` + APIs + autosave (catalog-aware graph) | Staging DB scope-out posted on ENG-826 **and** Haris can review DDL | **PR-1** merged (or stacked on PR-1). Scope-out completed | First schema change. Staging apply only. Update #1176 draft serializer |
 | **PR-3** | **B3** — Run image/video nodes via existing APIs + `source: 'power-studio'` | Image + video run works on a saved project | **PR-2** (need project id + persisted node state for generation ids) | Soft-depends on existing Image/Video routes on staging (already there) |
-| **PR-4** | **A** — UGC Ad template + Video discovery link + cleanup | Template end-to-end on canvas | **PR-3**. **Hard-depends on ENG-823** landing on `staging` for locked prompt, page-read/brief, character/product assets, 480p draft + 1080p promote | Do not invent a second UGC prompt or credit path |
+| **PR-4** | **A** — UGC Ad **set canvas template** + Video discovery link + cleanup | Template end-to-end on canvas | **PR-3**. **Hard-depends on ENG-823** on `staging` for locked prompt/constants, brief/assets, 480p draft + 1080p promote | Do not invent a second UGC prompt or credit path |
 
 ### Dependency map
 
@@ -324,10 +393,11 @@ How work is split across agents. **Default: one owning agent per PR.** Fan out o
 ## Test plan
 
 - Staging env-health + scope-out recorded before first DDL  
-- Connect validation; autosave + reload round-trip on staging  
+- Catalog add + empty-port valid-only picker  
+- Connect validation; autosave + reload round-trip on staging (model + options + generationId)  
 - Image and video node run; credit deduct/refund unchanged  
 - RLS isolation between publishers  
-- UGC template → locked prompt content + Seedance options  
+- UGC set template → predefined slots → user uploads → locked prompt content + Seedance options  
 - Create nav Power; allowlist path  
 - Regression: AI Images / AI Videos still work standalone  
 - Confirm no new writes into `story_*`
@@ -338,8 +408,10 @@ How work is split across agents. **Default: one owning agent per PR.** Fan out o
 | Question | Answer |
 |---|---|
 | B shape | Thin React Flow + existing APIs (not ComfyUI) |
-| A shape | Template on same canvas |
+| A shape | **Set canvas template** on same Power Studio project model |
 | Node capability | 1a — wire + run |
-| Persistence | 2a — save projects |
+| Persistence | 2a — save projects; rich catalog-aware `graph_state` |
+| Catalog | Named models from registries (B1 complete) |
+| Create vs Power | Forms = standard; Power Studio = canvas mode |
 | Rust/WASM/WebGPU | Not in v1 |
 | Cloud compositing | Out of scope |

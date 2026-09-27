@@ -1,0 +1,245 @@
+/**
+ * What each Power Studio cube needs wired (or typed) before Run can succeed.
+ * Driven by the same registries AI Images / AI Videos use.
+ */
+
+import {
+  isImageModelId,
+  maxReferenceImagesFor,
+  type ImageModelId,
+  AI_IMAGE_MODELS,
+} from '@/lib/ai/ai-image-models'
+import { AI_VIDEO_MODELS, type ModelId } from '@/lib/ai/ai-video-models'
+import {
+  DEFAULT_REFERENCE_SLOT_COUNT,
+  type PowerNodeData,
+  type PortKind,
+  referenceHandleId,
+} from './power-studio-graph'
+
+export type PortNeed = 'required' | 'optional' | 'unused'
+
+export type PortSpec = {
+  /** React Flow handle id (`text`, `image`, `video`, or `ref-N`) */
+  id: string
+  /** Colour / legend key */
+  kind: PortKind
+  /** Source output kinds that may wire into this handle */
+  accept: PortKind[]
+  need: Exclude<PortNeed, 'unused'>
+  /** Short label for the handle */
+  label: string
+}
+
+export type RunRequirements = {
+  /** Input ports to render on the cube */
+  inputs: PortSpec[]
+  /** Output port */
+  output: PortKind
+  /** Plain-English lines for the inspector */
+  summary: string[]
+  /** Whether the cube shows “+ Add another input” for more Reference slots */
+  canAddReferenceSlot: boolean
+}
+
+const TEXT: PortSpec = { id: 'text', kind: 'text', accept: ['text'], need: 'required', label: 'Text' }
+const TEXT_OPT: PortSpec = { id: 'text', kind: 'text', accept: ['text'], need: 'optional', label: 'Text' }
+const IMAGE: PortSpec = { id: 'image', kind: 'image', accept: ['image'], need: 'required', label: 'Image' }
+const VIDEO: PortSpec = { id: 'video', kind: 'video', accept: ['video'], need: 'required', label: 'Video' }
+
+function clampSlotCount(raw: number | undefined, max: number): number {
+  const n = typeof raw === 'number' && Number.isFinite(raw) ? Math.floor(raw) : DEFAULT_REFERENCE_SLOT_COUNT
+  return Math.min(max, Math.max(1, n))
+}
+
+function referencePorts(
+  count: number,
+  opts: { accept: PortKind[]; need: Exclude<PortNeed, 'unused'>; firstNeed?: Exclude<PortNeed, 'unused'> },
+): PortSpec[] {
+  return Array.from({ length: count }, (_, index) => {
+    const slot = index + 1
+    const need = index === 0 && opts.firstNeed ? opts.firstNeed : opts.need
+    return {
+      id: referenceHandleId(slot),
+      kind: 'image',
+      accept: opts.accept,
+      need,
+      label: `Reference ${slot}`,
+    }
+  })
+}
+
+/** Max Reference slots the “+ Add another input” button may create for this cube. */
+export function maxReferenceSlotsFor(data: PowerNodeData): number {
+  if (data.kind === 'imageGen') {
+    if (data.modelId && isImageModelId(data.modelId)) return maxReferenceImagesFor(data.modelId)
+    return 10
+  }
+  if (data.kind === 'videoGen') {
+    if (!data.modelId || !(data.modelId in AI_VIDEO_MODELS)) return 9
+    const model = AI_VIDEO_MODELS[data.modelId as ModelId]
+    if ('motionControl' in model && model.motionControl === true) return 0
+    return 9
+  }
+  return 0
+}
+
+export function runRequirementsFor(data: PowerNodeData): RunRequirements {
+  switch (data.kind) {
+    case 'prompt':
+      return {
+        inputs: [],
+        output: 'text',
+        summary: ['Type the prompt inside this box.', 'Output: text to wire into image or video cubes.'],
+        canAddReferenceSlot: false,
+      }
+    case 'uploadImage':
+      return {
+        inputs: [],
+        output: 'image',
+        summary: ['Add a picture with “Add image”.', 'Output: image for reference / i2v / motion appearance.'],
+        canAddReferenceSlot: false,
+      }
+    case 'uploadVideo':
+      return {
+        inputs: [],
+        output: 'video',
+        summary: ['Add a clip with “Add video”.', 'Output: video for Seedance refs or Motion Control.'],
+        canAddReferenceSlot: false,
+      }
+    case 'imageGen':
+      return imageGenRequirements(data)
+    case 'videoGen':
+      return videoGenRequirements(data)
+    default:
+      return { inputs: [], output: 'text', summary: [], canAddReferenceSlot: false }
+  }
+}
+
+function imageGenRequirements(data: PowerNodeData): RunRequirements {
+  const modelId = data.modelId
+  const label =
+    modelId && modelId in AI_IMAGE_MODELS
+      ? AI_IMAGE_MODELS[modelId as ImageModelId].label
+      : 'Image model'
+  const maxSlots = maxReferenceSlotsFor(data)
+  const slots = clampSlotCount(data.referenceSlotCount, maxSlots)
+  return {
+    inputs: [TEXT, ...referencePorts(slots, { accept: ['image'], need: 'optional' })],
+    output: 'image',
+    summary: [
+      `${label}: prompt text is required to run.`,
+      'Reference ports are optional — one upload or image cube per slot.',
+      'Use “+ Add another input” for more references (up to the model cap).',
+      'Settings (quality / size) live in the inspector.',
+    ],
+    canAddReferenceSlot: slots < maxSlots,
+  }
+}
+
+function videoGenRequirements(data: PowerNodeData): RunRequirements {
+  const modelId = data.modelId
+  if (!modelId || !(modelId in AI_VIDEO_MODELS)) {
+    const slots = clampSlotCount(data.referenceSlotCount, 9)
+    return {
+      inputs: [TEXT, ...referencePorts(slots, { accept: ['image', 'video'], need: 'optional' })],
+      output: 'video',
+      summary: ['Pick a video model to see exact run needs.'],
+      canAddReferenceSlot: slots < 9,
+    }
+  }
+
+  const model = AI_VIDEO_MODELS[modelId as ModelId]
+  const label = model.label
+  const motion = 'motionControl' in model && model.motionControl === true
+  const frames = 'supportsFirstLastFrame' in model && model.supportsFirstLastFrame === true
+
+  if (motion) {
+    return {
+      inputs: [TEXT_OPT, IMAGE, VIDEO],
+      output: 'video',
+      summary: [
+        `${label} (Motion Control): image of the person is required.`,
+        'Motion video clip is required (the moves to copy).',
+        'Text prompt is optional.',
+        'Inspector: faces like video/image, sound, quality.',
+      ],
+      canAddReferenceSlot: false,
+    }
+  }
+
+  const maxSlots = maxReferenceSlotsFor(data)
+  const slots = clampSlotCount(data.referenceSlotCount, maxSlots)
+  /** Seedance / Omni take image + video refs; most other T2V-style cubes take stills only. */
+  const mediaAccept: PortKind[] =
+    modelId.startsWith('seedance') || modelId === 'kling-3-0-omni' || modelId === 'gemini-omni-flash'
+      ? ['image', 'video']
+      : frames || modelId.startsWith('kling')
+        ? ['image']
+        : ['image']
+
+  if (model.requiresImage) {
+    return {
+      inputs: [
+        TEXT_OPT,
+        ...referencePorts(slots, { accept: ['image'], need: 'optional', firstNeed: 'required' }),
+      ],
+      output: 'video',
+      summary: [
+        `${label} (image → video): Reference 1 (start image) is required.`,
+        'Text prompt is optional but recommended.',
+        'Use “+ Add another input” for extra stills when the model allows.',
+      ],
+      canAddReferenceSlot: slots < maxSlots,
+    }
+  }
+
+  if (model.requiresReferences) {
+    return {
+      inputs: [
+        TEXT_OPT,
+        ...referencePorts(slots, { accept: ['image'], need: 'optional', firstNeed: 'required' }),
+      ],
+      output: 'video',
+      summary: [
+        `${label} (reference → video): at least one reference image is required.`,
+        'Wire Upload image (or another image cube) into a Reference port.',
+        'Text prompt is optional but recommended.',
+      ],
+      canAddReferenceSlot: slots < maxSlots,
+    }
+  }
+
+  // Multimodal / T2V-style: prompt required; references optional
+  const summary = [`${label}: prompt text is required to run.`]
+  if (mediaAccept.includes('image')) {
+    summary.push('Reference ports optional — one image or clip per slot (model-dependent).')
+  }
+  if (mediaAccept.includes('video')) {
+    summary.push('Wire Upload video into a Reference slot for Seedance multimodal / Omni.')
+  }
+  if (modelId.startsWith('happyhorse') || modelId.startsWith('wan')) {
+    summary.push('Switch Mode in the inspector for Text / Image / Reference — required ports change with mode.')
+  }
+  summary.push('Use “+ Add another input” when you need more references.')
+
+  return {
+    inputs: [TEXT, ...referencePorts(slots, { accept: mediaAccept, need: 'optional' })],
+    output: 'video',
+    summary,
+    canAddReferenceSlot: slots < maxSlots,
+  }
+}
+
+/** Hex colours for ports — inline styles so React Flow cannot paint them black. */
+export const PORT_HEX: Record<PortKind, string> = {
+  text: '#0ea5e9', // sky-500
+  image: '#10b981', // emerald-500
+  video: '#f59e0b', // amber-500
+}
+
+export const PORT_LEGEND: { kind: PortKind; label: string; hint: string }[] = [
+  { kind: 'text', label: 'Text', hint: 'Prompt words' },
+  { kind: 'image', label: 'Reference', hint: 'Picture / clip ref' },
+  { kind: 'video', label: 'Video', hint: 'Motion clip (Motion Control)' },
+]

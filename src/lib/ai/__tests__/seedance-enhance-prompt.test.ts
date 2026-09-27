@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { buildSeedanceEnhanceSystemPrompt } from '@/lib/ai/seedance-enhance-prompt'
+import {
+  buildSeedanceEnhanceSystemPrompt,
+  buildSeedancePromptChatAddon,
+} from '@/lib/ai/seedance-enhance-prompt'
 
 describe('Seedance enhance prompt dispatch', () => {
   it('gives Seedance 2.5 its own enhancement contract over the official series guide', () => {
@@ -25,5 +28,13 @@ describe('Seedance enhance prompt dispatch', () => {
     expect(buildSeedanceEnhanceSystemPrompt('2.0', { i2v: true })).toContain('IMAGE-TO-VIDEO')
     expect(buildSeedanceEnhanceSystemPrompt('2.0', { i2v: true })).toContain('Write MOTION only')
     expect(buildSeedanceEnhanceSystemPrompt('2.0')).not.toContain('IMAGE-TO-VIDEO')
+  })
+
+  it('builds an interactive chat addon with the guide (not return-only mode)', () => {
+    const addon = buildSeedancePromptChatAddon('2.5')
+    expect(addon).toContain('seedance_guide')
+    expect(addon).toContain('SEEDANCE 2.5 OVERRIDE')
+    expect(addon).toContain('@Image N / @Video N')
+    expect(addon).not.toContain('Return ONLY the optimized prompt text')
   })
 })
