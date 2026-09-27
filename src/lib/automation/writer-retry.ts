@@ -19,6 +19,10 @@
  *
  * Countable: the retried call carries the tag `<tag>.retry-<reason>` in `ai_call_usage`, and both
  * outcomes log one `[writer-retry]` line.
+ *
+ * ENG-858 — the final writer (articles, text formats, audio and video scripts) and the carousel copy
+ * writer use this for their own Sources block too, and record the outcome in
+ * `runs.metadata.writer_diagnostics.sourcesRetry`.
  */
 
 export type WriterRetryReason = 'invalid_json' | 'unverified_sources_block'

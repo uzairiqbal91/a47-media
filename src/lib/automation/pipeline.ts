@@ -205,6 +205,9 @@ const CAROUSEL_SLIDE_COUNTS: Record<string, number> = {
   Graphic: 1,
 }
 
+/** The provenance gate's refusal. The chat reads this text, so it stays byte-identical. */
+const FINAL_SOURCES_BLOCK_ERROR = 'Final content contained an unverified Sources block; no content was saved.'
+
 /** System prompt for the template-free carousel copy pass (headline + body per slide + a caption). */
 const GENERATE_NATIVE_CAROUSEL_SYSTEM = `You write Instagram news carousels for a publisher. You are given an article, an approved storyboard, the brand's creator lens, and a target slide count. Write scannable, factual, on-brand slide copy. The imagery is generated separately — you only write the words. Return ONLY the requested JSON, no markdown.`
 
@@ -1060,6 +1063,8 @@ export async function generateContentForRun(
   // because the marker is absent rather than present-with-an-empty-record.
   let slopFilterMetadata: unknown | undefined
   let writerDiagnosticsMetadata: Record<string, unknown> | undefined
+  /** ENG-858 — the carousel copy writer was asked again for a Sources block; the funnel gate decides. */
+  let carouselSourcesRetried = false
   /**
    * §15 (U4/U5) — the verdict the publish gate reads, and the record behind it.
    *
@@ -1170,6 +1175,38 @@ export async function generateContentForRun(
     if (diagnosticsError) {
       console.warn(`[generateContentForRun] writer diagnostics not persisted: ${diagnosticsError.message}`)
     }
+  }
+
+  /**
+   * The provenance refusal: `validation.sources = 'failed'` recorded on the run, and the error the
+   * caller throws. ONE copy for every site that runs `hasUntrustedSourcesMarker` on a final payload,
+   * so the record and the message cannot drift between them.
+   */
+  const recordSourcesRefusal = async (): Promise<Error> => {
+    const writerDiagnostics = {
+      ...(writerDiagnosticsMetadata ?? {}),
+      validation: {
+        ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
+        sources: 'failed',
+      },
+    }
+    writerDiagnosticsMetadata = writerDiagnostics
+    await persistWriterDiagnostics(writerDiagnostics)
+    return new Error(FINAL_SOURCES_BLOCK_ERROR)
+  }
+
+  /**
+   * ENG-858 — a writer answer that wrote its own Sources block is asked for ONCE more, and this
+   * records that it happened and what the gate said about the answer that followed. It goes into
+   * `writer_diagnostics`, so it rides every later write of that record (a refusal or the success
+   * funnel) and a retry can be counted from `runs.metadata`. Set only AFTER the retried answer is
+   * accepted, because `acceptFinalWriterCompletion` replaces the record for each completion.
+   */
+  const noteSourcesRetry = (
+    step: 'final-writer' | 'carousel-copy',
+    outcome: 'recovered' | 'failed_again',
+  ) => {
+    writerDiagnosticsMetadata = { ...(writerDiagnosticsMetadata ?? {}), sourcesRetry: { step, outcome } }
   }
 
   const acceptFinalWriterCompletion = async (
@@ -1471,13 +1508,27 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
         })
         const copyResponse = await acceptFinalWriterCompletion(copyCompletion, attemptPrompt)
         const value = parseAIResponse(copyResponse)
-        return value && Array.isArray(value.slides)
-          ? { ok: true as const, value }
-          : {
-              ok: false as const,
-              reason: 'invalid_json' as const,
-              error: new Error('Failed to parse carousel copy: AI returned invalid JSON'),
-            }
+        if (!value || !Array.isArray(value.slides)) {
+          return {
+            ok: false as const,
+            reason: 'invalid_json' as const,
+            error: new Error('Failed to parse carousel copy: AI returned invalid JSON'),
+          }
+        }
+        // ENG-858 — the writer's own Sources block, caught HERE and asked for once more, instead of
+        // at the funnel gate after the slop filter and the per-slide fit, where the only way back
+        // was the chat rerunning the whole pipeline. This check only decides whether to ask again:
+        // it is the first answer's, and the funnel gate below (unchanged) still judges whatever
+        // answer ships, so a retried answer is held to exactly the rule the first one was.
+        if (retry === null && hasUntrustedSourcesMarker(value)) {
+          return {
+            ok: false as const,
+            reason: 'unverified_sources_block' as const,
+            error: new Error(FINAL_SOURCES_BLOCK_ERROR),
+          }
+        }
+        if (retry === 'unverified_sources_block') carouselSourcesRetried = true
+        return { ok: true as const, value }
       },
     })
     // ENG-609 — the one predictable miscount. Told the last slide carries no story, a writer may
@@ -2116,66 +2167,83 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // free-form path — the only path the agent uses — because the creator's editorial guideline
     // also arrives there via `brandContext`, and a rule has to sit beside the instruction it
     // overrides to reliably win it.
-    const completion = await callOpenRouterWithFinishReason(
-      `${systemPrompt}\n\n${NO_MODEL_SOURCES_BLOCK_RULE}`,
-      userPrompt,
-      completionOptions,
-    )
-    const aiResponse = await acceptFinalWriterCompletion(completion, userPrompt)
+    //
+    // ENG-858 — an answer refused for its OWN Sources block is asked for once more, here, with the
+    // refusal stated (`withOneWriterRetry`). Before this the refusal threw out of the pipeline and
+    // the chat reran angles, storyboard and writer from scratch. What does NOT change:
+    //   - The gate is the same call on the same payload at the same point, on BOTH answers. A second
+    //     marker ends the step with today's error and today's `validation.sources = 'failed'`.
+    //   - Nothing is stripped, and no answer carrying a marker is ever used.
+    //   - Every other refusal — unparseable JSON, a cut-off answer, the Blog envelope — still
+    //     throws on the first answer, exactly as before. Only the Sources refusal is retried.
+    //   - The retry sends the same system prompt and the same user prompt (so the same one stored
+    //     source set) plus the refusal. It is metered as `<writerTag>.retry-sources`.
+    let parsed = await withOneWriterRetry({
+      step: 'final-writer',
+      runId,
+      attempt: async (retry) => {
+        const attemptPrompt = retry ? withWriterRetryFeedback(userPrompt, retry) : userPrompt
+        const completion = await callOpenRouterWithFinishReason(
+          `${systemPrompt}\n\n${NO_MODEL_SOURCES_BLOCK_RULE}`,
+          attemptPrompt,
+          retry ? { ...completionOptions, tag: writerRetryTag(writerTag, retry) } : completionOptions,
+        )
+        const aiResponse = await acceptFinalWriterCompletion(completion, attemptPrompt)
 
-    let parsed = parseAIResponse(aiResponse)
-    if (!parsed) {
-      throw new Error('Failed to parse content: AI returned invalid JSON')
-    }
-
-    if (
-      isTextFormat
-      && isFixedBlogPostFormat(format.spec_name)
-      && !blogPostOutputSchema.safeParse(parsed).success
-    ) {
-      const writerDiagnostics = {
-        ...(writerDiagnosticsMetadata ?? {}),
-        validation: {
-          ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
-          formatEnvelope: 'failed',
-        },
-      }
-      writerDiagnosticsMetadata = writerDiagnostics
-      await persistWriterDiagnostics(writerDiagnostics)
-      throw new Error('Fixed Blog output did not match the required Blog format; no content was saved.')
-    }
-
-    // Strip writer-emitted inline image placeholders (`[Image N: …]`, `[Photo: …]`) BEFORE anything
-    // persists or renders the body. The model art-directs with these bracketed notes despite the
-    // prompt's ban, and left in they show as literal text to the reader; the real in-body images are
-    // added downstream by `generateBodyImages` as `![](url)`. Text formats only, and only when the
-    // strip actually changes something (keeps carousel/audio/video bodies untouched). Runs BEFORE the
-    // Sources footnote so the strip's trailing-trim can't clip the appended `Sources:` block.
-    if (isArticleTextFormat) {
-      const resolvedBody = resolveArticleBody(parsed)
-      if (resolvedBody) {
-        const cleaned = stripInlineImagePlaceholders(resolvedBody.body)
-        if (cleaned !== resolvedBody.body) {
-          parsed = replaceArticleBody(parsed, resolvedBody, cleaned) as typeof parsed
+        let candidate = parseAIResponse(aiResponse)
+        if (!candidate) {
+          throw new Error('Failed to parse content: AI returned invalid JSON')
         }
-      }
-    }
 
-    // Generated text must never supply its own Sources marker. At this point the verified
-    // provenance footer has not been appended yet, so any marker in any rendered structured field
-    // is model-authored. Rejecting it prevents suppression of the canonical verified source block.
-    if (hasUntrustedSourcesMarker(parsed)) {
-      const writerDiagnostics = {
-        ...(writerDiagnosticsMetadata ?? {}),
-        validation: {
-          ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
-          sources: 'failed',
-        },
-      }
-      writerDiagnosticsMetadata = writerDiagnostics
-      await persistWriterDiagnostics(writerDiagnostics)
-      throw new Error('Final content contained an unverified Sources block; no content was saved.')
-    }
+        if (
+          isTextFormat
+          && isFixedBlogPostFormat(format.spec_name)
+          && !blogPostOutputSchema.safeParse(candidate).success
+        ) {
+          const writerDiagnostics = {
+            ...(writerDiagnosticsMetadata ?? {}),
+            validation: {
+              ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
+              formatEnvelope: 'failed',
+            },
+          }
+          writerDiagnosticsMetadata = writerDiagnostics
+          await persistWriterDiagnostics(writerDiagnostics)
+          throw new Error('Fixed Blog output did not match the required Blog format; no content was saved.')
+        }
+
+        // Strip writer-emitted inline image placeholders (`[Image N: …]`, `[Photo: …]`) BEFORE anything
+        // persists or renders the body. The model art-directs with these bracketed notes despite the
+        // prompt's ban, and left in they show as literal text to the reader; the real in-body images are
+        // added downstream by `generateBodyImages` as `![](url)`. Text formats only, and only when the
+        // strip actually changes something (keeps carousel/audio/video bodies untouched). Runs BEFORE the
+        // Sources footnote so the strip's trailing-trim can't clip the appended `Sources:` block.
+        if (isArticleTextFormat) {
+          const resolvedBody = resolveArticleBody(candidate)
+          if (resolvedBody) {
+            const cleaned = stripInlineImagePlaceholders(resolvedBody.body)
+            if (cleaned !== resolvedBody.body) {
+              candidate = replaceArticleBody(candidate, resolvedBody, cleaned) as typeof candidate
+            }
+          }
+        }
+
+        // Generated text must never supply its own Sources marker. At this point the verified
+        // provenance footer has not been appended yet, so any marker in any rendered structured field
+        // is model-authored. Rejecting it prevents suppression of the canonical verified source block.
+        if (!hasUntrustedSourcesMarker(candidate)) {
+          if (retry) noteSourcesRetry('final-writer', 'recovered')
+          return { ok: true as const, value: candidate }
+        }
+        if (retry) noteSourcesRetry('final-writer', 'failed_again')
+        return {
+          ok: false as const,
+          reason: 'unverified_sources_block' as const,
+          // Recorded on the run only for the answer that ends the step; the first is asked again.
+          error: retry ? await recordSourcesRefusal() : new Error(FINAL_SOURCES_BLOCK_ERROR),
+        }
+      },
+    })
 
     // ENG-126 U5 — the anti-slop filter, inserted BETWEEN the placeholder strip and the Sources
     // footnote append (KTD5). Both existing body-mutating passes already run here and the ordering
@@ -2970,17 +3038,13 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // The anti-slop seam and requirements repair are model-backed mutators. Re-check the complete
     // structured payload after all of them and immediately before the only canonical append, so an
     // injected Sources heading is still rejected at the provenance boundary.
+    //
+    // ENG-858 — NOT retried. The writer's own answer already passed the same gate above, so a marker
+    // here was put in by one of those mutators; asking the writer again would mean re-running all of
+    // them. It did not fire once on prod in the 30 days to 26 Sept 2026. Read with `sourcesRetry`: a
+    // `failed` here without a `failed_again` retry record is this site.
     if (hasUntrustedSourcesMarker(parsed)) {
-      const writerDiagnostics = {
-        ...(writerDiagnosticsMetadata ?? {}),
-        validation: {
-          ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
-          sources: 'failed',
-        },
-      }
-      writerDiagnosticsMetadata = writerDiagnostics
-      await persistWriterDiagnostics(writerDiagnostics)
-      throw new Error('Final content contained an unverified Sources block; no content was saved.')
+      throw await recordSourcesRefusal()
     }
 
     // #provenance: bake the Sources footnote INTO the text story body so it is part of the story
@@ -3005,18 +3069,13 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // The generic branch validates its complete parsed payload before the canonical verified append.
   // These two branches append nothing, so scan their post-filter payload here at the shared write
   // funnel. This rejects both direct writer output and a marker introduced by a model-backed seam.
+  // ENG-858 — for a carousel whose copy writer was asked again, this is the gate that says whether
+  // the retry worked, so the outcome is recorded here rather than at the writer.
   if (hasUntrustedSourcesMarker(nonCanonicalGeneratedPayload)) {
-    const writerDiagnostics = {
-      ...(writerDiagnosticsMetadata ?? {}),
-      validation: {
-        ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
-        sources: 'failed',
-      },
-    }
-    writerDiagnosticsMetadata = writerDiagnostics
-    await persistWriterDiagnostics(writerDiagnostics)
-    throw new Error('Final content contained an unverified Sources block; no content was saved.')
+    if (carouselSourcesRetried) noteSourcesRetry('carousel-copy', 'failed_again')
+    throw await recordSourcesRefusal()
   }
+  if (carouselSourcesRetried) noteSourcesRetry('carousel-copy', 'recovered')
 
   // Bind the output to the client workspace that commissioned the run. Every
   // insertPayload branch above funnels through this one insert, so one assignment
