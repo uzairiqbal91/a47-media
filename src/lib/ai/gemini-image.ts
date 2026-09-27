@@ -51,6 +51,8 @@ export interface GeminiImageOptions {
   referenceImageBase64s?: GeminiImageReference[]
   timeoutMs?: number
   maxRetries?: number
+  /** ENG-860 — the caller no longer wants this image: abort the request in flight, never retry. */
+  signal?: AbortSignal
 }
 
 export interface GeminiImageResult {
@@ -140,6 +142,7 @@ export async function callGeminiImageGen(
 
   let lastError: Error | undefined
   for (let attempt = 0; attempt < maxRetries; attempt += 1) {
+    options.signal?.throwIfAborted()
     const isFinalAttempt = attempt >= maxRetries - 1
     try {
       const apiVersion = model === 'nano-banana-flash' ? 'v1' : 'v1beta'
@@ -166,7 +169,9 @@ export async function callGeminiImageGen(
             contents: [{ role: 'user', parts }],
             generationConfig,
           }),
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: options.signal
+            ? AbortSignal.any([AbortSignal.timeout(timeoutMs), options.signal])
+            : AbortSignal.timeout(timeoutMs),
         },
       )
 
@@ -208,6 +213,7 @@ export async function callGeminiImageGen(
       // A verdict or a malformed request survives a retry unchanged — surface it as-is. Only
       // transport and availability failures (a timeout abort, a socket reset) get another attempt.
       if (error instanceof GeminiNonRetryableError) throw error
+      if (options.signal?.aborted) throw error
       lastError = error instanceof Error ? error : new Error(String(error))
       if (isFinalAttempt) throw lastError
       await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS * (attempt + 1)))

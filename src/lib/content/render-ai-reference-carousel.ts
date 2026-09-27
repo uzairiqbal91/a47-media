@@ -49,6 +49,16 @@ import {
   type CarouselRenderVariant,
 } from '@/lib/content/carousel-render-variants'
 import { createPaintProgressReporter } from '@/lib/content/render-paint-progress'
+import {
+  CAROUSEL_PAINT_HEDGE_AFTER_MS,
+  CAROUSEL_PAINT_HEDGE_MODELS,
+  CAROUSEL_PAINT_HEDGE_STORY_PICTURE_AFTER_MS,
+  CAROUSEL_PAINT_HEDGE_USAGE_TAG,
+  createPaintSlots,
+  paintSlideWithHedge,
+  slideCarriesStoryPicture,
+  type PaintHedgeRecord,
+} from '@/lib/content/carousel-paint-hedge'
 import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 import { composeHtmlFallbackSlide, loadHtmlCarouselContext, type CarouselContentStageRecord } from '@/lib/content/render-html-carousel'
 import { referencePrewarmTimings } from '@/lib/content/carousel-reference-prewarm'
@@ -319,7 +329,8 @@ function contentStageRecord(stage: CarouselContentStageRecord | undefined, conte
 
 /**
  * ENG-806 — where one slide's time went, in wall-clock ms. `wait` is how long the slide queued for
- * a painter (five paint at once); `paint` the whole image ladder, success or not; `normalize` the
+ * a painter (five paint at once); `paint` the whole image ladder, success or not — ENG-860: until
+ * the kept paint came back, which is the second paint's when it won (`paint_hedge`); `normalize` the
  * ENG-712 OCR + crop (its OCR share is `text_geometry.measured_ms`); `upload` the slide PNG;
  * `rescue` the template fallback when there was one. A step that did not run is null.
  */
@@ -658,6 +669,8 @@ export async function renderAiReferenceCarouselForRun(params: {
       }
     }
 
+    // ENG-860 — at most CAROUSEL_AI_PAINT_CONCURRENCY paints in flight, second paints included.
+    const paintSlots = createPaintSlots(CAROUSEL_AI_PAINT_CONCURRENCY)
     let nextIndex = 0
     const renderNext = async (): Promise<void> => {
       while (nextIndex < context.input.slides.length) {
@@ -689,6 +702,8 @@ export async function renderAiReferenceCarouselForRun(params: {
         // What the ladder returned, if it did — so a failure AFTER the painting (OCR, upload) is
         // recorded against the model that painted, with the rungs before it (ENG-616).
         let painted: GraphicImageResult | null = null
+        // ENG-860 — whether a second paint of this slide started and which one the slide kept.
+        let paintHedge: PaintHedgeRecord | null = null
         // ENG-806 — written onto whatever record this slide ended with, on every path out.
         const recordTiming = () => {
           // Called once per slide, on every path out of it — the one place a slide is "finished".
@@ -705,75 +720,123 @@ export async function renderAiReferenceCarouselForRun(params: {
                   },
                 }
               : {}),
+            ...(paintHedge ? { paint_hedge: paintHedge } : {}),
           }
         }
         const paintStartedAt = Date.now()
+        // ENG-860 — a slide painted WITH a story picture (a `content` reference in the manifest the
+        // painter is handed) is the slow kind, so its second paint starts at once; any other slide
+        // keeps the 40 s insurance copy.
+        const storyPicture = slideCarriesStoryPicture(manifest)
         try {
-          // Reuse the production graphic tool. Raw whole-slide defaults to GPT Image 2; operators
-          // can still choose another explicit provider or the shared fallback ladder in the UI.
-          const result = await generateGraphicImage({
-            // ENG-616 — built PER RUNG, not once for the primary: the prompt states the canvas
-            // (ENG-711 — GPT paints 2:3 with rows trimmed; Nano and Seedream paint 4:5 exactly), so
-            // the availability fallback on the other vendor, and every rung of the `auto` ladder,
-            // is told ITS margins rather than the model's that was tried first.
-            prompt: (model) => referenceMode === 'raw'
-              ? buildCarouselAiRawReferencePrompt({
-                  input: context.input,
+          // ENG-860 — the slide is painted by its plan's ladder; if it is still painting after its
+          // threshold (above), a second paint of the SAME slide (same prompt builder, references,
+          // model and quality — the same rung only, never a fallback model) starts in a free painter
+          // slot, inside what this slide's plan has left, and the first to pass the ENG-712
+          // safe-area gate is kept. The other is aborted. See `carousel-paint-hedge.ts`.
+          const hedged = await paintSlideWithHedge({
+            enabled: CAROUSEL_PAINT_HEDGE_MODELS.has(requestedModel),
+            trigger: storyPicture ? 'story_picture' : 'standard',
+            hedgeAfterMs: storyPicture ? CAROUSEL_PAINT_HEDGE_STORY_PICTURE_AFTER_MS : CAROUSEL_PAINT_HEDGE_AFTER_MS,
+            slots: paintSlots,
+            remainingMs: () => plan.budgetMs - (Date.now() - paintStartedAt),
+            minHedgeMs: MIN_LADDER_RUNG_MS,
+            paint: async (attempt, control) => {
+              // Reuse the production graphic tool. Raw whole-slide defaults to GPT Image 2;
+              // operators can still choose another explicit provider or the shared fallback ladder.
+              const result = await generateGraphicImage({
+                // ENG-616 — built PER RUNG, not once for the primary: the prompt states the canvas
+                // (ENG-711 — GPT paints 2:3 with rows trimmed; Nano and Seedream paint 4:5 exactly),
+                // so the availability fallback on the other vendor, and every rung of the `auto`
+                // ladder, is told ITS margins rather than the model's that was tried first.
+                prompt: (model) => referenceMode === 'raw'
+                  ? buildCarouselAiRawReferencePrompt({
+                      input: context.input,
+                      slide,
+                      manifest,
+                      providerCanvas: providerCanvasFor(model),
+                    })
+                  : buildCarouselAiReferencePrompt({
+                      input: context.input,
+                      slide,
+                      manifest,
+                      guidance,
+                      providerCanvas: providerCanvasFor(model),
+                    }),
+                model: requestedModel,
+                aspectRatio: '4:5',
+                // ENG-853 — at least Seedream 5.0 Lite's 3.69 MP; scaled down to the slide below.
+                seedreamSize: CAROUSEL_SEEDREAM_SIZE,
+                referenceImageUrls: manifest.entries.map((entry) => entry.url),
+                referenceLabels: manifest.entries.map((entry) => entry.role),
+                // ENG-527 — raw mode follows the reference faithfully, which is the point and also
+                // the defect: it copied the reference's own landmarks and people onto unrelated
+                // stories in 5 of 6 reproductions. Describing the style in words tells the model
+                // which parts are the style, instead of leaving it to infer that from pixels
+                // alone. Structured mode is anchored to a detected layout contract and does not.
+                describeStyleReferences: referenceMode === 'raw',
+                // ENG-860 — the second paint gets what the slide's plan has left and no fallback
+                // model: the same rung, never a switch of model.
+                budgetMs: attempt === 'first' ? plan.budgetMs : Math.max(0, plan.budgetMs - (Date.now() - paintStartedAt)),
+                fallbackModels: attempt === 'first' ? plan.fallbackModels : [],
+                quality: 'medium',
+                // The carousel is normalized to 1080x1350 below. Asking GPT Image 2 for 2K only adds
+                // provider latency and was the last avoidable source of 180-second foreground aborts.
+                resolution: '1K',
+                // ENG-808 — the style references began preparing while the photo search ran.
+                ...(context.referencePrewarm ? { referencePrewarm: context.referencePrewarm } : {}),
+                signal: control.signal,
+                onProviderCall: control.onProviderCall,
+                // The second paint's meter rows carry their own tag, so its cost is its own line.
+                ...(attempt === 'hedge' ? { usageTag: CAROUSEL_PAINT_HEDGE_USAGE_TAG } : {}),
+              })
+              const paintMs = Date.now() - paintStartedAt
+              // The first paint's result (and time) is what a failure after it is recorded against,
+              // unless it arrives after the slide already kept the other one.
+              if (attempt === 'first' && !control.signal.aborted) {
+                painted = result
+                timing.paint = paintMs
+              }
+              return { result, paintMs }
+            },
+            check: async ({ result, paintMs }) => {
+              // ENG-711 — the prompt above was built for the provider's real canvas. ENG-712 — the
+              // model does not follow those margins anyway, so the slide is measured: OCR on the
+              // full provider image, the kept rows chosen from the word boxes, then the verdict.
+              const normalizeStartedAt = Date.now()
+              const normalized = await normalizePaintedSlide({
+                bytes: result.bytes,
+                ocr: ocr?.worker ?? null,
+                // The 5% floor with the slide's protected regions — NOT the reference's composition
+                // inset (see `paintedTextSafeArea`; held to that, 10 of 10 slides went to the template).
+                contract: paintedTextSafeArea(resolveCarouselSafeAreaContract({
+                  profile: context.input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE,
                   slide,
-                  manifest,
-                  providerCanvas: providerCanvasFor(model),
-                })
-              : buildCarouselAiReferencePrompt({
-                  input: context.input,
-                  slide,
-                  manifest,
-                  guidance,
-                  providerCanvas: providerCanvasFor(model),
-                }),
-            model: requestedModel,
-            aspectRatio: '4:5',
-            // ENG-853 — at least Seedream 5.0 Lite's 3.69 MP; scaled down to the slide below.
-            seedreamSize: CAROUSEL_SEEDREAM_SIZE,
-            referenceImageUrls: manifest.entries.map((entry) => entry.url),
-            referenceLabels: manifest.entries.map((entry) => entry.role),
-            // ENG-527 — raw mode follows the reference faithfully, which is the point and also the
-            // defect: it copied the reference's own landmarks and people onto unrelated stories in
-            // 5 of 6 reproductions. Describing the style in words tells the model which parts are
-            // the style, instead of leaving it to infer that from pixels alone. Structured mode is
-            // anchored to a detected layout contract and does not need it.
-            describeStyleReferences: referenceMode === 'raw',
-            budgetMs: plan.budgetMs,
-            fallbackModels: plan.fallbackModels,
-            quality: 'medium',
-            // The carousel is normalized to 1080x1350 below. Asking GPT Image 2 for 2K only adds
-            // provider latency and was the last avoidable source of 180-second foreground aborts.
-            resolution: '1K',
-            // ENG-808 — the style references began preparing while the photo search ran.
-            ...(context.referencePrewarm ? { referencePrewarm: context.referencePrewarm } : {}),
+                  canvas: { width: WIDTH, height: HEIGHT },
+                  hasBrandMark,
+                  logoPlacement: context.input.theme.logoPlacement,
+                  copySample: `${slide.headline} ${slide.body ?? ''}`,
+                })),
+                brandTokens,
+              })
+              return {
+                result,
+                normalized,
+                paintMs,
+                normalizeMs: Date.now() - normalizeStartedAt,
+                // ENG-860 — a painted slide "passes" unless a word left the safe area (the case the
+                // template rescues below); only then may the other paint still win.
+                check: { status: normalized.verdict?.status === 'outside_safe_area' ? 'mismatch' as const : 'match' as const },
+              }
+            },
           })
+          paintHedge = hedged.record
+          if (!hedged.ok) throw hedged.error
+          const { result, normalized } = hedged.kept
           painted = result
-          timing.paint = Date.now() - paintStartedAt
+          timing.paint = hedged.kept.paintMs
+          timing.normalize = hedged.kept.normalizeMs
           models.add(result.model)
-          // ENG-711 — the prompt above was built for the provider's real canvas. ENG-712 — the model
-          // does not follow those margins anyway, so the slide is measured: OCR on the full
-          // provider image, the kept rows chosen from the word boxes, then the verdict on the crop.
-          const normalizeStartedAt = Date.now()
-          const normalized = await normalizePaintedSlide({
-            bytes: result.bytes,
-            ocr: ocr?.worker ?? null,
-            // The 5% floor with the slide's protected regions — NOT the reference's composition
-            // inset (see `paintedTextSafeArea`; held to that, 10 of 10 slides went to the template).
-            contract: paintedTextSafeArea(resolveCarouselSafeAreaContract({
-              profile: context.input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE,
-              slide,
-              canvas: { width: WIDTH, height: HEIGHT },
-              hasBrandMark,
-              logoPlacement: context.input.theme.logoPlacement,
-              copySample: `${slide.headline} ${slide.body ?? ''}`,
-            })),
-            brandTokens,
-          })
-          timing.normalize = Date.now() - normalizeStartedAt
           const paintedGeometry = {
             // ENG-711 — the canvas the painting model was given and what the normalization cut.
             provider_aspect: providerCanvasFor(result.model)
@@ -975,7 +1038,16 @@ export async function renderAiReferenceCarouselForRun(params: {
     await Promise.all(
       Array.from({
         length: Math.min(CAROUSEL_AI_PAINT_CONCURRENCY, context.input.slides.length),
-      }, () => renderNext()),
+      }, async () => {
+        // ENG-860 — each worker holds a painter slot while it has slides to paint; a second paint
+        // of a slow slide may take only a slot no worker holds.
+        paintSlots.hold()
+        try {
+          await renderNext()
+        } finally {
+          paintSlots.release()
+        }
+      }),
     )
     paintingMs = Date.now() - paintingStartedAt
     await paintProgress.close()

@@ -166,6 +166,18 @@ export interface GenerateGraphicImageOptions {
    * than its own full budget, so the ladder cannot outlive its caller.
    */
   budgetMs?: number
+  /**
+   * ENG-860 — the caller no longer wants this picture (the carousel's other paint of the same slide
+   * won). The GPT and Nano requests in flight are aborted, no later rung starts, and the abort is
+   * thrown as it is — never read as an availability failure, so it can never walk the ladder to
+   * another model. Seedream's client takes no signal; its rung is only raced, as before.
+   */
+  signal?: AbortSignal
+  /**
+   * ENG-860 — told when a rung's provider request is about to go out (its prompt and references
+   * are ready), with the rung's model. Timing only: the carousel starts its slow-slide clock here.
+   */
+  onProviderCall?: (model: GraphicModel) => void
 }
 
 /**
@@ -625,21 +637,34 @@ export async function generateGraphicImage(
       : undefined
   }
 
+  /**
+   * ENG-860 — a rung's request is about to go out: stop here if the caller has abandoned the
+   * picture (nothing is sent), otherwise tell the caller its clock can start.
+   */
+  const providerCallStarting = (model: GraphicModel) => {
+    opts.signal?.throwIfAborted()
+    opts.onProviderCall?.(model)
+  }
+
   const allRungs: Rung[] = [
     ...GPT_GRAPHIC_MODELS.map(({ model, providerModel }): Rung => ({
       model,
       run: async () => {
-        const { base64Data, mimeType } = await callOpenRouterImageGen(await promptFor(model), {
+        const prompt = await promptFor(model)
+        const referenceImageBase64s = await references(model)
+        providerCallStarting(model)
+        const { base64Data, mimeType } = await callOpenRouterImageGen(prompt, {
           model: providerModel,
           aspectRatio,
           quality: opts.quality ?? DEFAULT_QUALITY,
           resolution: opts.resolution,
-          referenceImageBase64s: await references(model),
+          referenceImageBase64s,
           // Reserve a viable minimum for BOTH later rungs. The previous 70%-of-remaining formula
           // allowed two OpenRouter timeouts to starve Seedream completely.
           timeoutMs: rungBudget(fallbacksAfter(model), ceilingFor(model)),
           maxRetries: 1,
           tag: opts.usageTag,
+          signal: opts.signal,
         })
         return { bytes: Buffer.from(base64Data, 'base64'), contentType: mimeType }
       },
@@ -647,12 +672,16 @@ export async function generateGraphicImage(
     {
       model: 'nano-banana-pro',
       run: async () => {
-        const { base64Data, mimeType } = await callGeminiImageGen(await promptFor('nano-banana-pro'), {
+        const prompt = await promptFor('nano-banana-pro')
+        const referenceImageBase64s = await references('nano-banana-pro')
+        providerCallStarting('nano-banana-pro')
+        const { base64Data, mimeType } = await callGeminiImageGen(prompt, {
           aspectRatio,
-          referenceImageBase64s: await references('nano-banana-pro'),
+          referenceImageBase64s,
           // Seedream still receives at least one viable rung budget after this attempt.
           timeoutMs: rungBudget(fallbacksAfter('nano-banana-pro'), ceilingFor('nano-banana-pro')),
           maxRetries: 1,
+          signal: opts.signal,
         })
         return { bytes: Buffer.from(base64Data, 'base64'), contentType: mimeType }
       },
@@ -675,6 +704,7 @@ export async function generateGraphicImage(
         // Prompt first (it waits for the references), then the data URIs off the settled inlining.
         const prompt = await promptFor('seedream')
         const dataUris = await seedreamReferences('seedream')
+        providerCallStarting('seedream')
         return withDeadline(
           (async () => {
             const { tempUrl } = await generateSingleImage(
@@ -705,6 +735,7 @@ export async function generateGraphicImage(
       run: async () => {
         const prompt = await promptFor('seedream-pro')
         const dataUris = await seedreamReferences('seedream-pro')
+        providerCallStarting('seedream-pro')
         return withDeadline(
           (async () => {
             const { tempUrl } = await generateSingleImage(
@@ -739,6 +770,8 @@ export async function generateGraphicImage(
   const rungTimings: NonNullable<GraphicImageResult['timings']>['rungs'] = []
 
   for (const rung of ladder) {
+    // ENG-860 — abandoned by the caller: no further rung, whatever the budget.
+    opts.signal?.throwIfAborted()
     // Do not START a rung that cannot finish. A rung begun with seconds left burns them and then
     // fails anyway — which is precisely how the measured runs ended up with an image in hand and no
     // time left to store it.
@@ -771,6 +804,9 @@ export async function generateGraphicImage(
       }
     } catch (err) {
       rungTimings.push({ model: rung.model, ms: Date.now() - rungStartedAt, outcome: 'failed' })
+      // ENG-860 — the caller abandoned the picture: an abort is not an outage, so the ladder does
+      // not walk on to another model. Thrown as it is.
+      if (opts.signal?.aborted) throw err
       const message = err instanceof Error ? err.message : String(err)
       if (isModerationRefusal(message)) {
         // A verdict, not an outage. Stop — see the module note on provider-shopping.

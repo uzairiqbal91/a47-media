@@ -936,6 +936,12 @@ export interface ImageGenOptions {
   maxRetries?: number
   /** ENG-825 — the job this image is for, written as `ai_call_usage.tag`. Recording only. */
   tag?: string | null
+  /**
+   * ENG-860 — the caller no longer wants this image (the carousel's other paint of the same slide
+   * won). Aborts the request in flight; the attempt is still metered (`status: 'error'`, the abort
+   * reason as `error_message`) and is never retried. An already-aborted signal sends nothing.
+   */
+  signal?: AbortSignal
 }
 
 export async function callOpenRouterImageGen(
@@ -1026,6 +1032,8 @@ export async function callOpenRouterImageGen(
   const meterBase = { label: 'image', tag: options.tag ?? null, requestedModel: model }
 
   for (let attempt = 0; attempt < maxRetries; attempt++) {
+    // ENG-860 — abandoned before this request went out: nothing is sent, so nothing is metered.
+    options.signal?.throwIfAborted()
     const started = nowMs()
     // ENG-571 — one row per attempt; success is recorded where the image is returned, failure in
     // the catch below (every throw in this try lands there).
@@ -1054,7 +1062,9 @@ export async function callOpenRouterImageGen(
           'X-Title': 'Publisher Lens',
         },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: options.signal
+          ? AbortSignal.any([AbortSignal.timeout(timeoutMs), options.signal])
+          : AbortSignal.timeout(timeoutMs),
       })
 
       if (!response.ok) {
@@ -1189,6 +1199,8 @@ export async function callOpenRouterImageGen(
         durationMs: nowMs() - started,
         attempt: attempt + 1,
       })
+      // ENG-860 — the caller abandoned it: metered above, never retried.
+      if (options.signal?.aborted) throw error
       console.error(`OpenRouter Image attempt ${attempt + 1} failed:`, error)
 
       if (attempt < maxRetries - 1) {

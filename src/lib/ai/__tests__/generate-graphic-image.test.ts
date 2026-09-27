@@ -526,6 +526,79 @@ describe('a moderation refusal is a verdict, not an outage', () => {
   })
 })
 
+describe('ENG-860 — a caller that abandons the picture', () => {
+  const abandonedBy = (signal: AbortSignal) => new Promise<never>((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason))
+  })
+
+  it('hands the GPT request its signal and tag, and says when the request goes out — after the references', async () => {
+    const controller = new AbortController()
+    const events: string[] = []
+    describeMock.mockImplementation(async () => {
+      events.push('references')
+      return { summary: 'STYLE, DESCRIBED', palette: [], typography: '', composition: '', treatment: '', excludedSubjects: [] }
+    })
+    imageGenMock.mockImplementation(async () => {
+      events.push('request')
+      return imageOk()
+    })
+    await generateGraphicImage({
+      prompt: 'a slide',
+      model: 'gpt-image-2',
+      referenceImageUrls: ['https://storage.example/style.png'],
+      referenceLabels: ['style'],
+      describeStyleReferences: true,
+      usageTag: 'carousel.paint-hedge',
+      signal: controller.signal,
+      onProviderCall: (model) => events.push(`call:${model}`),
+    })
+    expect(events).toEqual(['references', 'call:gpt-image-2', 'request'])
+    expect(imageGenMock.mock.calls[0][1]).toMatchObject({ signal: controller.signal, tag: 'carousel.paint-hedge' })
+  })
+
+  it('an abort mid-request is thrown as it is — it never walks the ladder to another model', async () => {
+    const controller = new AbortController()
+    imageGenMock.mockImplementation((_prompt: string, options: { signal: AbortSignal }) => abandonedBy(options.signal))
+    const painting = generateGraphicImage({
+      prompt: 'a slide',
+      model: 'gpt-image-2',
+      fallbackModels: ['nano-banana-pro'],
+      budgetMs: 225_000,
+      signal: controller.signal,
+    })
+    await vi.waitFor(() => expect(imageGenMock).toHaveBeenCalledTimes(1))
+    controller.abort(new Error('paint abandoned: the other paint of this slide was kept'))
+    await expect(painting).rejects.toThrow('paint abandoned')
+    expect(geminiImageGenMock).not.toHaveBeenCalled()
+    expect(seedreamMock).not.toHaveBeenCalled()
+  })
+
+  it('an already-abandoned picture sends no request at all', async () => {
+    const controller = new AbortController()
+    controller.abort(new Error('paint abandoned'))
+    await expect(generateGraphicImage({ prompt: 'a slide', model: 'gpt-image-2', signal: controller.signal }))
+      .rejects.toThrow('paint abandoned')
+    expect(imageGenMock).not.toHaveBeenCalled()
+  })
+
+  it('a Nano fallback in flight is aborted too', async () => {
+    const controller = new AbortController()
+    imageGenMock.mockRejectedValue(new Error('502 upstream'))
+    geminiImageGenMock.mockImplementation((_prompt: string, options: { signal: AbortSignal }) => abandonedBy(options.signal))
+    const painting = generateGraphicImage({
+      prompt: 'a slide',
+      model: 'gpt-image-2',
+      fallbackModels: ['nano-banana-pro'],
+      budgetMs: 225_000,
+      signal: controller.signal,
+    })
+    await vi.waitFor(() => expect(geminiImageGenMock).toHaveBeenCalledTimes(1))
+    expect(geminiImageGenMock.mock.calls[0][1]).toMatchObject({ signal: controller.signal })
+    controller.abort(new Error('paint abandoned'))
+    await expect(painting).rejects.toThrow('paint abandoned')
+  })
+})
+
 describe('the style reference reaches whichever rung runs', () => {
   const refs = ['https://storage.example/ref-a.png']
 

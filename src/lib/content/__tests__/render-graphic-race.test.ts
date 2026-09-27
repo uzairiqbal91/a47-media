@@ -7,7 +7,8 @@
 import { describe, expect, it } from 'vitest'
 import { GraphicModerationError } from '@/lib/ai/generate-graphic-image'
 import type { GraphicWordCheck } from '@/lib/content/graphic-word-check'
-import { GRAPHIC_FIRST_PASS_CANDIDATES, raceFirstPassingPaint } from '@/lib/content/render-graphic'
+import { GRAPHIC_FIRST_PASS_CANDIDATES } from '@/lib/content/render-graphic'
+import { raceFirstPassingPaint } from '@/lib/content/race-first-passing-paint'
 
 type Attempt = { id: string; check: GraphicWordCheck }
 
