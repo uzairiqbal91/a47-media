@@ -205,13 +205,15 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
   const currentPayloadBusy = activePayloads.has(payloadKey)
   const canSubmit = !currentPayloadBusy && (activeVoiceovers < MAX_ACTIVE_VOICEOVERS || generationAttemptsRef.current.has(payloadKey))
     && selectedModel !== null && characterCount > 0 && !overCap
-  const pendingGenerationIds = generations.filter(generation => generation.status === 'pending' || generation.status === 'processing')
+  const pendingGenerationIds = generations.filter(generation => generation.status === 'pending' || generation.status === 'processing'
+    || (generation.status === 'failed' && !generation.credits_refunded && generation.credits_charged > 0 && generation.error_code !== 'validation'))
     .map(generation => generation.id).join(',')
 
   useEffect(() => {
     if (!active || !pendingGenerationIds) return
     const pendingIds = new Set(pendingGenerationIds.split(','))
     let checking = false
+    let cancelled = false
     const poll = async () => {
       if (checking) return
       checking = true
@@ -219,12 +221,12 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
         const response = await fetch('/api/ai-voice', { cache: 'no-store' })
         if (!response.ok) return
         const body = await response.json() as { generations?: AiVoiceGeneration[] }
+        if (cancelled) return
         if (!Array.isArray(body.generations)) return
         const latest = new Map(body.generations.map(generation => [generation.id, generation]))
-        setGenerations(current => current.flatMap(generation => {
-          if (generation.status !== 'pending' && generation.status !== 'processing') return [generation]
-          const updated = latest.get(generation.id)
-          return updated?.status === 'failed' ? [] : [updated ?? generation]
+        setGenerations(current => current.map(generation => {
+          if (!pendingIds.has(generation.id)) return generation
+          return latest.get(generation.id) ?? generation
         }))
         if (body.generations.some(generation => pendingIds.has(generation.id)
           && (generation.status === 'completed' || generation.status === 'failed'))) void refreshCredits()
@@ -232,7 +234,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
       finally { checking = false }
     }
     const timer = window.setInterval(() => void poll(), 5000)
-    return () => window.clearInterval(timer)
+    return () => { cancelled = true; window.clearInterval(timer) }
   }, [active, pendingGenerationIds, refreshCredits])
 
   useEffect(() => {
@@ -994,7 +996,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
 
           <section aria-label="Voice creations library" className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)]">
             <CreationResultsToolbar
-              resultCount={visibleGenerations.filter((generation) => generation.status !== 'failed').length}
+              resultCount={visibleGenerations.length}
               itemLabel="voiceover"
               sort={resultSort}
               onSortChange={setResultSort}

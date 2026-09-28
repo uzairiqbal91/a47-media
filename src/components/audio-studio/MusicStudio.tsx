@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { AudioLines, Music2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import { CreationResultsToolbar, type CreationResultSort } from '@/components/creation/CreationResultsToolbar'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { musicCredits, musicModel, type MusicLength, type MusicLyricMode,
   type MusicTrackType, type PublicMusicGeneration } from '@/lib/ai/music-model'
@@ -15,6 +16,8 @@ import type { MusicStudioSlotProps } from './AudioStudio'
 import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 
 const pending = (generation: PublicMusicGeneration) => ['queued', 'generating', 'indeterminate'].includes(generation.status)
+const shouldPoll = (generation: PublicMusicGeneration) => pending(generation)
+  || (generation.status === 'failed' && !generation.creditsRefunded)
 
 export function MusicStudio({ active, mode, onModeChange, availableModes, initialGenerations }: MusicStudioSlotProps) {
   const { balance, refresh } = useCreditBalance()
@@ -26,6 +29,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
   const [generations, setGenerations] = useState(initialGenerations)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+  const [resultSort, setResultSort] = useState<CreationResultSort>('newest')
   const [openMusicId, setOpenMusicId] = useState<string | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [musicMetadata, setMusicMetadata] = useState<Record<string, { title?: string; isFavorite?: boolean }>>({})
@@ -34,7 +38,9 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
   const canGenerate = active && !submitting && !!brief.trim() && brief.trim().length <= 2000
     && (trackType === 'background' || lyricMode === 'generated' || (!!providedLyrics.trim() && providedLyrics.trim().length <= 5000))
     && balance !== null && balance >= cost
-  const pendingIds = generations.filter(pending).map(item => item.id).join(',')
+  const pendingIds = generations.filter(shouldPoll).map(item => item.id).join(',')
+  const visibleGenerations = [...generations].sort((a, b) =>
+    (resultSort === 'newest' ? -1 : 1) * (Date.parse(a.createdAt) - Date.parse(b.createdAt)))
 
   useEffect(() => {
     const prefill = consumeCreationPrefill('music')
@@ -47,14 +53,16 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
   }, [])
 
   useEffect(() => {
-    if (!pendingIds) return
+    if (!active || !pendingIds) return
     const ids = pendingIds.split(',')
+    let cancelled = false
     const poll = async () => {
       for (const id of ids) {
         try {
           const response = await fetch(`/api/music/${id}`, { cache: 'no-store' })
           if (!response.ok) continue
           const value = await response.json() as { generation?: PublicMusicGeneration }
+          if (cancelled) return
           if (!value.generation || value.generation.id !== id) continue
           setGenerations(current => current.map(item => item.id === id ? value.generation! : item))
           if (!pending(value.generation)) void refresh()
@@ -62,8 +70,8 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
       }
     }
     const timer = window.setInterval(() => void poll(), 5000)
-    return () => window.clearInterval(timer)
-  }, [pendingIds, refresh])
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [active, pendingIds, refresh])
 
   async function generate() {
     if (!canGenerate || submitLock.current) return
@@ -101,7 +109,8 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
       setGenerations(current => current.map(item => item.id === generationId ? value.generation! : item))
     } catch {
       setGenerations(current => current.map(item => item.id === generationId
-        ? { ...item, status: 'indeterminate', errorMessage: 'Submission is being checked.' } : item))
+        ? { ...item, status: 'indeterminate', submissionUnconfirmed: true,
+          errorMessage: 'Submission is being checked.' } : item))
     } finally {
       window.clearTimeout(timeout)
       void refresh()
@@ -133,13 +142,14 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
     setOpenMusicId(null)
   }
 
-  const mediaItems: MediaLibraryItem[] = generations.map(generation => {
+  const mediaItems: MediaLibraryItem[] = visibleGenerations.map(generation => {
     const generated = generation.generatedLyrics?.trim() ? generation.generatedLyrics : null
     const provided = generation.providedLyrics?.trim() ? generation.providedLyrics : null
     return {
       key: `voice:music:${generation.id}`, id: generation.id, type: 'voice',
       title: musicMetadata[generation.id]?.title ?? generation.brief,
       createdAt: generation.createdAt, status: generation.status, refunded: generation.creditsRefunded,
+      submissionUnconfirmed: generation.submissionUnconfirmed,
       isFavorite: musicMetadata[generation.id]?.isFavorite ?? false, mediaUrl: generation.outputUrl,
       durationSeconds: generation.outputDurationSeconds, creditsCharged: generation.creditsCharged,
       prompt: generation.brief, model: generation.model, provider: 'google',
@@ -158,7 +168,8 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
     setMusicMetadata(current => ({ ...current, [item.id]: { title: body.metadata?.displayName ?? update.title ?? current[item.id]?.title, isFavorite: body.metadata?.isFavorite ?? update.isFavorite ?? current[item.id]?.isFavorite } }))
   }
 
-  return <div className="flex min-h-0 flex-1 flex-col bg-background text-foreground lg:flex-row lg:gap-4 lg:px-3 lg:py-4 xl:px-5">
+  return <div className="flex min-h-0 flex-1 flex-col lg:overflow-hidden lg:bg-background lg:px-3 lg:pb-3 lg:pt-1 xl:px-5 xl:pb-5">
+    <div className="mx-auto flex min-h-0 w-full max-w-[96rem] flex-1 flex-col gap-4 lg:flex-row lg:gap-5">
     <section aria-label="Music creation controls" className="flex w-full flex-col rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] lg:w-[320px] lg:shrink-0 lg:overflow-hidden xl:w-[360px]">
       <div className="border-b border-border px-5 py-5 sm:px-6">
         <AudioModeSwitcher mode={mode} onChange={onModeChange} availableModes={availableModes} />
@@ -219,15 +230,14 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
       </div>
     </section>
     <section aria-label="Music creations library" className="flex min-h-0 min-w-0 flex-1 flex-col rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] lg:overflow-hidden">
-      <div className="border-b border-border bg-background px-5 py-4 sm:px-6">
-        <h2 className="font-sans text-base font-semibold text-foreground">Creations</h2>
-        <p className="text-xs text-muted-foreground">{generations.length} track{generations.length === 1 ? '' : 's'}</p>
-      </div>
+      <CreationResultsToolbar resultCount={visibleGenerations.length} itemLabel="track" sort={resultSort}
+        onSortChange={setResultSort} showViewToggle={false} />
       <div className="min-h-0 flex-1 overflow-y-auto bg-background/40 p-4 sm:p-5 sm:px-6">
-        <MusicHistoryList generations={generations} active={active} onOpen={generation => setOpenMusicId(generation.id)}
+        <MusicHistoryList generations={visibleGenerations} active={active} onOpen={generation => setOpenMusicId(generation.id)}
           onDelete={id => void deleteGeneration(id).catch(() => {})} deletingId={deletingId} />
       </div>
     </section>
+    </div>
     <MediaDetailDialog open={Boolean(openItem)} item={openItem} items={mediaItems}
       onOpenChange={open => { if (!open) setOpenMusicId(null) }} onOpenItem={item => setOpenMusicId(item.id)}
       onUpdate={updateMetadata} onDelete={async item => { await deleteGeneration(item.id) }}

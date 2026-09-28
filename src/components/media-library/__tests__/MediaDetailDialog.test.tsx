@@ -41,6 +41,13 @@ describe('MediaDetailDialog', () => {
     expect(screen.queryByRole('button', { name: 'Copy lyrics' })).toBeNull()
     expect(screen.queryByText('Lyrics')).toBeNull()
   })
+  it('shows the review state for an uncertain Music request', () => {
+    const item: MediaLibraryItem = { ...voice, key: `voice:music:${voice.id}`, audioSourceKind: 'music',
+      status: 'indeterminate', mediaUrl: null, musicTrackType: 'song', creditsCharged: 2 }
+    render(<MediaDetailDialog open item={item} items={[item]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
+    expect(screen.getByText(/needs manual review/i)).toBeVisible()
+    expect(screen.queryByText('Audio unavailable')).toBeNull()
+  })
   it('shows scene details without voiceover labels', () => {
     const item: MediaLibraryItem = { ...voice, audioSourceKind: 'sound-scene', provider: 'byteplus', modelLabel: 'Seed Audio 1.0', prompt: 'Rain on a tin roof', requestedDurationSeconds: 31, durationSeconds: 32.5, creditsCharged: 2 }
     render(<MediaDetailDialog open item={item} items={[item]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)

@@ -7,10 +7,18 @@ const MAX_RESPONSE_BYTES = 36 * 1024 * 1024
 const MAX_MP3_BYTES = 25 * 1024 * 1024
 
 export class LyriaError extends Error {
-  constructor(public readonly code: string, public readonly outcome: 'definite' | 'indeterminate') {
+  constructor(public readonly code: string, public readonly outcome: 'definite' | 'indeterminate',
+    public readonly details: { httpStatus?: number; interactionId?: string;
+      reason?: 'invalid_json' | 'invalid_envelope' | 'missing_steps' | 'unexpected_parse_error';
+      responseBytes?: number } = {}) {
     super(code)
     this.name = 'LyriaError'
   }
+
+  get httpStatus() { return this.details.httpStatus }
+  get interactionId() { return this.details.interactionId }
+  get reason() { return this.details.reason }
+  get responseBytes() { return this.details.responseBytes }
 }
 
 export interface LyriaInput {
@@ -64,12 +72,19 @@ async function readCappedResponse(response: Response): Promise<string> {
 }
 
 function decodeAudio(value: unknown): Buffer {
-  if (typeof value !== 'string' || value.length === 0 || value.length % 4 !== 0 ||
-      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
+  if (typeof value !== 'string' || value.length === 0 || value.length % 4 !== 0) {
     throw new LyriaError('invalid_audio', 'indeterminate')
   }
   if (value.length > Math.ceil(MAX_MP3_BYTES / 3) * 4 + 4) {
     throw new LyriaError('audio_too_large', 'indeterminate')
+  }
+  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0
+  for (let index = 0; index < value.length - padding; index++) {
+    const char = value.charCodeAt(index)
+    if (!((char >= 65 && char <= 90) || (char >= 97 && char <= 122) ||
+      (char >= 48 && char <= 57) || char === 43 || char === 47)) {
+      throw new LyriaError('invalid_audio', 'indeterminate')
+    }
   }
   const bytes = Buffer.from(value, 'base64')
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_MP3_BYTES) {
@@ -92,21 +107,38 @@ function recognizableLyrics(value: unknown): string | null {
 }
 
 function parseLyriaResponse(raw: string, trackType: MusicTrackType): LyriaOutput {
+  const responseBytes = Buffer.byteLength(raw, 'utf8')
   let parsed: unknown
-  try { parsed = JSON.parse(raw) } catch { throw new LyriaError('invalid_response', 'indeterminate') }
-  if (!parsed || typeof parsed !== 'object') throw new LyriaError('invalid_response', 'indeterminate')
+  try { parsed = JSON.parse(raw) } catch {
+    throw new LyriaError('invalid_response', 'indeterminate', { reason: 'invalid_json', responseBytes })
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    throw new LyriaError('invalid_response', 'indeterminate', { reason: 'invalid_envelope', responseBytes })
+  }
   const envelope = parsed as Record<string, unknown>
   const interaction = envelope.interaction && typeof envelope.interaction === 'object'
     ? envelope.interaction as Record<string, unknown> : envelope
+  const interactionId = typeof interaction.id === 'string' && interaction.id.length <= 500
+    ? interaction.id : undefined
   const steps = interaction.steps
-  if (!Array.isArray(steps)) throw new LyriaError('invalid_response', 'indeterminate')
+  if (!Array.isArray(steps)) {
+    throw new LyriaError('invalid_response', 'indeterminate', {
+      interactionId, reason: 'missing_steps', responseBytes,
+    })
+  }
   const audioParts: Buffer[] = []
   const lyricParts: string[] = []
   for (const step of steps) {
     if (!step || typeof step !== 'object' || step.type !== 'model_output' || !Array.isArray(step.content)) continue
     for (const block of step.content) {
       if (!block || typeof block !== 'object') continue
-      if (block.type === 'audio') audioParts.push(decodeAudio(block.data))
+      if (block.type === 'audio') {
+        try { audioParts.push(decodeAudio(block.data)) }
+        catch (error) {
+          if (error instanceof LyriaError) throw new LyriaError(error.code, error.outcome, { interactionId })
+          throw error
+        }
+      }
       if (block.type === 'text') {
         const lyrics = recognizableLyrics(block.text)
         if (lyrics) lyricParts.push(lyrics)
@@ -114,12 +146,13 @@ function parseLyriaResponse(raw: string, trackType: MusicTrackType): LyriaOutput
     }
   }
   const totalBytes = audioParts.reduce((sum, part) => sum + part.byteLength, 0)
-  if (totalBytes === 0 || totalBytes > MAX_MP3_BYTES) throw new LyriaError('missing_audio', 'indeterminate')
-  const id = interaction.id
+  if (totalBytes === 0 || totalBytes > MAX_MP3_BYTES) {
+    throw new LyriaError('missing_audio', 'indeterminate', { interactionId })
+  }
   return {
     audio: Buffer.concat(audioParts, totalBytes),
     generatedLyrics: trackType === 'song' && lyricParts.length ? lyricParts.join('\n\n') : null,
-    interactionId: typeof id === 'string' && id.length <= 500 ? id : null,
+    interactionId: interactionId ?? null,
   }
 }
 
@@ -139,20 +172,29 @@ export async function createLyriaMusic(input: LyriaInput): Promise<LyriaOutput> 
         response_format: { type: 'audio' } }),
       signal: AbortSignal.timeout(180_000),
     })
-  } catch {
-    throw new LyriaError('provider_timeout', 'indeterminate')
+  } catch (error) {
+    const timedOut = error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name)
+    throw new LyriaError(timedOut ? 'provider_timeout' : 'provider_transport', 'indeterminate')
   }
 
   if (!response.ok) {
     if (response.status >= 400 && response.status < 500 && response.status !== 408) {
-      throw new LyriaError(response.status === 400 ? 'content_policy' : 'invalid_request', 'definite')
+      throw new LyriaError(response.status === 400 ? 'content_policy' : 'invalid_request', 'definite',
+        { httpStatus: response.status })
     }
-    throw new LyriaError('provider_unavailable', 'indeterminate')
+    throw new LyriaError('provider_unavailable', 'indeterminate', { httpStatus: response.status })
   }
   try {
     return parseLyriaResponse(await readCappedResponse(response), input.trackType)
   } catch (error) {
-    if (error instanceof LyriaError) throw error
-    throw new LyriaError('invalid_response', 'indeterminate')
+    if (error instanceof LyriaError) {
+      throw new LyriaError(error.code, error.outcome, {
+        httpStatus: response.status, interactionId: error.interactionId,
+        reason: error.reason, responseBytes: error.responseBytes,
+      })
+    }
+    throw new LyriaError('invalid_response', 'indeterminate', {
+      httpStatus: response.status, reason: 'unexpected_parse_error',
+    })
   }
 }

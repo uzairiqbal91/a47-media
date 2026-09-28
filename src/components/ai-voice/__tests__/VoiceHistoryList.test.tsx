@@ -51,10 +51,11 @@ describe('VoiceHistoryList creation history', () => {
     expect(onOpen).toHaveBeenCalledTimes(1)
     expect(onDelete).toHaveBeenCalledWith(g.id)
   })
-  it('treats a failed-only history as empty', () => {
+  it('keeps a failed voiceover in the library with its refund line', () => {
     show(gen())
-    expect(screen.queryByText('Selamat pagi.')).toBeNull()
-    expect(screen.getByText('Your generated voiceovers appear here.')).toBeTruthy()
+    expect(screen.getByText('Selamat pagi.')).toBeTruthy()
+    expect(screen.getByText(/Voice generation failed/)).toBeTruthy()
+    expect(screen.getByText(/Your refund is being checked/)).toBeTruthy()
   })
 
   it('says nothing about money on a row whose charge is unknown', () => {

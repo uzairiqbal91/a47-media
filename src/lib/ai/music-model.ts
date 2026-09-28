@@ -24,6 +24,7 @@ export interface MusicGenerationRecord {
 export interface PublicMusicGeneration {
   id: string
   status: MusicStatus
+  submissionUnconfirmed?: boolean
   trackType: MusicTrackType
   length: MusicLength
   brief: string
@@ -61,7 +62,7 @@ export function serializePublicMusic(row: MusicGenerationRecord, outputUrl: stri
     ? 'Music generation is still being checked.'
     : row.status === 'failed'
       ? row.error_code === 'content_policy'
-        ? 'This request could not be completed because of content restrictions.'
+        ? 'Blocked by a content rule. Try a small change to the description or lyrics.'
         : 'Music generation failed. Please try again.'
       : null
 

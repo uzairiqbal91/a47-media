@@ -6,7 +6,12 @@ export function AudioDetailView({ item }: { item: MediaLibraryItem }) {
   if (item.audioSourceKind === 'music') return <div className="w-full max-w-3xl rounded-[22px] bg-card p-5 shadow-[0_8px_32px_rgba(20,20,20,0.06)]">
     <div className="flex items-center gap-3"><ProviderMark provider="google" className="h-11 w-11 rounded-full" />
       <div><p className="font-medium">Music</p><p className="text-sm text-muted-foreground">{item.musicTrackType === 'song' ? 'Song' : 'Background music'} · {item.musicLength === 'full' ? 'Longer track' : '30-second clip'}</p></div></div>
-    {item.mediaUrl ? <audio controls preload="metadata" src={item.mediaUrl} className="mt-5 w-full" aria-label={`Play ${item.title}`} /> : <p className="mt-5 text-sm text-muted-foreground">Audio unavailable</p>}
+    {item.mediaUrl ? <audio controls preload="metadata" src={item.mediaUrl} className="mt-5 w-full" aria-label={`Play ${item.title}`} />
+      : <p className="mt-5 text-sm text-muted-foreground">{item.status === 'indeterminate'
+        ? item.submissionUnconfirmed
+          ? 'We’re confirming whether the request was saved. Refresh before trying again.'
+          : 'This track needs manual review. Your request and credits are saved; the outcome will update here.'
+        : 'Audio unavailable'}</p>}
     <div className="mt-5 max-h-72 overflow-y-auto rounded-2xl bg-muted/55 p-4"><p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">Music brief</p>
       <p className="mt-2 whitespace-pre-wrap text-sm leading-6">{item.prompt ?? 'No music brief available.'}</p></div>
     {item.musicLyrics && item.musicLyricsLabel && <div className="mt-3 max-h-72 overflow-y-auto rounded-2xl bg-muted/55 p-4">

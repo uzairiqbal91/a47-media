@@ -80,7 +80,46 @@ describe('Lyria provider', () => {
   it.each([500, 503])('keeps HTTP %i outcomes indeterminate', async status => {
     process.env.GEMINI_API_KEY = 'test-key'
     global.fetch = vi.fn().mockResolvedValue(new Response('unavailable', { status }))
-    await expect(createLyriaMusic(song)).rejects.toMatchObject({ outcome: 'indeterminate' })
+    await expect(createLyriaMusic(song)).rejects.toMatchObject({ code: 'provider_unavailable', outcome: 'indeterminate', httpStatus: status })
+  })
+
+  it('retains the interaction ID when a successful response contains unusable audio', async () => {
+    process.env.GEMINI_API_KEY = 'test-key'
+    global.fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      id: 'interaction-recoverable',
+      steps: [{ type: 'model_output', content: [{ type: 'audio', data: 'not base64' }] }],
+    }), { status: 200 }))
+    await expect(createLyriaMusic(song)).rejects.toMatchObject({
+      code: 'invalid_audio', outcome: 'indeterminate', interactionId: 'interaction-recoverable',
+    })
+  })
+
+  it('accepts a full-length audio response without overflowing the validator', async () => {
+    process.env.GEMINI_API_KEY = 'test-key'
+    const audio = Buffer.alloc(4 * 1024 * 1024, 0x41)
+    global.fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      id: 'interaction-long',
+      steps: [{ type: 'model_output', content: [{ type: 'audio', data: audio.toString('base64') }] }],
+    }), { status: 200 }))
+
+    const result = await createLyriaMusic(song)
+    expect(result.audio).toEqual(audio)
+    expect(result.interactionId).toBe('interaction-long')
+  })
+
+  it('distinguishes invalid JSON from a response missing steps without logging response content', async () => {
+    process.env.GEMINI_API_KEY = 'test-key'
+    global.fetch = vi.fn().mockResolvedValueOnce(new Response('{"id":"partial"', { status: 200 }))
+      .mockResolvedValueOnce(new Response('{"id":"interaction-123","status":"completed"}', { status: 200 }))
+
+    await expect(createLyriaMusic(song)).rejects.toMatchObject({
+      code: 'invalid_response', outcome: 'indeterminate', httpStatus: 200,
+      reason: 'invalid_json', responseBytes: 15,
+    })
+    await expect(createLyriaMusic(song)).rejects.toMatchObject({
+      code: 'invalid_response', outcome: 'indeterminate', httpStatus: 200,
+      reason: 'missing_steps', interactionId: 'interaction-123',
+    })
   })
 
   it('keeps transport errors indeterminate', async () => {

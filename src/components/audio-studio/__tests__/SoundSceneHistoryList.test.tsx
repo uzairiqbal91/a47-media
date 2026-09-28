@@ -29,7 +29,7 @@ describe('SoundSceneHistoryList', () => {
     expect(onOpen).toHaveBeenCalledTimes(1)
     expect(onDelete).toHaveBeenCalledWith(scene.id)
   })
-  it('retains checking and definite failure with refund truth and no retry', () => {
+  it('keeps a failed scene beside one that is still being checked', () => {
     render(<SoundSceneHistoryList generations={[
       { ...scene, id: 'checking', status: 'indeterminate', outputUrl: null, errorMessage: 'Audio generation is still being checked.' },
       { ...scene, id: 'failed', status: 'failed', creditsRefunded: true, outputUrl: null, errorMessage: 'Audio generation failed.' },
@@ -38,7 +38,7 @@ describe('SoundSceneHistoryList', () => {
     expect(screen.getByText('Failed')).toBeVisible()
     expect(screen.getByText(/1 credit refunded/)).toBeVisible()
     expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: 'Delete sound scene' })).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Delete sound scene' })).toBeVisible()
   })
   it('stops playback when Sound Scene becomes inactive', () => {
     const view = render(<SoundSceneHistoryList generations={[scene]} onDelete={() => {}} />)

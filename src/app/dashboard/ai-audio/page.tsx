@@ -51,7 +51,6 @@ export default async function AiAudioPage() {
       .from('ai_voice_generations')
       .select(AI_VOICE_SELECT_COLUMNS)
       .eq('publisher_id', user.id)
-      .neq('status', 'failed')
       .order('created_at', { ascending: false })
       .limit(50),
     // Public preview clips seeded for every enabled stock-voice provider.
