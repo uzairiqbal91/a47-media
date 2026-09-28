@@ -277,21 +277,36 @@ interface SlotLayout {
 }
 
 /** Fit copy into a slot using real font advances: wrap, shrink in 8% steps (floor 0.7×) until
- *  the line count obeys maxLines, then ellipsize as the last resort. */
+ *  the line count obeys maxLines, then ellipsize as the last resort.
+ *
+ *  ENG-866 — `floorPx` is the copy-fit fallback's floor (the slot's smallest readable size). With
+ *  it the shrink also answers a WORD too wide for the box, which the line count never sees: at
+ *  88px "PARAMOUNT" is clipped with an ellipsis on its own line, so the cover's two lines obeyed
+ *  maxLines and nothing shrank (production `bbc11a3e`). It never goes below `floorPx`. Without it,
+ *  nothing here changes. */
 function layoutSlot(
   text: string,
   maxLinesAllowed: number,
   widthPx: number,
   baseSizePx: number,
   weight: number,
+  floorPx?: number,
 ): SlotLayout {
   const maxLines = Math.max(1, maxLinesAllowed || 1)
   const overlayWt = overlayWeight(weight)
   let sizePx = baseSizePx
   let lines = wrapTextToWidth(text, widthPx, sizePx, overlayWt)
-  while (lines.length > maxLines && sizePx > baseSizePx * 0.7) {
-    sizePx = Math.round(sizePx * 0.92)
-    lines = wrapTextToWidth(text, widthPx, sizePx, overlayWt)
+  if (floorPx !== undefined) {
+    const clipped = (candidate: string[]) => candidate.length > maxLines || candidate.some((line) => line.endsWith('…'))
+    while (clipped(lines) && sizePx > floorPx) {
+      sizePx = Math.max(floorPx, Math.round(sizePx * 0.92))
+      lines = wrapTextToWidth(text, widthPx, sizePx, overlayWt)
+    }
+  } else {
+    while (lines.length > maxLines && sizePx > baseSizePx * 0.7) {
+      sizePx = Math.round(sizePx * 0.92)
+      lines = wrapTextToWidth(text, widthPx, sizePx, overlayWt)
+    }
   }
   let truncated = lines.some((line) => line.endsWith('…'))
   if (lines.length > maxLines) {
@@ -663,6 +678,12 @@ export interface ComposeSatoriSlideParams {
   safeArea?: CarouselSafeAreaContract
   // ENG-845 — no photo credit is drawn on a slide. A web-found photo is credited in the post
   // caption instead ("Photo: outlet", `src/lib/content/photo-credits.ts`), Andre, 26 Sept 2026.
+  /**
+   * ENG-866 — the copy-fit fallback only: the smallest size (px) a slot's type may shrink to, the
+   * slot's readable minimum, in place of the usual 0.7× floor. A slot not named keeps the usual
+   * floor. Absent on every ordinary render.
+   */
+  fitFloorPx?: { headline?: number; body?: number }
 }
 
 export interface LayoutSatoriSlideTextResult {
@@ -739,7 +760,7 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     })
     const fontFamily = uploadedFace ?? carouselFamilyFor(family)
     const text = archetype.headingUppercase ? headlineText.toUpperCase() : headlineText
-    const layout = layoutSlot(text, maxLinesAllowed, box.w, sizeBase, weight)
+    const layout = layoutSlot(text, maxLinesAllowed, box.w, sizeBase, weight, params.fitFloorPx?.headline)
     const eyebrowAbove = (params.slide.eyebrow ?? '').trim() ? Math.round((params.safeArea?.slots.eyebrow?.typography.sizePx ?? 23) * 1.6) : 0
     const headlineExtent = paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign, above: eyebrowAbove })
     blocks.push(inkBlock('headline', headlineExtent, box, layout.lines, layout.sizePx, weight, slot.align))
@@ -877,7 +898,7 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
       fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', theme.accent],
       minimumContrast: 4.5,
     })
-    const layout = layoutSlot(bodyText, maxLinesAllowed, box.w, sizeBase, weight)
+    const layout = layoutSlot(bodyText, maxLinesAllowed, box.w, sizeBase, weight, params.fitFloorPx?.body)
     const bodyExtent = paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign })
     blocks.push(inkBlock('body', bodyExtent, box, layout.lines, layout.sizePx, weight, slot.align))
     const bodyPanel = legibilityPanelFor({
