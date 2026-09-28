@@ -1,4 +1,5 @@
 import 'server-only'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { createServiceClient } from '@/lib/supabase/service'
 import { createLyriaMusic, LyriaError } from './lyria-provider'
 import { inspectMusicMp3 } from './music-media'
@@ -6,6 +7,8 @@ import type { MusicGenerationRecord } from './music-model'
 
 type Client = Awaited<ReturnType<typeof createServiceClient>>
 type Input = { generationId: string; workflowRunId: string }
+type ProviderDiagnostic = { code: string; reason: string | null; httpStatus: number | null;
+  responseBytes: number | null }
 type Generation = Pick<MusicGenerationRecord, 'id' | 'status' | 'track_type' | 'length' | 'brief' |
   'lyric_mode' | 'provided_lyrics' | 'model' | 'credits_refunded'> & {
     publisher_id: string
@@ -73,10 +76,14 @@ export async function settleFailedMusicGeneration(generationId: string): Promise
   throw new Error('Music refund settlement requires retry')
 }
 
-export async function markMusicIndeterminate(input: Input, interactionId: string | null = null): Promise<ProcessMusicResult> {
+export async function markMusicIndeterminate(input: Input, interactionId: string | null = null,
+  diagnostic?: ProviderDiagnostic): Promise<ProcessMusicResult> {
   const client = await createServiceClient()
   try {
     if (await transition(client, 'mark_music_indeterminate', input, { p_interaction_id: interactionId })) {
+      await reportOpsAlert(client, { kind: 'music_indeterminate', dedupeKey: input.generationId,
+        message: 'Music generation needs provider outcome review',
+        context: { generationId: input.generationId, interactionId, ...(diagnostic && { diagnostic }) } })
       return { status: 'indeterminate', generationId: input.generationId }
     }
   } catch { /* A lost response may mean completed, failed, or indeterminate. Re-read. */ }
@@ -111,14 +118,29 @@ export async function processMusicGeneration(input: Input): Promise<ProcessMusic
   }
 
   let result: Awaited<ReturnType<typeof createLyriaMusic>>
+  const providerStartedAt = Date.now()
   try {
     result = await createLyriaMusic({ model: row.model, trackType: row.track_type,
       brief: row.brief, lyricMode: row.lyric_mode, providedLyrics: row.provided_lyrics })
   } catch (error) {
+    const diagnostic: ProviderDiagnostic = {
+      code: error instanceof LyriaError ? error.code : 'unexpected_error',
+      reason: error instanceof LyriaError ? error.reason ?? null : null,
+      httpStatus: error instanceof LyriaError ? error.httpStatus ?? null : null,
+      responseBytes: error instanceof LyriaError ? error.responseBytes ?? null : null,
+    }
+    console.error('[music] provider result', {
+      generationId: input.generationId,
+      ...diagnostic,
+      outcome: error instanceof LyriaError ? error.outcome : 'indeterminate',
+      interactionId: error instanceof LyriaError ? error.interactionId ?? null : null,
+      elapsedMs: Date.now() - providerStartedAt,
+    })
     if (error instanceof LyriaError && error.outcome === 'definite') {
       return failAndRefund(client, input, error.code)
     }
-    return markMusicIndeterminate(input)
+    return markMusicIndeterminate(input, error instanceof LyriaError ? error.interactionId ?? null : null,
+      diagnostic)
   }
 
   if (result.interactionId) {

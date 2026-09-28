@@ -9,7 +9,7 @@ export type CreationResultView = 'grid' | 'list'
 
 interface Props {
   resultCount: number
-  itemLabel: 'image' | 'video' | 'voiceover'
+  itemLabel: 'image' | 'video' | 'voiceover' | 'track'
   sort?: CreationResultSort
   view?: CreationResultView
   onSortChange?: (sort: CreationResultSort) => void

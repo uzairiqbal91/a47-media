@@ -26,6 +26,7 @@ import {
   type CarouselSafeAreaContract,
 } from '@/lib/content/carousel-safe-areas'
 import type { LogoPlacement } from '@/lib/brand/logo-placement'
+import { measureLineWidth } from '@/lib/content/text-metrics'
 
 export interface CarouselResolvedCopySlots {
   archetype: CarouselSlideArchetype
@@ -279,7 +280,12 @@ export interface CarouselGenerationCopyContract {
     baseColor?: string
     emphasisColor?: string
   }>
-  headline: CarouselTextSlotContract & { textMode: CarouselTextMode; maxCharacters: number }
+  headline: CarouselTextSlotContract & {
+    textMode: CarouselTextMode
+    maxCharacters: number
+    /** ENG-866 — set only on a NARROW headline box: the longest word one of its lines can hold. */
+    maxWordLetters?: number
+  }
   body: CarouselTextSlotContract & { textMode: CarouselTextMode; maxCharacters: number }
   /** ENG-762 — present only when the reference layout has a second text block. */
   secondaryBody?: CarouselTextSlotContract & { textMode: CarouselTextMode; maxCharacters: number; shape: CarouselSecondaryShape }
@@ -502,6 +508,7 @@ export function compileCarouselGenerationCopyContracts(
       ? { position, kind, styleArchetypeRole: 'close_cta' as const }
       : { position, kind }
     const slots = resolveCarouselCopySlots(profile, slide)
+    const maxWordLetters = carouselHeadlineMaxWordLetters(slots)
     const semanticPattern = resolveCarouselReferenceEntry(profile, slide)
       ?.layout?.semanticElements?.map((element) => ({
         visualRole: element.role,
@@ -531,6 +538,7 @@ export function compileCarouselGenerationCopyContracts(
       headline: {
         ...slots.headline,
         textMode: resolveCarouselTextMode('headline', slots.archetype.role, slots.headline),
+        ...(maxWordLetters ? { maxWordLetters } : {}),
       },
       body: {
         ...slots.body,
@@ -601,6 +609,54 @@ export function carouselCoverHeadlineRule(contract: Pick<CarouselGenerationCopyC
   if (!contract || contract.headline.presence === 'forbidden') return ''
   const { minWords, maxWords } = contract.headline
   return `- Slide 1's headline is the cover headline: ${minWords}-${maxWords} words, and ${maxWords} is a hard limit — count the words before you answer. It is a REAL HEADLINE that says what happened ("Rates held at record high"), never a list of topic keywords and never the article title copied over. Put a name's catalogue number (a star cluster's "IC 348", a flight's "MH370") on a later slide if it does not fit.`
+}
+
+/** Headline boxes whose lines hold more letters than this take any ordinary word; no rule is stated. */
+const NARROW_HEADLINE_WORD_LETTERS = 12
+/**
+ * A long word is wider per letter than the alphabet's average ("Paramount" 0.66em against 0.60em
+ * in Montserrat Bold). The margin keeps the stated limit on the side of fitting.
+ */
+const LONG_WORD_WIDTH_MARGIN = 1.1
+const ALPHABET = 'abcdefghijklmnopqrstuvwxyz'
+
+/**
+ * ENG-866 — the longest word, in letters, one line of this headline box holds at the layered
+ * compositor's usual shrink floor (0.7× the slot's type). Undefined when the box is wide enough
+ * for any ordinary word, or the slot has no headline.
+ *
+ * The word and character caps the writer is given did not catch what dropped the production cover:
+ * "Paramount wins" is 2 of 3 words and 14 of 18 characters, but "PARAMOUNT" (the style sets it in
+ * capitals) is wider than the 349px box even at 0.7× of 88px (variant `bbc11a3e`). The limit is
+ * measured with the compositor's own glyph advances.
+ */
+export function carouselHeadlineMaxWordLetters(
+  slots: Pick<CarouselResolvedCopySlots, 'archetype' | 'headline' | 'safeArea'>,
+): number | undefined {
+  if (slots.headline.presence === 'forbidden') return undefined
+  const resolved = slots.safeArea.slots.headline
+  const widthPx = resolved.box.width * slots.safeArea.canvas.width
+  const sizePx = resolved.typography.sizePx * COMPOSITOR_SHRINK_FLOOR
+  if (!(widthPx > 0) || !(sizePx > 0)) return undefined
+  const sample = slots.archetype.headingUppercase ? ALPHABET.toUpperCase() : ALPHABET
+  const perLetterPx = (measureLineWidth(sample, sizePx, resolved.typography.weight >= 600 ? 700 : 400) / sample.length)
+    * LONG_WORD_WIDTH_MARGIN
+  const letters = Math.floor(widthPx / perLetterPx)
+  return letters <= NARROW_HEADLINE_WORD_LETTERS ? Math.max(1, letters) : undefined
+}
+
+/**
+ * ENG-866 — the layered writer's rule for its narrow headline boxes, built from each position's own
+ * measured limit. Empty when no headline box is narrow. Layered decks only: the painted path draws
+ * its own type and never sees this.
+ */
+export function carouselLayeredWordLengthRule(
+  contracts: ReadonlyArray<Pick<CarouselGenerationCopyContract, 'position' | 'headline'>>,
+): string {
+  const narrow = contracts.filter((contract) => contract.headline.presence !== 'forbidden' && contract.headline.maxWordLetters)
+  if (narrow.length === 0) return ''
+  const limits = narrow.map((contract) => `slide ${contract.position}: no word longer than ${contract.headline.maxWordLetters} letters`).join('; ')
+  return `- NARROW HEADLINE BOXES (${limits}). A longer word cannot fit one line of that box even when the word and character caps allow it, so the slide is set in smaller type or given a shorter headline. Choose short words there.`
 }
 
 /** ENG-848 — the cover's last rewrite: a new headline, not a trim of the one that failed twice. */
@@ -888,6 +944,11 @@ export async function rewriteCarouselCopyToFit(params: {
    * article rather than trim the current one (which may be a list of topic keywords). Same checks.
    */
   freshCoverHeadline?: boolean
+  /**
+   * ENG-866 — the layered render's own loop: the slide is measured in the real box, so a narrow
+   * headline's longest-word limit is stated too. The deck pass (both render paths) never sets it.
+   */
+  layered?: boolean
 }): Promise<(Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase'> & { droppedFigures?: string[] }) | null> {
   if (!process.env.OPENROUTER_API_KEY) return null
   const voiceBrief = params.brandVoiceBrief?.trim() || null
@@ -899,6 +960,7 @@ export async function rewriteCarouselCopyToFit(params: {
   })
   const headlineSlot = slots.headline
   const bodySlot = slots.body
+  const maxWordLetters = params.layered ? carouselHeadlineMaxWordLetters(slots) : undefined
   const prompt = `Article title: ${params.articleTitle}
 Article summary: ${params.articleSummary || '(not available)'}
 
@@ -928,7 +990,9 @@ Measured result:
 Required capacity:
 - capacity source: ${slots.source}
 - headline presence: ${headlineSlot.presence}
-- headline: ${headlineSlot.minWords}-${headlineSlot.maxWords} words, at most ${headlineSlot.maxCharacters} characters, target ${headlineSlot.targetLines} and at most ${headlineSlot.maxLines} rendered lines
+- headline: ${headlineSlot.minWords}-${headlineSlot.maxWords} words, at most ${headlineSlot.maxCharacters} characters, target ${headlineSlot.targetLines} and at most ${headlineSlot.maxLines} rendered lines${maxWordLetters
+  ? `\n- headline words: none longer than ${maxWordLetters} letters — the box is narrow, and a longer word cannot fit one line`
+  : ''}
 - body presence: ${bodySlot.presence}
 - body: ${bodySlot.minWords}-${bodySlot.maxWords} words, at most ${bodySlot.maxCharacters} characters, target ${bodySlot.targetLines} and at most ${bodySlot.maxLines} rendered lines
 - these are measured capacities of the real text box, not stylistic suggestions
@@ -1207,6 +1271,210 @@ function leadingSentencesWithin(text: string, maxWords: number): string {
   const first = sentences[0] ?? text.trim()
   const clause = firstClauseWithin(first.replace(/[.!?…]+(?:["'”’\])}]+)?$/u, ''), maxWords)
   return clause ? `${clause}.` : ''
+}
+
+/**
+ * ENG-866 — how a layered slide's slot got copy that fits, when two rewrites and the ENG-760
+ * shortener left it clipped (or withheld). Recorded on the slide (`copy_policy.copy_fit_fallback`,
+ * `layout_metrics[].copyFitFallback`) and flagged for review (`copy_fit_fallback_used`).
+ * - `smaller_type`: the slot's own copy, unchanged, set smaller — never below its readable minimum.
+ * - `planned_copy`: the copy the deck pass fitted, or the writer's own, before this render rewrote it.
+ * - `highlight_phrase`: the writer's highlighted phrase — its own pick of the story's key words.
+ * - `shortened`: the copy's leading words (headline) or sentences (body) inside the slot's caps.
+ */
+export type CarouselCopyFitFallback = 'smaller_type' | 'planned_copy' | 'highlight_phrase' | 'shortened'
+
+export type CarouselFallbackCopy = Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase'>
+
+export interface CarouselCopyFitFallbackCandidate {
+  text: string
+  highlightPhrase?: string
+  fallback: CarouselCopyFitFallback
+}
+
+/** Enough to cover every cut of a short headline; each one is a real layout pass. */
+const MAX_FALLBACK_CANDIDATES = 12
+
+const trimCutEnd = (words: string[]): string => {
+  let out = words.join(' ').replace(/[,;:—–-]+$/u, '').trim()
+  let guard = 0
+  while (guard++ < 3 && TRAILING_FILLER.test(out) && carouselWordCount(out) > 1) out = out.replace(TRAILING_FILLER, '').trim()
+  return out.replace(/[,;:—–-]+$/u, '').trim()
+}
+
+/**
+ * The headline's leading words inside BOTH caps. The ENG-760 cut first (its first clause, never
+ * inside a name); a name longer than the cap, which that cut keeps whole, is cut here like any other
+ * run — this is the last hand before the slide is dropped, and the slide is flagged for review.
+ */
+function headlineCutWithin(text: string, maxWords: number, maxCharacters: number): string {
+  let words = firstClauseWithin(text, maxWords).split(/\s+/).filter(Boolean)
+  if (words.length > maxWords) words = words.slice(0, maxWords)
+  let out = trimCutEnd(words)
+  while (out.length > maxCharacters && words.length > 1) {
+    words = words.slice(0, -1)
+    out = trimCutEnd(words)
+  }
+  return out
+}
+
+/** The highlight survives only where it still sits inside the text; it is never invented. */
+const containsPhrase = (text: string, phrase: string | undefined): string | undefined => {
+  const trimmed = phrase?.trim()
+  return trimmed && text.toLocaleLowerCase().includes(trimmed.toLocaleLowerCase()) ? trimmed : undefined
+}
+
+/**
+ * ENG-866 — the headlines to try, in order, when a layered slide's headline does not fit its box.
+ * Every one is the slide's own words and inside the slot's word AND character caps, so the over-cap
+ * original (the ENG-848 keyword string) is never among them. A quotation is only ever tried whole
+ * (ENG-764): no fragment of it, and no highlight phrase cut out of it.
+ */
+export function carouselHeadlineFallbackCandidates(params: {
+  current: CarouselFallbackCopy
+  /** The deck pass's fitted copy, then the writer's own — before this render's rewrites. */
+  planned: CarouselFallbackCopy[]
+  slot: Pick<CarouselTextSlotContract, 'maxWords'> & { maxCharacters: number }
+}): CarouselCopyFitFallbackCandidate[] {
+  const { maxWords, maxCharacters } = params.slot
+  const within = (text: string) => {
+    const words = carouselWordCount(text)
+    return words >= 1 && words <= maxWords && text.length <= maxCharacters
+  }
+  const candidates: CarouselCopyFitFallbackCandidate[] = []
+  const seen = new Set<string>()
+  const add = (text: string, fallback: CarouselCopyFitFallback, highlightFrom?: string) => {
+    const trimmed = text.trim()
+    const key = trimmed.toLocaleLowerCase()
+    if (!trimmed || seen.has(key)) return
+    seen.add(key)
+    candidates.push({ text: trimmed, fallback, highlightPhrase: containsPhrase(trimmed, highlightFrom) })
+  }
+  const current = params.current.headline.trim()
+  const planned = params.planned.filter((copy) => copy.headline.trim())
+  const quotation = [current, ...planned.map((copy) => copy.headline)].some(isQuotationHeadline)
+
+  // ENG-764 — a quote is set smaller, whole, or not at all: never cut, even to fit its caps.
+  if (quotation) {
+    if (isQuotationHeadline(current)) add(current, 'smaller_type', params.current.highlightPhrase)
+    for (const copy of planned) if (isQuotationHeadline(copy.headline)) add(copy.headline, 'planned_copy', copy.highlightPhrase)
+    return candidates
+  }
+
+  if (within(current)) add(current, 'smaller_type', params.current.highlightPhrase)
+  for (const copy of planned) if (within(copy.headline.trim())) add(copy.headline, 'planned_copy', copy.highlightPhrase)
+  const highlights = [params.current.highlightPhrase, ...planned.map((copy) => copy.highlightPhrase)]
+    .map((phrase) => phrase?.trim().replace(/[,;:—–-]+$/u, '').trim() ?? '')
+    .filter((phrase) => phrase && within(phrase))
+  for (const phrase of highlights) if (carouselWordCount(phrase) >= 2) add(phrase, 'highlight_phrase')
+  // Cuts of what this render and the deck pass wrote — never of the writer's raw headline, which may
+  // be the keyword string the deck pass already refused (ENG-848).
+  for (const copy of [params.current, ...params.planned.slice(0, 1)]) {
+    const headline = copy.headline.trim()
+    if (!headline) continue
+    for (let cap = Math.min(maxWords, carouselWordCount(headline)); cap >= 1; cap--) {
+      const cut = headlineCutWithin(headline, cap, maxCharacters)
+      if (within(cut)) add(cut, 'shortened', copy.highlightPhrase)
+    }
+  }
+  for (const phrase of highlights) if (carouselWordCount(phrase) === 1) add(phrase, 'highlight_phrase')
+  return candidates.slice(0, MAX_FALLBACK_CANDIDATES)
+}
+
+/**
+ * ENG-866 — the bodies to try, in order, when a layered slide's body does not fit its box: its own
+ * text, the planned text, then its leading complete sentences (or first clause, closed) at shrinking
+ * caps. Every one inside the word and character caps, and complete prose where the slot needs it.
+ */
+export function carouselBodyFallbackCandidates(params: {
+  current: CarouselFallbackCopy
+  planned: CarouselFallbackCopy[]
+  slot: Pick<CarouselTextSlotContract, 'maxWords'> & { maxCharacters: number }
+  completeProse: boolean
+}): CarouselCopyFitFallbackCandidate[] {
+  const { maxWords, maxCharacters } = params.slot
+  const within = (text: string) => {
+    const words = carouselWordCount(text)
+    return words >= 1 && words <= maxWords && text.length <= maxCharacters
+      && (!params.completeProse || isCompleteCarouselProse(text))
+  }
+  const candidates: CarouselCopyFitFallbackCandidate[] = []
+  const seen = new Set<string>()
+  const add = (text: string, fallback: CarouselCopyFitFallback) => {
+    const trimmed = text.trim()
+    if (!trimmed || seen.has(trimmed) || !within(trimmed)) return
+    seen.add(trimmed)
+    candidates.push({ text: trimmed, fallback })
+  }
+  const current = params.current.body?.trim() ?? ''
+  add(current, 'smaller_type')
+  for (const copy of params.planned) add(copy.body?.trim() ?? '', 'planned_copy')
+  for (let cap = Math.min(maxWords, carouselWordCount(current)); cap >= 1 && candidates.length < MAX_FALLBACK_CANDIDATES; cap--) {
+    add(leadingSentencesWithin(current, cap), 'shortened')
+  }
+  return candidates.slice(0, MAX_FALLBACK_CANDIDATES)
+}
+
+export interface CarouselCopyFitFallbackResult {
+  copy: CarouselFallbackCopy
+  /** The floors the fitting copy was laid out at; the final compose must use the same. */
+  fitFloorPx: { headline?: number; body?: number }
+  fallback: { headline?: CarouselCopyFitFallback; body?: CarouselCopyFitFallback }
+}
+
+/**
+ * ENG-866 — never drop, or clip, a layered slot for overflow when the slide's own words can fit.
+ *
+ * Runs after two rewrites and the ENG-760 shortener left a slot clipped: production `bbc11a3e`
+ * withheld its cover because "Paramount wins" (inside its 3-word, 18-character caps) was clipped at
+ * 88px and the compositor never shrinks for a word too wide for the box. Each overflowing slot tries
+ * its candidates in order, laid out by the real compositor (`layout`) with the slot's READABLE
+ * MINIMUM as the floor instead of 0.7×, and takes the first that is not clipped. Null when some
+ * overflowing slot has no candidate that fits — the caller keeps today's behaviour and says so.
+ */
+export async function fitCarouselCopyWithFallback(params: {
+  current: CarouselFallbackCopy
+  planned: CarouselFallbackCopy[]
+  slots: Pick<CarouselResolvedCopySlots, 'archetype' | 'headline' | 'body' | 'safeArea'>
+  overflow: { headline: boolean; body: boolean }
+  layout: (
+    copy: CarouselFallbackCopy,
+    fitFloorPx: { headline?: number; body?: number },
+  ) => Promise<{ headline: { truncated: boolean } | null; body: { truncated: boolean } | null }>
+}): Promise<CarouselCopyFitFallbackResult | null> {
+  const fitFloorPx: CarouselCopyFitFallbackResult['fitFloorPx'] = {}
+  const fallback: CarouselCopyFitFallbackResult['fallback'] = {}
+  let copy: CarouselFallbackCopy = { ...params.current, body: params.current.body ?? '' }
+  const slotsToFit = (['headline', 'body'] as const).filter(
+    (name) => params.overflow[name] && params.slots[name].presence !== 'forbidden',
+  )
+  if (slotsToFit.length === 0) return null
+  for (const name of slotsToFit) {
+    fitFloorPx[name] = params.slots.safeArea.slots[name].budget.minFontSizePx
+    const candidates = name === 'headline'
+      ? carouselHeadlineFallbackCandidates({ current: copy, planned: params.planned, slot: params.slots.headline })
+      : carouselBodyFallbackCandidates({
+          current: copy,
+          planned: params.planned,
+          slot: params.slots.body,
+          completeProse: resolveCarouselTextMode('body', params.slots.archetype.role, params.slots.body) === 'complete_prose',
+        })
+    let fitted = false
+    for (const candidate of candidates) {
+      const trial: CarouselFallbackCopy = name === 'headline'
+        ? { ...copy, headline: candidate.text, highlightPhrase: candidate.highlightPhrase }
+        : { ...copy, body: candidate.text }
+      const laidOut = (await params.layout(trial, fitFloorPx))[name]
+      if (laidOut && !laidOut.truncated) {
+        copy = trial
+        fallback[name] = candidate.fallback
+        fitted = true
+        break
+      }
+    }
+    if (!fitted) return null
+  }
+  return { copy, fitFloorPx, fallback }
 }
 
 export async function prepareCarouselCopyForSlots(params: {

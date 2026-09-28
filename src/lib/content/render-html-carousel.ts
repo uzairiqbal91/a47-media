@@ -3,6 +3,7 @@ import {
   composeSatoriCarouselSlide,
   layoutSatoriSlideText,
   resolveArchetypeRenderTheme,
+  type ComposeSatoriSlideParams,
 } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { applyPhotoTreatment, measurePhotoTreatment, takesReferenceTint, type CarouselPhotoTreatment } from '@/lib/content/carousel-photo-treatment'
@@ -45,7 +46,10 @@ import {
 import {
   carouselSlideKindForPosition,
   evaluateCarouselCopyFit,
+  fitCarouselCopyWithFallback,
   shortenCarouselCopyToFit,
+  type CarouselCopyFitFallbackResult,
+  type CarouselFallbackCopy,
   type CarouselCopyShortening,
   fitCarouselSecondaryCopy,
   carouselCopyBlockingReasons,
@@ -285,6 +289,8 @@ interface CarouselLayoutMetric {
   copyShortening?: CarouselCopyShortening[]
   /** ENG-760 — the figures the shortening lost, verbatim, for the reviewer. */
   droppedFigures?: string[]
+  /** ENG-866 — the slot(s) the copy-fit fallback fitted and how; QA flags it `copy_fit_fallback_used`. */
+  copyFitFallback?: CarouselCopyFitFallbackResult['fallback']
   /** ENG-762 (6) — the tint measured on this slide's reference image and applied to its photo. */
   photoTreatment?: CarouselPhotoTreatment
   /** ENG-416 evidence: resolved margins, slot bounds, copy budgets and the geometry verdict. */
@@ -674,6 +680,19 @@ export function sourceOrderAssignments(params: {
     })
   }
   return assignments
+}
+
+/**
+ * ENG-866 — the writer's own copy for a slide (`source_content`, stored by the pipeline before any
+ * fitting), as the copy-fit fallback reads it. Empty when nothing usable was stored.
+ */
+function writerCopy(sourceContent: Record<string, unknown> | undefined): CarouselFallbackCopy[] {
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
+  const headline = text(sourceContent?.headline)
+  const body = text(sourceContent?.body)
+  if (!headline && !body) return []
+  const highlightPhrase = text(sourceContent?.highlight_phrase)
+  return [{ headline, body, ...(highlightPhrase ? { highlightPhrase } : {}) }]
 }
 
 /** ENG-760 — the fit failures the deterministic shortener can answer; a missing required slot is not one. */
@@ -2477,6 +2496,13 @@ export async function renderHtmlCarouselForRun(
           }
         }
       }
+      // ENG-866 — the slide's planned copy, before this render rewrites it: what the deck pass fitted,
+      // then what the writer wrote. The copy-fit fallback draws only on these and the slide's own
+      // current words.
+      const plannedCopy: CarouselFallbackCopy[] = [
+        { headline: slide.headline, body: slide.body ?? '', highlightPhrase: slide.highlightPhrase },
+        ...writerCopy(context.carouselCopy.slides?.[index]?.source_content),
+      ]
       let rewriteAttempts = 0
       // ENG-848 (A5, #1180) — why the last rewrite of this slide was refused, told to the next one so
       // the second attempt is a correction, never the first prompt sent again. Same attempt cap.
@@ -2485,6 +2511,9 @@ export async function renderHtmlCarouselForRun(
       let copyFitStatus: CarouselLayoutMetric['copyFitStatus'] = 'pass'
       const copyShortening: CarouselCopyShortening[] = []
       const droppedFigures: string[] = []
+      // ENG-866 — set only when the copy-fit fallback fits a slot: its type floor and how it fitted.
+      let fitFloorPx: ComposeSatoriSlideParams['fitFloorPx']
+      let copyFitFallback: CarouselCopyFitFallbackResult['fallback'] | undefined
       let metric: Omit<
         CarouselLayoutMetric,
         'position' | 'copyFitStatus' | 'copyFitReasons' | 'copyRewriteAttempts'
@@ -2527,6 +2556,7 @@ export async function renderHtmlCarouselForRun(
         referenceLayout,
         safeArea: copySlots.safeArea,
         // ENG-845 — no photo credit on the slide: a web-found photo is credited in the caption.
+        ...(fitFloorPx ? { fitFloorPx } : {}),
       })
       while (true) {
         const laidOut = await layoutSatoriSlideText(composeParams())
@@ -2590,6 +2620,8 @@ export async function renderHtmlCarouselForRun(
           // ENG-481 round 2 — the fit pass keeps the brand's voice (the brief loaded with the
           // rest of this render's identity), instead of flattening what the copy pass wrote.
           brandVoiceBrief: context.brandVoiceBrief,
+          // ENG-866 — measured in the real box: a narrow headline's longest word is stated too.
+          layered: true,
         })
         if (!rewritten) continue
         const { droppedFigures: rewriteDropped, ...rewrittenCopy } = rewritten
@@ -2609,6 +2641,46 @@ export async function renderHtmlCarouselForRun(
         }
       }
 
+      // Re-measure the slide as it now stands (after the shortener or the ENG-866 fallback changed
+      // its copy), and re-judge it against the same contract.
+      const remeasure = async () => {
+        const remeasured = (await layoutSatoriSlideText(composeParams())).metrics
+        metric = {
+          ...metric!,
+          headlineSize: remeasured.headline?.fontSizePx ?? 0,
+          supportingSize: remeasured.body?.fontSizePx ?? 0,
+          fitScale: Math.min(remeasured.headline?.fitScale ?? 1, remeasured.body?.fitScale ?? 1),
+          headlineLines: remeasured.headline?.lines ?? 0,
+          bodyLines: remeasured.body?.lines ?? 0,
+          headlineOverflow: remeasured.headline?.truncated ?? false,
+          bodyOverflow: remeasured.body?.truncated ?? false,
+          colorsUsed: remeasured.colorsUsed,
+          safeArea: remeasured.safeArea,
+          safeAreaStatus: remeasured.safeArea?.status,
+          safeAreaReasonCodes: [
+            ...(remeasured.safeArea ? carouselSafeAreaReasonCodes(remeasured.safeArea) : []),
+            ...(context.sourceLineOverBudgetPositions?.includes(slide.position) ? ['source_line_over_budget'] : []),
+          ],
+        }
+        const siblingHeadlines = context.input.slides
+          .filter((candidate) => candidate.position !== slide.position)
+          .map((candidate) => candidate.headline)
+        lastReasons = evaluateCarouselCopyFit(slide, metric, context.input.styleProfile, siblingHeadlines).reasons
+      }
+      const requiredSlotEmpty = () => carouselCopyBlockingReasons(slide, lastReasons)
+        .some((reason) => reason === 'headline_required' || reason === 'body_required')
+      const storeSlideCopy = () => {
+        const stored = context.carouselCopy.slides?.[index]
+        if (stored) {
+          stored.content = {
+            ...(stored.content ?? {}),
+            headline: slide.headline,
+            body: slide.body,
+            highlight_phrase: slide.highlightPhrase,
+          }
+        }
+      }
+
       // ENG-760 — shorten to fit, never drop (Andre, 20 Sept). Two rewrites could not satisfy the
       // slot (or left it overfilled): the deterministic shortener takes the last hand, the slide is
       // re-measured once, and it SHIPS as needs-review with every cut named. Staging abdf5a9f lost
@@ -2620,43 +2692,43 @@ export async function renderHtmlCarouselForRun(
           Object.assign(slide, { headline: shortened.headline, body: shortened.body, highlightPhrase: shortened.highlightPhrase })
           for (const change of shortened.changes) if (!copyShortening.includes(change)) copyShortening.push(change)
           droppedFigures.push(...shortened.droppedFigures.filter((figure) => !droppedFigures.includes(figure)))
-          const storedShortened = context.carouselCopy.slides?.[index]
-          if (storedShortened) {
-            storedShortened.content = {
-              ...(storedShortened.content ?? {}),
-              headline: shortened.headline,
-              body: shortened.body,
-              highlight_phrase: shortened.highlightPhrase,
-            }
-          }
-          const remeasured = (await layoutSatoriSlideText(composeParams())).metrics
-          metric = {
-            ...metric!,
-            headlineSize: remeasured.headline?.fontSizePx ?? 0,
-            supportingSize: remeasured.body?.fontSizePx ?? 0,
-            fitScale: Math.min(remeasured.headline?.fitScale ?? 1, remeasured.body?.fitScale ?? 1),
-            headlineLines: remeasured.headline?.lines ?? 0,
-            bodyLines: remeasured.body?.lines ?? 0,
-            headlineOverflow: remeasured.headline?.truncated ?? false,
-            bodyOverflow: remeasured.body?.truncated ?? false,
-            colorsUsed: remeasured.colorsUsed,
-            safeArea: remeasured.safeArea,
-            safeAreaStatus: remeasured.safeArea?.status,
-            safeAreaReasonCodes: [
-              ...(remeasured.safeArea ? carouselSafeAreaReasonCodes(remeasured.safeArea) : []),
-              ...(context.sourceLineOverBudgetPositions?.includes(slide.position) ? ['source_line_over_budget'] : []),
-            ],
-          }
-          const siblingHeadlines = context.input.slides
-            .filter((candidate) => candidate.position !== slide.position)
-            .map((candidate) => candidate.headline)
-          lastReasons = evaluateCarouselCopyFit(slide, metric, context.input.styleProfile, siblingHeadlines).reasons
+          storeSlideCopy()
+          await remeasure()
           // A required slot that is still empty after the cut is the one case that stays withheld.
-          copyFitStatus = carouselCopyBlockingReasons(slide, lastReasons)
-            .some((reason) => reason === 'headline_required' || reason === 'body_required')
-            ? 'blocked'
-            : 'rewrite_failed'
+          copyFitStatus = requiredSlotEmpty() ? 'blocked' : 'rewrite_failed'
           console.warn(`[html-carousel] slide ${slide.position} shortened to fit: ${shortened.changes.join(', ')}${shortened.droppedFigures.length ? ` (figures dropped: ${shortened.droppedFigures.join(', ')})` : ''}`)
+        }
+      }
+
+      // ENG-866 — never drop, or clip, a slot for overflow while the slide's own words can fit.
+      // Production `bbc11a3e` (28 Sept): the cover's "Paramount wins" was inside its 3-word,
+      // 18-character caps, but "Paramount" alone is wider than the 349px box at 88px; the compositor
+      // shrinks only for line count, so it was clipped, two rewrites met the same box, the shortener
+      // had nothing over the cap to cut, and the cover was withheld. The fallback tries the slot's own
+      // copy set smaller (never below its readable minimum), the planned copy, the writer's highlight
+      // phrase, then leading words — the first that lays out unclipped ships, flagged for review.
+      // Nothing fits → the slide keeps today's outcome, and the chat says which slide and why.
+      if (copyFitStatus !== 'pass' && (metric!.headlineOverflow || metric!.bodyOverflow) && !requiredSlotEmpty()) {
+        const fitted = await fitCarouselCopyWithFallback({
+          current: { headline: slide.headline, body: slide.body ?? '', highlightPhrase: slide.highlightPhrase },
+          planned: plannedCopy,
+          slots: copySlots,
+          overflow: { headline: metric!.headlineOverflow, body: metric!.bodyOverflow },
+          layout: async (copy, floor) => {
+            const base = composeParams()
+            return (await layoutSatoriSlideText({ ...base, slide: { ...base.slide, ...copy }, fitFloorPx: floor })).metrics
+          },
+        })
+        if (fitted) {
+          Object.assign(slide, fitted.copy)
+          fitFloorPx = fitted.fitFloorPx
+          copyFitFallback = fitted.fallback
+          storeSlideCopy()
+          await remeasure()
+          copyFitStatus = requiredSlotEmpty() || metric!.headlineOverflow || metric!.bodyOverflow ? 'blocked' : 'rewrite_failed'
+          console.warn(`[html-carousel] slide ${slide.position} copy-fit fallback: ${Object.entries(fitted.fallback).map(([slot, how]) => `${slot}=${how}`).join(', ')}`)
+        } else {
+          console.warn(`[html-carousel] slide ${slide.position}: no fallback copy fits its box even at the smallest readable size`)
         }
       }
 
@@ -2671,6 +2743,8 @@ export async function renderHtmlCarouselForRun(
           archetype_role: copySlots.archetype.role,
           reason_codes: lastReasons,
           rewrite_attempts: rewriteAttempts,
+          // ENG-866 — the slot(s) the copy-fit fallback fitted, and how; the reviewer sees it.
+          ...(copyFitFallback ? { copy_fit_fallback: copyFitFallback } : {}),
           headline: {
             presence: copySlots.headline.presence,
             text_mode: resolveCarouselTextMode('headline', copySlots.archetype.role, copySlots.headline),
@@ -2698,6 +2772,7 @@ export async function renderHtmlCarouselForRun(
         copyRewriteAttempts: rewriteAttempts,
         ...(copyShortening.length > 0 ? { copyShortening } : {}),
         ...(droppedFigures.length > 0 ? { droppedFigures } : {}),
+        ...(copyFitFallback ? { copyFitFallback } : {}),
         ...(photoTreatment ? { photoTreatment } : {}),
       }
       if (copyFitStatus === 'blocked') {

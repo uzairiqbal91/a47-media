@@ -326,6 +326,48 @@ export function withTextOnlyNote(summary: string, note: string | undefined): str
   return (note ? `${note} ${summary}` : summary).slice(0, 1_000)
 }
 
+/**
+ * ENG-866 — the slide-level review code for a slide whose copy the copy-fit fallback fitted: its own
+ * words set smaller, the planned copy, the writer's highlight phrase, or its leading words.
+ */
+export const COPY_FIT_FALLBACK_USED_CODE = 'copy_fit_fallback_used'
+
+type WithheldSlide = {
+  position: number
+  rendered: boolean
+  style: { archetypeRole?: string }
+  copyFit: { status: string; reasons: readonly string[]; headlineOverflow: boolean; bodyOverflow: boolean }
+}
+
+/**
+ * ENG-866 — the chat's sentence for each slide the copy fit withheld, naming the slide and why. Only
+ * when nothing sensible fitted: production `bbc11a3e` told the operator "4 of 5 slides" and nothing
+ * about which one was missing (the cover) or what to do. Undefined when no slide was withheld for copy.
+ */
+export function withheldCopyNote(slides: readonly WithheldSlide[]): string | undefined {
+  const sentences = slides
+    .filter((slide) => !slide.rendered && slide.copyFit.status === 'blocked')
+    .sort((a, b) => a.position - b.position)
+    .map((slide) => {
+      const name = slide.position === 1 || slide.style.archetypeRole === 'cover'
+        ? `Slide ${slide.position} (the cover)`
+        : `Slide ${slide.position}`
+      const reasons = slide.copyFit.reasons
+      const why = reasons.includes('headline_required')
+        ? 'it has no headline, and its layout requires one'
+        : reasons.includes('body_required')
+          ? 'it has no body text, and its layout requires some'
+          : slide.copyFit.headlineOverflow || reasons.includes('headline_overfilled')
+            ? 'its headline does not fit the style\'s headline box, even in the smallest readable type or cut to its key words'
+            : slide.copyFit.bodyOverflow || reasons.includes('body_overfilled')
+              ? 'its body text does not fit the style\'s text box, even in the smallest readable type or cut to its first sentence'
+              : 'its text could not be fitted to the style\'s layout'
+      return `${name} is missing: ${why}.`
+    })
+  if (sentences.length === 0) return undefined
+  return `${sentences.join(' ')} Ask for shorter text on ${sentences.length === 1 ? 'that slide' : 'those slides'} and re-render, or choose a style with a bigger text box there.`
+}
+
 function safeSummary(
   status: CarouselQaStatus,
   renderedCount: number,
@@ -372,6 +414,8 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
       reasons.push('copy_fit_exhausted', 'required_copy_unrenderable')
       if (Array.isArray(metric.copyFitReasons)) reasons.push(...metric.copyFitReasons)
     }
+    // ENG-866 — the slide shipped with fallback copy (set smaller, or shorter words of its own); a human looks.
+    if (metric.copyFitFallback && typeof metric.copyFitFallback === 'object') reasons.push(COPY_FIT_FALLBACK_USED_CODE)
     const safeArea = safeAreaSnapshot(metric)
     if (safeArea) reasons.push(...safeArea.reasonCodes)
     if (Array.isArray(metric.legibilityPanels) && metric.legibilityPanels.length > 0) reasons.push('legibility_panel_added')
@@ -513,13 +557,17 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
     expectedCount: input.expectedSlideCount,
     reasonCodes,
     // ENG-856 — the text-only slides by name, once the render has an answer to give.
+    // ENG-866 — and the slides withheld for copy, by name and reason, ahead of it.
     safeSummary: withTextOnlyNote(
       safeSummary(status, renderedCount, input.expectedSlideCount, reasonCodes),
       input.phase === 'rendering'
         ? undefined
-        : noRealPhotoTextOnlyNote(slides
-            .filter((slide) => slide.reasonCodes.includes(NO_REAL_PHOTO_TEXT_ONLY_CODE))
-            .map((slide) => slide.position)),
+        : [
+            withheldCopyNote(slides),
+            noRealPhotoTextOnlyNote(slides
+              .filter((slide) => slide.reasonCodes.includes(NO_REAL_PHOTO_TEXT_ONLY_CODE))
+              .map((slide) => slide.position)),
+          ].filter(Boolean).join(' ') || undefined,
     ),
     paletteStatus,
     slides,

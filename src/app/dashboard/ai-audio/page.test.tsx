@@ -11,8 +11,8 @@ let audioProps: Record<string, unknown> | null = null
 let sceneRows: Record<string, unknown>[] = []
 let musicRows: Record<string, unknown>[] = []
 let authenticated = true
-const sceneQuery = { select: vi.fn(), eq: vi.fn(), order: vi.fn(), limit: vi.fn() }
-const musicQuery = { select: vi.fn(), eq: vi.fn(), order: vi.fn(), limit: vi.fn() }
+const sceneQuery = { select: vi.fn(), eq: vi.fn(), neq: vi.fn(), order: vi.fn(), limit: vi.fn() }
+const musicQuery = { select: vi.fn(), eq: vi.fn(), neq: vi.fn(), order: vi.fn(), limit: vi.fn() }
 const createSignedUrl = vi.fn()
 let generationRows: Record<string, unknown>[] = []
 let sampleRows: Record<string, unknown>[] = []
@@ -154,14 +154,14 @@ describe('AI Voice server page clone loading', () => {
       from: vi.fn((table: string) => {
         if (table === 'audio_scene_generations') {
           const builder = query({ data: sceneRows, error: null })
-          for (const key of ['select', 'eq', 'order', 'limit'] as const) {
+          for (const key of ['select', 'eq', 'neq', 'order', 'limit'] as const) {
             builder[key] = (...args: unknown[]) => { sceneQuery[key](...args); return builder }
           }
           return builder
         }
         if (table === 'music_generations') {
           const builder = query({ data: musicRows, error: null })
-          for (const key of ['select', 'eq', 'order', 'limit'] as const) {
+          for (const key of ['select', 'eq', 'neq', 'order', 'limit'] as const) {
             builder[key] = (...args: unknown[]) => { musicQuery[key](...args); return builder }
           }
           return builder
@@ -193,6 +193,7 @@ describe('AI Voice server page clone loading', () => {
     ]
     render(await AiVoicePage())
     expect(sceneQuery.eq).toHaveBeenCalledWith('publisher_id', USER_ID)
+    expect(sceneQuery.neq).not.toHaveBeenCalled()
     expect(sceneQuery.order).toHaveBeenCalledWith('created_at', { ascending: false })
     expect(sceneQuery.limit).toHaveBeenCalledWith(50)
     expect(createSignedUrl).toHaveBeenCalledExactlyOnceWith(`${USER_ID}/generations/scene-1/output.mp3`, 900)
@@ -226,6 +227,7 @@ describe('AI Voice server page clone loading', () => {
     }]
     render(await AiVoicePage())
     expect(musicQuery.eq).toHaveBeenCalledWith('publisher_id', USER_ID)
+    expect(musicQuery.neq).not.toHaveBeenCalled()
     expect(musicQuery.limit).toHaveBeenCalledWith(50)
     expect(audioProps?.music).toEqual({ enabled: true, initialGenerations: [
       expect.objectContaining({ id: 'music-1', outputUrl: expect.any(String) }),

@@ -32,3 +32,17 @@ it('publishes safe status and lyrics without internal storage or Google fields',
   expect(JSON.stringify(result)).not.toContain('secret/path.mp3')
   expect(JSON.stringify(result)).not.toContain('private-google-id')
 })
+
+it('keeps a content-rule failure light and uses one line for every other failure', () => {
+  const failed = (error_code: string) => serializePublicMusic({
+    id: 'id-1', status: 'failed', track_type: 'song', length: 'clip', brief: 'Piano',
+    lyric_mode: 'generated', provided_lyrics: null, generated_lyrics: null,
+    model: 'lyria-3-clip-preview', credits_charged: 1, credits_refunded: true,
+    output_duration_sec: null, created_at: '2026-09-24T00:00:00Z', error_code,
+  }, null)
+  expect(failed('content_policy').errorMessage).toBe('Blocked by a content rule. Try a small change to the description or lyrics.')
+  for (const code of ['invalid_request', 'generation_failed', 'provider_not_configured', 'unknown']) {
+    expect(failed(code).errorMessage).toBe('Music generation failed. Please try again.')
+    expect(failed(code).errorMessage).not.toContain(code)
+  }
+})
