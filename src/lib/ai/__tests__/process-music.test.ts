@@ -2,10 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { LyriaError } from '../lyria-provider'
 import { markMusicIndeterminate, processMusicGeneration, settleFailedMusicGeneration } from '../process-music'
 
-const mocks = vi.hoisted(() => ({ service: vi.fn(), provider: vi.fn(), inspect: vi.fn() }))
+const mocks = vi.hoisted(() => ({ service: vi.fn(), provider: vi.fn(), inspect: vi.fn(), alert: vi.fn() }))
 vi.mock('@/lib/supabase/service', () => ({ createServiceClient: mocks.service }))
 vi.mock('../lyria-provider', async original => ({ ...await original<typeof import('../lyria-provider')>(), createLyriaMusic: mocks.provider }))
 vi.mock('../music-media', () => ({ inspectMusicMp3: mocks.inspect }))
+vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: mocks.alert }))
 
 const id = '11111111-1111-4111-8111-111111111111'
 const owner = '22222222-2222-4222-8222-222222222222'
@@ -40,6 +41,7 @@ beforeEach(() => {
       if (row.status !== 'generating' || row.workflow_run_id !== args.p_workflow_run_id) return { data: false, error: null }
       row.status = name === 'complete_music_generation' ? 'completed'
         : name === 'fail_music_generation' ? 'failed' : 'indeterminate'
+      if (name === 'mark_music_indeterminate') row.interaction_id = args.p_interaction_id ?? row.interaction_id
     }
     return { data: true, error: null }
   })
@@ -53,6 +55,7 @@ beforeEach(() => {
     return { audio: Buffer.from('ID3audio'), generatedLyrics: '[Verse]\nA new morning', interactionId: 'google-123' }
   })
   mocks.inspect.mockReset().mockResolvedValue(30)
+  mocks.alert.mockReset().mockResolvedValue({ outcome: 'inserted', alertId: 'alert-1', context: {} })
 })
 
 describe('Music generation work', () => {
@@ -112,6 +115,41 @@ describe('Music generation work', () => {
     expect(await run('recovery')).toEqual({ status: 'duplicate', generationId: id })
     expect(mocks.provider).toHaveBeenCalledTimes(1)
     expect(refunds).toBe(0)
+  })
+
+  it('records a provider ID and safe diagnostics for an uncertain response', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mocks.provider.mockRejectedValue(new LyriaError('invalid_audio', 'indeterminate', {
+      interactionId: 'google-recoverable', httpStatus: 200,
+    }))
+    expect(await run()).toEqual({ status: 'indeterminate', generationId: id })
+    expect(row.interaction_id).toBe('google-recoverable')
+    expect(log).toHaveBeenCalledWith('[music] provider result', expect.objectContaining({
+      generationId: id, code: 'invalid_audio', outcome: 'indeterminate', httpStatus: 200,
+      interactionId: 'google-recoverable',
+      elapsedMs: expect.any(Number),
+    }))
+    expect(refunds).toBe(0)
+  })
+
+  it('alerts operators as soon as the provider outcome becomes uncertain', async () => {
+    mocks.provider.mockRejectedValue(new LyriaError('provider_unavailable', 'indeterminate', { httpStatus: 503 }))
+    expect(await run()).toEqual({ status: 'indeterminate', generationId: id })
+    expect(mocks.alert).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      kind: 'music_indeterminate', dedupeKey: id,
+    }))
+  })
+
+  it('keeps a content-free parse diagnostic in the operator alert', async () => {
+    mocks.provider.mockRejectedValue(new LyriaError('invalid_response', 'indeterminate', {
+      httpStatus: 200, reason: 'invalid_json', responseBytes: 15,
+    }))
+    expect(await run()).toEqual({ status: 'indeterminate', generationId: id })
+    const context = mocks.alert.mock.calls[0][1].context
+    expect(context).toMatchObject({ generationId: id, diagnostic: {
+      code: 'invalid_response', reason: 'invalid_json', httpStatus: 200, responseBytes: 15,
+    } })
+    expect(JSON.stringify(context)).not.toContain('Gentle indie song')
   })
 
   it('keeps an uploaded object and charge when completion acknowledgement is lost', async () => {

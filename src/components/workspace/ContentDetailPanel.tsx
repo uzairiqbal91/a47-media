@@ -3296,6 +3296,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Some figures were dropped to fit',
     detail: 'The text carried more numbers than this position can hold, so the strongest were kept and the rest cut. The dropped figures are listed on the render record. Check the claim still stands.',
   },
+  copy_fit_fallback_used: {
+    label: 'Fallback copy used to fit',
+    detail: 'The text did not fit this template position after two rewrites, so the slide was rendered with its own words set smaller, or with a shorter headline taken from its planned copy, instead of being dropped. Check it still says what the story needs.',
+  },
   copy_fit_exhausted: {
     label: 'Copy could not fit safely',
     detail: 'Two constrained rewrites still could not satisfy this template position without clipping or losing meaning.',

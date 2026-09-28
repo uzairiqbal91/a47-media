@@ -10,6 +10,7 @@ export interface MediaLibraryItem {
   musicTrackType?: 'song' | 'background'
   musicLength?: 'clip' | 'full'
   musicLyricMode?: 'generated' | 'provided' | null
+  submissionUnconfirmed?: boolean
   musicLyrics?: string | null
   musicLyricsLabel?: 'Lyrics' | 'Provided lyrics' | null
   key: string; id: string; type: MediaType; title: string; createdAt: string

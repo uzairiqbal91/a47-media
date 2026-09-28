@@ -22,9 +22,7 @@ export function VoiceHistoryList({ active = true, generations, voices, onDelete,
     if (!active) historyRef.current?.querySelectorAll('audio').forEach(audio => audio.pause())
   }, [active])
 
-  const visibleGenerations = generations.filter(generation => generation.status !== 'failed')
-
-  if (visibleGenerations.length === 0) {
+  if (generations.length === 0) {
     return (
       <section>
         {showHeading && <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Library</div>}
@@ -39,11 +37,18 @@ export function VoiceHistoryList({ active = true, generations, voices, onDelete,
     <section ref={historyRef}>
       {showHeading && <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">Library</div>}
       <ul className="space-y-3">
-        {visibleGenerations.map((g) => {
+        {generations.map((g) => {
           const downloadFormat = g.audio_format === 'wav' ? 'WAV' : 'MP3'
           const downloadExtension = downloadFormat.toLowerCase()
           const characterCount = g.char_count ?? Array.from(g.input_text.trim()).length
           const isGenerating = g.status === 'pending' || g.status === 'processing'
+          const refundSettled = g.credits_refunded || g.credits_charged === 0
+          const deletable = g.status === 'completed' || (g.status === 'failed' && refundSettled && g.error_code !== 'validation')
+          const refundLine = g.status !== 'failed' || g.credits_charged === 0 || g.error_code === 'validation'
+            ? null
+            : g.credits_refunded
+              ? `${g.credits_charged} credit${g.credits_charged === 1 ? '' : 's'} refunded.`
+              : 'Your refund is being checked.'
           return (
           <li
             key={g.id}
@@ -55,7 +60,7 @@ export function VoiceHistoryList({ active = true, generations, voices, onDelete,
               <button type="button" data-media-key={`voice:${g.id}`} onClick={() => onOpen?.(g)} className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label={`Open voiceover: ${g.input_text}`}>
                 <p className="line-clamp-2 text-sm text-foreground" title={g.input_text}>{g.input_text}</p>
               </button>
-              {onDelete && !isGenerating && (
+              {onDelete && deletable && (
                 <button
                   type="button"
                   aria-label="Delete generation"
@@ -102,6 +107,7 @@ export function VoiceHistoryList({ active = true, generations, voices, onDelete,
                 This playback link has expired. Refresh the page to get a fresh one.
               </p>
             )}
+            {g.status === 'failed' && <p className="mt-1 text-xs text-destructive">{g.error_message ?? 'Voice generation failed. Please try again.'}{refundLine ? ` ${refundLine}` : ''}</p>}
             {isGenerating && (
               <div
                 className="mt-3 flex h-10 items-center gap-3 rounded-full bg-muted px-4"

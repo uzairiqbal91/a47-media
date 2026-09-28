@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { PublicMusicGeneration } from '@/lib/ai/music-model'
@@ -22,7 +22,7 @@ const props = { active: true, mode: 'music' as const, onModeChange: vi.fn(),
   availableModes: ['voiceover', 'sound-scene', 'music'] as const, initialGenerations: [] }
 
 beforeEach(() => { credits.balance = 5; credits.refresh.mockClear(); download.mockClear(); sessionStorage.clear() })
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 it('offers Song and instrumental Background with lyrics only for supplied-lyrics songs', async () => {
   render(<MusicStudio {...props} />)
@@ -38,8 +38,10 @@ it('keeps the Creations header and empty state inside the music library panel', 
   render(<MusicStudio {...props} />)
   const library = screen.getByRole('region', { name: 'Music creations library' })
   expect(library).toHaveClass('rounded-2xl', 'border')
+  expect(library.parentElement).toHaveClass('max-w-[96rem]', 'lg:flex-row')
   expect(library).toHaveTextContent('Creations')
   expect(library).toHaveTextContent('0 tracks')
+  expect(screen.getByRole('combobox', { name: 'Sort tracks' })).toBeVisible()
   expect(library).toHaveTextContent('Your songs and background music appear here.')
 })
 
@@ -99,8 +101,21 @@ it('submits one UUID and retains the same queued record after an uncertain respo
   fireEvent.click(button); fireEvent.click(button)
   await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1))
   expect(JSON.parse(fetcher.mock.calls[0][1].body).generationId).toMatch(/^[0-9a-f-]{36}$/)
-  expect(await screen.findByText('Checking generation')).toBeVisible()
+  expect(await screen.findByText('Checking submission')).toBeVisible()
+  expect(screen.getByText(/confirming whether the request was saved/i)).toBeVisible()
   expect(screen.queryByRole('button', { name: 'Make another' })).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: 'Open music: Piano and drums' }))
+  expect(screen.getAllByText(/confirming whether the request was saved/i).length).toBeGreaterThan(1)
+})
+
+it('explains that an uncertain generation awaits review without a running spinner', () => {
+  render(<MusicStudio {...props} initialGenerations={[{
+    ...ready, status: 'indeterminate', outputUrl: null, outputDurationSeconds: null,
+    errorMessage: 'Music generation is still being checked.',
+  }]} />)
+  expect(screen.getByText('Needs review')).toBeVisible()
+  expect(screen.getByText(/manual review/i)).toBeVisible()
+  expect(screen.getByText('Needs review').querySelector('.animate-spin')).toBeNull()
 })
 
 it('pauses ready audio when inactive and offers lyrics, copy, download, and a fresh draft', async () => {
@@ -121,13 +136,41 @@ it('pauses ready audio when inactive and offers lyrics, copy, download, and a fr
   expect(screen.getByRole('textbox', { name: 'Describe your music' })).toHaveValue('Warm indie pop')
 })
 
-it('does not call an arrangement outline lyrics and shows refund status', () => {
+it('keeps a failed track in Creations with its refund line', () => {
   render(<MusicStudio {...props} initialGenerations={[
     { ...ready, id: 'other', generatedLyrics: null, outputUrl: null },
     { ...ready, status: 'failed', generatedLyrics: null, creditsRefunded: true, errorMessage: 'Could not generate.' },
   ]} />)
   expect(screen.queryByRole('button', { name: 'Copy lyrics' })).toBeNull()
-  expect(screen.getByText(/refunded/i)).toBeVisible()
+  expect(screen.getByRole('region', { name: 'Music creations library' })).toHaveTextContent('2 tracks')
+  expect(screen.getByText(/Could not generate/)).toBeVisible()
+  expect(screen.getByText(/2 credits refunded/)).toBeVisible()
+})
+
+it('keeps a failed track in Creations after polling', async () => {
+  vi.useFakeTimers()
+  const queued = { ...ready, status: 'generating' as const, outputUrl: null, completedAt: null }
+  const failed = { ...queued, status: 'failed' as const, creditsRefunded: true,
+    errorMessage: 'Blocked by a content rule. Try a small change to the description or lyrics.' }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ generation: failed }) }))
+  render(<MusicStudio {...props} initialGenerations={[queued]} />)
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+  expect(screen.getByText(/Blocked by a content rule/)).toBeVisible()
+  expect(screen.getByText(/2 credits refunded/)).toBeVisible()
+  expect(screen.getByRole('region', { name: 'Music creations library', hidden: true })).toHaveTextContent('1 track')
+  expect(screen.getByRole('button', { name: `Open music: ${ready.brief}` })).toBeVisible()
+})
+
+it('does not poll or open a failure dialog while another audio mode is active', async () => {
+  vi.useFakeTimers()
+  const fetcher = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  render(<MusicStudio {...props} active={false} initialGenerations={[
+    { ...ready, status: 'generating', outputUrl: null },
+  ]} />)
+  await act(() => vi.advanceTimersByTimeAsync(5000))
+  expect(fetcher).not.toHaveBeenCalled()
+  expect(screen.queryByRole('dialog')).toBeNull()
 })
 
 it('makes another track with the old brief and a fresh generation ID', async () => {

@@ -539,6 +539,27 @@ describe('VoiceStudio', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it('keeps an asynchronous voiceover failure in the library with its refund line', async () => {
+    const pending: AiVoiceGeneration = {
+      id: 'voice-failed', model: ILMU_TTS_MODEL, voice_id: 'voice_1', voice_label: 'Female 1',
+      input_text: 'A short script', word_count: 3, char_count: 14, credits_charged: 1,
+      credits_refunded: false, status: 'processing', audio_format: null, duration_sec: null,
+      error_code: null, error_message: null, created_at: new Date().toISOString(), completed_at: null,
+    }
+    ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, json: async () => ({
+      generations: [{ ...pending, status: 'failed', credits_refunded: true,
+        error_message: 'The voice service could not read this script.' }],
+    }) })
+    vi.useFakeTimers()
+    try {
+      setup([pending])
+      await act(() => vi.advanceTimersByTimeAsync(5000))
+      expect(screen.getByText('A short script')).toBeVisible()
+      expect(screen.getByText(/The voice service could not read this script/)).toBeVisible()
+      expect(screen.getByText(/1 credit refunded/)).toBeVisible()
+    } finally { vi.useRealTimers() }
+  })
+
   it('a successful generation lands at the top of the library', async () => {
     const generationId = '44444444-4444-4444-8444-444444444444'
     vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue(generationId)

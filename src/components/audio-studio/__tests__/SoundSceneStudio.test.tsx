@@ -315,6 +315,18 @@ describe('SoundSceneStudio', () => {
     expect(screen.getByText(/1 credit refunded/)).toBeVisible()
     expect(credits.refresh).toHaveBeenCalled()
   })
+  it('keeps a newly failed scene in Creations with its refund line', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+      generation: { ...scene, status: 'failed', creditsRefunded: true, errorMessage: 'The audio service rejected this scene.' },
+    }) }))
+    render(<SoundSceneStudio {...props} initialGenerations={[scene]} />)
+    await act(() => vi.advanceTimersByTimeAsync(2000))
+    expect(screen.getByText(/The audio service rejected this scene/)).toBeVisible()
+    expect(screen.getByText(/1 credit refunded/)).toBeVisible()
+    expect(screen.getByRole('region', { name: 'Sound scene media panel', hidden: true })).toHaveTextContent('1 sound scene')
+    expect(screen.getByText('Rain')).toBeVisible()
+  })
   it('moves a submission with no response to checking after thirty seconds', async () => {
     const fetcher = vi.fn().mockImplementation((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
       init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
