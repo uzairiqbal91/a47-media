@@ -77,6 +77,11 @@ vi.mock('@/lib/content/perplexity-visual-search', async (original) => ({
   ...(await original<typeof import('@/lib/content/perplexity-visual-search')>()),
   discoverPerplexityVisualSources: mocks.discoverPerplexityVisualSources,
 }))
+// ENG-889 — the deck's entity classifier is a model call; these tests read the word-list fallback.
+const classifyEntities = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/content/carousel-entity-classifier', () => ({
+  classifyCarouselEntities: (...args: unknown[]) => classifyEntities(...args),
+}))
 vi.mock('@/lib/ai/seedream', async (original) => ({
   ...(await original<typeof import('@/lib/ai/seedream')>()),
   isSeedreamConfigured: () => false,
@@ -92,18 +97,21 @@ import { buildCarouselQaSnapshot } from '@/lib/content/carousel-qa-snapshot'
 const PHOTO = { imageUrl: 'https://news.example/photo.jpg', sourceUrl: 'https://news.example/story', sourceName: 'News' }
 
 /** The two rows the loader reads, with the run's format intent. */
-function fakeClient(formatIntent: Record<string, unknown>): SupabaseClient {
+function fakeClient(
+  formatIntent: Record<string, unknown>,
+  story: { bodies?: Array<string | undefined>; summary?: string } = {},
+): SupabaseClient {
   const rows: Record<string, unknown> = {
     content_outputs: {
       id: 'output-1',
       carousel_copy: {
-        slides: [1, 2, 3, 4].map((n) => ({ content: { headline: `Headline ${n}`, body: `Body copy for slide ${n}.` } })),
+        slides: [1, 2, 3, 4].map((n) => ({ content: { headline: `Headline ${n}`, body: story.bodies?.[n - 1] ?? `Body copy for slide ${n}.` } })),
       },
     },
     runs: {
       client_workspace_id: null,
       metadata: { format_intent: { modality: 'carousel', description: 'A 4-slide carousel', ...formatIntent } },
-      news: { title: 'Merger story', summary: 'A merger.', sources: [] },
+      news: { title: 'Merger story', summary: story.summary ?? 'A merger.', sources: [] },
     },
   }
   return {
@@ -137,6 +145,7 @@ const MATCH = {
 
 beforeEach(async () => {
   vi.clearAllMocks()
+  classifyEntities.mockResolvedValue({ status: 'unavailable', reason: 'not called in this test' })
   vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
   mocks.loadBrandIdentity.mockResolvedValue({
     name: 'Test Brand',
@@ -270,6 +279,42 @@ describe('ENG-856 — "real photos, no illustrations" makes an uncovered slide t
         expect(slide.asset).toEqual({ assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' })
       }
       expect(mocks.generateGraphicImage).not.toHaveBeenCalled()
+    } finally {
+      profile = PICTURE_PROFILE
+    }
+  })
+
+  // ENG-889 — the painter now keeps STYLE's picture on a slide with no story picture. A text card
+  // that names a person carries the person's kind, so the painter's figure ban still reaches it.
+  it('a text card that names a person carries its kind to the painter; one that names nobody reads as before', async () => {
+    profile = DEFAULT_CAROUSEL_STYLE_PROFILE
+    try {
+      const context = await loadHtmlCarouselContext('run-1', fakeClient({}, {
+        summary: 'Ben Stokes led England to the win.',
+        bodies: [undefined, 'Ben Stokes batted through the final session.'],
+      }), undefined, { contentAssetModel: 'gpt-image-2.5-flare' })
+      const [, named, plain] = context!.input.slides
+      expect(named.asset).toEqual({ assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture', subjectKind: 'named_person', figureBan: 'slide' })
+      expect(plain.asset).toEqual({ assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' })
+    } finally {
+      profile = PICTURE_PROFILE
+    }
+  })
+
+  it('the deck\'s entity classifier decides: "unsure" guards the photo but bans no figure', async () => {
+    profile = DEFAULT_CAROUSEL_STYLE_PROFILE
+    classifyEntities.mockResolvedValue({ status: 'classified', kinds: { 'ben stokes': 'unsure' } })
+    try {
+      const deadlineAt = Date.now() + 500_000
+      const context = await loadHtmlCarouselContext('run-1', fakeClient({}, {
+        summary: 'Ben Stokes led England to the win.',
+        bodies: [undefined, 'Ben Stokes batted through the final session.'],
+      }), undefined, { contentAssetModel: 'gpt-image-2.5-flare', deadlineAt })
+      // Round 3 — the render's deadline goes with it, so the call is skipped when it is near.
+      expect(classifyEntities).toHaveBeenCalledWith(expect.objectContaining({ phrases: expect.arrayContaining(['Ben Stokes']), deadlineAt }))
+      expect(context!.subjectRequirements[1]).toMatchObject({ kind: 'named_person', identityEntities: ['Ben Stokes'], personEntities: [] })
+      expect(context!.input.slides[1].asset).toEqual({ assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' })
+      expect(context!.subjectEntityClassification).toEqual({ status: 'classified', kinds: { 'ben stokes': 'unsure' } })
     } finally {
       profile = PICTURE_PROFILE
     }

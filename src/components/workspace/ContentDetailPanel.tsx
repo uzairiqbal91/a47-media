@@ -3242,7 +3242,43 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   generated_figure_refused: {
     label: 'Illustration refused — it drew a person',
-    detail: 'The generated illustration for this named-person slide contained a human figure (even a faceless silhouette reads as the person), so it was not used as the slide\'s picture. The render record says what was drawn.',
+    detail: 'The generated illustration showed a figure a reader could take for a person this story names (even a faceless silhouette can), and no redraw with objects and setting only passed where there was time for one, so no picture was used. The render record says what was drawn.',
+  },
+  generated_incidental_figure_kept: {
+    label: 'Illustration keeps a background figure',
+    detail: 'The generated illustration shows a figure that reads as no one in particular (an icon, a crowd, a distant worker), so it was kept. Check nobody could take it for a person the story names.',
+  },
+  generated_figure_redraw_failed: {
+    label: 'Redraw without people failed',
+    detail: 'The first illustration showed a figure a reader could take for a person this story names, and its redraw with objects and setting only failed or could not be checked, so no picture was used. The render record says why.',
+  },
+  style_text_only_slide: {
+    label: 'Text-only where the style shows a picture',
+    detail: 'This slide had no story picture, and although its style-set slide carries a photograph or artwork, the painted slide came out as text on a plain field (or icons and a chart). Retry the slide, or attach a photo for it, before approving.',
+  },
+  painted_text_mismatch: {
+    label: 'Painted words do not match the copy',
+    detail: 'The words painted on this slide were checked against its copy: some came out misspelled or garbled, or a block of copy is missing. It was repainted once and is still wrong. Check the wording on the slide before approving.',
+  },
+  painted_unexpected_text: {
+    label: 'Extra words painted on the slide',
+    detail: 'The slide carries readable words that are not in its copy or the brand name — often a real company’s logo or a sign copied from the style set. Check nothing on it belongs to someone else before approving.',
+  },
+  word_check_unavailable: {
+    label: 'Painted words not checked',
+    detail: 'The check that reads the painted words back against the copy could not run, so this slide was kept unchecked. Read its wording before approving.',
+  },
+  painted_text_cut_at_edge: {
+    label: 'Painted words cut off at the edge',
+    detail: 'Some painted words run off the edge of the slide. Check nothing a reader needs is cut before approving.',
+  },
+  painted_person_without_source: {
+    label: 'Photo-like person with no real photo behind it',
+    detail: 'No real photo was supplied for this slide, yet it was painted as a photograph showing a person who could be taken for a real individual. Make sure it cannot pass for a real person or a real news photo before approving.',
+  },
+  generated_figure_redrawn: {
+    label: 'Illustration redrawn without people',
+    detail: 'The first illustration showed a figure a reader could take for a person this story names, so it was redrawn once with objects and setting only, and the redraw passed the check. Check the picture suits the slide.',
   },
   content_picture_out_of_time: {
     label: 'No picture — too little time for it',

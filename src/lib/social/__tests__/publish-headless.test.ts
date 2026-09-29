@@ -402,6 +402,69 @@ describe('every gate refuses with its own code', () => {
     expect(rpcCalls).toHaveLength(0)
   })
 
+  it.each([
+    ['painted_person_without_source', 'a photo of a person with no real photo behind it'],
+    ['painted_text_mismatch', 'do not match its copy'],
+    ['style_text_only_slide', 'text only where the style shows a picture'],
+    ['word_check_unavailable', 'could not be checked against its copy'],
+    ['painted_text_cut_at_edge', 'run off its edge'],
+  ])('ENG-889 — a routine publish of a painted carousel carrying %s is held for a human', async (code, sentence) => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...CAROUSEL_OUTPUT,
+      carousel_copy: {
+        slides: [{ headline: 'a' }, { headline: 'b' }],
+        render_metadata: {
+          renderer: 'ai_reference',
+          qa_snapshot: {
+            status: 'needs_review',
+            renderedCount: 2,
+            expectedCount: 2,
+            reasonCodes: ['ai_generated_whole_slide', code],
+            safeSummary: 'a painted slide needs a look',
+          },
+        },
+      },
+    } as never)
+    const { client, rpcCalls } = makeClient({
+      specName: 'Carousel 5',
+      connection: { postforme_account_id: 'acct-1' },
+    })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('template_fallback_review')
+    expect(result.http).toMatchObject({ status: 409, body: { code: 'template_fallback_review', error: expect.stringContaining(sentence) } })
+    expect(rpcCalls).toHaveLength(0)
+  })
+
+  it('ENG-889 round 3 — a single-image Graphic with painted_text_mismatch keeps the ENG-708 behaviour: a review note, not a hold', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      generated_image_urls: ['https://cdn.example/graphic.png'],
+      carousel_copy: {
+        slides: [{ headline: 'a' }],
+        render_metadata: {
+          renderer: 'ai_reference',
+          qa_snapshot: {
+            status: 'needs_review',
+            renderedCount: 1,
+            expectedCount: 1,
+            reasonCodes: ['ai_generated_whole_slide', 'painted_text_mismatch', 'word_check_unavailable'],
+            safeSummary: 'the painted words need a look',
+          },
+        },
+      },
+    } as never)
+    const { client } = makeClient({ specName: 'Graphic', connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    // It passes every gate and publishes: nothing held it for a human.
+    expect(result.ok).toBe(true)
+  })
+
   it('an OPERATOR publishing the same fallback carousel is NOT held — they are looking at it', async () => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...CAROUSEL_OUTPUT,

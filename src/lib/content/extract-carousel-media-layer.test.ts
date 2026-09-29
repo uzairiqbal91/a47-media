@@ -12,7 +12,12 @@ vi.mock('@/lib/ai/openrouter', async (importOriginal) => ({
 }))
 vi.mock('@/lib/ai/generate-graphic-image', () => ({ generateGraphicImage: mocks.generateGraphicImage }))
 
-import { recoverPrimaryCarouselMediaLayer } from './extract-carousel-media-layer'
+import {
+  probeCarouselSlideMedia,
+  probeCarouselSlideMediaAt,
+  recoverPrimaryCarouselMediaLayer,
+  slideMediaIsPicture,
+} from './extract-carousel-media-layer'
 
 function analysed(components: ReferenceSlideAnalysis['components']): ReferenceSlideAnalysis {
   return {
@@ -260,5 +265,54 @@ describe('recoverPrimaryCarouselMediaLayer', () => {
 
     expect(result.status).toBe('extracted')
     expect(mocks.callOpenRouterVision).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('ENG-889 — probeCarouselSlideMedia: what picture does a whole slide carry?', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
+  })
+  afterEach(() => vi.unstubAllEnvs())
+
+  const reply = (value: Record<string, unknown>) => JSON.stringify({
+    found: true, mediaType: 'editorial_photo', box: { x: 0, y: 0, width: 1, height: 1 }, confidence: 0.9, fit: 'cover', evidence: 'photo', ...value,
+  })
+
+  it('counts a full-bleed photograph as the slide\'s picture — the layer recovery would call it background', async () => {
+    mocks.callOpenRouterVision.mockResolvedValue(reply({}))
+    const probe = await probeCarouselSlideMedia(await uniform(), { timeoutMs: 12_000 })
+    expect(probe).toEqual({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 1 })
+    expect(slideMediaIsPicture(probe)).toBe(true)
+    const [system, , , options] = mocks.callOpenRouterVision.mock.calls[0] as [string, unknown, string, Record<string, unknown>]
+    expect(system).toContain('A full-bleed photograph, illustration or artwork filling the slide behind the copy DOES count')
+    expect(options).toMatchObject({ timeout: 12_000, maxRetries: 1 })
+  })
+
+  it('a chart, a decorative mark or a tiny inset is not a picture; "none" and a failed read are told apart', async () => {
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ mediaType: 'chart' }))
+    expect(slideMediaIsPicture(await probeCarouselSlideMedia(await uniform()))).toBe(false)
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ box: { x: 0.4, y: 0.4, width: 0.1, height: 0.1 } }))
+    expect(slideMediaIsPicture(await probeCarouselSlideMedia(await uniform()))).toBe(false)
+    mocks.callOpenRouterVision.mockResolvedValueOnce(JSON.stringify({ found: false, mediaType: 'decorative', box: { x: 0, y: 0, width: 0.1, height: 0.1 }, confidence: 0, fit: 'cover', evidence: 'none' }))
+    expect(await probeCarouselSlideMedia(await uniform())).toEqual({ status: 'none' })
+    mocks.callOpenRouterVision.mockRejectedValueOnce(new Error('timeout'))
+    expect(await probeCarouselSlideMedia(await uniform())).toEqual({ status: 'unavailable', reason: 'timeout' })
+  })
+
+  it('a reply it cannot read is unavailable, never "no picture" — only a plain found:false is none', async () => {
+    mocks.callOpenRouterVision.mockResolvedValueOnce('I think this slide has a photo.')
+    expect(await probeCarouselSlideMedia(await uniform())).toMatchObject({ status: 'unavailable' })
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ mediaType: 'photograph' }))
+    expect(await probeCarouselSlideMedia(await uniform())).toMatchObject({ status: 'unavailable' })
+    // A "no picture" whose placeholder box is malformed is still a "no picture".
+    mocks.callOpenRouterVision.mockResolvedValueOnce(JSON.stringify({ found: false, box: { x: 0, y: 0, width: 0, height: 0 } }))
+    expect(await probeCarouselSlideMedia(await uniform())).toEqual({ status: 'none' })
+  })
+
+  it('without a key it reads nothing and fetches nothing', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', '')
+    expect(await probeCarouselSlideMediaAt('https://assets.example/style.png')).toMatchObject({ status: 'unavailable' })
+    expect(mocks.callOpenRouterVision).not.toHaveBeenCalled()
   })
 })

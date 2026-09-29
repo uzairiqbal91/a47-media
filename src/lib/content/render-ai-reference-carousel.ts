@@ -11,10 +11,33 @@ import {
   buildCarouselAiGuidanceContract,
   buildCarouselAiRawReferencePrompt,
   buildCarouselAiReferencePrompt,
+  buildCarouselDeckConstants,
   CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION,
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
+  carouselPaintedCopyLines,
+  paintedCopyCorrections,
   type CarouselAiProviderCanvas,
+  type CarouselDeckConstants,
+  type CarouselPaintedCopyCorrections,
 } from '@/lib/content/carousel-ai-reference-prompt'
+import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
+import { checkGeneratedFigure } from '@/lib/content/generated-figure-check'
+import {
+  checkGraphicWords,
+  PAINTED_TEXT_CUT_AT_EDGE_CODE,
+  PAINTED_TEXT_MISMATCH_CODE,
+  WORD_CHECK_MIN_TIMEOUT_MS,
+  WORD_CHECK_TIMEOUT_MS,
+  WORD_CHECK_UNAVAILABLE_CODE,
+  type GraphicWordCheck,
+} from '@/lib/content/graphic-word-check'
+import type { GraphicModel } from '@/lib/ai/graphic-ladder-limits'
+import {
+  probeCarouselSlideMedia,
+  probeCarouselSlideMediaAt,
+  slideMediaIsPicture,
+  type CarouselSlideMediaProbe,
+} from '@/lib/content/extract-carousel-media-layer'
 import { isGptImageModelId } from '@/lib/ai/ai-image-models'
 import {
   GPT_IMAGE_PROVIDER_ASPECT,
@@ -24,11 +47,15 @@ import {
 } from '@/lib/content/carousel-safe-areas'
 import {
   auditPaintedText,
+  brandJudgeAllowedText,
+  brandTextTokens,
   brandTokensFor,
   chooseCarouselCropWindow,
   collectPaintedWords,
+  isBrandText,
   paintedTextBoxes,
   paintedTextSafeArea,
+  placeholderWordsIn,
   shiftPaintedWords,
   type CarouselCropWindow,
   type PaintedTextBoundary,
@@ -41,6 +68,7 @@ import {
   buildCarouselReferenceManifests,
   carouselBrandIsolationReasonCodes,
   sanitizeCarouselReferenceManifest,
+  withDeckAnchor,
   type CarouselReferenceManifest,
 } from '@/lib/content/carousel-reference-manifest'
 import {
@@ -66,7 +94,12 @@ import { pictureFailureRecord } from '@/lib/ai/image-failure-class'
 import { brandLogoOverlay } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { serializeCarouselSemanticAssignments } from '@/lib/content/carousel-semantic-assignment'
-import { NO_REAL_PHOTO_TEXT_ONLY_CODE, noRealPhotoTextOnlyNote, withTextOnlyNote } from '@/lib/content/carousel-qa-snapshot'
+import {
+  NO_REAL_PHOTO_TEXT_ONLY_CODE,
+  noRealPhotoTextOnlyNote,
+  paintedSlideReviewNote,
+  withTextOnlyNote,
+} from '@/lib/content/carousel-qa-snapshot'
 import {
   CAROUSEL_AI_PAINT_CONCURRENCY,
   CAROUSEL_STORY_PICTURE_SETTINGS,
@@ -74,7 +107,9 @@ import {
   DEFAULT_CAROUSEL_AI_REFERENCE_MODE,
   DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL,
   carouselAiProviderWindowMs,
+  carouselAiSlideBudgetMs,
   carouselAiSlidePlan,
+  carouselDeckAnchorPlan,
   type CarouselAiSlidePlan,
   type CarouselAiReferenceMode,
   type CarouselAiImageModel,
@@ -112,6 +147,50 @@ export const CAROUSEL_SEEDREAM_SIZE = `${WIDTH * 2}x${HEIGHT * 2}`
  * slides looked the same: same subject, likeness, colour and copy.
  */
 export const CAROUSEL_PAINTER_STORY_PICTURE_MAX_EDGE_PX = 1536
+
+/**
+ * ENG-889 — a painted slide with no story picture whose own STYLE reference shows a photograph or
+ * artwork, and whose paint carries none: text on a flat field, or icons and an infographic card.
+ */
+export const STYLE_TEXT_ONLY_SLIDE_CODE = 'style_text_only_slide'
+/**
+ * ENG-889 — the paint is a photograph showing a person a reader could take for a real individual,
+ * with no real photo behind the slide: possibly a fake photo of a real person (28 Sep audit: a
+ * photoreal minister holding a Medicare card, a painted "protest photo").
+ */
+export const PAINTED_PERSON_WITHOUT_SOURCE_CODE = 'painted_person_without_source'
+/**
+ * ENG-889 — OCR read a confident word that is in neither the copy nor the brand name: a real
+ * company's logo or signage painted in (Paramount, OpenAI, Avengers in the 28 Sep audit), or stray
+ * lettering. A review note; never a repaint.
+ */
+export const PAINTED_UNEXPECTED_TEXT_CODE = 'painted_unexpected_text'
+/** ENG-889 — `ai_call_usage.tag` on the one repaint after the painted-words check failed. */
+export const CAROUSEL_COPY_REPAINT_USAGE_TAG = 'carousel.copy-repaint'
+/** ENG-889 — one media probe (reference or paint); Gemini Flash reads a 768 px JPEG in a few seconds. */
+const STYLE_MEDIA_PROBE_TIMEOUT_MS = 15_000
+const STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS = 5_000
+/** ENG-889 — the workspace logo is read at this long edge for its wordmark (OCR, once per render). */
+const LOGO_WORDMARK_LONG_EDGE_PX = 1024
+
+/** ENG-889 — `render_metadata.deck_anchor`: whether slides 2..n were painted against the cover. */
+interface DeckAnchorRecord {
+  enabled: boolean
+  used: boolean
+  reason?: string
+  wait_ms?: number
+  waited_ms?: number
+  cover_ready?: boolean
+  anchored_slides?: number
+  /** Which paint of the cover the anchor is: always one that passed its word check, and shipped. */
+  source?: { position: number; paint: 'first' | 'hedge' | 'repaint'; word_check: 'match' }
+}
+
+/** ENG-889 — the slide's OWN style-set reference: its layout anchor, or first style entry that is not the deck anchor. */
+function ownStyleReferenceUrl(manifest: CarouselReferenceManifest): string | undefined {
+  return (manifest.entries.find((entry) => entry.role === 'layout')
+    ?? manifest.entries.find((entry) => entry.role === 'style' && !entry.deckAnchor))?.url
+}
 
 /**
  * ENG-711 — the canvas a model really paints on, so the prompt's safe area is stated for THAT canvas.
@@ -172,6 +251,8 @@ export interface NormalizedPaintedSlide {
    * so a stamped logo can stay off them. Empty when OCR did not run.
    */
   textBoxes: Array<{ x: number; y: number; width: number; height: number }>
+  /** ENG-889 — the words OCR read on the delivered slide, in reading order (the placeholder backstop). */
+  paintedWords: string[]
 }
 
 /**
@@ -241,6 +322,10 @@ export async function normalizePaintedSlide(params: {
     png,
     verdict,
     textBoxes: keptWords ? paintedTextBoxes({ words: keptWords, canvas: target, brandTokens: params.brandTokens }) : [],
+    // A word the crop took off the slide is not on it.
+    paintedWords: (keptWords ?? [])
+      .filter((word) => (word.y0 + word.y1) / 2 >= 0 && (word.y0 + word.y1) / 2 <= target.height)
+      .map((word) => word.text),
     geometry: {
       status: verdict?.status ?? 'unmeasured',
       words: verdict?.wordCount ?? 0,
@@ -288,9 +373,106 @@ export function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] 
  */
 // ENG-761 — `illustrations_by_request` is informational, lifted so the panel says WHY there is no photo.
 // ENG-856 — so is `no_real_photo_text_only`: the operator said no illustrations and no photo passed.
-const CONTENT_ASSET_REVIEW_CODES = new Set(['generated_figure_refused', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE])
+const CONTENT_ASSET_REVIEW_CODES = new Set(['generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE])
 function contentAssetReviewCodes(slide: CarouselRenderSlide): string[] {
   return (slide.asset?.reasonCodes ?? []).filter((code) => CONTENT_ASSET_REVIEW_CODES.has(code))
+}
+
+/** ENG-889 — the painted slide's own review codes that are lifted onto the variant's summary. */
+const PAINTED_SLIDE_REVIEW_CODES = [
+  PAINTED_TEXT_MISMATCH_CODE,
+  WORD_CHECK_UNAVAILABLE_CODE,
+  PAINTED_TEXT_CUT_AT_EDGE_CODE,
+  STYLE_TEXT_ONLY_SLIDE_CODE,
+  PAINTED_PERSON_WITHOUT_SOURCE_CODE,
+  PAINTED_UNEXPECTED_TEXT_CODE,
+]
+
+/**
+ * ENG-889 — the word check's review codes for the paint that shipped, as the Graphic writes them: a
+ * mismatch after the repaint, a check that could not run (never a pass), a painted logo or stray
+ * words (a mismatch too, named for the reviewer), a line the judge saw cut at the edge.
+ */
+export function paintedWordCheckReasonCodes(check: GraphicWordCheck): string[] {
+  if (check.status === 'unavailable') return [WORD_CHECK_UNAVAILABLE_CODE]
+  return [
+    ...(check.status === 'mismatch' ? [PAINTED_TEXT_MISMATCH_CODE] : []),
+    ...(check.status === 'mismatch' && check.unexpectedText.length > 0 ? [PAINTED_UNEXPECTED_TEXT_CODE] : []),
+    ...(check.cutAtEdge.length > 0 ? [PAINTED_TEXT_CUT_AT_EDGE_CODE] : []),
+  ]
+}
+
+/**
+ * ENG-889 — is the repaint better than the mismatched first paint? A clean read is; otherwise the
+ * one with more of the copy present (fewer missing lines), then fewer misspelled lines, then fewer
+ * stray words. A repaint whose check could not run is not known to be better, so the first stands.
+ */
+export function paintedWordsBetter(candidate: GraphicWordCheck, current: Extract<GraphicWordCheck, { status: 'mismatch' }>): boolean {
+  if (candidate.status === 'match') return true
+  if (candidate.status === 'unavailable') return false
+  const faults = (check: Extract<GraphicWordCheck, { status: 'mismatch' }>) => [check.missing.length, check.misspelled.length, check.unexpectedText.length]
+  const [a, b] = [faults(candidate), faults(current)]
+  const firstDifference = a.findIndex((value, index) => value !== b[index])
+  return firstDifference >= 0 && a[firstDifference] < b[firstDifference]
+}
+
+/** ENG-889 — the judge's verdict as the painted slide is held to it, and why it was changed if it was. */
+export interface SettledPaintedWordCheck {
+  check: GraphicWordCheck
+  /**
+   * `only_brand_text` — the judge's only complaint was the brand's own text; `named_nothing` — it said
+   * mismatch and named nothing. Either way a pass: there is nothing to correct.
+   */
+  note?: 'only_brand_text' | 'named_nothing'
+}
+
+/**
+ * ENG-889 — settle the judge's verdict (ENG-708 `checkGraphicWords`) for a painted slide:
+ *  - the brand's own text is never unexpected: a string every word of which is the brand's (its
+ *    name, a word of it, its handle, its logo's wordmark — {@link isBrandText}) is dropped;
+ *  - a placeholder word OCR read ("HEADLINE" on an empty pill) is unexpected text — a mismatch that
+ *    buys the repaint — even when the judge passed the slide or could not run;
+ *  - a mismatch left naming nothing is a PASS with a note: nothing to correct means no repaint and
+ *    no `painted_text_mismatch`.
+ */
+export function settlePaintedWordCheck(
+  check: GraphicWordCheck,
+  params: { placeholders: string[]; brandTokens: Set<string> },
+): SettledPaintedWordCheck {
+  const placeholderMismatch = (cutAtEdge: string[]): SettledPaintedWordCheck => ({
+    check: { status: 'mismatch', misspelled: [], missing: [], unexpectedText: params.placeholders, cutAtEdge },
+  })
+  if (check.status === 'unavailable') return params.placeholders.length ? placeholderMismatch([]) : { check }
+  if (check.status === 'match') return params.placeholders.length ? placeholderMismatch(check.cutAtEdge) : { check }
+  const judged = check.unexpectedText.filter((text) => !isBrandText(text, params.brandTokens))
+  const unexpectedText = Array.from(new Set([...judged, ...params.placeholders]))
+  if (check.misspelled.length === 0 && check.missing.length === 0 && unexpectedText.length === 0) {
+    return {
+      check: { status: 'match', cutAtEdge: check.cutAtEdge },
+      note: check.unexpectedText.length > 0 ? 'only_brand_text' : 'named_nothing',
+    }
+  }
+  return { check: { ...check, unexpectedText } }
+}
+
+function wordCheckAttemptRecord(attempt: 'first' | 'repaint', settled: SettledPaintedWordCheck): Record<string, unknown> {
+  const { check } = settled
+  return {
+    attempt,
+    verdict: check.status,
+    ...(check.status === 'mismatch'
+      ? { misspelled: check.misspelled, missing: check.missing, unexpected_text: check.unexpectedText }
+      : {}),
+    ...(check.status === 'unavailable' ? { reason: check.reason } : { cut_at_edge: check.cutAtEdge }),
+    ...(settled.note ? { note: settled.note } : {}),
+  }
+}
+
+function slidePositionsWith(slides: Array<Record<string, unknown> | undefined>, code: string): number[] {
+  return slides.flatMap((slide) => Array.isArray(slide?.reason_codes) && (slide.reason_codes as string[]).includes(code)
+    && typeof slide?.position === 'number'
+    ? [slide.position]
+    : [])
 }
 
 function contentAssetRecord(slide: CarouselRenderSlide): Record<string, unknown> {
@@ -427,6 +609,8 @@ export async function renderAiReferenceCarouselForRun(params: {
    * had. Absent, the plan is the nominal one, as before.
    */
   deadlineAt?: number
+  /** ENG-889 — paint the cover first as slides 2..n's DECK ANCHOR. Absent: `CAROUSEL_DECK_ANCHOR_ENABLED`. */
+  deckAnchor?: boolean
 }): Promise<RenderAiReferenceCarouselResult> {
   const contextStartedAt = Date.now()
   const referenceMode = params.referenceMode ?? DEFAULT_CAROUSEL_AI_REFERENCE_MODE
@@ -524,6 +708,9 @@ export async function renderAiReferenceCarouselForRun(params: {
   let providerWindowMs: number | undefined
   /** Made after every setup stage; absent on a setup failure, which records no plan. */
   let slidePlan: CarouselAiSlidePlan | undefined
+  /** ENG-889 — the deck constants every raw prompt carried, and what became of the deck anchor. */
+  let deckConstants: CarouselDeckConstants | undefined
+  let deckAnchor: DeckAnchorRecord | undefined
   let setupStage = 'materialize_content_references'
   let ocr: LazyCarouselOcrSession | null = null
   try {
@@ -681,388 +868,718 @@ export async function renderAiReferenceCarouselForRun(params: {
       }
     }
 
+    // ENG-889 — what every slide of the deck shares, stated the same on each raw prompt; and whether
+    // the cover paints first to become slides 2..n's DECK ANCHOR.
+    deckConstants = referenceMode === 'raw' ? buildCarouselDeckConstants(context.input) : undefined
+    const anchorPlan = carouselDeckAnchorPlan({
+      enabled: params.deckAnchor,
+      referenceMode,
+      slideCount: context.input.slides.length,
+      slideBudgetMs: plan.budgetMs,
+      deadlineAt: params.deadlineAt,
+    })
+    deckAnchor = anchorPlan.use
+      ? { enabled: true, used: false, wait_ms: anchorPlan.waitMs }
+      : { enabled: false, used: false, reason: anchorPlan.reason }
+    let anchorUrl: string | undefined
+    /** Which paint of the cover the anchor is; or why the cover is none. */
+    let deckAnchorSource: DeckAnchorRecord['source']
+    let coverAnchorMiss: string | undefined
+    /** Called once the cover's anchor exists and is word-checked, or the cover ended without one: slides 2..n go. */
+    let settleCoverAnchor: () => void = () => {}
+    const coverAnchorSettled = new Promise<void>((resolve) => { settleCoverAnchor = resolve })
+    /** The painted cover, unstamped, where slides 2..n's painter can fetch it. Undefined on failure. */
+    const uploadDeckAnchor = async (png: Buffer): Promise<string | undefined> => {
+      const anchorPath = `CarouselVariants/${params.runId}/${variant.id}/references/deck-anchor.png`
+      try {
+        const { error } = await params.serviceClient.storage.from('A47').upload(anchorPath, png, { contentType: 'image/png', upsert: true })
+        if (error) throw new Error(error.message)
+        const url = params.serviceClient.storage.from('A47').getPublicUrl(anchorPath).data.publicUrl
+        // Prepared (fetched, face-masked, described) once, before slides 2..n ask for it.
+        context.referencePrewarm?.warm([url], 'style', { describeStyle: true })
+        return url
+      } catch (error) {
+        // No anchor is a deck painted as before, never a failed cover.
+        console.warn('[ai-reference-carousel] deck anchor upload failed', { runId: params.runId, error: error instanceof Error ? error.message : String(error) })
+        return undefined
+      }
+    }
+    /** How many of slides 2..n were painted with the anchor in their references. */
+    let anchoredSlides = 0
+
+    /**
+     * ENG-889 — the brand's own text, which the word check never counts against a slide: the name,
+     * each word of it, its handle, and the workspace logo's wordmark — read ONCE per render from the
+     * logo file by the render's own OCR (no model call), on a white and a black ground so light and
+     * dark lettering both read. A logo that cannot be fetched or read adds nothing.
+     */
+    const brandJudgeAllowed = brandJudgeAllowedText(context.input.theme.brandName)
+    let brandTokensPromise: Promise<Set<string>> | null = null
+    const brandWordTokens = (): Promise<Set<string>> => {
+      brandTokensPromise ??= (async () => {
+        const logoWords: string[] = []
+        try {
+          const logo = await loadFallbackLogo()
+          const worker = ocr?.worker
+          if (logo && worker) {
+            for (const background of ['#ffffff', '#000000']) {
+              const flat = await sharp(logo)
+                .flatten({ background })
+                .resize(LOGO_WORDMARK_LONG_EDGE_PX, LOGO_WORDMARK_LONG_EDGE_PX, { fit: 'inside' })
+                .png()
+                .toBuffer()
+              logoWords.push(...collectPaintedWords(await worker.recognize(flat, {}, { blocks: true })).map((word) => word.text))
+            }
+          }
+        } catch (error) {
+          console.warn('[ai-reference-carousel] logo wordmark could not be read', { runId: params.runId, error: error instanceof Error ? error.message : String(error) })
+        }
+        return brandTextTokens({ brandName: context.input.theme.brandName, logoWords })
+      })()
+      return brandTokensPromise
+    }
+
+    /**
+     * ENG-889 — the picture checks on a painted slide, run with the media detector the layer
+     * recovery uses (no new model). Only a slide painted with a REAL, sourced photograph is exempt; a
+     * story picture we generated is ours, not a source.
+     *  - `style_text_only_slide` — a slide with no story picture whose own STYLE reference shows a
+     *    photograph or artwork (probed once per render, started now so the reads run while the slides
+     *    paint), painted with none: text on a flat field, or icons and an infographic card.
+     *  - `painted_person_without_source` — the paint is a photograph showing a person a reader could
+     *    take for a real individual (the existing figure check), with no real photo behind it.
+     * Each read comes out of the slide's own budget. An unreadable probe flags nothing: "could not
+     * check" is not "no picture".
+     */
+    const referenceMedia = new Map<string, Promise<CarouselSlideMediaProbe>>()
+    const probeReference = (url: string): Promise<CarouselSlideMediaProbe> => {
+      let pending = referenceMedia.get(url)
+      if (!pending) {
+        pending = probeCarouselSlideMediaAt(url, { timeoutMs: STYLE_MEDIA_PROBE_TIMEOUT_MS })
+        referenceMedia.set(url, pending)
+      }
+      return pending
+    }
+    const textOnlyByRequest = (slide: CarouselRenderSlide) => slide.asset?.reasonCodes?.includes(NO_REAL_PHOTO_TEXT_ONLY_CODE) === true
+    const carriesRealPhoto = (slide: CarouselRenderSlide, manifest: CarouselReferenceManifest) =>
+      slideCarriesStoryPicture(manifest) && slide.asset?.assetType === 'real_photo'
+    manifests.forEach((manifest, index) => {
+      const url = ownStyleReferenceUrl(manifest)
+      const slide = context.input.slides[index]
+      if (url && !slideCarriesStoryPicture(manifest) && !textOnlyByRequest(slide)) void probeReference(url)
+    })
+    const checkPaintedPicture = async (check: {
+      slide: CarouselRenderSlide
+      manifest: CarouselReferenceManifest
+      png: Buffer
+      /** What the slide's own budget has left, read at each step. */
+      leftMs: () => number
+    }): Promise<{ reasonCodes: string[]; record: Record<string, unknown> | null }> => {
+      if (carriesRealPhoto(check.slide, check.manifest) || textOnlyByRequest(check.slide)) return { reasonCodes: [], record: null }
+      const generatedPicture = slideCarriesStoryPicture(check.manifest)
+      const url = generatedPicture ? undefined : ownStyleReferenceUrl(check.manifest)
+      if (!generatedPicture && !url) return { reasonCodes: [], record: null }
+      const base: Record<string, unknown> = generatedPicture ? { story_picture: 'generated' } : {}
+      try {
+        if (url) {
+          base.reference = await probeReference(url)
+          if (!slideMediaIsPicture(base.reference as CarouselSlideMediaProbe)) return { reasonCodes: [], record: base }
+        }
+        const probeMs = Math.min(STYLE_MEDIA_PROBE_TIMEOUT_MS, check.leftMs())
+        if (probeMs < STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS) {
+          return { reasonCodes: [], record: { ...base, output: { status: 'unavailable', reason: 'no time left in the slide\'s budget' } } }
+        }
+        const output = await probeCarouselSlideMedia(check.png, { timeoutMs: probeMs })
+        if (output.status === 'unavailable') return { reasonCodes: [], record: { ...base, output } }
+        if (!generatedPicture && !slideMediaIsPicture(output)) return { reasonCodes: [STYLE_TEXT_ONLY_SLIDE_CODE], record: { ...base, output } }
+        if (output.status !== 'found' || output.mediaType !== 'editorial_photo') return { reasonCodes: [], record: { ...base, output } }
+        // Below its own floor the figure check answers `unavailable` without calling out.
+        const figure = await checkGeneratedFigure(check.png, { timeoutMs: check.leftMs() })
+        return {
+          reasonCodes: figure.status === 'figure' ? [PAINTED_PERSON_WITHOUT_SOURCE_CODE] : [],
+          record: { ...base, output, figure },
+        }
+      } catch (error) {
+        // A review check never costs the slide: it ships unflagged, and the record says why.
+        return { reasonCodes: [], record: { ...base, error: error instanceof Error ? error.message.slice(0, 200) : String(error) } }
+      }
+    }
+
     // ENG-860 — at most CAROUSEL_AI_PAINT_CONCURRENCY paints in flight, second paints included.
     const paintSlots = createPaintSlots(CAROUSEL_AI_PAINT_CONCURRENCY)
-    let nextIndex = 0
-    const renderNext = async (): Promise<void> => {
-      while (nextIndex < context.input.slides.length) {
-        const index = nextIndex++
-        const slideStartedAt = Date.now()
-        const timing: SlideTiming = {
-          wait: slideStartedAt - (paintingStartedAt ?? slideStartedAt),
-          paint: null,
-          normalize: null,
-          upload: null,
-          rescue: null,
-        }
-        const slide = context.input.slides[index]
-        const manifest = manifests[index]
-        const typographyResolution = referenceMode === 'structured'
-          ? resolveCarouselHeadingTypography({
-              input: context.input,
-              slide,
-              mode: typographyMode,
-            })
-          : undefined
-        const guidance = typographyResolution
-          ? buildCarouselAiGuidanceContract({
-              input: context.input,
-              slide,
-              typographyResolution,
-            })
-          : undefined
-        // What the ladder returned, if it did — so a failure AFTER the painting (OCR, upload) is
-        // recorded against the model that painted, with the rungs before it (ENG-616).
-        let painted: GraphicImageResult | null = null
-        // ENG-860 — whether a second paint of this slide started and which one the slide kept.
-        let paintHedge: PaintHedgeRecord | null = null
-        // ENG-806 — written onto whatever record this slide ended with, on every path out.
-        const recordTiming = () => {
-          // Called once per slide, on every path out of it — the one place a slide is "finished".
-          paintProgress.slideFinished()
-          if (!slideMetadata[index]) return
-          slideMetadata[index] = {
-            ...slideMetadata[index],
-            timing_ms: { ...timing, total: Date.now() - slideStartedAt },
-            ...(painted?.timings
-              ? {
-                  ladder_timing: {
-                    references_ms: painted.timings.referencesMs,
-                    rungs: painted.timings.rungs,
-                  },
-                }
-              : {}),
-            ...(paintHedge ? { paint_hedge: paintHedge } : {}),
-          }
-        }
-        const paintStartedAt = Date.now()
-        // ENG-860 — a slide painted WITH a story picture (a `content` reference in the manifest the
-        // painter is handed) is the slow kind, so its second paint starts at once; any other slide
-        // keeps the 40 s insurance copy.
-        const storyPicture = slideCarriesStoryPicture(manifest)
-        try {
-          // ENG-860 — the slide is painted by its plan's ladder; if it is still painting after its
-          // threshold (above), a second paint of the SAME slide (same prompt builder, references,
-          // model and quality — the same rung only, never a fallback model) starts in a free painter
-          // slot, inside what this slide's plan has left, and the first to pass the ENG-712
-          // safe-area gate is kept. The other is aborted. See `carousel-paint-hedge.ts`.
-          const hedged = await paintSlideWithHedge({
-            enabled: CAROUSEL_PAINT_HEDGE_MODELS.has(requestedModel),
-            trigger: storyPicture ? 'story_picture' : 'standard',
-            hedgeAfterMs: storyPicture ? CAROUSEL_PAINT_HEDGE_STORY_PICTURE_AFTER_MS : CAROUSEL_PAINT_HEDGE_AFTER_MS,
-            slots: paintSlots,
-            remainingMs: () => plan.budgetMs - (Date.now() - paintStartedAt),
-            minHedgeMs: MIN_LADDER_RUNG_MS,
-            paint: async (attempt, control) => {
-              // Reuse the production graphic tool. Raw whole-slide defaults to GPT Image 2;
-              // operators can still choose another explicit provider or the shared fallback ladder.
-              const result = await generateGraphicImage({
-                // ENG-616 — built PER RUNG, not once for the primary: the prompt states the canvas
-                // (ENG-711 — GPT paints 2:3 with rows trimmed; Nano and Seedream paint 4:5 exactly),
-                // so the availability fallback on the other vendor, and every rung of the `auto`
-                // ladder, is told ITS margins rather than the model's that was tried first.
-                prompt: (model) => referenceMode === 'raw'
-                  ? buildCarouselAiRawReferencePrompt({
-                      input: context.input,
-                      slide,
-                      manifest,
-                      providerCanvas: providerCanvasFor(model),
-                    })
-                  : buildCarouselAiReferencePrompt({
-                      input: context.input,
-                      slide,
-                      manifest,
-                      guidance,
-                      providerCanvas: providerCanvasFor(model),
-                    }),
-                model: requestedModel,
-                aspectRatio: '4:5',
-                // ENG-853 — at least Seedream 5.0 Lite's 3.69 MP; scaled down to the slide below.
-                seedreamSize: CAROUSEL_SEEDREAM_SIZE,
-                referenceImageUrls: manifest.entries.map((entry) => entry.url),
-                referenceLabels: manifest.entries.map((entry) => entry.role),
-                // ENG-527 — raw mode follows the reference faithfully, which is the point and also
-                // the defect: it copied the reference's own landmarks and people onto unrelated
-                // stories in 5 of 6 reproductions. Describing the style in words tells the model
-                // which parts are the style, instead of leaving it to infer that from pixels
-                // alone. Structured mode is anchored to a detected layout contract and does not.
-                describeStyleReferences: referenceMode === 'raw',
-                // ENG-863 — the story picture goes to the painter as a 1,536 px JPEG, both paints.
-                contentReferenceMaxEdgePx: CAROUSEL_PAINTER_STORY_PICTURE_MAX_EDGE_PX,
-                // ENG-860 — the second paint gets what the slide's plan has left and no fallback
-                // model: the same rung, never a switch of model.
-                budgetMs: attempt === 'first' ? plan.budgetMs : Math.max(0, plan.budgetMs - (Date.now() - paintStartedAt)),
-                fallbackModels: attempt === 'first' ? plan.fallbackModels : [],
-                quality: 'medium',
-                // The carousel is normalized to 1080x1350 below. Asking GPT Image 2 for 2K only adds
-                // provider latency and was the last avoidable source of 180-second foreground aborts.
-                resolution: '1K',
-                // ENG-808 — the style references began preparing while the photo search ran.
-                ...(context.referencePrewarm ? { referencePrewarm: context.referencePrewarm } : {}),
-                signal: control.signal,
-                onProviderCall: control.onProviderCall,
-                // The second paint's meter rows carry their own tag, so its cost is its own line.
-                ...(attempt === 'hedge' ? { usageTag: CAROUSEL_PAINT_HEDGE_USAGE_TAG } : {}),
-              })
-              const paintMs = Date.now() - paintStartedAt
-              // The first paint's result (and time) is what a failure after it is recorded against,
-              // unless it arrives after the slide already kept the other one.
-              if (attempt === 'first' && !control.signal.aborted) {
-                painted = result
-                timing.paint = paintMs
-              }
-              return { result, paintMs }
-            },
-            check: async ({ result, paintMs }) => {
-              // ENG-711 — the prompt above was built for the provider's real canvas. ENG-712 — the
-              // model does not follow those margins anyway, so the slide is measured: OCR on the
-              // full provider image, the kept rows chosen from the word boxes, then the verdict.
-              const normalizeStartedAt = Date.now()
-              const normalized = await normalizePaintedSlide({
-                bytes: result.bytes,
-                ocr: ocr?.worker ?? null,
-                // The 5% floor with the slide's protected regions — NOT the reference's composition
-                // inset (see `paintedTextSafeArea`; held to that, 10 of 10 slides went to the template).
-                contract: paintedTextSafeArea(resolveCarouselSafeAreaContract({
-                  profile: context.input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE,
-                  slide,
-                  canvas: { width: WIDTH, height: HEIGHT },
-                  hasBrandMark,
-                  logoPlacement: context.input.theme.logoPlacement,
-                  copySample: `${slide.headline} ${slide.body ?? ''}`,
-                })),
-                brandTokens,
-              })
-              return {
-                result,
-                normalized,
-                paintMs,
-                normalizeMs: Date.now() - normalizeStartedAt,
-                // ENG-860 — a painted slide "passes" unless a word left the safe area (the case the
-                // template rescues below); only then may the other paint still win.
-                check: { status: normalized.verdict?.status === 'outside_safe_area' ? 'mismatch' as const : 'match' as const },
-              }
-            },
+    const renderSlide = async (index: number): Promise<void> => {
+      const slideStartedAt = Date.now()
+      const timing: SlideTiming = {
+        wait: slideStartedAt - (paintingStartedAt ?? slideStartedAt),
+        paint: null,
+        normalize: null,
+        upload: null,
+        rescue: null,
+      }
+      const slide = context.input.slides[index]
+      // ENG-889 — slides 2..n carry the painted cover as their DECK ANCHOR once there is one.
+      const manifest = index > 0 && anchorUrl ? withDeckAnchor(manifests[index], anchorUrl) : manifests[index]
+      if (manifest !== manifests[index]) anchoredSlides += 1
+      // ENG-889 — the slide's whole plan budget (the anchor's wait came out of the deadline), never
+      // past the deadline's headroom for a worker's later slide. The review steps after the paint —
+      // the word check, its one repaint, the picture checks — come out of it too.
+      const slideBudgetMs = carouselAiSlideBudgetMs({ planBudgetMs: plan.budgetMs, deadlineAt: params.deadlineAt })
+      const expectedLines = carouselPaintedCopyLines(slide)
+      const typographyResolution = referenceMode === 'structured'
+        ? resolveCarouselHeadingTypography({
+            input: context.input,
+            slide,
+            mode: typographyMode,
           })
-          paintHedge = hedged.record
-          if (!hedged.ok) throw hedged.error
-          const { result, normalized } = hedged.kept
-          painted = result
-          timing.paint = hedged.kept.paintMs
-          timing.normalize = hedged.kept.normalizeMs
-          models.add(result.model)
-          const paintedGeometry = {
-            // ENG-711 — the canvas the painting model was given and what the normalization cut.
-            provider_aspect: providerCanvasFor(result.model)
-              ? `${GPT_IMAGE_PROVIDER_ASPECT.width}:${GPT_IMAGE_PROVIDER_ASPECT.height}`
-              : '4:5',
-            crop_px: cropPxFor(result.model),
-            text_geometry: normalized.geometry,
-          }
-          if (normalized.verdict?.status === 'outside_safe_area') {
-            // A word is past the safe area on the best crop there is. The painted slide is kept
-            // beside the row as evidence (never as the slide), and the template draws this one —
-            // the compositor audits its own placement, so its words cannot leave the safe area.
-            const paintedPath = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}-painted.png`
-            const { error: paintedUploadError } = await params.serviceClient.storage.from('A47').upload(paintedPath, normalized.png, {
-              contentType: 'image/png',
-              upsert: true,
-            })
-            const offenders = normalized.verdict.offenders
-              .map((offender) => `"${offender.text}" ${offender.overshootPx}px past the ${offender.edge}`)
-              .join(', ')
-            const rescueStartedAt = Date.now()
-            try {
-              await rescueWithTemplate({
-                index,
+        : undefined
+      const guidance = typographyResolution
+        ? buildCarouselAiGuidanceContract({
+            input: context.input,
+            slide,
+            typographyResolution,
+          })
+        : undefined
+      // What the ladder returned, if it did — so a failure AFTER the painting (OCR, upload) is
+      // recorded against the model that painted, with the rungs before it (ENG-616).
+      let painted: GraphicImageResult | null = null
+      // ENG-860 — whether a second paint of this slide started and which one the slide kept.
+      let paintHedge: PaintHedgeRecord | null = null
+      // ENG-806 — written onto whatever record this slide ended with, on every path out.
+      const recordTiming = () => {
+        // Called once per slide, on every path out of it — the one place a slide is "finished".
+        paintProgress.slideFinished()
+        if (!slideMetadata[index]) return
+        slideMetadata[index] = {
+          ...slideMetadata[index],
+          timing_ms: { ...timing, total: Date.now() - slideStartedAt },
+          ...(painted?.timings
+            ? {
+                ladder_timing: {
+                  references_ms: painted.timings.referencesMs,
+                  rungs: painted.timings.rungs,
+                },
+              }
+            : {}),
+          ...(paintHedge ? { paint_hedge: paintHedge } : {}),
+        }
+      }
+      const paintStartedAt = Date.now()
+      // ENG-860 — a slide painted WITH a story picture (a `content` reference in the manifest the
+      // painter is handed) is the slow kind, so its second paint starts at once; any other slide
+      // keeps the 40 s insurance copy.
+      const storyPicture = slideCarriesStoryPicture(manifest)
+      /**
+       * One paint of this slide on the production graphic tool. Raw whole-slide defaults to GPT
+       * Image 2; operators can still choose another explicit provider or the shared fallback ladder.
+       */
+      const paintOnce = (options: {
+        budgetMs: number
+        fallbackModels: CarouselAiSlidePlan['fallbackModels']
+        signal?: AbortSignal
+        onProviderCall?: () => void
+        usageTag?: string
+        copyCorrections?: CarouselPaintedCopyCorrections
+        /** ENG-889 — the repaint is pinned to the model that painted the kept paint: no ladder. */
+        model?: GraphicModel
+      }) => {
+        return generateGraphicImage({
+          // ENG-616 — built PER RUNG, not once for the primary: the prompt states the canvas
+          // (ENG-711 — GPT paints 2:3 with rows trimmed; Nano and Seedream paint 4:5 exactly),
+          // so the availability fallback on the other vendor, and every rung of the `auto`
+          // ladder, is told ITS margins rather than the model's that was tried first.
+          prompt: (model) => referenceMode === 'raw'
+            ? buildCarouselAiRawReferencePrompt({
+                input: context.input,
                 slide,
                 manifest,
-                causeCode: 'text_outside_safe_area',
-                // The rungs that failed before the one that painted stay in front (ENG-616).
-                fellBackFrom: [...result.fellBackFrom, { model: result.model, error: `painted text left the safe area: ${offenders}` }],
+                providerCanvas: providerCanvasFor(model),
+                // ENG-889 — the same constants block on every slide of the deck.
+                ...(deckConstants ? { deckConstants } : {}),
+                ...(options.copyCorrections ? { copyCorrections: options.copyCorrections } : {}),
+              })
+            : buildCarouselAiReferencePrompt({
+                input: context.input,
+                slide,
+                manifest,
                 guidance,
-                typographyResolution,
-                extra: {
-                  ...paintedGeometry,
-                  reference_trace: result.referenceTrace,
-                  ...(paintedUploadError
-                    ? {}
-                    : { painted_url: params.serviceClient.storage.from('A47').getPublicUrl(paintedPath).data.publicUrl }),
-                },
-              })
-              timing.rescue = Date.now() - rescueStartedAt
-            } catch (rescueError) {
-              timing.rescue = Date.now() - rescueStartedAt
-              // The template could not be composed. A hole fails the whole piece; the painted slide
-              // is a slide, cut word and all, and `text_outside_safe_area` holds a routine publish
-              // for a human (publish-headless). Ship it flagged rather than fail the card.
-              const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
-              const stampedFlagged = await stampLogo(normalized.png, manifest, normalized.textBoxes)
-              const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, stampedFlagged.png, {
-                contentType: 'image/png',
-                upsert: true,
-              })
-              if (uploadError) throw new Error(`upload failed: ${uploadError.message}`)
-              urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
-              slideMetadata[index] = {
-                position: slide.position,
-                status: 'needs_review',
-                reason_codes: [
-                  'ai_generated_whole_slide',
-                  ...(result.fellBackFrom.length > 0 ? ['provider_fallback'] : []),
-                  'text_outside_safe_area',
-                  'html_fallback_failed',
-                  ...carouselBrandIsolationReasonCodes(manifest),
-                  ...stampedFlagged.reasonCodes,
-                  ...contentAssetReviewCodes(slide),
-                ],
-                model: result.model,
-                requested_model: requestedModel,
-                fell_back_from: result.fellBackFrom,
-                fallback_error: rescueError instanceof Error ? rescueError.message : String(rescueError),
-                reference_manifest: sanitizeCarouselReferenceManifest(manifest),
-                reference_trace: result.referenceTrace,
-                content_asset: contentAssetRecord(slide),
-                ...(guidance ? { guidance_contract: guidance } : {}),
-                ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
-                reference_mode: referenceMode,
-                ...paintedGeometry,
-                ...(stampedFlagged.logoStamp ? { logo_stamp: stampedFlagged.logoStamp } : {}),
+                providerCanvas: providerCanvasFor(model),
+                ...(options.copyCorrections ? { copyCorrections: options.copyCorrections } : {}),
+              }),
+          model: options.model ?? requestedModel,
+          aspectRatio: '4:5',
+          // ENG-853 — at least Seedream 5.0 Lite's 3.69 MP; scaled down to the slide below.
+          seedreamSize: CAROUSEL_SEEDREAM_SIZE,
+          referenceImageUrls: manifest.entries.map((entry) => entry.url),
+          referenceLabels: manifest.entries.map((entry) => entry.role),
+          // ENG-527 — raw mode follows the reference faithfully, which is the point and also
+          // the defect: it copied the reference's own landmarks and people onto unrelated
+          // stories in 5 of 6 reproductions. Describing the style in words tells the model
+          // which parts are the style, instead of leaving it to infer that from pixels
+          // alone. Structured mode is anchored to a detected layout contract and does not.
+          describeStyleReferences: referenceMode === 'raw',
+          // ENG-863 — the story picture goes to the painter as a 1,536 px JPEG, both paints.
+          contentReferenceMaxEdgePx: CAROUSEL_PAINTER_STORY_PICTURE_MAX_EDGE_PX,
+          budgetMs: options.budgetMs,
+          fallbackModels: options.fallbackModels,
+          quality: 'medium',
+          // The carousel is normalized to 1080x1350 below. Asking GPT Image 2 for 2K only adds
+          // provider latency and was the last avoidable source of 180-second foreground aborts.
+          resolution: '1K',
+          // ENG-808 — the style references began preparing while the photo search ran.
+          ...(context.referencePrewarm ? { referencePrewarm: context.referencePrewarm } : {}),
+          ...(options.signal ? { signal: options.signal } : {}),
+          ...(options.onProviderCall ? { onProviderCall: options.onProviderCall } : {}),
+          ...(options.usageTag ? { usageTag: options.usageTag } : {}),
+        })
+      }
+      // ENG-711 — the prompt was built for the provider's real canvas. ENG-712 — the model does
+      // not follow those margins anyway, so the slide is measured: OCR on the full provider image,
+      // the kept rows chosen from the word boxes, then the verdict.
+      const normalizeSlide = (bytes: Buffer) => normalizePaintedSlide({
+        bytes,
+        ocr: ocr?.worker ?? null,
+        // The 5% floor with the slide's protected regions — NOT the reference's composition
+        // inset (see `paintedTextSafeArea`; held to that, 10 of 10 slides went to the template).
+        contract: paintedTextSafeArea(resolveCarouselSafeAreaContract({
+          profile: context.input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE,
+          slide,
+          canvas: { width: WIDTH, height: HEIGHT },
+          hasBrandMark,
+          logoPlacement: context.input.theme.logoPlacement,
+          copySample: `${slide.headline} ${slide.body ?? ''}`,
+        })),
+        brandTokens,
+      })
+      /**
+       * ENG-889 — ENG-708's vision judge (`checkGraphicWords`, the Graphic's word check) reads the
+       * painted words against the exact copy the painter was handed: a misspelled or garbled line, a
+       * missing line or field, or words that are not the copy (a logo, a sign) are a mismatch.
+       * "Unavailable" is never a pass: it is recorded for a human, as on the Graphic. The brand's own
+       * text is never held against the slide ({@link settlePaintedWordCheck}), and the check spends
+       * what the slide's own budget has left.
+       */
+      const slideLeftMs = () => slideBudgetMs - (Date.now() - paintStartedAt)
+      /** ENG-889 — the cover will be no anchor: say why, and let slides 2..n go now, without one. */
+      const coverIsNoAnchor = (reason: string) => {
+        if (index !== 0 || !anchorPlan.use || anchorUrl) return
+        coverAnchorMiss ??= reason
+        settleCoverAnchor()
+      }
+      const checkWords = async (slidePaint: NormalizedPaintedSlide): Promise<SettledPaintedWordCheck> => {
+        const judged: GraphicWordCheck = process.env.OPENROUTER_API_KEY?.trim()
+          ? await checkGraphicWords(slidePaint.png, {
+              expected: expectedLines,
+              allowed: brandJudgeAllowed,
+              wordless: expectedLines.length === 0,
+              timeoutMs: Math.min(WORD_CHECK_TIMEOUT_MS, slideLeftMs()),
+            })
+          : { status: 'unavailable', reason: 'word check not configured' }
+        const brandTokensForCheck = await brandWordTokens()
+        return settlePaintedWordCheck(judged, {
+          // A placeholder word OCR read ("HEADLINE" on an empty pill) fails the paint whatever the judge said.
+          placeholders: placeholderWordsIn(slidePaint.paintedWords, expectedLines, brandTokensForCheck),
+          brandTokens: brandTokensForCheck,
+        })
+      }
+      // ENG-889 — the word check's every verdict, and the one repaint it asked for.
+      let wordCheckRecord: Record<string, unknown> | null = null
+      try {
+        // ENG-860 — the slide is painted by its plan's ladder; if it is still painting after its
+        // threshold (above), a second paint of the SAME slide (same prompt builder, references,
+        // model and quality — the same rung only, never a fallback model) starts in a free painter
+        // slot, inside what this slide's plan has left, and the first to pass the ENG-712
+        // safe-area gate is kept. The other is aborted. See `carousel-paint-hedge.ts`.
+        const hedged = await paintSlideWithHedge({
+          enabled: CAROUSEL_PAINT_HEDGE_MODELS.has(requestedModel),
+          trigger: storyPicture ? 'story_picture' : 'standard',
+          hedgeAfterMs: storyPicture ? CAROUSEL_PAINT_HEDGE_STORY_PICTURE_AFTER_MS : CAROUSEL_PAINT_HEDGE_AFTER_MS,
+          slots: paintSlots,
+          remainingMs: () => slideBudgetMs - (Date.now() - paintStartedAt),
+          minHedgeMs: MIN_LADDER_RUNG_MS,
+          paint: async (attempt, control) => {
+            const result = await paintOnce({
+              // ENG-860 — the second paint gets what the slide's plan has left and no fallback
+              // model: the same rung, never a switch of model.
+              budgetMs: attempt === 'first' ? slideBudgetMs : Math.max(0, slideBudgetMs - (Date.now() - paintStartedAt)),
+              fallbackModels: attempt === 'first' ? plan.fallbackModels : [],
+              signal: control.signal,
+              onProviderCall: control.onProviderCall,
+              // The second paint's meter rows carry their own tag, so its cost is its own line.
+              ...(attempt === 'hedge' ? { usageTag: CAROUSEL_PAINT_HEDGE_USAGE_TAG } : {}),
+            })
+            const paintMs = Date.now() - paintStartedAt
+            // The first paint's result (and time) is what a failure after it is recorded against,
+            // unless it arrives after the slide already kept the other one.
+            if (attempt === 'first' && !control.signal.aborted) {
+              painted = result
+              timing.paint = paintMs
+            }
+            return { result, paintMs }
+          },
+          check: async ({ result, paintMs }) => {
+            const normalizeStartedAt = Date.now()
+            const normalized = await normalizeSlide(result.bytes)
+            return {
+              result,
+              normalized,
+              paintMs,
+              normalizeMs: Date.now() - normalizeStartedAt,
+              // ENG-860 — a painted slide "passes" unless a word left the safe area (the case the
+              // template rescues below); only then may the other paint still win.
+              check: { status: normalized.verdict?.status === 'outside_safe_area' ? 'mismatch' as const : 'match' as const },
+            }
+          },
+        })
+        paintHedge = hedged.record
+        if (!hedged.ok) throw hedged.error
+        let { result, normalized } = hedged.kept
+        painted = result
+        timing.paint = hedged.kept.paintMs
+        timing.normalize = hedged.kept.normalizeMs
+        let wordCheck: GraphicWordCheck | null = null
+        if (normalized.verdict?.status !== 'outside_safe_area') {
+          const firstCheck = await checkWords(normalized)
+          wordCheck = firstCheck.check
+          const attempts: Array<Record<string, unknown>> = [wordCheckAttemptRecord('first', firstCheck)]
+          let repaintRecord: Record<string, unknown> | null = null
+          let repaintKept = false
+          // ENG-889 — words that are not the copy fail the paint: ONE repaint, told the CORRECT
+          // lines to paint (never the garbled ones), pinned to the model that painted the kept paint
+          // (no ladder, no fallback — with `auto` too), inside what the slide's budget has left less
+          // its own word check's floor, from the slide's own references (a cover that failed its
+          // check is never its own anchor). The paint with more of the copy present is the slide; a
+          // repaint that fails or is refused leaves the first standing (never shopped to a model).
+          if (wordCheck.status === 'mismatch') {
+            const first = wordCheck
+            const corrections = paintedCopyCorrections(first, expectedLines)
+            const leftMs = slideLeftMs()
+            if (corrections.linesToPaint.length === 0 && !corrections.removeExtraText) {
+              repaintRecord = { status: 'skipped', reason: 'nothing_to_correct' }
+            } else if (leftMs < FALLBACK_RUNG_RESERVE_MS + WORD_CHECK_MIN_TIMEOUT_MS) {
+              repaintRecord = { status: 'skipped', reason: 'no_time_left', left_ms: leftMs }
+            } else {
+              const repaintStartedAt = Date.now()
+              try {
+                const repainted = await paintOnce({
+                  budgetMs: leftMs - WORD_CHECK_MIN_TIMEOUT_MS,
+                  model: result.model,
+                  fallbackModels: [],
+                  usageTag: CAROUSEL_COPY_REPAINT_USAGE_TAG,
+                  copyCorrections: corrections,
+                })
+                const repaintNormalized = await normalizeSlide(repainted.bytes)
+                const repaintCheck = repaintNormalized.verdict?.status === 'outside_safe_area'
+                  ? null
+                  : await checkWords(repaintNormalized)
+                repaintKept = repaintCheck !== null && paintedWordsBetter(repaintCheck.check, first)
+                attempts.push(repaintCheck
+                  ? wordCheckAttemptRecord('repaint', repaintCheck)
+                  : { attempt: 'repaint', verdict: 'text_outside_safe_area' })
+                repaintRecord = { status: 'painted', kept: repaintKept ? 'repaint' : 'first', model: result.model, ms: Date.now() - repaintStartedAt }
+                if (repaintKept && repaintCheck) {
+                  result = repainted
+                  normalized = repaintNormalized
+                  painted = repainted
+                  wordCheck = repaintCheck.check
+                }
+              } catch (repaintError) {
+                repaintRecord = {
+                  status: 'failed',
+                  model: result.model,
+                  error: (repaintError instanceof Error ? repaintError.message : String(repaintError)).slice(0, 300),
+                  ms: Date.now() - repaintStartedAt,
+                }
               }
             }
-            recordTiming()
-            continue
           }
-          // Deliberately outside Graphic/{runId}: that namespace has a storage trigger which projects
-          // uploads into the legacy selected output. A comparison render must remain isolated.
-          const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
-          const stamped = await stampLogo(normalized.png, manifest, normalized.textBoxes)
-          const uploadStartedAt = Date.now()
-          const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, stamped.png, {
+          // ENG-889 — the cover becomes slides 2..n's DECK ANCHOR only as a paint that PASSED its word
+          // check (the first paint, or its repaint); anything else and the deck paints with its
+          // constants alone. Slides 2..n go once this is decided.
+          if (index === 0 && anchorPlan.use) {
+            if (wordCheck.status === 'match') {
+              anchorUrl = await uploadDeckAnchor(normalized.png)
+              if (anchorUrl) deckAnchorSource = { position: slide.position, paint: repaintKept ? 'repaint' : hedged.keptAttempt, word_check: 'match' }
+            }
+            // The anchor exists: slides 2..n go now, not after the cover's own checks and upload.
+            if (anchorUrl) settleCoverAnchor()
+            else coverIsNoAnchor(wordCheck.status === 'match' ? 'anchor_upload_failed' : wordCheck.status === 'unavailable' ? 'cover_word_check_unavailable' : 'cover_failed_word_check')
+          }
+          wordCheckRecord = {
+            expected_lines: expectedLines,
+            wordless: expectedLines.length === 0,
+            attempts,
+            ...(repaintRecord ? { repaint: repaintRecord } : {}),
+          }
+        }
+        models.add(result.model)
+        const paintedGeometry = {
+          // ENG-711 — the canvas the painting model was given and what the normalization cut.
+          provider_aspect: providerCanvasFor(result.model)
+            ? `${GPT_IMAGE_PROVIDER_ASPECT.width}:${GPT_IMAGE_PROVIDER_ASPECT.height}`
+            : '4:5',
+          crop_px: cropPxFor(result.model),
+          text_geometry: normalized.geometry,
+        }
+        if (normalized.verdict?.status === 'outside_safe_area') {
+          // ENG-889 — a cover going to the template is no anchor: slides 2..n do not wait for its rescue.
+          coverIsNoAnchor('cover_outside_safe_area')
+          // A word is past the safe area on the best crop there is. The painted slide is kept
+          // beside the row as evidence (never as the slide), and the template draws this one —
+          // the compositor audits its own placement, so its words cannot leave the safe area.
+          const paintedPath = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}-painted.png`
+          const { error: paintedUploadError } = await params.serviceClient.storage.from('A47').upload(paintedPath, normalized.png, {
             contentType: 'image/png',
             upsert: true,
           })
-          timing.upload = Date.now() - uploadStartedAt
-          if (uploadError) throw new Error(`upload failed: ${uploadError.message}`)
-          urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
-          slideMetadata[index] = {
-            position: slide.position,
-            status: 'needs_review',
-            reason_codes: [
-              'ai_generated_whole_slide',
-              // ENG-616 — painted by the availability fallback, not the requested model: never
-              // silent. The QA surface reads reason codes, not `fell_back_from`.
-              ...(result.fellBackFrom.length > 0 ? ['provider_fallback'] : []),
-              ...paintedTextReasonCodes(normalized.geometry),
-              ...carouselBrandIsolationReasonCodes(manifest),
-              ...stamped.reasonCodes,
-              ...contentAssetReviewCodes(slide),
-              // ENG-422: surfaced as a reason code, not left buried in the trace, so a reviewer can
-              // see at a glance that a likeness was removed from this slide's references.
-              ...(result.referenceTrace.some((entry) => (entry.facesMasked ?? 0) > 0)
-                ? ['reference_faces_masked']
-                : []),
-              ...(result.referenceTrace.some((entry) => entry.faceScanFailed)
-                ? ['reference_face_scan_failed']
-                : []),
-            ],
-            model: result.model,
-            requested_model: requestedModel,
-            fell_back_from: result.fellBackFrom,
-            reference_manifest: sanitizeCarouselReferenceManifest(manifest),
-            reference_trace: result.referenceTrace,
-            content_asset: contentAssetRecord(slide),
-            ...(guidance ? { guidance_contract: guidance } : {}),
-            ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
-            reference_mode: referenceMode,
-            ...paintedGeometry,
-            ...(stamped.logoStamp ? { logo_stamp: stamped.logoStamp } : {}),
-          }
-        } catch (error) {
-          // ENG-615 — the image model refused this slide (safety) or failed to render it (timeout,
-          // provider error). Do NOT lose the piece: compose THIS slide with the brand template so
-          // the card completes with a template-styled slide in the gap. A refusal never gets its
-          // prompt shopped to another vendor — that invariant lives in `generateGraphicImage`; this
-          // is a different renderer, not a second model.
-          const message = error instanceof Error ? error.message : String(error)
-          const refused =
-            error instanceof GraphicModerationError
-            || (error as { name?: string } | null)?.name === 'GraphicModerationError'
-          const causeCode = refused ? 'image_model_refused' : 'ai_reference_render_failed'
-          // The ladder itself failed (nothing painted): its time is still the paint step's.
-          if (!painted) timing.paint = Date.now() - paintStartedAt
-          // Every rung failed on availability: the ladder lists them (accepted by name too, as above).
-          const exhausted =
-            error instanceof GraphicLadderExhaustedError
-            || (error as { name?: string } | null)?.name === 'GraphicLadderExhaustedError'
-              ? (error as GraphicLadderExhaustedError)
-              : null
-          // `.model` is the refusing provider on a refusal; the model that PAINTED when the failure
-          // came after the painting (OCR, upload); else the requested model. A refusal on a
-          // fallback rung keeps the primary's availability failure in front of it; a ladder that
-          // failed on every rung lists each rung it reached; a painted slide keeps the rungs before
-          // its painter (ENG-616). Recorded on the rescue AND on the gap it leaves if that fails.
-          const fellBackFrom = refused
-            ? [
-                ...((error as GraphicModerationError).fellBackFrom ?? []),
-                { model: (error as GraphicModerationError).model, error: message },
-              ]
-            : exhausted?.fellBackFrom?.length
-              ? exhausted.fellBackFrom
-              : painted
-                ? [...painted.fellBackFrom, { model: painted.model, error: message }]
-                : [{ model: requestedModel, error: message }]
+          const offenders = normalized.verdict.offenders
+            .map((offender) => `"${offender.text}" ${offender.overshootPx}px past the ${offender.edge}`)
+            .join(', ')
           const rescueStartedAt = Date.now()
           try {
             await rescueWithTemplate({
               index,
               slide,
               manifest,
-              causeCode,
-              fellBackFrom,
+              causeCode: 'text_outside_safe_area',
+              // The rungs that failed before the one that painted stay in front (ENG-616).
+              fellBackFrom: [...result.fellBackFrom, { model: result.model, error: `painted text left the safe area: ${offenders}` }],
               guidance,
               typographyResolution,
+              extra: {
+                ...paintedGeometry,
+                reference_trace: result.referenceTrace,
+                ...(paintedUploadError
+                  ? {}
+                  : { painted_url: params.serviceClient.storage.from('A47').getPublicUrl(paintedPath).data.publicUrl }),
+              },
             })
             timing.rescue = Date.now() - rescueStartedAt
-          } catch (fallbackError) {
+          } catch (rescueError) {
             timing.rescue = Date.now() - rescueStartedAt
-            // The template rescue itself failed (a satori error, say). This slide is a genuine gap;
-            // it counts against `rendered` and the piece fails honestly, naming both causes.
+            // The template could not be composed. A hole fails the whole piece; the painted slide
+            // is a slide, cut word and all, and `text_outside_safe_area` holds a routine publish
+            // for a human (publish-headless). Ship it flagged rather than fail the card.
+            const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
+            const stampedFlagged = await stampLogo(normalized.png, manifest, normalized.textBoxes)
+            const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, stampedFlagged.png, {
+              contentType: 'image/png',
+              upsert: true,
+            })
+            if (uploadError) throw new Error(`upload failed: ${uploadError.message}`)
+            urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
             slideMetadata[index] = {
               position: slide.position,
-              status: 'failed',
-              reason_codes: refused
-                ? ['ai_reference_render_failed', 'image_model_refused']
-                : ['ai_reference_render_failed'],
-              error: message,
-              fallback_error: fallbackError instanceof Error ? fallbackError.message : String(fallbackError),
+              status: 'needs_review',
+              reason_codes: [
+                'ai_generated_whole_slide',
+                ...(result.fellBackFrom.length > 0 ? ['provider_fallback'] : []),
+                'text_outside_safe_area',
+                'html_fallback_failed',
+                ...carouselBrandIsolationReasonCodes(manifest),
+                ...stampedFlagged.reasonCodes,
+                ...contentAssetReviewCodes(slide),
+              ],
+              model: result.model,
               requested_model: requestedModel,
-              fell_back_from: fellBackFrom,
+              fell_back_from: result.fellBackFrom,
+              fallback_error: rescueError instanceof Error ? rescueError.message : String(rescueError),
               reference_manifest: sanitizeCarouselReferenceManifest(manifest),
+              reference_trace: result.referenceTrace,
+              content_asset: contentAssetRecord(slide),
               ...(guidance ? { guidance_contract: guidance } : {}),
               ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
               reference_mode: referenceMode,
+              ...paintedGeometry,
+              ...(stampedFlagged.logoStamp ? { logo_stamp: stampedFlagged.logoStamp } : {}),
             }
           }
+          recordTiming()
+          return
         }
-        recordTiming()
+        // ENG-889 — the picture checks (a text-only paint where STYLE shows a picture; a photo-like
+        // person with no real photo behind it). Started now, read after the upload, so they cost the
+        // slide no extra wait beyond what its budget has left.
+        const styleMediaCheck = checkPaintedPicture({ slide, manifest, png: normalized.png, leftMs: slideLeftMs })
+        // Deliberately outside Graphic/{runId}: that namespace has a storage trigger which projects
+        // uploads into the legacy selected output. A comparison render must remain isolated.
+        const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
+        const stamped = await stampLogo(normalized.png, manifest, normalized.textBoxes)
+        const uploadStartedAt = Date.now()
+        const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, stamped.png, {
+          contentType: 'image/png',
+          upsert: true,
+        })
+        timing.upload = Date.now() - uploadStartedAt
+        if (uploadError) throw new Error(`upload failed: ${uploadError.message}`)
+        urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
+        const styleMedia = await styleMediaCheck
+        slideMetadata[index] = {
+          position: slide.position,
+          status: 'needs_review',
+          reason_codes: [
+            'ai_generated_whole_slide',
+            // ENG-616 — painted by the availability fallback, not the requested model: never
+            // silent. The QA surface reads reason codes, not `fell_back_from`.
+            ...(result.fellBackFrom.length > 0 ? ['provider_fallback'] : []),
+            ...paintedTextReasonCodes(normalized.geometry),
+            // ENG-889 — what the word check said of the paint that shipped (after its one repaint).
+            ...(wordCheck ? paintedWordCheckReasonCodes(wordCheck) : []),
+            ...styleMedia.reasonCodes,
+            ...carouselBrandIsolationReasonCodes(manifest),
+            ...stamped.reasonCodes,
+            ...contentAssetReviewCodes(slide),
+            // ENG-422: surfaced as a reason code, not left buried in the trace, so a reviewer can
+            // see at a glance that a likeness was removed from this slide's references.
+            ...(result.referenceTrace.some((entry) => (entry.facesMasked ?? 0) > 0)
+              ? ['reference_faces_masked']
+              : []),
+            ...(result.referenceTrace.some((entry) => entry.faceScanFailed)
+              ? ['reference_face_scan_failed']
+              : []),
+          ],
+          model: result.model,
+          requested_model: requestedModel,
+          fell_back_from: result.fellBackFrom,
+          reference_manifest: sanitizeCarouselReferenceManifest(manifest),
+          reference_trace: result.referenceTrace,
+          content_asset: contentAssetRecord(slide),
+          ...(guidance ? { guidance_contract: guidance } : {}),
+          ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
+          reference_mode: referenceMode,
+          ...paintedGeometry,
+          ...(stamped.logoStamp ? { logo_stamp: stamped.logoStamp } : {}),
+          // ENG-889 — the word check (every verdict, and the repaint it asked for) and the picture check.
+          ...(wordCheckRecord ? { word_check: wordCheckRecord } : {}),
+          ...(styleMedia.record ? { style_media: styleMedia.record } : {}),
+        }
+      } catch (error) {
+        // ENG-615 — the image model refused this slide (safety) or failed to render it (timeout,
+        // provider error). Do NOT lose the piece: compose THIS slide with the brand template so
+        // the card completes with a template-styled slide in the gap. A refusal never gets its
+        // prompt shopped to another vendor — that invariant lives in `generateGraphicImage`; this
+        // is a different renderer, not a second model.
+        const message = error instanceof Error ? error.message : String(error)
+        const refused =
+          error instanceof GraphicModerationError
+          || (error as { name?: string } | null)?.name === 'GraphicModerationError'
+        const causeCode = refused ? 'image_model_refused' : 'ai_reference_render_failed'
+        // ENG-889 — a refused or failed cover is no anchor: slides 2..n do not wait for its rescue.
+        coverIsNoAnchor(refused ? 'cover_refused' : 'cover_not_painted')
+        // The ladder itself failed (nothing painted): its time is still the paint step's.
+        if (!painted) timing.paint = Date.now() - paintStartedAt
+        // Every rung failed on availability: the ladder lists them (accepted by name too, as above).
+        const exhausted =
+          error instanceof GraphicLadderExhaustedError
+          || (error as { name?: string } | null)?.name === 'GraphicLadderExhaustedError'
+            ? (error as GraphicLadderExhaustedError)
+            : null
+        // `.model` is the refusing provider on a refusal; the model that PAINTED when the failure
+        // came after the painting (OCR, upload); else the requested model. A refusal on a
+        // fallback rung keeps the primary's availability failure in front of it; a ladder that
+        // failed on every rung lists each rung it reached; a painted slide keeps the rungs before
+        // its painter (ENG-616). Recorded on the rescue AND on the gap it leaves if that fails.
+        const fellBackFrom = refused
+          ? [
+              ...((error as GraphicModerationError).fellBackFrom ?? []),
+              { model: (error as GraphicModerationError).model, error: message },
+            ]
+          : exhausted?.fellBackFrom?.length
+            ? exhausted.fellBackFrom
+            : painted
+              ? [...painted.fellBackFrom, { model: painted.model, error: message }]
+              : [{ model: requestedModel, error: message }]
+        const rescueStartedAt = Date.now()
+        try {
+          await rescueWithTemplate({
+            index,
+            slide,
+            manifest,
+            causeCode,
+            fellBackFrom,
+            guidance,
+            typographyResolution,
+          })
+          timing.rescue = Date.now() - rescueStartedAt
+        } catch (fallbackError) {
+          timing.rescue = Date.now() - rescueStartedAt
+          // The template rescue itself failed (a satori error, say). This slide is a genuine gap;
+          // it counts against `rendered` and the piece fails honestly, naming both causes.
+          slideMetadata[index] = {
+            position: slide.position,
+            status: 'failed',
+            reason_codes: refused
+              ? ['ai_reference_render_failed', 'image_model_refused']
+              : ['ai_reference_render_failed'],
+            error: message,
+            fallback_error: fallbackError instanceof Error ? fallbackError.message : String(fallbackError),
+            requested_model: requestedModel,
+            fell_back_from: fellBackFrom,
+            reference_manifest: sanitizeCarouselReferenceManifest(manifest),
+            ...(guidance ? { guidance_contract: guidance } : {}),
+            ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
+            reference_mode: referenceMode,
+          }
+        }
       }
+      recordTiming()
     }
     paintingStartedAt = Date.now()
-    await Promise.all(
-      Array.from({
-        length: Math.min(CAROUSEL_AI_PAINT_CONCURRENCY, context.input.slides.length),
-      }, async () => {
-        // ENG-860 — each worker holds a painter slot while it has slides to paint; a second paint
-        // of a slow slide may take only a slot no worker holds.
-        paintSlots.hold()
-        try {
-          await renderNext()
-        } finally {
-          paintSlots.release()
+    const allIndexes = context.input.slides.map((_, index) => index)
+    // One queue for every worker. With the anchor the cover is not in it: its own worker paints it
+    // first, then joins the queue, so the fan-out stays CAROUSEL_AI_PAINT_CONCURRENCY throughout.
+    const queue = anchorPlan.use ? allIndexes.slice(1) : allIndexes
+    let cursor = 0
+    const paintWorker = async (cover?: number): Promise<void> => {
+      // ENG-860 — each worker holds a painter slot while it has slides to paint; a second paint
+      // of a slow slide may take only a slot no worker holds. ENG-889 — and a worker WAITS for its
+      // slot while all are taken (the cover's second paint may hold one when slides 2..n start), so
+      // paints in flight never pass CAROUSEL_AI_PAINT_CONCURRENCY, second paints included.
+      await paintSlots.hold()
+      try {
+        if (cover !== undefined) {
+          try {
+            await renderSlide(cover)
+          } finally {
+            // A cover that ended without an anchor (refused, rescued, failed) releases the rest too.
+            settleCoverAnchor()
+          }
         }
-      }),
-    )
+        while (cursor < queue.length) await renderSlide(queue[cursor++])
+      } finally {
+        paintSlots.release()
+      }
+    }
+    if (anchorPlan.use) {
+      // ENG-889 — the cover first; slides 2..n start once it is decided: an anchor that passed its
+      // word check (the first paint or its repaint), or no anchor at all (refused, off the safe area,
+      // failed its words) — or when the wait runs out, in which case they paint without it while the
+      // cover finishes beside them.
+      const coverWorker = paintWorker(0)
+      // Awaited below; handled now, so a cover that throws while the rest wait is never unhandled.
+      coverWorker.catch(() => {})
+      const coverWaitStartedAt = Date.now()
+      let waitTimer: ReturnType<typeof setTimeout> | undefined
+      const coverReady = await Promise.race([
+        coverAnchorSettled.then(() => true),
+        new Promise<false>((resolve) => { waitTimer = setTimeout(() => resolve(false), anchorPlan.waitMs) }),
+      ])
+      clearTimeout(waitTimer)
+      const anchorRecord = { ...deckAnchor, cover_ready: coverReady, waited_ms: Date.now() - coverWaitStartedAt }
+      await Promise.all([
+        coverWorker,
+        ...Array.from({ length: Math.min(CAROUSEL_AI_PAINT_CONCURRENCY - 1, queue.length) }, () => paintWorker()),
+      ])
+      // A cover that came in after the wait still anchors the slides that started later.
+      deckAnchor = {
+        ...anchorRecord,
+        used: anchoredSlides > 0,
+        anchored_slides: anchoredSlides,
+        ...(anchoredSlides > 0 ? {} : { reason: coverAnchorMiss ?? (coverReady ? 'cover_not_painted' : 'cover_not_ready') }),
+        ...(deckAnchorSource ? { source: deckAnchorSource } : {}),
+      }
+    } else {
+      await Promise.all(Array.from({ length: Math.min(CAROUSEL_AI_PAINT_CONCURRENCY, queue.length) }, () => paintWorker()))
+    }
     paintingMs = Date.now() - paintingStartedAt
     await paintProgress.close()
   } catch (error) {
@@ -1181,16 +1698,26 @@ export async function renderAiReferenceCarouselForRun(params: {
             // ENG-720 / ENG-722 — a refused, unchecked or never-drawn content picture is a review
             // note on the piece: the one set the slide records are lifted from.
             ...[...CONTENT_ASSET_REVIEW_CODES].filter((code) => slideReasonCodes.has(code)),
+            // ENG-889 — the painted slides' look and words, lifted so the chat and the panel see them.
+            ...PAINTED_SLIDE_REVIEW_CODES.filter((code) => slideReasonCodes.has(code)),
           ]
         : ['missing_rendered_slide', 'ai_reference_render_failed'],
       // ENG-856 — the text-only slides by name, so the chat can say which had no suitable photo.
+      // ENG-889 — and the slides that lost their picture or their exact words, by name too.
       safeSummary: withTextOnlyNote(
         complete
           ? 'AI-reference slides rendered. Compare visually and verify exact copy before selecting.'
           : `AI-reference render produced ${rendered}/${context.input.slides.length} slides.`,
-        noRealPhotoTextOnlyNote(context.input.slides
-          .filter((slide) => slide.asset?.reasonCodes?.includes(NO_REAL_PHOTO_TEXT_ONLY_CODE))
-          .map((slide) => slide.position)),
+        [
+          noRealPhotoTextOnlyNote(context.input.slides
+            .filter((slide) => slide.asset?.reasonCodes?.includes(NO_REAL_PHOTO_TEXT_ONLY_CODE))
+            .map((slide) => slide.position)),
+          paintedSlideReviewNote({
+            styleTextOnly: slidePositionsWith(slideMetadata, STYLE_TEXT_ONLY_SLIDE_CODE),
+            paintedTextMismatch: slidePositionsWith(slideMetadata, PAINTED_TEXT_MISMATCH_CODE),
+            personWithoutSource: slidePositionsWith(slideMetadata, PAINTED_PERSON_WITHOUT_SOURCE_CODE),
+          }),
+        ].filter(Boolean).join(' ') || undefined,
       ),
       slides: slideMetadata,
     },
@@ -1221,10 +1748,15 @@ export async function renderAiReferenceCarouselForRun(params: {
       // ENG-409 — the subject/event contract and the per-position photo decision. The HTML renderer
       // writes these through `saveSlideUrls`, which this path does not call; without them an
       // ai_reference variant exports by array position, which is the bug the manifest exists to end.
+      // ENG-889 — the deck's entity classification the requirements were read with.
+      ...(context.subjectEntityClassification ? { entity_classification: context.subjectEntityClassification } : {}),
       subject_requirements: context.subjectRequirements.map((requirement) => ({
         position: requirement.position,
         kind: requirement.kind,
         protected_entities: requirement.protectedEntities,
+        // ENG-889 — the confirmed people (the figure ban) and the might-be-people (the photo gate).
+        person_entities: requirement.personEntities ?? [],
+        identity_entities: requirement.identityEntities ?? [],
         requires_exact_event: requirement.requiresExactEvent,
         event_label: requirement.eventLabel,
         reason_codes: requirement.reasonCodes,
@@ -1257,6 +1789,9 @@ export async function renderAiReferenceCarouselForRun(params: {
       ...contentStageRecord(context.contentStage, contextLoadMs),
       // ENG-806 — start, finish and where the time went; per slide it is `slides[].timing_ms`.
       timings: timingsRecord(),
+      // ENG-889 — the constants every raw prompt carried, and whether slides 2..n had the anchor.
+      ...(deckConstants ? { deck_constants: deckConstants } : {}),
+      ...(deckAnchor ? { deck_anchor: deckAnchor } : {}),
       slides: slideMetadata,
     },
   })

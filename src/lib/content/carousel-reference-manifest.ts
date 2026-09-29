@@ -15,6 +15,18 @@ export interface CarouselReferenceManifestEntry {
   sourceAssetId?: string
   sourceUrl?: string
   position?: number
+  /**
+   * ENG-889 — this STYLE entry is the deck's own painted cover, handed to slides 2..n so their type
+   * and colours match it. Always `role: 'style'` (so it is face-masked and described like any style
+   * reference); the prompt names it DECK ANCHOR.
+   */
+  deckAnchor?: true
+}
+
+/** ENG-889 — the manifest with the painted cover added as its DECK ANCHOR style reference, last. */
+export function withDeckAnchor(manifest: CarouselReferenceManifest, anchorUrl: string): CarouselReferenceManifest {
+  if (manifest.entries.some((entry) => entry.url === anchorUrl)) return manifest
+  return { ...manifest, entries: [...manifest.entries, { role: 'style', url: anchorUrl, deckAnchor: true }] }
 }
 
 export interface CarouselReferenceManifest {
@@ -356,6 +368,7 @@ export function sanitizeCarouselReferenceManifest(manifest: CarouselReferenceMan
       })(),
       source_url: entry.sourceUrl,
       position: entry.position,
+      ...(entry.deckAnchor ? { deck_anchor: true } : {}),
     })),
   }
 }

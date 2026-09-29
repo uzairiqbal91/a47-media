@@ -1,0 +1,705 @@
+/**
+ * ENG-889 — the painted carousel's LOOK and WORDS, wired into the renderer:
+ *  - the deck constants block rides on every raw prompt, byte-identical;
+ *  - the cover is painted first and, once its word check is back, handed to slides 2..n as their
+ *    DECK ANCHOR (and to its own repaint); the fan-out never passes eight paints, second paints
+ *    included, and no slide's budget is cut for the anchor;
+ *  - ENG-708's vision judge reads the painted words against the copy: a mismatch buys ONE repaint
+ *    told the correct lines, on the model that painted; "unavailable" is never a pass; a painted
+ *    placeholder is a mismatch; the brand's own text never is;
+ *  - a slide with no story picture whose STYLE reference shows one, painted with none, is flagged
+ *    `style_text_only_slide`; a photographic paint of a person with no REAL photo behind it (none,
+ *    or one we generated), `painted_person_without_source`.
+ */
+import sharp from 'sharp'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
+
+const mocks = vi.hoisted(() => ({
+  loadContext: vi.fn(),
+  generate: vi.fn(),
+  createVariant: vi.fn(),
+  completeVariant: vi.fn(),
+  composeFallback: vi.fn(),
+  recognize: vi.fn(),
+  probeAt: vi.fn(),
+  probe: vi.fn(),
+  figure: vi.fn(),
+  words: vi.fn(),
+  download: vi.fn(),
+}))
+
+vi.mock('@/lib/content/render-html-carousel', () => ({
+  loadHtmlCarouselContext: (...args: unknown[]) => mocks.loadContext(...args),
+  composeHtmlFallbackSlide: (...args: unknown[]) => mocks.composeFallback(...args),
+}))
+vi.mock('@/lib/ai/generate-graphic-image', () => ({
+  generateGraphicImage: (...args: unknown[]) => mocks.generate(...args),
+  GraphicModerationError: class GraphicModerationError extends Error {
+    constructor(public readonly model: string, message: string, public readonly fellBackFrom: unknown[] = []) {
+      super(message)
+      this.name = 'GraphicModerationError'
+    }
+  },
+  GraphicLadderExhaustedError: class GraphicLadderExhaustedError extends Error {
+    constructor(public readonly fellBackFrom: Array<{ model: string; error: string }>) {
+      super('every provider failed')
+      this.name = 'GraphicLadderExhaustedError'
+    }
+  },
+}))
+vi.mock('@/lib/content/carousel-render-variants', () => ({
+  createCarouselRenderVariant: (...args: unknown[]) => mocks.createVariant(...args),
+  completeCarouselRenderVariant: (...args: unknown[]) => mocks.completeVariant(...args),
+}))
+vi.mock('@/lib/content/eval/carousel-ocr-worker', () => ({
+  createLazyCarouselOcrSession: () => ({
+    worker: { recognize: (...args: unknown[]) => mocks.recognize(...args) },
+    warmUp: () => {},
+    terminate: async () => {},
+  }),
+}))
+vi.mock('@/lib/net/safe-fetch', async (original) => ({
+  ...(await original<typeof import('@/lib/net/safe-fetch')>()),
+  downloadImageAsBase64: (...args: unknown[]) => mocks.download(...args),
+}))
+vi.mock('@/lib/content/extract-carousel-media-layer', async (original) => ({
+  ...(await original<typeof import('@/lib/content/extract-carousel-media-layer')>()),
+  probeCarouselSlideMediaAt: (...args: unknown[]) => mocks.probeAt(...args),
+  probeCarouselSlideMedia: (...args: unknown[]) => mocks.probe(...args),
+}))
+vi.mock('@/lib/content/generated-figure-check', async (original) => ({
+  ...(await original<typeof import('@/lib/content/generated-figure-check')>()),
+  checkGeneratedFigure: (...args: unknown[]) => mocks.figure(...args),
+}))
+vi.mock('@/lib/content/graphic-word-check', async (original) => ({
+  ...(await original<typeof import('@/lib/content/graphic-word-check')>()),
+  checkGraphicWords: (...args: unknown[]) => mocks.words(...args),
+}))
+
+import { GraphicModerationError } from '@/lib/ai/generate-graphic-image'
+import { carouselAiSlidePlan, CAROUSEL_AI_PAINT_CONCURRENCY, carouselAiProviderWindowMs } from '@/lib/content/carousel-ai-models'
+import { CAROUSEL_PAINT_HEDGE_USAGE_TAG } from '@/lib/content/carousel-paint-hedge'
+import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
+import { CAROUSEL_COPY_REPAINT_USAGE_TAG, renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
+
+/** A slide-sized PNG, so the OCR boxes below are delivered-slide coordinates with no crop. */
+const SLIDE_PNG = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#223344' } }).png().toBuffer()
+const STYLE_URL = 'https://storage.example/style-set-1.png'
+const ANCHOR_URL = 'https://storage.example/CarouselVariants/run-l/variant-l/references/deck-anchor.png'
+
+interface PaintOptions {
+  prompt: (model: string) => string
+  model: string
+  fallbackModels: string[]
+  referenceImageUrls: string[]
+  referenceLabels: string[]
+  budgetMs: number
+  usageTag?: string
+  signal?: AbortSignal
+  onProviderCall?: (model: string) => void
+}
+const optionsOf = (call: unknown[]) => call[0] as PaintOptions
+const promptOf = (call: unknown[]) => optionsOf(call).prompt(optionsOf(call).model)
+const painted = (model = 'gpt-image-2') => ({ bytes: SLIDE_PNG, model, fellBackFrom: [], referenceTrace: [] })
+const firstPaints = () => mocks.generate.mock.calls.filter((call) => !optionsOf(call).usageTag)
+
+/** One OCR recognition reading these words, laid out in rows well inside the safe area. */
+function reads(text: string, confidence = 94) {
+  const words = text.split(/\s+/).filter(Boolean).map((word, index) => {
+    const x0 = 120 + (index % 6) * 140
+    const y0 = 260 + Math.floor(index / 6) * 60
+    return { text: word, confidence, bbox: { x0, y0, x1: x0 + 120, y1: y0 + 40 } }
+  })
+  return { data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text, bbox: { x0: 0, y0: 0, x1: 1080, y1: 1350 }, lines: [{ text, words }] }] }] } }
+}
+
+const HEADLINE = 'Payment merchants face new fees'
+const BODY = 'The central bank said the new rules take effect in March for every card network.'
+const CLEAN = { status: 'match', cutAtEdge: [] }
+const mismatch = (fields: { misspelled?: string[]; missing?: string[]; unexpectedText?: string[] }) => ({
+  status: 'mismatch', misspelled: [], missing: [], unexpectedText: [], cutAtEdge: [], ...fields,
+})
+
+function deck(slideCount: number, options: {
+  contentOnFirst?: boolean
+  generatedPictures?: boolean
+  brandName?: string
+  brandMarkUrl?: string
+  /** Copy the deck pass left on a slide, by index. */
+  overrides?: Record<number, Partial<CarouselRenderSlide>>
+} = {}) {
+  const slides = Array.from({ length: slideCount }, (_, index) => ({
+    position: index + 1,
+    kind: index === 0 ? 'cover' : 'body',
+    headline: index === 0 ? HEADLINE : `Headline ${index + 1}`,
+    body: index === 0 ? BODY : `Body copy for slide ${index + 1}.`,
+    ...(options.contentOnFirst && index === 0
+      ? { resolvedImageUrl: 'https://storage.example/story.jpg', asset: { assetType: 'real_photo', reasonCode: 'verified_source_relevant_image' } }
+      : options.generatedPictures
+        // A story picture WE generated: the painter's CONTENT reference, but no source behind it.
+        ? { resolvedImageUrl: `https://storage.example/generated-${index + 1}.png`, asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'illustration' } }
+        : { asset: { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' } }),
+    ...options.overrides?.[index],
+  } as unknown as CarouselRenderSlide))
+  mocks.loadContext.mockResolvedValue({
+    input: {
+      runId: 'run-l', contentOutputId: 'output-l', width: 1080, height: 1350,
+      theme: {
+        background: '#111111', surface: '#1a1a1a', foreground: '#ffffff', muted: '#888888', accent: '#ff5a1f',
+        colorProvenance: { background: 'selected_style', text: 'selected_style', accent: 'manual' },
+        headingFont: 'Fraunces', bodyFont: 'Inter', brandName: options.brandName ?? 'A47',
+        ...(options.brandMarkUrl ? { brandMarkUrl: options.brandMarkUrl } : {}),
+      },
+      styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+      slides,
+    } as unknown as CarouselRenderInput,
+    styleReferenceAssetIds: [],
+    adHocStyleReferenceUrls: [STYLE_URL],
+    subjectRequirements: [],
+    semanticAssignments: [],
+    imageMatch: { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] },
+  })
+}
+
+async function render(options: {
+  deckAnchor?: boolean
+  referenceMode?: 'raw' | 'structured'
+  deadlineAt?: number
+  imageModel?: 'auto' | 'gpt-image-2'
+  upload?: (path: string) => Promise<{ error: null }>
+} = {}) {
+  const storageApi = {
+    upload: options.upload ? vi.fn().mockImplementation(options.upload) : vi.fn().mockResolvedValue({ error: null }),
+    getPublicUrl: vi.fn().mockImplementation((path: string) => ({ data: { publicUrl: `https://storage.example/${path}` } })),
+    createSignedUrl: vi.fn(),
+  }
+  const serviceClient = { storage: { from: () => storageApi } } as unknown as SupabaseClient
+  await renderAiReferenceCarouselForRun({
+    runId: 'run-l', serviceClient, expectedWorkspaceId: 'workspace-l', referenceMode: options.referenceMode ?? 'raw',
+    ...(options.deckAnchor === undefined ? {} : { deckAnchor: options.deckAnchor }),
+    ...(options.deadlineAt === undefined ? {} : { deadlineAt: options.deadlineAt }),
+    ...(options.imageModel ? { imageModel: options.imageModel } : {}),
+  })
+  const completed = mocks.completeVariant.mock.calls.at(-1)![0] as {
+    qaSnapshot: { reasonCodes: string[]; safeSummary: string }
+    renderMetadata: Record<string, unknown> & { slides: Array<Record<string, unknown>> }
+  }
+  return { completed, slides: completed.renderMetadata.slides, storageApi }
+}
+
+/** A paint that takes `ms` and, like the real provider, is cancelled by its abort signal. */
+function paintTaking(options: PaintOptions, ms: number, model = 'gpt-image-2', honourAbort = true) {
+  return new Promise<ReturnType<typeof painted>>((resolve, reject) => {
+    const timer = setTimeout(() => resolve(painted(model)), ms)
+    if (honourAbort) {
+      options.signal?.addEventListener('abort', () => {
+        clearTimeout(timer)
+        reject(options.signal!.reason)
+      })
+    }
+  })
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  // The judge and the probes are mocked; the key only lets the renderer call them.
+  vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
+  mocks.createVariant.mockResolvedValue({ id: 'variant-l', status: 'rendering' })
+  mocks.completeVariant.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({
+    id: 'variant-l', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls,
+  }))
+  mocks.composeFallback.mockResolvedValue({ composite: SLIDE_PNG, background: SLIDE_PNG })
+  mocks.generate.mockImplementation(async () => painted())
+  mocks.recognize.mockResolvedValue({ data: { blocks: null } })
+  mocks.probeAt.mockResolvedValue({ status: 'unavailable', reason: 'not configured in this test' })
+  mocks.probe.mockResolvedValue({ status: 'unavailable', reason: 'not configured in this test' })
+  mocks.figure.mockResolvedValue({ status: 'clear', confidence: 0.9 })
+  mocks.words.mockResolvedValue(CLEAN)
+  mocks.download.mockResolvedValue(null)
+})
+
+afterEach(() => vi.unstubAllEnvs())
+
+describe('ENG-889 — deck constants and the deck anchor', () => {
+  it('paints the cover first, then hands it to slides 2..n as the DECK ANCHOR, with one constants block on every prompt', async () => {
+    deck(3)
+    const { completed, slides, storageApi } = await render()
+
+    const calls = mocks.generate.mock.calls
+    expect(calls).toHaveLength(3)
+    // The cover is painted alone, first, with no anchor.
+    expect(promptOf(calls[0])).toContain(HEADLINE)
+    expect(optionsOf(calls[0]).referenceImageUrls).not.toContain(ANCHOR_URL)
+    expect(promptOf(calls[0])).not.toContain('DECK ANCHOR')
+    // The unstamped cover is uploaded where slides 2..n can fetch it.
+    expect(storageApi.upload).toHaveBeenCalledWith('CarouselVariants/run-l/variant-l/references/deck-anchor.png', expect.any(Buffer), expect.anything())
+    for (const call of calls.slice(1)) {
+      const options = optionsOf(call)
+      const anchorAt = options.referenceImageUrls.indexOf(ANCHOR_URL)
+      expect(anchorAt).toBeGreaterThan(-1)
+      expect(options.referenceLabels[anchorAt]).toBe('style')
+      expect(promptOf(call)).toContain(`Reference ${anchorAt + 1}: STYLE — DECK ANCHOR`)
+      expect(promptOf(call)).toContain('Match its type, colours and layout rhythm only')
+    }
+    // The constants block is the same bytes on every slide; only the hand-set brand colour is exact.
+    const block = (prompt: string) => prompt.slice(prompt.indexOf('DECK CONSTANTS'), prompt.indexOf('Slide position:'))
+    const blocks = calls.map((call) => block(promptOf(call)))
+    expect(blocks[0]).toContain('- Brand colours, set by the brand — use them exactly: accent #ff5a1f.')
+    expect(blocks[0]).not.toContain('#111111')
+    expect(new Set(blocks).size).toBe(1)
+
+    expect(completed.renderMetadata.deck_anchor).toMatchObject({
+      enabled: true, used: true, cover_ready: true, anchored_slides: 2,
+      // The anchor is the cover's first paint, which passed its word check and is the cover that shipped.
+      source: { position: 1, paint: 'first', word_check: 'match' },
+    })
+    expect(completed.renderMetadata.deck_constants).toMatchObject({ version: 2, source: 'brand_theme' })
+    expect((slides[1].reference_manifest as { entries: Array<Record<string, unknown>> }).entries)
+      .toContainEqual(expect.objectContaining({ role: 'style', deck_anchor: true }))
+  })
+
+  it('slides 2..n wait for the cover\'s word check, then paint against it', async () => {
+    deck(3)
+    let releaseCoverCheck!: () => void
+    const coverCheck = new Promise<void>((resolve) => { releaseCoverCheck = resolve })
+    mocks.words.mockImplementationOnce(async () => {
+      await coverCheck
+      return CLEAN
+    })
+    const rendering = render()
+    await vi.waitFor(() => expect(mocks.words).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    // The cover's word check is still out: nothing else has been painted.
+    expect(mocks.generate).toHaveBeenCalledTimes(1)
+    releaseCoverCheck()
+    const { completed } = await rendering
+    expect(mocks.generate).toHaveBeenCalledTimes(3)
+    for (const call of mocks.generate.mock.calls.slice(1)) expect(optionsOf(call).referenceImageUrls).toContain(ANCHOR_URL)
+    expect(completed.renderMetadata.deck_anchor).toMatchObject({ used: true, anchored_slides: 2 })
+  })
+
+  it('slides 2..n start once the cover\'s anchor exists, not after the cover\'s own upload', async () => {
+    deck(3)
+    let releaseCoverUpload!: () => void
+    const coverUpload = new Promise<void>((resolve) => { releaseCoverUpload = resolve })
+    const rendering = render({
+      upload: async (path) => {
+        if (path.endsWith('/slide-1.png')) await coverUpload
+        return { error: null }
+      },
+    })
+    // The cover's slide upload is still out, and slides 2..n are already painted against its anchor.
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(3))
+    for (const call of mocks.generate.mock.calls.slice(1)) expect(optionsOf(call).referenceImageUrls).toContain(ANCHOR_URL)
+    releaseCoverUpload()
+    const { completed } = await rendering
+    expect(completed.renderMetadata.deck_anchor).toMatchObject({ used: true, cover_ready: true, anchored_slides: 2 })
+  })
+
+  it('round 3 — a cover that fails its word check is never an anchor: its repaint is painted from the slide\'s own references, and anchors the deck once IT passes', async () => {
+    deck(3)
+    mocks.words
+      .mockResolvedValueOnce(mismatch({ missing: [BODY] }))
+      .mockResolvedValue(CLEAN)
+    const { completed, slides, storageApi } = await render()
+
+    const calls = mocks.generate.mock.calls
+    // The cover, its repaint, then the two others.
+    expect(optionsOf(calls[1]).usageTag).toBe(CAROUSEL_COPY_REPAINT_USAGE_TAG)
+    expect(optionsOf(calls[1]).referenceImageUrls).not.toContain(ANCHOR_URL)
+    expect(promptOf(calls[1])).not.toContain('DECK ANCHOR')
+    // Slides 2..n started only after the repaint passed, against it: one anchor upload, the repaint.
+    for (const call of calls.slice(2)) expect(optionsOf(call).referenceImageUrls).toContain(ANCHOR_URL)
+    const anchorUploads = storageApi.upload.mock.calls.filter(([path]) => String(path).endsWith('references/deck-anchor.png'))
+    expect(anchorUploads).toHaveLength(1)
+    expect(completed.renderMetadata.deck_anchor).toMatchObject({
+      used: true, anchored_slides: 2, source: { position: 1, paint: 'repaint', word_check: 'match' },
+    })
+    expect(slides[0]).toMatchObject({ word_check: { repaint: { kept: 'repaint' } } })
+    expect((slides[0].reference_manifest as { entries: Array<Record<string, unknown>> }).entries)
+      .not.toContainEqual(expect.objectContaining({ deck_anchor: true }))
+  })
+
+  it.each([
+    ['its repaint fails the check too', [mismatch({ missing: [BODY] }), mismatch({ missing: [BODY] })], 'cover_failed_word_check'],
+    ['its check could not run', [{ status: 'unavailable', reason: 'timeout' }], 'cover_word_check_unavailable'],
+  ])('round 3 — a cover whose %s is no anchor: the deck paints with its constants alone', async (_label, verdicts, reason) => {
+    deck(3)
+    for (const verdict of verdicts) mocks.words.mockResolvedValueOnce(verdict)
+    mocks.words.mockResolvedValue(CLEAN)
+    const { completed, storageApi } = await render()
+    for (const call of mocks.generate.mock.calls) {
+      expect(optionsOf(call).referenceImageUrls).not.toContain(ANCHOR_URL)
+      expect(promptOf(call)).toContain('DECK CONSTANTS')
+    }
+    expect(storageApi.upload.mock.calls.some(([path]) => String(path).endsWith('references/deck-anchor.png'))).toBe(false)
+    expect(completed.renderMetadata.deck_anchor).toMatchObject({ enabled: true, used: false, anchored_slides: 0, reason })
+  })
+
+  it('round 3 — a refused cover lets slides 2..n start at once, not after its template rescue', async () => {
+    deck(3)
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      if (options.prompt(options.model).includes(HEADLINE)) throw new GraphicModerationError('gpt-image-2', 'refused')
+      return painted()
+    })
+    let finishRescue!: () => void
+    const rescue = new Promise<void>((resolve) => { finishRescue = resolve })
+    mocks.composeFallback.mockImplementation(async () => {
+      await rescue
+      return { composite: SLIDE_PNG, background: SLIDE_PNG }
+    })
+    const rendering = render()
+    // The cover's template rescue is still out; the other two are already painting.
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(3))
+    expect(mocks.composeFallback).toHaveBeenCalledTimes(1)
+    finishRescue()
+    const { completed } = await rendering
+    expect(completed.renderMetadata.deck_anchor).toMatchObject({ used: false, reason: 'cover_refused' })
+  })
+
+  it('round 3 — a cover that throws outside its own recovery never leaves an unhandled rejection', async () => {
+    // A cover whose copy cannot even be read (a number where text belongs) throws before it paints.
+    deck(3, { overrides: { 0: { secondaryBody: 42 as unknown as string } } })
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      const { completed } = await render()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(unhandled).not.toHaveBeenCalled()
+      expect(completed).toMatchObject({ status: 'failed' })
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
+  })
+  it.each([9, 10])('a %i-slide deck: never more than eight paints in flight, second paints included, and no slide\'s budget is cut', async (slideCount) => {
+    // Every slide carries a story picture, so every slide's second paint starts at once; the cover's
+    // second paint is slow and ignores its abort, and the cover's words need their repaint — the
+    // moment a fan-out that did not count the cover's second paint would run nine.
+    deck(slideCount, { generatedPictures: true })
+    mocks.words
+      .mockResolvedValueOnce(mismatch({ missing: [BODY] }))
+      .mockResolvedValue(CLEAN)
+    let inFlight = 0
+    let maxInFlight = 0
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      try {
+        options.onProviderCall?.(options.model)
+        const coverHedge = options.usageTag === CAROUSEL_PAINT_HEDGE_USAGE_TAG && options.prompt(options.model).includes(HEADLINE)
+        return await paintTaking(options, coverHedge ? 300 : 25, 'gpt-image-2', !coverHedge)
+      } finally {
+        inFlight -= 1
+      }
+    })
+    const deadlineAt = Date.now() + 400_000
+    const { completed } = await render({ deadlineAt })
+
+    expect(maxInFlight).toBeLessThanOrEqual(CAROUSEL_AI_PAINT_CONCURRENCY)
+    expect(maxInFlight).toBeGreaterThanOrEqual(CAROUSEL_AI_PAINT_CONCURRENCY - 1)
+    expect(firstPaints()).toHaveLength(slideCount)
+    // Every slide's first paint keeps the plan's whole per-slide budget: 120 s, two waves of 240 s.
+    const plan = carouselAiSlidePlan(slideCount, 'gpt-image-2', { windowMs: carouselAiProviderWindowMs({ deadlineAt }) })
+    expect(plan.budgetMs).toBe(120_000)
+    for (const call of firstPaints()) expect(optionsOf(call).budgetMs).toBe(plan.budgetMs)
+    expect(completed.renderMetadata.deck_anchor).toMatchObject({ used: true, anchored_slides: slideCount - 1 })
+    expect((completed.renderMetadata.slides as unknown[]).length).toBe(slideCount)
+  })
+
+  it('with no deadline, a deck whose later slides fill the provider window gets no anchor wait', async () => {
+    deck(9)
+    const { completed } = await render()
+    expect(completed.renderMetadata.deck_anchor).toEqual({ enabled: false, used: false, reason: 'no_time_to_wait' })
+    for (const call of mocks.generate.mock.calls) expect(optionsOf(call).referenceImageUrls).not.toContain(ANCHOR_URL)
+  })
+
+  it('switched off, every slide paints at once with no anchor — the constants still ride along', async () => {
+    deck(3)
+    const { completed } = await render({ deckAnchor: false })
+    for (const call of mocks.generate.mock.calls) {
+      expect(optionsOf(call).referenceImageUrls).not.toContain(ANCHOR_URL)
+      expect(promptOf(call)).not.toContain('DECK ANCHOR')
+      expect(promptOf(call)).toContain('DECK CONSTANTS')
+    }
+    expect(completed.renderMetadata.deck_anchor).toEqual({ enabled: false, used: false, reason: 'disabled' })
+  })
+
+  it('a cover the model refused (drawn by the template) is no anchor: the rest paint without one, and the record says why', async () => {
+    deck(3)
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      if (options.prompt(options.model).includes(HEADLINE)) throw new GraphicModerationError('gpt-image-2', 'refused')
+      return painted()
+    })
+    const { completed } = await render()
+    for (const call of mocks.generate.mock.calls.slice(1)) expect(optionsOf(call).referenceImageUrls).not.toContain(ANCHOR_URL)
+    expect(completed.renderMetadata.deck_anchor).toMatchObject({ enabled: true, used: false, cover_ready: true, reason: 'cover_refused' })
+  })
+})
+
+describe('ENG-889 — the vision judge reads the painted words; a mismatch buys one repaint', () => {
+  it('a garbled first paint is repainted, told the CORRECT lines, and the clean repaint is the slide', async () => {
+    deck(1)
+    mocks.words
+      .mockResolvedValueOnce(mismatch({ misspelled: ['paymab MERCMENTS face new fees'] }))
+      .mockResolvedValueOnce(CLEAN)
+    const { slides } = await render()
+
+    // The judge is told the brand's name and its handle.
+    expect(mocks.words.mock.calls[0][1]).toMatchObject({ expected: [HEADLINE, BODY], allowed: ['A47', '@a47'], wordless: false })
+    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    const repaint = optionsOf(mocks.generate.mock.calls[1])
+    expect(repaint.usageTag).toBe(CAROUSEL_COPY_REPAINT_USAGE_TAG)
+    expect(repaint.fallbackModels).toEqual([])
+    const prompt = promptOf(mocks.generate.mock.calls[1])
+    expect(prompt).toContain(`Paint these lines exactly as written, letter for letter, and complete: "${HEADLINE}"; "${BODY}".`)
+    expect(prompt).not.toContain('paymab')
+    expect(slides[0]).toMatchObject({
+      word_check: {
+        expected_lines: [HEADLINE, BODY],
+        attempts: [{ attempt: 'first', verdict: 'mismatch' }, { attempt: 'repaint', verdict: 'match' }],
+        repaint: { status: 'painted', kept: 'repaint', model: 'gpt-image-2' },
+      },
+    })
+    expect(slides[0].reason_codes).not.toContain('painted_text_mismatch')
+  })
+
+  it('the repaint is pinned to the model that painted the kept paint — a fallback rung, or the `auto` ladder\'s', async () => {
+    deck(1)
+    mocks.words.mockResolvedValueOnce(mismatch({ missing: [BODY] })).mockResolvedValue(CLEAN)
+    // The availability fallback painted the slide: the repaint goes to it, not back to GPT.
+    mocks.generate.mockResolvedValueOnce({ ...painted('nano-banana-pro'), fellBackFrom: [{ model: 'gpt-image-2', error: 'unavailable' }] })
+    await render()
+    expect(optionsOf(mocks.generate.mock.calls[1])).toMatchObject({ model: 'nano-banana-pro', fallbackModels: [], usageTag: CAROUSEL_COPY_REPAINT_USAGE_TAG })
+
+    mocks.generate.mockClear()
+    mocks.words.mockReset()
+    mocks.words.mockResolvedValueOnce(mismatch({ missing: [BODY] })).mockResolvedValue(CLEAN)
+    mocks.generate.mockResolvedValueOnce(painted('seedream'))
+    await render({ imageModel: 'auto' })
+    expect(optionsOf(mocks.generate.mock.calls[0]).model).toBe('auto')
+    // No ladder for the repaint: the rung that painted, alone.
+    expect(optionsOf(mocks.generate.mock.calls[1])).toMatchObject({ model: 'seedream', fallbackModels: [] })
+  })
+
+  it('a repaint that is still wrong ships flagged, by name, on the slide and the summary', async () => {
+    deck(1)
+    mocks.words.mockResolvedValue(mismatch({ misspelled: [HEADLINE] }))
+    const { slides, completed } = await render()
+
+    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    expect(slides[0].reason_codes).toContain('painted_text_mismatch')
+    expect(slides[0]).toMatchObject({ word_check: { repaint: { kept: 'first' } } })
+    expect(completed.qaSnapshot.reasonCodes).toContain('painted_text_mismatch')
+    expect(completed.qaSnapshot.safeSummary).toContain('The painted words on slide 1 do not match the copy')
+  })
+
+  it('keeps the paint with more of the copy present', async () => {
+    deck(1)
+    // First paint left the body out; the repaint has it, with one line misspelled: the repaint wins.
+    mocks.words
+      .mockResolvedValueOnce(mismatch({ missing: [BODY] }))
+      .mockResolvedValueOnce(mismatch({ misspelled: [HEADLINE] }))
+    expect((await render()).slides[0]).toMatchObject({ word_check: { repaint: { kept: 'repaint' } } })
+
+    mocks.generate.mockClear()
+    mocks.words.mockReset()
+    // The other way round: the repaint dropped both lines — the first paint stays.
+    mocks.words
+      .mockResolvedValueOnce(mismatch({ misspelled: [HEADLINE] }))
+      .mockResolvedValueOnce(mismatch({ missing: [HEADLINE, BODY] }))
+    expect((await render()).slides[0]).toMatchObject({ word_check: { repaint: { kept: 'first' } } })
+  })
+
+  it('ENG-890\'s copy is painted and judged as the deck pass left it: an opened story body, the operator\'s long lines, the second block', async () => {
+    // The deck pass opened a body the reference forbade (a painted story slide holds 15+ words) and
+    // kept the operator's own long lines whole; the second block carries a fact list.
+    const operatorBody = 'Stephanie wrote this line herself and it stays exactly as written, every word of it, because the operator asked for the copy to be kept as it is.'
+    deck(2, { overrides: { 1: { body: operatorBody, secondaryBody: 'Gold up 2%\nSilver flat' } } })
+    await render({ deckAnchor: false })
+
+    const storySlide = mocks.generate.mock.calls.map(promptOf).find((prompt) => prompt.includes('Headline 2'))!
+    expect(storySlide).toContain(`Body: ${operatorBody}`)
+    expect(storySlide).toContain('Secondary text (2 lines, each on its own line, in this order):\nGold up 2%\nSilver flat')
+    const judged = mocks.words.mock.calls.map((call) => (call[1] as { expected: string[] }).expected).find((lines) => lines.includes('Headline 2'))
+    expect(judged).toEqual(['Headline 2', operatorBody, 'Gold up 2%', 'Silver flat'])
+  })
+
+  it('a check that could not run is never a pass: word_check_unavailable, and no repaint on an unknown', async () => {
+    deck(1)
+    mocks.words.mockResolvedValue({ status: 'unavailable', reason: 'timeout' })
+    const { slides, completed } = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(1)
+    expect(slides[0].reason_codes).toContain('word_check_unavailable')
+    expect(completed.qaSnapshot.reasonCodes).toContain('word_check_unavailable')
+  })
+
+  it('a mismatch that names nothing is a pass with a note: no repaint, no painted_text_mismatch', async () => {
+    deck(1)
+    mocks.words.mockResolvedValue(mismatch({}))
+    const { slides } = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(1)
+    expect(slides[0].reason_codes).not.toContain('painted_text_mismatch')
+    expect(slides[0]).toMatchObject({ word_check: { attempts: [{ verdict: 'match', note: 'named_nothing' }] } })
+  })
+
+  it('"A47 Media" painting "A47" or "@a47media" is its own text: a pass, no repaint', async () => {
+    deck(1, { brandName: 'A47 Media' })
+    mocks.words.mockResolvedValue(mismatch({ unexpectedText: ['A47', '@a47media'] }))
+    const { slides } = await render()
+    expect(mocks.words.mock.calls[0][1]).toMatchObject({ allowed: ['A47 Media', '@a47media'] })
+    expect(mocks.generate).toHaveBeenCalledTimes(1)
+    expect(slides[0].reason_codes).not.toContain('painted_text_mismatch')
+    expect(slides[0].reason_codes).not.toContain('painted_unexpected_text')
+    expect(slides[0]).toMatchObject({ word_check: { attempts: [{ verdict: 'match', note: 'only_brand_text' }] } })
+
+    // Another masthead beside the brand's own is still stray text.
+    mocks.generate.mockClear()
+    mocks.words.mockReset()
+    mocks.words.mockResolvedValue(mismatch({ unexpectedText: ['A47', 'Paramount'] }))
+    const stray = await render()
+    expect(stray.slides[0]).toMatchObject({ word_check: { attempts: [{ verdict: 'mismatch', unexpected_text: ['Paramount'] }, { verdict: 'mismatch' }] } })
+    expect(stray.slides[0].reason_codes).toEqual(expect.arrayContaining(['painted_text_mismatch', 'painted_unexpected_text']))
+  })
+
+  it('a placeholder painted on a label ("HEADLINE") fails the paint even when the judge passed it', async () => {
+    deck(1)
+    mocks.recognize
+      .mockResolvedValueOnce(reads(`HEADLINE ${HEADLINE}`))
+      .mockResolvedValueOnce(reads(HEADLINE))
+    const { slides } = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    expect(promptOf(mocks.generate.mock.calls[1])).toContain('no logo, sign, placeholder word or stray lettering')
+    expect(slides[0]).toMatchObject({
+      word_check: { attempts: [{ verdict: 'mismatch', unexpected_text: ['headline'] }, { verdict: 'match' }], repaint: { kept: 'repaint' } },
+    })
+
+    mocks.generate.mockClear()
+    mocks.recognize.mockReset()
+    mocks.recognize.mockResolvedValue(reads(`HEADLINE ${HEADLINE}`))
+    const stuck = await render()
+    expect(stuck.slides[0].reason_codes).toEqual(expect.arrayContaining(['painted_text_mismatch', 'painted_unexpected_text']))
+  })
+
+  it('the workspace logo wordmark, read once from the logo file, is the brand text too', async () => {
+    deck(2, { brandMarkUrl: 'https://storage.example/logo.png' })
+    const logo = await sharp({ create: { width: 300, height: 300, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer()
+    mocks.download.mockResolvedValue({ base64: logo.toString('base64'), mimeType: 'image/png' })
+    // Each slide's own OCR reads nothing; the logo, read on a white and a black ground, says A47 NEWSROOM.
+    mocks.recognize.mockImplementation(async (image: Buffer) => {
+      const { width } = await sharp(image).metadata()
+      return width === 1024 ? reads('A47 NEWSROOM') : { data: { blocks: null } }
+    })
+    mocks.words.mockResolvedValue(mismatch({ unexpectedText: ['NEWSROOM'] }))
+    const { slides } = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    for (const slide of slides) {
+      expect(slide.reason_codes).not.toContain('painted_unexpected_text')
+      expect(slide).toMatchObject({ word_check: { attempts: [{ verdict: 'match', note: 'only_brand_text' }] } })
+    }
+    // Read once for the render, not once per slide.
+    const logoReads = await Promise.all(mocks.recognize.mock.calls.map(async ([image]) => (await sharp(image as Buffer).metadata()).width === 1024))
+    expect(logoReads.filter(Boolean)).toHaveLength(2)
+  })
+
+  it.each(['Headline Media', 'The Label'])('the brand "%s" painting its own name is not a placeholder', async (brandName) => {
+    deck(1, { brandName })
+    mocks.recognize.mockResolvedValue(reads(`${brandName.toUpperCase()} ${HEADLINE}`))
+    const { slides } = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(1)
+    expect(slides[0].reason_codes).not.toContain('painted_unexpected_text')
+    expect(slides[0]).toMatchObject({ word_check: { attempts: [{ verdict: 'match' }] } })
+  })
+
+  it('the repaint carries its corrections in structured mode too', async () => {
+    deck(1)
+    mocks.words
+      .mockResolvedValueOnce(mismatch({ missing: [BODY] }))
+      .mockResolvedValueOnce(CLEAN)
+    await render({ referenceMode: 'structured' })
+    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    const prompt = promptOf(mocks.generate.mock.calls[1])
+    expect(prompt).toContain('STRUCTURED GUIDANCE')
+    expect(prompt).toContain(`Paint these lines exactly as written, letter for letter, and complete: "${BODY}".`)
+  })
+
+  it('the review steps come out of the slide\'s own budget: too little left, and the repaint is skipped', async () => {
+    deck(1)
+    mocks.words.mockResolvedValue(mismatch({ missing: [BODY] }))
+    // 90 s to the deadline: 30 s above the route's headroom, the whole slide's budget.
+    const { slides } = await render({ deadlineAt: Date.now() + 90_000 })
+    expect(optionsOf(mocks.generate.mock.calls[0]).budgetMs).toBeLessThanOrEqual(30_000)
+    expect((mocks.words.mock.calls[0][1] as { timeoutMs: number }).timeoutMs).toBeLessThanOrEqual(30_000)
+    expect(mocks.generate).toHaveBeenCalledTimes(1)
+    expect(slides[0]).toMatchObject({ word_check: { repaint: { status: 'skipped', reason: 'no_time_left' } } })
+  })
+})
+
+describe('ENG-889 — the picture checks on a painted slide', () => {
+  const photo = { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.6 }
+
+  it('flags a slide painted text-only where its STYLE reference carries a photograph', async () => {
+    deck(1)
+    mocks.probeAt.mockResolvedValue(photo)
+    mocks.probe.mockResolvedValue({ status: 'none' })
+    const { slides, completed } = await render()
+
+    expect(mocks.probeAt).toHaveBeenCalledWith(STYLE_URL, expect.anything())
+    expect(slides[0].reason_codes).toContain('style_text_only_slide')
+    expect(slides[0]).toMatchObject({ style_media: { reference: { status: 'found' }, output: { status: 'none' } } })
+    expect(completed.qaSnapshot.reasonCodes).toContain('style_text_only_slide')
+    expect(completed.qaSnapshot.safeSummary).toContain('Slide 1 came out text-only where the style set shows a picture.')
+  })
+
+  it('an icon card or chart where STYLE shows a photograph is text-only too', async () => {
+    deck(1)
+    mocks.probeAt.mockResolvedValue(photo)
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'chart', confidence: 0.9, area: 0.4 })
+    const { slides } = await render()
+    expect(slides[0].reason_codes).toContain('style_text_only_slide')
+  })
+
+  it('a paint that kept a picture is not flagged; a photograph of a person with no real photo behind it is, by name in the summary', async () => {
+    deck(1)
+    mocks.probeAt.mockResolvedValue(photo)
+    mocks.probe.mockResolvedValue(photo)
+    mocks.figure.mockResolvedValue({ status: 'figure', what: 'man in a suit holding a card', confidence: 0.9 })
+    const { slides, completed } = await render()
+    expect(slides[0].reason_codes).not.toContain('style_text_only_slide')
+    expect(slides[0].reason_codes).toContain('painted_person_without_source')
+    expect(completed.qaSnapshot.safeSummary).toContain('Slide 1 was painted as a photo of a person with no real photo behind it')
+  })
+
+  it('a slide painted with a story picture WE generated is checked for a photo-like person too', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.probe.mockResolvedValue(photo)
+    mocks.figure.mockResolvedValue({ status: 'figure', what: 'a man at a lectern', confidence: 0.9 })
+    const { slides } = await render()
+    // Its own picture is the reference: no STYLE probe, and never text-only.
+    expect(mocks.probeAt).not.toHaveBeenCalled()
+    expect(slides[0].reason_codes).toContain('painted_person_without_source')
+    expect(slides[0].reason_codes).not.toContain('style_text_only_slide')
+    expect(slides[0]).toMatchObject({ style_media: { story_picture: 'generated', output: { status: 'found' }, figure: { status: 'figure' } } })
+  })
+
+  it('never flags on a probe that could not run, or when the STYLE reference has no picture', async () => {
+    deck(1)
+    mocks.probeAt.mockResolvedValue(photo)
+    mocks.probe.mockResolvedValue({ status: 'unavailable', reason: 'timeout' })
+    expect((await render()).slides[0].reason_codes).not.toContain('style_text_only_slide')
+
+    mocks.probe.mockClear()
+    mocks.probeAt.mockResolvedValue({ status: 'none' })
+    const { slides } = await render()
+    expect(mocks.probe).not.toHaveBeenCalled()
+    expect(slides[0].reason_codes).not.toContain('style_text_only_slide')
+  })
+
+  it('a slide painted with a REAL, sourced photo is not probed at all', async () => {
+    deck(1, { contentOnFirst: true })
+    await render()
+    expect(mocks.probeAt).not.toHaveBeenCalled()
+    expect(mocks.probe).not.toHaveBeenCalled()
+  })
+})

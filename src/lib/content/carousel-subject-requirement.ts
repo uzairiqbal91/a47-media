@@ -26,11 +26,34 @@ export type CarouselSubjectKind =
   | 'specific_event'
   | 'generic'
 
+/** ENG-889 — what a capitalised phrase names, as the deck's entity classifier read it. */
+export type CarouselEntityKind = 'person' | 'place' | 'organization' | 'other' | 'unsure'
+/** Phrase (filed by {@link carouselEntityKey}) → kind. */
+export type CarouselEntityKinds = Record<string, CarouselEntityKind>
+
 export interface CarouselSubjectRequirement {
   position: number
   kind: CarouselSubjectKind
   /** Names this slide's copy puts on the photo. A depicted person must be one of these. */
   protectedEntities: string[]
+  /**
+   * ENG-889 — the protected entities CONFIRMED as people: the deck's entity classifier said
+   * `person`, or (when it could not run) positive evidence did — a title, a role word beside the
+   * name, a known given name. This is what the painter's FIGURE BAN keys on: a figure there would be
+   * read as the person, and a ban on a place or a firm empties the slide for nothing.
+   */
+  personEntities?: string[]
+  /**
+   * ENG-889 — the protected entities whose FACE a photo must verify: `person` or `unsure` to the
+   * classifier, or (when it could not run) any 2–4-word capitalised name that is not a known place,
+   * organisation or page chrome. The photo gate and name redaction read this; `kind` is
+   * `named_person` exactly when it is non-empty. Wider than {@link personEntities} on purpose: the
+   * wrong face on a slide is the costlier mistake. Optional so a requirement built before it existed
+   * still reads — the gate then uses {@link personLikeNames} over `protectedEntities`.
+   */
+  identityEntities?: string[]
+  /** ENG-889 — the deck's entity classification, shared by every slide, for names read off a photo. */
+  entityKinds?: CarouselEntityKinds
   /**
    * Every corroborated name in the whole story. A person the photo depicts who matches none of
    * these is UNRELATED to the story; one who matches a story name but not this slide's named
@@ -95,7 +118,133 @@ const ORGANIZATION_MARKERS = [
   // "Hong Kong", "Kuala Lumpur"). A chyron of the place must not confirm the face in front of it.
   'house', 'kong', 'lumpur', 'york', 'angeles', 'francisco', 'diego',
   'pentagon', 'kremlin', 'esplanade', 'promenade', 'waterfront',
+  // ENG-889 — prod protected these as PEOPLE on 98% of carousels: "UAE Cabinet", "Jumeirah Golf
+  // Estates", "Abu Dhabi", "Saudi Arabia", "MENA Fintech Funding". Institutions, streets and the
+  // region's places the newsroom writes about every day.
+  'cabinet', 'treasury', 'estate', 'estates', 'golf', 'road', 'street', 'avenue', 'highway',
+  'rail', 'railway', 'metro', 'mall', 'park', 'marina', 'creek', 'corniche', 'souk', 'village',
+  'town', 'region', 'zone', 'bay', 'gulf', 'sea', 'desert', 'oasis', 'markets', 'exchange',
+  'uae', 'ksa', 'gcc', 'mena', 'usa', 'saudi', 'dhabi', 'dubai', 'sharjah', 'ajman', 'fujairah', 'khaimah',
+  'quwain', 'arabia', 'qatar', 'doha', 'bahrain', 'manama', 'kuwait', 'oman', 'muscat', 'riyadh',
+  'jeddah', 'makkah', 'mecca', 'madinah', 'medina', 'cairo', 'beirut', 'jumeirah', 'jebel', 'deira',
+  'malaysia', 'singapore', 'indonesia', 'jakarta', 'pakistan', 'karachi', 'lahore', 'mumbai', 'delhi',
+  'london', 'africa', 'europe', 'asia', 'lanka', 'assembly', 'league', 'electric', 'pacific', 'atlantic',
 ]
+
+/**
+ * ENG-889 — the markers above that are also people's names or parts of them: "Park Geun-hye",
+ * "Marina Hyde", "Asia Argento", "London Breed", "Jack London", "Emily Post", "Margaret Court",
+ * "Michael Bay". In the INCLUSIVE reading ({@link looksLikePerson}) one of these alone never makes a
+ * phrase a place, wherever it sits: only a clear place pattern does ({@link isPlaceShaped}). The wrong
+ * face is the costlier mistake. Every other marker is a place anywhere.
+ */
+const NAME_LIKE_MARKERS = new Set([
+  'park', 'marina', 'asia', 'london', 'bay', 'post', 'court', 'york', 'francisco', 'diego',
+])
+
+/**
+ * ENG-889 — words that make a name-like marker beside them a place: "Central Park", "Business Bay",
+ * "Supreme Court", "New York", "San Diego", "Southeast Asia", "Greater London".
+ */
+const PLACE_PATTERN_WORDS = new Set([
+  'central', 'north', 'south', 'east', 'west', 'northern', 'southern', 'eastern', 'western',
+  'northeast', 'northwest', 'southeast', 'southwest', 'middle', 'business', 'downtown', 'old', 'new',
+  'upper', 'lower', 'grand', 'royal', 'national', 'international', 'federal', 'supreme', 'high',
+  'criminal', 'magistrates', 'greater', 'san', 'santa',
+])
+
+/**
+ * ENG-889 — words that make the name beside them a PERSON: an honorific or a role. "CEO Jensen
+ * Huang", "captain Temba Bavuma", "Hisham Farouk, CEO of Grant Thornton". The honorifics above are
+ * all roles too; these add the jobs a news story names people by. Read only NEXT TO a name (see
+ * `hasRoleContext`), never as a phrase of their own.
+ */
+const PERSON_ROLE_WORDS = Array.from(new Set([
+  ...HONORIFICS,
+  'founder', 'co-founder', 'cofounder', 'chair', 'chairperson', 'director', 'managing director',
+  'chief executive', 'officer', 'partner', 'managing partner', 'spokesperson', 'spokesman',
+  'spokeswoman', 'adviser', 'advisor', 'commissioner', 'envoy', 'emir', 'crown prince', 'sultan',
+  'highness', 'skipper', 'coach', 'head coach', 'manager', 'striker', 'batter', 'batsman', 'bowler',
+  'player', 'actor', 'actress', 'singer', 'author', 'economist', 'analyst', 'teacher', 'principal',
+  'lawmaker', 'mp',
+]))
+
+/**
+ * The titles that split a capitalised run ("Transport Minister Anthony Loke" → "Anthony Loke") and,
+ * leading a phrase, make it a person ("Minister Loke"). Narrower than {@link PERSON_ROLE_WORDS}: a
+ * run that merely STARTS with "Player" or "Director" is as often a heading as a person.
+ */
+const RUN_TITLE_TOKENS = new Set([
+  ...HONORIFICS.filter((honorific) => !honorific.includes(' ')),
+  'founder', 'cofounder', 'co-founder', 'skipper', 'coach', 'spokesperson', 'spokesman',
+  'spokeswoman', 'emir', 'sultan', 'envoy', 'commissioner', 'director',
+])
+
+/**
+ * ENG-889 — given names common in the stories this newsroom writes (GCC, South and South-East Asia,
+ * Africa, the English-speaking world). A phrase that STARTS with one is a person. Deliberately no
+ * name that is also an institution or a place word ("Grant" of Grant Thornton, "Abu" of Abu Dhabi,
+ * "Jordan", "Paris", "Tiger"): a false person here bans every figure on the slide.
+ */
+const GIVEN_NAMES = new Set([
+  // Arabic
+  'mohammed', 'mohamed', 'muhammad', 'mohammad', 'mohamad', 'ahmed', 'ahmad', 'ali', 'omar', 'umar',
+  'khalid', 'khaled', 'hamdan', 'hamad', 'saif', 'abdullah', 'abdulla', 'abdulaziz', 'abdulrahman',
+  'abdul', 'rashid', 'rashed', 'saeed', 'hisham', 'hesham', 'youssef', 'yousef', 'yousuf', 'yusuf',
+  'ibrahim', 'ismail', 'hassan', 'hussein', 'hussain', 'faisal', 'fahad', 'nasser', 'nasir', 'majid',
+  'mansour', 'mansoor', 'tariq', 'tarek', 'walid', 'waleed', 'ziad', 'salem', 'saleh', 'mahmoud',
+  'mustafa', 'mostafa', 'karim', 'kareem', 'adel', 'amr', 'osama', 'jamal', 'fatima', 'fatma',
+  'aisha', 'mariam', 'maryam', 'noura', 'hessa', 'hind', 'latifa', 'amal', 'reem', 'layla', 'leila',
+  'huda', 'salma', 'mona', 'dina', 'rania', 'lubna', 'shamma', 'nadia', 'yasmin',
+  // South Asian
+  'narendra', 'rahul', 'amit', 'sanjay', 'imran', 'shehbaz', 'nawaz', 'asif', 'bilal', 'babar',
+  'virat', 'rohit', 'shubman', 'saqib', 'asad', 'haris', 'usman', 'hamza', 'ayesha', 'priya',
+  'sachin', 'mukesh', 'gautam', 'ratan', 'arvind', 'rajesh', 'suresh', 'ravi', 'anil', 'sunil',
+  'shaheen',
+  // Turkish
+  'recep', 'mehmet', 'ahmet',
+  // Malay, Indonesian and Chinese names written given-name first
+  'anwar', 'najib', 'mahathir', 'rafizi', 'fahmi', 'zahid', 'muhyiddin', 'nurul', 'siti', 'aziz',
+  'azmin', 'amirudin', 'joko', 'prabowo', 'xi',
+  // African
+  'temba', 'kagiso', 'aiden', 'quinton', 'keshav', 'cyril', 'nelson', 'julius', 'kwame', 'chinedu',
+  // English and European
+  'john', 'james', 'david', 'michael', 'robert', 'william', 'richard', 'joseph', 'thomas', 'charles',
+  'daniel', 'matthew', 'andrew', 'joshua', 'kevin', 'brian', 'george', 'edward', 'peter', 'simon',
+  'ben', 'benjamin', 'sam', 'samuel', 'tom', 'jack', 'harry', 'oliver', 'joe', 'jane', 'mary',
+  'elizabeth', 'sarah', 'sara', 'emma', 'anna', 'anne', 'lisa', 'laura', 'kate', 'catherine',
+  'jennifer', 'susan', 'rachel', 'rebecca', 'emily', 'jessica', 'sophie', 'charlotte', 'alice',
+  'helen', 'claire', 'anthony', 'steve', 'steven', 'stephen', 'stephanie', 'chris', 'christopher',
+  'nick', 'nicholas', 'alex', 'alexander', 'martin', 'paul', 'mark', 'elon', 'jeff', 'bill', 'tim',
+  'jensen', 'satya', 'sundar', 'dario', 'demis', 'donald', 'kamala', 'keir', 'rishi', 'boris',
+  'emmanuel', 'olaf', 'vladimir', 'jerome', 'christine', 'ursula', 'jamie', 'larry', 'sergey',
+  'warren', 'lionel', 'cristiano', 'kylian', 'erling', 'rory', 'serena', 'novak', 'rafael', 'roger',
+  'lewis', 'joel', 'jos', 'jofra', 'zak', 'ollie', 'marnus', 'pat', 'jacinda', 'taylor',
+])
+
+/**
+ * ENG-889 — share buttons, navigation and page chrome that a scraped source excerpt carries as
+ * capitalised words. Prod protected "WhatsApp Share", "Google Copy Link Share" and "Prayer Times" as
+ * people because the capital-run cutter read them as names. Removed before any phrase is cut.
+ */
+const BOILERPLATE_PHRASES = /\b(?:prayer times|copy link|read (?:more|next)|sign (?:in|up)|log (?:in|out)|most (?:read|popular)|follow us|skip to (?:main )?content|privacy policy|cookie policy|terms (?:of use|and conditions)|google news|download (?:the|our) app|share (?:this|on)(?: (?:article|story|page))?)\b/gi
+const BOILERPLATE_TOKENS = new Set([
+  'whatsapp', 'facebook', 'twitter', 'linkedin', 'telegram', 'pinterest', 'reddit', 'instagram',
+  'youtube', 'tiktok', 'email', 'print', 'share', 'shares', 'subscribe', 'newsletter',
+  'advertisement', 'menu', 'login',
+])
+
+/** Page chrome out, sentence breaks in its place, so a nav label can never join a real name's run. */
+export function stripPageBoilerplate(value: string): string {
+  return value
+    .replace(BOILERPLATE_PHRASES, '.')
+    .split(/(\s+)/)
+    .map((word) => {
+      const bare = word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+      return /^\p{Lu}/u.test(bare) && BOILERPLATE_TOKENS.has(normalizeText(bare)) ? '.' : word
+    })
+    .join('')
+}
 
 /** Nouns that name an occurrence rather than a topic. A photo of the topic is not a photo of these. */
 const EVENT_NOUNS = [
@@ -156,54 +305,276 @@ export function isTitleCaseCopy(value: string): boolean {
   return content.every((word) => /^\p{Lu}/u.test(word))
 }
 
+/** One cut phrase; `titled` when a title sat inside its run ("Transport Minister Anthony Loke"). */
+interface CutPhrase {
+  phrase: string
+  titled: boolean
+}
+
+function bareWord(word: string): string {
+  return word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+}
+
+function markerToken(word: string): string {
+  return normalizeText(word).replace(/[^a-z]/g, '')
+}
+
+function isMarkerWord(word: string): boolean {
+  return ORGANIZATION_MARKERS.includes(markerToken(word))
+}
+
+/**
+ * ENG-889 — the inclusive reading's place test: a place or institution marker anywhere; a name-like
+ * one ({@link NAME_LIKE_MARKERS}) only in a clear place pattern — beside a place-pattern word
+ * ("Central Park", "Supreme Court"), beside another name-like marker ("Marina Bay"), or ending a
+ * name it was named after ("King Salman Park": a title before it, or three words or more).
+ * "Margaret Court", "Emily Post" and "Jack London" stay might-be-people.
+ */
+function isPlaceShaped(words: string[], titled = false): boolean {
+  const tokens = words.map(markerToken)
+  if (tokens.some((token) => ORGANIZATION_MARKERS.includes(token) && !NAME_LIKE_MARKERS.has(token))) return true
+  const nameLike = tokens.filter((token) => NAME_LIKE_MARKERS.has(token))
+  if (nameLike.length === 0) return false
+  if (nameLike.length > 1 || tokens.some((token) => PLACE_PATTERN_WORDS.has(token))) return true
+  return NAME_LIKE_MARKERS.has(tokens[tokens.length - 1]) && (titled || tokens.length >= 3 || HONORIFIC_TOKENS.has(tokens[0]))
+}
+
+function isTitleWord(word: string): boolean {
+  return RUN_TITLE_TOKENS.has(normalizeText(word).replace(/[^a-z-]/g, ''))
+}
+
+/** Filed under this key in {@link CarouselEntityKinds}. */
+export function carouselEntityKey(phrase: string): string {
+  return normalizeText(phrase).replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * ENG-889 — a run split at its last title: "Transport Minister Anthony Loke" is the portfolio and
+ * the person; "Grant Thornton CEO Hisham Farouk" is the firm and the person. The name after the
+ * title carries the title as its evidence; a lone surname keeps its title ("Minister Loke").
+ */
+function splitRunAtTitle(run: string[]): CutPhrase[] {
+  let titleAt = -1
+  run.forEach((word, index) => {
+    if (isTitleWord(word)) titleAt = index
+  })
+  if (titleAt < 0) return [{ phrase: run.join(' '), titled: false }]
+  const head = run.slice(0, titleAt)
+  const tail = run.slice(titleAt + 1)
+  // "Datuk Seri Anwar Ibrahim": the second half of a two-word honorific is not part of the name.
+  while (tail.length > 1 && ['seri', 'sri'].includes(normalizeText(tail[0]))) tail.shift()
+  const cut: CutPhrase[] = []
+  if (head.length >= 2 || (head.length === 1 && isMarkerWord(head[0]))) {
+    cut.push({ phrase: head.join(' '), titled: false })
+  }
+  if (tail.length >= 2) cut.push({ phrase: tail.join(' '), titled: true })
+  else if (tail.length === 1) cut.push({ phrase: run.slice(titleAt).join(' '), titled: true })
+  return cut
+}
+
 /**
  * Capitalized multi-word phrases, plus single capitalized words carrying an organization marker.
  * A single bare capitalized word is skipped: at the head of a headline it is far more often an
  * ordinary sentence start than a name, and a false protected entity gates a slide on nothing.
+ *
+ * ENG-889 — a comma, colon, bracket or possessive ends a run ("Hisham Farouk, CEO of …" is a name
+ * and a role, not the three-word name "Hisham Farouk CEO"), and a title inside a run splits it. A run
+ * that follows "<title> of" is the office's place and then the holder: "Prime Minister of Malaysia
+ * Anwar Ibrahim" is Malaysia, and Anwar Ibrahim with the title as evidence.
  */
-function properNounPhrases(value: string): string[] {
-  const phrases: string[] = []
+function cutProperNounPhrases(value: string): CutPhrase[] {
+  const phrases: CutPhrase[] = []
   for (const sentence of value.split(/[.!?\n]+/)) {
     const words = sentence.split(/\s+/).filter(Boolean)
     let run: string[] = []
+    let runFollowsTitleOf = false
+    let lastRunEndedWithTitle = false
+    let titleOfPending = false
     const flush = () => {
-      if (run.length >= 2) phrases.push(run.join(' '))
-      else if (run.length === 1 && ORGANIZATION_MARKERS.includes(normalizeText(run[0]).replace(/[^a-z]/g, ''))) {
-        phrases.push(run[0])
+      if (run.length > 0) {
+        const placeWords = runFollowsTitleOf ? run.findIndex((word) => !isMarkerWord(word)) : 0
+        if (placeWords > 0) {
+          phrases.push({ phrase: run.slice(0, placeWords).join(' '), titled: false })
+          const holder = run.slice(placeWords)
+          // The holder of "<title> of <place>" is titled; when a title of its own sits inside it
+          // ("… of Malaysia Khazanah Nasional Chairman Amirul Feisal"), only the name after THAT
+          // title is — the head before it keeps `titled: false`.
+          phrases.push(...(holder.some(isTitleWord)
+            ? splitRunAtTitle(holder)
+            : [{ phrase: holder.join(' '), titled: true }]))
+        } else if (run.length >= 2) {
+          phrases.push(...splitRunAtTitle(run))
+        } else if (isMarkerWord(run[0])) {
+          phrases.push({ phrase: run[0], titled: false })
+        }
+        lastRunEndedWithTitle = isTitleWord(run[run.length - 1])
       }
       run = []
+      runFollowsTitleOf = false
     }
     for (const word of words) {
-      const bare = word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+      const possessive = /['’]s$/iu.test(bareWord(word))
+      const bare = bareWord(word).replace(/['’]s$/iu, '')
       const isCapitalized = /^\p{Lu}/u.test(bare) && bare.length > 1
-      if (isCapitalized && !STOP_CAPITALS.has(normalizeText(bare))) run.push(bare)
-      else flush()
+      if (isCapitalized && !STOP_CAPITALS.has(normalizeText(bare))) {
+        if (run.length === 0) runFollowsTitleOf = titleOfPending
+        titleOfPending = false
+        run.push(bare)
+      } else {
+        const hadRun = run.length > 0
+        flush()
+        titleOfPending = normalizeText(bare) === 'of' && (hadRun ? lastRunEndedWithTitle : false)
+      }
+      if (possessive || /[,;:()"“”]$/u.test(word)) flush()
     }
     flush()
   }
   return phrases
 }
 
-/** Title-case copy contributes no entities; sentence-case copy uses the capital-run cutter. */
-function subjectPhrases(value: string): string[] {
-  if (!value || isTitleCaseCopy(value)) return []
-  return properNounPhrases(value)
+function properNounPhrases(value: string): string[] {
+  return cutProperNounPhrases(value).map((cut) => cut.phrase)
 }
 
-function looksLikePerson(phrase: string): boolean {
-  const normalized = normalizeText(phrase)
-  if (HONORIFICS.some((honorific) => normalized.startsWith(`${honorific} `))) return true
-  const words = normalized.split(/\s+/).filter(Boolean)
+/** Title-case copy contributes no entities; sentence-case copy uses the capital-run cutter. */
+function subjectPhrases(value: string): CutPhrase[] {
+  if (!value || isTitleCaseCopy(value)) return []
+  return cutProperNounPhrases(value)
+}
+
+function phraseWords(phrase: string): string[] {
+  return normalizeText(phrase).split(/\s+/).filter(Boolean)
+}
+
+/**
+ * ENG-889 — a title is evidence of a person, read BEFORE any place word: "Emir of Qatar Sheikh
+ * Tamim", "Prime Minister of Malaysia Anwar Ibrahim". The one exception is a name that ENDS in a
+ * place or institution word — "Sheikh Zayed Road", "King Salman Park", "Queen Elizabeth Hospital" —
+ * which is a thing named after a person, never the person.
+ */
+function hasTitleEvidence(phrase: string, titled = false): boolean {
+  const words = phraseWords(phrase)
+  if (words.length === 0 || isMarkerWord(words[words.length - 1])) return false
+  if (titled) return true
+  const normalized = words.join(' ')
+  return HONORIFICS.some((honorific) => normalized.startsWith(`${honorific} `))
+}
+
+/**
+ * Could this name be a person's? The INCLUSIVE reading: a title, or 2–4 words that are not
+ * place-shaped ({@link isPlaceShaped}) and carry no page-chrome word. What the photo gate uses when
+ * the classifier has no answer — the wrong face is the costlier mistake, so "Recep Tayyip Erdogan"
+ * and "Park Geun-hye" count without being on any list.
+ */
+function looksLikePerson(phrase: string, titled = false): boolean {
+  if (hasTitleEvidence(phrase, titled)) return true
+  const words = phraseWords(phrase)
   if (words.length < 2 || words.length > 4) return false
-  return !words.some((word) => ORGANIZATION_MARKERS.includes(word.replace(/[^a-z]/g, '')))
+  if (words.some((word) => BOILERPLATE_TOKENS.has(word.replace(/[^a-z]/g, '')))) return false
+  return !isPlaceShaped(words, titled)
+}
+
+/**
+ * The kind the deck's classifier gave this name: filed under the name itself, or under a phrase the
+ * name reads as ("Erdogan" off a chyron is the classified "Recep Tayyip Erdogan"). Undefined when
+ * the classifier did not run or never saw it.
+ */
+function classifiedKind(phrase: string, kinds: CarouselEntityKinds | undefined): CarouselEntityKind | undefined {
+  if (!kinds) return undefined
+  // An exact key wins.
+  const direct = kinds[carouselEntityKey(phrase)]
+  if (direct) return direct
+  const aligned = Object.keys(kinds).filter((classified) => entityNamesAlign(classified, [phrase]))
+  if (aligned.length === 0) return undefined
+  if (aligned.some((classified) => kinds[classified] === 'person')) return 'person'
+  // A shorter name inside a LONGER classified name of another kind is not that thing: "Sheikh
+  // Mohammed" off a chyron is not the "Mohammed Bin Rashid Space Centre". Unsure, so its face is
+  // still verified; never inherited as an organisation or a place.
+  const own = nameTokens(phrase).length
+  if (aligned.some((classified) => nameTokens(classified).length > own)) return 'unsure'
+  return kinds[aligned[0]]
+}
+
+/**
+ * ENG-889 — a name whose FACE must be verified before a photo runs: `person`/`unsure` to the
+ * classifier, or — only when it has no answer — the inclusive reading, titles included. When the
+ * classifier answered, its label wins: "Captain Marvel", "King Price" and "Queen Mary 2" carry a
+ * title and name no one.
+ */
+function isIdentityName(phrase: string, kinds: CarouselEntityKinds | undefined, titled = false): boolean {
+  const kind = classifiedKind(phrase, kinds)
+  if (kind) return kind === 'person' || kind === 'unsure'
+  return looksLikePerson(phrase, titled)
+}
+
+/**
+ * ENG-889 — the names in a list that a face must match: slide names, story names, and the names a
+ * vision model read off a photo all go through the same reading ({@link isIdentityName}).
+ */
+export function identityNames(names: string[], kinds?: CarouselEntityKinds): string[] {
+  return names.filter((name) => isIdentityName(name, kinds) && nameTokens(name).length > 0)
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+const ROLE_PATTERN = [...PERSON_ROLE_WORDS]
+  .sort((a, b) => b.length - a.length)
+  .map(escapeRegex)
+  .join('|')
+/**
+ * Words that may sit between a name's comma and its role: ", the country's prime minister". Never a
+ * possessive: "Crystal Palace, whose manager Oliver Glasner" gives the role to someone else.
+ */
+const ROLE_GAP_WORD = "(?!(?:where|which|who|whom|whose|when|while|and|but|as|after|before|said|says|told|in|on|at|to|for|with|its|their|his|her)\\b)[a-z'’.-]+"
+
+/**
+ * ENG-889 — the story names this phrase with a role right beside it: "captain Temba Bavuma",
+ * "CEO Jensen Huang", "Hisham Farouk, CEO of Grant Thornton", "Ben Stokes (captain)". Adjacent only:
+ * "the minister visited Abu Dhabi" puts a verb between role and place and must not count.
+ */
+function hasRoleContext(phrase: string, texts: string[]): boolean {
+  const name = escapeRegex(normalizeText(phrase))
+  const before = new RegExp(`(?:^|[^a-z])(?:${ROLE_PATTERN})\\s+${name}(?:[^a-z]|$)`)
+  const after = new RegExp(`(?:^|[^a-z])${name}\\s*,\\s*(?:${ROLE_GAP_WORD}\\s+){0,2}(?:${ROLE_PATTERN})(?:[^a-z]|$)`)
+  const bracket = new RegExp(`(?:^|[^a-z])${name}\\s*\\(\\s*(?:${ROLE_PATTERN})(?:[^a-z]|$)`)
+  return texts.some((text) => before.test(text) || after.test(text) || bracket.test(text))
+}
+
+/**
+ * ENG-889 — the STRICT reading, on positive evidence: a title, a known given name leading the
+ * phrase, or a role word right beside it in the story. The capital-run cutter used to call every
+ * 2–4-word phrase without an institution word a person, so "WhatsApp Share", "Abu Dhabi" and "MENA
+ * Fintech Funding" were people on 98% of prod carousels, and each banned every human figure from the
+ * piece's pictures. What the figure ban uses when the classifier has no answer.
+ */
+function isPersonEntity(cut: CutPhrase, evidenceTexts: string[]): boolean {
+  if (hasTitleEvidence(cut.phrase, cut.titled)) return true
+  const words = phraseWords(cut.phrase)
+  if (words.some(isMarkerWord)) return false
+  if (words.length < 2 || words.length > 4) return false
+  if (GIVEN_NAMES.has(words[0].replace(/[^a-z]/g, ''))) return true
+  return hasRoleContext(cut.phrase, evidenceTexts)
+}
+
+/**
+ * ENG-889 — a CONFIRMED person, the figure ban's reading: the classifier's `person` or, only when it
+ * has no answer, the strict evidence (a title among it).
+ */
+function isConfirmedPerson(cut: CutPhrase, kinds: CarouselEntityKinds | undefined, evidenceTexts: string[]): boolean {
+  const kind = classifiedKind(cut.phrase, kinds)
+  if (kind) return kind === 'person'
+  return isPersonEntity(cut, evidenceTexts)
 }
 
 /**
  * Names that may confirm a face. A place/org string is never identity evidence, and a reading that
- * is only honorific residue ("Tan Sri") has no person tokens left to align.
+ * is only honorific residue ("Tan Sri") has no person tokens left to align. The same reading as
+ * {@link identityNames}; without the deck's classification it is the inclusive heuristic.
  */
-export function personLikeNames(entities: string[]): string[] {
-  return entities.filter((entity) => looksLikePerson(entity) && nameTokens(entity).length > 0)
+export function personLikeNames(entities: string[], kinds?: CarouselEntityKinds): string[] {
+  return identityNames(entities, kinds)
 }
 
 /** True when "march" is the calendar month, not a protest march. */
@@ -226,51 +597,95 @@ function detectEventLabel(text: string): string | undefined {
  * `corroboration` is the verified-research corpus (article title, summary, and each verified
  * source's title and excerpt). A named entity is protected only if it survives that check.
  */
-export function deriveCarouselSubjectRequirements(params: {
+interface CarouselSubjectInput {
   articleTitle: string
   articleSummary?: string
   slides: Array<{ position: number; headline: string; body?: string }>
   verifiedSources?: Array<{ title?: string; excerpt?: string }>
+}
+
+/**
+ * ENG-889 — the capitalised phrases the deck's entity classifier is asked about: every name the
+ * slides' copy, the article title and its summary could protect. Source excerpts are not sent —
+ * they never protect a name, only corroborate one.
+ */
+export function carouselSubjectCandidatePhrases(params: CarouselSubjectInput): string[] {
+  return Array.from(new Set([
+    ...params.slides.flatMap((slide) => [...subjectPhrases(slide.headline), ...subjectPhrases(slide.body ?? '')]),
+    ...subjectPhrases(params.articleTitle),
+    ...subjectPhrases(stripPageBoilerplate(params.articleSummary ?? '')),
+  ].map((cut) => cut.phrase)))
+}
+
+export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput & {
+  /**
+   * ENG-889 — the deck's entity classification (`classifyCarouselEntities`). Absent when the model
+   * could not run: the photo gate then reads names inclusively and the figure ban strictly.
+   */
+  entityKinds?: CarouselEntityKinds
 }): CarouselSubjectRequirement[] {
   const researchTexts = [
     params.articleTitle,
     params.articleSummary ?? '',
     ...(params.verifiedSources ?? []).flatMap((source) => [source.title ?? '', source.excerpt ?? '']),
   ]
+  // Verification reads the research as it is: a name is corroborated wherever it appears.
   const corroboration = normalizeText(researchTexts.join('\n'))
-  const proseTexts = researchTexts.filter((value) => value && !isTitleCaseCopy(value))
+  // ENG-889 — phrases are CUT from the research with the page chrome removed first: a scraped
+  // excerpt's "WhatsApp Share Google Copy Link" is not a name anything should protect.
+  const proseTexts = researchTexts
+    .filter((value) => value && !isTitleCaseCopy(value))
+    .map(stripPageBoilerplate)
 
   const storyEntities = Array.from(new Set(proseTexts.flatMap((value) => properNounPhrases(value))))
   const titlePhrases = subjectPhrases(params.articleTitle)
-  // Cover used to take entities from the article title. When that title is title-case it
-  // contributes nothing, so fall back to sentence-case summary / source excerpts.
+  // The cover carries the story's subject: the article title's names or, when a title-case title
+  // contributes none, the summary's. ENG-889 — never the source excerpts: they are scraped page
+  // text, and "Abu Dhabi WhatsApp Share Prayer Times" made a teacher-training story's cover "about a
+  // named person".
   const coverSubjectPhrases = titlePhrases.length > 0
     ? titlePhrases
-    : proseTexts
-      .filter((value) => value !== params.articleTitle)
-      .flatMap((value) => properNounPhrases(value))
+    : subjectPhrases(stripPageBoilerplate(params.articleSummary ?? ''))
+  // Where a role may stand beside a name: the whole story and every slide's copy.
+  const evidenceTexts = [
+    ...proseTexts,
+    ...params.slides.flatMap((slide) => [slide.headline, slide.body ?? '']),
+  ].filter(Boolean).map(normalizeText)
 
   return params.slides.map((slide) => {
     const copy = [slide.headline, slide.body ?? ''].filter(Boolean).join('. ')
     const reasonCodes: string[] = []
-    const candidates = Array.from(new Set([
+    const candidates = new Map<string, CutPhrase>()
+    for (const cut of [
       // Headline and body are classified separately so a sentence-case body cannot
       // "unlock" title-case headline fragments as names.
       ...subjectPhrases(slide.headline),
       ...subjectPhrases(slide.body ?? ''),
       // The cover carries the story's subject even when its own copy is a teaser.
       ...(slide.position === 1 ? coverSubjectPhrases : []),
-    ]))
+    ]) {
+      candidates.set(cut.phrase, { phrase: cut.phrase, titled: cut.titled || candidates.get(cut.phrase)?.titled === true })
+    }
     const protectedEntities: string[] = []
-    for (const phrase of candidates) {
-      if (corroboration.includes(normalizeText(phrase))) protectedEntities.push(phrase)
-      else reasonCodes.push('entity_not_corroborated_by_research')
+    const personEntities: string[] = []
+    const identityEntities: string[] = []
+    for (const cut of candidates.values()) {
+      if (!corroboration.includes(normalizeText(cut.phrase))) {
+        reasonCodes.push('entity_not_corroborated_by_research')
+        continue
+      }
+      protectedEntities.push(cut.phrase)
+      // ENG-889 — two readings of one name: the figure ban needs a CONFIRMED person; the photo gate
+      // treats anything that might be one as one.
+      const confirmed = isConfirmedPerson(cut, params.entityKinds, evidenceTexts)
+      if (confirmed) personEntities.push(cut.phrase)
+      if (confirmed || isIdentityName(cut.phrase, params.entityKinds, cut.titled)) identityEntities.push(cut.phrase)
     }
 
     // Event nouns are taken from THIS slide's copy only. Falling back to the article title stamped
     // "keynote" / "ceremony" / "march" onto every generic later slide and refused venue photos.
     const eventLabel = detectEventLabel(copy)
-    const hasPerson = protectedEntities.some(looksLikePerson)
+    const hasPerson = identityEntities.length > 0
     const kind: CarouselSubjectKind = hasPerson
       ? 'named_person'
       : protectedEntities.length > 0
@@ -289,16 +704,15 @@ export function deriveCarouselSubjectRequirements(params: {
       position: slide.position,
       kind,
       protectedEntities,
+      personEntities,
+      identityEntities,
+      ...(params.entityKinds ? { entityKinds: params.entityKinds } : {}),
       storyEntities,
       requiresExactEvent,
       eventLabel,
       reasonCodes,
     }
   })
-}
-
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 /**
@@ -395,9 +809,12 @@ export function evaluateCarouselSubjectGate(input: {
 
   // A sign or chyron naming a place is not proof of who is in the frame. Identity only compares
   // person-like names. An explicit "no people" flag is overridden when the model still named one.
-  const detectedPeople = personLikeNames(input.analysis.entities)
-  const protectedPeople = personLikeNames(requirement.protectedEntities)
-  const storyPeople = personLikeNames(requirement.storyEntities)
+  // ENG-889 — names read off the photo go through the deck's classification like the slide's own:
+  // "Al Yalayis" on a station sign is a place when the classifier said so, not a face to verify.
+  const detectedPeople = identityNames(input.analysis.entities, requirement.entityKinds)
+  // The slide's might-be-people: a firm's name ("Grant Thornton") on a sign is not the named face.
+  const protectedPeople = requirement.identityEntities ?? personLikeNames(requirement.protectedEntities)
+  const storyPeople = identityNames(requirement.storyEntities, requirement.entityKinds)
   const frameShowsPeople = input.analysis.depictsIdentifiablePeople || detectedPeople.length > 0
 
   // Runs for EVERY slide, generic included. A slide about the company rather than the person still

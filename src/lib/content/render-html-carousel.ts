@@ -23,7 +23,7 @@ import {
   type CarouselPhotoSearchWindow,
   type CarouselSourcePhotosWindow,
 } from '@/lib/content/carousel-reference-prewarm'
-import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure } from '@/lib/content/generated-figure-check'
+import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure, type GeneratedFigureCheck } from '@/lib/content/generated-figure-check'
 import { CAROUSEL_AI_MAX_CONCURRENCY, CAROUSEL_STORY_PICTURE_SETTINGS, carouselContentStagePlan, type CarouselAiReferenceMode, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
 import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
@@ -123,12 +123,15 @@ import {
   type PerplexityVisualSearchResult,
 } from '@/lib/content/perplexity-visual-search'
 import {
+  carouselSubjectCandidatePhrases,
   deriveCarouselSubjectRequirements,
-  personLikeNames,
+  identityNames,
   redactProtectedPersonNames,
+  type CarouselEntityKinds,
   type CarouselSubjectKind,
   type CarouselSubjectRequirement,
 } from '@/lib/content/carousel-subject-requirement'
+import { classifyCarouselEntities, type CarouselEntityClassification } from '@/lib/content/carousel-entity-classifier'
 import {
   inspectCarouselSemanticAssignments,
   replayAssignedPhoto,
@@ -203,6 +206,8 @@ export interface HtmlCarouselContext {
   adHocStyleReferenceUrls: string[]
   /** Per-slide subject/event contract (ENG-409), available to search, matching, render and audit. */
   subjectRequirements: CarouselSubjectRequirement[]
+  /** ENG-889 — the deck's entity classification the requirements were read with, or why there was none. */
+  subjectEntityClassification?: CarouselEntityClassification
   /** ENG-757 — the operator's real-photos ask off the run's intent; absent = today's rules. */
   photoPolicy?: CarouselPhotoPolicy
   /** ENG-856 — the operator said "no illustrations": a slide no real photo covered is text-only. */
@@ -622,13 +627,25 @@ export function buildAiImagePrompt(params: {
    * Defaults to "a name was given".
    */
   namedPersonSlide?: boolean
+  /**
+   * ENG-889 — how many STYLE references (the set's own pictures) ride along with the prompt. With
+   * any, the picture follows THEIR register and palette; with none, the brand palette alone.
+   * Absent reads as some: the caller that knows there are none says so.
+   */
+  styleReferenceCount?: number
+  /** ENG-889 — the one retry after a refused figure: objects and setting only, no people at all. */
+  objectsAndSettingOnly?: boolean
 }): string {
   const names = (params.protectedPersonNames ?? []).filter(Boolean)
   const namedPersonSlide = params.namedPersonSlide ?? names.length > 0
   const redact = (value: string): string => redactProtectedPersonNames(value, names)
+  const hasStyleReferences = (params.styleReferenceCount ?? 1) > 0
   // ENG-720 — on a named-person slide the ban is on FIGURES, not faces. "No discernible faces"
   // was satisfied, measured, by a faceless silhouette of a man in a suit at a podium, which on a
   // politics story beside the client's own pictures of politicians reads as the named person.
+  // ENG-889 round 3 — the objects-only retry on a slide with no confirmed person says "no people at
+  // all" (its RETRY line) and nothing about faces or individuals beside it.
+  const noPeople = namedPersonSlide || params.objectsAndSettingOnly === true
   const identityPolicy = namedPersonSlide
     ? [
         'This story concerns real, named individuals and no verified photograph of them is available.',
@@ -638,7 +655,9 @@ export function buildAiImagePrompt(params: {
         'Compose ONLY from the setting, objects, documents, architecture, or an abstract editorial',
         'treatment. Empty chairs, podiums and microphones are fine; nobody stands at them.',
       ]
-    : ['Do not depict any identifiable real individual.']
+    : params.objectsAndSettingOnly
+      ? []
+      : ['Do not depict any identifiable real individual.']
   return [
     // ENG-476. A GENERATED image is an illustration, never a photograph.
     //
@@ -657,11 +676,23 @@ export function buildAiImagePrompt(params: {
     // only non-photographic language lived inside `identityPolicy` below and spoke about PEOPLE, not
     // medium, so the two contradicted and the model arbitrated — which is why one slide came back
     // photorealistic and another as flat silhouettes from this same call.
-    `Create a text-free editorial ILLUSTRATION for slide ${params.position} of ${params.total} in a social carousel.`,
-    'This is a stylised graphic, not a photograph. Flat vector-style shapes, limited palette, clean',
-    'geometry, no photorealistic texture, no lens effects, no photographic lighting. A reader must',
-    'recognise it as an illustration at a glance and never mistake it for documentary imagery.',
-    'Do not draw words, letters, logos, watermarks, captions, UI, typography, charts, or screenshots.',
+    //
+    // ENG-889 — the medium is ARTWORK in the set's own register, not always flat vector. Forcing
+    // "flat vector-style shapes" gave photo-led sets icons and infographic cards (8 A47 rejections
+    // on 26–27 Sep named "illustrated/icon-based visuals instead of photography"). The honesty rule
+    // above is unchanged: never a picture that passes for a real photograph of a real event.
+    `Create a text-free piece of editorial ARTWORK for slide ${params.position} of ${params.total} in a social carousel: an ILLUSTRATION, not a photograph.`,
+    'Show a scene from this slide: the setting, place, objects or activity its copy describes, composed',
+    'with depth, light and atmosphere. Not a flat icon, pictogram, chart, diagram or infographic card.',
+    hasStyleReferences
+      ? 'Match the attached STYLE references\' visual register and palette: their medium, texture, colour, framing and mood (for example painterly, collage, textured print, graphic poster or clean illustration). Use icons, charts or infographic cards only if the STYLE references themselves are built from them. When the STYLE references are photographs, interpret the scene as clearly illustrated artwork in their colours and framing.'
+      : 'Use the brand palette below in a considered editorial illustration style: painterly, collage, textured print or graphic poster.',
+    'Never make it look like a real photograph of a real event: no photorealistic rendering, no lens',
+    'effects, no documentary lighting. A reader must recognise it as artwork at a glance.',
+    'Do not draw words, letters, numbers, logos, trademarks, watermarks, captions, UI, typography or screenshots.',
+    params.objectsAndSettingOnly
+      ? 'RETRY — OBJECTS AND SETTING ONLY: the previous picture drew a person. Draw no people at all: no person, figure, silhouette, icon or avatar of a person, crowd, hand or body part. Show only the setting, objects, documents, architecture or place.'
+      : '',
     // On a named-person slide no face may exist, so the line must not presuppose one: a prompt
     // that says "keep faces out of the text area" beside "no figure at all" invites the model to
     // arbitrate, and the ENG-476 note below records what arbitration draws.
@@ -670,8 +701,8 @@ export function buildAiImagePrompt(params: {
     params.textBand === 'outside'
       ? 'The slide\'s text sits outside this picture, so fill the whole frame edge to edge: no blank strip, border, frame or empty margin.'
       : params.textBand
-        ? `The slide's text will be set over this picture from about ${params.textBand.top}% to ${params.textBand.bottom}% of its height, measured from the top. Keep that band calm and uncluttered, with ${namedPersonSlide ? 'the main subject' : 'faces and the main subject'} out of it. Everywhere else, carry the scene right to the picture's edges: no blank strip, border, frame or empty margin.`
-        : namedPersonSlide
+        ? `The slide's text will be set over this picture from about ${params.textBand.top}% to ${params.textBand.bottom}% of its height, measured from the top. Keep that band calm and uncluttered, with ${noPeople ? 'the main subject' : 'faces and the main subject'} out of it. Everywhere else, carry the scene right to the picture's edges: no blank strip, border, frame or empty margin.`
+        : noPeople
           ? 'Leave useful negative space for a lower HTML/CSS text panel. Keep the main subject out of that lower text area.'
           : 'Leave useful negative space for a lower HTML/CSS text panel. Keep faces and the main subject out of that lower text area.',
     ...identityPolicy,
@@ -748,6 +779,21 @@ export const ILLUSTRATIONS_BY_REQUEST = 'illustrations_by_request'
  * any kind was generated. The chat names these slides (`noRealPhotoTextOnlyNote`).
  */
 export const NO_REAL_PHOTO_TEXT_ONLY = NO_REAL_PHOTO_TEXT_ONLY_CODE
+/**
+ * ENG-889 — the story picture drew a figure a reader could take for a person the story names, and
+ * its ONE redraw with objects and setting only came back and passed the same check. Set only then.
+ */
+export const GENERATED_FIGURE_REDRAWN = 'generated_figure_redrawn'
+/**
+ * ENG-889 — the redraw after a refused figure was started and produced nothing usable: the
+ * generation threw, or its check could not run. The rationale carries the real reason.
+ */
+export const GENERATED_FIGURE_REDRAW_FAILED = 'generated_figure_redraw_failed'
+/**
+ * ENG-889 round 3 — the kept story picture has a figure that reads as no one in particular (an icon,
+ * a crowd, a distant worker) on a slide without the figure ban. Kept, and named for the reviewer.
+ */
+export const GENERATED_INCIDENTAL_FIGURE_KEPT = 'generated_incidental_figure_kept'
 
 /**
  * ENG-856 — the text-only asset for a picture slide no real photo covered, under "no
@@ -758,6 +804,8 @@ export function noRealPhotoTextOnlyAsset(params: {
   fallbackReason: CarouselRenderSlide['asset']['reasonCode']
   candidateCount: number
   subjectKind?: CarouselSubjectKind
+  /** ENG-889 — the slide names a confirmed person: the painter's figure ban rides on the asset. */
+  personConfirmed?: boolean
 }): Pick<CarouselRenderSlide, 'asset'> {
   return {
     asset: {
@@ -767,6 +815,7 @@ export function noRealPhotoTextOnlyAsset(params: {
       reasonCodes: [NO_REAL_PHOTO_TEXT_ONLY],
       rationale: 'The operator asked for no illustrations and no real photo passed the checks for this slide, so it is text-only; no picture was generated.',
       ...(params.subjectKind ? { subjectKind: params.subjectKind } : {}),
+      ...(params.personConfirmed ? { figureBan: 'slide' as const } : {}),
     },
   }
 }
@@ -1000,13 +1049,15 @@ export function selectContentReferenceUrls(params: {
   candidates: CarouselImageCandidate[]
   /** ENG-757 — the operator asked for the real people: a gate-passed photo of them may ground the slide. */
   allowPeople?: boolean
+  /** ENG-889 — the deck's entity classification; a name read off the photo is judged by it too. */
+  entityKinds?: CarouselEntityKinds
 }): Map<number, string[]> {
   const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
   const personFree = new Set(
     params.match.analyses
       .filter((analysis) =>
         params.allowPeople === true
-        || (!analysis.depictsIdentifiablePeople && personLikeNames(analysis.entities).length === 0),
+        || (!analysis.depictsIdentifiablePeople && identityNames(analysis.entities, params.entityKinds).length === 0),
       )
       .map((analysis) => analysis.candidateId),
   )
@@ -1073,11 +1124,18 @@ export async function resolveAiAsset(params: {
   /** ENG-757 — the operator asked for the real people; the figure ban and check stand down. */
   allowRealPeople?: boolean
   /**
-   * ENG-723 — the PIECE names a person even though this slide does not ("the minister", "he"). The
-   * figure ban and the figure check apply as on a named-person slide; the asset records `figureBan:
-   * 'piece'` so the whole-slide painter keys its own ban on it too.
+   * ENG-889 — the slide names a CONFIRMED person (the requirement's `personEntities`): this, not
+   * the photo gate's wider "named person", decides the figure ban. Absent, the kind or a given
+   * name decides it, as before.
    */
-  figureBanFromPiece?: boolean
+  personConfirmed?: boolean
+  /**
+   * ENG-889 — some slide of the DECK names someone who may be a person (a requirement's
+   * `identityEntities`). Then every story picture of the deck gets the figure check, which refuses
+   * only a figure that reads as one specific individual, and a refused one is redrawn with objects
+   * and setting only. The hard figure BAN stays with {@link personConfirmed} slides.
+   */
+  deckNamesPeople?: boolean
   /** ENG-857 — where the slide's text sits over this picture; the prompt keeps that band calm. */
   textBand?: { top: number; bottom: number } | 'outside'
   fallbackReason: CarouselRenderSlide['asset']['reasonCode']
@@ -1102,22 +1160,33 @@ export async function resolveAiAsset(params: {
   const names = (params.protectedPersonNames ?? []).filter(Boolean)
   // ENG-757 — `allowRealPeople` lifts the figure ban and the figure check on a named-person slide;
   // the subject gate that decides which PHOTOS pass is untouched.
+  //
+  // ENG-889 — the ban is scoped to the slide that names the person. The ENG-723 piece-wide ban
+  // (`figureBan: 'piece'`, still read on stored assets) put every picture of 98% of prod decks under
+  // it, because "WhatsApp Share" and "Abu Dhabi" classified as people; a figure on a slide that names
+  // nobody cannot be read as the named person.
   const namedPersonSlide = params.allowRealPeople === true
     ? false
-    : params.subjectKind === 'named_person' || names.length > 0 || params.figureBanFromPiece === true
+    : params.personConfirmed ?? (params.subjectKind === 'named_person' || names.length > 0)
+  // ENG-889 — the figure CHECK reaches every story picture of a deck that names people (a figure
+  // anywhere in it could be read as them); the figure BAN stays with the confirmed-person slide.
+  const checkFigures = params.allowRealPeople !== true && (namedPersonSlide || params.deckNamesPeople === true)
+  const refusedWho = namedPersonSlide ? 'the named person' : 'a person this story names'
   const subjectKind = params.subjectKind ?? (names.length ? 'named_person' : undefined)
-  // ENG-723 — on the record: which rule held this picture to no figures.
-  const figureBanField = !namedPersonSlide
-    ? {}
-    : subjectKind === 'named_person' || names.length > 0
-      ? { figureBan: 'slide' as const }
-      : { figureBan: 'piece' as const }
-  const prompt = buildAiImagePrompt({ ...params, protectedPersonNames: names, namedPersonSlide })
-  const startedAt = Date.now()
+  const figureBanField = namedPersonSlide ? { figureBan: 'slide' as const } : {}
   const { referenceImageUrls, referenceLabels } = buildAiReferencePayload({
     contentReferenceUrls: params.contentReferenceUrls,
     brandReferenceUrls: params.referenceImageUrls,
   })
+  const promptFor = (objectsAndSettingOnly: boolean) => buildAiImagePrompt({
+    ...params,
+    protectedPersonNames: names,
+    namedPersonSlide,
+    styleReferenceCount: params.referenceImageUrls.filter(Boolean).length,
+    objectsAndSettingOnly,
+  })
+  let prompt = promptFor(false)
+  const startedAt = Date.now()
   if (process.env.OPENROUTER_API_KEY || isSeedreamConfigured()) {
     // ENG-722 — what this picture may spend: its share, and never past the stage's own deadline (a
     // second wave starts late). Below one real attempt — plus the figure check's floor on a
@@ -1132,7 +1201,7 @@ export async function resolveAiAsset(params: {
     // The check's floor is RESERVED out of the ladder's budget, not only counted in the threshold:
     // a generation handed the whole share can run to its end and leave the check less than it
     // needs, and the picture would ship unchecked for exactly the ten seconds the floor promised.
-    const figureCheckReserveMs = namedPersonSlide ? FIGURE_CHECK_MIN_TIMEOUT_MS : 0
+    const figureCheckReserveMs = checkFigures ? FIGURE_CHECK_MIN_TIMEOUT_MS : 0
     const minBudgetMs = CONTENT_PICTURE_MIN_BUDGET_MS + figureCheckReserveMs
     if (budgetMs < minBudgetMs) {
       const secondsLeft = Math.max(0, Math.floor(budgetMs / 1000))
@@ -1146,7 +1215,7 @@ export async function resolveAiAsset(params: {
           // The picture's SHARE, not the render's remaining time: a large deck under a roomy route
           // is short here too, and the sentence must not send the operator to a re-render of the
           // same deck expecting a different answer.
-          rationale: `This picture's share of the render's time was ${secondsLeft} s, below the ${minBudgetMs / 1000} s a generation${namedPersonSlide ? ' and its figure check' : ''} needs, so none was started.`,
+          rationale: `This picture's share of the render's time was ${secondsLeft} s, below the ${minBudgetMs / 1000} s a generation${checkFigures ? ' and its figure check' : ''} needs, so none was started.`,
           generationPrompt: prompt,
           ...(subjectKind ? { subjectKind } : {}),
           ...figureBanField,
@@ -1156,14 +1225,15 @@ export async function resolveAiAsset(params: {
     // ENG-825 — set once the provider has answered, so a failure after it (the resize) is recorded
     // against the model that produced the bytes rather than read as the provider's.
     let producedBy: GraphicModel | undefined
-    try {
+    /** One generation of the picture, resized to the slide; spends at most `attemptBudgetMs`. */
+    const draw = async (attemptPrompt: string, attemptBudgetMs: number) => {
       const generated = await generateGraphicImage({
-        prompt,
+        prompt: attemptPrompt,
         aspectRatio: '4:5',
         seedreamSize: '2K',
         referenceImageUrls: referenceImageUrls.length ? referenceImageUrls : undefined,
         referenceLabels: referenceImageUrls.length ? referenceLabels : undefined,
-        budgetMs: budgetMs - figureCheckReserveMs,
+        budgetMs: attemptBudgetMs,
         ...(params.model ? { model: params.model } : {}),
         ...(params.fallbackModels?.length ? { fallbackModels: params.fallbackModels } : {}),
         ...(params.resolution ? { resolution: params.resolution } : {}),
@@ -1171,11 +1241,67 @@ export async function resolveAiAsset(params: {
         ...(params.referencePrewarm ? { referencePrewarm: params.referencePrewarm } : {}),
       })
       producedBy = generated.model
-      params.onReferencesMs?.(generated.timings?.referencesMs ?? null)
       const png = await sharp(generated.bytes)
         .resize(CAROUSEL_RENDER_WIDTH, CAROUSEL_RENDER_HEIGHT, { fit: 'cover', position: 'attention' })
         .png()
         .toBuffer()
+      return { generated, png }
+    }
+    // ENG-720 — a named-person slide's picture is checked for a figure before it becomes CONTENT.
+    // The prompt forbids one; the model has drawn one anyway (a silhouette at a podium on a court
+    // story, 7 of 9 on the 2026-09-18 measurement), and the slide render is told CONTENT wins. The
+    // check spends what is left of THIS slide's budget, so a named-person deck does not eat the
+    // painting window the route computes after this stage — and never less than its floor, which
+    // the ladder's budget set aside above: a generation that returns at its deadline, plus the
+    // resize, must not leave the check nine seconds and the picture unchecked.
+    const checkFigure = async (png: Buffer): Promise<GeneratedFigureCheck> => {
+      const check = await checkGeneratedFigure(png, {
+        timeoutMs: Math.max(FIGURE_CHECK_MIN_TIMEOUT_MS, budgetMs - (Date.now() - startedAt)),
+      })
+      // ENG-889 round 3 — on the slide that names the person (its figure ban) ANY figure is refused;
+      // "reads as one individual" relaxes the check only on the deck's other slides.
+      return namedPersonSlide && check.status === 'clear' && check.incidentalFigure
+        ? { status: 'figure', what: check.incidentalFigure, confidence: check.confidence }
+        : check
+    }
+    try {
+      let drawn = await draw(prompt, budgetMs - figureCheckReserveMs)
+      params.onReferencesMs?.(drawn.generated.timings?.referencesMs ?? null)
+      let figureCheck = checkFigures ? await checkFigure(drawn.png) : undefined
+      // ENG-889 — a refused picture is redrawn ONCE with objects and setting only, when the share
+      // still holds a real attempt and its check, instead of sending the slide to text-only on the
+      // first figure. The redraw replaces the picture only when its own check PASSES; one refused
+      // again, one that threw, or one whose check could not run leaves the first refusal standing,
+      // and the record says which.
+      let firstRefusal: string | undefined
+      let redraw: { outcome: 'passed' | 'refused' | 'failed'; reason?: string } | undefined
+      if (figureCheck?.status === 'figure') {
+        const leftMs = budgetMs - (Date.now() - startedAt)
+        if (leftMs >= CONTENT_PICTURE_MIN_BUDGET_MS + FIGURE_CHECK_MIN_TIMEOUT_MS) {
+          firstRefusal = figureCheck.what
+          console.warn(`[html-carousel] figure refused on slide ${params.position}, redrawing as objects and setting: ${figureCheck.what}`)
+          const retryPrompt = promptFor(true)
+          try {
+            const redrawn = await draw(retryPrompt, leftMs - FIGURE_CHECK_MIN_TIMEOUT_MS)
+            const redrawCheck = await checkFigure(redrawn.png)
+            if (redrawCheck.status === 'clear') {
+              redraw = { outcome: 'passed' }
+              figureCheck = redrawCheck
+              drawn = redrawn
+              prompt = retryPrompt
+            } else if (redrawCheck.status === 'figure') {
+              redraw = { outcome: 'refused', reason: redrawCheck.what }
+              figureCheck = redrawCheck
+            } else {
+              redraw = { outcome: 'failed', reason: `its figure check could not run (${redrawCheck.reason})` }
+            }
+          } catch (error) {
+            console.warn(`[html-carousel] objects-and-setting redraw failed on slide ${params.position}:`, error)
+            redraw = { outcome: 'failed', reason: (error instanceof Error ? error.message : String(error)).slice(0, 200) }
+          }
+        }
+      }
+      const { generated, png } = drawn
       // Sent a factual reference and the provider carried none of it: the generated image is not
       // grounded in the researched photo, and the audit record has to say so.
       const contentReferences = generated.referenceTrace.filter((entry) => entry.label === 'content')
@@ -1187,17 +1313,6 @@ export async function resolveAiAsset(params: {
         referenceTrace: generated.referenceTrace,
         fellBackFrom: generated.fellBackFrom,
       }
-      // ENG-720 — a named-person slide's picture is checked for a figure before it becomes CONTENT.
-      // The prompt above forbids one; the model has drawn one anyway (a silhouette at a podium on
-      // a court story, 7 of 9 on the 2026-09-18 measurement), and the slide render is told CONTENT
-      // wins. A picture with a figure is not handed on: the slide goes text-only and says why. The
-      // check spends what is left of THIS slide's budget, so a named-person deck does not eat the
-      // painting window the route computes after this stage — and never less than its floor, which
-      // the ladder's budget set aside above: a generation that returns at its deadline, plus the
-      // resize, must not leave the check nine seconds and the picture unchecked.
-      const figureCheck = namedPersonSlide
-        ? await checkGeneratedFigure(png, { timeoutMs: Math.max(FIGURE_CHECK_MIN_TIMEOUT_MS, budgetMs - (Date.now() - startedAt)) })
-        : undefined
       // The codes both outcomes share. A check that could not run lets the picture through —
       // "unknown" is not "figure" — but as a REASON CODE, not only a nested field: the QA snapshot
       // reads codes, and a named-person picture nobody checked must put the slide in review the way
@@ -1206,20 +1321,28 @@ export async function resolveAiAsset(params: {
         ...(contentReferenceDropped ? ['content_reference_unsupported'] : []),
         ...(figureCheck?.status === 'unavailable' ? ['generated_figure_check_unavailable'] : []),
         ...(figureCheck?.status === 'figure' ? ['generated_figure_refused'] : []),
+        ...(redraw?.outcome === 'passed' ? [GENERATED_FIGURE_REDRAWN] : []),
+        ...(redraw?.outcome === 'failed' ? [GENERATED_FIGURE_REDRAW_FAILED] : []),
+        ...(figureCheck?.status === 'clear' && figureCheck.incidentalFigure ? [GENERATED_INCIDENTAL_FIGURE_KEPT] : []),
       ]
       if (figureCheck?.status === 'figure') {
         // The first prod run must be readable from the log line, not only from the row.
         console.warn(`[html-carousel] figure refused on slide ${params.position}: ${figureCheck.what}`)
+        const first = firstRefusal ?? figureCheck.what
         return {
           asset: {
             assetType: 'typographic_fallback',
             candidateCount: params.candidateCount,
             reasonCode: params.fallbackReason,
             reasonCodes,
-            rationale: `The generated illustration contained a human figure (${figureCheck.what}); on a piece about a named person that reads as the person, so it is not used as the slide's picture.`,
+            rationale: redraw?.outcome === 'refused'
+              ? `The generated illustration showed a figure a reader could take for ${refusedWho} (${first}), and the redraw with objects and setting only did too (${redraw.reason}), so no picture is used on this slide.`
+              : redraw?.outcome === 'failed'
+                ? `The generated illustration showed a figure a reader could take for ${refusedWho} (${first}); the redraw with objects and setting only failed (${redraw.reason}), so no picture is used on this slide.`
+                : `The generated illustration showed a figure a reader could take for ${refusedWho} (${first}), so it is not used as the slide's picture.`,
             figureCheck,
             ...(subjectKind ? { subjectKind } : {}),
-          ...figureBanField,
+            ...figureBanField,
             ...provenance,
           },
         }
@@ -1235,6 +1358,7 @@ export async function resolveAiAsset(params: {
           candidateCount: params.candidateCount,
           reasonCode: params.fallbackReason,
           ...(reasonCodes.length ? { reasonCodes } : {}),
+          ...(redraw?.outcome === 'passed' ? { rationale: `The first illustration showed a figure a reader could take for ${refusedWho} (${firstRefusal}); it was redrawn with objects and setting only.` } : {}),
           ...(figureCheck ? { figureCheck } : {}),
           ...(subjectKind ? { subjectKind } : {}),
           ...figureBanField,
@@ -1269,7 +1393,7 @@ export async function resolveAiAsset(params: {
       reasonCode: params.fallbackReason,
       generationPrompt: prompt,
       ...(subjectKind ? { subjectKind } : {}),
-          ...figureBanField,
+      ...figureBanField,
     },
   }
 }
@@ -1691,6 +1815,31 @@ export async function loadHtmlCarouselContext(
       .catch(() => {})
   }
   const primaryImageUrl = text(news.image_scrape_url)
+  const articleTitle = text(news.title) || slideDrafts[0]?.headline || 'News update'
+  const subjectInput = {
+    articleTitle,
+    articleSummary: text(news.summary),
+    slides: slideDrafts.map((slide) => ({
+      position: slide.position,
+      headline: slide.headline,
+      body: slide.body,
+    })),
+    verifiedSources: verifiedSources.map((source) => ({
+      title: source.title,
+      excerpt: source.excerpt,
+    })),
+  }
+  // ENG-889 — the deck's one entity-classifier call (10 s at most), started as soon as the slides'
+  // copy is known and awaited only after the source-photo wait it runs beside; skipped near the
+  // caller's deadline. An export replay does not ask: it re-derives nothing a photo decision hangs on.
+  const entityClassification: Promise<CarouselEntityClassification> = options.assetResolution === 'stored_only'
+    ? Promise.resolve({ status: 'unavailable', reason: 'not asked on an export replay' })
+    : classifyCarouselEntities({
+        phrases: carouselSubjectCandidatePhrases(subjectInput),
+        articleTitle,
+        articleSummary: subjectInput.articleSummary,
+        deadlineAt: options.deadlineAt,
+      })
   // ENG-808 — the photo search starts here: source photos, the matcher, the web search, the fetches.
   const photoSearchStartedAt = Date.now()
   const resolvedSourceImages = await earlySourceImages
@@ -1713,23 +1862,16 @@ export async function loadHtmlCarouselContext(
     ),
   ].slice(0, storedSlides.length)
 
-  const articleTitle = text(news.title) || slideDrafts[0]?.headline || 'News update'
+  const subjectEntityClassification = await entityClassification
   const subjectRequirements = deriveCarouselSubjectRequirements({
-    articleTitle,
-    articleSummary: text(news.summary),
-    slides: slideDrafts.map((slide) => ({
-      position: slide.position,
-      headline: slide.headline,
-      body: slide.body,
-    })),
-    verifiedSources: verifiedSources.map((source) => ({
-      title: source.title,
-      excerpt: source.excerpt,
-    })),
+    ...subjectInput,
+    ...(subjectEntityClassification.status === 'classified' ? { entityKinds: subjectEntityClassification.kinds } : {}),
   })
   const requirementByPosition = new Map(
     subjectRequirements.map((requirement) => [requirement.position, requirement]),
   )
+  // ENG-889 — a slide of this deck names someone who may be a person: every story picture is checked.
+  const deckNamesPeople = subjectRequirements.some((requirement) => (requirement.identityEntities?.length ?? 0) > 0)
 
   if (options.assetResolution === 'stored_only') {
     // Replay the render's own semantic assignment. Pairing source N with slide N — which is what
@@ -1805,6 +1947,7 @@ export async function loadHtmlCarouselContext(
       adHocStyleReferenceUrls: adHocStyleReferenceUrls(brand),
       styleReferenceAssetIds,
       subjectRequirements,
+      subjectEntityClassification,
       ...(photoPolicy ? { photoPolicy } : {}),
       sourcePhotos,
       semanticAssignments: persistedManifest.status === 'present' ? persistedManifest.assignments : [],
@@ -1831,11 +1974,19 @@ export async function loadHtmlCarouselContext(
   const noPictureByPosition = new Map<number, Pick<CarouselRenderSlide, 'asset'>>(
     storySlideDrafts
       .filter((slide) => !pictureSlideDrafts.includes(slide))
-      .map((slide) => [slide.position, { asset: { assetType: 'typographic_fallback' as const, reasonCode: 'layout_has_no_picture' as const } }]),
+      .map((slide) => [slide.position, {
+        asset: {
+          assetType: 'typographic_fallback' as const,
+          reasonCode: 'layout_has_no_picture' as const,
+          // ENG-889 — the painter now keeps STYLE's picture on a slide with no story picture; on a
+          // slide that names a confirmed person it must keep it WITHOUT a figure (its ban keys on
+          // `figureBan`).
+          ...((requirementByPosition.get(slide.position)?.personEntities?.length ?? 0) > 0
+            ? { subjectKind: 'named_person' as const, figureBan: 'slide' as const }
+            : {}),
+        },
+      }]),
   )
-  // ENG-723 — does ANY slide name a person? Then every generated picture on the piece is held to
-  // the no-figure rule, not only the slide that names them.
-  const pieceNamesPerson = subjectRequirements.some((requirement) => requirement.kind === 'named_person')
   const matchSlides: CarouselImageMatchSlide[] = pictureSlideDrafts.map((slide) => ({
     position: slide.position,
     headline: slide.headline,
@@ -1983,6 +2134,7 @@ export async function loadHtmlCarouselContext(
           fallbackReason: fallbackReasonFor(slide),
           candidateCount: realImageCandidates.length,
           subjectKind: requirementByPosition.get(slide.position)?.kind,
+          personConfirmed: (requirementByPosition.get(slide.position)?.personEntities?.length ?? 0) > 0,
         })])
       : [],
   )
@@ -2008,6 +2160,7 @@ export async function loadHtmlCarouselContext(
     match: imageMatch,
     candidates: realImageCandidates.filter((candidate) => !isOperatorPhotoCandidate(candidate)),
     allowPeople: allowRealPeople,
+    ...(subjectEntityClassification.status === 'classified' ? { entityKinds: subjectEntityClassification.kinds } : {}),
   })
 
   // ENG-722 — the stage's plan, taken now (after the matcher and the photo fetches, which have
@@ -2035,13 +2188,16 @@ export async function loadHtmlCarouselContext(
       brandContext: brand.paletteDirective,
       referenceImageUrls: brand.referenceImageUrls,
       // The slide names people and no verified photograph of them survived the gate. Naming them to
-      // the model would be asking it to invent the face we just refused to approximate.
-      protectedPersonNames: personLikeNames(requirement?.protectedEntities ?? []),
+      // the model would be asking it to invent the face we just refused to approximate. ENG-889 —
+      // every name that MIGHT be a person is redacted (the wide reading, as the photo gate uses).
+      protectedPersonNames: requirement?.identityEntities ?? [],
       subjectKind: requirement?.kind,
       allowRealPeople,
-      // ENG-723 — a later slide of a named-person story ("the minister", "he") classifies generic;
-      // the piece's ban reaches it. Real photos are untouched (they never come through here).
-      figureBanFromPiece: pieceNamesPerson,
+      // ENG-889 — the figure ban is the slide's own (ENG-723's piece-wide ban is retired), and only
+      // for a CONFIRMED person: a figure on a slide about a place cannot be read as anyone.
+      personConfirmed: (requirement?.personEntities?.length ?? 0) > 0,
+      // ENG-889 — but the figure CHECK covers every picture of a deck that names someone.
+      deckNamesPeople,
       // ENG-857 — the picture keeps calm where this slide's text will actually sit.
       textBand: storyPictureTextBand(resolveCarouselReferenceEntry(styleProfile, slide)?.layout, slide),
       // Never on a named-person slide: the only researched photo worth grounding on there would be
@@ -2174,6 +2330,7 @@ export async function loadHtmlCarouselContext(
     adHocStyleReferenceUrls: adHocStyleReferenceUrls(brand),
     styleReferenceAssetIds,
     subjectRequirements,
+    subjectEntityClassification,
     ...(photoPolicy ? { photoPolicy } : {}),
     ...(noIllustrations ? { noIllustrations: true as const } : {}),
     semanticAssignments,
@@ -2278,10 +2435,15 @@ async function saveSlideUrls(
     photo_policy: context.photoPolicy ?? null,
     // ENG-856 — and whether they said "no illustrations".
     no_illustrations: context.noIllustrations === true,
+    // ENG-889 — the deck's entity classification the requirements were read with.
+    ...(context.subjectEntityClassification ? { entity_classification: context.subjectEntityClassification } : {}),
     subject_requirements: context.subjectRequirements.map((requirement) => ({
       position: requirement.position,
       kind: requirement.kind,
       protected_entities: requirement.protectedEntities,
+      // ENG-889 — the confirmed people (the figure ban) and the might-be-people (the photo gate).
+      person_entities: requirement.personEntities ?? [],
+      identity_entities: requirement.identityEntities ?? [],
       requires_exact_event: requirement.requiresExactEvent,
       event_label: requirement.eventLabel,
       reason_codes: requirement.reasonCodes,

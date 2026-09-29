@@ -77,6 +77,10 @@ vi.mock('@/lib/content/perplexity-visual-search', async (original) => ({
   ...(await original<typeof import('@/lib/content/perplexity-visual-search')>()),
   discoverPerplexityVisualSources: mocks.discoverPerplexityVisualSources,
 }))
+// ENG-889 — the deck's entity classifier is a model call; these tests read the word-list fallback.
+vi.mock('@/lib/content/carousel-entity-classifier', () => ({
+  classifyCarouselEntities: async () => ({ status: 'unavailable', reason: 'not called in this test' }),
+}))
 vi.mock('@/lib/ai/seedream', async (original) => ({
   ...(await original<typeof import('@/lib/ai/seedream')>()),
   isSeedreamConfigured: mocks.isSeedreamConfigured,

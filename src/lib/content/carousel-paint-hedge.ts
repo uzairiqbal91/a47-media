@@ -92,7 +92,12 @@ export const CAROUSEL_PAINT_HEDGE_ABORT_MESSAGE = 'paint abandoned: the other pa
  * for as long as it has slides; a second paint takes one only when it is free.
  */
 export interface PaintSlots {
-  hold(): void
+  /**
+   * A worker's slot, held while it has slides. ENG-889 — it waits while all are taken (a cover's
+   * second paint may hold one when slides 2..n start), so paints in flight never pass the limit; a
+   * waiting worker takes the next freed slot before any second paint can.
+   */
+  hold(): Promise<void>
   release(): void
   tryAcquire(): boolean
   /** Resolves at the next release — a slot may be free. */
@@ -101,17 +106,26 @@ export interface PaintSlots {
 
 export function createPaintSlots(limit: number): PaintSlots {
   let used = 0
+  /** Workers waiting for a slot, first come first served; a freed slot passes straight to one. */
+  const queued: Array<() => void> = []
   let waiting: Array<() => void> = []
   return {
     hold() {
-      used += 1
+      if (used < limit && queued.length === 0) {
+        used += 1
+        return Promise.resolve()
+      }
+      return new Promise<void>((resolve) => { queued.push(resolve) })
     },
     tryAcquire() {
-      if (used >= limit) return false
+      if (used >= limit || queued.length > 0) return false
       used += 1
       return true
     },
     release() {
+      const next = queued.shift()
+      // The slot changes hands: the count stays, and no second paint is woken for it.
+      if (next) return next()
       used = Math.max(0, used - 1)
       const wake = waiting
       waiting = []
@@ -324,11 +338,18 @@ export async function paintSlideWithHedge<P, A extends { check: { status: PaintC
     const keptAttempt: HedgedAttempt = keptCandidate === 2 ? 'hedge' : 'first'
     abandon(keptAttempt === 'first' ? 'hedge' : 'first')
     record.winner = keptAttempt
-    return { ok: true, kept, keptAttempt, record: params.enabled ? finalRecord(record) : null }
+    const decided = params.enabled ? finalRecord(record) : null
+    // ENG-889 — the first paint rides on the worker's own slot: when the second paint won, the
+    // abandoned first is waited out (its abort lands at once) before the worker paints anything
+    // else, so paints in flight never pass the slots. A second paint releases its own slot.
+    await firstPaintDone
+    return { ok: true, kept, keptAttempt, record: decided }
   } catch (error) {
     abandon('first')
     abandon('hedge')
-    return { ok: false, error, record: params.enabled ? finalRecord(record) : null }
+    const decided = params.enabled ? finalRecord(record) : null
+    await firstPaintDone
+    return { ok: false, error, record: decided }
   } finally {
     // A second paint still waiting for its threshold or a slot stops waiting.
     markFirstPaintDone()

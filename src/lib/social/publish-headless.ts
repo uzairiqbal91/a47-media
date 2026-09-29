@@ -111,6 +111,7 @@ import {
 import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesRefusal } from '@/lib/content/article-pictures-state'
 import { checkClaims } from '@/lib/content/claim-check'
 import { resolveArticleBody } from '@/lib/content/article-body'
+import { GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
 
 export const PLATFORM_NAMES: Record<string, string> = {
   youtube: 'YouTube',
@@ -320,6 +321,18 @@ export interface PreparedPublish {
 
 export type PreparePublishResult = PreparedPublish | PublishHeadlessFailure
 
+/**
+ * ENG-889 — the painted-slide review codes that hold an unattended routine publish for a person,
+ * beside `html_fallback` and `text_outside_safe_area`. First match decides the sentence.
+ */
+const PAINTED_SLIDE_PUBLISH_HOLDS: ReadonlyArray<{ code: string; message: string }> = [
+  { code: 'painted_person_without_source', message: 'One slide was painted as a photo of a person with no real photo behind it — have a look before it publishes.' },
+  { code: 'painted_text_mismatch', message: 'The words painted on one slide do not match its copy — have a look before it publishes.' },
+  { code: 'style_text_only_slide', message: 'One slide came out as text only where the style shows a picture — have a look before it publishes.' },
+  { code: 'word_check_unavailable', message: 'The words painted on one slide could not be checked against its copy — have a look before it publishes.' },
+  { code: 'painted_text_cut_at_edge', message: 'Words painted on one slide run off its edge — have a look before it publishes.' },
+]
+
 const VIDEO_POST_TYPES: ReadonlySet<string> = new Set(['video', 'reel', 'video_tweet'])
 
 const IMAGE_POST_TYPES: ReadonlySet<string> = new Set([
@@ -509,6 +522,19 @@ export async function preparePublish(
         return refuse('template_fallback_review', 'carousel_qa', message, {
           status: 409,
           body: { error: message, code: 'template_fallback_review', reasons: qa.reasonCodes },
+        })
+      }
+      // ENG-889 — a painted slide that may show a fake photo of a real person, whose words are not
+      // the copy after its repaint, or that came out text-only where the style shows a picture:
+      // an unattended publish must not be the first pair of eyes on any of them. Carousels only: a
+      // single-image Graphic keeps ENG-708's behaviour, where its word codes are review notes.
+      const paintedReview = formatSpec?.spec_name === GRAPHIC_SPEC_NAME
+        ? undefined
+        : PAINTED_SLIDE_PUBLISH_HOLDS.find((hold) => qa.reasonCodes.includes(hold.code))
+      if (paintedReview) {
+        return refuse('template_fallback_review', 'carousel_qa', paintedReview.message, {
+          status: 409,
+          body: { error: paintedReview.message, code: 'template_fallback_review', reasons: qa.reasonCodes },
         })
       }
     }

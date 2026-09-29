@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  carouselEntityKey,
+  carouselSubjectCandidatePhrases,
   deriveCarouselSubjectRequirements,
   entityNamesAlign,
   evaluateCarouselSubjectGate,
+  identityNames,
   isTitleCaseCopy,
+  type CarouselEntityKind,
   type CarouselSubjectRequirement,
 } from './carousel-subject-requirement'
 
@@ -150,6 +154,278 @@ describe('deriveCarouselSubjectRequirements', () => {
       slides: [{ position: 2, headline: 'Demand remains ahead of supply' }],
     })
     expect(requirement.storyEntities.some((entity) => /jensen|huang/i.test(entity))).toBe(true)
+  })
+})
+
+describe('ENG-889 — two readings of a name: the photo gate reads wide, the figure ban reads confirmed', () => {
+  // Prod, 20–28 Sep: 200 of 205 carousels had a `named_person` slide. These are phrases prod
+  // protected as PEOPLE, each of which banned every human figure from its piece's pictures.
+  const FALSE_PEOPLE: Array<[string, CarouselEntityKind]> = [
+    ['WhatsApp Share', 'other'],
+    ['Google Copy Link Share', 'other'],
+    ['Prayer Times', 'other'],
+    ['UAE Cabinet', 'organization'],
+    ['Abu Dhabi', 'place'],
+    ['Saudi Arabia', 'place'],
+    ['MENA Fintech Funding', 'other'],
+    ['Anthropic Revenue Run-Rate Approaching', 'other'],
+    ['Al Yalayis', 'place'],
+    ['Jumeirah Golf Estates', 'place'],
+    ['Mohamed Bin Zayed City', 'place'],
+    ['Passenger Launch Expands', 'other'],
+  ]
+  /** Nothing about these phrases says "place" to a word list; only the classifier knows. */
+  const ONLY_THE_MODEL_KNOWS = new Set(['Anthropic Revenue Run-Rate Approaching', 'Al Yalayis', 'Passenger Launch Expands'])
+  // The review's misses: real people a strict word list does not know.
+  const REAL_PEOPLE: Array<[string, string]> = [
+    ['Shaheen Afridi', 'Shaheen Afridi takes five wickets in the final.'],
+    ['Jacinda Ardern', 'Jacinda Ardern spoke to reporters.'],
+    ['Taylor Swift', 'Taylor Swift announced new tour dates.'],
+    ['Recep Tayyip Erdogan', 'Recep Tayyip Erdogan met the delegation.'],
+    ['Jane Fraser', 'Managing Director Jane Fraser said profits rose.'],
+    ['Anwar Ibrahim', 'Prime Minister of Malaysia Anwar Ibrahim opened the terminal.'],
+    ['Sheikh Tamim', 'Emir of Qatar Sheikh Tamim welcomed the team.'],
+  ]
+  const derive = (body: string, entityKinds?: Record<string, CarouselEntityKind>) => deriveCarouselSubjectRequirements({
+    articleTitle: 'Regional update from the newsroom',
+    articleSummary: `Reporting this week: ${body}`,
+    slides: [{ position: 2, headline: 'What changed this week', body }],
+    ...(entityKinds ? { entityKinds } : {}),
+  })[0]
+
+  it.each(FALSE_PEOPLE)('classified: "%s" (%s) is no one to protect, on the photo side or the figure side', (phrase, kind) => {
+    const requirement = derive(`Officials said ${phrase} moved on Tuesday.`, { [carouselEntityKey(phrase)]: kind })
+    expect(requirement.identityEntities).toEqual([])
+    expect(requirement.personEntities).toEqual([])
+    expect(requirement.kind).not.toBe('named_person')
+  })
+
+  it.each(FALSE_PEOPLE)('classifier down: "%s" never earns a figure ban; a place word keeps it off the photo side too', (phrase) => {
+    const requirement = derive(`Officials said ${phrase} moved on Tuesday.`)
+    expect(requirement.personEntities).not.toContain(phrase)
+    // The inclusive fallback keeps a name nothing marks as a place: the wrong face is the costlier miss.
+    if (!ONLY_THE_MODEL_KNOWS.has(phrase)) expect(requirement.identityEntities).not.toContain(phrase)
+  })
+
+  it.each(REAL_PEOPLE)('classified: %s is a person on both sides', (name, body) => {
+    const requirement = derive(body, { [carouselEntityKey(name)]: 'person' })
+    expect(requirement.personEntities).toContain(name)
+    expect(requirement.identityEntities).toContain(name)
+    expect(requirement.kind).toBe('named_person')
+  })
+
+  it.each(REAL_PEOPLE)('classifier down: %s is still a face to verify and still bans a figure', (name, body) => {
+    const requirement = derive(body)
+    expect(requirement.identityEntities).toContain(name)
+    expect(requirement.personEntities).toContain(name)
+  })
+
+  it('"unsure" is a face to verify but not a figure ban', () => {
+    const requirement = derive('Recep Tayyip Erdogan met the delegation.', { [carouselEntityKey('Recep Tayyip Erdogan')]: 'unsure' })
+    expect(requirement.identityEntities).toEqual(['Recep Tayyip Erdogan'])
+    expect(requirement.personEntities).toEqual([])
+    expect(requirement.kind).toBe('named_person')
+  })
+
+  it('a title is read before a place word, except in a name that ends in one', () => {
+    expect(derive('Prime Minister of Malaysia Anwar Ibrahim opened the terminal.').protectedEntities).toEqual(['Malaysia', 'Anwar Ibrahim'])
+    const road = derive('Traffic slowed on Sheikh Zayed Road and near King Salman Park.')
+    expect(road.personEntities).toEqual([])
+    expect(road.identityEntities).toEqual([])
+  })
+
+  it.each([
+    ['Park Geun-hye', 'Park Geun-hye spoke to reporters on Tuesday.'],
+    ['Marina Hyde', 'Marina Hyde wrote about the verdict.'],
+    ['Asia Argento', 'Asia Argento arrived at the screening.'],
+    ['London Breed', 'London Breed announced the budget.'],
+  ])('classifier down: a name-like place word leading a name keeps %s a face to verify', (name, body) => {
+    const requirement = derive(body)
+    expect(requirement.identityEntities).toContain(name)
+    expect(requirement.kind).toBe('named_person')
+  })
+
+  it.each([
+    ['Margaret Court', 'Margaret Court criticised the ruling.'],
+    ['Emily Post', 'Emily Post wrote the guide.'],
+    ['Jack London', 'Jack London wrote the novel in 1903.'],
+  ])('classifier down: a surname that is a place word keeps %s a face to verify', (name, body) => {
+    expect(derive(body).identityEntities).toContain(name)
+  })
+
+  it('round 3 — only the name after a title inside a "<title> of <place>" holder is titled', () => {
+    const requirement = derive('Deputy Minister of Malaysia Khazanah Nasional Chairman Amirul Feisal spoke on Tuesday.')
+    expect(requirement.protectedEntities).toEqual(expect.arrayContaining(['Malaysia', 'Khazanah Nasional', 'Amirul Feisal']))
+    // The firm before the inner title is not "titled", so it bans no figure; the chairman does.
+    expect(requirement.personEntities).toEqual(['Amirul Feisal'])
+  })
+
+  it('round 3 — a possessive between a name\'s comma and a role gives the role to someone else', () => {
+    const palace = derive('Crystal Palace, whose manager Oliver Glasner signed a new deal, won again.')
+    expect(palace.personEntities).not.toContain('Crystal Palace')
+    expect(palace.identityEntities).not.toContain('Crystal Palace')
+    const villa = derive('Aston Villa, whose manager Unai Emery spoke on Friday, won again.')
+    expect(villa.personEntities).not.toContain('Aston Villa')
+  })
+
+  it('round 3 — a shorter name inside a LONGER classified name of another kind is unsure, never that thing', () => {
+    const kinds = { [carouselEntityKey('Mohammed Bin Rashid Space Centre')]: 'organization' as const }
+    // An exact key wins; the shorter honorific name read off a photo is a face to verify.
+    expect(identityNames(['Mohammed Bin Rashid Space Centre'], kinds)).toEqual([])
+    expect(identityNames(['Sheikh Mohammed'], kinds)).toEqual(['Sheikh Mohammed'])
+    // A shorter name inside a longer PERSON name is that person.
+    expect(identityNames(['Erdogan'], { [carouselEntityKey('Recep Tayyip Erdogan')]: 'person' })).toEqual(['Erdogan'])
+
+    const requirement = derive('Sheikh Hamdan opened the space centre on Tuesday.', {
+      [carouselEntityKey('Sheikh Hamdan')]: 'person',
+      ...kinds,
+    })
+    const gate = evaluateCarouselSubjectGate({
+      requirement,
+      candidateId: 'chyron',
+      analysis: { entities: ['Sheikh Mohammed'], subjects: ['a man at a lectern'], depictsIdentifiablePeople: false },
+      score: { entityMatch: 0.9, sameEvent: false },
+    })
+    expect(gate).toMatchObject({ passed: false, reasonCodes: ['depicts_different_person_than_named'] })
+  })
+
+  it('classifier down: a name-like place word still makes a place-shaped phrase a place', () => {
+    const requirement = derive('Crowds filled Central Park, Business Bay and Marina Mall on Friday.')
+    expect(requirement.protectedEntities).toEqual(expect.arrayContaining(['Central Park', 'Business Bay', 'Marina Mall']))
+    expect(requirement.identityEntities).toEqual([])
+  })
+
+  it.each([
+    ['Captain Marvel', 'Captain Marvel sequel delayed again.', 'other'],
+    ['King Price', 'King Price raised its premiums this week.', 'organization'],
+    ['Queen Mary', 'The Queen Mary 2 docked in Southampton.', 'other'],
+  ] as Array<[string, string, CarouselEntityKind]>)('when the classifier answered, its label beats the title in "%s"', (phrase, body, kind) => {
+    const classified = derive(body, { [carouselEntityKey(phrase)]: kind })
+    expect(classified.protectedEntities).toContain(phrase)
+    expect(classified.identityEntities).toEqual([])
+    expect(classified.personEntities).toEqual([])
+    // Only with no answer does the title count, and then on both sides.
+    const fallback = derive(body)
+    expect(fallback.identityEntities).toContain(phrase)
+    expect(fallback.personEntities).toContain(phrase)
+  })
+
+  it('names read off a photo go through the same classification', () => {
+    const requirement = derive('The first departures leave Al Yalayis at 6:14am.', { [carouselEntityKey('Al Yalayis')]: 'place' })
+    const station = evaluateCarouselSubjectGate({
+      requirement,
+      candidateId: 'station-sign',
+      analysis: { entities: ['Al Yalayis'], subjects: ['railway platform'], depictsIdentifiablePeople: false },
+      score: { entityMatch: 0.4, sameEvent: false },
+    })
+    expect(station).toMatchObject({ passed: true, reasonCodes: ['no_identity_claim_in_frame'] })
+    // A surname read off a chyron inherits the classified full name's kind.
+    const erdogan = derive('Recep Tayyip Erdogan met the delegation.', { [carouselEntityKey('Recep Tayyip Erdogan')]: 'person' })
+    expect(identityNames(['Erdogan', 'Ankara Palace'], erdogan.entityKinds)).toEqual(['Erdogan'])
+  })
+
+  it('n=29: share buttons and a dateline in a scraped excerpt do not make a teacher-training cover "about a named person"', () => {
+    const requirements = deriveCarouselSubjectRequirements({
+      articleTitle: 'UAE plans to train 22,000 educators for its new AI curriculum',
+      articleSummary: 'The curriculum builds from kindergarten through Grade 12 and covers data, algorithms and AI ethics.',
+      verifiedSources: [{
+        title: 'UAE to train 22,000 teachers in AI',
+        excerpt: 'Abu Dhabi WhatsApp Share Google Copy Link Share Prayer Times The UAE Cabinet approved training for 22,000 educators.',
+      }],
+      slides: [
+        { position: 1, headline: 'UAE plans to train 22,000 educators' },
+        { position: 2, headline: 'What pupils will learn', body: 'The curriculum builds from kindergarten through Grade 12.' },
+        { position: 3, headline: 'Different ages, different approaches', body: 'Younger pupils learn through play, stories and discussion.' },
+      ],
+    })
+    expect(requirements.map((requirement) => requirement.kind)).not.toContain('named_person')
+    expect(requirements[0].protectedEntities).not.toContain('Abu Dhabi')
+    const story = requirements[0].storyEntities.join(' | ')
+    expect(story).not.toMatch(/WhatsApp|Copy Link|Share|Prayer Times/)
+  })
+
+  it('n=33: Etihad Rail\'s stations and districts are places, and the station photo is not "a different person"', () => {
+    const story = {
+      articleTitle: 'Etihad Rail passenger service opens with new stations',
+      articleSummary: 'Passenger trains between Dubai and Abu Dhabi start on September 30, stopping at Al Yalayis and Mohamed Bin Zayed City.',
+      verifiedSources: [{ title: 'Etihad Rail sets launch date', excerpt: 'The Jumeirah Golf Estates station opens later. Passenger Launch Expands the network.' }],
+      slides: [
+        { position: 2, headline: 'Network expands', body: 'Etihad Rail\'s launch adds Dubai and Al Dhaid stations to the existing Abu Dhabi service.' },
+        { position: 3, headline: 'Opening day schedule', body: 'The first departures from Al Yalayis station are scheduled for 6:14am.' },
+        { position: 4, headline: 'Before booking', body: 'Getting to Al Yalayis and onward from Mohamed Bin Zayed City is part of your trip. Jumeirah Golf Estates follows.' },
+      ],
+    }
+    // With the classifier down no slide earns a figure ban.
+    for (const requirement of deriveCarouselSubjectRequirements(story)) expect(requirement.personEntities).toEqual([])
+    const entityKinds = Object.fromEntries(carouselSubjectCandidatePhrases(story).map((phrase) => [carouselEntityKey(phrase), 'place' as const]))
+    const requirements = deriveCarouselSubjectRequirements({ ...story, entityKinds })
+    for (const requirement of requirements) {
+      expect(requirement.kind).toBe('named_organization_or_place')
+      expect(requirement.personEntities).toEqual([])
+    }
+    // Prod slide 2 lost its station photo to `depicts_different_person_than_named` (then text-only).
+    // A place slide can no longer refuse a photo as "a different person than named".
+    const station = evaluateCarouselSubjectGate({
+      requirement: requirements[1],
+      candidateId: 'station',
+      analysis: { entities: ['Al Yalayis'], subjects: ['railway platform'], depictsIdentifiablePeople: false },
+      score: { entityMatch: 0.86, sameEvent: false },
+    })
+    expect(station.reasonCodes).not.toContain('depicts_different_person_than_named')
+    expect(station.passed).toBe(true)
+  })
+
+  it('a name with a role beside it is a person, and the firm beside the name is not', () => {
+    const [requirement] = deriveCarouselSubjectRequirements({
+      articleTitle: 'Grant Thornton UAE reports growth across its offices',
+      articleSummary: 'Hisham Farouk, CEO of Grant Thornton UAE, said the firm grew across the country.',
+      slides: [{ position: 2, headline: 'Growth across the UAE', body: 'Hisham Farouk, CEO of Grant Thornton UAE, says the firm has grown for a decade.' }],
+    })
+    expect(requirement.kind).toBe('named_person')
+    expect(requirement.personEntities).toEqual(['Hisham Farouk'])
+    expect(requirement.protectedEntities).toContain('Grant Thornton UAE')
+  })
+
+  it('cricket captains are people: a known given name, or a role right beside the name', () => {
+    const [stokes, bavuma, conrad] = deriveCarouselSubjectRequirements({
+      articleTitle: 'England and South Africa draw the series',
+      articleSummary: 'Ben Stokes led England. South Africa captain Temba Bavuma scored 80 and coach Shukri Conrad praised the chase.',
+      slides: [
+        { position: 2, headline: 'Stokes stands firm', body: 'Ben Stokes batted through the final session.' },
+        { position: 3, headline: 'A captain\'s knock', body: 'Temba Bavuma scored 80 to level the series.' },
+        { position: 4, headline: 'The coach\'s view', body: 'Shukri Conrad praised the chase.' },
+      ],
+    })
+    expect(stokes.personEntities).toEqual(['Ben Stokes'])
+    expect(bavuma.personEntities).toEqual(['Temba Bavuma'])
+    // "Shukri" is not on the given-name list: the summary's "coach Shukri Conrad" is the evidence.
+    expect(conrad.personEntities).toEqual(['Shukri Conrad'])
+    expect([stokes.kind, bavuma.kind, conrad.kind]).toEqual(['named_person', 'named_person', 'named_person'])
+  })
+
+  it('a title inside a capital run splits the portfolio from the person', () => {
+    const [requirement] = deriveCarouselSubjectRequirements({
+      articleTitle: 'Budget talks resume after the recess',
+      articleSummary: 'Transport Minister Anthony Loke said the budget talks would resume.',
+      slides: [{ position: 2, headline: 'Talks resume', body: 'Transport Minister Anthony Loke said the talks would resume.' }],
+    })
+    expect(requirement.personEntities).toEqual(['Anthony Loke'])
+    expect(requirement.protectedEntities).not.toContain('Transport Minister Anthony Loke')
+  })
+
+  it('a firm\'s name read off a sign does not confirm the named person\'s face', () => {
+    const result = evaluateCarouselSubjectGate({
+      requirement: requirementFor({
+        protectedEntities: ['Hisham Farouk', 'Grant Thornton'],
+        identityEntities: ['Hisham Farouk'],
+        storyEntities: ['Hisham Farouk', 'Grant Thornton'],
+      }),
+      candidateId: 'lobby-sign',
+      analysis: { entities: ['Grant Thornton'], subjects: ['man in an office lobby'], depictsIdentifiablePeople: true },
+      score: { entityMatch: 0.9, sameEvent: false },
+    })
+    expect(result.passed).toBe(false)
+    expect(result.reasonCodes).not.toContain('named_entity_confirmed')
   })
 })
 

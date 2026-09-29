@@ -30,6 +30,11 @@ const ADVERSE_ASSET_REASON_CODES = new Set([
   // check that would have caught one did not run, so the picture shipped unchecked.
   'generated_figure_refused',
   'generated_figure_check_unavailable',
+  // ENG-889 — the first picture drew a figure that could read as a named person and its redraw with
+  // objects and setting only passed; the reviewer checks the redraw suits the slide. Or the redraw
+  // was tried and produced nothing usable (it threw, or its check could not run).
+  'generated_figure_redrawn',
+  'generated_figure_redraw_failed',
   // ENG-722 — the picture's share of the render's time was under one attempt, so none was drawn.
   // The raw path lifts it onto the slide's codes itself; here it waits for a layered caller that
   // passes a deadline (none does today), so that caller need not remember this file.
@@ -313,12 +318,42 @@ export const NO_REAL_PHOTO_TEXT_ONLY_CODE = 'no_real_photo_text_only'
  * rides `safeSummary`, the field both pipeline producers hand the model as the render's result.
  */
 export function noRealPhotoTextOnlyNote(positions: readonly number[]): string | undefined {
+  const list = slideListLabel(positions)
+  if (!list) return undefined
+  return `No suitable real photo for ${list.label}, so ${list.count === 1 ? 'it is' : 'they are'} text-only (no illustrations, as asked).`
+}
+
+/** "slide 2", "slides 2 and 3", "slides 1, 3 and 4" — undefined for none. */
+export function slideListLabel(positions: readonly number[]): { label: string; count: number } | undefined {
   const sorted = Array.from(new Set(positions)).sort((a, b) => a - b)
   if (sorted.length === 0) return undefined
-  const list = sorted.length === 1
+  const label = sorted.length === 1
     ? `slide ${sorted[0]}`
     : `slides ${sorted.slice(0, -1).join(', ')} and ${sorted[sorted.length - 1]}`
-  return `No suitable real photo for ${list}, so ${sorted.length === 1 ? 'it is' : 'they are'} text-only (no illustrations, as asked).`
+  return { label, count: sorted.length }
+}
+
+/**
+ * ENG-889 — the painted slides a reviewer must look at for their LOOK or their WORDS, by name: the
+ * ones that came out text-only where the style set shows a picture, and the ones whose painted words
+ * are not the copy after their one repaint. Undefined when there are none.
+ */
+export function paintedSlideReviewNote(params: {
+  styleTextOnly: readonly number[]
+  paintedTextMismatch: readonly number[]
+  /** ENG-889 — painted as a photograph of a person with no real photo behind it. */
+  personWithoutSource?: readonly number[]
+}): string | undefined {
+  const textOnly = slideListLabel(params.styleTextOnly)
+  const mismatch = slideListLabel(params.paintedTextMismatch)
+  const person = slideListLabel(params.personWithoutSource ?? [])
+  const capitalised = (list: { label: string; count: number }) => `${list.count === 1 ? 'Slide' : 'Slides'} ${list.label.replace(/^slides? /, '')}`
+  const sentences = [
+    person ? `${capitalised(person)} ${person.count === 1 ? 'was' : 'were'} painted as a photo of a person with no real photo behind it; make sure it cannot pass for a real person before approving.` : '',
+    textOnly ? `${capitalised(textOnly)} came out text-only where the style set shows a picture.` : '',
+    mismatch ? `The painted words on ${mismatch.label} do not match the copy; check the spelling before approving.` : '',
+  ].filter(Boolean)
+  return sentences.length ? sentences.join(' ') : undefined
 }
 
 /** The note first, so the 1,000-character bound can never cut the one sentence the chat must say. */

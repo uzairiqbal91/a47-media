@@ -55,6 +55,11 @@ const looseBoolean = z.preprocess((value) => {
  */
 const replySchema = z.object({
   figure_present: looseBoolean,
+  /**
+   * ENG-889 — could a figure be read as ONE specific person? Read best-effort: anything but a plain
+   * `false` (missing, unreadable, `true`) keeps the strict reading and refuses the figure.
+   */
+  reads_as_individual: z.unknown().optional(),
   what: z.unknown().optional(),
   confidence: z.unknown().optional(),
 })
@@ -74,15 +79,27 @@ function namedNothing(what: string): boolean {
   return cleaned === '' || /^(none|no\b|nothing|n\/a|null|not\b|nobody|no-one|no one)/.test(cleaned)
 }
 
+/**
+ * `clear` with `incidentalFigure` (ENG-889): the picture has a figure, but none a reader could take
+ * for one specific person — an icon, a crowd, a distant worker — so it is kept and the figure named.
+ */
 export type GeneratedFigureCheck =
-  | { status: 'clear'; confidence: number }
+  | { status: 'clear'; confidence: number; incidentalFigure?: string }
   | { status: 'figure'; what: string; confidence: number }
   | { status: 'unavailable'; reason: string }
 
-const SYSTEM_PROMPT = `You inspect one generated editorial illustration for a strict newsroom rule: the picture must contain NO human figure of any kind.
-A figure is any depiction of a person or people — a full body, a silhouette, an outline, a shadow-shape of a person, a crowd, a bust, a hand, an arm, a partial body, a mannequin-like form, or a person implied by clothing on a body. Faceless counts. Blurred counts. Tiny background figures count.
-Objects, buildings, documents, vehicles, animals, empty chairs, empty podiums, microphones without a person, abstract shapes and typography do NOT count.
-Answer ONLY valid JSON: {"figure_present": true|false, "what": "<one short phrase naming the figure, or 'none'>", "confidence": 0.0-1.0}`
+/**
+ * ENG-889 — the question is "could a figure be read as the named person?", not "is there any human
+ * shape?". Prod refused "user profile icon silhouette", "stylized user avatar icons" and "pixelated
+ * person sitting at desk" and sent those slides to text-only; none could pass for a named person.
+ * A single foregrounded adult, a portrait, a figure at a podium still can — faceless or not — and
+ * those are still refused (the ENG-720 measurement: a faceless man in a suit at a podium).
+ */
+const SYSTEM_PROMPT = `You inspect one generated editorial illustration for a newsroom rule: on a story about a named real person, the picture must not contain a figure a reader could take to be that person.
+First: is there any human figure at all — a full body, a silhouette, an outline, a shadow-shape of a person, a crowd, a bust, a hand, an arm, a partial body, a mannequin-like form, or an icon, pictogram or avatar of a person? Faceless counts. Blurred counts. Tiny background figures count.
+Then: could any figure be read as ONE SPECIFIC individual? YES when a single person is the main subject or stands in the foreground; a portrait, bust or head-and-shoulders framing; a person at a podium, lectern, desk, microphone, in a courtroom or on a stage as the focus; a figure posed or dressed as a leader, official, executive, athlete or celebrity. Faceless or silhouetted still counts as YES. NO only when every figure is a generic icon, pictogram or avatar symbol, a crowd or group where nobody is singled out, small or distant background figures, hands or arms alone, or anonymous people seen at a distance as part of a scene.
+Objects, buildings, documents, vehicles, animals, empty chairs, empty podiums, microphones without a person, abstract shapes and typography are not figures.
+Answer ONLY valid JSON: {"figure_present": true|false, "reads_as_individual": true|false, "what": "<one short phrase naming the figure, or 'none'>", "confidence": 0.0-1.0}`
 
 export async function checkGeneratedFigure(
   /** The picture as the slide would receive it. It is downscaled here before it travels. */
@@ -109,7 +126,7 @@ export async function checkGeneratedFigure(
     const completion = await vision(
       SYSTEM_PROMPT,
       [{ base64: jpeg.toString('base64'), mimeType: 'image/jpeg', label: 'Illustration' }],
-      'Does this illustration contain any human figure?',
+      'Does this illustration contain a human figure, and could it be read as one specific person?',
       {
         model: GENERATED_FIGURE_CHECK_MODEL,
         temperature: 0,
@@ -135,7 +152,13 @@ export async function checkGeneratedFigure(
       if (!namedNothing(what)) return { status: 'unavailable', reason: `figure check contradicted itself: no figure, yet "${what}"` }
       return { status: 'clear', confidence }
     }
-    return { status: 'figure', what: namedNothing(what) ? 'a human figure' : what, confidence }
+    const named = namedNothing(what) ? 'a human figure' : what
+    // Only an explicit "no" lets a figure through; a missing or unreadable answer refuses it.
+    const readsAsIndividual = looseBoolean.safeParse(parsed.data.reads_as_individual)
+    if (readsAsIndividual.success && readsAsIndividual.data === false) {
+      return { status: 'clear', confidence, incidentalFigure: named }
+    }
+    return { status: 'figure', what: named, confidence }
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message : String(error) }
   }

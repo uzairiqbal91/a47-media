@@ -4,7 +4,10 @@ import {
   buildCarouselQaSnapshot,
   carouselQaHasHardBlocker,
   carouselRequiresQaEvidence,
+  noRealPhotoTextOnlyNote,
+  paintedSlideReviewNote,
   readCarouselQaFromCarouselCopy,
+  slideListLabel,
   summarizeCarouselQa,
 } from './carousel-qa-snapshot'
 
@@ -647,5 +650,20 @@ describe('ENG-526 — the gate reads ai_reference evidence, without loosening wh
     expect(readCarouselQaFromCarouselCopy(copyFor(null))).toBeNull()
     expect(readCarouselQaFromCarouselCopy(copyFor({ status: 'pass' }))).toBeNull()
     expect(readCarouselQaFromCarouselCopy(copyFor({ slides: [] }))).toBeNull()
+  })
+})
+
+describe('ENG-889 — the painted slides a reviewer must look at, by name', () => {
+  it('names the text-only slides and the slides whose painted words are wrong', () => {
+    expect(paintedSlideReviewNote({ styleTextOnly: [3, 2], paintedTextMismatch: [4] })).toBe(
+      'Slides 2 and 3 came out text-only where the style set shows a picture. The painted words on slide 4 do not match the copy; check the spelling before approving.',
+    )
+    expect(paintedSlideReviewNote({ styleTextOnly: [1], paintedTextMismatch: [] })).toBe('Slide 1 came out text-only where the style set shows a picture.')
+    expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [] })).toBeUndefined()
+  })
+
+  it('the no-real-photo note reads as it did', () => {
+    expect(noRealPhotoTextOnlyNote([3, 1])).toBe('No suitable real photo for slides 1 and 3, so they are text-only (no illustrations, as asked).')
+    expect(slideListLabel([5, 2, 9])).toEqual({ label: 'slides 2, 5 and 9', count: 3 })
   })
 })

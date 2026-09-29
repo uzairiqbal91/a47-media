@@ -5,8 +5,19 @@ import {
   buildCarouselAiReferencePrompt,
   CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION,
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
+  CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION,
+  DECK_ANCHOR_RULE,
+  NAMED_PERSON_FIGURE_BAN,
+  NO_CONTENT_PICTURE_RULE,
   NO_ILLUSTRATIONS_TEXT_ONLY_RULE,
+  buildCarouselDeckConstants,
+  noContentPictureRule,
+  paintedCopyCorrections,
+  carouselPaintedCopyFields,
+  formatCarouselDeckConstants,
 } from '@/lib/content/carousel-ai-reference-prompt'
+import { withDeckAnchor } from '@/lib/content/carousel-reference-manifest'
+import { PAINTED_PLACEHOLDER_WORDS } from '@/lib/content/carousel-painted-text'
 import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import { GPT_IMAGE_PROVIDER_ASPECT } from '@/lib/content/carousel-safe-areas'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
@@ -56,7 +67,7 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).not.toContain('STRUCTURED GUIDANCE')
     expect(prompt).not.toContain('normalized from 0 to 1')
     expect(prompt).not.toContain('NO CONTENT REFERENCE IS AVAILABLE')
-    expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v3')
+    expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v4')
   })
 
   it('forbids invented people, products, and logos when no content reference exists', () => {
@@ -92,9 +103,60 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).toContain('NO CONTENT REFERENCE IS AVAILABLE')
     expect(prompt).toContain('do not generate any identifiable person, face, product, product design, or logo')
     expect(prompt).toContain('Do not infer a spokesperson, executive, device, or branded object')
-    expect(prompt).toContain('Use only abstract, typographic, data-led, architectural, landscape, or non-identifying environmental imagery')
     // An ordinary no-content slide keeps the ordinary wording: the figure ban is for named-person slides.
     expect(prompt).not.toContain('NAMED-PERSON SLIDE')
+  })
+
+  // ENG-889 — 63% of painted slides since 20 Sep had no CONTENT picture, and this line told the
+  // painter to go "typographic, data-led": text on flat fields and icon clusters on photo-led sets.
+  it('ENG-889: a slide with no CONTENT picture keeps STYLE\'s picture, never steered to type or data', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({
+      input: {
+        runId: 'run', contentOutputId: 'output', width: 1080, height: 1350, slides: [{ position: 1 }, { position: 2 }],
+        theme: { brandName: 'A47', background: '#111111', foreground: '#ffffff', accent: '#ff5a1f', headingFont: 'Fraunces', bodyFont: 'Inter' },
+      } as never,
+      slide: {
+        position: 2, kind: 'content', headline: 'What pupils will learn',
+        body: 'The curriculum builds from kindergarten through Grade 12.',
+        asset: { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' },
+      } as never,
+      manifest: { version: 1, slidePosition: 2, entries: [{ role: 'style', url: 'https://storage.example/style.png' }] },
+    })
+    expect(prompt).toContain(NO_CONTENT_PICTURE_RULE)
+    expect(prompt).not.toContain('typographic')
+    expect(prompt).not.toContain('data-led')
+    expect(prompt).toContain('in the same place, at the same scale and framing, in STYLE\'s colours and treatment')
+    expect(prompt).toContain('a new subject drawn from the VISIBLE COPY: the setting, place, objects or activity it describes')
+    expect(prompt).toContain('Never swap it for a flat colour field, type alone, icons, charts or an infographic card')
+    // The identity rules are as strong as before, and name a real logo too.
+    expect(prompt).toContain('never a recognisable real person')
+    expect(prompt).toContain('No real company\'s logo, product, trademark or signage')
+    // The owner's decision: never a fake photo. A photographic STYLE is matched as artwork.
+    expect(prompt).toContain('When STYLE\'s picture is a photograph, match its composition, colour, light and treatment as clearly illustrated or painted artwork')
+    expect(prompt).not.toContain('A photographic treatment may show')
+  })
+
+  it('ENG-889: on a named-person slide the figure ban still rides beside the kept picture', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({
+      input: { runId: 'r', contentOutputId: 'o', width: 1080, height: 1350, slides: [{ position: 1 }], theme: { brandName: 'B', background: '#000000', foreground: '#ffffff', accent: '#f97316', headingFont: 'sans', bodyFont: 'sans' } } as never,
+      slide: { position: 1, kind: 'cover', headline: 'Hisham Farouk grows the firm', asset: { assetType: 'typographic_fallback', reasonCode: 'exact_person_photo_unavailable', subjectKind: 'named_person', figureBan: 'slide' } } as never,
+      manifest: { version: 1, slidePosition: 1, entries: [{ role: 'style', url: 'https://storage.example/style.png' }] },
+    })
+    // The kept picture has no people at all where the figure ban holds — not "anonymous people".
+    expect(prompt).toContain(noContentPictureRule({ figureBan: true }))
+    expect(prompt).toContain('- NO PEOPLE AT ALL in that picture: setting and objects only.')
+    expect(prompt).not.toContain('Any people in that picture are anonymous')
+    expect(prompt).toContain(NAMED_PERSON_FIGURE_BAN)
+  })
+
+  it('ENG-889: a slide the photo gate calls a named person but no one CONFIRMED gets no figure ban', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({
+      input: { runId: 'r', contentOutputId: 'o', width: 1080, height: 1350, slides: [{ position: 1 }], theme: { brandName: 'B', background: '#000000', foreground: '#ffffff', accent: '#f97316', headingFont: 'sans', bodyFont: 'sans' } } as never,
+      slide: { position: 1, kind: 'cover', headline: 'Traffic slows near Al Yalayis', asset: { assetType: 'typographic_fallback', reasonCode: 'exact_person_photo_unavailable', subjectKind: 'named_person' } } as never,
+      manifest: { version: 1, slidePosition: 1, entries: [{ role: 'style', url: 'https://storage.example/style.png' }] },
+    })
+    expect(prompt).not.toContain('NAMED-PERSON SLIDE')
+    expect(prompt).toContain(NO_CONTENT_PICTURE_RULE)
   })
 
   describe('ENG-720 — a named-person slide with no verified photograph bans figures on the whole slide', () => {
@@ -109,23 +171,23 @@ describe('AI-reference carousel prompt', () => {
     const slideWith = (asset: Record<string, unknown>) => ({
       position: 1, kind: 'content', headline: 'Mahkamah Rayuan tangguh rakaman keterangan', body: 'Ditangguhkan ke tarikh baharu.', asset,
     }) as never
-    const styleOnly = { version: 1, slidePosition: 1, entries: [{ role: 'style', url: 'https://storage.example/style.png' }] }
-    const withContent = { version: 1, slidePosition: 1, entries: [{ role: 'style', url: 'https://storage.example/style.png' }, { role: 'content', url: 'https://storage.example/content.png' }] }
+    const styleOnly: CarouselReferenceManifest = { version: 1, slidePosition: 1, entries: [{ role: 'style', url: 'https://storage.example/style.png' }] }
+    const withContent: CarouselReferenceManifest = { version: 1, slidePosition: 1, entries: [{ role: 'style', url: 'https://storage.example/style.png' }, { role: 'content', url: 'https://storage.example/content.png' }] }
 
     it('when the generated picture was refused for a figure (no CONTENT arrives)', () => {
-      const prompt = buildCarouselAiRawReferencePrompt({ input, manifest: styleOnly, slide: slideWith({ assetType: 'typographic_fallback', reasonCode: 'exact_person_photo_unavailable', reasonCodes: ['generated_figure_refused'] }) })
+      const prompt = buildCarouselAiRawReferencePrompt({ input, manifest: styleOnly, slide: slideWith({ assetType: 'typographic_fallback', reasonCode: 'exact_person_photo_unavailable', reasonCodes: ['generated_figure_refused'], figureBan: 'slide' }) })
       expect(prompt).toContain('NO CONTENT REFERENCE IS AVAILABLE')
       expect(prompt).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH: do not draw any human figure at all')
       expect(prompt).toContain('A faceless figure is still a figure')
     })
 
     it('when generation failed on a named-person slide (the kind says so, no outcome code does)', () => {
-      const prompt = buildCarouselAiRawReferencePrompt({ input, manifest: styleOnly, slide: slideWith({ assetType: 'typographic_fallback', reasonCode: 'ai_generation_failed', subjectKind: 'named_person' }) })
+      const prompt = buildCarouselAiRawReferencePrompt({ input, manifest: styleOnly, slide: slideWith({ assetType: 'typographic_fallback', reasonCode: 'ai_generation_failed', subjectKind: 'named_person', figureBan: 'slide' }) })
       expect(prompt).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
     })
 
     it('when the generated picture passed as clear — the painter must not add a figure from STYLE', () => {
-      const prompt = buildCarouselAiRawReferencePrompt({ input, manifest: withContent, slide: slideWith({ assetType: 'ai_fallback', reasonCode: 'vision_matcher_unavailable', subjectKind: 'named_person', figureCheck: { status: 'clear', confidence: 0.8 } }) })
+      const prompt = buildCarouselAiRawReferencePrompt({ input, manifest: withContent, slide: slideWith({ assetType: 'ai_fallback', reasonCode: 'vision_matcher_unavailable', subjectKind: 'named_person', figureBan: 'slide', figureCheck: { status: 'clear', confidence: 0.8 } }) })
       expect(prompt).not.toContain('NO CONTENT REFERENCE IS AVAILABLE')
       expect(prompt).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
     })
@@ -145,7 +207,7 @@ describe('AI-reference carousel prompt', () => {
     })
 
     it('in structured mode too', () => {
-      const prompt = buildCarouselAiReferencePrompt({ input, manifest: styleOnly, slide: slideWith({ assetType: 'typographic_fallback', reasonCode: 'exact_person_photo_unavailable', subjectKind: 'named_person' }) })
+      const prompt = buildCarouselAiReferencePrompt({ input, manifest: styleOnly, slide: slideWith({ assetType: 'typographic_fallback', reasonCode: 'exact_person_photo_unavailable', subjectKind: 'named_person', figureBan: 'slide' }) })
       expect(prompt).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
     })
 
@@ -224,7 +286,8 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).toContain('CONTENT IMAGE FIDELITY — HARD CONSTRAINT')
     expect(prompt).toContain('Do not mirror the person, change which hand is raised')
     expect(prompt).toContain('CONTENT always wins')
-    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v8')
+    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v9')
+    expect(CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION).toBe(5)
   })
 
   it('makes user locks hard while keeping high-confidence reference geometry strong', () => {
@@ -741,5 +804,226 @@ describe('ENG-803 — a stamped logo is not painted: the painter leaves its corn
     }
     const prompt = buildCarouselAiRawReferencePrompt({ input: input(null), slide, manifest })
     expect(prompt).not.toContain('LOGO AREA')
+  })
+})
+
+describe('ENG-889 — the secondary text is visible copy on both prompts', () => {
+  // Aurum n=8: every fact list the copy stage stored in `secondary_body` was missing from the
+  // painted slides — the painter was never handed it.
+  const slide = {
+    position: 2, kind: 'content', headline: 'Its roots are in refinery engineering',
+    body: 'Founded in 1980 and based in Shah Alam, Oiltek built its business engineering plants.',
+    secondaryBody: 'Founded: 1980\nBase: Shah Alam, Malaysia\nCore work: Plant engineering',
+    asset: { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match' },
+  } as never
+  const manifest: CarouselReferenceManifest = { version: 1, slidePosition: 2, entries: [{ role: 'style', url: 'https://cdn.example/style.png' }] }
+
+  it('lists the fact rows, one per line, in the painter\'s VISIBLE COPY', () => {
+    for (const prompt of [
+      buildCarouselAiRawReferencePrompt({ input: baseInput(), slide, manifest }),
+      buildCarouselAiReferencePrompt({ input: baseInput(), slide, manifest }),
+    ]) {
+      expect(prompt).toContain('Secondary text (3 lines, each on its own line, in this order):\nFounded: 1980\nBase: Shah Alam, Malaysia\nCore work: Plant engineering')
+    }
+    expect(buildCarouselAiRawReferencePrompt({ input: baseInput(), slide, manifest })).toContain('and every one of them, complete')
+  })
+
+  it('the painted-words check expects exactly the fields the painter is handed', () => {
+    expect(carouselPaintedCopyFields(slide).map((field) => field.field)).toEqual(['headline', 'body', 'secondaryBody'])
+    // A single-line secondary text reads as one field line.
+    const oneLine = { ...(slide as object), secondaryBody: 'Save this for later' } as never
+    expect(buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: oneLine, manifest })).toContain('Secondary text: Save this for later')
+  })
+})
+
+describe('ENG-889 — deck constants: one type, case and palette on every slide', () => {
+  const analysedSlide = (position: number, components: unknown[], background?: string) => ({
+    version: 1, position, status: 'analysed', slideType: 'full_bleed_overlay', components, warnings: [],
+    ...(background ? { backgroundTreatment: { type: 'solid_panel', color: background, confidence: 0.9, source: 'pixel_measurement' } } : {}),
+  })
+  const headline = (uppercase: boolean) => ({ role: 'headline', box: { x: 0.1, y: 0.1, width: 0.8, height: 0.2 }, evidence: { confidence: 0.9 }, uppercase })
+  const divider = { role: 'divider', box: { x: 0.1, y: 0.5, width: 0.8, height: 0.01 }, evidence: { confidence: 0.9 }, fillColor: '#FF5A1F' }
+  const input = (overrides: Record<string, unknown> = {}, backgrounds: Array<string | undefined> = []) => ({
+    runId: 'run-deck', contentOutputId: 'output-deck', width: 1080, height: 1350,
+    styleProfile: {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceKind: 'reference_set',
+      referenceAnalysis: {
+        version: 1, accountId: 'a', analysedAt: '2026-09-28T00:00:00.000Z',
+        slides: [
+          analysedSlide(1, [headline(true), divider], backgrounds[0]),
+          analysedSlide(2, [headline(true), divider], backgrounds[1]),
+          analysedSlide(3, [headline(false)], backgrounds[2]),
+        ],
+      },
+    },
+    slides: [
+      { position: 1, kind: 'cover', headline: 'Etihad Rail opens', asset: { assetType: 'real_photo', reasonCode: 'matched' } },
+      { position: 2, kind: 'news', headline: 'Network expands', asset: { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' } },
+      { position: 3, kind: 'news', headline: 'Before booking', asset: { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' } },
+    ],
+    theme: {
+      brandName: 'A47', background: '#111111', foreground: '#FFFFFF', accent: '#FF5A1F',
+      colorProvenance: { background: 'selected_style', text: 'theme_fallback', accent: 'manual' },
+      headingFont: 'Fraunces', headingFontResolvedName: 'Fraunces', headingFontWeight: 700, bodyFont: 'Inter',
+      fontProvenance: {
+        heading: { family: 'Fraunces', file: 'fraunces.ttf', weight: 700, style: 'normal', source: 'system_catalog', selectionSource: 'detector', confidence: 0.7, exact: false },
+        body: { family: 'Inter', file: 'inter.ttf', weight: 400, style: 'normal', source: 'system_catalog', selectionSource: 'manual', confidence: 1, exact: true },
+      },
+    },
+    ...overrides,
+  }) as never
+
+  it('imposes only what the brand set by hand; a guessed font or a house colour is never named', () => {
+    const constants = buildCarouselDeckConstants(input())
+    expect(constants.heading).toEqual({ case: 'uppercase' })
+    expect(constants.body).toEqual({ family: 'Inter' })
+    expect(constants.brandColors).toEqual([{ role: 'accent', hex: '#ff5a1f' }])
+    expect(constants.recurringDetails).toEqual(['thin divider rules in #ff5a1f'])
+    const block = formatCarouselDeckConstants(constants)
+    expect(block).toContain('- Headline typeface: the headline typeface the style set shows, set in ALL CAPS.')
+    expect(block).not.toContain('Fraunces')
+    expect(block).toContain('- Body typeface: Inter (the brand\'s own font — use it exactly), the same on every slide.')
+    expect(block).toContain('- Brand colours, set by the brand — use them exactly: accent #ff5a1f.')
+    // The detected background and the house text colour are not imposed.
+    expect(block).not.toContain('#111111')
+    expect(block).not.toContain('#ffffff')
+    expect(block).toContain('- Palette: the style set\'s own palette. Keep each colour role the same on every slide, where compatible with STYLE.')
+    expect(block).toContain('Recurring details of this set: thin divider rules in #ff5a1f')
+  })
+
+  it('reads the palette from every set slide, and lets the background alternate where the set does', () => {
+    const alternating = buildCarouselDeckConstants(input({}, ['#1A1A1A', '#F5EFE6', '#1A1A1A']))
+    expect(alternating.setPalette).toEqual(['#1a1a1a', '#f5efe6'])
+    expect(alternating.backgroundAlternates).toBe(true)
+    const block = formatCarouselDeckConstants(alternating)
+    expect(block).toContain('- Palette: the style set\'s own palette (#1a1a1a, #f5efe6).')
+    expect(block).toContain('- Background: it may change from slide to slide the way the style set\'s slides do')
+    const steady = buildCarouselDeckConstants(input({}, ['#1a1a1a', '#1a1a1a']))
+    expect(steady.backgroundAlternates).toBe(false)
+    expect(formatCarouselDeckConstants(steady)).not.toContain('- Background:')
+  })
+
+  it('a heading font the brand set by hand is named with its weight', () => {
+    const manual = buildCarouselDeckConstants(input({
+      theme: {
+        brandName: 'A47', background: '#111111', foreground: '#ffffff', accent: '#ff5a1f', headingFont: 'Fraunces', bodyFont: 'Inter',
+        fontProvenance: { heading: { family: 'Fraunces', file: 'f.ttf', weight: 800, style: 'normal', source: 'workspace_upload', selectionSource: 'manual', confidence: 1, exact: true } },
+      },
+    }))
+    expect(manual.heading).toEqual({ family: 'Fraunces', weight: 800, case: 'uppercase' })
+    expect(formatCarouselDeckConstants(manual)).toContain('- Headline typeface: Fraunces, weight 800 (the brand\'s own font — use it exactly), set in ALL CAPS.')
+  })
+
+  it('is byte-identical on every slide\'s raw prompt', () => {
+    const deck = input()
+    const constants = buildCarouselDeckConstants(deck)
+    const block = formatCarouselDeckConstants(constants)
+    const slides = (deck as unknown as { slides: never[] }).slides
+    for (const slide of slides) {
+      const prompt = buildCarouselAiRawReferencePrompt({
+        input: deck, slide, deckConstants: constants,
+        manifest: { version: 1, slidePosition: 1, entries: [{ role: 'style', url: 'https://cdn.example/style.png' }] },
+      })
+      expect(prompt).toContain(block)
+      expect(prompt).toContain('Follow the DECK CONSTANTS')
+    }
+  })
+
+  it('with an operator\'s attached reference it names no font or hex at all — the reference decides', () => {
+    const constants = buildCarouselDeckConstants(input({ referenceLed: true }))
+    expect(constants.source).toBe('attached_reference')
+    expect(constants.brandColors).toEqual([])
+    expect(constants.setPalette).toEqual([])
+    expect(constants.body).toEqual({})
+  })
+
+  it('without constants the raw prompt keeps its old palette line', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: { version: 1, slidePosition: 3, entries: [] } })
+    expect(prompt).not.toContain('DECK CONSTANTS')
+    expect(prompt).toContain('Use the brand palette where compatible with STYLE')
+  })
+})
+
+describe('ENG-889 — the deck anchor: the painted cover as a second STYLE reference', () => {
+  const manifest: CarouselReferenceManifest = { version: 1, slidePosition: 2, entries: [{ role: 'style', url: 'https://cdn.example/style-2.png' }, { role: 'logo', url: 'https://cdn.example/logo.png' }] }
+
+  it('is labelled DECK ANCHOR and told to match type, colours and layout rhythm only, never its words', () => {
+    const anchored = withDeckAnchor(manifest, 'https://cdn.example/slide-1-anchor.png')
+    expect(anchored.entries.at(-1)).toEqual({ role: 'style', url: 'https://cdn.example/slide-1-anchor.png', deckAnchor: true })
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: anchored })
+    expect(prompt).toContain('Reference 3: STYLE — DECK ANCHOR (this carousel\'s cover, already painted; type, colours and layout rhythm only)')
+    expect(prompt).toContain(DECK_ANCHOR_RULE)
+    expect(DECK_ANCHOR_RULE).toContain('Match its type, colours and layout rhythm only')
+    expect(DECK_ANCHOR_RULE).toContain('Never copy its words')
+  })
+
+  it('a slide without the anchor reads no anchor rule', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest })
+    expect(prompt).not.toContain('DECK ANCHOR')
+  })
+})
+
+describe('ENG-889 — the one repaint names the CORRECT words, never the garbled ones', () => {
+  const EXPECTED = ['Bahrain pays the hosting fee', 'Malaysia funds track preparation and resurfacing.']
+
+  it('matches each line the judge flagged back to the copy line it is', () => {
+    const corrections = paintedCopyCorrections({
+      status: 'mismatch', misspelled: ['Bahrain pays the hosting fee'], missing: ['Malaysia funds track preparation and resurfacing.'], unexpectedText: [], cutAtEdge: [],
+    }, EXPECTED)
+    expect(corrections).toEqual({ linesToPaint: EXPECTED, removeExtraText: false })
+  })
+
+  it('a flagged string that is the garble itself makes the repaint name every copy line, never the garble', () => {
+    const corrections = paintedCopyCorrections({
+      status: 'mismatch', misspelled: ['Bahrian paymab the hostng fee'], missing: [], unexpectedText: ['HEADLINE'], cutAtEdge: [],
+    }, EXPECTED)
+    expect(corrections).toEqual({ linesToPaint: EXPECTED, removeExtraText: true })
+    for (const prompt of [
+      buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: { version: 1, slidePosition: 3, entries: [] }, copyCorrections: corrections }),
+      buildCarouselAiReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: { version: 1, slidePosition: 3, entries: [] }, copyCorrections: corrections }),
+    ]) {
+      expect(prompt).toContain('REPAINT — THE LAST PAINT OF THIS SLIDE GOT ITS WORDS WRONG.')
+      expect(prompt).toContain('Paint these lines exactly as written, letter for letter, and complete: "Bahrain pays the hosting fee"; "Malaysia funds track preparation and resurfacing."')
+      expect(prompt).toContain('no logo, sign, placeholder word or stray lettering')
+      expect(prompt).not.toContain('paymab')
+      expect(prompt).not.toContain('HEADLINE')
+    }
+  })
+
+  it('round 3 — matches whole words, never a substring: a flagged "AI" names the AI line, not "Retail"', () => {
+    const lines = ['AI chips lift Nvidia profit', 'Retail sales fall']
+    expect(paintedCopyCorrections({ status: 'mismatch', misspelled: ['AI'], missing: [], unexpectedText: [], cutAtEdge: [] }, lines))
+      .toEqual({ linesToPaint: ['AI chips lift Nvidia profit'], removeExtraText: false })
+    // Nor the other way: a short copy line is not "inside" a longer flagged garble.
+    expect(paintedCopyCorrections({ status: 'mismatch', misspelled: ['Retailing salesman'], missing: [], unexpectedText: [], cutAtEdge: [] }, ['Retail', 'Sales']))
+      .toEqual({ linesToPaint: ['Retail', 'Sales'], removeExtraText: false })
+  })
+
+  it('says nothing on a first paint', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: { version: 1, slidePosition: 3, entries: [] } })
+    expect(prompt).not.toContain('REPAINT')
+  })
+})
+
+describe('ENG-889 — a small label is filled from the copy or left out, never a placeholder', () => {
+  it('with no eyebrow or date, every small label the style shows is left out', () => {
+    for (const prompt of [
+      buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: { version: 1, slidePosition: 3, entries: [] } }),
+      buildCarouselAiReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: { version: 1, slidePosition: 3, entries: [] } }),
+    ]) {
+      expect(prompt).toContain('- SMALL LABELS: where STYLE shows an eyebrow, pill, category tag, date chip or other small label, no copy is supplied for it, so leave that element out entirely.')
+      expect(prompt).toContain('Never paint placeholder, template or example text in any label; fill it from the copy or omit it.')
+      // No placeholder word is quoted to the painter: a word named to an image model is one it may paint.
+      const rule = prompt.split('\n').find((line) => line.startsWith('- SMALL LABELS'))!
+      for (const word of PAINTED_PLACEHOLDER_WORDS) expect(rule.toLowerCase()).not.toContain(`"${word}"`)
+      expect(rule).not.toMatch(/such as|e\.g\./i)
+    }
+  })
+
+  it('an eyebrow in the copy is what fills the pill', () => {
+    const slide = { ...(baseSlide() as object), eyebrow: 'Motorsport' } as never
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide, manifest: { version: 1, slidePosition: 3, entries: [] } })
+    expect(prompt).toContain('fill it only with the Eyebrow above; leave any other such label out entirely.')
   })
 })
