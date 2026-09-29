@@ -1,10 +1,10 @@
-// Behaviour for the signed-out homepage, ported from Fish's landing prototype v39.
+// Behaviour for the signed-out homepage, ported from Fish's landing prototype v42.
 // The markup is rendered by <Landing />; this wires the interactive parts inside that root:
-// the curved 3D wall, the typed headline word, recipes filling the prompt box, the use-case
-// showcase, the gap-free gallery, the recipe dialog, the FAQ and the footer clip.
+// the curved 3D wall, the typed headline word, recipes filling the prompt box, the video band,
+// the use-case showcase, the gap-free gallery, the recipe dialog, the FAQ and the footer clip.
 // Everything it attaches is removed by the returned cleanup.
 
-import { EXAMPLES, EXAMPLE_MEDIA, FAQS, RAILS, STEP_ART, type Example, type RailId } from './landing-data'
+import { EXAMPLES, EXAMPLE_MEDIA, FAQS, RAILS, type Example, type RailId } from './landing-data'
 
 export const LANDING_DRAFT_KEY = 'a47.landing.draft'
 
@@ -23,7 +23,7 @@ const WALL = ['rooftop', 'kitchen', 'necklace', 'cat', 'launch', 'knafeh', 'run'
   .filter((ex): ex is Example => !!ex && hasMedia(ex))
 const modelLine = (ex: Example) => (ex.todo ? 'Model to confirm' : `Made on ${ex.model}`)
 
-// Headline words, and the wall examples each one turns the hero to.
+// Headline words, and the wall examples each one points at (it shows their tag; it doesn't move the wall).
 const WORDS = ['reel', 'ad', 'product shot', 'voiceover', 'post', 'story']
 const CUE: Record<string, string[]> = {
   reel: ['cat'],
@@ -34,17 +34,12 @@ const CUE: Record<string, string[]> = {
   story: ['run'],
 }
 
-// Collage placement for the loose cut-outs (the images collage keeps the box it was cut from).
-const PLACE: Record<string, { cls: string; x: number; y: number; w: number }> = {
-  video_collage: { cls: 'v-base', x: 0, y: 12, w: 84 },
-  steps: { cls: 'v-steps', x: 1, y: 77, w: 72 },
-  play: { cls: 'v-play', x: 84, y: 34, w: 14 },
-  runner: { cls: 'v-runner', x: 32, y: 12, w: 52 },
-  head: { cls: 'o-head', x: 2, y: 6, w: 54 },
-  wave: { cls: 'o-wave', x: 50, y: 26, w: 44 },
-  column: { cls: 'o-col', x: 70, y: 50, w: 30 },
-}
-const IMG_CLS = ['i-group', 'i-t1', 'i-t2', 'i-t3', 'i-rock']
+// Video band (v40): real examples by type, in place of the collage steps. Stand-ins until the
+// content team's footage lands: the media audit's keep list, one voice card and three milder ones.
+const REEL: { id: string; size?: 'lg' | 'tall' }[] = [
+  { id: 'kitchen', size: 'lg' }, { id: 'flatlay', size: 'tall' }, { id: 'rooftop' }, { id: 'launch' },
+  { id: 'day' }, { id: 'sprinkler' }, { id: 'necklace' }, { id: 'car' },
+]
 
 // Gallery: height as a share of the column width: [natural, least, most].
 const GALLERY_ORDER = ['knafeh', 'perfume', 'poster', 'kitchen', 'dune', 'necklace', 'podcast', 'cat', 'flatlay', 'run', 'sneakerbox', 'car', 'sprinkler', 'day', 'rooftop', 'launch', 'recipe', 'unboxing', 'pour', 'sneaker', 'desk', 'bakery', 'label']
@@ -126,15 +121,11 @@ function featureLayer(f: Feature): string {
   return `<div class="fs-layer is-frame">${amb}<div class="fs-frame" style="aspect-ratio:${f.ratio}">${inner}${cap}</div></div>`
 }
 
-function artHTML(col: 'images' | 'video' | 'voice'): string {
-  return (STEP_ART[col] || []).map((p, i) => {
-    const at = (p.id && PLACE[p.id]) || { cls: IMG_CLS[i] || '', x: p.x, y: p.y, w: p.w }
-    const box = `left:${at.x}%;top:${at.y}%;width:${at.w}%`
-    const img = `<img src="${p.src}" alt="" loading="lazy" decoding="async" draggable="false"`
-    if (!p.bars) return `${img} class="p ${at.cls}" style="${box}">`
-    // The voice strokes ride on top of their plate, each with its own delay so they read as speech.
-    const bars = p.bars.map((b, k) => `<b style="left:${b.x}%;top:${b.y}%;width:${b.w}%;height:${b.h}%;--d:${k * 70}ms"></b>`).join('')
-    return `<span class="p ${at.cls}" style="${box}">${img}>${bars}</span>`
+function reelHTML(): string {
+  return REEL.flatMap(({ id, size }) => {
+    const ex = BY_ID[id]
+    if (!ex || !hasMedia(ex)) return []
+    return [`<button type="button" class="rt${size ? ` ${size}` : ''}${hasClip(ex) ? ' has-clip' : ''}" data-id="${ex.id}" aria-label="Open the recipe: ${ex.title} (${ex.type})">${posterLayers(ex)}<span class="tag">${ex.type}</span><span class="rt-shade" aria-hidden="true"></span><span class="rt-cap" aria-hidden="true"><b>${ex.title}</b><span>${modelLine(ex)}</span><i>Use this recipe</i></span></button>`]
   }).join('')
 }
 
@@ -232,9 +223,11 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
   const DRIFT = 0.16 // cards per second
 
   let G: WallGeometry = { R: 560, P: 640, step: 1, max: 52, px: 166 }
+  const HOLD_MS = 5000 // a click stops the wall for 5s, then it carries on at the same pace (Fish, v42)
   let s = 0
-  let anim: { from: number; to: number; t0: number; dur: number } | null = null
-  let hovering = false, dragging = false, justDragged = false
+  let spring: { target: number; response: number; damping: number } | null = null
+  let sv = 0, driftV = 0, wallOn = true, frameDt = 1 / 60, holdUntil = 0
+  let dragging = false, justDragged = false, kbdFocus = false
   let picked: Example | null = null, pickedEdited = false
   let typer = 0, last = performance.now()
   let tipTimer: ReturnType<typeof setTimeout> | undefined
@@ -278,37 +271,96 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
     if (d > N / 2) d -= N
     return d
   }
+  const cardOn: (boolean | undefined)[] = []
+  const cardLift = cards.map(() => 0)
   function layout() {
     if (reduce) return
     for (let i = 0; i < N; i++) {
       const el = cards[i]
       const theta = offset(i) * G.step
       const visible = Math.abs(theta) < G.max
-      const lift = WALL[i] === picked ? ' translateZ(46px) scale(1.04)' : ''
+      // Visibility and focus only change at the edges, so they're written only then.
+      if (visible !== cardOn[i]) {
+        // A card can leave the arc while it still has focus (the wall drifts, or an arrow
+        // pushes an edge card around). Move focus to a card that stays visible first.
+        // aria-hidden must not land on the control that still has focus.
+        if (!visible && el === document.activeElement) {
+          const from = offset(i)
+          let next: HTMLButtonElement | null = null
+          let nextDist = Infinity
+          for (let j = 0; j < N; j++) {
+            if (j === i) continue
+            const d = offset(j)
+            if (Math.abs(d * G.step) >= G.max) continue
+            const dist = Math.abs(d - from)
+            if (dist < nextDist) { next = cards[j]; nextDist = dist }
+          }
+          next?.focus({ preventScroll: true })
+        }
+        if (!visible && el === document.activeElement) continue
+        cardOn[i] = visible
+        el.style.visibility = visible ? 'visible' : 'hidden'
+        el.tabIndex = visible ? 0 : -1
+        el.setAttribute('aria-hidden', visible ? 'false' : 'true')
+        // The picked card drifts on after its hold; its clip rests while it's round the back.
+        if (!visible && el.classList.contains('playing')) stopClip(el)
+        if (visible && WALL[i] === picked) playClip(el)
+      }
+      if (!visible) continue // a hidden card doesn't need moving
+      // The picked card rises in place over about 150ms rather than popping.
+      cardLift[i] += ((WALL[i] === picked ? 1 : 0) - cardLift[i]) * (1 - Math.exp(-frameDt / 0.05))
+      const l = cardLift[i]
+      const lift = l > 0.001 ? ` translateZ(${(46 * l).toFixed(2)}px) scale(${(1 + 0.04 * l).toFixed(4)})` : ''
       el.style.transform = `translateZ(${G.R}px) rotateY(${-theta}deg) translateZ(${-G.R}px)${lift}`
-      el.style.visibility = visible ? 'visible' : 'hidden'
       el.style.setProperty('--dim', (1 - Math.min(Math.abs(theta) / G.max, 1) * 0.22).toFixed(3))
-      el.tabIndex = visible ? 0 : -1
-      el.setAttribute('aria-hidden', visible ? 'false' : 'true')
     }
   }
-  function tick(now: number) {
-    const dt = Math.min(0.05, (now - last) / 1000)
-    last = now
-    if (!reduce) {
-      if (anim) {
-        const t = Math.min(1, (now - anim.t0) / anim.dur)
-        const e = 1 - Math.pow(1 - t, 3)
-        s = anim.from + (anim.to - anim.from) * e
-        if (t >= 1) anim = null
-      } else if (!dragging && !hovering && !picked && !document.hidden) {
-        s += DRIFT * dt
-      }
-      layout()
+  // Moves are springs that start from where the wall is and how fast it's going, so fast clicks on ›
+  // queue up smoothly and nothing restarts from standstill (damping 1; 0.85 only after a real flick).
+  function stepSpring(dt: number) {
+    if (!spring) return
+    const k = ((2 * Math.PI) / spring.response) ** 2, c = (4 * Math.PI * spring.damping) / spring.response
+    for (let t = dt; t > 0; t -= 0.004) { // 4ms substeps keep the integration steady
+      const h = Math.min(0.004, t)
+      sv += (-k * (s - spring.target) - c * sv) * h
+      s += sv * h
     }
+    if (Math.abs(s - spring.target) < 0.0008 && Math.abs(sv) < 0.01) { s = spring.target; sv = 0; spring = null; driftV = 0 }
+  }
+  function springTo(target: number, { response = 0.42, damping = 1, velocity }: { response?: number; damping?: number; velocity?: number } = {}) {
+    if (velocity !== undefined) sv = velocity
+    else if (!spring) sv = driftV // pick up from the drift, no jolt
+    spring = { target, response, damping }
+    wake()
+  }
+  const nextCard = (step: number) => Math.round(spring ? spring.target : s) + step
+  // Where a flick lands: project the release velocity with scroll-view deceleration (0.997) and snap
+  // to the card nearest that point, not the one nearest the finger. At most 5 cards.
+  const throwTarget = (pos: number, v: number) => Math.round(pos + Math.max(-5, Math.min(5, ((v / 1000) * 0.997) / (1 - 0.997))))
+  const hold = () => { holdUntil = performance.now() + HOLD_MS }
+  function tick(now: number) {
+    frame = 0
+    // Time-based, so a slow frame doesn't slow the wall down. Only a real gap (a tab switch) is capped.
+    const dt = Math.min(0.1, (now - last) / 1000)
+    last = now
+    frameDt = dt
+    if (disposed || reduce || !wallOn) return // asleep off screen: nothing runs per frame
+    if (spring) stepSpring(dt)
+    else if (!dragging) {
+      // One steady pace (Fish, v42). Hover and a pick don't stop it; only 5s after a click, or while a
+      // keyboard user is on it. It stops fast and eases back in.
+      const goal = now < holdUntil || kbdFocus || document.hidden ? 0 : DRIFT
+      driftV += (goal - driftV) * (1 - Math.exp(-dt / (goal < driftV ? 0.12 : 0.5)))
+      s += driftV * dt
+    }
+    layout()
     frame = requestAnimationFrame(tick)
   }
-  const animateTo = (target: number, dur = 520) => { anim = { from: s, to: target, t0: performance.now(), dur } }
+  function wake() {
+    if (frame || disposed || reduce || !wallOn) return
+    last = performance.now()
+    frame = requestAnimationFrame(tick)
+  }
 
   // ── Any recipe on the page fills the hero box ───────────────────
   const clearCue = () => $$('.is-cue').forEach((c) => c.classList.remove('is-cue'))
@@ -318,7 +370,8 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
     pickedEdited = false
     const wi = WALL.indexOf(ex)
     cards.forEach((c, k) => { c.classList.toggle('is-picked', k === wi); if (k !== wi) stopClip(c) })
-    if (wi >= 0 && !reduce) animateTo(s + offset(wi))
+    // A clicked wall card stops where it is; a pick from elsewhere on the page brings its card round.
+    if (wi >= 0 && !reduce) { hold(); if (!fromWall) springTo(s + offset(wi), { response: 0.5 }) }
     if (wi >= 0) playClip(cards[wi])
     setType(ex.type, true)
     source.hidden = false
@@ -392,24 +445,25 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
     })
   })
 
-  on(need('#prev'), 'click', () => animateTo(Math.round(s) - 1))
-  on(need('#next'), 'click', () => animateTo(Math.round(s) + 1))
-  on(wall, 'mouseenter', () => { hovering = true })
-  on(wall, 'mouseleave', () => { hovering = false })
-  on(wall, 'focusin', () => { hovering = true })
-  on(wall, 'focusout', () => { hovering = false })
+  on(need('#prev'), 'click', () => { springTo(nextCard(-1)); hold() })
+  on(need('#next'), 'click', () => { springTo(nextCard(1)); hold() })
+  // Keyboard users get a still wall while they're on it; the focus a mouse click leaves behind doesn't count.
+  const byKeyboard = (el: Element) => { try { return el.matches(':focus-visible') } catch { return false } }
+  on(wall, 'focusin', (e) => { kbdFocus = byKeyboard(e.target as Element) })
+  on(wall, 'focusout', () => { kbdFocus = false })
   on(wall, 'keydown', (e) => {
     const k = e as KeyboardEvent
     if (reduce) return
-    if (k.key === 'ArrowRight') { k.preventDefault(); animateTo(Math.round(s) + 1) }
-    if (k.key === 'ArrowLeft') { k.preventDefault(); animateTo(Math.round(s) - 1) }
+    if (k.key === 'ArrowRight') { k.preventDefault(); springTo(nextCard(1)); hold() }
+    if (k.key === 'ArrowLeft') { k.preventDefault(); springTo(nextCard(-1)); hold() }
   })
-  let drag: { x: number; s0: number; id: number; moved: boolean } | null = null
+  let drag: { x: number; s0: number; id: number; moved: boolean; hist: [number, number][] } | null = null
   on(stage, 'pointerdown', (e) => {
     const p = e as PointerEvent
     if (reduce || p.button !== 0) return
-    drag = { x: p.clientX, s0: s, id: p.pointerId, moved: false }
-    anim = null
+    drag = { x: p.clientX, s0: s, id: p.pointerId, moved: false, hist: [[p.timeStamp, s]] }
+    spring = null; sv = 0; driftV = 0 // grabbed mid-flight, it stops under your finger
+    wake()
   })
   on(stage, 'pointermove', (e) => {
     const p = e as PointerEvent
@@ -421,7 +475,11 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
       stage.classList.add('is-dragging')
       stage.setPointerCapture(p.pointerId)
     }
-    if (drag.moved) s = drag.s0 - dx / G.px
+    if (drag.moved) {
+      s = drag.s0 - dx / G.px
+      drag.hist.push([p.timeStamp, s])
+      if (drag.hist.length > 8) drag.hist.shift()
+    }
   })
   const endDrag = (e: Event) => {
     const p = e as PointerEvent
@@ -429,7 +487,17 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
     if (drag.moved) {
       justDragged = true
       later(() => { justDragged = false }, 0)
-      animateTo(Math.round(s), 380)
+      // Release velocity (cards a second) from the last 100ms of movement; a pause before letting go
+      // means no throw, and a cancelled drag (the page took over the scroll) just settles.
+      const now = p.timeStamp || performance.now()
+      const recent = drag.hist.filter(([t]) => now - t < 100)
+      let v = 0
+      if (recent.length > 1 && p.type !== 'pointercancel') {
+        const [t0, a] = recent[0], [t1, b] = recent[recent.length - 1]
+        if (t1 > t0) v = (b - a) / ((t1 - t0) / 1000)
+      }
+      springTo(throwTarget(s, v), { velocity: v, response: 0.5, damping: Math.abs(v) > 1.5 ? 0.85 : 1 })
+      hold()
     }
     dragging = false
     drag = null
@@ -439,16 +507,16 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
   on(stage, 'pointercancel', endDrag)
 
   // ── Headline word: typed out, held, deleted, next word. Reduced motion swaps instantly. ──
-  // Each word turns the wall to the nearest example of that kind and shows its category.
+  // Each word shows the tag on the nearest matching example, when it's in view. It no longer turns the
+  // wall: that made the pace surge every few seconds (Fish, v42).
   function cueHero(word: string) {
     clearCue()
     const ids = CUE[word]
-    if (!ids || picked || reduce || document.hidden || dragging || hovering) return
+    if (!ids || picked || reduce || document.hidden || !wallOn) return
     const idxs = ids.map((id) => WALL.findIndex((e) => e.id === id)).filter((k) => k >= 0)
     if (!idxs.length) return
     const wi = idxs.reduce((b, k) => (Math.abs(offset(k)) < Math.abs(offset(b)) ? k : b))
-    animateTo(s + offset(wi), 900)
-    cards[wi].classList.add('is-cue')
+    if (Math.abs(offset(wi) * G.step) < G.max) cards[wi].classList.add('is-cue')
   }
   const rot = need('#rot')
   const rotText = need('.rot-text')
@@ -476,19 +544,51 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
   }
   void typewriter()
 
-  // ── What you can make: the collage columns ──────────────────────
-  ;(['images', 'video', 'voice'] as const).forEach((col) => { const el = $(`#art-${col}`); if (el) el.innerHTML = artHTML(col) })
-  // No hover on touch, so each column snaps once as it scrolls in.
-  if (!reduce && !finePointer.matches && 'IntersectionObserver' in window) {
-    const artIO = new IntersectionObserver((es) => es.forEach((en) => {
-      if (!en.isIntersecting) return
-      artIO.unobserve(en.target)
-      en.target.classList.add('playing')
-      later(() => en.target.classList.remove('playing'), 1200)
-    }), { threshold: 0.45 })
-    $$('.step').forEach((el) => artIO.observe(el))
-    observers.push(artIO)
+  // ── Video band: what you can make, with real examples (v40) ─────
+  // Clips play muted only while their tile has been at least half on screen for 180ms (so flicking
+  // past doesn't start downloads), never on load; four at most, two on phones, the most visible
+  // first. One button pauses the band. Tiles open their recipe through the shared click handler.
+  const reelGrid = need('#reelGrid'), reelToggle = need<HTMLButtonElement>('#reelToggle')
+  reelGrid.innerHTML = reelHTML()
+  const reelClips = [...reelGrid.querySelectorAll<HTMLElement>('.rt.has-clip')]
+  const reelSeen = new Map<Element, number>(), reelSince = new Map<Element, number>()
+  let reelPaused = false
+  const reelHold = (t: Element) => {
+    const v = t.querySelector<HTMLVideoElement>('video.clip')
+    if (v && !v.paused) v.pause()
+    t.classList.remove('playing')
   }
+  function reelSync() {
+    if (disposed) return
+    const now = performance.now()
+    const playing = reduce || reelPaused ? [] : [...reelSeen]
+      .filter(([t, r]) => r >= 0.5 && now - (reelSince.get(t) ?? now) >= 180)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, smallMQ.matches ? 2 : 4)
+      .map(([t]) => t)
+    reelClips.forEach((t) => (playing.includes(t) ? playClip(t) : reelHold(t)))
+  }
+  function reelSetPaused(paused: boolean) {
+    reelPaused = paused
+    reelToggle.innerHTML = paused ? ICON_PLAY : ICON_PAUSE
+    reelToggle.setAttribute('aria-label', paused ? 'Play videos' : 'Pause videos')
+    reelSync()
+  }
+  reelToggle.hidden = !reelClips.length || reduce
+  reelSetPaused(false)
+  on(reelToggle, 'click', () => reelSetPaused(!reelPaused))
+  const reelIO = new IntersectionObserver((entries) => {
+    entries.forEach((en) => {
+      const r = en.isIntersecting ? en.intersectionRatio : 0
+      if (r >= 0.5 && !((reelSeen.get(en.target) ?? 0) >= 0.5)) reelSince.set(en.target, performance.now())
+      if (r < 0.5) reelSince.delete(en.target)
+      reelSeen.set(en.target, r)
+    })
+    reelSync()
+    later(reelSync, 200)
+  }, { threshold: [0, 0.5, 0.75, 1] })
+  reelClips.forEach((t) => reelIO.observe(t))
+  observers.push(reelIO)
 
   // ── Use cases: the scroll-driven showcase ───────────────────────
   // One card pinned for a screen of scroll per use case. Scroll is the only source of truth:
@@ -573,16 +673,21 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
     fsTick = 0
     const track = fsTrack()
     const p = track > 0 ? Math.min(1, Math.max(0, -fs.getBoundingClientRect().top / track)) : 0
-    const i = Math.min(FSN - 1, Math.floor(p * FSN))
+    const raw = p * FSN
+    let i = Math.min(FSN - 1, Math.floor(raw))
+    // Hysteresis at the seams: the use case changes only once you're 6% into the next one, so
+    // stopping right on a boundary never flickers between two.
+    if (fsIdx >= 0 && i === fsIdx + 1 && raw - i < 0.06) i = fsIdx
+    if (fsIdx >= 0 && i === fsIdx - 1 && fsIdx - raw < 0.06) i = fsIdx
     if (i !== fsIdx) fsActivate(i)
     const bar = fsItems[i]?.querySelector<HTMLElement>('.fs-prog i')
-    if (bar) bar.style.transform = `scaleX(${Math.min(1, p * FSN - i).toFixed(3)})`
+    if (bar) bar.style.transform = `scaleX(${Math.max(0, Math.min(1, raw - i)).toFixed(3)})`
   }
   const fsSchedule = () => { if (!fsTick) fsTick = requestAnimationFrame(fsUpdate) }
   window.addEventListener('scroll', fsSchedule, { passive: true, signal })
   on(window, 'resize', fsSchedule)
   function fsGo(i: number) {
-    const top = scrollY + fs.getBoundingClientRect().top + (i * fsTrack()) / FSN + 1
+    const top = scrollY + fs.getBoundingClientRect().top + ((i ? i + 0.1 : 0) * fsTrack()) / FSN + 1 // land clear of the seam
     scrollTo({ top, behavior: reduce ? 'auto' : 'smooth' })
   }
   on(fsList, 'click', (e) => {
@@ -686,7 +791,7 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
     recipeDlg.showModal()
   }
   on(host, 'click', (e) => {
-    const t = (e.target as Element).closest<HTMLElement>('.tile, .g-tile')
+    const t = (e.target as Element).closest<HTMLElement>('.tile, .g-tile, .rt')
     const ex = t?.dataset.id ? BY_ID[t.dataset.id] : undefined
     if (ex) openRecipe(ex)
   })
@@ -758,9 +863,12 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
   function applyMotion() {
     reduce = reduceMQ.matches
     host.classList.toggle('flat', reduce)
-    if (reduce) cards.forEach((c) => { c.style.transform = ''; c.style.visibility = ''; c.tabIndex = 0; c.setAttribute('aria-hidden', 'false') })
+    if (reduce) cards.forEach((c, i) => { cardOn[i] = undefined; c.style.transform = ''; c.style.visibility = ''; c.tabIndex = 0; c.setAttribute('aria-hidden', 'false') })
     geometry()
     layout()
+    reelToggle.hidden = !reelClips.length || reduce
+    reelSync()
+    wake()
   }
   on(reduceMQ, 'change', applyMotion)
   on(smallMQ, 'change', () => { geometry(); layout() })
@@ -771,9 +879,14 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
     resizeFrame = requestAnimationFrame(() => { resizeFrame = 0; geometry(); layout() })
   })
 
+  // The wall's loop sleeps while it's off screen, so reading the rest of the page costs nothing per frame.
+  const wallIO = new IntersectionObserver(([en]) => { wallOn = !!en?.isIntersecting; wake() })
+  wallIO.observe(wall)
+  observers.push(wallIO)
+
   applyMotion()
   refresh()
-  frame = requestAnimationFrame(tick)
+  wake()
 
   return () => {
     disposed = true

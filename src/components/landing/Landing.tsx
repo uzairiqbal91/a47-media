@@ -7,8 +7,8 @@ import { initLanding } from './landing-runtime'
 import { ModelLogos, SocialLinks, Wordmark } from './LandingMarks'
 import './landing.css'
 
-// The signed-out homepage, ported from Fish's landing prototype v39 (look signed by Fish).
-// The wall cards, use-case showcase, gallery, collages and FAQ are filled in by landing-runtime.ts.
+// The signed-out homepage, ported from Fish's landing prototype v42 (look signed by Fish).
+// The wall cards, video band, use-case showcase, gallery and FAQ are filled in by landing-runtime.ts.
 export function Landing() {
   const rootRef = useRef<HTMLDivElement>(null)
   const router = useRouter()
@@ -71,39 +71,15 @@ export function Landing() {
           <span className="models-lead">Runs on</span>
           <ModelLogos />
         </div>
-        <div className="wrap"><hr className="rule" /></div>
-
-        {/* 3 · What you can make: Fish's collage columns */}
-        <section className="wrap sec" id="how">
-          <div className="sec-head make-head">
-            <h2>From one sentence to a <span className="hi">masterpiece</span> worth posting</h2>
-            <img className="make-rule" src="/landing/step/bar.webp" alt="" decoding="async" />
-          </div>
-          <div className="steps">
-            <article className="step">
-              <div className="art" id="art-images"></div>
-              <div className="step-copy">
-                <p className="k-label">Images</p>
-                <h3>Explore a different look</h3>
-                <p>Turn a prompt or reference into images, then refine the direction.</p>
-              </div>
-            </article>
-            <article className="step">
-              <div className="art" id="art-video"></div>
-              <div className="step-copy">
-                <p className="k-label">Video</p>
-                <h3>Put your ideas in motion</h3>
-                <p>Create video from text or supported reference media, with options to suit your idea.</p>
-              </div>
-            </article>
-            <article className="step">
-              <div className="art" id="art-voice"></div>
-              <div className="step-copy">
-                <p className="k-label">Voice</p>
-                <h3>Give your words a voice</h3>
-                <p>Turn your script into a voiceover and find a voice that fits the story.</p>
-              </div>
-            </article>
+        {/* 3 · Video band: what you can make, with real examples (v40; replaces the collage steps).
+            A dark band; clips play muted only while in view, and each tile opens its recipe. */}
+        <section className="band-dark sec reel" id="reel" aria-labelledby="reelHead">
+          <div className="wrap">
+            <div className="reel-head">
+              <h2 id="reelHead">From one sentence to a <span className="hi">masterpiece</span> worth posting</h2>
+              <button className="reel-toggle" id="reelToggle" type="button" aria-label="Pause videos" hidden></button>
+            </div>
+            <div className="reel-grid" id="reelGrid"></div>
           </div>
         </section>
 
@@ -128,13 +104,15 @@ export function Landing() {
           </div>
         </section>
 
-        {/* 5 · Made with A47 */}
-        <section className="wrap sec" id="made">
-          <div className="made-top">
-            <h2>Made with A47</h2>
+        {/* 5 · Made with A47 (a dark band since v40) */}
+        <section className="band-dark sec" id="made">
+          <div className="wrap">
+            <div className="made-top">
+              <h2>Made with A47</h2>
+            </div>
+            <div className="masonry" id="masonry"></div>
+            <div className="made-more"><button className="pill ghost sm" type="button" data-soon="Explore">See all in Explore</button></div>
           </div>
-          <div className="masonry" id="masonry"></div>
-          <div className="made-more"><button className="pill ghost sm" type="button" data-soon="Explore">See all in Explore</button></div>
         </section>
 
         {/* 6 · Mission Control: Fish's collage. Preview + waitlist only (627 on HOLD). */}
