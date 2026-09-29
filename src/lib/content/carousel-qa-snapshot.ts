@@ -410,6 +410,11 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
     if (Array.isArray(metric.copyShortening)) {
       reasons.push(...metric.copyShortening.filter((code): code is string => typeof code === 'string'))
     }
+    // ENG-890 review round 3, findings 7 and 8 — what the copy passes left for a human (a meaning
+    // reason still standing, the operator's unsupported claim): the slide ships, a reviewer looks.
+    if (Array.isArray(metric.copyReviewNotes)) {
+      reasons.push(...metric.copyReviewNotes.filter((code): code is string => typeof code === 'string'))
+    }
     if (metric.copyFitStatus === 'blocked') {
       reasons.push('copy_fit_exhausted', 'required_copy_unrenderable')
       if (Array.isArray(metric.copyFitReasons)) reasons.push(...metric.copyFitReasons)
@@ -423,7 +428,9 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
     if (metric.textOverlap === true) reasons.push('text_blocks_overlap')
     if (metric.headlineOverflow === true) reasons.push('headline_overflow')
     if (metric.bodyOverflow === true) reasons.push('body_overflow')
-    if ((number(metric.fitScale) ?? 1) < 0.94) reasons.push('copy_fit_below_threshold')
+    // ENG-890 — type set smaller BY DESIGN (the cover's meaning floor, the operator's own words) is
+    // information, not a failure: the scale alone does not put the slide in front of a reviewer.
+    if ((number(metric.fitScale) ?? 1) < 0.94 && !metric.setSmallerByDesign) reasons.push('copy_fit_below_threshold')
     if (metric.headingFontLoaded === false && (number(metric.headlineLines) ?? 0) > 0) {
       reasons.push('heading_font_not_loaded')
     }

@@ -34,6 +34,7 @@ import {
   categoryForModality,
   CUSTOM_TEXT_SPEC,
   INTENT_BOUNDS,
+  readOperatorCopy,
   clampIntentInt,
   descriptionAsksForSingleCard,
   extractSlideCountFromDescription,
@@ -1806,6 +1807,8 @@ async function executeGenerateFullPipeline(
   const craftInstructions = String(args.instructions ?? '')
     .trim()
     .slice(0, INTENT_BOUNDS.instructionsMaxChars)
+  // ENG-890 (RC2) — the operator's own draft, verbatim; mirrors the durable handler.
+  const operatorCopy = modality === 'carousel' ? readOperatorCopy(args.operator_copy) : undefined
   if (!formatDescription) {
     return {
       success: false,
@@ -2004,6 +2007,7 @@ async function executeGenerateFullPipeline(
       ...(photoPolicy ? { photoPolicy } : {}),
       ...(noIllustrations ? { noIllustrations } : {}),
       ...(operatorPhotos ? { operatorPhotos } : {}),
+      ...(operatorCopy ? { operatorCopy } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }

@@ -550,6 +550,14 @@ export function assessTopicAdherence(input: {
 export function buildProtectedTopicPrompt(input: {
   protectedTopic: string
   posture: ResearchPosture
+  /**
+   * ENG-890 (RC3) — false for a carousel. The "exact protected-topic text as the title" rule is
+   * for articles, where the operator's topic makes the H1. On a carousel the writer followed it
+   * literally and painted the research query as the cover: "Malaysia listed company post IPO
+   * ongoing disclosure financial reporting investor relations…" (prod n=28), on 4 of the 8
+   * evergreen carousels after #1222. Default true: every article prompt is byte-identical.
+   */
+  titleRule?: boolean
 }): string {
   const protectedTopic = input.protectedTopic.trim()
   if (!protectedTopic) return ''
@@ -558,6 +566,7 @@ ${protectedTopic}
 
 - This is the fixed subject.
 - Current events are supporting examples, never a replacement.
-- Research posture: ${input.posture}.
-- When the research posture is evergreen, use the exact protected-topic text as the title.`
+- Research posture: ${input.posture}.${input.titleRule === false
+    ? '\n- This is the subject, not a headline: never copy it as a title or a cover headline.'
+    : '\n- When the research posture is evergreen, use the exact protected-topic text as the title.'}`
 }

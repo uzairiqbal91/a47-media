@@ -3349,6 +3349,29 @@ function copyText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+/**
+ * ENG-890 review round 3, findings 3 and 7 — what the copy passes want a human to know, in words: a
+ * meaning note the rewrites could not clear (the slide shipped anyway), and type set smaller on
+ * purpose (information, not a fault).
+ */
+const COPY_MEANING_NOTE_TEXT: Record<string, string> = {
+  headline_not_standalone: 'The cover headline may not make sense on its own.',
+  headline_is_topic_keywords: 'The cover headline reads like a list of topic keywords.',
+  headline_fragmented: 'The cover headline is a run of short fragments.',
+  caveat_slide: 'This slide talks about what the sources do not say.',
+  story_underfilled: 'This slide may say too little to stand on its own.',
+}
+
+function copyPolicyNotes(policy: Record<string, unknown>): string[] {
+  const notes = Array.isArray(policy.meaning_notes)
+    ? policy.meaning_notes.flatMap((code) => (typeof code === 'string' && COPY_MEANING_NOTE_TEXT[code] ? [COPY_MEANING_NOTE_TEXT[code]] : []))
+    : []
+  if (policy.cover_set_smaller === true) notes.push('The cover headline was set in smaller type to keep it whole.')
+  if (policy.operator_words_set_smaller === true) notes.push("The operator's own words were set in smaller type to keep them whole.")
+  if (policy.operator_words_kept_over_box === true) notes.push("The operator's own words do not fit their box even at the smallest size; they were kept whole.")
+  return [...new Set(notes)].slice(0, 6)
+}
+
 function CarouselCopyTrace({ slide }: { slide?: DetailSlide }) {
   if (!slide) return null
   const sourceHeadline = copyText(slide.source_content?.headline)
@@ -3364,11 +3387,25 @@ function CarouselCopyTrace({ slide }: { slide?: DetailSlide }) {
     : {}
   const changed = sourceHeadline !== fittedHeadline || sourceBody !== fittedBody
   const hasContract = typeof headline.max_words === 'number' || typeof body.max_words === 'number'
-  if (!changed && !hasContract) return null
+  // ENG-890 — the operator's own line kept as written, with a figure, name or date the research
+  // does not contain: the reviewer checks it before approving.
+  const unsupportedClaims = Array.isArray(policy.operator_claim_unsupported)
+    ? policy.operator_claim_unsupported.filter((claim): claim is string => typeof claim === 'string').slice(0, 8)
+    : []
+  const notes = copyPolicyNotes(policy)
+  if (!changed && !hasContract && unsupportedClaims.length === 0 && notes.length === 0) return null
 
   return (
-    <details className="mt-3 rounded-md bg-muted/40 p-2 text-[10px]">
+    <details className="mt-3 rounded-md bg-muted/40 p-2 text-[10px]" open={unsupportedClaims.length > 0 || notes.length > 0}>
       <summary className="cursor-pointer font-medium">Copy source and template capacity</summary>
+      {unsupportedClaims.length > 0 && (
+        <p className="mt-2 font-medium text-amber-700 dark:text-amber-400">
+          The operator&apos;s own line says {unsupportedClaims.join(', ')}, which the research does not mention. Check it before approving.
+        </p>
+      )}
+      {notes.map((note) => (
+        <p key={note} className="mt-2 text-muted-foreground">{note}</p>
+      ))}
       {hasContract && (
         <p className="mt-2 text-muted-foreground">
           Headline {String(headline.presence ?? 'optional')} · {String(headline.min_words ?? 0)}–{String(headline.max_words ?? '—')} words;

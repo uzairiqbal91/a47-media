@@ -108,14 +108,37 @@ describe('resolveCarouselStyleContract', () => {
       })
     })
 
-    it('a partial imported DECK still resolves to its own declared length (unchanged)', () => {
+    it('a partial imported DECK resolves to its own declared length when nobody asked for a count', () => {
       expect(resolveCarouselStyleContract({
         selectedReferenceAssetIds: ['cover', 'second'],
         selectedReferenceSlideCount: 5,
         selectedReferenceComplete: false,
         selectedReferenceKind: 'partial_carousel',
         requestedSlideCount: 2,
+        requestedSlideCountSource: 'format_preset',
       })).toMatchObject({ slideCount: 5, reasonCode: 'partial_style_reference_adapted' })
+    })
+
+    it('ENG-890 (RC7) — the operator\'s count wins over a partial deck: THR\'s single cards were 8 slides', () => {
+      // Prod n=11 / n=15 (28 Sept 2026): a 3-of-8 partial reference, a single card asked for
+      // (2 slides), 8 rendered — the first three with no text at all.
+      expect(resolveCarouselStyleContract({
+        selectedReferenceAssetIds: ['a', 'b', 'c'],
+        selectedReferenceSlideCount: 8,
+        selectedReferenceComplete: false,
+        selectedReferenceKind: 'partial_carousel',
+        requestedSlideCount: 2,
+        requestedSlideCountSource: 'operator_request',
+        fidelityMode: 'brand_adapted',
+      })).toMatchObject({
+        slideCount: 2,
+        requestedSlideCount: 2,
+        referenceComplete: false,
+        countMismatch: true,
+        exactPositionMapping: false,
+        reasonCode: 'partial_style_reference_adapted',
+        warning: expect.stringContaining('Generated the requested 2 slide(s)'),
+      })
     })
   })
 
@@ -198,6 +221,7 @@ describe('resolveCarouselStyleContract', () => {
       selectedReferenceSlideCount: 7,
       selectedReferenceComplete: false,
       requestedSlideCount: 5,
+      requestedSlideCountSource: 'format_preset',
     })).toMatchObject({
       slideCount: 7,
       selectedReferenceCount: 4,

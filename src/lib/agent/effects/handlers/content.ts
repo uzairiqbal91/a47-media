@@ -96,6 +96,7 @@ import {
   descriptionAsksForSingleCard,
   extractSlideCountFromDescription,
   INTENT_BOUNDS,
+  readOperatorCopy,
   isCarouselFidelityMode,
   isCarouselRenderedModality,
   isGraphicAspectRatio,
@@ -740,6 +741,9 @@ async function prepareInputFromArgs(
   // ENG-343 — the craft direction, clamped at the WRITE seam. `readFormatIntent` clamps it again
   // on the way back out, because what lands in `runs.metadata` is client-writable from there on.
   const instructions = stringArg(args, 'instructions').slice(0, INTENT_BOUNDS.instructionsMaxChars)
+  // ENG-890 (RC2) — the operator's own draft, verbatim (carousel only). The SECOND producer is the
+  // legacy executor in `agent-tools.ts`; both build the intent the same way.
+  const operatorCopy = modality === 'carousel' ? readOperatorCopy(args.operator_copy) : undefined
   const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
   // QA-022: a count stated only in prose ("5-slide carousel") still wins over the preset default.
   // ENG-609 — the brand end card, from the flag OR the words (see the chat executor).
@@ -868,6 +872,7 @@ async function prepareInputFromArgs(
       ...(photoPolicy ? { photoPolicy } : {}),
       ...(noIllustrations ? { noIllustrations } : {}),
       ...(operatorPhotos ? { operatorPhotos } : {}),
+      ...(operatorCopy ? { operatorCopy } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }

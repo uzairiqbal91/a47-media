@@ -37,6 +37,7 @@ import {
 import { accessibleArticleFilter, articleNotFoundGuidance, unsourcedArticleGuidance } from '@/lib/agent/article-id-rescue'
 import { articleHasSources } from '@/lib/content/sources'
 import { prefetchCarouselSourcePhotosForRun } from '@/lib/content/source-photo-prefetch'
+import { loadOperatorBrief } from '@/lib/content/operator-brief'
 
 export interface PrepareRunInput {
   publisherId: string
@@ -130,6 +131,16 @@ export interface RunGenerationContext {
    * client who has confirmed that they have no facts.
    */
   confirmedFacts: { block: string; totalConfirmed: number; rendered: number } | null
+  /**
+   * ENG-890 (RC2) — the operator's own words for this piece, verbatim and bounded
+   * (`content/operator-brief.ts`): THIS turn's message and its clarifying answers — they govern.
+   * Carousel runs only; read back through `readOperatorBrief`.
+   */
+  operatorBrief?: string
+  /** ENG-890 — the last few messages before this turn: context only, never the subject. */
+  operatorContext?: string
+  /** ENG-890 — the headline the morning plan confirmed, when this run makes a plan item. */
+  plannedHeadline?: string
 }
 
 /**
@@ -638,6 +649,12 @@ export async function prepareRun(
   // ENG-404 U11 — resolved from the SAME payload the guideline markdown above came from, through
   // the one resolver the chat prompt also uses (KTD6). Only human-confirmed facts survive it.
   const resolvedFacts = resolveConfirmedFacts(guidelineResult.guideline?.payload ?? null)
+  // ENG-890 (RC2) — the operator's own words, loaded ONCE here for both producers (the durable
+  // handler and the legacy executor both pass `agentTaskId`), so neither can be the one that forgot.
+  // Carousel only: the carousel writers are the ones that read it. Fail-soft inside the loader.
+  const operatorBrief = agentTaskId && formatIntent?.modality === 'carousel'
+    ? await loadOperatorBrief(client, { taskId: agentTaskId, workspaceId: clientWorkspaceId, conversationId })
+    : { brief: null, context: null, plannedHeadline: null }
   const generationContext: RunGenerationContext = {
     protectedTopic,
     researchPosture,
@@ -649,6 +666,9 @@ export async function prepareRun(
           rendered: resolvedFacts.rendered,
         }
       : null,
+    ...(operatorBrief.brief ? { operatorBrief: operatorBrief.brief } : {}),
+    ...(operatorBrief.context ? { operatorContext: operatorBrief.context } : {}),
+    ...(operatorBrief.plannedHeadline ? { plannedHeadline: operatorBrief.plannedHeadline } : {}),
   }
   // ENG-404 U9 — "APPROVED" was dropped from this heading because it is no longer true: the writer
   // reads the CURRENT SAVED guideline, which may never have been signed off. A heading asserting

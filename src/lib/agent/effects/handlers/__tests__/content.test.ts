@@ -354,6 +354,57 @@ describe('content effect handlers', () => {
     expect(intent.instructions).toHaveLength(INTENT_BOUNDS.instructionsMaxChars)
   })
 
+  it('ENG-890: carries the operator\'s own draft verbatim on a carousel, bounded, and never on text', async () => {
+    const caps = capabilities()
+    const draft = "You've probably driven past three listed companies today.\n\nYou just didn't clock it."
+    await createContentEffectHandlers(caps).generate_full_pipeline!(context(
+      'generate_full_pipeline',
+      'prepare',
+      {
+        article_id: 'article-1',
+        lens_id: 'lens-1',
+        format_spec_id: 'carousel-5-id',
+        modality: 'carousel',
+        format_description: 'A storytelling carousel from the operator\'s draft',
+        operator_copy: `  ${draft}\n`,
+      },
+      effects({}),
+    ))
+    expect(vi.mocked(caps.prepare).mock.calls[0][0].formatIntent).toMatchObject({ operatorCopy: draft })
+
+    await createContentEffectHandlers(caps).generate_full_pipeline!(context(
+      'generate_full_pipeline',
+      'prepare',
+      {
+        article_id: 'article-1',
+        lens_id: 'lens-1',
+        format_spec_id: 'carousel-5-id',
+        modality: 'carousel',
+        format_description: 'A carousel',
+        operator_copy: 'z'.repeat(INTENT_BOUNDS.operatorCopyMaxChars + 100),
+      },
+      effects({}),
+    ))
+    const bounded = vi.mocked(caps.prepare).mock.calls[1][0].formatIntent as { operatorCopy: string }
+    expect(bounded.operatorCopy).toHaveLength(INTENT_BOUNDS.operatorCopyMaxChars)
+
+    await createContentEffectHandlers(caps).generate_full_pipeline!(context(
+      'generate_full_pipeline',
+      'prepare',
+      {
+        article_id: 'article-1',
+        lens_id: 'lens-1',
+        format_spec_id: 'custom-text-id',
+        modality: 'text',
+        text_kind: 'article',
+        format_description: 'An article',
+        operator_copy: draft,
+      },
+      effects({}),
+    ))
+    expect(vi.mocked(caps.prepare).mock.calls[2][0].formatIntent).not.toHaveProperty('operatorCopy')
+  })
+
   it('ENG-343: omits the key entirely when no direction was given', async () => {
     const caps = capabilities()
 

@@ -111,7 +111,7 @@ describe('the writer is told the cover limits up front', () => {
 
   it('the carousel writer prompt carries the rule, built from slide 1’s own contract', () => {
     const source = readFileSync(join(__dirname, '../../automation/pipeline.ts'), 'utf8')
-    expect(source).toContain('const coverHeadlineRule = carouselCoverHeadlineRule(generationCopyContracts[0])')
+    expect(source).toContain('const coverHeadlineRule = carouselCoverHeadlineRule(generationCopyContracts[0], { plannedHeadline: operatorBrief.plannedHeadline })')
     const rules = source.slice(source.indexOf("- Follow every position's required, optional, and forbidden slots"))
     expect(rules.slice(0, 200)).toContain('${coverHeadlineRule ?')
   })

@@ -65,6 +65,10 @@
  *       All three are client-influenced text feeding a judge whose verdict now GATES PUBLISHING,
  *       so an unregistered tag is a bypass, not merely a wrong record. See the registration note
  *       below.
+ *   - content/operator-brief.ts (ENG-890, the carousel writers' governing block):
+ *       operator_brief, operator_context, operator_copy  — via `wrapDocumentContent`; this turn's
+ *       message, the earlier turns (context only) and the operator's draft, each bounded by its own
+ *       budget before the wrap.
  *   - editorial/sweep/execution-directive.ts (ENG-534, the daily routine's execution run):
  *       pick_headline, pick_angle, pick_sources  — the headline, angle and source list the
  *       morning run wrote onto a `daily_plan_items` row. Each rides its OWN slot with its own
@@ -231,6 +235,15 @@ export const STRIPPED_TAG_NAMES = [
   'chatter',
   'footage',
   'recent_output',
+  // ENG-890 (content/operator-brief.ts) — the operator's own words (their message, their answers,
+  // their earlier turns) and their own draft copy, handed to the angle, storyboard and carousel
+  // writers as the block that governs the piece. Wrapped with `wrapDocumentContent` because a
+  // draft's line breaks are its structure. The morning run's message carries feed-derived
+  // `pick_*` text inside it, so the wrapper must not be closable from within. Registering these
+  // WIDENS THE GLOBAL STRIP, the same accepted R14 trade as every block above.
+  'operator_brief',
+  'operator_context',
+  'operator_copy',
 ]
 
 /**

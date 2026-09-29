@@ -209,6 +209,40 @@ describe('carousel QA snapshot', () => {
     expect(snapshot.slides[0].reasonCodes).not.toContain('layout_has_no_picture')
   })
 
+  it('ENG-890 — type set smaller by design (a cover kept whole) is information, not a review reason', () => {
+    const snapshot = (setSmallerByDesign?: string) => buildCarouselQaSnapshot({
+      runId: 'run-cover-smaller',
+      contentOutputId: 'output-cover-smaller',
+      phase: 'complete',
+      expectedSlideCount: 1,
+      imageUrls: ['https://example.com/slide-1.png'],
+      renderMetadata: {
+        ...baseMetadata,
+        layout_metrics: [{ ...baseMetadata.layout_metrics[0], fitScale: 0.82, ...(setSmallerByDesign ? { setSmallerByDesign } : {}) }],
+      },
+    })
+    expect(snapshot('cover').slides[0].reasonCodes).not.toContain('copy_fit_below_threshold')
+    expect(snapshot().slides[0].reasonCodes).toContain('copy_fit_below_threshold')
+  })
+
+  it('ENG-890 round 3 — the operator\'s unsupported claim and a meaning note go to a reviewer; the slide still passes its copy fit', () => {
+    const snapshot = buildCarouselQaSnapshot({
+      runId: 'run-notes',
+      contentOutputId: 'output-notes',
+      phase: 'complete',
+      expectedSlideCount: 1,
+      imageUrls: ['https://example.com/slide-1.png'],
+      renderMetadata: {
+        ...baseMetadata,
+        layout_metrics: [{ ...baseMetadata.layout_metrics[0], copyReviewNotes: ['operator_claim_unsupported', 'caveat_slide'] }],
+      },
+    })
+    expect(snapshot.slides[0].status).toBe('needs_review')
+    expect(snapshot.slides[0].reasonCodes).toEqual(expect.arrayContaining(['operator_claim_unsupported', 'caveat_slide']))
+    expect(snapshot.slides[0].reasonCodes).not.toContain('copy_rewrite_failed')
+    expect(snapshot.slides[0].copyFit.status).toBe('pass')
+  })
+
   it('ENG-761 — an illustration the operator asked for is "by request", not a fallback', () => {
     const snapshot = buildCarouselQaSnapshot({
       runId: 'run-illustrations-only',

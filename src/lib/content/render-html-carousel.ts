@@ -58,9 +58,24 @@ import {
   resolveCarouselCopySlots,
   resolveCarouselTextMode,
   rewriteCarouselCopyRemembering,
+  isCarouselMeaningReason,
+  isCoverMeaningReason,
+  coverWordsFitButBoxDoesNot,
+  evaluateCarouselCopyContract,
+  carouselWordCount,
+  type CarouselResolvedCopySlots,
+  END_CARD_NARRATIVE_JOB,
   type CopyFitRefusalMemory,
   type CarouselCopyFitReason,
 } from '@/lib/content/carousel-copy-fit'
+import {
+  isCarouselEndCardSlide,
+  readCarouselCopyMeaning,
+  readOperatorWordFields,
+  type CarouselCopyMeaningPolicy,
+  type OperatorWordsField,
+} from '@/lib/content/carousel-copy-meaning'
+import { buildCarouselVoiceBlock } from '@/lib/lens/carousel-voice-block'
 import {
   carouselSafeAreaReasonCodes,
   type CarouselSafeAreaAudit,
@@ -139,6 +154,7 @@ interface StoredCarouselCopy extends Record<string, unknown> {
 
 interface RunNews {
   title?: string | null
+  search_keyword?: string | null
   summary?: string | null
   date?: string | null
   image_scrape_url?: string | null
@@ -172,6 +188,11 @@ export interface HtmlCarouselContext {
   articleSummary: string
   /** ENG-481 round 2 — the brand's voice brief, handed to the copy-fit rewriter. */
   brandVoiceBrief: string | null
+  /**
+   * ENG-890 — the meaning floors and checks the deck pass held the copy to. The layered render's own
+   * fit loop reads the same policy, or it would cut a 5-word cover back to the box's 2 words.
+   */
+  copyMeaning?: CarouselCopyMeaningPolicy
   researchSourceCount: number
   resolvedRealImageCount: number
   requestedImageCount: number
@@ -291,6 +312,18 @@ interface CarouselLayoutMetric {
   droppedFigures?: string[]
   /** ENG-866 — the slot(s) the copy-fit fallback fitted and how; QA flags it `copy_fit_fallback_used`. */
   copyFitFallback?: CarouselCopyFitFallbackResult['fallback']
+  /**
+   * ENG-890 review round 2, finding 12 — the words were right and the box too small, so the type was
+   * set smaller BY DESIGN (the cover's meaning floor, or the operator's own words). Information, not
+   * a fallback: the QA snapshot does not flag it for review.
+   */
+  setSmallerByDesign?: 'cover' | 'operator_words'
+  /**
+   * ENG-890 review round 3, findings 7 and 8 — review notes the copy passes left for a human: meaning
+   * reasons still standing ("caveat_slide", …) and the operator's unsupported claim. The slide is
+   * never blocked for them; the QA snapshot shows each one for review.
+   */
+  copyReviewNotes?: string[]
   /** ENG-762 (6) — the tint measured on this slide's reference image and applied to its photo. */
   photoTreatment?: CarouselPhotoTreatment
   /** ENG-416 evidence: resolved margins, slot bounds, copy budgets and the geometry verdict. */
@@ -1377,7 +1410,7 @@ export async function loadHtmlCarouselContext(
       .select(`
         client_workspace_id,
         metadata,
-        news!runs_news_id_fkey ( title, summary, date, image_scrape_url, sources )
+        news!runs_news_id_fkey ( title, search_keyword, summary, date, image_scrape_url, sources )
       `)
       .eq('id', runId)
       .single(),
@@ -1460,6 +1493,17 @@ export async function loadHtmlCarouselContext(
   // ENG-856 — "no illustrations" (`readFormatIntent` keeps it only beside a photo-placing policy):
   // photos are tried exactly as before, and a picture slide none covered is text-only, not drawn.
   const noIllustrations = formatIntent?.noIllustrations === true
+  // ENG-890 review, finding 15 — the meaning policy the deck pass RESOLVED and stored, read back:
+  // a layered re-render must not undo the slots the deck pass opened, nor check the cover against
+  // different topic texts (its language included: the pipeline resolved it with
+  // `resolveRunLanguage`). Review round 3, findings 9 and 14 — a deck made before ENG-890 has none,
+  // and gets NONE here: its re-render runs no meaning floor, check or rewrite, exactly as before.
+  const storedMeaning = readCarouselCopyMeaning(carouselCopy.copy_meaning, storedSlides.length)
+  const copyMeaning: CarouselCopyMeaningPolicy | undefined = storedMeaning
+    ? { ...storedMeaning, ...(formatIntent?.operatorCopy ? { operatorCopy: formatIntent.operatorCopy } : {}) }
+    : undefined
+  // ENG-890 (RC8) — the compact voice block the writer read, else the lens brief as before.
+  const carouselVoiceBrief = buildCarouselVoiceBlock(brand.lensPayload) ?? brand.lensVoiceBrief ?? null
   // ENG-757 B — the operator's own photos for the slides: re-checked against THIS workspace (the
   // metadata is client-writable) and signed for the hour the render needs them.
   const operatorPhotoRows = workspaceId
@@ -1737,7 +1781,8 @@ export async function loadHtmlCarouselContext(
       carouselCopy,
       articleTitle: text(news.title) || slideDrafts[0]?.headline || 'News update',
       articleSummary: text(news.summary),
-      brandVoiceBrief: brand.lensVoiceBrief ?? null,
+      brandVoiceBrief: carouselVoiceBrief,
+      copyMeaning,
       researchSourceCount: verifiedSources.length,
       resolvedRealImageCount: verifiedRealImageRows.length,
       requestedImageCount: storedSlides.length,
@@ -2116,8 +2161,11 @@ export async function loadHtmlCarouselContext(
     carouselCopy,
     articleTitle,
     articleSummary: text(news.summary),
-    // The export path rebuilds a context without re-fitting copy, so no rewrite reads this.
-    brandVoiceBrief: null,
+    // ENG-890 — this is the RENDER path, and its fit loop is the rewriter that reads the voice. It
+    // was null here since ENG-481 round 2 (the comment had the two paths swapped), so the layered
+    // render rewrote copy with no brand voice at all.
+    brandVoiceBrief: carouselVoiceBrief,
+    copyMeaning,
     researchSourceCount: verifiedSources.length,
     resolvedRealImageCount,
     requestedImageCount: storedSlides.length,
@@ -2360,14 +2408,19 @@ export async function composeHtmlFallbackSlide(params: {
   // Clone: normalizeCarouselCopyForSlots mutates, and this slide is shared across concurrent workers.
   const slide: CarouselRenderSlide = { ...params.slide }
   const theme = context.input.theme
+  // ENG-890 review, finding 8 — the same stored meaning policy as the deck pass. Review round 3,
+  // finding 4 — this compose DRAWS the type in the real box, like the main loop, so the painted
+  // allowances never apply here; the policy's other fields are kept.
+  const meaning = context.copyMeaning ? { ...context.copyMeaning, painted: false } : undefined
   const copySlots = resolveCarouselCopySlots(context.input.styleProfile, slide, {
     hasBrandMark: Boolean(theme.brandMarkUrl?.trim()),
     logoPlacement: theme.logoPlacement,
     copySample: `${slide.headline} ${slide.body ?? ''}`,
     canvas: { width: context.input.width, height: context.input.height },
+    ...(meaning ? { meaning } : {}),
   })
   const slideTheme = resolveArchetypeRenderTheme(theme, copySlots.archetype)
-  const normalized = normalizeCarouselCopyForSlots(slide, context.input.styleProfile)
+  const normalized = normalizeCarouselCopyForSlots(slide, context.input.styleProfile, meaning)
   if (normalized.changed) {
     slide.headline = normalized.headline
     slide.body = normalized.body
@@ -2406,10 +2459,39 @@ export async function composeHtmlFallbackSlide(params: {
   })
 }
 
+/**
+ * ENG-890 review, finding 14 (round 2, finding 11) — model rewrites the layered render may spend on ONE
+ * deck for MEANING reasons alone. Real-box fit reasons keep their two per slide.
+ */
+export const RENDER_MEANING_REWRITES_PER_DECK = 3
+
+/** Codes the deck pass records that this render does not re-judge; they survive its re-evaluation. */
+const DECK_PASS_ONLY_REASON_CODES = new Set(['operator_claim_unsupported'])
+
+type LaidOutField = 'headline' | 'body'
+
+/**
+ * Review round 3, finding 1 — the fields whose copy does not fit its box: clipped, or wrapped past the
+ * slot's lines.
+ */
+function fieldsOverflowingTheirBox(
+  slots: Pick<CarouselResolvedCopySlots, 'headline' | 'body'>,
+  metric: { headlineOverflow?: boolean; bodyOverflow?: boolean; headlineLines: number; bodyLines: number },
+): LaidOutField[] {
+  return [
+    ...(metric.headlineOverflow || metric.headlineLines > slots.headline.maxLines ? ['headline' as const] : []),
+    ...(metric.bodyOverflow || metric.bodyLines > slots.body.maxLines ? ['body' as const] : []),
+  ]
+}
+/** A render-time rewrite is not started with less than this left before the render's deadline. */
+const RENDER_REWRITE_MIN_REMAINING_MS = 45_000
+
 export async function renderHtmlCarouselForRun(
   runId: string,
   serviceClient: SupabaseClient,
   expectedWorkspaceId?: string | null,
+  /** ENG-890 — the caller's deadline (epoch ms), when it knows it: no rewrite starts too close to it. */
+  options: { deadlineAt?: number } = {},
 ): Promise<RenderHtmlCarouselResult> {
   // Layered-path story pictures are TEXT-FREE fields that later carry satori-drawn typography.
   // ENG-848 — drawn on the SAME setting as the painted path (`CAROUSEL_STORY_PICTURE_SETTINGS`: GPT
@@ -2470,16 +2552,32 @@ export async function renderHtmlCarouselForRun(
       return downloaded ? Buffer.from(downloaded.base64, 'base64') : undefined
     }
 
+    // Review round 2, finding 3 — this renderer DRAWS the type in the real box, so the painted
+    // allowances never apply here, whatever the stored policy says; its other fields are kept.
+    const deckMeaning = context.copyMeaning ? { ...context.copyMeaning, painted: false } : undefined
+    let meaningRewritesUsed = 0
     for (let index = 0; index < context.input.slides.length; index++) {
       const slide = context.input.slides[index]
+      // ENG-890 review, findings 7 and 14 — the deck pass's own record of this slide: its job (the
+      // end card's "no facts" above all), what it already tried a model rewrite for, and (round 3,
+      // finding 2) which fields it marked as the operator's own words when it built the slide.
+      const storedPolicy = context.carouselCopy.slides?.[index]?.copy_policy ?? {}
+      const operatorFields: OperatorWordsField[] = deckMeaning?.operatorCopy
+        ? readOperatorWordFields(storedPolicy.operator_fields)
+        : []
+      const meaning = deckMeaning
+        ? { ...deckMeaning, ...(operatorFields.length > 0 ? { operatorFields } : {}) }
+        : undefined
+      const operatorField = (field: LaidOutField) => operatorFields.includes(field)
       const copySlots = resolveCarouselCopySlots(context.input.styleProfile, slide, {
         hasBrandMark: Boolean(theme.brandMarkUrl?.trim()),
         logoPlacement: theme.logoPlacement,
         copySample: `${slide.headline} ${slide.body ?? ''}`,
         canvas: { width: context.input.width, height: context.input.height },
+        ...(meaning ? { meaning } : {}),
       })
       const slideTheme = resolveArchetypeRenderTheme(theme, copySlots.archetype)
-      const normalized = normalizeCarouselCopyForSlots(slide, context.input.styleProfile)
+      const normalized = normalizeCarouselCopyForSlots(slide, context.input.styleProfile, meaning)
       if (normalized.changed) {
         Object.assign(slide, {
           headline: normalized.headline,
@@ -2509,15 +2607,59 @@ export async function renderHtmlCarouselForRun(
       const refusalMemory: CopyFitRefusalMemory = { previousRefusal: null }
       let lastReasons: CarouselCopyFitReason[] = []
       let copyFitStatus: CarouselLayoutMetric['copyFitStatus'] = 'pass'
+      // Review round 3, finding 7 — fit reasons the rewrites could not resolve (the shortener and the
+      // ENG-866 fallback take them). Meaning reasons never set this: they are review notes.
+      let fitUnresolved = false
       const copyShortening: CarouselCopyShortening[] = []
       const droppedFigures: string[] = []
       // ENG-866 — set only when the copy-fit fallback fits a slot: its type floor and how it fitted.
       let fitFloorPx: ComposeSatoriSlideParams['fitFloorPx']
       let copyFitFallback: CarouselCopyFitFallbackResult['fallback'] | undefined
+      // ENG-890 (RC1; review round 3, finding 3) — a cover whose words are right and whose box is too
+      // small gets ONE rewrite to a shorter headline that still stands alone (the set's text size is
+      // kept where possible); only when that fails is it set smaller. Each tried once per slide.
+      let triedCoverRewrite = false
+      let triedSmallerType = false
+      // Review round 3, finding 1 — the operator's own words over their box: set smaller once, and when
+      // even the readable minimum cannot hold them, kept whole and flagged. Never cut here.
+      let triedOperatorSmaller = false
+      let setSmallerByDesign: CarouselLayoutMetric['setSmallerByDesign']
+      const storedJob = typeof storedPolicy.narrative_job === 'string' ? storedPolicy.narrative_job.slice(0, 600) : ''
+      const endCardSlide = meaning
+        ? isCarouselEndCardSlide({ position: slide.position, styleArchetypeRole: slide.styleArchetypeRole }, meaning)
+        : false
+      const narrativeJob = storedJob || (endCardSlide ? END_CARD_NARRATIVE_JOB : '')
+      const deckTriedReasons = new Set(Array.isArray(storedPolicy.attempted_reasons)
+        ? storedPolicy.attempted_reasons.filter((reason): reason is string => typeof reason === 'string')
+        : [])
       let metric: Omit<
         CarouselLayoutMetric,
         'position' | 'copyFitStatus' | 'copyFitReasons' | 'copyRewriteAttempts'
       >
+      const deadlineClose = () => options.deadlineAt !== undefined
+        && Date.now() + RENDER_REWRITE_MIN_REMAINING_MS > options.deadlineAt
+      /**
+       * Review round 3, finding 1 — the reasons as the render acts on them. Type the design set smaller
+       * ON PURPOSE (the cover kept whole, the operator's own words) is not `layout_scaled`; a field that
+       * shrank on its own still is. The operator's own words over their word cap or their box are the
+       * box's problem — smaller type, else kept whole and flagged — never a rewrite.
+       */
+      const actionableReasons = (reasons: readonly CarouselCopyFitReason[], scales: Record<LaidOutField, number>) => {
+        const byDesign = new Set<LaidOutField>(operatorFields.filter((field): field is LaidOutField => field !== 'secondaryBody'))
+        if (setSmallerByDesign === 'cover') byDesign.add('headline')
+        const scaled = (['headline', 'body'] as const).filter((field) => scales[field] < 0.94)
+        const scaledByDesign = scaled.length > 0 && scaled.every((field) => byDesign.has(field))
+        if (scaledByDesign && !setSmallerByDesign) setSmallerByDesign = 'operator_words'
+        return reasons.filter((reason) => !(reason === 'layout_scaled' && scaledByDesign)
+          && !(reason === 'headline_overfilled' && operatorField('headline'))
+          && !(reason === 'body_overfilled' && operatorField('body')))
+      }
+      /** The metric the ENG-846 block rule reads: the operator's own words kept over their box never withhold the slide. */
+      const blockingMetric = () => ({
+        ...metric!,
+        ...(operatorField('headline') ? { headlineOverflow: false, headlineLines: 0 } : {}),
+        ...(operatorField('body') ? { bodyOverflow: false, bodyLines: 0 } : {}),
+      })
 
       let slideBackground = await backgroundBufferFor(slide)
       // ENG-762 (6) — a real photo takes the reference's tint. ENG-765 — so does a generated
@@ -2596,27 +2738,142 @@ export async function renderHtmlCarouselForRun(
           metric,
           context.input.styleProfile,
           siblingSlides.map((candidate) => candidate.headline),
+          meaning,
         )
-        lastReasons = verdict.reasons
-        if (verdict.status === 'pass') break
-        if (rewriteAttempts >= 2) {
-          copyFitStatus = hasHardCarouselCopyFailure(carouselCopyBlockingReasons(slide, verdict.reasons), metric, {
-            headlineMaxLines: copySlots.headline.maxLines,
-            bodyMaxLines: copySlots.body.maxLines,
+        lastReasons = actionableReasons(verdict.reasons, {
+          headline: rendered.headline?.fitScale ?? 1,
+          body: rendered.body?.fitScale ?? 1,
+        })
+        // Review round 3, finding 1 — the operator's own words over their box: ONLY those fields are set
+        // smaller; when even the readable minimum cannot hold them they are kept whole at it, and the
+        // slide goes to a reviewer. No rewrite, shortener or fallback ever cuts them here.
+        const operatorOverflow = fieldsOverflowingTheirBox(copySlots, metric).filter(operatorField)
+        if (operatorOverflow.length > 0 && !triedOperatorSmaller) {
+          triedOperatorSmaller = true
+          const overflow = { headline: operatorOverflow.includes('headline'), body: operatorOverflow.includes('body') }
+          const smaller = await fitCarouselCopyWithFallback({
+            current: { headline: slide.headline, body: slide.body ?? '', highlightPhrase: slide.highlightPhrase },
+            planned: [],
+            slots: copySlots,
+            overflow,
+            onlySmallerType: true,
+            layout: async (copy, floor) => {
+              const base = composeParams()
+              return (await layoutSatoriSlideText({ ...base, slide: { ...base.slide, ...copy }, fitFloorPx: { ...fitFloorPx, ...floor } })).metrics
+            },
           })
-            ? 'blocked'
-            : 'rewrite_failed'
+          if (smaller) {
+            fitFloorPx = { ...fitFloorPx, ...smaller.fitFloorPx }
+            console.warn(`[html-carousel] slide ${slide.position}: operator words kept, type set smaller to fit the box`)
+          } else {
+            fitFloorPx = {
+              ...fitFloorPx,
+              ...Object.fromEntries(operatorOverflow.map((field) => [field, copySlots.safeArea.slots[field].budget.minFontSizePx])),
+            }
+            copyShortening.push('operator_words_kept_over_box')
+            console.warn(`[html-carousel] slide ${slide.position}: operator words do not fit even at the smallest readable size — kept whole, flagged for review`)
+          }
+          setSmallerByDesign = setSmallerByDesign ?? 'operator_words'
+          continue
+        }
+        if (lastReasons.length === 0) break
+        // ENG-890 (RC1; review round 3, finding 3) — the cover's words are right and the box too small.
+        // The set's text size is kept where possible: ONE rewrite to a shorter headline that still meets
+        // the floor and stands alone; only if that fails is the type set smaller.
+        if (!triedSmallerType && coverWordsFitButBoxDoesNot(slide, copySlots, lastReasons, metric)) {
+          if (!triedCoverRewrite && rewriteAttempts < 2 && !deadlineClose()) {
+            triedCoverRewrite = true
+            rewriteAttempts++
+            const shorter = await rewriteCarouselCopyRemembering(refusalMemory, {
+              slide,
+              metric,
+              profile: context.input.styleProfile,
+              articleTitle: context.articleTitle,
+              articleSummary: context.articleSummary,
+              reasons: lastReasons,
+              siblingSlides,
+              ...(meaning ? { meaning, ...(narrativeJob ? { narrativeJob } : {}) } : {}),
+              brandVoiceBrief: context.brandVoiceBrief,
+              layered: true,
+            })
+            const shorterStandsAlone = shorter
+              && carouselWordCount(shorter.headline) < carouselWordCount(slide.headline)
+              && carouselWordCount(shorter.headline) >= copySlots.headline.minWords
+              && !evaluateCarouselCopyContract(
+                { ...slide, headline: shorter.headline },
+                context.input.styleProfile,
+                siblingSlides.map((candidate) => candidate.headline),
+                meaning,
+              ).reasons.some(isCoverMeaningReason)
+            if (shorter && shorterStandsAlone) {
+              Object.assign(slide, { headline: shorter.headline, highlightPhrase: shorter.highlightPhrase })
+              const storedSlide = context.carouselCopy.slides?.[index]
+              if (storedSlide) {
+                storedSlide.content = { ...(storedSlide.content ?? {}), headline: shorter.headline, highlight_phrase: shorter.highlightPhrase }
+              }
+              continue
+            }
+          }
+          triedSmallerType = true
+          const smaller = await fitCarouselCopyWithFallback({
+            current: { headline: slide.headline, body: slide.body ?? '', highlightPhrase: slide.highlightPhrase },
+            planned: [],
+            slots: copySlots,
+            overflow: { headline: true, body: false },
+            onlySmallerType: true,
+            layout: async (copy, floor) => {
+              const base = composeParams()
+              return (await layoutSatoriSlideText({ ...base, slide: { ...base.slide, ...copy }, fitFloorPx: floor })).metrics
+            },
+          })
+          if (smaller) {
+            fitFloorPx = { ...fitFloorPx, ...smaller.fitFloorPx }
+            setSmallerByDesign = 'cover'
+            console.warn(`[html-carousel] slide ${slide.position}: cover words kept, type set smaller to fit the box`)
+            continue
+          }
+        }
+        // ENG-890 review, findings 14 and 11 (round 2, findings 4 and 11) — a fit reason the real box
+        // measured gets its rewrites (two per slide, as before ENG-890). A meaning reason the deck pass
+        // already tried and could not fix is not paid for again, and meaning-only rewrites are capped
+        // per deck. No rewrite starts too close to the deadline.
+        const fitRewrite = lastReasons.some((reason) => !isCarouselMeaningReason(reason))
+        const meaningRewrite = !fitRewrite
+          && lastReasons.some((reason) => !deckTriedReasons.has(reason))
+          && meaningRewritesUsed < RENDER_MEANING_REWRITES_PER_DECK
+        if (rewriteAttempts >= 2 || (!fitRewrite && !meaningRewrite) || deadlineClose()) {
+          // Review round 3, finding 7 — meaning reasons alone are review notes: the slide passes. A fit
+          // reason left standing goes to the shortener and the ENG-866 fallback below; the slide is
+          // `rewrite_failed` only when a rewrite was actually made.
+          if (fitRewrite) {
+            fitUnresolved = true
+            copyFitStatus = hasHardCarouselCopyFailure(carouselCopyBlockingReasons(slide, lastReasons), blockingMetric(), {
+              headlineMaxLines: copySlots.headline.maxLines,
+              bodyMaxLines: copySlots.body.maxLines,
+            })
+              ? 'blocked'
+              : rewriteAttempts > 0 ? 'rewrite_failed' : 'pass'
+          }
           break
         }
         rewriteAttempts++
+        if (!fitRewrite) meaningRewritesUsed++
         const rewritten = await rewriteCarouselCopyRemembering(refusalMemory, {
           slide,
           metric,
           profile: context.input.styleProfile,
           articleTitle: context.articleTitle,
           articleSummary: context.articleSummary,
-          reasons: verdict.reasons,
+          reasons: lastReasons,
           siblingSlides,
+          // ENG-890 — the same meaning policy; a cover that does not stand alone gets a new headline.
+          ...(meaning
+            ? {
+                meaning,
+                ...(narrativeJob ? { narrativeJob } : {}),
+                ...(slide.position === 1 && lastReasons.some(isCoverMeaningReason) ? { freshCoverHeadline: true } : {}),
+              }
+            : {}),
           // ENG-481 round 2 — the fit pass keeps the brand's voice (the brief loaded with the
           // rest of this render's identity), instead of flattening what the copy pass wrote.
           brandVoiceBrief: context.brandVoiceBrief,
@@ -2665,7 +2922,11 @@ export async function renderHtmlCarouselForRun(
         const siblingHeadlines = context.input.slides
           .filter((candidate) => candidate.position !== slide.position)
           .map((candidate) => candidate.headline)
-        lastReasons = evaluateCarouselCopyFit(slide, metric, context.input.styleProfile, siblingHeadlines).reasons
+        const reasons = evaluateCarouselCopyFit(slide, metric, context.input.styleProfile, siblingHeadlines, meaning).reasons
+        lastReasons = actionableReasons(reasons, {
+          headline: remeasured.headline?.fitScale ?? 1,
+          body: remeasured.body?.fitScale ?? 1,
+        })
       }
       const requiredSlotEmpty = () => carouselCopyBlockingReasons(slide, lastReasons)
         .some((reason) => reason === 'headline_required' || reason === 'body_required')
@@ -2680,14 +2941,17 @@ export async function renderHtmlCarouselForRun(
           }
         }
       }
+      // Review round 3, finding 7 — `rewrite_failed` says a rewrite was made and failed; none made, none failed.
+      const unresolvedStatus = (): CarouselLayoutMetric['copyFitStatus'] => (rewriteAttempts > 0 ? 'rewrite_failed' : 'pass')
 
       // ENG-760 — shorten to fit, never drop (Andre, 20 Sept). Two rewrites could not satisfy the
       // slot (or left it overfilled): the deterministic shortener takes the last hand, the slide is
       // re-measured once, and it SHIPS as needs-review with every cut named. Staging abdf5a9f lost
       // its cover to a 10-word headline against a 6-word cap; 42609de9 shipped a 6-line body off
       // the slot. Only a slot with nothing to shorten (a required headline that is empty) stays blocked.
-      if (copyFitStatus !== 'pass' && lastReasons.some((reason) => SHORTENABLE_COPY_REASONS.has(reason))) {
-        const shortened = shortenCarouselCopyToFit(slide, copySlots)
+      // Review round 3, finding 1 — never the operator's own words.
+      if (fitUnresolved && lastReasons.some((reason) => SHORTENABLE_COPY_REASONS.has(reason))) {
+        const shortened = shortenCarouselCopyToFit(slide, copySlots, { headline: operatorField('headline'), body: operatorField('body') })
         if (shortened.changes.length > 0) {
           Object.assign(slide, { headline: shortened.headline, body: shortened.body, highlightPhrase: shortened.highlightPhrase })
           for (const change of shortened.changes) if (!copyShortening.includes(change)) copyShortening.push(change)
@@ -2695,7 +2959,7 @@ export async function renderHtmlCarouselForRun(
           storeSlideCopy()
           await remeasure()
           // A required slot that is still empty after the cut is the one case that stays withheld.
-          copyFitStatus = requiredSlotEmpty() ? 'blocked' : 'rewrite_failed'
+          copyFitStatus = requiredSlotEmpty() ? 'blocked' : unresolvedStatus()
           console.warn(`[html-carousel] slide ${slide.position} shortened to fit: ${shortened.changes.join(', ')}${shortened.droppedFigures.length ? ` (figures dropped: ${shortened.droppedFigures.join(', ')})` : ''}`)
         }
       }
@@ -2708,43 +2972,69 @@ export async function renderHtmlCarouselForRun(
       // copy set smaller (never below its readable minimum), the planned copy, the writer's highlight
       // phrase, then leading words — the first that lays out unclipped ships, flagged for review.
       // Nothing fits → the slide keeps today's outcome, and the chat says which slide and why.
-      if (copyFitStatus !== 'pass' && (metric!.headlineOverflow || metric!.bodyOverflow) && !requiredSlotEmpty()) {
+      // Review round 3, finding 1 — the operator's own words are not the fallback's to replace.
+      const fallbackOverflow = {
+        headline: Boolean(metric!.headlineOverflow) && !operatorField('headline'),
+        body: Boolean(metric!.bodyOverflow) && !operatorField('body'),
+      }
+      if (fitUnresolved && (fallbackOverflow.headline || fallbackOverflow.body) && !requiredSlotEmpty()) {
         const fitted = await fitCarouselCopyWithFallback({
           current: { headline: slide.headline, body: slide.body ?? '', highlightPhrase: slide.highlightPhrase },
           planned: plannedCopy,
           slots: copySlots,
-          overflow: { headline: metric!.headlineOverflow, body: metric!.bodyOverflow },
+          overflow: fallbackOverflow,
           layout: async (copy, floor) => {
             const base = composeParams()
-            return (await layoutSatoriSlideText({ ...base, slide: { ...base.slide, ...copy }, fitFloorPx: floor })).metrics
+            return (await layoutSatoriSlideText({ ...base, slide: { ...base.slide, ...copy }, fitFloorPx: { ...fitFloorPx, ...floor } })).metrics
           },
         })
         if (fitted) {
           Object.assign(slide, fitted.copy)
-          fitFloorPx = fitted.fitFloorPx
+          fitFloorPx = { ...fitFloorPx, ...fitted.fitFloorPx }
           copyFitFallback = fitted.fallback
           storeSlideCopy()
           await remeasure()
-          copyFitStatus = requiredSlotEmpty() || metric!.headlineOverflow || metric!.bodyOverflow ? 'blocked' : 'rewrite_failed'
+          const overflowing = blockingMetric()
+          copyFitStatus = requiredSlotEmpty() || overflowing.headlineOverflow || overflowing.bodyOverflow ? 'blocked' : unresolvedStatus()
           console.warn(`[html-carousel] slide ${slide.position} copy-fit fallback: ${Object.entries(fitted.fallback).map(([slot, how]) => `${slot}=${how}`).join(', ')}`)
         } else {
           console.warn(`[html-carousel] slide ${slide.position}: no fallback copy fits its box even at the smallest readable size`)
         }
       }
 
+      // Review round 3, findings 7 and 8 — what the reviewer is told: meaning reasons still standing
+      // (notes, never a block), and the deck pass's own codes this render does not re-judge (the
+      // operator's unsupported claim), merged in rather than replaced.
+      const meaningNotes = lastReasons.filter(isCarouselMeaningReason)
+      const deckOnlyCodes = Array.isArray(storedPolicy.reason_codes)
+        ? storedPolicy.reason_codes.filter((code): code is string => typeof code === 'string' && DECK_PASS_ONLY_REASON_CODES.has(code))
+        : []
+      const copyReviewNotes = [...new Set<string>([...meaningNotes, ...deckOnlyCodes])]
       const storedSlide = context.carouselCopy.slides?.[index]
       if (storedSlide) {
+        // This render's own notes replace the deck pass's: a meaning reason it no longer sees is gone.
+        const earlierPolicy: Record<string, unknown> = { ...(storedSlide.copy_policy ?? {}) }
+        delete earlierPolicy.meaning_notes
         storedSlide.copy_policy = {
-          ...(storedSlide.copy_policy ?? {}),
+          ...earlierPolicy,
           version: 1,
-          status: copyFitStatus === 'pass' ? 'pass' : copyFitStatus === 'blocked' ? 'blocked' : 'needs_review',
+          status: copyFitStatus === 'blocked'
+            ? 'blocked'
+            : copyFitStatus === 'rewrite_failed' || fitUnresolved || copyShortening.includes('operator_words_kept_over_box')
+              ? 'needs_review'
+              : 'pass',
           contract_source: copySlots.source,
           archetype_id: copySlots.archetype.id,
           archetype_role: copySlots.archetype.role,
-          reason_codes: lastReasons,
+          reason_codes: [...new Set<string>([...lastReasons, ...deckOnlyCodes])],
           rewrite_attempts: rewriteAttempts,
+          ...(meaningNotes.length > 0 ? { meaning_notes: meaningNotes } : {}),
           // ENG-866 — the slot(s) the copy-fit fallback fitted, and how; the reviewer sees it.
           ...(copyFitFallback ? { copy_fit_fallback: copyFitFallback } : {}),
+          // ENG-890 review round 2, finding 12 — information for the reviewer, not a fallback.
+          ...(setSmallerByDesign === 'cover' ? { cover_set_smaller: true } : {}),
+          ...(setSmallerByDesign === 'operator_words' ? { operator_words_set_smaller: true } : {}),
+          ...(copyShortening.includes('operator_words_kept_over_box') ? { operator_words_kept_over_box: true } : {}),
           headline: {
             presence: copySlots.headline.presence,
             text_mode: resolveCarouselTextMode('headline', copySlots.archetype.role, copySlots.headline),
@@ -2773,6 +3063,8 @@ export async function renderHtmlCarouselForRun(
         ...(copyShortening.length > 0 ? { copyShortening } : {}),
         ...(droppedFigures.length > 0 ? { droppedFigures } : {}),
         ...(copyFitFallback ? { copyFitFallback } : {}),
+        ...(setSmallerByDesign ? { setSmallerByDesign } : {}),
+        ...(copyReviewNotes.length > 0 ? { copyReviewNotes } : {}),
         ...(photoTreatment ? { photoTreatment } : {}),
       }
       if (copyFitStatus === 'blocked') {

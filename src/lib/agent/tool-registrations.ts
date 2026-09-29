@@ -231,6 +231,15 @@ const currentPipelineInputShape = {
   slide_photos: z.array(z.string().trim().min(1).max(4_000)).max(10).optional().describe(
     'modality "carousel" only. Own-storage paths (from the attachment manifest, or a brand-kit asset path) of photos the operator supplied TO BE PLACED ON THE SLIDES as the picture — "use this photo on the slide", "here is the picture for slide 2". NOT reference_images, which only steer the look. The matcher picks which slide each photo suits; the operator vouches for who and what is in them, so the identity check does not refuse them and each slide that takes one is marked for review. The deck renders on the layered path (real pixels placed as-is). OMIT unless the operator attached or linked a photo meant to appear on a slide.',
   ),
+  /**
+   * ENG-890 (RC2) — the operator's OWN draft, verbatim. OPTIONAL and v2-only: a pure widening, so
+   * every recorded v2 call still validates (the `instructions` precedent above). Before it existed
+   * the model could only write "use the operator's supplied copy" into `instructions`, and the copy
+   * itself never reached the writer (Aurum n=27, Asad n=7).
+   */
+  operator_copy: z.string().trim().max(6_000).optional().describe(
+    'modality "carousel" only. Paste the operator\'s own draft verbatim — every line of copy they wrote or pasted for this piece (slide lines, hook, caption lines), exactly as they wrote it, line breaks included. Never summarise, shorten or reword it; never write copy of your own here. The slides are then built from this copy and the research only checks its facts. OMIT when the operator supplied no copy.',
+  ),
   aspect_ratio: z.enum(['4:5', '1:1', '9:16']).optional().describe(
     'modality "image" only — the picture\'s shape. OMIT unless the operator named one: "1:1" only when they said square, "9:16" only when they said story or vertical. A diagram, an infographic or a cover with no shape stated is the default 4:5 — do not infer a shape from the kind of picture. Ignored for every other modality.',
   ),
@@ -569,7 +578,8 @@ export function createAgentToolRegistry(
         + '- no_illustrations (optional, modality "carousel" only) — true when the operator says "no illustrations", "no AI images", "no drawings" or "real photos only" (pair it with photo_policy "real_photos" or "real_photos_with_people"). A slide with no real photo that passes the checks is then text-only, never a generated picture; tell the operator which slides those are (the result\'s carouselQa.safeSummary names them).\n'
         + '- slide_photos (optional, modality "carousel" only) — the attachment-manifest paths of photos the operator wants ON the slides (not as a style reference). The matcher places each on the slide it suits; the operator vouches for who is in them, so they are never refused for identity, and each such slide is marked for review. If the tool refuses a path, say which and ask them to attach it again — never retry without it.\n'
         + '- aspect_ratio (optional, modality "image" only) — OMIT unless the operator named a shape: "1:1" only for the word square, "9:16" only for story/vertical. Never infer one from the kind of picture.\n'
-        + 'Optional fields the schema also accepts: article_id, language, reference_images, slide_photos, no_illustrations, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
+        + '- operator_copy (optional, modality "carousel" only) — when the operator wrote or pasted their own copy for the piece, paste it here VERBATIM (every line, line breaks included; never summarised or reworded). The slides are built from it; the research only checks its facts.\n'
+        + 'Optional fields the schema also accepts: article_id, language, reference_images, slide_photos, no_illustrations, operator_copy, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
       inputSchema: currentPipelineInputSchema,
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: 1, timeoutMs: 300_000, retry: 'observe_existing',

@@ -25,6 +25,8 @@ export async function POST(
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  // ENG-890 review round 3, finding 9 — the render starts no copy rewrite too close to this route's end.
+  const deadlineAt = Date.now() + maxDuration * 1_000
 
   const body = await req.json().catch(() => ({}))
   const slideIndex = Number(body?.slideIndex)
@@ -51,6 +53,7 @@ export async function POST(
     co.run_id as string,
     service,
     co.client_workspace_id as string,
+    { deadlineAt },
   )
   if (result.qa && result.qaSnapshot) {
     await recordCarouselRenderEvent({

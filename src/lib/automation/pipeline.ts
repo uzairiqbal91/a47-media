@@ -83,6 +83,14 @@ import {
 } from '@/lib/content/writing-rule-count'
 import { readConfirmedSourceMinimum } from '@/lib/brand/guideline-source-minimum'
 import { buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
+import { operatorBriefPromptBlock, readOperatorBrief } from '@/lib/content/operator-brief'
+import {
+  carouselTopicTexts,
+  extractStoryboardBeats,
+  serializeCarouselCopyMeaning,
+  type CarouselCopyMeaningPolicy,
+} from '@/lib/content/carousel-copy-meaning'
+import { buildCarouselVoiceBlock } from '@/lib/lens/carousel-voice-block'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import {
@@ -144,6 +152,7 @@ import {
   CRAFT_PRECEDENCE_SENTENCE,
   isCarouselRenderedModality,
   GRAPHIC_SPEC_NAME,
+  DEFAULT_CAROUSEL_RENDER_METHOD,
 } from '@/lib/content/format-intent'
 import { blogPostOutputSchema } from '@/types/text-content'
 import { enforceConstraints, withConstraintEnforcementRecord } from '@/lib/content/slop/enforce-constraints'
@@ -175,6 +184,7 @@ import {
   carouselEyebrowForPosition,
   carouselCoverHeadlineRule,
   carouselLayeredWordLengthRule,
+  carouselStorySlideWordsRule,
   compileCarouselGenerationCopyContracts,
   formatCarouselGenerationCopyContracts,
   prepareCarouselDeckCopy,
@@ -203,7 +213,7 @@ const CAROUSEL_SLIDE_COUNTS: Record<string, number> = {
 const FINAL_SOURCES_BLOCK_ERROR = 'Final content contained an unverified Sources block; no content was saved.'
 
 /** System prompt for the template-free carousel copy pass (headline + body per slide + a caption). */
-const GENERATE_NATIVE_CAROUSEL_SYSTEM = `You write Instagram news carousels for a publisher. You are given an article, an approved storyboard, the brand's creator lens, and a target slide count. Write scannable, factual, on-brand slide copy. The imagery is generated separately — you only write the words. Return ONLY the requested JSON, no markdown.`
+const GENERATE_NATIVE_CAROUSEL_SYSTEM = `You write Instagram carousels for a publisher, in the publisher's own voice. You are given the operator's brief (when there is one), an article, an approved storyboard, the brand's creator lens, and a target slide count. Write clear, coherent, factual slide copy that tells one story from the first slide to the last. The imagery is generated separately — you only write the words. Return ONLY the requested JSON, no markdown.`
 
 /**
  * Does this format spec's NAME actually state a length?
@@ -223,6 +233,8 @@ export function specNameStatesLength(specName: unknown): boolean {
 function protectedTopicContext(
   metadata: unknown,
   article: { search_keyword?: string | null; title?: string | null } | null | undefined,
+  /** ENG-890 (RC3) — false on a carousel: the topic is the subject, never the cover headline. */
+  options: { titleRule?: boolean } = {},
 ) {
   const record = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
     ? metadata as Record<string, unknown>
@@ -238,8 +250,35 @@ function protectedTopicContext(
   return {
     protectedTopic,
     posture,
-    prompt: buildProtectedTopicPrompt({ protectedTopic, posture }),
+    prompt: buildProtectedTopicPrompt({ protectedTopic, posture, ...(options.titleRule === false ? { titleRule: false } : {}) }),
   } as const
+}
+
+/**
+ * ENG-890 (RC2) — the operator's brief and own copy as the governing block, for a carousel run.
+ * Empty for every other run and for a carousel with neither, so those prompts are unchanged.
+ */
+function carouselOperatorBlock(metadata: unknown, intent: ReturnType<typeof readFormatIntent>, isCarousel: boolean): string {
+  if (!isCarousel) return ''
+  const { brief, context } = readOperatorBrief(metadata)
+  return operatorBriefPromptBlock({
+    brief,
+    context,
+    operatorCopy: intent?.operatorCopy,
+    // Review round 2, finding 9 — one turn can ask for several pieces; this names the one being made.
+    piece: intent ? { description: intent.description, instructions: intent.instructions } : undefined,
+  })
+}
+
+/**
+ * ENG-890 (RC4) — did the operator ask for a story, not a news report? n=27 ("storytelling …, not
+ * something you can find in a news story") and n=28 ("storytelling-style") both ran on a news
+ * skeleton. Read from the intent's own words; a news deck keeps the receipt/decode jobs.
+ */
+export function asksForStorytelling(intent: ReturnType<typeof readFormatIntent>): boolean {
+  const text = `${intent?.description ?? ''} ${intent?.instructions ?? ''}`
+  // Review round 2, finding 14 — explicit asks only; a bare "perspective" or "opinion" is not one.
+  return /\bstory[\s-]?telling\b|\bstory[\s-]led\b|\bnarrative\b|\bopinion[\s-]piece\b|\bnot (?:a )?news(?: story)?\b|\bpersonal story\b/i.test(text)
 }
 
 const ARTICLE_REQUIREMENTS_REPAIR_SYSTEM = `You are a copy editor for a digital publication. Return only the complete repaired markdown article, with no commentary or code fence.`
@@ -409,10 +448,19 @@ export async function generateAnglesForRun(
   const lensMarkdown = assembleLensText(lensVersion, NO_LENS_SENTINEL)
 
   const brandContext = run.brand_context_cache || ''
-  const topicContext = protectedTopicContext(run.metadata, article)
+  const anglesIntent = readFormatIntent(run.metadata)
+  const anglesForCarousel = isCarouselRun(anglesIntent, format.spec_name)
+  const topicContext = protectedTopicContext(run.metadata, article, { titleRule: !anglesForCarousel })
+  // ENG-890 (RC2) — the angle step never saw the request: n=8's automation asked for the latest
+  // news and got the lens's favourite theme; n=28's hook reached only the caption. A carousel's
+  // angles now answer the operator's own words, above the article.
+  const anglesOperatorBlock = carouselOperatorBlock(run.metadata, anglesIntent, anglesForCarousel)
+  const anglesRequest = anglesForCarousel && anglesIntent
+    ? `\nRequested Format: ${anglesIntent.description}${anglesIntent.instructions ? `\nOperator Direction (how to write it — follow this): ${anglesIntent.instructions}` : ''}`
+    : ''
 
   const userPrompt = `
-Base Article:
+${anglesOperatorBlock ? `${anglesOperatorBlock}\n---\n\n` : ''}Base Article:
 Title: ${article.title}
 Sources: ${JSON.stringify(article.sources)}
 Published: ${new Date(article.date).toLocaleDateString()}
@@ -433,17 +481,17 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 
 Output Format Specification:
 Format: ${format.spec_name}
-Category: ${format.format}
+Category: ${format.format}${anglesRequest}
 Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
 
 ---
 
-Generate 3-5 distinct story angles for this article based on the creator lens and output format.
+Generate 3-5 distinct story angles for this article based on the creator lens and output format.${anglesOperatorBlock ? ' Every angle must answer the OPERATOR BRIEF above — its subject, its angle and the examples it names — never a different story the article happens to contain.' : ''}
 `.trim()
 
   // ENG-848 — a carousel's angles are written on the carousel writer, an article's on the article
   // planner (with its instruction); every other format keeps the default model.
-  const anglesCall = planningWriterCall(GENERATE_ANGLES, readFormatIntent(run.metadata), format)
+  const anglesCall = planningWriterCall(GENERATE_ANGLES, anglesIntent, format)
 
   // ENG-848 (A3) — an unparseable reply is asked once more in-step, never a whole-pipeline re-run.
   const parsed = await withOneWriterRetry({
@@ -560,7 +608,8 @@ export async function generateStoryboardForRun(
   const lensMarkdown = assembleLensText(lensVersion, NO_LENS_SENTINEL)
 
   const brandContext = run.brand_context_cache || ''
-  const topicContext = protectedTopicContext(run.metadata, article)
+  const storyboardForCarousel = isCarouselRun(readFormatIntent(run.metadata), format.spec_name)
+  const topicContext = protectedTopicContext(run.metadata, article, { titleRule: !storyboardForCarousel })
   const formatType = format.format.toLowerCase()
   const specDetails = format.spec_details || {}
   // ONCE for this artifact, from the row already in hand — the same rule `generateContentForRun`
@@ -640,8 +689,11 @@ export async function generateStoryboardForRun(
     || (formatType === 'text' ? storyboardLensLength : null)
     || (specNameStatesLength(format.spec_name) ? format.spec_name : null)
 
+  // ENG-890 (RC2) — the storyboard reads the operator's own words too, not only the paraphrase.
+  const storyboardOperatorBlock = carouselOperatorBlock(run.metadata, storyboardIntent, storyboardForCarousel)
+
   const userPrompt = `
-Base Article:
+${storyboardOperatorBlock ? `${storyboardOperatorBlock}\n---\n\n` : ''}Base Article:
 Title: ${article.title}
 Sources: ${JSON.stringify(article.sources)}
 Published: ${new Date(article.date).toLocaleDateString()}
@@ -683,7 +735,7 @@ ${JSON.stringify(selectedAngle, null, 2)}
 ---
 
 ${graphicBriefBlock ? `${graphicBriefBlock}\n---\n\n` : ''}Generate a production-ready storyboard blueprint for this ${formatType} format.
-First, design the best narrative framework for this story based on the article content, creator lens, selected angle, and format constraints.
+First, design the best narrative framework for this story based on the article content, creator lens, selected angle, and format constraints.${storyboardOperatorBlock ? '\nThe OPERATOR BRIEF at the top governs: plan the story the operator asked for, in the order and with the examples they gave. When they supplied their own copy, plan the slides from that copy.' : ''}
 Then follow the ${formatType.toUpperCase()} storyboard structure defined in the system prompt.
 Include all universal elements (narrative_framework, narrative strategy, audience starting point, key facts, pacing notes, quality checks).
 Make it actionable for content creators to execute from.
@@ -1147,6 +1199,8 @@ export async function generateContentForRun(
     : {}
   const topicContext = protectedTopicContext(run.metadata, news)
   const { protectedTopic, posture, prompt: protectedTopicPrompt } = topicContext
+  // ENG-890 (RC3) — a carousel reads the same topic block minus the "exact topic as the title" rule.
+  const carouselTopicPrompt = protectedTopicContext(run.metadata, news, { titleRule: false }).prompt
   const rawGuideline = generationContext.editorialGuideline
   const guideline = rawGuideline && typeof rawGuideline === 'object' && !Array.isArray(rawGuideline)
     ? rawGuideline as Record<string, unknown>
@@ -1222,7 +1276,8 @@ export async function generateContentForRun(
       guidelineSha256: typeof guideline?.sha256 === 'string' ? guideline.sha256 : null,
       posture,
       protectedTopicPresent: Boolean(
-        protectedTopicPrompt && assembledPrompt.includes(protectedTopicPrompt),
+        (protectedTopicPrompt && assembledPrompt.includes(protectedTopicPrompt))
+        || (carouselTopicPrompt && assembledPrompt.includes(carouselTopicPrompt)),
       ),
     }
     writerDiagnosticsMetadata = writerDiagnostics
@@ -1379,16 +1434,51 @@ export async function generateContentForRun(
     const styleProfile = pipelineAdHocReferences.length > 0
       ? referenceLedStyleProfile(brandStyleProfile)
       : brandStyleProfile
+    // ENG-890 — what the copy must MEAN, whatever the style set's boxes allow (RC1), and what it
+    // must answer: the operator's own words (RC2). One policy, read by the writer's contracts and by
+    // the deck copy-fit below, so the words asked for and the words checked cannot disagree.
+    const operatorBrief = readOperatorBrief(run.metadata)
+    const operatorCopy = intent?.operatorCopy
+    const carouselPainted = (intent?.carouselRenderMethod ?? DEFAULT_CAROUSEL_RENDER_METHOD) === 'ai_reference'
+    const copyMeaning: CarouselCopyMeaningPolicy = {
+      totalSlides: slideCount,
+      endCard,
+      painted: carouselPainted,
+      ...(operatorBrief.plannedHeadline ? { plannedHeadline: operatorBrief.plannedHeadline } : {}),
+      // ENG-890 review, finding 1 — the research query only, never the article title a good
+      // headline naturally overlaps; the same texts the layered render reads back (finding 15).
+      topicTexts: carouselTopicTexts(
+        typeof generationContext.protectedTopic === 'string' ? generationContext.protectedTopic : null,
+        news?.search_keyword,
+      ),
+      ...(operatorCopy ? { operatorCopy } : {}),
+      // Review round 2, finding 1 — the deck's language: the English word lists run only on an
+      // English deck, a CJK deck is counted in characters, and every rewrite is told the language.
+      ...(recordedLanguage ? { language: recordedLanguage } : {}),
+    }
+    // ENG-890 (RC4) — each slide's job comes from the storyboard's own beats; only a news deck keeps
+    // the fixed receipt/decode jobs. A deck built from the operator's copy, or asked for as a story,
+    // is not a news deck whatever its research posture.
+    // ENG-890 review, finding 13 — placed by the storyboard's own `slide_number`; a position it did
+    // not plan takes its generic job, and the brand end card never takes a beat.
+    const storyboardBeats = extractStoryboardBeats(storyboard, endCard ? slideCount - 1 : slideCount)
+    const newsDeck = posture === 'current_news' && !operatorCopy && !asksForStorytelling(intent)
+    const carouselContractOptions = {
+      endCard,
+      meaning: copyMeaning,
+      ...(storyboardBeats.length > 0 ? { beats: storyboardBeats } : {}),
+      newsDeck,
+    }
     const generationCopyContracts = compileCarouselGenerationCopyContracts(
       styleProfile,
       slideCount,
-      { endCard },
+      carouselContractOptions,
     )
     const generationCopyContractPrompt = formatCarouselGenerationCopyContracts(
       generationCopyContracts,
     )
     // ENG-848 — the cover's own word range, stated as a rule and not only as a contract line.
-    const coverHeadlineRule = carouselCoverHeadlineRule(generationCopyContracts[0])
+    const coverHeadlineRule = carouselCoverHeadlineRule(generationCopyContracts[0], { plannedHeadline: operatorBrief.plannedHeadline })
     // #369: the operator's free-form request, folded in as extra guidance on top
     // of the fixed carousel schema (the schema is non-negotiable — the native
     // renderer needs headline+body per slide).
@@ -1416,8 +1506,9 @@ export async function generateContentForRun(
     // ENG-866 — and each narrow headline box's longest word: production `bbc11a3e` lost its cover to
     // "Paramount wins", inside its word and character caps, because "Paramount" is wider than the box.
     const layeredWordLengthRule = carouselLayeredWordLengthRule(generationCopyContracts)
+    // ENG-890 — "Prefer fewer words than the cap" is gone: it is what turned story slides into hooks.
     const layeredHardCapsRule = intent?.carouselRenderMethod === 'html_css'
-      ? `\n- THIS DECK RENDERS ON THE LAYERED TEMPLATE: every slot's max words and max characters above are HARD CAPS measured from the real text box. Copy over a cap is shortened by a machine that keeps only the first clause — so write within the cap yourself. A headline cap under 8 words is a LABEL-length claim ("Deal closed before the ruling"), never a sentence. A FORBIDDEN body means the slide's entire text is its headline, inside the headline cap; do not write a body there. Prefer fewer words than the cap. One number per slide at most.${layeredWordLengthRule ? `\n${layeredWordLengthRule}` : ''}`
+      ? `\n- THIS DECK RENDERS ON THE LAYERED TEMPLATE: every slot's max words and max characters above are HARD CAPS measured from the real text box. Copy over a cap is shortened by a machine that keeps only the first clause — so write within the cap yourself. A headline cap under 8 words is a short headline that still says who did what ("Deal closed before the ruling"), never a sentence with clauses. A FORBIDDEN body means the slide's entire text is its headline, inside the headline cap; do not write a body there. One number per slide at most.${layeredWordLengthRule ? `\n${layeredWordLengthRule}` : ''}`
       : ''
     const referencesGovernCopy = pipelineAdHocReferences.length === 0
     const selectedStyleRule = referencesGovernCopy && styleContract.source === 'selected_style'
@@ -1435,12 +1526,24 @@ export async function generateContentForRun(
     const eyebrowLanguageRule = eyebrowLanguageName
       ? `in ${eyebrowLanguageName} — the same language as the headline`
       : 'in the same language as the headline'
+    // ENG-890 (RC2) — the operator's own words govern, above the article; with their own copy the
+    // deck is built from it and the article only checks its facts. (RC3) The protected topic is the
+    // subject, never the cover. (RC8) The publisher's voice is the last thing read before the output.
+    const carouselBriefBlock = carouselOperatorBlock(run.metadata, intent, true)
+    const carouselVoiceBlock = buildCarouselVoiceBlock(lensVersion?.json_payload)
+    // ENG-890 review, finding 2 — "15 words per story slide" only where the slots can carry it.
+    const storySlideWordsRule = carouselStorySlideWordsRule(generationCopyContracts, copyMeaning)
+    const carouselTask = operatorCopy
+      ? `Write a ${slideCount}-slide Instagram carousel from the operator's own copy below. Build the slides from that copy; the article is only for checking its facts.`
+      : newsDeck
+        ? `Write a ${slideCount}-slide Instagram news carousel from this article.`
+        : `Write a ${slideCount}-slide Instagram carousel that tells this story from the article — one coherent story from the cover to the last slide.`
     const copyPrompt = `
-Write a ${slideCount}-slide Instagram news carousel from this article.
+${carouselTask}
 
-${protectedTopicPrompt}
+${carouselBriefBlock ? `${carouselBriefBlock}\n` : ''}${carouselTopicPrompt}
 
-## NEWS ARTICLE
+## ${operatorCopy ? 'RESEARCH ARTICLE (for checking facts only)' : 'NEWS ARTICLE'}
 **Title:** ${news?.title || 'Untitled Article'}
 
 ${news?.deep_research_article || news?.summary || '(No article content available)'}
@@ -1451,7 +1554,7 @@ ${JSON.stringify(storyboard, null, 2)}
 ## CREATOR LENS
 ${lensPromptWithoutConstraints(lensMarkdown)}
 ${brandContext ? `\n${brandContext}\n` : ''}
-${carouselFormatGuidance}## OUTPUT — return ONLY this JSON:
+${carouselFormatGuidance}${carouselVoiceBlock ? `${carouselVoiceBlock}\n\n` : ''}## OUTPUT — return ONLY this JSON:
 {
   "slides": [ {
     "eyebrow": "OPTIONAL: a 1-${CAROUSEL_EYEBROW_MAX_WORDS} word signpost above the headline, or an empty string",
@@ -1469,14 +1572,17 @@ ${generationCopyContractPrompt}
 Rules:
 - EXACTLY ${slideCount} slide(s). Slide 1 is the hook. ${endCard
   ? `Slide ${slideCount} is the BRAND END CARD: a one-line question echoing the caption's call to action as its headline, a short follow / download line as its body, and NO facts, numbers, names or claims from the story. Slide ${slideCount - 1} is therefore the LAST story slide and must complete the story on its own.`
-  : `The final slide completes the story;${referencesGovernCopy ? ' only make it a call to action when the selected reference style actually contains a CTA/outro.' : ' make it a call to action only when the story genuinely calls for one.'}`}
+  : `The final slide completes the story;${referencesGovernCopy ? ' only make it a call to action when the selected reference style actually contains a CTA/outro.' : ' make it a call to action only when the story genuinely calls for one.'}${!endCard && slideCount >= 3 && generationCopyContracts[slideCount - 1]?.archetypeRole === 'close_cta' ? ` Slide ${slideCount} follows the reference's call-to-action closer, so slide ${slideCount - 1} is the LAST story slide and must conclude the story on its own.` : ''}`}
 ${selectedStyleRule}
-- Headlines are short and punchy; bodies are plain, factual, on-brand. No markdown, no emojis in headlines.
+- Every slide is written in the publisher's voice (VOICE FOR SLIDE COPY above). Bodies are plain and factual. No markdown, no emojis in headlines.
+- The deck tells ONE coherent story in order: each slide follows from the one before, names what it is about, and gives the reader enough context to understand it without the caption. Never a string of hook lines.
+${storySlideWordsRule ? `${storySlideWordsRule}\n` : ''}- Never spend a slide or a sentence on what the sources do not say ("the report does not establish…", "it remains unclear…", "not a forecast"). Leave unknowns out.
+- Use quotation marks only for words someone in the article actually said.
 - eyebrow is OPTIONAL and usually empty. Write one only when a short signpost genuinely helps the reader place the slide in the story — an explainer's "Myth two", a long deck's "The evidence" — and never as a routine. A short news deck may have none. 1-${CAROUSEL_EYEBROW_MAX_WORDS} words, ${eyebrowLanguageRule}. NEVER a fact: no numbers or digits (write "Myth two", not "Myth 2"), no names, dates or claims. Always an empty string on slide 1${endCard ? ` and on the brand end card (slide ${slideCount})` : ''}. Never the same eyebrow on two slides.
 - Every highlight_phrase must occur verbatim inside its headline and identify the new story's key entity, outcome, statistic, or action. Never choose filler and never reuse highlighted words from the style reference.
 - Follow every position's required, optional, and forbidden slots and word limits exactly.${layeredHardCapsRule}${coverHeadlineRule ? `\n${coverHeadlineRule}` : ''}
 - Every body whose text mode is complete_prose must end as complete prose. Never truncate a claim or end on a dangling word such as "of", "to", "and", "with", or "for".
-- Match the creator lens voice. Ground every claim in the article.
+- Match the creator lens voice. Ground every claim in the article.${operatorCopy ? ' The operator\'s own copy is the text of the deck: keep their lines as they wrote them (word for word where they asked for it exactly), even where the article does not mention a detail — a reviewer checks those. Add no claim of your own that the article does not support.' : ''}
 
 ${NO_MODEL_SOURCES_BLOCK_RULE}
 `.trim()
@@ -1573,7 +1679,10 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
     })
     slopFilterMetadata = carouselFiltered.metadata
 
-    const carouselVoiceBrief = lensMarkdown ? clampAssembledLensHead(lensMarkdown) : null
+    // ENG-890 (RC8) — the fit rewrites read the SAME compact voice block the writer did, not the
+    // lens's first 948 characters (for Aurum: its title and card summary). A lens with none of the
+    // three voice fields keeps the old head.
+    const carouselVoiceBrief = carouselVoiceBlock ?? (lensMarkdown ? clampAssembledLensHead(lensMarkdown) : null)
     const slideInputs = Array.from({ length: slideCount }, (_, index) => {
       const generated = parsed.slides[index] as Record<string, unknown>
       const source = {
@@ -1614,6 +1723,10 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
       // ENG-481 round 2 — the fit rewrites keep the voice the copy pass wrote in. The BRIEF
       // (bounded head of the lens), because this runs per slide.
       brandVoiceBrief: carouselVoiceBrief,
+      // ENG-890 — the same meaning policy, beats and deck kind the writer's contracts were built from.
+      meaning: copyMeaning,
+      ...(storyboardBeats.length > 0 ? { beats: storyboardBeats } : {}),
+      newsDeck,
       runId,
     })
 
@@ -1641,10 +1754,27 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
           contract_source: prepared.contract.source,
           archetype_id: prepared.contract.archetypeId,
           archetype_role: prepared.contract.archetypeRole,
-          reason_codes: prepared.reasons,
+          reason_codes: prepared.unsupportedOperatorClaims?.length
+            ? [...prepared.reasons, 'operator_claim_unsupported']
+            : prepared.reasons,
           rewrite_attempts: prepared.rewriteAttempts,
           // ENG-848 — the cover's headline came from a fallback after two refused rewrites.
           ...(prepared.headlineFallback ? { headline_fallback: prepared.headlineFallback } : {}),
+          // ENG-890 review, finding 7 — the slide's own job, so the layered render's rewrite reads it
+          // too (the end card's "no facts" above all).
+          ...(prepared.contract.narrativeJob ? { narrative_job: prepared.contract.narrativeJob.slice(0, 600) } : {}),
+          // ENG-890 review, finding 14 — what this pass already tried a model rewrite for.
+          ...(prepared.attemptedReasons?.length ? { attempted_reasons: prepared.attemptedReasons } : {}),
+          // ENG-890 review, finding 12 — the operator's own line is kept; a figure, name or date in
+          // it that the research does not contain is named for the reviewer.
+          ...(prepared.unsupportedOperatorClaims?.length
+            ? { operator_claim_unsupported: prepared.unsupportedOperatorClaims }
+            : {}),
+          // Review round 3, finding 2 — the fields marked once, here, as the operator's own words; the
+          // layered render reads the mark instead of guessing again from rewritten text.
+          ...(prepared.operatorFields?.length ? { operator_fields: prepared.operatorFields } : {}),
+          // Review round 3, finding 7 — meaning reasons still standing: review notes, never a block.
+          ...(prepared.meaningNotes?.length ? { meaning_notes: prepared.meaningNotes } : {}),
           headline: {
             presence: prepared.contract.headline.presence,
             text_mode: prepared.contract.headline.textMode,
@@ -1677,6 +1807,9 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
       news_id: news.id,
       artifact_id: storyboardArtifact.id,
       style_contract: styleContract,
+      // ENG-890 review, finding 15 — the meaning policy, resolved once here; the layered render and
+      // its fallback compose read it back instead of rebuilding a different one.
+      copy_meaning: serializeCarouselCopyMeaning(copyMeaning),
     }
     nonCanonicalGeneratedPayload = carouselCopy
     const carouselStructure = {

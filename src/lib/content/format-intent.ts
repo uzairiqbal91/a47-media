@@ -148,6 +148,16 @@ export function readOperatorPhotoRefs(raw: unknown): string[] | undefined {
   return refs.length > 0 ? refs : undefined
 }
 
+/**
+ * ENG-890 — the operator's draft as the intent stores it: a string, trimmed, bounded. Line breaks
+ * are kept — they are the draft's structure ("Slide 1 — HOOK", one line per beat).
+ */
+export function readOperatorCopy(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const text = raw.replace(/\r\n?/g, '\n').trim().slice(0, INTENT_BOUNDS.operatorCopyMaxChars).trim()
+  return text || undefined
+}
+
 export function isCarouselFidelityMode(value: unknown): value is CarouselFidelityMode {
   return value === 'exact_reference' || value === 'brand_adapted'
 }
@@ -256,6 +266,13 @@ export interface FormatIntent {
   carouselImageModel?: CarouselAiImageModel
   /** Optional video/audio duration target in seconds (Stage 2). */
   seconds?: number
+  /**
+   * ENG-890 (RC2) — the operator's OWN draft copy, verbatim (carousel only). The writer builds the
+   * slides from it and uses the research only to check facts. Before this field existed the chat
+   * agent could only say "use the operator's supplied copy" in `instructions`, and the copy itself
+   * never reached the writer: Aurum's n=27 and Asad's n=7 were rewritten from the article instead.
+   */
+  operatorCopy?: string
 }
 
 /**
@@ -372,6 +389,8 @@ export const INTENT_BOUNDS = {
   descriptionMaxChars: 1000,
   /** Longest honored craft direction. Matches `instructions`' own schema cap on the tool. */
   instructionsMaxChars: 2000,
+  /** ENG-890 — longest honored operator draft. Matches `operator_copy`'s own schema cap on the tool. */
+  operatorCopyMaxChars: 6000,
   /**
    * Longest honored word target: the largest one the writer's token budget can actually fund.
    *
@@ -449,6 +468,8 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
     typeof raw.instructions === 'string'
       ? raw.instructions.trim().slice(0, INTENT_BOUNDS.instructionsMaxChars)
       : ''
+  // ENG-890 — clamped on read like every other prompt-reaching field here.
+  const operatorCopy = readOperatorCopy(raw.operatorCopy)
   const words = clampIntentInt(raw.words, INTENT_BOUNDS.maxWords)
   const slides = clampIntentInt(raw.slides, INTENT_BOUNDS.maxSlides)
   const seconds = clampIntentInt(raw.seconds, INTENT_BOUNDS.maxSeconds)
@@ -489,6 +510,7 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
     ...(raw.modality === 'carousel' && photoPolicy ? { photoPolicy } : {}),
     ...(raw.modality === 'carousel' && noIllustrations ? { noIllustrations: true as const } : {}),
     ...(raw.modality === 'carousel' && operatorPhotos ? { operatorPhotos } : {}),
+    ...(raw.modality === 'carousel' && operatorCopy ? { operatorCopy } : {}),
     ...(raw.modality === 'image' && aspectRatio ? { aspectRatio } : {}),
     ...(seconds ? { seconds } : {}),
   }

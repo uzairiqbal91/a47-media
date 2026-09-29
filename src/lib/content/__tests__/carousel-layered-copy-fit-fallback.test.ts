@@ -480,13 +480,103 @@ describe('the layered renderer wires the fallback after the shortener', () => {
   const loop = source.slice(source.indexOf('export async function renderHtmlCarouselForRun('))
 
   it('runs only on a slot still clipped, and composes at the floor it fitted at', () => {
-    const shortener = loop.indexOf('const shortened = shortenCarouselCopyToFit(slide, copySlots)')
-    const fallback = loop.indexOf('await fitCarouselCopyWithFallback({')
+    const shortener = loop.indexOf('const shortened = shortenCarouselCopyToFit(slide, copySlots,')
+    const fallback = loop.indexOf('const fitted = await fitCarouselCopyWithFallback({')
     expect(shortener).toBeGreaterThan(0)
     expect(fallback).toBeGreaterThan(shortener)
-    expect(loop).toContain("if (copyFitStatus !== 'pass' && (metric!.headlineOverflow || metric!.bodyOverflow) && !requiredSlotEmpty())")
+    expect(loop).toContain('if (fitUnresolved && (fallbackOverflow.headline || fallbackOverflow.body) && !requiredSlotEmpty())')
     expect(loop).toContain('...(fitFloorPx ? { fitFloorPx } : {}),')
     expect(loop).toContain('...(copyFitFallback ? { copy_fit_fallback: copyFitFallback } : {}),')
     expect(loop).toContain('layered: true,')
+  })
+
+  it('round 3, finding 3 — a cover whose words fit but whose box does not gets ONE shorter-headline rewrite, then smaller type', () => {
+    const gate = loop.indexOf('if (!triedSmallerType && coverWordsFitButBoxDoesNot(slide, copySlots, lastReasons, metric)) {')
+    const shorter = loop.indexOf('const shorter = await rewriteCarouselCopyRemembering(')
+    const smaller = loop.indexOf("setSmallerByDesign = 'cover'")
+    const rewrite = loop.indexOf('const rewritten = await rewriteCarouselCopyRemembering(')
+    expect(gate).toBeGreaterThan(0)
+    expect(shorter).toBeGreaterThan(gate)
+    expect(smaller).toBeGreaterThan(shorter)
+    expect(rewrite).toBeGreaterThan(smaller)
+    const block = loop.slice(gate, rewrite)
+    expect(block).toContain('if (!triedCoverRewrite && rewriteAttempts < 2 && !deadlineClose()) {')
+    expect(block).toContain('carouselWordCount(shorter.headline) < carouselWordCount(slide.headline)')
+    expect(block).toContain('carouselWordCount(shorter.headline) >= copySlots.headline.minWords')
+    expect(block).toContain('.reasons.some(isCoverMeaningReason)')
+    expect(block).toContain('onlySmallerType: true')
+    expect(block).not.toContain('copyFitFallback =')
+  })
+
+  it('ENG-890 review 7 — the render-time rewrite reads the slide\'s stored job, the end card\'s "no facts" as the fallback', () => {
+    expect(loop).toContain("const narrativeJob = storedJob || (endCardSlide ? END_CARD_NARRATIVE_JOB : '')")
+    const rewrite = loop.slice(loop.indexOf('const rewritten = await rewriteCarouselCopyRemembering('))
+    expect(rewrite.slice(0, 1_200)).toContain('...(narrativeJob ? { narrativeJob } : {}),')
+  })
+
+  it('ENG-890 review 14 / round 2 (4, 11) — fit reasons keep two real-box rewrites a slide; meaning-only rewrites skip what the deck pass tried and are capped per deck', () => {
+    const gate = loop.slice(loop.indexOf('const fitRewrite'), loop.indexOf('const rewritten = await rewriteCarouselCopyRemembering('))
+    expect(gate).toContain('const fitRewrite = lastReasons.some((reason) => !isCarouselMeaningReason(reason))')
+    expect(gate).toContain('lastReasons.some((reason) => !deckTriedReasons.has(reason))')
+    expect(gate).toContain('meaningRewritesUsed < RENDER_MEANING_REWRITES_PER_DECK')
+    expect(loop).toContain('Date.now() + RENDER_REWRITE_MIN_REMAINING_MS > options.deadlineAt')
+    expect(gate).toContain('if (rewriteAttempts >= 2 || (!fitRewrite && !meaningRewrite) || deadlineClose()) {')
+    expect(gate).toContain('if (!fitRewrite) meaningRewritesUsed++')
+    expect(source).toContain('export const RENDER_MEANING_REWRITES_PER_DECK = 3')
+  })
+
+  it('round 3, finding 7 — meaning reasons alone never block or fail a slide; no rewrite made, no "rewrite_failed"', () => {
+    const gate = loop.slice(loop.indexOf('const fitRewrite'), loop.indexOf('const rewritten = await rewriteCarouselCopyRemembering('))
+    expect(gate).toContain('if (fitRewrite) {')
+    expect(gate).toContain(": rewriteAttempts > 0 ? 'rewrite_failed' : 'pass'")
+    expect(loop).toContain("const unresolvedStatus = (): CarouselLayoutMetric['copyFitStatus'] => (rewriteAttempts > 0 ? 'rewrite_failed' : 'pass')")
+    expect(loop).not.toContain("? 'blocked'\n            : 'rewrite_failed'")
+    expect(loop).toContain('const meaningNotes = lastReasons.filter(isCarouselMeaningReason)')
+    expect(loop).toContain('...(meaningNotes.length > 0 ? { meaning_notes: meaningNotes } : {}),')
+    expect(loop).toContain('...(copyReviewNotes.length > 0 ? { copyReviewNotes } : {}),')
+  })
+
+  it('round 3, finding 8 — the deck pass\'s operator_claim_unsupported survives the render\'s re-judging', () => {
+    expect(source).toContain("const DECK_PASS_ONLY_REASON_CODES = new Set(['operator_claim_unsupported'])")
+    expect(loop).toContain('reason_codes: [...new Set<string>([...lastReasons, ...deckOnlyCodes])],')
+    expect(loop).toContain('const copyReviewNotes = [...new Set<string>([...meaningNotes, ...deckOnlyCodes])]')
+  })
+
+  it('round 2, finding 3 — the layered render never takes the painted allowances', () => {
+    expect(loop).toContain('const deckMeaning = context.copyMeaning ? { ...context.copyMeaning, painted: false } : undefined')
+  })
+
+  it('round 3, findings 1 and 2 — the operator\'s words: the stored mark, only their field set smaller, kept whole and flagged, never cut', () => {
+    expect(loop).toContain('readOperatorWordFields(storedPolicy.operator_fields)')
+    expect(loop).toContain('const operatorOverflow = fieldsOverflowingTheirBox(copySlots, metric).filter(operatorField)')
+    expect(loop).toContain("const overflow = { headline: operatorOverflow.includes('headline'), body: operatorOverflow.includes('body') }")
+    expect(loop).toContain("copyShortening.push('operator_words_kept_over_box')")
+    // Their overfill is the box's problem, their designed shrink is not `layout_scaled`, their kept
+    // overflow never withholds the slide, and neither the shortener nor the fallback touches them.
+    expect(loop).toContain("&& !(reason === 'headline_overfilled' && operatorField('headline'))")
+    expect(loop).toContain("!(reason === 'layout_scaled' && scaledByDesign)")
+    expect(loop).toContain('carouselCopyBlockingReasons(slide, lastReasons), blockingMetric(), {')
+    expect(loop).toContain("shortenCarouselCopyToFit(slide, copySlots, { headline: operatorField('headline'), body: operatorField('body') })")
+    expect(loop).toContain("headline: Boolean(metric!.headlineOverflow) && !operatorField('headline'),")
+    expect(loop).toContain("...(setSmallerByDesign === 'cover' ? { cover_set_smaller: true } : {}),")
+  })
+
+  it('ENG-890 review 8 and 15 (round 3, findings 4, 9 and 14) — the stored policy only; the fallback compose draws unpainted', () => {
+    expect(source).toContain('const storedMeaning = readCarouselCopyMeaning(carouselCopy.copy_meaning, storedSlides.length)')
+    expect(source).toContain('const copyMeaning: CarouselCopyMeaningPolicy | undefined = storedMeaning')
+    expect(source).not.toContain('stampedLanguage')
+    const fallback = source.slice(source.indexOf('export async function composeHtmlFallbackSlide('), source.indexOf('export async function renderHtmlCarouselForRun('))
+    expect(fallback).toContain('const meaning = context.copyMeaning ? { ...context.copyMeaning, painted: false } : undefined')
+    expect(fallback).toContain('...(meaning ? { meaning } : {}),')
+    expect(fallback).toContain('normalizeCarouselCopyForSlots(slide, context.input.styleProfile, meaning)')
+  })
+
+  it('round 3, finding 9 — the retry-slide routes hand the render their deadline', () => {
+    const regenerate = readFileSync(join(__dirname, '../../../app/api/content-feed/[id]/regenerate-slide/route.ts'), 'utf8')
+    expect(regenerate).toContain('const deadlineAt = Date.now() + maxDuration * 1_000')
+    expect(regenerate).toContain('{ deadlineAt },')
+    const paint = readFileSync(join(__dirname, '../../api/v1/start-content-paint.ts'), 'utf8')
+    const slide = paint.slice(paint.indexOf('async function startSlide('))
+    expect(slide.slice(0, 600)).toContain('deadlineAt: Date.now() + maxDurationSeconds * 1_000')
   })
 })
